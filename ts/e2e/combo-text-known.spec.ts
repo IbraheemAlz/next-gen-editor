@@ -98,7 +98,7 @@ test.fixme('Tab in front of an item of a list with one level leaves its number (
     expect((await markers())[1]).toBeTruthy();
 });
 
-test.fixme('Reject All after a paste gives a heading, an item or a right-to-left line its look back (#1107)', async ({
+test('Reject All after a paste gives a heading, an item or a right-to-left line its look back (#1107)', async ({
     page,
 }) => {
     await boot(page);
@@ -126,7 +126,7 @@ test.fixme('text typed over the whole document: Accept All leaves what it is wit
     expect(after.document).toEqual(['P: "plan"']);
 });
 
-test.fixme('an empty line is not bold after Reject All (#1158)', async ({ page }) => {
+test('an empty line is not bold after Reject All (#1158)', async ({ page }) => {
     await boot(page);
     await openBody(page, para('') + para('text'));
     const before = await said(page);
@@ -136,7 +136,7 @@ test.fixme('an empty line is not bold after Reject All (#1158)', async ({ page }
     expect(await said(page)).toEqual(before);
 });
 
-test.fixme('a changed indent and line spacing, saved and rejected, leave nothing of the style on the lines (#1204)', async ({
+test('a changed indent and line spacing, saved and rejected, leave nothing of the style on the lines (#1204)', async ({
     page,
 }) => {
     await boot(page);
@@ -162,7 +162,7 @@ test.fixme('Ctrl+Enter in front of a heading, then Backspace, rejected: it is a 
     expect(await said(page)).toEqual(before);
 });
 
-test.fixme('italic switched off again is no formatting, so a style can still make the words italic (#1199)', async ({
+test('italic switched off again is no formatting, so a style can still make the words italic (#1199)', async ({
     page,
 }) => {
     await boot(page);

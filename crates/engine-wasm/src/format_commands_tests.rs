@@ -150,7 +150,7 @@ fn each_command_is_one_step_and_a_repeat_is_none() {
 fn an_alignment_key_pressed_again_takes_it_back() {
     use engine::Alignment::{Center, End, Justify, Start};
     let mut e = engine_with(&["first", "second"]);
-    let shown = |e: &Engine| [0, 1].map(|p| para(e, p).props.alignment);
+    let shown = |e: &Engine| [0, 1].map(|p| para(e, p).props.alignment.unwrap_or(Start));
     select(&mut e, (0, 0), (1, 6));
     for (op, align) in [
         (F::AlignCenter, Center),
@@ -165,18 +165,18 @@ fn an_alignment_key_pressed_again_takes_it_back() {
         let before = depth(&e);
         format(&mut e, op);
         assert_eq!(depth(&e), before + 1, "{op:?} is one step");
-        assert_eq!(shown(&e), [Some(align); 2], "{op:?}");
+        assert_eq!(shown(&e), [align; 2], "{op:?}");
     }
     caret(&mut e, 0, 2);
     format(&mut e, F::AlignCenter);
-    assert_eq!(shown(&e), [Some(Center), Some(Start)]);
+    assert_eq!(shown(&e), [Center, Start]);
     /* One of the two is not centred yet: the key centres both. */
     select(&mut e, (0, 0), (1, 6));
     format(&mut e, F::AlignCenter);
-    assert_eq!(shown(&e), [Some(Center); 2]);
+    assert_eq!(shown(&e), [Center; 2]);
     caret(&mut e, 0, 2);
     format(&mut e, F::AlignCenter);
-    assert_eq!(shown(&e), [Some(Start), Some(Center)]);
+    assert_eq!(shown(&e), [Start, Center]);
 
     let before = depth(&e);
     apply(
@@ -190,7 +190,7 @@ fn an_alignment_key_pressed_again_takes_it_back() {
         },
     );
     assert_eq!(depth(&e), before, "the button keeps it centred");
-    assert_eq!(shown(&e), [Some(Start), Some(Center)]);
+    assert_eq!(shown(&e), [Start, Center]);
 }
 
 /// Bold armed at a caret is off again after Ctrl+Space, and Ctrl+Space in
@@ -589,9 +589,8 @@ fn a_removed_highlight_leaves_no_black_bar() {
     let (shown, html, xml) = highlight(&mut e, [0, 0, 0, 0]);
     assert!(shown.is_none());
     assert!(!html.contains("background-color"), "{html}");
-    assert!(!xml.contains(r#"w:fill="000000""#), "{xml}");
-    assert!(xml.contains(r#"<w:highlight w:val="none"/>"#), "{xml}");
-    assert!(xml.contains(r#"w:fill="auto""#), "{xml}");
+    assert!(!xml.contains("<w:shd"), "{xml}");
+    assert!(!xml.contains("<w:highlight"), "no style gives one: {xml}");
     let pages = e.build_pages(1.0, false, None).expect("lays out").0;
     for block in pages.iter().flat_map(|p| &p.blocks) {
         let LayoutBlock::Paragraph(p) = block else {

@@ -68,7 +68,10 @@ paths:
   `<w:tblGrid>` and every `<w:tcW>` in step (`engine/src/table_props.rs`).
   `SortTable` (`engine/src/table_sort.rs`: the documented collation, numbers,
   dates; repeating header rows never move) refuses cells merged across rows;
-  comments go with their rows, and one over several covers them afterwards too.
+  comments and bookmarks go with their rows, and one over several covers them
+  afterwards too. Where rows or columns are deleted or cells pasted over, both
+  stay around what is left (`set_down_cell_bookmarks`, `around_cells_left`,
+  #1134); one that lay wholly inside goes.
   A cell's borders are the ones it SHOWS (`engine::resolve_cell_borders`): the
   read-back reports them, and `SetCellBorders` stores only what differs from the
   table's own lines, an edge switched off as an explicit removal

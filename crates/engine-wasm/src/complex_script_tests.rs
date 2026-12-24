@@ -232,11 +232,11 @@ fn apply_formatting_routes_the_size_by_font_slot() {
         &mut e,
         Command::ApplyFormatting {
             range: None,
-            attrs: patch(12.0, None),
+            attrs: patch(13.0, None),
         },
     );
-    assert_eq!(style(&e).font_size, Some(12.0));
-    assert_eq!(style(&e).font_size_cs, Some(12.0), "no slot = both");
+    assert_eq!(style(&e).font_size, Some(13.0));
+    assert_eq!(style(&e).font_size_cs, Some(13.0), "no slot = both");
 }
 
 /// The toolbar read-back reports the size the caret's text is laid out
@@ -399,11 +399,7 @@ fn toggle_bold_on_arabic_text_reads_and_writes_both_twins() {
         .nth_paragraph(0)
         .unwrap()
         .style_at(arabic_start);
-    assert_eq!(
-        (s.bold, s.bold_cs),
-        (Some(false), Some(false)),
-        "bold Arabic turns off"
-    );
+    assert_eq!((s.bold, s.bold_cs), (None, None), "bold Arabic turns off");
     assert!(faces(&e).iter().all(|f| !f.1), "nothing bold any more");
 
     toggle_bold(&mut e);

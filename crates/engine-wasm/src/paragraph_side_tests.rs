@@ -71,7 +71,7 @@ fn alignments(e: &Engine) -> Vec<Option<Alignment>> {
 
 #[test]
 fn one_click_puts_arabic_and_english_on_the_same_side() {
-    use Alignment::{End, Start};
+    use Alignment::End;
     let mut e = engine(&(p("", "English") + &p("<w:bidi/>", ARABIC) + &p("", "more English")));
     let all = |e: &mut Engine| {
         let end = at(EngineBlockPath::top(2), 3);
@@ -90,7 +90,7 @@ fn one_click_puts_arabic_and_english_on_the_same_side() {
     assert_eq!(e.undo.depth(), steps, "nothing left to do");
 
     assert_eq!(align(&mut e, Side::Left), Some(Side::Left));
-    assert_eq!(alignments(&e), [Some(Start), Some(End), Some(Start)]);
+    assert_eq!(alignments(&e), [None, Some(End), None]);
     assert_eq!(e.undo.depth(), steps + 1);
 
     for side in [Side::Center, Side::Justify] {
@@ -156,10 +156,7 @@ fn a_cell_selection_goes_to_one_side_too() {
         },
     };
     apply(&mut e, command);
-    assert_eq!(
-        (own(&e, 0), own(&e, 1)),
-        (Some(Alignment::Start), Some(Alignment::End))
-    );
+    assert_eq!((own(&e, 0), own(&e, 1)), (None, Some(Alignment::End)));
 }
 
 /// A style is aligned to a side by the direction it says itself.
