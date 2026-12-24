@@ -290,6 +290,7 @@ fn link_place(
             let title = title.unwrap_or_else(|| name.clone());
             Some((doc, name, title))
         }
+        bridge::DocumentPlace::Comment { .. } => None,
     }
 }
 
@@ -473,6 +474,7 @@ impl Engine {
                 let at = EnginePos { path, offset: 0 };
                 Some((StoryRef::body(), at.clone(), at))
             }
+            bridge::DocumentPlace::Comment { id } => doc.comment_place(*id),
         }
     }
 

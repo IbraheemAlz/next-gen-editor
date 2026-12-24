@@ -2148,6 +2148,9 @@ pub enum DocumentPlace {
     Bookmark { name: String },
     /// A heading ([`crate::OutlineHeading::path`]).
     Heading { path: BlockPath },
+    /// Issue #264 — the text comment `id` is about, in the body or in a
+    /// header, footer, note or text box. No link can point there.
+    Comment { id: u32 },
 }
 
 /// Issue #846 — where a link goes ([`Command::SetLink`]).

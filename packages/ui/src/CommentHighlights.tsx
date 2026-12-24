@@ -125,8 +125,7 @@ export const CommentHighlights: Component<CommentHighlightsProps> = (props) => {
                a control a host mounted inside the card. */
             const t = e.target;
             if (t instanceof HTMLElement && t.closest('button, input, select, textarea')) return;
-            const hit = hitAt(p.x, p.y);
-            focus.setActiveId(hit ? hit.id : null);
+            focus.press(hitAt(p.x, p.y)?.id ?? null);
         };
         page.addEventListener('pointermove', onMove);
         page.addEventListener('pointerleave', onLeave);

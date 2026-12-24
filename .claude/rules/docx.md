@@ -1036,8 +1036,8 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   ([MS-DOCX] `CT_CommentEx`), so an edited comment keeps the id on its last
   paragraph. Our own `<w:comments>` declares every prefix it uses and
   `mc:Ignorable="w14"`. An absent date, author or initial is an absent
-  attribute, never `""` (#1211). A new author gets a row in `people.xml` where
-  the file has that part. Harness: `tools/roundtrip` step 330.
+  attribute, never `""` (#1211). A new author gets a row in `people.xml` (the
+  name, nothing else). Harness: `tools/roundtrip` step 330.
 - `<w:hyperlink>` attributes ride the link itself (`Hyperlink::attrs`,
   issue #242) and re-emit in source order. The source `r:id` is kept only
   while the rels part still maps it to the link's target (*verified* —
