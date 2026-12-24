@@ -38,6 +38,10 @@ import type { ProtectionMode } from './types';
 export interface ProtectionContext {
     readonly mode: ProtectionMode | undefined;
     readonly inStory: boolean;
+    /** Issue #862 - the selection is in a content control whose content is
+     *  locked: the engine's control gate refuses run formatting there,
+     *  whatever the document's protection. */
+    readonly contentLocked?: boolean;
 }
 
 /** Why a command would be refused. */
@@ -45,11 +49,14 @@ export type ProtectionRefusalKind =
     /** The mode does not admit the command's class. */
     | 'mode'
     /** The mode admits the class, but a story is being edited. */
-    | 'story';
+    | 'story'
+    /** The content control around the selection is locked. */
+    | 'control';
 
 export interface ProtectionRefusal {
     readonly kind: ProtectionRefusalKind;
-    readonly mode: ProtectionMode;
+    /** `undefined` when a content control refuses (`kind: 'control'`). */
+    readonly mode: ProtectionMode | undefined;
     /** The command the refusal was computed for (a facade method that
      *  dispatches several reports the first one refused). */
     readonly command: string;
@@ -74,6 +81,14 @@ export function commandRefusal(
     type: string,
 ): ProtectionRefusal | undefined {
     const { mode } = context;
+    if (context.contentLocked === true && commandMeta(type).protection === 'formatting') {
+        return {
+            kind: 'control',
+            mode: undefined,
+            command: type,
+            title: 'Not available: the content of this control is locked',
+        };
+    }
     if (mode === undefined) return undefined;
     if (commandMeta(type).protection === 'exempt') return undefined;
     const phrase = PROTECTION_MODE_PHRASE[mode];
@@ -104,7 +119,7 @@ export function methodRefusal(
     context: ProtectionContext,
     ...methods: readonly (keyof EditorCommands)[]
 ): ProtectionRefusal | undefined {
-    if (context.mode === undefined) return undefined;
+    if (context.mode === undefined && context.contentLocked !== true) return undefined;
     for (const method of methods) {
         const target = FACADE_METHOD_COMMANDS[method];
         if (typeof target === 'string') continue;

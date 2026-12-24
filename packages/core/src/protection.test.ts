@@ -167,6 +167,21 @@ describe('commandRefusal (#449)', () => {
     });
 });
 
+describe('locked content of a content control (#862)', () => {
+    const locked: ProtectionContext = { mode: undefined, inStory: false, contentLocked: true };
+
+    it('refuses run formatting in any document, and nothing else', () => {
+        for (const [type, meta] of Object.entries(COMMAND_META)) {
+            const refusal = commandRefusal(locked, type);
+            expect(refusal?.kind, type).toBe(meta.protection === 'formatting' ? 'control' : undefined);
+        }
+        expect(methodRefusal(locked, 'toggleFormatting')?.title).toBe(
+            'Not available: the content of this control is locked',
+        );
+        expect(methodRefusal(locked, 'insertTableAtCaret')).toBeUndefined();
+    });
+});
+
 describe('methodRefusal (#449)', () => {
     it('locks the formatting, structure and comment controls under read-only', () => {
         for (const method of [...FORMATTING, ...STRUCTURAL, ...COMMENTS]) {

@@ -227,7 +227,8 @@ export interface EditorState {
      * the first refusal among the commands they send (derived from the
      * generated `PROTECTION_ADMITS` table and `FACADE_METHOD_COMMANDS`,
      * never restated), `undefined` when none would be refused. Reactive: it
-     * reads {@link EditorState.protection} and {@link EditorState.editingStory}.
+     * reads {@link EditorState.protection}, {@link EditorState.editingStory}
+     * and {@link EditorState.contentControl} (locked content, issue #862).
      * `refusal.title` is the tooltip for the disabled control.
      */
     protectionRefusal: (...methods: (keyof EditorCommands)[]) => ProtectionRefusal | undefined;
@@ -916,7 +917,14 @@ export function createEditorState(): EditorState {
         isTrackingChanges,
         protection,
         protectionRefusal: (...methods) =>
-            methodRefusal({ mode: protection(), inStory: editingStory() !== undefined }, ...methods),
+            methodRefusal(
+                {
+                    mode: protection(),
+                    inStory: editingStory() !== undefined,
+                    contentLocked: contentControl()?.content_locked === true,
+                },
+                ...methods,
+            ),
         paragraphBorders,
         editingStory,
         fieldCodeView,
