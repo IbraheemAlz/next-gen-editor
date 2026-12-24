@@ -46,7 +46,8 @@ const AS_THEY_ARE: Readonly<Record<string, readonly string[]>> = {
         'Noto Naskh Arabic',
         'Scheherazade New',
     ],
-    /* A host without that list: a mistake in its code. */
+    /* Mistakes and faults for the console. */
+    'packages/core/src/fetchFace.ts': ['the server stopped answering'],
     'packages/ui/src/documentRows.ts': ['The engine does not list'],
     /* The text of the test server's first page. */
     'ts/src/App.tsx': ['Hello world مرحبا بالعالم'],

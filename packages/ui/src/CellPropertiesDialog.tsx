@@ -21,6 +21,7 @@ import { Dialog } from './Dialog';
 import { BorderEditor } from './BorderEditor';
 import { createCellPropertiesForm, type CellRange } from './cellPropertiesForm';
 import { refusalText } from './ErrorToast';
+import { t } from './language';
 
 export interface CellPropertiesDialogProps {
     open: boolean;
@@ -101,14 +102,14 @@ export const CellPropertiesDialog: Component<CellPropertiesDialogProps> = (props
             footer={
                 <>
                     <button class="nge-btn" type="button" onClick={props.onClose}>
-                        Cancel
+                        {t('Cancel')}
                     </button>
                     <button
                         class="nge-btn nge-btn--primary"
                         type="button"
                         onClick={() => void apply()}
                     >
-                        Apply
+                        {t('Apply')}
                     </button>
                 </>
             }

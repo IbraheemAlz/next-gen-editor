@@ -22,16 +22,18 @@ export function stripCommandPrefix(message: string): string {
  *  and the offset and carries no document bytes (`engine-wasm`
  *  `open_error::scrub_detail`), so the banner shows it after the lead. */
 export function openErrorMessage(kind: ErrorKind | undefined, message: string): string {
-    const lead = (text: string) => `${t(text)} ${message}`;
+    const lead = (text: string) => `${text} ${message}`;
     switch (kind) {
         case 'PackageTooLarge':
-            return lead('This document is too large or too deeply nested to open safely.');
+            return lead(t('This document is too large or too deeply nested to open safely.'));
         case 'EncryptedDocument':
             return lead(
-                'This document is encrypted with a password. Open it from the File menu to enter the password.',
+                t(
+                    'This document is encrypted with a password. Open it from the File menu to enter the password.',
+                ),
             );
         case 'WrongPassword':
-            return lead('The password does not open this document.');
+            return lead(t('The password does not open this document.'));
         case 'DocumentUnreadable':
             return t('This document is damaged and cannot be opened: {why}', {
                 why: stripCommandPrefix(message),

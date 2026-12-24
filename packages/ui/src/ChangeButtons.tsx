@@ -17,7 +17,7 @@ export const ChangeButtons: Component = () => {
     const state = createEditorState();
     const gate = protectionGate(state, 'resolveSelectedChanges');
     const none = () => !state.hasChanges();
-    const title = (label: string) => (none() ? 'The document has no tracked changes' : label);
+    const title = (label: string) => (none() ? t('The document has no tracked changes') : label);
 
     const resolve = (accept: boolean) => {
         void cmd.resolveSelectedChanges(accept);
@@ -31,7 +31,9 @@ export const ChangeButtons: Component = () => {
                 type="button"
                 data-nge-again
                 aria-label={t('Accept and move to next')}
-                title={gate.title(title('Accept the change here, or all in the selection, and go to the next'))}
+                title={gate.title(
+                    title(t('Accept the change here, or all in the selection, and go to the next')),
+                )}
                 disabled={none() || gate.locked()}
                 onClick={() => resolve(true)}
             >
@@ -43,7 +45,9 @@ export const ChangeButtons: Component = () => {
                 type="button"
                 data-nge-again
                 aria-label={t('Reject and move to next')}
-                title={gate.title(title('Reject the change here, or all in the selection, and go to the next'))}
+                title={gate.title(
+                    title(t('Reject the change here, or all in the selection, and go to the next')),
+                )}
                 disabled={none() || gate.locked()}
                 onClick={() => resolve(false)}
             >
@@ -55,7 +59,7 @@ export const ChangeButtons: Component = () => {
                 type="button"
                 data-nge-again
                 aria-label={t('Previous change')}
-                title={title('Go to the change before this place')}
+                title={title(t('Go to the change before this place'))}
                 disabled={none()}
                 onClick={() => void cmd.goToChange({ type: 'PREVIOUS' })}
             >
@@ -66,7 +70,7 @@ export const ChangeButtons: Component = () => {
                 type="button"
                 data-nge-again
                 aria-label={t('Next change')}
-                title={title('Go to the change after this place')}
+                title={title(t('Go to the change after this place'))}
                 disabled={none()}
                 onClick={() => void cmd.goToChange({ type: 'NEXT' })}
             >

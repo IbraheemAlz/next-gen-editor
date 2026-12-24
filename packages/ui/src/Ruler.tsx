@@ -137,15 +137,15 @@ function tabKindName(k: BridgeTabKind): string {
 function leaderName(l: BridgeTabLeader | undefined): string | null {
     switch (l) {
         case 'Dot':
-            return 'dot leader';
+            return t('dot leader');
         case 'Hyphen':
-            return 'hyphen leader';
+            return t('hyphen leader');
         case 'Underscore':
-            return 'underscore leader';
+            return t('underscore leader');
         case 'Heavy':
-            return 'heavy leader';
+            return t('heavy leader');
         case 'MiddleDot':
-            return 'middle-dot leader';
+            return t('middle-dot leader');
         default:
             return null;
     }
@@ -697,7 +697,7 @@ export const Ruler: Component<RulerProps> = (props) => {
                                         : '{kind} tab stop ({leader}) — click to cycle kind, drag off ruler to remove',
                                     {
                                         kind: t(tabKindName(stop.kind)),
-                                        leader: t(leaderName(stop.leader) ?? ''),
+                                        leader: leaderName(stop.leader) ?? '',
                                     },
                                 ),
                             )}

@@ -18,6 +18,7 @@ import {
     type Offset,
     type Way,
 } from './fontEffects';
+import { t } from './language';
 import { NumberField } from './NumberField';
 
 export const FontEffectsSection: Component<{
@@ -33,7 +34,7 @@ export const FontEffectsSection: Component<{
     });
     return (
         <fieldset class="nge-font-dialog__slot">
-            <legend class="nge-font-dialog__legend">Effects and character spacing</legend>
+            <legend class="nge-font-dialog__legend">{t('Effects and character spacing')}</legend>
             <label class="nge-font-dialog__check">
                 <input
                     ref={hiddenEl}
@@ -43,11 +44,12 @@ export const FontEffectsSection: Component<{
                     data-nge-field="hidden"
                     onChange={(e) => props.onChange({ hidden: e.currentTarget.checked })}
                 />
-                <span class="nge-font-dialog__check-label">Hidden</span>
+                <span class="nge-font-dialog__check-label">{t('Hidden')}</span>
             </label>
             <p id="nge-font-dialog-hidden-hint" class="nge-form__hint nge-font-dialog__hint">
-                Hidden text stays in the document but is not shown, printed or copied. To bring it
-                back, select the text around it and clear this box.
+                {t(
+                    'Hidden text stays in the document but is not shown, printed or copied. To bring it back, select the text around it and clear this box.',
+                )}
             </p>
             <div class="nge-font-dialog__offsets">
                 <div class="nge-font-dialog__field">

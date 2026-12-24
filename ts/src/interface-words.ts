@@ -3,17 +3,19 @@
  * read out of its syntax tree. `interface-words.test.ts` compares them with
  * the Arabic table; the app does not import this module.
  *
- * What stands in JSX is shown where it stands, so it has to come through `t`.
- * A literal anywhere else may be a label that is translated where it is drawn
- * (`t(row.label)`): all this module can say is that it reads like words.
+ * What stands in JSX is shown where it stands, and what a function returns or
+ * hands on is shown by somebody who cannot know that it is still English: both
+ * have to come through `t` on the spot. In a table (`{ label: 'Center' }`) words
+ * are translated where the row is drawn (`t(row.label)`): there all this module
+ * can say is that they read like words.
  */
 import ts from 'typescript';
 
 export interface Word {
     readonly line: number;
     readonly text: string;
-    /** `translated`: an argument of `t`, `tn` or `tParts`. `bare`: drawn as it
-     *  is. `label`: a value in the code that reads like words. */
+    /** `translated`: an argument of `t`, `tn` or `tParts`. `bare`: drawn or
+     *  handed on as it is. `label`: a value in a table that reads like words. */
     readonly how: 'translated' | 'bare' | 'label';
     /** `tn`: what is said of ONE thing; it may do without an entry. */
     readonly one?: true;
@@ -167,6 +169,18 @@ function runsOnce(call: ts.Node): boolean {
     return true;
 }
 
+/** Whether a value leaves the function it stands in under no name: returned,
+ *  or passed to a call or a component. `{min}` in it says that the receiver
+ *  fills it in, which `t` does. */
+function isHandedOn(node: ts.Node, text: string): boolean {
+    if (/\{\w+\}/.test(text)) return false;
+    for (let up = node.parent; up; up = up.parent) {
+        if (ts.isPropertyAssignment(up) || ts.isArrayLiteralExpression(up)) return false;
+        if (ts.isJsxAttribute(up) || isFunction(up)) return true;
+    }
+    return false;
+}
+
 /** The property a value stands under, through arrays and choices. */
 function propertyOf(node: ts.Node): string | undefined {
     for (let up = node.parent; up; up = up.parent) {
@@ -245,7 +259,7 @@ export function wordsOf(file: string, source: string): Word[] {
             const text = textOf(node as ts.Expression) ?? '';
             const named = CAPITAL_WORD.test(text) && LABELLED.test(propertyOf(node) ?? '');
             if ((named || WORDS.test(text)) && !CODE.test(text) && !unread(node)) {
-                add(node, text, 'label');
+                add(node, text, isHandedOn(node, text) ? 'bare' : 'label');
             }
             return;
         }

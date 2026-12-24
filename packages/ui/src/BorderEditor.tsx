@@ -23,6 +23,7 @@ import {
     MIN_BORDER_EIGHTH_PT,
     penWidth,
 } from './borderPen';
+import { t } from './language';
 import { NumberField } from './NumberField';
 import { fromHex } from './pagePalette';
 import './BorderEditor.css';
@@ -105,7 +106,7 @@ export const BorderEditor: Component<BorderEditorProps> = (props) => {
                         class="nge-form__label"
                         for={`${props.idPrefix}-border-style`}
                     >
-                        Style
+                        {t('Style')}
                     </label>
                     <select
                         id={`${props.idPrefix}-border-style`}
@@ -116,7 +117,7 @@ export const BorderEditor: Component<BorderEditorProps> = (props) => {
                         }
                     >
                         {BORDER_STYLES.map((s) => (
-                            <option value={s}>{s}</option>
+                            <option value={s}>{t(s)}</option>
                         ))}
                     </select>
                 </div>
@@ -126,7 +127,7 @@ export const BorderEditor: Component<BorderEditorProps> = (props) => {
                         class="nge-form__label"
                         for={`${props.idPrefix}-border-width`}
                     >
-                        Width
+                        {t('Width')}
                     </label>
                     <div class="nge-form__inline">
                         <NumberField
@@ -141,7 +142,9 @@ export const BorderEditor: Component<BorderEditorProps> = (props) => {
                             style={{ width: '72px' }}
                         />
                         <span class="nge-form__hint">
-                            ⅛ pt — {(penWidth(penWidthEighth()) / 8).toFixed(2)} pt
+                            {t('⅛ pt — {n} pt', {
+                                n: (penWidth(penWidthEighth()) / 8).toFixed(2),
+                            })}
                         </span>
                     </div>
                 </div>
@@ -151,7 +154,7 @@ export const BorderEditor: Component<BorderEditorProps> = (props) => {
                         class="nge-form__label"
                         for={`${props.idPrefix}-border-color`}
                     >
-                        Colour
+                        {t('Colour')}
                     </label>
                     <div class="nge-form__inline">
                         <input
@@ -160,7 +163,7 @@ export const BorderEditor: Component<BorderEditorProps> = (props) => {
                             type="color"
                             value={penColorHex()}
                             onInput={(e) => setPenColorHex(e.currentTarget.value)}
-                            aria-label="Border colour picker"
+                            aria-label={t('Border colour picker')}
                         />
                         <input
                             id={`${props.idPrefix}-border-color`}
@@ -174,21 +177,21 @@ export const BorderEditor: Component<BorderEditorProps> = (props) => {
                 </div>
             </div>
 
-            <div class="nge-borders__diagram" role="group" aria-label="Edges">
+            <div class="nge-borders__diagram" role="group" aria-label={t('Edges')}>
                 <div class="nge-borders__presets">
                     <button
                         class="nge-btn nge-btn--sm"
                         type="button"
                         onClick={applyAll}
                     >
-                        All
+                        {t('All')}
                     </button>
                     <button
                         class="nge-btn nge-btn--sm"
                         type="button"
                         onClick={clearAll}
                     >
-                        None
+                        {t('None')}
                     </button>
                 </div>
                 <div class="nge-borders__grid">

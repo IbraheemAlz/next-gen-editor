@@ -4,6 +4,7 @@
  * position the way Word's dialog words them ("Expanded by 1 pt").
  */
 import type { AttrsMixed, TextAttrs, TextEffectsPatch } from '@nge/core';
+import { t } from './language';
 
 /** Which way a distance goes: "Normal", "Expanded" / "Raised", "Condensed" /
  *  "Lowered". */
@@ -90,7 +91,10 @@ export function effectsPatch(seed: EffectsDraft, draft: EffectsDraft): TextEffec
 export function effectsProblem(draft: EffectsDraft): string | null {
     const { scale, spacing, position } = draft;
     if (!Number.isFinite(scale) || scale < MIN_SCALE_PCT || scale > MAX_SCALE_PCT) {
-        return `Scale must be between ${MIN_SCALE_PCT} and ${MAX_SCALE_PCT} %.`;
+        return t('Scale must be between {min} and {max} %.', {
+            min: MIN_SCALE_PCT,
+            max: MAX_SCALE_PCT,
+        });
     }
     for (const [name, o] of [
         ['Spacing', spacing],

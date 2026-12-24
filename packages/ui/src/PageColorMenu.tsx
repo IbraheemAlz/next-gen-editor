@@ -65,6 +65,9 @@ export const PageColorMenu: Component = () => {
        is checked where it comes first. */
     const checked = () => [...THEME_COLORS, ...STANDARD_COLORS].find((c) => c.hex === current());
 
+    const said = (c: PaletteColor) =>
+        [t(c.name), ...(c.shade ? [t(c.shade)] : [])].join(t(', '));
+
     const Swatches: Component<{ colors: readonly PaletteColor[]; label: string }> = (p) => (
         <div class="nge-page-color__grid" role="group" aria-label={p.label} onKeyDown={onGridKey}>
             <For each={p.colors}>
@@ -74,8 +77,8 @@ export const PageColorMenu: Component = () => {
                         type="button"
                         role="menuitemradio"
                         aria-checked={checked() === c}
-                        aria-label={t(c.name)}
-                        title={t(c.name)}
+                        aria-label={said(c)}
+                        title={said(c)}
                         style={{ 'background-color': c.hex }}
                         onClick={() => void pick(c.hex)}
                     />
