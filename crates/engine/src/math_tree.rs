@@ -605,11 +605,11 @@ fn slot_beside(object: &Object, slot: usize, up: bool) -> Option<usize> {
 
 fn sweep_holes(row: &mut Row, way: &mut Vec<u32>, found: &mut Vec<(Vec<u32>, usize)>) {
     let mut unit = 0;
-    while unit < row.len() {
-        match &mut row[unit] {
+    row.retain_mut(|item| {
+        match item {
             Item::Hole => {
-                row.remove(unit);
                 found.push((way.clone(), unit));
+                return false;
             }
             Item::Object(object) => {
                 for (i, slot) in object.slots.iter_mut().enumerate() {
@@ -617,11 +617,12 @@ fn sweep_holes(row: &mut Row, way: &mut Vec<u32>, found: &mut Vec<(Vec<u32>, usi
                     sweep_holes(&mut slot.row, way, found);
                     way.truncate(way.len() - 2);
                 }
-                unit += 1;
             }
-            Item::Char(..) => unit += 1,
+            Item::Char(..) => {}
         }
-    }
+        unit += 1;
+        true
+    });
 }
 
 fn open_slot(formula: &MathFormula, at: usize, arg: MathArg) -> Slot {

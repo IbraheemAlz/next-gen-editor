@@ -11,8 +11,12 @@
 //! of the row is touched, so a formula somebody wrote as plain characters
 //! stays what it is. The space that built something is used up by it.
 
-use crate::math::{MathArg, MathFormula, MathJustify, MathKind, MathOrigin, MathRun};
-use crate::math_build::{build, characters, ends_operand, expression_start, literal, with_names};
+use crate::math::{
+    MAX_MATH_TEXT, MathArg, MathFormula, MathJustify, MathKind, MathOrigin, MathRun,
+};
+use crate::math_build::{
+    build, characters, ends_operand, expression_start, is_closing, is_open, literal, with_names,
+};
 use crate::math_names;
 use crate::math_tree::{Item, Look, Object, Row, Slot, Tree, take_holes};
 pub use crate::math_tree::{MathPos, MathSelection, MathTooLarge};
@@ -417,16 +421,46 @@ impl MathEditor {
                 }
             }
         }
+        let left = is_closing(c) && self.leave_to_close();
         /* The look where the caret is NOW: it may have gone into a slot. */
-        let look = if built { self.look() } else { look };
+        let look = if built || left { self.look() } else { look };
         self.put(vec![Item::Char(c, look)]);
         Ok(built)
+    }
+
+    /// `(sin x)`: the bracket about to be typed closes the one in front of the
+    /// object whose slot the caret ends, so the caret goes behind the object.
+    /// `false` when the slot has an open one itself, or nothing has.
+    fn leave_to_close(&mut self) -> bool {
+        let caret = self.selection.caret.clone();
+        let (mut path, mut at) = (caret.path.as_slice(), caret.at as usize);
+        while let Some(row) = self.tree.row(path) {
+            if is_open(&row[..at.min(row.len())]) {
+                let left = path != caret.path;
+                if left {
+                    self.set_caret((path.to_vec(), at));
+                }
+                return left;
+            }
+            let ends = at >= row.len();
+            match self.tree.owner(path).filter(|_| ends) {
+                /* A cell may hold an interval, `]0,1)`. */
+                Some((object, above, unit, _)) if object.cell(0).is_none() => {
+                    (path, at) = (above, unit + 1);
+                }
+                _ => return false,
+            }
+        }
+        false
     }
 
     /// Insert `linear` built up: a structure of the gallery, a symbol, pasted
     /// text. `⬚` is an empty slot; what was selected goes into the first one,
     /// and the caret into the next, else behind it all.
     pub fn insert_linear(&mut self, linear: &str) -> Result<(), MathTooLarge> {
+        if linear.len() > MAX_MATH_TEXT {
+            return Err(MathTooLarge);
+        }
         let look = self.look();
         let selected = match self.is_empty() {
             true => {

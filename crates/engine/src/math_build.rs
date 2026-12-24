@@ -14,8 +14,8 @@
 //! other text, and nesting stops at the depth a formula may have.
 
 use crate::math::{
-    BoxLines, FractionKind, LimitPlace, MAX_MATH_DEPTH, MathArg, MathBlockAlign, MathColumnAlign,
-    MathGap, MathKind, MathOrigin,
+    BoxLines, FractionKind, LimitPlace, MAX_MATH_DEPTH, MAX_MATH_NODES, MathArg, MathBlockAlign,
+    MathColumnAlign, MathGap, MathKind, MathOrigin,
 };
 use crate::math_names;
 use crate::math_tree::{Item, Look, MathTooLarge, Object, Row, Slot, is_mark};
@@ -131,6 +131,19 @@ pub(crate) fn ends_operand(c: char, before: Option<&Item>) -> bool {
         Class::Operator => true,
         _ => false,
     }
+}
+
+/// Is `c` a closing bracket?
+pub(crate) fn is_closing(c: char) -> bool {
+    class(&Item::Char(c, Rc::default())) == Class::Close
+}
+
+/// Is a bracket open at the end of `row`?
+pub(crate) fn is_open(row: &[Item]) -> bool {
+    let partners = partners(row);
+    row.iter()
+        .zip(partners)
+        .any(|(item, partner)| partner.is_none() && class(item) == Class::Open)
 }
 
 /// Where the expression that ends at `end` begins: back over operands, whole
@@ -258,6 +271,7 @@ pub(crate) fn build(row: Row, typed: bool, space: bool) -> Result<Built, MathToo
         typed,
         space,
         in_cells: false,
+        cells: 0,
     };
     let row = parser.expression()?;
     Ok(Built {
@@ -278,6 +292,8 @@ struct Parser {
     space: bool,
     /// `&` and `@` end a cell and a row here.
     in_cells: bool,
+    /// The cells of every matrix so far.
+    cells: usize,
 }
 
 /// An operand, and whether it is one pair of parentheses somebody typed: as a
@@ -1076,6 +1092,13 @@ impl Parser {
             }]));
         }
         let columns = rows.iter().map(Vec::len).max().unwrap_or(1);
+        /* A thousand `&` and a thousand `@` are a million cells. */
+        self.cells = self
+            .cells
+            .saturating_add(columns.saturating_mul(rows.len()));
+        if self.cells > MAX_MATH_NODES {
+            return Err(MathTooLarge);
+        }
         for row in &mut rows {
             row.resize(columns, Row::new());
         }

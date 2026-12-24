@@ -624,6 +624,27 @@ fn the_linear_text_is_read_back_as_the_same_formula() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// The bracket in front of a function, a sum or a root closes behind it.
+#[test]
+fn a_bracket_closes_behind_the_object_it_was_opened_in_front_of() {
+    assert_eq!(after("(sin x)"), "(func[sin|x])‸");
+    assert_eq!(after("(sin x)/x "), "frac[func[sin|x]|x]‸");
+    assert_eq!(after("(1+cos x)^2 "), "scr[(..)[1+func[cos|x]]|^2]‸");
+    assert_eq!(
+        after("(∑_(i=1)^n x_i)/n "),
+        "frac[nary∑[_i=1|^n|scr[x|_i]]|n]‸"
+    );
+    assert_eq!(after("(ln sin x)+1"), "(..)[func[ln|func[sin|x]]]+1‸");
+    /* One of the slot itself closes there, one of nobody is typed. */
+    assert_eq!(after("(sin (x)"), "(func[sin|(x)‸]");
+    assert_eq!(after("sin x)"), "func[sin|x)‸]");
+    /* With text behind the caret it belongs to the slot. */
+    let mut editor = typed("(sin xy");
+    editor.step(false, false, false);
+    assert_eq!(editor.type_text(")"), Ok(false));
+    assert_eq!(show(&editor), "(func[sin|x)‸y]");
+}
+
 /// Dictated, or sent by a script: the same formula as from the keys, and a
 /// refusal at once for one that would be too large.
 #[test]
@@ -641,6 +662,17 @@ fn a_long_text_in_one_piece_is_read_as_a_whole() {
     assert_eq!(whole.linear_text().matches("x^2").count(), 40);
 
     let mut huge = MathEditor::new(false, MathJustify::CenterGroup);
-    let typed = huge.type_text(&"(".repeat(200_000));
-    assert!(typed.is_err() || huge.close().is_err());
+    assert_eq!(huge.type_text(&"(".repeat(200_000)), Err(MathTooLarge));
+}
+
+/// A short text can ask for very many cells: in one matrix, in all of them.
+#[test]
+fn a_matrix_of_too_many_cells_is_refused_before_it_is_made() {
+    let mut editor = MathEditor::new(false, MathJustify::CenterGroup);
+    let (cells, rows) = ("&".repeat(30_000), "@".repeat(30_000));
+    let one = format!("■({cells}{rows})");
+    assert_eq!(editor.insert_linear(&one), Err(MathTooLarge));
+    let some = format!("■({}{})", "&".repeat(100), "@".repeat(100)).repeat(200);
+    assert_eq!(editor.insert_linear(&some), Err(MathTooLarge));
+    assert_eq!(editor.insert_linear("■(&&@@)"), Ok(()));
 }
