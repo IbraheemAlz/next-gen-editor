@@ -71,6 +71,10 @@ pub mod regen_check;
 #[path = "writer_ppr_splice.rs"]
 mod ppr_splice;
 
+/// Issue #408 — a field's code, with the fields inside it.
+#[path = "writer_nested_code.rs"]
+mod nested_code;
+
 /// Issues #112 / #136 — the start tag of a regenerated part's root.
 #[path = "writer_roots.rs"]
 mod roots;
@@ -102,6 +106,7 @@ mod numbering;
 /// Issues #578 / #581 — a drawing without source bytes, written from its model.
 #[path = "writer_drawing.rs"]
 mod drawing;
+pub(crate) use drawing::{NAMESPACES, SHAPE_URI, drawing_xml, is_connector};
 /// Issues #60 / #242 / #285 — the relationships of the links a save writes.
 #[path = "writer_links.rs"]
 mod links;
@@ -110,6 +115,14 @@ pub(crate) use links::lost_row_in;
 #[path = "writer_wrapper_sides.rs"]
 mod wrapper_sides;
 
+/// Issues #246 / #274 — a field's opening from its source, an edited code in it.
+#[path = "writer_field_code.rs"]
+mod field_code;
+/// Issues #275 / #1014 — the runs of a legacy check box or list.
+#[path = "writer_form_field.rs"]
+mod form_field;
+
+use form_field::form_field_xml;
 /// Issues #1180 / #1181 / #386 — the comments parts.
 #[path = "writer_comments.rs"]
 mod comments;
@@ -392,14 +405,15 @@ fn rfonts_latin_names<'a>(
 /// regenerated children keep the source spelling of an unchanged element
 /// (issue #106, [`PrChildren::adopt`]).
 fn emit_rpr_adopting(style: &SpanStyle, source: Option<&[u8]>, out: &mut String) {
-    /* Issue #326 — `lang` is read-only (the `<w:lang>` bytes ride the
-    grab bag): a style that differs from the default only there has
-    nothing to write (text typed into an empty paragraph inherits the
-    mark's language). */
+    /* Issues #326 / #912 — `lang` and `typography` are read-only (their
+    elements ride the grab bag): a style that differs from the default only
+    there has nothing to write (text typed into an empty paragraph inherits
+    the mark's language). */
     if *style == SpanStyle::default()
-        || (style.lang.is_some()
+        || ((style.lang.is_some() || !style.typography.is_unset())
             && SpanStyle {
                 lang: None,
+                typography: Default::default(),
                 ..style.clone()
             } == SpanStyle::default())
     {
@@ -408,6 +422,14 @@ fn emit_rpr_adopting(style: &SpanStyle, source: Option<&[u8]>, out: &mut String)
     let mut ch = rpr_children(style);
     ch.adopt_rpr(source);
     ch.finish("w:rPr", out);
+}
+
+/// The `<w:rPr>` of a run that looks like `style`; empty when `style` says
+/// nothing. For runs that are kept as bytes (issue #1083).
+pub fn run_properties_xml(style: &SpanStyle) -> String {
+    let mut out = String::new();
+    emit_rpr_adopting(style, None, &mut out);
+    out
 }
 
 /// The children [`emit_rpr_adopting`] writes for `style`, each at its
@@ -776,7 +798,11 @@ pub(crate) fn build_styles_xml(doc: &engine::DocumentTree) -> Vec<u8> {
     let mut out = String::with_capacity(1024);
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>");
     out.push_str(&crate::schema::family::to_family(
-        "<w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">",
+        concat!(
+            "<w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"",
+            " xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"",
+            " xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\" mc:Ignorable=\"w14\">",
+        ),
         doc_family(doc),
     ));
     emit_doc_defaults(doc, &mut out);
@@ -963,6 +989,10 @@ fn emit_style_open(head: &StyleHead<'_>, out: &mut String) {
     if head.is_default {
         out.push_str(" w:default=\"1\"");
     }
+    /* Issue #1298 — a style Word has no name of its own for. */
+    if !head.name.is_empty() && !engine::style_gallery::is_builtin_name(head.name) {
+        out.push_str(" w:customStyle=\"1\"");
+    }
     out.push_str(" w:styleId=\"");
     push_escaped_attr(head.id, out);
     out.push_str("\">");
@@ -1098,33 +1128,15 @@ fn ppr_children_in(
     /* Issue #178 — tri-state: `Some(false)` must round-trip as an
     explicit `w:val="0"`, not silent omission (omission means "inherit",
     which a style cascade can resolve to ON). */
-    if let Some(on) = props.keep_next {
-        ch.push(
-            rank(b"w:keepNext"),
-            if on {
-                "<w:keepNext/>".into()
-            } else {
-                "<w:keepNext w:val=\"0\"/>".into()
-            },
-        );
-    }
-    if let Some(on) = props.keep_lines {
-        ch.push(
-            rank(b"w:keepLines"),
-            if on {
-                "<w:keepLines/>".into()
-            } else {
-                "<w:keepLines w:val=\"0\"/>".into()
-            },
-        );
-    }
-    if props.page_break_before {
-        ch.push(rank(b"w:pageBreakBefore"), "<w:pageBreakBefore/>".into());
-    } else if props.page_break_before_off {
-        ch.push(
-            rank(b"w:pageBreakBefore"),
-            "<w:pageBreakBefore w:val=\"0\"/>".into(),
-        );
+    for (name, said) in [
+        ("w:keepNext", props.keep_next),
+        ("w:keepLines", props.keep_lines),
+        ("w:pageBreakBefore", props.page_break_before),
+    ] {
+        if let Some(on) = said {
+            let off = if on { "" } else { " w:val=\"0\"" };
+            ch.push(rank(name.as_bytes()), format!("<{name}{off}/>"));
+        }
     }
     /* Sprint 13 (#12) — `<w:numPr>` carries list membership. CT_PPrBase
     places numPr directly after pageBreakBefore (framePr/widowControl,
@@ -1637,7 +1649,6 @@ fn leave_inherited(
         keep_next,
         keep_lines,
         page_break_before,
-        page_break_before_off,
         shading,
         shading_pattern,
         direction,
@@ -1682,7 +1693,7 @@ fn leave_inherited(
     omit!(line_height; line_height.is_none());
     omit!(keep_next; keep_next.is_none());
     omit!(keep_lines; keep_lines.is_none());
-    omit!(page_break_before, page_break_before_off; !(*page_break_before || *page_break_before_off));
+    omit!(page_break_before; page_break_before.is_none());
     omit!(shading, shading_pattern; shading.is_none() && shading_pattern.is_none());
     omit!(direction; direction.is_none());
     p.tab_stops = own_tab_stops(&p.tab_stops, tab_stops, &inherited.tab_stops);
@@ -2070,7 +2081,10 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
         cuts.insert(at);
         cuts.insert((at + OBJECT_REPLACE_UTF8.len()).min(len));
     }
-    for r in &para.revisions {
+    /* The pieces of a tracked change too: a control that is written wider than
+    it was no longer cuts the text where the change is cut (issue #273). */
+    let wrapping_revs = wrapping_revisions(para);
+    for r in para.revisions.iter().chain(&wrapping_revs) {
         cuts.insert((r.start as usize).min(len));
         cuts.insert((r.end as usize).min(len));
     }
@@ -2221,7 +2235,6 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
     `<w:ins>` / `<w:del>`; `FormatChange` rides on `<w:rPr>` via
     `<w:rPrChange>` (emitted by `serialize_run`'s rPr block, NOT
     here), so the text-wrap stack must filter it out. */
-    let wrapping_revs = wrapping_revisions(para);
     let mut sorted_revs: Vec<(usize, &Revision)> = wrapping_revs.iter().enumerate().collect();
     /* Issue #247 — two wrappers over the SAME range (`<w:moveTo><w:del>`
     in Tika-792) open in source order: the reader records a wrapper when
@@ -2456,7 +2469,7 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
         if let Some(obj) = obj_at.get(&lo)
             && object_leaf.is_none()
         {
-            match form_field_xml(obj, in_del) {
+            match form_field_xml(obj, Some(&style_at(lo)), in_del) {
                 Some(runs) => out.push_str(&runs),
                 None => {
                     let own_link = links::own_link_row(para, obj.at, hyperlink_rel_map);
@@ -2671,7 +2684,12 @@ fn wrapping_revisions(para: &Paragraph) -> Vec<Revision> {
         let from = edges.partition_point(|&e| e <= r.start);
         let to = edges.partition_point(|&e| e < r.end).max(from);
         let mut cuts = edges[from..to].to_vec();
-        crossed.by(r.start, r.end, &mut cuts);
+        /* Beside a link each piece is an element of its own. */
+        let mut piece = r.start;
+        for &end in edges[from..to].iter().chain([&r.end]) {
+            crossed.by(piece, end, &mut cuts);
+            piece = end;
+        }
         cuts.sort_unstable();
         cuts.dedup();
         for edge in cuts {
@@ -3187,43 +3205,33 @@ fn run_collecting_notes<T>(
     })
 }
 
-/// Issue #246 — open a local field in its source form when the source
-/// bytes still spell its instruction ([`engine::FieldSource`]): a
-/// `<w:fldSimple>` start tag (only when the element nests with every
-/// wrapper the writer emits around it, see [`simple_field_nests`]) or
-/// the complex field's source prologue. Otherwise, and inside a
-/// `<w:del>` (the prologue would need `w:delInstrText`), the standard
-/// complex prologue. Returns the closing bytes to pair with it.
+/// Issue #246 — open a local field in its source form
+/// ([`engine::FieldSource`]), its code as it is now ([`field_code`]): a
+/// `<w:fldSimple>` start tag, only when the element nests with every wrapper
+/// the writer emits around it (see [`simple_field_nests`]), or the complex
+/// field's source prologue. Else the standard complex prologue. Returns the
+/// closing bytes to pair with it.
 fn open_field<'a>(
     f: &'a Field,
     para: &Paragraph,
     in_del: bool,
     out: &mut String,
 ) -> Option<&'a [u8]> {
-    /* Issue #384 — a prologue read inside a `<w:del>` spells its code
-    `<w:delInstrText>`: usable exactly where it was read. */
-    let src = f.source.as_deref().filter(|s| {
-        const DEL: &[u8] = b"<w:delInstrText";
-        let del_form = s.open.windows(DEL.len()).any(|w| w == DEL);
-        in_del == del_form && s.is_current(&f.instruction) && !s.open.is_empty()
-    });
-    let simple = |s: &engine::FieldSource| s.open.starts_with(b"<w:fldSimple");
-    match src {
-        Some(s) if simple(s) && simple_field_nests(f, para) => {
-            push_utf8(&s.open, out);
-            Some(s.close.as_slice())
-        }
-        Some(s) if !simple(s) => {
-            push_utf8(&s.open, out);
-            (!s.close.is_empty()).then_some(s.close.as_slice())
-        }
-        /* No source form, a changed instruction, or a simple field that
-        would cross a wrapper: the standard complex form. */
-        _ => {
-            emit_field_prologue(f, in_del, out);
-            None
-        }
+    if let Some(s) = f.source.as_deref()
+        && (!field_code::is_simple(s) || simple_field_nests(f, para))
+        && let Some(open) = field_code::opening(s, &f.instruction, in_del)
+    {
+        out.push_str(&open);
+        return (!s.close.is_empty()).then_some(s.close.as_slice());
     }
+    emit_field_prologue(f, in_del, out);
+    None
+}
+
+/// The opening of the field `f` from its source, outside a tracked deletion,
+/// its code as it is now ([`field_code`]).
+pub(crate) fn field_opening(f: &Field) -> Option<Cow<'_, str>> {
+    field_code::opening(f.source.as_deref()?, &f.instruction, false)
 }
 
 /// Issue #246 — close a field opened by [`open_field`].
@@ -3261,16 +3269,14 @@ fn simple_field_nests(f: &Field, para: &Paragraph) -> bool {
 }
 
 /// Issue #81 — one end of a multi-paragraph field. Issue #384 — in its
-/// source form when it has one: a Head's verbatim prologue while the
-/// instruction is unchanged, a Tail's end run.
+/// source form when it has one: a Head's prologue ([`field_code`]), a
+/// Tail's end run.
 fn emit_span_event(f: &Field, out: &mut String) {
     let src = f.source.as_deref();
     match f.span {
-        Some(engine::FieldSpan::Head) => match src {
-            Some(s) if s.is_current(&f.instruction) && !s.open.is_empty() => {
-                push_utf8(&s.open, out)
-            }
-            _ => emit_field_prologue(f, false, out),
+        Some(engine::FieldSpan::Head) => match field_opening(f) {
+            Some(open) => out.push_str(&open),
+            None => emit_field_prologue(f, false, out),
         },
         Some(engine::FieldSpan::Tail) => match src {
             Some(s) if !s.close.is_empty() => push_utf8(&s.close, out),
@@ -3298,9 +3304,7 @@ fn emit_field_prologue(f: &Field, delete_kind: bool, out: &mut String) {
     } else {
         "w:instrText"
     };
-    out.push_str(&format!("<w:r><{tag} xml:space=\"preserve\">"));
-    push_escaped(&f.instruction, out);
-    out.push_str(&format!("</{tag}></w:r>"));
+    nested_code::push(&f.instruction, tag, out);
     out.push_str("<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>");
 }
 
@@ -3564,7 +3568,7 @@ pub(crate) fn object_runs(
     object: &InlineObject,
 ) -> Option<(String, Vec<(String, String)>)> {
     if matches!(object.kind, InlineKind::FormField { .. }) {
-        return form_field_xml(object, false).map(|runs| (runs, Vec::new()));
+        return form_field_xml(object, None, false).map(|runs| (runs, Vec::new()));
     }
     let _family = FamilyScope::enter(doc_family(doc));
     let _source = AgainstSourceScope::enter(true);
@@ -3589,26 +3593,6 @@ pub(crate) fn object_runs(
         .into_iter()
         .map(|r| (r.id.into_owned(), r.target.into_owned()));
     Some((out, addresses.collect()))
-}
-
-/// Issue #275 — the runs of a legacy form field, `begin` to `end`, as they
-/// came. Only the element of its code follows the place: `<w:delInstrText>`
-/// in a tracked deletion, `<w:instrText>` anywhere else (§17.16.13).
-fn form_field_xml(obj: &InlineObject, in_del: bool) -> Option<String> {
-    let (InlineKind::FormField { .. }, Some(source)) = (&obj.kind, obj.source_xml.as_deref())
-    else {
-        return None;
-    };
-    let runs = String::from_utf8_lossy(source);
-    let (from, to) = if in_del {
-        ("w:instrText", "w:delInstrText")
-    } else {
-        ("w:delInstrText", "w:instrText")
-    };
-    Some(
-        runs.replace(&format!("<{from}"), &format!("<{to}"))
-            .replace(&format!("</{from}>"), &format!("</{to}>")),
-    )
 }
 
 /// Issue #357 — the run-content element an inline object that is a mere
@@ -4827,8 +4811,9 @@ fn emit_trailing_sect_pr(doc: &DocumentTree, captured: bool, out: &mut String) {
     source bytes still describe it is written from those bytes
     (`emit_sect_pr`'s verified passthrough), which also covers the source
     `<w:sectPr/>`; a captured document that never had a body sectPr gets
-    none back. */
-    let trailing = engine::SectionProps::from(&doc.effective_sections().pop().unwrap_or_default());
+    none back. Issue #1278 — it is the BODY's section, also when the last
+    paragraph ends one of its own and this one has no content. */
+    let trailing = &doc.body_section;
     let needs_full = !trailing.header_refs.is_empty()
         || !trailing.footer_refs.is_empty()
         || trailing.title_pg
@@ -4846,11 +4831,18 @@ fn emit_trailing_sect_pr(doc: &DocumentTree, captured: bool, out: &mut String) {
     /* Issue #865 — a section the file spelled out stays spelled out: taking
     a page border off a stock A4 section used to write `<w:sectPr/>` and with
     it drop the page's size. */
-    if needs_full || trailing.source_xml.is_some() {
-        emit_sect_pr(&trailing, out);
+    if trailing.source_xml.is_some() || needs_full && !(captured && is_unsaid(trailing)) {
+        emit_sect_pr(trailing, out);
     } else if !captured {
         out.push_str("<w:sectPr/>");
     }
+}
+
+/// Whether `section` is what a body reads as that has no `<w:sectPr>`: the
+/// page of the host's default, and nothing else.
+fn is_unsaid(section: &engine::SectionProps) -> bool {
+    let geometry = WRITE_DEFAULT_GEOMETRY.with(|g| g.get());
+    same_section_props(section, &parse_sect_pr_fragment(b"<w:sectPr/>", geometry))
 }
 
 /// Append raw source bytes. They are sliced out of a part quick-xml
@@ -9038,8 +9030,7 @@ mod tests {
             direction: Some(TextDirection::Rtl),
             keep_next: Some(true),
             keep_lines: Some(false),
-            page_break_before: false,
-            page_break_before_off: true,
+            page_break_before: Some(false),
             borders: None,
             border_spelling: Default::default(),
             tab_stops: Vec::new(),
@@ -9149,7 +9140,7 @@ mod tests {
                 direction: Some(TextDirection::Rtl),
                 keep_next: Some(true),
                 keep_lines: Some(true),
-                page_break_before: true,
+                page_break_before: Some(true),
                 shading: Some([0xFF, 0xEE, 0xDD, 0xFF]),
                 ..Default::default()
             },
@@ -12175,6 +12166,11 @@ mod tests {
 #[cfg(test)]
 #[path = "writer_inline_span_tests.rs"]
 mod inline_span_tests;
+
+/// Issue #273 — controls among links, tracked changes and fields.
+#[cfg(test)]
+#[path = "writer_nesting_tests.rs"]
+mod nesting_tests;
 
 /* Issue #871 — the breaks of a run. */
 #[cfg(test)]

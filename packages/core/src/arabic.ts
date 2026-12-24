@@ -252,6 +252,17 @@ export const ARABIC: Words = {
     Margins: 'الهوامش',
     'Apply to': 'تطبيق على',
     'Selected sections': 'المقاطع المحددة',
+    'Selected text': 'النص المحدد',
+    'This point forward': 'من هذه النقطة إلى الأمام',
+    'This point forward (not inside a table)': 'من هذه النقطة إلى الأمام (لا يتوفر داخل جدول)',
+    'Everything from the cursor on gets what you changed here. It starts on a new page.':
+        'يُطبَّق ما غيّرته هنا على كل ما يلي المؤشر، ويبدأ في صفحة جديدة.',
+    'Everything from the cursor on gets the page setup shown here. It starts on a new page.':
+        'يُطبَّق إعداد الصفحة المعروض هنا على كل ما يلي المؤشر، ويبدأ في صفحة جديدة.',
+    'The selected text gets what you changed here. It is put on pages of its own.':
+        'يُطبَّق ما غيّرته هنا على النص المحدد، ويوضع في صفحات خاصة به.',
+    'The selected text gets the page setup shown here. It is put on pages of its own.':
+        'يُطبَّق إعداد الصفحة المعروض هنا على النص المحدد، ويوضع في صفحات خاصة به.',
     'This section': 'هذا المقطع',
     'Whole document': 'المستند بأكمله',
     'All {n} sections get what you changed here and keep the rest.': {
@@ -555,6 +566,7 @@ export const ARABIC: Words = {
         'الصفحة {page} من {count} على الأقل. الانتقال إلى صفحة',
     'Go to page': 'الانتقال إلى صفحة',
     'Page {page} of {count}': 'الصفحة {page} من {count}',
+    'Working…': 'جارٍ العمل…',
     'of {count}': 'من {count}',
     Go: 'انتقال',
     'This document has {n} pages.': {
@@ -723,6 +735,12 @@ export const ARABIC: Words = {
     },
     Details: 'التفاصيل',
     'Dismiss open issues notice': 'إخفاء الإشعار بمشكلات الفتح',
+    'Dismiss notice about the file': 'إخفاء الإشعار الخاص بالملف',
+    'This document is digitally signed': 'هذا المستند موقّع رقميًا',
+    'Saving a change removes the signature.': 'حفظ أي تغيير يزيل التوقيع.',
+    'This document has macros': 'يحتوي هذا المستند على وحدات ماكرو',
+    'They stay in the file. They do not run here.':
+        'تبقى وحدات الماكرو في الملف، لكنها لا تعمل هنا.',
     'A table is nested too deeply to edit; it is kept as-is and saved unchanged.':
         'أحد الجداول متداخل بعمق لا يسمح بتحريره؛ تُرك كما هو ويُحفظ من دون تغيير.',
     'A measurement could not be read; the default value is used instead.':
@@ -745,6 +763,18 @@ export const ARABIC: Words = {
         'جزء من الملف ليس بصيغة XML سليمة؛ أُصلح ما أمكن إصلاحه، وستُعاد كتابة الجزء المُصلَح عند الحفظ.',
     'Not imported from this Word 97-2003 (.doc) file': 'لم يُستورد من ملف Word 97-2003 (.doc) هذا',
     'A picture was not loaded': 'لم تُحمَّل إحدى الصور',
+    'Open what can be read': 'فتح ما يمكن قراءته',
+    repaired: 'نسخة مصلحة',
+    'This file is damaged. What could be read is open as a new document, and the file itself was not changed. What is missing is listed below.':
+        'هذا الملف تالف. فُتح ما أمكنت قراءته كمستند جديد، ولم يتغيّر الملف نفسه. وترد أدناه الأجزاء المفقودة.',
+    'Some of the text is missing or has changed': 'جزء من النص مفقود أو تغيّر',
+    'Headers, footers or notes are missing or have changed':
+        'رؤوس صفحات أو تذييلات أو حواشٍ مفقودة أو تغيّرت',
+    'Pictures are missing or damaged; a grey box stands in for a missing one':
+        'صور مفقودة أو تالفة؛ ويظهر مربع رمادي مكان الصورة المفقودة',
+    'Styles, lists or settings are missing: the document may look different':
+        'أنماط أو قوائم أو إعدادات مفقودة: قد يختلف شكل المستند',
+    'Other parts of the file are missing or damaged': 'أجزاء أخرى من الملف مفقودة أو تالفة',
     'This document was imported from the Word 97-2003 (.doc) format. Content that is not supported yet is listed below; saving writes a .docx file.':
         'استُورد هذا المستند من تنسيق Word 97-2003 (.doc). المحتوى غير المدعوم بعد مدرج أدناه؛ وعند الحفظ يُكتب ملف .docx.',
     '{n} pictures were not loaded; the text is complete.': {
@@ -787,9 +817,74 @@ export const ARABIC: Words = {
     'No font for the {what}': 'لا يوجد خط لعرض {what}',
     'This document has {what}. No font for it is loaded, so it is shown as boxes; the text itself is kept and saved.':
         'يحتوي هذا المستند على {what}. لا يوجد خط محمَّل يعرضه، لذلك يظهر على شكل مربعات؛ أما النص نفسه فيبقى ويُحفظ.',
-    'Another application that has the font, such as Word, shows it in the saved file.':
-        'يعرضه تطبيق آخر لديه الخط، مثل Word، في الملف المحفوظ.',
+    'If you have a font file for it, add it with “Add a font…” at the end of the font list. Another application that has the font, such as Word, shows it in the saved file.':
+        'إذا كان لديك ملف خط له، فأضفه من «إضافة خط…» في نهاية قائمة الخطوط. ويعرضه تطبيق آخر لديه الخط، مثل Word، في الملف المحفوظ.',
     'the server stopped answering': 'توقف الخادم عن الرد',
+
+    /* Fonts of a document, of this computer, of one's own */
+    'In this document': 'في هذا المستند',
+    'Your fonts': 'خطوطك',
+    'On this computer': 'على هذا الكمبيوتر',
+    'Add a font…': 'إضافة خط…',
+    'Fonts you add are kept in this browser, on this computer. They are not sent anywhere and not put into the documents you save.':
+        'تُحفظ الخطوط التي تضيفها في هذا المتصفح على هذا الكمبيوتر. ولا تُرسل إلى أي مكان ولا توضع في المستندات التي تحفظها.',
+    'Add font files…': 'إضافة ملفات خطوط…',
+    'Font files': 'ملفات الخطوط',
+    "Use this computer's fonts": 'استخدام خطوط هذا الكمبيوتر',
+    'Adding…': 'جارٍ الإضافة…',
+    'Added {names}.': 'تمت إضافة {names}.',
+    'No fonts added yet.': 'لم تُضف أي خطوط بعد.',
+    'Added fonts': 'الخطوط المضافة',
+    Remove: 'إزالة',
+    'Remove {name}': 'إزالة {name}',
+    Regular: 'عادي',
+    'Bold Italic': 'غامق مائل',
+    '“{file}” is larger than 64 MB, so it was not added.':
+        'حجم «{file}» أكبر من 64 ميغابايت، لذلك لم يُضف.',
+    '“{file}” is not a font file the editor can read (.ttf or .otf), or it is damaged.':
+        '«{file}» ليس ملف خط يستطيع المحرر قراءته (‎.ttf أو ‎.otf)، أو أنه تالف.',
+    '“{file}” can be used until this page is closed. This browser does not keep it: its storage is blocked or full.':
+        'يمكن استخدام «{file}» إلى أن تُغلق هذه الصفحة. لا يحتفظ به هذا المتصفح لأن مساحة التخزين فيه محظورة أو ممتلئة.',
+    'A font in this document cannot be used': 'يتعذر استخدام خط في هذا المستند',
+    '{n} fonts in this document cannot be used': {
+        two: 'يتعذر استخدام خطين في هذا المستند',
+        few: 'يتعذر استخدام {n} خطوط في هذا المستند',
+        many: 'يتعذر استخدام {n} خطًا في هذا المستند',
+        other: 'يتعذر استخدام {n} خط في هذا المستند',
+    },
+    '{names}: the font does not allow use inside a document.':
+        '{names}: لا يسمح الخط باستخدامه داخل مستند.',
+    '{names}: the fonts do not allow use inside a document.':
+        '{names}: لا تسمح الخطوط باستخدامها داخل مستند.',
+    '{names}: the font file is damaged or missing.': '{names}: ملف الخط تالف أو مفقود.',
+    '{names}: the font files are damaged or missing.': '{names}: ملفات الخطوط تالفة أو مفقودة.',
+    'Text in it is shown in another font, so lines and pages may break elsewhere. The document itself is not changed.':
+        'يظهر النص المكتوب به بخط آخر، لذلك قد تنكسر الأسطر والصفحات في مواضع أخرى. ولم يتغير المستند نفسه.',
+    'Text in them is shown in another font, so lines and pages may break elsewhere. The document itself is not changed.':
+        'يظهر النص المكتوب بها بخط آخر، لذلك قد تنكسر الأسطر والصفحات في مواضع أخرى. ولم يتغير المستند نفسه.',
+    'If you have the font file, add it with “Add a font…” at the end of the font list.':
+        'إذا كان لديك ملف الخط، فأضفه من «إضافة خط…» في نهاية قائمة الخطوط.',
+    'If you have the font files, add them with “Add a font…” at the end of the font list.':
+        'إذا كانت لديك ملفات الخطوط، فأضفها من «إضافة خط…» في نهاية قائمة الخطوط.',
+    '{n} more': {
+        one: 'خط آخر',
+        two: 'خطان آخران',
+        few: '{n} خطوط أخرى',
+        many: '{n} خطًا آخر',
+        other: '{n} خط آخر',
+    },
+    'This document uses {names}, shown with other fonts': 'يستخدم هذا المستند {names}، ويُعرض بخطوط أخرى',
+    'Lines and pages may break elsewhere. If this computer has the fonts, the editor can use them; the browser asks you once, and the fonts stay on this computer.':
+        'قد تنكسر الأسطر والصفحات في مواضع أخرى. إذا كانت الخطوط على هذا الكمبيوتر، فيمكن للمحرر استخدامها؛ يسألك المتصفح مرة واحدة، وتبقى الخطوط على هذا الكمبيوتر.',
+    'The PDF shows some text in another font': 'يعرض ملف PDF بعض النص بخط آخر',
+    'Nothing is missing, but lines may break elsewhere than on the screen:':
+        'لا ينقص شيء، لكن قد تنكسر الأسطر في مواضع غير التي على الشاشة:',
+    'Choose another font for that text to see the pages as the PDF has them.':
+        'اختر خطًا آخر لذلك النص لترى الصفحات كما هي في ملف PDF.',
+    'Text in {names} is in another font: the font does not allow use in a file, or no PDF can hold it.':
+        'النص المكتوب بالخط {names} يظهر بخط آخر: لا يسمح الخط باستخدامه في ملف، أو لا يمكن لملف PDF أن يحمله.',
+    'Text in {names} is in other fonts: these do not allow use in a file, or no PDF can hold them.':
+        'النص المكتوب بالخطوط {names} يظهر بخطوط أخرى: لا تسمح هذه الخطوط باستخدامها في ملف، أو لا يمكن لملف PDF أن يحملها.',
 
     /* Saving, exporting and printing */
     'Saving “{name}”…': 'جارٍ حفظ «{name}»…',
@@ -1612,6 +1707,52 @@ export const ARABIC: Words = {
         'لا يمكن فرز جدول فيه خلايا مدمجة عبر عدة صفوف',
     'Sort the rows': 'فرز الصفوف',
     'Table Properties…': 'خصائص الجدول…',
+    /* The Paragraph dialog and hyphenation */
+    'Paragraph options…': 'خيارات الفقرة…',
+    'Paragraph options: alignment, indents, spacing, and where a page may end':
+        'خيارات الفقرة: المحاذاة والمسافات البادئة والتباعد ومواضع انتهاء الصفحة',
+    'Line spacing options…': 'خيارات تباعد الأسطر…',
+    General: 'عام',
+    Direction: 'الاتجاه',
+    'Body text': 'نص أساسي',
+    'Level {n}': 'المستوى {n}',
+    Indentation: 'المسافة البادئة',
+    'Before text': 'قبل النص',
+    'After text': 'بعد النص',
+    Special: 'خاص',
+    'First line': 'السطر الأول',
+    Hanging: 'معلقة',
+    By: 'بمقدار',
+    '1.5 lines': 'سطر ونصف',
+    Multiple: 'متعدد',
+    At: 'عند',
+    lines: 'سطر',
+    "Don't add space between paragraphs of the same style":
+        'عدم إضافة مسافة بين الفقرات من النمط نفسه',
+    Pagination: 'التقسيم إلى صفحات',
+    'Keep with next': 'إبقاء الفقرة مع التالية',
+    'Widow/Orphan control': 'منع بقاء سطر وحيد في أول الصفحة أو آخرها',
+    'Keep lines together': 'إبقاء الأسطر معًا',
+    'Page break before': 'فاصل صفحات قبل الفقرة',
+    'Formatting exceptions': 'استثناءات التنسيق',
+    'Suppress line numbers': 'منع أرقام الأسطر',
+    "Don't hyphenate": 'منع تقسيم الكلمات',
+    "Use the style's settings": 'استخدام إعدادات النمط',
+    'Show the settings of the style in all boxes; OK gives the paragraphs these':
+        'إظهار إعدادات النمط في كل المربعات؛ ويعطيها زر موافق للفقرات',
+    'Inches, or a number with cm, mm or pt': 'بوصات، أو رقم بعده سم أو مم أو نقطة',
+    '{what}: type a number from {min} to {max} inches.':
+        '{what}: اكتب رقمًا من {min} إلى {max} بوصة.',
+    '{what}: type a number from {min} to {max} lines.':
+        '{what}: اكتب رقمًا من {min} إلى {max} سطرًا.',
+    Hyphenation: 'الواصلة',
+    'Hyphenation: divide long words at the end of a line':
+        'الواصلة: تقسيم الكلمات الطويلة في آخر السطر',
+    'A word that does not fit goes to the next line whole':
+        'تنتقل الكلمة التي لا يتسع لها السطر كاملة إلى السطر التالي',
+    'Words in American English are divided at the end of a line. Arabic is never divided, and other languages are not yet.':
+        'تُقسم الكلمات بالإنجليزية الأمريكية في آخر السطر. ولا تُقسم العربية أبدًا، ولا اللغات الأخرى حاليًا.',
+
     'Insert row above': 'إدراج صف أعلى',
     Above: 'أعلى',
     'Insert row below': 'إدراج صف أسفل',
@@ -1630,7 +1771,7 @@ export const ARABIC: Words = {
     'Split Cell': 'تقسيم الخلية',
     'Split the merged cell': 'تقسيم الخلية المدمجة',
     'Only a merged cell can be split': 'لا يمكن تقسيم سوى خلية مدمجة',
-    'Points, or a number with cm, mm or in': 'نقاط، أو رقم متبوع بـ cm أو mm أو in',
+    'Points, or a number with cm, mm or in': 'نقاط، أو رقم بعده سم أو مم أو بوصة',
     'Table Properties': 'خصائص الجدول',
     Alignment: 'المحاذاة',
     'Table alignment': 'محاذاة الجدول',
@@ -1856,6 +1997,7 @@ export const ARABIC: Words = {
     'Page Borders: draw a border around the page': 'حدود الصفحة: رسم حد حول الصفحة',
     Sides: 'الجوانب',
     Box: 'إطار',
+    Shadow: 'ظل',
     Weight: 'العرض',
     Colors: 'الألوان',
     'There is no page border here': 'لا يوجد حد للصفحة هنا',
@@ -1912,8 +2054,29 @@ export const ARABIC: Words = {
     Reset: 'إعادة تعيين',
     'Character style: {name}': 'نمط الحرف: {name}',
     'Paragraph style: {name}': 'نمط الفقرة: {name}',
-    'Edit style {name}': 'تحرير النمط {name}',
     'Edit the "{name}" style definition': 'تحرير تعريف النمط «{name}»',
+    Create: 'إنشاء',
+    'More for {name}': 'المزيد للنمط {name}',
+    'Update {name} to match selection': 'تحديث {name} لمطابقة التحديد',
+    'The style takes the look of the selected text, and all text in it follows':
+        'يأخذ النمط شكل النص المحدد، ويتبعه كل نص منسّق به',
+    'Edit style…': 'تعديل النمط…',
+    'Create a style…': 'إنشاء نمط…',
+    'Create a style': 'إنشاء نمط',
+    'A new style with the look of the selected text': 'نمط جديد بشكل النص المحدد',
+    'The new style has the look of the selected text, and the text is put into it.':
+        'يأخذ النمط الجديد شكل النص المحدد، ويُنسَّق النص به.',
+    'Style type': 'نوع النمط',
+    'Paragraph: whole paragraphs': 'فقرة: فقرات كاملة',
+    'Character: the selected text': 'حرف: النص المحدد',
+    'Based on': 'استنادًا إلى',
+    "{name} (the text's style)": '{name} (نمط النص)',
+    'Next paragraph': 'نمط الفقرة التالية',
+    'The same style': 'النمط نفسه',
+    'There is a style with this name already — choose another one.':
+        'يوجد نمط بهذا الاسم بالفعل. اختر اسمًا آخر.',
+    'A style needs a name of 1 to 253 characters without a comma, a semicolon, a backslash or a brace.':
+        'يحتاج النمط إلى اسم من 1 إلى 253 حرفًا بلا فاصلة ولا فاصلة منقوطة ولا شرطة مائلة عكسية ولا قوس معقوف.',
     '{name} (Word built-in)': '{name} (نمط مضمّن في Word)',
     'No character style: the text looks like its paragraph': 'بلا نمط حرف: يظهر النص كفقرته',
     'Character styles': 'أنماط الأحرف',
@@ -2000,6 +2163,9 @@ export const ARABIC: Words = {
     'Don’t save': 'عدم الحفظ',
     Documents: 'المستندات',
     'Word document': 'مستند Word',
+    'Word macro-enabled document': 'مستند Word ممكّن بماكرو',
+    'Word template': 'قالب Word',
+    'Word macro-enabled template': 'قالب Word ممكّن بماكرو',
 
     /* What saving says */
     'The document could not be saved because the editor restarted. Try again.':
@@ -2029,6 +2195,7 @@ export const ARABIC: Words = {
     'Border colour': 'لون الحد',
     Edges: 'الحواف',
     All: 'الكل',
+    Setting: 'الإعداد',
     'Diagonal down': 'قطري لأسفل',
     'Diagonal up': 'قطري لأعلى',
     'Diagonal down border': 'حد قطري لأسفل',
@@ -2198,31 +2365,25 @@ export const ARABIC: Words = {
     'Not available: this table is in a control whose content is locked':
         'غير متوفر: هذا الجدول داخل عنصر تحكم محتواه مقفل',
 
+    /* What a file is */
+
     /* What a save left out */
     'The macros are not in the saved copy.': 'وحدات الماكرو غير موجودة في النسخة المحفوظة.',
+    'A .docx or .dotx file cannot hold macros. The file you opened still has them.':
+        'لا يمكن أن يحتوي ملف ‎.docx أو ‎.dotx على وحدات ماكرو. وهي ما زالت في الملف الذي فتحته.',
     'The digital signature was removed because the document was changed.':
         'أُزيل التوقيع الرقمي لأن المستند تغيّر.',
     'It vouched for the document as it was signed.': 'كان يخص المستند كما كان عند توقيعه.',
-    'What you typed is saved. Word would have put the old text back.':
-        'ما كتبته محفوظ. ولولا ذلك لأعاد Word النص القديم.',
-    'A .docx or .dotx file cannot hold macros. The file you opened still has them.':
-        'لا يمكن لملف ‎.docx أو ‎.dotx أن يحتوي على وحدات ماكرو. وهي باقية في الملف الذي فتحته.',
     '{n} fields you changed are no longer filled in from the document’s properties or data.': {
         one: 'لم يعد حقل واحد غيّرته يُملأ من خصائص المستند أو بياناته.',
         two: 'لم يعد حقلان غيّرتهما يُملآن من خصائص المستند أو بياناته.',
         few: 'لم تعد {n} حقول غيّرتها تُملأ من خصائص المستند أو بياناته.',
         other: 'لم يعد {n} حقلًا غيّرته يُملأ من خصائص المستند أو بياناته.',
     },
+    'What you typed is saved. Word would have put the old text back.':
+        'ما كتبته محفوظ. ولولا ذلك لأعاد Word النص القديم.',
 
     /* What the opened file is */
-    'This document is digitally signed': 'هذا المستند موقّع رقميًا',
-    'Saving a change removes the signature.': 'حفظ أي تغيير يزيل التوقيع.',
-    'This document has macros': 'في هذا المستند وحدات ماكرو',
-    'They stay in the file. They do not run here.': 'تبقى في الملف، ولا تعمل هنا.',
-    'Dismiss notice about the file': 'إخفاء الإشعار عن الملف',
-    'Word macro-enabled document': 'مستند Word ممكّن بوحدات ماكرو',
-    'Word template': 'قالب Word',
-    'Word macro-enabled template': 'قالب Word ممكّن بوحدات ماكرو',
 
     /* Equations */
     Equation: 'معادلة',
@@ -2279,6 +2440,49 @@ export const ARABIC: Words = {
         'يبقى مربع النص في وضعه حاليًا: لا يمكن بعد تدوير نصه',
     'This cannot be turned': 'لا يمكن تدوير هذا',
     'Turn or mirror it': 'تدويره أو عكسه',
+    'Shape styles': 'أنماط الأشكال',
+    'Only one shape or one text box can be painted: a group, a chart and a drawing of several parts keep their colors':
+        'لا يمكن تلوين إلا شكل واحد أو مربع نص واحد: تحتفظ المجموعة والمخطط والرسم المكوّن من عدة أجزاء بألوانها',
+    'Shape Fill': 'تعبئة الشكل',
+    'The color inside it': 'اللون بداخله',
+    'A line has no area to fill': 'ليس للخط مساحة يمكن تعبئتها',
+    'No Fill': 'بلا تعبئة',
+    'More Fill Colors…': 'مزيد من ألوان التعبئة…',
+    'Fill color': 'لون التعبئة',
+    'Shape Outline': 'المخطط التفصيلي للشكل',
+    'The color, the weight and the dashes of its outline': 'لون مخططه التفصيلي وعرضه وشرطاته',
+    'No Outline': 'بلا مخطط تفصيلي',
+    'More Outline Colors…': 'مزيد من ألوان المخطط التفصيلي…',
+    'Outline color': 'لون المخطط التفصيلي',
+    Dashes: 'شرطات',
+    'Round dot': 'نقطة مستديرة',
+    'Square dot': 'نقطة مربعة',
+    'Dash dot': 'شرطة ونقطة',
+    'Long dash': 'شرطة طويلة',
+    'Long dash dot': 'شرطة طويلة ونقطة',
+    'Long dash dot dot': 'شرطة طويلة ونقطتان',
+    'Text Margins': 'هوامش النص',
+    'Text margins': 'هوامش النص',
+    'The space between its edge and its text': 'المسافة بين حافته ونصه',
+    'There is no text in it': 'لا يوجد نص بداخله',
+    'Left text margin (inches)': 'هامش النص الأيسر (بالبوصة)',
+    'Right text margin (inches)': 'هامش النص الأيمن (بالبوصة)',
+    'Top text margin (inches)': 'هامش النص العلوي (بالبوصة)',
+    'Bottom text margin (inches)': 'هامش النص السفلي (بالبوصة)',
+    '{side}: the space beside the text': '{side}: المسافة بجانب النص',
+    'Resize shape to fit text': 'تغيير حجم الشكل لاحتواء النص',
+    'The box grows and shrinks with its text': 'يكبر المربع ويصغر مع نصه',
+    'The lines of this text do not run across the box: its height cannot follow them':
+        'أسطر هذا النص لا تمتد بعرض المربع، فلا يمكن لارتفاعه أن يتبعها',
+    'Insert a shape at the caret': 'إدراج شكل عند المؤشر',
+    'Close the text box first: a shape stands beside it, not in it':
+        'أغلق مربع النص أولًا: يوضع الشكل بجانبه، لا بداخله',
+    'A table inside a table cannot hold a shape yet': 'لا يمكن أن يحتوي جدول داخل جدول على شكل بعد',
+    Line: 'خط',
+    Rectangle: 'مستطيل',
+    'Rounded Rectangle': 'مستطيل مستدير الزوايا',
+    Oval: 'شكل بيضاوي',
+    'Speech Bubble': 'فقاعة كلام',
 
     /* The joined state of December 24: fonts, pictures, renderer, recovery */
     'The font {names} could not be loaded': 'تعذّر تحميل الخط {names}',
@@ -2557,8 +2761,17 @@ export const ENGINE_ARABIC: Words = {
     'Table inserted, {rows} rows by {cols} columns':
         'تم إدراج جدول، عدد الصفوف {rows} وعدد الأعمدة {cols}',
     'Table deleted': 'تم حذف الجدول',
+    'Line inserted': 'تم إدراج خط',
+    'Arrow inserted': 'تم إدراج سهم',
+    'Rectangle inserted': 'تم إدراج مستطيل',
+    'Rounded rectangle inserted': 'تم إدراج مستطيل مستدير الزوايا',
+    'Oval inserted': 'تم إدراج شكل بيضاوي',
+    'Speech bubble inserted': 'تم إدراج فقاعة كلام',
     'Table sorted': 'تم فرز الجدول',
     'Paragraphs sorted': 'تم فرز الفقرات',
+    'Text converted to a table, {rows} rows by {columns} columns':
+        'تم تحويل النص إلى جدول، عدد الصفوف {rows} وعدد الأعمدة {columns}',
+    'Table converted to text': 'تم تحويل الجدول إلى نص',
     'Cells merged': 'تم دمج الخلايا',
     'Cell split': 'تم تقسيم الخلية',
     'Cells aligned': 'تمت محاذاة الخلايا',
@@ -2583,6 +2796,7 @@ export const ENGINE_ARABIC: Words = {
     'Page break inserted': 'تم إدراج فاصل صفحات',
     'Column break inserted': 'تم إدراج فاصل أعمدة',
     'Section break (next page) inserted': 'تم إدراج فاصل مقطعي (الصفحة التالية)',
+    'Section breaks (next page) inserted': 'تم إدراج فاصلين مقطعيين (الصفحة التالية)',
     'Section break (continuous) inserted': 'تم إدراج فاصل مقطعي (مستمر)',
     'Section break (even page) inserted': 'تم إدراج فاصل مقطعي (صفحة زوجية)',
     'Section break (odd page) inserted': 'تم إدراج فاصل مقطعي (صفحة فردية)',
@@ -2594,6 +2808,8 @@ export const ENGINE_ARABIC: Words = {
     'Cleared paragraph style': 'تمت إزالة نمط الفقرة',
     'Applied style {style}': 'تم تطبيق النمط {style}',
     'Style {style} updated': 'تم تحديث النمط {style}',
+    'Style {style} created': 'تم إنشاء النمط {style}',
+    'Style updated to match the selection': 'تم تحديث النمط لمطابقة التحديد',
     'Drop cap added': 'تمت إضافة الحرف الاستهلالي',
     'Drop cap removed': 'تمت إزالة الحرف الاستهلالي',
     'Returned to document body': 'تم الرجوع إلى نص المستند',
@@ -2606,20 +2822,18 @@ export const ENGINE_ARABIC: Words = {
     'Font size changed': 'تم تغيير حجم الخط',
     'Indent increased': 'تمت زيادة المسافة البادئة',
     'Indent decreased': 'تم إنقاص المسافة البادئة',
+    'Paragraph settings changed': 'تم تغيير إعدادات الفقرة',
+    'Automatic hyphenation on': 'تم تشغيل الواصلة التلقائية',
+    'Automatic hyphenation off': 'تم إيقاف الواصلة التلقائية',
     'Single spacing': 'تباعد مفرد',
     '1.5 line spacing': 'تباعد سطر ونصف',
     'Double spacing': 'تباعد مزدوج',
-    'Aligned left': 'تمت المحاذاة إلى اليسار',
-    'Aligned right': 'تمت المحاذاة إلى اليمين',
     'Aligned start': 'تمت المحاذاة إلى البداية',
     'Aligned end': 'تمت المحاذاة إلى النهاية',
     'Aligned center': 'تم التوسيط',
-    Centered: 'تم التوسيط',
-    Justified: 'تم الضبط',
     'Direction set to left to right': 'تم ضبط الاتجاه من اليسار إلى اليمين',
     'Direction set to right to left': 'تم ضبط الاتجاه من اليمين إلى اليسار',
     'Bullet list': 'قائمة نقطية',
-    'Numbered list': 'قائمة رقمية',
     'List cleared': 'تمت إزالة القائمة',
     'List level demoted': 'تم خفض مستوى القائمة',
     'List level promoted': 'تم رفع مستوى القائمة',
@@ -2692,6 +2906,24 @@ export const ENGINE_ARABIC: Words = {
     'The original is shown, without its changes. Choose another markup view to edit.':
         'يظهر الأصل من دون تغييراته. اختر عرضًا آخر للعلامات لتتمكن من التحرير.',
 
+    /* What cannot be sorted or made a table, and back (`text_table_commands.rs`) */
+    'text with a table in it cannot be converted; select the text without the table':
+        'لا يمكن تحويل نص بداخله جدول. حدد النص من دون الجدول',
+    'text with a table in it cannot be sorted; select the text without the table':
+        'لا يمكن فرز نص بداخله جدول. حدد النص من دون الجدول',
+    'text with a section break in it cannot be converted; select the text without the break':
+        'لا يمكن تحويل نص بداخله فاصل مقطعي. حدد النص من دون الفاصل',
+    'text with a section break in it cannot be sorted; select the text without the break':
+        'لا يمكن فرز نص بداخله فاصل مقطعي. حدد النص من دون الفاصل',
+    'a table of contents or another field runs over several of the paragraphs, they cannot be converted':
+        'يمتد جدول محتويات أو حقل آخر على عدة فقرات من النص، ولذلك لا يمكن تحويلها',
+    'a table of contents or another field runs over several of the paragraphs, they cannot be sorted':
+        'يمتد جدول محتويات أو حقل آخر على عدة فقرات من النص، ولذلك لا يمكن فرزها',
+    'tracked paragraphs or rows cannot be converted; accept or reject the changes first':
+        'لا يمكن تحويل فقرات أو صفوف فيها تغييرات متعقبة. اقبل التغييرات أو ارفضها أولًا',
+    'a content control would be torn apart; select all of it, or the text beside it':
+        'سينقسم أحد عناصر التحكم في المحتوى. حدده كله، أو حدد النص المجاور له',
+
     /* Why a file does not open (`open_error.rs`, the `error.rs` of the readers) */
     'the file is not a readable ZIP package ({name})': 'ليس الملف حزمة ZIP قابلة للقراءة ({name})',
     '{name}: the part is missing from the package': 'الجزء {name} غير موجود في الحزمة',
@@ -2715,6 +2947,29 @@ export const ENGINE_ARABIC: Words = {
     'a Word 6.0/95 or older binary document ({name}); only Word 97-2003 .doc files can be opened':
         'هذا مستند من Word 6.0/95 أو إصدار أقدم ({name})، ولا يمكن فتح سوى المستندات من Word 97-2003 والإصدارات الأحدث',
     'the compound-file container is damaged ({name})': 'الملف المركب تالف ({name})',
+    'a package part cannot be unpacked': 'لا يمكن فك ضغط أحد أجزاء الحزمة',
+    "nothing of the document's text can be read": 'لا يمكن قراءة أي جزء من نص المستند',
+
+    /* What a Word 97-2003 file could not give (`format-doc`, `report.rs`) */
+    "tables nested too deeply: the innermost tables' cell text was imported as plain paragraphs":
+        'جداول متداخلة بعمق كبير: استُورد نص خلايا الجداول الداخلية كفقرات عادية',
+    'lists, which are damaged: some paragraphs were imported without their number or bullet':
+        'قوائم تالفة: استُوردت بعض الفقرات بلا رقمها أو علامتها النقطية',
+    'pictures and drawn shapes that are damaged or not in the file':
+        'صور وأشكال مرسومة تالفة أو غير موجودة في الملف',
+    'headers and footers, which are damaged': 'رؤوس وتذييلات صفحات تالفة',
+    'footnotes or endnotes, which are damaged': 'حواشٍ سفلية أو تعليقات ختامية تالفة',
+    'comments, which are damaged: some are missing, or mark no text':
+        'تعليقات تالفة: بعضها مفقود أو لا يشير إلى أي نص',
+    'text boxes whose shape is damaged or missing': 'مربعات نص شكلها تالف أو مفقود',
+    'check boxes and lists of a form, which are damaged': 'خانات اختيار وقوائم تالفة في نموذج',
+    "the password of the document's protection: a saved copy is protected without one":
+        'كلمة مرور حماية المستند: النسخة المحفوظة محمية بلا كلمة مرور',
+    'bookmarks, which are damaged': 'إشارات مرجعية تالفة',
+    'the style sheet or font table, which is damaged: what could not be read was imported as direct formatting only':
+        'ورقة أنماط أو جدول خطوط تالف: استُورد ما تعذّرت قراءته كتنسيق مباشر فقط',
+    "tracked changes of a table's formatting, which show as accepted, or the names of the authors, which are damaged":
+        'تغييرات متعقبة في تنسيق جدول تظهر كأنها مقبولة، أو أسماء مؤلفين تالفة',
 
     /* The names Word gives its own styles (`style_gallery.rs`, `builtin_table_styles.rs`) */
     'No Spacing': 'بلا تباعد',

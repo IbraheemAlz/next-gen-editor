@@ -1,6 +1,6 @@
 /* Issue #861 - the notice about text no font here has names its script. */
 import { describe, expect, it } from 'vitest';
-import { describeMissingText, missingFontNotice } from './missingFontNotice';
+import { describeMissingText, missingFontNotice, refusedFontNotice } from './missingFontNotice';
 
 describe('missingFontNotice (#861)', () => {
     it('names the scripts, once each', () => {
@@ -24,5 +24,24 @@ describe('missingFontNotice (#861)', () => {
             'This document has Chinese text. No font for it is loaded, so it is shown as boxes; ' +
                 'the text itself is kept and saved.',
         );
+    });
+});
+
+describe('refusedFontNotice (#1306)', () => {
+    it('names the fonts by what is wrong with them, and says nothing for none', () => {
+        expect(refusedFontNotice([])).toBeUndefined();
+        const notice = refusedFontNotice([
+            { family: 'House', reason: 'Restricted' },
+            { family: 'Bent', reason: 'Unreadable' },
+            { family: 'Yard', reason: 'Restricted' },
+        ]);
+        expect(notice?.title).toBe('3 fonts in this document cannot be used');
+        expect(notice?.lines).toEqual([
+            '“House” and “Yard”: the fonts do not allow use inside a document.',
+            '“Bent”: the font file is damaged or missing.',
+        ]);
+        const one = refusedFontNotice([{ family: 'House', reason: 'Restricted' }]);
+        expect(one?.title).toBe('A font in this document cannot be used');
+        expect(one?.lines).toEqual(['“House”: the font does not allow use inside a document.']);
     });
 });

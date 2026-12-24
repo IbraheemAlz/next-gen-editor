@@ -67,6 +67,13 @@ paths:
   several paragraphs the first goes into a control in the line, the rest behind it. A control that holds text alone gets
   the text of it in its own look, its lines joined by a line break where it takes several, else by a space; what is no
   text stays out and is told (`PictureSkipReason::TextOnly`).
+- **A content control is copied where a cut would take it away** (`control_copy.rs`, #1088): the selection reaches past
+  it, or its prompt, its box is all that is selected. Of any other the text is copied, and so it is of one around rows
+  or cells. In HTML it is a `<span>` or, around paragraphs, a `<div>` with its markup in `data-nge-control`
+  (`html_control.rs`), written and read through the filter of the objects: its properties by a list of names, never what
+  is in it. What it names in other parts (its data, the entry of its prompt) stays only where the target has the very
+  same parts; the prompt goes along as text. The id stays when it is free (a move), else the copy gets one of its own,
+  always the same one. In review mode the text is pasted: a control cannot be recorded as inserted yet (#1088).
 - **An object without HTML of its own** (shape, group, text box, chart, check box, form list) is a small `.docx`
   package in `data-nge-object`, beside the text other programs show. `format_docx::ObjectCopier` / `ObjectPaster`
   write and read it; `clipboard/filter.rs` says what markup may come in. Pasted markup names PART names, never

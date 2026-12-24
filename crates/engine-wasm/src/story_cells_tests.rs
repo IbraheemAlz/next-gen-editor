@@ -114,6 +114,7 @@ fn commands() -> Vec<Command> {
         size_eighth_pt: 8,
         color: None,
         space_pt: None,
+        shadow: None,
     };
     vec![
         Command::SetParagraphAlign {

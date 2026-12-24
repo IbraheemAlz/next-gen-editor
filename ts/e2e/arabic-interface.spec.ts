@@ -257,6 +257,21 @@ test('what opens from the page, and what the editor answers, is Arabic too', asy
     const text = input(page);
     await page.keyboard.insertText('كلمة أولى وكلمة ثانية');
 
+    /* It asks for selected text. */
+    await page.keyboard.press('ControlOrMeta+a');
+    await told(page);
+    await tab(page, ar('Insert')).click();
+    await button(page, ar('Insert table')).click();
+    await page.getByRole('menuitem', { name: ar('Convert Text to Table...') }).click();
+    const convert = page.getByRole('dialog', { name: ar('Convert Text to Table') });
+    await convert.getByRole('combobox', { name: ar('Separate text at') }).selectOption('OTHER');
+    await walk.look('text to table');
+    await convert.getByRole('button', { name: ar('OK') }).click();
+    await expect(convert.getByRole('alert')).not.toBeEmpty();
+    await walk.look('no character to separate the text with');
+    await convert.getByRole('button', { name: ar('Cancel') }).click();
+    await expect(convert).toHaveCount(0);
+
     await page.keyboard.press('ControlOrMeta+h');
     const pane = page.locator('.nge-navigation');
     await pane.getByRole('textbox', { name: ar('Search in document') }).fill('كلمة');

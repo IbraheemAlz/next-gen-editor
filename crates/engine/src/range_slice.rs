@@ -26,17 +26,18 @@
 //! - A field over several paragraphs (a table of contents) is one when all
 //!   of it is covered, else its text (issue #1002).
 //! - A bookmark goes along when all it marks is covered (issue #1035).
+//! - A content control goes along where a cut would take it away, else its
+//!   text does (issue #1088, [`control_copy`]).
 //!
-//! The fragment is new content wherever it lands: no section break, block
-//! envelope, source markup or structural revision travels
-//! ([`strip_section_marker`]).
+//! The fragment is new content wherever it lands: no section break, structural
+//! revision or other source markup travels ([`strip_section_marker`]).
 
 use crate::bookmarks::Covered;
 use crate::html_note::CopiedNote;
 use crate::{
     Block, BlockPath, CellWidth, DocumentTree, HiddenText, InlineKind, InlineObject, LogicalPos,
     Paragraph, PathStep, RangeTarget, SpanStyle, Table, TableCell, TableRow, VMergeRole,
-    VisibleText, for_each_image_mut, row_extents, strip_section_marker, whole_fields,
+    VisibleText, control_copy, for_each_image_mut, row_extents, strip_section_marker, whole_fields,
 };
 use std::collections::HashMap;
 
@@ -61,23 +62,28 @@ fn push_clipped(
     out: &mut Vec<Block>,
 ) {
     let hidden = &takes.hidden;
-    let clip = hidden.clip(doc, target, p).unwrap_or_else(|| {
-        let len = p.text.len() as u32;
-        let mut clip = if hidden.is_shown() {
-            saying_what_is_hidden(doc, hidden.shown(false), p, target)
-        } else {
-            p.clone()
-        };
-        if target.hi < len {
-            clip = clip.split_at(target.hi).0;
+    let len = p.text.len() as u32;
+    let mut clip = match hidden.clip(doc, target, p) {
+        Some(None) => return,
+        Some(Some(clip)) => strip_section_marker(clip),
+        None => {
+            let mut clip = if hidden.is_shown() {
+                saying_what_is_hidden(doc, hidden.shown(false), p, target)
+            } else {
+                p.clone()
+            };
+            if target.hi < len {
+                clip = clip.split_at(target.hi).0;
+            }
+            if target.lo > 0 {
+                clip = clip.split_at(target.lo).1;
+            }
+            let mut clip = strip_section_marker(clip);
+            clip.source_markup = control_copy::of_the_line(p, (target.lo, target.hi.min(len)));
+            clip
         }
-        if target.lo > 0 {
-            clip = clip.split_at(target.lo).1;
-        }
-        Some(clip)
-    });
-    let Some(clip) = clip else { return };
-    let mut clip = strip_section_marker(clip);
+    };
+    clip.body_xml = control_copy::ends_at(&p.body_xml, (target.lo == 0, target.hi >= len));
     if takes.marks.any_in(&target.path) {
         let ranges = match hidden.is_shown() {
             true => Vec::new(),
@@ -248,7 +254,7 @@ fn push_table(t: &Table, cut: &TableCutout<'_>, rows: Vec<TableRow>, out: &mut V
         rows: rows.into(),
         dirty: true,
         source_xml: None,
-        body_xml: None,
+        body_xml: control_copy::ends_at(&t.body_xml, (cut.r0 == 0, cut.r1 + 1 >= t.rows.len())),
         source_markup: None,
     };
     if columns_cut || cut.r0 > 0 || cut.r1 + 1 < t.rows.len() {
@@ -289,7 +295,9 @@ impl DocumentTree {
     /// [`Self::range_targets`] or [`Self::cell_rect_targets`] resolved, in
     /// document order) as standalone blocks. Rules: the module docs.
     pub fn slice_targets(&self, targets: &[RangeTarget]) -> Vec<Block> {
-        self.slice(targets, self.hidden_text())
+        let mut out = self.slice(targets, self.hidden_text());
+        control_copy::drop_controls_around_all(&mut out);
+        out
     }
 
     /// Issue #914 — [`Self::slice_targets`] with the hidden text among it,
@@ -300,7 +308,8 @@ impl DocumentTree {
         targets: &[RangeTarget],
         slice: &[Block],
     ) -> Option<Vec<Block>> {
-        let whole = self.slice(targets, self.hidden_text().shown(true));
+        let mut whole = self.slice(targets, self.hidden_text().shown(true));
+        control_copy::drop_controls_around_all(&mut whole);
         (amount(&whole) != amount(slice)).then_some(whole)
     }
 
@@ -408,6 +417,7 @@ impl DocumentTree {
                 None => {}
             }
         }
+        control_copy::drop_cut_controls(out);
     }
 
     /// Push `cell` with `blocks` as its content — an empty paragraph when
@@ -450,6 +460,10 @@ impl DocumentTree {
     ) -> DocumentTree {
         if matches!(blocks.last(), Some(Block::Table(_))) {
             blocks.push(Block::Paragraph(self.new_paragraph()));
+        }
+        control_copy::name_no_parts(&mut blocks);
+        for note in &mut notes {
+            control_copy::name_no_parts(&mut note.body);
         }
         let mut media = HashMap::new();
         let mut bring = |kind: &mut InlineKind| {

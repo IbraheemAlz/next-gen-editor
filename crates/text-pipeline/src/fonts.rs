@@ -1,12 +1,17 @@
 //! Font loading + glyph metrics + glyph rasterization via `swash`.
 
 use crate::coverage::needs_glyph;
+use crate::named_face::{Letters, serves_its_name};
+use crate::owned_face::OwnedFace;
 use crate::script::{Script, script_of};
 use crate::substitution::{
-    ScriptClass, Substitution, family_key, published_line_metrics, substitution_for,
+    ScriptClass, Substitution, family_key, published_family, published_line_metrics,
+    substitution_for,
 };
+use rustybuzz::ttf_parser::Tag;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use swash::FontRef;
 use swash::scale::{Render, ScaleContext, Source};
 use swash::zeno::Format;
@@ -227,13 +232,14 @@ pub struct RasterizedGlyph {
 /// (Backlog #13). `swash::FontRef` stays rebuilt per access (genuinely cheap).
 pub struct LoadedFont {
     id: String,
-    /// Font bytes, leaked to `'static` so the cached `rustybuzz::Face` may
-    /// borrow them. A loaded font lives for the engine's lifetime regardless,
-    /// so this leak is bounded and intentional.
-    data: &'static [u8],
-    /// The parsed + table-indexed rustybuzz face — built once, reused for
-    /// every shaping call.
-    rb_face: rustybuzz::Face<'static>,
+    /// See [`Self::serial`].
+    serial: u64,
+    /// The font file and the parsed + table-indexed rustybuzz face — built
+    /// once, reused for every shaping call; both go with this font (#376).
+    file: OwnedFace,
+    /// Issue #1306 — the scripts a face that serves only its name has
+    /// letters of ([`serves_its_name`]); `None` for the editor's own faces.
+    letters: Option<Letters>,
     units_per_em: u16,
     /// Issue #329 — the face's own family names from its `name` table
     /// (name ID 16, the typographic family, then name ID 1), deduplicated.
@@ -270,37 +276,36 @@ impl std::fmt::Debug for LoadedFont {
 
 impl LoadedFont {
     pub fn parse(id: String, data: Vec<u8>) -> Result<Self, FontError> {
-        /* Validate BEFORE leaking: a rejected font (garbage bytes from a
-        hostile `LoadFont`, or the fuzzer) must not strand its buffer —
-        LeakSanitizer flags it and a long session would accumulate them.
-        The probe borrows `data` and is dropped before the leak. */
-        if FontRef::from_index(&data, 0).is_none()
-            || rustybuzz::Face::from_slice(&data, 0).is_none()
-        {
+        static LOADED: AtomicU64 = AtomicU64::new(0);
+        if FontRef::from_index(&data, 0).is_none() {
             return Err(FontError::Parse);
         }
-        /* Leak the bytes to `'static`: the cached `rustybuzz::Face` borrows
-        them, and a loaded font is never freed during a session anyway. */
-        let data: &'static [u8] = Vec::leak(data);
-        let face = FontRef::from_index(data, 0).ok_or(FontError::Parse)?;
+        let file = OwnedFace::parse(data).ok_or(FontError::Parse)?;
+        let face = FontRef::from_index(file.bytes(), 0).ok_or(FontError::Parse)?;
         let upem = face.metrics(&[]).units_per_em;
-        let rb_face = rustybuzz::Face::from_slice(data, 0).ok_or(FontError::Parse)?;
-        let family_names = name_table_families(&rb_face);
-        let family_name = listed_family(&rb_face).or_else(|| family_names.first().cloned());
-        let line_metrics = word_line_metrics(&rb_face);
+        let rb_face = file.face();
+        let has = |tag: &[u8; 4]| {
+            let table = rb_face.raw_face().table(Tag::from_bytes(tag));
+            table.is_some()
+        };
+        let color = has(b"CBDT") || has(b"sbix");
+        /* A file cut short names tables it does not hold: no letter of such a
+        font is drawn. */
+        let outlines = has(b"glyf") || has(b"CFF ") || has(b"CFF2");
+        if !has(b"cmap") || !(outlines || color) {
+            return Err(FontError::Parse);
+        }
+        let family_names = name_table_families(rb_face);
+        let family_name = listed_family(rb_face).or_else(|| family_names.first().cloned());
+        let line_metrics = word_line_metrics(rb_face);
         let attributes = face.attributes();
-        let color = [b"CBDT", b"sbix"].into_iter().any(|tag| {
-            rb_face
-                .raw_face()
-                .table(rustybuzz::ttf_parser::Tag::from_bytes(tag))
-                .is_some()
-        });
         let math = rb_face.tables().math;
         let math = math.is_some_and(|table| table.constants.is_some());
-        Ok(Self {
+        let named_only = serves_its_name(&id);
+        let mut font = Self {
             id,
-            data,
-            rb_face,
+            serial: LOADED.fetch_add(1, Ordering::Relaxed),
+            letters: None,
             units_per_em: upem,
             family_names,
             family_name,
@@ -309,7 +314,36 @@ impl LoadedFont {
             italic: !matches!(attributes.style(), swash::Style::Normal),
             color,
             math,
-        })
+            file,
+        };
+        font.letters = named_only.then(|| Letters::of(&font));
+        Ok(font)
+    }
+
+    /// Issue #1306 — the face as the one a document's font table lists: it
+    /// answers to `names` and no longer to what its own `name` table says (a
+    /// part of a font may carry any name, or none), and its weight and slant
+    /// are those of its place in the table. But for a variable font: it is drawn
+    /// in the style it opens with whatever place it stands in, so it is not bold
+    /// in the place of the bold one, and bold text is thickened.
+    pub fn listed_as(mut self, names: Vec<String>, bold: bool, italic: bool) -> Self {
+        self.family_name = names.first().cloned();
+        self.family_names = names;
+        let tables = self.face_rustybuzz().raw_face();
+        if tables.table(Tag::from_bytes(b"fvar")).is_some() {
+            return self;
+        }
+        if bold != self.is_bold() {
+            self.weight = if bold { 700 } else { 400 };
+        }
+        self.italic = italic;
+        self
+    }
+
+    /// Which parse of a font this is: no two of a session share it, also not
+    /// two under one id. For whoever keeps something made from the font.
+    pub fn serial(&self) -> u64 {
+        self.serial
     }
 
     /// Issue #861 — a colour-bitmap face (Noto Color Emoji): its glyphs are
@@ -393,36 +427,35 @@ impl LoadedFont {
 
     /// The raw font-file bytes — used to embed the full face in a PDF.
     pub fn data(&self) -> &[u8] {
-        self.data
+        self.file.bytes()
     }
 
-    /// The font bytes as a `'static` slice. The bytes are leaked at parse
-    /// (see [`Self::parse`]), so this hands out their real `'static` lifetime —
-    /// the Vello path needs it to build a zero-copy `peniko::Blob`.
-    pub fn data_static(&self) -> &'static [u8] {
-        self.data
+    /// The same bytes to share with one that outlives this borrow (Vello's
+    /// `peniko::Blob`): nothing is copied, and they go with their last holder.
+    pub fn shared_data(&self) -> Arc<Vec<u8>> {
+        self.file.bytes().clone()
     }
 
     fn face(&self) -> FontRef<'_> {
-        FontRef::from_index(self.data, 0).expect("validated in parse")
+        FontRef::from_index(self.data(), 0).expect("validated in parse")
     }
 
     /// The cached rustybuzz face — parsed and table-indexed once at load.
-    pub fn face_rustybuzz(&self) -> &rustybuzz::Face<'static> {
-        &self.rb_face
+    pub fn face_rustybuzz(&self) -> &rustybuzz::Face<'_> {
+        self.file.face()
     }
 
     /// Per-glyph horizontal advance widths in 1000-em units — the PDF font
     /// `/W` array convention. PDF/A-1b §6.3.5 requires the values to match
     /// the embedded font program's `hmtx` advances.
     pub fn widths_em1000(&self) -> Vec<f32> {
-        let upem = self.rb_face.units_per_em() as f32;
-        let n = self.rb_face.number_of_glyphs();
+        let face = self.file.face();
+        let upem = face.units_per_em() as f32;
+        let n = face.number_of_glyphs();
         let scale = if upem > 0.0 { 1000.0 / upem } else { 1.0 };
         (0..n)
             .map(|gid| {
-                let adv = self
-                    .rb_face
+                let adv = face
                     .glyph_hor_advance(rustybuzz::ttf_parser::GlyphId(gid))
                     .unwrap_or(0) as f32;
                 (adv * scale).round()
@@ -661,7 +694,8 @@ pub struct Resolved<'a> {
     pub face: &'a LoadedFont,
     pub synthesis: Synthesis,
     pub matched: Option<FamilyMatch>,
-    /// See [`FamilyResolution::metrics_id`].
+    /// See [`FamilyResolution::metrics_id`]. A family without any stand-in
+    /// has one too when its measures are known ([`published_family`]).
     pub metrics_id: Option<&'a str>,
 }
 
@@ -675,7 +709,7 @@ pub struct Synthesis {
 
 impl Synthesis {
     /// The requested weight / slant `face` does not have.
-    fn lacking(face: &LoadedFont, bold: bool, italic: bool) -> Self {
+    pub(crate) fn lacking(face: &LoadedFont, bold: bool, italic: bool) -> Self {
         if face.is_color() {
             return Self::default();
         }
@@ -746,10 +780,12 @@ impl FontStack {
                 }
             }
         }
-        /* Deterministic priority within each script. */
-        for ids in by_script.values_mut() {
-            ids.sort();
-        }
+        /* Deterministic priority within each script: the editor's own faces
+        by id, then those that serve only their name (issue #1306). */
+        let in_order = |ids: &mut Vec<FontId>| {
+            ids.sort_by(|a, b| (serves_its_name(a), a).cmp(&(serves_its_name(b), b)));
+        };
+        by_script.values_mut().for_each(in_order);
         /* Fallback chain: the primary first, then the rest in id order. */
         let mut fallback_chain: Vec<FontId> = Vec::new();
         if faces.contains_key(primary) {
@@ -759,7 +795,7 @@ impl FontStack {
             .into_iter()
             .filter(|k| k != primary)
             .collect();
-        others.sort();
+        in_order(&mut others);
         fallback_chain.extend(others);
         for id in &math {
             if !fallback_chain.contains(id) {
@@ -780,9 +816,7 @@ impl FontStack {
                 }
             }
         }
-        for ids in by_family.values_mut() {
-            ids.sort();
-        }
+        by_family.values_mut().for_each(in_order);
         /* Issue #707 — the family index. */
         let mut families: HashMap<FontId, Vec<FontId>> = HashMap::new();
         for (id, face) in &faces {
@@ -802,7 +836,7 @@ impl FontStack {
                 .cloned()
                 .chain(std::iter::once(id.clone()))
                 .collect();
-            members.sort();
+            in_order(&mut members);
             members.dedup();
             families.insert(id.clone(), members);
         }
@@ -853,7 +887,7 @@ impl FontStack {
         for id in &self.fallback_chain {
             id.hash(&mut h);
             if let Some(face) = self.faces.get(id) {
-                (face.data().as_ptr() as usize, face.data().len()).hash(&mut h);
+                face.serial().hash(&mut h);
             }
         }
         for script in [
@@ -997,7 +1031,7 @@ impl FontStack {
     /// [`closest_style`] breaks ties in. The substitution row's own family
     /// order is untouched: it is the document's mapping, the priority only
     /// orders faces that answer to the same name.
-    fn pick_family(
+    pub(crate) fn pick_family(
         &self,
         key: &str,
         script: Script,
@@ -1211,7 +1245,9 @@ impl FontStack {
                 Some(r) => (r.id, r.face, Some(r.matched), r.metrics_id),
                 None => {
                     let (id, face) = self.default_face(script, bold, italic)?;
-                    (id, face, None, None)
+                    let class = ScriptClass::of(script);
+                    let lines_of = family.and_then(|fam| published_family(fam, class));
+                    (id, face, None, lines_of)
                 }
             };
         Some(Resolved {
@@ -1287,6 +1323,9 @@ impl FontStack {
 /// Arabic, `A` for Latin. The script-neutral `Common` and the unspecialised
 /// `Other` have no such letter: every face will do.
 fn has_letters_of(face: &LoadedFont, script: Script) -> bool {
+    if let Some(letters) = face.letters {
+        return letters.has(script);
+    }
     match script {
         Script::Arabic => face.covers('\u{0628}'),
         Script::Latin => face.covers('A'),

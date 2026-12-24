@@ -71,6 +71,13 @@ test('each view shows its text, and the document stays as it is', async ({ page 
 
     await showMarkup(page, 'Simple Markup');
     await expect(paragraphs(page)).toHaveText(['The brown fox dog', 'second third']);
+    /* It reads like No Markup, and has the bars all the same (#1126). */
+    const bars = page.locator('.nge-change-bar');
+    await expect(bars).toHaveCount(1);
+    await showMarkup(page, 'No Markup');
+    await expect(bars).toHaveCount(0);
+    await showMarkup(page, 'Simple Markup');
+    await expect(bars).toHaveCount(1);
 
     /* The changes are all there, in the pane and in the file. */
     await expect(reviewRows(page)).toHaveCount(3);

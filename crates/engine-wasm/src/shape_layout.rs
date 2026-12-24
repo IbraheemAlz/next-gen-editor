@@ -115,7 +115,6 @@ impl ShapeContext<'_> {
             self.scale,
             sctx,
             &mut LayoutCache::new(),
-            None,
             &layout::WrapPlan::new(),
         );
         live.address_stored(&mut blocks, &mut []);

@@ -242,9 +242,10 @@ fn a_heading_keeps_what_the_contents_lead_to() {
     };
     assert_eq!(p(&e, 2).text, "Alpha");
     assert_eq!(p(&e, 2).bookmarks[0].name, "_Toc7");
+    /* A line behind the empty one the first paste left. */
     paste_behind(&mut e, &html);
-    assert_eq!(p(&e, 3).text, "Alpha");
-    assert!(p(&e, 3).bookmarks.is_empty());
+    assert_eq!(p(&e, 4).text, "Alpha");
+    assert!(p(&e, 4).bookmarks.is_empty());
 }
 
 #[test]

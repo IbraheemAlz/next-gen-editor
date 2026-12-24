@@ -388,42 +388,99 @@ pub fn read_docx_with_password(
     widow_control_default: bool,
     limits: &PackageLimits,
 ) -> Result<DocxArchive, DocxError> {
-    let decrypted;
-    let bytes = match (crate::opc::cfb::sniff_compound_file(bytes), password) {
-        (Some(crate::opc::cfb::CompoundFileKind::EncryptedPackage), Some(pw)) => {
-            decrypted = crate::opc::offcrypto::decrypt_package(bytes, pw, limits.max_total_bytes)?;
-            decrypted.as_slice()
+    /* Issue #348 — every entry through the bounded reader (never an
+    allocation from the declared size). */
+    let entries = read_package_entries(&plain_package(bytes, password, limits)?, limits)?;
+    read_entries(entries, default_page_size, widow_control_default, limits)
+}
+
+/// Issue #496 — [`read_docx_with_password`] for a file it refuses: what can be
+/// read of a package that broke off or has broken parts (`opc::salvage`). What
+/// is lost stands in `DocxArchive::warnings` ([`DocxWarning::Damaged`]). The
+/// result saves as a sound file; it is a new document, never the old one's next
+/// version. Refused only when nothing of the text is left.
+pub fn read_docx_repaired(
+    bytes: &[u8],
+    password: Option<&str>,
+    default_page_size: engine::DefaultPageSize,
+    widow_control_default: bool,
+    limits: &PackageLimits,
+) -> Result<DocxArchive, DocxError> {
+    let package =
+        crate::opc::salvage::Salvaged::of(&plain_package(bytes, password, limits)?, limits)?;
+    let nothing = "nothing of the document's text can be read";
+    let mut refusal = DocxError::MalformedXml(nothing.to_string());
+    for (entries, mut damaged) in package.readings() {
+        match read_entries(entries, default_page_size, widow_control_default, limits) {
+            Ok(mut archive) if !says_nothing(&archive.document) => {
+                damaged.append(&mut archive.warnings);
+                archive.warnings = damaged;
+                return Ok(archive);
+            }
+            Ok(_) => {}
+            Err(e @ DocxError::PackageTooLarge { .. }) => return Err(e),
+            Err(e) => refusal = e,
         }
-        _ => bytes,
-    };
+    }
+    Err(refusal)
+}
+
+/// `true` for a document of empty paragraphs.
+fn says_nothing(document: &DocumentTree) -> bool {
+    let empty = |b: &engine::Block| matches!(b, engine::Block::Paragraph(p) if p.text.is_empty());
+    document.blocks.iter().all(empty)
+}
+
+/// The ZIP package in `bytes`, decrypted when it is encrypted. An OLE compound
+/// file is never one (issue #345): an encrypted package without a password and
+/// a legacy binary document get their own typed refusals instead of "invalid
+/// Zip archive".
+fn plain_package<'b>(
+    bytes: &'b [u8],
+    password: Option<&str>,
+    limits: &PackageLimits,
+) -> Result<std::borrow::Cow<'b, [u8]>, DocxError> {
+    use crate::opc::cfb::{CompoundFileKind, sniff_compound_file};
+    match (sniff_compound_file(bytes), password) {
+        (Some(CompoundFileKind::EncryptedPackage), Some(pw)) => {
+            let plain = crate::opc::offcrypto::decrypt_package(bytes, pw, limits.max_total_bytes)?;
+            match sniff_compound_file(&plain) {
+                None => Ok(plain.into()),
+                Some(CompoundFileKind::EncryptedPackage) => Err(DocxError::Encrypted),
+                Some(CompoundFileKind::Other) => Err(DocxError::CompoundFile),
+            }
+        }
+        (Some(CompoundFileKind::EncryptedPackage), None) => Err(DocxError::Encrypted),
+        (Some(CompoundFileKind::Other), _) => Err(DocxError::CompoundFile),
+        (None, _) => Ok(bytes.into()),
+    }
+}
+
+/// The document in the parts of a package. Every part's non-fatal diagnostics
+/// land on `DocxArchive::warnings`.
+fn read_entries(
+    entries: Vec<(String, Vec<u8>)>,
+    default_page_size: engine::DefaultPageSize,
+    widow_control_default: bool,
+    limits: &PackageLimits,
+) -> Result<DocxArchive, DocxError> {
     let mut part_warnings = Vec::new();
     let mut archive = crate::error::collect_read_warnings(&mut part_warnings, |_| {
-        read_docx_scoped(bytes, default_page_size, widow_control_default, limits)
+        read_entries_scoped(entries, default_page_size, widow_control_default, limits)
     })?;
     archive.warnings.extend(part_warnings);
     Ok(archive)
 }
 
-/// [`read_docx_with_limits`]'s body, run inside the warnings scope.
-fn read_docx_scoped(
-    bytes: &[u8],
+/// [`read_entries`]'s body, run inside the warnings scope.
+fn read_entries_scoped(
+    mut all_entries: Vec<(String, Vec<u8>)>,
     default_page_size: engine::DefaultPageSize,
     widow_control_default: bool,
     limits: &PackageLimits,
 ) -> Result<DocxArchive, DocxError> {
-    /* Issue #345 — an OLE compound file is never a ZIP: an encrypted
-    package (or a legacy binary document) gets its own typed refusal
-    instead of "invalid Zip archive". */
-    if let Some(kind) = crate::opc::cfb::sniff_compound_file(bytes) {
-        return Err(match kind {
-            crate::opc::cfb::CompoundFileKind::EncryptedPackage => DocxError::Encrypted,
-            crate::opc::cfb::CompoundFileKind::Other => DocxError::CompoundFile,
-        });
-    }
-    /* Issue #348 — every entry through the bounded reader (never an
-    allocation from the declared size), then the XML shape bounds of every
-    part the reader walks, before any typed walk. */
-    let mut all_entries = read_package_entries(bytes, limits)?;
+    /* Issue #348 — the XML shape bounds of every part the reader walks,
+    before any typed walk. */
     for (name, buf) in &all_entries {
         if is_walked_xml_part(name) {
             check_xml_part(name, buf, limits)?;
@@ -523,6 +580,13 @@ fn read_docx_scoped(
         }
         e => e,
     })?;
+    for warning in &mut warnings {
+        if let DocxWarning::MalformedPart { part, .. } = warning
+            && part.is_empty()
+        {
+            part.clone_from(&part_names.main);
+        }
+    }
     document.settings.default_page_size = default_page_size;
     document.settings.widow_control_default = widow_control_default;
 
@@ -570,51 +634,47 @@ fn read_docx_scoped(
         .unwrap_or_default();
     let mut headers: HashMap<String, Vec<engine::Block>> = HashMap::new();
     let mut footers: HashMap<String, Vec<engine::Block>> = HashMap::new();
-    let fetch_part = |rid: &str| -> Option<&[u8]> {
-        let target = rels.get(rid)?;
-        let entry = resolve_in_package(&other_entries, &part_names.main, target);
-        other_entries
-            .iter()
-            .find(|(n, _)| n == &entry)
-            .map(|(_, b)| b.as_slice())
-    };
     /* Phase 2 audit — sections now carry a per-role
     `HeaderFooterRefs` instead of a single `Option<String>`; resolve
     every populated slot so the `default` / `first` / `even` parts
-    all land in the headers/footers maps. The map is keyed by `r:id`
-    so a single header part shared across roles only parses once.
+    all land in the headers/footers maps, keyed by `r:id`. A part is
+    parsed once, also when many ids name it.
     Phase 3 (#40) — sections are derived from the paragraph markers +
     `body_section` on demand. */
     let sections = document.effective_sections();
-    for section in &sections {
-        for rid in [
-            section.header_refs.default.as_deref(),
-            section.header_refs.first.as_deref(),
-            section.header_refs.even.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if !headers.contains_key(rid)
-                && let Some(bytes) = fetch_part(rid)
-                && let Ok(part) = parse_header_xml(bytes, &resolver)
-            {
-                headers.insert(rid.to_string(), part.blocks);
-            }
+    let mut parsed: HashMap<String, Option<Vec<engine::Block>>> = HashMap::new();
+    /* In the model each id has the blocks for itself: what the ids beside the
+    first may cost. */
+    let mut again = crate::parts::shape::MAX_READ_AGAIN;
+    let mut band = |rid: &str, is_header: bool| -> Option<Vec<engine::Block>> {
+        let entry = resolve_in_package(&other_entries, &part_names.main, rels.get(rid)?);
+        let (_, bytes) = other_entries.iter().find(|(n, _)| *n == entry)?;
+        if let Some(known) = parsed.get(&entry) {
+            again = again.checked_sub(bytes.len())?;
+            return known.clone();
         }
-        for rid in [
-            section.footer_refs.default.as_deref(),
-            section.footer_refs.first.as_deref(),
-            section.footer_refs.even.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if !footers.contains_key(rid)
-                && let Some(bytes) = fetch_part(rid)
-                && let Ok(part) = parse_footer_xml(bytes, &resolver)
+        let blocks = if is_header {
+            parse_header_xml(bytes, &resolver).map(|part| part.blocks)
+        } else {
+            parse_footer_xml(bytes, &resolver).map(|part| part.blocks)
+        };
+        parsed.insert(entry, blocks.as_ref().ok().cloned());
+        blocks.ok()
+    };
+    for section in &sections {
+        for (refs, bands, is_header) in [
+            (&section.header_refs, &mut headers, true),
+            (&section.footer_refs, &mut footers, false),
+        ] {
+            for rid in [&refs.default, &refs.first, &refs.even]
+                .into_iter()
+                .flatten()
             {
-                footers.insert(rid.to_string(), part.blocks);
+                if !bands.contains_key(rid)
+                    && let Some(blocks) = band(rid, is_header)
+                {
+                    bands.insert(rid.clone(), blocks);
+                }
             }
         }
     }
@@ -1121,7 +1181,7 @@ fn normalise_part(
 /// The MIME type of a `word/media/*` entry: what its ending says, and where
 /// that says nothing (`image1.tmp`, `photo.jfif`, no ending at all: issue
 /// #1242) what its bytes say. `application/octet-stream` when neither does.
-fn image_mime(entry: &str, data: &[u8]) -> &'static str {
+pub(crate) fn image_mime(entry: &str, data: &[u8]) -> &'static str {
     let lower = entry.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match lower.as_str() {
         "png" => "image/png",

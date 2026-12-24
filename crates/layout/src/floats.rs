@@ -281,7 +281,7 @@ fn collect_table_floats(
 /// page-relative px (content area for body blocks, band top for header /
 /// footer paragraphs, cell content box for cell paragraphs).
 #[allow(clippy::too_many_arguments)]
-fn collect_paragraph_floats(
+pub(crate) fn collect_paragraph_floats(
     page: &PageBox,
     para: &ParagraphBox,
     base_x: f32,
@@ -545,6 +545,7 @@ mod tests {
             origin: Point { x: 0.0, y: 0.0 },
             baseline: 12.0,
             height: 16.0,
+            spare: 0.0,
             width: 20.0,
             runs: vec![VisualRun {
                 glyphs: vec![

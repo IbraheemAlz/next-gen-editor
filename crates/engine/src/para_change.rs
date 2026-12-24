@@ -255,8 +255,9 @@ impl Paragraph {
         self.settle_mark_change(was, Some(stamp), look);
     }
 
-    /// The mark's half of [`Self::settle_run_changes`].
-    fn settle_mark_change(
+    /// The mark's half of [`Self::settle_run_changes`]: after an edit gave the
+    /// mark of `was` another formatting.
+    pub(crate) fn settle_mark_change(
         &mut self,
         was: &Paragraph,
         stamp: Option<ReviewStamp<'_>>,
@@ -354,6 +355,27 @@ impl DocumentTree {
         targets: &[RangeTarget],
         review: Option<ReviewStamp<'_>>,
     ) -> Self {
+        self.settle_changes_of(before, targets, review, false)
+    }
+
+    /// Issue #1298 — [`Self::settle_format_changes`] for a command that moved
+    /// formatting into a style ([`crate::tracked_format::Look::as_written`]).
+    pub(crate) fn settle_moved_formatting(
+        &self,
+        before: &DocumentTree,
+        targets: &[RangeTarget],
+        review: Option<ReviewStamp<'_>>,
+    ) -> Self {
+        self.settle_changes_of(before, targets, review, true)
+    }
+
+    fn settle_changes_of(
+        &self,
+        before: &DocumentTree,
+        targets: &[RangeTarget],
+        review: Option<ReviewStamp<'_>>,
+        as_written: bool,
+    ) -> Self {
         /* Only the paragraphs with something to settle are visited, as in
         [`Self::settle_paragraph_changes`]. */
         let work: Vec<(&RangeTarget, &Paragraph)> = targets
@@ -374,15 +396,15 @@ impl DocumentTree {
             return self.clone();
         }
         let paths: Vec<BlockPath> = work.iter().map(|(t, _)| t.path.clone()).collect();
-        let cascade = self.style_cascade();
+        let mut looks = crate::tracked_format::Looks::of(self);
         let mut blocks = self.blocks.clone();
         let changed = crate::mutate_changed_paragraphs_in_top(&mut blocks, &paths, |k, para| {
             let (target, was) = work[k];
-            let look = crate::tracked_format::Look::new(
-                &cascade,
-                &self.style_run_defaults,
-                para.style_id.as_deref(),
-            );
+            let look = if as_written {
+                crate::tracked_format::Look::as_written()
+            } else {
+                looks.at(&target.path, para.style_id.as_deref())
+            };
             let covered = (para.snap_offset(target.lo), para.snap_offset(target.hi));
             let props = para.settle_props_change(was, review);
             let runs = para.settle_run_changes_in(was, covered, review, &look);
@@ -428,18 +450,14 @@ impl DocumentTree {
             return self.clone();
         }
         let work_paths: Vec<BlockPath> = work.iter().map(|(p, _)| p.clone()).collect();
-        let cascade = self.style_cascade();
+        let mut looks = crate::tracked_format::Looks::of(self);
         let mut blocks = self.blocks.clone();
         let changed =
             crate::mutate_changed_paragraphs_in_top(&mut blocks, &work_paths, |k, para| {
                 let was = work[k].1;
                 let props = para.settle_props_change(was, review);
                 let runs = review.is_some_and(|stamp| {
-                    let look = crate::tracked_format::Look::new(
-                        &cascade,
-                        &self.style_run_defaults,
-                        para.style_id.as_deref(),
-                    );
+                    let look = looks.at(&work_paths[k], para.style_id.as_deref());
                     para.settle_run_changes(was, stamp, &look)
                 });
                 props || runs

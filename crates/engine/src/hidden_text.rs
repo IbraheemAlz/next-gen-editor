@@ -832,12 +832,14 @@ impl<'a> HiddenText<'a> {
             let mut clip = without_ranges(p, &ranges);
             let shown = VisibleText::new(&p.text, ranges);
             let (lo, hi) = (shown.to_visible(lo), shown.to_visible(hi));
+            let controls = crate::control_copy::of_the_line(&clip, (lo, hi));
             if (hi as usize) < clip.text.len() {
                 clip = clip.split_at(hi).0;
             }
             if lo > 0 {
                 clip = clip.split_at(lo).1;
             }
+            clip.source_markup = controls;
             Some(Some(h.strip_boxes(clip, 0)))
         })
     }

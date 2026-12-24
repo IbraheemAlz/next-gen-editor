@@ -20,6 +20,7 @@ use std::sync::Arc;
 use crate::html_bookmark;
 use crate::html_cell_text::push_in_style;
 pub use crate::html_cell_text::{CellText, push_in_cell};
+use crate::html_control::{BlockControls, Landing};
 use crate::html_css::{Sheet, style_sheets, value_of};
 use crate::html_field;
 use crate::html_grid::Fill;
@@ -534,6 +535,10 @@ impl InlineWriter for Writer<'_> {
         Some(tag)
     }
 
+    fn controls(&self, p: &Paragraph) -> Vec<(u32, u32, String)> {
+        self.objects.controls_in(p, self.source)
+    }
+
     fn places(&self, p: &Paragraph) -> Vec<(u32, String)> {
         let fields = p.fields.iter().filter_map(html_field::comment);
         fields.chain(html_bookmark::places(p)).collect()
@@ -762,6 +767,7 @@ pub fn to_html_blocks(blocks: &[Block]) -> String {
 /// `data-nge-list="<numId>"`, one `<li>` per paragraph.
 fn emit_blocks_into(blocks: &[Block], w: &mut Writer<'_>, out: &mut String) {
     let mut lists = OpenLists::new(w.rtl);
+    let mut controls = BlockControls::default();
     let style = |i: usize| match blocks.get(i)? {
         Block::Paragraph(p) => Some(p.style_id.as_deref()),
         Block::Table(_) => None,
@@ -774,12 +780,19 @@ fn emit_blocks_into(blocks: &[Block], w: &mut Writer<'_>, out: &mut String) {
             Block::Paragraph(p) => p.list_item.map(|it| (p, it)),
             Block::Table(_) => None,
         };
+        /* Issue #1088 — a list goes on in the control, and behind it. */
+        let begun = controls.begin(b, &w.objects, w.source);
+        if !begun.is_empty() {
+            lists.close(out);
+            out.push_str(&begun);
+        }
         let Some((p, item)) = item else {
             lists.close(out);
             match b {
                 Block::Paragraph(p) => emit_paragraph(p, w, out),
                 Block::Table(t) => emit_table(t, w, out),
             }
+            out.push_str(&controls.end(b));
             continue;
         };
         let tag = list_tag(w.source, item.num_id, item.ilvl.min(8));
@@ -800,8 +813,14 @@ fn emit_blocks_into(blocks: &[Block], w: &mut Writer<'_>, out: &mut String) {
         push_paragraph_attrs(p, lists.rtl(), w, out);
         out.push('>');
         emit_paragraph_content(p, w, out);
+        let ended = controls.end(b);
+        if !ended.is_empty() {
+            lists.close(out);
+            out.push_str(&ended);
+        }
     }
     lists.close(out);
+    out.push_str(&controls.end_all());
 }
 
 /// Issue #579 — the clipboard's HTML flavour plus the picture blobs it
@@ -908,7 +927,11 @@ pub fn ends_with_its_mark(html: &str) -> bool {
 
 /// Nothing is in it, and nothing is to be said of it.
 fn is_bare(p: &Paragraph) -> bool {
-    p.text.is_empty() && p.fields.is_empty() && p.list_item.is_none()
+    p.text.is_empty()
+        && p.fields.is_empty()
+        && p.list_item.is_none()
+        && p.body_xml.is_none()
+        && p.source_markup.is_none()
 }
 
 /// What the HTML writer knows of the document it writes from: the
@@ -1263,6 +1286,8 @@ pub struct HtmlTarget<'a> {
     paragraph_styles: HashMap<PStyle, Option<String>>,
     /// Issue #1086 — the notes the fragment brings.
     pub(crate) notes: html_note::Notes,
+    /// Issue #1088 — the content controls where it lands.
+    pub(crate) controls: Landing,
     /// Issue #1145 — what the fragment may still ask for beyond its own
     /// markup, its notes with it: cells its tables add, and bytes of style
     /// read once more ([`crate::html_reader`]).
@@ -1428,6 +1453,7 @@ impl<'a> HtmlTarget<'a> {
             character_styles: HashMap::new(),
             paragraph_styles: HashMap::new(),
             notes: html_note::Notes::default(),
+            controls: Landing::default(),
             fill: Fill::default(),
             again: MAX_READ_AGAIN,
         }
@@ -1668,7 +1694,7 @@ impl<'a> HtmlTarget<'a> {
             let mut indent = Indent::default();
             indent.set_start(level.indent.start_twips);
             indent.set_first_line(0);
-            p.direct_overrides.indent = indent.zeros_over(&style.indent);
+            p.direct_overrides.indent = indent.zeros_over(&style.indent, &Indent::default());
             cascade.recompute(p, &doc.style_defaults);
         }
     }

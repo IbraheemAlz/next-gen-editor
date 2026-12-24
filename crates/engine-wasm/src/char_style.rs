@@ -91,12 +91,30 @@ impl Engine {
         })
     }
 
+    /// Whether `[start, end)` is a part of one paragraph's text: no caret, no
+    /// picture alone (issue #903), no whole paragraph and no cells.
+    pub(crate) fn part_of_paragraph(
+        &self,
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
+    ) -> bool {
+        start.path == end.path
+            && self.cell_rect_for(start, end).is_none()
+            && self
+                .with_selection_doc(|doc| {
+                    let p = doc.paragraph_at_path(&bridge_to_engine_path(start.path.clone()))?;
+                    let (lo, hi) = (p.snap_offset(start.offset), p.snap_offset(end.offset));
+                    let whole = lo == 0 && hi as usize == p.text.len();
+                    Some(lo < hi && !whole && !object_selection::is_one_object(doc, start, end))
+                })
+                .unwrap_or(false)
+    }
+
     /// Word's rule for a LINKED paragraph style (`<w:link>`: every heading)
     /// applied to part of one paragraph's text: it formats just that text,
     /// through its character half. In a paragraph that already is in the style
     /// the text needs no half of it — it goes back to the paragraph's look.
-    /// `None`: `[start, end)` is a caret, a picture alone (issue #903), a whole
-    /// paragraph's text or more than one paragraph, or the style has no
+    /// `None`: `[start, end)` is no part of a paragraph, or the style has no
     /// character half — the paragraphs take the style.
     pub(crate) fn apply_linked_half(
         &mut self,
@@ -105,16 +123,11 @@ impl Engine {
         style_id: Option<&str>,
     ) -> Option<Event> {
         let style_id = style_id?;
-        if start.path != end.path || self.cell_rect_for(start, end).is_some() {
+        if !self.part_of_paragraph(start, end) {
             return None;
         }
         let half = self.with_selection_doc(|doc| {
             let p = doc.paragraph_at_path(&bridge_to_engine_path(start.path.clone()))?;
-            let (lo, hi) = (p.snap_offset(start.offset), p.snap_offset(end.offset));
-            let whole = lo == 0 && hi as usize == p.text.len();
-            if lo >= hi || whole || object_selection::is_one_object(doc, start, end) {
-                return None;
-            }
             let (defined, half) = doc.with_character_half(style_id)?;
             let in_it = p.style_id.is_some() && defined.char_styles[&half].link == p.style_id;
             Some((!in_it).then_some(half))

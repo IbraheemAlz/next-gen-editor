@@ -110,7 +110,7 @@ enum TableCut {
 }
 
 /// The path of block `idx` of the container `c` leads into.
-fn child(c: &[PathStep], idx: u32) -> BlockPath {
+pub(crate) fn child(c: &[PathStep], idx: u32) -> BlockPath {
     let mut steps = c.to_vec();
     steps.push(PathStep::Block(idx));
     BlockPath { steps }
@@ -197,18 +197,31 @@ impl DocumentTree {
         } else {
             Vec::new()
         };
-        /* Issue #866 — a bookmark that only starts or ends in the table
-        closes up where the table was. */
+        let (doc, caret) =
+            self.without_table(table, |doc| doc.splice_container(c, i, 1, insert))?;
+        Some((doc.with_list_markers_refreshed(), caret))
+    }
+
+    /// What `take_out` makes of this tree by removing the table at `table`,
+    /// and the position its place has now. Issue #866 — a bookmark that only
+    /// starts or ends in the table closes up there.
+    pub(crate) fn without_table(
+        &self,
+        table: &BlockPath,
+        take_out: impl FnOnce(&Self) -> Option<Self>,
+    ) -> Option<(Self, LogicalPos)> {
+        let (PathStep::Block(i), c) = table.steps.split_last()? else {
+            return None;
+        };
         let ends = |doc: &Self| Some((doc.first_position_in(table)?, doc.last_position_in(table)?));
         let lifted = ends(self).and_then(|(from, to)| self.lift_bookmarks(&from, &to, false));
         let (host, bookmarks) = lifted.unwrap_or_else(|| (self.clone(), Vec::new()));
-        let doc = host.splice_container(c, i, 1, insert)?;
+        let doc = take_out(&host)?;
         let caret = doc
             .first_position_in(table)
-            .or_else(|| doc.last_position_in(&before?))
+            .or_else(|| doc.last_position_in(&child(c, i.checked_sub(1)?)))
             .unwrap_or_else(|| LogicalPos::new(table.clone(), 0));
-        let doc = doc.set_down_bookmarks(&caret, bookmarks);
-        Some((doc.with_list_markers_refreshed(), caret))
+        Some((doc.set_down_bookmarks(&caret, bookmarks), caret))
     }
 
     /// Epic #555 row 28 — whether Delete at the paragraph at `para` removes

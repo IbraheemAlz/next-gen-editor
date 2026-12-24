@@ -98,7 +98,7 @@ pub enum KernCorner {
 }
 
 impl LoadedFont {
-    fn math(&self) -> Option<ttf_parser::math::Table<'static>> {
+    fn math(&self) -> Option<ttf_parser::math::Table<'_>> {
         self.face_rustybuzz().tables().math
     }
 

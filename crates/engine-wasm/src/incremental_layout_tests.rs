@@ -110,7 +110,9 @@ impl Twins {
                     first_difference(x, y)
                 );
             }
-            assert_eq!(a.page_paths, b.page_paths, "{what}: paths");
+            for (i, (x, y)) in a.page_paths.iter().zip(&b.page_paths).enumerate() {
+                assert_eq!(x, y, "{what}: paths of page {i}\n{:#?}", a.pages[i].blocks);
+            }
             assert_eq!(
                 (a.info.is_full_layout, a.info.remaining_blocks),
                 (b.info.is_full_layout, b.info.remaining_blocks),
@@ -147,7 +149,7 @@ fn first_difference<T: std::fmt::Debug>(a: &T, b: &T) -> String {
 }
 
 /// Any place in the body's text.
-fn place(rng: &mut Rng, doc: &DocumentTree) -> BridgeLogicalPos {
+pub(crate) fn place(rng: &mut Rng, doc: &DocumentTree) -> BridgeLogicalPos {
     let top = rng.below(doc.blocks.len());
     let mut steps = vec![BridgePathStep::Block { idx: top as u32 }];
     let mut block = &doc.blocks[top];
@@ -383,6 +385,8 @@ fn nothing_was_lost() {
 
 #[test]
 fn a_layout_made_from_the_last_one_is_the_one_made_in_full() {
+    /* A document whose objects come to rest: from a layout that had to hold
+    one nothing is made, and nothing is compared (#1341). */
     for seed in more(&[10]) {
         run(seed, 30, 16, With::EVERYTHING, 1.0e9);
     }
@@ -424,14 +428,15 @@ fn a_pasted_note_renumbers_the_pages_behind_it() {
     }
     assert_eq!(twins.quick.undo.current().note_references().len(), 3);
 }
-/// Issue #1080 — what joins a page moves the text above it.
+/// Issue #1080 — what joins a page moves the text above it. (Seed 42 had a page
+/// with the top line of a table and nothing else, issue #168.)
 #[test]
 fn aligned_pages_are_laid_out_as_in_full() {
     let with = With {
         aligned: true,
         ..With::EVERYTHING
     };
-    for seed in more(&[5]) {
+    for seed in more(&[41]) {
         run(seed, 20, 8, with, 1.0e9);
         run(seed + 1, 20, 8, with, 700.0);
     }
@@ -575,8 +580,8 @@ fn page_with_a_picture_above_its_paragraph(text: &str) -> [Block; 2] {
         text: text.into(),
         ..Default::default()
     };
-    above.props.page_break_before = true;
-    above.direct_overrides.page_break_before = true;
+    above.props.page_break_before = Some(true);
+    above.direct_overrides.page_break_before = Some(true);
     let mut below = engine::Paragraph {
         text: "\u{FFFC}Below it.".into(),
         ..Default::default()

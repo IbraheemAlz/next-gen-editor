@@ -4,6 +4,7 @@
 
 use crate::bookmarks::BookmarkEnd;
 use crate::html::{HtmlTarget, NO_DIRECTION, css_background_color};
+use crate::html_control::LineControls;
 use crate::html_css::{declarations, value_of};
 use crate::html_list_read::{ItemTag, ListTag};
 use crate::html_para_look::{Declared, Origin};
@@ -327,6 +328,8 @@ pub(crate) struct Para {
     fields: Vec<Field>,
     /// Issue #1035 — the ends of bookmarks.
     marks: Vec<(usize, BookmarkEnd)>,
+    /// Issue #1088 — the content controls in it.
+    pub controls: LineControls,
     /// The look of its `<o:p>`: Word writes the paragraph's mark as one.
     pub mark: Option<Rc<Look>>,
     /// The look of its last line break, the only thing a blank line has.
@@ -493,6 +496,7 @@ impl Para {
             field.start = crate::snap_offset(&self.text, field.start);
             field.end = crate::snap_offset(&self.text, field.end).max(field.start);
         }
+        let source_markup = self.controls.finish(&self.text);
         let mut p = Paragraph {
             text: self.text,
             spans,
@@ -512,7 +516,7 @@ impl Para {
             section_end: None,
             bookmarks: Vec::new(),
             body_xml: None,
-            source_markup: None,
+            source_markup,
             mark_revisions: Vec::new(),
             changed: Vec::new(),
             mark_style: None,

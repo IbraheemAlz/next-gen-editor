@@ -17,8 +17,7 @@
 use crate::text_ground::NO_COLOR;
 use crate::theme::{DocumentTheme, ThemeColorRef};
 use crate::{
-    BorderStroke, CellBorders, CellProperties, PageBorders, ParaProperties, Paragraph,
-    StyleCascade, TableStylePart,
+    BorderStroke, CellBorders, CellProperties, PageBorders, ParaProperties, TableStylePart,
 };
 use serde::{Deserialize, Serialize};
 
@@ -258,39 +257,6 @@ impl ParaProperties {
     /// What this `<w:shd>` says, "no fill" included.
     pub(crate) fn own_shade(&self, theme: Option<&DocumentTheme>) -> Option<Shade> {
         Shade::of(self.shading, self.shading_pattern.as_ref(), theme)
-    }
-}
-
-impl StyleCascade<'_> {
-    /// Issue #955 — give `para` the plain fill `color` as its own; `None`
-    /// takes the colour away, also one its style gives. A colour picked takes
-    /// the place of a pattern, as Word's shading button does it.
-    pub(crate) fn set_direct_shading(
-        &self,
-        para: &mut Paragraph,
-        style_defaults: &ParaProperties,
-        color: Option<[u8; 4]>,
-        theme: Option<&DocumentTheme>,
-    ) {
-        let own = &mut para.direct_overrides;
-        let had = (own.shading.take(), own.shading_pattern.take());
-        let inherited = self.resolve(style_defaults, para.style_id.as_deref(), own);
-        let inherited = inherited.shade(theme);
-        let want = direct_fill(color, inherited);
-        let shown = |shade: Option<Shade>| Shade::painted(shade.or(inherited));
-        let looks = shown(Shade::of(had.0, had.1.as_ref(), theme));
-        (own.shading, own.shading_pattern) = if looks == shown(want.map(Shade::from)) {
-            had
-        } else {
-            (want, None)
-        };
-        let resolved = self.resolve(
-            style_defaults,
-            para.style_id.as_deref(),
-            &para.direct_overrides,
-        );
-        para.props.shading = resolved.shading;
-        para.props.shading_pattern = resolved.shading_pattern;
     }
 }
 

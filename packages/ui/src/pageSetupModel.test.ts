@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { BridgeSectionGeometry } from '@nge/core';
 import { sideLabel } from './marginPresets';
 import {
+    applyChoices,
+    applyHint,
     changedParts,
     pageSetupPatch,
     sectionSetup,
@@ -10,6 +12,7 @@ import {
     turnMargins,
     withOrientation,
     withPage,
+    type ApplyPlace,
     type PageSetup,
 } from './pageSetupModel';
 
@@ -198,6 +201,61 @@ describe('Apply to: Whole document (#998)', () => {
             margins: { right: 20, bottom: 30, left: 40 },
             applyTo: 'WholeDocument',
         });
+    });
+});
+
+describe('Apply to: a part of the text (#1076)', () => {
+    const place = { sections: 1, touched: 1, selected: false, inTable: false };
+    const labels = (at: Partial<ApplyPlace>) => {
+        const choices = applyChoices({ ...place, ...at });
+        return choices.map((c) => `${c.label}: ${c.scope}${c.disabled ? ', off' : ''}`);
+    };
+
+    it('is offered from the caret on, or for what is selected', () => {
+        const [whole, here, text] = [
+            'Whole document: Selection',
+            'This point forward: ThisPointForward',
+            'Selected text: SelectedText',
+        ];
+        expect(labels({})).toEqual([whole, here]);
+        expect(labels({ selected: true })).toEqual([whole, text]);
+        expect(labels({ sections: 3 })).toEqual([
+            'This section: Selection',
+            here,
+            'Whole document: WholeDocument',
+        ]);
+        expect(labels({ sections: 3, touched: 2, selected: true })).toEqual([
+            'Selected sections: Selection',
+            text,
+            'Whole document: WholeDocument',
+        ]);
+        expect(labels({ inTable: true })).toEqual([
+            whole,
+            'This point forward (not inside a table): ThisPointForward, off',
+        ]);
+        expect(labels({ inTable: true, selected: true })).toEqual([whole, text]);
+    });
+
+    it('sends what was changed, else what the dialog shows', () => {
+        const draft = { ...found, margins: { ...found.margins, top: 36 } };
+        expect(pageSetupPatch(found, draft, 'ThisPointForward')).toEqual({
+            margins: { top: 36 },
+            applyTo: 'ThisPointForward',
+        });
+        expect(pageSetupPatch(found, found, 'SelectedText')?.margins).toEqual(found.margins);
+    });
+
+    it('is said in words', () => {
+        expect(applyHint('Selection', 3, true)).toBeUndefined();
+        expect(applyHint('WholeDocument', 3, false)).toBe(
+            'All 3 sections get the page setup shown here.',
+        );
+        expect(applyHint('ThisPointForward', 1, true)).toBe(
+            'Everything from the cursor on gets what you changed here. It starts on a new page.',
+        );
+        expect(applyHint('SelectedText', 1, true)).toBe(
+            'The selected text gets what you changed here. It is put on pages of its own.',
+        );
     });
 });
 

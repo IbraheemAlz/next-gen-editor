@@ -150,6 +150,15 @@ fn a_note_two_places_refer_to_stands_with_the_first() {
     assert_eq!(read(&pag.finish()), [(4, vec![(1, 1), (2, 1)])]);
 }
 
+/// The room of the separator stays when the text takes the footer's only note.
+#[test]
+fn the_text_ends_above_a_note_it_shares_with_the_footer() {
+    let mut pag = flow(&[], &[1], &[3], &[1]);
+    text(&mut pag, 1, 13);
+    /* 240 less 12 and 30: nine lines. */
+    assert_eq!(read(&pag.finish()), [(9, vec![(1, 3)]), (5, vec![])]);
+}
+
 /// A paragraph that moves on with its heading takes a note along only if
 /// nothing it leaves behind refers to it.
 #[test]

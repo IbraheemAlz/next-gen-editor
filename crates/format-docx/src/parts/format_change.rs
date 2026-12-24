@@ -30,7 +30,8 @@ use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
 
 use crate::schema::ct_rpr::{
-    apply_rpr, attr_val, mark_rpr_style, rpr_child_is_modeled, unmodeled_rpr_children,
+    apply_rpr, attr_val, mark_rpr_style, rpr_child_is_modeled, rpr_child_is_read,
+    unmodeled_rpr_children,
 };
 use crate::schema::grab_bag::{NamespaceScope, slice_fragment, stash};
 use crate::style_resolver::StyleResolver;
@@ -85,7 +86,7 @@ fn recorded_rpr(frag: &[u8], ns: &NamespaceScope) -> (SpanStyle, Option<String>)
             Ok(Event::Start(c)) if depth == 2 => {
                 let name = c.name().as_ref().to_vec();
                 let modeled = rpr_child_is_modeled(&name);
-                if modeled {
+                if modeled || rpr_child_is_read(&name) {
                     apply_rpr(&name, &c, &mut style);
                 }
                 let end = c.to_end().into_owned();
@@ -110,6 +111,9 @@ fn recorded_rpr(frag: &[u8], ns: &NamespaceScope) -> (SpanStyle, Option<String>)
                 } else if let Some(bytes) =
                     slice_fragment(frag, start, reader.buffer_position() as usize)
                 {
+                    if rpr_child_is_read(name.as_ref()) {
+                        apply_rpr(name.as_ref(), &c, &mut style);
+                    }
                     stash(&mut style.grab_bag, bytes, ns);
                 }
             }

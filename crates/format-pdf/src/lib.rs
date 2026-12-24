@@ -203,6 +203,7 @@ use text_pipeline::{FontStack, LoadedFont};
 
 #[cfg(test)]
 mod cff_test_font;
+mod check_boxes;
 mod color_glyphs;
 mod drawing;
 #[cfg(test)]
@@ -221,6 +222,9 @@ mod tagging;
 mod text_map;
 #[cfg(test)]
 mod text_map_tests;
+#[cfg(test)]
+mod whole_font_tests;
+pub use font_program::can_embed;
 #[doc(hidden)]
 pub use image::test_images;
 /// Issue #227 — the `format_pdf_image_decode` fuzz target drives
@@ -828,7 +832,12 @@ pub fn export_pdf_document(
                     file: alloc(),
                     to_unicode: alloc(),
                     resource: format!("F{i}"),
-                    codes: RefCell::new(GlyphCodes::subset()),
+                    /* Issue #1306 — a font may forbid that a part of it is
+                    embedded: then it goes whole. */
+                    codes: RefCell::new(match fonts.face(id) {
+                        Some(face) if !face.rights().may_be_cut => GlyphCodes::whole(face.data()),
+                        _ => GlyphCodes::subset(),
+                    }),
                 },
             )
         })
@@ -1001,13 +1010,15 @@ pub fn export_pdf_document(
                 .face(id)
                 .ok_or_else(|| format!("export_pdf: font `{id}` not in the stack"))?;
             let program = match &*fo.codes.borrow() {
-                GlyphCodes::Identity => Some(font_program::full_program(face.data())),
+                GlyphCodes::Identity | GlyphCodes::Cids(_) => {
+                    Some(font_program::full_program(face.data()))
+                }
                 GlyphCodes::Subset(r) => font_program::subset_program(id, face.data(), r).ok(),
             };
             match program {
                 Some(p) => programs.push(p),
                 None => {
-                    *fo.codes.borrow_mut() = GlyphCodes::Identity;
+                    *fo.codes.borrow_mut() = GlyphCodes::whole(face.data());
                     rejected = true;
                 }
             }
@@ -2529,6 +2540,9 @@ fn emit_paragraph_text(
     decoration_pass(content, res, |c| {
         color_glyphs::paint(c, page_h, para, [para_x, para_y], res);
     });
+    decoration_pass(content, res, |c| {
+        check_boxes::paint(c, page_h, para, [para_x, para_y]);
+    });
 
     /* Issue #144 — tab leaders (`<w:tab w:leader>`, e.g. TOC dot
     leaders). `show_run` draws nothing for a leadered tab glyph (see
@@ -2540,10 +2554,7 @@ fn emit_paragraph_text(
     viewer copies out of Word); heavy / middleDot — and any font that
     can't shape the fill character — fall back to a plain filled rule,
     the PDF twin of `render/scene.rs::push_tab_leader`. */
-    let leaders = tagging
-        && runs().any(|r| {
-            r.glyphs.iter().any(|g| g.leader.is_some()) || r.check_box_at(0.0, 0.0).is_some()
-        });
+    let leaders = tagging && runs().any(|r| r.glyphs.iter().any(|g| g.leader.is_some()));
     if leaders {
         artifact_begin(content, res, ArtifactKind::Decoration);
     }
@@ -2552,11 +2563,6 @@ fn emit_paragraph_text(
         let baseline = para_y + line.origin.y + line.baseline;
         let mut pen = 0.0_f32;
         for run in &line.runs {
-            if let Some(shape) =
-                run.check_box_at(line_x + pen, baseline - run.attrs.baseline_shift_px)
-            {
-                emit_check_box(content, page_h, &shape, run.attrs.color);
-            }
             for glyph in &run.glyphs {
                 let x0 = line_x + pen;
                 let x1 = x0 + glyph.x_advance;
@@ -2753,9 +2759,6 @@ fn show_run(
         0.0
     };
     let decodes = res.to_unicode.get(&run.font);
-    /* Issues #862 / #275 — a drawn check box is no missing glyph:
-    `emit_check_box` paints it once the text object is closed. */
-    let drawn = run.check_box_at(0.0, 0.0).is_some();
     let face = res.stack.face(&run.font);
     let stand_in = face.and_then(|f| f.glyph_id(engine::run_content::UNKNOWN_SYMBOL));
     let mut pen = 0.0_f32;
@@ -2816,7 +2819,7 @@ fn show_run(
         }
         /* Issues #681 / #861 — a character no face draws is a box (or a
         gap) on the page; say so. */
-        if !drawn && text_map::text_not_drawn(run, &cluster, face, stand_in) {
+        if text_map::text_not_drawn(run, &cluster, face, stand_in) {
             res.notes.borrow_mut().not_drawn(cluster.source_text());
         }
     }
@@ -2825,37 +2828,6 @@ fn show_run(
         content.set_text_rendering_mode(TextRenderingMode::Fill);
     }
     pen
-}
-
-/// Issues #862 / #275 — the lines of a drawn check box, the PDF twin of
-/// `render/scene.rs::push_check_box`. Outside any text object.
-fn emit_check_box(
-    content: &mut Content,
-    page_h: f32,
-    shape: &layout::CheckBoxShape,
-    [r, g, b, _]: [u8; 4],
-) {
-    let strokes = shape.strokes();
-    if !strokes
-        .iter()
-        .flatten()
-        .all(|p| p.x.is_finite() && p.y.is_finite())
-    {
-        return;
-    }
-    content.save_state();
-    content.set_stroke_rgb(
-        f32::from(r) / 255.0,
-        f32::from(g) / 255.0,
-        f32::from(b) / 255.0,
-    );
-    content.set_line_width(shape.stroke);
-    for [a, b] in strokes {
-        content.move_to(a.x, page_h - a.y);
-        content.line_to(b.x, page_h - b.y);
-    }
-    content.stroke();
-    content.restore_state();
 }
 
 /// Issue #144 — the Unicode character a "repeated glyph" tab leader tiles.
@@ -3480,9 +3452,10 @@ fn embed_font(
     program: &FontProgram,
     cid_set: Option<Ref>,
 ) {
+    let listed = listed_name(id, face);
     let name = match &program.subset_tag {
-        Some(tag) => format!("{tag}+{id}"),
-        None => id.to_string(),
+        Some(tag) => format!("{tag}+{listed}"),
+        None => listed,
     };
     let base = Name(name.as_bytes());
     let data = program.data.as_slice();
@@ -3521,6 +3494,15 @@ fn embed_font(
         match &*fo.codes.borrow() {
             GlyphCodes::Identity => {
                 cid.widths().consecutive(0, widths);
+            }
+            GlyphCodes::Cids(cids) => {
+                let last = cids.iter().max().map_or(0, |&c| usize::from(c));
+                let mut by_cid = vec![0.0; last + 1];
+                /* The first glyph of a CID is the one shown with it. */
+                for (&c, width) in cids.iter().zip(widths).rev() {
+                    by_cid[usize::from(c)] = width;
+                }
+                cid.widths().consecutive(0, by_cid);
             }
             GlyphCodes::Subset(r) => {
                 let width = |gid: u16| widths.get(usize::from(gid)).copied().unwrap_or(0.0);
@@ -3564,6 +3546,26 @@ fn embed_font(
         Outlines::TrueType => file.pair(Name(b"Length1"), data.len() as i32),
         Outlines::Cff => file.pair(Name(b"Subtype"), Name(b"CIDFontType0C")),
     };
+}
+
+/// What the file calls a font: the editor's by their id, one of the document's
+/// or of the user's by its own name, as a print shop looks for it. Cut to what
+/// PDF/A lets a name have (127 bytes, with the subset tag).
+fn listed_name(id: &str, face: &LoadedFont) -> String {
+    let own = text_pipeline::serves_its_name(id);
+    let Some(family) = face.family_name().filter(|_| own) else {
+        return id.to_string();
+    };
+    let mut name: String = family.chars().filter(|c| !c.is_whitespace()).collect();
+    while name.len() > 100 {
+        name.pop();
+    }
+    name + match (face.is_bold(), face.is_italic()) {
+        (false, false) => "",
+        (true, false) => "-Bold",
+        (false, true) => "-Italic",
+        (true, true) => "-BoldItalic",
+    }
 }
 
 /// zlib-compress `data` for a PDF `/FlateDecode` stream. Deterministic for a
@@ -5485,6 +5487,7 @@ mod tests {
                     origin: Point { x: -20.0, y: 0.0 },
                     baseline: 14.0,
                     height: 26.0,
+                    spare: 0.0,
                     width: 10.0,
                     runs: vec![run].into(),
                     alignment: Alignment::Start,

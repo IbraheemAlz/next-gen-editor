@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { copied } from './helpers/clipboard';
-import { boot, burst, documentText, settle } from './helpers/editor';
+import { boot, burst, documentText, settle, styleTool } from './helpers/editor';
 import { documentXml, readZipEntry, storedDocx, stylesXml } from './helpers/docx';
 import { openFile, saveFile } from './helpers/files';
 
@@ -206,9 +206,9 @@ test('editing a character style restyles the text in it', async ({ page }) => {
     await expect(row(page, 'Code')).toHaveAttribute('aria-checked', 'true');
     /* The default style is not one to edit. */
     await expect(
-        page.getByRole('menuitem', { name: 'Edit style Default Paragraph Font' }),
+        page.getByRole('menuitem', { name: 'More for Default Paragraph Font' }),
     ).toHaveCount(0);
-    await page.getByRole('menuitem', { name: 'Edit style Code' }).click();
+    await (await styleTool(page, 'Code', 'Edit style…')).click();
     const dialog = page.getByRole('dialog', { name: /Edit style — Code/ });
     await expect(dialog.getByLabel('Bold')).toBeVisible();
     await expect(dialog.getByLabel('Alignment'), 'text has no alignment').toHaveCount(0);

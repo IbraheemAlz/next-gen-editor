@@ -50,7 +50,7 @@
 //! * a piece with no gap and no emoji, glyph for glyph — the nominal path
 //!   never enters this module.
 
-use crate::missing_text::{note_emoji, note_style, note_text};
+use crate::missing_text::{note_emoji, note_partial, note_style, note_text};
 use crate::paragraph::transform_for_shape;
 use engine::run_content::UNKNOWN_SYMBOL;
 use std::borrow::Cow;
@@ -85,6 +85,8 @@ pub(crate) struct GapContext<'f, 's> {
     pub(crate) caps: bool,
     /// Spaced letters: no ligature ([`crate::char_fx::stands_apart`]).
     pub(crate) apart: bool,
+    /// Its pairs are not kerned ([`crate::char_fx::unkerned`]).
+    pub(crate) unkerned: bool,
     /// Issue #858 — of words inside a formula: the formula's own face. It is
     /// asked before the stack, whose walk leaves such a face out.
     pub(crate) formula: Option<Resolved<'f>>,
@@ -235,13 +237,16 @@ impl<'f> GapContext<'f, '_> {
         face.face.is_last_resort() && self.formula.is_none_or(|own| own.id != face.id)
     }
 
-    /// Another face with all of `cluster`.
-    fn resolve(&self, cluster: &str) -> Option<Resolved<'f>> {
+    /// Another face with all of `cluster`, which `own`, the text's, lacks.
+    fn resolve(&self, own: &LoadedFont, cluster: &str) -> Option<Resolved<'f>> {
         let has = |f: &Resolved| cluster.chars().all(|c| !needs_glyph(c) || f.face.covers(c));
         self.formula.filter(has).or_else(|| {
+            /* Issue #1306 — a document brings only the letters it uses: the
+            shell may have the whole font. */
+            note_partial(own);
             let face = self
                 .fonts
-                .resolve_cluster(cluster, self.bold, self.italic)?;
+                .resolve_cluster_for(own, cluster, self.bold, self.italic)?;
             note_style(self.fonts, &face, self.bold, self.italic);
             Some(face)
         })
@@ -258,15 +263,19 @@ impl<'f> GapContext<'f, '_> {
         let raw = &self.stretch[lo..hi];
         let (text, map) = transform_for_shape(raw, self.caps, false);
         let whole = 0..text.len() as u32;
+        let all_if = |on: bool| {
+            if on {
+                std::slice::from_ref(&whole)
+            } else {
+                &[]
+            }
+        };
         let context = ShapeContext {
             pre: &self.stretch[..lo],
             post: &self.stretch[hi..],
             mark_clusters: false,
-            no_ligatures: if self.apart {
-                std::slice::from_ref(&whole)
-            } else {
-                &[]
-            },
+            no_ligatures: all_if(self.apart),
+            no_kerning: all_if(self.unkerned),
         };
         let shaped = shape_text_in_context(face, &text, self.direction, self.px_size, context);
         let mut glyphs = shaped.glyphs;
@@ -457,7 +466,7 @@ fn plan<'f>(
                 continue;
             }
         }
-        let face = ctx.resolve(&whole);
+        let face = ctx.resolve(own, &whole);
         if ctx.name_missing && !gap.emoji && face.is_none_or(|f| ctx.stands_in(&f)) {
             /* The shell may have a text face for what is missing (issue
             #763); until then this one shows it. */
@@ -479,7 +488,7 @@ fn plan<'f>(
         more to the cluster than that. */
         let mut visible = whole.char_indices().filter(|&(_, c)| needs_glyph(c));
         let base = match (visible.next(), visible.next()) {
-            (Some((at, c)), Some(_)) => ctx.resolve(&whole[at..at + c.len_utf8()]),
+            (Some((at, c)), Some(_)) => ctx.resolve(own, &whole[at..at + c.len_utf8()]),
             _ => None,
         };
         cut(

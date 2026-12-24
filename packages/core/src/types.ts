@@ -45,7 +45,11 @@ export type {
     CellFill,
     CellTextDirection,
     CellMarginSides,
+    LineDistance,
+    ParagraphPropertiesPatch,
+    ParagraphSetting,
     ParagraphSortKey,
+    ParagraphValues,
     TextFieldsReport,
     TextSeparator,
     TableCellsPatch,
@@ -90,6 +94,13 @@ export type {
     PictureOffset,
     PictureDetails,
     PictureData,
+    ShapeDash,
+    ShapeInsets,
+    ShapeLook,
+    ShapeLookPatch,
+    ShapePaint,
+    ShapePreset,
+    TextBoxFit,
     Color,
     Script,
     FontPriority,
@@ -99,6 +110,8 @@ export type {
     FontSource,
     FontSubstitution,
     MissingStyle,
+    RefusedFont,
+    FontRefusal,
     BridgeFontSources,
     BridgeSlotFormat,
     BridgeSlotFormats,
@@ -142,6 +155,7 @@ export type {
     BridgeParaPropertiesPatch,
     BridgeSpanStylePatch,
     BridgeStyleProperties,
+    StyleKind,
     BridgeTabStop,
     BridgeTabKind,
     BridgeTabLeader,
@@ -216,6 +230,13 @@ import type {
  * and will migrate into this package in a follow-up. Any implementation
  * matching this shape can be passed to `EngineProvider`.
  */
+/** See `EngineClientLike.observeCommands`. */
+export interface CommandObserver {
+    posted(cmd: Command): void;
+    /** No event: the command could not be run. */
+    answered(cmd: Command, evt: Event | undefined): void;
+}
+
 export interface EngineClientLike {
     dispatch(cmd: Command, transfer?: Transferable[]): Promise<Event>;
     subscribe(fn: (e: Event) => void): () => void;
@@ -308,6 +329,13 @@ export interface EngineClientLike {
      * (`@nge/ui` `mustAskBeforeLeaving`).
      */
     readonly writesInFlight?: number;
+    /**
+     * Optional: tells of every command when it goes to the engine and when it
+     * is answered, in the task of either. After a restart (`RECOVERED`) what
+     * was on its way is answered no more. `createEditorState().working` is made
+     * of it.
+     */
+    observeCommands?(observer: CommandObserver): () => void;
     /**
      * Issue #895 - a save into a FILE of the kind `format` (issue #1193; a
      * `.docx` without one). Any other save of the document counts as done
