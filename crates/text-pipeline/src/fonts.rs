@@ -602,8 +602,11 @@ impl LoadedFont {
         if !fits_a_mask(outline.bounds()) {
             return Err(FontError::SizeOutOfRange);
         }
+        /* `inspect` works the size out. Without it the library takes the height
+        for 0, and `top` is the letter's lowest edge. */
         let (alpha, placement) = Mask::new(outline.path())
             .origin(Origin::BottomLeft)
+            .inspect(|_, _, _| {})
             .render();
         Ok(RasterizedGlyph {
             width: placement.width,
