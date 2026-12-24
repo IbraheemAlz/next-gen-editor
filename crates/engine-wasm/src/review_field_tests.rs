@@ -633,3 +633,82 @@ fn a_field_code_that_changes_twice_has_one_record() {
     recode(&mut e, field.end, "REF _Ref1 \\h");
     assert_eq!(e.undo.current_step(), steps);
 }
+
+/// In a table cell, in a header, and in a line that reads from right to left.
+#[test]
+fn a_changed_field_code_is_recorded_in_every_story() {
+    let captions = caption(1, "1", ": Boats");
+    let see = field("REF _Ref1 \\h", "Figure 1");
+    let line = format!("<w:p>{}{see}{}</w:p>", text("See "), text("."));
+    let cell = format!(
+        "<w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/></w:tblPr><w:tblGrid>\
+         <w:gridCol w:w=\"4000\"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w=\"4000\" \
+         w:type=\"dxa\"/></w:tcPr>{line}</w:tc></w:tr></w:tbl>{}",
+        p("Behind it.")
+    );
+    let source = fixtures::settings_docx(&format!("{captions}{cell}{A4}"), "", "", "");
+    let changed = |evt: Event| assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
+    check(&source, &|e| {
+        let mut at = bpos_top(1, 6);
+        let (row, col, block) = (0, 0, BridgePathStep::Block { idx: 0 });
+        at.path
+            .steps
+            .extend([BridgePathStep::Cell { row, col }, block]);
+        changed(recode(e, at, "PAGEREF _Ref1"));
+    });
+
+    let source = fixtures::page_margins_docx(1440, 1440, 1, 0);
+    let source = with_part(&source, "word/header1.xml", &|xml| {
+        xml.replacen("</w:p>", &format!("{see}</w:p>"), 1)
+    });
+    let source = with_part(&source, "word/document.xml", &|xml| {
+        xml.replacen("<w:body>", &format!("<w:body>{captions}"), 1)
+    });
+    check(&source, &|e| {
+        let evt = apply(
+            e,
+            Command::EnterHeaderFooter {
+                page: 0,
+                area: bridge::HeaderFooterArea::Header,
+                slot: None,
+            },
+        );
+        assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
+        let end = e.with_selection_doc(|d| d.nth_paragraph(0).unwrap().text.len() as u32);
+        changed(recode(e, bpos_top(0, end), "PAGEREF _Ref1"));
+    });
+
+    let rtl = "<w:rPr><w:rtl/></w:rPr>";
+    let arabic = |t: &str| text(t).replacen("<w:r>", &format!("<w:r>{rtl}"), 1);
+    let line = format!(
+        "<w:p><w:pPr><w:bidi/></w:pPr>{}{see}{}</w:p>",
+        arabic("انظر "),
+        arabic(" هنا")
+    );
+    let source = fixtures::settings_docx(&format!("{captions}{line}{A4}"), "", "", "");
+    check(&source, &|e| {
+        changed(recode(e, bpos_top(1, 12), "PAGEREF _Ref1"))
+    });
+}
+
+/// The result of a table of contents is whole paragraphs: its code can not be
+/// recorded, and a refusal changes nothing.
+#[test]
+fn the_code_of_a_table_of_contents_is_refused() {
+    let source = contents(&[(1, "Boats", "1")], &[(1, "Boats")], End::Behind);
+    let code = "TOC \\o \"1-2\" \\h";
+    let mut e = open(&source);
+    track(&mut e, true);
+    let (before, steps) = (parts(&save(&mut e)), e.undo.current_step());
+    let evt = recode(&mut e, bpos_top(1, 2), code);
+    let refused = Some(bridge::ErrorKind::CannotTrackChange);
+    assert!(
+        matches!(&evt, Event::Error { kind, .. } if *kind == refused),
+        "{evt:?}"
+    );
+    assert_eq!(e.undo.current_step(), steps);
+    assert_eq!(parts(&save(&mut e)), before);
+    track(&mut e, false);
+    let evt = recode(&mut e, bpos_top(1, 2), code);
+    assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
+}
