@@ -5925,7 +5925,7 @@ fn write_docx_raw(
         also receive additive splices when L1.2 synthesizes a new
         part on a fresh document. */
         for (name, bytes) in &archive.other_entries {
-            zip.start_file(name, opts)?;
+            zip.start_file(name, crate::opc::packing(name))?;
             if let Some(new_bytes) = comment_parts.replaced.get(name) {
                 zip.write_all(new_bytes)?;
             } else if name == names.numbering.as_str()
@@ -6038,7 +6038,7 @@ fn write_docx_raw(
         }
         /* Issue #135 — the new media parts themselves. */
         for part in &media_plan.parts {
-            zip.start_file(&part.entry_name, opts)?;
+            zip.start_file(&part.entry_name, crate::opc::packing(&part.entry_name))?;
             zip.write_all(&part.data)?;
         }
         /* Issue #74 — synthesized settings.xml on a document that never
