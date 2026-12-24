@@ -5,7 +5,7 @@
  * one (`pickRecoveryBase`, with the engine `RECOVER` attempt injected), and
  * the journal-gap count (`countJournalGap`). The worker keeps the effects:
  * dispatching `RECOVER`, the post-recovery bookkeeping, `SET_RENDER_DATE`. */
-import type { LoggedCommand, RecoveryCandidate } from './event-log';
+import type { LoggedCommand, RecoveryCandidate, RecoveryLog } from './event-log';
 
 /** The slice of an `Event` a recovery attempt's outcome is judged by. */
 export interface RecoverAttempt {
@@ -15,11 +15,16 @@ export interface RecoverAttempt {
     layout_dependent_commands?: number;
 }
 
+/** The log's rows, as far as they say how good a base is. */
+export type TailRows = Pick<RecoveryLog, 'commands'> & Partial<Pick<RecoveryLog, 'journalGapSeqs'>>;
+
 /** Issue #268 - how good a recovery base is, best first:
  *  4 - full tail, package present (or none needed);
  *  3.5 - the same, but the replay could not do again what a command did (issue
  *      #1427: an Undo of a step the base does not hold any more). An older base
  *      with a longer tail may; among equals the newest stays;
+ *  3.25 - the same, but `missing` rows of the tail were never written: what they
+ *      did, and where the rows behind them belong, only a newer base knows;
  *  3 - full tail, but the snapshot's source package was lost (the session
  *      saves through the minimal writer - sibling parts gone);
  *  2 - a pinned base whose tail pruning has passed (restored alone: edits
@@ -27,12 +32,16 @@ export interface RecoverAttempt {
  *  1 - the same, package lost;
  *  0 - nothing restored and the log is truncated (the document is lost);
  *  -1 - the snapshot did not restore at all. */
-export function recoveryRank(candidate: RecoveryCandidate, evt: RecoverAttempt): number {
+export function recoveryRank(
+    candidate: RecoveryCandidate,
+    evt: RecoverAttempt,
+    missing = 0,
+): number {
     if (evt.type !== 'RECOVERED') return -1;
     const isLogBase = candidate.snapshot.length === 0;
     if (!evt.snapshot_restored && !isLogBase) return -1;
     const tailComplete = candidate.tailComplete !== false;
-    const whole = (evt.layout_dependent_commands ?? 0) > 0 ? 3.5 : 4;
+    const whole = missing > 0 ? 3.25 : (evt.layout_dependent_commands ?? 0) > 0 ? 3.5 : 4;
     if (isLogBase) return tailComplete ? whole : 0;
     if (tailComplete) return evt.package_lost ? 3 : whole;
     return evt.package_lost ? 1 : 2;
@@ -40,12 +49,14 @@ export function recoveryRank(candidate: RecoveryCandidate, evt: RecoverAttempt):
 
 /** Issue #268 - the best rank a candidate could reach, before trying it:
  *  a package the store no longer holds, or a picture, is predictably lost. */
-export function recoveryRankCeiling(candidate: RecoveryCandidate): number {
+export function recoveryRankCeiling(candidate: RecoveryCandidate, missing = 0): number {
     const tailComplete = candidate.tailComplete !== false;
-    if (candidate.snapshot.length === 0) return tailComplete ? 4 : 0;
+    const whole = missing > 0 ? 3.25 : 4;
+    if (candidate.snapshot.length === 0) return tailComplete ? whole : 0;
     const packageMissing = candidate.packageHash !== undefined && !candidate.package;
     const complete = !packageMissing && !candidate.partsMissing;
-    return (tailComplete ? 3 : 1) + (complete ? 1 : 0);
+    if (tailComplete) return complete ? whole : 3;
+    return complete ? 2 : 1;
 }
 
 export interface RecoveryChoice<E extends RecoverAttempt> {
@@ -66,13 +77,15 @@ export interface RecoveryChoice<E extends RecoverAttempt> {
 
 /** Walk `candidates` (newest snapshot first, ending with the snapshot-less
  *  log base), SCORE each by [`recoveryRank`] and keep the best; stop at a
- *  perfect 4; skip a candidate whose ceiling cannot beat the best so far.
+ *  perfect 4; skip a candidate whose ceiling cannot beat the best so far
+ *  (`rows` says which of an older base's tail were never written).
  *  Every `attempt` starts the engine from a reset, so when the last attempt
  *  was not the winner the winner is attempted once more. */
 export async function pickRecoveryBase<E extends RecoverAttempt>(
     candidates: readonly RecoveryCandidate[],
     attempt: (candidate: RecoveryCandidate) => Promise<E>,
     warn: (message: string) => void = () => undefined,
+    rows: TailRows = { commands: [] },
 ): Promise<RecoveryChoice<E>> {
     let evt: E | undefined;
     let base: RecoveryCandidate | undefined;
@@ -84,11 +97,12 @@ export async function pickRecoveryBase<E extends RecoverAttempt>(
     const attempted: number[] = [];
     for (const candidate of candidates) {
         if (bestRank >= 4) break;
-        if (recoveryRankCeiling(candidate) <= bestRank) continue;
+        const missing = countJournalGap(candidate, rows.commands, rows.journalGapSeqs);
+        if (recoveryRankCeiling(candidate, missing) <= bestRank) continue;
         const result = await attempt(candidate);
         attempted.push(candidate.seq);
         current = candidate;
-        const rank = recoveryRank(candidate, result);
+        const rank = recoveryRank(candidate, result, missing);
         if (rank < 0) {
             snapshotFallbacks += 1;
             if (candidate.pinned) pinnedFailed = true;

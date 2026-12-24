@@ -1932,7 +1932,7 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
             snapshotFallbacks,
             pinnedFailed,
             packageFallbacks,
-        } = await pickRecoveryBase(log.candidates, attempt, (m) => console.warn(m));
+        } = await pickRecoveryBase(log.candidates, attempt, (m) => console.warn(m), msg);
         const tailDropped = base.tailComplete === false && base.snapshot.length > 0;
         const journalGap = countJournalGap(base, msg.commands, msg.journalGapSeqs);
         const packageLost = evt.type === 'RECOVERED' && evt.package_lost;

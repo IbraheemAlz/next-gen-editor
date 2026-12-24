@@ -6,8 +6,10 @@ import {
     recoveryRank,
     recoveryRankCeiling,
     type RecoverAttempt,
+    type TailRows,
 } from './recovery-plan';
-import type { RecoveryCandidate } from './event-log';
+import type { LoggedCommand, RecoveryCandidate } from './event-log';
+import type { Command } from './types';
 
 const snap = (seq: number, extra: Partial<RecoveryCandidate> = {}): RecoveryCandidate => ({
     seq,
@@ -53,6 +55,13 @@ describe('recoveryRank (#268)', () => {
         expect(recoveryRank(snap(1, { tailComplete: false }), evt)).toBe(2);
     });
 
+    it('ranks a base with rows missing behind it 3.25, whatever it did with the others', () => {
+        expect(recoveryRank(snap(5), restored(), 1)).toBe(3.25);
+        expect(recoveryRank(logBase(), restored({ layout_dependent_commands: 1 }), 2)).toBe(3.25);
+        expect(recoveryRank(snap(5), restored({ package_lost: true }), 1)).toBe(3);
+        expect(recoveryRank(snap(1, { tailComplete: false }), restored(), 0)).toBe(2);
+    });
+
     it('ranks a snapshot that did not restore, or a non-RECOVERED reply, -1', () => {
         expect(recoveryRank(snap(5), restored({ snapshot_restored: false }))).toBe(-1);
         expect(recoveryRank(snap(5), { type: 'ERROR' })).toBe(-1);
@@ -80,6 +89,12 @@ describe('recoveryRankCeiling (#268)', () => {
         expect(recoveryRankCeiling(snap(5, { tailComplete: false }))).toBe(2);
         expect(recoveryRankCeiling(logBase())).toBe(4);
         expect(recoveryRankCeiling(logBase({ tailComplete: false }))).toBe(0);
+    });
+
+    it('so is what a row never written would have done (#1427)', () => {
+        expect(recoveryRankCeiling(snap(5), 1)).toBe(3.25);
+        expect(recoveryRankCeiling(logBase(), 1)).toBe(3.25);
+        expect(recoveryRankCeiling(snap(5, { partsMissing: true }), 1)).toBe(3);
     });
 });
 
@@ -125,6 +140,52 @@ describe('pickRecoveryBase (#241 / #268)', () => {
         );
         expect(choice.base.seq).toBe(30);
         expect(choice.attempted).toEqual([30, 20, 0, 30]);
+    });
+
+    /** Rows `from`..=`to`, each of them typing but the last, an Undo. */
+    const rows = (from: number, to: number, without: number[] = []): LoggedCommand[] =>
+        Array.from({ length: to - from + 1 }, (_, i) => from + i)
+            .filter((seq) => !without.includes(seq))
+            .map((seq) => ({
+                seq,
+                cmd: (seq === to
+                    ? { type: 'UNDO' }
+                    : { type: 'INSERT_TEXT', text: 'x' }) as Command,
+            }));
+
+    it('does not leave the newest base for one whose rows were never all written (#1427)', async () => {
+        const behind = restored({ layout_dependent_commands: 1 });
+        /* Row 25, a paste too large for the store, is in the snapshot @30. */
+        const commands = rows(1, 31, [25]);
+        const logs: TailRows[] = [{ commands }, { commands, journalGapSeqs: [25] }];
+        for (const log of logs) {
+            const choice = await pickRecoveryBase(
+                [snap(30), snap(20), logBase()],
+                script({ 30: behind }),
+                undefined,
+                log,
+            );
+            expect(choice.base.seq).toBe(30);
+            expect(choice.attempted).toEqual([30]);
+        }
+    });
+
+    it('takes such a base all the same where the newest does not restore or lost its package', async () => {
+        const lacking = { commands: rows(1, 31, [25]) };
+        const unreadable = await pickRecoveryBase(
+            [snap(30), snap(20), logBase()],
+            script({ 30: { type: 'ERROR' }, 20: restored() }),
+            undefined,
+            lacking,
+        );
+        expect(unreadable.attempted).toEqual([30, 20]);
+        const bare = await pickRecoveryBase(
+            [snap(30), snap(20), logBase()],
+            script({ 30: restored({ package_lost: true }), 20: restored() }),
+            undefined,
+            lacking,
+        );
+        expect(bare.base.seq).toBe(20);
     });
 
     it('falls back to an older snapshot when the newest does not restore', async () => {
