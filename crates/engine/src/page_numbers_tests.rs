@@ -127,7 +127,7 @@ fn pages(doc: &DocumentTree, role: HeaderFooterRole) -> Vec<(Vec<String>, Vec<St
     let refs = resolve_hf_inheritance(&doc.effective_sections());
     refs.iter()
         .map(|(h, f)| {
-            let of = |rid: Option<&str>, parts: &HashMap<String, Vec<Block>>| {
+            let of = |rid: Option<&str>, parts: &crate::Parts<String, Vec<Block>>| {
                 rid.map(|r| shown(&parts[r])).unwrap_or_default()
             };
             (

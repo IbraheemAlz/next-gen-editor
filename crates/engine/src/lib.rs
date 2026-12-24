@@ -68,6 +68,9 @@ mod persistent;
 pub use persistent::Vector;
 mod shared;
 pub use shared::Shared;
+/// Issue #1337 — the headers and notes beside the body, each shared by itself.
+mod parts;
+pub use parts::Parts;
 mod block_tally;
 pub use block_tally::{BlockTally, ChangeTally};
 /// Issue #776 — a Backspace takes one combining mark, not its letter.
@@ -908,15 +911,13 @@ pub struct DocumentTree {
     /// paginator looks each `Section`'s refs up here and renders the
     /// blocks in the top margin band. `section_end` markers are
     /// meaningless inside a part and are stripped at every write path.
-    #[serde(serialize_with = "crate::snapshot::ser_sorted_map")]
-    pub headers: Shared<std::collections::HashMap<String, Vec<Block>>>,
+    pub headers: Shared<Parts<String, Vec<Block>>>,
     /// Mirror of `headers` for `<w:footerReference>`. Carries the full
     /// block model: style spans, inline objects, hyperlinks, revisions,
     /// `Field` overlays and tables. The paginator's per-page field
     /// evaluator stamps PAGE/NUMPAGES on the laid-out copies these
     /// blocks produce.
-    #[serde(serialize_with = "crate::snapshot::ser_sorted_map")]
-    pub footers: Shared<std::collections::HashMap<String, Vec<Block>>>,
+    pub footers: Shared<Parts<String, Vec<Block>>>,
     /// Phase 7 — image blobs keyed by MEDIA KEY. Issue #188 — the archive
     /// reader keys them by the resolved target entry name
     /// (`word/media/image2.png`), registering the picture rels of every
@@ -939,11 +940,9 @@ pub struct DocumentTree {
     /// unread by this build (serde ignores unknown map keys), and a fresh
     /// default here is the correct reading of an older snapshot — the old
     /// plain-text table was a render cache, never authoritative content.
-    #[serde(serialize_with = "crate::snapshot::ser_sorted_map")]
-    pub footnote_stories: Shared<std::collections::HashMap<i32, NoteStory>>,
+    pub footnote_stories: Shared<Parts<i32, NoteStory>>,
     /// Issue #80 — `word/endnotes.xml` twin of [`Self::footnote_stories`].
-    #[serde(serialize_with = "crate::snapshot::ser_sorted_map")]
-    pub endnote_stories: Shared<std::collections::HashMap<i32, NoteStory>>,
+    pub endnote_stories: Shared<Parts<i32, NoteStory>>,
     /// Issue #80 — document-level `<w:settings><w:footnotePr>`: numbering
     /// format / start / restart rule + position. Section-level
     /// `<w:sectPr><w:footnotePr>` overrides ride [`SectionProps`].
@@ -9444,17 +9443,14 @@ impl DocumentTree {
     ============================================================ */
 
     /// The story map for `kind`.
-    pub fn note_stories(&self, kind: NoteKind) -> &std::collections::HashMap<i32, NoteStory> {
+    pub fn note_stories(&self, kind: NoteKind) -> &Parts<i32, NoteStory> {
         match kind {
             NoteKind::Footnote => &self.footnote_stories,
             NoteKind::Endnote => &self.endnote_stories,
         }
     }
 
-    fn note_stories_mut(
-        &mut self,
-        kind: NoteKind,
-    ) -> &mut std::collections::HashMap<i32, NoteStory> {
+    fn note_stories_mut(&mut self, kind: NoteKind) -> &mut Parts<i32, NoteStory> {
         match kind {
             NoteKind::Footnote => &mut self.footnote_stories,
             NoteKind::Endnote => &mut self.endnote_stories,
