@@ -161,7 +161,7 @@ test('what ends its own tab, done with the keys, leaves one in the document', as
     await expect(page.getByRole('tab', { name: 'Table' })).toHaveCount(0);
     await expect(page.locator(INPUT)).toBeFocused();
 
-    await (await ribbonTool(page, 'Insert', 'Header')).click();
+    await (await ribbonTool(page, 'Insert', 'Edit header')).click();
     await settle(page);
     const close = await ribbonTool(page, 'Header & Footer', 'Close header/footer editing');
     await close.press('Enter');

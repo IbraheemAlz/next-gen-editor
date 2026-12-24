@@ -315,7 +315,7 @@ const snapshotRetry = createSnapshotRetry({
 });
 const journal = createJournalRetry<Command>({
     timers: realTimers,
-    open: () => within(ANSWER_MS, 'the event log', logIsOurs()),
+    open: () => logAnswers(),
     write: storeRow,
     recordGap: inLog(writeJournalGap),
     clearGap: inLog(clearJournalGap),
@@ -327,6 +327,11 @@ const journal = createJournalRetry<Command>({
 /* Issue #1128 - nothing goes into the log before it is this session's: it may
    still hold another one, whose rows count from 1 as well. */
 let logIsOurs: () => Promise<void> = () => Promise.resolve();
+let logIsOpen = false;
+
+/** `logIsOurs`, for what does not wait for ever. */
+const logAnswers = (): Promise<void> =>
+    logIsOpen ? Promise.resolve() : within(ANSWER_MS, 'the event log', logIsOurs());
 
 function inLog<A extends unknown[]>(
     write: (...args: A) => Promise<void>,
@@ -337,12 +342,14 @@ function inLog<A extends unknown[]>(
 /** Opens the log. When that fails the journal tries again in its own time, and
  *  tells the shell; so does whatever is written meanwhile. */
 async function openLog(documentId: string, start: LogStart): Promise<boolean> {
+    logIsOpen = false;
     logIsOurs = openedOnce(async () => {
         await startLog(documentId, start);
+        logIsOpen = true;
         writeMarks();
     });
     try {
-        await within(ANSWER_MS, 'the event log', logIsOurs());
+        await logAnswers();
         return true;
     } catch (e: unknown) {
         console.warn('[worker] the event log could not be opened', e);
@@ -2747,7 +2754,7 @@ self.onmessage = (ev: MessageEvent<Msg>): void => {
     if (msg.type === 'SET_ASIDE') {
         void enqueue(async () => {
             try {
-                await within(ANSWER_MS, 'the event log', logIsOurs());
+                await logAnswers();
                 /* As for a retirement: what is still on its way to the log. */
                 await within(SESSION_MS, 'the event log', pendingLogWrites);
                 if (journal.size > 0) await journal.drain();
