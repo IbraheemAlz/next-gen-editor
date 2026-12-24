@@ -124,7 +124,13 @@ export const TableLayoutButton: Component = () => {
                         <span class="nge-tlayout__group" aria-hidden="true">
                             {t('Align')}
                         </span>
-                        <span class="nge-tlayout__grid" role="group" aria-label={t('Cell alignment')}>
+                        {/* On the side the text goes to, whatever the interface speaks. */}
+                        <span
+                            class="nge-tlayout__grid"
+                            dir={state.paragraphDirection() === 'Rtl' ? 'rtl' : 'ltr'}
+                            role="group"
+                            aria-label={t('Cell alignment')}
+                        >
                             <For each={ALIGNMENTS}>
                                 {(a) => (
                                     <button

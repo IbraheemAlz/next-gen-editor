@@ -103,7 +103,6 @@ export function recoveryNotices(
         });
     }
     if (report.tailDropped) {
-
         notices.push({
             kind: 'tail-dropped',
             title: t('Recovered an earlier version of your document'),

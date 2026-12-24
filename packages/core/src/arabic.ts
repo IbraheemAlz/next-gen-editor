@@ -2037,7 +2037,7 @@ export const ARABIC: Words = {
     },
     'Row {row}, Column {column}': 'الصف {row}، العمود {column}',
     'Shading colour picker': 'منتقي لون التظليل',
-    '#RRGGBB or blank to clear': '#RRGGBB أو فارغ للمسح',
+    '#RRGGBB or blank to clear': '⁧#RRGGBB أو فارغ للمسح\u2069',
 
     /* The Font dialog: effects */
     'Effects and character spacing': 'التأثيرات وتباعد الأحرف',
@@ -2402,6 +2402,30 @@ export const ENGINE_ARABIC: Words = {
     'this change is not allowed.': 'هذا التغيير غير مسموح به.',
     'The original is shown, without its changes. Choose another markup view to edit.':
         'يظهر الأصل من دون تغييراته. اختر عرضًا آخر للعلامات لتتمكن من التحرير.',
+
+    /* Why a file does not open (`open_error.rs`, the `error.rs` of the readers) */
+    'the file is not a readable ZIP package ({name})': 'ليس الملف حزمة ZIP قابلة للقراءة ({name})',
+    '{name}: the part is missing from the package': 'الجزء {name} غير موجود في الحزمة',
+    'a relationship points outside the package': 'تشير إحدى العلاقات إلى مكان خارج الحزمة',
+    'a package part is not well-formed XML': 'أحد أجزاء الحزمة ليس بتنسيق XML صحيح',
+    'a package part is not valid UTF-8 text': 'أحد أجزاء الحزمة ليس نص UTF-8 صالحًا',
+    'the document is encrypted (password protected)': 'المستند مشفّر (محمي بكلمة مرور)',
+    'the document is encrypted with an unsupported scheme: {name}':
+        'المستند مشفّر بطريقة غير مدعومة: {name}',
+    'the document is encrypted (password protected); opening encrypted Word 97-2003 .doc files is not supported yet':
+        'المستند مشفّر (محمي بكلمة مرور)، ولا يمكن بعد فتح ملفات Word 97-2003 المشفّرة',
+    'the password is incorrect': 'كلمة المرور غير صحيحة',
+    "package too large: {name} exceeds the reader's limit of {limit}":
+        'الحزمة كبيرة جدًا: يتجاوز {name} الحد المسموح به وهو {limit}',
+    'the file is {size} bytes, over the {limit}-byte limit':
+        'حجم الملف {size} بايت، ويتجاوز الحد المسموح به وهو {limit} بايت',
+    'not a .docx package: the file is an OLE compound file (a Word 97-2003 .doc or another legacy binary format)':
+        'ليس الملف حزمة ‎.docx، بل ملف OLE مركب (مستند Word 97-2003 أو تنسيق ثنائي قديم آخر)',
+    'not a Word document: the compound file has no WordDocument stream (an .xls, .ppt or other OLE file)':
+        'ليس الملف مستند Word (قد يكون ملف Excel أو PowerPoint أو ملف OLE آخر)',
+    'a Word 6.0/95 or older binary document ({name}); only Word 97-2003 .doc files can be opened':
+        'هذا مستند من Word 6.0/95 أو إصدار أقدم ({name})، ولا يمكن فتح سوى المستندات من Word 97-2003 والإصدارات الأحدث',
+    'the compound-file container is damaged ({name})': 'الملف المركب تالف ({name})',
 
     /* The names Word gives its own styles (`style_gallery.rs`, `builtin_table_styles.rs`) */
     'No Spacing': 'بلا تباعد',
