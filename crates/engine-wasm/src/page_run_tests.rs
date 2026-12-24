@@ -63,12 +63,20 @@ fn as_many_pages_up_as_down_end_where_they_began() {
 #[test]
 fn the_steps_cancel_out_in_every_column() {
     let mut e = columns_engine();
-    e.lazy_layout.viewport_h = 97.0;
     e.lazy_layout.min_target_y = 1.0e9;
     let all = e.document_geometry().expect("lines");
     for column in 0..3 {
-        let deep = |l: &&LineGeom| l.column.order == (0, (1, column)) && l.y_top > 300.0;
-        let line = all.iter().find(deep).expect("a line of the column");
+        let mut of_column: Vec<&LineGeom> = all
+            .iter()
+            .filter(|l| l.column.order == (0, (1, column)))
+            .collect();
+        of_column.sort_by(|a, b| a.y_top.total_cmp(&b.y_top));
+        let [first, .., last] = of_column[..] else {
+            panic!("column {column} holds {} lines", of_column.len());
+        };
+        /* From its middle, two steps either way stay in the column. */
+        e.lazy_layout.viewport_h = (last.y_top - first.y_top) / 5.0;
+        let line = of_column[of_column.len() / 2];
         let start = BridgeLogicalPos {
             path: line.path.clone(),
             offset: line.start_byte,

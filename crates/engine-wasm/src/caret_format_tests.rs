@@ -11,7 +11,7 @@ use engine::{Alignment, Paragraph, SpanStyle};
 
 const LOUD: &str = "<w:b/><w:color w:val=\"C00000\"/><w:sz w:val=\"56\"/>\
     <w:highlight w:val=\"yellow\"/>";
-const CENTRED: &str = "<w:ind w:start=\"720\"/><w:jc w:val=\"center\"/>";
+const CENTRED: &str = "<w:ind w:left=\"720\"/><w:jc w:val=\"center\"/>";
 
 fn ok(e: &mut Engine, cmd: Command) {
     let evt = apply(e, cmd);

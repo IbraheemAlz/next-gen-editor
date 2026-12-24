@@ -45,7 +45,7 @@ pub(super) fn para_in(id: &str, ppr: &str, rpr: &str, text: &str) -> String {
 const LOOK: &str = "<w:keepLines/><w:pBdr><w:bottom w:val=\"single\" w:sz=\"8\" w:space=\"1\" \
     w:color=\"C00000\"/></w:pBdr><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"FFE699\"/>\
     <w:tabs><w:tab w:val=\"right\" w:pos=\"9000\"/></w:tabs><w:spacing w:before=\"360\" \
-    w:after=\"120\" w:line=\"480\" w:lineRule=\"auto\"/><w:ind w:start=\"720\" w:end=\"284\"/>\
+    w:after=\"120\" w:line=\"480\" w:lineRule=\"auto\"/><w:ind w:left=\"720\" w:right=\"284\"/>\
     <w:jc w:val=\"center\"/>";
 const LETTERS: &str = "<w:b/><w:color w:val=\"C00000\"/><w:sz w:val=\"56\"/>\
     <w:highlight w:val=\"yellow\"/>";
