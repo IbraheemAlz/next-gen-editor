@@ -47,6 +47,24 @@ fn read_anew(
     .collect()
 }
 
+/// `text` with the plans the face keeps, its ligatures and its pairs switched
+/// off or not, glyph for glyph what the tables say when they are read anew.
+fn shapes_as_ever(font: &LoadedFont, text: &str, direction: ShapingDirection, off: [bool; 2]) {
+    let whole = 0..text.len() as u32;
+    let [no_ligatures, no_kerning] = off.map(|off| match off {
+        true => std::slice::from_ref(&whole),
+        false => &[],
+    });
+    let context = ShapeContext {
+        no_ligatures,
+        no_kerning,
+        ..ShapeContext::default()
+    };
+    let run = shape_text_in_context(font, text, direction, 24.0, context);
+    let alone = read_anew(font, text, direction, context);
+    assert_eq!(glyphs(&run), alone, "{text:?}, {direction:?}, {off:?}");
+}
+
 /// A word whose letters all look different is shaped letter by letter: its
 /// face is asked what applies to such a text once, and every glyph is the one
 /// the shaper makes alone.
@@ -55,20 +73,11 @@ fn a_plan_is_made_once_for_a_kind_of_text() {
     let font = amiri();
     let (seen, waw) = ("\u{0628}\u{0633}", "\u{0644}\u{0627}\u{0648}");
     PLANS_MADE.set(0);
-    for round in 0..50 {
+    for _ in 0..50 {
         for text in ["f", "ffi", "AV", "12", ".", seen, waw] {
             for direction in [LTR, RTL] {
-                for (apart, unkerned) in [(false, false), (true, false), (true, true)] {
-                    let whole = [0..text.len() as u32];
-                    let of = |on: bool| if on { &whole[..] } else { &[] };
-                    let context = ShapeContext {
-                        no_ligatures: of(apart),
-                        no_kerning: of(unkerned),
-                        ..ShapeContext::default()
-                    };
-                    let run = shape_text_in_context(&font, text, direction, 24.0, context);
-                    let alone = read_anew(&font, text, direction, context);
-                    assert_eq!(glyphs(&run), alone, "{text:?}, {direction:?}, {round}");
+                for off in [[false, false], [true, false], [true, true]] {
+                    shapes_as_ever(&font, text, direction, off);
                 }
             }
         }
@@ -90,15 +99,7 @@ fn a_plan_that_was_dropped_is_made_again() {
     let all = |unkerned: bool| {
         for &(text, direction) in &texts {
             for apart in [false, true] {
-                let whole = [0..text.len() as u32];
-                let of = |on: bool| if on { &whole[..] } else { &[] };
-                let context = ShapeContext {
-                    no_ligatures: of(apart),
-                    no_kerning: of(unkerned),
-                    ..ShapeContext::default()
-                };
-                let run = shape_text_in_context(&font, text, direction, 24.0, context);
-                assert_eq!(glyphs(&run), read_anew(&font, text, direction, context));
+                shapes_as_ever(&font, text, direction, [apart, unkerned]);
             }
         }
     };
