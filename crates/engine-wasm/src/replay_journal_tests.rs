@@ -438,7 +438,7 @@ fn every_resolved_selection_move_replays_exactly_without_layout() {
     let at = point_at(&s.e, &top(0), 3);
     step(&mut s, Command::PlaceCaretAtPoint { page: 0, at });
     let caret = s.e.selection.as_ref().unwrap().caret.clone();
-    step(&mut s, Command::InsertFootnote { at: caret });
+    step(&mut s, Command::InsertFootnote { at: Some(caret) });
     step(&mut s, type_text("note"));
     step(&mut s, Command::ExitHeaderFooter);
     /* History lines up: the undo steps the replay pushed are the live ones. */
@@ -517,6 +517,35 @@ fn a_band_entry_journals_the_slot_it_resolved() {
     );
 }
 
+/// Issue #1050 — a page number goes to the kind of page the caret stands on,
+/// which only the layout knows: the journal keeps the answer.
+#[test]
+fn page_numbers_journal_the_kind_of_page() {
+    let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
+    s.run(open_text("body"));
+    s.run(Command::SetTitlePage { enabled: true });
+    s.run(Command::InsertPageNumbers {
+        area: HeaderFooterArea::Footer,
+        place: bridge::PageNumberPlace::Center,
+        with_count: true,
+        role: None,
+    });
+    let Some(Command::InsertPageNumbers { role, .. }) = s.journal.last() else {
+        panic!("journalled {:?}", s.journal.last());
+    };
+    assert_eq!(*role, Some(bridge::BridgeHfRole::First));
+    s.run(Command::SetPageNumbering {
+        format: "upperRoman".into(),
+        start_at: Some(2),
+    });
+    let (b, evt) = recover(&s.journal);
+    assert_eq!(counts(&evt), (4, 0, 0, 0), "{evt:?}");
+    assert!(state_parts(&b) == state_parts(&s.e), "the same document");
+    /* As it was sent, it needs the page: the recovery says so. */
+    let (_, evt) = recover(&s.raw);
+    assert_eq!(counts(&evt).2, 1, "{evt:?}");
+}
+
 /// Issue #708 — a refused resolved command is journalled as the (unchanged)
 /// session, so its replay is a faithful no-op instead of a `NotReady`
 /// that would read as a lost click.
@@ -551,7 +580,7 @@ fn a_layout_reading_edit_is_reported_as_layout_dependent() {
     let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
     s.run(open_text("intro\nbody"));
     s.run(Command::InsertToc {
-        at: bpos_top(0, 0),
+        at: Some(bpos_top(0, 0)),
         switches: bridge::TocSwitches::default(),
     });
     let (_, evt) = recover(&s.journal);
@@ -565,8 +594,12 @@ fn a_refused_logged_command_is_not_counted_as_applied() {
     let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
     s.run(open_text("body"));
     /* A note from inside a note is refused live (InStory) and logged. */
-    s.run(Command::InsertFootnote { at: bpos_top(0, 4) });
-    let evt = s.run(Command::InsertFootnote { at: bpos_top(0, 0) });
+    s.run(Command::InsertFootnote {
+        at: Some(bpos_top(0, 4)),
+    });
+    let evt = s.run(Command::InsertFootnote {
+        at: Some(bpos_top(0, 0)),
+    });
     assert!(matches!(evt, Event::Error { .. }), "{evt:?}");
     s.run(type_text("n"));
     let (b, evt) = recover(&s.journal);
@@ -597,7 +630,7 @@ fn field_updates_need_the_layout_only_for_page_numbers() {
     s.run(open_text("dated "));
     date(&mut s);
     s.run(Command::InsertField {
-        at: bpos_top(0, 6),
+        at: Some(bpos_top(0, 6)),
         kind: bridge::FieldKind::Date,
     });
     date(&mut s);
@@ -612,7 +645,7 @@ fn field_updates_need_the_layout_only_for_page_numbers() {
     let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
     s.run(open_text("page "));
     s.run(Command::InsertField {
-        at: bpos_top(0, 5),
+        at: Some(bpos_top(0, 5)),
         kind: bridge::FieldKind::Page,
     });
     s.run(Command::UpdateFields);
@@ -773,7 +806,7 @@ fn a_story_switching_click_during_a_composition_replays_the_flush() {
     let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
     s.run(open_text("Alpha body text"));
     s.run(Command::InsertTextBox {
-        at: bpos_top(0, 5),
+        at: Some(bpos_top(0, 5)),
         width_emu: 1_371_600,
         height_emu: 685_800,
     });
@@ -954,7 +987,7 @@ fn an_undo_that_moves_the_open_text_box_replays_into_it() {
     s.run(open_text(&format!("alpha\nbeta\n{host}\nsecond")));
     for (block, says) in [(2, "one"), (3, "two")] {
         s.run(Command::InsertTextBox {
-            at: bpos_top(block, 0),
+            at: Some(bpos_top(block, 0)),
             width_emu: 914_400,
             height_emu: 685_800,
         });

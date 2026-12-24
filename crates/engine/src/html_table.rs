@@ -21,13 +21,15 @@
 //! The lists are clipboard text, so untrusted: every measure is held to
 //! the model's bounds, a value that does not parse is ignored.
 
-use crate::html::{border_css, parse_border_shorthand, push_attr, twips_to_css_pt};
+use crate::border_line::BorderLine;
+use crate::html::{color_to_hex, push_attr, twips_to_css_pt};
+use crate::html_grid::parse_border;
 use crate::point_bounds::MAX_POINT_FIELD_TWIPS;
-use crate::table_style::{CellFormat, TableFormat, resolve_table_format};
+use crate::table_style::{CellFormat, TableCellLayer, TableFormat, resolve_table_format};
 use crate::{
-    Alignment, BorderStroke, BorderStyle, CellBorders, CellMargins, CellProperties, CellWidth,
-    DocumentTree, GrabBag, RowHeight, RowProperties, Table, TableLayout, TableLook,
-    TableProperties,
+    Alignment, Block, BorderStroke, BorderStyle, CellBorders, CellMargins, CellProperties,
+    CellWidth, DocumentTree, GrabBag, ResolvedCellMargins, RowHeight, RowProperties, Table,
+    TableLayout, TableLook, TableProperties, VerticalAlign,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -69,19 +71,6 @@ impl List {
         self.0.push(':');
         self.0.push_str(value);
         self.0.push(';');
-    }
-
-    /// The line styles of `b`'s edges CSS has no name for (`triple`,
-    /// `wave`, …), by their `ST_Border` token.
-    fn push_lines(&mut self, b: &CellBorders, edges: &[&str]) {
-        for name in edges {
-            if let Some(s) = edge(b, name)
-                && let BorderStyle::Other(_) = s.style
-                && s.style.token().bytes().all(|c| c.is_ascii_alphanumeric())
-            {
-                self.push(&format!("line-{name}"), s.style.token());
-            }
-        }
     }
 
     fn push_margins(&mut self, m: &CellMargins) {
@@ -147,26 +136,140 @@ fn read_margins(v: &str) -> CellMargins {
     }
 }
 
-/// `line-<edge>:<token>` — put the line style CSS could not name back on
-/// the stroke the CSS gave that edge.
-fn read_line(b: &mut CellBorders, key: &str, token: &str) {
-    if let Some(name) = key.strip_prefix("line-")
-        && TABLE_EDGES.contains(&name)
-        && let Some(stroke) = edge_mut(b, name)
-    {
-        stroke.style = BorderStyle::from_token(token);
+/* ---- the look of a cell, in CSS ---------------------------------------- */
+
+/// The CSS name of a line; what CSS has no name for is the nearest it has.
+fn css_line(style: &BorderStyle) -> &'static str {
+    match style.line() {
+        BorderLine::None => "none",
+        BorderLine::Double
+        | BorderLine::Triple
+        | BorderLine::ThinThick(_)
+        | BorderLine::ThickThin(_)
+        | BorderLine::ThinThickThin(_)
+        | BorderLine::DoubleWave => "double",
+        BorderLine::Dotted => "dotted",
+        BorderLine::Dashed
+        | BorderLine::DashSmallGap
+        | BorderLine::DotDash
+        | BorderLine::DotDotDash
+        | BorderLine::DashDotStroked => "dashed",
+        BorderLine::ThreeDEmboss => "ridge",
+        BorderLine::ThreeDEngrave => "groove",
+        BorderLine::Outset => "outset",
+        BorderLine::Inset => "inset",
+        BorderLine::Single | BorderLine::Thick | BorderLine::Wave | BorderLine::Art => "solid",
     }
 }
 
-/* ---- writing ----------------------------------------------------------- */
+/// Word's CSS name of a line only Word has: `thin-thick-small-gap`.
+fn word_line(style: &BorderStyle) -> Option<String> {
+    let BorderStyle::Other(token) = style else {
+        return None;
+    };
+    let token = BorderLine::canonical_token(token)?;
+    let mut name = String::with_capacity(token.len() + 4);
+    for c in token.chars() {
+        if c.is_ascii_uppercase() {
+            name.push('-');
+        }
+        name.push(c.to_ascii_lowercase());
+    }
+    Some(name)
+}
 
-/// The attributes of `t`'s `<table>` tag, `dir` first: the direction the
-/// table HAS in `source`, its style's included (issue #786).
-pub(crate) fn push_table_attrs(t: &Table, source: Option<&DocumentTree>, out: &mut String) {
-    let p = &t.props;
-    let rtl = source.map_or(p.bidi_visual, |d| d.table_is_bidi_visual(t));
+/// The line a CSS or a Word name stands for; `None`: it is no such name.
+pub(crate) fn line_named(name: &str) -> Option<BorderStyle> {
+    let name = name.to_ascii_lowercase();
+    let token = match name.as_str() {
+        "solid" => return Some(BorderStyle::Single),
+        "none" | "hidden" => return Some(BorderStyle::None),
+        "ridge" => "threeDEmboss".into(),
+        "groove" => "threeDEngrave".into(),
+        _ => name.replace('-', ""),
+    };
+    BorderLine::canonical_token(&token).map(BorderStyle::from_token)
+}
+
+/// A stroke as the value of a CSS border, `word`: with Word's name for its
+/// line where it has one. Read back by [`parse_border`].
+fn border_css(stroke: &BorderStroke, word: bool) -> String {
+    let own = word.then(|| word_line(&stroke.style)).flatten();
+    let line = own.as_deref().unwrap_or(css_line(&stroke.style));
+    if line == "none" {
+        return line.to_owned();
+    }
+    /* A sixth of a pixel is an eighth of a point. */
+    let px = f32::from(stroke.size_eighth_pt) / 6.0;
+    let color = color_to_hex(stroke.color.unwrap_or([0, 0, 0, 255]));
+    format!("{px}px {line} {color}")
+}
+
+/// What a cell looks like: the ONE writer of the clipboard's and the exported
+/// file's cells. `p` is the cell as it paints, `margins` its table's.
+///
+/// Issue #834 — the model's left and right edges are where the text of a row
+/// begins and ends; CSS names the sides of the page. `rtl`: the columns of
+/// the table run from the right.
+fn push_cell_css(p: &CellProperties, margins: &CellMargins, rtl: bool, css: &mut String) {
+    if let Some(shade) = p.shading {
+        css.push_str(&format!("background-color:{};", color_to_hex(shade)));
+    }
+    let (start, end) = if rtl {
+        ("right", "left")
+    } else {
+        ("left", "right")
+    };
+    if let Some(b) = &p.borders {
+        for (stroke, side) in [
+            (&b.top, "top"),
+            (&b.left, start),
+            (&b.bottom, "bottom"),
+            (&b.right, end),
+        ] {
+            let Some(stroke) = stroke else { continue };
+            css.push_str(&format!("border-{side}:{};", border_css(stroke, false)));
+            if word_line(&stroke.style).is_some() {
+                let own = border_css(stroke, true);
+                css.push_str(&format!("mso-border-{side}-alt:{own};"));
+            }
+        }
+    }
+    css.push_str(match p.v_align {
+        VerticalAlign::Top => "vertical-align:top;",
+        VerticalAlign::Center => "vertical-align:middle;",
+        VerticalAlign::Bottom => "vertical-align:bottom;",
+    });
+    let room = CellMargins::resolve_edges(p.cell_margins.as_ref(), margins);
+    css.push_str(&format!("padding:{};", padding_css(room, rtl)));
+    if let Some(CellWidth::Dxa(tw)) = p.width {
+        css.push_str(&format!("width:{};", twips_to_css_pt(tw)));
+    }
+}
+
+/// `top right bottom left`.
+fn padding_css(room: ResolvedCellMargins, rtl: bool) -> String {
+    let (mut right, mut left) = (room.right_twips, room.left_twips);
     if rtl {
-        out.push_str(" dir=\"rtl\"");
+        std::mem::swap(&mut right, &mut left);
+    }
+    [room.top_twips, right, room.bottom_twips, left]
+        .map(|tw| twips_to_css_pt(tw.max(0)))
+        .join(" ")
+}
+
+/// Where a table stands, and how wide it is. `rtl`: its columns run from the
+/// right; `around`: so does the text around it.
+fn push_table_look(p: &TableProperties, rtl: bool, around: bool, out: &mut String) {
+    match (rtl, around) {
+        (true, _) => out.push_str(" dir=\"rtl\""),
+        (false, true) => out.push_str(" dir=\"ltr\""),
+        (false, false) => {}
+    }
+    /* What a cell says about its padding is all there is. */
+    out.push_str(" cellspacing=\"0\" cellpadding=\"0\"");
+    if p.alignment == Some(Alignment::Center) {
+        out.push_str(" align=\"center\"");
     }
     /* Collapsed borders: cell borders abut without doubling, Word's
     default. */
@@ -179,11 +282,143 @@ pub(crate) fn push_table_attrs(t: &Table, source: Option<&DocumentTree>, out: &m
     if p.layout == TableLayout::Fixed {
         css.push_str("table-layout:fixed;");
     }
-    if p.alignment == Some(Alignment::Center) {
-        css.push_str("margin-left:auto;margin-right:auto;");
+    let (start, end) = if rtl {
+        ("right", "left")
+    } else {
+        ("left", "right")
+    };
+    match p.alignment {
+        Some(Alignment::Center) => css.push_str("margin-left:auto;margin-right:auto;"),
+        Some(Alignment::End) => css.push_str(&format!("margin-{start}:auto;margin-{end}:0;")),
+        _ if p.indent_twips != 0 => {
+            css.push_str(&format!(
+                "margin-{start}:{};",
+                twips_to_css_pt(p.indent_twips)
+            ));
+        }
+        _ => {}
     }
+    let room = CellMargins::resolve_edges(None, &p.cell_margins);
+    css.push_str(&format!("mso-padding-alt:{};", padding_css(room, rtl)));
     push_attr(out, "style", &css);
+}
 
+/// The leading rows a table repeats on every page, where HTML can say so: in
+/// a `<thead>`, which no merged cell leaves. `spans` are the table's
+/// ([`Table::row_spans`]).
+fn header_rows(t: &Table, spans: &[Vec<u32>]) -> usize {
+    let rows = t.rows.iter().take_while(|row| row.props.header).count();
+    let inside = |r: usize| spans[r].iter().all(|&n| r + n as usize <= rows);
+    if rows < t.rows.len() && (0..rows).all(inside) {
+        rows
+    } else {
+        0
+    }
+}
+
+/* ---- writing ----------------------------------------------------------- */
+
+/// How a table is written ([`push_table`]).
+#[derive(Clone, Copy)]
+pub struct TableHtml<'d> {
+    /// The document it is in: a cell looks as its styles say.
+    pub doc: Option<&'d DocumentTree>,
+    /// The text around it runs from the right.
+    pub around: bool,
+    /// With what only our own paste reads.
+    pub lists: bool,
+}
+
+/// What stands in a cell.
+pub struct CellContent<'t> {
+    pub blocks: &'t [Block],
+    /// What the table's style gives its paragraphs (issue #836).
+    pub layer: Option<&'t TableCellLayer>,
+    /// The columns run from the right.
+    pub rtl: bool,
+    /// The colour behind it, where the cell has one.
+    pub shading: Option<[u8; 4]>,
+}
+
+/// Write `t`: the ONE table writer of the clipboard and of an exported file.
+///
+/// Issue #716 — its column grid (`<colgroup>`, exact widths) and every merge
+/// (`colspan` from `gridSpan`, `rowspan` from a vertical merge:
+/// [`Table::row_spans`]; the cells a merge covers are not written, as HTML
+/// wants). Issue #617 — each cell carries the borders and shading it PAINTS.
+/// `content` writes what is in a cell.
+pub fn push_table(
+    t: &Table,
+    how: TableHtml<'_>,
+    content: &mut dyn FnMut(CellContent<'_>, &mut String),
+    out: &mut String,
+) {
+    let rtl = how
+        .doc
+        .map_or(t.props.bidi_visual, |d| d.table_is_bidi_visual(t));
+    let painted = how.doc.map(|d| PaintedTable::new(t, d));
+    out.push_str("<table");
+    push_table_look(&t.props, rtl, how.around, out);
+    if how.lists {
+        push_table_list(&t.props, rtl, out);
+    }
+    out.push('>');
+    if !t.grid.is_empty() {
+        out.push_str("<colgroup>");
+        for tw in &t.grid {
+            out.push_str("<col");
+            push_attr(out, "style", &format!("width:{}", twips_to_css_pt(*tw)));
+            out.push('>');
+        }
+        out.push_str("</colgroup>");
+    }
+    let spans = t.row_spans();
+    let headers = header_rows(t, &spans);
+    if headers > 0 {
+        out.push_str("<thead>");
+    }
+    for (r, (row, row_spans)) in t.rows.iter().zip(&spans).enumerate() {
+        out.push_str("<tr");
+        push_row_attrs(&row.props, how.lists, out);
+        out.push('>');
+        for (c, (cell, &rowspan)) in row.cells.iter().zip(row_spans).enumerate() {
+            if rowspan == 0 {
+                continue;
+            }
+            out.push_str("<td");
+            if cell.props.grid_span > 1 {
+                out.push_str(&format!(" colspan=\"{}\"", cell.props.grid_span));
+            }
+            if rowspan > 1 {
+                out.push_str(&format!(" rowspan=\"{rowspan}\""));
+            }
+            let (shown, list) = painted_cell(&cell.props, painted.as_ref(), (r, c));
+            let mut css = String::new();
+            push_cell_css(&shown, &t.props.cell_margins, rtl, &mut css);
+            push_attr(out, "style", &css);
+            if how.lists {
+                list.write("data-nge-cell", out);
+            }
+            out.push('>');
+            let inside = CellContent {
+                blocks: &cell.blocks,
+                layer: painted.as_ref().and_then(|p| p.painted.layer(r, c)),
+                rtl,
+                shading: shown.shading.filter(|&[_, _, _, alpha]| alpha != 0),
+            };
+            content(inside, out);
+            out.push_str("</td>");
+        }
+        out.push_str("</tr>");
+        if r + 1 == headers {
+            out.push_str("</thead>");
+        }
+    }
+    out.push_str("</table>");
+}
+
+/// What the `<table>` tag says of `p` that CSS cannot.
+fn push_table_list(p: &TableProperties, rtl: bool, out: &mut String) {
     if let Some(id) = &p.table_style_id {
         push_attr(out, "data-nge-table-style", id);
     }
@@ -222,17 +457,17 @@ pub(crate) fn push_table_attrs(t: &Table, source: Option<&DocumentTree>, out: &m
     if let Some(b) = &p.borders {
         for name in TABLE_EDGES {
             if let Some(stroke) = edge(b, name) {
-                list.push(&format!("border-{name}"), &border_css(stroke));
+                list.push(&format!("border-{name}"), &border_css(stroke, true));
             }
         }
-        list.push_lines(b, &TABLE_EDGES);
     }
     list.write("data-nge-table", out);
 }
 
 /// The attributes of a row's `<tr>` tag.
-pub(crate) fn push_row_attrs(p: &RowProperties, out: &mut String) {
+fn push_row_attrs(p: &RowProperties, lists: bool, out: &mut String) {
     let mut list = List::default();
+    let mut css = String::new();
     if let Some(h) = p.height {
         let (rule, tw) = match h {
             RowHeight::Auto => ("auto", None),
@@ -240,7 +475,7 @@ pub(crate) fn push_row_attrs(p: &RowProperties, out: &mut String) {
             RowHeight::Exact { twips } => ("exact", Some(twips)),
         };
         if let Some(tw) = tw {
-            push_attr(out, "style", &format!("height:{};", twips_to_css_pt(tw)));
+            css.push_str(&format!("height:{};", twips_to_css_pt(tw)));
         }
         list.push("height", &format!("{rule} {}", tw.unwrap_or(0)));
     }
@@ -248,13 +483,19 @@ pub(crate) fn push_row_attrs(p: &RowProperties, out: &mut String) {
         list.push("header", "1");
     }
     if p.cant_split {
+        css.push_str("page-break-inside:avoid;");
         list.push("cant-split", "1");
     }
-    list.write("data-nge-row", out);
+    if !css.is_empty() {
+        push_attr(out, "style", &css);
+    }
+    if lists {
+        list.write("data-nge-row", out);
+    }
 }
 
 /// What `t`'s cells paint in the document they are copied from.
-pub(crate) struct PaintedTable {
+struct PaintedTable {
     painted: TableFormat,
     /// The same without the document's DEFAULT table style, for a table
     /// that names none: another document's default is another style, so
@@ -263,7 +504,7 @@ pub(crate) struct PaintedTable {
 }
 
 impl PaintedTable {
-    pub(crate) fn new(t: &Table, source: &DocumentTree) -> Self {
+    fn new(t: &Table, source: &DocumentTree) -> Self {
         Self {
             painted: source.table_format(t),
             unstyled: t
@@ -286,11 +527,11 @@ impl PaintedTable {
 
 /// `p` as the cell at `(row, cell)` paints — for the CSS — and the
 /// `data-nge-cell` list telling its own values from the inherited ones.
-pub(crate) fn painted_cell<'p>(
+fn painted_cell<'p>(
     p: &'p CellProperties,
     table: Option<&PaintedTable>,
     (row, cell): (usize, usize),
-) -> (Cow<'p, CellProperties>, CellList) {
+) -> (Cow<'p, CellProperties>, List) {
     let mut shown = Cow::Borrowed(p);
     let mut list = List::default();
     if let Some((painted, inherits)) = table.and_then(|t| t.cell(row, cell)) {
@@ -337,7 +578,6 @@ pub(crate) fn painted_cell<'p>(
         if !off.is_empty() {
             list.push("off", &off.join(" "));
         }
-        list.push_lines(b, &EDGES);
     }
     if let Some(m) = &p.cell_margins {
         list.push_margins(m);
@@ -345,16 +585,7 @@ pub(crate) fn painted_cell<'p>(
     if let Some(w) = p.width.filter(|w| !matches!(w, CellWidth::Dxa(_))) {
         list.push("width", &width_value(w));
     }
-    (shown, CellList(list))
-}
-
-/// A cell's `data-nge-cell` list, written after its other attributes.
-pub(crate) struct CellList(List);
-
-impl CellList {
-    pub(crate) fn write(self, out: &mut String) {
-        self.0.write("data-nge-cell", out);
-    }
+    (shown, list)
 }
 
 /* ---- reading ----------------------------------------------------------- */
@@ -405,12 +636,13 @@ pub(crate) fn read_table_attrs(
             "layout" if value == "fixed" => props.layout = TableLayout::Fixed,
             "bidi" if value == "off" => props.bidi_visual_off = !props.bidi_visual,
             "margins" => props.cell_margins = read_margins(value),
-            _ => match key.strip_prefix("border-") {
-                Some(name) if TABLE_EDGES.contains(&name) => {
-                    *edge_mut(&mut borders, name) = parse_border_shorthand(value).or_else(off);
+            _ => {
+                if let Some(name) = key.strip_prefix("border-")
+                    && TABLE_EDGES.contains(&name)
+                {
+                    *edge_mut(&mut borders, name) = parse_border(value).or_else(off);
                 }
-                _ => read_line(&mut borders, key, value),
-            },
+            }
         }
     }
     if borders != CellBorders::default() {
@@ -420,7 +652,7 @@ pub(crate) fn read_table_attrs(
 }
 
 /// An edge explicitly without a line (`w:val="nil"`).
-fn off() -> Option<BorderStroke> {
+pub(crate) fn off() -> Option<BorderStroke> {
     Some(BorderStroke {
         style: BorderStyle::None,
         ..BorderStroke::default()
@@ -476,7 +708,7 @@ pub(crate) fn read_cell_attrs(list: &str, inherits: bool, props: &mut CellProper
             }
             "margins" => props.cell_margins = Some(read_margins(value)),
             "width" => props.width = read_width(value).or(props.width),
-            _ => read_line(&mut borders, key, value),
+            _ => {}
         }
     }
     if borders != CellBorders::default() {

@@ -60,7 +60,13 @@ fn type_paragraphs(e: &mut Engine, texts: &[&str]) {
 
 fn list(e: &mut Engine, from: (u32, u32), to: (u32, u32), kind: bridge::ListKind) {
     let range = range(from, to);
-    apply(e, Command::ToggleList { range, kind });
+    apply(
+        e,
+        Command::ToggleList {
+            range: Some(range),
+            kind,
+        },
+    );
 }
 
 /// How far each line of the first page stands under the one before it, in

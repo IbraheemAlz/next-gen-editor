@@ -318,32 +318,6 @@ impl DocumentTree {
         })
     }
 
-    /// Issue #847 — Ctrl+Space at a bare caret: the formatting that makes
-    /// text typed at `at` with `own` (what typing there produces) look like
-    /// its paragraph's style again, spelled property by property (a style
-    /// patch can set, never unset); a character style is left by name
-    /// ([`SpanStyle::char_style_patch`]). What clearing keeps is not in it.
-    /// `None` when typing there already looks like the style.
-    pub fn plain_typing_patch(
-        &self,
-        at: &LogicalPos,
-        own: &SpanStyle,
-        defaults: &SpanStyle,
-    ) -> Option<SpanStyle> {
-        let para = self.paragraph_at_path(&at.path)?;
-        let plain = self.copied_text(&at.path, para, Self::cleared_typing_style(own), defaults);
-        let unnamed = SpanStyle {
-            char_style: None,
-            ..own.clone()
-        };
-        let now = self.resolve_text_style_at(&at.path, para.style_id.as_deref(), Some(&unnamed));
-        let mut patch = direct_formatting(&plain, &spelled(defaults, now));
-        if own.char_style.is_some() {
-            patch.char_style = SpanStyle::char_style_patch(None).char_style;
-        }
-        (patch != SpanStyle::default()).then_some(patch)
-    }
-
     /// Issue #847 — paint `copied` onto `targets` (module docs): their
     /// covered characters and marks, and, when a paragraph was copied, every
     /// paragraph they touch. Recorded as `review` says. `None` when nothing

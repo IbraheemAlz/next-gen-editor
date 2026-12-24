@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { bandBox, pageCard } from './helpers/bands';
 import { boot, settle } from './helpers/editor';
+import { pickTableSize } from './helpers/tables';
 
 /* Issue #565 — Backspace / Delete inside a table cell of a HEADER.
  *
@@ -38,7 +39,7 @@ async function headerWithTable(page: Page): Promise<void> {
     const card = await pageCard(page, 0);
     await page.mouse.dblclick((card.left + card.right) / 2, card.top + 30);
     await bandBox(page, 0, false);
-    await page.getByRole('button', { name: 'Insert 3×3 table' }).click();
+    await pickTableSize(page);
     await settle(page);
     await expect(page.locator('.a11y-mirror [role="banner"] td')).toHaveCount(9);
 }

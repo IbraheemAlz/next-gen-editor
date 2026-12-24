@@ -10,6 +10,7 @@
  *                   │            │
  *                   │            ├─► blocked       a pop-up was refused; one click opens it
  *                   │            └─► downloaded    this browser shows no PDF
+ *                   ├─► idle                       the user cancelled it (issue #1025)
  *                   └─► failed                     with the reason
  *
  * - A request while one is `preparing` or `opening` does nothing: an
@@ -47,8 +48,9 @@ export interface PrintSurface {
 }
 
 export interface PrintFlowDeps {
-    /** Export the whole document; resolves with the engine's reply. */
-    exportPdf(): Promise<Event>;
+    /** Export the whole document; resolves with the engine's reply, with
+     *  nothing when the user cancelled it. */
+    exportPdf(): Promise<Event | undefined>;
     surface: PrintSurface;
     onState(state: PrintState): void;
 }
@@ -99,7 +101,7 @@ export function createPrintFlow(deps: PrintFlowDeps): PrintFlow {
         const slow = setTimeout(() => {
             if (state.phase === 'preparing') set({ phase: 'preparing', slow: true });
         }, SLOW_PRINT_MS);
-        let reply: Event;
+        let reply: Event | undefined;
         try {
             reply = await deps.exportPdf();
         } catch {
@@ -114,6 +116,10 @@ export function createPrintFlow(deps: PrintFlowDeps): PrintFlow {
             clearTimeout(slow);
         }
         if (disposed) return;
+        if (reply === undefined) {
+            set(IDLE);
+            return;
+        }
         if (reply.type !== 'PDF_EXPORTED') {
             const why = reply.type === 'ERROR' ? stripCommandPrefix(reply.message) : '';
             set({

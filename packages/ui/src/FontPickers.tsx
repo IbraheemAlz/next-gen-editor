@@ -55,6 +55,7 @@ import { createDraftInput } from './createDraftInput';
 import { focusEditorInput } from './focus';
 import { slotFromTheme, substituteMarker, substituteMarkerTitle } from './fontSourceMarkers';
 import { FontDialog } from './FontDialog';
+import { leaveOnPress } from './leaveOnPress';
 import { protectionGate } from './protectionGate';
 import './FontPickers.css';
 
@@ -169,6 +170,7 @@ export const FontPickers: Component = () => {
         const engineSize = String(currentSize());
         if (!sizeDraft.editing() && sizeEl) sizeEl.value = engineSize;
     });
+    leaveOnPress(() => sizeEl, sizeDraft.editing);
     /* Enter and Escape give the focus back themselves. The `change` that
        their blur() fires must not apply the text a second time (Enter) or at
        all (Escape). */

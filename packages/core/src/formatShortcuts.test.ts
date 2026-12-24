@@ -74,6 +74,8 @@ const TABLE: readonly (readonly [FormatShortcutId, string, string, string, unkno
     ['no-break-space', 'Space', 'CS', 'Ctrl+Shift+Space', insert('\u00a0')],
     ['no-break-hyphen', 'Minus', 'CS', 'Ctrl+Shift+-', insert('\u2011')],
     ['optional-hyphen', 'Minus', 'CA', 'Ctrl+Alt+-', insert('\u00ad')],
+    ['page-break', 'Enter', 'C', 'Ctrl+Enter', { type: 'INSERT_PAGE_BREAK' }],
+    ['column-break', 'Enter', 'CS', 'Ctrl+Shift+Enter', { type: 'INSERT_COLUMN_BREAK' }],
 ];
 
 describe('formatShortcut', () => {
@@ -94,6 +96,9 @@ describe('formatShortcut', () => {
     it('has the second keys', () => {
         expect(formatShortcut(press('KeyL', 'CS'), false)).toEqual(op('BulletList'));
         expect(formatShortcut(press('Minus', 'AS', '_'), false)).toEqual(insert('\u2011'));
+        expect(formatShortcut(press('NumpadEnter', 'C', 'Enter'), false)).toEqual({
+            type: 'INSERT_PAGE_BREAK',
+        });
     });
 
     it('matches the physical key on an Arabic layout', () => {

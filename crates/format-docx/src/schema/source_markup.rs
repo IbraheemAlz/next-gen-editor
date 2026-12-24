@@ -35,6 +35,7 @@
 //!   `w:asciiTheme`, which would override it);
 //! - markers and run boundaries: at their (remapped) text offsets.
 
+use crate::schema::breaks::BreakKind;
 use crate::schema::grab_bag::{NamespaceScope, bound_by_root};
 use engine::{
     CommentAnchor, CommentAnchorKind, MarkerRole, NumPr, ParaProperties, RunPad, SourceAttr,
@@ -303,6 +304,9 @@ struct RunCapture {
     /// Issue #335 — the run held a `<w:softHyphen/>` / `<w:noBreakHyphen/>`
     /// element (see [`SourceRun::literal_hyphens`]).
     hyphen_element: bool,
+    /// Issue #871 — the run's breaks Word would not spell the way a save
+    /// does (`w:clear`), each at its offset in the run's text.
+    breaks: Vec<(u32, Vec<u8>)>,
 }
 
 /// Issue #384 — the wrapper boundaries (starts and ends of hyperlinks,
@@ -942,6 +946,17 @@ impl MarkupCapture {
         }
     }
 
+    /// Issue #871 — a `<w:br …/>` of the open run, `at` its offset in the
+    /// run's text. One that says no more than its kind needs no keeping.
+    pub fn run_break(&mut self, at: u32, kind: BreakKind, xml: Vec<u8>, ns: &NamespaceScope) {
+        if let Some(r) = self.run.as_mut()
+            && xml != kind.element().as_bytes()
+            && bound_by_root(&xml, ns)
+        {
+            r.breaks.push((at, xml));
+        }
+    }
+
     /// The open run holds modeled text-less content
     /// ([`is_modeled_textless_run_child`]).
     pub fn run_modeled(&mut self) {
@@ -956,6 +971,12 @@ impl MarkupCapture {
         /* Text after the `end` fldChar in the same run: not a clean span. */
         self.field_due = None;
         if let Some(mut r) = self.run.take() {
+            for (at, xml) in std::mem::take(&mut r.breaks) {
+                self.push_marker(SourceMarker {
+                    role: MarkerRole::Break,
+                    ..SourceMarker::verbatim(start + at, xml)
+                });
+            }
             r.pad.close = r.trail;
             let pad = (r.pad != RunPad::default()).then(|| Box::new(r.pad));
             let bare_edge_ws = r
@@ -1033,6 +1054,20 @@ impl MarkupCapture {
             boundary itself. */
             self.boundary_barrier();
         }
+    }
+
+    /// Issue #275 — the run that just closed completed a legacy check box or
+    /// drop-down list: its content marker is taken back, the field becomes an
+    /// object of the text at `at`. The bytes stay the field's.
+    pub fn take_form_field(&mut self, at: u32) -> Option<(engine::form_field::FormField, Vec<u8>)> {
+        let last = self.markers.last()?;
+        if last.at != at || last.role != MarkerRole::Content {
+            return None;
+        }
+        let field = engine::form_field::FormField::parse(&last.xml)?;
+        let xml = self.markers.pop()?.xml;
+        self.boundary_barrier();
+        Some((field, xml))
     }
 
     /// Issue #244 — a `<w:fldChar w:fldCharType="begin">` inside the open

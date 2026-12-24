@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, settle } from './helpers/editor';
 import { documentXml, readZipEntry, storedDocx } from './helpers/docx';
+import { pickTableSize } from './helpers/tables';
 
 /* Issues #563, #562 and #566 — NESTED tables through the REAL UI.
  *
@@ -34,7 +35,6 @@ declare global {
 test.use({ viewport: { width: 1280, height: 1400 } });
 
 const INPUT = 'textarea[data-nge-hidden-input]';
-const INSERT_TABLE = 'Insert 3×3 table';
 
 type Step = { kind: 'BLOCK'; idx: number } | { kind: 'CELL'; row: number; col: number };
 
@@ -229,7 +229,7 @@ test('Insert Table in a cell nests a table there; Tab past its last cell grows t
     await input.focus();
     await page.keyboard.press('Control+A');
     await page.keyboard.type('Intro');
-    await page.getByRole('button', { name: INSERT_TABLE }).click();
+    await pickTableSize(page);
     await expect(page.locator('.a11y-mirror td[role="gridcell"]')).toHaveCount(9);
     await input.focus();
     for (let r = 0; r < 3; r++) {
@@ -246,7 +246,7 @@ test('Insert Table in a cell nests a table there; Tab past its last cell grows t
     /* Click into cell (1,1) after `b2`, then Insert > Table. */
     await clickInto(page, [B(1), C(1, 1), B(0)], 2);
     expect(await caretPos(page), 'the click put the caret in cell (1,1)').toBe('B1/C1,1/B0@2');
-    await page.getByRole('button', { name: INSERT_TABLE }).click();
+    await pickTableSize(page);
     expect(await caretPos(page), 'the caret is in the NESTED table').toBe(NESTED(0, 0));
 
     body = await savedBody(page);

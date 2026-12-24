@@ -18,7 +18,7 @@ use format_pdf::{ImageSkipReason, PdfWarning};
 pub(crate) fn bridge_export_notes(warnings: &[PdfWarning]) -> Vec<ExportNote> {
     let mut out: Vec<ExportNote> = Vec::new();
     for w in warnings {
-        let (kind, count, format) = classify(w);
+        let (kind, count, names) = classify(w);
         let at = match out.iter().position(|n| n.kind == kind) {
             Some(at) => at,
             None => {
@@ -26,43 +26,70 @@ pub(crate) fn bridge_export_notes(warnings: &[PdfWarning]) -> Vec<ExportNote> {
                     kind,
                     count: 0,
                     formats: Vec::new(),
+                    characters: Vec::new(),
                 });
                 out.len() - 1
             }
         };
         let note = &mut out[at];
         note.count = note.count.saturating_add(count);
-        if let Some(format) = format
-            && !note.formats.iter().any(|f| f == format)
-        {
-            note.formats.push(format.to_string());
+        match names {
+            Names::None => {}
+            Names::Format(format) => add_once(&mut note.formats, format),
+            Names::Characters(all) => {
+                for c in all {
+                    add_once(&mut note.characters, c);
+                }
+            }
         }
     }
     out
 }
 
+fn add_once(names: &mut Vec<String>, name: &str) {
+    if !names.iter().any(|n| n == name) {
+        names.push(name.to_string());
+    }
+}
+
+/// What a warning names, where the exporter knows it.
+enum Names<'a> {
+    None,
+    /// The format of a picture.
+    Format(&'static str),
+    Characters(&'a [String]),
+}
+
 /// One warning's kind, how many pictures / characters it stands for, and
-/// the name of the format it is about (when the exporter recognised one).
-fn classify(w: &PdfWarning) -> (ExportNoteKind, u32, Option<&'static str>) {
+/// what it names.
+fn classify(w: &PdfWarning) -> (ExportNoteKind, u32, Names<'_>) {
     match w {
         PdfWarning::ImageSkipped { reason, .. } => {
             let (kind, format) = classify_skip(reason);
-            (kind, 1, format)
+            (kind, 1, format.map_or(Names::None, Names::Format))
         }
         PdfWarning::FontMissing { glyphs, .. } => {
-            (ExportNoteKind::TextFontMissing, clamp(*glyphs), None)
+            (ExportNoteKind::TextFontMissing, clamp(*glyphs), Names::None)
         }
-        PdfWarning::MissingGlyphs { count } => {
-            (ExportNoteKind::TextNotDrawable, clamp(*count), None)
-        }
+        PdfWarning::MissingGlyphs { count, characters } => (
+            ExportNoteKind::TextNotDrawable,
+            clamp(*count),
+            Names::Characters(characters),
+        ),
         PdfWarning::NonFiniteGeometry { count } => {
-            (ExportNoteKind::TextNotPlaceable, clamp(*count), None)
+            (ExportNoteKind::TextNotPlaceable, clamp(*count), Names::None)
         }
-        PdfWarning::TransparencyFlattened { count } => {
-            (ExportNoteKind::TransparencyFlattened, clamp(*count), None)
+        PdfWarning::TransparencyFlattened { count } => (
+            ExportNoteKind::TransparencyFlattened,
+            clamp(*count),
+            Names::None,
+        ),
+        PdfWarning::FigureWithoutAlt { .. } => {
+            (ExportNoteKind::PictureWithoutAltText, 1, Names::None)
         }
-        PdfWarning::FigureWithoutAlt { .. } => (ExportNoteKind::PictureWithoutAltText, 1, None),
-        PdfWarning::ObjectStreamsSkipped { .. } => (ExportNoteKind::WrittenUnpacked, 1, None),
+        PdfWarning::ObjectStreamsSkipped { .. } => {
+            (ExportNoteKind::WrittenUnpacked, 1, Names::None)
+        }
     }
 }
 
@@ -104,6 +131,14 @@ mod tests {
             kind,
             count,
             formats: Vec::new(),
+            characters: Vec::new(),
+        }
+    }
+
+    fn undrawn(count: usize, characters: &[&str]) -> PdfWarning {
+        PdfWarning::MissingGlyphs {
+            count,
+            characters: characters.iter().map(|c| (*c).to_string()).collect(),
         }
     }
 
@@ -116,14 +151,14 @@ mod tests {
     fn repeats_of_a_kind_sum_into_one_entry_in_first_occurrence_order() {
         let out = bridge_export_notes(&[
             skipped("r1", ImageSkipReason::UnsupportedFormat { format: "EMF" }),
-            PdfWarning::MissingGlyphs { count: 4 },
+            undrawn(4, &["\u{2714}", "\u{1F600}"]),
             skipped("r2", ImageSkipReason::UnsupportedFormat { format: "SVG" }),
             skipped("r3", ImageSkipReason::UnsupportedFormat { format: "EMF" }),
             skipped(
                 "r4",
                 ImageSkipReason::UnsupportedFormat { format: "unknown" },
             ),
-            PdfWarning::MissingGlyphs { count: 3 },
+            undrawn(3, &["\u{2714}"]),
         ]);
         assert_eq!(
             out,
@@ -132,8 +167,12 @@ mod tests {
                     kind: ExportNoteKind::PictureFormatUnsupported,
                     count: 4,
                     formats: vec!["EMF".into(), "SVG".into()],
+                    characters: vec![],
                 },
-                note(ExportNoteKind::TextNotDrawable, 7),
+                ExportNote {
+                    characters: vec!["\u{2714}".into(), "\u{1F600}".into()],
+                    ..note(ExportNoteKind::TextNotDrawable, 7)
+                },
             ]
         );
     }
@@ -195,10 +234,7 @@ mod tests {
 
     #[test]
     fn a_count_past_the_wire_type_saturates() {
-        let out = bridge_export_notes(&[
-            PdfWarning::MissingGlyphs { count: usize::MAX },
-            PdfWarning::MissingGlyphs { count: 9 },
-        ]);
+        let out = bridge_export_notes(&[undrawn(usize::MAX, &[]), undrawn(9, &[])]);
         assert_eq!(out, vec![note(ExportNoteKind::TextNotDrawable, u32::MAX)]);
     }
 }

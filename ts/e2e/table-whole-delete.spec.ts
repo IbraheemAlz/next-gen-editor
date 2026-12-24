@@ -1,5 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
+import { copied } from './helpers/clipboard';
 import { boot, settle } from './helpers/editor';
+import { pickTableSize } from './helpers/tables';
 
 /* Issue #757 (oracle row C9) — `Before`, a 3 x 3 table, `After`; the mouse
  * is dragged from the first cell to the last, so every cell is selected:
@@ -52,7 +54,7 @@ async function oracleDoc(page: Page): Promise<Point[][]> {
     await input.focus();
     await page.keyboard.press('Control+A');
     await page.keyboard.type('Before');
-    await page.getByRole('button', { name: 'Insert 3×3 table' }).click();
+    await pickTableSize(page);
     await expect(page.locator('.a11y-mirror td[role="gridcell"]')).toHaveCount(9);
     await input.focus();
     for (const label of ORIGINAL.flat()) {
@@ -165,14 +167,9 @@ test('Cut over a table selected whole copies its cells and removes it', async ({
     test.setTimeout(120_000);
     await context.grantPermissions(['clipboard-read', 'clipboard-write']);
     const at = await oracleDoc(page);
-    await page.evaluate(() => navigator.clipboard.writeText('before'));
     await drag(page, at[0]![0]!, at[2]![2]!, 9);
-    await page.keyboard.press('Control+x');
-    await expect
-        .poll(() => page.evaluate(() => navigator.clipboard.readText().catch(() => '')), {
-            timeout: 10_000,
-        })
-        .toBe(ORIGINAL.map((r) => r.join('\t')).join('\n'));
+    const clip = await copied(page, () => page.keyboard.press('Control+x'));
+    expect(clip['text/plain']).toBe(ORIGINAL.map((r) => r.join('\t')).join('\n'));
     await expect.poll(() => body(page)).toEqual(['Before', 'After']);
     await page.keyboard.press('Control+z');
     expect(await body(page)).toEqual(['Before', ORIGINAL, 'After']);

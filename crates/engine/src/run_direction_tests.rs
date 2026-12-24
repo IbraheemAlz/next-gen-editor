@@ -288,8 +288,7 @@ fn paragraphs_the_edit_did_not_reach_stay_as_they_are() {
         assert_eq!(a.spans, b.spans);
     }
     let same = d.clone().with_run_marks(&d, None);
-    let leaves = same.blocks.leaves().zip(d.blocks.leaves());
-    assert!({ leaves }.all(|(a, b)| std::ptr::eq(a, b)));
+    assert!(same.blocks.ptr_eq(&d.blocks));
 }
 
 /* ---- the direction of the paragraph ---- */

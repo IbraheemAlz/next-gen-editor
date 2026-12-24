@@ -12,7 +12,7 @@ use crate::text_map::UnicodeMap;
 use crate::{
     ArtifactKind, FAUX_ITALIC_SHEAR, Res, artifact_begin, artifact_end, fill_decoration_rect,
 };
-use layout::math::{MathBox, MathGlyph, MathGlyphRun};
+use layout::math::{MathBox, MathGlyphRun};
 use layout::{ParagraphBox, VisualRun};
 use pdf_writer::types::TextRenderingMode;
 use pdf_writer::{Content, Name, Str, TextStr};
@@ -83,9 +83,12 @@ fn show_run(
     res: &Res<'_>,
 ) {
     if is_picture_face(res.stack, &run.font) {
-        let shown = |g: &&MathGlyph| res.color.contains_key(&(run.font.clone(), g.id));
-        let lost = run.glyphs.len() - run.glyphs.iter().filter(shown).count();
-        res.notes.borrow_mut().missing_glyphs += lost;
+        for g in &run.glyphs {
+            if !res.color.contains_key(&(run.font.clone(), g.id)) {
+                let ch = g.ch.map(String::from);
+                res.notes.borrow_mut().not_drawn(ch.as_deref());
+            }
+        }
         return;
     }
     let Some((_, font)) = res.fonts.iter().find(|(id, _)| id == &run.font) else {

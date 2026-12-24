@@ -84,11 +84,16 @@ fn neighbour<'a>(
     mut indices: impl Iterator<Item = usize>,
     sctx: StyleContext,
 ) -> Option<&'a Block> {
-    let shows = |b: &Block| !matches!(b, Block::Paragraph(p) if sctx.hidden.paragraph(p));
     indices
         .by_ref()
         .map_while(at)
-        .find(|b| in_flow(b) && shows(b))
+        .find(|b| is_neighbour(b, sctx))
+}
+
+/// Whether the search for a neighbour ends at `b`: it takes part in the flow
+/// and shows.
+pub(crate) fn is_neighbour(b: &Block, sctx: StyleContext) -> bool {
+    in_flow(b) && !matches!(b, Block::Paragraph(p) if sctx.hidden.paragraph(p))
 }
 
 /// Both are items of one list, at whatever levels.

@@ -1,7 +1,8 @@
 //! Issue #455 — the paragraph decorations stamped onto a laid-out
 //! [`ParagraphBox`] AFTER layout: `<w:pBdr>` strokes, `<w:shd>` fill, the
-//! lines of bar tab stops (issue #880) and the tracked paragraph-mark
-//! pilcrow colour. The text layout does not
+//! lines of bar tab stops (issue #880) and what tracked changes show beside
+//! the text (the mark's pilcrow, the places that changed). The text layout
+//! does not
 //! depend on them, so the paragraph LRU key (`paragraph_layout_key`)
 //! leaves them out and the cached box carries none; every consumer that
 //! puts a paragraph on a page stamps them from the model through
@@ -101,8 +102,13 @@ pub(crate) fn stamp_fill_and_marks(
     stamp_marker_color(pb, para, sctx);
     /* Sprint 6 (UI Edition) — `<w:shd>` paragraph shading. */
     pb.shading = fill_of(para, pb.direction, scale);
-    /* Issue #262 — the pilcrow of a tracked mark. */
-    pb.review_mark = review_mark_color(para);
+    pb.review_mark = marks_of(para);
+}
+
+/// The pilcrow of a tracked mark (issue #262) and the places that changed
+/// (issue #47).
+fn marks_of(para: &engine::Paragraph) -> Option<Box<layout::ReviewMarks>> {
+    layout::ReviewMarks::new(review_mark_color(para), para.changed_places())
 }
 
 /// A fingerprint of exactly what [`stamp_paragraph_decor`] reads, for a
@@ -114,7 +120,7 @@ pub(crate) fn decor_key(para: &engine::Paragraph) -> u64 {
     for at in bars_of(para, 1.0) {
         at.to_bits().hash(&mut h);
     }
-    review_mark_color(para).hash(&mut h);
+    marks_of(para).hash(&mut h);
     h.finish()
 }
 
@@ -133,7 +139,7 @@ pub(crate) fn decor_matches(pb: &ParagraphBox, para: &engine::Paragraph, scale: 
     same_borders
         && pb.shading == fill_of(para, pb.direction, scale)
         && pb.bars == bars_of(para, scale)
-        && pb.review_mark == review_mark_color(para)
+        && pb.review_mark == marks_of(para)
 }
 
 /// Whether two adjoining body blocks may end up in one border box

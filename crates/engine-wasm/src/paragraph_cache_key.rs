@@ -243,6 +243,10 @@ fn hash_inline_object<H: Hasher>(io: &engine::InlineObject, h: &mut H) {
             font.hash(h);
             char.hash(h);
         }
+        engine::InlineKind::FormField { field } => {
+            8u8.hash(h);
+            field.hash(h);
+        }
         engine::InlineKind::PositionalTab {
             alignment,
             relative_to,
@@ -322,6 +326,9 @@ pub(crate) fn paragraph_layout_key(
         // Review-mark pilcrow tint: stamped onto the box after the cache
         // lookup (`review_mark_color`), paint-only.
         mark_revisions: _,
+        // Issue #47 — where a decided change was: paint-only like the
+        // mark's (`paragraph_decor`).
+        changed: _,
         mark_style,
     } = para;
 
@@ -608,6 +615,7 @@ pub(crate) fn paragraph_layout_key(
             }
             engine::InlineKind::Image { .. }
             | engine::InlineKind::Symbol { .. }
+            | engine::InlineKind::FormField { .. }
             | engine::InlineKind::PositionalTab { .. }
             | engine::InlineKind::Math { .. }
             | engine::InlineKind::Watermark(_)

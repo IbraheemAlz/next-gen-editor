@@ -111,7 +111,7 @@ fn poisoned(bad: f32) -> Vec<(Command, &'static str)> {
         ),
         (
             Command::SetParagraphIndent {
-                range: range(0, 0),
+                range: Some(range(0, 0)),
                 start_pt: 0.0,
                 end_pt: bad,
                 first_line_pt: 0.0,
@@ -120,14 +120,14 @@ fn poisoned(bad: f32) -> Vec<(Command, &'static str)> {
         ),
         (
             Command::SetLineSpacing {
-                range: range(0, 0),
+                range: Some(range(0, 0)),
                 multiplier: bad,
             },
             "SetLineSpacing: multiplier is ",
         ),
         (
             Command::SetParagraphSpacing {
-                range: range(0, 0),
+                range: Some(range(0, 0)),
                 before_pt: None,
                 after_pt: Some(bad),
             },
@@ -135,7 +135,7 @@ fn poisoned(bad: f32) -> Vec<(Command, &'static str)> {
         ),
         (
             Command::SetColumns {
-                at: bpos_top(0, 0),
+                at: Some(bpos_top(0, 0)),
                 count: 2,
                 gutter_pt: bad,
                 cols: Vec::new(),
@@ -145,7 +145,7 @@ fn poisoned(bad: f32) -> Vec<(Command, &'static str)> {
         ),
         (
             Command::SetColumns {
-                at: bpos_top(0, 0),
+                at: Some(bpos_top(0, 0)),
                 count: 2,
                 gutter_pt: 36.0,
                 cols: vec![
@@ -164,7 +164,7 @@ fn poisoned(bad: f32) -> Vec<(Command, &'static str)> {
         ),
         (
             Command::SetPageMargins {
-                at: bpos_top(0, 0),
+                at: Some(bpos_top(0, 0)),
                 top_pt: 72.0,
                 right_pt: bad,
                 bottom_pt: 72.0,
@@ -174,7 +174,7 @@ fn poisoned(bad: f32) -> Vec<(Command, &'static str)> {
         ),
         (
             Command::SetTabStops {
-                range: range(0, 0),
+                range: Some(range(0, 0)),
                 stops: vec![
                     BridgeTabStop {
                         position_pt: 36.0,
@@ -209,7 +209,7 @@ fn poisoned(bad: f32) -> Vec<(Command, &'static str)> {
         ),
         (
             Command::SetLineNumbering {
-                at: bpos_top(0, 0),
+                at: Some(bpos_top(0, 0)),
                 numbering: Some(bridge::LineNumberingPatch {
                     distance_pt: Some(bad),
                     ..Default::default()
@@ -219,7 +219,7 @@ fn poisoned(bad: f32) -> Vec<(Command, &'static str)> {
         ),
         (
             Command::SetDropCap {
-                at: bpos_top(0, 0),
+                at: Some(bpos_top(0, 0)),
                 drop_cap: bridge::BridgeDropCap {
                     kind: bridge::DropCapKind::Dropped,
                     lines: 3,

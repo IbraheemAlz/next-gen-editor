@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { boot, burst, documentText } from './helpers/editor';
+import { eventLog, snapshotted } from './helpers/event-log';
 
 /* Issue #338 — `closeDocument()` on the @nge/core facade used to dispatch
  * CLOSE_DOCUMENT into a `phase3_stub` (a promise that always resolved to
@@ -10,43 +11,15 @@ import { boot, burst, documentText } from './helpers/editor';
  * `bridge::meta`). Driven through `window.__engineClient` — the same handle
  * the manual QA step uses. */
 
-type Log = { pinned: number | undefined; cmd: number[] };
-
-async function readLog(page: import('@playwright/test').Page): Promise<Log> {
-    return page.evaluate(
-        () =>
-            new Promise<Log>((resolve, reject) => {
-                const open = indexedDB.open('engine-log');
-                open.onerror = () => reject(open.error);
-                open.onsuccess = () => {
-                    const db = open.result;
-                    const tx = db.transaction(['commands', 'meta'], 'readonly');
-                    const cmd = tx.objectStore('commands').getAllKeys();
-                    const pinned = tx.objectStore('meta').get('pinned');
-                    tx.oncomplete = () => {
-                        db.close();
-                        resolve({
-                            pinned: pinned.result?.seq as number | undefined,
-                            cmd: cmd.result as number[],
-                        });
-                    };
-                    tx.onerror = () => {
-                        db.close();
-                        reject(tx.error);
-                    };
-                };
-            }),
-    );
-}
-
 test('closeDocument() resets to the empty document, clears undo + the a11y mirror, re-pins the log base', async ({
     page,
 }) => {
     test.setTimeout(60_000);
     await boot(page);
     /* The boot snapshot is the session's first pinned base. */
-    await expect.poll(async () => (await readLog(page)).pinned, { timeout: 15_000 }).toBeDefined();
-    const bootPin = (await readLog(page)).pinned!;
+    await snapshotted(page);
+    const bootPin = (await eventLog(page)).pinned;
+    expect(bootPin).not.toBeNull();
 
     /* The boot document carries the shell's seeded sample text; typing
        lands at the caret in front of it. */
@@ -73,9 +46,8 @@ test('closeDocument() resets to the empty document, clears undo + the a11y mirro
     /* The accessibility mirror followed the mutation signal. */
     await expect(page.locator('.a11y-mirror')).not.toContainText('Closing');
     /* CLOSE_DOCUMENT is logged, and the snapshot after it is pinned. */
-    await expect
-        .poll(async () => (await readLog(page)).pinned ?? 0, { timeout: 15_000 })
-        .toBeGreaterThan(bootPin);
+    await snapshotted(page);
+    expect((await eventLog(page)).pinned).toBeGreaterThan(bootPin!);
 
     /* The engine keeps working on the fresh document. */
     await burst(page, ['fresh']);

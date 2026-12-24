@@ -18,6 +18,7 @@
 
 use super::*;
 use bridge::{FindPageHighlights, FindRow, MatchTarget, ReplaceReport};
+use engine::content_control::{ControlGuard, ControlRefusal};
 use engine::find::{
     FindPosition, FindResults, FindView, Finder, FoundMatch, Reader, SeenParagraph,
 };
@@ -111,6 +112,36 @@ pub(crate) enum StoryEntry {
         page: u32,
         block: u32,
     },
+}
+
+/// Issue #862 — the controls that can refuse an edit, of the story read last.
+#[derive(Default)]
+struct ControlsAround(Option<(StoryRef, Option<ControlGuard>)>);
+
+impl ControlsAround {
+    /// Why the control around match `m` does not let it be replaced: locked
+    /// content, or a kind nothing is typed into.
+    fn refuse(
+        &mut self,
+        doc: &DocumentTree,
+        (story, path, m): (&StoryRef, &EngineBlockPath, FoundMatch),
+        inserts: bool,
+    ) -> Option<ControlRefusal> {
+        if self.0.as_ref().is_none_or(|(read, _)| read != story) {
+            let guard = if story.is_body() {
+                doc.control_guard()
+            } else {
+                doc.story_tree(story).and_then(|t| t.control_guard())
+            };
+            self.0 = Some((story.clone(), guard));
+        }
+        let at = |offset| EnginePos {
+            path: path.clone(),
+            offset,
+        };
+        let guard = self.0.as_ref()?.1.as_ref()?;
+        guard.refusal(&at(m.start), &at(m.end), inserts)
+    }
 }
 
 fn with_replaced(mut reply: Event, report: ReplaceReport) -> Event {
@@ -570,13 +601,19 @@ impl Engine {
     ) -> Event {
         let query = engine_query(query);
         let results = self.find_results(&query);
+        let mut refused = None;
         let current = self.current_match(&results).and_then(|i| {
             let (story, path, m) = results.place(i)?;
-            let found = Reader::new(self.undo.current())
+            let doc = self.undo.current();
+            let found = Reader::new(doc)
                 .paragraph(story, path)?
                 .text(m.start, m.end);
             let text = replacement_for(&query, &found, &within_a_paragraph(&replacement));
             let same = text == found;
+            if !same {
+                let place = (story, path, m);
+                refused = ControlsAround::default().refuse(doc, place, !text.is_empty());
+            }
             let caret = BridgeLogicalPos {
                 path: engine_to_bridge_path(path.clone()),
                 offset: if same {
@@ -592,6 +629,9 @@ impl Engine {
             };
             Some(((!same).then_some(edit), caret))
         });
+        if let Some(why) = refused {
+            return self.refuse_control_edit("ReplaceMatch", None, why);
+        }
         let Some((edit, caret)) = current else {
             return with_replaced(self.selection_changed(), ReplaceReport::default());
         };
@@ -602,7 +642,7 @@ impl Engine {
         let Some(edit) = edit else {
             /* The same text again is no edit: nothing to save, nothing to
             undo. The caret goes on, for the next match. */
-            self.put_caret(caret);
+            self.put_selection(caret.clone(), caret);
             return with_replaced(self.selection_changed(), report);
         };
         let replaced = self.replaced_document(&results, vec![edit]);
@@ -621,13 +661,22 @@ impl Engine {
         let text = within_a_paragraph(&replacement);
         let mut report = ReplaceReport::default();
         let mut edits: Vec<Replacement> = Vec::new();
-        let reader = Reader::new(self.undo.current());
+        let mut controls = ControlsAround::default();
+        let doc = self.undo.current();
+        let reader = Reader::new(doc);
         let mut at_hand: Option<(u32, SeenParagraph<'_>)> = None;
         for i in 0..results.matches.len() {
             let Some((story, path, m)) = results.place(i) else {
                 break;
             };
             if forms && !self.is_form_content(story, path, m, !text.is_empty()) {
+                report.skipped += 1;
+                continue;
+            }
+            if controls
+                .refuse(doc, (story, path, m), !text.is_empty())
+                .is_some()
+            {
                 report.skipped += 1;
                 continue;
             }
@@ -675,13 +724,14 @@ impl Engine {
         doc.replace_matches(results, &edits, None)
     }
 
-    /// Put the caret at `at`.
-    fn put_caret(&mut self, at: BridgeLogicalPos) {
-        let caret = self.with_selection_doc(|d| clamp_pos(d, at));
+    /// Select `[anchor, caret]`; the same place twice puts the caret there.
+    fn put_selection(&mut self, anchor: BridgeLogicalPos, caret: BridgeLogicalPos) {
+        let clamp = |at| self.with_selection_doc(|d| clamp_pos(d, at));
+        let (anchor, caret) = (clamp(anchor), clamp(caret));
         self.caret_affinity = CaretAffinity::default();
         self.pending_format = None;
         self.selection = Some(SelectionState {
-            anchor: caret.clone(),
+            anchor,
             caret,
             ideal_x: None,
             kind: SelectionKind::Linear,
@@ -733,14 +783,21 @@ impl Engine {
             }
             *at = moved(&StoryRef::body(), host, *at);
         }
-        self.push_edit(replaced.doc);
-        if let Some(caret) = caret {
-            self.put_caret(caret);
+        /* Issue #862 — a control the replacement emptied shows its prompt
+        again, selected. */
+        let (doc, prompt) = match &caret {
+            Some(at) => self.settle_live_story(replaced.doc, at),
+            None => (replaced.doc, None),
+        };
+        self.push_edit(doc);
+        if let Some((anchor, caret)) = prompt.or_else(|| caret.map(|c| (c.clone(), c))) {
+            self.put_selection(anchor, caret);
         }
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
         }
+        self.refresh_text_box_page();
         with_replaced(self.selection_changed(), report)
     }
 

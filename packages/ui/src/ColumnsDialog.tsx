@@ -1,7 +1,8 @@
 /**
  * ColumnsDialog — Word's Layout > Columns > "More Columns" (issue #705): the
- * number of columns of the section containing the caret, their widths and
- * the spaces between them, and the line between.
+ * number of columns of the sections the selection touches, their widths and
+ * the spaces between them, and the line between. It opens on the last of
+ * them, and OK gives all of them what it shows (issue #998).
  *
  * Laid out and worded like Word for the web's dialog. The numbers follow
  * `columnsModel.ts`: the columns always fill the section's text area, so an

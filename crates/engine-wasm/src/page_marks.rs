@@ -221,7 +221,10 @@ impl Engine {
         let doc = self.undo.current();
         let rgb = |[r, g, b]: [u8; 3]| bridge::Color { r, g, b, a: 255 };
         let color = doc.settings.shown_page_color().map(rgb);
-        let shown = self.with_cached_sections(|sections| doc.shown_watermark_in(sections));
+        let (shown, page_numbers) = self.with_cached_sections(|sections| {
+            let numbers = doc.has_page_numbers_in(sections);
+            (doc.shown_watermark_in(sections), numbers)
+        });
         let picture_watermark = shown == Some(WatermarkRef::Picture);
         let watermark = match shown {
             Some(WatermarkRef::Text(w)) => {
@@ -236,10 +239,12 @@ impl Engine {
             }
             _ => None,
         };
-        (color.is_some() || shown.is_some()).then_some(bridge::BridgePageMarks {
+        let any = color.is_some() || shown.is_some() || page_numbers;
+        any.then_some(bridge::BridgePageMarks {
             color,
             watermark,
             picture_watermark,
+            page_numbers,
         })
     }
 
@@ -310,7 +315,7 @@ impl Engine {
         self.page_marks_changed()
     }
 
-    fn page_marks_changed(&mut self) -> Event {
+    pub(crate) fn page_marks_changed(&mut self) -> Event {
         self.invalidate_layout_snapshot();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -350,7 +355,7 @@ impl Engine {
         if self.story_active() {
             return self.commit_story_edit(&doc, caret);
         }
-        self.push_table_edit(doc, Some(caret))
+        self.commit_edit(doc, caret)
     }
 }
 

@@ -108,13 +108,7 @@ impl Engine {
         };
         let collapsed = start == end;
         if collapsed && scope == S::Character {
-            let own = self.caret_style(&start, true).direct;
-            let patch =
-                doc.plain_typing_patch(&to_engine_pos(start), &own, &self.default_text_look());
-            return match patch {
-                Some(patch) => self.arm_format(patch),
-                None => self.selection_changed(),
-            };
+            return self.arm_plain_typing(&start);
         }
         let targets = if collapsed {
             whole_paragraph(&doc, &start)
@@ -131,6 +125,19 @@ impl Engine {
         };
         let changed = self.with_review(|review| doc.try_clear_formatting(&targets, scope, review));
         self.commit_format(changed, said)
+    }
+
+    /// Ctrl+Space at the bare caret `at`: what is typed next starts from
+    /// nothing (issue #902). Where typing already does, nothing is armed.
+    fn arm_plain_typing(&mut self, at: &BridgeLogicalPos) -> Event {
+        let own = self.caret_style(at, true).direct;
+        let mut armed = self.pending_format.clone().unwrap_or_default();
+        armed.arm_plain();
+        let before = self.pending_format.replace(armed);
+        if self.caret_style(at, true).direct == own {
+            self.pending_format = before;
+        }
+        self.selection_changed()
     }
 
     /// `Command::CopyFormatting`.

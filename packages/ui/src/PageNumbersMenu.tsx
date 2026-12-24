@@ -1,0 +1,146 @@
+/**
+ * PageNumbersMenu — Word's Insert > Page Numbers (issue #1050): the number of
+ * the page at one of six places of the header or footer, with the page count
+ * when "Include page count" is ticked (`Command::InsertPageNumbers`), the
+ * settings of the section's numbering, and "Remove page numbers"
+ * (`Command::RemovePageNumbers`). One undo step each.
+ */
+import { createSignal, For, Show, type Component } from 'solid-js';
+import { createEditorCommands, createEditorState, type PageNumberPlace } from '@nge/core';
+import { createMenu } from './createMenu';
+import { focusEditorInput } from './focus';
+import { PageNumberIcon } from './layoutIcons';
+import { PageNumberingDialog } from './PageNumberingDialog';
+import { NUMBERED_AREAS, NUMBER_PLACES, type NumberedArea } from './pageNumbersModel';
+import { protectionGate } from './protectionGate';
+import { untrackedReason } from './reviewGate';
+import './LayoutMenu.css';
+import './PageMarks.css';
+
+export const PageNumbersMenu: Component = () => {
+    const cmd = createEditorCommands();
+    const state = createEditorState();
+    const menu = createMenu();
+    const gate = protectionGate(
+        state,
+        'insertPageNumbers',
+        'removePageNumbers',
+        'setPageNumbering',
+    );
+    const [withCount, setWithCount] = createSignal(false);
+    const [dialogOpen, setDialogOpen] = createSignal(false);
+    const numbered = () => state.pageMarks()?.page_numbers === true;
+
+    const run = async (command: () => Promise<unknown>) => {
+        menu.close();
+        await command();
+        setWithCount(false);
+        focusEditorInput();
+    };
+    const insert = (area: NumberedArea, place: PageNumberPlace) =>
+        run(() => cmd.insertPageNumbers(area, place, withCount()));
+
+    return (
+        <div class="nge-layout-menu">
+            <button
+                class="nge-btn nge-page-marks__btn"
+                type="button"
+                title={
+                    untrackedReason(state) ??
+                    gate.title('Page Numbers: number the pages in the header or footer')
+                }
+                disabled={
+                    state.selection() === undefined ||
+                    gate.locked() ||
+                    untrackedReason(state) !== undefined
+                }
+                {...menu.trigger}
+            >
+                <PageNumberIcon area="Footer" place="Center" size={16} />
+                <span>Page Numbers</span>
+                <span aria-hidden="true">▾</span>
+            </button>
+            <Show when={menu.open()}>
+                <ul class="nge-layout-menu__list" {...menu.list}>
+                    <For each={NUMBERED_AREAS}>
+                        {(area) => (
+                            <li role="none">
+                                <div class="nge-layout-menu__heading" aria-hidden="true">
+                                    {area}
+                                </div>
+                                {/* The places are the page's, in every host. */}
+                                <div
+                                    class="nge-layout-menu__row"
+                                    role="group"
+                                    aria-label={area}
+                                    dir="ltr"
+                                >
+                                    <For each={NUMBER_PLACES}>
+                                        {(place) => {
+                                            const name = `${area}, ${place.toLowerCase()}`;
+                                            return (
+                                                <button
+                                                    role="menuitem"
+                                                    class="nge-layout-menu__tile"
+                                                    type="button"
+                                                    aria-label={name}
+                                                    title={name}
+                                                    onClick={() => void insert(area, place)}
+                                                >
+                                                    <PageNumberIcon area={area} place={place} />
+                                                </button>
+                                            );
+                                        }}
+                                    </For>
+                                </div>
+                            </li>
+                        )}
+                    </For>
+                    <li role="none">
+                        <button
+                            role="menuitemcheckbox"
+                            aria-checked={withCount()}
+                            class="nge-layout-menu__item"
+                            type="button"
+                            onClick={() => setWithCount(!withCount())}
+                        >
+                            <span>Include Page Count</span>
+                            <span class="nge-layout-menu__aside">1 of 9</span>
+                        </button>
+                    </li>
+                    <li role="separator" class="nge-layout-menu__sep" />
+                    <li role="none">
+                        <button
+                            role="menuitem"
+                            class="nge-layout-menu__item"
+                            type="button"
+                            onClick={() => {
+                                menu.close({ restoreFocus: false });
+                                setDialogOpen(true);
+                            }}
+                        >
+                            <span>Page Number Settings...</span>
+                        </button>
+                    </li>
+                    <li role="none">
+                        <button
+                            role="menuitem"
+                            class="nge-layout-menu__item"
+                            type="button"
+                            disabled={!numbered()}
+                            title={
+                                numbered()
+                                    ? 'Take the page numbers out of every header and footer'
+                                    : 'The document has no page numbers'
+                            }
+                            onClick={() => void run(() => cmd.removePageNumbers())}
+                        >
+                            <span>Remove Page Numbers</span>
+                        </button>
+                    </li>
+                </ul>
+            </Show>
+            <PageNumberingDialog open={dialogOpen()} onClose={() => setDialogOpen(false)} />
+        </div>
+    );
+};

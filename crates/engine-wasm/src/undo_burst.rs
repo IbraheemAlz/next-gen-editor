@@ -119,7 +119,7 @@ impl Engine {
         };
         open.kind == kind
             && open.revision == self.undo.revision()
-            && entry.story == self.active_story
+            && *entry.story_after() == self.active_story
             && sel.anchor == sel.caret
             && entry.after.anchor == sel.caret
             && entry.after.caret == sel.caret
@@ -156,7 +156,7 @@ impl Engine {
         };
         if let Some(kind) = burst
             && (step != step_before || continued)
-            && entry.story == active
+            && *entry.story_after() == active
             && collapsed
                 .as_ref()
                 .is_some_and(|c| entry.after.anchor == *c && entry.after.caret == *c)

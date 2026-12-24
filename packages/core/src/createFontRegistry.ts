@@ -60,7 +60,12 @@
 import { createSignal, type Accessor } from 'solid-js';
 import { createStore } from 'solid-js/store';
 import { fetchFace } from './fetchFace';
-import { planOnDemand, type MissingGlyphs, type OnDemandFont } from './onDemandFonts';
+import {
+    planOnDemand,
+    type MissingGlyphs,
+    type OnDemandFont,
+    type OnDemandPlan,
+} from './onDemandFonts';
 import type { Command, Event, FontPriority } from './types';
 
 /** One declared font in the manifest. */
@@ -238,6 +243,8 @@ export function createFontRegistry(
     /* Memoized manifest fetch — kicked off eagerly so the dropdown can
      * populate before the user opens it. */
     let manifestPromise: Promise<FontManifest> | null = null;
+    let onDemand: OnDemandFont[] = [];
+    let mathFace: string | undefined;
     const loadManifest = (): Promise<FontManifest> => {
         if (!manifestPromise) {
             manifestPromise = fetch(manifestUrl)
@@ -260,6 +267,8 @@ export function createFontRegistry(
                     setDefaults(m.defaults ?? []);
                     setSubstitutes(m.substitutes ?? []);
                     setScriptDefaults(normalizeScriptDefaults(m.defaults_by_script));
+                    onDemand = m.on_demand ?? [];
+                    mathFace = m.math?.id;
                     setManifestReady(true);
                     return m;
                 });
@@ -368,12 +377,29 @@ export function createFontRegistry(
      * while no face is on its way: a document restored after a crash is read
      * before the boot faces are back. */
     const [unavailable, setUnavailable] = createSignal('');
-    /* What each report of the engine left without a font. */
-    let reports: { noFont: string }[] = [];
-    let latest: { noFont: string } | undefined;
+    /* What the engine named, and the faces that were asked for it to no avail
+     * (unset until the report is looked at). */
+    interface Report {
+        missing: MissingGlyphs;
+        closed?: ReadonlySet<string>;
+    }
+    let reports: Report[] = [];
+    let latest: Report | undefined;
+    const planFor = (missing: MissingGlyphs, closed: ReadonlySet<string>): OnDemandPlan => {
+        const standIns = onDemand
+            .filter((f) => f.color || f.id === mathFace)
+            .map((f) => f.id)
+            .filter((id) => states[id] === 'loaded');
+        return planOnDemand(missing, onDemand, closed, new Set(standIns));
+    };
+    /* Worked out here, with the faces as they are now: the report that comes
+     * with a face is made before the shell knows that the face has arrived. */
     const publishUnavailable = (): void => {
         if (inflight.size > 0) return;
-        setUnavailable([...new Set(reports.map((r) => r.noFont).join(''))].join(''));
+        const noFont = reports.map(({ missing, closed }) =>
+            closed ? planFor(missing, closed).unavailable : '',
+        );
+        setUnavailable([...new Set(noFont.join(''))].join(''));
     };
 
     /* On demand (issue #763). `asked` outlives a failed load on purpose: one
@@ -427,13 +453,9 @@ export function createFontRegistry(
      * again after a crash. */
     const arriving = (manifest: FontManifest): Promise<void>[] =>
         manifest.fonts.flatMap(({ id }) => inflight.get(id) ?? []);
-    const answerMissing = async (
-        missing: MissingGlyphs,
-        report: { noFont: string },
-    ): Promise<boolean> => {
+    const answerMissing = async (report: Report): Promise<boolean> => {
         const mine = epoch;
         const manifest = await loadManifest();
-        const faces = manifest.on_demand ?? [];
         /* A document restored after a crash is read as soon as the first boot
          * face is back: what THAT face lacks the next one mostly has. Each
          * arrival brings a new report and voids the ones before it, so only
@@ -445,12 +467,10 @@ export function createFontRegistry(
         let brought = false;
         /* A face that cannot be fetched passes its characters on to the next;
          * one that is loaded has the engine name what it did not draw. */
-        for (let closed: ReadonlySet<string> = asked; mine === epoch; ) {
-            const resident = faces.map((f) => f.id).filter((id) => states[id] === 'loaded');
-            const plan = planOnDemand(missing, faces, closed, new Set(resident));
-            report.noFont = plan.unavailable;
+        for (let closed = new Set(asked); mine === epoch; ) {
+            report.closed = closed;
             publishUnavailable();
-            const load = plan.load.filter((id) => !asked.has(id));
+            const load = planFor(report.missing, closed).load.filter((id) => !asked.has(id));
             for (const id of load) asked.add(id);
             const loaded = await Promise.all(load.map(bring));
             brought ||= loaded.includes(true);
@@ -480,10 +500,10 @@ export function createFontRegistry(
             latest = undefined;
             return;
         }
-        const report = { noFont: '' };
+        const report: Report = { missing: evt };
         latest = report;
         reports.push(report);
-        void track(answerMissing(evt, report));
+        void track(answerMissing(report));
     });
     const settled = async (): Promise<boolean> => {
         let any = false;

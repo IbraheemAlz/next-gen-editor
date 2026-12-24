@@ -91,7 +91,7 @@ impl FloatWrap {
 
 /// Per-run text attributes the renderer needs — the data the temporary
 /// `render::scene::PaintConfig` used to carry out-of-band.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextAttrs {
     pub px_size: f32,
     /// Straight-alpha RGBA fill colour.
@@ -291,7 +291,7 @@ impl StyleSpan {
 /// Phase 7 dropped `Copy`: inline-image glyphs carry the image's media key as
 /// a `String`, which is not `Copy`. Callers that previously moved the glyph by
 /// value now clone; the storage layout is unchanged.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PositionedGlyph {
     pub id: u16,
     /// Byte offset into the owning [`VisualRun::source_range`].
@@ -314,7 +314,8 @@ pub struct PositionedGlyph {
     /// marker's digits are shaped into real glyphs at layout time (this
     /// glyph plus `synthetic` continuation glyphs sharing its cluster), so
     /// the renderer paints them like any run; the field is metadata for
-    /// the paginator and hit-testing.
+    /// the paginator and hit-testing. Issue #275 — the entry a legacy
+    /// drop-down shows is set the same way.
     pub inline_footnote_marker: Option<String>,
     /// Issue #80 — the note this marker REFERENCES (body text only). `None`
     /// on the self-mark heading a note body and on every non-marker glyph.
@@ -340,6 +341,28 @@ pub struct PositionedGlyph {
     /// leader pattern (TOC dot leaders). Geometry-neutral — the
     /// advance is the tab's own, so fingerprints never see it.
     pub leader: Option<TabLeaderKind>,
+}
+
+impl PositionedGlyph {
+    /// A glyph that draws nothing and takes no room: what an object without
+    /// ink of its own hangs on.
+    pub fn placeholder() -> Self {
+        Self {
+            id: 0,
+            cluster: 0,
+            x_advance: 0.0,
+            y_advance: 0.0,
+            x_offset: 0.0,
+            y_offset: 0.0,
+            synthetic: false,
+            inline_footnote_marker: None,
+            inline_note_anchor: None,
+            inline_object_height: 0.0,
+            inline_picture: None,
+            float: None,
+            leader: None,
+        }
+    }
 }
 
 /// Issue #191 — the frame of a cropped, turned or mirrored inline picture.
@@ -656,7 +679,7 @@ impl FloatBox {
 
 /// A maximal run of glyphs sharing one font, direction, and style — the unit
 /// produced by BiDi reordering. Glyphs are in visual (left-to-right) order.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct VisualRun {
     pub glyphs: Vec<PositionedGlyph>,
     pub font: FontId,
@@ -671,27 +694,43 @@ pub struct VisualRun {
     /// a Naskh face but takes Arial's — Liberation Sans's — line height, as
     /// Word lays it out with Arial). `None` uses `font`'s own metrics.
     pub metrics_font: Option<FontId>,
-    /// Issue #764 — the character the run's glyphs STAND FOR when it is not
-    /// the source text at [`Self::source_range`]: a symbol (`<w:sym>`, or
-    /// one code of a run in a symbol font no loaded face answers to) draws
-    /// its Unicode equivalent, while its source bytes are the private-use
-    /// code / the U+FFFC anchor. `None` for every other run. PDF text
-    /// extraction reads it (`format-pdf` `text_map::run_clusters`) so a
-    /// copied bullet is `•`, not `U+F0B7`. A `char`, not a string: one
-    /// symbol is one character, and an inline `Option<char>` keeps
-    /// `ParagraphBox` (whose marker holds a whole run inline) under the
-    /// `large_enum_variant` threshold of `LayoutBlock`.
-    pub reads_as: Option<char>,
+    /// Issues #764 / #784 — what the run's glyphs STAND FOR when it is not
+    /// the source text at [`Self::source_range`], `None` for every other
+    /// run. PDF text extraction reads it (`format-pdf`
+    /// `text_map::run_clusters`).
+    pub reads_as: Option<ReadsAs>,
     /// Issue #858 — the formula the run is: one glyph that draws nothing and
     /// is as wide as the box, whose own glyphs and rules stand around the
     /// run's baseline.
     pub math: Option<std::sync::Arc<crate::math::MathBox>>,
 }
 
+/// What a run's glyphs stand for ([`VisualRun::reads_as`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadsAs {
+    /// Issue #764 — a symbol (`<w:sym>`, or one code of a run in a symbol
+    /// font no loaded face answers to): it draws this Unicode character while
+    /// its source bytes are the private-use code / the U+FFFC anchor, so a
+    /// copied bullet is `•`, not `U+F0B7`.
+    Symbol(char),
+    /// Issue #784 — text that shows a field's value of this page where the
+    /// source holds the stored one.
+    Live(std::sync::Arc<LiveText>),
+}
+
+/// The text a run was laid out from ([`ReadsAs::Live`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveText {
+    pub text: String,
+    /// Where each glyph's cluster starts in `text`. The run's own clusters
+    /// address the source, which has fewer places for a longer value.
+    pub clusters: Vec<u32>,
+}
+
 /// One laid-out line. `origin` is relative to the parent [`ParagraphBox`];
 /// `origin.x` already carries the alignment offset, so the renderer never
 /// recomputes alignment.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LineBox {
     pub origin: Point,
     /// Baseline offset below `origin.y`.
@@ -699,7 +738,7 @@ pub struct LineBox {
     pub height: f32,
     /// Content width — natural, or the justified target.
     pub width: f32,
-    pub runs: Vec<VisualRun>,
+    pub runs: crate::LineRuns,
     pub alignment: Alignment,
     /// Source byte offset where this line begins. Normally redundant with
     /// `runs[0].source_range.start`, but load-bearing for EMPTY lines that
@@ -764,7 +803,7 @@ impl LineBox {
 /// is `None` until the paginator stamps the per-page value (PAGE /
 /// NUMPAGES); other instructions keep `None` and the renderer paints
 /// the cached display text already baked into the paragraph's glyphs.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LayoutField {
     /// Byte range `[start, end)` in the source paragraph text that
     /// carries the field's cached display value.
@@ -783,7 +822,7 @@ pub struct LayoutField {
 }
 
 /// One laid-out paragraph. `origin` is relative to the [`PageBox`] content area.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ParagraphBox {
     pub origin: Point,
     pub size: Size,
@@ -853,12 +892,40 @@ pub struct ParagraphBox {
     /// `Default` is "no spacing, no constraint", the historical
     /// behaviour of every layout-only paragraph.
     pub flow: ParaFlow,
-    /// Issue #262 — review decoration: the paragraph MARK carries a
-    /// tracked change (an inserted / deleted mark), painted as a pilcrow
-    /// in this colour just past the end of the last line. Paint-only —
-    /// it never moves geometry (not part of any fingerprint); a split
-    /// gives it to the tail, which owns the mark.
-    pub review_mark: Option<[u8; 4]>,
+    /// What tracked changes show beside the text ([`ReviewMarks`]).
+    /// Paint-only — it never moves geometry (not part of any fingerprint).
+    pub review_mark: Option<Box<ReviewMarks>>,
+}
+
+/// What a paragraph's tracked changes show beside its own text.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct ReviewMarks {
+    /// Issue #262 — the paragraph MARK carries a tracked change (an
+    /// inserted / deleted mark), painted as a pilcrow in this colour just
+    /// past the end of the last line. A split gives it to the tail, which
+    /// owns the mark.
+    pub pilcrow: Option<[u8; 4]>,
+    /// Issue #47 — the places (bytes of the source text) that changed: a bar
+    /// stands beside their lines ([`crate::change_bars`]). An empty one
+    /// means the line it is in.
+    pub changed: Vec<(u32, u32)>,
+}
+
+impl ReviewMarks {
+    /// `None` when there is nothing to show.
+    pub fn new(pilcrow: Option<[u8; 4]>, changed: Vec<(u32, u32)>) -> Option<Box<Self>> {
+        (pilcrow.is_some() || !changed.is_empty()).then(|| Box::new(Self { pilcrow, changed }))
+    }
+
+    /// The marks of a paragraph's two parts, the second one from byte `at`
+    /// of its text on. Issue #262 — the paragraph mark ends the second.
+    pub(crate) fn split_at(self, at: u32) -> (Option<Box<Self>>, Option<Box<Self>>) {
+        let before = self.changed.iter().copied().filter(|&(from, _)| from < at);
+        let before = Self::new(None, before.collect());
+        let after = self.changed.iter().copied();
+        let after = after.filter(|&(from, to)| from >= at || to > at);
+        (before, Self::new(self.pilcrow, after.collect()))
+    }
 }
 
 /// Issues #94 / #95 — per-paragraph pagination inputs carried on the
@@ -926,6 +993,11 @@ impl ParagraphBox {
         }
     }
 
+    /// The colour of its tracked mark's pilcrow ([`ReviewMarks::pilcrow`]).
+    pub fn pilcrow(&self) -> Option<[u8; 4]> {
+        self.review_mark.as_ref()?.pilcrow
+    }
+
     /// Issue #857 — whether this is a hidden paragraph's box
     /// ([`Self::collapsed`]).
     pub fn is_collapsed(&self) -> bool {
@@ -938,7 +1010,7 @@ impl ParagraphBox {
 /// special-casing — it's drawn after the line runs in the same scene
 /// pass — but it does not participate in line layout, BiDi reordering,
 /// or justification.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MarkerBox {
     /// Relative to the parent [`ParagraphBox`] origin. `origin.y` lands at
     /// the first line's `origin.y`; `origin.x` is the marker's leading edge.
@@ -957,7 +1029,7 @@ pub struct MarkerBox {
 /// Top-level page child — Phase 5 PR 2. The page-build pipeline emits one
 /// `LayoutBlock` per `engine::Block`. Tables, like paragraphs, carry their
 /// own `origin` relative to the page content area.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum LayoutBlock {
     Paragraph(ParagraphBox),
     Table(TableBox),
@@ -1184,7 +1256,7 @@ pub fn stacked_height(blocks: &[LayoutBlock]) -> f32 {
 /// A laid-out table block (Phase 5 PR 2). `origin` is relative to the
 /// parent `PageBox` content area (or, for a nested table, to its
 /// containing `TableCellBox` origin).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TableBox {
     pub origin: Point,
     pub size: Size,
@@ -1207,7 +1279,7 @@ pub struct TableBox {
     pub placement_dx: f32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TableRowBox {
     /// Relative to parent [`TableBox`] origin.
     pub origin: Point,
@@ -1255,9 +1327,12 @@ pub struct TableRowBox {
     /// `padding_bottom`): the row ends its table, or the part of it above a
     /// page break ([`crate::close_last_row`]).
     pub closed: bool,
+    /// Issue #47 — the row itself is a tracked change (inserted, deleted), so
+    /// all of its lines count as changed ([`crate::change_bars`]).
+    pub changed: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TableCellBox {
     /// Relative to parent [`TableRowBox`] origin.
     pub origin: Point,
@@ -1313,7 +1388,7 @@ pub enum HeaderRole {
 /// Phase 6 turned the engine output into `Vec<PageBox>`: the paginator emits
 /// one `PageBox` per flow page; sections that change geometry produce a
 /// fresh `PageBox` with the new `size` / `margins`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PageBox {
     pub size: Size,
     pub margins: Margins,
@@ -1380,7 +1455,7 @@ pub struct PageBox {
 /// pagination (a pure function of the placed lines), painted by the
 /// renderer and the PDF exporter (as artifacts — never document
 /// content).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct PageDecor {
     /// Issue #860 — the page's colour, over the whole page and under
     /// everything on it. `None`: white paper.
@@ -1389,11 +1464,11 @@ pub struct PageDecor {
     /// One shaped number per numbered line, page-relative (`origin` is
     /// the number's left edge at the line's top; `baseline` below it).
     pub line_numbers: Vec<MarkerBox>,
-    /// Issue #460 — the page's multi-column regions, stamped by the
-    /// paginator at flush: which blocks flow in which column layout (a
-    /// continuous section break can put a one-column title above a
-    /// two-column body on one page). Empty for a page whose blocks all
-    /// flow in one column — every reader then takes the whole text area.
+    /// Issue #460 — the page's column regions, stamped by the paginator at
+    /// flush: which blocks flow in which column layout (a continuous section
+    /// break can put a one-column title above a two-column body on one page,
+    /// and text of other side margins below it, issue #1003). Empty for a
+    /// page whose blocks all flow in one column across the text area.
     /// The column geometry is already in the blocks' origins, so this
     /// joins the fingerprint only through a separator line
     /// ([`ColumnRegion::separator_rules`]).
@@ -1403,6 +1478,8 @@ pub struct PageDecor {
     /// the blocks' origins). [`PageBox::body_top`] and
     /// [`PageBox::body_bottom`] read it.
     pub exact_margins: engine::ExactMargins,
+    /// Issue #47 — the bars beside the page's changed lines.
+    pub change_bars: crate::change_bars::ChangeBars,
 }
 
 impl PageDecor {
@@ -1454,27 +1531,39 @@ impl ColumnRegion {
 
 impl PageBox {
     /// Issue #460 — the column band block `block_idx` flows in: its
-    /// content-relative x and width. A block outside every multi-column
-    /// region flows across the whole text area. THE lookup the float
-    /// resolver and engine-wasm's hit-test click bands share.
+    /// content-relative x and width. A block outside every column region
+    /// flows across the whole text area. THE lookup the float resolver and
+    /// engine-wasm's hit-test click bands share.
     pub fn column_band_of(&self, block_idx: usize) -> engine::ColumnBand {
-        let whole = engine::ColumnBand {
-            x: 0.0,
-            width: self.size.width - self.margins.left - self.margins.right,
+        match (self.region_of(block_idx), self.blocks.get(block_idx)) {
+            (Some(region), Some(block)) => region.layout.column(block.column_in(&region.layout)),
+            _ => engine::ColumnBand {
+                x: 0.0,
+                width: self.size.width - self.margins.left - self.margins.right,
+            },
+        }
+    }
+
+    fn region_of(&self, block_idx: usize) -> Option<&ColumnRegion> {
+        let regions = self.decor.columns.iter().rev();
+        regions.into_iter().find(|r| r.first_block <= block_idx)
+    }
+
+    /// Issue #1003 — the left and right margins of the section block
+    /// `block_idx` belongs to: the page's, unless the section shares a page
+    /// it did not open and has side margins of its own.
+    pub fn side_margins_of(&self, block_idx: usize) -> (f32, f32) {
+        let page = (self.margins.left, self.margins.right);
+        let Some(area) = self.region_of(block_idx).map(|r| r.layout.text_area()) else {
+            return page;
         };
-        let Some(region) = self
-            .decor
-            .columns
-            .iter()
-            .rev()
-            .find(|r| r.first_block <= block_idx)
-        else {
-            return whole;
-        };
-        let Some(block) = self.blocks.get(block_idx) else {
-            return whole;
-        };
-        region.layout.column(block.column_in(&region.layout))
+        let left = page.0 + area.x;
+        let right = self.size.width - left - area.width;
+        if (left - page.0).abs() < 0.01 && (right - page.1).abs() < 0.01 {
+            page
+        } else {
+            (left, right)
+        }
     }
 }
 
@@ -1544,7 +1633,7 @@ impl PageBox {
 /// entry; the separator rule paints above it). THE single source of band
 /// placement: paint, PDF and note hit-testing all read it, so pixels and
 /// caret geometry cannot diverge.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct NoteBand {
     pub entries: Vec<FootnoteEntry>,
     /// Page-relative Y of `entries[0]`'s top. `0.0` when empty.
@@ -1617,7 +1706,7 @@ impl NoteBand {
 /// note's block model laid out at the content width, with the self-mark
 /// shaped into the first paragraph. `origin` is band-relative; block
 /// origins are entry-relative.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FootnoteEntry {
     /// The note's OOXML `w:id` (a key into the engine's story map).
     pub id: u32,
@@ -1671,7 +1760,7 @@ impl FootnoteEntry {
 /// `Vec<ParagraphBox>` to the body's own [`LayoutBlock`] list so a
 /// `<w:tbl>` inside a header part lays out, paints and hit-tests with
 /// the same table machinery the body uses.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct HeaderFooterBox {
     /// Each laid-out block in the band. Origins are relative to the
     /// band's top-left.

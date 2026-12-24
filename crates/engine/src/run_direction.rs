@@ -28,15 +28,15 @@
 //! The mark of a paragraph (its pilcrow) says the paragraph's direction, as
 //! Word writes it.
 
-use im::Vector;
 use std::collections::HashMap;
+use std::sync::Arc;
 use text_pipeline::{ShapingDirection, TypedKind, TypedMark, first_strong_direction, typed_marks};
 
 use crate::tracked_format::Look;
 use crate::{
     Block, DocumentTree, GrabBag, InlineKind, Lang, NoteKind, NoteStory, Paragraph, ReviewStamp,
     RevisionKind, SpanStyle, StyleCascade, Table, TableCellLayer, TableStyle, TextBoxStory,
-    TextDirection, resolve_cell_layer,
+    TextDirection, Vector, resolve_cell_layer,
 };
 
 /// Stands for the end of a paragraph among its characters.
@@ -322,13 +322,15 @@ impl Edit<'_> {
     /* ---- what differs ---- */
 
     fn body(&self, was: &Vector<Block>, now: &Vector<Block>) -> Option<Vector<Block>> {
-        /* A tree and its edit share the leaves the edit did not reach. */
-        let shared = |(a, b): &(&[Block], &[Block])| std::ptr::eq(*a, *b);
-        let len = |(a, _): (&[Block], &[Block])| a.len();
-        let leaves = was.leaves().zip(now.leaves()).take_while(shared);
-        let head: usize = leaves.map(len).sum();
-        let leaves = was.leaves().rev().zip(now.leaves().rev());
-        let tail: usize = leaves.take_while(shared).map(len).sum();
+        /* A tree and its edit share the blocks the edit did not reach. */
+        if was.ptr_eq(now) {
+            return None;
+        }
+        let same = |(a, b): &(&Arc<Block>, &Arc<Block>)| Arc::ptr_eq(a, b);
+        let front = was.iter_shared().zip(now.iter_shared());
+        let head = front.take_while(same).count();
+        let back = was.iter_shared().rev().zip(now.iter_shared().rev());
+        let tail = back.take_while(same).count();
         let tail = tail.min(was.len().min(now.len()) - head);
         let middle = |blocks: &Vector<Block>| (head, blocks.len() - head - tail);
         let (skip, take) = middle(was);

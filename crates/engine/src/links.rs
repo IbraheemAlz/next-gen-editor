@@ -34,7 +34,7 @@ use crate::tracked::{subtract, union};
 use crate::{
     BlockPath, Bookmark, BookmarkRange, DocumentTree, Field, Hyperlink, InlineKind, LogicalPos,
     Paragraph, RangeTarget, ReviewStamp, RevisionKind, SourceAttr, SpanStyle, StoryRef, TextEdit,
-    html, mutate_paragraph_in_top, tracked_format, xml_unescape,
+    TypingFormat, html, mutate_paragraph_in_top, tracked_format, xml_unescape,
 };
 
 /// The anchor Word writes for "Top of the document": no bookmark has this
@@ -68,6 +68,21 @@ impl Hyperlink {
             }],
             ..Default::default()
         }
+    }
+
+    /// [`Self::to`] with the text Word shows over the link (its ScreenTip).
+    pub(crate) fn with_tip(address: &str, tip: Option<&str>) -> Self {
+        let mut link = Self::to(address);
+        if let Some(tip) = tip {
+            let mut value = String::new();
+            html::escape_attr_into(tip, &mut value);
+            link.attrs.push(SourceAttr {
+                name: "w:tooltip".into(),
+                value,
+                ws: None,
+            });
+        }
+        link
     }
 
     /// The value of source attribute `name`, unescaped.
@@ -123,19 +138,7 @@ impl ParagraphLink {
     fn edited(&self, para: &Paragraph, address: Option<&str>) -> Hyperlink {
         let mut link = match self.source {
             LinkSource::Element(i) => para.hyperlinks[i].clone(),
-            LinkSource::Field => {
-                let mut link = Hyperlink::to(&self.address);
-                if let Some(tip) = &self.tooltip {
-                    let mut value = String::new();
-                    html::escape_attr_into(tip, &mut value);
-                    link.attrs.push(SourceAttr {
-                        name: "w:tooltip".into(),
-                        value,
-                        ws: None,
-                    });
-                }
-                link
-            }
+            LinkSource::Field => Hyperlink::with_tip(&self.address, self.tooltip.as_deref()),
         };
         if let Some(address) = address {
             link.target = address.to_owned();
@@ -320,7 +323,7 @@ pub struct LinkEdit<'a> {
     pub text: Option<&'a str>,
     /// Sticky formatting armed at the caret: a new link at the caret takes it
     /// like typed text does.
-    pub typing: Option<&'a SpanStyle>,
+    pub typing: Option<&'a TypingFormat>,
 }
 
 /// What happens to the formatting of the text whose link changes.
@@ -522,7 +525,7 @@ impl DocumentTree {
             doc.edit_paragraph(path, |p| *p = p.set_style(at, end, style));
         }
         if let Some(typing) = edit.typing {
-            doc.edit_paragraph(path, |p| *p = p.apply_style(at, end, typing.clone()));
+            doc = doc.with_typing_format(&LogicalPos::new(path.clone(), at), end, typing);
         }
         /* New text: the insertion itself is what review mode records. */
         doc.relink(

@@ -169,14 +169,19 @@ fn text_typed_in_any_story_is_marked() {
         /* The note's own number and the space behind it. */
         ("a footnote", "\u{FFFC} ", |e| {
             ok(e, insert("x"));
-            ok(e, Command::InsertFootnote { at: pos(0, 1) });
+            ok(
+                e,
+                Command::InsertFootnote {
+                    at: Some(pos(0, 1)),
+                },
+            );
         }),
         ("a text box", "", |e| {
             let (width_emu, height_emu) = (2_000_000, 1_000_000);
             ok(
                 e,
                 Command::InsertTextBox {
-                    at: pos(0, 0),
+                    at: Some(pos(0, 0)),
                     width_emu,
                     height_emu,
                 },
@@ -238,10 +243,10 @@ fn a_mixed_line_keeps_its_order() {
             ok(
                 &mut e,
                 Command::SetParagraphDirection {
-                    range: BridgeLogicalRange {
+                    range: Some(BridgeLogicalRange {
                         start: pos(i as u32, 0),
                         end: pos(i as u32, 0),
-                    },
+                    }),
                     direction,
                 },
             );
@@ -355,10 +360,10 @@ fn a_new_direction_marks_the_punctuation_again() {
         ok(
             &mut e,
             Command::SetParagraphDirection {
-                range: BridgeLogicalRange {
+                range: Some(BridgeLogicalRange {
                     start: pos(0, 0),
                     end: pos(0, 0),
-                },
+                }),
                 direction,
             },
         );
@@ -419,7 +424,7 @@ fn a_date_in_an_arabic_sentence_is_marked() {
     ok(
         &mut e,
         Command::InsertField {
-            at: pos(0, end),
+            at: Some(pos(0, end)),
             kind: bridge::FieldKind::Date,
         },
     );

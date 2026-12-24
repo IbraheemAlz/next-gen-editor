@@ -104,21 +104,21 @@ fn commands(block: u32) -> Vec<(&'static str, Command)> {
         (
             "align",
             Command::SetParagraphAlign {
-                range: range(block),
+                range: Some(range(block)),
                 align: BridgeAlignment::Center,
             },
         ),
         (
             "direction",
             Command::SetParagraphDirection {
-                range: range(block),
+                range: Some(range(block)),
                 direction: Direction::Rtl,
             },
         ),
         (
             "indent",
             Command::SetParagraphIndent {
-                range: range(block),
+                range: Some(range(block)),
                 start_pt: 36.0,
                 end_pt: 0.0,
                 first_line_pt: 0.0,
@@ -127,14 +127,14 @@ fn commands(block: u32) -> Vec<(&'static str, Command)> {
         (
             "line spacing",
             Command::SetLineSpacing {
-                range: range(block),
+                range: Some(range(block)),
                 multiplier: 2.0,
             },
         ),
         (
             "spacing",
             Command::SetParagraphSpacing {
-                range: range(block),
+                range: Some(range(block)),
                 before_pt: Some(12.0),
                 after_pt: Some(0.0),
             },
@@ -149,7 +149,7 @@ fn commands(block: u32) -> Vec<(&'static str, Command)> {
         (
             "tab stops",
             Command::SetTabStops {
-                range: range(block),
+                range: Some(range(block)),
                 stops: vec![bridge::BridgeTabStop {
                     position_pt: 144.0,
                     kind: bridge::BridgeTabKind::Right,
@@ -160,7 +160,7 @@ fn commands(block: u32) -> Vec<(&'static str, Command)> {
         (
             "shading",
             Command::SetParagraphShading {
-                range: range(block),
+                range: Some(range(block)),
                 color: Some(Color {
                     r: 255,
                     g: 255,
@@ -172,7 +172,7 @@ fn commands(block: u32) -> Vec<(&'static str, Command)> {
         (
             "borders",
             Command::SetParagraphBorders {
-                range: range(block),
+                range: Some(range(block)),
                 borders: bridge::BridgeCellBorders {
                     top: Some(stroke()),
                     left: None,
@@ -184,7 +184,7 @@ fn commands(block: u32) -> Vec<(&'static str, Command)> {
         (
             "list",
             Command::ToggleList {
-                range: range(block),
+                range: Some(range(block)),
                 kind: bridge::ListKind::Bullet,
             },
         ),
@@ -234,7 +234,7 @@ fn the_list_level_and_list_off_are_recorded_too() {
     apply(
         &mut e,
         Command::ToggleList {
-            range: range(0),
+            range: Some(range(0)),
             kind: bridge::ListKind::Number,
         },
     );
@@ -243,14 +243,14 @@ fn the_list_level_and_list_off_are_recorded_too() {
         (
             "level",
             Command::ChangeListLevel {
-                range: range(0),
+                range: Some(range(0)),
                 delta: 1,
             },
         ),
         (
             "off",
             Command::ToggleList {
-                range: range(0),
+                range: Some(range(0)),
                 kind: bridge::ListKind::Off,
             },
         ),
@@ -280,14 +280,14 @@ fn a_second_change_keeps_the_original_and_going_back_drops_it() {
     apply(
         &mut e,
         Command::SetParagraphAlign {
-            range: range(0),
+            range: Some(range(0)),
             align: BridgeAlignment::Center,
         },
     );
     apply(
         &mut e,
         Command::SetParagraphAlign {
-            range: range(0),
+            range: Some(range(0)),
             align: BridgeAlignment::End,
         },
     );
@@ -304,7 +304,7 @@ fn a_second_change_keeps_the_original_and_going_back_drops_it() {
     apply(
         &mut e,
         Command::SetParagraphIndent {
-            range: range(0),
+            range: Some(range(0)),
             start_pt: 18.0,
             end_pt: 0.0,
             first_line_pt: 0.0,
@@ -313,7 +313,7 @@ fn a_second_change_keeps_the_original_and_going_back_drops_it() {
     apply(
         &mut e,
         Command::SetParagraphIndent {
-            range: range(0),
+            range: Some(range(0)),
             start_pt: 0.0,
             end_pt: 0.0,
             first_line_pt: 0.0,
@@ -333,7 +333,7 @@ fn the_change_survives_save_and_reopen() {
     apply(
         &mut e,
         Command::SetParagraphAlign {
-            range: range(0),
+            range: Some(range(0)),
             align: BridgeAlignment::Center,
         },
     );
@@ -383,7 +383,7 @@ fn enter_in_an_empty_list_item_records_leaving_the_list() {
     apply(
         &mut e,
         Command::ToggleList {
-            range: range(2),
+            range: Some(range(2)),
             kind: bridge::ListKind::Bullet,
         },
     );

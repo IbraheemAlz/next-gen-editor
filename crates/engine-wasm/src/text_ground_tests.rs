@@ -298,7 +298,7 @@ fn links_keep_their_colour_and_markers_follow_the_text() {
     apply(
         &mut e,
         Command::ToggleList {
-            range: whole,
+            range: Some(whole),
             kind: bridge::ListKind::Bullet,
         },
     );

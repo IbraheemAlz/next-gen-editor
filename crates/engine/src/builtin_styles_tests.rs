@@ -223,10 +223,11 @@ fn the_next_style_resets_the_new_paragraphs_mark() {
 /// an apply that only resets the text's direct size is one again.
 #[test]
 fn applying_a_builtin_style_again_changes_nothing() {
-    let doc = DocumentTree::new().with_blocks(im::vector![Block::Paragraph(Paragraph {
-        text: "Title line".into(),
-        ..Paragraph::default()
-    })]);
+    let doc =
+        DocumentTree::new().with_blocks(crate::Vector::from(vec![Block::Paragraph(Paragraph {
+            text: "Title line".into(),
+            ..Paragraph::default()
+        })]));
     let (a, b) = (
         LogicalPos::new(BlockPath::top(0), 0),
         LogicalPos::new(BlockPath::top(0), 10),

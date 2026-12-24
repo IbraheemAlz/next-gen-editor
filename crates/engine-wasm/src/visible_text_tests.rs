@@ -230,6 +230,54 @@ fn a_missing_character_is_reported_once_and_drawn_when_its_face_arrives() {
     assert_eq!(reported(&mut e), Some(("\u{4E2D}".into(), String::new())));
 }
 
+/// Issue #1029: a mathematical symbol in ordinary text is drawn by the face
+/// for formulas, and only what no other face has: the signs the Latin face
+/// draws stay its own, the line keeps its height, and a symbols face that
+/// arrives later takes over what it has.
+#[test]
+fn a_mathematical_symbol_in_text_comes_from_the_face_for_formulas() {
+    let mut e = engine_typed("x \u{2208} \u{211D}, a \u{2264} b \u{00B1} c \u{2299}");
+    let boxed = glyph_of(&e, "test-latin", engine::run_content::UNKNOWN_SYMBOL);
+    let boxes = |e: &Engine| painted(e).iter().filter(|(_, g)| *g == boxed).count();
+    let height = |e: &Engine| {
+        let (pages, ..) = e.build_pages(1.0, false, None).expect("layout");
+        pages[0].blocks[0].size().height
+    };
+    assert_eq!(boxes(&e), 3);
+    let before = height(&e);
+    let named = Some(("\u{211D}\u{2208}\u{2299}".to_string(), String::new()));
+    assert_eq!(reported(&mut e), named);
+
+    ok(
+        &mut e,
+        Command::LoadFont {
+            id: "math".into(),
+            bytes: include_bytes!("../../../ts/public/fonts/DejaVuMathTeXGyre.ttf").to_vec(),
+        },
+    );
+    let drawn_by = |e: &Engine, face: &str, chars: &str| -> Vec<bool> {
+        let drawn = painted(e);
+        let has = |c: char| drawn.contains(&(face.to_string(), glyph_of(e, face, c)));
+        chars.chars().map(has).collect()
+    };
+    assert_eq!(drawn_by(&e, "math", "\u{2208}\u{211D}\u{2299}"), [true; 3]);
+    assert_eq!(
+        drawn_by(&e, "test-latin", "xabc\u{2264}\u{00B1}"),
+        [true; 6]
+    );
+    assert!(painted(&e).iter().all(|(_, g)| *g != 0));
+    assert_eq!(height(&e), before);
+    /* A face made for text may have them too: the shell looks once more. */
+    assert_eq!(reported(&mut e), named);
+
+    load_symbols(&mut e);
+    assert_eq!(
+        drawn_by(&e, "math", "\u{2208}\u{211D}\u{2299}"),
+        [true, true, false]
+    );
+    assert_eq!(height(&e), before);
+}
+
 fn open(e: &mut Engine, bytes: Vec<u8>) {
     ok(
         e,

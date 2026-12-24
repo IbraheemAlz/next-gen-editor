@@ -29,7 +29,8 @@ use std::collections::HashSet;
 
 use crate::stories::{StoryRef, StoryRoot};
 use crate::{
-    Block, BlockPath, DocumentTree, NoteKind, Paragraph, PathStep, Revision, RevisionKind, TableRow,
+    Block, BlockPath, DocumentTree, NoteKind, Paragraph, PathStep, ResolveMap, Revision,
+    RevisionKind, TableRow,
 };
 
 /// Which revision of a paragraph (or, issue #365, of a table row) a
@@ -250,14 +251,20 @@ impl DocumentTree {
     /// rejecting either restores the source). `None` when `at` names no
     /// revision (the tree is unchanged — no undo step for the caller).
     pub fn resolve_revision(&self, at: &RevisionRef, accept: bool) -> Option<Self> {
+        Some(self.resolve_revision_mapped(at, accept)?.0)
+    }
+
+    /// Issue #47 — [`Self::resolve_revision`], and where every position of
+    /// this document went.
+    pub fn resolve_revision_mapped(
+        &self,
+        at: &RevisionRef,
+        accept: bool,
+    ) -> Option<(Self, ResolveMap)> {
         let entries = self.revision_entries();
-        let target = entries.iter().find(|e| e.at == *at)?.revision;
-        let mut picked = HashSet::from([at.clone()]);
-        if let Some(name) = move_of(target) {
-            let halves = entries.iter().filter(|e| move_of(e.revision) == Some(name));
-            picked.extend(halves.map(|e| e.at.clone()));
-        }
-        Some(self.resolve_revisions(accept, &RevisionPick::Only(picked)))
+        entries.iter().find(|e| e.at == *at)?;
+        let pick = crate::change_steps::pick_of(&entries, HashSet::from([at.clone()]))?;
+        Some(self.resolve_revisions_mapped(accept, &pick))
     }
 
     /// Accept a tracked-change revision identified by (top-level
@@ -283,15 +290,6 @@ impl DocumentTree {
         self.revision_at_range(block, start, end)
             .and_then(|at| self.resolve_revision(&at, accept))
             .unwrap_or_else(|| self.clone())
-    }
-}
-
-/// The name of the tracked move `r` is a half of (`None`: not a move, or
-/// a move read outside a named range — nothing to pair it with).
-fn move_of(r: &Revision) -> Option<&str> {
-    match r.kind {
-        RevisionKind::MoveFrom | RevisionKind::MoveTo => r.move_name.as_deref(),
-        _ => None,
     }
 }
 

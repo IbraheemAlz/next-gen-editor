@@ -26,12 +26,13 @@
 
 use crate::{
     Alignment, DocumentTree, Indent, LineHeight, ParaProperties, ParagraphStyle, SpanStyle,
-    StyleCascade,
+    StyleCascade, TabKind, TabLeader, TabStop,
 };
 
 /// Word's built-in paragraph-style ids a style menu offers before a
 /// document defines them. [`builtin_paragraph_style`] also knows the ones
-/// only a command of their own brings in (`Caption`, `TableofFigures`).
+/// only a command of their own brings in (`Caption`, `TableofFigures`,
+/// `Header`, `Footer`).
 pub const BUILTIN_PARAGRAPH_STYLES: [&str; 16] = [
     "Normal",
     "NoSpacing",
@@ -195,6 +196,24 @@ pub fn builtin_paragraph_style(id: &str, normal: &str) -> Option<ParagraphStyle>
             spaced(0, 0),
             SpanStyle::default(),
         ),
+        /* Issue #1050 — what Insert Page Numbers uses: a tab stop in the
+        middle and one at the right of Word's default text area. */
+        "Header" | "Footer" => {
+            let stop = |position_pt, kind| TabStop {
+                position_pt,
+                kind,
+                leader: TabLeader::None,
+            };
+            (
+                id.to_ascii_lowercase(),
+                ParaProperties {
+                    line_height: Some(LineHeight::Auto { twips: 240 }),
+                    tab_stops: vec![stop(234.0, TabKind::Center), stop(468.0, TabKind::Right)],
+                    ..spaced(0, 0)
+                },
+                SpanStyle::default(),
+            )
+        }
         _ => {
             let level = id.strip_prefix("Heading")?.parse::<u8>().ok()?;
             if !(1..=9).contains(&level) {
@@ -204,12 +223,13 @@ pub fn builtin_paragraph_style(id: &str, normal: &str) -> Option<ParagraphStyle>
         }
     };
     let alone = id == "NoSpacing";
-    let stays = alone || id == LIST_PARAGRAPH;
+    let stays = alone || matches!(id, LIST_PARAGRAPH | "Header" | "Footer");
     Some(ParagraphStyle {
         id: id.into(),
         based_on: (!alone).then(|| normal.into()),
         para,
         run,
+        /* Enter in a header goes on in it. */
         next: (!stays).then(|| normal.into()),
         is_default: false,
         /* Issue #658 — Word's own definition carries its gallery

@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { boot, settle } from './helpers/editor';
+import { openFile } from './helpers/files';
 
 /* Tab stops, end to end through the REAL shell:
  *
@@ -154,7 +155,7 @@ test('#639 / #807: a document with a quarter-inch grid of its own, opened and ty
 }) => {
     await boot(page);
     const name = 'default_tab_stop.docx';
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name,
         mimeType: DOCX,
         buffer: readFileSync(fileURLToPath(new URL(FIXTURES + name, import.meta.url))),

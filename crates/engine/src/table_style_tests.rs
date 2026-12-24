@@ -673,7 +673,7 @@ fn new_cells_in_a_styled_table_take_no_direct_borders() {
         inside_v: Some(stroke(4, [0x8E, 0xAA, 0xDB, 255])),
     });
     let mut doc = doc_with(grid_table(3, 2, Some("All"), all_on()));
-    doc.table_styles = styles(vec![style]);
+    doc.table_styles = styles(vec![style]).into();
     let path = BlockPath::top(0);
 
     let rows = doc.insert_row(path.clone(), 2);
@@ -805,7 +805,7 @@ fn a_restored_table_style_is_held_to_the_bounds() {
     };
     style.parts.insert(TableRegion::FirstRow, part);
     let mut doc = doc_with(grid_table(2, 2, Some("Hostile"), all_on()));
-    doc.table_styles = styles(vec![style]);
+    doc.table_styles = styles(vec![style]).into();
 
     assert!(first_font_size_beyond_bound(&doc).is_some());
     assert!(first_point_field_beyond_bound(&doc).is_some());

@@ -332,7 +332,7 @@ fn minted_paragraphs_in_a_list_default_style_get_markers_at_once() {
 
     /* Typing into an empty body mints its first paragraph. */
     let mut empty = d.clone();
-    empty.blocks = im::Vector::new();
+    empty.blocks = crate::Vector::new();
     let typed = empty.insert_text(LogicalPos::new(BlockPath::top(0), 0), "x");
     assert_eq!(
         para(&typed, 0).list_item,

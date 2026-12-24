@@ -558,6 +558,8 @@ fn repair_object<'a>(io: &'a mut InlineObject, children: &mut Vec<&'a mut Block>
         }
         | InlineKind::NoteSelfRef { kind: _ }
         | InlineKind::Symbol { font: _, char: _ }
+        /* Read from its bytes, the size already held to Word's range. */
+        | InlineKind::FormField { field: _ }
         | InlineKind::PositionalTab {
             alignment: _,
             relative_to: _,
@@ -600,6 +602,8 @@ fn repair_paragraph<'a>(para: &'a mut Paragraph, children: &mut Vec<&'a mut Bloc
         formatting change's recorded `prev_attrs` (#372) is repaired below. */
         mark_revisions,
         mark_style,
+        /* Derived, never in a snapshot (issue #47). */
+        changed: _,
     } = para;
     let mut n = repair_para_props(props) + repair_para_props(direct_overrides);
     for run in spans.iter_mut() {

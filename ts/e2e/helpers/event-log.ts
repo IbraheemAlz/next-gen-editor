@@ -1,0 +1,168 @@
+import { expect, type Page, type Worker } from '@playwright/test';
+import { boot, settle } from './editor';
+
+/* A tab's event log: the database the next boot, or the recovery after a
+ * crash, reads the session back from. The worker writes it in its own time,
+ * after it has answered a command, and takes a snapshot 1.5 s after the last
+ * one. A spec that sleeps "long enough" for either proves nothing on a slow
+ * machine: what it wanted to find in the log was not there yet. */
+
+export interface EventLog {
+    /** The sequence numbers of the command rows, and of the snapshots. */
+    commands: number[];
+    snapshots: number[];
+    /** The worker's mark (issue #388): `false` while there are unsaved edits. */
+    clean: boolean | null;
+    /** The command rows it knows it could not write (issue #390). */
+    gap: number[];
+    /** The rows up to here were dropped with the snapshot that held them. */
+    pruned: number;
+    /** The document's first snapshot, never dropped (issue #268). */
+    pinned: number | null;
+    /** The keys of the stored source packages (issue #212). */
+    packages: string[];
+}
+
+/** This tab's log, with everything the worker was told so far in it. */
+export async function eventLog(page: Page): Promise<EventLog> {
+    /* Every command is answered, so its rows are on their way; a transaction
+       that may write waits for all the writes before it. */
+    await settle(page);
+    return page.evaluate(
+        () =>
+            new Promise<EventLog>((resolve, reject) => {
+                const tab = JSON.parse(sessionStorage.getItem('nge.tab') ?? '{}') as { db?: string };
+                const open = indexedDB.open(tab.db ?? 'engine-log');
+                open.onerror = () => reject(open.error);
+                open.onsuccess = () => {
+                    const db = open.result;
+                    const stores = ['commands', 'snapshots', 'packages', 'meta'];
+                    const tx = db.transaction(stores, 'readwrite');
+                    const keys = (store: string) => tx.objectStore(store).getAllKeys();
+                    const meta = (id: string): IDBRequest<any> => tx.objectStore('meta').get(id);
+                    const commands = keys('commands');
+                    const snapshots = keys('snapshots');
+                    const packages = keys('packages');
+                    const clean = meta('clean');
+                    const gap = meta('journal-gap');
+                    const pruned = meta('pruned');
+                    const pinned = meta('pinned');
+                    tx.onerror = () => reject(tx.error);
+                    tx.oncomplete = () => {
+                        db.close();
+                        resolve({
+                            commands: commands.result as number[],
+                            snapshots: snapshots.result as number[],
+                            packages: packages.result as string[],
+                            clean: clean.result?.clean ?? null,
+                            gap: gap.result?.seqs ?? [],
+                            pruned: pruned.result?.through ?? 0,
+                            pinned: pinned.result?.seq ?? null,
+                        });
+                    };
+                };
+            }),
+    );
+}
+
+/** What the client says about a recovery (`RecoveryInfo`). */
+export type Recovery = Record<string, any>;
+
+/** Crashes the engine for real, a wasm trap in its worker, and waits until the
+ *  shell is back. Answers what the recovery reports. */
+export async function crash(page: Page): Promise<Recovery> {
+    await page.evaluate(async () => {
+        const w = window as any;
+        w.__recovered = false;
+        await w.__engineClient.armTrap(1);
+        await w.__dispatch({ type: 'PING' }).catch(() => undefined);
+    });
+    await page.waitForFunction(() => (window as any).__recovered === true, undefined, {
+        timeout: 30_000,
+    });
+    return page.evaluate(() => (window as any).__engineClient.lastRecovery);
+}
+
+/** The worker the engine runs in. */
+export async function engineWorker(page: Page): Promise<Worker> {
+    const isEngine = (w: Worker): boolean => w.url().includes('engine.worker');
+    return page.workers().find(isEngine) ?? page.waitForEvent('worker', isEngine);
+}
+
+/**
+ * Makes the worker's timers run 20 times as fast until `stop`. What they wait
+ * for, the idle snapshot and the retries of a failed write, then comes in
+ * milliseconds; `delays` are the waits of a second and more it asked for.
+ */
+export async function hurryWorker(
+    page: Page,
+): Promise<{ delays(): Promise<number[]>; stop(): Promise<void> }> {
+    const worker = await engineWorker(page);
+    await worker.evaluate(() => {
+        const g = globalThis as any;
+        const native = g.setTimeout;
+        const delays: number[] = [];
+        g.setTimeout = (fn: () => void, ms = 0) => {
+            if (ms >= 1000) delays.push(ms);
+            return native(fn, ms / 20);
+        };
+        g.__hurry = { delays, stop: () => (g.setTimeout = native) };
+    });
+    return {
+        delays: () => worker.evaluate(() => (globalThis as any).__hurry.delays as number[]),
+        stop: () => worker.evaluate(() => void (globalThis as any).__hurry.stop()),
+    };
+}
+
+/** Waits for a snapshot that holds everything done so far, so that a recovery
+ *  starts from it. It is the worker's own idle snapshot, without the idling. */
+export async function snapshotted(page: Page): Promise<void> {
+    const clock = await hurryWorker(page);
+    /* Any logged command starts the idle time again, now the short one. */
+    await page.evaluate(() => (window as any).__dispatch({ type: 'PING' }));
+    await expect
+        .poll(
+            async () => {
+                const { commands, snapshots } = await eventLog(page);
+                return Math.max(...snapshots) - Math.max(...commands);
+            },
+            { message: 'the newest snapshot holds the newest command', timeout: 10_000 },
+        )
+        .toBe(0);
+    await clock.stop();
+}
+
+/** Makes the next `count` rows the worker writes into `stores` fail, as they do
+ *  on a full or broken disk. Answers how many it has tried to write since. */
+export async function failWrites(
+    page: Page,
+    stores: ('commands' | 'snapshots')[],
+    count = Number.MAX_SAFE_INTEGER,
+): Promise<() => Promise<number>> {
+    const worker = await engineWorker(page);
+    await worker.evaluate(
+        ({ stores, count }) => {
+            const g = globalThis as any;
+            g.__failing = { stores, count, tried: 0 };
+            if (g.__failingInstalled) return;
+            g.__failingInstalled = true;
+            const put = IDBObjectStore.prototype.put;
+            IDBObjectStore.prototype.put = function (this: IDBObjectStore, ...row) {
+                const request = put.apply(this, row);
+                const failing = g.__failing;
+                if (failing.stores.includes(this.name) && ++failing.tried <= failing.count) {
+                    this.transaction.abort();
+                }
+                return request;
+            };
+        },
+        { stores, count },
+    );
+    return () => worker.evaluate(() => (globalThis as any).__failing.tried as number);
+}
+
+/** `boot`, with a log that never gets a snapshot: a recovery replays every
+ *  command, however long the test took to its crash. */
+export async function bootWithoutSnapshots(page: Page): Promise<void> {
+    await Promise.all([boot(page), failWrites(page, ['snapshots'])]);
+}

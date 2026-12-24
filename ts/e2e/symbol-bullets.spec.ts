@@ -1,7 +1,9 @@
 import { test, expect, type Page } from '@playwright/test';
+import { copied } from './helpers/clipboard';
 import { boot } from './helpers/editor';
 import { readZipEntry } from './helpers/docx';
 import { REL, docxPackage, sectPr } from './helpers/picture-docx';
+import { openFile } from './helpers/files';
 
 /* Issue #730 — Word's default bullet is `lvlText` U+F0B7 in the `Symbol`
  * font; the editor ships no Symbol face, so every Word-authored bulleted
@@ -63,7 +65,7 @@ function bulletDocx(first: string, numbering: string): Uint8Array {
 /** File > Open, through the real input; waits for the first paragraph. */
 async function openThroughFileMenu(page: Page, bytes: Uint8Array): Promise<void> {
     await page.locator('.nge-fm__trigger').click();
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name: 'symbol-bullets.docx',
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         buffer: Buffer.from(bytes),
@@ -194,14 +196,12 @@ test('a Symbol run and a Wingdings <w:sym> read as their characters; the stored 
     /* A real Ctrl+A / Ctrl+C: the clipboard's plain text carries them too. */
     await page.locator('textarea[data-nge-hidden-input]').focus();
     await page.keyboard.press('Control+A');
-    await page.keyboard.press('Control+C');
-    await expect
-        .poll(() => page.evaluate(() => navigator.clipboard.readText()), { timeout: 10_000 })
-        .toContain('\u2022 after the symbol run');
-    const copied = await page.evaluate(() => navigator.clipboard.readText());
-    expect(copied).toContain('\u25AA after the sym');
-    expect(copied).not.toContain('\uF0B7');
-    expect(copied).not.toContain('\uF0A7');
+    const clip = await copied(page, () => page.keyboard.press('Control+C'));
+    const plain = clip['text/plain'];
+    expect(plain).toContain('\u2022 after the symbol run');
+    expect(plain).toContain('\u25AA after the sym');
+    expect(plain).not.toContain('\uF0B7');
+    expect(plain).not.toContain('\uF0A7');
 
     /* A save (a query) returns Word's codes: the numbering part is the
        exact bytes the document came with, the document part still holds the

@@ -2,6 +2,7 @@ import { defineConfig, type Plugin } from 'vite';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import solid from 'vite-plugin-solid';
+import { slowEngineMs, slowPageScript } from '../tools/lib/slow-page.mjs';
 
 /**
  * Cross-origin isolation headers — required for SharedArrayBuffer + WASM
@@ -21,7 +22,8 @@ const REPO_ROOT = path.resolve(__dirname, '..');
  * (or a developer) hits `localhost:<port>`, it has no way to tell *which*
  * checkout answered short of this line. Printing the served absolute path
  * + short commit SHA on every boot makes a mismatch visible at a glance
- * instead of specs silently exercising the wrong tree.
+ * instead of specs silently exercising the wrong tree. The `X-NGE-Root` header
+ * (below) says the same to `tools/lib/dev-server.mjs`.
  */
 function printCheckoutBanner(): Plugin {
     return {
@@ -45,15 +47,31 @@ function printCheckoutBanner(): Plugin {
     };
 }
 
+/** `PW_SLOW_ENGINE=<ms>`: the editor waits that much longer for every answer,
+ *  to find the specs that depend on the machine's speed. Never in a release
+ *  build, only on the dev server and in the bundle of the browser tests. */
+function slowEngineOnDemand(): Plugin {
+    const ms = slowEngineMs();
+    return {
+        name: 'slow-engine-on-demand',
+        apply: (_config, { command }) =>
+            command === 'serve' || process.env.NODE_ENV === 'development',
+        transformIndexHtml: () =>
+            ms > 0
+                ? [{ tag: 'script', injectTo: 'head-prepend', children: slowPageScript(ms) }]
+                : [],
+    };
+}
+
 export default defineConfig({
     root: '.',
     /* Relative base so the built site works both at the domain root (local
        `pnpm preview`) and under a GitHub Pages subpath
        (https://<user>.github.io/next-gen-editor/). */
     base: './',
-    plugins: [solid(), printCheckoutBanner()],
+    plugins: [solid(), printCheckoutBanner(), slowEngineOnDemand()],
     server: {
-        headers: isolationHeaders,
+        headers: { ...isolationHeaders, 'X-NGE-Root': encodeURIComponent(REPO_ROOT) },
         port: 5173,
         strictPort: true,
         /**

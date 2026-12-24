@@ -727,16 +727,6 @@ fn the_brush_takes_what_shows_and_never_hides() {
     let painted = paint(&d, &copy(&d, target(0, 0, 4, true)), word());
     assert_eq!(para(&painted, 2).style_id.as_deref(), Some("Heading1"));
     assert!(shows(&painted));
-    /* A style that hides its text: typing there shows, and Ctrl+Space keeps
-    it so. */
-    let mut d = d;
-    if let Some(s) = d.styles.get_mut("Heading1") {
-        s.run.vanish = Some(true);
-    }
-    let at = pos(0, 2);
-    let own = d.hidden_text().typing_style(para(&d, 0), 2, &d.char_styles);
-    assert_eq!(own.vanish, Some(false));
-    assert_eq!(d.plain_typing_patch(&at, &own, &defaults()), None);
 }
 
 /// Both halves come from one paragraph: an empty one in front is the whole
