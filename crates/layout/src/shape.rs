@@ -238,7 +238,7 @@ fn inside(
 pub(crate) fn faces(paths: &[OutlinePath]) -> (VectorPath, usize) {
     let mut path = VectorPath::new();
     let mut count = 0;
-    for face in paths.iter().filter(|p| p.fill != PathFill::None) {
+    for face in paths.iter().filter(|p| p.has_inside()) {
         path.append(&face.path);
         count += 1;
     }
