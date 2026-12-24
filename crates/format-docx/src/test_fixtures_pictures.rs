@@ -256,28 +256,46 @@ pub fn framed_pictures_document_xml() -> String {
     )
 }
 
-/// The package: one A4 page, five paragraphs, one media part.
+/// The package: one A4 page, five paragraphs, one media part, and a look of
+/// its own (15 pt Arial, single lines, no gaps; MIRRORED in `ts/src/harness/
+/// stored-zip.ts`), so that text runs above, beside and below the tilted
+/// picture whatever a file without styles looks like (issue #932).
 pub fn framed_pictures_docx() -> Vec<u8> {
     let document = framed_pictures_document_xml();
+    let styles = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
+         <w:styles xmlns:w=\"{W_NS}\"><w:docDefaults><w:rPrDefault><w:rPr>\
+         <w:rFonts w:ascii=\"Arial\" w:hAnsi=\"Arial\"/><w:sz w:val=\"30\"/><w:szCs w:val=\"30\"/>\
+         </w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults></w:styles>"
+    );
     let content_types = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
 <Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\
 <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
 <Default Extension=\"xml\" ContentType=\"application/xml\"/>\
 <Default Extension=\"png\" ContentType=\"image/png\"/>\
 <Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>\
+<Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/>\
 </Types>";
     let dot_rels = rels(&[(
         "rId1",
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument",
         "word/document.xml",
     )]);
-    let doc_rels = rels(&[("rId5", super::IMAGE_REL, "media/image1.png")]);
+    let doc_rels = rels(&[
+        ("rId5", super::IMAGE_REL, "media/image1.png"),
+        (
+            "rId6",
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles",
+            "styles.xml",
+        ),
+    ]);
     let png = flag_png();
     zip_entries(vec![
         ("[Content_Types].xml", content_types.as_bytes()),
         ("_rels/.rels", dot_rels.as_bytes()),
         ("word/document.xml", document.as_bytes()),
         ("word/_rels/document.xml.rels", doc_rels.as_bytes()),
+        ("word/styles.xml", styles.as_bytes()),
         ("word/media/image1.png", png.as_slice()),
     ])
 }
