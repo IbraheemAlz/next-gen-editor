@@ -1,7 +1,7 @@
 //! Issue #866 — a table of figures: `TOC \h \z \c "Figure"`.
 
 use super::*;
-use crate::{Caption, PageNumFormat, TocCaptions};
+use crate::{Caption, PageNumFormat, TocCaptions, for_each_paragraph_nested};
 
 fn caption(label: &str, text: &str) -> Caption {
     Caption {
@@ -64,7 +64,7 @@ fn inserted(doc: &DocumentTree, sw: &TocSwitches) -> DocumentTree {
     let at = LogicalPos::new(BlockPath::top(1), 0);
     let (doc, first) = doc.insert_toc_at(&at, sw).expect("a place for it");
     assert_eq!(first, 2);
-    let pages = |ord: usize| Some((ord + 1).to_string());
+    let pages = |at: TocPlace| Some((at.paragraph + 1).to_string());
     let (doc, changed) = doc.regenerate_tocs(&pages);
     assert!(changed);
     assert!(!doc.regenerate_tocs(&pages).1, "nothing left to update");
@@ -101,7 +101,7 @@ fn it_lists_the_captions_of_its_label_with_their_pages() {
             "intro",
             "",
             "Figure 1 A chart\t4",
-            "Figure 2 In a cell\t8" /* the first caption in a table */
+            "Figure 2 In a cell\t5" /* the first caption in a table */
         ]
     );
     for b in [2, 3] {
@@ -131,7 +131,7 @@ fn an_arabic_one_reads_right_to_left_and_one_without_numbers_lists_the_text() {
         with_number: false,
     });
     let doc = inserted(&document(), &bare);
-    assert_eq!(texts(&doc)[2..4], ["A chart\t4", "In a cell\t8"]);
+    assert_eq!(texts(&doc)[2..4], ["A chart\t4", "In a cell\t5"]);
 
     let none = inserted(&document(), &figures("Table"));
     assert_eq!(texts(&none)[2], "No table of figures entries found.");
@@ -177,7 +177,7 @@ fn recorded_it_can_be_rejected_wherever_it_was_put() {
         let at = LogicalPos::new(BlockPath::top(block), offset);
         let len = doc.paragraph_at_path(&at.path).expect("text").text.len() as u32;
         let (stub, first) = doc.insert_toc_at(&at, &figures("Figure")).expect("a place");
-        let page = |_: usize| Some("1".to_string());
+        let page = |_: TocPlace| Some("1".to_string());
         let (plain, _) = stub.regenerate_tocs(&page);
         let split = 0 < offset && offset < len;
         let recorded = plain.toc_recorded(first, split, review);

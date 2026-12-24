@@ -696,13 +696,14 @@ fn scale_lightness(rgb: [u8; 3], f: impl Fn(f64) -> f64) -> [u8; 3] {
 impl crate::SpanStyle {
     /// Issue #355 — the colour this (cascade-merged) style paints text
     /// in: the theme colour when it resolves through `theme`, else the
-    /// `w:val` RGB, else `None` (the caller's default).
+    /// `w:val` RGB, else `None`: the automatic colour, which depends on what
+    /// the text stands on ([`crate::text_ground::automatic_text_color`]).
     pub fn resolve_color(&self, theme: Option<&DocumentTheme>) -> Option<[u8; 4]> {
         self.color_theme
             .as_deref()
             .zip(theme)
             .and_then(|(r, t)| t.resolve_color(r))
-            .or(self.color)
+            .or(self.named_color())
     }
 }
 

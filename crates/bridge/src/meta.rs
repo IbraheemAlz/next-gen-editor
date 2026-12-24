@@ -799,6 +799,9 @@ command_meta! {
     GetTextFields { .. } => M::QUERY ; (),
     // Issue #133 - the page of the note is the layout's: as for `GoToMatch`.
     GoToNote => M::SELECT.journal_resolved() ; (),
+    // Issue #938 - the palettes, and run formatting like ApplyFormatting.
+    GetThemeColors => M::QUERY ; (),
+    SetTextThemeColor { .. } => M::FORMAT.protection(P::Formatting) ; (),
     // Issue #1180 - the text of one comment, named by its id.
     EditComment { .. } => M::FORMAT.protection(P::Comment) ; (text: T::Body),
 }
@@ -1091,7 +1094,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 175;
+    const EXPECTED_VARIANT_COUNT: usize = 177;
 
     #[test]
     fn command_meta_is_exhaustive() {

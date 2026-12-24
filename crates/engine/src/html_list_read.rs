@@ -14,8 +14,11 @@
 
 use crate::ListItem;
 use crate::html_css::{DRAWN_MARKER, declarations};
+use crate::html_list_level::{LevelLook, SheetLevels};
 use crate::html_tags::attr;
-use crate::numbering::{ListCounter, ListSynthesisKind, MAX_LEVEL, NumFmt, NumberingDefinitions};
+use crate::numbering::{
+    ListCounter, ListSynthesisKind, LvlDef, MAX_LEVEL, NumFmt, NumberingDefinitions, stock_level,
+};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -103,6 +106,7 @@ pub(crate) struct ListTag {
     /// How many lists it is in.
     depth: usize,
     markers: Markers,
+    look: LevelLook,
     /// The number of its next `<li>`, and whether a `start` says where the
     /// numbers begin.
     next: i32,
@@ -125,6 +129,7 @@ pub(crate) struct ItemTag {
     number: i32,
     said: bool,
     markers: Markers,
+    look: LevelLook,
     /// Word for the web: its list, and how many are around it there.
     web: Option<u32>,
     depth: usize,
@@ -159,6 +164,7 @@ impl ItemTag {
             number,
             said,
             markers: declared_marker(body, css),
+            look: LevelLook::of_tag(body),
             web: attr(body, "data-listid").and_then(|id| id.trim().parse().ok()),
             depth: level.clamp(1, LEVELS as i32) as usize - 1,
             placed: None,
@@ -265,6 +271,8 @@ pub(crate) struct Wanted {
     /// The number format its source shows; `None`: the source does not say,
     /// and the level keeps the one of a new list.
     pub(crate) format: Option<NumFmt>,
+    /// What else its source shows in front of it (issue #1063).
+    pub(crate) look: LevelLook,
     pub(crate) number: Option<i32>,
 }
 
@@ -288,16 +296,22 @@ impl Wanted {
             (None, Some(id)) => FragmentList::Web(id),
             (None, None) => FragmentList::Element(list.root),
         };
+        let level = list.depth.max(item.depth).min(LEVELS - 1) as u8;
+        let look = item.look.within(&list.look);
         Some(Wanted {
             source,
             ordered,
-            level: list.depth.max(item.depth).min(LEVELS - 1) as u8,
+            level,
             /* An `<ol>` that says nothing is decimal at every depth. */
             format: match source {
                 FragmentList::Web(_) => format,
                 _ => format.or(Some(NumFmt::Decimal)),
             }
             .filter(|_| ordered),
+            look: match source {
+                FragmentList::Web(_) => look.of_web_level(level),
+                _ => look,
+            },
             number: match source {
                 FragmentList::Element(_) => Some(item.number),
                 FragmentList::Web(_) => item.said.then_some(item.number),
@@ -326,7 +340,9 @@ struct Joined {
 impl Joined {
     fn takes(&self, want: &Wanted) -> bool {
         self.source == want.source
-            && self.ordered == want.ordered
+            /* Word's list may count on one level and not on another: the
+            sheet says all of them. */
+            && (self.ordered == want.ordered || matches!(want.source, FragmentList::Word { .. }))
             && (want.format.is_none()
                 || self.formats[usize::from(want.level)]
                     .as_ref()
@@ -345,6 +361,8 @@ pub(crate) struct FragmentLists {
     /// this document's list of that number? One the fragment only numbers
     /// (an older copy) is taken as before.
     pub(crate) own: HashMap<u32, bool>,
+    /// The levels of Word's lists.
+    pub(crate) sheet: SheetLevels,
 }
 
 impl FragmentLists {
@@ -370,6 +388,7 @@ impl FragmentLists {
             ),
             depth: outer.map_or(0, |outer| outer.depth + 1),
             markers: declared_marker(body, css),
+            look: LevelLook::of_tag(body),
             next: start.unwrap_or(1),
             starts: start.is_some(),
             joined: None,
@@ -410,19 +429,23 @@ impl FragmentLists {
         }
         let joined = &mut self.joined[at];
         let item = |num_id| ListItem { num_id, ilvl };
-        if !joined.added || !want.ordered {
+        if !joined.added {
             return item(joined.nums[level]);
         }
         if joined.formats[level].is_none() {
-            let shown = numbering.level_for(joined.nums[level], ilvl);
-            let shown = shown.map(|l| l.num_fmt.clone());
-            if let Some(format) = &want.format
-                && shown.as_ref() != Some(format)
-            {
-                let numbering = Arc::make_mut(numbering);
-                numbering.set_level_format(joined.nums[level], ilvl, format.clone());
+            let known = numbering.level_for(joined.nums[level], ilvl).cloned();
+            let mut wanted = known.clone();
+            if let Some(level) = &mut wanted {
+                level.num_fmt = want.format.clone().unwrap_or(level.num_fmt.clone());
             }
-            joined.formats[level] = want.format.clone().or(shown);
+            let wanted = wanted.map(|level| want.look.on(level));
+            joined.formats[level] = wanted.as_ref().map(|l| l.num_fmt.clone());
+            if let Some(wanted) = wanted.filter(|w| known.as_ref() != Some(w)) {
+                Arc::make_mut(numbering).set_level(joined.nums[level], wanted);
+            }
+        }
+        if !want.ordered {
+            return item(joined.nums[level]);
         }
         let shown = self
             .counter
@@ -461,11 +484,7 @@ impl FragmentLists {
         let num_id = own.unwrap_or_else(|| {
             self.added += 1;
             let numbering = Arc::make_mut(numbering);
-            let id = numbering.start_new_list(if want.ordered {
-                ListSynthesisKind::Number
-            } else {
-                ListSynthesisKind::Bullet
-            });
+            let id = numbering.start_list_of(self.levels(want));
             if let Some(first) = want.number.filter(|&n| n != 1) {
                 numbering.start_list_at(id, want.level, first);
             }
@@ -479,6 +498,29 @@ impl FragmentLists {
             formats: Default::default(),
         });
         self.joined.len() - 1
+    }
+
+    /// The levels of a new list for `want`: Word's, as its sheet has them,
+    /// else those of a new list, the item's own in the look of its source.
+    fn levels(&self, want: &Wanted) -> Vec<LvlDef> {
+        let level = |ilvl| match want.source {
+            FragmentList::Word { list, .. } => {
+                let look = self.sheet.get(&(list, ilvl + 1)).cloned();
+                look.unwrap_or_default()
+                    .level(ilvl, ListSynthesisKind::Number)
+            }
+            _ => {
+                let kind = match want.ordered {
+                    true => ListSynthesisKind::Number,
+                    false => ListSynthesisKind::Bullet,
+                };
+                match ilvl == want.level {
+                    true => want.look.level(ilvl, kind),
+                    false => stock_level(kind, ilvl),
+                }
+            }
+        };
+        (0..=MAX_LEVEL).map(level).collect()
     }
 }
 

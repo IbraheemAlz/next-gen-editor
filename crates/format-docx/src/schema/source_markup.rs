@@ -1791,11 +1791,12 @@ mod tests {
 
     /// Issue #249 — rPr adoption is semantic: equal values keep the source
     /// spelling, a changed character style is never reverted, a dropped
-    /// `<w:rStyle>` is never resurrected, and children the model reads as
+    /// `<w:rStyle>` is never resurrected, nor a colour taken off (the
+    /// automatic one is a value, #1070), and children the model reads as
     /// nothing survive.
     #[test]
     fn rpr_adoption_compares_what_the_model_reads() {
-        let src = br#"<w:rPr><w:rStyle w:val="A"/><w:b w:val="1"/><w:highlight w:val="Yellow"/><w:color w:val="auto"/></w:rPr>"#;
+        let src = br#"<w:rPr><w:rStyle w:val="A"/><w:b w:val="1"/><w:highlight w:val="Yellow"/><w:color w:val="auto"/><w:rFonts w:hint="cs"/></w:rPr>"#;
         let mut ch = children(&[
             r#"<w:rStyle w:val="B"/>"#,
             "<w:b/>",
@@ -1809,7 +1810,7 @@ mod tests {
                 r#"<w:rStyle w:val="B"/>"#,
                 r#"<w:b w:val="1"/>"#,
                 r#"<w:highlight w:val="Yellow"/>"#,
-                r#"<w:color w:val="auto"/>"#,
+                r#"<w:rFonts w:hint="cs"/>"#,
             ]
         );
         /* No regenerated rStyle: the source's is not brought back. */

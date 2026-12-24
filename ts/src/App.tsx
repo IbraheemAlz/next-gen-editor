@@ -26,7 +26,7 @@ import {
 import { SdkShelf } from './sdk-bridge';
 import { AccessibilityTree } from './components/AccessibilityTree';
 import { Announcements } from './components/Announcements';
-import { EngineClient } from './engine/engine-client';
+import { EngineClient, type RecoveryCause } from './engine/engine-client';
 import { onDocumentSwap } from './state/document-swap';
 import {
     createEngineStore,
@@ -57,65 +57,19 @@ import './styles/editor.css';
 import './styles/caret.css';
 import './styles/a11y.css';
 
-/** Load the minimal default font set + seed a blank A4 page. Runs on boot
- *  AND crash recovery, so it must (re)establish fonts from scratch each
- *  time — `Command::Recover` wipes the engine's font map.
- *
- *  Issues #85 / #97 — a recovery that brought the layout config back
- *  (`RecoveryInfo.layoutRestored`) brought the document, selection and undo
- *  window with it, and re-seeding via `RENDER_PAGE` would wipe exactly what
- *  was just recovered. That path only re-asserts the live device scale
- *  (which repaints and re-broadcasts the selection).
- *
- *  Issue #906 — the start page is for an engine nothing was opened in. A
- *  document opened while the fonts were loading (a host that opens a file at
- *  once, a file dropped on the loading screen), or recovered from a session
- *  that got no further, stays: it only gets the layout config. */
-async function setupEngine(client: EngineClient, fonts: FontRegistry): Promise<void> {
-    /* Forget any resident-font flags (recovery wiped the engine's map),
-       then push the manifest's minimal boot set — one Latin + one
-       dual-script Arabic — and its substitute faces. Every other declared
-       font lazy-loads (JIT) the first time it is picked in the toolbar. */
-    fonts.reset();
-    /* Issue #329 — the substitute faces (Carlito for Calibri, Noto Naskh
-       Arabic for Simplified Arabic, …) load in parallel with the boot set:
-       a document opened (or recovered) next lays out in metric-compatible
-       faces from its first paint, and `FONT_LOADED` / `DOCUMENT_LOADED`
-       report what they stand in for. */
-    await Promise.all([fonts.loadDefaults(), fonts.loadSubstitutes()]);
-    /* Issue #472 - declare which loaded face shapes each script's text that
-       names no font (`fonts.json` `defaults_by_script`: Latin ->
-       Liberation Sans, Arabic -> Amiri). Without it the engine picks the
-       first covering face BY ID, and the dual-script Amiri (`amiri` <
-       `liberation`) won Latin text. Recovery wipes the engine's font setup
-       along with its font map, so this runs on every (re)boot. */
-    await fonts.applyScriptDefaults();
-    if (client.lastRecovery?.layoutRestored) {
-        const repaint = await client.dispatch({
-            type: 'SET_DEVICE_SCALE',
-            scale: window.devicePixelRatio * SCREEN_DPI_SCALE,
-        });
-        if (repaint.type === 'ERROR') {
-            console.warn('[recovery] post-restore repaint:', repaint.message);
-        }
-        return;
-    }
-    /* The seed / fallback-root face (`cfg.font_id`): the manifest's Latin
-       default - script-neutral text and scripts the engine's font stack
-       does not specialise fall to it. The seed's Arabic run takes its own
-       script default (Amiri). Older manifests with no `defaults_by_script`
-       keep `defaults[0]`. */
-    const seedFont =
-        fonts.scriptDefaults().latin?.find((id) => fonts.isLoaded(id)) ??
-        fonts.defaults()[0] ??
-        'amiri';
+/** The page an engine starts with, and the layout config of every other one.
+ *  `font_id`: the seed / fallback-root face (`cfg.font_id`,
+ *  `FontRegistry.seedFace`) - script-neutral text and scripts the engine's
+ *  font stack does not specialise fall to it. The seed's Arabic run takes its
+ *  own script default (Amiri). */
+function startPage(font_id: string): Extract<Command, { type: 'RENDER_PAGE' }> {
     const seed: Extract<Command, { type: 'RENDER_PAGE' }> = {
         type: 'RENDER_PAGE',
         /* The demo page of the test server (`demoStartPage`): mixed Arabic /
            English, so the pointer and selection overlays have BiDi text to
            hit-test against. */
         text: 'Hello world مرحبا بالعالم',
-        font_id: seedFont,
+        font_id,
         /* Issue #552 — an LTR document, Word's default: the direction a
            paragraph with no `w:bidi` of its own (an empty paragraph, a new
            table cell, digits only) takes. RTL here laid every empty
@@ -142,19 +96,78 @@ async function setupEngine(client: EngineClient, fonts: FontRegistry): Promise<v
            right coordinate space without any extra math. */
         device_pixel_ratio: window.devicePixelRatio * SCREEN_DPI_SCALE,
     };
+    return seed;
+}
+
+/** Issue #906 — the layout config alone: whatever is open stays. */
+function layoutConfig(font_id: string): Command {
+    const { text: _demoLine, type: _type, ...layout } = startPage(font_id);
+    return { type: 'SET_LAYOUT_CONFIG', ...layout };
+}
+
+/** Load the minimal default font set + seed a blank A4 page. Runs on boot
+ *  AND crash recovery, so it must (re)establish fonts from scratch each
+ *  time — `Command::Recover` wipes the engine's font map. Answers with the
+ *  face it laid the pages out with; none when a recovery brought its own.
+ *
+ *  Issues #85 / #97 — a recovery that brought the layout config back
+ *  (`RecoveryInfo.layoutRestored`) brought the document, selection and undo
+ *  window with it, and re-seeding via `RENDER_PAGE` would wipe exactly what
+ *  was just recovered. That path only re-asserts the live device scale
+ *  (which repaints and re-broadcasts the selection).
+ *
+ *  Issue #906 — the start page is for an engine nothing was opened in. A
+ *  document opened while the fonts were loading (a host that opens a file at
+ *  once, a file dropped on the loading screen), or recovered from a session
+ *  that got no further, stays: it only gets the layout config. */
+async function setupEngine(client: EngineClient, fonts: FontRegistry): Promise<string | undefined> {
+    /* Forget any resident-font flags (recovery wiped the engine's map),
+       then push the manifest's minimal boot set — one Latin + one
+       dual-script Arabic — and its substitute faces. Every other declared
+       font lazy-loads (JIT) the first time it is picked in the toolbar.
+       Issue #329 — the substitute faces (Carlito for Calibri, Noto Naskh
+       Arabic for Simplified Arabic, …) load in parallel with the boot set:
+       a document opened (or recovered) next lays out in metric-compatible
+       faces from its first paint, and `FONT_LOADED` / `DOCUMENT_LOADED`
+       report what they stand in for. */
+    fonts.reset();
+    await fonts.loadDefaults();
+    /* Issue #1135 — one font is enough to read and write with; without any
+       the engine paints nothing. */
+    const face = fonts.seedFace();
+    if (face === undefined) throw new Error('no font could be loaded');
+    /* Issue #472 - declare which loaded face shapes each script's text that
+       names no font (`fonts.json` `defaults_by_script`: Latin ->
+       Liberation Sans, Arabic -> Amiri). Without it the engine picks the
+       first covering face BY ID, and the dual-script Amiri (`amiri` <
+       `liberation`) won Latin text. Recovery wipes the engine's font setup
+       along with its font map, so this runs on every (re)boot. */
+    await fonts.applyScriptDefaults();
+    if (client.lastRecovery?.layoutRestored) {
+        const repaint = await client.dispatch({
+            type: 'SET_DEVICE_SCALE',
+            scale: window.devicePixelRatio * SCREEN_DPI_SCALE,
+        });
+        if (repaint.type !== 'ERROR') return undefined;
+        /* Issue #1135 — the face it was laid out with did not come: it is laid
+           out with one that did. */
+        console.warn('[recovery] post-restore repaint:', repaint.message);
+        const again = await client.dispatch(layoutConfig(face));
+        if (again.type === 'ERROR') console.error('[recovery] no repaint:', again.message);
+        return face;
+    }
     /* Issue #906 — read in the task that dispatches the paint, once nothing
        that replaces the document is still in flight: an open dispatched
        later is handled after it. */
     while (client.openingDocument) await client.openingDocument;
-    const { text: _demoLine, type: _type, ...layout } = seed;
-    const paint: Command = { type: 'SET_LAYOUT_CONFIG', ...layout };
+    const paint = layoutConfig(face);
     const start: Command[] = client.holdsDocument
         ? [paint]
         : [
               /* Issue #932 — the program starts on what File > New gives: an
                  empty page in Word's look. The layout config is what the
                  pages are painted with (the look is the document's own). */
-              ...(demoStartPage() ? [seed] : [{ type: 'CLOSE_DOCUMENT' } as const, paint]),
+              ...(demoStartPage() ? [startPage(face)] : [{ type: 'CLOSE_DOCUMENT' } as const, paint]),
               /* A collapsed caret at the document start, so the hidden input
                  has a position to insert at before the first pointer click. */
               {
@@ -171,6 +184,7 @@ async function setupEngine(client: EngineClient, fonts: FontRegistry): Promise<v
     if (failed?.type === 'ERROR') {
         console.error('[boot] first paint failed:', failed.message);
     }
+    return face;
 }
 
 /** D2.5: poll EngineStats every 5 s into `window.__lastStats` - a dev /
@@ -213,33 +227,67 @@ function UiErrorBanner(props: { store: EngineStore }) {
     });
     return (
         <Show when={props.store.uiError()}>
-            <div class="ui-error-banner" role="alert">
+            <div class="ui-error-banner" role="alert" dir="auto">
                 {props.store.uiError()}
             </div>
         </Show>
     );
 }
 
+/** Issue #1135 - when the loading screen says that it takes long. */
+const SLOW_START_MS = 20_000;
+/** More than the three traps that switch the renderer (`VELLO_TRAP_LIMIT`). */
+const DEATHS_IN_A_ROW = 5;
+
 export function App() {
     /* Canvas generation — bumped on every crash so Solid remounts a fresh
        <canvas>; a consumed OffscreenCanvas cannot be re-transferred. */
     const [canvasGen, setCanvasGen] = createSignal(0);
     const [booting, setBooting] = createSignal(true);
-    /* Issue #1098 - the loading screen says so when there is nothing to wait
-       for any more. */
-    const [startFailed, setStartFailed] = createSignal(false);
-    const onStartFailed = (error: unknown): void => {
+    /* Issues #1098 / #1135 - the loading screen says so when there is nothing
+       to wait for any more, and offers to try again: `again`. A start that
+       takes long may be waiting for a server that never answers. */
+    const [failure, setFailure] = createSignal<{ again: () => void }>();
+    const [slow, setSlow] = createSignal(false);
+    createEffect(() => {
+        canvasGen();
+        setSlow(false);
+        if (!booting() || failure()) return;
+        const timer = setTimeout(() => setSlow(true), SLOW_START_MS);
+        onCleanup(() => clearTimeout(timer));
+    });
+    /* Until the engine has once been up, the log on disk is the last
+       session's, which a new page sets aside and offers (issue #388). */
+    const startAgain = (): void => {
+        if (!client.restartable) {
+            window.location.reload();
+            return;
+        }
+        setFailure(undefined);
+        void client.restartInPlace();
+    };
+    /* Traps with no start that got through between them. */
+    let diedStarting = 0;
+    const onStartFailed = (generation: number, error: unknown): void => {
+        /* A crash ended that start: the next one is under way, or the crash
+           overlay has the word. */
+        if (generation !== canvasGen() || diedStarting > DEATHS_IN_A_ROW) return;
         console.error('[boot] the engine did not start:', error);
-        setStartFailed(true);
+        if (booting()) setFailure({ again: startAgain });
     };
     let firstReady = true;
     let viewportEl: HTMLDivElement | undefined;
 
     /* EngineClient.onTrap calls this after rejecting in-flight requests.
        Bumping the generation remounts EditorCanvas → fresh canvas → recover(). */
-    const onCrash = (): void => {
+    const onCrash = (cause: RecoveryCause): void => {
+        if (cause !== 'trap') diedStarting = 0;
+        else diedStarting = booting() ? diedStarting + 1 : 1;
+        setFailure(undefined);
         setBooting(true);
-        setCanvasGen((g) => g + 1);
+        /* Issue #1135 - an engine that dies in every start is not started for
+           ever: the crash overlay says what can be done. */
+        if (diedStarting <= DEATHS_IN_A_ROW) setCanvasGen((g) => g + 1);
     };
 
     const client = new EngineClient('interactive', onCrash);
@@ -342,8 +390,19 @@ export function App() {
         onCleanup(() => mq?.removeEventListener('change', onDprChange));
     });
 
-    /* Runs once EditorCanvas has handed the engine its surface (init/recover). */
-    const onReady = async (generation: number, initMs: number): Promise<void> => {
+    /* Issue #1135 - a start in another font than the one meant for it changes
+       to that one when it comes. */
+    let laidOutWith: string | undefined;
+    createEffect(() => {
+        const face = fontRegistry.seedFace();
+        if (booting() || face === undefined || face === laidOutWith) return;
+        laidOutWith = face;
+        void dispatch(layoutConfig(face)).catch(() => undefined);
+    });
+
+    /* Runs once EditorCanvas has handed the engine its surface (init/recover).
+       `false`: a crash has begun another generation meanwhile. */
+    const onReady = async (generation: number, initMs: number): Promise<boolean> => {
         if (generation === 0) {
             window.__bootMs = initMs;
             window.__engineReady = true;
@@ -353,10 +412,25 @@ export function App() {
            one that trapped. `client.renderer` is the recovered engine's
            own report after `recover()`. */
         window.__renderer = client.renderer;
-        await setupEngine(client, fontRegistry);
         /* Issue #906 — a crash while the fonts were loading started the next
            generation, which finishes the boot. */
-        if (generation !== canvasGen()) return;
+        for (let ready = false; !ready; ) {
+            try {
+                laidOutWith =
+                    (await setupEngine(client, fontRegistry)) ??
+                    laidOutWith ??
+                    fontRegistry.seedFace();
+                ready = true;
+            } catch (e: unknown) {
+                if (generation !== canvasGen()) return false;
+                /* Issue #1135 — the engine is up: only the fonts are asked for
+                   again. */
+                console.error('[boot] the start stopped:', e);
+                await new Promise<void>((again) => setFailure({ again }));
+                setFailure(undefined);
+            }
+            if (generation !== canvasGen()) return false;
+        }
         setBooting(false);
         /* The hidden input could not take the focus while the shell was
            inert behind the loading screen. */
@@ -379,11 +453,14 @@ export function App() {
                 r();
             });
         });
-        const settle = await client.dispatch({
-            type: 'REQUEST_PAINT',
-            viewport: { x: 0, y: 0, w: 0, h: 0 },
-            dirty: undefined,
-        });
+        const settle = await client
+            .dispatch({
+                type: 'REQUEST_PAINT',
+                viewport: { x: 0, y: 0, w: 0, h: 0 },
+                dirty: undefined,
+            })
+            .catch((e: unknown) => ({ type: 'ERROR' as const, message: String(e) }));
+        if (generation !== canvasGen()) return false;
         if (settle.type === 'ERROR') {
             console.error('[boot] settle repaint failed:', settle.message);
         }
@@ -405,6 +482,7 @@ export function App() {
                 endpoint: telemetryEndpoint,
             });
         }
+        return true;
     };
 
     return (
@@ -422,6 +500,7 @@ export function App() {
                 telemetry={telemetryConfig}
                 telemetryEndpoint={telemetryEndpoint}
                 engineReady={() => !booting()}
+                startFailed={() => failure() !== undefined}
                 onRevealCaret={revealCaret}
                 selectedObject={selectedObject}
                 pageInView={pageInView}
@@ -537,21 +616,35 @@ export function App() {
             <AccessibilityTree client={client} />
             <Announcements store={store} />
             <UiErrorBanner store={store} />
-            <Show when={booting() && !startFailed()}>
-                <div class="boot-overlay" role="status">Loading editor…</div>
-            </Show>
-            <Show when={startFailed()}>
-                <div class="boot-overlay boot-overlay--failed" role="alert">
-                    <p>The editor could not be loaded. Check your internet connection and try again.</p>
-                    <p>Text you had not saved is kept and will be offered to you.</p>
-                    <button
-                        type="button"
-                        ref={(el) => queueMicrotask(() => el.focus())}
-                        onClick={() => window.location.reload()}
-                    >
-                        Try again
-                    </button>
+            <Show when={booting() && !failure()}>
+                <div class="boot-overlay" role="status" dir="auto">
+                    <p>Loading editor…</p>
+                    <Show when={slow()}>
+                        <p>This is taking longer than usual. Check your internet connection.</p>
+                        <button type="button" onClick={startAgain}>
+                            Try again
+                        </button>
+                    </Show>
                 </div>
+            </Show>
+            <Show when={failure()}>
+                {(failed) => (
+                    <div class="boot-overlay boot-overlay--failed" role="alert" dir="auto">
+                        <p>The editor could not be loaded. Check your internet connection and try again.</p>
+                        <p>
+                            {client.holdsDocument
+                                ? 'Your document is kept.'
+                                : 'Text you had not saved is kept and will be offered to you.'}
+                        </p>
+                        <button
+                            type="button"
+                            ref={(el) => queueMicrotask(() => el.focus())}
+                            onClick={() => failed().again()}
+                        >
+                            Try again
+                        </button>
+                    </div>
+                )}
             </Show>
         </>
     );

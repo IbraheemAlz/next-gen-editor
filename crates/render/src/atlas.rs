@@ -7,6 +7,7 @@
 use crate::scene::FontId;
 use lru::LruCache;
 use std::num::NonZeroUsize;
+use std::sync::Arc;
 use text_pipeline::{LoadedFont, RasterizedGlyph};
 
 const CAPACITY: usize = 4096;
@@ -44,7 +45,7 @@ impl GlyphKey {
 
 /// LRU cache of rasterized glyph alpha masks.
 pub struct GlyphAtlas {
-    cache: LruCache<GlyphKey, RasterizedGlyph>,
+    cache: LruCache<GlyphKey, Arc<RasterizedGlyph>>,
     /// Sum of `alpha.len()` over the resident masks.
     bytes: usize,
     byte_budget: usize,
@@ -87,7 +88,7 @@ impl GlyphAtlas {
     /// caps (the entry cap through the LRU, the byte cap here).
     fn insert(&mut self, key: GlyphKey, raster: RasterizedGlyph) {
         self.bytes += raster.alpha.len();
-        if let Some((_, evicted)) = self.cache.push(key, raster) {
+        if let Some((_, evicted)) = self.cache.push(key, Arc::new(raster)) {
             self.bytes -= evicted.alpha.len();
         }
         while self.bytes > self.byte_budget && self.cache.len() > 1 {
@@ -114,7 +115,7 @@ impl GlyphAtlas {
         key: &GlyphKey,
         font: &LoadedFont,
         px_size: f32,
-    ) -> Option<&RasterizedGlyph> {
+    ) -> Option<Arc<RasterizedGlyph>> {
         if !self.cache.contains(key) {
             match font.rasterize_glyph(key.glyph_id, px_size) {
                 Ok(mut raster) => {
@@ -131,7 +132,7 @@ impl GlyphAtlas {
                 Err(_) => return None,
             }
         }
-        self.cache.get(key)
+        self.cache.get(key).cloned()
     }
 }
 
