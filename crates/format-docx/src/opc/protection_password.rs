@@ -141,6 +141,21 @@ mod tests {
         }
     }
 
+    /// What Word 2010 wrote for the password "Example": the hash and the salt
+    /// of `bug56076.docx`, a test file of Apache POI (Apache-2.0).
+    #[test]
+    fn a_protection_word_wrote_opens_with_its_password() {
+        let word = DocumentProtection {
+            algorithm: Some("SHA-1".into()),
+            spin_count: Some(100_000),
+            hash: Some("MUHbcmpC9AnlLsd9v3lW0j30y6E=".into()),
+            salt: Some("2Z+i7o/0EZyUNakVeWzU/w==".into()),
+            ..hashed("x")
+        };
+        assert_eq!(opens_protection(&word, "Example"), Ok(true));
+        assert_eq!(opens_protection(&word, "example"), Ok(false));
+    }
+
     #[test]
     fn a_protection_opens_with_its_password_alone() {
         let locked = hashed(&words_text("open sesame"));
