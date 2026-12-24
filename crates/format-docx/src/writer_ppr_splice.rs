@@ -223,18 +223,21 @@ pub(super) fn splice_children(
             out.push_str(&new_child(rec, new[next_new]));
             next_new += 1;
         }
-        /* A repeated source child (which the schema does not allow) is
-        kept as written; only the first of a key is compared. */
-        if seen.contains(&c.key.as_slice()) {
-            out.push_str(c.ws);
-            out.push_str(c.xml);
-            continue;
-        }
-        seen.push(&c.key);
         let (r, l) = (
             find(rec, &c.key).map(|i| &rec[i]),
             find(live, &c.key).map(|i| &live[i]),
         );
+        /* A repeated source child (which the schema does not allow) stays
+        only where the first one does: a reader takes the last, and would
+        undo the change (issue #659). */
+        if seen.contains(&c.key.as_slice()) {
+            if r.map(|g| &g.xml) == l.map(|g| &g.xml) {
+                out.push_str(c.ws);
+                out.push_str(c.xml);
+            }
+            continue;
+        }
+        seen.push(&c.key);
         /* The section marker moves with edits: always the live one. */
         if c.key == b"w:sectPr" {
             if let Some(l) = l {
@@ -808,9 +811,6 @@ pub(super) fn splice_style(
     live: &StyleParts<'_>,
 ) -> Option<String> {
     let el = parse_element(source, by_name)?;
-    if el.self_closing {
-        return None;
-    }
     let (rec_gens, live_gens) = (style_gens(rec), style_gens(live));
     let mut children = String::new();
     splice_children(

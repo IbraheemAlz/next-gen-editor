@@ -429,6 +429,14 @@ fn finish_style(s: StyleScratch, table: &mut StyleTable) {
     let Some(def) = s.into_def() else {
         return;
     };
+    /* Issue #640 — what an earlier element of this id claimed went with it. */
+    for default in [
+        &mut table.default_paragraph,
+        &mut table.default_character,
+        &mut table.default_table,
+    ] {
+        default.take_if(|id| *id == def.id);
+    }
     if claims_default {
         match def.kind {
             StyleKind::Paragraph => table.default_paragraph = Some(def.id.clone()),
@@ -534,7 +542,10 @@ impl StyleScratch {
         Self {
             id: attr_val(e, b"w:styleId"),
             name: None,
-            kind: attr_val(e, b"w:type").as_deref().and_then(parse_kind),
+            /* Issue #640 — a style that names no type is a paragraph's. */
+            kind: attr_val(e, b"w:type")
+                .as_deref()
+                .map_or(Some(StyleKind::Paragraph), parse_kind),
             based_on: None,
             next: None,
             link: None,

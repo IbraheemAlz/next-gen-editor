@@ -25995,6 +25995,12 @@ impl Engine {
         Ok(())
     }
 
+    /// Issue #619 — no text without its object: [`engine::check_object_marks`]
+    /// on the current document.
+    pub fn check_object_marks_for_fuzzing(&self) -> Result<(), String> {
+        engine::check_object_marks(self.undo.current())
+    }
+
     /// Issue #459 - no picture the session holds may pass Word's 22 in:
     /// the document model (body, cells, text-box stories) carries no
     /// extent outside `0..=MAX_DRAWING_EMU` and no fixed offset outside
@@ -38114,6 +38120,8 @@ mod font_readback_tests;
 #[cfg(test)]
 mod document_lifecycle_tests;
 
+#[cfg(all(test, feature = "fuzz-native"))]
+mod odd_files_open_tests;
 #[cfg(all(test, feature = "fuzz-native"))]
 mod open_repaired_tests;
 

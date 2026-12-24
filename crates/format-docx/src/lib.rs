@@ -21,6 +21,8 @@ mod builtin_table_styles_tests;
 mod clipboard;
 pub mod error;
 mod media_plan;
+#[cfg(test)]
+mod odd_files_tests;
 pub mod opc;
 mod page_background;
 /// Issue #860 — page colour, watermarks and horizontal lines through read,

@@ -121,6 +121,17 @@ fn toggle_attr(attrs: quick_xml::events::attributes::Attributes<'_>) -> bool {
         .is_none_or(|v| !matches!(v.to_ascii_lowercase().as_str(), "false" | "0" | "off"))
 }
 
+/// Issue #640 — whether the element `name`, `depth` levels below the root, is
+/// a setting: a child of the root, where the writer's patch looks for it too,
+/// or one of `<w:compat>`'s.
+fn is_setting(name: &[u8], depth: usize, in_compat: bool) -> bool {
+    let of_compat = matches!(
+        name,
+        b"w:compatSetting" | b"w:doNotExpandShiftReturn" | b"w:doNotUseHTMLParagraphAutoSpacing"
+    );
+    depth == 1 || depth == 2 && in_compat && of_compat
+}
+
 pub fn parse_settings_xml(xml: &[u8]) -> Result<SettingsPart, DocxError> {
     let mut reader = Reader::from_reader(xml);
     reader.config_mut().trim_text(false);
@@ -129,9 +140,29 @@ pub fn parse_settings_xml(xml: &[u8]) -> Result<SettingsPart, DocxError> {
     /* Issue #80 — which `<w:footnotePr>` / `<w:endnotePr>` container is
     open; leaf children fold into the scoped props. */
     let mut note_scope: Option<engine::NoteKind> = None;
+    let mut depth = 0usize;
+    let mut in_compat = false;
     loop {
         let evt = reader.read_event_into(&mut buf)?;
+        let counts = match &evt {
+            Event::Start(e) | Event::Empty(e) => {
+                note_scope.is_some() || is_setting(e.name().as_ref(), depth, in_compat)
+            }
+            _ => true,
+        };
+        match &evt {
+            Event::Start(e) => {
+                in_compat |= depth == 1 && e.name().as_ref() == b"w:compat";
+                depth += 1;
+            }
+            Event::End(_) => {
+                depth = depth.saturating_sub(1);
+                in_compat &= depth > 1;
+            }
+            _ => {}
+        }
         match evt {
+            Event::Start(_) | Event::Empty(_) if !counts => {}
             Event::Start(e) if e.name().as_ref() == b"w:footnotePr" => {
                 note_scope = Some(engine::NoteKind::Footnote);
             }

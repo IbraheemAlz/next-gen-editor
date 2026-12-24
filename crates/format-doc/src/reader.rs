@@ -239,6 +239,8 @@ fn shown(c: char) -> Option<char> {
         '\u{FFFE}' | '\u{FFFF}' => Some(REPLACEMENT),
         '\t' => Some('\t'),
         c if (c as u32) < 0x20 => None,
+        /* Issue #619 — no object stands there (`special` reads those). */
+        OBJECT => None,
         c => Some(c),
     }
 }

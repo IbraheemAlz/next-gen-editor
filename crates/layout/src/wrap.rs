@@ -236,6 +236,11 @@ pub fn cutouts_for_float(
                     below the object take the extent of the nearest row. */
                     while y < end {
                         let y_next = (y + slab).min(end);
+                        /* Issue #671 — so far out a slab is less than the
+                        numbers can tell apart. */
+                        if y_next <= y {
+                            break;
+                        }
                         let sample_lo = (y.max(oy0)).min(oy1);
                         let sample_hi = (y_next.min(oy1)).max(oy0);
                         let (lo, hi) = if sample_hi > sample_lo {
