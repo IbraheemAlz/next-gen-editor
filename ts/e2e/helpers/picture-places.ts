@@ -56,12 +56,6 @@ export const PLACES: Place[] = [
         enter: nothing,
     },
     {
-        name: 'a table in a table cell',
-        part: 'word/document.xml',
-        docx: () => inTable(table(4400, table(1900, pictureLine) + text('under it'))),
-        enter: nothing,
-    },
-    {
         name: 'a header',
         part: 'word/header1.xml',
         docx: () =>
@@ -125,6 +119,12 @@ export const PLACES: Place[] = [
             ),
         enter: nothing,
         story: '1@0',
+    },
+    {
+        name: 'a table in a table cell',
+        part: 'word/document.xml',
+        docx: () => inTable(table(4400, table(1900, pictureLine) + text('under it'))),
+        enter: nothing,
     },
 ];
 
