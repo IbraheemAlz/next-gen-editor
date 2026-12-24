@@ -936,7 +936,8 @@ fn clipboard_html(
     }
     html_note::push_notes(notes, &mut html, |note, out| {
         w.within = Some(note.at);
-        let part = in_notes.iter().find(|(kind, _)| *kind == note.at.kind);
+        let rows = source.note_rows(note.at);
+        let part = in_notes.iter().find(|(kind, _)| *kind == rows);
         w.objects
             .written_by(part.and_then(|(_, write)| write.as_deref()));
         emit_blocks_into(&note.body, &mut w, out);

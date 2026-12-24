@@ -1,13 +1,13 @@
 ---
 description: Page and column breaks, page setup of several sections, sections that share a page, balanced columns, the footnote area.
 paths:
-  - "crates/engine/src/{page_breaks,page_part,section_scope,page_setup,note_marks,note_options,note_orphans}*.rs"
+  - "crates/engine/src/{page_breaks,page_part,section_scope,page_setup,note_marks,note_options,note_orphans,note_convert}*.rs"
   - "crates/engine-wasm/src/{break_commands,page_setup_commands,block_paths,note_}*.rs"
   - "crates/layout/src/{column_balance,column_refill_tests,note_separator,note_columns_tests,band_note_tests,shared_page}*.rs"
   - "crates/layout/src/paginate/**"
   - "crates/format-docx/src/schema/{breaks,ct_sectpr}.rs"
-  - "crates/format-docx/src/{gone_parts,writer_note_tests}.rs"
-  - "packages/ui/src/{LayoutControls,NoteOptions,OrientationMenu,SizeMenu,noteOptions,pageSizes}*"
+  - "crates/format-docx/src/{gone_parts,moved_notes,writer_note_tests}.rs"
+  - "packages/ui/src/{LayoutControls,NoteOptions,ConvertNotes,NoteButtons,OrientationMenu,SizeMenu,noteOptions,pageSizes}*"
 ---
 
 # Breaks, sections, notes
@@ -104,6 +104,17 @@ paths:
   a deleted one named leaves the package with it: picture, chart with its workbook, link rows, relationships part,
   content type (`format-docx/src/gone_parts.rs`). A note the FILE had without a reference (`NotesDirty::orphans`) was
   not deleted: its part stays byte for byte until something else writes it anew. Not measured in Word.
+- **A footnote becomes an endnote, or back, in ONE place, `engine/src/note_convert.rs` (#1340; not measured in Word):**
+  the mark in the text, the number in front of the note, the map of the story and Word's four styles for them change
+  together; a style of one's own stays. The note gets an id above all of the other kind, so swapping both never meets
+  itself. `Command::ConvertNotes` names no position: the open note, else the reference beside the caret, else all of a
+  kind; an open note stays open as what it is now. In review mode the old mark is struck and the new one stands behind
+  it, both with their note until it is decided; a mark one put in oneself changes in place, a struck one stays. A mark
+  in locked content stays, and its note with it.
+- **The markup of a converted note still names rows of the part it was READ from** (`NotesDirty::moved`). Whoever
+  resolves an id in a note asks `DocumentTree::note_rows(note)`, never the note's kind: the save
+  (`format-docx/src/moved_notes.rs`: the rows such bytes name go into the other part, under a free id of the same
+  length where theirs is taken), the clipboard, the parts a fragment brings.
 - **A new header, footer or note opens in Word's style for it (#1069):** `DocumentTree::with_paragraph_styled`, the one
   place, at every door that makes one.
 - **From a reference to its note and back (#133): `note_nav.rs`, one command, `GoToNote`** (Ctrl+F8, a double-click on

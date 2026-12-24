@@ -29,6 +29,7 @@ const OPENED_BY: Record<string, string> = {
     'CellPropertiesDialog.tsx': 'TableContextMenu.tsx',
     'ChartDataDialog.tsx': 'ChartDataButton.tsx',
     'ColumnsDialog.tsx': 'ColumnsMenu.tsx',
+    'ConvertNotesDialog.tsx': 'NoteOptionsButton.tsx',
     'DropCapDialog.tsx': 'DropCapMenu.tsx',
     'FontDialog.tsx': 'FontPickers.tsx',
     'InsertTableDialog.tsx': 'InsertTableButton.tsx',

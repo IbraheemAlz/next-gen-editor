@@ -5434,6 +5434,27 @@ fn write_docx_raw(
     doc: &DocumentTree,
     cut_from: Option<&engine::SourcePackage>,
 ) -> Result<Vec<u8>, DocxError> {
+    /* Issue #1340 — a note of the other kind now brings its rows along. */
+    let Some(moved) = crate::moved_notes::plan(archive, doc)? else {
+        return write_docx_parts(archive, doc, cut_from, Vec::new());
+    };
+    let archive = DocxArchive {
+        other_entries: moved.entries,
+        document: DocumentTree::default(),
+        document_root_attrs: archive.document_root_attrs.clone(),
+        warnings: Vec::new(),
+        part_names: archive.part_names.clone(),
+    };
+    write_docx_parts(&archive, &moved.doc, cut_from, moved.shown)
+}
+
+/// `shown`: parts the notes lead to, which nothing in `archive` may lead to.
+fn write_docx_parts(
+    archive: &DocxArchive,
+    doc: &DocumentTree,
+    cut_from: Option<&engine::SourcePackage>,
+    shown: Vec<String>,
+) -> Result<Vec<u8>, DocxError> {
     let names = &archive.part_names;
     let settings_part = archive
         .other_entries
@@ -5591,9 +5612,27 @@ fn write_docx_raw(
                 .flat_map(|(_, s)| links::regenerated_links(&s.body, None))
                 .collect::<Vec<_>>();
             let ids = part_rels.link_ids(entry, &regenerated, &archive.other_entries)?;
+            /* Issue #1340 — and what a note of the other part uses is bound
+            as that one binds it. */
+            let other = match kind.other() {
+                engine::NoteKind::Footnote => &names.footnotes,
+                engine::NoteKind::Endnote => &names.endnotes,
+            };
+            let mut others = archive.other_entries.iter();
+            let other = match others.find(|(n, _)| n == other) {
+                Some((_, bytes)) => root_attributes(bytes),
+                None => doc.part_root_attrs.get(other).cloned().unwrap_or_default(),
+            };
+            let known: [&RootAttrs; 2] = [&other, &archive.document_root_attrs];
             Ok((
                 present,
-                Some(build_notes_xml(kind, doc, &written, &ids, &root_attrs)),
+                Some(build_notes_xml(
+                    kind,
+                    doc,
+                    &written,
+                    &ids,
+                    (&root_attrs, &known),
+                )),
             ))
         };
         let (footnotes_present, mut footnotes_bytes) = notes_plan(
@@ -5960,7 +5999,7 @@ fn write_docx_raw(
             &archive.other_entries,
             names,
             &rewritten,
-            &media_plan,
+            media_plan.entries().chain(shown).collect(),
             &mut part_rels.replaced,
             &|rels| media_rels_rows.contains_key(rels),
         )?;
@@ -6487,13 +6526,14 @@ fn build_hf_xml(
 /// a part synthesized from scratch gets Word's two stock separators.
 ///
 /// `written` is [`written_notes`], `link_ids` the note part's own link ids
-/// (issue #285).
+/// (issue #285). The root gets `root_attrs`, and what its notes use besides
+/// from the roots in `known`.
 fn build_notes_xml(
     kind: engine::NoteKind,
     doc: &DocumentTree,
     written: &[(i32, &engine::NoteStory)],
     link_ids: &LinkIds,
-    root_attrs: &[(String, String)],
+    (root_attrs, known): (&[(String, String)], &[&RootAttrs]),
 ) -> Vec<u8> {
     let (root, entry) = match kind {
         engine::NoteKind::Footnote => ("w:footnotes", "w:footnote"),
@@ -6529,6 +6569,7 @@ fn build_notes_xml(
     let extra = extra_root_attrs(&out, root_attrs);
     out.push_str(&extra);
     out.push('>');
+    let notes_from = out.len();
     let has_separator = stories
         .values()
         .any(|s| s.note_type == engine::NoteType::Separator);
@@ -6566,6 +6607,14 @@ fn build_notes_xml(
         out.push_str(entry);
         out.push('>');
     }
+    let tag = out[..notes_from].rfind("<w:").unwrap_or(0);
+    let bound = roots::complete(
+        &out.as_bytes()[tag..notes_from],
+        &out[notes_from..],
+        false,
+        known,
+    );
+    out.replace_range(tag..notes_from, &bound);
     out.push_str("</");
     out.push_str(root);
     out.push('>');

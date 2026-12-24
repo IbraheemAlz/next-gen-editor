@@ -741,6 +741,8 @@ pub use png_file::png_file;
 #[cfg(test)]
 mod media_sharing_tests;
 mod msgpack;
+mod note_convert;
+pub use note_convert::ConvertedNotes;
 mod note_marks;
 #[cfg(test)]
 mod note_marks_tests;
@@ -2281,6 +2283,11 @@ pub struct NotesDirty {
     /// Any other note without a reference was deleted in the editor.
     #[serde(skip_serializing_if = "note_orphans::none")]
     pub orphans: Shared<std::collections::HashSet<NoteAnchor>>,
+    /// Issue #1340 — the notes whose markup names rows of the other kind's
+    /// part: they were read there and converted since
+    /// ([`DocumentTree::note_rows`]).
+    #[serde(skip_serializing_if = "note_orphans::none")]
+    pub moved: Shared<std::collections::HashSet<NoteAnchor>>,
 }
 
 impl NotesDirty {

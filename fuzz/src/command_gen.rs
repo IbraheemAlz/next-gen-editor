@@ -2067,13 +2067,24 @@ fn gen_reference_command(u: &mut Unstructured) -> Option<Command> {
 /// the story-aware selection / edit paths see real note stories, not just
 /// the blind half's rarely-well-formed positions.
 fn gen_note_command(u: &mut Unstructured) -> Option<Command> {
-    use bridge::{LineNumberRestart, NoteNumbering};
+    use bridge::{LineNumberRestart, NoteNumbering, NotesToConvert};
     Some(match small(u, 5) {
         0 => Command::InsertFootnote { at: Some(pos(u)) },
         1 => Command::InsertEndnote { at: Some(pos(u)) },
         2 => Command::GoToNote,
+        /* Issue #1340 */
+        4 => Command::ConvertNotes {
+            notes: *u
+                .choose(&[
+                    NotesToConvert::This,
+                    NotesToConvert::Footnotes,
+                    NotesToConvert::Endnotes,
+                    NotesToConvert::All,
+                ])
+                .ok()?,
+        },
         /* Issue #1339 */
-        3 | 4 => {
+        3 => {
             let format = u.choose(&["decimal", "upperRoman", "custom", "none"]);
             let format = (*format.ok()?).to_owned();
             let pattern = *u
@@ -2929,6 +2940,7 @@ classify_variants! {
     SetChart { .. } => true, // gen_image_command (#947)
     SetNoteNumbering { .. } => true, // gen_note_command (#1339)
     SetCaretReading { .. } => false, // #1322 - the blind draw reaches it
+    ConvertNotes { .. } => true, // gen_note_command (#1340)
 }
 
 thread_local! {
@@ -3731,7 +3743,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 203;
+        const EXPECTED_VARIANT_COUNT: usize = 204;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

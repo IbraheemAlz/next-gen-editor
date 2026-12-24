@@ -236,6 +236,14 @@ export const ARABIC: Words = {
     'Footnote and Endnote Options': 'خيارات الحواشي السفلية والتعليقات الختامية',
     'Note Options': 'خيارات الحواشي',
     'How footnotes and endnotes are numbered': 'طريقة ترقيم الحواشي السفلية والتعليقات الختامية',
+    'Convert…': 'تحويل…',
+    'Make endnotes of footnotes, or footnotes of endnotes':
+        'تحويل الحواشي السفلية إلى تعليقات ختامية أو العكس',
+    'There are no notes in this document': 'لا توجد حواشٍ في هذا المستند',
+    'Convert Notes': 'تحويل الحواشي',
+    'Convert all footnotes to endnotes': 'تحويل كل الحواشي السفلية إلى تعليقات ختامية',
+    'Convert all endnotes to footnotes': 'تحويل كل التعليقات الختامية إلى حواشٍ سفلية',
+    'Swap footnotes and endnotes': 'تبديل الحواشي السفلية والتعليقات الختامية',
     Footnotes: 'الحواشي السفلية',
     'Page Number Settings': 'إعدادات رقم الصفحة',
     'Number format': 'تنسيق الأرقام',
@@ -2099,6 +2107,14 @@ export const ARABIC: Words = {
     'Close endnote editing': 'إغلاق تحرير التعليق الختامي',
     'Close Footnote': 'إغلاق الحاشية',
     'Close Endnote': 'إغلاق التعليق الختامي',
+    'Convert to Footnote': 'تحويل إلى حاشية سفلية',
+    'Convert to Endnote': 'تحويل إلى تعليق ختامي',
+    'Convert to footnote': 'تحويل إلى حاشية سفلية',
+    'Convert to endnote': 'تحويل إلى تعليق ختامي',
+    'Make this endnote a footnote, with all that is in it':
+        'جعل هذا التعليق الختامي حاشية سفلية بكل ما فيه',
+    'Make this footnote an endnote, with all that is in it':
+        'جعل هذه الحاشية السفلية تعليقًا ختاميًا بكل ما فيها',
     'Return to the reference in the text (Esc)': 'العودة إلى المرجع في النص (Esc)',
     'Highlight colour': 'لون التمييز',
     'Text colour': 'لون الخط',
@@ -2847,6 +2863,13 @@ export const ENGINE_ARABIC: Words = {
     'Text converted to a table, {rows} rows by {columns} columns':
         'تم تحويل النص إلى جدول، عدد الصفوف {rows} وعدد الأعمدة {columns}',
     'Table converted to text': 'تم تحويل الجدول إلى نص',
+    'Footnote converted to an endnote': 'تم تحويل الحاشية السفلية إلى تعليق ختامي',
+    'Endnote converted to a footnote': 'تم تحويل التعليق الختامي إلى حاشية سفلية',
+    '{n} notes converted': {
+        two: 'تم تحويل حاشيتين',
+        few: 'تم تحويل {n} حواشٍ',
+        other: 'تم تحويل {n} حاشية',
+    },
     'Cells merged': 'تم دمج الخلايا',
     'Cell split': 'تم تقسيم الخلية',
     'Cells aligned': 'تمت محاذاة الخلايا',
