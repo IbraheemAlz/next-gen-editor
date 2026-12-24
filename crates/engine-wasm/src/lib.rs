@@ -18075,7 +18075,7 @@ impl Engine {
                 otherwise lock in the caret's current x. */
                 let ideal = sel.ideal_x.unwrap_or_else(|| {
                     cur.or_else(|| geom.first())
-                        .map_or(0.0, |line| slot_x_for_byte(line, sel.caret.offset))
+                        .map_or(0.0, |line| self.caret_x_on(line, sel.caret.offset))
                 });
                 let target: Option<&LineGeom> = match cur {
                     Some(cur_line) => vertical_target(&geom, cur_line, ideal, going_up),
@@ -18964,6 +18964,13 @@ impl Engine {
             cell_exit_step(doc, caret, stepped, going_right)
         });
         (stepped, affinity)
+    }
+
+    /// Where the caret at `offset` of `line` is DRAWN: the column a first
+    /// Up, Down, PageUp or PageDown press goes along. Where Arabic and Latin
+    /// text meet, a place has two of them (issue #643).
+    fn caret_x_on(&self, line: &LineGeom, offset: u32) -> f32 {
+        slot_x_for_byte_with_affinity(line, offset, self.caret_affinity)
     }
 
     /// Resolved base direction of the paragraph at `path`, used by the
@@ -38339,6 +38346,10 @@ mod composition_page_tests;
 /// Issue #308 — a selection raised, lowered or in capitals in part says so.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod mixed_formatting_tests;
+
+/// Issue #643 — the column of a first step up or down where scripts meet.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod seam_column_tests;
 
 /// Issue #893 — typed addresses become links.
 #[cfg(test)]

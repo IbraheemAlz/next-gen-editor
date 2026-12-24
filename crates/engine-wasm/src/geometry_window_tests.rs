@@ -69,7 +69,7 @@ fn a_caret_finds_the_same_line_in_its_pages_as_in_all() {
                     "seed {seed}: {caret:?}"
                 );
                 let Some(cur) = cur else { continue };
-                let ideal = slot_x_for_byte(cur, caret.offset);
+                let ideal = e.caret_x_on(cur, caret.offset);
                 for up in [false, true] {
                     let near = e.geometry_beside_caret(&caret, None, up).expect("lines");
                     let from = caret_line(&near, &caret, hint).expect("the caret's line");

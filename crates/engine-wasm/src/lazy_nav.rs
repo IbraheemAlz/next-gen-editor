@@ -532,7 +532,7 @@ impl Engine {
             };
             let ideal = sel
                 .ideal_x
-                .unwrap_or_else(|| slot_x_for_byte(cur, caret.offset));
+                .unwrap_or_else(|| self.caret_x_on(cur, caret.offset));
             (cur.y_top, cur.height, ideal)
         };
         let step = (self.lazy_layout.viewport_h * scale).max(cur_h);
@@ -599,7 +599,7 @@ impl Engine {
                 Some(cur) => (
                     geom.iter().position(|l| core::ptr::eq(l, cur)),
                     sel.ideal_x
-                        .unwrap_or_else(|| slot_x_for_byte(cur, caret.offset)),
+                        .unwrap_or_else(|| self.caret_x_on(cur, caret.offset)),
                 ),
                 None => (None, sel.ideal_x.unwrap_or(0.0)),
             }

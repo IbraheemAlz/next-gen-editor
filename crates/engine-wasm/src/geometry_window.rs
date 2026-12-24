@@ -118,7 +118,7 @@ impl Engine {
         let Some(cur) = caret_line(&around, caret, hint) else {
             return self.document_geometry();
         };
-        let ideal = ideal_x.unwrap_or_else(|| slot_x_for_byte(cur, caret.offset));
+        let ideal = ideal_x.unwrap_or_else(|| self.caret_x_on(cur, caret.offset));
         let from = cur.y_top;
         self.geometry_around(
             /* The caret's own page is always among them. */
