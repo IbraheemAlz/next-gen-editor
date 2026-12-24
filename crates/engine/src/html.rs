@@ -568,10 +568,13 @@ fn emit_paragraph(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
 fn emit_paragraph_content(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
     let len = p.text.len();
     let snap = |o: u32| p.snap_offset(o) as usize;
-    let links: Vec<(usize, usize, &str)> = p
-        .hyperlinks
+    let links: Vec<(usize, usize, String)> = p
+        .links()
         .iter()
-        .filter_map(|h| Some((snap(h.start), snap(h.end), safe_link_target(&h.target)?)))
+        .filter_map(|l| {
+            let to = safe_link_target(&l.address)?.to_owned();
+            Some((snap(l.start), snap(l.end), to))
+        })
         .filter(|(s, e, _)| s < e)
         .collect();
     let mut cuts: Vec<usize> = vec![0, len];
@@ -610,14 +613,14 @@ fn emit_paragraph_content(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
             look: &look,
             named: matches!(look, std::borrow::Cow::Owned(_)).then_some(own),
         };
-        let link = links.iter().position(|&(s, e, _)| s <= lo && lo < e);
+        let link = links.iter().position(|(s, e, _)| *s <= lo && lo < *e);
         if link != open {
             if open.is_some() {
                 out.push_str("</a>");
             }
             if let Some(i) = link {
                 out.push_str("<a");
-                push_attr(out, "href", links[i].2);
+                push_attr(out, "href", &links[i].2);
                 out.push('>');
             }
             open = link;
@@ -808,6 +811,13 @@ fn emit_inline_object(obj: &InlineObject, w: &mut Writer<'_>, out: &mut String) 
         }
         /* Issue #357 — a positional tab copies as a tab. */
         InlineKind::PositionalTab { .. } => out.push('\t'),
+        InlineKind::Math { formula } => {
+            crate::html_math::formula_html(formula, obj.source_xml.as_deref(), out);
+        }
+        /* Issue #860 — a horizontal line is HTML's own; a watermark
+        belongs to the pages, not to the text that is copied. */
+        InlineKind::HorizontalLine(l) => out.push_str(&l.to_html()),
+        InlineKind::Watermark(_) => {}
     }
 }
 
@@ -1897,6 +1907,9 @@ fn picture_skip(body: &str, src: Option<&str>, refusal: Option<DataUriRefusal>) 
 /// name).
 pub struct HtmlTarget<'a> {
     media: HtmlMedia<'a>,
+    /// Issue #858 — what reads a formula our own copy carries; `None`: its
+    /// linear text is pasted.
+    formulas: Option<crate::html_math::FormulaReader>,
     /// The document adopted into: its styles cascade the parsed paragraphs.
     doc: Option<&'a crate::DocumentTree>,
     /// The target's numbering, as list adoption grows it; `None`: no lists.
@@ -1984,6 +1997,13 @@ impl<'a> HtmlTarget<'a> {
         }
     }
 
+    /// Read the formulas a copy of ours carries through `reader` (issue
+    /// #858).
+    pub fn with_formula_reader(mut self, reader: crate::html_math::FormulaReader) -> Self {
+        self.formulas = Some(reader);
+        self
+    }
+
     /// Adopt pictures only, into a document whose media map is `existing`
     /// (no lists, no style cascade).
     pub fn media_only(existing: &'a HashMap<String, ImageBlob>) -> Self {
@@ -2000,6 +2020,7 @@ impl<'a> HtmlTarget<'a> {
                 added: Vec::new(),
                 skipped: Vec::new(),
             },
+            formulas: None,
             doc: None,
             numbering: None,
             lists: Vec::new(),
@@ -2167,6 +2188,7 @@ fn parse_img(body: &str, target: &mut HtmlTarget<'_>) -> Option<InlineObject> {
         },
         anchor: None,
         source_xml: None,
+        drawing: None,
     })
 }
 
@@ -3075,7 +3097,43 @@ fn from_html_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Paragraph> {
                     }
                     continue;
                 }
+                /* Issue #860 — a line of ours stands where it was in its
+                paragraph; any other `<hr>` is a paragraph of its own. */
+                if name == "hr" && ignoring == 0 {
+                    let (line, own) = crate::horizontal_line::HorizontalLine::from_html(|a| {
+                        extract_attr(tag_body, a)
+                    });
+                    if !own && let Some(p) = finish_paragraph(&mut cur, &frames, target) {
+                        paras.push(p);
+                    }
+                    cur.push_object(InlineObject {
+                        at: 0,
+                        kind: InlineKind::HorizontalLine(line),
+                        anchor: None,
+                        source_xml: None,
+                        drawing: None,
+                    });
+                    if !own && let Some(p) = finish_paragraph(&mut cur, &frames, target) {
+                        paras.push(p);
+                    }
+                    continue;
+                }
                 if VOID_TAGS.contains(&name.as_str()) {
+                    continue;
+                }
+                /* Issue #858 — a formula of our own copy: the object, and
+                none of the text that stands for it. */
+                if let Some(obj) = target
+                    .formulas
+                    .filter(|_| ignoring == 0 && !raw.ends_with('/'))
+                    .and_then(|read| {
+                        let payload = extract_attr_raw(tag_body, crate::html_math::PAYLOAD)?;
+                        crate::html_math::pasted_formula(payload, read)
+                    })
+                    && let Some(next) = skip_past_close(html, i, &name)
+                {
+                    cur.push_object(obj);
+                    i = next;
                     continue;
                 }
                 if name == "a" && !raw.ends_with('/') {
@@ -3269,6 +3327,7 @@ mod tests {
             },
             anchor: None,
             source_xml: None,
+            drawing: None,
         };
         let p = Paragraph {
             text: "aéb".into(),
@@ -3938,6 +3997,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             }],
             hyperlinks: Vec::new(),
             revisions: Vec::new(),
@@ -3997,6 +4057,7 @@ mod tests {
             rotation: 5_400_000,
             flip_h: false,
             flip_v: true,
+            washout: true,
         };
         if let InlineKind::Image {
             width_emu,
@@ -4055,6 +4116,7 @@ mod tests {
             },
             anchor: None,
             source_xml: None,
+            drawing: None,
         });
         p
     }
@@ -4220,6 +4282,7 @@ mod tests {
             },
             anchor: None,
             source_xml: None,
+            drawing: None,
         });
         let doc = crate::DocumentTree::from_rich_paragraphs([p, para_with_picture("k")]);
         let at = |b: u32, o: u32| crate::LogicalPos {
@@ -4405,6 +4468,7 @@ mod tests {
             },
             anchor: None,
             source_xml: None,
+            drawing: None,
         });
         p.style_id = Some(hostile.into());
         let link = format!("https://example.com/?q={hostile}");

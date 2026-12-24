@@ -195,6 +195,7 @@ fn decorated() -> DocumentTree {
             },
             anchor: None,
             source_xml: None,
+            drawing: None,
         }];
         p.fields = vec![Field {
             start: 13,

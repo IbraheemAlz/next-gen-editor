@@ -12,6 +12,14 @@ describe('onFrame', () => {
         expect(onFrame(FRAME, 0, 200, 99)).toBe(false);
     });
 
+    it('takes a press just beside a frame too thin to hit (#860)', () => {
+        const line = { x: 100, y: 100, w: 400, h: 2 };
+        expect(onFrame(line, 0, 300, 97)).toBe(true);
+        expect(onFrame(line, 0, 300, 105)).toBe(true);
+        expect(onFrame(line, 0, 300, 96)).toBe(false);
+        expect(onFrame(line, 0, 99, 101)).toBe(false);
+    });
+
     it('is the upright box a quarter turn covers, not the unrotated frame', () => {
         /* 100 wide, 200 tall about the same centre: x 150..250, y 50..250. */
         expect(onFrame(FRAME, 90, 200, 60)).toBe(true);

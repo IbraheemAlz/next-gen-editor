@@ -6,6 +6,7 @@
 //! Canvas2D remains the active render path — `VelloRenderer` is constructed
 //! only via `Engine::init_vello`, which the worker does not call yet.
 
+use crate::path;
 use crate::scene::{DisplayCmd, DisplayList};
 use kurbo::{Affine, Stroke};
 use peniko::{Color, Fill, FontData};
@@ -52,10 +53,15 @@ pub fn render_vello(
                 synthesis matches what the Canvas2D backend does via
                 `render::synth` (Sprint 6): a per-glyph skew for italic + a
                 second offset pass for bold. */
-                let glyph_xform = if run.faux_italic {
-                    Some(Affine::skew(FAUX_ITALIC_SHEAR, 0.0))
+                let slant = run
+                    .faux_italic
+                    .then(|| Affine::skew(FAUX_ITALIC_SHEAR, 0.0));
+                /* Issue #855 — `<w:w>` stretches the glyph, not its place. */
+                let glyph_xform = if run.x_scale == 1.0 {
+                    slant
                 } else {
-                    None
+                    let stretch = Affine::scale_non_uniform(f64::from(run.x_scale), 1.0);
+                    Some(stretch * slant.unwrap_or(Affine::IDENTITY))
                 };
                 scene
                     .draw_glyphs(&font)
@@ -89,18 +95,19 @@ pub fn render_vello(
                         );
                 }
             }
-            DisplayCmd::DrawPageCard { rect } => {
+            DisplayCmd::DrawPageCard { rect, color } => {
                 /* UI polish — Vello has no built-in CSS-style shadow
                 primitive; paint the white page only. The full shadow
                 ships with the Vello activation (BACKLOG #4); Canvas2D
                 is the active renderer until then. */
-                let white = peniko::Brush::Solid(peniko::Color::from_rgba8(0xff, 0xff, 0xff, 0xff));
-                scene.fill(Fill::NonZero, transform, &white, None, rect);
+                let paper = peniko::Brush::Solid(*color);
+                scene.fill(Fill::NonZero, transform, &paper, None, rect);
             }
             DisplayCmd::DrawImage {
                 rect,
                 media_key: _,
                 crop: _,
+                opacity,
             } => {
                 /* Phase 7 — Vello path paints a placeholder rectangle.
                 Issue #191 — the picture's FRAME, turned by the transform
@@ -110,8 +117,26 @@ pub fn render_vello(
                 (BACKLOG #4); the placeholder keeps the layout footprint
                 correct on the WebGPU path. */
                 let placeholder =
-                    peniko::Brush::Solid(peniko::Color::from_rgba8(0xdd, 0xdd, 0xdd, 0xff));
+                    peniko::Brush::Solid(peniko::Color::from_rgba8(0xdd, 0xdd, 0xdd, 0xff))
+                        .multiply_alpha(*opacity);
                 scene.fill(Fill::NonZero, transform, &placeholder, None, rect);
+            }
+            DisplayCmd::DrawPath { item, at } => {
+                /* `None` also for an item with a non-finite number: Vello's
+                encoder must never see one. */
+                if path::painted_rect(item, *at).is_none() {
+                    continue;
+                }
+                let xf = transform * path::placed(item, *at);
+                let shape = path::bez_path(&item.path);
+                if let Some(fill) = item.visible_fill() {
+                    let (brush, map) = path::brush(fill);
+                    scene.fill(path::fill_rule(item), xf, &brush, map, &shape);
+                }
+                if let Some(s) = item.visible_stroke() {
+                    let (brush, map) = path::brush(&s.paint);
+                    scene.stroke(&path::stroke_style(item, s), xf, &brush, map, &shape);
+                }
             }
             DisplayCmd::PushTransform(affine) => {
                 transform_stack.push(transform);

@@ -16,6 +16,8 @@
 //! - A range INSIDE one table — a `TABLE_CELLS` rectangle, a range between
 //!   two of its cells — contributes the rows by the grid columns it
 //!   reaches.
+//! - Hidden text stays behind (issue #857, [`crate::HiddenText`]), and so
+//!   does a paragraph nothing of which shows.
 //! - A merged cell counts once, by its first cell. A merge the cut
 //!   shortens spans the rows that are left; a covered cell whose merge
 //!   starts above the cut is an empty cell of its own.
@@ -25,17 +27,31 @@
 //! ([`strip_section_marker`]).
 
 use crate::{
-    Block, BlockPath, CellWidth, DocumentTree, LogicalPos, Paragraph, PathStep, RangeTarget, Table,
-    TableCell, TableRow, VMergeRole, for_each_image_mut, row_extents, strip_section_marker,
+    Block, BlockPath, CellWidth, DocumentTree, HiddenText, LogicalPos, Paragraph, PathStep,
+    RangeTarget, Table, TableCell, TableRow, VMergeRole, for_each_image_mut, row_extents,
+    strip_section_marker,
 };
 use std::collections::HashMap;
 
-/// Push the covered part of `p`, as a paragraph of its own. Out of line,
-/// like every helper here that holds a block, cell or table by value: the
-/// walk recurses once per nesting level, and the wasm worker's stack is
-/// 1 MiB for [`crate::MAX_TABLE_NESTING`] of them.
+/// Push the covered part of `p`, as a paragraph of its own, without what
+/// it hides (issue #857). Out of line, like every helper here that holds a
+/// block, cell or table by value: the walk recurses once per nesting level,
+/// and the wasm worker's stack is 1 MiB for [`crate::MAX_TABLE_NESTING`] of
+/// them.
 #[inline(never)]
-fn push_clipped(p: &Paragraph, target: &RangeTarget, out: &mut Vec<Block>) {
+fn push_clipped(
+    doc: &DocumentTree,
+    hidden: &HiddenText<'_>,
+    p: &Paragraph,
+    target: &RangeTarget,
+    out: &mut Vec<Block>,
+) {
+    if let Some(shown) = hidden.clip(doc, target, p) {
+        if let Some(clip) = shown {
+            out.push(Block::Paragraph(strip_section_marker(clip)));
+        }
+        return;
+    }
     let len = p.text.len() as u32;
     let mut clip = p.clone();
     if target.hi < len {
@@ -194,6 +210,7 @@ impl DocumentTree {
         let (Some(first), Some(last)) = (targets.first(), targets.last()) else {
             return out;
         };
+        let hidden = self.hidden_text();
         let (fs, ls) = (&first.path.steps, &last.path.steps);
         /* The innermost container both ends live in: their common steps up
         to the last one that leads into a block list. */
@@ -207,7 +224,8 @@ impl DocumentTree {
         let inside_table = fs.get(d) == ls.get(d);
         match fs[..d].split_last() {
             None => {
-                self.slice_into(&|i| self.blocks.get(i), targets, 0, inside_table, &mut out);
+                let block = |i: usize| self.blocks.get(i);
+                self.slice_into(&hidden, &block, targets, 0, inside_table, &mut out);
             }
             Some((PathStep::Cell { row, col }, table)) => {
                 let table = BlockPath {
@@ -217,7 +235,8 @@ impl DocumentTree {
                     .table_at_path(&table)
                     .and_then(|t| t.rows.get(*row as usize)?.cells.get(*col as usize))
                 {
-                    self.slice_into(&|i| cell.blocks.get(i), targets, d, inside_table, &mut out);
+                    let block = |i: usize| cell.blocks.get(i);
+                    self.slice_into(&hidden, &block, targets, d, inside_table, &mut out);
                 }
             }
             Some((PathStep::Block(_), _)) => {}
@@ -230,6 +249,7 @@ impl DocumentTree {
     /// depth ([`crate::MAX_TABLE_NESTING`]).
     fn slice_into<'a>(
         &self,
+        hidden: &HiddenText<'_>,
         block: &dyn Fn(usize) -> Option<&'a Block>,
         targets: &[RangeTarget],
         d: usize,
@@ -242,7 +262,7 @@ impl DocumentTree {
                 continue;
             };
             match block(*i as usize) {
-                Some(Block::Paragraph(p)) => push_clipped(p, first, out),
+                Some(Block::Paragraph(p)) => push_clipped(self, hidden, p, first, out),
                 Some(Block::Table(t)) => {
                     let Some(cut) = TableCutout::new(t, group, d + 1, inside_table) else {
                         continue;
@@ -262,7 +282,7 @@ impl DocumentTree {
                                 /* The range parted above this level: a
                                 table in here is entered from outside. */
                                 let inner = |i: usize| cell.blocks.get(i);
-                                self.slice_into(&inner, group, d + 2, false, &mut blocks);
+                                self.slice_into(hidden, &inner, group, d + 2, false, &mut blocks);
                             }
                             self.push_cell(cell, (kept < span).then_some(kept), blocks, &mut cells);
                         }

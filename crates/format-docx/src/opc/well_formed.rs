@@ -705,7 +705,7 @@ fn check_prefixes(
 /// the reader understands: `mc`, `wps`, `w14`, `v`, …), or a placeholder
 /// URN that names no real namespace (`urn:x-nge-undeclared:<prefix>`), so
 /// an unknown element stays unknown to every consumer.
-fn binding_for(prefix: &str, family: crate::schema::NsFamily) -> Cow<'static, str> {
+pub(crate) fn binding_for(prefix: &str, family: crate::schema::NsFamily) -> Cow<'static, str> {
     if let Some(uri) = crate::schema::family::uri_for_prefix(prefix, family)
         .or_else(|| crate::schema::mce::conventional_uri(prefix))
     {

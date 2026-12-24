@@ -722,6 +722,7 @@ fn table_command_refusals_are_typed_and_leave_the_session_untouched() {
                 table_path: path.clone(),
                 patch: bridge::TablePropertiesPatch {
                     bidi_visual: Some(true),
+                    ..Default::default()
                 },
             },
             ErrorKind::NoSuchTarget,
@@ -877,6 +878,7 @@ fn every_table_command_acts_on_the_nested_table_itself() {
                 table_path: inner(),
                 patch: bridge::TablePropertiesPatch {
                     bidi_visual: Some(true),
+                    ..Default::default()
                 },
             },
             vec!["12", "34"],
@@ -929,6 +931,7 @@ fn every_table_command_acts_on_the_nested_table_itself() {
             table_path: inner(),
             patch: bridge::TablePropertiesPatch {
                 bidi_visual: Some(true),
+                ..Default::default()
             },
         },
     );
@@ -1028,6 +1031,7 @@ fn a_nested_table_s_border_and_direction_round_trip_through_docx() {
             table_path: inner(),
             patch: bridge::TablePropertiesPatch {
                 bidi_visual: Some(true),
+                ..Default::default()
             },
         },
     );
@@ -1117,6 +1121,7 @@ fn a_protected_document_refuses_table_commands_on_any_table() {
                 table_path: path,
                 patch: bridge::TablePropertiesPatch {
                     bidi_visual: Some(true),
+                    ..Default::default()
                 },
             },
             ErrorKind::Protected,

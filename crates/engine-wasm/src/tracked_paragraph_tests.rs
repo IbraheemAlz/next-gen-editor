@@ -514,6 +514,7 @@ fn reject_all_after_a_tracked_style_application_restores_the_reset_size() {
                 caps: None,
                 small_caps: None,
                 font_slot: None,
+                effects: None,
             },
         },
     );

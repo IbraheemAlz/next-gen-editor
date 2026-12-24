@@ -1,13 +1,18 @@
-//! Steps 100 – 102 — page setup that a saved file must keep: the binding
-//! gutter (issue #610, `format_docx::test_fixtures::gutter_docx`, committed
-//! as `gutter_mirrored.docx`), columns of their own widths with the line
-//! between and the section direction set from the editor (issue #705), and a
-//! column count no Word document can hold (issue #729).
+//! Steps 100 – 102 and 251 — page setup that a saved file must keep: the
+//! binding gutter (issue #610, `format_docx::test_fixtures::gutter_docx`,
+//! committed as `gutter_mirrored.docx`), columns of their own widths with the
+//! line between and the section direction set from the editor (issue #705), a
+//! column count no Word document can hold (issue #729), and everything Page
+//! Setup changes in one visit (issue #874).
 
 use super::{assert_document_xml_well_formed, entry_bytes, extract_doc_xml, read_docx};
-use anyhow::{Context, Result, bail};
-use engine::{BlockPath, ColumnDef, ColumnSpec, LogicalPos};
-use format_docx::test_fixtures::{GUTTER_TEXTS, gutter_docx, package_with_sect_extra};
+use anyhow::{Context, Result, anyhow, bail};
+use engine::{
+    BlockPath, ColumnDef, ColumnSpec, DocumentTree, LogicalPos, PageMargins, PageSetupChange,
+};
+use format_docx::test_fixtures::{
+    GUTTER_TEXTS, gutter_docx, package_with_sect_extra, page_margins_docx,
+};
 use format_docx::{save_docx, write_docx};
 
 fn start() -> LogicalPos {
@@ -195,5 +200,84 @@ pub(super) fn run_column_bound_roundtrip() -> Result<()> {
         }
     }
     println!("[roundtrip] step 102 OK — more than 45 columns read as 45; the bytes are kept");
+    Ok(())
+}
+
+/// Step 251 — a turned page, new margins, the section direction and mirrored
+/// margins from ONE visit to Page Setup: the `<w:sectPr>` says the first
+/// three, `settings.xml` gains exactly `<w:mirrorMargins/>`, and nothing else
+/// changes. The same setup on the re-read document is no change.
+pub(super) fn run_page_setup_roundtrip() -> Result<()> {
+    let fixture = gutter_docx(false, false);
+    let archive = read_docx(&fixture).context("read gutter fixture")?;
+    let change = PageSetupChange {
+        landscape: Some(true),
+        rtl: Some(true),
+        margins: Some(PageMargins {
+            top: 36.0,
+            right: 54.0,
+            bottom: 36.0,
+            left: 90.0,
+        }),
+        mirror_margins: Some(true),
+    };
+    let set_up = |doc: &DocumentTree| {
+        doc.try_set_page_setup_at(&start(), &change)
+            .map_err(|refused| anyhow!("{refused}"))
+    };
+    let edited = set_up(&archive.document)?.context("the setup is a change")?;
+    let saved = write_docx(&archive, &edited).context("write the page setup")?;
+    only_the_section_changed(
+        &doc_xml(&fixture)?,
+        &saved,
+        "<w:sectPr><w:pgSz w:w=\"15840\" w:h=\"12240\" w:orient=\"landscape\"/>\
+         <w:pgMar w:top=\"720\" w:right=\"1080\" w:bottom=\"720\" w:left=\"1800\" \
+         w:header=\"720\" w:footer=\"720\" w:gutter=\"720\"/><w:bidi/></w:sectPr>",
+        "one page setup",
+    )?;
+    let back = read_docx(&saved).context("reread the page setup")?;
+    let mirrored = read_docx(&gutter_docx(true, false)).context("read the mirrored fixture")?;
+    if entry_bytes(&back, "word/settings.xml") != entry_bytes(&mirrored, "word/settings.xml") {
+        bail!("settings.xml did not gain exactly <w:mirrorMargins/>");
+    }
+    if set_up(&back.document)?.is_some() {
+        bail!("the saved page setup is not the one that was made");
+    }
+    println!("[roundtrip] step 251 OK — one page setup: one <w:sectPr> and one setting");
+    Ok(())
+}
+
+/// Issue #872 — `<w:pgMar>` margins below zero (Word's "Exactly") are read with
+/// their sign and lay the page out at their distance; a side margin set in
+/// page setup, which sends the distances back, leaves them exact.
+pub(super) fn run_exact_margins_roundtrip() -> Result<()> {
+    let fixture = page_margins_docx(-1440, -720, 3, 0);
+    let archive = read_docx(&fixture).context("step 242: read")?;
+    let doc = &archive.document;
+    let section = &doc.effective_sections()[0];
+    let (page, exact) = (section.page_geometry(), section.exact_margins());
+    if (page.margin_top, page.margin_bottom) != (72.0, 36.0) || !(exact.top && exact.bottom) {
+        bail!("step 242: exact margins not read: {page:?} / {exact:?}");
+    }
+    let source = doc_xml(&fixture)?;
+    if doc_xml(&write_docx(&archive, doc)?)? != source {
+        bail!("step 242: an untouched save drifted");
+    }
+    let edited = doc.set_section_margins_at(start(), 72.0, 54.0, 36.0, 54.0);
+    let saved = write_docx(&archive, &edited).context("step 242: save")?;
+    only_the_section_changed(
+        &source,
+        &saved,
+        "<w:sectPr><w:headerReference w:type=\"default\" r:id=\"rId7\"/>\
+         <w:pgSz w:w=\"12240\" w:h=\"15840\"/>\
+         <w:pgMar w:top=\"-1440\" w:right=\"1080\" w:bottom=\"-720\" w:left=\"1080\" \
+         w:header=\"720\" w:footer=\"720\"/></w:sectPr>",
+        "step 242",
+    )?;
+    let back = read_docx(&saved).context("step 242: re-read")?;
+    if back.document.body_section.geometry != edited.body_section.geometry {
+        bail!("step 242: the page changed on the way");
+    }
+    println!("[roundtrip] step 242 OK — exact margins keep their sign beside a new side margin");
     Ok(())
 }

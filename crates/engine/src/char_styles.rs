@@ -18,7 +18,7 @@
 //!   span as is — a snapshot older than this table, whose spans still hold
 //!   the style's properties, keeps its look.
 //! - **Toggle properties** (ECMA-376 §17.7.3 — bold, italic, strike, caps,
-//!   small caps, the complex-script twins): the character level does not
+//!   small caps, hidden, the complex-script twins): the character level does not
 //!   override the paragraph level, it TOGGLES it. `Strong` in a bold heading
 //!   and `Emphasis` in an italic quotation come out upright, as in Word; an
 //!   explicit OFF in a style leaves the paragraph's value; a property the
@@ -45,7 +45,9 @@ use std::collections::{BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
+use crate::link_style::LINK_COLOR;
 use crate::style_gallery::{StyleGallery, builtin_character_gallery, style_display_name};
+use crate::theme::ThemeColorRef;
 use crate::{
     DocumentTree, MAX_STYLE_CHAIN, Paragraph, RangeTarget, SpanStyle, UnderlineStyle, VertAlign,
     for_each_paragraph_nested,
@@ -134,10 +136,15 @@ pub fn builtin_character_style(id: &str, default: &str) -> Option<CharacterStyle
                 ..SpanStyle::default()
             },
         ),
+        /* Issue #846 — the look of a link: the theme's colour for one. */
         "Hyperlink" => (
             "Hyperlink",
             SpanStyle {
-                color: Some([0x46, 0x78, 0x86, 0xFF]),
+                color: Some(LINK_COLOR),
+                color_theme: Some(Box::new(ThemeColorRef {
+                    color: "hyperlink".into(),
+                    ..ThemeColorRef::default()
+                })),
                 underline: Some(UnderlineStyle::Single),
                 ..SpanStyle::default()
             },
@@ -206,6 +213,7 @@ fn with_toggles(style: SpanStyle, value: impl Fn(Toggle) -> Option<bool>) -> Spa
         strike: value(|s| s.strike),
         caps: value(|s| s.caps),
         small_caps: value(|s| s.small_caps),
+        vanish: value(|s| s.vanish),
         ..style
     }
 }
@@ -303,6 +311,9 @@ impl DocumentTree {
         }
         let id = out.free_style_id(id);
         def.id.clone_from(&id);
+        /* `w:val` is what a reader without theme support shows: the colour
+        this document's theme gives. */
+        def.run.color = def.run.resolve_color(self.theme.as_deref());
         out.char_styles.insert(id.clone(), def);
         out.styles_dirty = true;
         (out, id)
@@ -564,10 +575,12 @@ impl DocumentTree {
 
     /// Take over the style tables of `edited`, a story's tree rooted in this
     /// document ([`Self::rooted_in`]): what a command materialized or changed
-    /// there is the document's.
+    /// there — a style of the menu, a link's (issue #846), a table's (issue
+    /// #864) — is the document's.
     pub fn adopt_styles_of(&mut self, edited: &Self) {
         self.styles.clone_from(&edited.styles);
         self.char_styles.clone_from(&edited.char_styles);
+        self.table_styles.clone_from(&edited.table_styles);
         self.styles_dirty |= edited.styles_dirty;
     }
 

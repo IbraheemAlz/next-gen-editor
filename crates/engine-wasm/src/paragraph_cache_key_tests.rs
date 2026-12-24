@@ -9,6 +9,11 @@ use super::*;
 fn sctx() -> StyleContext<'static> {
     StyleContext {
         cascade: engine::StyleCascade::new(Box::leak(Box::default())),
+        hidden: engine::HiddenText::new(
+            engine::StyleCascade::new(Box::leak(Box::default())),
+            Box::leak(Box::default()),
+            Box::leak(Box::default()),
+        ),
         run_defaults: Box::leak(Box::default()),
         note_markers: None,
         note_self_mark: None,
@@ -17,6 +22,8 @@ fn sctx() -> StyleContext<'static> {
         settings: None,
         table_styles: Box::leak(Box::default()),
         para_defaults: Box::leak(Box::default()),
+        charts: None,
+        table_cell: false,
     }
 }
 
@@ -87,6 +94,7 @@ fn base() -> engine::Paragraph {
         },
         anchor: Some(Box::new(engine::FloatAnchor::default())),
         source_xml: None,
+        drawing: None,
     }];
     p
 }

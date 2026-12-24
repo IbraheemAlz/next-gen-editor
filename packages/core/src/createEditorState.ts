@@ -23,6 +23,7 @@ import { useEngine, type EngineHandle } from './EngineProvider';
 import type { EditorCommands } from './createEditorCommands';
 import { errorCommand } from './errorCommand';
 import { layoutCacheStatsFrom, type LayoutCacheStats } from './layoutCaches';
+import { pageIndexAt, type PageCount } from './pageStack';
 import { pageWidthAt100Css } from './pageWidth';
 import { methodRefusal, type ProtectionRefusal } from './protection';
 import type {
@@ -31,9 +32,11 @@ import type {
     BridgeCellBorders,
     BridgeStoryRef,
     BridgeFieldRef,
+    LinkInfo,
     BridgeCellProperties,
     BridgeFontSources,
     BridgeIndent,
+    BridgePageMarks,
     BridgeParagraphSpacing,
     BridgeSectionGeometry,
     BridgeSlotFormats,
@@ -44,6 +47,7 @@ import type {
     EngineStats,
     ErrorKind,
     Event,
+    ExportNote,
     FontSlot,
     FontSubstitution,
     LayoutDegraded,
@@ -58,8 +62,21 @@ import type {
     RendererDowngrade,
     SelectionKind,
     StyleGalleryEntry,
+    TablePropertiesReport,
+    TableStyleTile,
     TextAttrs,
 } from './types';
+
+/** Issue #864 — the table style gallery (`Event::TableStyleGallery`). */
+export interface TableStyleGallery {
+    /** The accent of the built-in tiles: 0 neutral, 1-6 the theme's. */
+    accent: number;
+    /** The current table's style in that accent, when it comes in accents. */
+    styleInAccent: string | undefined;
+    /** The seven "Table colour" swatches (CSS). */
+    swatches: string[];
+    tiles: TableStyleTile[];
+}
 
 export interface EditorState {
     /** Current selection (anchor + caret), `undefined` before first SELECTION_CHANGED. */
@@ -175,6 +192,20 @@ export interface EditorState {
      */
     pageGeometry: Accessor<{ tops: number[]; heights: number[]; widths: number[] }>;
     /**
+     * Issue #850 — how many pages the document has, as far as the engine has
+     * laid it out: `complete: false` means "at least this many" (the layout
+     * follows the view), and a page counter must say so rather than show a
+     * number that grows while the user scrolls. `undefined` before the first
+     * paginated paint. Shared like `zoom`.
+     */
+    pageCount: Accessor<PageCount | undefined>;
+    /**
+     * Issue #850 — the page the caret is on: its position in the document,
+     * 1-based (not the number printed on it, which a section can restart).
+     * `undefined` before the first paginated paint.
+     */
+    caretPage: Accessor<number | undefined>;
+    /**
      * Issue #737 — page 0's width in CSS px AT 100 % ZOOM (A4 portrait:
      * 793.73), derived from the engine's own page width on `PAINTED` and the
      * zoom that paint was made at (`pageWidth.ts`), so it is the same number
@@ -189,12 +220,21 @@ export interface EditorState {
      *  engine on every `RECOVERED` (issue #66). */
     renderer: Accessor<string>;
     /**
+     * Issue #788 — the words of the selected text (`SELECTION_CHANGED.
+     * selection_words`), counted like `stats().word_count`; `undefined`
+     * while nothing is selected.
+     */
+    selectionWords: Accessor<number | undefined>;
+    /**
      * Sprint 10 — page geometry of the section under the caret. Drives
      * `PageSetupDialog` prefill (margin / orientation / columns).
      * `undefined` before the first `SELECTION_CHANGED`, or when the
      * caret has no addressable top-level block (defensive).
      */
     sectionGeometry: Accessor<BridgeSectionGeometry | undefined>;
+    /** Issue #860 — the page colour and the watermark every page shows;
+     *  `undefined` when there is neither. */
+    pageMarks: Accessor<BridgePageMarks | undefined>;
     /**
      * Sprint 10 — shading + per-edge borders for the active cell when
      * the caret is inside a table. `undefined` outside any table —
@@ -280,6 +320,9 @@ export interface EditorState {
      * "Update fields" affordance in `FieldButtons`.
      */
     fieldAtCaret: Accessor<BridgeFieldRef | undefined>;
+    /** Issue #846 — the link the collapsed caret touches, with where it
+     *  leads and where it stands on the caret's line (`LinkInfo.rect`). */
+    linkAtCaret: Accessor<LinkInfo | undefined>;
     /**
      * Issue #52 — the ENGINE's user zoom fraction (`1` = 100 %), read
      * back from `SELECTION_CHANGED.zoom` (every `SET_ZOOM` /
@@ -382,6 +425,19 @@ export interface EditorState {
      */
     lastSaveNotes: Accessor<SaveNote[]>;
     /**
+     * Issue #190 - what the LAST PDF export left out of the file
+     * (`PDF_EXPORTED.notes`, one entry per kind): pictures a PDF cannot
+     * carry, damaged or oversized ones, characters no font draws. A print
+     * is a PDF export (#849), so it reports here too. `[]` for a complete
+     * PDF, before the first export, after a document open / close and
+     * after a restored previous session; non-empty means the PDF differs
+     * from the document on screen and the UI must say so (`@nge/ui`
+     * `RecoveryBanner`; feed entries to `describeExportNote()`). Every
+     * export replaces it with a NEW array, so a dismissed notice reappears
+     * for the next incomplete one. Shared like `zoom`.
+     */
+    lastExportNotes: Accessor<ExportNote[]>;
+    /**
      * Issue #616 - the pictures the LAST paste that left any behind could
      * not bring in, counted per reason: from the engine's rich-paste reply
      * (`SELECTION_CHANGED.pictures_not_pasted`: over the clipboard budget,
@@ -431,6 +487,20 @@ export interface EditorState {
     /** Issue #801 — the CHARACTER styles of the same reply, the default one
      *  (applying it takes text out of every other) first. */
     characterStyleGallery: Accessor<StyleGalleryEntry[] | undefined>;
+    /**
+     * Issue #845 — moves whenever the document's content may have changed:
+     * an edit, undo or redo (`SELECTION_CHANGED.document_revision`), and a
+     * document that opened, closed or was recovered. What it holds means
+     * nothing; ask again for anything read from the document (a search, its
+     * outline) when it moves. Shared like `zoom`.
+     */
+    documentRevision: Accessor<number>;
+    /** Issue #864 — the table the selection was in when
+     *  `cmd.getTableProperties()` last asked; `undefined` outside a table and
+     *  after a document opens / closes. */
+    tableProperties: Accessor<TablePropertiesReport | undefined>;
+    /** Issue #864 — the last answer to `cmd.getTableStyleGallery()`. */
+    tableStyleGallery: Accessor<TableStyleGallery | undefined>;
 }
 
 /**
@@ -485,6 +555,7 @@ interface PageGeometryState {
 interface ViewState {
     zoom: Accessor<number>;
     pageGeometry: Accessor<PageGeometryState>;
+    pageCount: Accessor<PageCount | undefined>;
     pageWidthAt100: Accessor<number | undefined>;
     commentHighlights: Accessor<CommentHighlight[]>;
     deviceScale: Accessor<number | undefined>;
@@ -497,12 +568,16 @@ interface ViewState {
     previousSession: Accessor<PreviousSessionInfo | undefined>;
     openWarnings: Accessor<ReadWarning[]>;
     lastSaveNotes: Accessor<SaveNote[]>;
+    lastExportNotes: Accessor<ExportNote[]>;
     lastPasteNotes: Accessor<PictureNotPasted[]>;
     clearOpenWarnings: () => void;
     previousSessions: Accessor<PreviousSessionInfo[]>;
     fontSubstitutions: Accessor<FontSubstitution[]>;
     styleGallery: Accessor<StyleGalleryEntry[] | undefined>;
     characterStyleGallery: Accessor<StyleGalleryEntry[] | undefined>;
+    documentRevision: Accessor<number>;
+    tableProperties: Accessor<TablePropertiesReport | undefined>;
+    tableStyleGallery: Accessor<TableStyleGallery | undefined>;
 }
 
 const viewStates = new WeakMap<EngineHandle, ViewState>();
@@ -562,6 +637,8 @@ function viewStateFor(engine: EngineHandle): ViewState {
         /* Issue #485 - the last save's write notes; a new document (open,
            close, restored session) leaves nothing to report about. */
         const [lastSaveNotes, setLastSaveNotes] = createSignal<SaveNote[]>([]);
+        /* Issue #190 - the last PDF export's missing pictures and text. */
+        const [lastExportNotes, setLastExportNotes] = createSignal<ExportNote[]>([]);
         /* Issue #616 - the last paste's left-behind pictures (engine reply
            or the client's own picture paste); a new document drops them. */
         const [lastPasteNotes, setLastPasteNotes] = createSignal<PictureNotPasted[]>([]);
@@ -573,6 +650,7 @@ function viewStateFor(engine: EngineHandle): ViewState {
             if (report.cause === 'session-restore') {
                 setOpenWarnings([]);
                 setLastSaveNotes([]);
+                setLastExportNotes([]);
                 setLastPasteNotes([]);
             }
         });
@@ -614,6 +692,10 @@ function viewStateFor(engine: EngineHandle): ViewState {
             heights: [],
             widths: [],
         });
+        /* Issue #850 — an equal count is no change: every keystroke paints. */
+        const [pageCount, setPageCount] = createSignal<PageCount | undefined>(undefined, {
+            equals: (a, b) => a?.laid === b?.laid && a?.complete === b?.complete,
+        });
         /* Issue #737 — page 0's width at 100 %, from the paint's own zoom. */
         const [pageWidthAt100, setPageWidthAt100] = createSignal<number | undefined>(undefined);
         /* Issue #387 — every commented range's highlight rects. */
@@ -631,13 +713,36 @@ function viewStateFor(engine: EngineHandle): ViewState {
             setStyleGallery(undefined);
             setCharacterStyleGallery(undefined);
         };
+        /* Issue #845 — a respawned engine or another document may count
+           from the number the last one stopped at, so it is only compared,
+           never shown. */
+        const [documentRevision, setDocumentRevision] = createSignal(0);
+        let engineRevision: number | undefined;
+        /* Issue #864 — the table tools' read-backs. */
+        const [tableProperties, setTableProperties] = createSignal<
+            TablePropertiesReport | undefined
+        >(undefined);
+        const [tableStyleGallery, setTableStyleGallery] = createSignal<
+            TableStyleGallery | undefined
+        >(undefined);
         engine.subscribe((evt: Event) => {
+            if (evt.type === 'SELECTION_CHANGED') {
+                if (evt.document_revision !== engineRevision) setDocumentRevision((n) => n + 1);
+                engineRevision = evt.document_revision;
+            } else if (
+                evt.type === 'DOCUMENT_LOADED' ||
+                evt.type === 'DOCUMENT_CLOSED' ||
+                evt.type === 'RECOVERED'
+            ) {
+                setDocumentRevision((n) => n + 1);
+            }
             if (evt.type === 'PAINTED' && evt.page_tops.length > 0) {
                 setPageGeometry({
                     tops: evt.page_tops,
                     heights: evt.page_heights,
                     widths: evt.page_widths ?? [],
                 });
+                setPageCount({ laid: evt.page_tops.length, complete: evt.is_full_layout });
                 /* Issue #737 - the reply to a `SET_ZOOM` fans out BEFORE its
                    repaint's `PAINTED`, so `zoom()` here is the zoom this
                    paint was made at (the shell's `ratio` capture relies on
@@ -655,15 +760,31 @@ function viewStateFor(engine: EngineHandle): ViewState {
                    repopulates; until then nothing stale is drawn. */
                 setCommentHighlights([]);
                 setLastSaveNotes([]);
+                setLastExportNotes([]);
                 forgetStyles();
+                setTableProperties(undefined);
+                setTableStyleGallery(undefined);
                 setLastPasteNotes([]);
             } else if (evt.type === 'STYLE_GALLERY') {
                 setStyleGallery(evt.paragraph_styles);
                 setCharacterStyleGallery(evt.character_styles);
+            } else if (evt.type === 'TABLE_PROPERTIES') {
+                setTableProperties(evt.table);
+            } else if (evt.type === 'TABLE_STYLE_GALLERY') {
+                setTableStyleGallery({
+                    accent: evt.accent,
+                    styleInAccent: evt.style_in_accent,
+                    swatches: evt.swatches,
+                    tiles: evt.tiles,
+                });
             } else if (evt.type === 'DOCUMENT_SAVED') {
                 /* Issue #485 - every save replaces the report (a clean
                    save, an HTML / plain-text export, sends none). */
                 setLastSaveNotes(evt.notes ?? []);
+            } else if (evt.type === 'PDF_EXPORTED') {
+                /* Issue #190 - every export (a print too) replaces the
+                   report; a complete one sends none. */
+                setLastExportNotes([...(evt.notes ?? [])]);
             }
             if (evt.type === 'ERROR') {
                 errorCount += 1;
@@ -731,6 +852,7 @@ function viewStateFor(engine: EngineHandle): ViewState {
         return {
             zoom,
             pageGeometry,
+            pageCount,
             pageWidthAt100,
             commentHighlights,
             deviceScale,
@@ -743,11 +865,14 @@ function viewStateFor(engine: EngineHandle): ViewState {
             previousSession,
             openWarnings,
             lastSaveNotes,
+            lastExportNotes,
             lastPasteNotes,
             clearOpenWarnings: () => {
                 setOpenWarnings([]);
                 /* Issue #485 - and the closed document's save report. */
                 setLastSaveNotes([]);
+                /* Issue #190 - and what its last PDF left out. */
+                setLastExportNotes([]);
                 /* Issue #658 - and its style list. */
                 forgetStyles();
                 /* Issue #616 - and its last paste report. */
@@ -757,6 +882,9 @@ function viewStateFor(engine: EngineHandle): ViewState {
             fontSubstitutions,
             styleGallery,
             characterStyleGallery,
+            documentRevision,
+            tableProperties,
+            tableStyleGallery,
         };
     });
     viewStates.set(engine, state);
@@ -792,8 +920,11 @@ export function createEditorState(): EditorState {
     const [estimatedDocumentHeight, setEstimatedDocumentHeight] = createSignal(0);
     const [layoutDegraded, setLayoutDegraded] = createSignal<LayoutDegraded[]>([]);
     const [renderer, setRenderer] = createSignal(engine.renderer);
+    const [selectionWords, setSelectionWords] = createSignal<number | undefined>(undefined);
     const [sectionGeometry, setSectionGeometry] =
         createSignal<BridgeSectionGeometry | undefined>(undefined);
+    const [pageMarks, setPageMarks] =
+        createSignal<BridgePageMarks | undefined>(undefined);
     const [cellProperties, setCellProperties] =
         createSignal<BridgeCellProperties | undefined>(undefined);
     const [tabStops, setTabStops] = createSignal<BridgeTabStop[]>([]);
@@ -811,6 +942,7 @@ export function createEditorState(): EditorState {
     const [fieldCodeView, setFieldCodeView] = createSignal(false);
     const [fieldAtCaret, setFieldAtCaret] =
         createSignal<BridgeFieldRef | undefined>(undefined);
+    const [linkAtCaret, setLinkAtCaret] = createSignal<LinkInfo | undefined>(undefined);
 
     /** Issue #557 — the caret the previous `SELECTION_CHANGED` left. */
     let lastPlacement: CaretPlacement | undefined;
@@ -818,6 +950,7 @@ export function createEditorState(): EditorState {
         switch (evt.type) {
             case 'SELECTION_CHANGED': {
                 setSelection(evt.range);
+                setSelectionWords(evt.selection_words);
                 setCaret(evt.caret);
                 setRects(evt.rects);
                 setAttrsAtCaret(evt.attrs_at_caret);
@@ -839,6 +972,7 @@ export function createEditorState(): EditorState {
                 setCanUndo(evt.can_undo);
                 setCanRedo(evt.can_redo);
                 setSectionGeometry(evt.section_geometry);
+                setPageMarks(evt.page_marks);
                 setCellProperties(evt.cell_properties);
                 setTabStops(evt.tab_stops);
                 setParagraphIndent(evt.paragraph_indent ?? ZERO_INDENT);
@@ -849,6 +983,7 @@ export function createEditorState(): EditorState {
                 setEditingStory(evt.editing_story);
                 setFieldCodeView(evt.field_code_view);
                 setFieldAtCaret(evt.field_at_caret);
+                setLinkAtCaret(evt.link_at_caret);
                 /* Issue #387 — last, so a reveal effect reads the new caret.
                    Issue #557 — and only when the caret moved: a reply that
                    leaves it where it was keeps the view. */
@@ -928,9 +1063,17 @@ export function createEditorState(): EditorState {
         estimatedDocumentHeight,
         layoutDegraded,
         pageGeometry: view.pageGeometry,
+        pageCount: view.pageCount,
+        caretPage: () => {
+            const at = caret();
+            const index = at ? pageIndexAt(view.pageGeometry(), at.y) : undefined;
+            return index === undefined ? undefined : index + 1;
+        },
         pageWidthAt100: view.pageWidthAt100,
         renderer,
+        selectionWords,
         sectionGeometry,
+        pageMarks,
         cellProperties,
         tabStops,
         paragraphIndent,
@@ -943,6 +1086,7 @@ export function createEditorState(): EditorState {
         editingStory,
         fieldCodeView,
         fieldAtCaret,
+        linkAtCaret,
         zoom: view.zoom,
         deviceScale: view.deviceScale,
         rendererDowngrade: view.rendererDowngrade,
@@ -954,11 +1098,15 @@ export function createEditorState(): EditorState {
         previousSession: view.previousSession,
         openWarnings: view.openWarnings,
         lastSaveNotes: view.lastSaveNotes,
+        lastExportNotes: view.lastExportNotes,
         lastPasteNotes: view.lastPasteNotes,
         previousSessions: view.previousSessions,
         fontSubstitutions: view.fontSubstitutions,
         commentHighlights: view.commentHighlights,
         styleGallery: view.styleGallery,
         characterStyleGallery: view.characterStyleGallery,
+        documentRevision: view.documentRevision,
+        tableProperties: view.tableProperties,
+        tableStyleGallery: view.tableStyleGallery,
     };
 }

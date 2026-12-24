@@ -217,4 +217,17 @@ fn a_new_part_carries_the_documents_tab_grid() {
     ));
     let back = parse_settings_xml(xml.as_bytes()).unwrap();
     assert_eq!(back.default_tab_stop_twips, Some(360));
+
+    /* Issue #881 — so does its decimal sign, behind the toggles. */
+    let both = DocumentSettings {
+        decimal_symbol: Some(','),
+        ..grid(settings(false, true, false))
+    };
+    let xml = build_settings_xml(&both).expect("minted");
+    assert!(xml.ends_with(
+        "<w:defaultTabStop w:val=\"360\"/><w:evenAndOddHeaders/>\
+         <w:decimalSymbol w:val=\",\"/></w:settings>"
+    ));
+    let back = parse_settings_xml(xml.as_bytes()).unwrap();
+    assert_eq!(back.decimal_symbol, Some(','));
 }

@@ -1,0 +1,120 @@
+/* Issue #864 — the "Table design" popover. */
+.nge-tdesign {
+    position: relative;
+    display: inline-flex;
+}
+
+.nge-tdesign__panel {
+    position: absolute;
+    top: calc(100% + var(--nge-space-1));
+    inset-inline-end: 0;
+    z-index: var(--nge-z-popover);
+    display: grid;
+    gap: var(--nge-space-3);
+    width: 484px;
+    max-width: calc(100vw - 2 * var(--nge-space-3));
+    padding: var(--nge-space-3);
+    background: var(--nge-color-bg);
+    border: 1px solid var(--nge-color-border);
+    border-radius: var(--nge-radius-md);
+    box-shadow: var(--nge-shadow-md);
+}
+
+.nge-tdesign__side {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--nge-space-4);
+}
+
+.nge-tdesign__group {
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: none;
+}
+
+.nge-tdesign__heading {
+    margin-block-end: var(--nge-space-1);
+    padding: 0;
+    color: var(--nge-color-text-muted);
+    font: 600 var(--nge-font-size-xs)/1.4 var(--nge-font-ui);
+}
+
+.nge-tdesign__options {
+    display: grid;
+    grid-template-columns: repeat(2, max-content);
+    gap: var(--nge-space-1) var(--nge-space-4);
+}
+
+.nge-tdesign__option {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--nge-space-2);
+    color: var(--nge-color-text);
+    font: 500 var(--nge-font-size-sm)/1.4 var(--nge-font-ui);
+}
+
+.nge-tdesign__dots {
+    display: flex;
+    gap: var(--nge-space-2);
+}
+
+.nge-tdesign__dot {
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 2px solid var(--nge-color-bg);
+    border-radius: 50%;
+    outline: 1px solid var(--nge-color-border);
+    cursor: pointer;
+}
+
+.nge-tdesign__dot[aria-pressed="true"],
+.nge-tdesign__dot:focus-visible {
+    outline: 2px solid var(--nge-color-primary);
+}
+
+.nge-tdesign__gallery {
+    display: grid;
+    gap: var(--nge-space-3);
+    max-height: 300px;
+    overflow-y: auto;
+    padding: 2px;
+}
+
+.nge-tdesign__tiles {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    gap: var(--nge-space-1);
+}
+
+.nge-tdesign__tile {
+    padding: 3px;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: var(--nge-radius-sm);
+    cursor: pointer;
+}
+
+.nge-tdesign__tile:hover {
+    border-color: var(--nge-color-border);
+}
+
+.nge-tdesign__tile[aria-pressed="true"] {
+    border-color: var(--nge-color-primary);
+}
+
+.nge-tdesign__tile:focus-visible {
+    outline: 2px solid var(--nge-color-primary);
+    outline-offset: 1px;
+}
+
+.nge-tdesign__preview {
+    display: block;
+    width: 100%;
+    height: auto;
+}
+
+.nge-tdesign__clear {
+    justify-self: start;
+}

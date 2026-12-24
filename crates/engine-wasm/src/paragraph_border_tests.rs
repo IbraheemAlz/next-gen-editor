@@ -263,10 +263,11 @@ fn a_border_edit_in_a_cell_rejoins_its_neighbours() {
     assert_eq!(red_strokes(&warm).0.len(), 4, "two boxes now");
 }
 
-/// A row split inside its cells (issue #155) cuts a border group: every
-/// page's part is a closed box inside its row.
+/// A row split inside its cells (issue #155) cuts a border group: the box
+/// goes on over the page break (issue #823) — a top border on the first
+/// page, a bottom border on the last, side lines on all, inside the row.
 #[test]
-fn a_row_split_through_a_group_closes_a_box_on_each_page() {
+fn a_row_split_through_a_group_leaves_the_box_open() {
     let cell = (0..70)
         .map(|i| para(&format!("member {i}"), Some(red_box())))
         .collect();
@@ -277,7 +278,8 @@ fn a_row_split_through_a_group_closes_a_box_on_each_page() {
     for (i, page) in pages.iter().enumerate() {
         let one = std::slice::from_ref(page);
         let (h, v) = red_strokes(one);
-        assert_eq!((h.len(), v.len()), (2, 2), "page {i}: one closed box");
+        let ends = usize::from(i == 0) + usize::from(i + 1 == pages.len());
+        assert_eq!((h.len(), v.len()), (ends, 2), "page {i}: one box");
         let t = page
             .blocks
             .iter()
@@ -410,8 +412,11 @@ fn the_pdf_strokes_one_box_for_a_group() {
     };
     let red = "0.7529412 0 0 RG\n";
     let plain = stream(format_pdf::PdfProfile::Plain);
-    assert_eq!(plain.matches(red).count(), 4, "{plain}");
-    /* `1 w x y m x y l S`: the top edge, 4.5 pt above the text's top at
+    assert_eq!(plain.matches(red).count(), 1, "one path: {plain}");
+    let path = &plain[plain.find(red).expect("a box")..];
+    let path = &path[..path.find("\nS").expect("stroked")];
+    assert_eq!(path.matches(" m\n").count(), 4, "four edges: {path}");
+    /* `1 w x y m x y l …`: the top edge, 4.5 pt above the text's top at
     72 + 5 = 77, i.e. centred at 72.5 pt from the page's top. */
     let at = plain.find(red).expect("top edge");
     let ops: Vec<f32> = plain[at + red.len()..]
@@ -427,4 +432,181 @@ fn the_pdf_strokes_one_box_for_a_group() {
         let open = tagged[..at].rfind("/Artifact").expect("artifact opened");
         assert!(!tagged[open..at].contains("EMC"), "outside an artifact");
     }
+}
+
+/// Issue #822 — a shaded paragraph without borders is filled from its left
+/// indent to its right one, 1.5 pt outside the text, a hanging first line
+/// included; the spacing down to a shaded paragraph with the same indents
+/// is filled in the upper one's colour. The canvas and the PDF agree.
+#[test]
+fn shading_runs_from_indent_to_indent_and_over_the_gap() {
+    const YELLOW: [u8; 4] = [255, 255, 0, 255];
+    const GREEN: [u8; 4] = [0, 128, 0, 255];
+    let shaded = |text: &str, rgba, start: i32, hanging: i32| {
+        engine::Block::Paragraph(engine::Paragraph {
+            text: text.into(),
+            props: engine::ParaProperties {
+                shading: Some(rgba),
+                indent: engine::Indent {
+                    start_twips: start,
+                    end_twips: 720,
+                    hanging_twips: hanging,
+                    ..Default::default()
+                },
+                spacing: engine::Spacing {
+                    before_twips: 100,
+                    after_twips: 200,
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+    };
+    let engine = tests::test_engine_with_doc(doc_of(vec![
+        para("before", None),
+        shaded("upper", YELLOW, 720, 0),
+        shaded("lower", GREEN, 720, 0),
+        shaded("hanging", YELLOW, 720, 720),
+    ]));
+    let pages = pages_at(&engine, 2.0);
+    let page = &pages[0];
+    let fills = |rgba: [u8; 4]| -> Vec<Rect> {
+        render::scene::build_document_scene(&pages, 0.0)
+            .cmds
+            .into_iter()
+            .filter_map(|c| match c {
+                DisplayCmd::FillRect { rect, paint } if paint.solid_rgba8() == Some(rgba) => {
+                    Some(rect)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let near = |got: f64, want: f32| {
+        assert!((got - f64::from(want)).abs() < 0.01, "{got} vs {want}");
+    };
+    let (yellow, green) = (fills(YELLOW), fills(GREEN));
+    assert_eq!((yellow.len(), green.len()), (2, 1));
+    let (left, right) = (page.margins.left, page.size.width - page.margins.right);
+    /* 36 pt indents and 1.5 pt, two units to the point. */
+    near(yellow[0].x0, left + 72.0 - 3.0);
+    near(yellow[0].x1, right - 72.0 + 3.0);
+    near(yellow[1].x0, left - 3.0);
+    /* The gap (10 pt, the larger of 10 and 5) is yellow, the one to other
+    indents bare. */
+    let line = page.blocks[1].size().height;
+    near(yellow[0].height(), line + 20.0);
+    near(green[0].y0, yellow[0].y1 as f32);
+    near(green[0].height(), line);
+
+    let Event::PdfExported { bytes, .. } = engine.do_export_pdf(format_pdf::PdfProfile::Plain)
+    else {
+        panic!("export");
+    };
+    let content: String = format_pdf::test_support::content_streams(&bytes)
+        .iter()
+        .map(|s| String::from_utf8_lossy(s).into_owned())
+        .collect();
+    let rect = content
+        .find("1 1 0 rg\n")
+        .map(|at| &content[at + 9..])
+        .expect("the yellow fill");
+    let ops: Vec<f64> = rect
+        .split_whitespace()
+        .map_while(|t| t.parse().ok())
+        .collect();
+    near(ops[0], left / 2.0 + 36.0 - 1.5);
+    near(ops[2], (right - left) / 2.0 - 72.0 + 3.0);
+}
+
+/// `w:left` / `w:right` of a paragraph border are the PHYSICAL sides, in a
+/// right-to-left paragraph too (checked in Word's page rendering). Its
+/// indents are logical: the start indent moves the right line.
+#[test]
+fn the_sides_of_a_right_to_left_paragraph_stay_physical() {
+    const BLUE: [u8; 4] = [0, 0, 0xC0, 0xFF];
+    let borders = engine::CellBorders {
+        left: stroke(8, 4),
+        right: Some(engine::BorderStroke {
+            color: Some(BLUE),
+            ..stroke(24, 4).expect("a stroke")
+        }),
+        ..Default::default()
+    };
+    let engine::Block::Paragraph(mut p) = para("text", Some(borders)) else {
+        unreachable!();
+    };
+    p.props.direction = Some(engine::TextDirection::Rtl);
+    p.props.indent.start_twips = 720;
+    let engine = tests::test_engine_with_doc(doc_of(vec![engine::Block::Paragraph(p)]));
+    let pages = pages_at(&engine, 1.0);
+    let (left, right) = (
+        f64::from(pages[0].margins.left),
+        f64::from(pages[0].size.width - pages[0].margins.right),
+    );
+    let (_, red) = red_strokes(&pages);
+    assert_eq!(red.len(), 1);
+    assert!((red[0].x1 - (left - 4.0)).abs() < 0.01, "{red:?}");
+    let blue = render::scene::build_document_scene(&pages, 0.0)
+        .cmds
+        .into_iter()
+        .find_map(|c| match c {
+            DisplayCmd::FillRect { rect, paint } if paint.solid_rgba8() == Some(BLUE) => Some(rect),
+            _ => None,
+        })
+        .expect("the right line");
+    assert!((blue.x0 - (right - 36.0 + 4.0)).abs() < 0.01, "{blue:?}");
+    assert!((blue.width() - 3.0).abs() < 0.01);
+}
+
+/// The canvas blits a glyph's whole box, transparent pixels included: text
+/// over a fill has to carry the fill's colour, or every letter stands in a
+/// white box. The nearest fill counts: the paragraph's, else its cell's; a
+/// highlight goes over both.
+#[test]
+fn text_over_a_fill_carries_its_colour() {
+    const CELL: [u8; 4] = [0, 0, 128, 255];
+    const PARA: [u8; 4] = [255, 255, 0, 255];
+    const MARKER: [u8; 4] = [0, 255, 0, 255];
+    let shaded = |text: &str, rgba| {
+        let engine::Block::Paragraph(mut p) = para(text, None) else {
+            unreachable!();
+        };
+        p.props.shading = rgba;
+        p
+    };
+    let mut lit = shaded("lit", Some(PARA));
+    lit.spans = vec![engine::StyleRun {
+        start: 0,
+        end: 3,
+        style: engine::SpanStyle {
+            bg_color: Some(MARKER),
+            ..Default::default()
+        },
+    }];
+    let mut doc = cell_doc(vec![
+        engine::Block::Paragraph(shaded("cell", None)),
+        engine::Block::Paragraph(shaded("para", Some(PARA))),
+        engine::Block::Paragraph(lit),
+    ]);
+    let at = doc
+        .blocks
+        .iter()
+        .position(|b| matches!(b, engine::Block::Table(_)))
+        .expect("the table");
+    if let engine::Block::Table(t) = &mut doc.blocks[at] {
+        t.rows[0].cells[0].props.shading = Some(CELL);
+    }
+    let engine = tests::test_engine_with_doc(doc);
+    let pages = pages_at(&engine, 1.0);
+    let mut behind: Vec<Option<[u8; 4]>> = render::scene::build_document_scene(&pages, 0.0)
+        .cmds
+        .into_iter()
+        .filter_map(|c| match c {
+            DisplayCmd::DrawGlyphRun(run) => Some(run.bg_color),
+            _ => None,
+        })
+        .collect();
+    behind.retain(|b| b.is_some());
+    assert_eq!(behind, [Some(CELL), Some(PARA), Some(MARKER)]);
 }

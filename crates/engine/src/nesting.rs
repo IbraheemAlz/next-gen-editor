@@ -44,7 +44,7 @@
 use std::borrow::Cow;
 use std::fmt;
 
-use crate::{Block, BlockPath, DocumentTree, InlineKind, Paragraph, PathStep, Table};
+use crate::{Block, BlockPath, DocumentTree, InlineObject, Paragraph, PathStep, Table};
 
 /// Issue #378 — the deepest table nesting the document model holds: a block
 /// sits inside at most this many table cells of its story. The `.docx`
@@ -142,12 +142,13 @@ pub fn blocks_nesting_excess<'a>(
     None
 }
 
-/// The text-box stories anchored in `p`.
+/// The text-box stories anchored in `p`, those of its drawings' shapes
+/// (#856) included.
 fn text_box_stories(p: &Paragraph) -> impl Iterator<Item = &[Block]> {
-    p.inline_objects.iter().filter_map(|o| match &o.kind {
-        InlineKind::TextBox { story, .. } => Some(story.body.as_slice()),
-        _ => None,
-    })
+    p.inline_objects
+        .iter()
+        .flat_map(InlineObject::stories)
+        .map(|story| story.body.as_slice())
 }
 
 /// How many table cells deep the story `blocks` nests its deepest block
@@ -377,7 +378,7 @@ impl DocumentTree {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{TableCell, TableRow, TextBoxStory};
+    use crate::{InlineKind, TableCell, TableRow, TextBoxStory};
 
     fn para(text: &str) -> Block {
         Block::Paragraph(Paragraph {
@@ -435,6 +436,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             }],
             ..Default::default()
         })

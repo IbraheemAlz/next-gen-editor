@@ -54,6 +54,17 @@ export const CellPropertiesDialog: Component<CellPropertiesDialogProps> = (props
     /* Issue #642 — what the dialog opened with, so Apply sends only what
        the user changed. */
     let openedWith: { shadingHex: string; borders: string } | undefined;
+    /* Issue #864 — which half the user touched. The prefill shows the first
+       cell; on a rectangle an untouched half stays every cell's own. */
+    let touched = { shading: false, borders: false };
+    const editShading = (hex: string) => {
+        touched.shading = true;
+        setShadingHex(hex);
+    };
+    const editBorders = (next: BridgeCellBorders) => {
+        touched.borders = true;
+        setBorders(next);
+    };
 
     /* Prefill from `cellProperties()` — shading + every edge's stroke, so
        the per-edge diagram opens reflecting the live cell (issue #45; the
@@ -66,6 +77,7 @@ export const CellPropertiesDialog: Component<CellPropertiesDialogProps> = (props
         setShadingHex(hex);
         setBorders(edges);
         openedWith = { shadingHex: hex, borders: JSON.stringify(edges) };
+        touched = { shading: false, borders: false };
         setError(null);
     });
 
@@ -101,10 +113,13 @@ export const CellPropertiesDialog: Component<CellPropertiesDialogProps> = (props
            sends nothing for it: the prefill is that cell's own value, and
            the border editor does not model every attribute a `.docx`
            stroke carries, so re-sending it is not a no-op. A rectangle
-           applies the values to every cell (they may differ). */
+           applies what was touched to every cell (they may differ). */
         const many = targetCells().length > 1;
-        const sendShading = many || hex.toLowerCase() !== (openedWith?.shadingHex ?? '').toLowerCase();
-        const sendBorders = many || JSON.stringify(borders()) !== openedWith?.borders;
+        const sendShading =
+            touched.shading &&
+            (many || hex.toLowerCase() !== (openedWith?.shadingHex ?? '').toLowerCase());
+        const sendBorders =
+            touched.borders && (many || JSON.stringify(borders()) !== openedWith?.borders);
         try {
             for (const { row, col } of targetCells()) {
                 if (sendShading) await cmd.setCellShading(props.tablePath, row, col, shading);
@@ -157,7 +172,7 @@ export const CellPropertiesDialog: Component<CellPropertiesDialogProps> = (props
                             class="nge-form__input nge-form__input--color"
                             type="color"
                             value={shadingHex() || '#ffffff'}
-                            onInput={(e) => setShadingHex(e.currentTarget.value)}
+                            onInput={(e) => editShading(e.currentTarget.value)}
                             aria-label="Shading colour picker"
                         />
                         <input
@@ -166,7 +181,7 @@ export const CellPropertiesDialog: Component<CellPropertiesDialogProps> = (props
                             type="text"
                             placeholder="#RRGGBB or blank to clear"
                             value={shadingHex()}
-                            onInput={(e) => setShadingHex(e.currentTarget.value)}
+                            onInput={(e) => editShading(e.currentTarget.value)}
                         />
                     </div>
                 </div>
@@ -175,7 +190,7 @@ export const CellPropertiesDialog: Component<CellPropertiesDialogProps> = (props
                     <span class="nge-form__label">Borders</span>
                     <BorderEditor
                         value={borders()}
-                        onChange={setBorders}
+                        onChange={editBorders}
                         idPrefix="nge-cell"
                     />
                 </div>

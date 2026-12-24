@@ -12,6 +12,7 @@
 import { createEffect, onCleanup, onMount } from 'solid-js';
 import { attachPointer } from '../input/pointer';
 import type { EngineClient } from '../engine/engine-client';
+import { onDocumentSwap } from '../state/document-swap';
 import type { EngineStore } from '../state/engine-store';
 import { PAGE_H_PT, deviceRatio, paintScale } from '../state/engine-store';
 
@@ -110,12 +111,11 @@ export function EditorCanvas(props: EditorCanvasProps) {
            must restart too. Left stale (doc A scrolled deep, then doc B
            opened), the `targetPt > expandedToPt` guard above would
            suppress every scroll-driven EXPAND_LAYOUT for doc B in a
-           browse-only session, truncating it at the cold-open band. */
-        const unsubDocSwap = props.client.subscribe((evt) => {
-            if (evt.type === 'DOCUMENT_LOADED') {
-                expandedToPt = 0;
-                schedule();
-            }
+           browse-only session, truncating it at the cold-open band.
+           Issue #399 — File > New / Close swap it too. */
+        const unsubDocSwap = onDocumentSwap(props.client, () => {
+            expandedToPt = 0;
+            schedule();
         });
         scroller?.addEventListener('scroll', schedule, { passive: true });
         resizeObserver = new ResizeObserver(schedule);

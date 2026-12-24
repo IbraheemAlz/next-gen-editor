@@ -34,6 +34,7 @@ function canvasSizeForCase(testCase: string): { w: number; h: number } {
         testCase === 'tab-stops-right-kind-ltr' ||
         testCase === 'tab-stops-decimal-kind-ltr' ||
         testCase === 'table-merges' ||
+        testCase === 'table-styles' ||
         testCase === 'autofit-long-url-overflow' ||
         testCase === 'list-bullet-numbered' ||
         testCase === 'rich-text-caps' ||
@@ -43,6 +44,9 @@ function canvasSizeForCase(testCase: string): { w: number; h: number } {
         testCase === 'cell-paragraph-decor' ||
         testCase === 'border-styles' ||
         testCase === 'picture-framing' ||
+        testCase === 'visible-text' ||
+        testCase === 'page-marks' ||
+        testCase === 'shapes' ||
         testCase === 'drop-cap'
     ) {
         return { w: 595, h: 842 };
@@ -56,7 +60,9 @@ function canvasSizeForCase(testCase: string): { w: number; h: number } {
         testCase === 'run-content' ||
         testCase === 'hyphenation' ||
         testCase === 'hyphenation-off' ||
-        testCase === 'font-substitution'
+        testCase === 'charts' ||
+        testCase === 'font-substitution' ||
+        testCase === 'formulas'
     ) {
         return { w: 1190, h: 1684 };
     }

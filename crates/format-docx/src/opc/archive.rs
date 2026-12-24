@@ -629,14 +629,11 @@ fn read_docx_scoped(
                 .find(|(n, _)| n == &rels_name)
                 .and_then(|(_, b)| parse_rels_xml(b).ok())
                 .unwrap_or_default();
-            *blocks = blocks
-                .iter()
-                .cloned()
-                .map(|b| resolve_hyperlinks_block(b, &part_rels))
-                .collect();
+            resolve_hyperlinks(blocks, &part_rels);
             /* Issue #188 / #78 — part-local picture rels. */
             let keys = register_part_media(&other_entries, &entry, &part_rels, &mut media);
             stamp_media_keys(blocks, &keys);
+            crate::parts::chart::stamp_part_charts(blocks, &other_entries, &entry, &part_rels);
         }
     }
     document = document.with_header_footer_parts(headers, footers);
@@ -644,7 +641,7 @@ fn read_docx_scoped(
     /* Resolve hyperlink targets across every paragraph (and stamp each
     body picture's media key). Phase 3 (#40) — a straight block-list
     replacement: section markers ride the paragraphs
-    (resolve_hyperlinks_block preserves every non-hyperlink field), and
+    (resolve_hyperlinks preserves every non-hyperlink field), and
     body_section / headers / footers / comment_ranges never leave
     `document`, so the old take/rebuild/restore dance (issue #61) is
     gone. */
@@ -652,9 +649,12 @@ fn read_docx_scoped(
         .blocks
         .iter()
         .cloned()
-        .map(|b| {
-            let mut b = resolve_hyperlinks_block(b, &rels);
-            stamp_media_keys(std::slice::from_mut(&mut b), &body_media_keys);
+        .map(|mut b| {
+            let block = std::slice::from_mut(&mut b);
+            resolve_hyperlinks(block, &rels);
+            stamp_media_keys(block, &body_media_keys);
+            /* Issue #859 — a chart object names its chart part. */
+            crate::parts::chart::stamp_part_charts(block, &other_entries, &part_names.main, &rels);
             b
         })
         .collect();
@@ -776,12 +776,14 @@ fn read_docx_scoped(
             if !numbering.num_instances.is_empty() {
                 resolve_story_markers(&mut story.body, &numbering);
             }
-            story.body = story
-                .body
-                .into_iter()
-                .map(|b| resolve_hyperlinks_block(b, &part_rels))
-                .collect();
+            resolve_hyperlinks(&mut story.body, &part_rels);
             stamp_media_keys(&mut story.body, &note_media_keys);
+            crate::parts::chart::stamp_part_charts(
+                &mut story.body,
+                &other_entries,
+                entry,
+                &part_rels,
+            );
             stories.insert(story.id, story);
         }
         match kind {
@@ -861,11 +863,18 @@ fn read_docx_scoped(
         a save writes the live mode back) and mirrored margins (layout). */
         document.settings.track_revisions = settings.track_revisions;
         document.settings.mirror_margins = settings.mirror_margins;
+        /* Issue #603 — a compatibility switch of the line composer. */
+        document.settings.do_not_expand_shift_return = settings.do_not_expand_shift_return;
         /* Issue #826 — how neighbouring paragraphs' spacing combines
         (read-only: the part passes through). */
         document.settings.no_html_auto_spacing = settings.no_html_auto_spacing;
         /* Issue #610 — where a section's gutter goes (read-only). */
         document.settings.gutter_at_top = settings.gutter_at_top;
+        /* Issue #860 — whether the page colour shows (the colour itself
+        was read with `document.xml`). */
+        document.settings.display_background = settings.display_background;
+        /* Issue #879 — the Word version whose layout is asked for. */
+        document.settings.compatibility_mode = settings.compatibility_mode;
         /* Issue #326 — hyphenation (read-only: the part passes through). */
         document.settings.auto_hyphenation = settings.auto_hyphenation;
         document.settings.hyphenation_zone = settings.hyphenation_zone;
@@ -873,6 +882,8 @@ fn read_docx_scoped(
         document.settings.do_not_hyphenate_caps = settings.do_not_hyphenate_caps;
         /* Issue #639 — the automatic tab grid (read-only too). */
         document.settings.default_tab_stop = settings.default_tab_stop_twips;
+        /* Issue #881 — what its decimal tab stops align (read-only). */
+        document.settings.decimal_symbol = settings.decimal_symbol;
         /* Issue #345 — the editing restriction the engine enforces (the
         part's bytes still pass through verbatim). */
         document.settings.protection = settings.protection.clone();
@@ -890,6 +901,30 @@ fn read_docx_scoped(
         settings_part.as_ref(),
     )
     .map(std::sync::Arc::new);
+
+    /* Issue #859 — the charts the objects name, each part parsed once with
+    the theme's colours and fonts decided. */
+    let mut chart_parts = std::collections::BTreeSet::new();
+    document.chart_parts(&mut chart_parts);
+    document.charts = crate::parts::chart::read_chart_table(
+        &chart_parts,
+        |name| {
+            other_entries
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, b)| b.as_slice())
+        },
+        document.theme.as_deref(),
+    );
+
+    lower_shapes(
+        &mut document,
+        &other_entries,
+        &part_names,
+        &rels,
+        &resolver,
+        &numbering,
+    );
 
     /* Issue #77 — `docProps/core.xml` rides `other_entries` verbatim;
     the typed read lifts `<dc:creator>` so `AUTHOR` fields resolve. */
@@ -1129,6 +1164,86 @@ pub(crate) fn resolve_part_relative_target(source_part: &str, target: &str) -> S
     segs.join("/")
 }
 
+/// Issue #856 — lower every drawing that is no picture (`parts::shape`),
+/// part by part: the body, each header and footer, the notes. Last, because
+/// a shape is painted with the theme and with its part's pictures.
+fn lower_shapes(
+    document: &mut DocumentTree,
+    entries: &[(String, Vec<u8>)],
+    part_names: &PartNames,
+    rels: &HashMap<String, String>,
+    resolver: &StyleResolver<'_>,
+    numbering: &engine::numbering::NumberingDefinitions,
+) {
+    use crate::parts::shape::{DiagramPart, PartScope, lower_part};
+    let bytes_of = |name: &str| {
+        entries
+            .iter()
+            .find_map(|(n, b)| (n == name).then_some(b.as_slice()))
+    };
+    let rels_of = |part: &str| -> HashMap<String, String> {
+        bytes_of(&part_rels_entry_name(part))
+            .and_then(|b| parse_rels_xml(b).ok())
+            .unwrap_or_default()
+    };
+    let theme = crate::parts::shape_color::ShapeTheme::read(
+        document.theme.as_deref(),
+        bytes_of(&part_names.theme),
+    );
+    let mut media = std::mem::take(&mut document.media);
+    let mut lower = |blocks: &mut [engine::Block], part: &str, rels: &HashMap<String, String>| {
+        let keys = register_part_media(entries, part, rels, &mut media);
+        let extra = std::cell::RefCell::new(&mut media);
+        /* The data model of a diagram names the drawing Word saved for it
+        by a relationship of the part the diagram is IN. */
+        let diagram = |rid: &str| -> Option<DiagramPart> {
+            let data = bytes_of(&resolve_in_package(entries, part, rels.get(rid)?))?;
+            let drawing = crate::parts::shape::diagram_drawing(data)?;
+            let entry = resolve_in_package(entries, part, rels.get(&drawing)?);
+            let xml = bytes_of(&entry)?.to_vec();
+            let media = register_part_media(entries, &entry, &rels_of(&entry), *extra.borrow_mut());
+            Some(DiagramPart { xml, media })
+        };
+        lower_part(
+            blocks,
+            &PartScope {
+                resolver,
+                theme: &theme,
+                numbering,
+                media: &keys,
+                diagram: &diagram,
+            },
+        );
+    };
+    let mut blocks: Vec<engine::Block> = document.blocks.iter().cloned().collect();
+    lower(&mut blocks, &part_names.main, rels);
+    document.blocks = blocks.into_iter().collect();
+    let (mut headers, mut footers) = (
+        std::mem::take(&mut document.headers),
+        std::mem::take(&mut document.footers),
+    );
+    for (rid, blocks) in headers.iter_mut().chain(footers.iter_mut()) {
+        if let Some(target) = rels.get(rid.as_str()) {
+            let part = resolve_in_package(entries, &part_names.main, target);
+            lower(blocks, &part, &rels_of(&part));
+        }
+    }
+    (document.headers, document.footers) = (headers, footers);
+    for (part, stories) in [
+        (&part_names.footnotes, &mut document.footnote_stories),
+        (&part_names.endnotes, &mut document.endnote_stories),
+    ] {
+        if stories.is_empty() {
+            continue;
+        }
+        let rels = rels_of(part);
+        for story in stories.values_mut() {
+            lower(&mut story.body, part, &rels);
+        }
+    }
+    document.media = media;
+}
+
 /// Issue #188 — register every picture relationship of ONE part (`rels`
 /// is that part's own rels table, `source_part` its entry name) into
 /// `media`, keyed by the resolved target entry name, and return the
@@ -1233,44 +1348,39 @@ pub(crate) fn resolve_in_package(
     resolve_target(target)
 }
 
-/// Walk a block, rewriting every paragraph's hyperlink `target` from the
-/// parser's rId placeholder to the URL the rels table holds. Hyperlinks
-/// whose rId is missing from rels are dropped (defensive — a hyperlink
-/// without a target is not useful).
-fn resolve_hyperlinks_block(
-    block: engine::Block,
+/// Rewrite every link of `blocks` from the parser's relationship id to the
+/// address `rels` — the rels of the part the blocks are in — holds for it: in
+/// table cells and, issue #164, in the stories of text boxes, which belong to
+/// the part they are anchored in. A link whose id has no row is dropped
+/// (defensive — a link without an address is not useful); one to a place in
+/// the document (issue #81, `#name`) has none.
+fn resolve_hyperlinks(
+    blocks: &mut [engine::Block],
     rels: &std::collections::HashMap<String, String>,
-) -> engine::Block {
-    match block {
-        engine::Block::Paragraph(mut p) => {
-            p.hyperlinks = p
-                .hyperlinks
-                .into_iter()
-                .filter_map(|h| {
-                    /* Issue #81 — internal anchors carry no relationship. */
+) {
+    for block in blocks {
+        match block {
+            engine::Block::Paragraph(p) => {
+                p.hyperlinks.retain_mut(|h| {
                     if h.target.starts_with('#') {
-                        return Some(h);
+                        return true;
                     }
-                    rels.get(&h.target).map(|url| engine::Hyperlink {
-                        start: h.start,
-                        end: h.end,
-                        target: url.clone(),
-                        attrs: h.attrs,
+                    rels.get(&h.target).cloned().is_some_and(|url| {
+                        h.target = url;
+                        true
                     })
-                })
-                .collect();
-            engine::Block::Paragraph(p)
-        }
-        engine::Block::Table(mut t) => {
-            for row in t.rows.iter_mut() {
-                for cell in row.cells.iter_mut() {
-                    cell.blocks = std::mem::take(&mut cell.blocks)
-                        .into_iter()
-                        .map(|b| resolve_hyperlinks_block(b, rels))
-                        .collect();
+                });
+                for o in &mut p.inline_objects {
+                    if let engine::InlineKind::TextBox { story, .. } = &mut o.kind {
+                        resolve_hyperlinks(&mut story.body, rels);
+                    }
                 }
             }
-            engine::Block::Table(t)
+            engine::Block::Table(t) => {
+                for cell in t.rows.iter_mut().flat_map(|r| r.cells.iter_mut()) {
+                    resolve_hyperlinks(&mut cell.blocks, rels);
+                }
+            }
         }
     }
 }

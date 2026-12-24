@@ -284,6 +284,10 @@ export interface PasteOptions {
     /** The engine caret a pasted picture is inserted at (the shell's
      *  mirror; an insert aimed at the live selection replaces it). */
     caret?: () => LogicalPos | null | undefined;
+    /** Issue #789 — called right before the command that inserts is posted
+     *  (never when there is nothing to paste): the caller selects what the
+     *  paste replaces and answers where that starts. */
+    replacing?: () => LogicalPos | undefined;
 }
 
 /** The flavours of a `paste` event's `DataTransfer`, read synchronously
@@ -350,7 +354,7 @@ async function pastePicture(client: PasteClient, blob: Blob, opts: PasteOptions)
     }
     const bytes = new Uint8Array(await blob.arrayBuffer());
     const mime = blob.type.toLowerCase() === 'image/jpg' ? 'image/jpeg' : blob.type.toLowerCase();
-    const at = opts.caret?.() ?? { path: topBlockPath(0), offset: 0 };
+    const at = opts.replacing?.() ?? opts.caret?.() ?? { path: topBlockPath(0), offset: 0 };
     await client.dispatch(
         {
             type: 'INSERT_IMAGE',
@@ -379,16 +383,21 @@ export async function paste(client: PasteClient, opts: PasteOptions = {}): Promi
             flavours = await readAsyncFlavours();
         } catch {
             const text = await navigator.clipboard.readText();
-            if (text) await client.dispatch({ type: 'PASTE_PLAIN', text });
+            if (text) {
+                opts.replacing?.();
+                await client.dispatch({ type: 'PASTE_PLAIN', text });
+            }
             return;
         }
     }
     const plan = planPaste(flavours, opts.forcePlain === true);
     switch (plan.kind) {
         case 'html':
+            opts.replacing?.();
             await client.dispatch({ type: 'PASTE_HTML', html: plan.html });
             return;
         case 'plain':
+            opts.replacing?.();
             await client.dispatch({ type: 'PASTE_PLAIN', text: plan.text });
             return;
         case 'image': {

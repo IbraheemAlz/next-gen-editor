@@ -152,6 +152,19 @@ fn scan_paragraph(para: &Paragraph, depth: u32) -> Option<String> {
         if let Some(why) = io.anchor.as_deref().and_then(|a| scan_anchor(kind, a)) {
             return Some(why);
         }
+        /* Issue #856 — the shapes the object is drawn from. */
+        if let Some(d) = &io.drawing {
+            if let Some(why) = d.first_beyond_bound() {
+                return Some(why);
+            }
+            for story in d.stories() {
+                if depth < MAX_SCAN_DEPTH
+                    && let Some(why) = scan_blocks(story.body.iter(), depth + 1)
+                {
+                    return Some(why);
+                }
+            }
+        }
         match &io.kind {
             InlineKind::Image {
                 width_emu,
@@ -249,6 +262,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             });
             let mut doc = DocumentTree::from_blocks([Block::Paragraph(Paragraph::default())]);
             doc.headers.insert("rId7".into(), vec![Block::Paragraph(p)]);

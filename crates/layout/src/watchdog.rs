@@ -609,11 +609,19 @@ fn block_geometry_eq(a: &LayoutBlock, b: &LayoutBlock) -> bool {
 }
 
 /// Issue #191 — a picture's crop, rotation and flips join ONLY when it has
-/// any, so every earlier pinned value is unchanged.
+/// any, so every earlier pinned value is unchanged. Issue #934 — the washout
+/// moves nothing: it is no part of the geometry.
 fn hash_framing(h: &mut impl Hasher, framing: &engine::ImageFraming) {
-    if !framing.is_identity() {
+    let engine::ImageFraming {
+        crop,
+        rotation,
+        flip_h,
+        flip_v,
+        washout: _,
+    } = framing;
+    if !crop.is_none() || !framing.is_upright() {
         0x191_u16.hash(h);
-        framing.hash(h);
+        (crop, rotation, flip_h, flip_v).hash(h);
     }
 }
 
@@ -711,6 +719,10 @@ pub fn geometry_fingerprint(pages: &[PageBox]) -> u64 {
                 picture hashes nothing more, so pre-#83 values hold. */
                 if let Some(tb) = f.text_box.as_deref() {
                     hash_text_box_frame(&mut h, tb);
+                }
+                /* Issue #856 — and a drawing its content key. */
+                if let Some(d) = f.drawing.as_deref() {
+                    d.key.hash(&mut h);
                 }
             }
         }
@@ -849,11 +861,16 @@ fn hash_paragraph(h: &mut impl Hasher, p: &ParagraphBox) {
                 g.id.hash(h);
                 g.cluster.hash(h);
                 hash_f32(h, g.x_advance);
-                /* Issue #191 — only a framed picture adds anything. */
-                if let Some(p) = g.inline_picture.as_deref() {
-                    hash_f32(h, p.size.width);
-                    hash_f32(h, p.size.height);
-                    hash_framing(h, &p.framing);
+                /* Issues #191 / #856 — only a framed picture or a drawing
+                adds anything. */
+                match &g.inline_picture {
+                    Some(crate::InlinePicture::Framed(p)) => {
+                        hash_f32(h, p.frame.size.width);
+                        hash_f32(h, p.frame.size.height);
+                        hash_framing(h, &p.frame.framing);
+                    }
+                    Some(crate::InlinePicture::Drawing(d)) => d.key.hash(h),
+                    Some(crate::InlinePicture::Media(_)) | None => {}
                 }
                 hash_f32(h, g.x_offset);
                 hash_f32(h, g.y_offset);
@@ -1059,6 +1076,7 @@ mod tests {
             page_break_after_line: Vec::new(),
             borders: None,
             shading: None,
+            bars: Vec::new(),
             keep_next: false,
             flow: crate::boxes::ParaFlow::default(),
             review_mark: None,

@@ -253,7 +253,7 @@ fn the_painter_paints_a_word_from_a_caret_and_a_range_from_a_range() {
 
     /* A new document drops it: its styles are not that document's. */
     assert!(e.copied_format.is_some());
-    apply(&mut e, Command::CloseDocument);
+    apply(&mut e, Command::CloseDocument { defaults: None });
     assert!(e.copied_format.is_none());
 }
 

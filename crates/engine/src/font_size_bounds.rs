@@ -162,9 +162,8 @@ fn scan_paragraph(para: &crate::Paragraph, depth: u32) -> Option<String> {
             return Some(format!("tracked format change: {why}"));
         }
     }
-    for io in &para.inline_objects {
-        if let crate::InlineKind::TextBox { story, .. } = &io.kind
-            && depth < MAX_SCAN_DEPTH
+    for story in para.inline_objects.iter().flat_map(|io| io.stories()) {
+        if depth < MAX_SCAN_DEPTH
             && let Some(why) = scan_blocks(story.body.iter(), depth + 1)
         {
             return Some(why);

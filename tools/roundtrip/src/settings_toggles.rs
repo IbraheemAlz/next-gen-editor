@@ -1,10 +1,11 @@
-//! Step 65 — issue #354: the `word/settings.xml` toggles the engine reads
-//! (`format_docx::test_fixtures::{track_revisions_docx,
+//! Steps 65 and 250 — issues #354 / #610: the `word/settings.xml` toggles
+//! the engine reads (`format_docx::test_fixtures::{track_revisions_docx,
 //! mirror_margins_docx}`, committed as `track_revisions.docx` /
-//! `mirror_margins.docx`).
+//! `mirror_margins.docx`), and mirrored margins switched in Page Setup.
 
 use super::read_docx;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
+use engine::{BlockPath, LogicalPos, PageSetupChange};
 use format_docx::test_fixtures::{
     mirror_margins_docx, track_revisions_docx, track_revisions_settings_xml,
 };
@@ -103,5 +104,43 @@ pub(super) fn run_settings_toggles_roundtrip() -> Result<()> {
         bail!("mirror_margins zero-edit save drifted");
     }
     println!("[roundtrip] step 65d OK — mirrorMargins read; zero-edit save byte-identical");
+    Ok(())
+}
+
+/// Step 250 — issue #610: mirrored margins switched off in Page Setup take
+/// exactly `<w:mirrorMargins/>` out of `settings.xml` and touch no other part
+/// (the section keeps its `<w:pgMar>`); switched on again, the package is the
+/// source again.
+pub(super) fn run_mirror_margins_roundtrip() -> Result<()> {
+    let mirror = mirror_margins_docx();
+    let settings = entries(&mirror)?
+        .remove("word/settings.xml")
+        .context("settings.xml")?;
+    let settings = String::from_utf8(settings).context("utf8 settings.xml")?;
+    let switch = |package: &[u8], on: bool| -> Result<Vec<u8>> {
+        let archive = read_docx(package)?;
+        let change = PageSetupChange {
+            mirror_margins: Some(on),
+            ..PageSetupChange::default()
+        };
+        let edited = archive
+            .document
+            .try_set_page_setup_at(&LogicalPos::new(BlockPath::top(0), 0), &change)
+            .map_err(|refused| anyhow!("{refused}"))?
+            .context("the switch is a change")?;
+        let saved = write_docx(&archive, &edited)?;
+        if read_docx(&saved)?.document.settings.mirror_margins != on {
+            bail!("mirrored margins {on} did not reach the file");
+        }
+        Ok(saved)
+    };
+    let off = switch(&mirror, false).context("mirrored margins off")?;
+    let without = settings.replacen("<w:mirrorMargins/>", "", 1);
+    only_settings_changed(&mirror, &off, &without, "mirrored margins off")?;
+    let on = switch(&off, true).context("mirrored margins on again")?;
+    only_settings_changed(&mirror, &on, &settings, "mirrored margins on again")?;
+    println!(
+        "[roundtrip] step 250 OK — mirrored margins switched: only <w:mirrorMargins/> changes"
+    );
     Ok(())
 }

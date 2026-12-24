@@ -262,6 +262,25 @@ fn a_fast_saved_document_reads_through_its_piece_table() {
     assert_eq!(ps[1].props.alignment, Some(Alignment::End));
 }
 
+/// Issue #857 — a fast-saved document may hide a piece by its `Prm0`.
+#[test]
+fn a_piece_hidden_by_its_prm0_stays_hidden() {
+    let piece = |cps, prm| PieceSpec {
+        cps,
+        encoding: Encoding::Compressed,
+        prm,
+    };
+    let text = vec![run("seen SECRETend", Vec::new())];
+    let spec = DocSpec {
+        pieces: vec![piece(5, 0), piece(6, prm0(0x5C, 1)), piece(4, 0)],
+        physical_order: vec![0, 1, 2],
+        ..DocSpec::new(vec![Para::new(text, Vec::new())])
+    };
+    let doc = import(&spec).document;
+    assert_eq!(texts(&doc), vec!["seen SECRETend"]);
+    assert_eq!(doc.to_plain_text().trim_end(), "seen end");
+}
+
 #[test]
 fn every_section_brings_its_page_setup() {
     let spec = DocSpec {
@@ -397,6 +416,17 @@ fn a_column_count_past_words_limit_is_held() {
     assert_eq!(s.columns.cols.len(), engine::MAX_COLUMNS);
     assert!(s.columns.cols.iter().all(|c| c.width_pt == 1584.0));
     assert_eq!(s.geometry.gutter, 1584.0);
+}
+
+/// Issue #872 — an exact top / bottom margin (below zero) stays one.
+#[test]
+fn an_exact_margin_keeps_its_sign() {
+    let s = section_of(sprm::margins(1440, 1080, -1440, -720));
+    let g = s.geometry;
+    assert_eq!(
+        (g.margin_left, g.margin_right, g.margin_top, g.margin_bottom),
+        (72.0, 54.0, -72.0, -36.0)
+    );
 }
 
 #[test]
@@ -1196,6 +1226,45 @@ fn toggle_operands_resolve_against_the_style_chain() {
         (Some(false), Some("QuoteChar"))
     );
     assert_eq!(at(ps[1], "bold").bold, Some(true));
+}
+
+/// Issues #857 / #855 — hidden text of a `.doc` stays hidden (its text and
+/// its mark), and the character spacing, scale and position come across.
+#[test]
+fn hidden_text_and_character_spacing_come_across() {
+    let mut spec = styled_sample();
+    spec.paragraphs = vec![
+        Para::new(
+            vec![
+                run("seen", Vec::new()),
+                run("SECRET", sprm::hidden_operand(1)),
+                run(
+                    "wide",
+                    cat(&[
+                        sprm::char_spacing(-15),
+                        sprm::char_scale(150),
+                        sprm::char_position(-12),
+                    ]),
+                ),
+            ],
+            Vec::new(),
+        ),
+        Para {
+            mark_chpx: sprm::hidden_operand(1),
+            ..Para::new(vec![run("GONE", sprm::hidden_operand(1))], Vec::new())
+        },
+        Para::new(vec![run("shown", sprm::hidden_operand(0))], Vec::new()),
+    ];
+    let doc = import(&spec).document;
+    let text = doc.to_plain_text();
+    assert_eq!(text.trim_end(), "seenwide\nshown");
+    let ps = paragraphs(&doc);
+    assert_eq!(ps[0].text, "seenSECRETwide", "it is in the document");
+    let wide = style_at(ps[0], 11).advanced;
+    assert_eq!(
+        (wide.spacing_twips, wide.scale_pct, wide.position_half_pt),
+        (Some(-15), Some(150), Some(-12))
+    );
 }
 
 /// Direct fonts name the font table's faces; an index past the table is

@@ -15,6 +15,9 @@ pub struct SettingsPart {
     /// `<w:defaultTabStop w:val="N"/>` — twips. `None` when absent. Laid
     /// out through `DocumentSettings::default_tab_stop_twips` (issue #639).
     pub default_tab_stop_twips: Option<u32>,
+    /// Issue #881 — `<w:decimalSymbol w:val=","/>`: the character in front of
+    /// the document's decimals. `None` when absent or no single mark.
+    pub decimal_symbol: Option<char>,
     /// `<w:evenAndOddHeaders/>` — Phase 2 audit. Toggle element; when
     /// `true`, even pages should render the `Even` header / footer
     /// slot instead of the `Default`. The paginator consumes this
@@ -26,6 +29,8 @@ pub struct SettingsPart {
     /// Issue #354 — `<w:mirrorMargins/>`: left / right margins are
     /// inside / outside, swapped on even-numbered pages.
     pub mirror_margins: bool,
+    /// Issue #603 — `<w:doNotExpandShiftReturn/>` (a `<w:compat>` child).
+    pub do_not_expand_shift_return: bool,
     /// Issue #826 — `<w:doNotUseHTMLParagraphAutoSpacing/>` (a `<w:compat>`
     /// child): neighbouring paragraphs' spacing adds up and automatic gaps
     /// are off.
@@ -33,6 +38,11 @@ pub struct SettingsPart {
     /// Issue #610 — `<w:gutterAtTop/>`: the binding gutter widens the top
     /// margin, not a side one.
     pub gutter_at_top: bool,
+    /// Issue #860 — `<w:displayBackgroundShape/>`: the page colour shows.
+    pub display_background: bool,
+    /// Issue #879 — the `w:val` of `<w:compat>`'s `<w:compatSetting
+    /// w:name="compatibilityMode">`.
+    pub compatibility_mode: Option<u32>,
     /// Issue #80 — document-level `<w:footnotePr>` (position, number
     /// format / start / restart). The `<w:footnote w:id>` separator
     /// references inside it are not modelled (the stories carry their
@@ -149,6 +159,14 @@ pub fn parse_settings_xml(xml: &[u8]) -> Result<SettingsPart, DocxError> {
                 )
                 .and_then(|t| u32::try_from(t).ok());
             }
+            Event::Empty(e) | Event::Start(e) if e.name().as_ref() == b"w:decimalSymbol" => {
+                out.decimal_symbol = e
+                    .attributes()
+                    .flatten()
+                    .find(|a| a.key.as_ref() == b"w:val")
+                    .and_then(|a| a.unescape_value().ok())
+                    .and_then(|v| engine::decimal_sign::decimal_symbol_from(&v));
+            }
             Event::Empty(e) | Event::Start(e) if e.name().as_ref() == b"w:documentProtection" => {
                 out.protection = Some(document_protection(e.attributes()));
             }
@@ -163,13 +181,33 @@ pub fn parse_settings_xml(xml: &[u8]) -> Result<SettingsPart, DocxError> {
                 out.mirror_margins = toggle_attr(e.attributes());
             }
             Event::Empty(e) | Event::Start(e)
+                if e.name().as_ref() == b"w:doNotExpandShiftReturn" =>
+            {
+                out.do_not_expand_shift_return = toggle_attr(e.attributes());
+            }
+            Event::Empty(e) | Event::Start(e)
                 if e.name().as_ref() == b"w:doNotUseHTMLParagraphAutoSpacing" =>
             {
                 out.no_html_auto_spacing = toggle_attr(e.attributes());
             }
+            Event::Empty(e) | Event::Start(e) if e.name().as_ref() == b"w:compatSetting" => {
+                let attr = |name: &[u8]| {
+                    let found = e.attributes().flatten().find(|a| a.key.as_ref() == name);
+                    found.and_then(|a| Some(a.unescape_value().ok()?.into_owned()))
+                };
+                if attr(b"w:name").is_some_and(|n| n == "compatibilityMode") {
+                    out.compatibility_mode = attr(b"w:val").and_then(|v| v.trim().parse().ok());
+                }
+            }
             /* Issue #610 — where the binding gutter goes. */
             Event::Empty(e) | Event::Start(e) if e.name().as_ref() == b"w:gutterAtTop" => {
                 out.gutter_at_top = toggle_attr(e.attributes());
+            }
+            /* Issue #860 — whether the page colour shows. */
+            Event::Empty(e) | Event::Start(e)
+                if e.name().as_ref() == b"w:displayBackgroundShape" =>
+            {
+                out.display_background = toggle_attr(e.attributes());
             }
             /* Issue #326 — the hyphenation settings. */
             Event::Empty(e) | Event::Start(e) if e.name().as_ref() == b"w:autoHyphenation" => {
@@ -310,6 +348,53 @@ mod tests {
         assert_eq!(s.clr_scheme_mapping.entries["t1"], "dark1");
         assert_eq!(s.clr_scheme_mapping.entries["hyperlink"], "hyperlink");
         assert_eq!(s.clr_scheme_mapping.entries.len(), 6);
+    }
+
+    /// Issue #603 — a `<w:compat>` child, off unless the document names it.
+    #[test]
+    fn reads_the_shift_return_compat_switch() {
+        let read = |el: &str| {
+            parse_settings_xml(
+                format!(
+                    r#"<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:compat>{el}</w:compat></w:settings>"#
+                )
+                .as_bytes(),
+            )
+            .expect("parse")
+            .do_not_expand_shift_return
+        };
+        assert!(read("<w:doNotExpandShiftReturn/>"));
+        assert!(read(r#"<w:doNotExpandShiftReturn w:val="1"/>"#));
+        assert!(!read(r#"<w:doNotExpandShiftReturn w:val="0"/>"#));
+        assert!(!read("<w:ulTrailSpace/>"));
+    }
+
+    /// Issue #879 — `<w:compatSetting w:name="compatibilityMode">` among its
+    /// siblings; a value that is no number names no mode.
+    #[test]
+    fn reads_the_compatibility_mode() {
+        let read = |el: &str| {
+            parse_settings_xml(
+                format!(
+                    r#"<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:compat>{el}</w:compat></w:settings>"#
+                )
+                .as_bytes(),
+            )
+            .expect("parse")
+            .compatibility_mode
+        };
+        let setting = |name: &str, val: &str| {
+            format!(
+                r#"<w:compatSetting w:name="{name}" w:uri="http://schemas.microsoft.com/office/word" w:val="{val}"/>"#
+            )
+        };
+        let mode = |val: &str| setting("compatibilityMode", val);
+        assert_eq!(read(&mode("15")), Some(15));
+        let other = setting("overrideTableStyleFontSizeAndJustification", "1");
+        assert_eq!(read(&format!("{}{other}", mode("14"))), Some(14));
+        assert_eq!(read(&other), None);
+        assert_eq!(read(&mode("new")), None);
+        assert_eq!(read(""), None);
     }
 
     /// Issue #354 — `<w:trackRevisions/>` / `<w:mirrorMargins/>`, every

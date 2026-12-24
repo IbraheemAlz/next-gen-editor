@@ -249,6 +249,7 @@ fn a_tracked_formatting_change_follows_its_text_too() {
                 caps: None,
                 small_caps: None,
                 font_slot: None,
+                effects: None,
             },
         },
     );

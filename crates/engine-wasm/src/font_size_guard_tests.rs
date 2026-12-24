@@ -41,6 +41,7 @@ fn size_patch(size: f32) -> TextAttrsPatch {
         caps: None,
         small_caps: None,
         font_slot: None,
+        effects: None,
     }
 }
 
@@ -177,6 +178,14 @@ fn the_harness_px_size_fields_share_the_bound() {
         for cmd in [
             Command::RenderPage {
                 text: "hello".into(),
+                font_id: "fuzz-latin".into(),
+                base_direction: "ltr".into(),
+                px_size: bad,
+                line_height: 26.0,
+                align: "start".into(),
+                device_pixel_ratio: None,
+            },
+            Command::SetLayoutConfig {
                 font_id: "fuzz-latin".into(),
                 base_direction: "ltr".into(),
                 px_size: bad,

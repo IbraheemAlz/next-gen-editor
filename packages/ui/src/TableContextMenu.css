@@ -2,6 +2,8 @@
     position: fixed;
     z-index: var(--nge-z-popover);
     min-width: 200px;
+    max-height: 100vh;
+    overflow-y: auto;
     margin: 0;
     padding: var(--nge-space-1);
     list-style: none;

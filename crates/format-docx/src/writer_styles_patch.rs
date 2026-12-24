@@ -11,12 +11,12 @@
 //! ([`super::ppr_splice::splice_style`]), a new one is appended before
 //! `</w:styles>`, and `<w:docDefaults>` is regenerated only when the
 //! defaults changed. Every other byte — the prolog, the root,
-//! `<w:latentStyles>`, the table and numbering styles — is copied.
+//! `<w:latentStyles>`, the source's table and numbering styles — is copied.
 
 use super::ppr_splice::{StyleParts, splice_style};
 use super::{
-    emit_character_style, emit_doc_defaults, emit_paragraph_style, emit_ppr, emit_rpr,
-    ppr_children, rpr_children,
+    emit_builtin_table_styles, emit_character_style, emit_doc_defaults, emit_paragraph_style,
+    emit_ppr, emit_rpr, ppr_children, rpr_children,
 };
 use crate::parts::styles::{StyleDef, StyleKind, parse_styles_xml};
 use engine::{CharacterStyle, DocumentTree, ParagraphStyle};
@@ -284,6 +284,7 @@ pub(super) fn patch_styles_xml(source: &[u8], doc: &DocumentTree) -> Option<Vec<
     for id in fresh_character {
         emit_character_style(&doc.char_styles[id], &mut appended);
     }
+    emit_builtin_table_styles(doc, |id| last_of(id).is_some(), &mut appended);
     replace(&mut out, &mut copied, layout.close, layout.close, &appended);
     out.push_str(&text[copied..]);
     Some(out.into_bytes())

@@ -89,6 +89,7 @@ pub(crate) fn sprm_of_isprm(isprm: u8) -> Option<u16> {
         0x55 => 0x0835, // sprmCFBold
         0x56 => 0x0836, // sprmCFItalic
         0x57 => 0x0837, // sprmCFStrike
+        0x5C => 0x083C, // sprmCFVanish
         0x5E => 0x2A3E, // sprmCKul
         0x62 => 0x2A42, // sprmCIco
         _ => return None,

@@ -1,0 +1,13 @@
+/* Issue #845 — the matches of a search, over one page; click-through. */
+.nge-find-highlights {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+}
+
+.nge-find-highlight {
+    position: absolute;
+    background: var(--nge-color-find-highlight);
+    /* A highlighter: the tint darkens the paper, never the ink. */
+    mix-blend-mode: multiply;
+}

@@ -2,8 +2,8 @@
 //! its tab stops, read into the model and written back.
 
 use crate::test_fixtures::{
-    TAB_GRID_TEXTS, TAB_GRID_TWIPS, WORD_TABS, WORD_TABS_GRID_TWIPS, default_tab_stop_docx,
-    word_tabs_docx,
+    TAB_GRID_TEXTS, TAB_GRID_TWIPS, WORD_TABS, WORD_TABS_GRID_TWIPS, decimal_tabs_docx,
+    default_tab_stop_docx, word_tabs_docx,
 };
 use crate::{read_docx, write_docx};
 use engine::{BlockPath, DocumentTree, LogicalPos, TabKind, TabStopPatch};
@@ -38,6 +38,34 @@ fn the_documents_default_tab_stop_reaches_the_model_and_survives_a_save() {
         assert_eq!(part(&saved, settings), part(&bytes, settings));
         let reopened = read_docx(&saved).expect("reopen").document;
         assert_eq!(reopened.settings.default_tab_stop, Some(twips));
+    }
+}
+
+/// Issue #881 — the document's decimal sign reaches the model; the part keeps
+/// its bytes, and a package that lost it gets the setting back.
+#[test]
+fn the_documents_decimal_sign_reaches_the_model_and_survives_a_save() {
+    for sign in ['.', ','] {
+        let bytes = decimal_tabs_docx(sign);
+        let archive = read_docx(&bytes).expect("read");
+        let doc = &archive.document;
+        assert_eq!(doc.settings.decimal_symbol, Some(sign));
+        let edited = doc.insert_text(LogicalPos::new(BlockPath::top(0), 0), "x");
+        let saved = write_docx(&archive, &edited).expect("save");
+        let settings = "word/settings.xml";
+        assert_eq!(part(&saved, settings), part(&bytes, settings));
+
+        let mut lost = doc.clone();
+        lost.source_package = None;
+        let saved = crate::save_docx(&lost).expect("save without a package");
+        let reopened = read_docx(&saved).expect("reopen").document;
+        assert_eq!(reopened.settings.decimal_symbol, Some(sign));
+        let xml = part(&saved, settings);
+        let own = format!("<w:decimalSymbol w:val=\"{sign}\"/>");
+        assert!(
+            xml.find("<w:defaultTabStop") < xml.find(&own),
+            "in schema order: {xml}"
+        );
     }
 }
 

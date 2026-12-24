@@ -72,6 +72,7 @@ fn patch(font_size: f32, font_slot: Option<FontSlot>) -> TextAttrsPatch {
         caps: None,
         small_caps: None,
         font_slot,
+        effects: None,
     }
 }
 

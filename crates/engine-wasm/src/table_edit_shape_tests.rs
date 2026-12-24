@@ -457,6 +457,7 @@ fn table_commands_that_change_nothing_push_no_undo_step() {
             table_path: top(),
             patch: bridge::TablePropertiesPatch {
                 bidi_visual: Some(false),
+                ..Default::default()
             },
         },
     );

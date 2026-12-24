@@ -46,6 +46,10 @@ export type { CommentsRailProps } from './CommentsRail';
 export { CommentHighlights } from './CommentHighlights';
 export type { CommentHighlightsProps } from './CommentHighlights';
 export { CommentConnectors } from './CommentConnectors';
+export { NavigationPane, FindButton } from './NavigationPane';
+export type { NavigationPaneProps } from './NavigationPane';
+export { FindHighlights } from './FindHighlights';
+export type { FindHighlightsProps } from './FindHighlights';
 export { commentFocusFor } from './commentFocus';
 export type { CommentFocus } from './commentFocus';
 
@@ -53,6 +57,9 @@ export { TableContextMenu } from './TableContextMenu';
 export type { TableContextMenuProps } from './TableContextMenu';
 
 export { LayoutControls } from './LayoutControls';
+export { PageColorMenu } from './PageColorMenu';
+export { WatermarkMenu } from './WatermarkMenu';
+export { HorizontalLineButton } from './HorizontalLineButton';
 export type { LayoutControlsProps } from './LayoutControls';
 
 export { ColumnsMenu } from './ColumnsMenu';
@@ -64,6 +71,10 @@ export type { MarginsMenuProps } from './MarginsMenu';
 
 export { FileMenu } from './FileMenu';
 export type { FileMenuProps } from './FileMenu';
+export { UnsavedChangesDialog } from './UnsavedChangesDialog';
+export type { UnsavedChangesDialogProps } from './UnsavedChangesDialog';
+export { mustAskBeforeLeaving } from './leaveDocument';
+export type { LeaveReason, UnsavedClient } from './leaveDocument';
 
 export { Dialog } from './Dialog';
 export type { DialogProps } from './Dialog';
@@ -88,6 +99,8 @@ export type { ReviewControlsProps } from './ReviewControls';
 
 export { StatusBar } from './StatusBar';
 export type { StatusBarProps } from './StatusBar';
+export { PageCounter } from './PageCounter';
+export type { PageCounterProps } from './PageCounter';
 
 export { ProtectionBadge, PROTECTION_LABELS } from './ProtectionBadge';
 
@@ -116,8 +129,21 @@ export { ColorPickers } from './ColorPickers';
 export { AlignmentButtons } from './AlignmentButtons';
 export { InsertTableButton } from './InsertTableButton';
 export type { InsertTableButtonProps } from './InsertTableButton';
+export { SymbolPicker } from './SymbolPicker';
+export { TableDesignButton } from './TableDesignButton';
+export { TableLayoutButton } from './TableLayoutButton';
+export { TablePropertiesDialog } from './TablePropertiesDialog';
+export type { TablePropertiesDialogProps } from './TablePropertiesDialog';
+export { SortTableDialog } from './SortTableDialog';
+export type { SortTableDialogProps } from './SortTableDialog';
 export { HeaderFooterButtons } from './HeaderFooterButtons';
 export { FieldButtons } from './FieldButtons';
+export { LinkButton } from './LinkButton';
+export { LinkDialog } from './LinkDialog';
+export type { LinkDialogProps } from './LinkDialog';
+export { LinkCard } from './LinkCard';
+export { linkDialogFor } from './linkDialogState';
+export type { LinkDialogState } from './linkDialogState';
 export { NoteButtons } from './NoteButtons';
 export { TextBoxButton } from './TextBoxButton';
 export { HistoryButtons } from './HistoryButtons';

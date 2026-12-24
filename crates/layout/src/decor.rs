@@ -4,6 +4,9 @@
 //! once per page after pagination and the renderer / PDF exporter paint
 //! the result ([`crate::PageDecor`]).
 
+use crate::border_paint::{
+    BorderEdge, BorderPiece, BorderSide, BorderUnits, border_pieces, border_thickness,
+};
 use crate::boxes::{
     LayoutBlock, MarkerBox, PageBorderBox, PageBox, Point, PositionedGlyph, Size, TextAttrs,
     VisualRun,
@@ -15,9 +18,11 @@ use text_pipeline::{FontStack, Script, ShapingDirection, shape_text};
 /// layout units, i.e. multiplied by `scale`), or `None` when no edge
 /// paints.
 ///
-/// Each edge's `w:space` (points) is measured per `w:offsetFrom`: from
-/// the page edge inward (`page`) or from the text margin outward
-/// (`text`). The stroke is centred on the resulting rectangle.
+/// Each edge's `w:space` (points) is measured per `w:offsetFrom` (issue
+/// #644, read off Word's print rendering): `page` is the distance from the
+/// page's edge to the border's OUTER side, `text` the one from the text
+/// margin to its INNER side. The box is the rectangle of the strokes'
+/// centres, so it lies half a border further in, or out.
 pub fn page_border_box(
     borders: &engine::PageBorders,
     size: Size,
@@ -28,9 +33,10 @@ pub fn page_border_box(
         return None;
     }
     let space = |e: &Option<engine::BorderStroke>| {
-        e.as_ref()
-            .and_then(|s| s.space_pt)
-            .map_or(0.0, |v| f32::from(v.min(31)) * scale)
+        e.as_ref().map_or(0.0, |s| {
+            let half = border_thickness(s, BorderUnits::layout(scale)) as f32 / 2.0;
+            f32::from(s.space_pt.unwrap_or(0).min(31)) * scale + half
+        })
     };
     let (x0, y0, x1, y1) = match borders.offset_from {
         engine::PageBorderOffset::Page => (
@@ -68,6 +74,33 @@ pub fn page_border_box(
     })
 }
 
+impl PageBorderBox {
+    /// The pieces of its edges on a page whose top edge is at `page_top`.
+    pub fn pieces(&self, page_top: f32, units: BorderUnits, emit: &mut dyn FnMut(BorderPiece)) {
+        let (x0, y0) = (self.origin.x, page_top + self.origin.y);
+        let (x1, y1) = (x0 + self.size.width, y0 + self.size.height);
+        let e = &self.edges;
+        let across = [e.left.as_ref(), e.right.as_ref()];
+        let down = [e.top.as_ref(), e.bottom.as_ref()];
+        for (stroke, side, line, meets) in [
+            (&e.top, BorderSide::Top, [x0, y0, x1, y0], across),
+            (&e.left, BorderSide::Left, [x0, y0, x0, y1], down),
+            (&e.right, BorderSide::Right, [x1, y0, x1, y1], down),
+            (&e.bottom, BorderSide::Bottom, [x0, y1, x1, y1], across),
+        ] {
+            if let Some(stroke) = stroke {
+                let edge = BorderEdge {
+                    stroke,
+                    side,
+                    line,
+                    meets,
+                };
+                border_pieces(edge, units, emit);
+            }
+        }
+    }
+}
+
 /// Shape `text` in `style`'s Latin face (the default Latin face when the
 /// family does not resolve) into one left-to-right run, a missing
 /// weight / slant synthesized like a text run's. Returns the run and its
@@ -99,11 +132,10 @@ pub fn shape_gutter_run(
             x_offset: g.x_offset,
             y_offset: g.y_offset,
             synthetic: false,
-            inline_image_rel_id: None,
+            inline_picture: None,
             inline_footnote_marker: None,
             inline_note_anchor: None,
             inline_object_height: 0.0,
-            inline_picture: None,
             float: None,
             leader: None,
         })
@@ -124,9 +156,11 @@ pub fn shape_gutter_run(
                 faux_bold: synthesis.faux_bold,
                 faux_italic: synthesis.faux_italic,
                 baseline_shift_px: 0.0,
+                fx: Default::default(),
             },
             metrics_font: None,
             reads_as: None,
+            math: None,
         },
         width,
     ))
@@ -246,23 +280,29 @@ mod tests {
     fn page_offset_measures_inward_from_the_page_edge() {
         let b = page_border_box(&borders(engine::PageBorderOffset::Page), PAGE, MARGINS, 1.0)
             .expect("visible");
-        assert_eq!(b.origin, Point { x: 24.0, y: 24.0 });
+        /* The outer side of the 1.5 pt line is 24 pt in: its centre 24.75. */
+        assert_eq!(b.origin, Point { x: 24.75, y: 24.75 });
         assert_eq!(
             b.size,
             Size {
-                width: 552.0,
-                height: 752.0
+                width: 550.5,
+                height: 750.5
             }
         );
+        let mut rects = Vec::new();
+        b.pieces(0.0, BorderUnits::PDF, &mut |p| rects.push(p.rect()));
+        assert_eq!(rects[0], (24.0, 24.0, 576.0, 25.5), "top");
+        assert_eq!(rects[1], (24.0, 24.0, 25.5, 776.0), "left");
     }
 
     #[test]
     fn text_offset_measures_outward_from_the_margins() {
         let b = page_border_box(&borders(engine::PageBorderOffset::Text), PAGE, MARGINS, 2.0)
             .expect("visible");
-        /* 24 pt × scale 2 outward of the 72-unit margin. */
-        assert_eq!(b.origin, Point { x: 24.0, y: 24.0 });
-        assert_eq!(b.size.width, 552.0);
+        /* The inner side is 24 pt × scale 2 outward of the 72-unit margin,
+        the centre of the 3-unit line 1.5 further. */
+        assert_eq!(b.origin, Point { x: 22.5, y: 22.5 });
+        assert_eq!(b.size.width, 555.0);
     }
 
     #[test]

@@ -576,6 +576,7 @@ mod tests {
                 caps_transform: false,
                 baseline_shift_px: 0.0,
                 cs: None,
+                fx: Default::default(),
             }],
             base_direction: ShapingDirection::Ltr,
             max_width: 400.0,
@@ -593,6 +594,7 @@ mod tests {
             default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
+            breaks: Default::default(),
         });
         para.source_paragraph_id = 0;
         let page = PageBox {

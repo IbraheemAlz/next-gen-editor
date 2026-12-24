@@ -406,6 +406,7 @@ fn place_float(
                 floats: Vec::new(),
             })
         }),
+        drawing: f.drawing.clone(),
     }
 }
 
@@ -463,6 +464,7 @@ mod tests {
             strike: false,
             bg_color: None,
             baseline_shift_px: 0.0,
+            fx: Default::default(),
         }
     }
 
@@ -475,11 +477,10 @@ mod tests {
             x_offset: 0.0,
             y_offset: 0.0,
             synthetic: false,
-            inline_image_rel_id: None,
+            inline_picture: None,
             inline_footnote_marker: None,
             inline_note_anchor: None,
             inline_object_height: 0.0,
-            inline_picture: None,
             float: float.map(Box::new),
             leader: None,
         }
@@ -509,6 +510,7 @@ mod tests {
             spec,
             wrap: crate::boxes::FloatWrap::default(),
             text_box: None,
+            drawing: None,
         };
         let line = LineBox {
             origin: Point { x: 0.0, y: 0.0 },
@@ -527,6 +529,7 @@ mod tests {
                 attrs: attrs(),
                 metrics_font: None,
                 reads_as: None,
+                math: None,
             }],
             alignment: Alignment::Start,
             source_start: 0,
@@ -548,6 +551,7 @@ mod tests {
             page_break_after_line: Vec::new(),
             borders: None,
             shading: None,
+            bars: Vec::new(),
             keep_next: false,
             flow: crate::boxes::ParaFlow::default(),
             review_mark: None,

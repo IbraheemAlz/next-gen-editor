@@ -154,6 +154,9 @@
     outline-offset: 0;
     pointer-events: none;
     z-index: 2;
+    /* Issue #789 — Tab to another picture scrolls it into view with room for
+       its toolbar and handles. */
+    scroll-margin: 48px 16px;
 }
 
 /* Issue #69 — floating-image body layer: the only part of the outline
@@ -264,4 +267,59 @@
 
 .image-handles[data-locked='true'] .image-body-drag {
     cursor: not-allowed;
+}
+
+/* Issue #849 — the document is printed as a PDF (File > Print, Ctrl+P). The
+   browser's own menu can still print THIS PAGE, which would put toolbars and a
+   part of one page on paper: it prints where Print is instead. */
+@media print {
+    body > *:not(.nge-print-frame) {
+        display: none !important;
+    }
+
+    body::before {
+        content: "To print the document, choose File > Print in the editor (or press Ctrl+P).";
+        display: block;
+        margin: 2cm;
+        font: 14pt/1.5 system-ui, sans-serif;
+        color: #000000;
+    }
+}
+
+/* Issue #851 - Insert > Symbol shows its characters in the faces the document
+   is drawn with: the system may have none for a rare one (the Saudi riyal
+   sign). Same files as `public/fonts.json`, in the engine's order for a
+   character Liberation Sans lacks; the browser fetches a face only when the
+   open picker needs it. */
+@font-face {
+    font-family: "NGE Symbols";
+    src: url("/fonts/LiberationSans-Regular.ttf") format("truetype");
+}
+
+@font-face {
+    font-family: "NGE Symbols";
+    src: url("/fonts/Carlito-Regular.ttf") format("truetype");
+    unicode-range: U+20B9, U+2196-2199;
+}
+
+@font-face {
+    font-family: "NGE Symbols";
+    src: url("/fonts/Gelasio-Regular.ttf") format("truetype");
+    unicode-range: U+20BA, U+20BD, U+2205;
+}
+
+@font-face {
+    font-family: "NGE Symbols";
+    src: url("/fonts/Amiri-Regular.ttf") format("truetype");
+    unicode-range: U+0600-06FF, U+25CC, U+FD3E-FD3F, U+FDF2-FDFD;
+}
+
+@font-face {
+    font-family: "NGE Symbols";
+    src: url("/fonts/ScheherazadeNew-Regular.ttf") format("truetype");
+    unicode-range: U+20C1, U+FD40-FD4F, U+FDFE-FDFF;
+}
+
+:root {
+    --nge-font-symbols: "NGE Symbols", ui-sans-serif, system-ui, sans-serif;
 }

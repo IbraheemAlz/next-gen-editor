@@ -315,6 +315,7 @@ fn a_right_to_left_table_mirrors_the_cell_exit() {
         table_path: top(1),
         patch: bridge::TablePropertiesPatch {
             bidi_visual: Some(true),
+            ..Default::default()
         },
     });
     assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");

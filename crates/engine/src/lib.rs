@@ -64,13 +64,14 @@ mod backspace;
 #[cfg(test)]
 mod backspace_tests;
 mod block_remap;
+pub mod chart;
 pub use block_remap::CellMove;
 /// Issue #801 — character styles (`<w:rStyle>`): the table, the built-in
 /// ones, the toggle rule, linked halves.
 pub mod char_styles;
 #[cfg(test)]
 mod char_styles_tests;
-pub use char_styles::CharacterStyle;
+pub use char_styles::{CharacterStyle, CharacterStyles};
 /// Issue #459 - the 22-inch bound on drawing extents and offsets.
 mod emu_bounds;
 pub use emu_bounds::{
@@ -80,7 +81,7 @@ pub use emu_bounds::{
 /// Issue #191 - a picture's crop rectangle, rotation and flips.
 mod image_framing;
 pub use image_framing::{
-    CROP_FULL, CropWindow, FULL_TURN, ImageCrop, ImageFraming, MAX_CROP, MIN_CROP,
+    CROP_FULL, CropWindow, FULL_TURN, ImageCrop, ImageFraming, MAX_CROP, MIN_CROP, WASHOUT_STRENGTH,
 };
 /// Issue #191 - the HTML of a cropped / turned picture (clipboard, export).
 mod image_framing_html;
@@ -137,6 +138,10 @@ mod direct_borders;
 #[cfg(test)]
 mod direct_borders_tests;
 pub mod fields;
+/// Issue #845 — THE text matcher and the search over a document.
+pub mod find;
+#[cfg(test)]
+mod find_tests;
 pub use change_case::{CaseChange, LetterCase};
 /// Issue #847 — the Format Painter's copy and paste of formatting.
 mod format_painter;
@@ -153,6 +158,10 @@ pub use format_steps::{AlignTo, FONT_SIZE_LIST, FontSizeStep};
 /// its style's.
 #[cfg(test)]
 mod list_binding_tests;
+/// Issue #845 — the matches of a search swapped for other text.
+pub mod replace;
+#[cfg(test)]
+mod replace_tests;
 mod revision_refs;
 /// Issue #623 — paragraph spacing cascades per gap, explicit zeros included.
 #[cfg(test)]
@@ -168,6 +177,10 @@ pub use stories::{StoryRef, StoryRoot, forked_story};
 pub mod builtin_styles;
 #[cfg(test)]
 mod builtin_styles_tests;
+/// Issue #864 — Word's built-in table styles, materialized on first use.
+pub mod builtin_table_styles;
+#[cfg(test)]
+mod builtin_table_styles_tests;
 /// Issue #847 — Clear All Formatting, Ctrl+Space and Ctrl+Q.
 mod clear_format;
 #[cfg(test)]
@@ -194,6 +207,7 @@ mod list_edit;
 /// Issue #689 — which list a list toggle continues or starts.
 #[cfg(test)]
 mod list_toggle_tests;
+mod text_count;
 pub use list_edit::INDENT_STOP_TWIPS;
 #[cfg(test)]
 mod list_edit_tests;
@@ -202,8 +216,10 @@ mod list_edit_tests;
 #[cfg(test)]
 mod minted_paragraph_tests;
 mod nesting;
+mod page_setup;
 #[cfg(test)]
 mod page_setup_tests;
+pub use page_setup::{NoTextArea, PageMargins, PageSetupChange};
 #[cfg(test)]
 mod para_border_cascade_tests;
 mod para_change;
@@ -232,6 +248,11 @@ mod revisions;
 /// Issue #715 — a section re-addressed across one Undo / Redo.
 mod section_history;
 pub use section_history::section_after_history_step;
+/// Issue #787 — a text box re-addressed across one Undo / Redo.
+mod text_box_history;
+#[cfg(test)]
+mod text_box_history_tests;
+pub use text_box_history::text_box_after_history_step;
 #[cfg(test)]
 mod row_snap_tests;
 #[cfg(test)]
@@ -246,18 +267,42 @@ pub use style_gallery::{GalleryEntry, StyleGallery, style_display_name};
 mod style_reset;
 #[cfg(test)]
 mod style_reset_tests;
-/// Issue #356 — table styles and their conditional formatting.
+/* Issue #846 - links: finding, making, changing, removing; their look. */
+mod link_style;
+#[cfg(test)]
+mod link_tests;
+mod links;
+pub use link_style::LINK_COLOR;
+pub use links::{LinkEdit, LinkScope, ParagraphLink, openable_url};
+/* Issues #846 / #850 - headings in document order, and bookmarks. */
+mod outline;
+#[cfg(test)]
+mod outline_tests;
+pub use outline::{BookmarkPlace, OutlineHeading, is_hidden_bookmark};
 mod table_insert;
 pub use table_insert::TableSeed;
 #[cfg(test)]
 mod table_insert_tests;
+/// Issue #864 — Table Properties: place, widths, rows, columns, cells.
+mod table_props;
+pub use table_props::{
+    AutoFit, CellPropsEdit, ColumnPropsEdit, RowPropsEdit, SharedTableProps, TablePropsEdit,
+};
+#[cfg(test)]
+mod table_props_tests;
+/// Issue #864 — rows sorted by the text, numbers or dates of columns.
+mod table_sort;
+pub use table_sort::{SortKey, SortKind, SortRefusal};
+#[cfg(test)]
+mod table_sort_tests;
+/// Issue #356 — table styles and their conditional formatting.
 mod table_style;
 #[cfg(test)]
 mod table_style_tests;
 pub use table_style::{
     CellFormat, FoldedTableStyle, RegionSet, TableCellLayer, TableFormat, TableLook, TableRegion,
-    TableStyle, TableStylePart, applied_table_style, fold_table_style, resolve_cell_layer,
-    resolve_table_format, resolve_table_layers,
+    TableStyle, TableStylePart, applied_table_style, fold_table_style, resolve_cell_borders,
+    resolve_cell_layer, resolve_table_format, resolve_table_layers,
 };
 mod text_remap;
 mod tracked;
@@ -295,13 +340,31 @@ pub mod base64;
 /// Issue #487 — the `ST_Border` line styles, classified once.
 pub mod border_line;
 pub use border_line::{BorderGap, BorderLine};
+/// Issue #855 — character spacing, scale and position.
+mod char_advanced;
+pub use char_advanced::{CharAdvanced, MAX_CHAR_OFFSET_PT, MAX_CHAR_SCALE_PCT};
+/// Issue #857 — which text is hidden, and the text a reader sees.
+mod hidden_text;
+pub use hidden_text::{HiddenText, SeamSide, VisibleText, visible_pieces};
 /// Issue #782 — the language of DATE / TIME names (tables + resolution).
 pub mod date_language;
+/// Issue #856 — shapes, groups, lines and SmartArt as they are painted.
+pub mod drawing;
+/* Issue #881 — which character a document writes in front of its decimals. */
+pub mod decimal_sign;
 pub use date_language::{ArabicMonths, DateLanguage};
+pub mod horizontal_line;
 pub mod html;
 /// Issue #617 — a table's own formatting across the HTML clipboard.
 mod html_char_style;
+/// Issue #858 — a formula across the HTML clipboard.
+pub mod html_math;
 mod html_table;
+/// Issue #858 — Office Math formulas: the bounded, flat tree an
+/// [`InlineKind::Math`] object holds, and its one-line text form.
+pub mod math;
+pub mod math_letters;
+mod math_linear;
 /// Issue #579 — picture blobs across the clipboard boundary (key minting,
 /// the size bound, the content fingerprint, the `data:` URI gate).
 pub mod media;
@@ -322,6 +385,8 @@ pub mod text_input;
 pub mod theme;
 
 pub mod toc;
+/// Issue #860 — the text watermark of the headers.
+pub mod watermark;
 /// Epic #555 rows 20 / 22, issue #598 — the ONE word model (double-click,
 /// drag by words, Ctrl+arrows, Ctrl+Backspace / Delete).
 pub mod words;
@@ -614,6 +679,11 @@ pub struct DocumentTree {
     /// theme-less snapshot encodes byte-identically to a pre-#355 one.
     #[serde(with = "theme::arc_option", skip_serializing_if = "Option::is_none")]
     pub theme: Option<std::sync::Arc<DocumentTheme>>,
+    /// Issue #859 — the document's charts by part name, parsed once from
+    /// the source package (see [`chart`]). Derived: never serialized, a
+    /// restored snapshot rebuilds it from the package it re-attaches.
+    #[serde(skip)]
+    pub charts: Option<std::sync::Arc<chart::ChartTable>>,
     /// Issue #487 — the run formatting of the document's `LineNumber`
     /// CHARACTER style (`<w:style w:type="character">` named
     /// `line number`, id `LineNumber` in Word's own files), its `basedOn`
@@ -805,6 +875,17 @@ fn is_zero_pt(v: &f32) -> bool {
     v.to_bits() == 0.0_f32.to_bits()
 }
 
+/// Issue #872 — the page edges whose margin is EXACT: `<w:pgMar w:top>` /
+/// `w:bottom` below zero, what Word's Page Setup writes for "Exactly". The
+/// margin is the magnitude, and the body keeps that distance from the edge
+/// of the page whatever the header or the footer needs: a taller band prints
+/// over the text instead of moving it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ExactMargins {
+    pub top: bool,
+    pub bottom: bool,
+}
+
 /// Issue #610 — the margin a section's binding gutter widens, on an ODD
 /// page. Under `<w:mirrorMargins/>` an even page swaps its left and right
 /// margins (`layout::Margins::for_page`) and the gutter with them: a left
@@ -872,6 +953,23 @@ impl PageGeometry {
             gutter: 0.0,
             rtl_gutter: false,
         }
+    }
+
+    /// Issue #872 — the exact margins among these.
+    pub fn exact_margins(&self) -> ExactMargins {
+        ExactMargins {
+            top: self.margin_top < 0.0,
+            bottom: self.margin_bottom < 0.0,
+        }
+    }
+
+    /// Issue #872 — this geometry with an exact margin as the distance it
+    /// is ([`Self::exact_margins`] says which are): what page setup shows
+    /// and the page lays out with. The sign stays in the document.
+    pub fn with_margin_distances(mut self) -> Self {
+        self.margin_top = self.margin_top.abs();
+        self.margin_bottom = self.margin_bottom.abs();
+        self
     }
 
     /// Width between the left and right margins. Of a section's text area
@@ -1165,9 +1263,18 @@ impl Section {
     /// [`Self::geometry`] is what the document says and what page setup
     /// shows. An even page of a mirrored document swaps the left and right
     /// margins of this (`layout::Margins::for_page`), so the gutter follows
-    /// the binding edge without a second rule.
+    /// the binding edge without a second rule. An exact top / bottom margin
+    /// is its distance here; [`Self::exact_margins`] is the other half of it.
     pub fn page_geometry(&self) -> PageGeometry {
-        self.geometry.with_gutter_on(self.gutter_side())
+        self.geometry
+            .with_margin_distances()
+            .with_gutter_on(self.gutter_side())
+    }
+
+    /// Issue #872 — the edges at which the body does not make room for a
+    /// header or footer taller than the margin.
+    pub fn exact_margins(&self) -> ExactMargins {
+        self.geometry.exact_margins()
     }
 
     /// Issue #460 — this section's columns resolved against its own text
@@ -1407,10 +1514,17 @@ pub struct DocumentSettings {
     /// Issue #354 — `<w:mirrorMargins/>` (§17.15.1.57): every section's
     /// left / right margins are its INSIDE / OUTSIDE margins, so an
     /// even-numbered page lays out with them swapped
-    /// (`layout::page_margins`). Read-only ingest (no command sets it
-    /// yet); absent from snapshots while off.
+    /// (`layout::page_margins`). Page Setup sets it (issue #610,
+    /// [`DocumentTree::try_with_mirror_margins`]); absent from snapshots
+    /// while off.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub mirror_margins: bool,
+    /// Issue #603 — `<w:compat><w:doNotExpandShiftReturn/>` (§17.15.3.4): a
+    /// justified line that Shift+Enter ends keeps its natural width. Off,
+    /// Word stretches it like a line that wrapped. Read-only ingest; absent
+    /// from snapshots while off.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub do_not_expand_shift_return: bool,
     /// Issue #826 — `<w:compat><w:doNotUseHTMLParagraphAutoSpacing/>`
     /// (§17.15.3.21; Word's "Don't use HTML paragraph auto spacing"): the
     /// space after a paragraph and the space before the next one ADD UP
@@ -1427,14 +1541,52 @@ pub struct DocumentSettings {
     /// part passes through); absent from snapshots while unset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_tab_stop: Option<u32>,
+    /// Issue #881 — `<w:decimalSymbol w:val>` (§17.15.1.23): the character
+    /// in front of the document's decimals, which a decimal tab stop aligns.
+    /// `None` = the element is absent (or names no single mark). Read it
+    /// through [`Self::decimal_sign`], never raw. Read-only ingest (the part
+    /// passes through); absent from snapshots while unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decimal_symbol: Option<char>,
     /// Issue #610 — `<w:gutterAtTop/>` (§17.15.1.49): the sections' gutter
-    /// is at the top of the page. Read-only ingest like
-    /// [`Self::mirror_margins`]; [`Self::gutter_on_top`] is the rule.
+    /// is at the top of the page. Read-only ingest;
+    /// [`Self::gutter_on_top`] is the rule.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub gutter_at_top: bool,
+    /// Issue #860 — `<w:displayBackgroundShape/>` (§17.15.1.25): the page
+    /// colour is shown. Absent from snapshots while off.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub display_background: bool,
+    /// Issue #860 — the page colour, `<w:background w:color>` of
+    /// `document.xml` (§17.2.1; it stands before `<w:body>`, and like the
+    /// settings it belongs to no paragraph). `None` for an absent or
+    /// `auto` colour. What the pages show is
+    /// [`Self::shown_page_color`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_color: Option<[u8; 3]>,
+    /// Issue #879 — `<w:compatSetting w:name="compatibilityMode">`
+    /// ([MS-DOCX] 2.4.1): the Word version whose layout the document asks
+    /// for (15 = Word 2013 and later). `None` = the element is absent. Read
+    /// it through [`Self::compatibility_mode`]. Read-only ingest; absent
+    /// from snapshots while unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compatibility_mode: Option<u32>,
 }
 
 impl DocumentSettings {
+    /// Issue #879 — the compatibility mode Word opens the document in; 12
+    /// (Word 2007) when it names none.
+    pub fn compatibility_mode(&self) -> u32 {
+        self.compatibility_mode.unwrap_or(12)
+    }
+
+    /// Issue #879 — a `<w:pageBreakBefore/>` paragraph keeps its
+    /// space-before on top of the page it opens, as Word laid it out before
+    /// its 2013 mode (measured in the modes 15, 14 and 12).
+    pub fn page_break_before_keeps_space(&self) -> bool {
+        self.compatibility_mode() < 15
+    }
+
     /// Issue #610 — the document's gutters widen the TOP margin. A mirrored
     /// document is bound on its inside edge, so `<w:gutterAtTop/>` says
     /// nothing there (Word greys "Gutter position" out under "Mirror
@@ -1445,6 +1597,13 @@ impl DocumentSettings {
 
     /// Issue #326 — Word's default hyphenation zone: 360 twips (¼ inch).
     pub const DEFAULT_HYPHENATION_ZONE: u32 = 360;
+
+    /// Issue #860 — the colour every page is painted in, `None` for white
+    /// paper: Word shows the background only with
+    /// `<w:displayBackgroundShape/>`.
+    pub fn shown_page_color(&self) -> Option<[u8; 3]> {
+        self.page_color.filter(|_| self.display_background)
+    }
 
     /// Issue #326 — the effective hyphenation zone, in twips.
     pub fn hyphenation_zone_twips(&self) -> u32 {
@@ -1485,9 +1644,14 @@ impl Default for DocumentSettings {
             protection: None,
             track_revisions: false,
             mirror_margins: false,
+            do_not_expand_shift_return: false,
             no_html_auto_spacing: false,
             default_tab_stop: None,
+            decimal_symbol: None,
             gutter_at_top: false,
+            display_background: false,
+            page_color: None,
+            compatibility_mode: None,
         }
     }
 }
@@ -2057,7 +2221,16 @@ pub struct SourceAttr {
 pub struct SourcePPr {
     #[serde(with = "serde_bytes")]
     pub xml: Vec<u8>,
+    /// What `xml` gives under the styles the paragraph has NOW: the reader's
+    /// `props`, cascaded again whenever the paragraph's own are
+    /// ([`StyleCascade::recompute`], issue #841), so the two differ only by
+    /// what the PARAGRAPH changed, never by an edit of its style.
     pub props: ParaProperties,
+    /// Issue #841 — what `xml` says itself (`Paragraph::direct_overrides` as
+    /// read). `None` in a snapshot from before it was recorded: `props` then
+    /// stays as read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direct: Option<Box<ParaProperties>>,
     pub style_id: Option<String>,
     pub list_item: Option<NumPr>,
     /// Issues #262 / #303 — the paragraph-mark revisions `xml` spells
@@ -2746,6 +2919,16 @@ pub struct SpanStyle {
     /// is preserved so a run-style override can defeat an inherited
     /// super/subscript from the style cascade.
     pub vert_align: Option<VertAlign>,
+    /// Issue #857 — `<w:vanish/>`: hidden text. Folds like [`Self::bold`]
+    /// (a style can hide text, an explicit OFF shows it again); what it
+    /// hides, and from whom, is [`hidden_text`]'s business. Absent from
+    /// snapshots while unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vanish: Option<bool>,
+    /// Issue #855 — character spacing, scale and position. Absent from
+    /// snapshots while unset.
+    #[serde(skip_serializing_if = "CharAdvanced::is_unset")]
+    pub advanced: CharAdvanced,
     /// Audit gap A.M2 — verbatim font family name from `<w:rFonts w:ascii>`
     /// when the engine cannot resolve it to a loaded face. Round-tripped
     /// back into the writer so a save preserves the author's
@@ -3007,6 +3190,8 @@ impl SpanStyle {
             caps: patch.caps.or(self.caps),
             small_caps: patch.small_caps.or(self.small_caps),
             vert_align: patch.vert_align.or(self.vert_align),
+            vanish: patch.vanish.or(self.vanish),
+            advanced: self.advanced.merged_with(patch.advanced),
             raw_font_family,
             font_theme,
             /* Issue #84 — same "set field wins" rule as every slot above:
@@ -3130,6 +3315,20 @@ pub enum InlineKind {
         relative_to: run_content::PTabRelativeTo,
         leader: run_content::PTabLeader,
     },
+    /// Issue #858 — an Office Math formula (`<m:oMath>` /
+    /// `<m:oMathPara>`): what layout typesets and a screen reader reads.
+    /// The object's `source_xml` is the formula as the file spells it, and
+    /// the only thing a save writes (see [`math`]). Shared, so a paragraph
+    /// clone never copies the tree.
+    Math {
+        #[serde(with = "math::shared")]
+        formula: std::sync::Arc<math::MathFormula>,
+    },
+    /// Issue #860 — a text watermark; it stands in a header and floats
+    /// ([`InlineObject::anchor`]), behind the text of every page.
+    Watermark(Box<watermark::Watermark>),
+    /// Issue #860 — Word's horizontal line, as wide as its text line.
+    HorizontalLine(horizontal_line::HorizontalLine),
 }
 
 impl InlineKind {
@@ -3146,6 +3345,36 @@ impl InlineKind {
     }
 }
 
+impl InlineObject {
+    /// Every story the object holds: a text box's own, and the texts of the
+    /// shapes a drawing paints (#856). A walk over text goes through here,
+    /// never over the kind alone.
+    pub fn stories(&self) -> impl Iterator<Item = &TextBoxStory> {
+        let own = match &self.kind {
+            InlineKind::TextBox { story, .. } => Some(story.as_ref()),
+            _ => None,
+        };
+        let drawn = self.drawing.as_deref().into_iter();
+        own.into_iter().chain(drawn.flat_map(|d| d.stories()))
+    }
+
+    /// [`Self::stories`], to change. A shared drawing is cloned first — only
+    /// when one of its shapes carries text.
+    pub fn stories_mut(&mut self) -> impl Iterator<Item = &mut TextBoxStory> {
+        let own = match &mut self.kind {
+            InlineKind::TextBox { story, .. } => Some(story.as_mut()),
+            _ => None,
+        };
+        let drawn = self
+            .drawing
+            .as_mut()
+            .filter(|d| d.stories().next().is_some())
+            .map(std::sync::Arc::make_mut);
+        own.into_iter()
+            .chain(drawn.into_iter().flat_map(|d| d.stories_mut()))
+    }
+}
+
 /// Issue #188 — visit every picture ([`InlineKind::Image`]) in `blocks`,
 /// recursing into table cells (any depth) and text-box stories. The
 /// callback gets the whole kind so it can read or rewrite `rel_id` /
@@ -3155,10 +3384,11 @@ pub fn for_each_image_mut(blocks: &mut [Block], f: &mut dyn FnMut(&mut InlineKin
         match b {
             Block::Paragraph(p) => {
                 for io in &mut p.inline_objects {
-                    match &mut io.kind {
-                        k @ InlineKind::Image { .. } => f(k),
-                        InlineKind::TextBox { story, .. } => for_each_image_mut(&mut story.body, f),
-                        _ => {}
+                    if let k @ InlineKind::Image { .. } = &mut io.kind {
+                        f(k);
+                    }
+                    for story in io.stories_mut() {
+                        for_each_image_mut(&mut story.body, f);
                     }
                 }
             }
@@ -3325,6 +3555,17 @@ pub struct InlineObject {
     /// these bytes. `None` for engine-authored objects.
     #[serde(default, with = "serde_bytes")]
     pub source_xml: Option<Vec<u8>>,
+    /// Issue #856 — what the object LOOKS like when it is no picture: the
+    /// shapes read from [`Self::source_xml`] (`drawing`'s module docs).
+    /// `None` for a picture, a note mark, a plain rectangular text box
+    /// (its story's fill and outline say it all) and an object from before
+    /// the shapes were read. Shared: a paragraph clones on every edit.
+    #[serde(
+        default,
+        with = "drawing::arc_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub drawing: Option<std::sync::Arc<drawing::Drawing>>,
 }
 
 impl InlineObject {
@@ -5214,15 +5455,15 @@ impl Paragraph {
             .map_or_else(SpanStyle::default, |i| self.spans[i].style.for_typing())
     }
 
-    /// Issue #293 — the mark a NEW paragraph mark inserted at byte `at`
-    /// gets: the insertion formatting there ([`Self::typing_style_at`],
-    /// modeled fields only — a run's grab bag never moves onto a mark).
-    /// Equal formatting keeps the current mark as is (`None` stays `None`
-    /// for unformatted text), so an unformatted split adds no `<w:rPr>`.
-    fn insertion_mark(&self, at: u32) -> Option<Box<SpanStyle>> {
+    /// Issue #293 — the mark a NEW paragraph mark gets where typing
+    /// produces `typed`: that formatting, modeled fields only — a run's
+    /// grab bag never moves onto a mark. Equal formatting keeps the current
+    /// mark as is (`None` stays `None` for unformatted text), so an
+    /// unformatted split adds no `<w:rPr>`.
+    fn insertion_mark(&self, typed: SpanStyle) -> Option<Box<SpanStyle>> {
         self.mark_from(SpanStyle {
             grab_bag: None,
-            ..self.typing_style_at(at)
+            ..typed
         })
     }
 
@@ -5231,11 +5472,11 @@ impl Paragraph {
     /// subscript. Word for the web carries bold, italic, size, colour… of
     /// the last character into the new paragraph, but resets `vertAlign`
     /// (`small mc` + superscript `2z`, Enter, `q` → `q` is plain).
-    fn enter_mark(&self, at: u32) -> Option<Box<SpanStyle>> {
+    fn enter_mark(&self, typed: SpanStyle) -> Option<Box<SpanStyle>> {
         self.mark_from(SpanStyle {
             grab_bag: None,
             vert_align: None,
-            ..self.typing_style_at(at)
+            ..typed
         })
     }
 
@@ -5278,6 +5519,127 @@ impl Paragraph {
                 .iter()
                 .position(|s| s.start < off && off <= s.end)
         }
+    }
+
+    /// Issue #845 — insert `text` at byte `off` of this paragraph as typing
+    /// does ([`DocumentTree::insert_text`], which this is the paragraph half
+    /// of): the text continues the formatting before it, and every overlay
+    /// moves by its own rule. The caller marks the paragraph dirty.
+    pub(crate) fn insert_inheriting(
+        &mut self,
+        off: u32,
+        text: &str,
+        styles: &char_styles::CharacterStyles,
+    ) -> TextEdit {
+        /* Issue #276 — pick the span to continue on the PRE-edit
+        paragraph, at the offset `splice_text` snaps to. */
+        let grow = self.inheriting_span(self.snap_offset(off.min(self.text.len() as u32)));
+        /* Issue #293 — an empty paragraph has no character to continue:
+        the typed text takes the paragraph mark's run properties. */
+        let from_mark = self
+            .text
+            .is_empty()
+            .then(|| self.typing_style_at(0))
+            .filter(|s| *s != SpanStyle::default());
+        /* Issue #846 — text typed at either end of a link is not part of
+        it (`map_range`), so it does not look like it either. */
+        let beside_link = self
+            .link_left_behind(off)
+            .map(|_| self.typing_style_beside_links(off, styles));
+        /* Issues #199 / #106 / #252 — ONE splice drives the source
+        markup here and the comment anchors below. */
+        let e = self.splice_text(off, 0, text);
+        /* Issue #276 — the inserted text continues the formatting of
+        the character BEFORE the insertion point (at the paragraph
+        start: the character after it), as in Word: the span holding
+        that character grows over the insertion, every span at/after
+        the point slides right. This is exactly the source run
+        `SourceMarkup::note_insert` extends, so a save continues the
+        source `<w:r>` (rsids included, #199) instead of minting a
+        fresh unformatted one. Sticky (pending) formatting is layered
+        on top by the interactive caller. */
+        let off = e.at;
+        let len = text.len() as u32;
+        let donor = grow.map(|i| self.spans[i].style.clone());
+        /* Issues #477 / #481 — a span that STRADDLES the insertion
+        point without continuing over it (the character before is an
+        inline-object anchor, which never passes its formatting on —
+        see `inheriting_span`) splits around the unstyled new text.
+        Leaving it alone kept its old `end`: the span then ended
+        inside the inserted text (possibly mid-character, which
+        panicked the layout's span slicing) and the text after the
+        insertion lost its formatting. */
+        let mut tail = None;
+        for (i, s) in self.spans.iter_mut().enumerate() {
+            if Some(i) == grow {
+                s.end += len;
+            } else if s.start >= off {
+                s.start += len;
+                s.end += len;
+            } else if s.end > off {
+                tail = Some((
+                    i + 1,
+                    StyleRun {
+                        start: off + len,
+                        end: s.end + len,
+                        style: s.style.clone(),
+                    },
+                ));
+                s.end = off;
+            }
+        }
+        if let Some((at, run)) = tail {
+            self.spans.insert(at, run);
+        }
+        /* ... minus revision records: a donor run's tracked
+        formatting change (`<w:rPrChange>`, grab bag) describes an
+        edit of THAT text, not of the new text — and re-emitting it
+        would duplicate its `w:id`. */
+        if let Some(donor) = donor {
+            let typed = donor.for_typing();
+            if typed != donor {
+                *self = self.set_style(off, off + len, typed);
+            }
+        }
+        if let Some(style) = from_mark.or(beside_link) {
+            *self = self.set_style(off, off + len, style);
+        }
+        /* Issue #43 — FIELD anchors shift too (they render live now;
+        a stale range would repaint the wrong bytes). Typing at a
+        field's start boundary stays outside (shift); strictly inside
+        grows the field (the cached result was hand-edited — the next
+        resolution overwrites it wholesale). */
+        for f in &mut self.fields {
+            if f.start >= off {
+                f.start += len;
+                f.end += len;
+            } else if f.end > off {
+                f.end += len;
+            }
+        }
+        /* Issue #242 — hyperlinks follow their text the same way
+        (typing at either boundary stays outside the link); a stale
+        range re-anchored every link of an edited paragraph onto the
+        wrong bytes on save. Issues #247 / #283 — so do the
+        tracked-change overlays (a move, an ins / del read from the
+        file, a formatting change): typing at a revision's start
+        stays outside it (shift), strictly inside grows it, at its
+        end stays outside — the ONE range rule
+        (`Paragraph::shift_revisions`, through the same `TextEdit`
+        the source markup and the comment anchors see).
+        `tracked_insert_text` builds on this shift (a Delete it lands
+        in grows and is split back around the new insertion there). */
+        self.remap_range_overlays(e);
+        /* Issue #69 / #80 — inline-object anchors (images, note
+        references) slide right with their sentinel byte. Typing
+        exactly AT the anchor inserts before it (the sentinel keeps its
+        object; the typed text lands to its left), so `>=`. */
+        for io in &mut self.inline_objects {
+            if io.at >= off {
+                io.at += len;
+            }
+        }
+        e
     }
 
     /// Issue #276 — return a copy whose bytes `[start, end)` carry
@@ -5427,10 +5789,11 @@ impl Paragraph {
 
     /// Issue #730 — [`Self::displayed_slice`] with every `<w:sym>` anchor
     /// in the range read as its Unicode character too (a clipboard's plain
-    /// text). Issue #579 — a picture's U+FFFC sentinel is left out unless
-    /// `keep_pictures` (the other objects' sentinels stay as stored). ONE
-    /// pass: both edits move bytes, so they cannot be applied one after
-    /// the other over stored offsets.
+    /// text), and (issue #858) every formula as its linear text. Issue #579
+    /// — a picture's U+FFFC sentinel is left out unless `keep_pictures`
+    /// (the other objects' sentinels stay as stored). ONE pass: the edits
+    /// move bytes, so they cannot be applied one after the other over
+    /// stored offsets.
     pub fn displayed_slice_with_symbols(
         &self,
         lo: usize,
@@ -5438,16 +5801,23 @@ impl Paragraph {
         keep_pictures: bool,
     ) -> std::borrow::Cow<'_, str> {
         const SENTINEL: char = '\u{FFFC}';
-        let mut edits: Vec<(usize, Option<char>)> = self
+        let mut edits: Vec<(usize, String)> = self
             .inline_objects
             .iter()
             .filter_map(|o| {
                 let at = snap_offset(&self.text, o.at) as usize;
                 match &o.kind {
                     InlineKind::Symbol { font, char } => {
-                        Some((at, Some(run_content::symbol_char(font, char))))
+                        Some((at, run_content::symbol_char(font, char).to_string()))
                     }
-                    InlineKind::Image { .. } if !keep_pictures => Some((at, None)),
+                    InlineKind::Math { formula } => Some((at, formula.linear_text())),
+                    InlineKind::Image { .. }
+                    | InlineKind::HorizontalLine(_)
+                    | InlineKind::Watermark(_)
+                        if !keep_pictures =>
+                    {
+                        Some((at, String::new()))
+                    }
                     _ => None,
                 }
             })
@@ -5470,7 +5840,7 @@ impl Paragraph {
                 continue;
             }
             out.push_str(&self.displayed_slice(cursor, at));
-            out.extend(replacement);
+            out.push_str(&replacement);
             cursor = at + SENTINEL.len_utf8();
         }
         if cursor < hi {
@@ -5592,6 +5962,7 @@ impl Paragraph {
                         kind: o.kind.clone(),
                         anchor: o.anchor.clone(),
                         source_xml: o.source_xml.clone(),
+                        drawing: o.drawing.clone(),
                     })
                 } else {
                     None
@@ -5644,6 +6015,13 @@ impl Paragraph {
 
     /// Split into `[0, at)` and `[at, len)`. Spans straddling `at` are split.
     pub fn split_at(&self, at: u32) -> (Paragraph, Paragraph) {
+        self.split_typing(at, self.typing_style_at(at))
+    }
+
+    /// [`Self::split_at`] where typing at `at` produces `typed`: the
+    /// formatting an empty half's mark takes. Enter passes the document's
+    /// answer ([`Self::typing_style_beside_links`]), which knows links.
+    pub(crate) fn split_typing(&self, at: u32, typed: SpanStyle) -> (Paragraph, Paragraph) {
         let at = self.snap_offset(at);
         let (markup_left, markup_right) =
             SourceMarkup::split_at(&self.source_markup, self.text.len() as u32, at);
@@ -5720,6 +6098,7 @@ impl Paragraph {
                     kind: o.kind.clone(),
                     anchor: o.anchor.clone(),
                     source_xml: o.source_xml.clone(),
+                    drawing: o.drawing.clone(),
                 });
             }
         }
@@ -5733,12 +6112,12 @@ impl Paragraph {
         let len = self.text.len() as u32;
         let (left_mark, right_mark) = (
             if at == 0 && len > 0 {
-                self.insertion_mark(at)
+                self.insertion_mark(typed.clone())
             } else {
                 self.mark_style.clone()
             },
             if at == len {
-                self.enter_mark(at)
+                self.enter_mark(typed)
             } else {
                 self.mark_style.clone()
             },
@@ -5892,6 +6271,7 @@ impl Paragraph {
                 kind: o.kind.clone(),
                 anchor: o.anchor.clone(),
                 source_xml: o.source_xml.clone(),
+                drawing: o.drawing.clone(),
             });
         }
         /* Issue #292 — the tail's range overlays through the edit the merge
@@ -6073,6 +6453,7 @@ impl Paragraph {
                 kind: o.kind.clone(),
                 anchor: o.anchor.clone(),
                 source_xml: o.source_xml.clone(),
+                drawing: o.drawing.clone(),
             })
             .collect();
         out
@@ -6096,13 +6477,18 @@ impl Paragraph {
 
     /// Issue #776 — the byte offset ONE Backspace at `o` deletes back to:
     /// the start of the combining mark right before `o` (a haraka, a Hebrew
-    /// point, a combining accent goes alone, its letter stays), else the
-    /// start of the grapheme cluster, like [`Self::prev_offset`]. The rule
-    /// and what stays whole (emoji, objects, …): the `backspace` module.
+    /// point, a combining accent goes alone, its letter stays; issue #811 —
+    /// so does a ZWNJ / ZWJ), else the start of the grapheme cluster, like
+    /// [`Self::prev_offset`]. The rule and what stays whole (emoji,
+    /// objects, …): the `backspace` module.
     pub fn backspace_offset(&self, o: u32) -> u32 {
         let o = self.snap_offset(o);
         let start = self.prev_offset(o);
-        start + backspace::backspace_start(&self.text[start as usize..o as usize]) as u32
+        let (cluster, rest) = (
+            &self.text[start as usize..o as usize],
+            &self.text[o as usize..],
+        );
+        start + backspace::backspace_start(cluster, rest.chars().next()) as u32
     }
 
     /// Byte offset of the UAX-#29 extended grapheme cluster boundary
@@ -7156,9 +7542,11 @@ impl Table {
     /// whose run started above). There the new row continues the merge
     /// with a continuation cell of the same `gridSpan` (the properties of
     /// the continuation below it, holding `placeholder`): Word extends a
-    /// merged cell a row is inserted into, it never cuts it in two.
-    pub fn inserted_row_cells(
+    /// merged cell a row is inserted into, it never cuts it in two. `doc`
+    /// is the document the table is in (its link styles, #846).
+    fn inserted_row_cells(
         &self,
+        doc: &DocumentTree,
         at: usize,
         fresh: &TableCell,
         placeholder: &Paragraph,
@@ -7191,6 +7579,7 @@ impl Table {
                 }
                 None => {
                     cells.push(cell_formatted_like(
+                        doc,
                         fresh,
                         donor_row.and_then(|row| cell_covering(row, g)),
                     ));
@@ -7427,7 +7816,11 @@ fn cell_covering(row: &TableRow, grid_col: usize) -> Option<&TableCell> {
 /// takes the formatting at the end of the donor's text and its direction
 /// ([`TableSeed::like_cell_end`]), so a Tab-added row of a 28 pt table
 /// types at 28 pt. Without a donor: `fresh`.
-fn cell_formatted_like(fresh: &TableCell, donor: Option<&TableCell>) -> TableCell {
+fn cell_formatted_like(
+    doc: &DocumentTree,
+    fresh: &TableCell,
+    donor: Option<&TableCell>,
+) -> TableCell {
     let mut cell = fresh.clone();
     if let Some(donor) = donor {
         let CellProperties {
@@ -7448,7 +7841,7 @@ fn cell_formatted_like(fresh: &TableCell, donor: Option<&TableCell>) -> TableCel
         cell.props.v_align = *v_align;
         cell.props.cell_margins = *cell_margins;
         if let Some(Block::Paragraph(p)) = cell.blocks.first_mut() {
-            TableSeed::like_cell_end(donor).format(p);
+            TableSeed::like_cell_end(doc, donor).format(p);
         }
     }
     cell
@@ -7685,6 +8078,7 @@ impl DocumentTree {
             document_envelope: Default::default(),
             source_package: None,
             theme: None,
+            charts: None,
         }
     }
 
@@ -7744,6 +8138,7 @@ impl DocumentTree {
             document_envelope: Default::default(),
             source_package: None,
             theme: None,
+            charts: None,
         }
     }
 
@@ -7805,6 +8200,7 @@ impl DocumentTree {
             document_envelope: Default::default(),
             source_package: None,
             theme: None,
+            charts: None,
         }
     }
 
@@ -7846,6 +8242,7 @@ impl DocumentTree {
             document_envelope: Default::default(),
             source_package: None,
             theme: None,
+            charts: None,
         }
     }
 
@@ -7887,6 +8284,7 @@ impl DocumentTree {
             document_envelope: Default::default(),
             source_package: None,
             theme: None,
+            charts: None,
         }
     }
 
@@ -7981,6 +8379,7 @@ impl DocumentTree {
             document_envelope: Default::default(),
             source_package: None,
             theme: None,
+            charts: None,
         }
     }
 
@@ -8095,70 +8494,93 @@ impl DocumentTree {
     /// never paints (`first` without `titlePg`, `even` without
     /// `evenAndOddHeaders`) and a part no section references contribute
     /// nothing here; the writer's keep-list is
-    /// [`Self::all_note_reference_anchors`].
+    /// [`Self::all_note_reference_anchors`]. Issue #857 — neither does a
+    /// hidden reference: its note is neither shown nor numbered.
     pub fn note_references(&self) -> Vec<NoteReference> {
+        self.note_references_under(self.hidden_text())
+    }
+
+    /// [`Self::note_references`] under an explicit view of the hidden text.
+    pub fn note_references_under(&self, hidden: HiddenText<'_>) -> Vec<NoteReference> {
+        let hidden = Some(hidden);
         let mut out = Vec::new();
         if self.headers.is_empty() && self.footers.is_empty() {
             for (idx, b) in self.blocks.iter().enumerate() {
-                walk_block_note_refs(b, idx as u32, NoteContainer::Body, &mut out);
+                walk_block_note_refs(b, idx as u32, NoteContainer::Body, hidden, &mut out);
             }
+            return out;
+        }
+        let parts = self.painted_hf_parts();
+        let mut next = 0usize;
+        let mut emit_parts_up_to = |block: u32, out: &mut Vec<NoteReference>| {
+            while let Some(p) = parts.get(next).filter(|p| p.at <= block) {
+                let container = if p.header {
+                    NoteContainer::Header
+                } else {
+                    NoteContainer::Footer
+                };
+                for b in p.blocks {
+                    walk_block_note_refs(b, p.at, container, hidden, out);
+                }
+                next += 1;
+            }
+        };
+        for (idx, b) in self.blocks.iter().enumerate() {
+            emit_parts_up_to(idx as u32, &mut out);
+            walk_block_note_refs(b, idx as u32, NoteContainer::Body, hidden, &mut out);
+        }
+        emit_parts_up_to(u32::MAX, &mut out);
+        out
+    }
+
+    /// Issues #278 / #845 — the header and footer parts some page shows,
+    /// each ONCE, in the order the pages first show them: by section, within
+    /// a section by role ([`painted_hf_roles`]), the header before the
+    /// footer of the same role. A role the section never paints and a part
+    /// no section references are not among them. The one walk note
+    /// numbering and find go by.
+    pub(crate) fn painted_hf_parts(&self) -> Vec<PaintedPart<'_>> {
+        let mut out: Vec<PaintedPart<'_>> = Vec::new();
+        if self.headers.is_empty() && self.footers.is_empty() {
             return out;
         }
         let sections = self.effective_sections();
         let resolved = resolve_hf_inheritance(&sections);
-        let even_and_odd = self.settings.even_and_odd_headers;
-        let mut seen_headers: Vec<&str> = Vec::new();
-        let mut seen_footers: Vec<&str> = Vec::new();
-        let mut next_section = 0usize;
         let n_blocks = self.blocks.len() as u32;
-        let mut emit_sections_up_to = |block: u32, out: &mut Vec<NoteReference>| {
-            while let Some(s) = sections.get(next_section) {
-                if s.start_block > block {
-                    break;
-                }
-                let (h, f) = &resolved[next_section];
-                let at = s.start_block.min(n_blocks);
-                for role in painted_hf_roles(s.title_pg, even_and_odd) {
-                    for (refs, parts, seen, container) in [
-                        (h, &self.headers, &mut seen_headers, NoteContainer::Header),
-                        (f, &self.footers, &mut seen_footers, NoteContainer::Footer),
-                    ] {
-                        let Some(rid) = refs.resolve(role) else {
-                            continue;
-                        };
-                        let Some((key, blocks)) = parts.get_key_value(rid) else {
-                            continue;
-                        };
-                        if seen.contains(&key.as_str()) {
-                            continue;
-                        }
-                        seen.push(key.as_str());
-                        for b in blocks {
-                            walk_block_note_refs(b, at, container, out);
-                        }
+        for (section, (h, f)) in sections.iter().zip(&resolved) {
+            for role in painted_hf_roles(section.title_pg, self.settings.even_and_odd_headers) {
+                for (header, refs, parts) in [(true, h, &self.headers), (false, f, &self.footers)] {
+                    let Some((rid, blocks)) =
+                        refs.resolve(role).and_then(|rid| parts.get_key_value(rid))
+                    else {
+                        continue;
+                    };
+                    if out.iter().any(|p| p.header == header && p.rid == rid) {
+                        continue;
                     }
+                    out.push(PaintedPart {
+                        header,
+                        rid,
+                        at: section.start_block.min(n_blocks),
+                        blocks,
+                    });
                 }
-                next_section += 1;
             }
-        };
-        for (idx, b) in self.blocks.iter().enumerate() {
-            emit_sections_up_to(idx as u32, &mut out);
-            walk_block_note_refs(b, idx as u32, NoteContainer::Body, &mut out);
         }
-        emit_sections_up_to(u32::MAX, &mut out);
         out
     }
 
     /// Issue #278 — every note any story of the document references,
     /// painted or not: [`Self::note_references`] plus the references in
     /// header / footer parts no painted role shows (an unreferenced part,
-    /// a `first` slot without `titlePg`). The writer's "referenced notes
+    /// a `first` slot without `titlePg`) and the hidden ones (issue #857).
+    /// The writer's "referenced notes
     /// only" filter keeps exactly these — a part that survives the save
     /// must never lose the note it points at.
     pub fn all_note_reference_anchors(&self) -> std::collections::HashSet<NoteAnchor> {
         let mut out: Vec<NoteReference> = Vec::new();
         for (idx, b) in self.blocks.iter().enumerate() {
-            walk_block_note_refs(b, idx as u32, NoteContainer::Body, &mut out);
+            walk_block_note_refs(b, idx as u32, NoteContainer::Body, None, &mut out);
         }
         for (parts, container) in [
             (&self.headers, NoteContainer::Header),
@@ -8166,7 +8588,7 @@ impl DocumentTree {
         ] {
             for blocks in parts.values() {
                 for b in blocks {
-                    walk_block_note_refs(b, 0, container, &mut out);
+                    walk_block_note_refs(b, 0, container, None, &mut out);
                 }
             }
         }
@@ -8214,8 +8636,16 @@ impl DocumentTree {
     /// relabels those footnotes per page after pagination (issue #129,
     /// driven by [`Self::each_page_note_numbering`]).
     pub fn note_markers(&self) -> std::collections::HashMap<NoteAnchor, String> {
+        self.note_markers_under(self.hidden_text())
+    }
+
+    /// [`Self::note_markers`] under an explicit view of the hidden text.
+    pub fn note_markers_under(
+        &self,
+        hidden: HiddenText<'_>,
+    ) -> std::collections::HashMap<NoteAnchor, String> {
         let sections = self.effective_sections();
-        let refs = self.note_references();
+        let refs = self.note_references_under(hidden);
         let mut out = std::collections::HashMap::with_capacity(refs.len());
         for kind in [NoteKind::Footnote, NoteKind::Endnote] {
             let mut counter: Option<u32> = None;
@@ -8254,6 +8684,15 @@ impl DocumentTree {
     pub fn each_page_note_numbering(
         &self,
     ) -> std::collections::HashMap<NoteAnchor, (u32, PageNumFormat)> {
+        self.each_page_note_numbering_under(self.hidden_text())
+    }
+
+    /// [`Self::each_page_note_numbering`] under an explicit view of the
+    /// hidden text.
+    pub fn each_page_note_numbering_under(
+        &self,
+        hidden: HiddenText<'_>,
+    ) -> std::collections::HashMap<NoteAnchor, (u32, PageNumFormat)> {
         let mut out = std::collections::HashMap::new();
         if self.footnote_stories.is_empty() {
             return out;
@@ -8270,7 +8709,7 @@ impl DocumentTree {
         if each_page.iter().all(Option::is_none) {
             return out;
         }
-        for r in self.note_references() {
+        for r in self.note_references_under(hidden) {
             if r.anchor.kind != NoteKind::Footnote || r.custom_mark {
                 continue;
             }
@@ -8391,6 +8830,7 @@ impl DocumentTree {
             kind: InlineKind::NoteSelfRef { kind },
             anchor: None,
             source_xml: None,
+            drawing: None,
         });
         let next = next.with_updated_note_story(kind, id as i32, vec![Block::Paragraph(body_para)]);
         (next, id)
@@ -8685,12 +9125,15 @@ impl DocumentTree {
     /// The walk is bounded by the tree's own (finite) story nesting.
     ///
     /// Issue #717 — every rendered paragraph is walked, nested tables
-    /// included ([`walk_paragraphs`]).
+    /// included ([`walk_paragraphs`]). Issue #860 — a horizontal line is
+    /// selected like a picture and counts.
     pub fn count_inline_images(&self) -> u32 {
         fn count(p: &Paragraph, n: &mut u32) {
             for io in &p.inline_objects {
                 match &io.kind {
-                    InlineKind::Image { .. } => *n = n.saturating_add(1),
+                    InlineKind::Image { .. } | InlineKind::HorizontalLine(_) => {
+                        *n = n.saturating_add(1);
+                    }
                     InlineKind::TextBox { story, .. } => {
                         walk_paragraphs(&story.body, &mut |sp: &Paragraph| count(sp, n));
                     }
@@ -8701,105 +9144,6 @@ impl DocumentTree {
         let mut n = 0u32;
         walk_paragraphs(&self.blocks, &mut |p| count(p, &mut n));
         n
-    }
-
-    /// Sprint 8 (UI Edition) — total character count across every
-    /// paragraph the document counts ([`Self::for_each_counted_paragraph`]).
-    /// Counts Unicode scalars (`char`s), not bytes — matches Word's
-    /// "Characters (with spaces)". Cheap O(n) walk.
-    ///
-    /// Issue #717 — the inline-object sentinel `U+FFFC` (a picture, a text
-    /// box anchor, a note reference or a note's own mark) is an object,
-    /// not a character: it does not count; a text box's TEXT does.
-    pub fn character_count(&self) -> u32 {
-        let mut n = 0u32;
-        self.for_each_counted_paragraph(&mut |p| {
-            let chars = p
-                .text
-                .chars()
-                .filter(|c| *c != text_input::OBJECT_SENTINEL)
-                .count();
-            n = n.saturating_add(u32::try_from(chars).unwrap_or(u32::MAX));
-        });
-        n
-    }
-
-    /// Sprint 11 (#17) — total word count via UAX-#29 word
-    /// segmentation. Replaces the Sprint 8 whitespace-split
-    /// fallback so CJK / Thai / Khmer (scripts without inter-word
-    /// whitespace) report a meaningful count.
-    ///
-    /// `icu_segmenter::WordSegmenter::new_auto` shares its data
-    /// tables with `text-pipeline`'s `LineSegmenter::new_auto`, so
-    /// the wasm artifact does not grow beyond the icu data already
-    /// linked for line breaking. We filter `WordType::Word` so
-    /// punctuation and inter-word whitespace runs don't count as
-    /// words.
-    ///
-    /// Covers the paragraphs [`Self::for_each_counted_paragraph`] visits,
-    /// like [`Self::character_count`]. `count_inline_images` deliberately
-    /// stays body-only (body + text-box stories, issue #206): the shell's
-    /// image-rect/selection pipeline is body-scoped, and the count gates
-    /// exactly that pipeline.
-    pub fn word_count(&self) -> u32 {
-        let mut n = 0u32;
-        self.for_each_counted_paragraph(&mut |p| {
-            n = n.saturating_add(u32::try_from(count_uax_words(&p.text)).unwrap_or(u32::MAX));
-        });
-        n
-    }
-
-    /// Issues #73 / #717 — the paragraphs the status-bar counts cover,
-    /// each visited once: the body, every header / footer part a section
-    /// REFERENCES ([`Self::for_each_referenced_story`]; shared parts once,
-    /// orphans never — they do not render), the footnote / endnote stories
-    /// the document references ([`Self::note_references`]; the separator
-    /// notes are never referenced), and the text-box stories anchored in
-    /// any of those paragraphs (nested boxes too). Tables at any depth
-    /// ([`walk_paragraphs`]).
-    ///
-    /// Word counts text boxes, footnotes and endnotes by default (its
-    /// "Include textboxes, footnotes and endnotes" option); headers and
-    /// footers are counted here since issue #73 (typing in a band moves
-    /// the count), where Word leaves them out.
-    fn for_each_counted_paragraph(&self, f: &mut impl FnMut(&Paragraph)) {
-        /* `depth` = text-box stories entered; the model holds at most
-        `MAX_TEXT_BOX_NESTING` of them (issue #378), so the walk never
-        needs to go deeper. */
-        fn visit<'a, F: FnMut(&Paragraph)>(
-            blocks: impl IntoIterator<Item = &'a Block>,
-            depth: u32,
-            f: &mut F,
-        ) {
-            walk_paragraphs(blocks, &mut |p: &'a Paragraph| {
-                f(p);
-                if depth >= MAX_TEXT_BOX_NESTING {
-                    return;
-                }
-                for io in &p.inline_objects {
-                    if let InlineKind::TextBox { story, .. } = &io.kind {
-                        visit(&story.body, depth + 1, f);
-                    }
-                }
-            });
-        }
-        visit(&self.blocks, 0, f);
-        self.for_each_referenced_story(&mut |_, _, blocks| visit(blocks, 0, f));
-        let mut seen = std::collections::HashSet::new();
-        for r in self.note_references() {
-            if !seen.insert(r.anchor) {
-                continue;
-            }
-            let stories = match r.anchor.kind {
-                NoteKind::Footnote => &self.footnote_stories,
-                NoteKind::Endnote => &self.endnote_stories,
-            };
-            if let Ok(id) = i32::try_from(r.anchor.id)
-                && let Some(story) = stories.get(&id)
-            {
-                visit(&story.body, 0, f);
-            }
-        }
     }
 
     /// Issue #73 — every header/footer part REFERENCED by some
@@ -8873,9 +9217,12 @@ impl DocumentTree {
     /// before and after. Inline objects (images, footnote refs) render
     /// as the placeholder marker `[image]` / `[footnote N]` so the
     /// caller never silently drops them.
+    ///
+    /// Issue #857 — the text a reader sees: hidden text never leaves the
+    /// document this way ([`Self::without_hidden_text`]).
     pub fn to_plain_text(&self) -> String {
         let mut out = String::new();
-        for block in self.blocks.iter() {
+        for block in self.without_hidden_text().blocks.iter() {
             match block {
                 Block::Paragraph(p) => {
                     push_paragraph_plain(p, &mut out);
@@ -9064,6 +9411,7 @@ impl DocumentTree {
                 document_envelope: self.document_envelope.clone(),
                 source_package: self.source_package.clone(),
                 theme: self.theme.clone(),
+                charts: self.charts.clone(),
             };
             return out.with_minted_list_markers(Some(&minted));
         }
@@ -9076,113 +9424,9 @@ impl DocumentTree {
             self.path_to_last_paragraph_deep()
                 .unwrap_or(BlockPath::top(0))
         };
-        let off = at.offset;
         let mut edit = None;
         let mutated = mutate_paragraph_in_top(&mut blocks, &target, |para| {
-            /* Issue #276 — pick the span to continue on the PRE-edit
-            paragraph, at the offset `splice_text` snaps to. */
-            let grow = para.inheriting_span(para.snap_offset(off.min(para.text.len() as u32)));
-            /* Issue #293 — an empty paragraph has no character to continue:
-            the typed text takes the paragraph mark's run properties. */
-            let from_mark = para
-                .text
-                .is_empty()
-                .then(|| para.typing_style_at(0))
-                .filter(|s| *s != SpanStyle::default());
-            /* Issues #199 / #106 / #252 — ONE splice drives the source
-            markup here and the comment anchors below. */
-            let e = para.splice_text(off, 0, text);
-            edit = Some(e);
-            /* Issue #276 — the inserted text continues the formatting of
-            the character BEFORE the insertion point (at the paragraph
-            start: the character after it), as in Word: the span holding
-            that character grows over the insertion, every span at/after
-            the point slides right. This is exactly the source run
-            `SourceMarkup::note_insert` extends, so a save continues the
-            source `<w:r>` (rsids included, #199) instead of minting a
-            fresh unformatted one. Sticky (pending) formatting is layered
-            on top by the interactive caller. */
-            let off = e.at;
-            let len = text.len() as u32;
-            let donor = grow.map(|i| para.spans[i].style.clone());
-            /* Issues #477 / #481 — a span that STRADDLES the insertion
-            point without continuing over it (the character before is an
-            inline-object anchor, which never passes its formatting on —
-            see `inheriting_span`) splits around the unstyled new text.
-            Leaving it alone kept its old `end`: the span then ended
-            inside the inserted text (possibly mid-character, which
-            panicked the layout's span slicing) and the text after the
-            insertion lost its formatting. */
-            let mut tail = None;
-            for (i, s) in para.spans.iter_mut().enumerate() {
-                if Some(i) == grow {
-                    s.end += len;
-                } else if s.start >= off {
-                    s.start += len;
-                    s.end += len;
-                } else if s.end > off {
-                    tail = Some((
-                        i + 1,
-                        StyleRun {
-                            start: off + len,
-                            end: s.end + len,
-                            style: s.style.clone(),
-                        },
-                    ));
-                    s.end = off;
-                }
-            }
-            if let Some((at, run)) = tail {
-                para.spans.insert(at, run);
-            }
-            /* ... minus revision records: a donor run's tracked
-            formatting change (`<w:rPrChange>`, grab bag) describes an
-            edit of THAT text, not of the new text — and re-emitting it
-            would duplicate its `w:id`. */
-            if let Some(donor) = donor {
-                let typed = donor.for_typing();
-                if typed != donor {
-                    *para = para.set_style(off, off + len, typed);
-                }
-            }
-            if let Some(mark) = from_mark {
-                *para = para.set_style(off, off + len, mark);
-            }
-            /* Issue #43 — FIELD anchors shift too (they render live now;
-            a stale range would repaint the wrong bytes). Typing at a
-            field's start boundary stays outside (shift); strictly inside
-            grows the field (the cached result was hand-edited — the next
-            resolution overwrites it wholesale). */
-            for f in &mut para.fields {
-                if f.start >= off {
-                    f.start += len;
-                    f.end += len;
-                } else if f.end > off {
-                    f.end += len;
-                }
-            }
-            /* Issue #242 — hyperlinks follow their text the same way
-            (typing at either boundary stays outside the link); a stale
-            range re-anchored every link of an edited paragraph onto the
-            wrong bytes on save. Issues #247 / #283 — so do the
-            tracked-change overlays (a move, an ins / del read from the
-            file, a formatting change): typing at a revision's start
-            stays outside it (shift), strictly inside grows it, at its
-            end stays outside — the ONE range rule
-            (`Paragraph::shift_revisions`, through the same `TextEdit`
-            the source markup and the comment anchors see).
-            `tracked_insert_text` builds on this shift (a Delete it lands
-            in grows and is split back around the new insertion there). */
-            para.remap_range_overlays(e);
-            /* Issue #69 / #80 — inline-object anchors (images, note
-            references) slide right with their sentinel byte. Typing
-            exactly AT the anchor inserts before it (the sentinel keeps its
-            object; the typed text lands to its left), so `>=`. */
-            for io in &mut para.inline_objects {
-                if io.at >= off {
-                    io.at += len;
-                }
-            }
+            edit = Some(para.insert_inheriting(at.offset, text, &self.char_styles));
         });
         if mutated.is_none() {
             return self.clone();
@@ -9218,6 +9462,7 @@ impl DocumentTree {
             document_envelope: self.document_envelope.clone(),
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
+            charts: self.charts.clone(),
         };
         if let Some(e) = edit {
             out.remap_text_edit_record(&target, e);
@@ -9231,7 +9476,11 @@ impl DocumentTree {
     /// overlaying pending formatting onto text typed into a paragraph that
     /// was empty: the mark takes the typed text's modeled style, so the
     /// paragraph saves with a mark that agrees with its text. A no-op when
-    /// they already agree (plain typing inherits the mark).
+    /// they already agree (plain typing inherits the mark). Of a link
+    /// inserted there the mark takes the formatting without the link's look
+    /// (issue #846): the next text is no link. Issue #857 — hidden text
+    /// typed there does not hide the mark: the paragraph (and the caret in
+    /// it) would lose its line.
     pub fn mark_follows_text(&self, para: &BlockPath) -> Self {
         let mut blocks = self.blocks.clone();
         let mut changed = false;
@@ -9239,10 +9488,13 @@ impl DocumentTree {
             if p.text.is_empty() {
                 return;
             }
-            let style = SpanStyle {
+            let mut style = SpanStyle {
                 grab_bag: None,
-                ..p.style_at(0)
+                ..p.unlinked_style_at(0, &self.char_styles)
             };
+            if style.vanish == Some(true) {
+                style.vanish = p.mark_style.as_deref().and_then(|m| m.vanish);
+            }
             if style != p.mark_style.as_deref().cloned().unwrap_or_default() {
                 p.mark_style = Some(Box::new(style));
                 p.dirty = true;
@@ -9428,47 +9680,11 @@ impl DocumentTree {
         self.section_props_at(pos).1.geometry
     }
 
-    /// Issue #503 / #610 — [`margins_leave_text_area`] of these margins on
-    /// the page of the section containing `pos`, its binding gutter counted
-    /// with the margin it widens (Word refuses a margin the gutter leaves no
-    /// room for).
-    pub fn section_margins_fit_at(
-        &self,
-        pos: &LogicalPos,
-        top_pt: f32,
-        right_pt: f32,
-        bottom_pt: f32,
-        left_pt: f32,
-    ) -> Result<(), TextAreaAxis> {
-        let page = self.section_geometry_at(pos);
-        let side = Section {
-            geometry: page,
-            gutter_at_top: self.settings.gutter_on_top(),
-            ..Section::default()
-        }
-        .gutter_side();
-        let gutter = |on: GutterSide| if side == on { page.gutter } else { 0.0 };
-        margins_leave_text_area(
-            page.width,
-            page.height,
-            top_pt + gutter(GutterSide::Top),
-            right_pt + gutter(GutterSide::Right),
-            bottom_pt,
-            left_pt + gutter(GutterSide::Left),
-        )
-    }
-
     /// Issue #610 — the width of the text area `geometry` gives a section of
     /// this document: between its margins, the binding gutter taken off
     /// ([`Section::page_geometry`]).
     pub fn text_width_of(&self, geometry: PageGeometry) -> f32 {
-        Section {
-            geometry,
-            gutter_at_top: self.settings.gutter_on_top(),
-            ..Section::default()
-        }
-        .page_geometry()
-        .content_width()
+        self.settings.text_width_of(geometry)
     }
 
     /// The properties of the section covering `pos`, in their STORAGE home:
@@ -9687,6 +9903,7 @@ impl DocumentTree {
             document_envelope: split.document_envelope.clone(),
             source_package: split.source_package.clone(),
             theme: split.theme.clone(),
+            charts: split.charts.clone(),
         }
     }
 
@@ -9774,6 +9991,22 @@ impl DocumentTree {
         Some(next)
     }
 
+    /// Issue #860 — set (or clear) the page colour. Word turns
+    /// `<w:displayBackgroundShape/>` on with the colour, and white paper
+    /// needs neither. `None` when the pages already look like that.
+    pub fn try_set_page_color(&self, color: Option<[u8; 3]>) -> Option<Self> {
+        if self.settings.shown_page_color() == color
+            && (color.is_some() || self.settings.page_color.is_none())
+        {
+            return None;
+        }
+        let mut next = self.clone();
+        next.settings.page_color = color;
+        next.settings.display_background = color.is_some();
+        next.settings_dirty = true;
+        Some(next)
+    }
+
     /// Sprint 2 (UI Edition) — `count` equal columns `gutter_pt` apart for
     /// the section containing the top-level block step at `pos`, the line
     /// between them kept ([`Self::try_set_section_columns_at`]).
@@ -9812,9 +10045,13 @@ impl DocumentTree {
     /// section covering `pos` (its columns run right to left; no paragraph
     /// changes direction). `None` when it already has it.
     pub fn try_set_section_direction_at(&self, pos: LogicalPos, rtl: bool) -> Option<Self> {
-        self.try_update_section_props_at(&pos, |props| {
-            props.bidi = rtl;
-        })
+        self.with_page_setup_at(
+            &pos,
+            &PageSetupChange {
+                rtl: Some(rtl),
+                ..PageSetupChange::default()
+            },
+        )
     }
 
     /// Sprint 2 (UI Edition) — set `ParaProperties.page_break_before`
@@ -9858,6 +10095,7 @@ impl DocumentTree {
             document_envelope: self.document_envelope.clone(),
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
+            charts: self.charts.clone(),
         }
     }
 
@@ -9958,6 +10196,7 @@ impl DocumentTree {
             document_envelope: self.document_envelope.clone(),
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
+            charts: self.charts.clone(),
         };
         (doc, new_id)
     }
@@ -10039,6 +10278,7 @@ impl DocumentTree {
             document_envelope: self.document_envelope.clone(),
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
+            charts: self.charts.clone(),
         };
         Some((doc, new_id))
     }
@@ -10127,6 +10367,7 @@ impl DocumentTree {
             document_envelope: self.document_envelope.clone(),
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
+            charts: self.charts.clone(),
         }
     }
 
@@ -10169,6 +10410,7 @@ impl DocumentTree {
             document_envelope: self.document_envelope.clone(),
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
+            charts: self.charts.clone(),
         }
     }
 
@@ -10809,6 +11051,7 @@ impl DocumentTree {
             document_envelope: self.document_envelope.clone(),
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
+            charts: self.charts.clone(),
         };
         (Some(toggled), Some(num_id))
     }
@@ -10901,6 +11144,7 @@ impl DocumentTree {
             document_envelope: self.document_envelope.clone(),
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
+            charts: self.charts.clone(),
         })
     }
 
@@ -10968,6 +11212,7 @@ impl DocumentTree {
             document_envelope: self.document_envelope.clone(),
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
+            charts: self.charts.clone(),
         };
         Some(cleared.with_list_markers_refreshed())
     }
@@ -11042,12 +11287,18 @@ impl DocumentTree {
         bottom_pt: f32,
         left_pt: f32,
     ) -> Option<Self> {
-        self.try_set_section_page_at(pos, |g| {
-            g.margin_top = top_pt.max(0.0);
-            g.margin_right = right_pt.max(0.0);
-            g.margin_bottom = bottom_pt.max(0.0);
-            g.margin_left = left_pt.max(0.0);
-        })
+        self.with_page_setup_at(
+            &pos,
+            &PageSetupChange {
+                margins: Some(PageMargins {
+                    top: top_pt,
+                    right: right_pt,
+                    bottom: bottom_pt,
+                    left: left_pt,
+                }),
+                ..PageSetupChange::default()
+            },
+        )
     }
 
     /// Sprint 4 (UI Edition) — force the orientation of the section
@@ -11063,31 +11314,13 @@ impl DocumentTree {
     /// Issue #812 — [`Self::set_section_orientation_at`], `None` when the
     /// page already lies that way.
     pub fn try_set_section_orientation_at(&self, pos: LogicalPos, landscape: bool) -> Option<Self> {
-        self.try_set_section_page_at(pos, |g| {
-            if landscape != (g.width > g.height) {
-                std::mem::swap(&mut g.width, &mut g.height);
-            }
-        })
-    }
-
-    /// A page-setup change of the section covering `pos`. Issue #705 — when
-    /// it moves the text area's width, the section's explicit column widths
-    /// are stored rescaled to it ([`ColumnSpec::fit_to`]): the columns keep
-    /// their proportions on screen (THE resolution has always fitted them)
-    /// and the saved `<w:col w:w>` list keeps adding up to the text width.
-    fn try_set_section_page_at(
-        &self,
-        pos: LogicalPos,
-        f: impl FnOnce(&mut PageGeometry),
-    ) -> Option<Self> {
-        self.try_update_section_props_at(&pos, |props| {
-            let before = self.text_width_of(props.geometry);
-            f(&mut props.geometry);
-            let after = self.text_width_of(props.geometry);
-            if after.to_bits() != before.to_bits() {
-                props.columns.fit_to(after);
-            }
-        })
+        self.with_page_setup_at(
+            &pos,
+            &PageSetupChange {
+                landscape: Some(landscape),
+                ..PageSetupChange::default()
+            },
+        )
     }
 
     /// Sprint 3 (UI Edition) — insert a brand-new inline image at
@@ -11169,6 +11402,7 @@ impl DocumentTree {
             document_envelope: self.document_envelope.clone(),
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
+            charts: self.charts.clone(),
         };
         if let Some(e) = edit {
             out.remap_text_edit_record(&target, e);
@@ -11216,6 +11450,17 @@ impl DocumentTree {
                 (*w, *h) = extent;
                 return true;
             }
+            /* Issue #860 - the handles of a horizontal line set its own size. */
+            if let InlineKind::HorizontalLine(l) = &mut io.kind {
+                let sized = horizontal_line::HorizontalLine {
+                    width: horizontal_line::HorizontalLineWidth::Emu(extent.0),
+                    height_emu: extent.1,
+                    ..l.clone()
+                };
+                let changed = *l != sized;
+                *l = sized;
+                return changed;
+            }
             false
         })
     }
@@ -11234,7 +11479,12 @@ impl DocumentTree {
         mutate_changed_paragraphs_in_top(&mut blocks, std::slice::from_ref(path), |_, para| {
             let mut changed = false;
             for io in &mut para.inline_objects {
-                if io.at == at && matches!(io.kind, InlineKind::Image { .. }) {
+                if io.at == at
+                    && matches!(
+                        io.kind,
+                        InlineKind::Image { .. } | InlineKind::HorizontalLine(_)
+                    )
+                {
                     changed |= f(io);
                 }
             }
@@ -11619,6 +11869,7 @@ impl DocumentTree {
                 document_envelope: self.document_envelope.clone(),
                 source_package: self.source_package.clone(),
                 theme: self.theme.clone(),
+                charts: self.charts.clone(),
             };
             if let Some(e) = edit {
                 out.remap_text_edit_record(&start.path, e);
@@ -11765,6 +12016,7 @@ impl DocumentTree {
             document_envelope: self.document_envelope.clone(),
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
+            charts: self.charts.clone(),
         };
         /* Issue #252 — the merge removed blocks `sp+1..=ep` and spliced
         `ep`'s tail onto `sp`: anchors follow their text. */
@@ -11811,8 +12063,8 @@ impl DocumentTree {
     /// first cell ([`Self::next_table_first_paragraph`]). The engine joins
     /// only an EMPTY paragraph, which removes it (its empty head takes the
     /// cell paragraph's formatting) — the one keyboard way to remove a
-    /// blank line above a table that starts its story, as Word desktop's
-    /// Delete does.
+    /// blank line above a table that starts its story. Where the caret goes
+    /// then is [`Self::remove_empty_paragraph_above_table`]'s rule (#756).
     pub fn join_paragraph_into_next_table(&self, para: &BlockPath) -> Option<(Self, LogicalPos)> {
         let head = self.paragraph_at_path(para)?;
         if head.section_end.is_some() {
@@ -11879,6 +12131,7 @@ impl DocumentTree {
                 document_envelope: self.document_envelope.clone(),
                 source_package: self.source_package.clone(),
                 theme: self.theme.clone(),
+                charts: self.charts.clone(),
             };
         }
         let Some(p) = self.paragraph_at_path(&at.path) else {
@@ -11888,7 +12141,8 @@ impl DocumentTree {
         once, by `split_at`, issue #292): Enter inside a reviewer's
         pending insertion used to turn the typed text into plain,
         unreviewable text. */
-        let (left, mut right) = p.split_at(at.offset);
+        let typed = p.typing_style_beside_links(at.offset, &self.char_styles);
+        let (left, mut right) = p.split_typing(at.offset, typed);
         /* Issue #277 — Word's "next style" rule: Enter at the very END
         of a paragraph gives the NEW paragraph its style's `<w:next>`
         (Heading 1 → Normal); a split anywhere else keeps the style on
@@ -11941,6 +12195,7 @@ impl DocumentTree {
             document_envelope: self.document_envelope.clone(),
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
+            charts: self.charts.clone(),
         };
         /* Issue #152 — the right half is a new block: comment anchors
         behind the split point (and in every later block) follow it. */
@@ -12097,6 +12352,7 @@ impl DocumentTree {
                     document_envelope: self.document_envelope.clone(),
                     source_package: self.source_package.clone(),
                     theme: self.theme.clone(),
+                    charts: self.charts.clone(),
                 }
                 .with_list_markers_refreshed(),
                 caret,
@@ -12155,6 +12411,7 @@ impl DocumentTree {
                 document_envelope: self.document_envelope.clone(),
                 source_package: self.source_package.clone(),
                 theme: self.theme.clone(),
+                charts: self.charts.clone(),
             }
             .with_list_markers_refreshed(),
             caret,
@@ -12384,6 +12641,7 @@ impl DocumentTree {
                 document_envelope: self.document_envelope.clone(),
                 source_package: self.source_package.clone(),
                 theme: self.theme.clone(),
+                charts: self.charts.clone(),
             }
             .with_list_markers_refreshed(),
             caret,
@@ -12504,12 +12762,19 @@ impl DocumentTree {
             .text_area_at(&at)
             .width_twips()
             .unwrap_or(DEFAULT_A4_CONTENT_TWIPS);
-        let grid: Vec<i32> = vec![(width / cols as i32).clamp(1, MAX_POINT_FIELD_TWIPS); cols];
+        let grid = table_props::even_columns(width, cols);
+        /* Issue #864 — a Word table: the Table Grid style draws its lines
+        (so another style can replace them), the cells carry no borders of
+        their own, and each states its column's width (#625). */
+        let styled = self
+            .with_table_style(builtin_table_styles::TABLE_GRID)
+            .unwrap_or_else(|| self.clone());
         /* Issue #560 — the cells and the escape paragraph take the
         document's cascade (a nested table's too: a cell paragraph naming
         no style reads back through `Normal` like a body one), then the
         insertion point's mark and direction (#771 / #779). */
         let mut fresh_cell = self.new_table_cell();
+        fresh_cell.props.borders = None;
         if let Some(Block::Paragraph(p)) = fresh_cell.blocks.first_mut() {
             seed.format(p);
         }
@@ -12518,8 +12783,10 @@ impl DocumentTree {
         let mut row_vec: Vec<TableRow> = Vec::with_capacity(rows as usize);
         for _ in 0..rows {
             let mut cells = Vec::with_capacity(cols);
-            for _ in 0..cols {
-                cells.push(fresh_cell.clone());
+            for &column in &grid {
+                let mut cell = fresh_cell.clone();
+                cell.props.width = Some(CellWidth::Dxa(column));
+                cells.push(cell);
             }
             row_vec.push(TableRow {
                 props: RowProperties::default(),
@@ -12527,18 +12794,18 @@ impl DocumentTree {
                 source_markup: None,
             });
         }
+        let mut props = TableProperties {
+            table_style_id: Some(builtin_table_styles::TABLE_GRID.to_owned()),
+            width: Some(CellWidth::Auto),
+            /* Issue #779 — a table inserted from a right-to-left
+            paragraph is right-to-left: first cell on the right. */
+            bidi_visual: seed.rtl,
+            ..TableProperties::default()
+        };
+        props.set_look(TableLook::INSERTED);
         let table = Table {
             grid,
-            /* Word-style default outer borders — 0.5 pt single black on
-            every edge so a freshly inserted table is visible without
-            the user opening the borders panel. */
-            props: TableProperties {
-                borders: Some(default_word_borders()),
-                /* Issue #779 — a table inserted from a right-to-left
-                paragraph is right-to-left: first cell on the right. */
-                bidi_visual: seed.rtl,
-                ..TableProperties::default()
-            },
+            props,
             rows: row_vec,
             /* Engine-synthesised — no source bytes, fully regenerated on
             save. */
@@ -12565,7 +12832,7 @@ impl DocumentTree {
             }
             (insert_at, needs_trailing)
         };
-        let mut blocks = self.blocks.clone();
+        let mut blocks = styled.blocks.clone();
         let spliced = if container.is_empty() {
             Some(splice(&mut blocks, table))
         } else {
@@ -12574,7 +12841,7 @@ impl DocumentTree {
         let Some((insert_at, needs_trailing)) = spliced else {
             return self.clone();
         };
-        let mut out = self.with_blocks(blocks);
+        let mut out = styled.with_blocks(blocks);
         /* Issue #152 — the table (+ its escape paragraph) slid every
         later block of its container down: keep comment anchors on their
         paragraphs. */
@@ -12681,6 +12948,7 @@ impl DocumentTree {
             document_envelope: self.document_envelope.clone(),
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
+            charts: self.charts.clone(),
         };
         /* Issue #152 — later blocks slid up by one. */
         if removed {
@@ -12752,11 +13020,18 @@ impl DocumentTree {
         let placeholder = self.new_paragraph();
         self.mutate_table(table_path, |t| {
             let insert_at = at.min(t.rows.len());
-            let new_row = TableRow {
+            let mut new_row = TableRow {
                 props: RowProperties::default(),
-                cells: t.inserted_row_cells(insert_at, &fresh_cell, &placeholder),
+                cells: t.inserted_row_cells(self, insert_at, &fresh_cell, &placeholder),
                 source_markup: None,
             };
+            /* Issue #864 — its cells state their columns' widths where the
+            table's cells do. */
+            if t.rows.iter().any(table_props::row_states_widths) {
+                for i in 0..new_row.cells.len() {
+                    table_props::restate_cell_width(&t.grid, &mut new_row, i);
+                }
+            }
             t.rows.insert(insert_at, new_row);
             true
         })
@@ -12967,6 +13242,7 @@ impl DocumentTree {
                         /* Issue #725 — formatted like the cell of the
                         column it was inserted beside. */
                         let cell = cell_formatted_like(
+                            self,
                             &fresh_cell,
                             donor_col.and_then(|d| cell_covering(row, d)),
                         );
@@ -13083,8 +13359,13 @@ impl DocumentTree {
             let c = col as usize;
             let mut changed = false;
             if c < t.grid.len() {
-                t.grid.remove(c);
+                let gone = t.grid.remove(c).max(0);
                 changed = true;
+                /* Issue #864 — a table as wide as its columns gets
+                narrower with them; the others keep their widths. */
+                if let Some(CellWidth::Dxa(w)) = &mut t.props.width {
+                    *w = (*w - gone).max(0);
+                }
             }
             for row in &mut t.rows {
                 match column_delete_in_row(row, c) {
@@ -13095,6 +13376,9 @@ impl DocumentTree {
                     ColumnDelete::Narrow(i) => {
                         let cell = &mut row.cells[i];
                         cell.props.grid_span = cell.props.grid_span.max(1) - 1;
+                        if matches!(cell.props.width, Some(CellWidth::Dxa(_))) {
+                            table_props::restate_cell_width(&t.grid, row, i);
+                        }
                         changed = true;
                     }
                     ColumnDelete::Untouched => {}
@@ -13287,6 +13571,7 @@ impl DocumentTree {
                 }
                 let survivor = &mut row.cells[lo];
                 survivor.props.grid_span = span;
+                let states_width = matches!(survivor.props.width, Some(CellWidth::Dxa(_)));
                 survivor.props.v_merge = if r != r0 {
                     VMergeRole::Continue
                 } else if r0 == r1 {
@@ -13294,6 +13579,9 @@ impl DocumentTree {
                 } else {
                     VMergeRole::Restart
                 };
+                if states_width {
+                    table_props::restate_cell_width(&t.grid, row, lo);
+                }
             }
             t.rows[r0 as usize].cells[owner_col].blocks.extend(appended);
             true
@@ -13328,16 +13616,23 @@ impl DocumentTree {
 
     /// [`Self::try_split_cell`] for the cell at index `col` of row `row`.
     fn split_cell_at_index(&self, table_path: BlockPath, row: u32, col: u32) -> Option<Self> {
-        fn restore_row(row: &mut TableRow, idx: usize, span: usize, fresh: &TableCell) {
-            row.cells[idx].props.grid_span = 1;
-            row.cells[idx].props.v_merge = VMergeRole::None;
-            /* Issue #725 — the restored cells are formatted like the cell
-            they were split from. */
-            let restored = cell_formatted_like(fresh, Some(&row.cells[idx]));
-            for k in 0..span.saturating_sub(1) {
-                row.cells.insert(idx + 1 + k, restored.clone());
-            }
-        }
+        let restore_row =
+            |row: &mut TableRow, idx: usize, span: usize, fresh: &TableCell, grid: &[i32]| {
+                row.cells[idx].props.grid_span = 1;
+                row.cells[idx].props.v_merge = VMergeRole::None;
+                /* Issue #725 — the restored cells are formatted like the cell
+                they were split from. */
+                let restored = cell_formatted_like(self, fresh, Some(&row.cells[idx]));
+                for k in 0..span.saturating_sub(1) {
+                    row.cells.insert(idx + 1 + k, restored.clone());
+                }
+                /* Issue #864 — each states its own column again. */
+                if matches!(row.cells[idx].props.width, Some(CellWidth::Dxa(_))) {
+                    for i in idx..idx + span {
+                        table_props::restate_cell_width(grid, row, i);
+                    }
+                }
+            };
         /* Issue #560 — the restored cells take the document's cascade. */
         let fresh_cell = self.new_table_cell();
         /* Cell index in `row` whose starting grid column == `grid_col`. */
@@ -13395,7 +13690,13 @@ impl DocumentTree {
                 .iter()
                 .map(|c| c.props.grid_span.max(1) as usize)
                 .sum();
-            restore_row(&mut t.rows[row as usize], col as usize, span, &fresh_cell);
+            restore_row(
+                &mut t.rows[row as usize],
+                col as usize,
+                span,
+                &fresh_cell,
+                &t.grid,
+            );
             if was_restart {
                 for r in (row as usize + 1)..t.rows.len() {
                     let Some(i) = cell_at_grid_col(&t.rows[r], owner_grid_col) else {
@@ -13404,7 +13705,7 @@ impl DocumentTree {
                     if !matches!(t.rows[r].cells[i].props.v_merge, VMergeRole::Continue) {
                         break;
                     }
-                    restore_row(&mut t.rows[r], i, span, &fresh_cell);
+                    restore_row(&mut t.rows[r], i, span, &fresh_cell, &t.grid);
                 }
             }
             true
@@ -13451,7 +13752,9 @@ impl DocumentTree {
     }
 
     /// Set the per-edge borders of the cell that visually owns GRID
-    /// position `(row, col)` (issue #484, [`Table::owner_at_grid`]).
+    /// position `(row, col)` (issue #484, [`Table::owner_at_grid`]): the
+    /// cell shows exactly these edges, whatever its table and table style
+    /// draw (issue #864, `direct_borders::cell_borders_showing`).
     pub fn set_cell_borders(
         &self,
         table_path: BlockPath,
@@ -13464,7 +13767,7 @@ impl DocumentTree {
     }
 
     /// Issue #642 — [`Self::set_cell_borders`], `None` when the cell
-    /// already has those borders (or no cell covers the position).
+    /// already shows those borders (or no cell covers the position).
     pub fn try_set_cell_borders(
         &self,
         table_path: BlockPath,
@@ -13472,8 +13775,17 @@ impl DocumentTree {
         col: u32,
         borders: CellBorders,
     ) -> Option<Self> {
+        let table = self.table_at_path(&table_path)?;
+        let (r, i) = table.owner_at_grid(row, col)?;
+        let (shown, inherited) =
+            table_style::resolve_cell_borders(table, r as usize, i, &self.table_styles)?;
         self.try_mutate_owner_cell(table_path, row, col, |cell| {
-            cell.props.borders = Some(borders)
+            cell.props.borders = direct_borders::cell_borders_showing(
+                &borders,
+                cell.props.borders.as_ref(),
+                &shown,
+                &inherited,
+            );
         })
     }
 
@@ -13521,20 +13833,7 @@ impl DocumentTree {
         table_path: BlockPath,
         bidi_visual: bool,
     ) -> Option<Self> {
-        self.try_mutate_table(table_path, |t| {
-            if self.table_is_bidi_visual(t) == bidi_visual {
-                return false;
-            }
-            let inherited = table_style::fold_table_style(
-                &self.table_styles,
-                t.props.table_style_id.as_deref(),
-            )
-            .and_then(|s| s.bidi_visual)
-            .unwrap_or(false);
-            t.props.bidi_visual = bidi_visual;
-            t.props.bidi_visual_off = !bidi_visual && inherited;
-            true
-        })
+        self.try_mutate_table(table_path, |t| self.set_bidi_visual_of(t, bidi_visual))
     }
 
     /// Helper — open `table_path`'s `Block::Table`, run `f`, flip dirty,
@@ -13657,6 +13956,9 @@ fn push_paragraph_plain(p: &Paragraph, out: &mut String) {
             positional tab to a tab. */
             InlineKind::Symbol { font, char } => out.push(run_content::symbol_char(font, char)),
             InlineKind::PositionalTab { .. } => out.push('\t'),
+            InlineKind::Math { formula } => out.push_str(&formula.linear_text()),
+            /* Issue #860 — decoration: no words of the text. */
+            InlineKind::Watermark(_) | InlineKind::HorizontalLine(_) => {}
         }
         /* Skip the 3-byte U+FFFC sentinel. Snapped (issue #115): an
         object offset that does not sit on its sentinel must not leave the
@@ -13860,6 +14162,12 @@ impl<'a> StyleCascade<'a> {
         self.default_char
     }
 
+    /// Issue #801 — the document's character styles, where this cascade is
+    /// a document's ([`Self::with_character_styles`]).
+    pub fn character_styles(&self) -> Option<&'a char_styles::CharacterStyles> {
+        self.char_styles.map(|(styles, _)| styles)
+    }
+
     /// The style a paragraph whose `style_id` is `style_id` is formatted
     /// with: that style when the document defines it, else the default
     /// paragraph style — a paragraph naming no style, or one the document
@@ -13994,6 +14302,17 @@ impl<'a> StyleCascade<'a> {
             &para.direct_overrides,
         );
         para.list_item = para.props.list_binding();
+        /* Issue #841 — the recorded `<w:pPr>` goes through the same styles:
+        the writer compares the two, and an edited or another style is no
+        change of what the paragraph says itself. */
+        if let Some(source) = para
+            .source_markup
+            .as_deref_mut()
+            .and_then(|m| m.ppr.as_mut())
+            && let Some(own) = source.direct.as_deref()
+        {
+            source.props = self.resolve(style_defaults, para.style_id.as_deref(), own);
+        }
     }
 
     /// Issue #630 — put `para` in the list `want` (`None`: in no list)
@@ -14109,25 +14428,6 @@ pub fn recompute_paragraph_props(
     style_defaults: &ParaProperties,
 ) {
     StyleCascade::new(styles).recompute(para, style_defaults);
-}
-
-/// Sprint 11 — UAX-#29 word count for one paragraph's text. Shares
-/// the `WordSegmenter::new_auto` thread-local with the line-break
-/// path so the icu data tables compile in exactly once; subsequent
-/// calls are pure boundary walks.
-fn count_uax_words(text: &str) -> usize {
-    use icu_segmenter::options::WordBreakInvariantOptions;
-    use icu_segmenter::{WordSegmenter, WordSegmenterBorrowed};
-    thread_local! {
-        static SEGMENTER: WordSegmenterBorrowed<'static> =
-            WordSegmenter::new_auto(WordBreakInvariantOptions::default());
-    }
-    SEGMENTER.with(|seg| {
-        seg.segment_str(text)
-            .iter_with_word_type()
-            .filter(|(_, ty)| ty.is_word_like())
-            .count()
-    })
 }
 
 /// Word-style default cell-edge stroke — single 0.5 pt black.
@@ -14386,6 +14686,7 @@ fn splice_inline_object(para: &mut Paragraph, offset: u32, kind: InlineKind) -> 
         kind,
         anchor: None,
         source_xml: None,
+        drawing: None,
     });
     para.inline_objects.sort_by_key(|i| i.at);
     para.dirty = true;
@@ -14398,13 +14699,28 @@ fn splice_inline_object(para: &mut Paragraph, offset: u32, kind: InlineKind) -> 
 /// Issue #278 — the note references inside a free-standing block list (a
 /// text-box story, a note body, a header part), in story order, tagged
 /// `container` and hosted by top-level block 0. Layout uses it to carry
-/// a text box's references on its sentinel glyph.
-pub fn note_references_in_blocks(blocks: &[Block], container: NoteContainer) -> Vec<NoteReference> {
+/// a text box's references on its sentinel glyph. Issue #857 — without
+/// the ones `hidden` hides.
+pub fn note_references_in_blocks(
+    blocks: &[Block],
+    container: NoteContainer,
+    hidden: HiddenText<'_>,
+) -> Vec<NoteReference> {
     let mut out = Vec::new();
     for b in blocks {
-        walk_block_note_refs(b, 0, container, &mut out);
+        walk_block_note_refs(b, 0, container, Some(hidden), &mut out);
     }
     out
+}
+
+/// A header / footer part some page shows
+/// ([`DocumentTree::painted_hf_parts`]).
+pub(crate) struct PaintedPart<'a> {
+    pub(crate) header: bool,
+    pub(crate) rid: &'a str,
+    /// The first block of the first section that shows it.
+    pub(crate) at: u32,
+    pub(crate) blocks: &'a [Block],
 }
 
 /// Issue #278 — the header / footer roles a section's pages paint, in
@@ -14434,16 +14750,26 @@ fn painted_hf_roles(title_pg: bool, even_and_odd: bool) -> Vec<HeaderFooterRole>
 /// a paragraph's inline objects by anchor offset — a text box's story
 /// is walked at its anchor's position — and a table's cells row-major,
 /// depth-first. Recursion follows the model's own nesting (cells in
-/// cells, boxes in boxes), which the reader bounds.
+/// cells, boxes in boxes), which the reader bounds. What `hidden` hides is
+/// left out (issue #857; `None`: nothing).
 fn walk_block_note_refs(
     block: &Block,
     top: u32,
     container: NoteContainer,
+    hidden: Option<HiddenText<'_>>,
     out: &mut Vec<NoteReference>,
 ) {
     match block {
         Block::Paragraph(p) => {
-            let mut objs: Vec<&InlineObject> = p.inline_objects.iter().collect();
+            if p.inline_objects.is_empty() {
+                return;
+            }
+            let gone = hidden.map(|h| h.ranges(p)).unwrap_or_default();
+            let mut objs: Vec<&InlineObject> = p
+                .inline_objects
+                .iter()
+                .filter(|o| !gone.iter().any(|&(lo, hi)| (lo..hi).contains(&o.at)))
+                .collect();
             objs.sort_by_key(|o| o.at);
             for obj in objs {
                 let (anchor, custom_mark) = match &obj.kind {
@@ -14475,14 +14801,17 @@ fn walk_block_note_refs(
                             other => other,
                         };
                         for b in &story.body {
-                            walk_block_note_refs(b, top, inner, out);
+                            walk_block_note_refs(b, top, inner, hidden, out);
                         }
                         continue;
                     }
                     InlineKind::Image { .. }
                     | InlineKind::NoteSelfRef { .. }
                     | InlineKind::Symbol { .. }
-                    | InlineKind::PositionalTab { .. } => continue,
+                    | InlineKind::PositionalTab { .. }
+                    | InlineKind::Math { .. }
+                    | InlineKind::Watermark(_)
+                    | InlineKind::HorizontalLine(_) => continue,
                 };
                 out.push(NoteReference {
                     top_block: top,
@@ -14497,10 +14826,13 @@ fn walk_block_note_refs(
                 NoteContainer::Body => NoteContainer::TableCell,
                 other => other,
             };
-            for row in &t.rows {
-                for cell in &row.cells {
+            let layers = hidden.and_then(|h| h.table_layers(t));
+            for (r, row) in t.rows.iter().enumerate() {
+                for (c, cell) in row.cells.iter().enumerate() {
+                    let layer = layers.as_ref().and_then(|f| f.layer(r, c));
+                    let hidden = hidden.map(|h| h.in_table_cell(layer));
                     for b in &cell.blocks {
-                        walk_block_note_refs(b, top, inner, out);
+                        walk_block_note_refs(b, top, inner, hidden, out);
                     }
                 }
             }
@@ -16115,6 +16447,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             }],
             ..Default::default()
         }));
@@ -16137,6 +16470,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             }],
             ..Default::default()
         }));
@@ -16168,6 +16502,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             }],
             ..Default::default()
         }));
@@ -16206,6 +16541,7 @@ mod tests {
                 },
                 anchor: Some(Box::new(anchor)),
                 source_xml: None,
+                drawing: None,
             }],
             ..Default::default()
         }));
@@ -16291,6 +16627,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             }],
             ..Default::default()
         }));
@@ -16404,6 +16741,7 @@ mod tests {
                 ..FloatAnchor::default()
             })),
             source_xml: None,
+            drawing: None,
         };
         let bytes = rmp_serde::to_vec_named(&obj).expect("encode");
         let back: InlineObject = rmp_serde::from_slice(&bytes).expect("decode");
@@ -16428,6 +16766,7 @@ mod tests {
                     },
                     anchor: None,
                     source_xml: None,
+                    drawing: None,
                 },
                 InlineObject {
                     at: 3,
@@ -16440,6 +16779,7 @@ mod tests {
                     },
                     anchor: None,
                     source_xml: None,
+                    drawing: None,
                 },
             ],
             ..Default::default()
@@ -16467,6 +16807,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             });
         }
         let boxed = boxed.with_updated_text_box(&host, at, story.blocks.iter().cloned().collect());
@@ -16494,6 +16835,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             }];
             p.spans = vec![StyleRun {
                 start: 2,
@@ -16541,6 +16883,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             }];
             p.spans = vec![StyleRun {
                 start: 0,
@@ -16639,6 +16982,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             },
             InlineObject {
                 at: 7,
@@ -16648,6 +16992,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             },
         ];
         let after = d.insert_text(
@@ -17124,6 +17469,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             });
         }
         let mut with_overlays = inserted;
@@ -17213,37 +17559,6 @@ mod tests {
             p.revisions.is_empty(),
             "undo of tracked insert must NOT leave a counter-Delete revision"
         );
-    }
-
-    /* ---- Sprint 11 (#17): UAX-#29 word_count ---------------------- */
-
-    #[test]
-    fn word_count_latin_matches_word_like_split() {
-        let d = DocumentTree::from_text("Hello, brave new world!");
-        assert_eq!(d.word_count(), 4);
-    }
-
-    #[test]
-    fn word_count_cjk_segments_chars() {
-        /* Mandarin "我喜欢编程" (I like programming) — 5 Han chars.
-        Whitespace-split would return 1; UAX-#29 with dictionary
-        segmentation returns a CJK-meaningful count > 1. The exact
-        count varies with the segmenter's dictionary; assert > 1 so
-        the test survives dictionary updates without sacrificing
-        regression coverage for "CJK reports a meaningful value". */
-        let d = DocumentTree::from_text("我喜欢编程");
-        assert!(
-            d.word_count() > 1,
-            "CJK word_count should segment, got {}",
-            d.word_count()
-        );
-    }
-
-    #[test]
-    fn word_count_punctuation_excluded() {
-        /* Five word-like tokens; commas + period must NOT count. */
-        let d = DocumentTree::from_text("one, two, three, four, five.");
-        assert_eq!(d.word_count(), 5);
     }
 
     /* ---- Sprint 10: section + cell read-back helpers --------------- */
@@ -19009,9 +19324,8 @@ mod tests {
 
     /// PR 4 visibility fix — a freshly inserted table must paint:
     /// each cell carries an empty paragraph placeholder so layout has
-    /// something to measure, and Word-default 0.5pt single black
-    /// borders on every cell + the table outer perimeter so the user
-    /// sees the table on the canvas immediately.
+    /// something to measure, and the 0.5 pt single lines of the Table
+    /// Grid style, so the user sees the table on the canvas immediately.
     #[test]
     fn insert_table_seeds_placeholder_paragraph_and_default_borders() {
         let d = DocumentTree::new().insert_table(BlockPath::top(0), 3, 3);
@@ -19026,19 +19340,27 @@ mod tests {
                     .as_paragraph()
                     .expect("cell placeholder is a Paragraph");
                 assert!(p.text.is_empty(), "placeholder is the empty paragraph");
-                let borders = cell
-                    .props
-                    .borders
-                    .as_ref()
-                    .expect("cell needs default Word borders");
-                assert!(borders.top.is_some());
-                assert!(borders.bottom.is_some());
-                assert!(borders.left.is_some());
-                assert!(borders.right.is_some());
+                /* Issue #864 — the lines are the Table Grid style's, so
+                another style can replace them. */
+                assert_eq!(cell.props.borders, None);
+                assert_eq!(cell.props.width, Some(CellWidth::Dxa(t.grid[c])));
+                let format = d.table_format(t);
+                let borders = &format.cell(r, c).unwrap().borders;
+                let drawn = |e: &Option<BorderStroke>| {
+                    e.as_ref()
+                        .is_some_and(|s| s.style == BorderStyle::Single && s.size_eighth_pt == 4)
+                };
+                assert!(
+                    drawn(&borders.top)
+                        && drawn(&borders.left)
+                        && drawn(&borders.bottom)
+                        && drawn(&borders.right),
+                    "cell ({r},{c}) paints its four edges"
+                );
             }
         }
-        let outer = t.props.borders.as_ref().expect("outer borders");
-        assert!(outer.top.is_some() && outer.bottom.is_some());
+        assert_eq!(t.props.borders, None);
+        assert_eq!(t.props.table_style_id.as_deref(), Some("TableGrid"));
     }
 
     /// PR 4 follow-up — Bug 4. A fresh table's grid must fit the A4
@@ -19735,6 +20057,7 @@ mod tests {
             document_envelope: Default::default(),
             source_package: None,
             theme: None,
+            charts: None,
         };
         let d = d.set_cell_shading(BlockPath::top(1), 0, 0, Some([0xFF, 0, 0, 0xFF]));
         let t = d.blocks[1].as_table().unwrap();
@@ -20292,44 +20615,6 @@ mod tests {
     }
 
     #[test]
-    fn counts_include_referenced_stories_once() {
-        let mut d = DocumentTree::from_text("one two");
-        d.headers.insert(
-            "rH".into(),
-            vec![Block::Paragraph(Paragraph {
-                text: "three four five".into(),
-                ..Default::default()
-            })],
-        );
-        d.headers.insert(
-            "orphan".into(),
-            vec![Block::Paragraph(Paragraph {
-                text: "never counted words here".into(),
-                ..Default::default()
-            })],
-        );
-        /* Unreferenced parts don't count. */
-        assert_eq!(d.word_count(), 2);
-        /* Referenced once → counted once. */
-        let d = d.set_section_hf_ref_at(
-            LogicalPos::new(BlockPath::top(0), 0),
-            true,
-            HeaderFooterRole::Default,
-            Some("rH"),
-        );
-        assert_eq!(d.word_count(), 5);
-        /* A second role slot referencing the SAME rid still counts once. */
-        let d = d.set_section_hf_ref_at(
-            LogicalPos::new(BlockPath::top(0), 0),
-            true,
-            HeaderFooterRole::First,
-            Some("rH"),
-        );
-        assert_eq!(d.word_count(), 5);
-        assert_eq!(d.character_count(), 7 + 15);
-    }
-
-    #[test]
     fn role_setters_and_settings_toggles() {
         let d = DocumentTree::from_text("x");
         let pos = LogicalPos::new(BlockPath::top(0), 0);
@@ -20411,6 +20696,7 @@ mod text_box_label_tests {
                 })
             }),
             source_xml: None,
+            drawing: None,
         }
     }
 
@@ -20451,6 +20737,7 @@ mod text_box_label_tests {
             },
             anchor: None,
             source_xml: None,
+            drawing: None,
         };
         assert_eq!(pic.text_box_label(), None);
     }
@@ -20477,6 +20764,7 @@ mod image_label_tests {
                 })
             }),
             source_xml: source.map(|s| s.as_bytes().to_vec()),
+            drawing: None,
         }
     }
 
@@ -20520,6 +20808,7 @@ mod image_label_tests {
             },
             anchor: None,
             source_xml: None,
+            drawing: None,
         };
         assert_eq!(tb.image_label(), None);
     }

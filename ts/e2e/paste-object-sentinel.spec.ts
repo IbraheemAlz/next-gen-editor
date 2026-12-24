@@ -16,9 +16,10 @@ import { RED, clickRect, insertPng, waitForImages } from './helpers/images';
  * application's text), which is what this spec pastes.
  *
  * Real UI: the picture enters through the toolbar's file input, a mouse
- * click selects it, Ctrl+C copies it, Ctrl+Shift+V leaves the object
- * selection with the caret before the picture (memo §9, `image-keys.ts`)
- * and pastes unformatted (`HiddenInput` -> `paste(client, true)`).
+ * click selects it, Ctrl+C copies it, Ctrl+Shift+V pastes unformatted over
+ * it (`HiddenInput` -> `paste(client, true)`). A paste replaces the selected
+ * picture (#789), but this one brings nothing, so the picture stays and
+ * stays selected.
  * `__dispatch` only seeds the document and reads results. */
 
 test.use({ viewport: { width: 1280, height: 1400 } });
@@ -116,4 +117,5 @@ test('Ctrl+Shift+V of a bare U+FFFC inserts no orphan sentinel; a copied picture
     expect(after).toBe(before);
     expect(sentinels(after)).toBe(0);
     await waitForImages(page, 1);
+    await expect(page.locator('.image-handles'), 'still selected').toHaveCount(1);
 });
