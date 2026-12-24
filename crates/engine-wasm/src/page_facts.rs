@@ -31,6 +31,8 @@ pub(super) struct PageFacts {
     /// A picture of the body, or whatever else is selected like one, stands on
     /// the page: in a line, beside the text or in a text box.
     pub(super) pictures: bool,
+    /// Issue #602 — what of its header's and footer's drawings is in the body.
+    band_drawings: Vec<layout::BandDrawing>,
 }
 
 /// What a page has to do with the block the page in front ends in. Its rows
@@ -65,6 +67,28 @@ impl PageFacts {
             ..self.clone()
         }
     }
+}
+
+/// `Painted.band_drawings` of the pages `facts` are of.
+pub(super) fn band_drawings(facts: &[PageFacts]) -> Vec<bridge::BandDrawing> {
+    let mut out = Vec::new();
+    for (page, f) in facts.iter().enumerate() {
+        out.extend(f.band_drawings.iter().map(|d| bridge::BandDrawing {
+            page: page as u32,
+            area: if d.header {
+                bridge::HeaderFooterArea::Header
+            } else {
+                bridge::HeaderFooterArea::Footer
+            },
+            rect: BridgeRect {
+                x: d.origin.x,
+                y: d.origin.y,
+                w: d.size.width,
+                h: d.size.height,
+            },
+        }));
+    }
+    out
 }
 
 /// The facts of `pages`, whose blocks are at `paths`.
@@ -108,6 +132,7 @@ pub(super) fn extend(
             goes_on,
             reach: (reach.top, reach.bottom),
             pictures: holds_pictures(page),
+            band_drawings: page.band_drawings(),
         });
     }
 }

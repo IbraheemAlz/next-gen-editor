@@ -265,6 +265,8 @@ export const COMMAND_META: { readonly [K in CommandType]: CommandMeta } = {
     GET_NUMBERING: { variant: 'GetNumbering', mutates_doc: false, moves_selection: false, logged: false, journal: 'as_sent', read_only: true, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reach: 'outside', reads_clock: false },
     SET_HEADING_NUMBERS: { variant: 'SetHeadingNumbers', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reach: 'outside', reads_clock: false },
     SET_FORMATTING_MARKS: { variant: 'SetFormattingMarks', mutates_doc: false, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reach: 'outside', reads_clock: false },
+    CONVERT_TEXT_TO_TABLE: { variant: 'ConvertTextToTable', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reach: 'paragraphs', reads_clock: false },
+    CONVERT_TABLE_TO_TEXT: { variant: 'ConvertTableToText', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reach: 'table', reads_clock: false },
 };
 
 /** Issue #345 — the protection classes each enforced mode admits

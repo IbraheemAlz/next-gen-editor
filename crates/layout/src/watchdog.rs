@@ -156,7 +156,9 @@ pub enum DegradeReason {
     /// Issue #669 — the continuous-section column balance found no
     /// arrangement of the section's blocks whose columns all end on the
     /// page (a block taller than the page's room, already clipped by the
-    /// flow): the flow's own (unbalanced) placement was kept.
+    /// flow): the flow's own (unbalanced) placement was kept. Issue #1056 —
+    /// likewise when a page's columns could not be filled again above the
+    /// notes that came with a later one.
     ColumnBalanceFallback,
     /// Issue #1020 — the dashed, wavy and striped borders of a page need
     /// more pieces than [`crate::PatternBudget::PAGE`] (a crafted table with

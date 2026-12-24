@@ -431,6 +431,11 @@ mod section_change_tests;
 /// Issue #715 — a section re-addressed across one Undo / Redo.
 mod section_history;
 pub use section_history::section_after_history_step;
+/// Issue #1076 — a part of the document made sections of its own.
+mod page_part;
+#[cfg(test)]
+mod page_part_tests;
+pub use page_part::{PagePart, PartPages, PartRefusal};
 mod section_scope;
 #[cfg(test)]
 mod section_scope_tests;
@@ -486,8 +491,13 @@ pub use outline::{OutlineHeading, is_hidden_bookmark};
 mod table_delete;
 pub(crate) use table_delete::RowGone;
 pub use table_delete::TableLines;
+/// Issue #920 — text becomes a table and a table becomes text.
+mod table_convert;
+#[cfg(test)]
+mod table_convert_tests;
 #[cfg(test)]
 mod table_delete_tests;
+pub use table_convert::{ConvertRefusal, Converted};
 mod table_insert;
 pub use table_insert::TableSeed;
 mod table_paste;
@@ -10543,113 +10553,24 @@ impl DocumentTree {
             .filter(|v| !v.is_empty())
     }
 
-    /// Phase 3 (#40) — insert a section break at `at`, Word-exact:
-    ///
-    /// 1. Split the paragraph at the caret (an existing marker on it
-    ///    rides the RIGHT half with the original paragraph mark).
-    /// 2. Stamp the LEFT half's fresh mark with a COPY of the covering
-    ///    section's props — its `section_type` (how the covering
-    ///    section itself begins) travels with the first half, which
-    ///    still starts the same way.
-    /// 3. Set `section_type := kind` on the covering section's OWN
-    ///    terminal storage — after the split that is the first marker
-    ///    at an index past the left half (possibly the right half
-    ///    itself), or `body_section`. NEVER the structurally-next
-    ///    section's storage: OOXML `<w:type>` describes how the
-    ///    section it terminates BEGINS, and the inserted break opens
-    ///    the covering section's second half.
-    ///
-    /// Both halves start with identical geometry (Word clones the
-    /// sectPr on break insertion). Returns `self` unchanged when `at`
-    /// addresses a table cell — the caller surfaces the rejection.
+    /// Phase 3 (#40) — insert a section break at `at`, Word-exact: the
+    /// paragraph is split there (a break it ends a section with rides the
+    /// right half, with its mark), and the left half ends a section like the
+    /// one it was in the middle of ([`Self::end_section_on`]). Both begin
+    /// with the same pages. Returns `self` unchanged when `at` addresses a
+    /// table cell (an interior sectPr is a property of a body-level
+    /// paragraph); the caller surfaces the rejection.
     pub fn insert_section_break_at(&self, at: LogicalPos, kind: SectionType) -> Self {
-        /* Table cells cannot host a section boundary (an interior
-        sectPr is a body-level paragraph property). */
-        if at.path.steps.len() != 1 {
-            return self.clone();
-        }
-        let Some(block_idx) = at.path.last_block_index() else {
+        let [PathStep::Block(block)] = at.path.steps[..] else {
             return self.clone();
         };
         if self.paragraph_at_path(&at.path).is_none() {
             return self.clone();
         }
-        let covering = SectionProps::from(&self.section_for_block(block_idx));
-        let split = self.split_paragraph(at.clone());
-        let mut blocks = split.blocks.clone();
-        let mut body_section = split.body_section.clone();
-        /* Step 2 — the left half closes the new first-half section. */
-        let _ = mutate_paragraph_in_top(&mut blocks, &at.path, |para| {
-            para.section_end = Some(Box::new(covering.clone()));
-        });
-        /* Step 3 — the covering section's own terminal now closes the
-        second half; it starts per `kind`.
-
-        Issue #70 — the second half is also born LINKED: its hf ref
-        slots are CLEARED (absence = inherit, §17.10.3), matching what
-        Word writes after a fresh break ("Same as Previous" on). The
-        first half's marker owns the covering section's original refs
-        via the step-2 copy, so rendering is unchanged — the second
-        half now inherits them through the forward fold. Deleting the
-        break restores ownership to this terminal via the marker-drop
-        backfill in `backfill_hf_refs_from_dropped_markers` (design
-        review B1 — without it, insert-then-delete would orphan the
-        original parts). */
-        let next_marker = blocks
-            .iter()
-            .enumerate()
-            .skip(block_idx as usize + 1)
-            .find_map(|(i, b)| match b {
-                Block::Paragraph(p) if p.section_end.is_some() => Some(i as u32),
-                _ => None,
-            });
-        if let Some(mi) = next_marker {
-            let _ = mutate_paragraph_in_top(&mut blocks, &BlockPath::top(mi), |para| {
-                if let Some(props) = &mut para.section_end {
-                    props.begin_with(kind);
-                    props.header_refs = HeaderFooterRefs::default();
-                    props.footer_refs = HeaderFooterRefs::default();
-                }
-            });
-        } else {
-            body_section.begin_with(kind);
-            body_section.header_refs = HeaderFooterRefs::default();
-            body_section.footer_refs = HeaderFooterRefs::default();
-        }
-        Self {
-            blocks,
-            body_section,
-            headers: split.headers.clone(),
-            footers: split.footers.clone(),
-            media: split.media.clone(),
-            footnote_stories: split.footnote_stories.clone(),
-            endnote_stories: split.endnote_stories.clone(),
-            footnote_props: split.footnote_props,
-            endnote_props: split.endnote_props,
-            notes_dirty: split.notes_dirty.clone(),
-            comment_defs: split.comment_defs.clone(),
-            comment_ranges: split.comment_ranges.clone(),
-            deleted_comments: split.deleted_comments.clone(),
-            settings: split.settings.clone(),
-            styles: split.styles.clone(),
-            table_styles: split.table_styles.clone(),
-            style_defaults: split.style_defaults.clone(),
-            style_run_defaults: split.style_run_defaults.clone(),
-            line_number_style: split.line_number_style.clone(),
-            default_char_style: split.default_char_style.clone(),
-            char_styles: split.char_styles.clone(),
-            styles_dirty: split.styles_dirty,
-            numbering: split.numbering.clone(),
-            hf_dirty: split.hf_dirty.clone(),
-            hf_copied_from: split.hf_copied_from.clone(),
-            settings_dirty: split.settings_dirty,
-            document_root_attrs: split.document_root_attrs.clone(),
-            part_root_attrs: split.part_root_attrs.clone(),
-            document_envelope: split.document_envelope.clone(),
-            source_package: split.source_package.clone(),
-            theme: split.theme.clone(),
-            charts: split.charts.clone(),
-        }
+        let covering = SectionProps::from(&self.section_for_block(block));
+        let mut out = self.split_paragraph(at);
+        out.end_section_on(block, covering, kind);
+        out
     }
 
     /// Phase 3 (#39) — point the covering section's DEFAULT
@@ -13168,12 +13089,64 @@ impl DocumentTree {
         let Ok((container, idx)) = self.resolve_block_insert(&at) else {
             return self.clone();
         };
-        let cols_u32 = cols.clamp(1, MAX_TABLE_COLS);
+        let cols = cols.clamp(1, MAX_TABLE_COLS);
         let rows = rows
             .clamp(1, MAX_TABLE_ROWS)
-            .min((MAX_TABLE_CELLS / cols_u32 as u64) as u32)
+            .min((MAX_TABLE_CELLS / cols as u64) as u32)
             .max(1);
-        let cols = cols_u32 as usize;
+        let (styled, mut table, escape) = self.fresh_table(&at, cols, seed);
+        table.rows = vec![table.rows.remove(0); rows as usize].into();
+        /* OOXML mandates a `<w:p>` after every `<w:tbl>` boundary
+        (the body's last child must be a paragraph, and so must a cell's).
+        Beyond spec compliance, the trailing paragraph is the caret's
+        escape hatch — without one, pressing Down at the bottom row has
+        nowhere to go and traps the caret inside the table. Splice
+        one in unless the next block is already a Paragraph. The same
+        rule in a cell as in the body (issue #563). */
+        let splice = |blocks: &mut dyn BlockList, table: Table| -> (usize, bool) {
+            let insert_at = idx.min(blocks.block_count());
+            blocks.insert_block(insert_at, Block::Table(table));
+            let needs_trailing = blocks
+                .block(insert_at + 1)
+                .is_none_or(|b| !matches!(b, Block::Paragraph(_)));
+            if needs_trailing {
+                blocks.insert_block(insert_at + 1, Block::Paragraph(escape.clone()));
+            }
+            (insert_at, needs_trailing)
+        };
+        let mut blocks = styled.blocks.clone();
+        let spliced = if container.is_empty() {
+            Some(splice(&mut blocks, table))
+        } else {
+            mutate_cell_blocks_in_top(&mut blocks, &container, |cell| splice(cell, table))
+        };
+        let Some((insert_at, needs_trailing)) = spliced else {
+            return self.clone();
+        };
+        let mut out = styled.with_blocks(blocks);
+        /* Issue #152 — the table (+ its escape paragraph) slid every
+        later block of its container down: keep comment anchors on their
+        paragraphs. */
+        out.remap_block_splice(
+            &container,
+            insert_at as u32,
+            0,
+            1 + u32::from(needs_trailing),
+        );
+        out.with_minted_list_markers(Some(&escape))
+    }
+
+    /// The table Insert Table makes at `at`, with ONE row of `cols` empty
+    /// cells ([`Self::insert_table_seeded`], and issue #920: text that
+    /// becomes a table); the paragraph that goes behind it where none
+    /// follows; and `self` with the style the table names.
+    pub(crate) fn fresh_table(
+        &self,
+        at: &BlockPath,
+        cols: u32,
+        seed: &TableSeed,
+    ) -> (Self, Table, Paragraph) {
+        let cols = cols as usize;
         /* Issue #864 — a Word table: the Table Grid style draws its lines
         (so another style can replace them), the cells carry no borders of
         their own, and each states its column's width (#625). */
@@ -13229,53 +13202,15 @@ impl DocumentTree {
         picture's room ([`Self::text_area_at`], #720). Issue #679 — a
         grid column is never wider than 22 in (`point_bounds`). */
         let band = self
-            .text_area_at(&at)
+            .text_area_at(at)
             .width_twips()
             .unwrap_or(DEFAULT_A4_CONTENT_TWIPS);
-        let width = styled.filling_grid(&table, band, !container.is_empty());
+        let width = styled.filling_grid(&table, band, at.steps.len() > 1);
         table.grid = table_props::even_columns(width, cols);
         for (cell, &column) in table.rows[0].cells.iter_mut().zip(&table.grid) {
             cell.props.width = Some(CellWidth::Dxa(column));
         }
-        table.rows = vec![table.rows.remove(0); rows as usize].into();
-        /* OOXML mandates a `<w:p>` after every `<w:tbl>` boundary
-        (the body's last child must be a paragraph, and so must a cell's).
-        Beyond spec compliance, the trailing paragraph is the caret's
-        escape hatch — without one, pressing Down at the bottom row has
-        nowhere to go and traps the caret inside the table. Splice
-        one in unless the next block is already a Paragraph. The same
-        rule in a cell as in the body (issue #563). */
-        let splice = |blocks: &mut dyn BlockList, table: Table| -> (usize, bool) {
-            let insert_at = idx.min(blocks.block_count());
-            blocks.insert_block(insert_at, Block::Table(table));
-            let needs_trailing = blocks
-                .block(insert_at + 1)
-                .is_none_or(|b| !matches!(b, Block::Paragraph(_)));
-            if needs_trailing {
-                blocks.insert_block(insert_at + 1, Block::Paragraph(escape.clone()));
-            }
-            (insert_at, needs_trailing)
-        };
-        let mut blocks = styled.blocks.clone();
-        let spliced = if container.is_empty() {
-            Some(splice(&mut blocks, table))
-        } else {
-            mutate_cell_blocks_in_top(&mut blocks, &container, |cell| splice(cell, table))
-        };
-        let Some((insert_at, needs_trailing)) = spliced else {
-            return self.clone();
-        };
-        let mut out = styled.with_blocks(blocks);
-        /* Issue #152 — the table (+ its escape paragraph) slid every
-        later block of its container down: keep comment anchors on their
-        paragraphs. */
-        out.remap_block_splice(
-            &container,
-            insert_at as u32,
-            0,
-            1 + u32::from(needs_trailing),
-        );
-        out.with_minted_list_markers(Some(&escape))
+        (styled, table, escape)
     }
 
     /// Issue #563 — the cell `cell` addresses (a path ending in its `Cell`

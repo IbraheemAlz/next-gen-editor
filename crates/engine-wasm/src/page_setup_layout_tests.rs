@@ -7,6 +7,7 @@
 //! ruler live on.
 
 use super::*;
+use bridge::PageSetupScope;
 
 fn block_on<F: std::future::Future>(fut: F) -> F::Output {
     use std::task::{Context, Poll, Waker};

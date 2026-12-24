@@ -239,6 +239,17 @@ export const ARABIC: Words = {
     Margins: 'الهوامش',
     'Apply to': 'تطبيق على',
     'Selected sections': 'المقاطع المحددة',
+    'Selected text': 'النص المحدد',
+    'This point forward': 'من هذه النقطة إلى الأمام',
+    'This point forward (not inside a table)': 'من هذه النقطة إلى الأمام (لا يتوفر داخل جدول)',
+    'Everything from the cursor on gets what you changed here. It starts on a new page.':
+        'يُطبَّق ما غيّرته هنا على كل ما يلي المؤشر، ويبدأ في صفحة جديدة.',
+    'Everything from the cursor on gets the page setup shown here. It starts on a new page.':
+        'يُطبَّق إعداد الصفحة المعروض هنا على كل ما يلي المؤشر، ويبدأ في صفحة جديدة.',
+    'The selected text gets what you changed here. It is put on pages of its own.':
+        'يُطبَّق ما غيّرته هنا على النص المحدد، ويوضع في صفحات خاصة به.',
+    'The selected text gets the page setup shown here. It is put on pages of its own.':
+        'يُطبَّق إعداد الصفحة المعروض هنا على النص المحدد، ويوضع في صفحات خاصة به.',
     'This section': 'هذا المقطع',
     'Whole document': 'المستند بأكمله',
     'All {n} sections get what you changed here and keep the rest.': {
@@ -2546,6 +2557,9 @@ export const ENGINE_ARABIC: Words = {
     'Table deleted': 'تم حذف الجدول',
     'Table sorted': 'تم فرز الجدول',
     'Paragraphs sorted': 'تم فرز الفقرات',
+    'Text converted to a table, {rows} rows by {columns} columns':
+        'تم تحويل النص إلى جدول، عدد الصفوف {rows} وعدد الأعمدة {columns}',
+    'Table converted to text': 'تم تحويل الجدول إلى نص',
     'Cells merged': 'تم دمج الخلايا',
     'Cell split': 'تم تقسيم الخلية',
     'Cells aligned': 'تمت محاذاة الخلايا',
@@ -2570,6 +2584,7 @@ export const ENGINE_ARABIC: Words = {
     'Page break inserted': 'تم إدراج فاصل صفحات',
     'Column break inserted': 'تم إدراج فاصل أعمدة',
     'Section break (next page) inserted': 'تم إدراج فاصل مقطعي (الصفحة التالية)',
+    'Section breaks (next page) inserted': 'تم إدراج فاصلين مقطعيين (الصفحة التالية)',
     'Section break (continuous) inserted': 'تم إدراج فاصل مقطعي (مستمر)',
     'Section break (even page) inserted': 'تم إدراج فاصل مقطعي (صفحة زوجية)',
     'Section break (odd page) inserted': 'تم إدراج فاصل مقطعي (صفحة فردية)',
@@ -2673,6 +2688,24 @@ export const ENGINE_ARABIC: Words = {
     'this change is not allowed.': 'هذا التغيير غير مسموح به.',
     'The original is shown, without its changes. Choose another markup view to edit.':
         'يظهر الأصل من دون تغييراته. اختر عرضًا آخر للعلامات لتتمكن من التحرير.',
+
+    /* What cannot be sorted or made a table, and back (`text_table_commands.rs`) */
+    'text with a table in it cannot be converted; select the text without the table':
+        'لا يمكن تحويل نص بداخله جدول. حدد النص من دون الجدول',
+    'text with a table in it cannot be sorted; select the text without the table':
+        'لا يمكن فرز نص بداخله جدول. حدد النص من دون الجدول',
+    'text with a section break in it cannot be converted; select the text without the break':
+        'لا يمكن تحويل نص بداخله فاصل مقطعي. حدد النص من دون الفاصل',
+    'text with a section break in it cannot be sorted; select the text without the break':
+        'لا يمكن فرز نص بداخله فاصل مقطعي. حدد النص من دون الفاصل',
+    'a table of contents or another field runs over several of the paragraphs, they cannot be converted':
+        'يمتد جدول محتويات أو حقل آخر على عدة فقرات من النص، ولذلك لا يمكن تحويلها',
+    'a table of contents or another field runs over several of the paragraphs, they cannot be sorted':
+        'يمتد جدول محتويات أو حقل آخر على عدة فقرات من النص، ولذلك لا يمكن فرزها',
+    'tracked paragraphs or rows cannot be converted; accept or reject the changes first':
+        'لا يمكن تحويل فقرات أو صفوف فيها تغييرات متعقبة. اقبل التغييرات أو ارفضها أولًا',
+    'a content control would be torn apart; select all of it, or the text beside it':
+        'سينقسم أحد عناصر التحكم في المحتوى. حدده كله، أو حدد النص المجاور له',
 
     /* Why a file does not open (`open_error.rs`, the `error.rs` of the readers) */
     'the file is not a readable ZIP package ({name})': 'ليس الملف حزمة ZIP قابلة للقراءة ({name})',

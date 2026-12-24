@@ -23,6 +23,7 @@ export type {
     A11yTree,
     Alignment,
     AttrsMixed,
+    BandDrawing,
     FormattingToggle,
     BlockPath,
     BridgeBorderStroke,

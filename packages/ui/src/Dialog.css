@@ -186,9 +186,11 @@
     gap: var(--nge-space-2);
 }
 
-/* A button keeps its words on one line; the field beside it gives way. */
-.nge-form__inline > .nge-btn {
+/* A button keeps its words on one line, and so does a list with its name; the
+ * field beside it gives way. */
+.nge-form__inline > :is(.nge-btn, label.nge-form__inline) {
     flex: none;
+    white-space: nowrap;
 }
 
 .nge-form__radiogroup {

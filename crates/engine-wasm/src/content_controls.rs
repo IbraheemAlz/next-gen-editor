@@ -904,7 +904,7 @@ impl Engine {
 
     /// Commit `doc` — the body or the active story, whichever the selection
     /// addresses — as one undo step and select `[anchor, caret]`.
-    fn commit_in_selection_doc(
+    pub(crate) fn commit_in_selection_doc(
         &mut self,
         doc: DocumentTree,
         anchor: BridgeLogicalPos,

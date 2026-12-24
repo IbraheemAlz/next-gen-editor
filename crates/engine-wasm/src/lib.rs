@@ -15,9 +15,9 @@ use bridge::{
     DocFormat, DocumentDefaults, EngineStats, Event, FontMetrics as BridgeMetrics,
     ImageBlob as BridgeImageBlob, LayoutDegradeReason, LayoutDegraded,
     LogicalPos as BridgeLogicalPos, LogicalRange as BridgeLogicalRange, MoveDirection,
-    PageOrientation as BridgePageOrientation, PageSetupScope, PathStep as BridgePathStep,
-    PdfConformance, Point as BridgePoint, Rect as BridgeRect, SelectionKind, SelectionUnit,
-    TextAttrs, TextAttrsPatch, UnderlineStyle, VerticalScript,
+    PageOrientation as BridgePageOrientation, PathStep as BridgePathStep, PdfConformance,
+    Point as BridgePoint, Rect as BridgeRect, SelectionKind, SelectionUnit, TextAttrs,
+    TextAttrsPatch, UnderlineStyle, VerticalScript,
 };
 use engine::snapshot::SnapshotError;
 /* Issue #598 — the ONE word model (Ctrl+arrows, Ctrl+Backspace / Delete;
@@ -1260,6 +1260,8 @@ struct LastPaintDims {
     /// its margin.
     page_content_tops: Vec<f32>,
     page_content_bottoms: Vec<f32>,
+    /// Issue #602 — the drawings of bands that reach into the body.
+    band_drawings: Vec<bridge::BandDrawing>,
     /// Issue #87 — degradation notes of the last real paint, replayed
     /// on the synthetic `Painted`s so both producers agree.
     layout_degraded: Vec<LayoutDegraded>,
@@ -2257,6 +2259,7 @@ impl Engine {
             page_margin_bottoms: dims.page_margin_bottoms,
             page_content_tops: dims.page_content_tops,
             page_content_bottoms: dims.page_content_bottoms,
+            band_drawings: dims.band_drawings,
             layout_degraded: dims.layout_degraded,
             paint_ms: dims.paint_ms,
             mutation_seq: self.mutation_seq,
@@ -2477,6 +2480,8 @@ struct PaintDimsOut {
     /// Issue #71 — effective body extents (mirrors `Event::Painted`).
     page_content_tops: Vec<f32>,
     page_content_bottoms: Vec<f32>,
+    /// Issue #602 — the drawings of bands that reach into the body.
+    band_drawings: Vec<bridge::BandDrawing>,
     /// Issue #87 — degradation notes (mirrors `Event::Painted`).
     layout_degraded: Vec<LayoutDegraded>,
     /// Issue #194 — the document mutation counter (mirrors
@@ -12828,6 +12833,10 @@ impl Engine {
             Command::GetNumbering => self.do_get_numbering(),
             Command::SetHeadingNumbers { numbers } => self.do_set_heading_numbers(numbers),
             Command::EditComment { id, text } => self.do_edit_comment(id, &text),
+            Command::ConvertTextToTable { separator, columns } => {
+                self.do_convert_text_to_table(separator, columns)
+            }
+            Command::ConvertTableToText { separator } => self.do_convert_table_to_text(separator),
             Command::MergeCells {
                 table_path,
                 from_row,
@@ -12989,12 +12998,9 @@ impl Engine {
                 vertical_alignment,
             } => {
                 let margins = margins.unwrap_or_default();
-                self.do_set_page_setup(
-                    "SetPageSetup",
-                    match apply_to {
-                        PageSetupScope::Selection => self.section_scope("SetPageSetup", at),
-                        PageSetupScope::WholeDocument => Ok(engine::SectionScope::Document),
-                    },
+                self.do_apply_page_setup(
+                    at,
+                    apply_to,
                     engine::PageSetupChange {
                         paper: paper.map(|p| engine::PaperSize {
                             width: p.width_pt,
@@ -16409,6 +16415,7 @@ impl Engine {
             page_margin_bottoms,
             page_content_tops,
             page_content_bottoms,
+            band_drawings: page_facts::band_drawings(&snap.facts),
             /* What the layout gave up; the painter adds its own below. */
             layout_degraded: info.degradations,
         };
@@ -16455,6 +16462,7 @@ impl Engine {
                 page_margin_bottoms: stats.page_margin_bottoms.clone(),
                 page_content_tops: stats.page_content_tops.clone(),
                 page_content_bottoms: stats.page_content_bottoms.clone(),
+                band_drawings: stats.band_drawings.clone(),
                 layout_degraded: stats.layout_degraded.clone(),
                 paint_ms: self.last_paint_ms,
             };
@@ -16552,6 +16560,7 @@ impl Engine {
             page_margin_bottoms: stats.page_margin_bottoms.clone(),
             page_content_tops: stats.page_content_tops.clone(),
             page_content_bottoms: stats.page_content_bottoms.clone(),
+            band_drawings: stats.band_drawings.clone(),
             layout_degraded: stats.layout_degraded.clone(),
             paint_ms: self.last_paint_ms,
         };
@@ -16835,6 +16844,7 @@ impl Engine {
             page_margin_bottoms: dims.page_margin_bottoms,
             page_content_tops: dims.page_content_tops,
             page_content_bottoms: dims.page_content_bottoms,
+            band_drawings: dims.band_drawings,
             layout_degraded: dims.layout_degraded,
             mutation_seq: self.mutation_seq,
         }
@@ -16921,6 +16931,7 @@ impl Engine {
             page_margin_bottoms: stats.page_margin_bottoms,
             page_content_tops: stats.page_content_tops,
             page_content_bottoms: stats.page_content_bottoms,
+            band_drawings: stats.band_drawings,
             layout_degraded: stats.layout_degraded,
             mutation_seq: self.mutation_seq,
         }
@@ -26301,6 +26312,8 @@ struct RenderStats {
     /// page-local); the zone gate's truth under band intrusion.
     page_content_tops: Vec<f32>,
     page_content_bottoms: Vec<f32>,
+    /// Issue #602 — the drawings of bands that reach into the body.
+    band_drawings: Vec<bridge::BandDrawing>,
     /// Issue #87 — degradation notes for this paint.
     layout_degraded: Vec<LayoutDegraded>,
 }
@@ -37732,6 +37745,9 @@ mod paper_size_tests;
 mod export_link_tests;
 #[cfg(test)]
 mod page_setup_scope_tests;
+/* Issue #1076 - pages for a part of the document. */
+#[cfg(test)]
+mod page_part_command_tests;
 /* Issue #1080 - the text of a page in the middle, at the foot, spread. */
 #[cfg(all(test, feature = "fuzz-native"))]
 mod page_valign_tests;
@@ -37899,6 +37915,9 @@ mod cell_paste_tests;
 /// Issue #1023 — Cell Properties over several cells.
 #[cfg(test)]
 mod cell_patch_tests;
+/// Issue #920 — text made a table, and back.
+#[cfg(test)]
+mod convert_table_tests;
 /// Issue #864 — the table tools through `Engine::apply`.
 #[cfg(test)]
 mod table_commands_tests;

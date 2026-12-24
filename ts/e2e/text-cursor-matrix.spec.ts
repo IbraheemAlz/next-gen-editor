@@ -129,11 +129,11 @@ async function paragraphs(page: Page): Promise<string[]> {
     return (await documentText(page)).split('\n');
 }
 
-/** Viewport (mouse) coordinates of a page-0 device-px point. */
-async function client(page: Page, x: number, y: number): Promise<{ x: number; y: number }> {
-    const canvas = page.locator('.editor-page[data-page-index="0"] canvas').first();
+/** Viewport (mouse) coordinates of a device-px point of page `on`. */
+async function client(page: Page, x: number, y: number, on = 0): Promise<{ x: number; y: number }> {
+    const canvas = page.locator(`.editor-page[data-page-index="${on}"] canvas`).first();
     const box = await canvas.boundingBox();
-    if (!box) throw new Error('page 0 canvas has no box');
+    if (!box) throw new Error(`page ${on} canvas has no box`);
     const dpr = await page.evaluate(() => window.devicePixelRatio || 1);
     return { x: box.x + x / dpr, y: box.y + y / dpr };
 }
@@ -420,18 +420,19 @@ async function headerPictures(page: Page): Promise<Pic[]> {
     return (evt.images as Pic[]).filter((im) => im.story_area === 'Header');
 }
 
-/** A body picture (green) between two lines of text; a header with an
- *  inline picture (red) in its first paragraph and, anchored in its second,
- *  a FLOATING picture (blue) 4 in from the page's left edge, 0.4 .. 2.4 in
- *  from its top — past the 2 in top margin, so its lower part lies where
- *  the body zone begins. */
-function headerPicturesDocx(): Uint8Array {
+/** A body picture (green) between two lines of text, then `more`; a header
+ *  with an inline picture (red) in its first paragraph and, anchored in its
+ *  second, a FLOATING picture (blue) 4 in from the page's left edge, 0.4 ..
+ *  2.4 in from its top — past the 2 in top margin, so its lower part lies
+ *  where the body zone begins. */
+function headerPicturesDocx(more = ''): Uint8Array {
     const IN = 914_400;
     return docxPackage({
         body:
             '<w:p><w:r><w:t xml:space="preserve">Body text above the picture</w:t></w:r></w:p>' +
             `<w:p>${pictureRun('rId5')}</w:p>` +
             '<w:p><w:r><w:t xml:space="preserve">Body text below</w:t></w:r></w:p>' +
+            more +
             sectPr(2880, '<w:headerReference w:type="default" r:id="rId7"/>'),
         docRels: [
             ['rId5', `${REL}image`, 'media/image1.png'],
@@ -585,6 +586,75 @@ test('row 11 (#573): a double-click on a body picture from the header leaves the
         })
         .toBe(0);
     expect((await paragraphs(page))[1]).toBe('');
+});
+
+/** The page of the story being edited, as the engine last said. */
+const storyPage = async (page: Page): Promise<number | undefined> => {
+    await settle(page);
+    return page.evaluate(() => (window as any).__selLog.at(-1).editing_story?.page);
+};
+
+test("row 11 (#602): the part of a header's picture below the header is the header's, on every page", async ({
+    page,
+}) => {
+    test.setTimeout(60_000);
+    const second = '<w:p><w:r><w:br w:type="page"/><w:t>Second page</w:t></w:r></w:p>';
+    await openDocx(page, headerPicturesDocx(second));
+    const handles = page.locator('.image-handles');
+    /* Device px per pt: the body's first caret sits on the 1 in margin. */
+    const scale = (await caretAt(page, 0, 0)).x / 72;
+    const inch = 72 * scale;
+    /* In the blue picture, below the 2 in of the header. */
+    const low: [number, number] = [4.5 * inch, 2.3 * inch];
+
+    /* The text beside it is the body's, for one click and for two. */
+    await caretAt(page, 2, 0);
+    await clickAt(page, ...low);
+    const line = utf8('Body text above the picture');
+    expect(await selection(page)).toEqual({
+        start: { block: 0, offset: line },
+        end: { block: 0, offset: line },
+        story: null,
+    });
+    const word = await client(page, 1.15 * inch, low[1] - 0.15 * inch);
+    await page.mouse.dblclick(word.x, word.y);
+    expect((await selection(page)).story).toBeNull();
+    expect((await selection(page)).start).toEqual({ block: 0, offset: 0 });
+    expect((await selection(page)).end.offset, 'the first word').toBeGreaterThanOrEqual(4);
+
+    /* A double-click on the picture enters the header it belongs to. */
+    const at = await client(page, ...low);
+    await page.mouse.dblclick(at.x, at.y);
+    await expect.poll(async () => (await selection(page)).story).toBe('Header');
+    expect(await storyPage(page)).toBe(0);
+
+    /* Its instance on the next page: one click goes there, as one in the
+       header does (#70), and selects nothing; the next one selects it. */
+    await page.locator('.editor-page[data-page-index="1"]').scrollIntoViewIfNeeded();
+    const card = await page.locator('.editor-page[data-page-index="1"]').boundingBox();
+    const { scrollTop } = await viewportScroll(page);
+    await scrollViewportTo(page, scrollTop + card!.y - 150);
+    const there = await client(page, ...low, 1);
+    await page.mouse.click(there.x, there.y);
+    await expect.poll(() => storyPage(page)).toBe(1);
+    await expect(handles).toHaveCount(0);
+    await expect
+        .poll(async () => {
+            const again = await client(page, ...low, 1);
+            await page.mouse.click(again.x, again.y);
+            await settle(page);
+            return handles.count();
+        })
+        .toBe(1);
+
+    /* From the body of that page as well. */
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    await expect.poll(async () => (await selection(page)).story).toBeNull();
+    const back = await client(page, ...low, 1);
+    await page.mouse.dblclick(back.x, back.y);
+    await expect.poll(async () => (await selection(page)).story).toBe('Header');
+    expect(await storyPage(page)).toBe(1);
 });
 
 /* ------------------------------------------------------------------ */

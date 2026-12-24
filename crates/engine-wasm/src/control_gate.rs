@@ -341,14 +341,30 @@ impl Engine {
 
     /// The lock in the way of a table command.
     fn table_refusal(&self, cmd: &Command) -> Option<ControlRefusal> {
-        if let Command::DeleteTableSelection { axis } = cmd {
-            let (table, lines, _) = self.selected_lines(*axis)?;
+        let selected = match cmd {
+            Command::DeleteTableSelection { axis } => {
+                let (table, lines, _) = self.selected_lines(*axis)?;
+                let gone = match lines {
+                    TableLines::Rows(a, b) => TableTouch::RowsGone(a, b),
+                    TableLines::Columns(a, b) => TableTouch::ColumnsGone(a, b),
+                };
+                Some((table, gone))
+            }
+            /* Issue #920 — the rows go, what is in their cells stays: that
+            asks the handler. */
+            Command::ConvertTableToText { .. } => {
+                let (table, rect) = self.selected_cells()?;
+                let (top, bottom) = match self.selection_in_one_cell() {
+                    true => (0, engine::MAX_TABLE_ROWS),
+                    false => (rect.top, rect.bottom),
+                };
+                Some((table, TableTouch::Rows(top, bottom)))
+            }
+            _ => None,
+        };
+        if let Some((table, touch)) = selected {
             let table = bridge_to_engine_path(table);
-            let gone = match lines {
-                TableLines::Rows(a, b) => TableTouch::RowsGone(a, b),
-                TableLines::Columns(a, b) => TableTouch::ColumnsGone(a, b),
-            };
-            return self.with_selection_doc(|d| d.lock_refusal(Touch::Table(&table, gone)));
+            return self.with_selection_doc(|d| d.lock_refusal(Touch::Table(&table, touch)));
         }
         let (path, touches) = table_touches(cmd)?;
         let table = bridge_to_engine_path(path.clone());

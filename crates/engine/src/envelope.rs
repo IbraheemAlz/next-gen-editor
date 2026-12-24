@@ -280,7 +280,7 @@ impl<'a> Blocks<'a> {
 
     /// Whether envelope `id`, still open behind block `k`, is a content
     /// control.
-    fn is_control_open_at(self, k: usize, id: u32) -> bool {
+    pub(crate) fn is_control_open_at(self, k: usize, id: u32) -> bool {
         (0..=k)
             .rev()
             .filter_map(|k| self.markup(k))
@@ -593,6 +593,37 @@ impl DocumentTree {
         }
         out.with_list_markers_refreshed()
     }
+}
+
+/// Put the markup `around` around `items`: what it begins, on the first one,
+/// what it ends, on the last.
+pub(crate) fn wrap<T: Enveloped>(items: &mut [T], around: Option<&BodyPassthrough>) {
+    let Some(around) = around else { return };
+    begin_on(items.first_mut(), &around.before, &around.placeholders);
+    end_on(items.last_mut(), &around.after);
+}
+
+/// Every envelope that begins on one of `items` ends on one of them: they go
+/// where its lost end would take in what follows.
+pub(crate) fn close_all<T: Enveloped>(items: &mut [T]) {
+    let around = items.iter().filter_map(T::envelope);
+    let open = Halves::of(around.flat_map(|b| b.before.iter().chain(&b.after))).begins;
+    let ends = open.iter().rev().filter_map(|f| match f {
+        BodyFragment::Open { id, .. } => Some(BodyFragment::Close { id: *id }),
+        _ => None,
+    });
+    let ends: Vec<BodyFragment> = ends.collect();
+    end_on(items.last_mut(), &ends);
+}
+
+/// Whether the edge of a content control lies between block `k` of `blocks`
+/// and the one behind it.
+pub(crate) fn control_edge_behind(blocks: &[Block], k: usize) -> bool {
+    let blocks = Blocks::Slice(blocks);
+    let after = blocks.markup(k).into_iter().flat_map(|b| &b.after);
+    let before = blocks.markup(k + 1).into_iter().flat_map(|b| &b.before);
+    let at = edges(blocks, k, &Halves::of(after.chain(before)));
+    at.behind_a || at.before_b
 }
 
 /// [`remove_handing_over`] for the block at `path`, at any depth.

@@ -91,8 +91,8 @@ fn table(rng: &mut Rng, rows: usize, notes: &mut Notes) -> TableBox {
     table
 }
 
-fn paginate(blocks: &[LayoutBlock], page: f32, notes: &Notes) -> (Vec<PageBox>, String) {
-    let geometry = PageGeometry {
+fn geometry(page: f32) -> PageGeometry {
+    PageGeometry {
         width: 300.0,
         height: page,
         margins: Margins {
@@ -104,9 +104,12 @@ fn paginate(blocks: &[LayoutBlock], page: f32, notes: &Notes) -> (Vec<PageBox>, 
         header_offset: 10.0,
         footer_offset: 10.0,
         exact: Default::default(),
-    };
+    }
+}
+
+fn paginate(blocks: &[LayoutBlock], page: f32, notes: &Notes) -> (Vec<PageBox>, String) {
     let mut pag = Paginator::new(
-        geometry,
+        geometry(page),
         Default::default(),
         Default::default(),
         false,
@@ -131,6 +134,22 @@ fn shows_its_rows(page: &PageBox) -> bool {
         };
         rows.any(|row| row.cells.iter().any(shows))
     })
+}
+
+/// In one column; what is filled again keeps its table whole.
+#[test]
+fn the_rows_behind_the_page_wait() {
+    for (columns, waits) in [(1, true), (2, false)] {
+        let mut pag = Paginator::with_default_bands(geometry(200.0), None, None);
+        pag.set_columns(columns, 20.0);
+        let mut block = LayoutBlock::Table(table(&mut Rng(1), 500, &mut Notes::new()));
+        pag.table_comes(&mut block);
+        let LayoutBlock::Table(t) = &block else {
+            unreachable!()
+        };
+        assert_eq!(t.rows.len() < 100, waits, "{columns}: {}", t.rows.len());
+        assert_eq!(t.rows.len() == 500, !waits, "{columns}");
+    }
 }
 
 #[test]

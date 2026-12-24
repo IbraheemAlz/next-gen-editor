@@ -396,6 +396,12 @@ pub enum Event {
         /// index-aligned with `page_tops`; the footer mirror of
         /// `page_content_tops`.
         page_content_bottoms: Vec<f32>,
+        /// Issue #602 — where a drawing of a page's header or footer reaches
+        /// into the body and is what a reader sees there: such a point belongs
+        /// to that band, like one above `page_content_tops`. Additive; empty
+        /// for nearly every document.
+        #[serde(default)]
+        band_drawings: Vec<BandDrawing>,
         /// Issue #87 — every degradation the layout self-defense applied
         /// while producing this paint (empty on a nominal paint). The
         /// pixels are on screen either way; this is how telemetry and QA
@@ -2503,6 +2509,15 @@ pub enum LayoutDegradeReason {
     /// line may hold (Arabic text at a character scale of a few percent); the
     /// room they were to fill stays white.
     KashidaCapped,
+}
+
+/// Issue #602 — a place in the body's part of page `page` that belongs to its
+/// header or footer. `rect` is page-local, in device px.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq)]
+pub struct BandDrawing {
+    pub page: u32,
+    pub area: HeaderFooterArea,
+    pub rect: Rect,
 }
 
 /// Issue #87 — one degradation note on `Event::Painted`. `page` is the

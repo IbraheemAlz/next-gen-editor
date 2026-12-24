@@ -1675,7 +1675,7 @@ fn gen_table_command(u: &mut Unstructured) -> Option<Command> {
             percent: unsigned_points_or_hostile(u, 100),
         },
     };
-    Some(match small(u, 8) {
+    Some(match small(u, 10) {
         6 => Command::DeleteTableSelection {
             axis: *u.choose(&[TableAxis::Rows, TableAxis::Columns]).ok()?,
         },
@@ -1748,6 +1748,13 @@ fn gen_table_command(u: &mut Unstructured) -> Option<Command> {
                 .collect(),
             separator: u.arbitrary().unwrap_or_default(),
             header: some(u),
+        },
+        8 => Command::ConvertTextToTable {
+            separator: u.arbitrary().unwrap_or_default(),
+            columns: small(u, 65),
+        },
+        9 => Command::ConvertTableToText {
+            separator: u.arbitrary().unwrap_or_default(),
         },
         _ => Command::SetTableProperties {
             table_path,
@@ -2728,6 +2735,8 @@ classify_variants! {
     GetNumbering => true, // gen_list_command (#1221)
     SetHeadingNumbers { .. } => true, // gen_list_command (#1224)
     SetFormattingMarks { .. } => false, // #1261 - the blind draw reaches it
+    ConvertTextToTable { .. } => true, // gen_table_command (#920)
+    ConvertTableToText { .. } => true, // gen_table_command (#920)
 }
 
 thread_local! {
@@ -3530,7 +3539,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 187;
+        const EXPECTED_VARIANT_COUNT: usize = 189;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

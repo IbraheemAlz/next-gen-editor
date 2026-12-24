@@ -7,6 +7,9 @@
 /* The model of a table asks for it, see `engine`. */
 #![recursion_limit = "256"]
 
+pub mod band_drawings;
+#[cfg(test)]
+mod band_drawings_tests;
 mod bar_tabs;
 pub mod border_paint;
 pub mod boxes;
@@ -80,6 +83,7 @@ pub mod wrap;
 #[cfg(test)]
 mod wrap_fixtures;
 
+pub use band_drawings::BandDrawing;
 pub use border_paint::{
     BorderEdge, BorderPiece, BorderSide, BorderUnits, border_pieces, border_thickness,
 };
