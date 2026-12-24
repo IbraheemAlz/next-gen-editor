@@ -20,7 +20,7 @@
 //! document of ours, a pasted table) states its grid from its first width
 //! edit on, so the columns nobody touched stay where they are.
 
-use crate::direct_borders::cell_borders_showing;
+use crate::direct_borders::{BorderEdges, cell_borders_showing};
 use crate::table_style::{cell_style_v_align, resolve_cell_borders, row_style};
 use crate::{
     Alignment, BlockPath, CellBorders, CellMargins, CellWidth, DocumentTree, GridRect,
@@ -74,9 +74,9 @@ pub struct CellPropsEdit {
     pub v_align: Option<VerticalAlign>,
     /// `<w:shd>`; `Some(None)` takes the cells' own fill off.
     pub fill: Option<Option<[u8; 4]>>,
-    /// The four outer lines the cells show from now on, whatever their table
-    /// and table style draw (issue #864).
-    pub borders: Option<CellBorders>,
+    /// The outer lines the cells show from now on, whatever their table and
+    /// table style draw (issue #864), and which of them this is about.
+    pub borders: Option<(CellBorders, BorderEdges)>,
     /// `<w:tcMar>`: the sides given become the cells' own; `Some(None)`
     /// leaves the cells none of their own.
     pub margins: Option<Option<CellMargins>>,
@@ -547,11 +547,11 @@ impl DocumentTree {
                 v_align == VerticalAlign::Top && styled.is_some_and(|s| s != v_align);
             changed = true;
         }
-        if let Some(borders) = &edit.borders
+        if let Some((borders, edges)) = &edit.borders
             && let Some((shown, inherited)) = resolve_cell_borders(t, r, i, &self.table_styles)
         {
             let own = &mut t.rows[r].cells[i].props.borders;
-            let next = cell_borders_showing(borders, own.as_ref(), &shown, &inherited);
+            let next = cell_borders_showing(borders, *edges, own.as_ref(), &shown, &inherited);
             set(own, next, &mut changed);
         }
         let props = &mut t.rows[r].cells[i].props;

@@ -215,9 +215,8 @@ fn red() -> Option<bridge::Color> {
 fn thick_borders() -> bridge::BridgeCellBorders {
     let stroke = || {
         Some(bridge::BridgeBorderStroke {
-            style: bridge::BridgeBorderStyle::Single,
             size_eighth_pt: 24,
-            color: None,
+            ..Default::default()
         })
     };
     bridge::BridgeCellBorders {
@@ -225,6 +224,7 @@ fn thick_borders() -> bridge::BridgeCellBorders {
         left: stroke(),
         bottom: stroke(),
         right: stroke(),
+        ..Default::default()
     }
 }
 

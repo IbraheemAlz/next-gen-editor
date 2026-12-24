@@ -32,6 +32,10 @@ pub const MAX_BORDER_EIGHTH_PT: u16 = 96;
 /// Word's thinnest drawn line: 1/4 pt = 2 eighths of a point.
 pub const MIN_BORDER_EIGHTH_PT: u16 = 2;
 
+/// Issue #824 — the widest `w:space` of a paragraph border, in points: what
+/// Word's dialog takes. The layout draws no wider one a file asks for.
+pub const MAX_BORDER_SPACE_PT: u16 = 31;
+
 /// The width range, in eighths of a point, a stroke of `style` may hold: a
 /// drawn line `MIN..=MAX`; a `none` stroke paints nothing, so it may also
 /// be `0`.

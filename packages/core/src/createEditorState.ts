@@ -29,6 +29,7 @@ import { methodRefusal, type ProtectionRefusal } from './protection';
 import type {
     Alignment,
     AttrsMixed,
+    BorderEdges,
     BridgeCellBorders,
     BridgeDropCap,
     BridgeStoryRef,
@@ -314,6 +315,9 @@ export interface EditorState {
      * how `cellProperties` feeds the cell border editor).
      */
     paragraphBorders: Accessor<BridgeCellBorders | undefined>;
+    /** Issue #657 — the edges where the selected paragraphs have other lines,
+     *  or some have none. */
+    paragraphBordersMixed: Accessor<BorderEdges | undefined>;
     /** Issue #865 — the caret's paragraph stays out of its section's line
      *  numbering (its own setting, else its style's). */
     lineNumbersSuppressed: Accessor<boolean>;
@@ -1006,6 +1010,8 @@ export function createEditorState(): EditorState {
     const [protection, setProtection] = createSignal<ProtectionMode | undefined>(undefined);
     const [paragraphBorders, setParagraphBorders] =
         createSignal<BridgeCellBorders | undefined>(undefined);
+    const [paragraphBordersMixed, setParagraphBordersMixed] =
+        createSignal<BorderEdges | undefined>(undefined);
     const [lineNumbersSuppressed, setLineNumbersSuppressed] = createSignal(false);
     const [dropCap, setDropCap] = createSignal<BridgeDropCap | undefined>(undefined);
     const [editingStory, setEditingStory] =
@@ -1055,6 +1061,7 @@ export function createEditorState(): EditorState {
                 setHasChanges(evt.has_changes === true);
                 setProtection(evt.protection);
                 setParagraphBorders(evt.paragraph_borders);
+                setParagraphBordersMixed(evt.paragraph_borders_mixed);
                 setLineNumbersSuppressed(evt.line_numbers_suppressed === true);
                 setDropCap(evt.drop_cap);
                 setEditingStory(evt.editing_story);
@@ -1178,6 +1185,7 @@ export function createEditorState(): EditorState {
                 ...methods,
             ),
         paragraphBorders,
+        paragraphBordersMixed,
         lineNumbersSuppressed,
         dropCap,
         editingStory,

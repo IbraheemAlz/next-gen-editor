@@ -248,10 +248,17 @@ impl Engine {
         })
     }
 
-    /// `Command::SetPageColor` (issue #860).
-    pub(crate) fn do_set_page_color(&mut self, color: Option<bridge::Color>) -> Event {
-        let color = color.map(|c| [c.r, c.g, c.b]);
-        match self.undo.current().try_set_page_color(color) {
+    /// `Command::SetPageColor` (issue #860; a colour of the theme: #938).
+    pub(crate) fn do_set_page_color(
+        &mut self,
+        color: Option<bridge::Color>,
+        theme: Option<bridge::ThemeColor>,
+    ) -> Event {
+        let (color, reference) = match theme.map(|t| self.theme_color(t)) {
+            Some((rgb, reference)) => (Some(rgb), reference),
+            None => (color.map(|c| [c.r, c.g, c.b]), None),
+        };
+        match self.undo.current().try_set_page_color(color, reference) {
             Some(doc) => self.push_page_marks(doc),
             None => self.selection_changed(),
         }

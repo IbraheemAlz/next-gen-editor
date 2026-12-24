@@ -256,10 +256,11 @@ fn restore_clamps_border_widths_and_cuts_the_tab_list() {
                 top: Some(bridge::BridgeBorderStroke {
                     style: bridge::BridgeBorderStyle::Single,
                     size_eighth_pt: 4000,
-                    color: None,
+                    ..Default::default()
                 }),
                 ..Default::default()
             },
+            edges: None,
         }],
     );
     let (applied, repaired, refused) = counts(&evt);
