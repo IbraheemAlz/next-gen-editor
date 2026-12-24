@@ -13,7 +13,7 @@ import {
     picture,
     sameAfterReopening,
     start,
-} from './helpers/combo';
+} from './helpers/combo-pages';
 import { settle } from './helpers/editor';
 import { clickRect, images, insertPng, RED, waitForImages } from './helpers/images';
 import { handle, pull, startCrop, tool } from './helpers/picture-tools';

@@ -11,7 +11,7 @@ import {
     sameAfterReopening,
     start,
     type,
-} from './helpers/combo';
+} from './helpers/combo-pages';
 import { ribbonTool, settle } from './helpers/editor';
 
 /* Footnotes and the table of contents inside something else: a landscape

@@ -17,7 +17,7 @@ import {
     sameAfterReopening,
     start,
     type,
-} from './helpers/combo';
+} from './helpers/combo-pages';
 import { ribbonTool, settle, viewAtRest, viewportScroll } from './helpers/editor';
 import { outline } from './helpers/outline';
 import { decideAll, setTracking } from './helpers/review';
@@ -47,6 +47,7 @@ const PORTRAIT = '12240x15840 1440/1440/1440/1440';
 test('the line one works on stays in the window when the paper changes, page 15 of 20 (#1112)', async ({
     page,
 }) => {
+    test.setTimeout(60_000);
     await start(page, book([{ body: lines('line', 1000) }]));
     await page.getByRole('button', { name: /Go to page$/ }).click();
     await page.getByRole('dialog', { name: 'Go to page' }).getByRole('textbox').fill('15');

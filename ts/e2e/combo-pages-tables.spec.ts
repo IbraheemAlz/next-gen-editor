@@ -17,7 +17,7 @@ import {
     sameAfterReopening,
     start,
     type,
-} from './helpers/combo';
+} from './helpers/combo-pages';
 import { ribbonTool, settle } from './helpers/editor';
 import { images, waitForImages } from './helpers/images';
 import { outline } from './helpers/outline';

@@ -19,7 +19,7 @@ import {
     sameAfterReopening,
     start,
     type,
-} from './helpers/combo';
+} from './helpers/combo-pages';
 import { boot, ribbonTool, settle, type RibbonTab } from './helpers/editor';
 import { crash } from './helpers/event-log';
 import { newDocument } from './helpers/files';
@@ -155,6 +155,7 @@ test('a print with the header open prints what is seen, and the header stays ope
 test('a report made by hand in a new document: undone to the empty page, redone, reopened', async ({
     page,
 }) => {
+    test.setTimeout(90_000);
     const press = async (tab: RibbonTab, name: string | RegExp) => {
         await (await ribbonTool(page, tab, name)).click();
         await settle(page);

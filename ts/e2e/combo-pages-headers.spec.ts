@@ -12,7 +12,7 @@ import {
     sameAfterReopening,
     start,
     type,
-} from './helpers/combo';
+} from './helpers/combo-pages';
 import { openTab, ribbonTool, settle } from './helpers/editor';
 
 /* Headers, footers and page numbers inside something else: a first page of its
