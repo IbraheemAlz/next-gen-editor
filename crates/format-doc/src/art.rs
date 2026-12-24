@@ -6,14 +6,17 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
+use engine::drawing::ShapeLine;
 use engine::{
     Block, FloatAlign, FloatAnchor, FloatOffset, HPosition, HRelativeFrom, ImageCrop, ImageFraming,
     MAX_DRAWING_EMU, ShapeOutline, TextBoxStory, TextBoxVAlign, VPosition, VRelativeFrom, WrapKind,
     WrapText,
 };
+use format_docx::shapes::line_of_sides;
 
+use crate::borders::brc80;
 use crate::budget::Budget;
-use crate::drawing::{is_filled, is_lined, seen};
+use crate::drawing::{BLACK, color, is_filled, is_lined, line, seen};
 use crate::error::DocError;
 use crate::fib::{Fib, pair};
 use crate::le::{slice, u16_at, u32_at};
@@ -72,6 +75,10 @@ pub(crate) enum Inline<'a> {
         blip: Blip<'a>,
         size: (i64, i64),
         framing: ImageFraming,
+        /// The line around it (issue #1376).
+        border: Option<ShapeLine>,
+        /// Only some of its sides have a border: the model has none like that.
+        open_border: bool,
     },
     /// The picture a program that knows no drawing layer shows for a shape of
     /// it: the shape itself is there too.
@@ -108,6 +115,8 @@ mod prop {
     pub(super) const FROM_V: u16 = 0x0392;
     /// Bit 0: the shape stands in the line, or is the twin of one.
     pub(super) const PSEUDO_INLINE: u16 = 0x053F;
+    /// Of a picture in the line, whose border names one of 16 colors.
+    pub(super) const TOP_BORDER_COLOR: u16 = 0x039B;
 }
 
 const EMU_PER_TWIP: i64 = 635;
@@ -117,6 +126,8 @@ const BELOW_TEXT: u16 = 1 << 14;
 /// The size of a `Spa` and of an `FTXBXS` (2.9.106).
 const CB_SPA: usize = 26;
 const CB_FTXBXS: usize = 22;
+/// Where the borders of a PICF stand (2.9.193): top, left, bottom, right.
+const BORDERS: [usize; 4] = [46, 50, 54, 58];
 /// A shape of a PICF names no other picture than the ones right behind it.
 const MM_SHAPE: u16 = 0x64;
 const MM_SHAPE_FILE: u16 = 0x66;
@@ -205,6 +216,15 @@ impl<'a> Art<'a> {
             return Some(Inline::Twin);
         }
         let blip = records(behind).find_map(|r| Blip::stored(&r, self.word))?;
+        let sides = BORDERS.map(|at| brc80(b.get(at..)?, false));
+        let border = line(&node).or_else(|| {
+            let mut sides = sides.clone();
+            if let Some(top) = &mut sides[0] {
+                let usual = top.color.unwrap_or(BLACK);
+                top.color = Some(color(&node.props, prop::TOP_BORDER_COLOR, usual));
+            }
+            line_of_sides(&sides)
+        });
         /* The size, and how much of it is shown, in thousandths. */
         let side = |goal: usize, scale: usize| {
             let twips = i64::from(word(goal)? as i16) * i64::from(word(scale)?) / 1000;
@@ -214,6 +234,8 @@ impl<'a> Art<'a> {
             blip,
             size: (side(28, 32)?, side(30, 34)?),
             framing: framing(&node),
+            open_border: border.is_none() && sides.iter().any(Option::is_some),
+            border,
         })
     }
 

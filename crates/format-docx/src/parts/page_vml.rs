@@ -379,7 +379,7 @@ mso-position-vertical:center;mso-position-vertical-relative:margin\" o:allowince
 const IN_THE_MARGINS: &str = "<w10:wrap anchorx=\"margin\" anchory=\"margin\"/>";
 
 /// The shape type of a picture, as Word declares it.
-const PICTURE_TYPE: &str = concat!(
+pub(crate) const PICTURE_TYPE: &str = concat!(
     r##"<v:shapetype id="_x0000_t75" coordsize="21600,21600" o:spt="75" o:preferrelative="t" "##,
     r##"path="m@4@5l@4@11@9@11@9@5xe" filled="f" stroked="f"><v:stroke joinstyle="miter"/>"##,
     r##"<v:formulas><v:f eqn="if lineDrawn pixelLineWidth 0"/><v:f eqn="sum @0 1 0"/>"##,

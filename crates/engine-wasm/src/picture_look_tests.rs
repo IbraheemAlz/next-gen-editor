@@ -3,7 +3,9 @@
 
 use crate::foreign_pictures::tests::swap;
 use crate::*;
-use format_docx::test_fixtures::{border_look, pictures_in_looks_docx, shape_look};
+use format_docx::test_fixtures::{
+    border_look, pictures_in_looks_docx, shape_look, vml_pictures_docx,
+};
 use kurbo::{Affine, Rect};
 use render::scene::DisplayCmd;
 
@@ -160,6 +162,31 @@ fn the_pdf_has_the_border() {
         /* 30 degrees clockwise. */
         assert!(text.contains("0.8660254 -0.5 0.5 0.8660254 "), "{text}");
     }
+}
+
+/// Issue #1376 — a picture in VML, as files that came from Word 97 to 2003 have
+/// it, shows the border its shape says, on the page and in the PDF.
+#[test]
+fn a_picture_in_vml_has_its_border() {
+    let red = r##"stroked="t" strokecolor="#c00000" strokeweight="6pt""##;
+    let docx = vml_pictures_docx(true, &[(red, ""), ("", "")]);
+    let doc = format_docx::read_docx(&docx).expect("read").document;
+    let e = crate::tests::test_engine_with_doc(crate::tests::with_config_look(doc));
+    let Shown { pixels, lines } = shown(&page(&e, 1.0));
+    let ([(picture, _), _], [(middle, width, color, _)]) = (&pixels[..], &lines[..]) else {
+        panic!("{pixels:?} {lines:?}");
+    };
+    assert_eq!((*width, *color), (6.0, RED_RGBA));
+    assert!(close(*middle, picture.inset(3.0)), "{middle:?}");
+    let Event::PdfExported { bytes, .. } = e.do_export_pdf(format_pdf::PdfProfile::A2u) else {
+        panic!("export");
+    };
+    let text: String = format_pdf::test_support::content_streams(&bytes)
+        .iter()
+        .map(|s| String::from_utf8_lossy(s).into_owned())
+        .collect();
+    assert_eq!(text.matches(" Do\n").count(), 2, "{text}");
+    assert_eq!(text.matches("0.7529412 0 0 RG\n").count(), 1, "{text}");
 }
 
 /// Issue #869 — a picture cut to an ellipse shows as one, its border too.

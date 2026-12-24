@@ -7,6 +7,7 @@
 //! document writes once, at the first use: [`VmlTypes`] keeps them for the
 //! rest of the part.
 
+use super::picture_border::{line_of_sides, sides_of};
 use super::shape::{Lowered, PartScope, Space, frame_without_picture};
 use super::shape_color::{capped, hex, named};
 use super::shape_tree::Node;
@@ -174,6 +175,37 @@ pub(crate) fn lower(
         extent: Some(extent),
         anchor,
     })
+}
+
+/// Issue #1376 — how a picture of its own is shown: with the line around it.
+/// It has one when its shape says `stroked`, or else the type of the shape.
+/// Word's type for a picture says that it has none, and so has one of a type
+/// the document does not define. Without it the four sides may have borders.
+pub(crate) fn picture_look(
+    object: &Node,
+    source: &[u8],
+    scope: &PartScope<'_>,
+    types: &VmlTypes,
+) -> Option<Shape> {
+    let shape = first_shape(object).filter(|s| s.child("imagedata").is_some())?;
+    let vml = Vml {
+        scope,
+        source,
+        types,
+        text_box: false,
+    };
+    let kind = vml.shape_type(shape);
+    let mut both = [Some(shape), kind].into_iter().flatten();
+    let line = match both.any(|n| n.attr("stroked").is_some()) {
+        true => vml.line(shape, kind),
+        false => None,
+    };
+    let mut look = Shape {
+        line: Some(line.or_else(|| line_of_sides(&sides_of(shape)))?),
+        ..Shape::default()
+    };
+    look.repair_bounds();
+    Some(look)
 }
 
 fn element(n: &Node) -> String {
@@ -615,7 +647,7 @@ fn fraction(v: &str) -> Option<f64> {
 
 /// A VML colour: `#4472c4 [3204]` (the theme's slot behind it), `red`,
 /// `window`, `#fff`.
-fn color(v: &str) -> Option<[u8; 4]> {
+pub(super) fn color(v: &str) -> Option<[u8; 4]> {
     let word = v.split(['[', ' ']).find(|w| !w.is_empty())?;
     hex(word).or_else(|| named(word))
 }

@@ -164,7 +164,11 @@ fn lower_object(io: &mut InlineObject, scope: &PartScope<'_>, types: &mut VmlTyp
         shape_vml::lower(object, source, scope, types, text_box)
     };
     let Some(mut lowered) = lowered else {
-        let look = is_picture.then(|| reader.look(object)).flatten();
+        let look = match object.is("drawing") {
+            _ if !is_picture => None,
+            true => reader.look(object),
+            false => shape_vml::picture_look(object, source, scope, types),
+        };
         if maybe_external && let Some(file) = external_file(object, scope) {
             show_as_external(io, file.clone());
         } else {

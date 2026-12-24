@@ -351,7 +351,7 @@ fn paragraph(out: &mut String, depth: usize, p: &Paragraph) {
                 out,
                 depth,
                 "picture",
-                &(o.at, width_emu, height_emu, framing),
+                &(o.at, width_emu, height_emu, framing, &o.look),
             ),
             kind => line(out, depth, "object", &(o.at, kind)),
         }

@@ -3082,6 +3082,8 @@ export const ENGINE_ARABIC: Words = {
         'قوائم تالفة: استُوردت بعض الفقرات بلا رقمها أو علامتها النقطية',
     'pictures and drawn shapes that are damaged or not in the file':
         'صور وأشكال مرسومة تالفة أو غير موجودة في الملف',
+    'the borders of pictures that have one on some of their sides only':
+        'حدود الصور التي لها حد على بعض جوانبها فقط',
     'headers and footers, which are damaged': 'رؤوس وتذييلات صفحات تالفة',
     'footnotes or endnotes, which are damaged': 'حواشٍ سفلية أو تعليقات ختامية تالفة',
     'comments, which are damaged: some are missing, or mark no text':
