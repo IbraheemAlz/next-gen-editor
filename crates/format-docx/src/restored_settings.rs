@@ -125,7 +125,7 @@ fn complete_section(section: &mut SectionProps, page: PageGeometry, format: u8) 
             s.footnote_props = read.footnote_props;
             s.endnote_props = read.endnote_props;
         }
-        /* Issue #929 — none changes the columns of the footnotes. */
+        /* Issue #929 — no command changes the columns of the footnotes. */
         s.note_columns = read.note_columns;
     };
     complete(section);
