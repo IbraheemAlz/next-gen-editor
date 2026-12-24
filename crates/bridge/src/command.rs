@@ -2147,7 +2147,8 @@ pub enum HeaderFooterArea {
 /// date (`M/d/yyyy`, Word's en default). Issue #77 — `Time` the
 /// shell-injected clock (`h:mm am/pm`), `FileName` the document name
 /// the shell opened / will save (`OpenDocument.name`), `Author` the
-/// `docProps/core.xml` creator.
+/// `docProps/core.xml` creator. Issue #827 — `LongDate` today's date with the
+/// month's name, `HijriDate` the same in the Umm al-Qura calendar.
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub enum FieldKind {
@@ -2158,6 +2159,8 @@ pub enum FieldKind {
     Time,
     FileName,
     Author,
+    LongDate,
+    HijriDate,
 }
 
 /// Issue #81 — the `TOC` field switches [`Command::InsertToc`] authors.

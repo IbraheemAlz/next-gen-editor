@@ -12,6 +12,8 @@
  *                                  the update is issued, #793)
  *        File Name   → `FILENAME`  (the opened file's name, #77)
  *        Author      → `AUTHOR`    (`docProps/core.xml` creator, #77)
+ *      In a right-to-left paragraph two dates stand in the place of Date
+ *      (#827): Gregorian with the month's name, and Hijri (Umm al-Qura).
  *      Fields are authored at the caret in the BODY or in a
  *      header/footer STORY — a page-number footer is the primary use,
  *      so the insert entries stay enabled while `state.editingStory()`
@@ -94,6 +96,20 @@ const FIELDS: FieldEntry[] = [
     },
 ];
 
+/** Issue #827 - the dates a right-to-left paragraph is offered. */
+const RTL_DATES: FieldEntry[] = [
+    {
+        kind: 'LongDate',
+        label: 'Date, Gregorian',
+        hint: 'Today’s date with the name of the month (updates with F9, on save and on PDF export)',
+    },
+    {
+        kind: 'HijriDate',
+        label: 'Date, Hijri',
+        hint: 'Today’s date in the Umm al-Qura calendar (updates with F9, on save and on PDF export)',
+    },
+];
+
 export const FieldButtons: Component = () => {
     const cmd = createEditorCommands();
     const state = createEditorState();
@@ -120,6 +136,11 @@ export const FieldButtons: Component = () => {
             !inCell() &&
             !tocGate.locked() &&
             state.editingStory() === undefined,
+    );
+    const fields = createMemo(() =>
+        state.paragraphDirection() === 'Rtl'
+            ? FIELDS.flatMap((f) => (f.kind === 'Date' ? RTL_DATES : [f]))
+            : FIELDS,
     );
     const inToc = () => field()?.keyword === 'TOC';
     const codes = () => state.fieldCodeView();
@@ -239,7 +260,7 @@ export const FieldButtons: Component = () => {
             </Show>
             <Show when={fieldsMenu.open()}>
                 <ul class="nge-fields__menu" {...fieldsMenu.list}>
-                    {FIELDS.map((f) => (
+                    {fields().map((f) => (
                         <li role="none">
                             <button
                                 role="menuitem"

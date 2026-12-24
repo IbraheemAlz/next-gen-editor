@@ -21187,6 +21187,8 @@ impl Engine {
             bridge::FieldKind::Time => ("TIME \\@ \"h:mm am/pm\"", "12:00 am"),
             bridge::FieldKind::FileName => ("FILENAME", "Document1"),
             bridge::FieldKind::Author => ("AUTHOR", self.review_author.as_str()),
+            bridge::FieldKind::LongDate => ("DATE \\@ \"d MMMM yyyy\"", "1/1/2026"),
+            bridge::FieldKind::HijriDate => ("DATE \\u \\@ \"d MMMM yyyy\"", "1/1/1448"),
         };
         let cached = story
             .as_ref()
@@ -38800,6 +38802,10 @@ mod field_cell_tests;
 /// Issues #751 / #793 — the clock a field update read is replayed with it.
 #[cfg(all(test, feature = "fuzz-native"))]
 mod field_clock_tests;
+
+/// Issues #827 / #828 — the date of an Arabic document.
+#[cfg(all(test, feature = "fuzz-native"))]
+mod date_calendar_field_tests;
 
 /// Issue #889 — numbers in words: which language they are in.
 #[cfg(test)]

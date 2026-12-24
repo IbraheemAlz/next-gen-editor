@@ -35,8 +35,9 @@ use bridge::{
     ControlAppearance, ControlDay, ControlItem, ControlKind as BridgeControlKind, ControlState,
     ControlValue, ProtectionClass,
 };
+use engine::DateCalendar;
 use engine::content_control::{
-    self as cc, ControlCalendar, ControlContent, ControlKind, ControlRefusal, PlacedControl,
+    self as cc, ControlContent, ControlKind, ControlRefusal, PlacedControl,
 };
 use engine::control_date::control_date_text;
 use engine::form_field::{self, FormField, PlacedField};
@@ -312,7 +313,8 @@ impl Engine {
                 day: d
                     .full_date
                     .map(|(year, month, day)| ControlDay { year, month, day }),
-                hijri: d.calendar == ControlCalendar::Hijri,
+                hijri: matches!(d.calendar, DateCalendar::Hijri | DateCalendar::UmmAlQura),
+                umm_al_qura: d.calendar == DateCalendar::UmmAlQura,
                 language: d.language.clone(),
             },
             ControlKind::Picture => BridgeControlKind::Picture,

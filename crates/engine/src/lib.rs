@@ -373,10 +373,13 @@ mod hidden_text;
 pub use hidden_text::{HiddenText, SeamSide, VisibleText, visible_pieces};
 /// Issue #782 — the language of DATE / TIME names (tables + resolution).
 pub mod date_language;
+/* Issue #827 — the Hijri, Umm al-Qura and Saka calendars. */
+mod date_calendar;
 /// Issue #856 — shapes, groups, lines and SmartArt as they are painted.
 pub mod drawing;
 /* Issue #881 — which character a document writes in front of its decimals. */
 pub mod decimal_sign;
+pub use date_calendar::DateCalendar;
 pub use date_language::{ArabicMonths, DateLanguage};
 /// Issue #865 — a drop cap made, changed and taken away by command.
 mod drop_cap;
@@ -9989,7 +9992,13 @@ impl DocumentTree {
         }
         let mut next = doc;
         next.blocks = blocks;
-        next
+        let made = next
+            .paragraph_at_path(&at.path)
+            .and_then(|p| p.fields.iter().position(|f| f.start == start));
+        match made {
+            Some(index) => next.with_field_code_spelled(&at.path, index),
+            None => next,
+        }
     }
 
     /// Issue #782 — the value a field with `instruction` inserted at `at`
@@ -20933,7 +20942,7 @@ mod tests {
                 date: Some(date),
                 ..Default::default()
             };
-            render_date_time_picture(picture, &env)
+            render_date_time_picture(picture, DateCalendar::Gregorian, &env)
         };
         assert_eq!(on("M/d/yyyy", (2026, 7, 5)).as_deref(), Some("7/5/2026"));
         assert_eq!(on("dd MM yy", (2026, 7, 5)).as_deref(), Some("05 07 26"));

@@ -104,6 +104,15 @@ this project's own choice of a widely drawn character with the same shape.
 Copied from the Unicode Common Locale Data Repository, release 48, as
 published in <https://github.com/unicode-org/cldr-json> (tag `48.0.0`):
 
+- the month names, weekday names and AM / PM designators of 26 more languages
+  and their names of the Hijri months in `crates/engine/src/date_names.txt`
+  (issue #828: DATE / TIME fields and date controls), from
+  `cldr-json/cldr-dates-full/main/<language>/ca-gregorian.json` and
+  `cldr-json/cldr-cal-islamic-full/main/<language>/ca-islamic.json`;
+- the Arabic names of the Hijri months in `crates/engine/src/date_language.rs`
+  and the English and Hindi names of the Saka months in
+  `crates/engine/src/date_calendar.rs` (issue #827), from `ca-islamic.json` of
+  `ar` and `cldr-json/cldr-cal-indian-full/main/<language>/ca-indian.json`;
 - the Arabic month names, weekday names and AM / PM designators in
   `crates/engine/src/date_language.rs` (issue #782: DATE / TIME fields), from
   `cldr-json/cldr-dates-full/main/<locale>/ca-gregorian.json`: the `format` /
@@ -158,6 +167,42 @@ dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 
 SPDX-License-Identifier: Unicode-3.0
+```
+
+## .NET runtime: the Umm al-Qura calendar
+
+`UMM_AL_QURA` in `crates/engine/src/date_calendar.rs`, and
+`packages/ui/src/ummAlQura.generated.ts` made from it (issue #827: the civil
+calendar of Saudi Arabia in DATE fields and date controls), hold the lengths
+of the months of the years 1318 to 1500 AH as the .NET runtime has them, from
+<https://github.com/dotnet/runtime>,
+`src/libraries/System.Private.CoreLib/src/System/Globalization/UmAlQuraCalendar.cs`.
+Only the table is taken, no code.
+
+```
+The MIT License (MIT)
+
+Copyright (c) .NET Foundation and Contributors
+
+All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ```
 
 ## Symbols fonts

@@ -10,14 +10,50 @@ import {
 } from './controlCalendar';
 
 const d = (year: number, month: number, day: number): Ymd => ({ year, month, day });
-const EN = { hijri: false, language: 'en-US' };
-const HIJRI = { hijri: true, language: 'ar-SA' };
+const EN = { calendar: 'gregorian', language: 'en-US' } as const;
+const HIJRI = { calendar: 'hijri', language: 'ar-SA' } as const;
+const UMM_AL_QURA = { calendar: 'umm-al-qura', language: 'ar-SA' } as const;
 
 describe('the month a date control shows (issue #862)', () => {
     it('counts Hijri days the way the engine and Word do', () => {
-        expect(shownDate(d(2026, 12, 24), true)).toEqual(d(1448, 7, 15));
-        expect(shownDate(d(2000, 1, 1), true)).toEqual(d(1420, 9, 25));
-        expect(shownDate(d(2026, 12, 24), false)).toEqual(d(2026, 12, 24));
+        expect(shownDate(d(2026, 12, 24), HIJRI)).toEqual(d(1448, 7, 15));
+        expect(shownDate(d(2000, 1, 1), HIJRI)).toEqual(d(1420, 9, 25));
+        expect(shownDate(d(2005, 12, 31), HIJRI)).toEqual(d(1426, 11, 30));
+        expect(shownDate(d(622, 7, 18), HIJRI)).toEqual(d(1, 1, 1));
+        expect(shownDate(d(2026, 12, 24), EN)).toEqual(d(2026, 12, 24));
+    });
+
+    it('counts the civil days of Saudi Arabia by the published table (issue #827)', () => {
+        const rows: [Ymd, Ymd][] = [
+            [d(1900, 4, 30), d(1318, 1, 1)],
+            [d(1979, 11, 20), d(1400, 1, 1)],
+            [d(1992, 3, 1), d(1412, 8, 27)],
+            [d(2015, 1, 23), d(1436, 4, 3)],
+            [d(2025, 3, 1), d(1446, 9, 1)],
+            [d(2025, 6, 26), d(1447, 1, 1)],
+            [d(2077, 11, 16), d(1500, 12, 30)],
+        ];
+        for (const [day, want] of rows) expect(shownDate(day, UMM_AL_QURA)).toEqual(want);
+        /* Outside it: the calculated calendar. */
+        for (const day of [d(1900, 4, 29), d(2077, 11, 17), d(1700, 1, 1)]) {
+            expect(shownDate(day, UMM_AL_QURA)).toEqual(shownDate(day, HIJRI));
+        }
+    });
+
+    it('shows Ramadan 1446 with the 29 days it had', () => {
+        const m = monthView(d(2025, 3, 10), UMM_AL_QURA);
+        expect(m.title).toContain('رمضان');
+        const days = m.weeks.flat().filter((c) => c.inMonth);
+        expect(days).toHaveLength(29);
+        expect(days[0]!).toMatchObject({ date: d(2025, 3, 1), label: '١' });
+        expect(days[0]!.name).toMatch(/السبت.*١ .*رمضان.*١٤٤٦/u);
+        expect(days[28]!.name).toMatch(/السبت.*٢٩ .*رمضان.*١٤٤٦/u);
+        /* The last month of the table, and the one behind it. */
+        for (const day of [d(2077, 11, 10), d(2077, 11, 20)]) {
+            const length = monthView(day, UMM_AL_QURA).weeks.flat().filter((c) => c.inMonth).length;
+            expect(length).toBeGreaterThanOrEqual(29);
+            expect(length).toBeLessThanOrEqual(30);
+        }
     });
 
     it('lays December 2026 out in whole weeks from Sunday', () => {
@@ -43,10 +79,13 @@ describe('the month a date control shows (issue #862)', () => {
     });
 
     it('steps by months in the calendar shown', () => {
-        expect(addMonths(d(2027, 1, 31), 1, false)).toEqual(d(2027, 2, 28));
-        expect(addMonths(d(2026, 12, 24), -12, false)).toEqual(d(2025, 12, 24));
-        expect(shownDate(addMonths(d(2026, 12, 24), 1, true), true)).toEqual(d(1448, 8, 15));
-        expect(shownDate(addMonths(d(2026, 12, 24), -1, true), true)).toEqual(d(1448, 6, 15));
+        expect(addMonths(d(2027, 1, 31), 1, EN)).toEqual(d(2027, 2, 28));
+        expect(addMonths(d(2026, 12, 24), -12, EN)).toEqual(d(2025, 12, 24));
+        for (const look of [HIJRI, UMM_AL_QURA]) {
+            const from = d(2026, 12, 24);
+            expect(shownDate(addMonths(from, 1, look), look)).toEqual(d(1448, 8, 15));
+            expect(shownDate(addMonths(from, -1, look), look)).toEqual(d(1448, 6, 15));
+        }
     });
 
     it('moves by keys, mirrored in a right-to-left grid', () => {
@@ -64,7 +103,7 @@ describe('the month a date control shows (issue #862)', () => {
 
     it('falls back for a language it does not know', () => {
         expect(firstWeekday('en-US')).toBe(0);
-        expect(monthView(d(2026, 12, 24), { hijri: false, language: 'not a tag' }).weeks).not.toEqual([]);
+        expect(monthView(d(2026, 12, 24), { calendar: 'gregorian', language: 'not a tag' }).weeks).not.toEqual([]);
         expect(today(new Date(2026, 11, 24, 3, 0))).toEqual(d(2026, 12, 24));
     });
 });

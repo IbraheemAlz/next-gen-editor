@@ -578,8 +578,13 @@ pub enum ControlKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         day: Option<ControlDay>,
-        /// Shown in the Hijri calendar.
+        /// Shown in a Hijri calendar.
         hijri: bool,
+        /// Issue #827 — in the Umm al-Qura one, the civil calendar of Saudi
+        /// Arabia.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[tsify(optional)]
+        umm_al_qura: bool,
         /// `w:lid` (`ar-SA`); empty when the control names none.
         language: String,
     },
