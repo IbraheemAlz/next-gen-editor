@@ -5,7 +5,7 @@ import { answerBoxes, asked, onDisk, textOnDisk, useDisk, written } from './help
 import { buildDoc } from './helpers/doc';
 import { documentXml, storedDocx } from './helpers/docx';
 import { boot, documentText, settle } from './helpers/editor';
-import { bootWithoutSnapshots, crash, eventLog } from './helpers/event-log';
+import { bootWithoutSnapshots, crash, eventLog, logged } from './helpers/event-log';
 import { replyTo } from './helpers/replies';
 
 /* Issues #445 / #446 / #582 - a file with a password keeps it: what is saved is
@@ -194,8 +194,7 @@ test('after a reload nobody knows the password: the next save asks for it', asyn
     await boot(page);
     await open(page, 'Secret.docx', 'pass');
     await page.locator('.editor-page').first().click({ position: { x: 200, y: 110 } });
-    await type(page, 'Unsaved. ');
-    await eventLog(page);
+    await logged(page, 'Unsaved. '.length, () => type(page, 'Unsaved. '));
 
     await page.reload();
     await page.waitForFunction(() => (window as any).__paintIdle === true);

@@ -28,6 +28,7 @@ import {
     createSnapshotRetry,
     realTimers,
 } from './checkpoint-retry';
+import { setRowKey, type RowKey } from './sealed-rows';
 import { newSnapshotState, takeSnapshotFlow } from './snapshot-flow';
 import { countJournalGap, pickRecoveryBase } from './recovery-plan';
 import { isJournalled, journalEntry } from './journal-safe';
@@ -105,6 +106,8 @@ type ClientInitMsg = {
     documentId: string;
     /** Issue #426 - the event-log database this tab owns (`tab-session.ts`). */
     logDb?: string;
+    /** Issue #446 - what the tab encrypts its rows with (`sealed-rows.ts`). */
+    rowKey?: RowKey;
     /** Issue #99 — DEV-only backend mock (see `probeBackend`). */
     mockBackend?: 'vello';
     /** Issue #233 — somebody chose the GPU renderer: probe for it. Absent
@@ -117,6 +120,8 @@ type ClientRecoverMsg = {
     canvas: OffscreenCanvas;
     /** Issue #426 - the event-log database this tab owns. */
     logDb?: string;
+    /** Issue #446 - see `ClientInitMsg.rowKey`. */
+    rowKey?: RowKey;
     /** Issue #241 — bases to try, newest snapshot first, ending with the
      *  snapshot-less log base (see `event-log.ts` `loadRecoveryLog`). */
     candidates: RecoveryCandidate[];
@@ -171,10 +176,10 @@ type RegisterPageCanvasMsg = { id: number; type: 'REGISTER_PAGE_CANVAS'; idx: nu
 /* Issue #922 — and its counterpart, when the canvas leaves the document. */
 type ReleasePageCanvasMsg = { id: number; type: 'RELEASE_PAGE_CANVAS'; idx: number };
 /* Issue #85 — fault injection (test hook). After `after_commands` more
-   LOGGED commands have been applied and acknowledged, the worker flushes
-   its in-flight event-log writes and traps the wasm instance on purpose
-   (`Engine.debug_force_trap`), exercising the REAL path — `RuntimeError`
-   → `{ trap: true }` → `self.close()` → respawn → `RECOVER` — instead of
+   LOGGED commands have been applied and acknowledged, the worker traps the
+   wasm instance on purpose (`Engine.debug_force_trap`), exercising the REAL
+   path — `RuntimeError` → the in-flight event-log writes → `{ trap: true }`
+   → `self.close()` → respawn → `RECOVER` — instead of
    `EngineClient.forceTrap()`'s worker.terminate() shortcut. */
 type ArmTrapMsg = { id: number; type: 'ARM_TRAP'; after_commands: number };
 /* Issue #96 — DEV-only test hook: per-page opaque-ink counts read back
@@ -277,7 +282,8 @@ const snapshotRetry = createSnapshotRetry({
 });
 const journal = createJournalRetry<{ cmd: Command; keeping: RowKeeping }>({
     timers: realTimers,
-    write: (seq, { cmd, keeping }) => appendCommand(seq, cmd, keeping),
+    /* Issue #446 - a row that waited is as secret as the document is now. */
+    write: (seq, { cmd, keeping }) => appendCommand(seq, cmd, { ...keeping, ...sealing() }),
     recordGap: writeJournalGap,
     clearGap: clearJournalGap,
     onHealth: (failures) => postCheckpointState(failures),
@@ -288,11 +294,15 @@ const journal = createJournalRetry<{ cmd: Command; keeping: RowKeeping }>({
 /* Issue #390 - the latest failure's message, carried on the event. */
 let lastCheckpointError: string | undefined;
 let idleSnapshotTimer: ReturnType<typeof setTimeout> | undefined;
-/* Issue #85 — every in-flight event-log write, chained so the fault-
-   injection hook can flush before trapping. A REAL trap loses whatever
-   is still in flight at that instant — that is the inherent window of
-   logging off the critical path (D2.8), bounded by the idle snapshot. */
+/* Issue #85 — every in-flight event-log write, chained. A worker that
+   traps waits for them (`replyError`): the row of a document with a password
+   is encrypted before its transaction starts (issue #446). One that dies some
+   other way loses what is in flight at that instant — that is the inherent
+   window of logging off the critical path (D2.8), bounded by the idle
+   snapshot. */
 let pendingLogWrites: Promise<unknown> = Promise.resolve();
+/** The longest a trap waits for them. */
+const TRAP_FLUSH_MS = 2000;
 /* Issue #85 — fault-injection countdown; `null` = disarmed. */
 let trapAfterCommands: number | null = null;
 /* Issue #85 / #212 / #268 / #314 - the snapshot bookkeeping
@@ -306,6 +316,11 @@ const snap = newSnapshotState();
    the id it keeps the password under (issue #446). */
 let toldPassword: FilePasswordState | undefined;
 let passwordId: string | undefined;
+
+/** Issue #446 - how a row about the document as it is now is written. */
+function sealing(): Pick<RowKeeping, 'sealed'> {
+    return (toldPassword ?? 'None') === 'None' ? {} : { sealed: true };
+}
 
 /* Issue #268 — commands that replace the whole document: the snapshot
    after one is the new document's pinned base. Issue #342 — derived from
@@ -1577,11 +1592,17 @@ async function handleCommand(msg: CommandMsg): Promise<void> {
 /**
  * Reply to an id-routed request with a failure. A WASM trap/panic
  * (`RuntimeError` / `unreachable`) is fatal: flag it and close the worker so
- * the client can spin up a fresh one and recover.
+ * the client can spin up a fresh one and recover. Await it: the page reads the
+ * log as soon as it hears of a trap, and nothing else may reach that engine
+ * while the last rows are written.
  */
-function replyError(id: number, e: unknown): void {
+async function replyError(id: number, e: unknown): Promise<void> {
     const error = e instanceof Error ? e.message : String(e);
     if (/RuntimeError|unreachable/.test(error)) {
+        await Promise.race([
+            pendingLogWrites,
+            new Promise((resolve) => setTimeout(resolve, TRAP_FLUSH_MS)),
+        ]);
         self.postMessage({ id, ok: false, error, trap: true });
         self.close();
     } else {
@@ -1611,12 +1632,14 @@ async function handleClientInit(msg: ClientInitMsg): Promise<void> {
         pageSurfaces.set(0, msg.canvas);
         watchSurface(0, msg.canvas);
         if (msg.logDb) setActiveLogDb(msg.logDb);
+        setRowKey(msg.rowKey);
         await openEventLog(msg.documentId);
         cleanMark = { clean: true };
         snap.committedPackageHash = undefined;
         snap.pendingPackage = undefined;
         /* Issue #268 — the session's first snapshot is its pinned base. */
         snap.pinNextSnapshot = true;
+        snap.aloneNextSnapshot = false;
         /* Issue #43 — inject today's date so DATE fields resolve at
            layout time (Word updates DATE on open/print). The engine core
            never reads a wall clock, so native tests and byte-stable
@@ -1634,7 +1657,7 @@ async function handleClientInit(msg: ClientInitMsg): Promise<void> {
             probed,
         });
     } catch (e: unknown) {
-        replyError(msg.id, e);
+        await replyError(msg.id, e);
     }
 }
 
@@ -1648,6 +1671,7 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
             ),
         });
         if (msg.logDb) setActiveLogDb(msg.logDb);
+        setRowKey(msg.rowKey);
         /* Issue #66 — pick the backend exactly as INIT does. The fresh
            canvas has taken no context yet, so Vello is available again
            whenever the GPU is. The engine reports what it ACTUALLY paints
@@ -1752,6 +1776,14 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
             await dispatch({ type: 'SET_DOCUMENT_PASSWORD', password });
         }
         notePassword();
+        /* What was written before the document got its password, or lost it, is
+           still there when the last generation never came to the snapshot that
+           takes it out. */
+        const { sealed } = sealing();
+        snap.aloneNextSnapshot = [
+            ...msg.candidates.filter((c) => c.snapshot.length > 0),
+            ...msg.commands,
+        ].some((row) => row.sealed !== sealed);
         const recovered = evt.type === 'RECOVERED' ? evt : undefined;
         /* DEV mock (issue #99): the engine truthfully says `canvas2d`;
            the mocked generation must keep reporting the backend it
@@ -1825,11 +1857,11 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
            Queued (this task holds the queue); it reads `logSequence` when
            it RUNS, so commands queued ahead of it are both applied and
            counted — the stamp matches the state it captures. */
-        if (tailDropped && logSequence > snap.lastSnapshotAt) {
+        if ((tailDropped || snap.aloneNextSnapshot) && logSequence > snap.lastSnapshotAt) {
             void enqueue(() => takeSnapshot(logSequence));
         }
     } catch (e: unknown) {
-        replyError(msg.id, e);
+        await replyError(msg.id, e);
     }
 }
 
@@ -1876,7 +1908,7 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
            (a PDF export) can then wait for the faces it turned out to need. */
         broadcastWantedFaces();
         const brought = evt.type === 'ERROR' ? undefined : msg.passwordId;
-        notePassword(brought);
+        const otherRows = notePassword(brought);
         /* Issue #399 - File > New / Close answers a SELECTION_CHANGED, as a
            click does: say here that the document is another one, where an
            open's DOCUMENT_LOADED says it. */
@@ -1926,14 +1958,19 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
                describe exactly the state after `seq`: a command queued
                behind us cannot slip in between and get replayed twice.
                Issue #446 - at once after a command that brought a password:
-               only a page that still knows it can replay that one. */
-            if (seq - snap.lastSnapshotAt >= SNAPSHOT_EVERY || keeping.passwordId !== undefined) {
+               only a page that still knows it can replay that one. And when
+               the document has one now, or none any more: what the log says of
+               it until here goes. */
+            if (
+                seq - snap.lastSnapshotAt >= SNAPSHOT_EVERY ||
+                keeping.passwordId !== undefined ||
+                otherRows
+            ) {
                 await takeSnapshot(seq);
             }
             armIdleSnapshot();
             if (trapAfterCommands !== null && --trapAfterCommands <= 0) {
                 trapAfterCommands = null;
-                await pendingLogWrites;
                 /* Throws `RuntimeError: unreachable` → the catch below
                    flags `trap: true` and closes the worker. */
                 engine.debug_force_trap();
@@ -2038,7 +2075,7 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
            actions in dispatch order. */
         broadcastAnnouncements();
     } catch (e: unknown) {
-        replyError(msg.id, e);
+        await replyError(msg.id, e);
     }
 }
 
@@ -2179,13 +2216,19 @@ function passwordEvent(): Extract<Event, { type: 'DOCUMENT_PASSWORD' }> {
 
 /** Issue #445 - tell the page when a command changed whether the document has
  *  a password (ahead of its reply, like the faces). `brought`: the id of the one
- *  the command brought and the engine took. */
-function notePassword(brought?: string): void {
+ *  the command brought and the engine took. Answers whether the log's rows are
+ *  written another way from here on (issue #446); the next snapshot is then
+ *  alone in it. */
+function notePassword(brought?: string): boolean {
     const evt = passwordEvent();
     passwordId = passwordIdNow(passwordId, evt.state, brought);
-    if (evt.state === toldPassword) return;
+    if (evt.state === toldPassword) return false;
+    const before = sealing().sealed;
     toldPassword = evt.state;
     self.postMessage({ evt });
+    if (sealing().sealed === before) return false;
+    snap.aloneNextSnapshot = true;
+    return true;
 }
 
 /** Issue #763 - a `LOAD_FONT` whose repaint has not run yet. */
@@ -2283,6 +2326,7 @@ function logCommand(cmd: Command, keeping: RowKeeping): number {
     /* Issue #345 / #708 — `cmd` is already the journal form
        (`journalEntry`: secrets stripped, layout-resolved moves resolved). */
     const seq = ++logSequence;
+    keeping = { ...keeping, ...sealing() };
     const write = appendCommand(seq, cmd, keeping).then(
         () => journal.noteWriteOk(),
         (e: unknown) => {
@@ -2319,6 +2363,7 @@ async function takeSnapshot(seq: number): Promise<void> {
         persist: (at, bytes, pkg, opts) =>
             persistSnapshot(at, bytes, pkg, {
                 ...opts,
+                ...sealing(),
                 ...(passwordId === undefined ? {} : { passwordId }),
             }),
         retry: snapshotRetry,
@@ -2453,7 +2498,7 @@ self.onmessage = (ev: MessageEvent<Msg>): void => {
                 const snapshot = engine.comments_snapshot();
                 self.postMessage({ id: msg.id, ok: true, comments: snapshot });
             } catch (e: unknown) {
-                replyError(msg.id, e);
+                await replyError(msg.id, e);
             }
         });
         return;
@@ -2489,7 +2534,7 @@ self.onmessage = (ev: MessageEvent<Msg>): void => {
                 watchSurface(msg.idx, msg.canvas);
                 self.postMessage({ id: msg.id, ok: true });
             } catch (e: unknown) {
-                replyError(msg.id, e);
+                await replyError(msg.id, e);
                 return;
             }
             schedulePageCanvasRepaint();
@@ -2526,7 +2571,7 @@ self.onmessage = (ev: MessageEvent<Msg>): void => {
                 const snapshot = engine.revisions_snapshot();
                 self.postMessage({ id: msg.id, ok: true, revisions: snapshot });
             } catch (e: unknown) {
-                replyError(msg.id, e);
+                await replyError(msg.id, e);
             }
         });
         return;
@@ -2552,7 +2597,7 @@ self.onmessage = (ev: MessageEvent<Msg>): void => {
                 const aside = await archiveLog(undefined, { replaced: true });
                 self.postMessage({ id: msg.id, ok: true, aside });
             } catch (e: unknown) {
-                replyError(msg.id, e);
+                await replyError(msg.id, e);
             }
         });
         return;

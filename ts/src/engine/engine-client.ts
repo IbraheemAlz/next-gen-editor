@@ -43,6 +43,7 @@ import {
 } from './event-log';
 import { foldDownload, foldReply, foldWritten, type CleanMark } from './clean-state';
 import { KnownPasswords } from './file-passwords';
+import { setRowKey, tabRowKey, type RowKey } from './sealed-rows';
 import { claimTabSession } from './tab-session';
 import { devHooksEnabled } from '../dev-hooks';
 
@@ -409,6 +410,10 @@ type Resolver = (v: WorkerReply) => void;
  *  set (which had drifted from the worker's log filter on GET_IMAGE_RECTS). */
 const isWrite = (cmd: Command): boolean => !commandMeta(cmd.type).read_only;
 
+/** Whether a recovery from `log` has anything to start from. */
+const bringsBack = (log: RecoveryLog): boolean =>
+    log.commands.length > 0 || log.candidates.some((c) => c.snapshot.length > 0);
+
 export class EngineClient {
     private worker!: Worker;
     private nextId = 1;
@@ -495,6 +500,9 @@ export class EngineClient {
     /** Issue #426 - the event-log database this tab owns
      *  (`tab-session.ts`); sent to every worker generation. */
     private logDb: string = PRIMARY_DB;
+    /** Issue #446 - what this tab encrypts its rows with; sent like `logDb`.
+     *  `undefined`: the browser gives none, and such rows are not written. */
+    private rowKey: RowKey | undefined;
     /** Issue #330 — set from the moment the shell is asked to remount a
      *  canvas and call `recover()` until that recovery settles. Lets
      *  "Reload engine" join a recovery already under way instead of
@@ -627,6 +635,13 @@ export class EngineClient {
     }
 
     private async start(canvas: OffscreenCanvas): Promise<void> {
+        /* Issue #446 - before anything reads or writes a log: what this tab
+           encrypts the rows of a document with a password with. */
+        this.rowKey = await tabRowKey().catch((e: unknown) => {
+            console.warn('[event-log] a document with a password cannot be stored here', e);
+            return undefined;
+        });
+        setRowKey(this.rowKey);
         /* Issue #426 - which event-log database is this tab's? Taken
            before anything reads or clears a log. Storage trouble falls
            back to the primary (the pre-#426 behaviour). */
@@ -664,10 +679,7 @@ export class EngineClient {
            log actually holds something; an empty one is a normal boot. */
         if (takeCarryOver(this.documentId)) {
             const log = await loadRecoveryLog().catch(() => undefined);
-            if (
-                log &&
-                (log.commands.length > 0 || log.candidates.some((c) => c.snapshot.length > 0))
-            ) {
+            if (log && bringsBack(log)) {
                 /* Issue #388 - the carried log keeps its own marker. */
                 this.mark = { clean: (await loadCleanMarker().catch(() => undefined)) !== false };
                 this.setPrevious(await listArchive().catch(() => []));
@@ -698,6 +710,7 @@ export class EngineClient {
                 canvas,
                 documentId: this.documentId,
                 logDb: this.logDb,
+                ...(this.rowKey ? { rowKey: this.rowKey } : {}),
                 ...(this.mockBackend ? { mockBackend: this.mockBackend } : {}),
                 ...(this.probesGpu ? { probeGpu: true } : {}),
             },
@@ -736,11 +749,17 @@ export class EngineClient {
             try {
                 await archiveLog();
             } catch (e: unknown) {
+                /* Issue #446 - what only another tab can read is nothing that
+                   could be reopened here. */
+                setAside = await loadRecoveryLog().then(
+                    (log) => !bringsBack(log),
+                    () => false,
+                );
                 console.error(
-                    '[recovery] the previous unsaved session could not be set aside; reopening it',
+                    '[recovery] the previous unsaved session could not be set aside' +
+                        (setAside ? '' : '; reopening it'),
                     e,
                 );
-                setAside = false;
             }
         }
         this.setPrevious(
@@ -1409,6 +1428,7 @@ export class EngineClient {
                 type: 'RECOVER',
                 canvas,
                 logDb: this.logDb,
+                ...(this.rowKey ? { rowKey: this.rowKey } : {}),
                 candidates: recoveryLog.candidates,
                 commands: recoveryLog.commands,
                 lastSeq: recoveryLog.lastSeq,
@@ -1508,9 +1528,8 @@ export class EngineClient {
     /**
      * Issue #85 fault injection (test hook, ts/e2e/crash-recovery.spec.ts):
      * make the worker trap the wasm instance for real after its next
-     * `afterCommands` logged commands, flushing the event log first. Unlike
-     * `forceTrap()` this exercises the genuine `RuntimeError` → close →
-     * respawn → `RECOVER` path.
+     * `afterCommands` logged commands. Unlike `forceTrap()` this exercises
+     * the genuine `RuntimeError` → close → respawn → `RECOVER` path.
      */
     async armTrap(afterCommands = 1): Promise<void> {
         const r = await this.send({ type: 'ARM_TRAP', after_commands: afterCommands });

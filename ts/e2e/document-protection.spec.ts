@@ -99,29 +99,6 @@ test('File → Open asks for the password of an encrypted document and opens it'
     await dialog.getByRole('button', { name: 'Open' }).click();
     await expect(dialog).toBeHidden({ timeout: 15_000 });
     expect(await documentText(page)).toContain('Top secret: the password is pass.');
-
-    /* The password never reaches the durable event log. */
-    await settle(page);
-    const opens = await page.evaluate(
-        () =>
-            new Promise<string[][]>((resolve, reject) => {
-                const open = indexedDB.open('engine-log');
-                open.onerror = () => reject(open.error);
-                open.onsuccess = () => {
-                    const db = open.result;
-                    const all = db.transaction('commands').objectStore('commands').getAll();
-                    all.onerror = () => reject(all.error);
-                    all.onsuccess = () => {
-                        const commands = all.result.map((row) => row.cmd as { type: string });
-                        resolve(
-                            commands.filter((c) => c.type === 'OPEN_DOCUMENT').map(Object.keys),
-                        );
-                    };
-                };
-            }),
-    );
-    expect(opens.length, 'the open is in the log').toBeGreaterThan(0);
-    for (const fields of opens) expect(fields).not.toContain('password');
     await expect(page.locator('.nge-trap')).toHaveCount(0);
 });
 
