@@ -6711,7 +6711,9 @@ fn measure_unbreakable_width_uncached(
     for block in blocks {
         match block {
             engine::Block::Paragraph(para) => {
-                let (mc, xc) = paragraph_min_max_advance(para, fonts, cfg, scale);
+                /* Issue #857 — hidden text needs no room in the column. */
+                let seen = tl.sctx.hidden.visible(para);
+                let (mc, xc) = paragraph_min_max_advance(&seen.text, fonts, cfg, scale);
                 if mc > min_content {
                     min_content = mc;
                 }
@@ -6758,16 +6760,16 @@ fn measure_unbreakable_width_uncached(
 /// adjacent pair, measures the segment's shaped advance via
 /// `shape_text`. Returns `(longest_segment, sum_of_segments)`.
 fn paragraph_min_max_advance(
-    para: &engine::Paragraph,
+    text: &str,
     fonts: &FontStack,
     cfg: &RenderConfig,
     scale: f32,
 ) -> (f32, f32) {
     use text_pipeline::break_opportunities;
-    if para.text.is_empty() {
+    if text.is_empty() {
         return (0.0, 0.0);
     }
-    let breaks = break_opportunities(&para.text);
+    let breaks = break_opportunities(text);
     let mut longest = 0.0_f32;
     let mut total = 0.0_f32;
     for window in breaks.windows(2) {
@@ -6776,8 +6778,7 @@ fn paragraph_min_max_advance(
         if a >= b {
             continue;
         }
-        let seg = &para.text[a..b];
-        let seg_w = measure_segment_advance(seg, fonts, cfg, scale);
+        let seg_w = measure_segment_advance(&text[a..b], fonts, cfg, scale);
         if seg_w > longest {
             longest = seg_w;
         }
@@ -6940,7 +6941,8 @@ fn flattened_intrinsic_width(tl: &mut TableLayout<'_, '_>, table: &engine::Table
     }
     let (mut lo, mut hi) = (0.0_f32, 0.0_f32);
     for para in flatten_table_paragraphs(table) {
-        let (mc, xc) = paragraph_min_max_advance(para, tl.fonts, tl.cfg, tl.scale);
+        let seen = tl.sctx.hidden.visible(para);
+        let (mc, xc) = paragraph_min_max_advance(&seen.text, tl.fonts, tl.cfg, tl.scale);
         lo = lo.max(mc);
         hi = hi.max(xc);
     }
@@ -18726,6 +18728,7 @@ impl Engine {
             path: engine_to_bridge_path(caret_pos.path),
             offset: caret_pos.offset,
         };
+        let new_doc = hidden_view::shown_lines(new_doc, &start, &caret);
         let new_doc = match typed {
             Some((line, d)) => with_typed_direction(
                 new_doc,
@@ -20135,6 +20138,7 @@ impl Engine {
         cannot wrap. */
         if let Some(temp) = story {
             let new_doc = temp.insert_field_at(to_engine_pos(at.clone()), &instruction, &cached);
+            let new_doc = hidden_view::shown_insertion(new_doc, &at, cached.len());
             let caret = BridgeLogicalPos {
                 path: at.path,
                 offset: at.offset + cached.len() as u32,
@@ -20145,6 +20149,7 @@ impl Engine {
             self.undo
                 .current()
                 .insert_field_at(to_engine_pos(at.clone()), &instruction, &cached);
+        let new_doc = hidden_view::shown_insertion(new_doc, &at, cached.len());
         let caret = BridgeLogicalPos {
             path: at.path,
             offset: at.offset + cached.len() as u32,
@@ -21699,7 +21704,7 @@ impl Engine {
         /* Issue #731 — the lines decide their paragraphs' direction as
         if typed with Enter between them. */
         let typed = multiline_typed_direction(&base, &start, &normalized);
-        let first = start.path.clone();
+        let first = start.clone();
         /* Issue #366 — with review mode on, every pasted line is a
         tracked insertion and every newline an inserted paragraph mark. */
         let date = self.tracking_changes.then(|| self.current_review_date());
@@ -21711,11 +21716,12 @@ impl Engine {
             None => base.insert_multiline(to_engine_pos(start), &normalized),
         };
         let caret = to_bridge_pos(caret);
+        let new_doc = hidden_view::shown_lines(new_doc, &first, &caret);
         /* Issue #662 — with review mode on the stamp is recorded. */
         let new_doc = match typed {
             Some((line, d)) => with_typed_direction(
                 new_doc,
-                &block_path_plus(&first, line),
+                &block_path_plus(&first.path, line),
                 &caret.path,
                 Some(d),
                 review,

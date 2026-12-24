@@ -115,7 +115,7 @@ impl<'t> Shown<'t> {
 
     /// `p`, composed from the visible text, with its stored offsets back.
     /// Bytes hidden at a line's edge belong to no run: the caret geometry
-    /// gives them to a line (engine-wasm `hidden_geom`).
+    /// gives them to a line (engine-wasm `hidden_view`).
     pub(crate) fn restore(&self, mut p: ParagraphBox) -> ParagraphBox {
         for line in &mut p.lines {
             line.source_start = self.text.to_stored(line.source_start, SeamSide::After);

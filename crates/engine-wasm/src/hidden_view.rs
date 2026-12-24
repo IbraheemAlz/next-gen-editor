@@ -228,6 +228,36 @@ pub(super) fn shown_insertion(
     }
 }
 
+/// [`shown_insertion`] for text with paragraph breaks in it, put in from
+/// `start` to `caret`: each of its lines shows, and so does every mark it
+/// made (the last line ends in the mark that was there before).
+pub(super) fn shown_lines(
+    mut doc: DocumentTree,
+    start: &BridgeLogicalPos,
+    caret: &BridgeLogicalPos,
+) -> DocumentTree {
+    for line in 0_u32.. {
+        let path = super::block_path_plus(&start.path, line);
+        let engine_path = bridge_to_engine_path(path.clone());
+        let Some(text) = doc.paragraph_at_path(&engine_path).map(|p| p.text.len()) else {
+            break;
+        };
+        let last = path == caret.path;
+        let from = if line == 0 { start.offset as usize } else { 0 };
+        let to = if last { caret.offset as usize } else { text };
+        let at = BridgeLogicalPos {
+            path,
+            offset: from as u32,
+        };
+        doc = shown_insertion(doc, &at, to.saturating_sub(from));
+        if last {
+            break;
+        }
+        doc = doc.with_shown_mark(&engine_path);
+    }
+    doc
+}
+
 /// Enter split the paragraph at `left` of `before`: the mark it made shows,
 /// whatever text it took its formatting from. The new paragraph keeps the
 /// mark the old one had, so only there can a hidden mark come from the

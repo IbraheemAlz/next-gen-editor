@@ -337,6 +337,90 @@ fn a_selection_made_with_shift_leaves_hidden_text_at_its_ends_alone() {
     assert_eq!(stored(&e), ["ADSECRET"]);
 }
 
+fn docx(body: &str) -> DocumentTree {
+    let bytes = format_docx::test_fixtures::docx_with_body(body);
+    format_docx::read_docx(&bytes).expect("read").document
+}
+
+/// The columns of the first table of `body`, laid out.
+fn columns(body: &str) -> Vec<f32> {
+    let e = tests::test_engine_with_doc(docx(body));
+    let (pages, _, _, _) = e.build_pages(1.0, false, None).expect("layout");
+    let table = pages[0].blocks.iter().find_map(|b| match b {
+        layout::LayoutBlock::Table(t) => Some(t.columns.clone()),
+        _ => None,
+    });
+    table.expect("a table")
+}
+
+/// Hidden text takes no room in a table either: neither a column that fits
+/// its longest word nor a row.
+#[test]
+fn hidden_text_does_not_widen_a_column() {
+    let table = |cell: &str| {
+        format!(
+            r#"<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="500"/><w:gridCol w:w="500"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>a</w:t></w:r>{cell}</w:p></w:tc><w:tc><w:p><w:r><w:t>b</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p/>"#
+        )
+    };
+    let word = "Donaudampfschifffahrtsgesellschaft";
+    let hidden = format!(r#"<w:r><w:rPr><w:vanish/></w:rPr><w:t>{word}</w:t></w:r>"#);
+    let shown = format!(r#"<w:r><w:t>{word}</w:t></w:r>"#);
+    assert_eq!(columns(&table(&hidden)), columns(&table("")));
+    assert!(columns(&table(&shown))[0] > columns(&table(""))[0]);
+}
+
+#[test]
+fn a_hidden_page_break_breaks_no_page() {
+    let pages = |hidden: bool| {
+        let e = engine_of(vec![runs(&[
+            ("one", false),
+            ("\u{000C}", hidden),
+            ("two", false),
+        ])]);
+        let (pages, _, _, _) = e.build_pages(1.0, false, None).expect("layout");
+        pages.len()
+    };
+    assert_eq!((pages(true), pages(false)), (1, 2));
+}
+
+/// Every line of a plain paste shows, and so do the paragraphs it makes.
+#[test]
+fn pasted_lines_beside_hidden_text_show() {
+    let mut e = engine_of(vec![gone(runs(&[(SECRET, true)])), runs(&[("end", false)])]);
+    // Reach the hidden paragraph's own end: only an address from outside
+    // (or a paste over a selection that starts there) can.
+    e.selection = Some(SelectionState {
+        anchor: bpos_top(0, SECRET.len() as u32),
+        caret: bpos_top(0, SECRET.len() as u32),
+        ideal_x: None,
+        kind: SelectionKind::Linear,
+    });
+    apply(
+        &mut e,
+        Command::PastePlain {
+            text: "a\nb\nc".into(),
+        },
+    );
+    let seen = e.undo.current().without_hidden_text().to_plain_text();
+    assert_eq!(seen.lines().collect::<Vec<_>>(), ["a", "b", "c", "end"]);
+    assert_eq!(stored(&e)[0], format!("{SECRET}a"));
+}
+
+#[test]
+fn a_field_put_beside_hidden_text_shows() {
+    let mut e = engine_of(vec![runs(&[(SECRET, true)])]);
+    let at = bpos_top(0, SECRET.len() as u32);
+    apply(
+        &mut e,
+        Command::InsertField {
+            at,
+            kind: bridge::FieldKind::Page,
+        },
+    );
+    let seen = e.undo.current().without_hidden_text().to_plain_text();
+    assert_eq!(seen.trim_end(), "1");
+}
+
 /// A document hiding `SECRET` in its body, a table cell, a link, a heading
 /// and a hidden paragraph.
 fn leaky() -> DocumentTree {
