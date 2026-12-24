@@ -27,16 +27,22 @@ pub struct StoryComment {
 }
 
 impl CommentAnchor {
-    /// The mark as a save writes a new one.
-    pub fn element(self) -> String {
+    /// The mark as a save writes a new one. `style` is the id of the
+    /// document's style for Word's `CommentReference`, when it has one.
+    pub fn element(self, style: Option<&str>) -> String {
         let id = self.id;
         match self.kind {
             CommentAnchorKind::RangeStart => format!("<w:commentRangeStart w:id=\"{id}\"/>"),
             CommentAnchorKind::RangeEnd => format!("<w:commentRangeEnd w:id=\"{id}\"/>"),
-            CommentAnchorKind::Reference => format!(
-                "<w:r><w:rPr><w:rStyle w:val=\"CommentReference\"/></w:rPr>\
-                 <w:commentReference w:id=\"{id}\"/></w:r>"
-            ),
+            CommentAnchorKind::Reference => {
+                let mut run = String::from("<w:r>");
+                if let Some(style) = style {
+                    run.push_str("<w:rPr><w:rStyle w:val=\"");
+                    crate::html::escape_attr_into(style, &mut run);
+                    run.push_str("\"/></w:rPr>");
+                }
+                run + &format!("<w:commentReference w:id=\"{id}\"/></w:r>")
+            }
         }
     }
 }
@@ -59,9 +65,9 @@ fn marks<'a>(blocks: impl IntoIterator<Item = &'a Block>) -> Vec<(CommentAnchor,
     found
 }
 
-/// Behind each mark of comment `of` in `p` the same one for `id`; without a
-/// whole `range` only the reference.
-fn mark_like(p: &mut Paragraph, of: u32, id: u32, range: bool) {
+/// Behind each mark of comment `of` in `p` the same one for `id`, its
+/// reference in the document's `style`; without a whole `range` only that.
+fn mark_like(p: &mut Paragraph, of: u32, id: u32, range: bool, style: Option<&str>) {
     let Some(markup) = p.source_markup.as_deref_mut() else {
         return;
     };
@@ -71,7 +77,7 @@ fn mark_like(p: &mut Paragraph, of: u32, id: u32, range: bool) {
             .filter(|c| c.id == of && (range || c.kind == CommentAnchorKind::Reference))
             .map(|c| CommentAnchor { id, ..c })
             .map(|comment| SourceMarker {
-                xml: comment.element().into_bytes(),
+                xml: comment.element(style).into_bytes(),
                 comment: Some(comment),
                 ..mark.clone()
             });
@@ -146,10 +152,14 @@ impl DocumentTree {
             .collect();
         let has = |kind| marks.iter().any(|(k, _)| *k == kind);
         let range = has(CommentAnchorKind::RangeStart) && has(CommentAnchorKind::RangeEnd);
+        let style = self.char_style_answering_to(crate::COMMENT_MARK_STYLE);
+        let style = style.as_deref();
         let mut paths: Vec<&BlockPath> = marks.iter().map(|(_, path)| path).collect();
         paths.dedup();
         for path in paths {
-            mutate_paragraph_in_top(&mut tree.blocks, path, |p| mark_like(p, parent, id, range))?;
+            mutate_paragraph_in_top(&mut tree.blocks, path, |p| {
+                mark_like(p, parent, id, range, style)
+            })?;
         }
         self.with_story_edit(story, &tree)
     }

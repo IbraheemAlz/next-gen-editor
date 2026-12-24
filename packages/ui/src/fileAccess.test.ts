@@ -37,6 +37,9 @@ describe('fileBoxes', () => {
         expect(options.multiple).toBe(false);
         expect(Object.values(options.types[0]!.accept).flat()).toEqual([
             '.docx',
+            '.docm',
+            '.dotx',
+            '.dotm',
             '.doc',
             '.txt',
             '.html',
@@ -44,16 +47,21 @@ describe('fileBoxes', () => {
         ]);
     });
 
-    it('Save as proposes a name and only writes Word files', async () => {
+    it('Save as proposes a name and only writes Word files, its own kind first (#1193)', async () => {
         const place = handle();
         const show = vi.fn(async () => place);
-        expect(await fileBoxes({ showSaveFilePicker: show }).askPlace!('Report.docx')).toBe(place);
-        const [options] = show.mock.calls[0] as unknown as [
-            Parameters<NonNullable<BoxHost['showSaveFilePicker']>>[0],
-        ];
-        expect(options.suggestedName).toBe('Report.docx');
-        expect(options.excludeAcceptAllOption).toBe(true);
-        expect(Object.values(options.types[0]!.accept)).toEqual([['.docx']]);
+        const { askPlace } = fileBoxes({ showSaveFilePicker: show });
+        const kinds = async (name: string) => {
+            expect(await askPlace!(name)).toBe(place);
+            const [options] = show.mock.lastCall as unknown as [
+                Parameters<NonNullable<BoxHost['showSaveFilePicker']>>[0],
+            ];
+            expect(options.suggestedName).toBe(name);
+            expect(options.excludeAcceptAllOption).toBe(true);
+            return options.types.flatMap((t) => Object.values(t.accept)).flat();
+        };
+        expect(await kinds('Report.docx')).toEqual(['.docx', '.docm', '.dotx', '.dotm']);
+        expect(await kinds('Letter.dotx')).toEqual(['.dotx', '.docx', '.docm', '.dotm']);
     });
 
     it('a cancelled box is the caller’s to hear', async () => {
@@ -110,6 +118,9 @@ describe('mayWriteBack', () => {
     it('only a Word file, by its name and by what is in it', () => {
         expect(mayWriteBack('Report.docx', bytes('PK\u0003\u0004...'))).toBe(true);
         expect(mayWriteBack('REPORT.DOCX', bytes('PK\u0003\u0004...'))).toBe(true);
+        for (const name of ['Letter.dotx', 'Orders.docm', 'Company.dotm']) {
+            expect(mayWriteBack(name, bytes('PK\u0003\u0004...')), name).toBe(true);
+        }
         /* A `.doc`, a text or web page: the save is a `.docx` and must not take
          * their place. */
         expect(mayWriteBack('Report.doc', bytes('\u00d0\u00cf\u0011\u00e0'))).toBe(false);
@@ -146,9 +157,12 @@ describe('the kinds of files that open', () => {
     it('are the same for the box, the file input and a drop', () => {
         expect(OPEN_ACCEPT).toBe(
             '.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document,' +
+                '.docm,application/vnd.ms-word.document.macroEnabled.12,' +
+                '.dotx,application/vnd.openxmlformats-officedocument.wordprocessingml.template,' +
+                '.dotm,application/vnd.ms-word.template.macroEnabled.12,' +
                 '.doc,application/msword,.txt,text/plain,.html,.htm,text/html',
         );
-        for (const name of ['a.docx', 'a.DOC', 'b.txt', 'c.html', 'c.HTM']) {
+        for (const name of ['a.docx', 'a.DOC', 'b.txt', 'c.html', 'c.HTM', 'd.dotx', 'e.docm', 'f.DOTM']) {
             expect(isOpenable(name), name).toBe(true);
         }
         for (const name of ['a.pdf', 'docx', 'a.docx.zip', '.']) {

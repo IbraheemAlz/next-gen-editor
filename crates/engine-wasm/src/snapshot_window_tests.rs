@@ -105,6 +105,7 @@ fn a_snapshot_is_counted_before_it_is_written() {
             data: vec![b'x'; 100_000],
             media_ref: None,
         }],
+        ..Default::default()
     }));
     let e = test_engine_with_doc(doc);
     let (bytes, key, package) = e.detached_snapshot(None).expect("encodes");

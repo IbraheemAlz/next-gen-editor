@@ -27,6 +27,7 @@ pub mod grab_bag;
 pub(crate) mod mce;
 pub(crate) mod measure;
 pub mod ns_normalize;
+pub mod personal_info;
 pub mod ruby;
 #[cfg(test)]
 mod shape_turn_tests;

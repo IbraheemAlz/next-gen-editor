@@ -401,7 +401,7 @@ fn objects_links_and_fields_are_not_formatting() {
             start: 0,
             end: 2,
             target: "https://example.com".into(),
-            attrs: Vec::new(),
+            ..Default::default()
         }];
     });
     let c = clear(&d, pos(0, 0), pos(0, text.len() as u32), ClearScope::All);
