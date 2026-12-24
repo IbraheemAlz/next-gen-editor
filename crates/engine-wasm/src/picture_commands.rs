@@ -144,11 +144,11 @@ impl Engine {
         let mut stood = None;
         let place = match place.filter(|_| lifted) {
             Some(p) => (p.h_emu.unwrap_or(0), p.v_emu.unwrap_or(0)),
-            None if lifted => match self.place_in_line(&path, at, &story) {
-                Ok(Some(im)) if !im.can_float => {
+            None if lifted => match self.place_on_page(&path, at, &story, 0.0) {
+                Ok(Some((im, _))) if !im.can_float => {
                     return here("what stands here stays in the line of text");
                 }
-                Ok(Some(im)) => {
+                Ok(Some((im, _))) => {
                     stood = Some((im.rect.x, im.rect.y));
                     let from = |at: f32, frame: f32| self.emu_of(at - frame);
                     (from(im.rect.x, im.frame_x), from(im.rect.y, im.frame_y))
@@ -190,13 +190,13 @@ impl Engine {
         let epath = bridge_to_engine_path(path.clone());
         let mut last = None;
         for _ in 0..3 {
-            let im = match self.place_in_line(path, at, story) {
+            let (im, same_page) = match self.place_on_page(path, at, story, want.1) {
                 Ok(im) => im?,
                 Err(e) => return Some(*e),
             };
             let off = (want.0 - im.rect.x, want.1 - im.rect.y);
             let there = off.0.abs() < 0.25 && off.1.abs() < 0.25;
-            if there || self.page_index_at_y(want.1) != self.page_index_at_y(im.rect.y) {
+            if there || !same_page {
                 break;
             }
             let h = self.emu_of(want.0 - im.frame_x);
@@ -213,24 +213,50 @@ impl Engine {
         last
     }
 
-    /// Where the pages show the picture at `(path, at)` of `story`; they are
-    /// laid out as far as that takes.
-    fn place_in_line(
+    /// Where the page shows the picture at `(path, at)` of `story`, and
+    /// whether the depth `y` is on the same sheet; the pages are laid out as
+    /// far as that takes. The page is what the user sees: text that a review
+    /// view leaves out takes no room on it (issue #47).
+    fn place_on_page(
         &mut self,
         path: &BridgeBlockPath,
         at: u32,
         story: &[TextBoxHop],
-    ) -> Result<Option<bridge::ImageRect>, Box<Event>> {
+        y: f32,
+    ) -> Result<Option<(bridge::ImageRect, bool)>, Box<Event>> {
         let body = story.first().map_or(path, |hop| &hop.path);
-        if !self.editing_picture_part()
-            && let Some(bridge::PathStep::Block { idx }) = body.steps.first()
-        {
-            self.lay_out_to_block(*idx)?;
-        }
-        let shown = self.image_geometry()?;
-        Ok(shown
+        let block = match body.steps.first() {
+            Some(bridge::PathStep::Block { idx }) if !self.editing_picture_part() => Some(*idx),
+            _ => None,
+        };
+        let mut same_sheet = Vec::new();
+        let evt = self.in_view_event(|e| {
+            if let Some(idx) = block {
+                let idx = match e.way_in() {
+                    Some((lens, _)) => crate::review_view::shown_block(&lens, idx),
+                    None => idx,
+                };
+                if let Err(err) = e.lay_out_to_block(idx) {
+                    return *err;
+                }
+            }
+            match e.image_geometry() {
+                Ok(images) => {
+                    let sheet = e.page_index_at_y(y);
+                    let on = |im: &bridge::ImageRect| e.page_index_at_y(im.rect.y) == sheet;
+                    same_sheet = images.iter().map(on).collect();
+                    Event::ImageRects { images }
+                }
+                Err(err) => *err,
+            }
+        });
+        let Event::ImageRects { images } = evt else {
+            return Err(Box::new(evt));
+        };
+        Ok(images
             .into_iter()
-            .find(|im| im.at == at && im.path == *path && im.story == story))
+            .zip(same_sheet)
+            .find(|(im, _)| im.at == at && im.path == *path && im.story == story))
     }
 
     /// The recovery journal's form of a `SetImageWrap` that has just been

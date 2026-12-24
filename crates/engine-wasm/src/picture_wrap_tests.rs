@@ -217,6 +217,35 @@ fn the_place_is_measured_where_the_picture_stands() {
     }
 }
 
+/// Where it stands is asked of the page the user sees: a review view leaves
+/// out a paragraph above it that is deleted, and the picture's own paragraph
+/// closes up.
+#[test]
+fn in_a_review_view_it_stays_where_that_view_shows_it() {
+    let doc = with_picture(&text_doc(), EngineBlockPath::top(1));
+    let mut e = tests::test_engine_with_doc(doc);
+    apply(&mut e, Command::ToggleTrackChanges { enabled: true });
+    let range = BridgeLogicalRange {
+        start: bpos_top(0, 0),
+        end: bpos_top(1, 0),
+    };
+    apply(&mut e, Command::DeleteRange { range });
+    let marked = the_picture(&mut e);
+    let view = bridge::MarkupView::NoMarkup;
+    apply(&mut e, Command::SetMarkupView { view });
+    let before = the_picture(&mut e);
+    assert!(
+        before.rect.y < marked.rect.y - 5.0,
+        "the view leaves \"one\" out"
+    );
+    apply(&mut e, wrap(&before, Mode::Square));
+    let after = the_picture(&mut e);
+    assert!(after.floating);
+    same_place(&after, &before, "lifted");
+    apply(&mut e, wrap(&after, Mode::Inline));
+    same_place(&the_picture(&mut e), &before, "back");
+}
+
 /// It comes to lie in front of what floats there already, with Word's
 /// distances, and what it says about itself goes along both ways.
 #[test]
