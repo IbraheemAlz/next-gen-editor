@@ -23745,7 +23745,8 @@ impl Engine {
             (`w14:paraId`, …): the fragment's synthesized root re-declares
             the source root's bindings (the #100 rule, as on the save
             path), or the save-side gate refuses the fragment. */
-            let fragment = source.clipboard_fragment(block_slice, notes);
+            let mut fragment = source.clipboard_fragment(block_slice, notes);
+            format_docx::chart_edit::bring_chart_files(source, &mut fragment);
             let fragment_doc = self.with_fitted_boxes(self.with_shown_look(fragment));
             let package = source.source_package.as_deref();
             format_docx::build_clipboard_fragment_docx(&fragment_doc, package, &from)
