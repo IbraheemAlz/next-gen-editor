@@ -29,7 +29,7 @@ use text_pipeline::{
     SymbolFont, grapheme_boundaries,
     justify::is_arabic_codepoint,
     justify_kashida::{JoinRole, KashidaPriority, join_role, kashida_point},
-    segment_by_script_class, segment_by_script_class_in, shape_text,
+    segment_by_script_class_in, shape_text,
 };
 
 /// Phase 7 — per-paragraph inline object metadata (image dimensions). The
@@ -151,41 +151,6 @@ fn character_box(ch: char, px: f32) -> (char, (f32, f32), f32) {
     let advance = check_box::BOX_ADVANCE_EM * px;
     let offset = (check_box::BOX_ADVANCE_EM - check_box::BOX_SIDE_EM) / 2.0 * px;
     (ch, (px, advance), offset)
-}
-
-/// Issue #275 — the face the text of a legacy drop-down is set in and the
-/// direction it is shaped in (its first strong letter's). ONE face for the
-/// whole entry: the run's when it has all of it, else the first loaded one that
-/// does, else the one that has the first letter.
-fn form_text_face<'f>(
-    fonts: &'f FontStack,
-    text: &str,
-    run_face: (&'f text_pipeline::FontId, &'f text_pipeline::LoadedFont),
-) -> (
-    (&'f text_pipeline::FontId, &'f text_pipeline::LoadedFont),
-    ShapingDirection,
-) {
-    let direction = text_pipeline::first_strong_direction(text).unwrap_or(ShapingDirection::Ltr);
-    let missing = |f: &text_pipeline::LoadedFont| {
-        text.chars()
-            .find(|&c| text_pipeline::needs_glyph(c) && !f.covers(c))
-    };
-    if missing(run_face.1).is_none() {
-        return (run_face, direction);
-    }
-    let whole = fonts.resolve_cluster(text, false, false);
-    let letter = || {
-        text.chars()
-            .find(|c| c.is_alphabetic())
-            .filter(|&c| !run_face.1.covers(c))
-            .and_then(|c| fonts.resolve_covering(c))
-    };
-    let face = whole
-        .map(|r| (r.id, r.face))
-        .or_else(letter)
-        .unwrap_or(run_face);
-    crate::missing_text::note_undrawn(text, face.1);
-    (face, direction)
 }
 
 /// The size and advance of a legacy form field's box in a run of `px`: Word
@@ -1596,22 +1561,26 @@ fn hanging_advance(line: &LineBox, text: &str, broke: bool, avail: f32) -> f32 {
 /// U+2028 is (same byte length, so every offset holds), not as the class-B
 /// paragraph separator that would end the embeddings and the W / N rules.
 pub(crate) fn paragraph_bidi(cfg: &ParagraphConfig<'_>) -> ParagraphBidi {
+    bidi_of(cfg.text, cfg.spans, cfg.base_direction)
+}
+
+/// [`paragraph_bidi`] of any `text` in `spans`, set in the direction `base`.
+fn bidi_of(text: &str, spans: &[StyleSpan], base: ShapingDirection) -> ParagraphBidi {
     const BREAKS: [char; 2] = [
         engine::run_content::CARRIAGE_RETURN,
         engine::text_input::COLUMN_BREAK,
     ];
-    let text = match cfg.text.contains(BREAKS) {
-        true => Cow::Owned(cfg.text.replace(BREAKS, " ")),
-        false => Cow::Borrowed(cfg.text),
+    let text = match text.contains(BREAKS) {
+        true => Cow::Owned(text.replace(BREAKS, " ")),
+        false => Cow::Borrowed(text),
     };
-    let runs: Vec<(std::ops::Range<usize>, RunOrder)> = cfg
-        .spans
+    let runs: Vec<(std::ops::Range<usize>, RunOrder)> = spans
         .iter()
         .filter_map(|s| Some((s.start as usize..s.end as usize, s.fx.order?)))
         .collect();
     match runs.is_empty() {
-        true => ParagraphBidi::new(&text, cfg.base_direction),
-        false => ParagraphBidi::of_runs(&text, cfg.base_direction, &runs),
+        true => ParagraphBidi::new(&text, base),
+        false => ParagraphBidi::of_runs(&text, base, &runs),
     }
 }
 
@@ -1826,15 +1795,6 @@ fn plan_pieces<'o>(
                     None => {}
                 }
             }
-            /* Issue #275 — a drop-down's text takes the font and size of its
-            own script, not of the object character. */
-            let (script, complex) = match marker.map(|m| &m.kind) {
-                Some(InlineObjectInfoKind::FormText { text }) => segment_by_script_class(text)
-                    .into_iter()
-                    .find(|(_, s, _)| !matches!(s, Script::Common))
-                    .map_or((script, complex), |(_, s, c)| (s, c)),
-                _ => (script, complex),
-            };
             out.push(Piece {
                 range: cursor..piece_end,
                 script,
@@ -2162,9 +2122,44 @@ pub(crate) fn build_line(
     start: usize,
     end: usize,
 ) -> LineBox {
-    let line_text = &cfg.text[start..end];
+    let own = RunInputs {
+        fonts: cfg.fonts,
+        spans: cfg.spans,
+        inline_objects: cfg.inline_objects,
+    };
     let bidi = para_bidi.line(cfg.text, start..end);
+    let runs = line_runs(&own, &cfg.text[start..end], start, &bidi);
+    LineBox {
+        width: line_advance(&runs),
+        origin: Point::default(),
+        baseline: 0.0,
+        height: 0.0,
+        runs: runs.into(),
+        alignment: cfg.alignment,
+        /* The line's source offset — load-bearing when the range is empty
+        (a soft-break placeholder line) and `runs` carries no byte info. */
+        source_start: start as u32,
+        segments: Vec::new(),
+        segment: 0,
+        hyphen: crate::boxes::LineHyphen::None,
+    }
+}
 
+/// What the runs of a line are made from, beside its text.
+struct RunInputs<'a> {
+    fonts: &'a FontStack,
+    spans: &'a [StyleSpan],
+    inline_objects: &'a [InlineObjectInfo],
+}
+
+/// The runs of `line_text`, which starts at byte `start` of its paragraph,
+/// from left to right.
+fn line_runs(
+    cfg: &RunInputs<'_>,
+    line_text: &str,
+    start: usize,
+    bidi: &text_pipeline::BidiAnalysis,
+) -> Vec<VisualRun> {
     let mut runs: Vec<VisualRun> = Vec::new();
     for brun in &bidi.visual_runs {
         let brun_text = &line_text[brun.range.clone()];
@@ -2323,39 +2318,30 @@ pub(crate) fn build_line(
             };
             if let Some(info) = marker
                 && let InlineObjectInfoKind::FormText { text } = &info.kind
+                && !text.is_empty()
             {
-                let ((id, text_face), shaping) = form_text_face(cfg.fonts, text, (font_id, face));
-                runs.push(VisualRun {
-                    metrics_font: borrowed_metrics(&resolved, id),
-                    ..shape_form_text(
-                        shape_text(text_face, text, shaping, sf.px_size),
-                        id.clone(),
-                        text,
-                        brun.direction,
-                        TextAttrs {
-                            px_size: sf.px_size,
-                            color: span.color,
-                            faux_bold: synth.faux_bold,
-                            faux_italic: synth.faux_italic,
-                            underline: span.underline,
-                            strike: span.strike,
-                            bg_color: span.bg_color,
-                            baseline_shift_px: sf.baseline_shift_px + span.fx.raise_px,
-                            fx: span.fx.only_raised(),
-                        },
-                        piece_range,
-                    )
-                });
+                runs.extend(entry_runs(
+                    cfg.fonts,
+                    text,
+                    span,
+                    brun.direction,
+                    piece_range,
+                ));
                 continue;
             }
             if let Some(info) = marker
                 && (math.is_some()
-                    || matches!(info.kind, InlineObjectInfoKind::PositionalTab { .. }))
+                    || matches!(
+                        info.kind,
+                        InlineObjectInfoKind::PositionalTab { .. }
+                            | InlineObjectInfoKind::FormText { .. }
+                    ))
             {
                 /* Issue #357 — a positional tab: one glyph that draws
                 nothing (id 0 is never painted) and takes its advance
                 (and leader) from the tab pass (`crate::tabs`). Issue #858 — a
-                formula: the same, as wide as its box. */
+                formula: the same, as wide as its box. A list without an entry
+                to show is still a place for the caret. */
                 runs.push(VisualRun {
                     glyphs: vec![PositionedGlyph {
                         id: 0,
@@ -2506,21 +2492,7 @@ pub(crate) fn build_line(
             });
         }
     }
-
-    LineBox {
-        width: line_advance(&runs),
-        origin: Point::default(),
-        baseline: 0.0,
-        height: 0.0,
-        runs: runs.into(),
-        alignment: cfg.alignment,
-        /* The line's source offset — load-bearing when the range is empty
-        (a soft-break placeholder line) and `runs` carries no byte info. */
-        source_start: start as u32,
-        segments: Vec::new(),
-        segment: 0,
-        hyphen: crate::boxes::LineHyphen::None,
-    }
+    runs
 }
 
 /// Issue #80 — shape a note marker (`"1"`, `"iv"`, …) into one superscript
@@ -2693,52 +2665,52 @@ fn shape_symbol(
     }
 }
 
-/// Issue #275 — the shown entry of a legacy drop-down as one run standing in
-/// for its U+FFFC anchor: one caret stop at its start, one at its end. Its
-/// text rides the first glyph (`inline_footnote_marker`), where the PDF text
-/// layer reads what an object's glyphs spell.
-fn shape_form_text(
-    shaped: text_pipeline::ShapedRun,
-    font: String,
+/// Issues #275 / #1014 — the shown entry of a legacy drop-down, which stands
+/// in for its U+FFFC anchor. It is set like any text in the formatting `span`
+/// and in a line of the direction `around`: every script in its own face, a
+/// mixed one in its reading order. Yet it is ONE object: its runs all have the
+/// anchor's bytes, with one caret stop, at the edge a reader comes from, and
+/// each says on its first glyph what it spells
+/// ([`PositionedGlyph::inline_footnote_marker`], where the PDF text layer reads
+/// what an object's glyphs spell).
+fn entry_runs(
+    fonts: &FontStack,
     text: &str,
-    direction: ShapingDirection,
-    attrs: TextAttrs,
-    source_range: std::ops::Range<u32>,
-) -> VisualRun {
-    let mut glyphs: Vec<PositionedGlyph> = shaped
-        .glyphs
-        .iter()
-        .map(|g| PositionedGlyph {
-            id: g.glyph_id as u16,
-            x_advance: g.x_advance,
-            y_advance: g.y_advance,
-            x_offset: g.x_offset,
-            y_offset: g.y_offset,
-            synthetic: true,
-            ..PositionedGlyph::placeholder()
-        })
-        .collect();
-    if glyphs.is_empty() {
-        glyphs.push(PositionedGlyph::placeholder());
-    }
-    /* The caret in front of the object stands at its reading edge: the left
-    one in a left-to-right line, else the right one. */
-    let at = match direction {
-        ShapingDirection::Ltr => 0,
-        ShapingDirection::Rtl => glyphs.len() - 1,
+    span: &StyleSpan,
+    around: ShapingDirection,
+    anchor: std::ops::Range<u32>,
+) -> Vec<VisualRun> {
+    let spans = [StyleSpan {
+        start: 0,
+        end: text.len() as u32,
+        ..span.clone()
+    }];
+    let own = RunInputs {
+        fonts,
+        spans: &spans,
+        inline_objects: &[],
     };
-    glyphs[at].synthetic = false;
-    glyphs[0].inline_footnote_marker = Some(text.to_string());
-    VisualRun {
-        glyphs,
-        font,
-        direction,
-        source_range,
-        attrs,
-        metrics_font: None,
-        reads_as: None,
-        math: None,
+    let order = bidi_of(text, &spans, around).line(text, 0..text.len());
+    let mut runs = line_runs(&own, text, 0, &order);
+    runs.retain(|run| !run.glyphs.is_empty());
+    for run in &mut runs {
+        let spells = run.source_range.start as usize..run.source_range.end as usize;
+        for glyph in &mut run.glyphs {
+            glyph.cluster = 0;
+            glyph.synthetic = true;
+        }
+        run.glyphs[0].inline_footnote_marker = text.get(spells).map(str::to_string);
+        run.direction = around;
+        run.source_range = anchor.clone();
     }
+    let stop = match around {
+        ShapingDirection::Ltr => runs.first_mut().and_then(|r| r.glyphs.first_mut()),
+        ShapingDirection::Rtl => runs.last_mut().and_then(|r| r.glyphs.last_mut()),
+    };
+    if let Some(glyph) = stop {
+        glyph.synthetic = false;
+    }
+    runs
 }
 
 /// Issue #80 — advance a note marker contributes to a line, measured the
@@ -2869,11 +2841,9 @@ pub(crate) fn measure_text(
                     Some(InlineObjectInfoKind::FormBox { size_px, .. }) => {
                         form_box_measure(*size_px, sf.px_size).1
                     }
-                    Some(InlineObjectInfoKind::FormText { text: shown }) => {
-                        let ((_, face), shaping) =
-                            form_text_face(fonts, shown, (resolved.id, resolved.face));
-                        shape_text(face, shown, shaping, sf.px_size).total_advance
-                    }
+                    Some(InlineObjectInfoKind::FormText { text: shown }) => line_advance(
+                        &entry_runs(fonts, shown, &piece.span, direction, piece.range.clone()),
+                    ),
                     Some(InlineObjectInfoKind::Symbol { text: sym })
                         if sym
                             .chars()
@@ -4324,6 +4294,11 @@ mod run_content_layout_tests;
 #[cfg(test)]
 #[path = "check_box_tests.rs"]
 mod check_box_tests;
+
+/* Issue #1014 — a legacy list's entry is set like any text. */
+#[cfg(test)]
+#[path = "form_list_tests.rs"]
+mod form_list_tests;
 
 /* Issue #730 — symbol-font runs and markers in the line composer. */
 #[cfg(test)]

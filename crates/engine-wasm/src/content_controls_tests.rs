@@ -737,6 +737,10 @@ fn the_values_replay_from_the_journal() {
 #[path = "form_field_tests.rs"]
 mod form_fields;
 
+/// Issue #1014 — their formatting in the file and their text in a PDF.
+#[path = "form_field_look_tests.rs"]
+mod form_field_look;
+
 fn query(text: &str) -> bridge::FindQuery {
     bridge::FindQuery {
         text: text.into(),

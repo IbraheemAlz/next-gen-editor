@@ -1054,7 +1054,10 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   `InlineObject::source_xml`, written back as they are (no `<w:r>` around
   them), and comment anchors in them count as carried
   (`comment_anchors.rs`). `engine::form_field` reads and patches the bytes:
-  a tick writes `<w:checked>`, a choice `<w:result>`, nothing else. They
+  a tick writes `<w:checked>`, a choice `<w:result>`, nothing else.
+  Formatting given to one goes into the `<w:rPr>` of EVERY run of it, child
+  by child (`writer_form_field.rs`, #1014); the reader takes its look, and
+  the tracked change of it, from the last run. They
   take values only under `forms` protection
   (`Engine::form_fields_live`), where they answer as a control without a
   frame; `DocumentTree::form_stops` is the Tab order of a protected form.

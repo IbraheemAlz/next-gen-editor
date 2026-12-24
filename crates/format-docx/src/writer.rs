@@ -88,6 +88,11 @@ mod drawing;
 #[path = "writer_links.rs"]
 mod links;
 
+/// Issues #275 / #1014 — the runs of a legacy check box or list.
+#[path = "writer_form_field.rs"]
+mod form_field;
+
+use form_field::form_field_xml;
 use links::{LinkIds, any_paragraph, has_external_link, open_hyperlink};
 
 /// Standard OOXML document namespace boilerplate (matches what Word emits).
@@ -2340,7 +2345,7 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
         if let Some(obj) = obj_at.get(&lo)
             && object_leaf.is_none()
         {
-            match form_field_xml(obj, in_del) {
+            match form_field_xml(obj, Some(&style_at(lo)), in_del) {
                 Some(runs) => out.push_str(&runs),
                 None => emit_inline_object(obj, &style_at(lo), src, out, hyperlink_rel_map),
             }
@@ -3362,7 +3367,7 @@ pub(crate) fn object_runs(
     object: &InlineObject,
 ) -> Option<(String, Vec<(String, String)>)> {
     if matches!(object.kind, InlineKind::FormField { .. }) {
-        return form_field_xml(object, false).map(|runs| (runs, Vec::new()));
+        return form_field_xml(object, None, false).map(|runs| (runs, Vec::new()));
     }
     let _family = FamilyScope::enter(doc_family(doc));
     let _source = AgainstSourceScope::enter(true);
@@ -3387,26 +3392,6 @@ pub(crate) fn object_runs(
         .into_iter()
         .map(|r| (r.id.into_owned(), r.target.into_owned()));
     Some((out, addresses.collect()))
-}
-
-/// Issue #275 — the runs of a legacy form field, `begin` to `end`, as they
-/// came. Only the element of its code follows the place: `<w:delInstrText>`
-/// in a tracked deletion, `<w:instrText>` anywhere else (§17.16.13).
-fn form_field_xml(obj: &InlineObject, in_del: bool) -> Option<String> {
-    let (InlineKind::FormField { .. }, Some(source)) = (&obj.kind, obj.source_xml.as_deref())
-    else {
-        return None;
-    };
-    let runs = String::from_utf8_lossy(source);
-    let (from, to) = if in_del {
-        ("w:instrText", "w:delInstrText")
-    } else {
-        ("w:delInstrText", "w:instrText")
-    };
-    Some(
-        runs.replace(&format!("<{from}"), &format!("<{to}"))
-            .replace(&format!("</{from}>"), &format!("</{to}>")),
-    )
 }
 
 /// Issue #357 — the run-content element an inline object that is a mere
