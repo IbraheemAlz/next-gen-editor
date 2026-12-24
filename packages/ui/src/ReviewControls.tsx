@@ -266,8 +266,12 @@ export const CommentTools: Component = () => {
     const focus = commentFocusFor(useEngine());
     const gate = protectionGate(state, 'deleteComment');
     const threads = () => focus.list()?.threads() ?? [];
+    /* Comments stand in the body (#264): a place in an open header or note is
+       none of theirs. */
+    const caret = () =>
+        state.editingStory() === undefined ? state.selection()?.start : undefined;
     const go = (forward: boolean) => {
-        const id = commentBeside(state.selection()?.start, focus.activeId(), threads(), forward);
+        const id = commentBeside(caret(), focus.activeId(), threads(), forward);
         if (id === undefined) return;
         focus.list()?.goTo(id);
         focusEditorInput();

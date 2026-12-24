@@ -19,8 +19,8 @@
  * Issue #254 — threads are listed in DOCUMENT order of their anchors
  * (full `start_path`s: a comment inside a table cell sorts at its cell,
  * not under the cell paragraph's index read as a top-level block), and a
- * card's location button selects the commented text through the same
- * path (`SET_SELECTION`), then asks the host to reveal it
+ * card's location button puts the caret in front of the commented text
+ * through the same path (`SET_SELECTION`), then asks the host to reveal it
  * (`onNavigate`). The rail refetches on every document mutation
  * (`PAINTED.mutation_seq`), so typing before an anchor keeps the listed
  * position on the same text.
@@ -64,9 +64,9 @@ export interface CommentsRailProps {
      *  `ReviewControlsProps.defaultAuthor`; falls back to the
      *  engine's own `"You"` default. */
     defaultAuthor?: string;
-    /** Issue #254 — called once a card's location button has moved the
-     *  editor selection onto the comment's anchored text; the host
-     *  scrolls it into view (the rail does not own the viewport). */
+    /** Issue #254 — called once a card has put the caret in front of its
+     *  commented text; the host scrolls it into view (the rail does not
+     *  own the viewport). */
     onNavigate?: (comment: CommentSnapshot) => void;
 }
 
@@ -181,8 +181,14 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
     /* Issue #465 - the caret drives the active card: the thread whose
        range holds the selection start (innermost wins). The shared focus
        follows it, so the card, the on-canvas highlight and the connector
-       agree, and leaving the range clears all three. */
-    const caretThreadId = createMemo(() => activeCommentId(editorState.selection(), places()));
+       agree, and leaving the range clears all three. Comments stand in the
+       body (#264): the places of an open header or note are its own. */
+    const caretThreadId = createMemo(() =>
+        activeCommentId(
+            editorState.editingStory() === undefined ? editorState.selection() : undefined,
+            places(),
+        ),
+    );
     createEffect(() => {
         setActiveId(caretThreadId());
     });
@@ -207,12 +213,15 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
         await cmd.resolveComment(c.id, !c.resolved);
         await refresh();
     };
-    /* Issue #254 — select the commented text through its full anchor
-     * path (a cell comment lands in its cell), then let the host reveal
-     * it. Focus stays in the rail: typing must not replace the text. */
+    /* Issue #254 — the caret in front of the commented text, through its
+     * full anchor path (a cell comment lands in its cell), then the host
+     * reveals it. The text is not selected (issue #1165): the document has
+     * the focus after a click on a card, and the next letter would replace
+     * it. Its highlight says how far the comment reaches. */
     const goTo = async (c: CommentSnapshot) => {
-        const range = anchorOf(c);
-        await cmd.setSelection(range, range.end);
+        const { start } = anchorOf(c);
+        if (editorState.editingStory() !== undefined) await cmd.exitHeaderFooter();
+        await cmd.setSelection({ start, end: start }, start);
         setActiveId(c.id);
         props.onNavigate?.(c);
     };
@@ -335,7 +344,7 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                         class="nge-cm__goto"
                                         type="button"
                                         aria-label={t('Go to comment')}
-                                        title={t('Select the commented text')}
+                                        title={t('Go to the commented text')}
                                         onClick={() => void goTo(thread.root)}
                                     >
                                         {t('Show in the document')}

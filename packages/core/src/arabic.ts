@@ -341,7 +341,7 @@ export const ARABIC: Words = {
     Comments: 'التعليقات',
     'No comments in this document.': 'لا توجد تعليقات في هذا المستند.',
     'Go to comment': 'الانتقال إلى التعليق',
-    'Select the commented text': 'تحديد النص المعلَّق عليه',
+    'Go to the commented text': 'الانتقال إلى النص المعلَّق عليه',
     'Show in the document': 'إظهار في المستند',
     'Reply to comment': 'الرد على التعليق',
     Reply: 'رد',
