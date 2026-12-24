@@ -231,6 +231,57 @@ test('a count is read as it was typed: "-5" is not 5, "1,5" not 15', async ({ pa
     expect(await documentState(page)).toEqual(start);
 });
 
+test('a comma makes a whole number none, and a font size of "10,5" ten and a half', async ({
+    page,
+}) => {
+    test.setTimeout(120_000);
+    await open(page, BODY);
+    const start = await documentState(page);
+    const columns = () => layoutDialog(page, 'Columns', 'More Columns');
+    const numbers = async () => {
+        await layoutDialog(page, 'Line Numbers', 'Line Numbering Options...');
+        await modal(page).getByLabel('Add line numbering', { exact: true }).check();
+    };
+    const dropCap = async () => {
+        await (await ribbonTool(page, 'Insert', 'Drop Cap')).click();
+        await page.getByRole('menuitem', { name: 'Drop Cap Options...' }).click();
+        await modal(page).getByLabel('Dropped', { exact: true }).check();
+    };
+    for (const [show, name, typed, sentence] of [
+        [columns, 'Number of columns', '1,2', 'Enter a number of columns from 1 to 12.'],
+        [numbers, 'Start at', '1,5', 'Enter a first number from 1 to 32767.'],
+        [numbers, 'Count by', '1,5', 'Enter a step from 1 to 100.'],
+        [dropCap, 'Lines to drop', '1,0', 'Enter a number of lines from 1 to 10.'],
+    ] as const) {
+        await show();
+        const box = modal(page).getByLabel(name, { exact: true });
+        const was = await box.inputValue();
+        await box.press('Control+a');
+        await page.keyboard.type(typed);
+        await expect(box, name).toHaveValue(typed);
+        await page.keyboard.press('Enter');
+        await expect(modal(page).getByRole('alert'), name).toHaveText(sentence);
+        await expect(box, name).toHaveValue(was);
+        await page.keyboard.press('Escape');
+        await expectBackInText(page);
+    }
+    expect(await documentState(page)).toEqual(start);
+
+    for (const leave of ['Enter', 'Tab']) {
+        await press(page, 'Control+Home', 'Shift+End');
+        await openTab(page, 'Home');
+        const size = page.getByLabel('Font size (pt)', { exact: true });
+        await size.press('Control+a');
+        await page.keyboard.type('10,5');
+        await page.keyboard.press(leave);
+        await settle(page);
+        await expect(size, leave).toHaveValue('10.5');
+        expect((await documentState(page)).undoSteps, leave).toBe(start.undoSteps + 1);
+        expect(await saved(page)).toContain('<w:sz w:val="21"/>');
+        await press(page, 'Control+z');
+    }
+});
+
 test('a number the ribbon does not take is refused with a sentence, and the text keeps what it has', async ({
     page,
 }) => {
