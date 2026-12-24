@@ -212,30 +212,36 @@ test('the lines on a further page are those of the same table', async ({ page })
         row(widths.map((w, c) => cell(w, p(`last ${c}`)))),
     ];
     await open(page, `${table(widths, rows)}${p('after')}`);
+    const [first] = await frames(page, 0);
+    expect(first!.rows.at(-1)).toMatchObject({ row: 2, cut: true });
+    /* The row goes on behind this part of it: no line to drag here. */
+    await pointerAt(page, await under(page, first!.rows.length - 1), 'text');
+
     const second = page.locator('.editor-page[data-page-index="1"] canvas');
     await second.scrollIntoViewIfNeeded();
     await settle(page);
-    const [first] = await frames(page, 0);
     const [next] = await frames(page, 1);
-    expect(first!.rows.at(-1)).toMatchObject({ row: 2, cut: true });
     expect(next!.rows.slice(0, 2)).toMatchObject([
         { row: 0, repeated: true },
-        { row: 2, cut: true },
+        { row: 2, cut: false },
     ]);
 
     /* The copy of the heading: its line is the column's. */
     await drag(page, await behind(page, 0, { n: 1 }), { x: 40 }, 1);
     near((await saved(page)).columns, [3000, 1800]);
-    /* The rest of the cut row is as high as its text; the row behind it is
-       dragged as on any page. */
-    await pointerAt(page, await under(page, 1, { n: 1 }), 'text', 1);
-    const height = async (): Promise<number> => {
-        const last = (await frames(page, 1))[0]!.rows[2]!;
-        return last.bottom - last.top;
+    /* The rest of the cut row is dragged as a row on any page is, and so is the
+       row behind it. */
+    const ratio = await page.evaluate(() => window.devicePixelRatio || 1);
+    const height = async (r: number): Promise<number> => {
+        const { top, bottom } = (await frames(page, 1))[0]!.rows[r]!;
+        return bottom - top;
     };
-    const was = await height();
-    await drag(page, await under(page, 2, { n: 1 }), { y: 30 }, 1);
-    expect(await height()).toBeGreaterThan(was + 25);
+    for (const r of [1, 2]) {
+        const was = await height(r);
+        await drag(page, await under(page, r, { n: 1 }), { y: 30 }, 1);
+        expect(Math.abs((await height(r)) - was - 30 * ratio)).toBeLessThan(1.5);
+    }
+    expect((await saved(page)).heights).toHaveLength(2);
 });
 
 test('a table in a cell has its own lines', async ({ page }) => {
