@@ -562,7 +562,7 @@ pub fn normalized_stops(stops: impl IntoIterator<Item = GradientStop>) -> Vec<Gr
         })
         .collect();
     /* Stable: two stops at one offset are a hard colour change, in order. */
-    out.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+    engine::sort::by(&mut out, |a, b| a.offset.total_cmp(&b.offset));
     out
 }
 

@@ -234,7 +234,7 @@ impl Lines {
 
     /// `(top, bottom)` of each run of changed lines.
     fn bars(mut self) -> Vec<(f32, f32)> {
-        self.0.sort_by(|a, b| a.0.total_cmp(&b.0));
+        engine::sort::by(&mut self.0, |a, b| a.0.total_cmp(&b.0));
         let mut out: Vec<(f32, f32)> = Vec::new();
         let mut parted = true;
         for (top, bottom, changed) in self.0 {

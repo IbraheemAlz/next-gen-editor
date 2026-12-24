@@ -274,7 +274,7 @@ pub(super) fn build_settings_xml(
     if !compat.is_empty() {
         children.push(("w:compat", format!("<w:compat>{compat}</w:compat>")));
     }
-    children.sort_by_key(|(qname, _)| rank(qname.as_bytes()));
+    engine::sort::by_key(&mut children, |(qname, _)| rank(qname.as_bytes()));
     (!children.is_empty()).then(|| {
         let children: String = children.into_iter().map(|(_, xml)| xml).collect();
         format!(

@@ -158,7 +158,7 @@ pub(crate) fn tabs_of(text: &str, objects: &[InlineObjectInfo]) -> Vec<TabAt> {
         })
     }));
     if tabs.len() > plain {
-        tabs.sort_by_key(|t| t.at);
+        engine::sort::by_key(&mut tabs, |t| t.at);
         tabs.dedup_by_key(|t| t.at);
     }
     tabs
@@ -536,7 +536,7 @@ fn reading_order(line: &LineBox) -> Vec<GlyphAt> {
             })
         })
         .collect();
-    order.sort_by_key(|g| g.at);
+    engine::sort::by_key(&mut order, |g| g.at);
     order
 }
 

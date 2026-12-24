@@ -137,13 +137,16 @@ fn attr_utwips(e: &BytesStart, key: &[u8]) -> Option<i32> {
     attr_measure_twips(e, key, TWIPS)
 }
 
-/// `<w:ind w:start|left="…" w:end|right="…" w:firstLine="…" w:hanging="…"/>`.
-/// Also the numbering-level `<w:ind>` reader (`parts::numbering`).
+/// `<w:ind w:left|start="…" w:right|end="…" w:firstLine="…" w:hanging="…"/>`.
+/// Also the numbering-level `<w:ind>` reader (`parts::numbering`). Issue #1203
+/// — Word for the web reads `w:left` / `w:right` only, so they win over the
+/// Strict names beside them; those count alone (other writers, our own files
+/// of before).
 pub(crate) fn apply_ind(e: &BytesStart, ind: &mut Indent) {
-    if let Some(v) = attr_twips(e, b"w:start").or_else(|| attr_twips(e, b"w:left")) {
+    if let Some(v) = attr_twips(e, b"w:left").or_else(|| attr_twips(e, b"w:start")) {
         ind.set_start(v);
     }
-    if let Some(v) = attr_twips(e, b"w:end").or_else(|| attr_twips(e, b"w:right")) {
+    if let Some(v) = attr_twips(e, b"w:right").or_else(|| attr_twips(e, b"w:end")) {
         ind.set_end(v);
     }
     /* firstLine and hanging are mutually exclusive in OOXML — `<w:hanging>`

@@ -490,6 +490,13 @@ paths:
   `Indent::without_inherited` leaves each inherited part out. A command's
   zero (the ruler, Backspace out of a list, a list moved to the margin) is
   spelled only where it holds an inherited indent off (`Indent::zeros_over`).
+- **An indent is written `w:left` / `w:right`, an alignment `left` / `right`
+  (issue #1203; `writer::{ind_xml, jc_val}`, paragraphs, styles, list levels,
+  tables).** They mean the leading and the trailing side, right-to-left
+  included, and Word for the web reads nothing else in a Transitional file:
+  with `w:start` / `jc="end"` lists stood without indent and right-aligned
+  text at the left (measured 2026-12-24). A Strict package gets `start` /
+  `end`. The reader takes both; where a file has both, `w:left` counts.
 - **A changed `<w:spacing>` / `<w:ind>` is spliced attribute by attribute
   (issues #819 / #815, `ppr_splice::leave_to_cascade`).** What the source
   did not spell and the edit did not change stays with the cascade: a line
@@ -939,8 +946,8 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   into direct formatting); a changed child is re-emitted from the live
   model, an empty one keeping the source twin's unowned attributes
   (`w:theme*` dropped; `<w:spacing>` keeps `*Lines`
-  only beside an unchanged before / after; `<w:ind>` keeps the `w:left`
-  spelling, an unchanged `*Chars` and an explicit `"0"` that is still 0); `<w:pBdr>` splices edge by edge,
+  only beside an unchanged before / after; `<w:ind>` keeps an unchanged
+  `*Chars` and an explicit `"0"` that is still 0); `<w:pBdr>` splices edge by edge,
   `<w:tabs>` stop by stop (keyed by `w:pos`); a removed child goes, a new
   one is inserted at its rank; whitespace stays with the child it
   precedes. A section-mark paragraph's pPr is recorded too (never

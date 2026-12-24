@@ -571,7 +571,7 @@ fn pattern(kind: Kind) -> Pattern {
             p.parts.extend(display_edges(Tone::Main));
         }
     }
-    p.parts.sort_by_key(|(region, _)| *region);
+    crate::sort::by_key(&mut p.parts, |(region, _)| *region);
     p
 }
 
