@@ -4,7 +4,7 @@
  * state object and injects the two effects:
  *
  *   - `engineSnapshot(seq, known)` - the `SNAPSHOT` dispatch;
- *   - `persist(seq, bytes, pkg, { pin })` - `persistSnapshot`.
+ *   - `persist(seq, bytes, pkg, { pin, alone })` - `persistSnapshot`.
  *
  * What lives here, and nowhere else:
  *   - skip a position already snapshotted (`seq <= lastSnapshotAt`);
@@ -16,7 +16,9 @@
  *   - the pin flag (#268) and its restore when the write fails;
  *   - the rewind of `lastSnapshotAt` on a failed write (#333) so the
  *     position is snapshotted again rather than skipped as "taken";
- *   - forgetting the package when its write failed (#314).
+ *   - forgetting the package when its write failed (#314);
+ *   - the snapshot that is alone in the log after the document got a password
+ *     or lost it (#446): it brings its package along, whatever is stored.
  */
 import type { SnapshotPackage } from './event-log';
 
@@ -35,6 +37,9 @@ export interface SnapshotState {
     pendingPackage: { hash: string; bytes: Uint8Array } | undefined;
     /** Issue #268 - the next persisted snapshot becomes the pinned base. */
     pinNextSnapshot: boolean;
+    /** Issue #446 - the next persisted snapshot takes every older row out of
+     *  the log, and is the pinned base. */
+    aloneNextSnapshot: boolean;
 }
 
 export function newSnapshotState(): SnapshotState {
@@ -44,6 +49,7 @@ export function newSnapshotState(): SnapshotState {
         committedPackageHash: undefined,
         pendingPackage: undefined,
         pinNextSnapshot: false,
+        aloneNextSnapshot: false,
     };
 }
 
@@ -74,7 +80,7 @@ export interface SnapshotFlowDeps {
         seq: number,
         bytes: Uint8Array,
         pkg: SnapshotPackage | undefined,
-        opts: { pin: boolean },
+        opts: { pin: boolean; alone: boolean },
     ): Promise<void>;
     /** The snapshot retry machine (`createSnapshotRetry`). */
     retry: { noteFailed(reason: unknown): void; noteOk(): void };
@@ -129,6 +135,11 @@ export async function takeSnapshotFlow(
     state.lastTriedAt = seq;
     const warn = deps.warn ?? (() => undefined);
     try {
+        const alone = state.aloneNextSnapshot;
+        if (alone) {
+            state.committedPackageHash = undefined;
+            state.pendingPackage = undefined;
+        }
         const known = state.committedPackageHash ?? state.pendingPackage?.hash;
         const evt = await deps.engineSnapshot(seq, known);
         if (evt.type !== 'SNAPSHOT' || evt.bytes === undefined) {
@@ -146,9 +157,10 @@ export async function takeSnapshotFlow(
         const plan = planSnapshotPackage(state, evt);
         state.pendingPackage = plan.pendingPackage;
         /* Issue #268 - the document's first snapshot is its pinned base. */
-        const pin = state.pinNextSnapshot;
+        const pin = state.pinNextSnapshot || alone;
         state.pinNextSnapshot = false;
-        const write = deps.persist(seq, evt.bytes, plan.pkg, { pin }).then(
+        state.aloneNextSnapshot = false;
+        const write = deps.persist(seq, evt.bytes, plan.pkg, { pin, alone }).then(
             () => {
                 deps.retry.noteOk();
                 if (hash === undefined) return;
@@ -170,8 +182,9 @@ export async function takeSnapshotFlow(
                     if (state.committedPackageHash === hash) state.committedPackageHash = undefined;
                     if (state.pendingPackage?.hash === hash) state.pendingPackage = undefined;
                 }
-                /* Nor the pin: pin the next one instead. */
+                /* Nor the pin, nor what was to go: that is up to the next one. */
                 if (pin) state.pinNextSnapshot = true;
+                if (alone) state.aloneNextSnapshot = true;
             },
         );
         deps.track(write);

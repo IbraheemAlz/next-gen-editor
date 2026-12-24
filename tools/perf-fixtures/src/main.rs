@@ -316,7 +316,7 @@ fn write_review_fixture(out_dir: &Path) {
         .document;
     assert_eq!(parsed.comment_defs.len(), REVIEW_COMMENTS, "comments");
     assert_eq!(parsed.revision_entries().len(), 2, "tracked changes");
-    assert_eq!(parsed.count_inline_images(), 1, "pictures");
+    assert_eq!(parsed.count_framed_objects(), 1, "pictures");
 
     let path = out_dir.join("review-500p.docx");
     fs::write(&path, &bytes).expect("write the reviewed .docx");

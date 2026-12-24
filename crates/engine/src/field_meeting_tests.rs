@@ -125,7 +125,7 @@ fn a_list_that_begins_where_the_contents_end_is_updated() {
     );
     assert_eq!(regions(&updated), regions(&doc));
     assert!(!updated.regenerate_tocs(PAGES).1, "nothing left to update");
-    assert_eq!(updated.toc_places().len(), 2);
+    assert_eq!(updated.toc_places(None).len(), 2);
 }
 
 /// Every way two lists can meet in one paragraph, with more entries than

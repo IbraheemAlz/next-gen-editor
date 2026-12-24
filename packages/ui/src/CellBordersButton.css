@@ -1,0 +1,10 @@
+/* The picture of each entry is framed while its line is on. */
+.nge-cellborders__item .nge-linesketch {
+    border: 1px solid transparent;
+    border-radius: var(--nge-radius-sm);
+}
+
+.nge-cellborders__item[aria-checked="true"] .nge-linesketch {
+    border-color: var(--nge-color-primary);
+    background: var(--nge-color-surface-alt);
+}

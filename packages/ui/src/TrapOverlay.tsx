@@ -2,9 +2,14 @@
  * TrapOverlay — full-screen modal that takes over when the engine
  * worker traps (WASM `unreachable` / `RuntimeError`).
  *
- * Subscribes to `Event::Trap { stack }`; on receipt, dims the editor
- * surface, shows the stack trace, and offers recovery actions. It goes
- * away on `Event::Recovered`.
+ * Subscribes to `Event::Trap { stack }`; when the recovery takes longer than
+ * `PATIENCE_MS`, dims the editor surface, shows the stack trace, and offers
+ * recovery actions. It goes away on `Event::Recovered`.
+ *
+ * Issue #98 — not at once: a recovery takes a second, and whoever is typing goes
+ * on typing (the host keeps the keys for the next engine). A dialog that opens
+ * under the fingers takes the keyboard away, and a space presses its button. A
+ * second crash right after the first has no such grace: something is wrong then.
  *
  * Issue #330 — no button here may lose the document. A page reload is a
  * NEW session whose boot clears the IndexedDB event log, so:
@@ -51,6 +56,9 @@ export interface TrapOverlayProps {
     onDiscard?: () => void | Promise<void>;
 }
 
+/** How long a recovery may take before the dialog comes. */
+export const PATIENCE_MS = 10_000;
+
 export const TrapOverlay: Component<TrapOverlayProps> = (props) => {
     const engine = useEngine();
     const [stack, setStack] = createSignal<string | null>(null);
@@ -72,16 +80,27 @@ export const TrapOverlay: Component<TrapOverlayProps> = (props) => {
     };
 
     createEffect(() => {
+        let soon: ReturnType<typeof setTimeout> | undefined;
+        let lastTrap = -Infinity;
         const unsub = engine.subscribe((evt) => {
             if (evt.type === 'TRAP') {
-                setStack(evt.stack || '(no stack available)');
+                const show = () => setStack(evt.stack || '(no stack available)');
+                const again = performance.now() - lastTrap < PATIENCE_MS;
+                lastTrap = performance.now();
+                clearTimeout(soon);
+                if (again) show();
+                else soon = setTimeout(show, PATIENCE_MS);
             }
             if (evt.type === 'RECOVERED') {
+                clearTimeout(soon);
                 setStack(null);
                 setConfirmDiscard(false);
             }
         });
-        onCleanup(unsub);
+        onCleanup(() => {
+            unsub();
+            clearTimeout(soon);
+        });
     });
 
     const reloadEngine =

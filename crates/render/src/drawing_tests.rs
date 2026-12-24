@@ -286,6 +286,7 @@ fn text_and_pictures_of_a_drawing_follow_its_transforms() {
             rect: [1.0, 2.0, 11.0, 12.0],
             crop: Default::default(),
             transform,
+            washout: false,
         })
     };
     let quarter = Transform::rotate(std::f32::consts::FRAC_PI_2);
@@ -313,7 +314,7 @@ fn text_and_pictures_of_a_drawing_follow_its_transforms() {
             rect: Rect::new(124.0, 96.0, 134.0, 106.0),
             media_key: "k".into(),
             crop: Default::default(),
-            opacity: 1.0,
+            washout: false,
         }
     );
     let DisplayCmd::PushTransform(t) = &rest[2] else {

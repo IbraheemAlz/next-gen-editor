@@ -265,8 +265,7 @@ fn a_cell_picture_is_framed_and_resized_like_a_body_one() {
 }
 
 /// A VML picture (`w:pict`) carries its crop, rotation and mirror in its own
-/// spelling: kept as it is until a resize, which writes it as DrawingML with
-/// the same framing.
+/// spelling, which a resize leaves alone (issue #941).
 #[test]
 fn a_resized_vml_picture_keeps_its_framing() {
     let pict = "<w:pict><v:shape id=\"s1\" style=\"width:144pt;height:72pt;rotation:90;flip:x\">\
@@ -306,7 +305,10 @@ fn a_resized_vml_picture_keeps_its_framing() {
     crate::check_document_xml_well_formed(&saved).expect("well-formed");
     let back = read_docx(&saved).expect("reread").document;
     assert_eq!(image_of(&picture(&back, 0)), ((914_400, 457_200), want));
-    assert!(!document_xml(&saved).contains("<w:pict"));
+    assert_eq!(
+        document_xml(&saved),
+        xml.replace("width:144pt;height:72pt", "width:72pt;height:36pt")
+    );
 }
 
 /// `docx` with its main part replaced.

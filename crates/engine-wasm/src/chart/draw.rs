@@ -1340,33 +1340,8 @@ impl Painter<'_> {
             italic,
             font_family: font.complex.clone(),
         });
-        let mut block = layout::layout_paragraph(ParagraphConfig {
-            text,
-            fonts: self.fonts,
-            inline_objects: &[],
-            spans: std::slice::from_ref(&span),
-            base_direction: ShapingDirection::Ltr,
-            max_width: limit.unwrap_or(1.0e6),
-            line_height: 1.2 * px,
-            line_height_exact: false,
-            alignment: Alignment::Start,
-            indent_start_px: 0.0,
-            indent_end_px: 0.0,
-            first_line_indent_px: 0.0,
-            hanging_indent_px: 0.0,
-            marker_text: None,
-            px_size_for_marker: px,
-            tab_stops_px: &[],
-            default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT * u,
-            breaks: Default::default(),
-            font_line: Some(layout::FontLinePitch {
-                multiple: 1.0,
-                at_least: 0.0,
-                empty: (0.95 * px, 0.25 * px),
-            }),
-            hyphenation: None,
-        });
-        block.source_paragraph_id = 0;
+        let ltr = ShapingDirection::Ltr;
+        let mut block = played_metafile::one_line(text, span, self.fonts, ltr, limit, u);
         let w = block.lines.iter().map(|l| l.width).fold(0.0, f32::max);
         for l in &mut block.lines {
             l.origin.x = match side {

@@ -298,9 +298,10 @@ fn a_picture_watermark_stands_pale_behind_the_text() {
         "{centre:?} {area:?}"
     );
     let scene = render::scene::build_document_scene(&pages, 0.0);
-    let image = scene.cmds.iter().position(
-        |c| matches!(c, DisplayCmd::DrawImage { opacity, .. } if near(*opacity, 0.3, 0.001)),
-    );
+    let image = scene
+        .cmds
+        .iter()
+        .position(|c| matches!(c, DisplayCmd::DrawImage { washout: true, .. }));
     let text = scene
         .cmds
         .iter()
@@ -308,7 +309,8 @@ fn a_picture_watermark_stands_pale_behind_the_text() {
     assert!(image.expect("the picture") < text.expect("the text"));
     for profile in [format_pdf::PdfProfile::A1b, format_pdf::PdfProfile::A2u] {
         let out = pdf(&e, format_pdf::PdfExportOptions::new(profile));
-        let out = String::from_utf8_lossy(&out).into_owned();
-        assert!(out.contains("/Decode [0.7 1 0.7 1 0.7 1]"), "{profile:?}");
+        let pale = [255, 205, 205, 205, 205, 255];
+        let streams = format_pdf::test_support::inflated_streams(&out);
+        assert!(streams.iter().any(|s| s == &pale), "{profile:?}");
     }
 }

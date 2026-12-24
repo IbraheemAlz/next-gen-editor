@@ -10,9 +10,9 @@
 //! This module owns the model-level half of the feature:
 //!
 //! 1. **Regions** — [`DocumentTree::toc_regions`] pairs each Head with its
-//!    Tail in the same or a following top-level paragraph, in the order the
-//!    ends are read (`field_ends`; no index side table, so edits inside the
-//!    result never desync it).
+//!    Tail in the top-level paragraphs (document order, no index side
+//!    table, so edits inside the result never desync it). Two regions may
+//!    share a paragraph: a list begins where another one ends (issue #1171).
 //! 2. **Collection** — [`DocumentTree::toc_headings`] walks the paragraphs
 //!    of the body and of its table cells outside every TOC. What is listed
 //!    is the field's switches' to say ([`TocSwitches`]): the built-in
@@ -39,7 +39,6 @@
 
 use crate::ReviewStamp;
 use crate::captions::caption_field;
-use crate::field_ends;
 use crate::tab_stops;
 use crate::text_input::{LINE_BREAK, is_break};
 use crate::tracked::{mark_change, stamp_inserted};
@@ -56,11 +55,16 @@ use std::collections::{BTreeMap, HashMap};
 pub struct TocRegion {
     /// Top-level block of the Head paragraph.
     pub first: u32,
+    /// The byte of that paragraph the field begins at.
+    pub begin: u32,
     /// Top-level block of the Tail paragraph (`== first` for a
     /// one-paragraph result, or when the Tail is missing).
     pub last: u32,
     /// Index of the Head overlay in the first paragraph's `fields`.
     pub field_index: usize,
+    /// Index of the Tail overlay in the last paragraph's `fields` (`0` for an
+    /// open region).
+    pub tail_index: usize,
     /// The TOC field code.
     pub instruction: String,
     /// `false` when no matching Tail was found (the field's `end` was
@@ -68,11 +72,6 @@ pub struct TocRegion {
     /// the engine cannot tell the stale result from the user's own text,
     /// and regeneration must never drop content.
     pub closed: bool,
-    /// Where the field `begin` stands in the first paragraph.
-    pub head_start: u32,
-    /// Index of the Tail overlay in the last paragraph's `fields` (`0` for an
-    /// open region).
-    pub tail_index: usize,
     /// Issue #1205 — its field is locked: it is never regenerated either.
     pub locked: bool,
     /// Issue #696 — the field `end`'s byte offset in the `last`
@@ -90,9 +89,16 @@ pub struct TocRegion {
 }
 
 impl TocRegion {
-    /// Whether an update builds it anew.
-    fn is_updated(&self) -> bool {
-        self.closed && !self.locked
+    /// Whether an update builds it anew: of every region, or `only` of the one
+    /// that starts in that block.
+    fn is_updated_at(&self, only: Option<u32>) -> bool {
+        self.closed && !self.locked && only.is_none_or(|first| self.first == first)
+    }
+
+    /// Whether the byte `offset` of `block` is in its result. In front of the
+    /// `begin` and behind the `end` it is not.
+    pub fn holds(&self, block: u32, offset: u32) -> bool {
+        (self.first, self.begin) < (block, offset) && (block, offset) < (self.last, self.tail_end)
     }
 }
 
@@ -390,55 +396,50 @@ fn cell_paragraphs<'d>(
 type Content<'d> = (BlockPath, u32, &'d Paragraph);
 
 impl DocumentTree {
-    /// Every TOC region in the top-level body, in document order. Two can
-    /// share a paragraph: a list of figures often begins in the one the table
-    /// of contents ends in (issue #1171).
+    /// Every TOC region in the top-level body, in document order.
     pub fn toc_regions(&self) -> Vec<TocRegion> {
         let mut out: Vec<TocRegion> = Vec::new();
-        /* The fields that have begun and not ended, a TOC by its place in
-        `out`. A TOC that begins before another one closed is a sign that the
-        other lost its end: all up to `lost` stay open. */
-        let mut begun: Vec<Option<usize>> = Vec::new();
-        let mut lost = 0;
+        /* The fields that have begun, a TOC by its place in `out`. */
+        let mut open: Vec<Option<usize>> = Vec::new();
         for (b, block) in (0u32..).zip(self.blocks.iter()) {
             let Block::Paragraph(p) = block else {
                 /* A table never sits inside a TOC result; stop rather than
                 swallow it. */
-                begun.clear();
-                lost = 0;
+                open.clear();
                 continue;
             };
-            for i in field_ends::in_order(&p.fields) {
-                let f = &p.fields[i];
-                if f.span == Some(FieldSpan::Head) {
-                    let toc = is_toc_head(f);
-                    if toc {
-                        lost = begun.len();
-                        out.push(TocRegion {
-                            first: b,
-                            last: b,
-                            field_index: i,
-                            head_start: f.start.min(p.text.len() as u32),
-                            instruction: f.instruction.clone(),
-                            closed: false,
-                            locked: f.is_locked(),
-                            tail_index: 0,
-                            tail_end: 0,
-                            tail_kept: false,
-                        });
-                    }
-                    begun.push(toc.then(|| out.len() - 1));
-                    continue;
-                }
-                let toc = begun.pop().flatten().filter(|_| begun.len() >= lost);
-                lost = lost.min(begun.len());
-                if let Some(r) = toc.and_then(|at| out.get_mut(at)) {
-                    let len = p.text.len() as u32;
+            if p.fields.iter().all(Field::is_local) {
+                continue;
+            }
+            let len = p.text.len() as u32;
+            for (at, i) in p.field_ends() {
+                let (f, at) = (&p.fields[i], at.min(len));
+                if is_toc_head(f) {
+                    /* One that has not ended when another begins has lost
+                    its end. */
+                    open.retain(Option::is_none);
+                    open.push(Some(out.len()));
+                    out.push(TocRegion {
+                        first: b,
+                        begin: at,
+                        last: b,
+                        field_index: i,
+                        tail_index: 0,
+                        instruction: f.instruction.clone(),
+                        closed: false,
+                        locked: f.is_locked(),
+                        tail_end: 0,
+                        tail_kept: false,
+                    });
+                } else if f.span == Some(FieldSpan::Head) {
+                    open.push(None);
+                } else if let Some(Some(n)) = open.pop() {
+                    let r = &mut out[n];
                     r.last = b;
-                    r.closed = true;
                     r.tail_index = i;
-                    r.tail_end = f.end.min(len);
-                    r.tail_kept = r.tail_end < len || (r.tail_end == 0 && r.last > r.first);
+                    r.closed = true;
+                    r.tail_end = at;
+                    r.tail_kept = at < len || at == 0 && b > r.first;
                 }
             }
         }
@@ -460,18 +461,14 @@ impl DocumentTree {
     /// paragraph of its own; both are ONE place.
     fn toc_content(&self) -> Vec<Content<'_>> {
         let regions = self.toc_regions();
-        let mut next = regions.iter().peekable();
-        let mut region = None;
         let mut out = Vec::with_capacity(self.blocks.len());
         let mut in_cells = Vec::new();
         for (b, block) in (0u32..).zip(self.blocks.iter()) {
             let path = BlockPath::top(b);
-            /* Of two that share the paragraph the later one says what follows
-            both. */
-            while let Some(r) = next.next_if(|r| r.first <= b) {
-                region = Some(r);
-            }
-            match (block, region.filter(|r| b <= r.last)) {
+            /* Where two meet in it, the second decides: what stands in front
+            of a list in its first paragraph is not listed. */
+            let region = regions.iter().rfind(|r| r.first <= b && b <= r.last);
+            match (block, region) {
                 (Block::Paragraph(p), None) => out.push((path, 0, p)),
                 (Block::Paragraph(p), Some(r)) => {
                     if b == r.last && r.tail_kept && p.text.len() as u32 > r.tail_end {
@@ -617,10 +614,10 @@ impl DocumentTree {
 
     /// Every place a TOC that can be regenerated reads a page number from,
     /// with the position it has in this tree.
-    pub fn toc_places(&self) -> BTreeMap<TocPlace, LogicalPos> {
+    pub fn toc_places(&self, only: Option<u32>) -> BTreeMap<TocPlace, LogicalPos> {
         self.toc_regions()
             .iter()
-            .filter(|r| r.is_updated())
+            .filter(|r| r.is_updated_at(only))
             .flat_map(|r| self.toc_headings(&Self::toc_switches_of(r)))
             .map(|h| (h.place, h.at))
             .collect()
@@ -643,10 +640,21 @@ impl DocumentTree {
         &self,
         page_of: &dyn Fn(TocPlace) -> Option<String>,
     ) -> (DocumentTree, bool) {
+        self.regenerate_tocs_at(None, page_of)
+    }
+
+    /// [`Self::regenerate_tocs`], or of the regions only the one that starts in
+    /// block `only` (issue #1218: a new list leaves the others as they are).
+    pub fn regenerate_tocs_at(
+        &self,
+        only: Option<u32>,
+        page_of: &dyn Fn(TocPlace) -> Option<String>,
+    ) -> (DocumentTree, bool) {
         let regions = self.toc_regions();
         if regions.is_empty() {
             return (self.clone(), false);
         }
+        let wanted = |r: &TocRegion| r.is_updated_at(only);
         /* 1. An entry's page number and its link refer to a `_Toc*`
         bookmark: stamp one on every collected heading that lacks it.
         Deterministic names so a second regeneration is a no-op. Issue #697
@@ -659,7 +667,7 @@ impl DocumentTree {
         let mut changed = false;
         let mut taken = self.bookmark_names();
         let mut next_id: u64 = 1;
-        for r in regions.iter().filter(|r| r.is_updated()) {
+        for r in regions.iter().filter(|r| wanted(r)) {
             for h in doc.toc_headings(&Self::toc_switches_of(r)) {
                 let marked = |p: &Paragraph| p.bookmarks.iter().any(|b| is_toc_bookmark(&b.name));
                 if doc.paragraph_at_path(&h.at.path).is_none_or(marked) {
@@ -682,13 +690,12 @@ impl DocumentTree {
                 }
             }
         }
-        /* 2. Replace each region's result (last first, so earlier indices
-        hold). */
+        /* 2. Replace each region's result, last first, so earlier indices
+        hold. Each is taken from the tree as it is by then: the one behind it
+        may begin in its last paragraph. */
         for n in (0..regions.len()).rev() {
-            /* As it is now: one that ends where the next one begins ends in a
-            paragraph that has just been rebuilt. */
             let region = |doc: &DocumentTree| doc.toc_regions().into_iter().nth(n);
-            let Some(mut r) = region(&doc).filter(TocRegion::is_updated) else {
+            let Some(mut r) = region(&doc).filter(|r| wanted(r)) else {
                 continue;
             };
             let sw = Self::toc_switches_of(&r);
@@ -714,14 +721,8 @@ impl DocumentTree {
             entry. The content ordinal does not move. */
             let split = r.tail_kept && (r.tail_end > 0 || r.first == r.last);
             if split {
-                let Some(next) = doc.split_off_toc_tail(&r) else {
-                    continue;
-                };
-                doc = next;
-                match region(&doc) {
-                    Some(now) if now.closed && now.last > now.first => r = now,
-                    _ => continue,
-                }
+                doc = doc.split_off_toc_tail(&r);
+                r = region(&doc).unwrap_or(r);
             }
             /* The result's last paragraph: the one before a kept Tail
             paragraph, else the Tail paragraph itself. */
@@ -779,34 +780,25 @@ impl DocumentTree {
         (doc, changed)
     }
 
-    /// Issue #696 — split region `r`'s Tail paragraph at the field `end`
-    /// (text follows it): the left half keeps the result's tail (and the Head
-    /// when the region is one paragraph), the right half — the paragraph's
-    /// original mark, style and properties, every overlay past the end —
-    /// becomes a paragraph of its own carrying the Tail at its start and the
-    /// paragraph's bookmarks (the heading's `_Toc*` target lives there).
-    /// `None` when the block is no paragraph.
-    fn split_off_toc_tail(&self, r: &TocRegion) -> Option<DocumentTree> {
-        let Some(Block::Paragraph(p)) = self.blocks.get(r.last as usize) else {
-            return None;
-        };
-        let mut owner = p.clone();
-        /* What is read in front of the Tail stays left, it and the ends read
-        behind it go right: the begin of the next list, for example. */
-        let mut left_ends = field_ends::take(&mut owner);
-        let tail = left_ends.iter().position(|(i, _)| *i == r.tail_index)?;
-        let right_ends = left_ends.split_off(tail);
-        let (mut left, mut right) = owner.split_at(r.tail_end);
-        field_ends::put(&mut left, left_ends, 0);
-        field_ends::put(&mut right, right_ends, r.tail_end);
-        right.bookmarks = std::mem::take(&mut left.bookmarks);
+    /// Issue #696 — split region `r`'s Tail paragraph at the field `end`: the
+    /// left half keeps the result's tail (and the Head when the region is one
+    /// paragraph), the right half — the paragraph's original mark, style and
+    /// properties, every overlay from the end on — becomes a paragraph of its
+    /// own that starts with the Tail and has the paragraph's bookmarks (the
+    /// heading's `_Toc*` target lives there).
+    fn split_off_toc_tail(&self, r: &TocRegion) -> DocumentTree {
         let mut doc = self.clone();
+        let Some(Block::Paragraph(p)) = self.blocks.get(r.last as usize) else {
+            return doc;
+        };
+        let (mut left, mut right) = p.split_beside_end(r.tail_end, r.tail_index);
+        right.bookmarks = std::mem::take(&mut left.bookmarks);
         let mut blocks = doc.blocks.clone();
         blocks.set(r.last as usize, Block::Paragraph(left));
         blocks.insert(r.last as usize + 1, Block::Paragraph(right));
         doc.blocks = blocks;
         doc.remap_paragraph_split(&crate::BlockPath::top(r.last), r.tail_end);
-        Some(doc)
+        doc
     }
 
     /// Every bookmark name a paragraph anywhere holds — the body at every
@@ -849,42 +841,21 @@ impl DocumentTree {
             Some(Block::Paragraph(p)) => p.clone(),
             _ => self.new_paragraph(),
         };
-        /* The old result, without the ends of the fields in it. Those read in
-        front of this one's `begin` stay with the text in front of it, those
-        read behind its `end` with the text behind it; what is between goes
-        with the result. */
+        /* The old result, and the source form of the region's own ends. */
         let mut old: Vec<Paragraph> = (r.first..=result_last).map(para).collect();
         let last = old.len() - 1;
-        let from = |ends: &mut Vec<(usize, Field)>, index: usize| {
-            let at = ends.iter().position(|(i, _)| *i == index);
-            at.map_or_else(Vec::new, |at| ends.split_off(at))
+        let source = |p: &Paragraph, i: usize| p.fields.get(i).and_then(|f| f.source.clone());
+        let begin = source(&old[0], r.field_index);
+        let end = (!r.tail_kept).then(|| source(&old[last], r.tail_index));
+        /* Cut the outside pieces off both ends: what stands in front of the
+        `begin`, and what follows the `end`. */
+        let (prefix, _) = old[0].split_beside_end(r.begin, r.field_index);
+        let (inner, mark) = match end {
+            Some(_) => old[last].split_beside_end(r.tail_end, r.tail_index + 1),
+            None => old[last].split_beside_end(old[last].text.len() as u32, usize::MAX),
         };
-        let mut in_front = field_ends::take(&mut old[0]);
-        let mut inside = from(&mut in_front, r.field_index);
-        let head = (!inside.is_empty()).then(|| inside.remove(0).1);
-        let head_start = old[0].snap_offset(head.as_ref().map_or(0, |f| f.start));
-        if last > 0 {
-            inside = field_ends::take(&mut old[last]);
-        }
-        let mut behind = if r.tail_kept {
-            Vec::new()
-        } else {
-            from(&mut inside, r.tail_index)
-        };
-        let tail = (!behind.is_empty()).then(|| behind.remove(0).1);
-        /* Cut the outside pieces off both ends. */
-        let cut = if r.tail_kept {
-            old[last].text.len() as u32
-        } else {
-            r.tail_end
-        };
-        let (mut prefix, rest0) = old[0].split_at(head_start);
-        old[0] = rest0;
-        let within = if last == 0 { head_start } else { 0 };
-        let (inner, mut mark) = old[last].split_at(cut.saturating_sub(within));
         old[last] = inner;
-        field_ends::put(&mut prefix, in_front, 0);
-        field_ends::put(&mut mark, behind, cut);
+        old[0] = old[0].split_at(r.begin).1;
         let (moved_bookmarks, moved_markers) = result_bookmarks(&old);
 
         let tab_pos = self.section_for_block(r.first).column_width_pt();
@@ -914,7 +885,7 @@ impl DocumentTree {
             end: p0.text.len() as u32,
             instruction: r.instruction.clone(),
             span: Some(FieldSpan::Head),
-            source: head.and_then(|f| f.source),
+            source: begin,
         });
         for b in moved_bookmarks {
             if !p0.bookmarks.iter().any(|x| x.name == b.name) {
@@ -940,23 +911,22 @@ impl DocumentTree {
             }
         }
         paras[0] = p0;
-        /* The last paragraph: the last entry, then the old result's last
-        mark (and the Tail when the result does not end with a mark). */
+        /* The last paragraph: the last entry (and the Tail when the result
+        does not end with a mark), then the old result's last mark. */
         let n = paras.len();
-        let entry = &mut paras[n - 1];
-        if let Some(t) = tail {
-            entry.fields.push(Field {
+        if let Some(source) = end {
+            let end = paras[n - 1].text.len() as u32;
+            paras[n - 1].fields.push(Field {
                 start: 0,
-                end: entry.text.len() as u32,
+                end,
                 instruction: String::new(),
                 span: Some(FieldSpan::Tail),
-                source: t.source,
+                source,
             });
         }
-        let whole = entry.concat(&mark).with_look_of(entry);
-        *entry = whole;
+        paras[n - 1] = paras[n - 1].concat(&mark).with_look_of(&paras[n - 1]);
         for p in paras.iter_mut() {
-            field_ends::sort(&mut p.fields);
+            crate::fields::sort_fields(&mut p.fields);
         }
         paras
     }
@@ -1052,10 +1022,8 @@ impl DocumentTree {
     /// paragraph carrying `switches`' instruction) at `at`: before the
     /// caret's paragraph when the caret is at its start, after it at its
     /// end, else the paragraph is split and the stub goes between.
-    /// Top-level body only, never among the entries of another TOC; behind the
-    /// end of one it gets paragraphs of its own (issue #1171). Returns the
-    /// tree and the stub's block index; the caller regenerates (with page
-    /// numbers) afterwards.
+    /// Top-level body only. Returns the tree and the stub's block index;
+    /// the caller regenerates (with page numbers) afterwards.
     pub fn insert_toc_at(&self, at: &LogicalPos, switches: &TocSwitches) -> Option<(Self, u32)> {
         let [PathStep::Block(idx)] = at.path.steps.as_slice() else {
             return None;
@@ -1066,22 +1034,35 @@ impl DocumentTree {
             Block::Table(_) => return None,
         };
         let len = p.text.len() as u32;
-        let off = at.offset.min(len);
-        /* Never nest a TOC inside another TOC's result. */
-        let regions = self.toc_regions();
-        let mut here = regions.iter().filter(|r| r.first <= idx && idx <= r.last);
-        let behind = here.next_back();
-        if here.next().is_some()
-            || behind.is_some_and(|r| !(r.tail_kept && r.last == idx && r.tail_end <= off))
-        {
+        let off = p.snap_offset(at.offset);
+        /* Never nest a TOC inside another TOC's result. The caret at the start
+        of its first entry is on that line for who looks at it. */
+        let inside = |r: &TocRegion| {
+            let starts = (r.first, r.begin) == (idx, off) && (r.last, r.tail_end) != (idx, off);
+            r.holds(idx, off) || starts || !r.closed && r.first == idx
+        };
+        if self.toc_regions().iter().any(inside) {
             return None;
         }
-        let (mut doc, insert_at) = if off == 0 && len > 0 && behind.is_none() {
+        /* The end of a field at the caret stays above, a beginning below. */
+        let slot = p.slot_for_text(off);
+        let here = |(i, f): (usize, &Field)| (f.place() == Some(off)).then_some(i < slot);
+        let ends: Vec<bool> = p.fields.iter().enumerate().filter_map(here).collect();
+        let (above, below) = (ends.contains(&true), ends.contains(&false));
+        let (mut doc, insert_at) = if off == 0 && !above && (len > 0 || below) {
             (self.clone(), idx)
-        } else if off >= len {
+        } else if off >= len && !below {
             (self.clone(), idx + 1)
         } else {
-            (self.split_paragraph(at.clone()), idx + 1)
+            let mut parted = self.split_paragraph(LogicalPos::new(at.path.clone(), off));
+            if off == 0
+                && let Some(Block::Paragraph(left)) = parted.blocks.get(idx as usize)
+            {
+                /* Nothing but the end of the other one: no second heading. */
+                let left = left.clone().with_look_of(&self.new_paragraph());
+                parted.blocks.set(idx as usize, Block::Paragraph(left));
+            }
+            (parted, idx + 1)
         };
         let stub = Paragraph {
             fields: vec![
@@ -1313,6 +1294,10 @@ mod figures_tests;
 #[cfg(test)]
 #[path = "toc_word_tests.rs"]
 mod word_tests;
+
+#[cfg(test)]
+#[path = "toc_shared_tests.rs"]
+mod shared_tests;
 
 #[cfg(test)]
 mod tests {

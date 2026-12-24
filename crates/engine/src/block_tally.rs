@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use crate::revisions::{block_has_revisions, changes_in};
-use crate::{Block, DocumentTree, NoteStory, Shared, Table, Vector, inline_images_in};
+use crate::{Block, DocumentTree, NoteStory, Shared, Table, Vector, framed_objects_in};
 
 /// A number summed over the blocks of a body, that of a table over its rows.
 pub struct BlockTally {
@@ -26,9 +26,9 @@ impl BlockTally {
         }
     }
 
-    /// [`DocumentTree::count_inline_images`].
+    /// [`DocumentTree::count_framed_objects`].
     pub fn of_pictures() -> Self {
-        Self::new(inline_images_in)
+        Self::new(framed_objects_in)
     }
 
     pub fn sum(&mut self, blocks: &Vector<Block>) -> u32 {

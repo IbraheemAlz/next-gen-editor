@@ -346,7 +346,7 @@ impl DocumentTree {
                 span: None,
                 source: None,
             });
-            crate::field_ends::sort(&mut p.fields);
+            crate::fields::sort_fields(&mut p.fields);
         })?;
         let filled = match content {
             ReferenceContent::NoteMark => filled.apply_style(

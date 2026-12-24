@@ -34,6 +34,8 @@ struct Drawn {
     top: f32,
     code_view: bool,
     rects: Vec<BridgeRect>,
+    /// The paragraph it begins in reads from the right (issue #465).
+    rtl: bool,
 }
 
 /// The lines of some pages.
@@ -60,12 +62,12 @@ fn point_mark(geom: &[LineGeom], pos: &BridgeLogicalPos, w: f32) -> Option<Bridg
         .iter()
         .find(|l| l.path == pos.path && pos.offset >= l.start_byte && pos.offset <= l.end_byte)?;
     let x = slot_x_for_byte_with_affinity(line, pos.offset, CaretAffinity::LeadingX);
-    Some(BridgeRect {
+    Some(line.on_page(BridgeRect {
         x: x - w / 2.0,
         y: line.y_top,
         w,
         h: line.height,
-    })
+    }))
 }
 
 impl Engine {
@@ -123,12 +125,14 @@ impl Engine {
                 let (start, end) = ordered(place(&r.start), place(&r.end));
                 let marks = self.marks_of(start, end, known.remove(&r.id), &order, &mut near);
                 let rects = marks.as_ref().map_or_else(Vec::new, |m| m.rects.clone());
+                let rtl = marks.as_ref().is_some_and(|m| m.rtl);
                 drawn.extend(marks.map(|m| (r.id, m)));
                 Some(bridge::CommentHighlight {
                     id: r.id,
                     author: def.map(|d| d.author.clone()).unwrap_or_default(),
                     resolved: def.is_some_and(|d| d.resolved),
                     rects,
+                    rtl,
                 })
             })
             .collect();
@@ -179,6 +183,7 @@ impl Engine {
         } else {
             selection_rects_geom(lines, &start, &end)
         };
+        let rtl = lines.iter().any(|l| l.rtl && l.path == start.path);
         Some(Drawn {
             start,
             end,
@@ -187,6 +192,7 @@ impl Engine {
             top,
             code_view,
             rects,
+            rtl,
         })
     }
 

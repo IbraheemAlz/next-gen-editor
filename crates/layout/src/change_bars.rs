@@ -200,6 +200,20 @@ impl Lines {
             let merged = |c: &&TableCellBox| c.v_merge != engine::VMergeRole::Continue;
             for cell in row.cells.iter().filter(merged) {
                 let top = y + cell.origin.y + cell.padding_top;
+                if let Some(turn) = cell.turn {
+                    /* Issue #1061 — turned lines stand beside each other: all
+                    of them are one line of the page. */
+                    let mut own = Lines::default();
+                    for block in &cell.content {
+                        own.block(block, 0.0, f32::INFINITY, changed || row.changed);
+                    }
+                    let any = own.0.iter().any(|l| l.2);
+                    let bottom = (top + turn.length).min(limit);
+                    if top < limit {
+                        self.0.push((top, bottom, any));
+                    }
+                    continue;
+                }
                 for block in &cell.content {
                     self.block(block, top, limit, changed || row.changed);
                 }

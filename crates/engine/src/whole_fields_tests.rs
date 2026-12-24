@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::{
-    Field, LogicalPos, NoteKind, PathStep, SourceMarkup, Table, TableCell, TableRow, TextBoxStory,
+    LogicalPos, NoteKind, PathStep, SourceMarkup, Table, TableCell, TableRow, TextBoxStory,
 };
 
 fn end(span: FieldSpan, start: u32, end: u32) -> Field {

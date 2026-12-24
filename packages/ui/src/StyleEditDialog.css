@@ -23,6 +23,12 @@
     font-size: var(--nge-font-size-xs);
 }
 
+/* Under the control, not under the label. */
+.nge-style-edit__hint {
+    grid-column: 2;
+    margin: 0;
+}
+
 .nge-style-edit__reset {
     display: inline-flex;
     align-items: center;

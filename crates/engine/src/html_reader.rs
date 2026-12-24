@@ -542,7 +542,7 @@ impl<'h> Reader<'h, '_, '_> {
         let head = field.head.and_then(|at| self.scope().blocks.get_mut(at));
         if let Some(Block::Paragraph(p)) = head {
             let start = p.snap_offset(start as u32);
-            p.fields.push(Field {
+            p.add_outer_head(Field {
                 start,
                 end: p.text.len() as u32,
                 instruction: code,

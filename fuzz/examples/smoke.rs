@@ -685,6 +685,12 @@ fn main() {
         ("doc_reader", "doc_reader", engine_fuzz::run_doc_reader),
         /* Issue #1145 — pasted HTML. */
         ("html_reader", "html_reader", engine_fuzz::run_html_reader),
+        /* Issue #1082 — EMF and WMF pictures. */
+        (
+            "metafile_play",
+            "metafile_play",
+            engine_fuzz::run_metafile_play,
+        ),
     ];
     if let Some(only) = &opts.only
         && !targets.iter().any(|(name, _, _)| name == only)

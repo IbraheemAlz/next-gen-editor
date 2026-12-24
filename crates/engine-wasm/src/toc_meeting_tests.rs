@@ -79,7 +79,7 @@ fn lists(e: &Engine) -> Vec<String> {
     for r in doc.toc_regions().iter().rev() {
         assert!(r.closed);
         lines[r.last as usize].insert(r.tail_end as usize, '⟩');
-        lines[r.first as usize].insert(r.head_start as usize, '⟨');
+        lines[r.first as usize].insert(r.begin as usize, '⟨');
     }
     lines.truncate(end);
     lines

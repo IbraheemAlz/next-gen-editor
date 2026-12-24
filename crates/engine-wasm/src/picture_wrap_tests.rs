@@ -29,7 +29,7 @@ fn wrap(im: &ImageRect, wrap: Mode) -> Command {
     }
 }
 
-fn open_docx(bytes: Vec<u8>) -> Command {
+pub(super) fn open_docx(bytes: Vec<u8>) -> Command {
     Command::OpenDocument {
         bytes,
         format: DocFormat::Docx,
@@ -46,7 +46,7 @@ fn opened(bytes: Vec<u8>) -> Engine {
     e
 }
 
-fn saved(e: &mut Engine) -> Vec<u8> {
+pub(super) fn saved(e: &mut Engine) -> Vec<u8> {
     let save = Command::SaveDocument {
         format: DocFormat::Docx,
     };
@@ -69,7 +69,7 @@ fn content(e: &Engine) -> Vec<u8> {
 }
 
 #[track_caller]
-fn same_place(a: &ImageRect, b: &ImageRect, what: &str) {
+pub(super) fn same_place(a: &ImageRect, b: &ImageRect, what: &str) {
     let pairs = [
         (a.rect.x, b.rect.x),
         (a.rect.y, b.rect.y),
@@ -157,8 +157,8 @@ fn a_picture_leaves_the_line_and_stays_where_it_stands() {
         }
     }
     /* A note has no page of its own to float on (Word offers nothing there
-    either); a table in a table is issue #1100. */
-    assert_eq!(refused, ["nested cell", "Footnote", "Endnote"]);
+    either). */
+    assert_eq!(refused, ["Footnote", "Endnote"]);
 }
 
 /// In the middle of a line, from right to left, indented, in the second
@@ -334,11 +334,10 @@ fn check_saved(docx: &[u8], is: impl Fn(&engine::InlineObject) -> bool, what: &s
 fn it_is_saved_for_a_picture_a_shape_and_a_chart() {
     let picture = |io: &engine::InlineObject| io.drawing.is_none() && io.anchor.is_none();
     check_saved(&fx::framed_pictures_docx(), picture, "a picture");
-    /* Issue #941 - VML is saved as it came. */
+    /* The ovals of the file are VML (issue #941). */
     let shape = |io: &engine::InlineObject| {
-        let source = io.source_xml.as_deref().unwrap_or_default();
         let is = matches!(io.kind, engine::InlineKind::Image { .. }) && io.drawing.is_some();
-        is && io.anchor.is_none() && !source.starts_with(b"<w:pict")
+        is && io.anchor.is_none()
     };
     check_saved(&fx::shapes_docx(), shape, "a shape");
     check_saved(

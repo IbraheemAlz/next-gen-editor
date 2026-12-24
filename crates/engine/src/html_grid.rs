@@ -17,9 +17,9 @@ use crate::html_tags::{attr, raw_attr};
 use crate::point_bounds::MAX_POINT_FIELD_TWIPS;
 use crate::{
     Alignment, Block, BorderStroke, BorderStyle, CellBorders, CellMargins, CellProperties,
-    CellWidth, DocumentTree, Paragraph, ResolvedCellMargins, RowHeight, RowProperties, Table,
-    TableCell, TableLayout, TableProperties, TableRow, TextDirection, VMergeRole, VerticalAlign,
-    html_table,
+    CellTextFlow, CellWidth, DocumentTree, Paragraph, ResolvedCellMargins, RowHeight,
+    RowProperties, Table, TableCell, TableLayout, TableProperties, TableRow, TextDirection,
+    VMergeRole, VerticalAlign, html_table,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -438,6 +438,10 @@ impl TableBuild {
                 .or(row.v_align)
                 .unwrap_or_default(),
             width: Width::declared(body, css).map(Width::model),
+            text: CellTextFlow::from_css(
+                |name| value_of(css, name).map(str::to_string),
+                raw_attr(body, "nowrap").is_some(),
+            ),
             ..CellProperties::default()
         };
         if let Some(list) = attr(body, "data-nge-cell") {

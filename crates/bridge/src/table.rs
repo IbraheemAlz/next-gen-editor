@@ -73,7 +73,21 @@ pub enum CellVerticalAlignment {
     Bottom,
 }
 
-/// What fills a cell of its own (`<w:tcPr><w:shd>`).
+/// Issue #1061 — `<w:tcPr><w:textDirection>`: which way the text of a cell is
+/// turned.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum CellTextDirection {
+    #[default]
+    Horizontal,
+    /// From the top to the bottom of the cell (Word's "Rotate all text 90°").
+    Down,
+    /// From the bottom to the top ("Rotate all text 270°").
+    Up,
+}
+
+/// What fills a cell. `None` is "No Color": nothing, whatever the table style
+/// paints there (issue #955).
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE")]
@@ -315,18 +329,22 @@ pub struct TableCellsPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub horizontal: Option<Alignment>,
-    /// Issue #1023 — as [`crate::Command::SetCellShading`].
+    /// As [`crate::Command::SetCellShading`].
     #[serde(skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub fill: Option<CellFill>,
-    /// Issue #1023 — the four lines each cell shows, all at once, as
-    /// [`crate::Command::SetCellBorders`].
+    /// The lines of each cell: an absent one stays as it is, a stroke of style
+    /// `None` takes it away. A cell beside the rectangle follows on the side
+    /// it shares (issue #954).
     #[serde(skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub borders: Option<BridgeCellBorders>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub margins: Option<CellMarginsPatch>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub text_direction: Option<CellTextDirection>,
 }
 
 /// Issue #864 — the table the selection is in, as the Table Properties
@@ -404,6 +422,13 @@ pub struct TablePropertiesReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub horizontal: Option<Alignment>,
+    /// What fills the selected cells, whoever gives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub fill: Option<CellFill>,
+    /// The lines one sees around and across the selected cells, whichever of
+    /// two cells a line comes from.
+    pub borders: BridgeCellBorders,
     /// The margins the selected cells have, whoever gives them.
     #[serde(default)]
     pub margins: CellMarginSides,
@@ -411,4 +436,7 @@ pub struct TablePropertiesReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub own_margins: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub text_direction: Option<CellTextDirection>,
 }

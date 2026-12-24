@@ -36,12 +36,12 @@ fn open(docx: &[u8]) -> Engine {
 }
 
 /// `body` in a document that binds the usual prefixes.
-fn document(body: &str) -> String {
+pub(super) fn document(body: &str) -> String {
     let (head, _) = SHAPES_DOCUMENT_XML.split_once("<w:body>").expect("a body");
     format!("{head}<w:body>{body}</w:body></w:document>")
 }
 
-fn scene(e: &Engine) -> Vec<DisplayCmd> {
+pub(super) fn scene(e: &Engine) -> Vec<DisplayCmd> {
     let (pages, _, _, info) = e.build_pages(1.0, false, None).expect("layout");
     assert!(info.degradations.is_empty(), "{:?}", info.degradations);
     render::scene::build_document_scene(&pages, 0.0).cmds
@@ -49,7 +49,7 @@ fn scene(e: &Engine) -> Vec<DisplayCmd> {
 
 /// The shapes a page paints: the item, and the rectangle its path covers on
 /// the page (its line left out).
-fn painted(cmds: &[DisplayCmd]) -> Vec<(Arc<PathItem>, kurbo::Rect)> {
+pub(super) fn painted(cmds: &[DisplayCmd]) -> Vec<(Arc<PathItem>, kurbo::Rect)> {
     cmds.iter()
         .filter_map(|c| match c {
             DisplayCmd::DrawPath { item, at } => {
@@ -175,9 +175,11 @@ fn a_shape_is_resized_and_deleted_like_a_picture() {
             .1
     };
     let shapes = rects(&mut e).len();
-    let im = &rects(&mut e)[0];
-    assert_eq!((im.width_emu, im.height_emu), (1_080_000, 720_000));
-    let (path, at) = (im.path.clone(), im.at);
+    let im = rects(&mut e)
+        .into_iter()
+        .find(|im| (im.width_emu, im.height_emu) == (1_080_000, 720_000))
+        .expect("the first rectangle");
+    let (path, at) = (im.path, im.at);
     apply(
         &mut e,
         Command::ResizeImage {

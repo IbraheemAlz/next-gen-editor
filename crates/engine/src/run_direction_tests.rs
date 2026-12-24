@@ -375,8 +375,8 @@ fn hebrew_text_names_its_language_and_arabic_takes_it_off() {
     /* In one whose styles say Hebrew, only the Arabic has to say so. */
     let mut d = doc(vec![marked("", RTL)]);
     d.style_run_defaults.lang = Some(Box::new(Lang {
-        val: None,
         bidi: Some("he-IL".into()),
+        ..Default::default()
     }));
     let d = keys(d, &format!("{HE} @"));
     let p = d.nth_paragraph(0).unwrap();
@@ -581,6 +581,40 @@ fn a_cell_reads_its_table_style() {
         runs(now.paragraph_at_path(&place.path).unwrap()),
         "@ {word}"
     );
+}
+
+/// Issue #1124 - the style is asked once for all the rows that differ, and
+/// each cell still reads its own part of it: here the first column is marked.
+#[test]
+fn every_cell_reads_its_own_part_of_the_table_style() {
+    let first = crate::TableStylePart {
+        run: SpanStyle {
+            rtl: Some(true),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let style = TableStyle {
+        id: "First".into(),
+        parts: [(crate::TableRegion::FirstCol, first)].into(),
+        ..Default::default()
+    };
+    let with_rows = |rows: &[&[&str]]| {
+        let mut d = table(rows);
+        d.table_styles.insert("First".into(), style.clone());
+        let Some(Block::Table(t)) = d.blocks.get_mut(0) else {
+            panic!("no table");
+        };
+        t.props.table_style_id = Some("First".into());
+        d
+    };
+    let was = with_rows(&[&["a", "b"], &["c", "d"]]);
+    /* Two new rows between the old ones. */
+    let now = with_rows(&[&["a", "b"], &["@ e", "@ e"], &["@ g", "@ g"], &["c", "d"]]);
+    let now = cells(&now.with_run_marks(&was, None));
+    assert_eq!(now[1], ["@ {e}", "[@ ]e"]);
+    assert_eq!(now[2], ["@ {g}", "[@ ]g"]);
+    assert_eq!([&now[0], &now[3]], [&["a", "b"], &["c", "d"]]);
 }
 
 /// A formula is in no run, so nothing marks it.

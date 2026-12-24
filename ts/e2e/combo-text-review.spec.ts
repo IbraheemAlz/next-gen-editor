@@ -18,7 +18,7 @@ import { boot, ribbonTool, settle } from './helpers/editor';
 import { decideAll, setTracking, showMarkup, step } from './helpers/review';
 
 /* Every test opens its document several times and saves it after each step. */
-test.describe.configure({ timeout: 120_000 });
+test.describe.configure({ timeout: 300_000 });
 
 /* Review mode over everything at once: a selection that runs from a heading
  * through a list, a right-to-left line and a table, changes in the body, the
@@ -87,6 +87,11 @@ const OF_EVERY_KIND: Act[] = [
     { what: 'the last line a heading', do: keys('Control+End', 'Control+Alt+1') },
 ];
 
+/** The clock's next second. Formatting of lines beside each other is ONE change
+ *  when it was made at one time, and the time of a change is told in seconds. */
+const nextSecond = (page: Page): Promise<unknown> =>
+    page.waitForFunction((now) => Date.now() / 1000 >= now + 1, Math.floor(Date.now() / 1000));
+
 /** Something in `lines` is still waiting for a decision. */
 const waiting = (lines: Record<string, string[]>): boolean =>
     /\[(?:ins|del) |\b(?:ins|del|\w+Change)\b/.test(Object.values(lines).flat().join('\n'));
@@ -98,7 +103,11 @@ for (const what of ['Accept', 'Reject'] as const) {
         const before = await said(page);
         await setTracking(page, true);
         await page.locator('textarea[data-nge-hidden-input]').focus();
-        for (const { do: act } of OF_EVERY_KIND) await act(page);
+        for (const { do: act } of OF_EVERY_KIND) {
+            await act(page);
+            await settle(page);
+            await nextSecond(page);
+        }
         const tracked = await said(page);
         expect(waiting(tracked)).toBe(true);
 

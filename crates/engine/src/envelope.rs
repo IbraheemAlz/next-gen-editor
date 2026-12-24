@@ -14,8 +14,8 @@
 use crate::Vector;
 
 use crate::{
-    Block, BlockPath, BodyFragment, BodyPassthrough, DocumentTree, Field, LogicalPos, Paragraph,
-    PathStep, SourceMarkup, TableRow, TextEdit, content_control::is_control,
+    Block, BlockPath, BodyFragment, BodyPassthrough, DocumentTree, LogicalPos, Paragraph, PathStep,
+    SourceMarkup, TableRow, TextEdit, content_control::is_control,
 };
 
 type Slot = Option<Box<BodyPassthrough>>;
@@ -403,11 +403,9 @@ impl Paragraph {
         let mut p = self.clone();
         p.bookmarks.extend(line.bookmarks.iter().cloned());
         let len = p.text.len() as u32;
-        p.fields.extend(line.fields.iter().map(|f| Field {
-            start: f.start + len,
-            end: f.end + len,
-            ..f.clone()
-        }));
+        let ends = line.fields.iter().cloned();
+        p.fields
+            .extend(ends.filter_map(|f| Some(f.place()? + len).map(|at| f.moved_to(at))));
         p.source_markup = SourceMarkup::concat(&self.source_markup, len, &line.source_markup, 0);
         p.source_xml = None;
         p.dirty = true;

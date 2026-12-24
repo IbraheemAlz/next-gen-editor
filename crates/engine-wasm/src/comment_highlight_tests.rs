@@ -152,6 +152,27 @@ fn a_point_comment_gets_a_narrow_marker() {
     assert!(rects[0].h > 0.0);
 }
 
+/// Issue #465: the side its line leaves from is the paragraph's, not the
+/// page's.
+#[test]
+fn a_highlight_says_that_its_paragraph_reads_from_the_right() {
+    let mut e = engine_of(&["alpha beta", "هذا نص"]);
+    comment(&mut e, (0, 6), (0, 10));
+    comment(&mut e, (1, 7), (1, 11));
+    assert_eq!(highlights(&mut e).len(), 2);
+    assert!(highlights(&mut e).iter().all(|h| !h.rtl));
+    caret_to(&mut e, 1, 0);
+    apply(
+        &mut e,
+        Command::SetParagraphDirection {
+            range: None,
+            direction: Direction::Rtl,
+        },
+    );
+    let rtl: Vec<bool> = highlights(&mut e).iter().map(|h| h.rtl).collect();
+    assert_eq!(rtl, [false, true]);
+}
+
 #[test]
 fn deleting_the_last_comment_returns_to_no_highlights() {
     let mut e = engine_of(&["alpha beta gamma"]);

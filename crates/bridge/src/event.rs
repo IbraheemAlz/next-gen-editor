@@ -12,6 +12,7 @@ use crate::common::{
     FontPriority, ImageRect, LogicalPos, LogicalRange, PictureDetails, Rect, RendererDowngrade,
     Script, SelectionKind, TextAttrs,
 };
+use crate::password::FilePasswordState;
 use crate::review::{ChangeBar, MarkupView};
 
 /// `serde(default)` for the user-zoom fields: an absent value means the
@@ -678,6 +679,10 @@ pub enum Event {
         #[serde(default)]
         #[tsify(optional)]
         page_revision: u64,
+        /// Issue #898 — the equation the selection is in or covers alone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        equation: Option<crate::EquationState>,
     },
     /// Issue #239 — reply to `SetZoom` / `SetDeviceScale` when no
     /// `RenderPage` has run yet: there is no layout config to fold the
@@ -1064,6 +1069,24 @@ pub enum Event {
         text: String,
         /// Meant as colour emoji: a colour face is wanted.
         emoji: String,
+        /// Issue #908 - the same, emoji by emoji: of each the characters one
+        /// colour face must have to draw it (a family is one picture, or it
+        /// falls apart into people). Additive: skipped on the wire when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[tsify(optional)]
+        emoji_clusters: Vec<String>,
+        /// Issue #474 - the bold and italic text whose family has no such
+        /// file loaded: it is painted thickened or slanted, in letters of
+        /// another width. Additive: skipped on the wire when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[tsify(optional)]
+        styles: Vec<MissingStyle>,
+        /// Issue #1196 - the font families the document names, as it spells
+        /// them, that no loaded face is of: their text is drawn in another
+        /// font. Additive: skipped on the wire when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[tsify(optional)]
+        families: Vec<String>,
     },
 
     /// Issue #858 — the document holds a formula, on whatever page, and no
@@ -1073,6 +1096,14 @@ pub enum Event {
     /// `subscribe()` like [`Event::MissingGlyphs`]: right after it and ahead
     /// of the reply, so whoever awaits the command can wait for the face.
     MathFontWanted,
+
+    /// Issue #445 — whether the open document's file has a password. The
+    /// reply to `SetDocumentPassword`; broadcast ahead of the reply to every
+    /// other command that changed it (another document, a recovery). It never
+    /// holds the password.
+    DocumentPassword {
+        state: FilePasswordState,
+    },
 }
 
 /// Defines [`ErrorKind`], `ErrorKind::ALL` and `ErrorKind::name()` from ONE
@@ -1313,7 +1344,7 @@ pub struct FindRow {
     #[tsify(optional)]
     pub area: Option<crate::HeaderFooterArea>,
     /// `false`: found, but the caret cannot be put there (a text box inside
-    /// a header, a footer or a note). `GoToMatch` steps over it.
+    /// a note, or in a table inside a table). `GoToMatch` steps over it.
     pub reachable: bool,
 }
 
@@ -1356,6 +1387,11 @@ pub struct CommentHighlight {
     /// yields one narrow marker at its anchor; an anchor the laid-out
     /// lines do not reach yields none.
     pub rects: Vec<Rect>,
+    /// Issue #465 — the paragraph it begins in reads from the right: the
+    /// first rect begins at its right edge.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[tsify(optional)]
+    pub rtl: bool,
 }
 
 error_kinds! {
@@ -1379,7 +1415,9 @@ error_kinds! {
     /// Issue #345 — the file is an encrypted (password-protected) Office
     /// document: an OLE compound file (`D0 CF 11 E0 A1 B1 1A E1`) carrying
     /// an MS-OFFCRYPTO / ECMA-376 Part 2 `EncryptedPackage`, not a ZIP. The
-    /// open was refused; the previous document stays open.
+    /// open was refused; the previous document stays open. Issue #445 — a
+    /// save answers it while the file's password is not known
+    /// ([`crate::FilePasswordState::Forgotten`]).
     EncryptedDocument,
     /// Issue #345 — the document's enforced `w:documentProtection` refused
     /// the command (a read-only document, comments-only, tracked-changes
@@ -1405,6 +1443,9 @@ error_kinds! {
     InTableCell,
     /// `SetFieldInstruction` found no field at the caret.
     NoFieldAtCaret,
+    /// Issue #898 — the equation holds something the editor does not read, and
+    /// a change would lose it. Nothing changed.
+    EquationReadOnly,
     /// The command's target (a comment, style, picture, field, table, text
     /// box chain) does not exist (any more).
     NoSuchTarget,
@@ -1911,6 +1952,11 @@ pub struct BridgeStoryRef {
     /// Issue #70 — 0-based index of the story's owning section; the
     /// UI disables Link-to-Previous at index 0 (nothing precedes it).
     pub section_index: u32,
+    /// Issue #162 — the header or footer the edited TEXT BOX stands in; the
+    /// fields above are then that part's slot. Absent for a box of the body
+    /// and for every other story.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub band: Option<HeaderFooterArea>,
 }
 
 /// Issue #77 — wire shape for the field under the selection
@@ -2180,6 +2226,16 @@ pub struct FontSubstitution {
     pub metric_compatible: bool,
 }
 
+/// Issue #474 — a weight and slant the document asks of a family and no loaded
+/// face of it has ([`Event::MissingGlyphs`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct MissingStyle {
+    /// The loaded id of the family's regular face (`"liberation-serif"`).
+    pub font_id: String,
+    pub bold: bool,
+    pub italic: bool,
+}
+
 /// Issue #423 — [`FontSource`] per script slot.
 ///
 /// Issue #474 — `*_from_theme` records the theme origin independently of
@@ -2217,6 +2273,23 @@ pub struct BridgeSlotFormat {
     pub font_family: String,
     /// Points.
     pub font_size: f32,
+    pub bold: bool,
+    pub italic: bool,
+    /// Issue #430 — what the selected text does not agree on in this slot;
+    /// absent when it agrees on everything, and for a caret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub mixed: Option<BridgeSlotMixed>,
+}
+
+/// Issue #430 — the values of one script slot that differ within the
+/// selection. Unlike [`AttrsMixed`], which reads each run in the set its text
+/// SHOWS, this reads the slot of every run: it is what a write to the slot
+/// (the Font dialog's section for it) replaces.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BridgeSlotMixed {
+    pub font_family: bool,
+    pub font_size: bool,
     pub bold: bool,
     pub italic: bool,
 }
@@ -3117,6 +3190,7 @@ mod a11y_note_wire_tests {
                     w: 30.0,
                     h: 12.0,
                 }],
+                rtl: false,
             }],
         })
         .unwrap();

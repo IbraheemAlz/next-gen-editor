@@ -1,22 +1,25 @@
-//! Issues #861 / #763 — tell the shell which characters no loaded face draws.
+//! Issues #861 / #763 / #474 / #1196 — tell the shell what no loaded face
+//! draws: a character, the bold / italic of a family, or a family.
 //!
-//! The symbols and emoji faces are not loaded at boot. The layout names
-//! every character it had to paint as the visible stand-in
-//! (`layout::take_missing_text`); the worker drains the new ones after each
-//! command and broadcasts them as `Event::MissingGlyphs`. The shell's font
-//! registry then loads the manifest face that declares them and repaints, or
-//! tells the user that no font has them.
+//! The symbols and emoji faces are not loaded at boot, nor any bold or italic
+//! file. The layout names every character it had to paint as the visible
+//! stand-in, and every style it made up (`layout::take_missing_text`); the
+//! worker drains the new ones after each command and broadcasts them as
+//! `Event::MissingGlyphs`. The shell's font registry then loads the manifest
+//! face that declares them and repaints, or tells the user that no font has
+//! them.
 //!
-//! A character is reported ONCE per set of loaded faces and per document: a
+//! Each is reported ONCE per set of loaded faces and per document: a
 //! paragraph re-shaped on every keystroke must not repeat it, a face that
 //! arrived without the glyph must (the shell then tries its next candidate),
 //! and so must the next document.
 
 use crate::Engine;
+use crate::font_substitution::visit_document_faces;
 use bridge::Event;
 use engine::InlineKind;
 use engine::math::{MathFormula, MathKind};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use text_pipeline::FontStack;
 
 impl Engine {
@@ -54,27 +57,60 @@ impl Engine {
         let primary = self.layout_cfg.as_ref().map_or("", |c| c.font_id.as_str());
         let stack = self.font_stack(primary);
         let mut seen = HashSet::new();
-        self.undo
-            .current()
-            .without_hidden_text()
-            .for_each_paragraph_anywhere(&mut |para| note_paragraph(para, &stack, &mut seen));
+        let doc = self.undo.current().without_hidden_text();
+        doc.for_each_paragraph_anywhere(&mut |para| note_paragraph(para, &stack, &mut seen));
+        /* Issues #474 / #1196 — its bold and italic text, and its fonts. */
+        let mut families: HashSet<String> = HashSet::new();
+        visit_document_faces(&doc, &mut |script, face| {
+            let family = face.font_family.filter(|f| !families.contains(*f));
+            if family.is_some() || face.bold || face.italic {
+                families.extend(family.map(String::from));
+                layout::text_face(&stack, script, face.font_family, face.bold, face.italic);
+            }
+        });
     }
 
-    /// The characters named since the last call that were not reported yet.
+    /// What was named since the last call and not reported yet.
     pub(crate) fn missing_glyphs_event(&mut self) -> Option<Event> {
         self.read_document_glyphs();
         let named = layout::take_missing_text();
-        let mut fresh = |named: std::collections::BTreeSet<char>, emoji: bool| -> String {
-            let reported = if emoji {
-                &mut self.reported_missing.emoji
-            } else {
-                &mut self.reported_missing.text
-            };
-            named.into_iter().filter(|&c| reported.insert(c)).collect()
-        };
-        let text = fresh(named.text, false);
-        let emoji = fresh(named.emoji, true);
-        (!text.is_empty() || !emoji.is_empty()).then_some(Event::MissingGlyphs { text, emoji })
+        let reported = &mut self.reported_missing;
+        let text: String = named
+            .text
+            .into_iter()
+            .filter(|&c| reported.text.insert(c))
+            .collect();
+        let emoji_clusters: Vec<String> = named
+            .emoji
+            .into_iter()
+            .filter(|e| reported.emoji.insert(e.clone()))
+            .collect();
+        let characters: BTreeSet<char> = emoji_clusters.iter().flat_map(|e| e.chars()).collect();
+        let emoji = String::from_iter(characters);
+        let styles: Vec<bridge::MissingStyle> = named
+            .styles
+            .into_iter()
+            .filter(|s| self.reported_missing.styles.insert(s.clone()))
+            .map(|s| bridge::MissingStyle {
+                font_id: s.face,
+                bold: s.bold,
+                italic: s.italic,
+            })
+            .collect();
+        let families: Vec<String> = named
+            .families
+            .into_iter()
+            .filter(|f| self.reported_missing.families.insert(f.clone()))
+            .collect();
+        let any =
+            !(text.is_empty() && emoji.is_empty() && styles.is_empty() && families.is_empty());
+        any.then_some(Event::MissingGlyphs {
+            text,
+            emoji,
+            emoji_clusters,
+            styles,
+            families,
+        })
     }
 }
 

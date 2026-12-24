@@ -1647,7 +1647,94 @@ fn for_each_paragraph_deep_slice(blocks: &[Block], f: &mut impl FnMut(BlockPath,
     crate::for_each_paragraph_nested(blocks.iter(), &mut |path, p| f(path, p));
 }
 
+impl Field {
+    /// Where this end of a field over several paragraphs stands; `None`: a
+    /// field within its paragraph.
+    pub fn place(&self) -> Option<u32> {
+        Some(match self.span? {
+            crate::FieldSpan::Head => self.start,
+            crate::FieldSpan::Tail => self.end,
+        })
+    }
+
+    /// This end, standing at `place`.
+    pub(crate) fn moved_to(self, place: u32) -> Field {
+        let start = match self.span {
+            Some(crate::FieldSpan::Tail) => 0,
+            _ => place,
+        };
+        Field {
+            start,
+            end: place,
+            ..self
+        }
+    }
+}
+
+/// `fields` by where each begins, an end of one over several paragraphs by
+/// where it stands. The order of two at one place says something and stays
+/// ([`Paragraph::field_ends`]).
+pub(crate) fn sort_fields(fields: &mut [Field]) {
+    crate::sort::by_key(fields, |f| f.place().unwrap_or(f.start));
+}
+
 impl Paragraph {
+    /// The ends of fields over several paragraphs, `(where, index)`, in
+    /// document order. Issue #1171 — of two at one place the one that comes
+    /// first in `fields` comes first: a list may begin where another ends.
+    pub fn field_ends(&self) -> Vec<(u32, usize)> {
+        let ends = self.fields.iter().enumerate();
+        let mut ends: Vec<_> = ends.filter_map(|(i, f)| Some((f.place()?, i))).collect();
+        crate::sort::natural(&mut ends);
+        ends
+    }
+
+    /// Where text at the byte `at` stands among the ends there, as an index in
+    /// `fields`: behind the ends, in front of the first beginning.
+    pub(crate) fn slot_for_text(&self, at: u32) -> usize {
+        let begins = |f: &Field| f.span == Some(crate::FieldSpan::Head) && f.start == at;
+        let begin = self.fields.iter().position(begins);
+        begin.unwrap_or(self.fields.len())
+    }
+
+    /// `len` bytes, text or an object, went in at `at`: the fields follow.
+    pub(crate) fn make_room_in_fields(&mut self, at: u32, len: u32) {
+        let slot = self.slot_for_text(at);
+        for (i, f) in self.fields.iter_mut().enumerate() {
+            /* Issue #984 — the end of a multi-paragraph field is a point,
+            and text typed at it follows it: below the entries of a table of
+            contents it is the document's own. */
+            if f.span == Some(crate::FieldSpan::Tail) {
+                if f.end > at || f.end == at && i >= slot {
+                    f.end += len;
+                }
+            } else if f.start >= at {
+                f.start += len;
+                f.end += len;
+            } else if f.end > at {
+                f.end += len;
+            }
+        }
+    }
+
+    /// Of the fields that begin at the byte `at` and do not end there, the one
+    /// around the others.
+    pub fn outer_head(&self, at: u32) -> Option<usize> {
+        let here = |f: &Field, span| f.span == Some(span) && f.place() == Some(at);
+        let ended = |f| here(f, crate::FieldSpan::Tail);
+        let behind = self.fields.iter().rposition(ended).map_or(0, |i| i + 1);
+        let begun = |f| here(f, crate::FieldSpan::Head);
+        let first = self.fields[behind..].iter().position(begun);
+        first.map(|i| behind + i)
+    }
+
+    /// Adds the beginning of a field whose end a reader has just found: it is
+    /// around those that began at the same place and ended before.
+    pub fn add_outer_head(&mut self, head: Field) {
+        let at = self.outer_head(head.start).unwrap_or(self.fields.len());
+        self.fields.insert(at, head);
+    }
+
     /// Issue #1205 — the local fields whose value is worked out, by index:
     /// not one that is locked, and none in the result of a locked one, which
     /// stays as it is (ECMA-376 §17.16.18).
