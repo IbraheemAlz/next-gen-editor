@@ -192,6 +192,42 @@ test('the arrow keys follow the strip of a right-to-left host', async ({ page })
     await isOpen(page, 'Home');
 });
 
+test('English words keep their order in a right-to-left host', async ({ page }) => {
+    await start(page);
+    await page.keyboard.type('three little words');
+    await page.evaluate(() => (document.documentElement.dir = 'rtl'));
+    const count = page.locator('.nge-shell__statusbar').getByText('3 words', { exact: true });
+    await expect(count).toBeVisible();
+    /* Where the letters stand, not what the text says. */
+    const digitFirst = await count.evaluate((el) => {
+        const left = (from: number) => {
+            const letter = document.createRange();
+            letter.setStart(el.firstChild!, from);
+            letter.setEnd(el.firstChild!, from + 1);
+            return letter.getBoundingClientRect().left;
+        };
+        return left(0) < left(2);
+    });
+    expect(digitFirst, '"3 words", not "words 3"').toBe(true);
+});
+
+test('a menu of the ribbon opens over a notice, not under it', async ({ page }) => {
+    await start(page);
+    /* No face draws a private-use character: the notice about it comes. */
+    await page.keyboard.insertText('\uE000');
+    await settle(page);
+    const notice = page.locator('.nge-recovery-banner');
+    await expect(notice).toBeVisible();
+    await page.locator('.nge-fm__trigger').click();
+    const menu = page.locator('.nge-fm__menu').first();
+    const [list, bar] = [(await menu.boundingBox())!, (await notice.boundingBox())!];
+    expect(list.y + list.height, 'the menu reaches over the notice').toBeGreaterThan(bar.y);
+    /* What a click on each entry would hit is the entry. */
+    for (const item of await menu.getByRole('menuitem').all()) {
+        if (await item.isEnabled()) await item.click({ trial: true });
+    }
+});
+
 test('the Table tab comes with the table and leaves with it, and never opens itself', async ({
     page,
 }) => {

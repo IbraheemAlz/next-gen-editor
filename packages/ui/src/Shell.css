@@ -147,8 +147,13 @@
     :is(.nge-recovery-banner__title, .nge-recovery-banner__detail, .nge-recovery-banner__action) {
     display: inline;
     margin: 0;
-    margin-inline-end: 1ch;
     color: var(--nge-color-text);
+}
+
+/* The gap to the next one: a space, for a text may end in the middle of a line. */
+.nge-shell > .nge-recovery-banner
+    :is(.nge-recovery-banner__title, .nge-recovery-banner__detail)::after {
+    content: '\00a0 ';
 }
 
 .nge-shell__statusbar {
