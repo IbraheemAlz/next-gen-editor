@@ -26,19 +26,19 @@ fn caret(e: &mut Engine, block: u32, offset: u32) {
     });
 }
 
-/// Select from the start of paragraph `from` to the start of `to`, and what
+/// Select from the start of paragraph `from` into the text of `to`, and what
 /// the ribbon learns with it.
 fn select(e: &mut Engine, from: u32, to: u32) -> Shown {
-    let at = |block| BridgeLogicalPos {
+    let at = |block, offset| BridgeLogicalPos {
         path: engine_to_bridge_path(EngineBlockPath::top(block)),
-        offset: 0,
+        offset,
     };
     let evt = e.apply_sync(Command::SetSelection {
         range: LogicalRange {
-            start: at(from),
-            end: at(to),
+            start: at(from, 0),
+            end: at(to, 1),
         },
-        caret: at(to),
+        caret: at(to, 1),
     });
     let Event::SelectionChanged {
         list_kind,

@@ -230,7 +230,6 @@ pub(super) fn run_page_setup_roundtrip() -> Result<()> {
         rtl: Some(true),
         margins: PageMargins::all(36.0, 54.0, 36.0, 90.0),
         mirror_margins: Some(true),
-        ..PageSetupChange::default()
     };
     let set_up = |doc: &DocumentTree| {
         doc.try_set_page_setup_at(start(), &change)

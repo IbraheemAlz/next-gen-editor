@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, burst, documentText, settle } from './helpers/editor';
+import { boot, burst, documentText, ribbonTool, settle } from './helpers/editor';
 import { documentXml, storedDocx } from './helpers/docx';
 import {
     decide,
@@ -61,7 +61,9 @@ test('File > Open: no Reject of the last document’s row reaches the new one', 
     /* The new document's own row works. */
     await decide(reviewRows(page).first(), 'Reject');
     await expect.poll(() => documentText(page)).toBe('\nversion 2');
-    await expect(page.locator('.nge-tc__empty')).toBeVisible();
+    /* Nothing is left to decide: the column that came by itself goes (#863). */
+    await expect(reviewRows(page)).toHaveCount(0);
+    await expect(page.locator('.nge-tc')).toBeHidden();
 
     /* File > New: the pane is empty, and says so. */
     await openThroughFileMenu(page, inserted('Word'));
@@ -83,7 +85,7 @@ test('File > Open: no Delete of the last document’s comment reaches the new on
         await page.keyboard.type(word);
         await page.keyboard.press('ControlOrMeta+a');
         await settle(page);
-        await page.getByRole('button', { name: 'New comment' }).click();
+        await (await ribbonTool(page, 'Review', 'New comment')).click();
         await page.getByPlaceholder('Comment text…').fill(`About ${word}`);
         await page.getByRole('button', { name: 'Comment', exact: true }).click();
         await expect(page.locator('.nge-cm__card')).toContainText(`About ${word}`);
