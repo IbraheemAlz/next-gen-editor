@@ -23,7 +23,9 @@ import {
     type Component,
 } from 'solid-js';
 import { createEditorCommands, createEditorState, useEngine } from '@nge/core';
+import { ChangeButtons } from './ChangeButtons';
 import { focusEditorInput } from './focus';
+import { MarkupViewMenu } from './MarkupViewMenu';
 import { protectionGate } from './protectionGate';
 import './ReviewControls.css';
 
@@ -201,6 +203,7 @@ export const ReviewControls: Component<ReviewControlsProps> = (props) => {
                 <span aria-hidden="true">⌖</span>
                 <span>Track</span>
             </button>
+            <MarkupViewMenu />
 
             <button
                 class="nge-btn nge-review__btn"
@@ -213,6 +216,7 @@ export const ReviewControls: Component<ReviewControlsProps> = (props) => {
                 <span aria-hidden="true">💬</span>
                 <span>New comment</span>
             </button>
+            <ChangeButtons />
 
             <button
                 class="nge-btn nge-review__btn"

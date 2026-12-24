@@ -19,7 +19,7 @@ import { PageSelectionOverlay } from './PageSelectionOverlay';
 import { CaretOverlay } from './CaretOverlay';
 import { ImageHandlesOverlay } from './ImageHandlesOverlay';
 import { StoryModeOverlay } from './StoryModeOverlay';
-import { CommentHighlights, FindHighlights } from '@nge/ui';
+import { ChangeBars, CommentHighlights, FindHighlights } from '@nge/ui';
 
 export interface ExtraPageCanvasProps {
     client: EngineClient;
@@ -71,6 +71,7 @@ export function ExtraPageCanvas(props: ExtraPageCanvasProps) {
             {/* Issue #387 — commented text, tinted. */}
             <CommentHighlights pageIdx={props.pageIdx} />
             <FindHighlights pageIdx={props.pageIdx} />
+            <ChangeBars pageIdx={props.pageIdx} />
             <PageSelectionOverlay store={props.store} pageIdx={props.pageIdx} />
             <CaretOverlay store={props.store} pageIdx={props.pageIdx} />
             <ImageHandlesOverlay

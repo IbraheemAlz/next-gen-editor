@@ -102,6 +102,8 @@ export { StylesDropdown } from './StylesDropdown';
 export { ListButtons } from './ListButtons';
 export { ParagraphControls } from './ParagraphControls';
 export { ReviewControls } from './ReviewControls';
+export { ChangeBars } from './ChangeBars';
+export type { ChangeBarsProps } from './ChangeBars';
 export type { ReviewControlsProps } from './ReviewControls';
 
 export { StatusBar } from './StatusBar';

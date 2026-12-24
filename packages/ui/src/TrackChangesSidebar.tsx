@@ -2,7 +2,7 @@
  * TrackChangesSidebar — review panel listing every tracked change of the
  * document, the body's first, then (issue #368) those in headers, footers,
  * notes and text boxes, each with a badge naming its story. Accept / Reject
- * act on any row whatever is being edited.
+ * act on any row whatever is being edited; the row itself goes to its change.
  *
  * Consumes `engine.revisionsSnapshot()` (an optional capability on
  * EngineHandle). Re-fetches on a new document, RECOVERED, FORMATTING_CHANGED,
@@ -70,6 +70,11 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
     const reject = async (rev: RevisionSnapshot) => {
         await cmd.rejectRevision(rev.block, rev.start, rev.end, rev.revision_id);
         await refresh();
+    };
+
+    const goTo = (rev: RevisionSnapshot) => {
+        if (rev.revision_id === undefined) return;
+        void cmd.goToChange({ type: 'CHANGE', id: rev.revision_id });
     };
 
     const refresh = async () => {
@@ -153,19 +158,30 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
                                 data-depth={rev.depth ?? 0}
                                 data-story={rev.story?.area}
                             >
-                                <div class="nge-tc__row-head">
-                                    <span class={`nge-tc__kind nge-tc__kind--${rev.kind}`}>
-                                        {kindLabel(rev)}
+                                <button
+                                    class="nge-tc__goto"
+                                    type="button"
+                                    title="Go to this change"
+                                    onClick={() => goTo(rev)}
+                                >
+                                    <span class="nge-tc__row-head">
+                                        <span class={`nge-tc__kind nge-tc__kind--${rev.kind}`}>
+                                            {kindLabel(rev)}
+                                        </span>
+                                        <span class="nge-tc__author">
+                                            {rev.author || 'Anonymous'}
+                                        </span>
                                     </span>
-                                    <span class="nge-tc__author">{rev.author || 'Anonymous'}</span>
-                                </div>
-                                <div class="nge-tc__meta">
-                                    <span>{fmtDate(rev.date)}</span>
-                                    <Show when={storyLabel(rev)}>
-                                        {(label) => <span class="nge-tc__story">{label()}</span>}
-                                    </Show>
-                                    <span class="nge-tc__loc">{locationLabel(rev)}</span>
-                                </div>
+                                    <span class="nge-tc__meta">
+                                        <span>{fmtDate(rev.date)}</span>
+                                        <Show when={storyLabel(rev)}>
+                                            {(label) => (
+                                                <span class="nge-tc__story">{label()}</span>
+                                            )}
+                                        </Show>
+                                        <span class="nge-tc__loc">{locationLabel(rev)}</span>
+                                    </span>
+                                </button>
                                 <div class="nge-tc__actions">
                                     <button
                                         class="nge-btn nge-tc__action nge-tc__action--accept"

@@ -42,6 +42,7 @@ import type {
     BridgeSectionGeometry,
     BridgeSlotFormats,
     BridgeTabStop,
+    ChangeBar,
     CheckpointStatus,
     CommentHighlight,
     Direction,
@@ -54,6 +55,7 @@ import type {
     LayoutDegraded,
     PreviousSessionInfo,
     LogicalRange,
+    MarkupView,
     ReadWarning,
     SaveNote,
     PictureNotPasted,
@@ -277,8 +279,10 @@ export interface EditorState {
      * dispatch. Name the facade members the control calls; the answer is
      * the first refusal among the commands they send (derived from the
      * generated `PROTECTION_ADMITS` table and `FACADE_METHOD_COMMANDS`,
-     * never restated), `undefined` when none would be refused. Reactive: it
-     * reads {@link EditorState.protection} and {@link EditorState.editingStory}.
+     * never restated), `undefined` when none would be refused. The Original
+     * view refuses every edit the same way (#47). Reactive: it reads
+     * {@link EditorState.protection}, {@link EditorState.editingStory} and
+     * {@link EditorState.markupView}.
      * `refusal.title` is the tooltip for the disabled control.
      */
     protectionRefusal: (...methods: (keyof EditorCommands)[]) => ProtectionRefusal | undefined;
@@ -290,6 +294,14 @@ export interface EditorState {
      * tab) stays in sync.
      */
     isTrackingChanges: Accessor<boolean>;
+    /** Issues #47 / #67 — how the page shows tracked changes. */
+    markupView: Accessor<MarkupView>;
+    /** The document has a tracked change, shown or not. */
+    hasChanges: Accessor<boolean>;
+    /** The bars beside the changed lines of a page (from 0), in absolute
+     *  document device px like `rects`: painted by the engine, listed for a
+     *  click on one. Shared like `zoom`. */
+    changeBars: (page: number) => readonly Rect[];
     /**
      * Issue #41 — per-edge borders of the paragraph under the caret, or
      * `undefined` when it has none set. Feeds the paragraph border
@@ -497,11 +509,12 @@ export interface EditorState {
      *  (applying it takes text out of every other) first. */
     characterStyleGallery: Accessor<StyleGalleryEntry[] | undefined>;
     /**
-     * Issue #845 — moves whenever the document's content may have changed:
-     * an edit, undo or redo (`SELECTION_CHANGED.document_revision`), and a
-     * document that opened, closed or was recovered. What it holds means
-     * nothing; ask again for anything read from the document (a search, its
-     * outline) when it moves. Shared like `zoom`.
+     * Issue #845 — moves whenever the text on the page may have changed: an
+     * edit, undo or redo, another markup view (#47:
+     * `SELECTION_CHANGED.page_revision`), and a document that opened, closed
+     * or was recovered. What it holds means nothing; ask again for anything
+     * read from the document (a search, its outline) when it moves. Shared
+     * like `zoom`.
      */
     documentRevision: Accessor<number>;
     /** Issue #864 — the table the selection was in when
@@ -567,6 +580,7 @@ interface ViewState {
     pageCount: Accessor<PageCount | undefined>;
     pageWidthAt100: Accessor<number | undefined>;
     commentHighlights: Accessor<CommentHighlight[]>;
+    changeBars: (page: number) => readonly Rect[];
     deviceScale: Accessor<number | undefined>;
     rendererDowngrade: Accessor<RendererDowngrade | undefined>;
     lastRecovery: Accessor<RecoveryReport | undefined>;
@@ -590,6 +604,19 @@ interface ViewState {
 }
 
 const viewStates = new WeakMap<EngineHandle, ViewState>();
+
+const NO_RECTS: readonly Rect[] = [];
+
+/** The bars of a long document are looked up by each of its pages. */
+function barsByPage(bars: readonly ChangeBar[]): ReadonlyMap<number, readonly Rect[]> {
+    const pages = new Map<number, Rect[]>();
+    for (const bar of bars) {
+        const onPage = pages.get(bar.page);
+        if (onPage) onPage.push(bar.rect);
+        else pages.set(bar.page, [bar.rect]);
+    }
+    return pages;
+}
 
 /**
  * Issue #406 - forget the open document's reader warnings (the document
@@ -709,6 +736,7 @@ function viewStateFor(engine: EngineHandle): ViewState {
         const [pageWidthAt100, setPageWidthAt100] = createSignal<number | undefined>(undefined);
         /* Issue #387 — every commented range's highlight rects. */
         const [commentHighlights, setCommentHighlights] = createSignal<CommentHighlight[]>([]);
+        const [changeBars, setChangeBars] = createSignal(barsByPage([]));
         /* Issue #658 — the style menu's list; an equal reply is no change. */
         const [styleGallery, setStyleGallery] = createSignal<StyleGalleryEntry[] | undefined>(
             undefined,
@@ -736,8 +764,9 @@ function viewStateFor(engine: EngineHandle): ViewState {
         >(undefined);
         engine.subscribe((evt: Event) => {
             if (evt.type === 'SELECTION_CHANGED') {
-                if (evt.document_revision !== engineRevision) setDocumentRevision((n) => n + 1);
-                engineRevision = evt.document_revision;
+                const revision = evt.page_revision ?? evt.document_revision;
+                if (revision !== engineRevision) setDocumentRevision((n) => n + 1);
+                engineRevision = revision;
             } else if (
                 evt.type === 'DOCUMENT_LOADED' ||
                 evt.type === 'DOCUMENT_CLOSED' ||
@@ -764,10 +793,13 @@ function viewStateFor(engine: EngineHandle): ViewState {
                 if (w100 !== undefined) setPageWidthAt100(w100);
             } else if (evt.type === 'COMMENT_HIGHLIGHTS') {
                 setCommentHighlights(evt.highlights);
+            } else if (evt.type === 'CHANGE_BARS') {
+                setChangeBars(barsByPage(evt.bars));
             } else if (evt.type === 'DOCUMENT_LOADED' || evt.type === 'DOCUMENT_CLOSED') {
                 /* The next broadcast (if the new document has comments)
                    repopulates; until then nothing stale is drawn. */
                 setCommentHighlights([]);
+                setChangeBars(barsByPage([]));
                 setLastSaveNotes([]);
                 setLastExportNotes([]);
                 forgetStyles();
@@ -864,6 +896,7 @@ function viewStateFor(engine: EngineHandle): ViewState {
             pageCount,
             pageWidthAt100,
             commentHighlights,
+            changeBars: (page: number) => changeBars().get(page) ?? NO_RECTS,
             deviceScale,
             rendererDowngrade,
             lastRecovery,
@@ -943,6 +976,8 @@ export function createEditorState(): EditorState {
     const [paragraphSpacing, setParagraphSpacing] =
         createSignal<BridgeParagraphSpacing>(NO_SPACING);
     const [isTrackingChanges, setIsTrackingChanges] = createSignal(false);
+    const [markupView, setMarkupView] = createSignal<MarkupView>('ALL_MARKUP');
+    const [hasChanges, setHasChanges] = createSignal(false);
     const [protection, setProtection] = createSignal<ProtectionMode | undefined>(undefined);
     const [paragraphBorders, setParagraphBorders] =
         createSignal<BridgeCellBorders | undefined>(undefined);
@@ -989,6 +1024,8 @@ export function createEditorState(): EditorState {
                 setParagraphIndent(evt.paragraph_indent ?? ZERO_INDENT);
                 setParagraphSpacing(evt.paragraph_spacing ?? NO_SPACING);
                 setIsTrackingChanges(evt.is_tracking_changes);
+                setMarkupView(evt.markup_view ?? 'ALL_MARKUP');
+                setHasChanges(evt.has_changes === true);
                 setProtection(evt.protection);
                 setParagraphBorders(evt.paragraph_borders);
                 setLineNumbersSuppressed(evt.line_numbers_suppressed === true);
@@ -1092,9 +1129,19 @@ export function createEditorState(): EditorState {
         paragraphIndent,
         paragraphSpacing,
         isTrackingChanges,
+        markupView,
+        hasChanges,
+        changeBars: view.changeBars,
         protection,
         protectionRefusal: (...methods) =>
-            methodRefusal({ mode: protection(), inStory: editingStory() !== undefined }, ...methods),
+            methodRefusal(
+                {
+                    mode: protection(),
+                    inStory: editingStory() !== undefined,
+                    original: markupView() === 'ORIGINAL',
+                },
+                ...methods,
+            ),
         paragraphBorders,
         lineNumbersSuppressed,
         dropCap,
