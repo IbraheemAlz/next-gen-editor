@@ -171,6 +171,21 @@ describe('createPostOrder', () => {
         }
     });
 
+    it('says how much of it is for the document that comes (#1436)', () => {
+        const paste = order.place();
+        void order.run(send('behind the paste'));
+        expect(order.forNext, 'a paste is for this one').toBe(0);
+        const document = order.patientPlace();
+        expect(order.forNext).toBe(0);
+        void order.run(send('x'));
+        void order.place().run(send('y'));
+        expect([order.ahead.length, order.forNext]).toEqual([3, 2]);
+        document.leave();
+        expect(order.forNext, 'it is there, or does not come').toBe(0);
+        paste.leave();
+        expect(posted).toEqual(['behind the paste', 'x', 'y']);
+    });
+
     it('a paste that is still reading when the engine is back keeps its place (#98)', () => {
         order.hold();
         const paste = order.place();

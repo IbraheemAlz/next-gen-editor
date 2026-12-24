@@ -18,6 +18,8 @@ pub mod dirty;
 #[cfg(test)]
 mod drawing_tests;
 pub mod outline;
+#[cfg(test)]
+mod painted_line_tests;
 pub mod path;
 pub mod scene;
 mod synth;

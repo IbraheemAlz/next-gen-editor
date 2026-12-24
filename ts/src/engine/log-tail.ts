@@ -177,9 +177,11 @@ const rowsOf = ({ cmd, clock, passwordId }: SentCommand, recorded?: string): Row
         row === clock || passwordId === undefined ? { cmd: row } : { cmd: row, passwordId },
     );
 
-/** Issue #1370 - what is left of a command that a note cannot take: its place. */
-export const withoutContent = ({ cmd }: SentCommand): SentCommand => ({
+/** Issue #1370 - what is left of a command that a note cannot take: its place, and
+ *  the clock that makes it two rows (`countRan`). */
+export const withoutContent = ({ cmd, clock }: SentCommand): SentCommand => ({
     cmd: { type: cmd.type } as Command,
+    ...(clock === undefined ? {} : { clock }),
     moved: true,
 });
 
@@ -202,10 +204,12 @@ function resumable(queue: readonly SentCommand[]): {
             lost += queue.slice(i).filter(changesDocument).length;
             break;
         }
-        paged ||= journal === 'resolved' || namesPictures(sent.cmd);
-        /* A picture whose bytes the dead worker took. What is typed behind it goes
-           where the caret is without it, too. */
-        if (sent.moved === true) lost += changesDocument(sent) ? 1 : 0;
+        /* Of what is gone there is nothing left to look into (`withoutContent`). */
+        const gone = sent.moved === true;
+        paged ||= journal === 'resolved' || (!gone && namesPictures(sent.cmd));
+        /* A picture whose bytes the dead worker took, a paste too large for a note.
+           What is typed behind it goes where the caret is without it, too. */
+        if (gone) lost += changesDocument(sent) ? 1 : 0;
         else if (isJournalled(sent.cmd)) (paged ? later : run).push(sent);
     }
     return { run, later, lost };
@@ -308,6 +312,8 @@ export interface Handover {
     /** The page has every row of the session: where the storage cannot be read,
      *  they alone are the document. */
     whole: boolean;
+    /** Issue #1427 - see `TailRows.recoveredFrom`. */
+    recoveredFrom?: number;
 }
 
 export class LogTail {
@@ -329,6 +335,8 @@ export class LogTail {
     private given: Command | undefined;
     /** See {@link LeftTail.tries}. */
     private tries = 0;
+    /** See {@link Handover.recoveredFrom}. */
+    private from: number | undefined;
 
     constructor(
         private readonly rowsMax = HELD_ROWS_MAX,
@@ -344,7 +352,7 @@ export class LogTail {
         this.unrun = [];
         this.later = [];
         this.firstIsFatal = false;
-        this.before = this.given = undefined;
+        this.before = this.given = this.from = undefined;
     }
 
     /** Nothing of this session was ever stored: the page has it all. */
@@ -532,13 +540,16 @@ export class LogTail {
             lost,
             unsaved: unsaved || changes > 0,
             whole: this.whole && !gone,
+            ...(this.from === undefined ? {} : { recoveredFrom: this.from }),
         };
     }
 
     /** The next worker has it all, and writes what is not stored. A row that
-     *  could not be handed over is gone: what is typed now does not hang on it. */
-    handedOver({ commands, lastSeq, resumed, later }: Handover): void {
+     *  could not be handed over is gone: what is typed now does not hang on it.
+     *  `from`: the base it chose. */
+    handedOver({ commands, lastSeq, resumed, later }: Handover, from?: number): void {
         this.before = undefined;
+        this.from = from;
         this.lost = 0;
         this.newest = lastSeq;
         const there = new Set(commands.map((row) => row.seq));

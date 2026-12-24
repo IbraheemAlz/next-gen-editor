@@ -37,10 +37,25 @@ pub struct ChangeBarStyle {
     pub right: bool,
 }
 
-/// Let `page` show the bars of its changed lines. Where they stand is asked
-/// when somebody looks at the page ([`PageBox::change_bars`]).
+/// What a page knows of its bars ([`crate::PageDecor`]): how they look, once it
+/// has a changed line. Where they stand is looked up by whoever shows the page
+/// ([`PageBox::change_bars`]).
+///
+/// It makes no page another one: the first change of a document gives it to all
+/// of them, and those without a changed line are what they were. Whether two
+/// pages show the same bars says [`PageBox::same_change_bars`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ChangeBarLook(Option<ChangeBarStyle>);
+
+impl PartialEq for ChangeBarLook {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// Let `page` show the bars of its changed lines.
 pub fn mark_changed_lines(page: &mut PageBox, style: ChangeBarStyle) {
-    page.decor.change_bars = Some(style);
+    page.decor.change_bars = ChangeBarLook(Some(style));
 }
 
 impl PageBox {
@@ -48,22 +63,31 @@ impl PageBox {
     /// clicked. Reads every line of it, those of its header and footer too: not
     /// to be asked of all pages on the way of a key (issue #1389).
     pub fn change_bars(&self) -> ChangeBars {
-        let style = self.decor.change_bars;
-        style.map_or_else(ChangeBars::default, |style| bars_of(self, style))
+        let Some(style) = self.decor.change_bars.0 else {
+            return ChangeBars::default();
+        };
+        let width = style.width * self.scale;
+        let mut bars = Vec::new();
+        for (band, lines) in flows(self) {
+            let x = beside(self, band, style.right, width);
+            let rects = lines.bars().into_iter();
+            bars.extend(rects.map(|(top, bottom)| (x, top, width, bottom - top)));
+        }
+        /* No bars are the same in every look. */
+        if bars.is_empty() {
+            return ChangeBars::default();
+        }
+        ChangeBars {
+            color: style.color,
+            bars,
+        }
     }
-}
 
-fn bars_of(page: &PageBox, style: ChangeBarStyle) -> ChangeBars {
-    let width = style.width * page.scale;
-    let mut bars = Vec::new();
-    for (band, lines) in flows(page) {
-        let x = beside(page, band, style.right, width);
-        let rects = lines.bars().into_iter();
-        bars.extend(rects.map(|(top, bottom)| (x, top, width, bottom - top)));
-    }
-    ChangeBars {
-        color: style.color,
-        bars,
+    /// Whether `other`, a page with the same lines, shows the same bars. The
+    /// lines are read only where the bars would look different.
+    pub fn same_change_bars(&self, other: &Self) -> bool {
+        let [a, b] = [self, other].map(|page| page.decor.change_bars.0);
+        a == b || self.change_bars() == other.change_bars()
     }
 }
 

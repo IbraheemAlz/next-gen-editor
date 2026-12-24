@@ -15,9 +15,15 @@ export function themeColorsOf(engine: EngineHandle): Accessor<ThemeSwatch[]> {
     const existing = lists.get(engine);
     if (existing) return existing;
     const [colors, setColors] = createSignal<ThemeSwatch[]>([]);
+    /* Who shows them may be there before the engine is: the tools of a shape
+       stand in their closed tab from the start (issue #947). An ask it could
+       not answer is made again as soon as it says anything, or the first
+       document had no theme colours in any palette. */
+    let refused = false;
     const ask = () => {
-        engine.dispatch({ type: 'GET_THEME_COLORS' }).catch((err: unknown) => {
-            console.error('GET_THEME_COLORS failed', err);
+        refused = false;
+        engine.dispatch({ type: 'GET_THEME_COLORS' }).catch(() => {
+            refused = true;
         });
     };
     engine.subscribe((evt) => {
@@ -26,7 +32,7 @@ export function themeColorsOf(engine: EngineHandle): Accessor<ThemeSwatch[]> {
             evt.type === 'DOCUMENT_LOADED' ||
             evt.type === 'DOCUMENT_CLOSED' ||
             evt.type === 'RECOVERED';
-        if (another) ask();
+        if (another || refused) ask();
     });
     ask();
     lists.set(engine, colors);

@@ -322,7 +322,10 @@ export interface EngineClientLike {
      * dropping it and reports it here until the user decides:
      * `recoverPreviousSession` swaps it in (the engine restarts from it),
      * `discardPreviousSession` throws it away. `hasUnsavedChanges` is the
-     * synchronous answer a `beforeunload` guard needs.
+     * synchronous answer a `beforeunload` guard needs. Another document that
+     * takes this one's place needs it, too (`@nge/ui` `mustAskBeforeLeaving`):
+     * what somebody types for that one while its file is read is no change of
+     * this one (issue #1436).
      */
     readonly previousSession?: PreviousSessionInfo | undefined;
     onPreviousSession?(fn: (p: PreviousSessionInfo | undefined) => void): () => void;
@@ -344,9 +347,12 @@ export interface EngineClientLike {
      * Issue #399 - how many commands that may move the selection or change
      * the document are posted and not answered yet. `hasUnsavedChanges` is
      * folded from the REPLIES, so its "no" is final only while this is 0
-     * (`@nge/ui` `mustAskBeforeLeaving`).
+     * (`@nge/ui` `mustAskBeforeLeaving`). A client may count more: whatever it
+     * sends for a scroll or a font. `editsInFlight` then says how many of them
+     * are none of that (issue #1436).
      */
     readonly writesInFlight?: number;
+    readonly editsInFlight?: number;
     /**
      * Optional: tells of every command when it goes to the engine and when it
      * is answered, in the task of either. After a restart (`RECOVERED`) what

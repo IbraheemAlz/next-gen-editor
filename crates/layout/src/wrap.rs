@@ -375,9 +375,10 @@ const MAX_PAIRS: usize = 65_536;
 
 /// Issue #1283 — [`WrapCutout::close_strips`] between two objects: the strips
 /// narrower than `room` that two of `cuts` leave between them, at most
-/// [`MAX_STRIPS`].
+/// [`MAX_STRIPS`]. The text begins at 0: what ends above it meets none of its
+/// lines, and takes no strip away from what does.
 fn strips_between(cuts: &[WrapCutout], room: f32) -> Vec<WrapCutout> {
-    let mut by_top: Vec<&WrapCutout> = cuts.iter().collect();
+    let mut by_top: Vec<&WrapCutout> = cuts.iter().filter(|c| c.y1 > 0.0).collect();
     engine::sort::by(&mut by_top, |a, b| a.y0.total_cmp(&b.y0));
     let mut out = Vec::new();
     let mut pairs = 0;
@@ -1089,6 +1090,22 @@ mod tests {
             })
             .collect();
         assert_eq!(strips_between(&cuts, 72.0).len(), MAX_STRIPS);
+    }
+
+    /// Issue #1430 — a drawing made of a hundred loose pieces further up on the
+    /// page has more strips than a paragraph may close. The one between the two
+    /// pictures beside the paragraph is closed all the same.
+    #[test]
+    fn objects_above_the_text_take_no_strip_from_it() {
+        let piece = |i: usize| {
+            let x0 = if i % 2 == 0 { 100.0 } else { 150.0 };
+            cut(x0, x0 + 10.0, -300.0, -20.0)
+        };
+        let mut cuts: Vec<WrapCutout> = (0..100).map(piece).collect();
+        cuts.push(cut(80.0, 180.0, 0.0, 40.0));
+        cuts.push(cut(210.0, 300.0, 0.0, 40.0));
+        let strips = strips_between(&cuts, 72.0);
+        assert_eq!(strips, vec![cut(180.0, 210.0, 0.0, 40.0)]);
     }
 
     #[test]

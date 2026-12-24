@@ -278,6 +278,9 @@ export interface RecoveryLog {
     documentName?: string;
     /** Issue #1370 - what the page that wrote it had besides. */
     pageTail?: LeftTail;
+    /** Issue #446 - some of it is encrypted: its document has a password, or had
+     *  one. */
+    secret?: true;
 }
 
 /** Nothing to recover from. */
@@ -814,6 +817,14 @@ export async function archiveLog(
                 settled.has(r.id) ||
                 sameSession(r, row));
         const found = all.result as ArchiveRow[];
+        /* Issue #1370 - what its page noted went with the first copy. */
+        const tail = found
+            .filter((r) => !settled.has(r.id) && r.id !== row.id && sameSession(r, row))
+            .flatMap(({ meta }) => meta.filter((m) => m['id'] === PAGE_TAIL_ID))[0];
+        if (tail && !row.meta.some((m) => m['id'] === PAGE_TAIL_ID)) {
+            row.meta.push(tail);
+            store.put(row);
+        }
         for (const r of found.filter(stale)) store.delete(r.id);
         const rows = found.filter((r) => !stale(r));
         const leaving = rows.some((r) => r.id === opts.leaving) ? 1 : 0;
@@ -1383,6 +1394,11 @@ export async function loadRecoveryLog(): Promise<RecoveryLog> {
         session: sessionOf(documentReq.result),
         ...(documentName === undefined ? {} : { documentName }),
         ...(left === undefined ? {} : { pageTail: await openTail(left) }),
+        ...(typeof left?.tail === 'object' ||
+        commandRows.some(({ cmd }) => isSealed(cmd)) ||
+        snapshotRows.some(({ bytes }) => isSealed(bytes))
+            ? { secret: true as const }
+            : {}),
     };
 }
 
