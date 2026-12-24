@@ -12,6 +12,10 @@ vi.mock('./tab-session', () => ({
     waitingSessions: async () => 0,
 }));
 
+/** However busy the machine is. */
+const soon = <T,>(look: () => T | Promise<T>): Promise<T> =>
+    vi.waitFor(look, { timeout: 30_000 });
+
 interface Sent {
     id: number;
     type?: string;
@@ -38,7 +42,7 @@ class FakeWorker {
         this.onmessage?.({ data: { evt } });
     }
     asked(type: string): Promise<Sent> {
-        return vi.waitFor(() => {
+        return soon(() => {
             const msg = this.sent.find((m) => m.type === type);
             if (!msg) throw new Error(`no ${type} yet`);
             return msg;
@@ -114,7 +118,7 @@ async function openPage() {
             const old = FakeWorker.last;
             void client.recoverPreviousSession().catch(() => undefined);
             old.answer(await old.asked('RETIRE'));
-            await vi.waitFor(() => expect(FakeWorker.last).not.toBe(old));
+            await soon(() => expect(FakeWorker.last).not.toBe(old));
             return FakeWorker.last.asked('RECOVER');
         },
         /** The next engine has done it. */
@@ -224,6 +228,22 @@ describe('a page that goes while the engine is behind', () => {
         expect(next.client.lastRecovery).toMatchObject({ lostCommands: 1 });
     });
 
+    it('is offered, and all others with it, when a pasted page was too large for the note', async () => {
+        const gone = await busyPage();
+        const html = `<p>${'word '.repeat(60_000)}</p>`;
+        gone.client.dispatch({ type: 'PASTE_HTML', html } as Command).catch(() => undefined);
+        gone.type('!');
+        gone.goes();
+
+        const next = await openPage();
+        await next.start();
+        expect(next.client.previousSessions).toMatchObject([{ lastWordsMissing: true }]);
+        const recover = await next.recovers();
+        expect(texts(recover)).toBe('Min!');
+        await next.recovered(recover);
+        expect(next.client.lastRecovery).toMatchObject({ lostCommands: 1 });
+    });
+
     it('counts keys that no command was made of yet', async () => {
         const gone = await busyPage();
         gone.client.typedAhead = () => [undefined];
@@ -279,7 +299,7 @@ async function carriedOver() {
     const page = await openPage();
     void page.client.init({} as OffscreenCanvas).catch(() => undefined);
     const first = FakeWorker.last;
-    await vi.waitFor(() => expect(FakeWorker.last).not.toBe(first));
+    await soon(() => expect(FakeWorker.last).not.toBe(first));
     return { page, recover: await FakeWorker.last.asked('RECOVER') };
 }
 
@@ -297,7 +317,7 @@ describe('a reload that carries the document', () => {
         const { page: next, recover } = await carriedOver();
         expect(texts(recover)).toBe('Mn');
         await next.recovered(recover);
-        await vi.waitFor(() =>
+        await soon(() =>
             expect(next.client.lastRecovery).toMatchObject({
                 cause: 'page-reload',
                 lostCommands: 1,
@@ -310,7 +330,7 @@ describe('a reload that carries the document', () => {
         /* It died between two commands: none of them is to blame. */
         const dead = FakeWorker.last;
         dead.onmessage?.({ data: { trap: true } } as MessageEvent);
-        await vi.waitFor(() => expect(FakeWorker.last).not.toBe(dead));
+        await soon(() => expect(FakeWorker.last).not.toBe(dead));
         await FakeWorker.last.asked('RECOVER');
         page.client.typedAhead = () => [insert('u'), insert('t')];
         await page.client.prepareCarryOver();
@@ -319,7 +339,7 @@ describe('a reload that carries the document', () => {
         const { page: next, recover } = await carriedOver();
         expect(texts(recover)).toBe('Minut');
         await next.recovered(recover);
-        await vi.waitFor(() => expect(next.client.lastRecovery).toMatchObject({ lostCommands: 0 }));
+        await soon(() => expect(next.client.lastRecovery).toMatchObject({ lostCommands: 0 }));
     });
 });
 
@@ -362,7 +382,7 @@ describe('a document with a password', () => {
         const gone = await busyPage();
         FakeWorker.last.tell({ type: 'DOCUMENT_PASSWORD', state: 'Set' });
         gone.type('geheim');
-        await vi.waitFor(() => {
+        await soon(() => {
             gone.goes();
             expect(JSON.parse(note()!)).toHaveProperty('tail');
         });

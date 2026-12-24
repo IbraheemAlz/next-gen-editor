@@ -176,6 +176,13 @@ describe('the note', () => {
         expect(next(left, log())).toMatchObject({ text: 'ab', handover: { lost: 1 } });
     });
 
+    it('leaves out a pasted page that is too large, and goes on behind it', async () => {
+        const paste = as({ type: 'PASTE_HTML', html: `<p>${'word '.repeat(60_000)}</p>` });
+        const left = await written(page().leave([sent('a'), paste, sent('b')]));
+        expect(missingIn(left)).toBe(1);
+        expect(next(left, log())).toMatchObject({ text: 'ab', handover: { lost: 1 } });
+    });
+
     it('stays small, however much is waiting', async () => {
         const many = Array.from({ length: 12 }, () => picture(200_000));
         expect(missingIn(await written(page().leave(many)))).toBe(12 - 5);
