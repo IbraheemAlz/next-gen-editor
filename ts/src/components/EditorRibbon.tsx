@@ -64,6 +64,7 @@ import {
     MarkupViewMenu,
     NavigationButton,
     NewCommentButton,
+    NewCommentKey,
     NoteButtons,
     PageBordersMenu,
     PageBreakButton,
@@ -135,7 +136,9 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
             name={<DocumentName />}
             end={
                 <>
-                    <ShowCommentsButton word="Comments" />
+                    <NewCommentKey>
+                        <ShowCommentsButton word="Comments" />
+                    </NewCommentKey>
                     <EditingModeMenu />
                 </>
             }

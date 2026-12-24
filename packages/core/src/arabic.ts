@@ -343,7 +343,6 @@ export const ARABIC: Words = {
     Comments: 'التعليقات',
     'No comments in this document.': 'لا توجد تعليقات في هذا المستند.',
     'Go to comment': 'الانتقال إلى التعليق',
-    'Select the commented text': 'تحديد النص المعلَّق عليه',
     'Show in the document': 'إظهار في المستند',
     'Reply to comment': 'الرد على التعليق',
     Reply: 'رد',
@@ -2453,6 +2452,14 @@ export const ARABIC: Words = {
     '2 × 2 matrix in square brackets': 'مصفوفة 2 × 2 بين قوسين مربعين',
     Determinant: 'محدد',
     'Two lines': 'سطران',
+    'Your name…': 'اسمك…',
+    'Your name': 'اسمك',
+    'The name on your comments, answers and recorded changes':
+        'الاسم الذي يظهر على تعليقاتك وردودك وتغييراتك المسجلة',
+    'It stands on your comments, answers and recorded changes, also in the saved file. This browser remembers it.':
+        'يظهر على تعليقاتك وردودك وتغييراتك المسجلة، وفي الملف المحفوظ أيضًا. ويتذكره هذا المستعرض.',
+    You: 'أنت',
+    'Go on writing the comment you began': 'متابعة كتابة التعليق الذي بدأته',
 };
 
 /** What the engine says to screen readers, with `{places}` for what it puts

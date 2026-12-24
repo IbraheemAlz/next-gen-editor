@@ -15,6 +15,7 @@ import {
     createEditorCommands,
     createEditorState,
     deviceRatioFor,
+    formatShortcutLabel,
     onApple,
     openExternalLink,
     requestUi,
@@ -38,7 +39,7 @@ import { PictureSizeDialog } from './PictureSizeDialog';
 import { WrapChoices } from './PictureTabTools';
 import { pictureToolsFor } from './pictureToolsState';
 import { protectionGate, type ProtectionGate } from './protectionGate';
-import { createCommentDraft } from './ReviewControls';
+import { createNewComment } from './ReviewControls';
 import { createTableMenu } from './TableContextMenu';
 import './PageMenu.css';
 
@@ -83,7 +84,7 @@ export const PageMenu: Component<PageMenuProps> = (props) => {
         parent: menu,
         place: (list) => placeList(list, list.parentElement!.getBoundingClientRect(), beside),
     });
-    const comment = createCommentDraft((box) => placeList(box, here()!.anchor, under));
+    const comment = createNewComment((box) => placeList(box, here()!.anchor, under));
 
     /** A caret: nothing is selected. */
     const justCaret = (): boolean => {
@@ -369,6 +370,10 @@ export const PageMenu: Component<PageMenuProps> = (props) => {
         comment: () => ({
             label: 'New Comment',
             icon: 'comment-add',
+            keys: formatShortcutLabel('new-comment') ?? '',
+            hint: comment.waiting()
+                ? 'Go on writing the comment you began'
+                : 'New comment on selected range',
             why: comment.blocked,
             run: () => comment.draft.show(),
         }),

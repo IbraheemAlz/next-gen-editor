@@ -196,6 +196,8 @@ discipline.
   A modal's focus trap is `createFocusTrap` (`focusTrap.ts`), shared by
   `Dialog` and `TrapOverlay` (issue #683: focus seeds on "Reload engine", no
   Escape binding on a crash overlay). e2e: `ts/e2e/menu-keyboard.spec.ts`.
+  A press beside a `Dialog` closes it only until something was entered in it
+  (issue #1164).
 - **The menu of the page (issues #1185 / #1167)** is `PageMenu.tsx`: the right
   button, the Menu key, Shift+F10 and a held finger. Which rows a place has is
   the pure `pageMenuModel.ts`; a row is a `MenuRow` whose `why()` is the reason it is

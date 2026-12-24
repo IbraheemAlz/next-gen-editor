@@ -11,6 +11,8 @@ import { t, tn } from './language';
 import { kindLabel } from './revisionLocation';
 
 export interface ChangeCard {
+    /** The same for as long as it is the same change: the number of `first`. */
+    readonly id: number | undefined;
     /** The record it starts with: where it is, who made it and when. */
     first: RevisionSnapshot;
     /** All of them: what one decision takes. */
@@ -112,14 +114,16 @@ export function changeCards(rows: readonly RevisionSnapshot[]): ChangeCard[] {
 }
 
 function card(first: RevisionSnapshot, records: readonly RevisionSnapshot[]): ChangeCard {
+    const id = first.revision_id;
     const taken = records.filter((r) => r.kind === 'delete');
     const put = records.filter((r) => r.kind === 'insert');
     if (taken.length > 0 && put.length > 0) {
         const [was, now] = [said(taken), said(put)];
         const words = was.words || t(UNSEEN);
-        return { first, records, label: t('Replaced'), ...was, words, by: now.words || t(UNSEEN) };
+        const by = now.words || t(UNSEEN);
+        return { id, first, records, label: t('Replaced'), ...was, words, by };
     }
-    return { first, records, label: label(first, records), ...said(records) };
+    return { id, first, records, label: label(first, records), ...said(records) };
 }
 
 /** What `records`, all of one kind, say together. */

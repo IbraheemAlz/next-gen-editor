@@ -45,8 +45,8 @@ async function faults(page: Page): Promise<string[]> {
         /* What the reader of the document wrote, names that are the same
            everywhere, and what only developers see. */
         const NOT_OURS =
-            '.editor-page canvas, .a11y-mirror, script, style, bdi, kbd, option, [dir="auto"], ' +
-            '[lang="en"], .nge-symbols__symbol, .nge-layout-menu__name, .nge-linkcard__title, ' +
+            '.editor-page canvas, .a11y-mirror, script, style, bdi, kbd, math, option, ' +
+            '[dir="auto"], [lang="en"], .nge-symbols__symbol, .nge-layout-menu__name, .nge-linkcard__title, ' +
             '.nge-tc__loc, .nge-settings__menu [role="group"]:has([data-nge-renderer-target])';
         const place = (el: Element) => {
             const own = el.closest('[class*="nge-"]');

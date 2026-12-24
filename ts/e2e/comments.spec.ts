@@ -1,5 +1,5 @@
 import { test, expect, type Page, type Locator } from '@playwright/test';
-import { ribbonTool } from './helpers/editor';
+import { ribbonTool, settle } from './helpers/editor';
 
 /* Issue #266 — comments end to end through the REAL worker + WASM engine
  * and the `@nge/ui` comments rail:
@@ -7,7 +7,7 @@ import { ribbonTool } from './helpers/editor';
  *   - a comment inserted on a selection from the toolbar, a reply and a
  *     resolve from the rail (#27);
  *   - typing before the anchor keeps the comment on its text (#252): the
- *     rail's listed position moves, and "go to" still selects the same
+ *     rail's listed position moves, and "go to" still finds the same
  *     words;
  *   - a comment inside a table cell (#284 / #254): listed in document
  *     order through its full path, navigated into its cell, kept through
@@ -16,8 +16,8 @@ import { ribbonTool } from './helpers/editor';
  *     comments land on paragraphs the writer replays from their source
  *     bytes, since each scenario saves + reloads its seed first).
  *
- * Assertions ride engine truth (the comments snapshot, the clipboard text
- * of the selection a "go to" produced) plus the rail's DOM — valid under
+ * Assertions ride engine truth (the comments snapshot, the word at the caret
+ * a "go to" placed) plus the rail's DOM — valid under
  * headless Chrome, which never composites the interactive canvas (see
  * CLAUDE.md). */
 
@@ -102,11 +102,15 @@ function card(page: Page, id: number): Locator {
     return page.locator(`.nge-cm__card[data-comment-id="${id}"]`);
 }
 
-/** Click a card's "Go to comment" and return the selected text. */
+/** Click a card's "Go to comment": nothing is selected (issue #1165), and the
+ *  caret stands in front of the word this returns. */
 async function goTo(page: Page, id: number): Promise<string> {
     await card(page, id).getByRole('button', { name: 'Go to comment' }).click();
     await expect(card(page, id)).toHaveClass(/nge-cm__card--active/);
-    return selectedText(page);
+    await settle(page);
+    expect(await selectedText(page)).toBe('');
+    await page.keyboard.press('Control+Shift+ArrowRight');
+    return (await selectedText(page)).trim();
 }
 
 test('insert on a selection, reply, resolve; typing before the anchor; save / reload', async ({
@@ -164,8 +168,8 @@ test('insert on a selection, reply, resolve; typing before the anchor; save / re
         .toEqual([12, 16]);
     await expect(card(page, rootId)).toHaveAttribute('data-anchor', 'block 0:12');
     expect(await goTo(page, rootId)).toBe('beta');
-    /* The selection highlight is painted over the commented text. */
-    await expect(page.locator('.selection-rect').first()).toBeVisible();
+    /* The comment's highlight says how far it reaches. */
+    await expect(page.locator('.nge-comment-highlight--active').first()).toBeVisible();
 
     /* Save / reload: text, thread, resolved state and anchor survive. */
     await saveAndReload(page);

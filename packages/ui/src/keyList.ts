@@ -67,6 +67,7 @@ const FORMAT: Readonly<Record<FormatShortcutId, readonly [FormatGroup, string]>>
     'page-break': ['insert', 'Page break'],
     'column-break': ['insert', 'Column break'],
     equation: ['insert', 'Equation'],
+    'new-comment': ['insert', 'New comment'],
 };
 
 const row = (label: string, ...keys: KeyChord[]): KeyRow => ({ label, keys });

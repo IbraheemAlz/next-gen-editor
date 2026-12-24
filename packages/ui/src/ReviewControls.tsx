@@ -5,7 +5,9 @@
  *   - `TrackChangesButton`, `EditingModeMenu` — whether changes are recorded:
  *     one engine state (`state.isTrackingChanges()`, on every
  *     `SELECTION_CHANGED`), two places, as in Word for the web.
- *   - `NewCommentButton` — on the selected text; also stands on Insert.
+ *   - `NewCommentButton` — on the selected text; also stands on Insert. Its
+ *     words stay until the document has them (`commentDrafts`, issue #1164).
+ *     `NewCommentKey` — Ctrl+Alt+M, on every tab.
  *   - `CommentTools` — delete the comment the caret is in, go to the one
  *     before / after it, through the comments list itself (`commentFocus`).
  *   - `ShowCommentsButton` — the review column beside the page
@@ -14,27 +16,27 @@
  *     and one undo step each (issue #262). One change after the other is
  *     `ChangeButtons`, how the page shows them `MarkupViewMenu`.
  *
- * Whoever writes is one name per engine: the box of the comment draft sets it,
- * `ReviewIdentity` (mounted once) hands it to the engine, so recorded changes
- * carry it too. What the engine refuses, the File menu's banner and the toast
- * say.
+ * Whoever writes is one name (`reviewer`): `ReviewIdentity` (mounted once)
+ * hands it to the engine, so recorded changes carry it too. What the engine
+ * refuses, the File menu's banner and the toast say.
  */
 import {
     createEffect,
     createMemo,
-    createRoot,
-    createSignal,
+    onCleanup,
     Show,
     type Component,
-    type Signal,
+    type ParentComponent,
 } from 'solid-js';
 import {
     createEditorCommands,
     createEditorState,
+    onUiRequest,
     useEngine,
-    type EngineHandle,
+    withShortcut,
 } from '@nge/core';
 import { commentBeside } from './commentConnector';
+import { NEW_COMMENT, answerOf, commentDraftsFor, placeAgain } from './commentDrafts';
 import { commentFocusFor } from './commentFocus';
 import { createMenu } from './createMenu';
 import { createPopover } from './createPopover';
@@ -42,31 +44,21 @@ import { focusEditorInput } from './focus';
 import { Chevron, Icon, Tick } from './icons';
 import { t } from './language';
 import { protectionGate } from './protectionGate';
+import { nameReviewer, reviewerName, signature } from './reviewer';
 import { reviewPaneFor } from './reviewPane';
 import './ReviewControls.css';
-
-const authors = new WeakMap<EngineHandle, Signal<string>>();
-
-function authorOf(engine: EngineHandle): Signal<string> {
-    const existing = authors.get(engine);
-    if (existing) return existing;
-    const author = createRoot(() => createSignal('You'));
-    authors.set(engine, author);
-    return author;
-}
 
 /** Tells the engine who writes. No date: it stamps each change itself. */
 export const ReviewIdentity: Component = () => {
     const cmd = createEditorCommands();
     const state = createEditorState();
-    const [author] = authorOf(useEngine());
     /* A memo, not a closure (issues #34 / #51): the command's own reply is a
      * SELECTION_CHANGED, so an effect that read the selection itself would
      * send the next one, without end. Not before INIT either (issue #55). */
     const ready = createMemo(() => state.selection() !== undefined);
     createEffect(() => {
         if (!ready()) return;
-        cmd.setReviewIdentity(author(), '').catch((e: unknown) => {
+        cmd.setReviewIdentity(signature(), '').catch((e: unknown) => {
             console.error('setReviewIdentity failed', e);
         });
     });
@@ -173,14 +165,15 @@ export const EditingModeMenu: Component = () => {
     );
 };
 
-/** The box a comment is written in; `place` puts one that hangs from no
+/** The box a comment is written in. Several doors lead to one, so what was
+ *  begun in it stands in all of them. `place` puts one that hangs from no
  *  button. */
-export function createCommentDraft(place?: (box: HTMLElement) => void) {
+export function createNewComment(place?: (box: HTMLElement) => void) {
     const cmd = createEditorCommands();
     const state = createEditorState();
     const engine = useEngine();
-    const [author, setAuthor] = authorOf(engine);
-    const [text, setText] = createSignal('');
+    const drafts = commentDraftsFor(engine);
+    const text = () => drafts.words(NEW_COMMENT) ?? '';
     /* Admitted by comments-only and tracked-changes protection, refused by
      * read-only and forms (issue #345). A comment stands in the body. */
     const gate = protectionGate(state, 'insertComment');
@@ -189,21 +182,39 @@ export function createCommentDraft(place?: (box: HTMLElement) => void) {
         (state.editingStory() !== undefined
             ? t('Not available while editing a header, footer, note or text box')
             : undefined);
-    let words: HTMLTextAreaElement | undefined;
+    let box: HTMLTextAreaElement | undefined;
     const draft = createPopover({
-        onOpen: (box) => {
-            place?.(box);
-            setText('');
-            words?.focus();
+        onOpen: (popover) => {
+            place?.(popover);
+            const range = state.selection();
+            const revision = state.documentRevision();
+            const begun = text() === '' ? undefined : placeAgain(drafts.place, range, revision);
+            if (begun !== undefined) void cmd.setSelection(begun, begun.end);
+            else drafts.place = range && { range, revision };
+            box?.focus();
         },
     });
     const submit = async () => {
-        const comment = text().trim();
-        if (comment === '') return;
+        const words = text().trim();
+        if (words === '') return;
+        /* Closed at once: what is typed next is for the document. */
+        drafts.drop(NEW_COMMENT);
         draft.close();
         reviewPaneFor(engine).showNew();
-        await cmd.insertComment(comment, author());
+        const answer = await answerOf(cmd.insertComment(words, signature()));
+        if (answer !== undefined && answer.type !== 'ERROR') {
+            commentFocusFor(engine).list()?.refresh();
+            return;
+        }
+        /* Before what was written in the meantime. */
+        drafts.write(NEW_COMMENT, text() === '' ? words : `${words}\n${text()}`);
+        if (answer !== undefined) draft.show();
     };
+    const cancel = () => {
+        drafts.drop(NEW_COMMENT);
+        draft.close();
+    };
+    const waiting = () => text().trim() !== '' && !draft.open();
     const Box: Component = () => (
         <Show when={draft.open()}>
             <form
@@ -220,21 +231,22 @@ export function createCommentDraft(place?: (box: HTMLElement) => void) {
                     type="text"
                     aria-label={t('Author')}
                     placeholder={t('Author')}
-                    value={author()}
-                    onInput={(e) => setAuthor(e.currentTarget.value)}
+                    dir="auto"
+                    value={reviewerName()}
+                    onInput={(e) => nameReviewer(e.currentTarget.value)}
                 />
                 <textarea
-                    ref={words}
+                    ref={box}
                     class="nge-review__textarea"
                     dir={text() === '' ? undefined : 'auto'}
                     aria-label={t('Comment text')}
                     placeholder={t('Comment text…')}
                     value={text()}
                     rows={3}
-                    onInput={(e) => setText(e.currentTarget.value)}
+                    onInput={(e) => drafts.write(NEW_COMMENT, e.currentTarget.value)}
                 />
                 <div class="nge-review__draft-actions">
-                    <button class="nge-btn" type="button" onClick={() => draft.close()}>
+                    <button class="nge-btn" type="button" onClick={cancel}>
                         {t('Cancel')}
                     </button>
                     <button
@@ -248,26 +260,73 @@ export function createCommentDraft(place?: (box: HTMLElement) => void) {
             </form>
         </Show>
     );
-    return { draft, Box, blocked };
+    return { ready: () => state.selection() !== undefined, blocked, waiting, draft, Box };
 }
 
 export const NewCommentButton: Component = () => {
-    const state = createEditorState();
-    const { draft, Box, blocked } = createCommentDraft();
+    const { ready, blocked, waiting, draft, Box } = createNewComment();
     return (
         <div class="nge-menu-button">
             <button
                 class="nge-btn"
                 type="button"
                 aria-label={t('New comment')}
-                title={blocked() ?? t('New comment on selected range')}
-                disabled={state.selection() === undefined || blocked() !== undefined}
+                title={
+                    blocked() ??
+                    withShortcut(
+                        t(waiting()
+                            ? 'Go on writing the comment you began'
+                            : 'New comment on selected range'),
+                        'new-comment',
+                    )
+                }
+                disabled={!ready() || blocked() !== undefined}
                 {...draft.trigger}
             >
                 <Icon name="comment-add" />
                 <span class="nge-btn__word">{t('New Comment')}</span>
+                <Show when={waiting()}>
+                    <span class="nge-review__waiting" aria-hidden="true" />
+                </Show>
             </button>
             <Box />
+        </div>
+    );
+};
+
+/** Ctrl+Alt+M (issue #1280), mounted once: the box hangs from what stands in
+ *  here, which is seen on every tab. Where a comment is refused, it says why.
+ *  The box has the focus, not its button, which the first space would press:
+ *  whoever types on without looking writes over no selected words. */
+export const NewCommentKey: ParentComponent = (props) => {
+    const { ready, blocked, draft, Box } = createNewComment();
+    const refusal = createPopover({ onOpen: (box) => box.focus() });
+    onCleanup(
+        onUiRequest(useEngine(), 'new-comment', () => {
+            if (ready()) (blocked() === undefined ? draft : refusal).show();
+        }),
+    );
+    return (
+        <div class="nge-menu-button">
+            {props.children}
+            <Box />
+            <Show when={refusal.open()}>
+                <div
+                    class="nge-popover nge-review__draft"
+                    aria-label={t('New comment')}
+                    tabindex={-1}
+                    {...refusal.box}
+                >
+                    <p class="nge-review__refusal" role="alert">
+                        {blocked()}
+                    </p>
+                    <div class="nge-review__draft-actions">
+                        <button class="nge-btn" type="button" onClick={() => refusal.close()}>
+                            {t('OK')}
+                        </button>
+                    </div>
+                </div>
+            </Show>
         </div>
     );
 };
@@ -277,8 +336,12 @@ export const CommentTools: Component = () => {
     const focus = commentFocusFor(useEngine());
     const gate = protectionGate(state, 'deleteComment');
     const threads = () => focus.list()?.threads() ?? [];
+    /* Comments stand in the body (#264): a place in an open header or note is
+       none of theirs. */
+    const caret = () =>
+        state.editingStory() === undefined ? state.selection()?.start : undefined;
     const go = (forward: boolean) => {
-        const id = commentBeside(state.selection()?.start, focus.activeId(), threads(), forward);
+        const id = commentBeside(caret(), focus.activeId(), threads(), forward);
         if (id === undefined) return;
         focus.list()?.goTo(id);
         focusEditorInput();
