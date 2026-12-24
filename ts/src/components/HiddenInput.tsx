@@ -138,9 +138,25 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
         '[contenteditable="true"], [role="dialog"], .nge-dialog-overlay, ' +
         /* Issue #845 — a click in the Navigation pane keeps the focus there. */
         '.nge-navigation';
+    const inSink = (at: EventTarget | null): boolean =>
+        at instanceof Element && at.closest(FOCUS_SINK) !== null;
+    /* Issue #1136 — the pointers whose press began in such a surface: the
+       text of a box is marked by dragging, and the button comes up over the
+       page or outside the window. The box still has the keys then. */
+    const fromSink = new Set<number>();
+    const onPointerDown = (e: PointerEvent): void => {
+        if (inSink(e.target)) fromSink.add(e.pointerId);
+        else fromSink.delete(e.pointerId);
+    };
+    const onPointerCancel = (e: PointerEvent): void => {
+        fromSink.delete(e.pointerId);
+    };
     const onPointerUp = (e: PointerEvent): void => {
-        const t = e.target;
-        if (t instanceof Element && t.closest(FOCUS_SINK)) return;
+        const began = fromSink.delete(e.pointerId);
+        const ended = inSink(e.target);
+        if (began && ended) return;
+        /* Only one end of the drag lies there: whoever has the focus decides. */
+        if ((began || ended) && inSink(document.activeElement)) return;
         focus();
     };
     /* On window re-focus the browser restores the pre-blur activeElement
@@ -152,10 +168,15 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
     };
     onMount(() => {
         focus();
+        /* In the capture phase: a box may stop a press at itself. */
+        document.addEventListener('pointerdown', onPointerDown, true);
+        document.addEventListener('pointercancel', onPointerCancel);
         document.addEventListener('pointerup', onPointerUp);
         window.addEventListener('focus', onWindowFocus);
     });
     onCleanup(() => {
+        document.removeEventListener('pointerdown', onPointerDown, true);
+        document.removeEventListener('pointercancel', onPointerCancel);
         document.removeEventListener('pointerup', onPointerUp);
         window.removeEventListener('focus', onWindowFocus);
     });
