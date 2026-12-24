@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { BridgeSlotFormat } from '@nge/core';
-import { sizeProblem, slotCommands, slotPatch, slotSeed, type SlotDraft } from './fontSlots';
+import { sizeProblem, slotFormats, slotPatch, slotSeed, type SlotDraft } from './fontSlots';
 
 const format = (mixed?: BridgeSlotFormat['mixed']): BridgeSlotFormat => ({
     font_family: 'cairo',
@@ -48,15 +48,29 @@ describe('a section of the Font dialog', () => {
         });
     });
 
-    it('sends what both sets are given alike once', () => {
+    /* Issue #1345 - one change with up to three parts. */
+    it('sends what both sets are given alike once, and the rest to its own set', () => {
         const both = { fontSize: 14, bold: true };
         const effects = { hidden: true };
-        expect(slotCommands(both, { ...both })).toEqual([['Both', both]]);
-        expect(slotCommands({ ...both, effects }, both)).toEqual([['Both', { ...both, effects }]]);
-        expect(slotCommands({ effects }, {})).toEqual([['Both', { effects }]]);
-        expect(slotCommands(both, { fontSize: 14 })).toEqual([
-            ['Latin', both],
-            ['ComplexScript', { fontSize: 14 }],
+        expect(slotFormats({}, {})).toEqual([]);
+        expect(slotFormats(both, { ...both })).toEqual([['Both', both]]);
+        expect(slotFormats(both, both, effects)).toEqual([['Both', { ...both, effects }]]);
+        expect(slotFormats({}, {}, effects)).toEqual([['Both', { effects }]]);
+        expect(slotFormats(both, {})).toEqual([['Latin', both]]);
+        expect(slotFormats({}, { italic: false })).toEqual([['ComplexScript', { italic: false }]]);
+        expect(slotFormats({ fontFamily: 'amiri', fontSize: 20 }, { fontSize: 22 })).toEqual([
+            ['Latin', { fontFamily: 'amiri', fontSize: 20 }],
+            ['ComplexScript', { fontSize: 22 }],
+        ]);
+        /* One font for all text, in two sizes. */
+        const [latin, complex] = [
+            { fontFamily: 'amiri', fontSize: 20 },
+            { fontFamily: 'amiri', fontSize: 22 },
+        ];
+        expect(slotFormats(latin, complex, effects)).toEqual([
+            ['Both', { fontFamily: 'amiri', effects }],
+            ['Latin', { fontSize: 20 }],
+            ['ComplexScript', { fontSize: 22 }],
         ]);
     });
 

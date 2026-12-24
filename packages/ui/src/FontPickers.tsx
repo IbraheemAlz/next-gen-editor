@@ -91,7 +91,7 @@ export const FontPickers: Component = () => {
     const ready = createMemo(() => state.selection() !== undefined);
     /* Issue #449 - family / size / the Font dialog all send APPLY_FORMATTING,
        which read-only, comments-only and forms protection refuse. */
-    const gate = protectionGate(state, 'setFontFamily', 'setFontSize', 'setSlotFormat');
+    const gate = protectionGate(state, 'setFontFamily', 'setFontSize', 'setSlotFormats');
     /* Issue #848 — Ctrl+D opens the dialog where its button would. */
     onCleanup(
         onUiRequest(useEngine(), 'font-dialog', () => {
@@ -352,7 +352,7 @@ export const FontPickers: Component = () => {
 export const FontDialogButton: Component = () => {
     const engine = useEngine();
     const state = createEditorState();
-    const gate = protectionGate(state, 'setFontFamily', 'setFontSize', 'setSlotFormat');
+    const gate = protectionGate(state, 'setFontFamily', 'setFontSize', 'setSlotFormats');
     return (
         <button
             class="nge-btn nge-font__more"

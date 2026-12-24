@@ -296,20 +296,22 @@ fn tables_that_may_not_overlap_stand_below_each_other() {
     near(b[1], a[3]);
 }
 
+/// A table almost as wide as the text, at the top of the paragraph behind it.
+fn wide(rows: usize) -> String {
+    let place = placed(concat!(
+        r#"w:leftFromText="180" w:rightFromText="180" w:vertAnchor="text" "#,
+        r#"w:horzAnchor="margin" w:tblpXSpec="center" w:tblpY="1""#
+    ));
+    let narrow = table(&place, "", rows);
+    let cells = narrow.replace(r#""2000""#, r#""4500""#);
+    cells.replace(r#""4000""#, r#""9000""#)
+}
+
 /// A form of many files: tables as wide as the text, an empty paragraph behind
 /// each. The empty line finds no room beside its table and goes below it, and
 /// the next table with it.
 #[test]
 fn an_empty_paragraph_goes_below_a_table_as_wide_as_the_text() {
-    let place = placed(concat!(
-        r#"w:leftFromText="180" w:rightFromText="180" w:vertAnchor="text" "#,
-        r#"w:horzAnchor="margin" w:tblpXSpec="center" w:tblpY="1""#
-    ));
-    let wide = |rows: usize| {
-        let narrow = table(&place, "", rows);
-        let cells = narrow.replace(r#""2000""#, r#""4500""#);
-        cells.replace(r#""4000""#, r#""9000""#)
-    };
     for bidi in ["", "<w:pPr><w:bidi/></w:pPr>"] {
         let empty = format!("<w:p>{bidi}</w:p>");
         let body = format!("{}{empty}{}{empty}{}", wide(3), wide(2), paragraph("below"));
@@ -326,11 +328,30 @@ fn an_empty_paragraph_goes_below_a_table_as_wide_as_the_text() {
         assert!(l[2][1] >= l[1][3] - 0.5, "the text {l:?} {t:?}");
     }
     /* Beside a narrow one it stays, next to it. */
+    let place = placed(r#"w:vertAnchor="text" w:horzAnchor="margin" w:tblpY="1""#);
     let body = format!("{}<w:p/>{}", table(&place, "", 3), paragraph("below"));
     let page = pages_of(&open(&body)).remove(0);
     let (t, l) = (tables(&page)[0], lines(&page));
     near(l[0][1], t[1]);
     assert!(l[0][2] <= t[0] || l[0][0] >= t[2], "{l:?} {t:?}");
+}
+
+/// A long form of them comes to rest: none is held, none lies over another,
+/// and they stand in their order.
+#[test]
+fn a_long_form_of_tables_comes_to_rest() {
+    let mut body = paragraph("a form");
+    for i in 0..40 {
+        body += &wide(1 + i % 5);
+        body += if i % 7 == 6 { "<w:p/><w:p/>" } else { "<w:p/>" };
+    }
+    let pages = pages_of(&open(&body));
+    let all: Vec<_> = pages.iter().map(tables).collect();
+    for t in &all {
+        assert!(t.windows(2).all(|t| t[1][1] >= t[0][3]), "{t:?}");
+    }
+    assert_eq!(all.concat().len(), 40);
+    assert!(pages.len() > 2, "{}", pages.len());
 }
 
 /// A table of the flow begins below one it would lie over.
@@ -484,6 +505,44 @@ fn down_goes_into_it_only_from_above_it() {
         }
     }
     panic!("never below the table");
+}
+
+/// Below the text at its end there is no way on; it does not lead up again.
+#[test]
+fn down_ends_in_it_where_it_ends_below_the_text() {
+    use MoveDirection::{Down, Up};
+    let low = placed(r#"w:vertAnchor="text" w:horzAnchor="margin" w:tblpX="4000" w:tblpY="400""#);
+    let mut e = open(&format!("{}{}{}", long(3), table(&low, "", 6), long(1)));
+    let page = pages_of(&e).remove(0);
+    let [x0, y0, ..] = tables(&page)[0];
+    assert_eq!(click(&mut e, x0 + 50.0, y0 - 12.0), (2, None));
+    let down: Vec<_> = (0..8).map(|_| place(&step(&mut e, Down))).collect();
+    let rows = (0..6).chain([5, 5]);
+    let want: Vec<_> = rows.map(|r| (1, Some((r, 0)))).collect();
+    assert_eq!(down, want);
+    let up: Vec<_> = (0..6).map(|_| place(&step(&mut e, Up))).collect();
+    let mut want: Vec<_> = (0..5).rev().map(|r| (1, Some((r, 0)))).collect();
+    want.push((2, None));
+    assert_eq!(up, want);
+}
+
+#[test]
+fn a_page_step_beside_it_stays_in_the_text() {
+    use MoveDirection::{PageDown, PageUp};
+    let mut e = open(&beside_the_right_margin());
+    let page = pages_of(&e).remove(0);
+    let [x0, y0, _, y1] = tables(&page)[0];
+    for part in 1..12 {
+        e.lazy_layout.viewport_h = (y1 - y0) * part as f32 / 11.0;
+        assert_eq!(click(&mut e, 90.0, y0 - 12.0), (2, None));
+        assert_eq!(place(&step(&mut e, PageDown)), (2, None), "down {part}");
+        assert_eq!(click(&mut e, 90.0, y1 + 12.0), (2, None));
+        assert_eq!(place(&step(&mut e, PageUp)), (2, None), "up {part}");
+    }
+    /* Where it is under the caret's x, it is entered. */
+    e.lazy_layout.viewport_h = 12.0 + (y1 - y0) / 2.0;
+    assert_eq!(click(&mut e, x0 + 50.0, y0 - 12.0), (2, None));
+    assert_eq!(place(&step(&mut e, PageDown)).0, 1);
 }
 
 #[test]

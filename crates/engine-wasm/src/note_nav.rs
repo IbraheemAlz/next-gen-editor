@@ -86,15 +86,17 @@ impl Engine {
         }
     }
 
-    fn reference_at_caret(&self) -> Option<(BridgeLogicalPos, engine::NoteAnchor)> {
+    pub(crate) fn reference_at_caret(&self) -> Option<(BridgeLogicalPos, engine::NoteAnchor)> {
         let sel = self.selection.as_ref()?;
         let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
         let path = bridge_to_engine_path(start.path.clone());
-        let p = self.undo.current().paragraph_at_path(&path)?;
         let before = start.offset.checked_sub(MARK).filter(|_| start == end);
-        before.into_iter().chain([start.offset]).find_map(|offset| {
-            let path = start.path.clone();
-            Some((BridgeLogicalPos { path, offset }, reference_at(p, offset)?))
+        self.with_selection_doc(|doc| {
+            let p = doc.paragraph_at_path(&path)?;
+            before.into_iter().chain([start.offset]).find_map(|offset| {
+                let path = start.path.clone();
+                Some((BridgeLogicalPos { path, offset }, reference_at(p, offset)?))
+            })
         })
     }
 

@@ -1719,7 +1719,7 @@ fn gen_table_command(u: &mut Unstructured) -> Option<Command> {
             percent: unsigned_points_or_hostile(u, 100),
         },
     };
-    Some(match small(u, 13) {
+    Some(match small(u, 14) {
         10 => Command::GetTableFrames { page: small(u, 3) },
         12 => Command::SelectTableLines {
             table_path,
@@ -1818,6 +1818,7 @@ fn gen_table_command(u: &mut Unstructured) -> Option<Command> {
         9 => Command::ConvertTableToText {
             separator: u.arbitrary().unwrap_or_default(),
         },
+        13 => Command::MoveParagraphs { up: some(u) },
         _ => Command::SetTableProperties {
             table_path,
             patch: TablePropertiesPatch {
@@ -2085,13 +2086,24 @@ fn gen_reference_command(u: &mut Unstructured) -> Option<Command> {
 /// the story-aware selection / edit paths see real note stories, not just
 /// the blind half's rarely-well-formed positions.
 fn gen_note_command(u: &mut Unstructured) -> Option<Command> {
-    use bridge::{LineNumberRestart, NoteNumbering};
+    use bridge::{LineNumberRestart, NoteNumbering, NotesToConvert};
     Some(match small(u, 5) {
         0 => Command::InsertFootnote { at: Some(pos(u)) },
         1 => Command::InsertEndnote { at: Some(pos(u)) },
         2 => Command::GoToNote,
+        /* Issue #1340 */
+        4 => Command::ConvertNotes {
+            notes: *u
+                .choose(&[
+                    NotesToConvert::This,
+                    NotesToConvert::Footnotes,
+                    NotesToConvert::Endnotes,
+                    NotesToConvert::All,
+                ])
+                .ok()?,
+        },
         /* Issue #1339 */
-        3 | 4 => {
+        3 => {
             let format = u.choose(&["decimal", "upperRoman", "custom", "none"]);
             let format = (*format.ok()?).to_owned();
             let pattern = *u
@@ -2957,6 +2969,9 @@ classify_variants! {
     GetTableFrames { .. } => true, // gen_table_command (#1175)
     MoveTableLine { .. } => true, // gen_table_command (#1175)
     SelectTableLines { .. } => true, // gen_table_command (#1175)
+    ApplyFormattingPatches { .. } => false, // #1345 - the blind draw reaches it
+    ConvertNotes { .. } => true, // gen_note_command (#1340)
+    MoveParagraphs { .. } => true, // gen_table_command (#1240)
 }
 
 thread_local! {
@@ -3759,7 +3774,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 207;
+        const EXPECTED_VARIANT_COUNT: usize = 210;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

@@ -70,8 +70,12 @@ paths:
   such a letter to the slot of the text. `SpanStyle::formatted_with` writes it into the typed copy AND the `<w:lang>`
   of the grab bag; the writer spells no language of its own. The list (`LanguageList.tsx`) shows what the engine says.
 - **What a selection does not agree on is one walk, `mixed_look.rs`.** `attrs_mixed` compares what each run SHOWS (the
-  toolbar), `slot_formats[*].mixed` each script's set over ALL runs, shown or not: a write to a slot reaches them all, so
-  the Font dialog leaves such a value empty and sends it only when the user says one (`fontSlots.ts`).
+  toolbar; scale, spacing and position too, #1344), `slot_formats[*].mixed` each script's set over ALL runs, shown or not: a
+  write to a slot reaches them all, so the Font dialog leaves such a value empty and sends it only when the user says one,
+  the first letter's own too (`fontSlots.ts`, `fontEffects.ts`).
+- **One OK is one step to undo (#1345).** Values for both script sets go in ONE `ApplyFormattingPatches`: a list of patches,
+  each laid over the ones before it, refused as a whole, one record in review mode. A font named there or in the ribbon is
+  the text's at once and its file comes behind (`registry.bringFont`, #1349); only Drop Cap waits for it, to measure.
 - **One palette, and the engine knows its colours (#938).** `GetThemeColors` gives the ten columns and six rows of the
   DOCUMENT's theme (`engine/src/theme_palette.rs`: the shades are Word's tint / shade steps, picked by the colour's
   lightness; Office's theme for a document without one). `@nge/ui` `ColorPalette` is the one component that shows them
