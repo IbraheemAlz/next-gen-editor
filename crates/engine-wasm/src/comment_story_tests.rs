@@ -70,17 +70,7 @@ fn one_can_go_to_each_of_them_and_back() {
     let mut e = opened();
     for (id, words) in STORY_COMMENTS {
         let story = e.undo.current().comment_place(id).expect("a place").0;
-        let before = selected(&e);
         let evt = apply(&mut e, go_to(id, true));
-        /* No caret stands in a text box of a header yet. */
-        if id == 7 {
-            assert!(
-                matches!(&evt, Event::Error { kind, .. } if *kind == Some(ErrorKind::UnsupportedHere)),
-                "{evt:?}"
-            );
-            assert_eq!(selected(&e), before);
-            continue;
-        }
         assert!(!matches!(evt, Event::Error { .. }), "{id}: {evt:?}");
         assert_eq!(selected(&e), (story.clone(), words.to_owned()), "{id}");
         ok(&mut e, go_to(id, false));

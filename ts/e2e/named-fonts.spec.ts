@@ -76,7 +76,7 @@ test('a watermark in Cairo is drawn in Cairo', async ({ page }) => {
     await page.getByRole('button', { name: 'Watermark', exact: true }).click();
     await page.getByRole('menuitem', { name: 'Custom Watermark…' }).click();
     const dialog = page.getByRole('dialog', { name: 'Watermark' });
-    await dialog.getByLabel('Text').fill('مسودة');
+    await dialog.getByRole('textbox', { name: 'Text' }).fill('مسودة');
     await dialog.getByLabel('Font').selectOption('Cairo');
     await dialog.getByRole('button', { name: 'OK' }).click();
     await settle(page);
