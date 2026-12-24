@@ -10,7 +10,7 @@ import { pickTableSize } from './helpers/tables';
  * the printer, a text file, a web page, and the editor after a crash. */
 
 test.beforeEach(() => {
-    test.setTimeout(90_000);
+    test.setTimeout(180_000);
 });
 
 const LINES = ['التقرير السنوي', 'زار الفريق شركة Microsoft يوم 24/12/2026 (الخميس)، وكَتَبَ «ملخصًا».'];

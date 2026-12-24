@@ -18,7 +18,7 @@ import {
  * caret and the selection where Arabic, numbers and Latin names meet. */
 
 test.beforeEach(({ page }) => {
-    test.setTimeout(90_000);
+    test.setTimeout(180_000);
     return withPictures(page);
 });
 

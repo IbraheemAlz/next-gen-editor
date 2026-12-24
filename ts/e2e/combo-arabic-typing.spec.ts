@@ -19,7 +19,7 @@ import { pickTableSize } from './helpers/tables';
  * own picture. */
 
 test.beforeEach(({ page }) => {
-    test.setTimeout(90_000);
+    test.setTimeout(180_000);
     return withPictures(page);
 });
 

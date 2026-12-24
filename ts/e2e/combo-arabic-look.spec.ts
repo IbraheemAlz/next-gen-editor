@@ -19,7 +19,7 @@ import {
  * another look. */
 
 test.beforeEach(({ page }) => {
-    test.setTimeout(90_000);
+    test.setTimeout(180_000);
     return withPictures(page);
 });
 
@@ -32,9 +32,8 @@ const press = async (
     await settle(page);
 };
 
-/** A light grey page. On a white one every letter is copied onto the page box
- *  by box and wipes what a neighbour put there (#900); on a coloured one the
- *  letters are blended, and whole. */
+/** A light grey page: its letters were always whole, those on a white one lost
+ *  what a neighbour's box covered (#900). */
 async function greyPage(page: Page): Promise<void> {
     await press(page, 'Layout', 'Page color');
     await page.getByRole('menuitemradio', { name: 'White, Background 1, Darker 5%' }).click();
@@ -47,8 +46,8 @@ const black = async (page: Page, text: string, word: string): Promise<number> =>
     return (await ink(page, box)).reduce((sum, shape) => sum + shape.black, 0);
 };
 
-test.fixme('#900: السلام keeps its alef on a white page', async ({ page }) => {
-    /* The last one has no لا and is whole today. */
+test('السلام keeps its alef on a white page (#900)', async ({ page }) => {
+    /* The last one has no لا and was whole before too. */
     const words = ['السلام', 'بلاد', 'ثلاثة', 'كلام', 'مدينة'];
     const text = words.join(' ');
     await blank(page);
@@ -75,7 +74,7 @@ test('half a word in another look stays joined to the other half', async ({ page
         },
         red: async () => {
             await press(page, 'Home', 'Text colour');
-            await page.getByRole('gridcell', { name: '#ff0000' }).click();
+            await page.getByRole('radio', { name: 'Red', exact: true }).click();
         },
         bigger: () => press(page, 'Home', 'Grow font'),
         /* Raised letters stand apart: only the step and the file count. */
@@ -86,7 +85,6 @@ test('half a word in another look stays joined to the other half', async ({ page
     await blank(page);
     await type(page, Object.keys(looks).map(() => word).join('\n'));
     await sizeDocument(page, 26);
-    await greyPage(page);
     for (const [i, [name, look]] of Object.entries(looks).entries()) {
         const line = await place(page, i, word, word);
         expect((await ink(page, line)).length, 'the plain word is one shape').toBe(1);

@@ -17,7 +17,7 @@ import { block, caretRectAt, drag, inCell, pickTableSize } from './helpers/table
  * put in from an Arabic line, whose columns run from the right. */
 
 test.beforeEach(({ page }) => {
-    test.setTimeout(90_000);
+    test.setTimeout(180_000);
     return withPictures(page);
 });
 

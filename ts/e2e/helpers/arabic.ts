@@ -8,7 +8,7 @@ import { DOCX_MIME } from './tables';
  * Arabic layout, one text in every place it can stand in, and the questions
  * every edit is asked: one undo step and back, the same after save and reopen. */
 
-export const INPUT = 'textarea[data-nge-hidden-input]';
+const INPUT = 'textarea[data-nge-hidden-input]';
 
 /* ---- the keyboard -------------------------------------------------------- */
 
@@ -99,12 +99,12 @@ export async function blank(page: Page): Promise<void> {
     await newDocument(page);
 }
 
-export async function open(page: Page, docx: Uint8Array, name = 'report.docx'): Promise<void> {
-    await openFile(page, { name, mimeType: DOCX_MIME, buffer: Buffer.from(docx) });
+export async function open(page: Page, docx: Uint8Array): Promise<void> {
+    await openFile(page, { name: 'report.docx', mimeType: DOCX_MIME, buffer: Buffer.from(docx) });
 }
 
 /** The package as it would be saved now. */
-export async function saved(page: Page): Promise<Uint8Array> {
+async function saved(page: Page): Promise<Uint8Array> {
     await settle(page);
     const bytes = await page.evaluate(async () => {
         const evt = await (window as any).__dispatch({ type: 'SAVE_DOCX' });
@@ -114,8 +114,8 @@ export async function saved(page: Page): Promise<Uint8Array> {
     return new Uint8Array(bytes);
 }
 
-export const xmlOf = async (page: Page, part = 'word/document.xml'): Promise<string> =>
-    readZipEntry(await saved(page), part);
+export const xmlOf = async (page: Page): Promise<string> =>
+    readZipEntry(await saved(page), 'word/document.xml');
 
 /** What the screen reader is told: every paragraph's direction and text. */
 export async function spoken(page: Page): Promise<string[]> {
@@ -172,7 +172,7 @@ export async function at(page: Page, text: string): Promise<string> {
     return a === z ? `${cut(0, a)}|${cut(a)}` : `${cut(0, a)}[${cut(a, z)}]${cut(z)}`;
 }
 
-export interface Box {
+interface Box {
     left: number;
     right: number;
     top: number;
@@ -322,25 +322,6 @@ export async function ink(page: Page, box: Box): Promise<Array<Box & { black: nu
     );
 }
 
-/** Puts the pages' pictures behind their blank canvases, so a screenshot is
- *  the editor as one sees it: pages, caret, selection, handles. */
-export async function develop(page: Page): Promise<void> {
-    const count = await page.locator('.editor-page').count();
-    for (let idx = 0; idx < count; idx++) {
-        const png = await picture(page, idx);
-        if (!png) continue;
-        await page.evaluate(
-            ([idx, base64]) => {
-                const canvas = document.querySelector<HTMLElement>(
-                    `.editor-page[data-page-index="${idx}"] canvas`,
-                )!;
-                canvas.style.background = `url(data:image/png;base64,${base64}) 0 0 / 100% 100%`;
-            },
-            [idx, png.toString('base64')] as const,
-        );
-    }
-}
-
 /* ---- the questions every edit is asked ------------------------------------ */
 
 const PARTS = [
@@ -376,27 +357,25 @@ export async function file(page: Page): Promise<Record<string, string>> {
 
 /** `act` is ONE undo step: Ctrl+Z gives back what was there, Ctrl+Y what `act`
  *  made of it. */
-export async function oneStep(page: Page, act: () => Promise<unknown>, steps = 1): Promise<void> {
+export async function oneStep(page: Page, act: () => Promise<unknown>): Promise<void> {
     const before = await file(page);
     await act();
     const after = await file(page);
     expect(after, 'the edit changes the document').not.toEqual(before);
-    await times(page, 'Control+z', steps);
+    await keys(page, 'Control+z');
     expect(await file(page), 'undone').toEqual(before);
-    await times(page, 'Control+y', steps);
+    await keys(page, 'Control+y');
     expect(await file(page), 'redone').toEqual(after);
 }
 
 /** File > Save, File > Open: the same words in the same directions, and the
  *  same picture of the first page. */
-export async function sameAfterReopening(page: Page): Promise<Buffer> {
+export async function sameAfterReopening(page: Page): Promise<void> {
     await keys(page, 'Control+Home');
     const [words, look] = [await spoken(page), await picture(page)];
-    const docx = await saveFile(page);
-    await open(page, docx);
+    await open(page, await saveFile(page));
     expect(await spoken(page), 'the words after save and reopen').toEqual(words);
     expect((await picture(page))!.equals(look!), 'the page looks the same after save and reopen').toBe(
         true,
     );
-    return docx;
 }

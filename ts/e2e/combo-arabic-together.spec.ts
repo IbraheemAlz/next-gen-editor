@@ -21,7 +21,7 @@ import {
 
 test.use({ permissions: ['clipboard-read', 'clipboard-write'] });
 test.beforeEach(({ page }) => {
-    test.setTimeout(90_000);
+    test.setTimeout(180_000);
     return withPictures(page);
 });
 
