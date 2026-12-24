@@ -28,6 +28,8 @@ pub(super) struct PageFacts {
     /// The page's body lines, and the space they answer a click in, lie
     /// between these depths, counted from the page's top edge.
     reach: (f32, f32),
+    /// Issue #602 — what of its header's and footer's drawings is in the body.
+    band_drawings: Vec<layout::BandDrawing>,
 }
 
 /// What the first text of a page has to do with the last one of the page in
@@ -73,6 +75,28 @@ impl PageFacts {
     }
 }
 
+/// `Painted.band_drawings` of the pages `facts` are of.
+pub(super) fn band_drawings(facts: &[PageFacts]) -> Vec<bridge::BandDrawing> {
+    let mut out = Vec::new();
+    for (page, f) in facts.iter().enumerate() {
+        out.extend(f.band_drawings.iter().map(|d| bridge::BandDrawing {
+            page: page as u32,
+            area: if d.header {
+                bridge::HeaderFooterArea::Header
+            } else {
+                bridge::HeaderFooterArea::Footer
+            },
+            rect: BridgeRect {
+                x: d.origin.x,
+                y: d.origin.y,
+                w: d.size.width,
+                h: d.size.height,
+            },
+        }));
+    }
+    out
+}
+
 /// The facts of `pages`, whose blocks are at `paths`.
 pub(super) fn facts_of(pages: &[PageBox], paths: &[Vec<EngineBlockPath>]) -> Vec<PageFacts> {
     let mut facts = Vec::with_capacity(pages.len());
@@ -115,6 +139,7 @@ pub(super) fn extend(
             blocks: tops().min().zip(tops().max()),
             opens,
             reach: (reach.top, reach.bottom),
+            band_drawings: page.band_drawings(),
         });
     }
 }

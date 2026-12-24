@@ -266,10 +266,10 @@ export function attachPointer(
            layer is hit-tested; "a point inside a header or footer drawing
            counts as that band", so a floating picture that reaches past
            the band still selects). Resolved BEFORE the zone gate, which
-           would swallow the lower half of such a picture as a body press.
-           Only the active part's pictures are candidates (`imageAtPoint`
-           filters by the active story); a press that misses them goes on
-           to the gate below. */
+           knows bands and no objects. Only the active part's pictures are
+           candidates (`imageAtPoint` filters by the active story), on the
+           page it is edited on; a press that misses them goes on to the
+           gate below. */
         {
             const story = editingStoryForPointer();
             if (story && !isNoteArea(story.area) && pressPicture(e)) return;
@@ -302,7 +302,7 @@ export function attachPointer(
              body at the point). */
         {
             const local = toLocal(e);
-            const zone = headerFooterZoneAt(pageIdx, local.y);
+            const zone = headerFooterZoneAt(pageIdx, local);
             const story = editingStoryForPointer();
             if (story && isNoteArea(story.area)) {
                 if (zone !== null) {
@@ -330,7 +330,7 @@ export function attachPointer(
         dragging = true;
         entersBand =
             editingStoryForPointer() === undefined &&
-            headerFooterZoneAt(pageIdx, toLocal(e).y) !== null;
+            headerFooterZoneAt(pageIdx, toLocal(e)) !== null;
         gesture += 1;
         /* Shift+Click extends the existing selection (anchor stays
            put, caret jumps to the hit position) instead of resetting
@@ -372,7 +372,7 @@ export function attachPointer(
         | { kind: 'exit-story' }
         | { kind: 'word' };
     const doubleClickRoute = (e: MouseEvent): DoubleClickRoute => {
-        const zone = headerFooterZoneAt(pageIdx, toLocal(e).y);
+        const zone = headerFooterZoneAt(pageIdx, toLocal(e));
         const story = editingStoryForPointer();
         const inOwnBand =
             story !== undefined && zone === story.area && pageIdx === story.page;

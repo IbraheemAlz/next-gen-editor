@@ -1155,6 +1155,8 @@ struct LastPaintDims {
     /// its margin.
     page_content_tops: Vec<f32>,
     page_content_bottoms: Vec<f32>,
+    /// Issue #602 — the drawings of bands that reach into the body.
+    band_drawings: Vec<bridge::BandDrawing>,
     /// Issue #87 — degradation notes of the last real paint, replayed
     /// on the synthetic `Painted`s so both producers agree.
     layout_degraded: Vec<LayoutDegraded>,
@@ -2108,6 +2110,7 @@ impl Engine {
             page_margin_bottoms: dims.page_margin_bottoms,
             page_content_tops: dims.page_content_tops,
             page_content_bottoms: dims.page_content_bottoms,
+            band_drawings: dims.band_drawings,
             layout_degraded: dims.layout_degraded,
             paint_ms: dims.paint_ms,
             mutation_seq: self.mutation_seq,
@@ -2301,6 +2304,8 @@ struct PaintDimsOut {
     /// Issue #71 — effective body extents (mirrors `Event::Painted`).
     page_content_tops: Vec<f32>,
     page_content_bottoms: Vec<f32>,
+    /// Issue #602 — the drawings of bands that reach into the body.
+    band_drawings: Vec<bridge::BandDrawing>,
     /// Issue #87 — degradation notes (mirrors `Event::Painted`).
     layout_degraded: Vec<LayoutDegraded>,
     /// Issue #194 — the document mutation counter (mirrors
@@ -15771,6 +15776,7 @@ impl Engine {
             page_margin_bottoms,
             page_content_tops,
             page_content_bottoms,
+            band_drawings: page_facts::band_drawings(&snap.facts),
             /* What the layout gave up; the painter adds its own below. */
             layout_degraded: info.degradations,
         };
@@ -15813,6 +15819,7 @@ impl Engine {
                 page_margin_bottoms: stats.page_margin_bottoms.clone(),
                 page_content_tops: stats.page_content_tops.clone(),
                 page_content_bottoms: stats.page_content_bottoms.clone(),
+                band_drawings: stats.band_drawings.clone(),
                 layout_degraded: stats.layout_degraded.clone(),
                 paint_ms: self.last_paint_ms,
             };
@@ -15908,6 +15915,7 @@ impl Engine {
             page_margin_bottoms: stats.page_margin_bottoms.clone(),
             page_content_tops: stats.page_content_tops.clone(),
             page_content_bottoms: stats.page_content_bottoms.clone(),
+            band_drawings: stats.band_drawings.clone(),
             layout_degraded: stats.layout_degraded.clone(),
             paint_ms: self.last_paint_ms,
         };
@@ -16189,6 +16197,7 @@ impl Engine {
             page_margin_bottoms: dims.page_margin_bottoms,
             page_content_tops: dims.page_content_tops,
             page_content_bottoms: dims.page_content_bottoms,
+            band_drawings: dims.band_drawings,
             layout_degraded: dims.layout_degraded,
             mutation_seq: self.mutation_seq,
         }
@@ -16275,6 +16284,7 @@ impl Engine {
             page_margin_bottoms: stats.page_margin_bottoms,
             page_content_tops: stats.page_content_tops,
             page_content_bottoms: stats.page_content_bottoms,
+            band_drawings: stats.band_drawings,
             layout_degraded: stats.layout_degraded,
             mutation_seq: self.mutation_seq,
         }
@@ -25943,6 +25953,8 @@ struct RenderStats {
     /// page-local); the zone gate's truth under band intrusion.
     page_content_tops: Vec<f32>,
     page_content_bottoms: Vec<f32>,
+    /// Issue #602 — the drawings of bands that reach into the body.
+    band_drawings: Vec<bridge::BandDrawing>,
     /// Issue #87 — degradation notes for this paint.
     layout_degraded: Vec<LayoutDegraded>,
 }

@@ -10,6 +10,7 @@ import type { EngineClient } from '../engine/engine-client';
 import type {
     Alignment,
     AttrsMixed,
+    BandDrawing,
     BlockPath,
     BridgeStoryRef,
     Command,
@@ -20,6 +21,7 @@ import type {
     TextBoxHop,
     LogicalPos,
     LogicalRange,
+    Point,
     Rect,
     SelectionKind,
     TextAttrs,
@@ -170,6 +172,9 @@ let latestPageHeights: number[] | null = null;
  * edge, and the whole painted band must stay double-clickable — these
  * supersede the raw margins for the zone gate when present. */
 let latestContentExtents: PageEdges | null = null;
+/* Issue #602 — where a drawing of a header or footer reaches into the body and
+ * is what one sees there (page-local device px). */
+let latestBandDrawings: BandDrawing[] = [];
 
 const [editingStorySig, setEditingStorySig] = createSignal<
     BridgeStoryRef | undefined
@@ -192,15 +197,13 @@ export function fieldCodeViewForKeys(): boolean {
 }
 
 /**
- * Which margin band a PAGE-LOCAL device-px Y lands in on page `idx`,
- * or `null` for the content area / before the first paginated paint
- * (no gate — pre-paint clicks keep the legacy caret behaviour, the
- * same fallback-then-exact duality the selection overlays use).
+ * Which margin band a PAGE-LOCAL device-px point belongs to on page `idx`:
+ * the one it lies in, or the one whose drawing it is on (issue #602). `null`
+ * for the content area / before the first paginated paint (no gate — pre-paint
+ * clicks keep the legacy caret behaviour, the same fallback-then-exact duality
+ * the selection overlays use).
  */
-export function headerFooterZoneAt(
-    pageIdx: number,
-    localDeviceY: number,
-): 'Header' | 'Footer' | null {
+export function headerFooterZoneAt(pageIdx: number, at: Point): 'Header' | 'Footer' | null {
     /* Issue #71 — prefer the effective content extents (band-intrusion
      * aware); fall back to raw margins for pre-extents paints. */
     const top =
@@ -214,9 +217,17 @@ export function headerFooterZoneAt(
     const footerStartY =
         contentBottomY ?? (bottom !== undefined ? height - bottom : undefined);
     if (footerStartY === undefined) return null;
-    if (localDeviceY >= 0 && localDeviceY < top) return 'Header';
-    if (localDeviceY > footerStartY && localDeviceY <= height) return 'Footer';
-    return null;
+    if (at.y >= 0 && at.y < top) return 'Header';
+    if (at.y > footerStartY && at.y <= height) return 'Footer';
+    const drawing = latestBandDrawings.find(
+        ({ page, rect: r }) =>
+            page === pageIdx &&
+            at.x >= r.x &&
+            at.x < r.x + r.w &&
+            at.y >= r.y &&
+            at.y < r.y + r.h,
+    );
+    return drawing ? (drawing.area === 'Header' ? 'Header' : 'Footer') : null;
 }
 
 /* Issue #36 — same module-level-mirror pattern for the selection view:
@@ -847,6 +858,7 @@ export function createEngineStore(client: EngineClient) {
                     bottoms: ev.page_content_bottoms,
                 };
                 setContentGeometry(latestContentExtents);
+                latestBandDrawings = ev.band_drawings ?? [];
             }
             /* Issue #44 — refresh inline-image geometry after a paint so
                the resize-handle overlay tracks images through edits,

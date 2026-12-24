@@ -4,6 +4,9 @@
 //! `LineBox` → `VisualRun` → `PositionedGlyph` — with parent-relative origins.
 //! `layout_paragraph` owns all geometry; the renderer is a pure tree walk.
 
+pub mod band_drawings;
+#[cfg(test)]
+mod band_drawings_tests;
 mod bar_tabs;
 pub mod border_paint;
 pub mod boxes;
@@ -68,6 +71,7 @@ pub mod wrap;
 #[cfg(test)]
 mod wrap_fixtures;
 
+pub use band_drawings::BandDrawing;
 pub use border_paint::{
     BorderEdge, BorderPiece, BorderSide, BorderUnits, border_pieces, border_thickness,
 };

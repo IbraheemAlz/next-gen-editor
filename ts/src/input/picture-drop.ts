@@ -12,7 +12,7 @@ import { deviceRatio, editingStoryForPointer, headerFooterZoneAt } from '../stat
 export interface PagePoint {
     page: number;
     at: { x: number; y: number };
-    /** The margin band it is in (`headerFooterZoneAt`). */
+    /** The margin band it belongs to (`headerFooterZoneAt`). */
     band: 'Header' | 'Footer' | null;
 }
 
@@ -54,7 +54,7 @@ function pageUnder(x: number, y: number): PagePoint | undefined {
         x: (between(rect.left, x, rect.right) - rect.left) * dpr,
         y: (between(rect.top, y, rect.bottom) - rect.top) * dpr,
     };
-    return { page, at, band: headerFooterZoneAt(page, at.y) };
+    return { page, at, band: headerFooterZoneAt(page, at) };
 }
 
 /** Put `files` in where `drop` let go of them; dropped outside the document's

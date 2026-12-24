@@ -280,6 +280,14 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   starts and ends is `PageBox::body_top()` / `body_bottom()` (the edges are
   stamped on `PageDecor::exact_margins`): the header / footer click zones
   read it too. Never add a band's height to `margins` on a call site.
+- **A drawing of a band that reaches into the body is clicked like its band
+  (#602, not measured): `layout::band_drawings`.** A place below the header
+  belongs to it only where its drawing is what stands there: in front of the
+  text (a watermark never), filled (an outline is looked through), not around
+  the whole text area, and only above and below whatever of the body crosses it.
+  Read with the page's facts, sent as `Painted.band_drawings`, asked by
+  `headerFooterZoneAt(page, point)` behind the margins: the ONE zone question of
+  clicks, drags and dropped files.
 - **A section's columns have ONE resolution (issue #460).**
   `engine::ColumnLayout::resolve(spec, text_width, scale, rtl)` turns the
   `<w:cols>` model (`ColumnSpec`: `count` / `gutter_pt`, and with
