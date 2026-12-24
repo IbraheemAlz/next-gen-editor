@@ -3,7 +3,7 @@
 use crate::script::{Script, script_of};
 use crate::substitution::{ScriptClass, Substitution, family_key, substitution_for};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use swash::FontRef;
 use swash::scale::{Render, ScaleContext, Source};
 use swash::zeno::Format;
@@ -580,9 +580,6 @@ pub struct FontStack {
     /// has none), itself included, sorted. A bold or italic run takes the
     /// closest weight / slant among these, never a face of another family.
     families: HashMap<FontId, Vec<FontId>>,
-    /// Issue #790 — [`Self::draws`], remembered: text in a script no
-    /// loaded face has (CJK) asks again on every shaping of every line.
-    drawn: Mutex<HashMap<char, bool>>,
 }
 
 impl FontStack {
@@ -663,7 +660,6 @@ impl FontStack {
             by_family,
             priority: HashMap::new(),
             families,
-            drawn: Mutex::new(HashMap::new()),
         }
     }
 
@@ -1001,85 +997,6 @@ impl FontStack {
             .find(|(_, face)| face.covers(ch))
             .map(|(key, face)| (key, face.as_ref()))
     }
-
-    /// Issue #790 — whether some loaded face has a glyph for `ch`.
-    pub fn draws(&self, ch: char) -> bool {
-        /* A poisoned lock only means a panic elsewhere: the map is whole. */
-        *self
-            .drawn
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .entry(ch)
-            .or_insert_with(|| self.faces.values().any(|face| face.covers(ch)))
-    }
-
-    /// Issue #790 — the face ONE user-perceived character is drawn with
-    /// when `own`, the face its run resolved to, has no glyph for it (an
-    /// arrow in Arabic text, a Persian letter in a face made for Arabic,
-    /// Hebrew in a run named "Arial"). `cluster` is the character with its
-    /// marks: they stay together, so a face covering all of it is looked
-    /// for first; when none does and `own` lacks the base, one covering the
-    /// base. `None`: no other face does better than `own`.
-    ///
-    /// The faces are walked in the ONE order ([`Self::walk_order`]) of the
-    /// character's own script, and the family found gives its closest
-    /// weight / slant (issue #707) among the faces that have the character.
-    pub fn resolve_fallback(
-        &self,
-        cluster: &str,
-        own: &LoadedFont,
-        bold: bool,
-        italic: bool,
-    ) -> Option<Resolved<'_>> {
-        let base = cluster.chars().find(|&c| needs_glyph(c))?;
-        let script = script_of(base);
-        let pick = |covers: &dyn Fn(&LoadedFont) -> bool| {
-            let anchor = self
-                .walk_order(script)
-                .find(|id| self.faces.get(*id).is_some_and(|face| covers(face)))?;
-            closest_style(
-                self.family_members(anchor, script)
-                    .into_iter()
-                    .filter(|(_, face)| covers(face)),
-                bold,
-                italic,
-            )
-        };
-        let whole = |face: &LoadedFont| {
-            cluster
-                .chars()
-                .filter(|&c| needs_glyph(c))
-                .all(|c| face.covers(c))
-        };
-        let (id, face) = pick(&whole).or_else(|| {
-            (!own.covers(base))
-                .then(|| pick(&|face| face.covers(base)))
-                .flatten()
-        })?;
-        Some(Resolved {
-            id,
-            face,
-            synthesis: Synthesis {
-                faux_bold: bold && !face.is_bold(),
-                faux_italic: italic && !face.is_italic(),
-            },
-            matched: None,
-            metrics_id: None,
-        })
-    }
-}
-
-/// Issue #790 — whether `c` is drawn with a glyph of its own. White space,
-/// controls and the default-ignorable characters (joiners, direction marks,
-/// variation selectors, the soft hyphen) are shaped away whatever the face's
-/// cmap says, and U+FFFC stands for an inline object that paints itself.
-pub fn needs_glyph(c: char) -> bool {
-    use icu_properties::CodePointSetData;
-    use icu_properties::props::DefaultIgnorableCodePoint;
-    !(c == '\u{FFFC}'
-        || c.is_whitespace()
-        || c.is_control()
-        || CodePointSetData::new::<DefaultIgnorableCodePoint>().contains(c))
 }
 
 /// The character a face must map to count as covering `script` — the
