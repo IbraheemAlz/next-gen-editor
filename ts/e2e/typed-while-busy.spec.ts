@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, documentText, ENGINE_START, settle } from './helpers/editor';
-import { engineWorker } from './helpers/event-log';
+import { crash, engineWorker } from './helpers/event-log';
 import { aMinuteLater, closeTab } from './helpers/tabs';
 
 /* Issue #1370 - what somebody typed while the editor was still busy is there after
@@ -117,4 +117,39 @@ test('what cannot be brought back is said, before and after', async ({ page }) =
     const said = page.locator('[data-kind="change-lost"]');
     await expect(said).toContainText('Your last 2 changes were lost');
     await expect(said).toContainText('The page was closed or reloaded before the editor');
+});
+
+/* Issue #1387 - Chrome lets a worker finish the command it is in, for two seconds,
+ * though its page is gone. What it writes then is no change of the next document. (On
+ * a slow machine that one begins too late to get it.) */
+test('a letter the engine was still busy with is not typed into the next document', async ({
+    page,
+}) => {
+    await boot(page);
+    await page.locator('.editor-page').first().click({ position: { x: 300, y: 400 } });
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.type('a letter of old');
+    await settle(page);
+    const worker = await engineWorker(page);
+    await worker.evaluate(() => {
+        const context = OffscreenCanvasRenderingContext2D.prototype;
+        const { fillRect } = context;
+        context.fillRect = function (...box) {
+            context.fillRect = fillRect;
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1800);
+            fillRect.apply(this, box);
+        };
+    });
+    await page.keyboard.type('!');
+    await page.reload();
+    await started(page);
+    /* It has written its row by then, or never will. */
+    await page.waitForTimeout(2500);
+
+    await page.locator('.editor-page').first().click({ position: { x: 300, y: 400 } });
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.type('new');
+    await settle(page);
+    await crash(page);
+    expect(await documentText(page)).toBe('new');
 });
