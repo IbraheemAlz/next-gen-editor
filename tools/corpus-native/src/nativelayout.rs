@@ -254,7 +254,7 @@ fn build_paragraph_box(
         indent_end_px,
         first_line_indent_px,
         hanging_indent_px,
-        marker_text: p.resolved_marker.clone(),
+        marker_text: p.resolved_marker.clone().map(Into::into),
         px_size_for_marker: base_px,
         tab_stops_px: &[],
         default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,

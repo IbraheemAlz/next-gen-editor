@@ -111,6 +111,8 @@ fn long_footnote_doc(before: usize, after: usize) -> (DocumentTree, u32) {
         1,
         note_story(engine::NoteKind::Endnote, 1, "The appendix endnote."),
     );
+    /* The pinned geometry is the one of a `1`. */
+    d.endnote_props.num_format = Some(engine::PageNumFormat::Decimal);
     (d, ref_idx)
 }
 

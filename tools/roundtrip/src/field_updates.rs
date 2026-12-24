@@ -1,7 +1,8 @@
 //! Steps 80 / 81 — a saved file after its fields were updated.
 //!
-//! 80. Issue #782: DATE / TIME results are written in the language of the
-//!     result's run (`w:lang`), and nothing but the results changes.
+//! 80. Issues #782 / #827 / #828: DATE / TIME results are written in the
+//!     language of the result's run (`w:lang`) and in the calendar the field
+//!     names, and nothing but the results changes.
 //! 81. Issue #126: PAGE / NUMPAGES in the cells of a header table and of a
 //!     table nested in a body table update, and `InsertField`'s insertion
 //!     into a cell is written as a field.
@@ -94,6 +95,7 @@ fn part(docx: &[u8], name: &str) -> Result<String> {
 pub(crate) fn run_field_language_roundtrip() -> Result<()> {
     const RTL: &str = "<w:rPr><w:rtl/></w:rPr>";
     const SYRIA: &str = "<w:rPr><w:rtl/><w:lang w:bidi=\"ar-SY\"/></w:rPr>";
+    const FRENCH: &str = "<w:rPr><w:lang w:val=\"fr-FR\"/></w:rPr>";
     let rows: &[(&str, &str, &str, &str)] = &[
         (
             RTL,
@@ -114,13 +116,31 @@ pub(crate) fn run_field_language_roundtrip() -> Result<()> {
             "Thursday 1 January 2020",
             "Wednesday 23 December 2026",
         ),
-        /* Issue #827 — another calendar is never overwritten with the
-        Gregorian date. */
+        /* Issues #827 / #828 — the Hijri calendars, another language. */
         (
             RTL,
             "DATE \\@ \"d MMMM yyyy\" \\h",
             "5 جمادى الأولى 1441",
-            "5 جمادى الأولى 1441",
+            "14 رجب 1448",
+        ),
+        (
+            RTL,
+            "DATE \\u \\@ \"dd/MM/yyyy\"",
+            "05/05/1441",
+            "14/07/1448",
+        ),
+        (
+            FRENCH,
+            "DATE \\@ \"dddd d MMMM yyyy\"",
+            "mercredi 1 janvier 2020",
+            "mercredi 23 décembre 2026",
+        ),
+        /* What cannot be written keeps what was stored. */
+        (
+            "",
+            "DATE \\@ \"d MMMM g e\"",
+            "1 January R 2",
+            "1 January R 2",
         ),
     ];
     let body: String = rows

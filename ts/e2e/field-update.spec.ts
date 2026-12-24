@@ -128,7 +128,7 @@ test('a DATE picture in an Arabic paragraph writes Arabic names (#782)', async (
     await openText(page, label);
     await caretAt(page, top(0, new TextEncoder().encode(label).length));
 
-    await insertField(page, 'Date');
+    await insertField(page, 'Date, Gregorian');
     await editCode(page, 'DATE \\@ "dddd d MMMM yyyy h:mm am/pm"');
     await pressF9(page);
     const want = `${label}الأربعاء 23 ديسمبر 2026 9:05 م`;

@@ -645,7 +645,11 @@ fn the_pane_names_the_story_of_each_change() {
         type_text(&mut e, "in a story");
         let story = e.bridge_story_ref().expect("a story");
         assert_eq!(story.area, area);
-        let marker = matches!(area, Area::Footnote | Area::Endnote).then(|| "1".to_string());
+        let marker = match area {
+            Area::Footnote => Some("1".to_string()),
+            Area::Endnote => Some("i".to_string()),
+            _ => None,
+        };
         want.push(Some(review_story::RevisionStoryOut {
             area,
             rid: story.rid,

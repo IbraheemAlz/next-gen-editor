@@ -826,10 +826,9 @@ pub struct ParagraphBox {
     pub size: Size,
     pub lines: Vec<LineBox>,
     pub direction: ShapingDirection,
-    /// Phase 4 list marker (`"1."`, `"a)"`, `"•"`). `origin` is relative to
-    /// this `ParagraphBox`. Positioned in the leading-edge gutter — left
-    /// of the first line for LTR, right for RTL. `None` for non-list
-    /// paragraphs.
+    /// The number or bullet of a list item, standing on the first line
+    /// ([`crate::marker`]). `None` for every other paragraph, and for an item
+    /// whose number shows nothing.
     pub marker: Option<MarkerBox>,
     /// Phase 6 — flat index into the per-document source-paragraph text
     /// table the PDF `/ToUnicode` builder consumes. Engine-wasm fills it at
@@ -1001,26 +1000,59 @@ impl ParagraphBox {
     pub fn is_collapsed(&self) -> bool {
         self.lines.is_empty() && self.size.height == 0.0
     }
+
+    /// Every line of letters the paragraph paints: its number's, then its
+    /// text's.
+    pub fn painted_lines(&self) -> impl Iterator<Item = &LineBox> {
+        let number = self.marker.iter().map(|m| &m.line);
+        number.chain(&self.lines)
+    }
+
+    /// Issue #885 — the lines that hold the text: all of them but the one a
+    /// list number has to itself where its text has no room behind it. No
+    /// caret stands on that one.
+    pub fn text_lines(&self) -> &[LineBox] {
+        match self.lines.as_slice() {
+            [number, text @ ..]
+                if number.runs.is_empty()
+                    && text
+                        .first()
+                        .is_some_and(|l| l.source_start == number.source_start) =>
+            {
+                text
+            }
+            lines => lines,
+        }
+    }
+
+    /// Issue #885 — from the leading edge of the number to where the text of
+    /// the first line starts: the number and what follows it. 0 without a
+    /// number.
+    pub fn number_advance(&self) -> f32 {
+        let (Some(number), Some(first)) = (&self.marker, self.lines.first()) else {
+            return 0.0;
+        };
+        let number = &number.line;
+        match self.direction {
+            ShapingDirection::Ltr => first.origin.x - number.origin.x,
+            ShapingDirection::Rtl => {
+                (number.origin.x + number.width) - (first.origin.x + first.width)
+            }
+        }
+    }
 }
 
-/// A shaped list marker living in the paragraph's leading-edge gutter.
-/// Holds its own `VisualRun` so the renderer can paint it without
-/// special-casing — it's drawn after the line runs in the same scene
-/// pass — but it does not participate in line layout, BiDi reordering,
-/// or justification.
+/// Text a page shows beside its paragraphs' own: the number of a list item
+/// ([`ParagraphBox::marker`]) or of a line ([`PageDecor::line_numbers`]). A
+/// line like any other for whoever paints it, but no byte of the paragraph is
+/// in it: the caret, the selection and hit-testing pass it by.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MarkerBox {
-    /// Relative to the parent [`ParagraphBox`] origin. `origin.y` lands at
-    /// the first line's `origin.y`; `origin.x` is the marker's leading edge.
-    pub origin: Point,
-    pub baseline: f32,
-    pub run: VisualRun,
-    /// Total advance of `run.glyphs` — pre-computed so the renderer doesn't
-    /// have to re-sum.
-    pub width: f32,
-    /// The marker text `run` was shaped from (`"1."`, `"•"`): the run's
-    /// glyph clusters index it (`run.source_range` is empty — a marker has
-    /// no source-paragraph bytes). The PDF exporter's `/ToUnicode` source.
+    /// Placed like a line of the paragraph (a line number: of the page), on
+    /// the baseline of the line it belongs to and as high as that one. The
+    /// `source_range`s of its runs count bytes of [`Self::text`].
+    pub line: LineBox,
+    /// What it reads (`"1."`, `"•"`).
     pub text: String,
 }
 
@@ -1459,8 +1491,7 @@ pub struct PageDecor {
     /// everything on it. `None`: white paper.
     pub background: Option<[u8; 3]>,
     pub borders: Option<PageBorderBox>,
-    /// One shaped number per numbered line, page-relative (`origin` is
-    /// the number's left edge at the line's top; `baseline` below it).
+    /// One shaped number per numbered line, page-relative.
     pub line_numbers: Vec<MarkerBox>,
     /// Issue #460 — the page's column regions, stamped by the paginator at
     /// flush: which blocks flow in which column layout (a continuous section

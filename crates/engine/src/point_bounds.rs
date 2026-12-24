@@ -239,13 +239,17 @@ fn scan_props(p: &ParaProperties) -> Option<String> {
             ));
         }
     }
-    if p.tab_stops.len() > MAX_TAB_STOPS {
+    scan_tab_stops(&p.tab_stops)
+}
+
+fn scan_tab_stops(stops: &[crate::TabStop]) -> Option<String> {
+    if stops.len() > MAX_TAB_STOPS {
         return Some(format!(
             "{} tab stops, more than Word's {MAX_TAB_STOPS}",
-            p.tab_stops.len()
+            stops.len()
         ));
     }
-    for stop in &p.tab_stops {
+    for stop in stops {
         if !tab_position_in_bound(stop.position_pt) {
             return Some(format!(
                 "tab stop at {} pt is outside +-{MAX_POINT_FIELD_PT}",
@@ -557,12 +561,11 @@ pub fn first_point_field_beyond_bound(doc: &DocumentTree) -> Option<String> {
         }
     }
     /* Issue #679 — a list level's indent is what the marker resolver
-    stamps on its paragraphs. */
-    if let Some(why) = doc
-        .numbering
-        .levels()
-        .find_map(|l| scan_indent("list level indent", &l.indent))
-    {
+    stamps on its paragraphs; issue #885 — its tab stops are theirs too. */
+    if let Some(why) = doc.numbering.levels().find_map(|l| {
+        scan_indent("list level indent", &l.indent)
+            .or_else(|| scan_tab_stops(&l.tab_stops).map(|why| format!("list level: {why}")))
+    }) {
         return Some(why);
     }
     let mut notes: Vec<_> = doc

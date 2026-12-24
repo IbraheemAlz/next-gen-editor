@@ -21,6 +21,7 @@ use crate::html_css::Sheet;
 use crate::html_field::{FieldPart, OpenField, declared_code, field_parts};
 use crate::html_grid::{Fill, TableBuild};
 use crate::html_hidden::{Hiding, hides};
+use crate::html_list_read::{ListElement, innermost_item, innermost_list, is_list_element};
 use crate::html_para::{Para, ParaLook, declared_direction, declares_mso_list_ignore};
 use crate::html_run::RunLook;
 use crate::html_tags::{Markup, Tag, attr, decode_entities, markup_at, raw_attr, skip_past_close};
@@ -258,6 +259,8 @@ struct Open<'h> {
     body: &'h str,
     look: Rc<Look>,
     para: Rc<ParaLook>,
+    /// Issue #888 — what it is of a list.
+    list: Option<ListElement>,
     /// An object, or tabs, stands for what is in it.
     replaced: bool,
     /// Issue #1002 — it is the result of this field.
@@ -740,6 +743,7 @@ impl<'h> Reader<'h, '_, '_> {
             body,
             look,
             para,
+            list: None,
             replaced: false,
             field: None,
         });
@@ -882,8 +886,12 @@ impl<'h> Reader<'h, '_, '_> {
             self.cur.line.starts_copy = cur.line.starts_copy;
             return;
         }
-        let (block, para) = (self.block_look(), self.para());
-        if let Some(p) = cur.finish(&block, &para, self.target, &mut self.space) {
+        let (block, para, base) = (self.block_look(), self.para(), self.base());
+        let item = self.scope().has("li").then(|| {
+            let open = self.open[base..].iter_mut();
+            innermost_item(open.filter_map(|o| o.list.as_mut()))
+        });
+        if let Some(p) = cur.finish(&block, &para, item.flatten(), self.target, &mut self.space) {
             let number = self.number;
             self.number += 1;
             let scope = self.scope();
@@ -934,11 +942,16 @@ impl<'h> Reader<'h, '_, '_> {
         if tag.closed {
             return;
         }
-        let is_list = matches!(tag.name.as_ref(), "ul" | "ol");
-        let body = tag.body;
-        self.push(tag.name, body);
-        if is_list && let Some((_, Some(num_id))) = self.para().list {
-            self.target.note_list_id(num_id, body);
+        let (at, base) = (self.open.len(), self.base());
+        self.push(tag.name, tag.body);
+        let (around, own) = self.open.split_at_mut(at);
+        if let [own] = own
+            && is_list_element(&own.name)
+        {
+            let around = around[base..].iter_mut().rev();
+            let outer = innermost_list(around.filter_map(|o| o.list.as_mut()));
+            let css = self.sheet.declared(&own.name, own.body);
+            own.list = Some(self.target.list_element(&own.name, own.body, &css, outer));
         }
     }
 
@@ -1071,7 +1084,7 @@ impl<'h> Reader<'h, '_, '_> {
             let mut blank = Para::default();
             blank.line.blank();
             blank.mark = Some(Rc::clone(&cell.look));
-            let p = blank.finish(&cell.look, &cell.para, self.target, &mut false);
+            let p = blank.finish(&cell.look, &cell.para, None, self.target, &mut false);
             cell.blocks.extend(p.map(Block::Paragraph));
         }
         self.table().end_cell(cell.blocks);

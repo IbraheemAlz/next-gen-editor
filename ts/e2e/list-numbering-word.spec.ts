@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { boot, ribbonTool, settle } from './helpers/editor';
 import { readZipEntry } from './helpers/docx';
-import { packageMarkers, type ListLine } from './helpers/lists';
+import { packageMarkers, shownMarkers as shown, type ListLine } from './helpers/lists';
 import { openFile, saveFile } from './helpers/files';
 
 /* Issues #803 / #765 / #746 — the numbers the editor shows are the numbers
@@ -53,19 +53,6 @@ async function toolbar(page: Page, name: string): Promise<void> {
     await (await ribbonTool(page, 'Home', name)).click();
     await settle(page);
     await page.locator(INPUT).focus();
-}
-
-/** What the editor shows: every paragraph's text and list marker. */
-async function shown(page: Page): Promise<ListLine[]> {
-    return page.evaluate(() =>
-        [...document.querySelectorAll('.a11y-mirror p')].map((p) => ({
-            text: p.textContent ?? '',
-            marker:
-                p.parentElement?.getAttribute('role') === 'listitem'
-                    ? (p.parentElement.querySelector(':scope > .a11y-marker')?.textContent ?? '?').trim()
-                    : null,
-        })),
-    );
 }
 
 const markers = (lines: ListLine[]): Array<string | null> => lines.map((l) => l.marker);

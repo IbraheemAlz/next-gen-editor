@@ -11,14 +11,15 @@
 //! opportunities. Acceptable for the PoC; Phase 3 will cache widths.
 
 use crate::boxes::{
-    LineBox, LineSegment, MarkerBox, ParagraphBox, Point, PositionedGlyph, ReadsAs, Size, SpanFace,
-    StyleSpan, TextAttrs, VisualRun,
+    LineBox, LineSegment, ParagraphBox, Point, PositionedGlyph, ReadsAs, Size, SpanFace, StyleSpan,
+    TextAttrs, VisualRun,
 };
 use crate::break_rules::{BreakRules, is_justify_space};
 use crate::check_box;
 use crate::glyph_fallback::{GapContext, ShapedText, fill_gaps, needs_filling};
 use crate::line_fill::{ComposedLine, LineFiller, LineFit, blank_lead};
-use crate::tabs::{LineFrame, PlacedTab};
+use crate::marker::{ListMarker, MarkerLead, ShapedMarker};
+use crate::tabs::{LineFrame, PlacedTab, TabRules};
 use crate::watchdog::DegradeReason;
 use std::borrow::Cow;
 use std::mem::take;
@@ -364,14 +365,11 @@ pub struct ParagraphConfig<'a> {
     /// `<w:ind w:hanging>` — distance the first line shifts back from
     /// `indent_start_px` (so subsequent lines hang in).
     pub hanging_indent_px: f32,
-    /// Phase 4 list marker text (`"1."`, `"a)"`, `"•"`). `None` for non-list
-    /// paragraphs. Shaped against the first available font in
-    /// [`Self::fonts`] at [`Self::px_size_for_marker`] and laid out in
-    /// the leading-edge gutter (before the first line for LTR; after for
-    /// RTL).
-    pub marker_text: Option<String>,
-    /// Pixel size for shaping the marker. Matches the body font size by
-    /// default at the engine-wasm boundary.
+    /// The number (or bullet) of a list item, which stands on the first line
+    /// in front of its text ([`crate::marker`]). `None` for every other
+    /// paragraph.
+    pub marker_text: Option<ListMarker>,
+    /// The size of a [`Self::marker_text`] that says nothing about its look.
     pub px_size_for_marker: f32,
     /// Audit gap A.M3 — `<w:pPr><w:tabs>` custom stops, layout px from the
     /// leading MARGIN (before any indent, Word's ruler), paired with the
@@ -469,22 +467,26 @@ fn layout_paragraph_in(
     in the shrunken content space — alignment_origin_x positions inside it
     — and the leading-edge shift drops onto the line origin. */
     let content_width = (cfg.max_width - cfg.indent_start_px - cfg.indent_end_px).max(0.0);
-    /* Issue #819 — a list item with no room in front of its text starts
-    its first line behind the marker; the line's width below follows. */
-    let (cfg, shaped_marker) = with_marker_room(cfg);
     /* Issue #460 — where the fragment sits in its paragraph (a whole
     paragraph is both). */
     let starts_paragraph = fragment.as_ref().is_none_or(|r| r.start == 0);
     let ends_paragraph = fragment.as_ref().is_none_or(|r| r.end >= cfg.text.len());
     let first_line_index = usize::from(!starts_paragraph);
     let fragment_start = fragment.as_ref().map_or(0, |r| r.start as u32);
+    /* The number of a list item stands on the paragraph's first line. */
+    let number = if starts_paragraph {
+        ShapedMarker::of(&cfg)
+    } else {
+        None
+    };
+    let number_lead = number.as_ref().map(ShapedMarker::lead);
     /* Issue #760 — every line is broken, justified and aligned in ITS
     width: the first line's is narrowed (widened) by the first-line
     (hanging) indent. */
     let widths = LineWidths::of(&cfg, content_width);
     let mut composed = match &fragment {
-        None => compose_lines(&cfg, widths),
-        Some(range) => compose_fragment(&cfg, widths, range.clone()),
+        None => compose_lines(&cfg, widths, number_lead),
+        Some(range) => compose_fragment(&cfg, widths, range.clone(), number_lead),
     };
 
     /* Justify every line except the last and any hard-broken (overflow)
@@ -526,6 +528,8 @@ fn layout_paragraph_in(
     stays a pure accumulator. */
     let mut lines: Vec<LineBox> = Vec::with_capacity(composed.len());
     let mut y = 0.0_f32;
+    /* How far the first line's text stands behind the line's start. */
+    let mut first_lead = 0.0_f32;
     let last_line = composed.len().saturating_sub(1);
     for (i, composed) in composed.into_iter().enumerate() {
         let ComposedLine {
@@ -536,8 +540,12 @@ fn layout_paragraph_in(
             last_tab: _,
             lead,
         } = composed;
+        if i == 0 {
+            first_lead = lead;
+        }
         let (ascent, descent) = line_extents(
             &line,
+            number.as_ref().filter(|_| i == 0).map(|n| &n.line),
             cfg.fonts,
             cfg.line_height,
             cfg.line_height_exact,
@@ -623,15 +631,30 @@ fn layout_paragraph_in(
         };
         /* Issue #329 — under the font-derived pitch the empty line takes
         the paragraph mark's face (`FontLinePitch::empty`). */
+        let number_line = number.as_ref().map(|n| &n.line);
         if let Some(pitch) = cfg.font_line.as_ref()
             && !cfg.line_height_exact
         {
-            let (a, d) = font_line_extents(&line, cfg.fonts, pitch, true);
+            let (a, d) = font_line_extents(&line, number_line, cfg.fonts, pitch, true);
             line.baseline = a;
             line.height = a + d;
+        } else if let Some(number) = number_line {
+            let (a, d) = line_extents(
+                number,
+                None,
+                cfg.fonts,
+                cfg.line_height,
+                cfg.line_height_exact,
+                None,
+                true,
+            );
+            let descent = (line.height - line.baseline).max(d);
+            line.baseline = line.baseline.max(a);
+            line.height = line.baseline + descent;
         }
         let frame = widths.frame(first_line_index);
-        let lead = blank_lead(&cfg, frame);
+        let lead = blank_lead(&TabRules::of(&cfg, number_lead), frame);
+        first_lead = lead;
         line.origin.x = leading_off
             + first_line_origin_shift
             + text_origin_x(&line, lead, 0.0, frame.width, cfg.base_direction);
@@ -639,19 +662,9 @@ fn layout_paragraph_in(
         lines.push(line);
     }
     let height = y;
-    /* Phase 4 — list marker (`"1."`, `"a)"`, `"•"`). Shape against the
-    base-direction script's preferred face at `px_size_for_marker`, then
-    park it in the leading-edge gutter aligned to the first line's
-    baseline. Positioned but not justified, not selectable, not part of
-    line layout — purely a side-car run. Issue #460 — only the fragment
-    that starts the paragraph carries it. */
-    let marker = if starts_paragraph {
-        shaped_marker
-            .zip(lines.first())
-            .map(|(m, first)| place_marker(&cfg, first, m))
-    } else {
-        None
-    };
+    let marker = number
+        .zip(lines.first())
+        .and_then(|(n, first)| n.beside(first, first_lead, cfg.base_direction));
     let _ = trailing_off;
     ParagraphBox {
         origin: Point::default(),
@@ -765,7 +778,7 @@ pub fn layout_paragraph_wrapped_with_cap(
     }
     use crate::wrap::{MIN_SEGMENT_LINE_HEIGHTS, next_band_edge, segments_for_band};
 
-    let (cfg, shaped_marker) = with_marker_room(cfg);
+    let number = ShapedMarker::of(&cfg);
     let rtl = matches!(cfg.base_direction, ShapingDirection::Rtl);
     let content_width = (cfg.max_width - cfg.indent_start_px - cfg.indent_end_px).max(0.0);
     let leading_off = if rtl {
@@ -781,10 +794,12 @@ pub fn layout_paragraph_wrapped_with_cap(
     let widths = LineWidths::of(&cfg, content_width);
     let band_h = crate::wrap::nominal_band(cfg.line_height);
     let min_seg = MIN_SEGMENT_LINE_HEIGHTS * band_h;
-    let filler = LineFiller::new(&cfg);
+    let filler = LineFiller::new(&cfg, number.as_ref().map(ShapedMarker::lead));
     let soft = soft_break_segments(cfg.text);
 
     let mut lines: Vec<LineBox> = Vec::new();
+    /* How far the first line's text stands behind the line's start. */
+    let mut first_lead = 0.0_f32;
     let mut y = 0.0_f32;
     let mut soft_idx = 0_usize;
     let mut start = soft[0].0;
@@ -797,6 +812,9 @@ pub fn layout_paragraph_wrapped_with_cap(
         let ignore_cuts = bands > band_cap;
         capped |= ignore_cuts;
         let cuts: &[crate::wrap::WrapCutout] = if ignore_cuts { &[] } else { cutouts };
+        /* The number stands on the first line the paragraph gets to fill. */
+        let opens = lines.is_empty();
+        let on_band = number.as_ref().filter(|_| opens).map(|n| &n.line);
         /* Issue #760 — the same first-line offset the unwrapped composer
         breaks with (`LineWidths`). */
         let fl = widths.offset(lines.len());
@@ -816,6 +834,8 @@ pub fn layout_paragraph_wrapped_with_cap(
             &soft,
             soft_idx,
             start,
+            opens,
+            on_band,
             (cx0, cx1),
             cuts,
             y,
@@ -833,6 +853,8 @@ pub fn layout_paragraph_wrapped_with_cap(
                     &soft,
                     soft_idx,
                     start,
+                    opens,
+                    on_band,
                     (cx0, cx1),
                     cuts,
                     y,
@@ -854,12 +876,15 @@ pub fn layout_paragraph_wrapped_with_cap(
         soft_idx = band.soft_idx;
         start = band.start;
         y += band.height;
+        if opens {
+            first_lead = band.lead;
+        }
         lines.extend(band.lines);
     }
 
-    let marker = shaped_marker
+    let marker = number
         .zip(lines.first())
-        .map(|(m, first)| place_marker(&cfg, first, m));
+        .and_then(|(n, first)| n.beside(first, first_lead, cfg.base_direction));
     let paragraph = ParagraphBox {
         origin: Point::default(),
         size: Size {
@@ -890,6 +915,8 @@ pub fn layout_paragraph_wrapped_with_cap(
 /// after it.
 struct Band {
     lines: Vec<LineBox>,
+    /// How far the text of its first line stands behind that line's start.
+    lead: f32,
     all: Vec<LineSegment>,
     height: f32,
     soft_idx: usize,
@@ -899,13 +926,16 @@ struct Band {
 /// Issue #82 — compose the band at `y` (queried `query_h` tall) inside the
 /// physical content range `content`. Pure: the caller commits the cursor.
 /// `None` when no segment is usable or nothing fit (the caller skips to
-/// the next cutout edge).
+/// the next cutout edge). `opens`: the band's first line is the paragraph's,
+/// with `number` on it when the paragraph is a list item.
 #[allow(clippy::too_many_arguments)]
 fn compose_band(
     filler: &LineFiller<'_, '_>,
     soft: &[(usize, usize)],
     mut soft_idx: usize,
     mut start: usize,
+    opens: bool,
+    number: Option<&LineBox>,
     content: (f32, f32),
     cuts: &[crate::wrap::WrapCutout],
     y: f32,
@@ -949,6 +979,7 @@ fn compose_band(
             } else {
                 seg.width()
             },
+            first: opens && band.is_empty(),
         };
         let (end, line) = if start >= hi {
             /* An empty hard segment (doubled / edge soft break): one
@@ -982,6 +1013,7 @@ fn compose_band(
         return None;
     }
     let last_in_band = band.len() - 1;
+    let band_lead = band[0].0.lead;
     let mut ascent = 0.0_f32;
     let mut descent = 0.0_f32;
     let mut laid: Vec<LineBox> = Vec::with_capacity(band.len());
@@ -1000,6 +1032,7 @@ fn compose_band(
         }
         let (a, d) = line_extents(
             &line,
+            number.filter(|_| k == 0),
             cfg.fonts,
             cfg.line_height,
             cfg.line_height_exact,
@@ -1027,199 +1060,12 @@ fn compose_band(
     }
     Some(Band {
         lines: laid,
+        lead: band_lead,
         all,
         height: ascent + descent,
         soft_idx,
         start,
     })
-}
-
-/// Issue #819 — how far the first line has to start in from the leading
-/// indent so its text clears the marker of `width`: 0 while the marker fits
-/// in front of the text ([`place_marker`]), else the marker's overrun. A
-/// list item flush at the margin (`<w:ind w:left="0" w:firstLine="0"/>`) has
-/// no room at all: Word sets the marker at the margin and the text after
-/// it, it never prints one over the other.
-fn marker_overrun(cfg: &ParagraphConfig<'_>, width: f32) -> f32 {
-    let (gap, min_gap) = marker_gaps(cfg);
-    let gap = if cfg.hanging_indent_px > 0.0 {
-        min_gap
-    } else {
-        gap
-    };
-    (width + gap - cfg.indent_start_px).max(0.0)
-}
-
-/// `(gap, min_gap)` between a marker and the text: without a hanging gutter
-/// / inside one ([`place_marker`]).
-fn marker_gaps(cfg: &ParagraphConfig<'_>) -> (f32, f32) {
-    (cfg.px_size_for_marker * 0.5, cfg.px_size_for_marker * 0.125)
-}
-
-/// The paragraph's shaped marker, and `cfg` with its first line clear of it
-/// ([`marker_overrun`]).
-fn with_marker_room(mut cfg: ParagraphConfig<'_>) -> (ParagraphConfig<'_>, Option<MarkerBox>) {
-    let marker = shape_marker(&cfg);
-    if let Some(m) = &marker {
-        cfg.first_line_indent_px = cfg.first_line_indent_px.max(marker_overrun(&cfg, m.width));
-    }
-    (cfg, marker)
-}
-
-/// The paragraph's list marker, shaped; [`place_marker`] positions it.
-fn shape_marker(cfg: &ParagraphConfig<'_>) -> Option<MarkerBox> {
-    let text = cfg.marker_text.as_deref()?;
-    if text.is_empty() {
-        return None;
-    }
-    let direction = cfg.base_direction;
-    let script = match direction {
-        ShapingDirection::Rtl => Script::Arabic,
-        ShapingDirection::Ltr => Script::Latin,
-    };
-    let (mut font_id, mut face, _synth) = cfg.fonts.resolve(script, None, false, false)?;
-    /* Issue #68 — list markers (`•`, `◦`, `▪`, and letter/roman/decimal
-    numbers) are universal, direction-neutral symbols; Word paints the
-    same glyph regardless of paragraph direction. Resolving by base
-    direction alone routes an RTL paragraph's marker through an
-    Arabic-script face (Amiri / NotoNaskhArabic) that lacks the hollow /
-    filled bullet codepoints, so it shapes to `.notdef` and vanishes.
-    Keep the direction-derived face (an Arabic-Indic numbered marker
-    genuinely needs it), but if it doesn't cover the marker's leading
-    glyph, swap in any loaded face that does. */
-    if let Some(marker_char) = text.chars().next()
-        && !face.covers(marker_char)
-        && let Some((fb_id, fb_face)) = cfg.fonts.resolve_covering(marker_char)
-    {
-        font_id = fb_id;
-        face = fb_face;
-    }
-    /* Issue #730 — a marker character no loaded face draws (a Wingdings
-    check mark mapped to U+2714 before the symbols face is loaded, #763)
-    paints the visible stand-in instead of vanishing; the marker's TEXT
-    (`MarkerBox::text`, what the PDF structure tree reads) stays the
-    character itself. */
-    crate::missing_text::note_undrawn(text, face);
-    let draw_text: Cow<'_, str> = if text.chars().all(|c| face.covers(c)) {
-        Cow::Borrowed(text)
-    } else {
-        let stand_in = engine::run_content::UNKNOWN_SYMBOL;
-        Cow::Owned(
-            text.chars()
-                .map(|c| {
-                    if face.covers(c) || !face.covers(stand_in) {
-                        c
-                    } else {
-                        stand_in
-                    }
-                })
-                .collect(),
-        )
-    };
-    let shaped = shape_text(face, &draw_text, direction, cfg.px_size_for_marker);
-    let glyphs: Vec<PositionedGlyph> = shaped
-        .glyphs
-        .iter()
-        .map(|g| PositionedGlyph {
-            id: g.glyph_id as u16,
-            cluster: g.cluster,
-            x_advance: g.x_advance,
-            y_advance: g.y_advance,
-            x_offset: g.x_offset,
-            y_offset: g.y_offset,
-            synthetic: false,
-            inline_picture: None,
-            inline_footnote_marker: None,
-            inline_note_anchor: None,
-            inline_object_height: 0.0,
-            float: None,
-            leader: None,
-        })
-        .collect();
-    let width = glyphs.iter().map(|g| g.x_advance).sum::<f32>();
-    Some(MarkerBox {
-        origin: Point::default(),
-        baseline: 0.0,
-        run: VisualRun {
-            glyphs,
-            font: font_id.clone(),
-            direction,
-            source_range: 0..0,
-            attrs: TextAttrs {
-                px_size: cfg.px_size_for_marker,
-                color: [0, 0, 0, 255],
-                bg_color: None,
-                underline: engine::UnderlineStyle::None,
-                strike: false,
-                faux_bold: false,
-                faux_italic: false,
-                baseline_shift_px: 0.0,
-                fx: Default::default(),
-            },
-            metrics_font: None,
-            reads_as: None,
-            math: None,
-        },
-        width,
-        text: text.to_string(),
-    })
-}
-
-/// Position a shaped `marker` in front of the paragraph's `first` line.
-///
-/// Issue #778 — the marker sits in the LEADING gutter, measured from the
-/// leading edge by the logical start indent (`indent_start_px`) in both
-/// directions: an LTR text column starts `start` from the left edge, an
-/// RTL one ends `start` from the right edge ([`layout_paragraph_in`]'s line
-/// placement), so an RTL marker is mirrored into the right-hand hanging
-/// gutter. (The RTL path used to take the END indent — the physical-left
-/// inset — so the marker landed inside the text of a list item.)
-fn place_marker(cfg: &ParagraphConfig<'_>, first: &LineBox, mut marker: MarkerBox) -> MarkerBox {
-    let leading_off = cfg.indent_start_px;
-    let width = marker.width;
-    /* Small visual gap between the marker and the body text — the OOXML
-    `<w:suff>` element controls this in Word; Phase 4 ships a fixed
-    em-fraction so the marker doesn't kiss the first glyph. */
-    let (gap, min_gap) = marker_gaps(cfg);
-    let rtl = matches!(cfg.base_direction, ShapingDirection::Rtl);
-    /* Issue #50 — when the paragraph carries a hanging gutter, the marker's
-    LEADING edge sits at `start − hanging` (Word's inline-marker position);
-    the text lines all sit at the start indent, so marker and body cannot
-    collide. Without a gutter, fall back to hugging the first line's leading
-    edge with a fixed em-fraction gap (the pre-#50 behaviour: LTR trailing
-    edge at `leading_off − gap`; RTL leading edge at
-    `max_width − leading_off + gap`). */
-    let gutter = cfg.hanging_indent_px;
-    /* Overflow guard — a marker wider than the gutter ("viii.", "100.")
-    would bleed past the text's leading edge; text lines cannot move (they
-    are pinned at the start indent), so the marker shifts AWAY from the
-    text instead, keeping a small air gap. `min_gap` is an eighth of an em
-    so the common stock case (18 pt gutter, "1." at body size) keeps its
-    Word-exact `start − hanging` position untouched. */
-    let origin_x = if rtl {
-        /* Issue #819 — never past the paragraph's leading edge (the LTR
-        `max(0.0)`): a marker with no room keeps to the edge and the first
-        line clears it ([`marker_overrun`]). */
-        (if gutter > 0.0 {
-            (cfg.max_width - leading_off + gutter - width)
-                .max(cfg.max_width - leading_off + min_gap)
-        } else {
-            cfg.max_width - leading_off + gap
-        })
-        .min(cfg.max_width - width)
-    } else if gutter > 0.0 {
-        (leading_off - gutter)
-            .min(leading_off - width - min_gap)
-            .max(0.0)
-    } else {
-        (leading_off - gap - width).max(0.0)
-    };
-    marker.origin = Point {
-        x: origin_x,
-        y: first.origin.y,
-    };
-    marker.baseline = first.baseline;
-    marker
 }
 
 /// Issue #460 — [`compose_lines`] over the fragment `range`
@@ -1234,6 +1080,7 @@ fn compose_fragment(
     cfg: &ParagraphConfig<'_>,
     widths: LineWidths,
     range: std::ops::Range<usize>,
+    number: Option<MarkerLead>,
 ) -> Vec<ComposedLine> {
     if cfg.text.is_empty() {
         return vec![];
@@ -1241,7 +1088,7 @@ fn compose_fragment(
     let segments = soft_break_segments(cfg.text);
     /* Issue #706 — the filler holds the WHOLE paragraph's levels; the
     fragment's lines are reordered from them. */
-    let filler = LineFiller::new(cfg);
+    let filler = LineFiller::new(cfg, number);
     let first_line_index = usize::from(range.start != 0);
     let mut lines: Vec<ComposedLine> = vec![];
     for (lo, hi) in segments {
@@ -1297,8 +1144,12 @@ fn compose_fragment(
 ///
 /// Closes Issue #22 symptoms (1) and (2): top-padding clip + overlapping
 /// line wrap on massive `font_size`.
+///
+/// `number` is the list item's on this line: the line is as high as the
+/// bigger of the two (issue #886).
 fn line_extents(
     line: &LineBox,
+    number: Option<&LineBox>,
     fonts: &FontStack,
     line_height: f32,
     exact: bool,
@@ -1308,12 +1159,12 @@ fn line_extents(
     if let Some(pitch) = font_line
         && !exact
     {
-        return font_line_extents(line, fonts, pitch, last);
+        return font_line_extents(line, number, fonts, pitch, last);
     }
     let mut font_ascent = 0.0_f32;
     let mut font_descent = 0.0_f32;
     let mut inline_image_h = 0.0_f32;
-    for run in &line.runs {
+    for run in line.runs.iter().chain(number.iter().flat_map(|n| &n.runs)) {
         if let Some(face) = fonts.face(&run.font) {
             let m = face.metrics(run.attrs.px_size);
             font_ascent = font_ascent.max(m.ascent);
@@ -1387,34 +1238,47 @@ fn line_extents(
 /// `multiple ×` that, at least [`FontLinePitch::at_least`], and the extra
 /// (or missing) space goes ABOVE the text, as in Word: the baseline sits
 /// one descent above the line's bottom.
+///
+/// `number` is the list item's on this line. Its faces count like the text's
+/// (issue #886).
 fn font_line_extents(
     line: &LineBox,
+    number: Option<&LineBox>,
     fonts: &FontStack,
     pitch: &FontLinePitch,
     last: bool,
 ) -> (f32, f32) {
-    let mut ascent = 0.0_f32;
-    let mut descent = 0.0_f32;
-    let mut measured = false;
-    let mut inline_image_h = 0.0_f32;
     let mut raised: Vec<(f32, f32, f32)> = Vec::new();
-    for run in &line.runs {
-        let face = run
-            .metrics_font
-            .as_deref()
-            .and_then(|id| fonts.face(id))
-            .or_else(|| fonts.face(&run.font));
-        if let Some(face) = face
-            && run.glyphs.iter().any(|g| g.inline_picture.is_none())
-        {
-            let (a, d) = face.line_metrics().scaled(run.attrs.px_size);
-            ascent = ascent.max(a);
-            descent = descent.max(d);
-            measured = true;
-            if run.attrs.fx.raise_px != 0.0 {
-                raised.push((a, d, run.attrs.fx.raise_px));
+    let bigger = |x: (f32, f32), y: (f32, f32)| (x.0.max(y.0), x.1.max(y.1));
+    let mut of_faces = |line: &LineBox| {
+        let mut most: Option<(f32, f32)> = None;
+        for run in &line.runs {
+            let face = run
+                .metrics_font
+                .as_deref()
+                .and_then(|id| fonts.face(id))
+                .or_else(|| fonts.face(&run.font));
+            if let Some(face) = face
+                && run.glyphs.iter().any(|g| g.inline_picture.is_none())
+            {
+                let (a, d) = face.line_metrics().scaled(run.attrs.px_size);
+                most = Some(most.map_or((a, d), |m| bigger(m, (a, d))));
+                if run.attrs.fx.raise_px != 0.0 {
+                    raised.push((a, d, run.attrs.fx.raise_px));
+                }
             }
         }
+        most
+    };
+    let text = of_faces(line);
+    let number = number.and_then(&mut of_faces);
+    let mark = (last || text.is_none()).then_some(pitch.empty);
+    let (mut ascent, mut descent) = [text, number, mark]
+        .into_iter()
+        .flatten()
+        .fold((0.0, 0.0), bigger);
+    let mut inline_image_h = 0.0_f32;
+    for run in &line.runs {
         /* Issue #858 — a formula stands on the baseline like one letter. */
         if let Some(math) = &run.math {
             ascent = ascent.max(math.ascent);
@@ -1425,12 +1289,6 @@ fn font_line_extents(
                 inline_image_h = inline_image_h.max(g.inline_object_height);
             }
         }
-    }
-    if !measured {
-        (ascent, descent) = pitch.empty;
-    } else if last {
-        ascent = ascent.max(pitch.empty.0);
-        descent = descent.max(pitch.empty.1);
     }
     let ascent = ascent.max(inline_image_h);
     let single = ascent + descent;
@@ -1481,31 +1339,17 @@ struct LineWidths {
     start: f32,
     margin: f32,
     first_line_px: f32,
-    /// `<w:hanging>` as it applies to the TEXT lines: `0` for a list
-    /// paragraph, whose hanging indent is the marker's gutter (issue #50).
     hanging_px: f32,
 }
 
 impl LineWidths {
     fn of(cfg: &ParagraphConfig<'_>, content: f32) -> Self {
-        /* Issue #50 — a list paragraph's `<w:hanging>` is the MARKER's
-        gutter, not a first-text-line outdent: Word renders the marker
-        inline at `start − hanging` and tabs the body text to `start`. Our
-        marker is a side-car box (`place_marker`), so every text line must
-        sit at the start indent — outdenting the first line would slide it
-        underneath the marker glyph. Non-list paragraphs keep the classic
-        hanging behaviour. */
-        let has_marker = cfg.marker_text.as_deref().is_some_and(|t| !t.is_empty());
         LineWidths {
             content,
             start: cfg.indent_start_px,
             margin: cfg.max_width,
             first_line_px: cfg.first_line_indent_px,
-            hanging_px: if has_marker {
-                0.0
-            } else {
-                cfg.hanging_indent_px
-            },
+            hanging_px: cfg.hanging_indent_px,
         }
     }
 
@@ -1526,17 +1370,23 @@ impl LineWidths {
             base,
             width: self.avail(index),
             to_margin: self.margin - base,
+            first: index == 0,
         }
     }
 }
 
-/// Compose the whole paragraph, every line in its own width.
-fn compose_lines(cfg: &ParagraphConfig<'_>, widths: LineWidths) -> Vec<ComposedLine> {
+/// Compose the whole paragraph, every line in its own width. `number` stands
+/// on the first one.
+fn compose_lines(
+    cfg: &ParagraphConfig<'_>,
+    widths: LineWidths,
+    number: Option<MarkerLead>,
+) -> Vec<ComposedLine> {
     if cfg.text.is_empty() {
         return vec![];
     }
     let segments = soft_break_segments(cfg.text);
-    let filler = LineFiller::new(cfg);
+    let filler = LineFiller::new(cfg, number);
 
     /* Each U+2028 LINE SEPARATOR (inserted by Shift+Enter) forces a line
     break WITHOUT splitting the paragraph block. Width-break every hard

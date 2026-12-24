@@ -16,7 +16,8 @@
 //!   one tab rule ([`crate::tabs`]): a line breaks in front of a tab whose
 //!   stop is out of reach, and never between a tab and the word behind it
 //!   (#884): the two move on together, or the word is cut there;
-//! * a line of a column of numbers leads in with a tab of its own (#882);
+//! * a line of a column of numbers leads in with a tab of its own (#882), the
+//!   first line of a list item with the item's number (#885);
 //! * a display formula (#858) has a line to itself and is as wide as that
 //!   line, whatever a float or an indent leaves of it.
 //!
@@ -27,12 +28,14 @@
 //!
 //! Termination: every line takes at least one byte. It ends behind text it
 //! holds, behind a tab it holds, in front of a tab that is not its first
-//! byte, or inside a word past its first cluster.
+//! byte, or inside a word past its first cluster. The one line that takes
+//! none is a paragraph's first, when it only has room for the item's number.
 
 use crate::boxes::{LineBox, LineHyphen};
 use crate::hyphen::{
     append_break_hyphen, auto_hyphen_point, break_hyphen_advance, ends_at_soft_hyphen,
 };
+use crate::marker::MarkerLead;
 use crate::paragraph::{
     InlineObjectInfoKind, ParagraphConfig, build_line, char_break_fit_width, ink_end, measure_text,
     paragraph_bidi, segment_fits,
@@ -63,7 +66,8 @@ pub(crate) struct ComposedLine {
     /// behind it.
     pub last_tab: Option<PlacedTab>,
     /// Issue #882 — the room the line leaves in front of its text, along the
-    /// reading direction: the tab of its own it leads in with.
+    /// reading direction: the tab of its own it leads in with, and the number
+    /// in front of that.
     pub lead: f32,
 }
 
@@ -98,8 +102,8 @@ struct Filling {
     start: usize,
     /// Everything in front of this byte is on the line …
     placed: usize,
-    /// … and this wide. The aligned tab the line ends with so far counts
-    /// nothing: it gives way to its text.
+    /// … and this wide, the number it opens with included. The aligned tab
+    /// the line ends with so far counts nothing: it gives way to its text.
     advance: f32,
     /// The last byte the line may end at.
     last_fit: usize,
@@ -116,6 +120,24 @@ impl Filling {
             .fold(self.frame.width, |w, tab| w.max(tab.limit))
     }
 
+    /// Where the text starts: behind the tab the line leads in with.
+    fn text_from(&self) -> f32 {
+        lead_of(&self.tabs)
+    }
+
+    /// The line holds the item's number alone: `tab`, which leads in with it,
+    /// has no room for the text.
+    fn number_alone(mut self, tab: PlacedTab) -> LineFit {
+        self.tabs = vec![tab.nothing()];
+        LineFit {
+            end: self.start,
+            hyphen: LineHyphen::None,
+            width: self.frame.width,
+            to_margin: false,
+            tabs: self.tabs,
+        }
+    }
+
     fn end(self, end: usize, hyphen: LineHyphen) -> LineFit {
         debug_assert!(end > self.start, "a line takes at least one byte");
         let width = self.width();
@@ -127,6 +149,14 @@ impl Filling {
             tabs: self.tabs,
         }
     }
+}
+
+/// Where the text of a line starts that holds `tabs`: behind the one it leads
+/// in with, if it does.
+fn lead_of(tabs: &[PlacedTab]) -> f32 {
+    tabs.first()
+        .filter(|tab| tab.is_leading())
+        .map_or(0.0, PlacedTab::text_from)
 }
 
 /// The filler of one paragraph: what every line of it is filled from,
@@ -148,13 +178,14 @@ pub(crate) struct LineFiller<'c, 'a> {
 }
 
 impl<'c, 'a> LineFiller<'c, 'a> {
-    pub(crate) fn new(cfg: &'c ParagraphConfig<'a>) -> Self {
+    /// `number` is the one that stands on the paragraph's first line.
+    pub(crate) fn new(cfg: &'c ParagraphConfig<'a>, number: Option<MarkerLead>) -> Self {
         LineFiller {
             cfg,
             bidi: paragraph_bidi(cfg),
             breaks: break_opportunities(cfg.text),
             tabs: tabs_of(cfg.text, cfg.inline_objects),
-            rules: TabRules::of(cfg),
+            rules: TabRules::of(cfg, number),
             displays: displays_of(cfg),
             measured: Cell::new((0, 0, 0.0)),
         }
@@ -180,7 +211,9 @@ impl<'c, 'a> LineFiller<'c, 'a> {
     /// fits nowhere is then cut to fit. `None` — only for a line cut short
     /// by a float (`!whole`) — when not even its first word fits: the caller
     /// tries the next segment or band. `previous` are the lines above when
-    /// the paragraph hyphenates automatically (the plain composer).
+    /// the paragraph hyphenates automatically (the plain composer). A fit
+    /// that ends at `start` is a list item's number without its text, which
+    /// goes on below.
     pub(crate) fn fill(
         &self,
         start: usize,
@@ -198,7 +231,15 @@ impl<'c, 'a> LineFiller<'c, 'a> {
             tabs: Vec::new(),
             frame,
         };
-        f.tabs.extend(self.rules.leading(start, frame));
+        match self.rules.leading(start, frame) {
+            Some(Reach::Stop(lead)) => {
+                f.advance = lead.text_from();
+                f.tabs.push(lead);
+            }
+            Some(Reach::Beyond { alone }) if whole => return Some(f.number_alone(alone)),
+            Some(Reach::Beyond { .. }) => return None,
+            None => {}
+        }
         let mut width = f.width();
         let mut tabs = self.tabs[self.tabs.partition_point(|t| t.at < start)..]
             .iter()
@@ -303,7 +344,19 @@ impl<'c, 'a> LineFiller<'c, 'a> {
         /* Not even the first piece fits on a fresh line. Force a break
         inside it so the word wraps instead of overflowing the page (CSS
         `overflow-wrap: anywhere`). */
-        let end = char_break_fit_width(cfg, &self.bidi, f.start, to, width);
+        let room = width - f.text_from();
+        let end = char_break_fit_width(cfg, &self.bidi, f.start, to, room);
+        /* Issue #885 — behind a list item's number: a word that does not fit
+        is cut there like one behind a tab (rule 4 of [`crate::tabs`]), and
+        a number that leaves no room for one letter has the line to itself
+        where the lines below give the text more. */
+        if self.rules.number_on(f.frame).is_some()
+            && let Some(&lead) = f.tabs.first()
+            && room < self.rules.text_width()
+            && self.measure(f.start, end) > room
+        {
+            return Some(f.number_alone(lead));
+        }
         Some(f.end(end, LineHyphen::None))
     }
 
@@ -375,7 +428,7 @@ impl<'c, 'a> LineFiller<'c, 'a> {
     pub(crate) fn line(&self, start: usize, fit: LineFit, wrapped: bool) -> ComposedLine {
         let mut line = build_line(self.cfg, &self.bidi, start, fit.end);
         if self.stands_alone(start) {
-            fill_with_formula(&mut line, fit.width);
+            fill_with_formula(&mut line, fit.width - lead_of(&fit.tabs));
         }
         if !fit.hyphen.is_none() {
             append_break_hyphen(&mut line, self.cfg.fonts, fit.end, fit.hyphen);
@@ -392,11 +445,11 @@ impl<'c, 'a> LineFiller<'c, 'a> {
         and is justified, the lead gives its room to the text's spaces. */
         if wrapped
             && self.cfg.alignment == Alignment::Justify
-            && last_tab.is_some_and(|tab| tab.is_leading())
+            && let Some(tab) = last_tab.filter(|tab| tab.is_leading() && tab.is_aligned())
             && self.cfg.text[start..ink_end(self.cfg.text, start, fit.end)]
                 .contains(char::is_whitespace)
         {
-            lead = 0.0;
+            lead = tab.pen;
         }
         ComposedLine {
             line,
@@ -418,16 +471,18 @@ impl<'c, 'a> LineFiller<'c, 'a> {
             width: frame.width,
             to_margin: false,
             last_tab: None,
-            lead: blank_lead(self.cfg, frame),
+            lead: blank_lead(&self.rules, frame),
         }
     }
 }
 
-/// Issue #882 — how far a line without text leads in: the caret stands where
-/// the number will.
-pub(crate) fn blank_lead(cfg: &ParagraphConfig<'_>, frame: LineFrame) -> f32 {
-    let tab = TabRules::of(cfg).leading(0, frame);
-    tab.map_or(0.0, |tab| tab.alone().min(frame.width))
+/// How far a line without text leads in: the caret stands where the text will
+/// (issue #882: where the number of a column will).
+pub(crate) fn blank_lead(rules: &TabRules<'_>, frame: LineFrame) -> f32 {
+    match rules.leading(0, frame) {
+        Some(Reach::Stop(tab) | Reach::Beyond { alone: tab }) => tab.alone().min(frame.width),
+        None => 0.0,
+    }
 }
 
 fn displays_of(cfg: &ParagraphConfig<'_>) -> Vec<Range<usize>> {

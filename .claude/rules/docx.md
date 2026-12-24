@@ -581,8 +581,9 @@ paths:
 - **One spelling of a counter (issue #825).** `engine::counter_format::spell`
   writes a number in an `ST_NumberFormat` for list markers (`NumFmt::spell`),
   page numbers and note marks (`PageNumFormat::render`): letters repeat past z
-  (`aa`, `bb`), Roman 0 is empty and 4000 is `MMMM`, as Word draws them; a
-  format with no table is decimal. `PageNumFormat` holds every token, so a
+  (`aa`, `bb`), Roman 0 is empty and 4000 is `MMMM`, as Word draws them;
+  every `ST_NumberFormat` has its table or its words (#889,
+  `lists-and-dates.md`). `PageNumFormat` holds every token, so a
   regenerated `<w:pgNumType>` / note `<w:numFmt>` keeps its own. Never a
   second letter / Roman function.
 - **The default paragraph style (issue #556).** `<w:style w:type=
@@ -1403,8 +1404,8 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   `'quoted'` literals); month / day / am-pm names are in the result run's
   language (`engine::DateLanguage`, resolved only by
   `StyleCascade::field_language`: `w:bidi` for Arabic text, else `w:val`,
-  else the document default; digits stay ASCII, a calendar switch keeps the
-  stored result, #782 / #827); a picture whose input is
+  else the document default; digits stay ASCII, `\h` / `\u` / `\s` go
+  through `DateCalendar`, #782 / #827); a picture whose input is
   absent evaluates to `None` — the cached result stands, never a
   half-rendered one. A result splice takes `fields::field_splice_order`
   (disjoint ranges, a nested result goes with the outer one), and the
@@ -1570,10 +1571,9 @@ model's flags (CT_Style order) for a style it builds from the table.
 ## `numbering.xml` is patched, not regenerated (issue #765)
 
 A list edit (`NumberingDefinitions::dirty`) no longer rebuilds the part from
-the model, which holds a level's `start` / `numFmt` / `lvlRestart` / `isLgl` /
-`lvlText` / indents / marker face and nothing else: it dropped `w:lvlJc`,
-`w:suff`, `w:pStyle`, a marker's bold / colour / size, `w:nsid` / `w:tmpl` /
-durable ids, picture bullets. `writer_numbering.rs` `saved_part` re-reads the
+the model, which does not hold everything a level says: it dropped `w:pStyle`,
+`w:nsid` / `w:tmpl` / durable ids, picture bullets. `writer_numbering.rs`
+`saved_part` re-reads the
 SOURCE part and compares: nothing differs → the source bytes; else
 `patched_part`:
 

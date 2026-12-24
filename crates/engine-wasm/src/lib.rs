@@ -80,6 +80,7 @@ mod hidden_view;
 mod incremental_layout;
 /// Issues #846 / #149 / #850 - links, and the places they point to.
 mod links;
+mod list_marker;
 /// Issue #964 — where a command that names no place acts.
 mod live_place;
 /// Issue #506 - which media blobs still need a decoded bitmap (content
@@ -4128,6 +4129,9 @@ struct StyleContext<'a> {
     para_defaults: &'a engine::ParaProperties,
     /// Issue #857 — what the document hides.
     hidden: engine::HiddenText<'a>,
+    /// Issues #885 / #886 — the document's lists: how a level sets its
+    /// number and what tab stops it brings ([`Self::list_level`]).
+    lists: Option<&'a engine::numbering::NumberingDefinitions>,
     /// Issue #859 — the document's charts, by part name.
     charts: Option<&'a engine::chart::ChartTable>,
     /// Issue #882 — the paragraphs are those of a table cell
@@ -4148,6 +4152,7 @@ impl<'a> StyleContext<'a> {
             table_cell: false,
             cascade: doc.style_cascade(),
             hidden: doc.hidden_text(),
+            lists: Some(&doc.numbering),
             run_defaults: &doc.style_run_defaults,
             note_markers: None,
             note_self_mark: None,
@@ -5156,10 +5161,10 @@ fn layout_note_paragraph_with_composition(
         indent_end_px: ind_e,
         first_line_indent_px: ind_fl,
         hanging_indent_px: ind_h,
-        marker_text: para.resolved_marker.clone(),
+        marker_text: list_marker::list_marker(para, cfg, scale, sctx, base_direction),
         px_size_for_marker: cfg.px_size * scale,
         inline_objects: &infos,
-        tab_stops_px: &tab_stops_to_layout_px(&para.props.tab_stops, scale, sctx),
+        tab_stops_px: &tab_stops_to_layout_px(para, scale, sctx),
         default_tab_px: sctx.default_tab_px(scale),
         font_line,
         hyphenation: None,
@@ -5247,12 +5252,13 @@ fn build_note_bodies(
 fn page_restart_note_markers(
     base: &HashMap<engine::NoteAnchor, String>,
     rules: &HashMap<engine::NoteAnchor, (u32, engine::PageNumFormat)>,
+    language: engine::DateLanguage,
     pages: &[PageBox],
 ) -> HashMap<engine::NoteAnchor, String> {
     let mut out = base.clone();
     for (anchor, n) in layout::page_note_ordinals(pages, |a| rules.get(&a).map(|r| r.0)) {
         if let Some((_, fmt)) = rules.get(&anchor) {
-            out.insert(anchor, fmt.render(n));
+            out.insert(anchor, fmt.render(n, language));
         }
     }
     out
@@ -5925,10 +5931,10 @@ fn lay_out_header_footer_box(
                     indent_end_px: ind_e,
                     first_line_indent_px: ind_fl,
                     hanging_indent_px: ind_h,
-                    marker_text: para.resolved_marker.clone(),
+                    marker_text: list_marker::list_marker(para, cfg, scale, sctx, base_direction),
                     px_size_for_marker: cfg.px_size * scale,
                     inline_objects: &inline_infos,
-                    tab_stops_px: &tab_stops_to_layout_px(&para.props.tab_stops, scale, sctx),
+                    tab_stops_px: &tab_stops_to_layout_px(para, scale, sctx),
                     default_tab_px: sctx.default_tab_px(scale),
                     font_line,
                     hyphenation: None,
@@ -6278,12 +6284,16 @@ fn effective_layout_indents(para: &engine::Paragraph, scale: f32) -> (f32, f32, 
 /// takes the document's sign along (issue #881), and one that is the only
 /// stop of a table cell's paragraph leads its lines (issue #882). Sorted
 /// ascending by position. The paragraph cache key hashes the answer.
+///
+/// Issue #885 — the stops of `para`'s text: its own and those of the list
+/// level it is in ([`engine::Paragraph::tab_stops_with`]).
 fn tab_stops_to_layout_px(
-    stops: &[engine::TabStop],
+    para: &engine::Paragraph,
     scale: f32,
     sctx: StyleContext,
 ) -> Vec<layout::paragraph::TabStopPx> {
-    let mut out: Vec<layout::paragraph::TabStopPx> = stops
+    let mut out: Vec<layout::paragraph::TabStopPx> = para
+        .tab_stops_with(sctx.list_level(para))
         .iter()
         .filter_map(|s| {
             let engine::TabStop {
@@ -7786,10 +7796,10 @@ fn with_paragraph_config<R>(
         indent_end_px: ind_e,
         first_line_indent_px: ind_fl,
         hanging_indent_px: ind_h,
-        marker_text: para.resolved_marker.clone(),
+        marker_text: list_marker::list_marker(para, cfg, scale, sctx, base_direction),
         px_size_for_marker: cfg.px_size * scale,
         inline_objects: &inline_infos,
-        tab_stops_px: &tab_stops_to_layout_px(&para.props.tab_stops, scale, sctx),
+        tab_stops_px: &tab_stops_to_layout_px(para, scale, sctx),
         default_tab_px: sctx.default_tab_px(scale),
         font_line,
         hyphenation: hyphenation.as_ref(),
@@ -8331,17 +8341,18 @@ fn collect_paragraph_line_geom(
     a float shares it). */
     let claim_top = para_y - frame.claim.0;
     let claim_bottom = para_y + para_box.size.height + frame.claim.1;
-    let first_row = para_box
-        .lines
+    /* Issue #885 — a number alone on its line holds no caret: the text
+    below it owns that line. */
+    let text_lines = para_box.text_lines();
+    let first_row = text_lines
         .iter()
         .map(|l| l.origin.y)
         .fold(f32::INFINITY, f32::min);
-    let last_row = para_box
-        .lines
+    let last_row = text_lines
         .iter()
         .map(|l| l.origin.y + l.height)
         .fold(f32::NEG_INFINITY, f32::max);
-    for line in &para_box.lines {
+    for line in text_lines {
         let line_x = para_x + line.origin.x;
         let line_y = para_y + line.origin.y;
         let line_bottom = line_y + line.height;
@@ -11208,7 +11219,7 @@ fn push_a11y_paragraph(
         /* Issue #628 — a heading by its outline level or style; issue
         #758 — a list item with the marker the page shows. */
         heading: dirs.headings.level(p),
-        list: a11y_delta::a11y_list_item(p),
+        list: a11y_delta::a11y_list_item(p, hidden),
         runs: a11y_runs(
             p,
             &a11y_inline_marks(p, scope, path, dirs.charts),
@@ -14501,7 +14512,12 @@ impl Engine {
                 layout::DegradeReason::NoteRestartCap,
                 |stamp| match wrap_converged(Some(stamp)) {
                     Ok(b) => {
-                        let observed = page_restart_note_markers(&base, &restart_rules, &b.0);
+                        let observed = page_restart_note_markers(
+                            &base,
+                            &restart_rules,
+                            doc.text_language(),
+                            &b.0,
+                        );
                         last = Some(b);
                         observed
                     }
@@ -14527,7 +14543,12 @@ impl Engine {
         let frame_markers = if restart_rules.is_empty() {
             doc.note_markers()
         } else {
-            page_restart_note_markers(&doc.note_markers(), &restart_rules, &built.0)
+            page_restart_note_markers(
+                &doc.note_markers(),
+                &restart_rules,
+                doc.text_language(),
+                &built.0,
+            )
         };
         /* Issue #83 — the boxes are final: lay every text box's story
         into its content rect. */
@@ -15321,8 +15342,7 @@ impl Engine {
                                 composition_base_direction(&preview_base, &c.text, &cfg, sctx);
                             let (ind_s, ind_e, ind_fl, ind_h) =
                                 effective_layout_indents(para, scale);
-                            let tab_stops_px =
-                                tab_stops_to_layout_px(&para.props.tab_stops, scale, sctx);
+                            let tab_stops_px = tab_stops_to_layout_px(para, scale, sctx);
                             let (lh_px, lh_exact, font_line) = paragraph_line_rule(
                                 &preview_base,
                                 &cfg,
@@ -15349,7 +15369,13 @@ impl Engine {
                                     indent_end_px: ind_e,
                                     first_line_indent_px: ind_fl,
                                     hanging_indent_px: ind_h,
-                                    marker_text: para.resolved_marker.clone(),
+                                    marker_text: list_marker::list_marker(
+                                        para,
+                                        &cfg,
+                                        scale,
+                                        sctx,
+                                        base_direction,
+                                    ),
                                     px_size_for_marker: cfg.px_size * scale,
                                     inline_objects: &[],
                                     tab_stops_px: &tab_stops_px,
@@ -16633,8 +16659,9 @@ impl Engine {
             second: self.render_clock.and_then(|(_, _, s)| s),
             document_name: self.document_name.clone(),
             author: self.undo.current().settings.author.clone(),
-            /* Issue #782 — per field: `FieldEnv::with_language`. */
-            language: engine::DateLanguage::default(),
+            /* The document's, for a page number in words (issue #889); a
+            date field has its own: `FieldEnv::with_language` (#782). */
+            language: self.undo.current().text_language(),
         }
     }
 
@@ -21510,6 +21537,8 @@ impl Engine {
             bridge::FieldKind::Time => ("TIME \\@ \"h:mm am/pm\"", "12:00 am"),
             bridge::FieldKind::FileName => ("FILENAME", "Document1"),
             bridge::FieldKind::Author => ("AUTHOR", self.review_author.as_str()),
+            bridge::FieldKind::LongDate => ("DATE \\@ \"d MMMM yyyy\"", "1/1/2026"),
+            bridge::FieldKind::HijriDate => ("DATE \\u \\@ \"d MMMM yyyy\"", "1/1/1448"),
         };
         let cached = story
             .as_ref()
@@ -27528,6 +27557,7 @@ mod tests {
                 Box::leak(Box::default()),
                 Box::leak(Box::default()),
             ),
+            lists: None,
             run_defaults: Box::leak(Box::default()),
             note_markers: None,
             note_self_mark: None,
@@ -27574,6 +27604,7 @@ mod tests {
                 &run_defaults,
                 Box::leak(Box::default()),
             ),
+            lists: None,
             run_defaults: &run_defaults,
             note_markers: None,
             note_self_mark: None,
@@ -27650,6 +27681,7 @@ mod tests {
                 Box::leak(Box::new(run_defaults.clone())),
                 Box::leak(Box::default()),
             ),
+            lists: None,
             run_defaults: Box::leak(Box::new(run_defaults.clone())),
             note_markers: None,
             note_self_mark: None,
@@ -27851,7 +27883,7 @@ mod tests {
             indent_end_px: 0.0,
             first_line_indent_px: 0.0,
             hanging_indent_px: 18.0,
-            marker_text: Some("\u{2022}".to_string()),
+            marker_text: Some("\u{2022}".into()),
             px_size_for_marker: 12.0,
             inline_objects: &[],
             tab_stops_px: &[],
@@ -27862,12 +27894,12 @@ mod tests {
         });
         let marker = para.marker.as_ref().expect("marker box");
         assert!(
-            (marker.origin.x - 18.0).abs() < 0.01,
+            (marker.line.origin.x - 18.0).abs() < 0.01,
             "marker leading edge sits at start - hanging: got {}",
-            marker.origin.x
+            marker.line.origin.x
         );
         assert!(
-            marker.run.glyphs.iter().any(|g| g.id != 0),
+            marker.line.runs[0].glyphs.iter().any(|g| g.id != 0),
             "bullet must map to a real glyph"
         );
         assert!(
@@ -27877,12 +27909,12 @@ mod tests {
         );
     }
 
-    /// Issue #50 review follow-up — a marker WIDER than the hanging gutter
-    /// ("viii." deep in a roman list) must shift away from the text instead
-    /// of bleeding under the first glyph; the text lines stay pinned at the
-    /// start indent.
+    /// Issues #50 / #885 — a marker WIDER than the hanging gutter ("viii."
+    /// deep in a roman list) starts where every number of the list does and
+    /// takes its text to the next tab stop, as in Word; it never bleeds
+    /// under the first glyph.
     #[test]
-    fn oversized_marker_shifts_out_of_the_text_zone() {
+    fn oversized_marker_takes_its_text_to_the_next_stop() {
         let stack = test_font_stack();
         let text = "item";
         let spans = [full_span(text.len() as u32)];
@@ -27899,7 +27931,7 @@ mod tests {
             indent_end_px: 0.0,
             first_line_indent_px: 0.0,
             hanging_indent_px: 18.0,
-            marker_text: Some("viii.".to_string()),
+            marker_text: Some("viii.".into()),
             px_size_for_marker: 16.0,
             inline_objects: &[],
             tab_stops_px: &[],
@@ -27910,19 +27942,19 @@ mod tests {
         });
         let marker = para.marker.as_ref().expect("marker box");
         assert!(
-            marker.width > 18.0,
+            marker.line.width > 18.0,
             "precondition: this marker must overflow the 18 px gutter (got {})",
-            marker.width
+            marker.line.width
         );
         assert!(
-            marker.origin.x + marker.width <= 36.0 - 16.0 * 0.125 + 0.01,
-            "marker trailing edge must clear the text start: origin {} width {}",
-            marker.origin.x,
-            marker.width
+            (marker.line.origin.x - 18.0).abs() < 0.01,
+            "it starts where every number of the list does: got {}",
+            marker.line.origin.x
         );
         assert!(
-            (para.lines[0].origin.x - 36.0).abs() < 0.01,
-            "text stays pinned at the start indent"
+            (para.lines[0].origin.x - 72.0).abs() < 0.01,
+            "the text goes on to the next automatic stop: got {}",
+            para.lines[0].origin.x
         );
     }
 
@@ -27949,7 +27981,7 @@ mod tests {
             indent_end_px: 0.0,
             first_line_indent_px: 0.0,
             hanging_indent_px: 18.0,
-            marker_text: Some("\u{2022}".to_string()),
+            marker_text: Some("\u{2022}".into()),
             px_size_for_marker: 12.0,
             inline_objects: &[],
             tab_stops_px: &[],
@@ -27959,13 +27991,13 @@ mod tests {
             breaks: Default::default(),
         });
         let marker = para.marker.as_ref().expect("marker box");
-        let trailing_edge = marker.origin.x + marker.width;
+        let trailing_edge = marker.line.origin.x + marker.line.width;
         assert!(
             (trailing_edge - (300.0 - 18.0)).abs() < 0.01,
             "marker leading (right) edge sits at max_width - (start - hanging): got {trailing_edge}"
         );
         assert!(
-            marker.origin.x + marker.width <= 300.0,
+            marker.line.origin.x + marker.line.width <= 300.0,
             "marker must stay inside the paragraph box"
         );
         /* Issue #778 — and clear of the text: the line ends `start` from
@@ -27977,9 +28009,9 @@ mod tests {
             "the RTL text is indented from the right: ends at {text_right}"
         );
         assert!(
-            marker.origin.x >= text_right,
+            marker.line.origin.x >= text_right,
             "the marker ({}) must not overlap the text (ends {text_right})",
-            marker.origin.x
+            marker.line.origin.x
         );
     }
 
@@ -28034,7 +28066,7 @@ mod tests {
                 indent_end_px: 36.0,
                 first_line_indent_px: 0.0,
                 hanging_indent_px: 18.0,
-                marker_text: Some(bullet.to_string()),
+                marker_text: Some(bullet.to_string().into()),
                 px_size_for_marker: 12.0,
                 inline_objects: &[],
                 tab_stops_px: &[],
@@ -28045,12 +28077,12 @@ mod tests {
             });
             let marker = para.marker.as_ref().expect("marker box");
             assert!(
-                marker.run.glyphs.iter().any(|g| g.id != 0),
+                marker.line.runs[0].glyphs.iter().any(|g| g.id != 0),
                 "RTL bullet U+{:04X} must map to a real glyph, not .notdef",
                 bullet as u32
             );
             assert_eq!(
-                marker.run.font, "test-latin",
+                marker.line.runs[0].font, "test-latin",
                 "the marker must swap to the covering Latin face for U+{:04X}",
                 bullet as u32
             );
@@ -28099,7 +28131,7 @@ mod tests {
             indent_end_px: 36.0,
             first_line_indent_px: 0.0,
             hanging_indent_px: 18.0,
-            marker_text: Some("\u{2022}".to_string()),
+            marker_text: Some("\u{2022}".into()),
             px_size_for_marker: 12.0,
             inline_objects: &[],
             tab_stops_px: &[],
@@ -28110,10 +28142,10 @@ mod tests {
         });
         let marker = para.marker.as_ref().expect("marker box");
         assert_eq!(
-            marker.run.font, "test-arabic",
+            marker.line.runs[0].font, "test-arabic",
             "a covered marker must stay on the direction-derived face"
         );
-        assert!(marker.run.glyphs.iter().any(|g| g.id != 0));
+        assert!(marker.line.runs[0].glyphs.iter().any(|g| g.id != 0));
     }
 
     /// Issue #50 — `effective_layout_indents`: the numbering level's
@@ -38923,6 +38955,14 @@ mod field_cell_tests;
 /// Issues #751 / #793 — the clock a field update read is replayed with it.
 #[cfg(all(test, feature = "fuzz-native"))]
 mod field_clock_tests;
+
+/// Issues #827 / #828 — the date of an Arabic document.
+#[cfg(all(test, feature = "fuzz-native"))]
+mod date_calendar_field_tests;
+
+/// Issue #889 — numbers in words: which language they are in.
+#[cfg(test)]
+mod counter_language_tests;
 
 /// Issue #858 — formulas: drawn, one step for the caret, kept in the PDF, the
 /// clipboard and the accessibility tree.

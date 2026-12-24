@@ -23,7 +23,7 @@
 //! editor that takes the list gives it.
 
 use crate::numbering::{LvlDef, NumFmt, NumberingDefinitions};
-use crate::{Block, DocumentTree, ListItem, Paragraph, visit_rendered_paragraphs};
+use crate::{Block, DateLanguage, DocumentTree, ListItem, Paragraph, visit_rendered_paragraphs};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
@@ -147,7 +147,8 @@ fn hash(text: &str) -> u32 {
 /// of one definition.
 pub fn definition(defs: &NumberingDefinitions, num_id: u32) -> Option<u32> {
     let num = defs.num_instances.get(&num_id)?;
-    let levels = &defs.abstract_nums.get(&num.abstract_num_id)?.levels;
+    defs.abstract_nums.get(&num.abstract_num_id)?;
+    let levels: Vec<_> = defs.definition_levels(num.abstract_num_id).collect();
     Some(hash(&format!("{levels:?}{:?}", num.overrides)))
 }
 
@@ -219,7 +220,7 @@ pub fn number_attributes(doc: &DocumentTree, p: &Paragraph, item: ListItem) -> S
     if let Some(n) = p
         .resolved_marker
         .as_deref()
-        .and_then(|marker| shown_number(level, marker))
+        .and_then(|marker| shown_number(level, marker, doc.marker_language(p)))
         .filter(|n| *n != 1)
     {
         let _ = write!(out, " start=\"{n}\"");
@@ -236,8 +237,8 @@ pub fn number_attributes(doc: &DocumentTree, p: &Paragraph, item: ListItem) -> S
 }
 
 /// The number of its own level in the marker `level` renders: what stands
-/// where `<w:lvlText>` says `%N`.
-fn shown_number(level: &LvlDef, marker: &str) -> Option<i32> {
+/// where `<w:lvlText>` says `%N`; `language` is the one its words are in.
+fn shown_number(level: &LvlDef, marker: &str, language: DateLanguage) -> Option<i32> {
     let own = format!("%{}", level.ilvl + 1);
     let (before, after) = level.lvl_text.split_once(&own)?;
     let head = marker.strip_suffix(after)?;
@@ -252,7 +253,7 @@ fn shown_number(level: &LvlDef, marker: &str) -> Option<i32> {
     number
         .parse()
         .ok()
-        .or_else(|| (1..=MAX_SPELLED).find(|n| level.num_fmt.spell(*n) == number))
+        .or_else(|| (1..=MAX_SPELLED).find(|n| level.num_fmt.spell(*n, language) == number))
 }
 
 #[cfg(test)]

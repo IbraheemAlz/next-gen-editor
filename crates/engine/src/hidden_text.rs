@@ -32,6 +32,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use crate::char_styles::CharacterStyles;
+use crate::numbering::NumberingDefinitions;
 use crate::{
     Block, BlockPath, DocumentTree, InlineKind, InlineObject, LogicalPos, Paragraph, PathStep,
     RangeTarget, SpanStyle, StyleCascade, Table, TableCellLayer, TableFormat, TableStyle,
@@ -240,6 +241,11 @@ pub struct HiddenText<'a> {
     styles_hide: bool,
     /// A table style does: a cell's paragraphs need its layer.
     tables_hide: bool,
+    /// Issue #916 — the document's lists ([`Self::with_lists`]), whose levels
+    /// can hide their numbers.
+    lists: Option<&'a NumberingDefinitions>,
+    /// Some level of them does.
+    lists_hide: bool,
     /// The "show hidden text" view: nothing counts as hidden.
     shown: bool,
 }
@@ -252,6 +258,7 @@ impl DocumentTree {
             &self.style_run_defaults,
             &self.table_styles,
         )
+        .with_lists(&self.numbering)
     }
 
     /// Text just put at `at` (`len` bytes) shows, also where the text beside
@@ -355,8 +362,21 @@ impl<'a> HiddenText<'a> {
             cascade,
             run_defaults,
             table_styles,
+            lists: None,
+            lists_hide: false,
             shown: false,
         }
+    }
+
+    /// Issue #916 — these rules with the document's lists: whether the number
+    /// of an item shows ([`Self::marker`]) is the level's word too.
+    pub fn with_lists(mut self, lists: &'a NumberingDefinitions) -> Self {
+        self.lists = Some(lists);
+        self.lists_hide = lists.levels().any(|l| {
+            let own = l.marker_style.as_deref();
+            own.is_some_and(|s| s.vanish == Some(true))
+        });
+        self
     }
 
     /// These rules under the "show hidden text" view (`on`): nothing is
@@ -598,6 +618,28 @@ impl<'a> HiddenText<'a> {
         self.hides(&self.cascade.text_style(&base, p.mark_style.as_deref()))
     }
 
+    /// Issue #916 — the number (or bullet) a reader sees in front of `p`: its
+    /// resolved marker, unless its look hides it
+    /// ([`StyleCascade::marker_style`]: a hidden paragraph mark, or a hidden
+    /// level; the item counts all the same). Whoever shows a number or hands
+    /// one on asks this, never `resolved_marker`. An empty one is an answer
+    /// too: a level that shows no number still sets its text off.
+    pub fn marker<'p>(&self, p: &'p Paragraph) -> Option<&'p str> {
+        let marker = p.resolved_marker.as_deref()?;
+        (!self.hides_marker(p)).then_some(marker)
+    }
+
+    fn hides_marker(&self, p: &Paragraph) -> bool {
+        let mark = p.mark_style.as_deref();
+        let mark_hides = mark.is_some_and(|m| m.vanish == Some(true));
+        if self.shown || (self.runs_only() && !self.lists_hide && !mark_hides) {
+            return false;
+        }
+        let level = self.lists.and_then(|lists| lists.level_of(p));
+        let base = self.cascade.run(self.run_defaults, p.style_id.as_deref());
+        self.hides(&self.cascade.marker_style(&base, p, level))
+    }
+
     /// Whether nothing of `p` shows: its mark is hidden and so is all of
     /// its text (an empty paragraph has none). Such a paragraph takes no
     /// line and no spacing.
@@ -613,7 +655,10 @@ impl<'a> HiddenText<'a> {
     /// Whether anything in `blocks` may be hidden: a style that hides text
     /// may apply to any of them.
     fn any_in<'b>(&self, blocks: impl IntoIterator<Item = &'b Block>) -> bool {
-        self.styles_hide || self.tables_hide || blocks.into_iter().any(block_hides)
+        self.styles_hide
+            || self.tables_hide
+            || self.lists_hide
+            || blocks.into_iter().any(block_hides)
     }
 
     /// [`Self::any_in`] for every story of `doc`, the tree these rules were
@@ -685,7 +730,7 @@ impl<'a> HiddenText<'a> {
 
     fn strip_paragraph(&self, p: &Paragraph, depth: u32) -> Paragraph {
         let mut out = without_ranges(p, &self.ranges(p));
-        if self.paragraph(p) {
+        if self.paragraph(p) || self.hides_marker(p) {
             out.resolved_marker = None;
         }
         self.strip_boxes(out, depth)

@@ -156,7 +156,7 @@ impl Knobs {
             indent_end_px: self.end,
             first_line_indent_px: self.first_line,
             hanging_indent_px: self.hanging,
-            marker_text: self.marker.map(str::to_string),
+            marker_text: self.marker.map(Into::into),
             px_size_for_marker: self.px,
             tab_stops_px: &self.stops,
             default_tab_px: self.grid,
@@ -576,7 +576,7 @@ fn list_markers_and_their_text_stay_put() {
         let tabbed = lay(&fonts, &text, &k);
         let marker = |l: &Laid<'_>| {
             let m = l.para.marker.as_ref().expect("marker");
-            (m.origin.x, m.width)
+            (m.line.origin.x, m.line.width)
         };
         assert_eq!(marker(&bare), marker(&tabbed));
         near(bare.word(word).1, 36.0, "the text at the indent");

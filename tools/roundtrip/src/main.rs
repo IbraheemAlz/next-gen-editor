@@ -42,6 +42,7 @@ mod field_updates;
 mod formulas;
 mod inline_spans;
 mod links;
+mod list_numbers;
 mod list_style;
 mod malformed;
 mod note_containers;
@@ -503,6 +504,10 @@ fn run_default() -> Result<()> {
     numbering_part::run_numbering_patch_roundtrip()?;
     numbering_part::run_unused_nums_roundtrip()?;
     numbering_part::run_counter_formats_roundtrip()?;
+    /* Step 260 — issues #885 / #886: the look and the place of a number. */
+    list_numbers::run_list_look_roundtrip()?;
+    list_numbers::run_list_style_link_roundtrip()?;
+    list_numbers::run_list_formats_roundtrip()?;
     /* Step 115 — issues #846 / #285 / #164: links in every kind of story. */
     links::run_story_links_roundtrip()?;
     /* Steps 145 / 146 — issues #857 / #855: hidden text and character

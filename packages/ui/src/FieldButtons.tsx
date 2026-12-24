@@ -15,7 +15,9 @@
  *      cell of either (issue #126); **Table of Contents** (`InsertToc`), body
  *      paragraphs only; **Update fields (F9)**: every field of the document,
  *      one undo step; **Field codes (Alt+F9)**: the canvas paints
- *      `{ INSTRUCTION }` in place of the results.
+ *      `{ INSTRUCTION }` in place of the results. In a right-to-left paragraph
+ *      two dates stand in the place of Date (#827): Gregorian with the month's
+ *      name, and Hijri (Umm al-Qura).
  *   2. `FieldAtCaret` — the field the selection is in, on the References tab
  *      beside Update Fields (`state.fieldAtCaret()`: selected whole, or a
  *      caret inside its result or at its edge, issue #570): a chip names its
@@ -77,6 +79,20 @@ const FIELDS: readonly FieldEntry[] = [
     },
 ];
 
+/** Issue #827 - the dates a right-to-left paragraph is offered. */
+const RTL_DATES: readonly FieldEntry[] = [
+    {
+        kind: 'LongDate',
+        label: 'Date, Gregorian',
+        hint: 'Today’s date with the name of the month (updates with F9, on save and on PDF export)',
+    },
+    {
+        kind: 'HijriDate',
+        label: 'Date, Hijri',
+        hint: 'Today’s date in the Umm al-Qura calendar (updates with F9, on save and on PDF export)',
+    },
+];
+
 /** What the menu and the buttons do, and why they cannot. */
 function createFieldActions() {
     const cmd = createEditorCommands();
@@ -95,6 +111,10 @@ function createFieldActions() {
     };
     return {
         ready,
+        fields: () =>
+            state.paragraphDirection() === 'Rtl'
+                ? FIELDS.flatMap((f) => (f.kind === 'Date' ? RTL_DATES : [f]))
+                : FIELDS,
         insertTitle: insertGate.title,
         canInsert: () => ready() && !insertGate.locked(),
         insert: (kind: FieldKind) => inDocument(cmd.insertField(kind)),
@@ -143,7 +163,7 @@ export const FieldButtons: Component = () => {
             </button>
             <Show when={menu.open()}>
                 <ul class="nge-menu" {...menu.list}>
-                    <For each={FIELDS}>
+                    <For each={actions.fields()}>
                         {(f) => (
                             <li role="none">
                                 <button

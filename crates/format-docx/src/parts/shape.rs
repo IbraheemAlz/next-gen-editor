@@ -666,7 +666,7 @@ impl PartScope<'_> {
         let mut blocks = textbox::parse_story(content, self.resolver, &NamespaceScope::default())
             .unwrap_or_default();
         if !self.numbering.num_instances.is_empty() {
-            resolve_story_markers(&mut blocks, self.numbering);
+            resolve_story_markers(&mut blocks, self.numbering, |_| Default::default());
         }
         engine::for_each_image_mut(&mut blocks, &mut |kind| {
             if let InlineKind::Image {

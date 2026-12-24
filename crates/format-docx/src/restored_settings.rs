@@ -1,4 +1,5 @@
-//! The document settings a crash-recovery snapshot does not hold.
+//! The document settings, and what a list level says, that a crash-recovery
+//! snapshot does not hold.
 //!
 //! A snapshot records what its build read. A setting that a LATER build
 //! learned to read is missing there, and missing does not mean "off": the
@@ -7,7 +8,8 @@
 //! default, such a setting lays the recovered document out by another rule
 //! than the file asks for, and where the writer owns the element the next
 //! save deletes it: a session recovered after an update lost its page colour
-//! (issue #860).
+//! (issue #860). The same goes for the levels of its lists, which are compared
+//! with the file's too (issues #885 / #886).
 //!
 //! Both sources of those values come back with the snapshot: the source
 //! package, and the kept bytes in front of `<w:body>`.
@@ -18,8 +20,12 @@
 use crate::opc::part_names::PartNames;
 use crate::page_background;
 use crate::parts::document::parse_sect_pr_fragment;
+use crate::parts::numbering::{link_list_styles, parse_numbering_xml};
 use crate::parts::settings::{SettingsPart, parse_settings_xml};
+use crate::parts::styles::parse_styles_xml;
+use engine::numbering::{AbstractNum, LvlDef, NumberingDefinitions};
 use engine::{DocumentSettings, DocumentTree};
+use std::sync::Arc;
 
 /// The first snapshot format that records the page colour.
 const RECORDS_PAGE_COLOR: u8 = 3;
@@ -32,13 +38,26 @@ const RECORDS_SECTION_CHANGES: u8 = 4;
 /// written with (`engine::snapshot::Decoded::version`).
 pub fn complete_restored_settings(history: &mut [DocumentTree], format: u8) {
     /* The entries share one package: its settings are read once. */
-    let part = history
-        .iter()
-        .find_map(|d| d.source_package.as_deref())
-        .and_then(|package| {
-            let get = |name: &str| package.entry(name);
-            parse_settings_xml(get(&PartNames::settings_name(&get))?).ok()
-        });
+    let package = history.iter().find_map(|d| d.source_package.clone());
+    let part = package.as_deref().and_then(|package| {
+        let get = |name: &str| package.entry(name);
+        parse_settings_xml(get(&PartNames::settings_name(&get))?).ok()
+    });
+    let lists = package.as_deref().and_then(|package| {
+        let get = |name: &str| package.entry(name);
+        let mut lists = parse_numbering_xml(get(&PartNames::numbering_name(&get))?).ok()?;
+        let mut definitions = lists.abstract_nums.values();
+        if definitions.any(|definition| definition.num_style_link.is_some())
+            && let Some(styles) = get(&PartNames::styles_name(&get))
+            && let Ok(styles) = parse_styles_xml(styles)
+        {
+            link_list_styles(&mut lists, &styles);
+        }
+        Some(lists)
+    });
+    if let Some(lists) = &lists {
+        complete_lists(history, lists);
+    }
     let knows_color = format >= RECORDS_PAGE_COLOR;
     for doc in history {
         if let Some(part) = &part {
@@ -99,6 +118,113 @@ fn fill_absent(settings: &mut DocumentSettings, part: &SettingsPart) {
     s.do_not_hyphenate_caps |= do_not_hyphenate_caps;
     if s.protection.is_none() {
         s.protection.clone_from(protection);
+    }
+}
+
+/// What no command changes in a list definition and its levels, taken from
+/// the file's `lists` where the history has none. The entries that shared one
+/// set of definitions share one again.
+fn complete_lists(history: &mut [DocumentTree], lists: &NumberingDefinitions) {
+    let mut done: Vec<(Arc<NumberingDefinitions>, Arc<NumberingDefinitions>)> = Vec::new();
+    for doc in history {
+        let known = done
+            .iter()
+            .find(|(before, _)| Arc::ptr_eq(before, &doc.numbering) || **before == *doc.numbering);
+        let completed = known.map_or_else(
+            || {
+                let mut own = NumberingDefinitions::clone(&doc.numbering);
+                complete_definitions(&mut own, lists);
+                Arc::new(own)
+            },
+            |(_, completed)| completed.clone(),
+        );
+        if known.is_none() {
+            done.push((doc.numbering.clone(), completed.clone()));
+        }
+        let changed = doc.numbering != completed;
+        doc.numbering = completed;
+        if changed {
+            doc.restamp_lists();
+        }
+    }
+}
+
+fn complete_definitions(own: &mut NumberingDefinitions, lists: &NumberingDefinitions) {
+    if own.style_nums.is_empty() {
+        own.style_nums.clone_from(&lists.style_nums);
+    }
+    for (id, abs) in &mut own.abstract_nums {
+        let Some(source) = lists.abstract_nums.get(id) else {
+            continue;
+        };
+        let AbstractNum {
+            id: _,
+            levels: _,
+            style_link,
+            num_style_link,
+        } = source;
+        if abs.style_link.is_none() {
+            abs.style_link.clone_from(style_link);
+        }
+        if abs.num_style_link.is_none() {
+            abs.num_style_link.clone_from(num_style_link);
+        }
+        for level in &mut abs.levels {
+            if let Some(source) = source.level(level.ilvl) {
+                fill_level(level, source);
+            }
+        }
+    }
+    for (id, num) in &mut own.num_instances {
+        for o in &mut num.overrides {
+            /* A level of its own is the file's under the same num, or a copy
+            of the one it was made from (`LvlOverride::lvl_from`). */
+            let source = [Some(*id), o.lvl_from]
+                .into_iter()
+                .flatten()
+                .find_map(|id| {
+                    let num = lists.num_instances.get(&id)?;
+                    num.lvl_override(o.ilvl)?.lvl.as_ref()
+                })
+                .or_else(|| {
+                    let abs = lists.abstract_nums.get(&num.abstract_num_id)?;
+                    abs.level(o.ilvl)
+                });
+            if let (Some(level), Some(source)) = (o.lvl.as_mut(), source) {
+                fill_level(level, source);
+            }
+        }
+    }
+}
+
+fn fill_level(level: &mut LvlDef, source: &LvlDef) {
+    /* Exhaustive, like `fill_absent`. */
+    let LvlDef {
+        suffix,
+        align,
+        tab_stops,
+        marker_style,
+        /* Known to every snapshot that holds lists. */
+        ilvl: _,
+        start: _,
+        num_fmt: _,
+        lvl_text: _,
+        lvl_restart: _,
+        is_legal: _,
+        indent: _,
+        marker_font: _,
+    } = source;
+    if level.suffix.is_default() {
+        level.suffix = *suffix;
+    }
+    if level.align.is_default() {
+        level.align = *align;
+    }
+    if level.tab_stops.is_empty() {
+        level.tab_stops.clone_from(tab_stops);
+    }
+    if level.marker_style.is_none() {
+        level.marker_style.clone_from(marker_style);
     }
 }
 

@@ -134,8 +134,8 @@ fn beside(page: &PageBox, band: engine::ColumnBand, right: bool, width: f32) -> 
     let numbers = page.decor.line_numbers.iter();
     let reach = numbers
         .map(|n| match right {
-            true => n.origin.x + n.width - to,
-            false => from - n.origin.x,
+            true => n.line.origin.x + n.line.width - to,
+            false => from - n.line.origin.x,
         })
         .filter(|reach| (0.0..=room).contains(reach))
         .map(|reach| reach + CLEAR_PT * page.scale)

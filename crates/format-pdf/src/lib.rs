@@ -1685,15 +1685,7 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
         artifact_begin(&mut content, res, ArtifactKind::Layout);
         content.begin_text();
         for n in &page.decor.line_numbers {
-            show_run(
-                &mut content,
-                page_h,
-                &n.run,
-                &RunSource::marker(n),
-                n.origin.x,
-                n.origin.y + n.baseline,
-                res,
-            );
+            show_marker(&mut content, page_h, n, [0.0, 0.0], res);
         }
         content.end_text();
         artifact_end(&mut content, res);
@@ -2281,8 +2273,9 @@ fn emit_block_borders(
 /// glyph's y inverts via `page_h - layout_y`.
 ///
 /// Three sub-passes mirror `render/scene.rs::paint_paragraph` layering:
-/// run highlight rects first (behind the glyphs), then the marker + line
-/// glyphs in one `BT`/`ET` block, then underline / strike fills on top.
+/// run highlight rects first (behind the glyphs), then the glyphs of the
+/// number and the lines in one `BT`/`ET` block, then underline / strike fills
+/// on top.
 fn emit_paragraph_text(
     content: &mut Content,
     page_h: f32,
@@ -2301,7 +2294,7 @@ fn emit_paragraph_text(
     decoration passes are artifacts; the marker and line glyphs are the
     paragraph's (or its links') marked content. */
     let tagging = res.sem.is_some_and(|s| s.tagging());
-    let runs = || para.lines.iter().flat_map(|l| l.runs.iter());
+    let runs = || para.painted_lines().flat_map(|l| l.runs.iter());
 
     /* Background highlights — a run's `bg_color` fills the line's full
     height across the run's advance so adjacent highlights tile. */
@@ -2309,7 +2302,7 @@ fn emit_paragraph_text(
     if highlights {
         artifact_begin(content, res, ArtifactKind::Decoration);
     }
-    for line in &para.lines {
+    for line in para.painted_lines() {
         let line_x = para_x + line.origin.x;
         let line_top = para_y + line.origin.y;
         let mut pen = 0.0_f32;
@@ -2383,14 +2376,9 @@ fn emit_paragraph_text(
     }
 
     content.begin_text();
-    /* List marker — its own gutter run, baseline-aligned with the first
-    line (mirrors `render/scene.rs::paint_paragraph`). */
     if let Some(marker) = &para.marker {
-        let m_x = para_x + marker.origin.x;
-        let m_baseline = para_y + marker.origin.y + marker.baseline;
         let labeled = res.sem.is_some_and(|s| s.label_begin(content, id));
-        let src = RunSource::marker(marker);
-        show_run(content, page_h, &marker.run, &src, m_x, m_baseline, res);
+        show_marker(content, page_h, marker, [para_x, para_y], res);
         if labeled && let Some(sem) = res.sem {
             sem.label_end(content);
         }
@@ -2506,7 +2494,7 @@ fn emit_paragraph_text(
     if decorations {
         artifact_begin(content, res, ArtifactKind::Decoration);
     }
-    for line in &para.lines {
+    for line in para.painted_lines() {
         let line_x = para_x + line.origin.x;
         let baseline = para_y + line.origin.y + line.baseline;
         let mut pen = 0.0_f32;
@@ -2547,6 +2535,24 @@ fn emit_paragraph_text(
     }
     if decorations {
         artifact_end(content, res);
+    }
+}
+
+/// The letters of a list item's number or a line's, whose place is relative to
+/// `at`, inside an open text object.
+fn show_marker(
+    content: &mut Content,
+    page_h: f32,
+    marker: &layout::MarkerBox,
+    at: [f32; 2],
+    res: &Res<'_>,
+) {
+    let line = &marker.line;
+    let mut x = at[0] + line.origin.x;
+    let baseline = at[1] + line.origin.y + line.baseline;
+    for run in &line.runs {
+        let src = RunSource::marker(marker, run);
+        x += show_run(content, page_h, run, &src, x, baseline, res);
     }
 }
 
@@ -3516,8 +3522,8 @@ mod pattern_bound_tests {
 mod tests {
     use super::*;
     use layout::{
-        Margins, MarkerBox, ParagraphConfig, Point, PositionedGlyph, Size, StyleSpan, TextAttrs,
-        layout_paragraph,
+        LineBox, Margins, MarkerBox, ParagraphConfig, Point, PositionedGlyph, Size, StyleSpan,
+        TextAttrs, layout_paragraph,
     };
     use std::collections::HashSet;
     use std::sync::Arc;
@@ -3563,7 +3569,7 @@ mod tests {
             indent_end_px: 0.0,
             first_line_indent_px: 0.0,
             hanging_indent_px: 0.0,
-            marker_text: marker.map(str::to_string),
+            marker_text: marker.map(Into::into),
             px_size_for_marker: 18.0,
             inline_objects: &[],
             tab_stops_px: &[],
@@ -5311,10 +5317,18 @@ mod tests {
             lines: vec![],
             direction: ShapingDirection::Ltr,
             marker: Some(MarkerBox {
-                origin: Point { x: -20.0, y: 0.0 },
-                baseline: 14.0,
-                run,
-                width: 10.0,
+                line: LineBox {
+                    origin: Point { x: -20.0, y: 0.0 },
+                    baseline: 14.0,
+                    height: 26.0,
+                    width: 10.0,
+                    runs: vec![run].into(),
+                    alignment: Alignment::Start,
+                    source_start: 0,
+                    segments: Vec::new(),
+                    segment: 0,
+                    hyphen: Default::default(),
+                },
                 text: "1.".to_string(),
             }),
             source_paragraph_id: ParagraphBox::NO_SOURCE_ID,
