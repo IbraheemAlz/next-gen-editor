@@ -54,6 +54,8 @@ mod missing_text;
 #[cfg(test)]
 mod nbsp_tests;
 pub mod note_separator;
+#[cfg(test)]
+mod own_time;
 pub mod page;
 pub mod paginate;
 pub mod para_border;
