@@ -35,10 +35,10 @@
 //! - **TIFF** (issue #207, `tiff` feature) decodes 8-bit Gray/GrayA/RGB/
 //!   RGBA via the `tiff` crate (whatever strip compression it used —
 //!   uncompressed, LZW, PackBits, Deflate — the crate handles internally),
-//!   plus CMYK under the same `allow_cmyk` profile gate as JPEG. Palette,
-//!   YCbCr and non-8-bit samples are a typed `UnsupportedEncoding` (rare in
-//!   Word media; the crate's decoder gives no ready path to expand a
-//!   palette without hand-rolling that ourselves, like the BMP one).
+//!   plus CMYK. Palette, YCbCr and non-8-bit samples are a typed
+//!   `UnsupportedEncoding` (rare in Word media; the crate's decoder gives no
+//!   ready path to expand a palette without hand-rolling that ourselves, like
+//!   the BMP one).
 //! - Decoded GIF / WebP / BMP / TIFF pixels take exactly the PNG path from
 //!   there: raw RGB `/FlateDecode` samples plus an `/SMask` or a flatten
 //!   onto the paper ([`AlphaMode`]). With a decoder feature off, that format
@@ -206,8 +206,7 @@ pub enum ImageSkipReason {
     /// crate's `gif` / `webp` decoder feature is off.
     UnsupportedFormat { format: &'static str },
     /// A JPEG variant `/DCTDecode` cannot carry (lossless, arithmetic-coded,
-    /// 12-bit) or a colour model the profile forbids without a full decode
-    /// (CMYK under an sRGB output intent).
+    /// 12-bit), or a TIFF or BMP variant that is not read.
     UnsupportedEncoding { detail: String },
     /// The bytes are truncated or corrupt.
     Malformed { detail: String },
@@ -280,17 +279,13 @@ pub fn sniff(data: &[u8], content_type: &str) -> MediaFormat {
     }
 }
 
-/// Turn one media part into a [`PreparedImage`]. `allow_cmyk` is false under
-/// every conformant profile: their output intent is sRGB, so `DeviceCMYK`
-/// samples would be uncharacterized (and converting would need a full JPEG
-/// decoder).
+/// Turn one media part into a [`PreparedImage`].
 pub fn prepare_image(
     data: &[u8],
     content_type: &str,
     alpha: AlphaMode,
-    allow_cmyk: bool,
 ) -> Result<PreparedImage, ImageSkipReason> {
-    let mut img = prepare(data, content_type, alpha, allow_cmyk)?;
+    let mut img = prepare(data, content_type, alpha)?;
     if img.encoding == ImageEncoding::Dct {
         img.data = data.to_vec();
     }
@@ -304,10 +299,9 @@ pub(crate) fn prepare(
     data: &[u8],
     content_type: &str,
     alpha: AlphaMode,
-    allow_cmyk: bool,
 ) -> Result<PreparedImage, ImageSkipReason> {
     match sniff(data, content_type) {
-        MediaFormat::Jpeg => prepare_jpeg(data, allow_cmyk),
+        MediaFormat::Jpeg => prepare_jpeg(data),
         MediaFormat::Png => prepare_png(data, alpha),
         #[cfg(feature = "gif")]
         MediaFormat::Gif => prepare_gif(data, alpha),
@@ -319,7 +313,7 @@ pub(crate) fn prepare(
         MediaFormat::WebP => Err(ImageSkipReason::UnsupportedFormat { format: "WebP" }),
         MediaFormat::Bmp => prepare_bmp(data, alpha),
         #[cfg(feature = "tiff")]
-        MediaFormat::Tiff => prepare_tiff(data, alpha, allow_cmyk),
+        MediaFormat::Tiff => prepare_tiff(data, alpha),
         #[cfg(not(feature = "tiff"))]
         MediaFormat::Tiff => Err(ImageSkipReason::UnsupportedFormat { format: "TIFF" }),
         MediaFormat::Other(format) => Err(ImageSkipReason::UnsupportedFormat { format }),
@@ -409,7 +403,7 @@ pub fn parse_jpeg_frame(data: &[u8]) -> Result<JpegFrame, ImageSkipReason> {
     }
 }
 
-fn prepare_jpeg(data: &[u8], allow_cmyk: bool) -> Result<PreparedImage, ImageSkipReason> {
+fn prepare_jpeg(data: &[u8]) -> Result<PreparedImage, ImageSkipReason> {
     let frame = parse_jpeg_frame(data)?;
     /* Issue #227 fuzz finding — `/DCTDecode` is a passthrough (no pixel
     buffer allocated here, unlike every other format), so this was the
@@ -438,12 +432,7 @@ fn prepare_jpeg(data: &[u8], allow_cmyk: bool) -> Result<PreparedImage, ImageSki
     let color = match frame.components {
         1 => ImageColor::Gray,
         3 => ImageColor::Rgb,
-        4 if allow_cmyk => ImageColor::Cmyk,
-        4 => {
-            return Err(ImageSkipReason::UnsupportedEncoding {
-                detail: "CMYK JPEG under an sRGB output intent".to_string(),
-            });
-        }
+        4 => ImageColor::Cmyk,
         n => {
             return Err(ImageSkipReason::UnsupportedEncoding {
                 detail: format!("JPEG with {n} components"),
@@ -1279,15 +1268,10 @@ fn prepare_bmp(data: &[u8], alpha_mode: AlphaMode) -> Result<PreparedImage, Imag
 /// TIFF → 8-bit Gray/GrayA/RGB/RGBA/CMYK via the `tiff` crate, whatever
 /// strip compression it used internally (uncompressed, LZW, PackBits,
 /// Deflate). Palette, YCbCr and non-8-bit samples are a typed
-/// `UnsupportedEncoding` (see the module doc). CMYK is gated by
-/// `allow_cmyk`, matching the JPEG path.
+/// `UnsupportedEncoding` (see the module doc).
 #[cfg(feature = "tiff")]
-fn prepare_tiff(
-    data: &[u8],
-    alpha_mode: AlphaMode,
-    allow_cmyk: bool,
-) -> Result<PreparedImage, ImageSkipReason> {
-    let (mut decoder, layout) = open_tiff(data, allow_cmyk)?;
+fn prepare_tiff(data: &[u8], alpha_mode: AlphaMode) -> Result<PreparedImage, ImageSkipReason> {
+    let (mut decoder, layout) = open_tiff(data)?;
     let result = decoder
         .read_image()
         .map_err(|e| malformed(&format!("TIFF data: {e}")))?;
@@ -1305,7 +1289,6 @@ fn prepare_tiff(
 #[allow(clippy::type_complexity)]
 fn open_tiff(
     data: &[u8],
-    allow_cmyk: bool,
 ) -> Result<(tiff::decoder::Decoder<Cursor<&[u8]>>, PixelLayout), ImageSkipReason> {
     let decoder = tiff::decoder::Decoder::new(Cursor::new(data))
         .map_err(|e| malformed(&format!("TIFF header: {e}")))?;
@@ -1333,12 +1316,7 @@ fn open_tiff(
         tiff::ColorType::GrayA(8) => (1, true, ImageColor::Gray),
         tiff::ColorType::RGB(8) => (3, false, ImageColor::Rgb),
         tiff::ColorType::RGBA(8) => (3, true, ImageColor::Rgb),
-        tiff::ColorType::CMYK(8) if allow_cmyk => (4, false, ImageColor::Cmyk),
-        tiff::ColorType::CMYK(8) => {
-            return Err(ImageSkipReason::UnsupportedEncoding {
-                detail: "CMYK TIFF under an sRGB output intent".to_string(),
-            });
-        }
+        tiff::ColorType::CMYK(8) => (4, false, ImageColor::Cmyk),
         other => {
             return Err(ImageSkipReason::UnsupportedEncoding {
                 detail: format!(
@@ -1364,7 +1342,7 @@ pub fn reads_tiff(data: &[u8]) -> bool {
     #[cfg(feature = "tiff")]
     {
         use tiff::tags::{CompressionMethod as C, Tag};
-        let Ok((mut decoder, _)) = open_tiff(data, true) else {
+        let Ok((mut decoder, _)) = open_tiff(data) else {
             return false;
         };
         let packed = decoder.find_tag_unsigned::<u16>(Tag::Compression);
@@ -1383,7 +1361,7 @@ pub fn reads_tiff(data: &[u8]) -> bool {
 /// Issue #1082 — a TIFF file as a PNG one, for the browser, which reads no
 /// TIFF: what the PDF export embeds of it. `None` when it does not decode.
 pub fn tiff_as_png(data: &[u8]) -> Option<Vec<u8>> {
-    let img = prepare_image(data, "image/tiff", AlphaMode::SoftMask, true).ok()?;
+    let img = prepare_image(data, "image/tiff", AlphaMode::SoftMask).ok()?;
     let rgb: Vec<u8>;
     let (channels, samples) = match (img.color, img.encoding) {
         (_, ImageEncoding::Dct) => return None,
@@ -1852,7 +1830,7 @@ mod tests {
             (37, 21, 3, 8)
         );
         assert_eq!(f.marker, 0xC0);
-        let p = prepare_image(&j, "image/jpeg", AlphaMode::Flatten([255; 3]), false).unwrap();
+        let p = prepare_image(&j, "image/jpeg", AlphaMode::Flatten([255; 3])).unwrap();
         assert_eq!(p.encoding, ImageEncoding::Dct);
         assert_eq!(p.color, ImageColor::Rgb);
         assert_eq!(p.data, j, "DCT passthrough is the file's exact bytes");
@@ -1882,7 +1860,7 @@ mod tests {
         oversized[dims_at + 2..dims_at + 4].copy_from_slice(&15616u16.to_be_bytes());
         assert!(
             matches!(
-                prepare_image(&oversized, "image/jpeg", AlphaMode::SoftMask, false),
+                prepare_image(&oversized, "image/jpeg", AlphaMode::SoftMask),
                 Err(ImageSkipReason::TooLarge {
                     width: 15616,
                     height: 16388
@@ -1893,15 +1871,14 @@ mod tests {
     }
 
     #[test]
-    fn jpeg_cmyk_is_profile_gated() {
+    fn a_jpeg_in_four_inks_goes_through_too() {
         let j = jpeg(8, 8, 4);
-        let plain = prepare_image(&j, "", AlphaMode::SoftMask, true).unwrap();
-        assert_eq!(plain.color, ImageColor::Cmyk);
-        assert!(!plain.invert_cmyk, "no APP14 Adobe segment");
-        assert!(matches!(
-            prepare_image(&j, "", AlphaMode::Flatten([255; 3]), false),
-            Err(ImageSkipReason::UnsupportedEncoding { .. })
-        ));
+        let p = prepare_image(&j, "", AlphaMode::Flatten([255; 3])).unwrap();
+        assert_eq!(
+            (p.color, p.encoding),
+            (ImageColor::Cmyk, ImageEncoding::Dct)
+        );
+        assert!(!p.invert_cmyk, "no APP14 Adobe segment");
     }
 
     #[test]
@@ -1921,7 +1898,7 @@ mod tests {
         let sof = arith.windows(2).position(|w| w == [0xFF, 0xC0]).unwrap();
         arith[sof + 1] = 0xCA;
         assert!(matches!(
-            prepare_image(&arith, "", AlphaMode::SoftMask, true),
+            prepare_image(&arith, "", AlphaMode::SoftMask),
             Err(ImageSkipReason::UnsupportedEncoding { .. })
         ));
     }
@@ -1931,7 +1908,7 @@ mod tests {
         /* 2×1: opaque red, half-transparent blue. */
         let px = [255, 0, 0, 255, 0, 0, 255, 128];
         let data = make_png(2, 1, png::ColorType::Rgba, &px);
-        let soft = prepare_image(&data, "image/png", AlphaMode::SoftMask, false).unwrap();
+        let soft = prepare_image(&data, "image/png", AlphaMode::SoftMask).unwrap();
         assert_eq!(
             (soft.width, soft.height, soft.color),
             (2, 1, ImageColor::Rgb)
@@ -1939,7 +1916,7 @@ mod tests {
         assert_eq!(soft.encoding, ImageEncoding::Raw);
         assert_eq!(soft.data, vec![255, 0, 0, 0, 0, 255]);
         assert_eq!(soft.alpha, Some(vec![255, 128]));
-        let flat = prepare_image(&data, "image/png", AlphaMode::Flatten([255; 3]), false).unwrap();
+        let flat = prepare_image(&data, "image/png", AlphaMode::Flatten([255; 3])).unwrap();
         assert!(flat.alpha.is_none());
         /* 0·128/255 + 255·127/255 ≈ 127; 255 stays 255. */
         assert_eq!(flat.data, vec![255, 0, 0, 127, 127, 255]);
@@ -1948,7 +1925,7 @@ mod tests {
     #[test]
     fn png_opaque_alpha_drops_the_soft_mask() {
         let data = make_png(1, 1, png::ColorType::Rgba, &[1, 2, 3, 255]);
-        let p = prepare_image(&data, "", AlphaMode::SoftMask, false).unwrap();
+        let p = prepare_image(&data, "", AlphaMode::SoftMask).unwrap();
         assert!(p.alpha.is_none());
         assert_eq!(p.data, vec![1, 2, 3]);
     }
@@ -1956,11 +1933,11 @@ mod tests {
     #[test]
     fn png_gray_alpha_and_palette_normalize() {
         let ga = make_png(1, 1, png::ColorType::GrayscaleAlpha, &[10, 0]);
-        let p = prepare_image(&ga, "", AlphaMode::SoftMask, false).unwrap();
+        let p = prepare_image(&ga, "", AlphaMode::SoftMask).unwrap();
         assert_eq!(p.color, ImageColor::Gray);
         assert_eq!(p.data, vec![10]);
         assert_eq!(p.alpha, Some(vec![0]));
-        let flat = prepare_image(&ga, "", AlphaMode::Flatten([255; 3]), false).unwrap();
+        let flat = prepare_image(&ga, "", AlphaMode::Flatten([255; 3])).unwrap();
         assert_eq!(flat.data, vec![255], "fully transparent → white");
 
         let mut out = Vec::new();
@@ -1972,7 +1949,7 @@ mod tests {
             let mut w = enc.write_header().unwrap();
             w.write_image_data(&[1, 0]).unwrap();
         }
-        let p = prepare_image(&out, "", AlphaMode::SoftMask, false).unwrap();
+        let p = prepare_image(&out, "", AlphaMode::SoftMask).unwrap();
         assert_eq!(p.color, ImageColor::Rgb);
         assert_eq!(p.data, vec![1, 2, 3, 9, 8, 7]);
     }
@@ -1983,7 +1960,7 @@ mod tests {
         for cut in [8usize, 20, data.len() - 14] {
             assert!(
                 matches!(
-                    prepare_image(&data[..cut], "", AlphaMode::SoftMask, false),
+                    prepare_image(&data[..cut], "", AlphaMode::SoftMask),
                     Err(ImageSkipReason::Malformed { .. })
                 ),
                 "cut at {cut}"
@@ -1998,7 +1975,7 @@ mod tests {
             (&b"<svg"[..], "image/svg+xml", "SVG"),
         ] {
             assert_eq!(
-                prepare_image(bytes, content_type, AlphaMode::SoftMask, true),
+                prepare_image(bytes, content_type, AlphaMode::SoftMask),
                 Err(ImageSkipReason::UnsupportedFormat { format: fmt })
             );
         }
@@ -2017,20 +1994,20 @@ mod tests {
     fn a_flattened_picture_shows_the_coloured_paper() {
         const PAPER: [u8; 3] = [250, 230, 90];
         let rgba = test_images::png_rgba(2, 1, &[9, 8, 7, 0, 9, 8, 7, 255]);
-        let flat = prepare_image(&rgba, "", AlphaMode::Flatten(PAPER), false).unwrap();
+        let flat = prepare_image(&rgba, "", AlphaMode::Flatten(PAPER)).unwrap();
         assert_eq!(flat.data, [250, 230, 90, 9, 8, 7]);
         assert!(flat.alpha.is_none());
 
         /* Grey samples cannot hold it: the picture becomes RGB, but not on
         grey paper and not when it has no alpha. */
         let ga = test_images::png(2, 1, png::ColorType::GrayscaleAlpha, &[9, 0, 9, 255]);
-        let flat = prepare_image(&ga, "", AlphaMode::Flatten(PAPER), false).unwrap();
+        let flat = prepare_image(&ga, "", AlphaMode::Flatten(PAPER)).unwrap();
         assert_eq!(flat.color, ImageColor::Rgb);
         assert_eq!(flat.data, [250, 230, 90, 9, 9, 9]);
-        let flat = prepare_image(&ga, "", AlphaMode::Flatten([80; 3]), false).unwrap();
+        let flat = prepare_image(&ga, "", AlphaMode::Flatten([80; 3])).unwrap();
         assert_eq!((flat.color, flat.data), (ImageColor::Gray, vec![80, 9]));
         let grey = test_images::png(2, 1, png::ColorType::Grayscale, &[9, 8]);
-        let flat = prepare_image(&grey, "", AlphaMode::Flatten(PAPER), false).unwrap();
+        let flat = prepare_image(&grey, "", AlphaMode::Flatten(PAPER)).unwrap();
         assert_eq!((flat.color, flat.data), (ImageColor::Gray, vec![9, 8]));
     }
 
@@ -2050,7 +2027,7 @@ mod tests {
     #[test]
     fn gif_palette_expands_and_transparent_index_becomes_alpha() {
         let data = gif_3x2_transparent();
-        let soft = prepare_image(&data, "image/gif", AlphaMode::SoftMask, false).unwrap();
+        let soft = prepare_image(&data, "image/gif", AlphaMode::SoftMask).unwrap();
         assert_eq!(
             (soft.width, soft.height, soft.color, soft.encoding),
             (3, 2, ImageColor::Rgb, ImageEncoding::Raw)
@@ -2061,7 +2038,7 @@ mod tests {
         assert_eq!(&soft.data[9..12], &[255, 255, 255]);
         assert_eq!(&soft.data[15..18], &[255, 0, 0]);
 
-        let flat = prepare_image(&data, "image/gif", AlphaMode::Flatten([255; 3]), false).unwrap();
+        let flat = prepare_image(&data, "image/gif", AlphaMode::Flatten([255; 3])).unwrap();
         assert!(flat.alpha.is_none());
         assert_eq!(
             flat.data,
@@ -2077,7 +2054,7 @@ mod tests {
     #[test]
     fn gif_opaque_first_frame_has_no_soft_mask() {
         let data = test_images::gif(2, 1, &GIF_PALETTE, 0, 0, 2, 1, &[2, 3], None);
-        let p = prepare_image(&data, "", AlphaMode::SoftMask, false).unwrap();
+        let p = prepare_image(&data, "", AlphaMode::SoftMask).unwrap();
         assert!(p.alpha.is_none());
         assert_eq!(p.data, vec![0, 0, 255, 255, 255, 255]);
     }
@@ -2087,26 +2064,26 @@ mod tests {
     fn gif_frame_is_composited_at_its_offset_on_a_transparent_screen() {
         /* 4×3 screen, a 2×1 red/green frame at (1, 1). */
         let data = test_images::gif(4, 3, &GIF_PALETTE, 1, 1, 2, 1, &[0, 1], None);
-        let soft = prepare_image(&data, "", AlphaMode::SoftMask, false).unwrap();
+        let soft = prepare_image(&data, "", AlphaMode::SoftMask).unwrap();
         assert_eq!((soft.width, soft.height), (4, 3));
         let mut alpha = vec![0u8; 12];
         alpha[5] = 255;
         alpha[6] = 255;
         assert_eq!(soft.alpha, Some(alpha));
         assert_eq!(&soft.data[15..21], &[255, 0, 0, 0, 255, 0]);
-        let flat = prepare_image(&data, "", AlphaMode::Flatten([255; 3]), false).unwrap();
+        let flat = prepare_image(&data, "", AlphaMode::Flatten([255; 3])).unwrap();
         assert_eq!(&flat.data[0..3], &[255, 255, 255]);
         assert_eq!(&flat.data[15..21], &[255, 0, 0, 0, 255, 0]);
 
         /* A frame hanging off the screen is clipped, not a panic. */
         let data = test_images::gif(2, 2, &GIF_PALETTE, 1, 1, 3, 3, &[1; 9], None);
-        let p = prepare_image(&data, "", AlphaMode::SoftMask, false).unwrap();
+        let p = prepare_image(&data, "", AlphaMode::SoftMask).unwrap();
         assert_eq!((p.width, p.height), (2, 2));
         assert_eq!(p.alpha, Some(vec![0, 0, 0, 255]));
 
         /* A 0×0 logical screen falls back to the frame's extent. */
         let data = test_images::gif(0, 0, &GIF_PALETTE, 1, 0, 1, 1, &[3], None);
-        let p = prepare_image(&data, "", AlphaMode::SoftMask, false).unwrap();
+        let p = prepare_image(&data, "", AlphaMode::SoftMask).unwrap();
         assert_eq!((p.width, p.height), (2, 1));
         assert_eq!(p.alpha, Some(vec![0, 255]));
     }
@@ -2118,7 +2095,7 @@ mod tests {
         /* Logical screen descriptor: width, height (LE u16) at bytes 6..10. */
         data[6..10].copy_from_slice(&[0xFF, 0xFF, 0xFF, 0xFF]);
         assert_eq!(
-            prepare_image(&data, "", AlphaMode::SoftMask, false),
+            prepare_image(&data, "", AlphaMode::SoftMask),
             Err(ImageSkipReason::TooLarge {
                 width: 65535,
                 height: 65535
@@ -2138,7 +2115,7 @@ mod tests {
     fn webp_lossless_round_trips_exactly_with_alpha() {
         let data = test_images::webp_lossless_rgba(3, 2, &WEBP_PX);
         assert_eq!(sniff(&data, ""), MediaFormat::WebP);
-        let soft = prepare_image(&data, "image/webp", AlphaMode::SoftMask, false).unwrap();
+        let soft = prepare_image(&data, "image/webp", AlphaMode::SoftMask).unwrap();
         assert_eq!(
             (soft.width, soft.height, soft.color, soft.encoding),
             (3, 2, ImageColor::Rgb, ImageEncoding::Raw)
@@ -2148,7 +2125,7 @@ mod tests {
         assert_eq!(&soft.data[0..6], &[255, 0, 0, 0, 255, 0]);
         assert_eq!(&soft.data[9..18], &[10, 20, 30, 40, 50, 60, 70, 80, 90]);
 
-        let flat = prepare_image(&data, "", AlphaMode::Flatten([255; 3]), false).unwrap();
+        let flat = prepare_image(&data, "", AlphaMode::Flatten([255; 3])).unwrap();
         assert!(flat.alpha.is_none());
         assert_eq!(&flat.data[0..3], &[255, 0, 0]);
         assert_eq!(&flat.data[6..9], &[255, 255, 255], "alpha 0 → white");
@@ -2164,7 +2141,7 @@ mod tests {
     fn webp_lossless_opaque_has_no_soft_mask() {
         let px: Vec<u8> = [9u8, 8, 7, 255].repeat(4);
         let data = test_images::webp_lossless_rgba(2, 2, &px);
-        let p = prepare_image(&data, "", AlphaMode::SoftMask, false).unwrap();
+        let p = prepare_image(&data, "", AlphaMode::SoftMask).unwrap();
         assert!(p.alpha.is_none());
         assert_eq!(p.data, [9u8, 8, 7].repeat(4));
     }
@@ -2181,7 +2158,7 @@ mod tests {
     #[test]
     fn webp_lossy_decodes_to_rgb() {
         let data = test_images::WEBP_LOSSY_4X4_RED;
-        let p = prepare_image(&data, "image/webp", AlphaMode::SoftMask, false).unwrap();
+        let p = prepare_image(&data, "image/webp", AlphaMode::SoftMask).unwrap();
         assert_eq!((p.width, p.height, p.color), (4, 4, ImageColor::Rgb));
         assert!(p.alpha.is_none());
         assert_eq!(p.data.len(), 4 * 4 * 3);
@@ -2194,7 +2171,7 @@ mod tests {
     #[test]
     fn webp_lossy_alpha_plane_is_a_soft_mask_or_flattened() {
         let data = test_images::WEBP_LOSSY_ALPHA_4X4_BLUE;
-        let soft = prepare_image(&data, "", AlphaMode::SoftMask, false).unwrap();
+        let soft = prepare_image(&data, "", AlphaMode::SoftMask).unwrap();
         assert_eq!((soft.width, soft.height), (4, 4));
         let mut alpha = vec![255u8; 8];
         alpha.extend([0u8; 8]);
@@ -2205,7 +2182,7 @@ mod tests {
             &soft.data[0..3]
         );
 
-        let flat = prepare_image(&data, "", AlphaMode::Flatten([255; 3]), false).unwrap();
+        let flat = prepare_image(&data, "", AlphaMode::Flatten([255; 3])).unwrap();
         assert!(flat.alpha.is_none());
         assert!(near(&flat.data[0..3], [40, 40, 200]));
         assert!(
@@ -2265,7 +2242,7 @@ mod tests {
         data[20] = 0xf0;
         data[21] = 0xff;
         data[22] = 0xff;
-        let err = prepare_image(&data, "image/webp", AlphaMode::SoftMask, false).unwrap_err();
+        let err = prepare_image(&data, "image/webp", AlphaMode::SoftMask).unwrap_err();
         assert!(
             matches!(&err, ImageSkipReason::Malformed { detail } if detail.contains("first partition")),
             "{err:?}"
@@ -2314,11 +2291,11 @@ mod tests {
         for fixture in &fixtures {
             for cut in 0..fixture.len() {
                 for mode in [AlphaMode::SoftMask, AlphaMode::Flatten([255; 3])] {
-                    let r = prepare_image(&fixture[..cut], "image/gif", mode, false);
+                    let r = prepare_image(&fixture[..cut], "image/gif", mode);
                     if cut < 13 {
                         assert!(r.is_err(), "cut {cut} of {fixture:?}");
                     }
-                    let _ = prepare_image(&fixture[..cut], "image/webp", mode, false);
+                    let _ = prepare_image(&fixture[..cut], "image/webp", mode);
                 }
             }
             for _ in 0..400 {
@@ -2328,7 +2305,7 @@ mod tests {
                     let at = 4 + (next() as usize) % (m.len() - 4);
                     m[at] = next() as u8;
                 }
-                if let Ok(p) = prepare_image(&m, "", AlphaMode::SoftMask, false) {
+                if let Ok(p) = prepare_image(&m, "", AlphaMode::SoftMask) {
                     assert_eq!(
                         p.data.len(),
                         p.width as usize * p.height as usize * 3,
@@ -2353,7 +2330,7 @@ mod tests {
         let expect_rgb = vec![255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0];
         for top_down in [false, true] {
             let data = test_images::bmp(2, 2, 24, 3, None, &bgr, top_down);
-            let p = prepare_image(&data, "image/bmp", AlphaMode::SoftMask, false).unwrap();
+            let p = prepare_image(&data, "image/bmp", AlphaMode::SoftMask).unwrap();
             assert_eq!((p.width, p.height, p.color), (2, 2, ImageColor::Rgb));
             assert!(p.alpha.is_none());
             assert_eq!(p.data, expect_rgb, "top_down={top_down}");
@@ -2364,7 +2341,7 @@ mod tests {
     fn bmp_32bpp_ignores_the_fourth_byte() {
         let bgrx: [u8; 4] = [10, 20, 30, 200]; // B, G, R, junk/reserved
         let data = test_images::bmp(1, 1, 32, 4, None, &bgrx, false);
-        let p = prepare_image(&data, "", AlphaMode::SoftMask, false).unwrap();
+        let p = prepare_image(&data, "", AlphaMode::SoftMask).unwrap();
         assert!(p.alpha.is_none());
         assert_eq!(p.data, vec![30, 20, 10]);
     }
@@ -2373,7 +2350,7 @@ mod tests {
     fn bmp_8bpp_palette_expands_to_rgb() {
         let indices: [u8; 2] = [1, 3];
         let data = test_images::bmp(2, 1, 8, 1, Some(&BMP_PALETTE), &indices, false);
-        let p = prepare_image(&data, "", AlphaMode::SoftMask, false).unwrap();
+        let p = prepare_image(&data, "", AlphaMode::SoftMask).unwrap();
         assert_eq!(p.data, vec![40, 50, 60, 100, 110, 120]);
     }
 
@@ -2384,7 +2361,7 @@ mod tests {
         bitmap. */
         let rle: Vec<u8> = vec![4, 0, 0, 0, 0, 3, 1, 1, 2, 0, 1, 3, 0, 1];
         let data = test_images::bmp_rle8(4, 2, &BMP_PALETTE, &rle);
-        let p = prepare_image(&data, "image/bmp", AlphaMode::SoftMask, false).unwrap();
+        let p = prepare_image(&data, "image/bmp", AlphaMode::SoftMask).unwrap();
         assert_eq!((p.width, p.height), (4, 2));
         let mut expect = Vec::new();
         expect.extend_from_slice(&BMP_PALETTE[1]);
@@ -2403,7 +2380,7 @@ mod tests {
         is never written and stays the default index 0. */
         let rle: Vec<u8> = vec![1, 2, 0, 2, 1, 0, 1, 1, 0, 1];
         let data = test_images::bmp_rle8(3, 1, &BMP_PALETTE, &rle);
-        let p = prepare_image(&data, "", AlphaMode::SoftMask, false).unwrap();
+        let p = prepare_image(&data, "", AlphaMode::SoftMask).unwrap();
         let mut expect = Vec::new();
         expect.extend_from_slice(&BMP_PALETTE[2]);
         expect.extend_from_slice(&BMP_PALETTE[0]);
@@ -2421,7 +2398,7 @@ mod tests {
         core.extend_from_slice(&12u32.to_le_bytes()); // BITMAPCOREHEADER size
         core.extend_from_slice(&[1, 0, 1, 0, 1, 0, 24, 0]);
         assert!(matches!(
-            prepare_image(&core, "", AlphaMode::SoftMask, false),
+            prepare_image(&core, "", AlphaMode::SoftMask),
             Err(ImageSkipReason::UnsupportedEncoding { .. })
         ));
 
@@ -2429,7 +2406,7 @@ mod tests {
         let px16 = [0u8; 4];
         let data = test_images::bmp(1, 1, 16, 2, None, &px16, false);
         assert!(matches!(
-            prepare_image(&data, "", AlphaMode::SoftMask, false),
+            prepare_image(&data, "", AlphaMode::SoftMask),
             Err(ImageSkipReason::UnsupportedEncoding { .. })
         ));
     }
@@ -2461,7 +2438,7 @@ mod tests {
         for fixture in &fixtures {
             for cut in 0..=fixture.len() {
                 for mode in [AlphaMode::SoftMask, AlphaMode::Flatten([255; 3])] {
-                    let r = prepare_image(&fixture[..cut], "image/bmp", mode, false);
+                    let r = prepare_image(&fixture[..cut], "image/bmp", mode);
                     if cut < 18 {
                         assert!(r.is_err(), "cut {cut} of {fixture:?}");
                     }
@@ -2474,7 +2451,7 @@ mod tests {
                     let at = 2 + (next() as usize) % (m.len() - 2);
                     m[at] = next() as u8;
                 }
-                if let Ok(p) = prepare_image(&m, "", AlphaMode::SoftMask, false) {
+                if let Ok(p) = prepare_image(&m, "", AlphaMode::SoftMask) {
                     assert_eq!(
                         p.data.len(),
                         p.width as usize * p.height as usize * 3,
@@ -2521,7 +2498,7 @@ mod tests {
         ];
         for (data, content_type) in cases {
             for mode in [AlphaMode::SoftMask, AlphaMode::Flatten([255; 3])] {
-                let r = prepare_image(data, content_type, mode, false);
+                let r = prepare_image(data, content_type, mode);
                 assert!(
                     matches!(
                         r,
@@ -2540,14 +2517,14 @@ mod tests {
     fn tiff_rgb8_and_gray8_round_trip() {
         let rgb_px: [u8; 12] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
         let data = test_images::tiff_rgb8(2, 2, &rgb_px);
-        let p = prepare_image(&data, "image/tiff", AlphaMode::SoftMask, false).unwrap();
+        let p = prepare_image(&data, "image/tiff", AlphaMode::SoftMask).unwrap();
         assert_eq!((p.width, p.height, p.color), (2, 2, ImageColor::Rgb));
         assert!(p.alpha.is_none());
         assert_eq!(p.data, rgb_px);
 
         let gray_px: [u8; 6] = [10, 20, 30, 40, 50, 60];
         let data = test_images::tiff_gray8(3, 2, &gray_px);
-        let p = prepare_image(&data, "", AlphaMode::SoftMask, false).unwrap();
+        let p = prepare_image(&data, "", AlphaMode::SoftMask).unwrap();
         assert_eq!(p.color, ImageColor::Gray);
         assert_eq!(p.data, gray_px);
     }
@@ -2558,26 +2535,22 @@ mod tests {
         /* 2×1: opaque red, half-transparent blue. */
         let px = [255, 0, 0, 255, 0, 0, 255, 128];
         let data = test_images::tiff_rgba8(2, 1, &px);
-        let soft = prepare_image(&data, "image/tiff", AlphaMode::SoftMask, false).unwrap();
+        let soft = prepare_image(&data, "image/tiff", AlphaMode::SoftMask).unwrap();
         assert_eq!(soft.data, vec![255, 0, 0, 0, 0, 255]);
         assert_eq!(soft.alpha, Some(vec![255, 128]));
-        let flat = prepare_image(&data, "", AlphaMode::Flatten([255; 3]), false).unwrap();
+        let flat = prepare_image(&data, "", AlphaMode::Flatten([255; 3])).unwrap();
         assert!(flat.alpha.is_none());
         assert_eq!(flat.data, vec![255, 0, 0, 127, 127, 255]);
     }
 
     #[cfg(feature = "tiff")]
     #[test]
-    fn tiff_cmyk_is_profile_gated() {
+    fn a_tiff_in_four_inks_keeps_them() {
         let px: [u8; 4] = [10, 20, 30, 40];
         let data = test_images::tiff_cmyk8(1, 1, &px);
-        let plain = prepare_image(&data, "", AlphaMode::SoftMask, true).unwrap();
-        assert_eq!(plain.color, ImageColor::Cmyk);
-        assert_eq!(plain.data, px);
-        assert!(matches!(
-            prepare_image(&data, "", AlphaMode::SoftMask, false),
-            Err(ImageSkipReason::UnsupportedEncoding { .. })
-        ));
+        let p = prepare_image(&data, "", AlphaMode::SoftMask).unwrap();
+        assert_eq!(p.color, ImageColor::Cmyk);
+        assert_eq!(p.data, px);
     }
 
     #[cfg(feature = "tiff")]
@@ -2586,7 +2559,7 @@ mod tests {
         let px16: [u16; 4] = [0, 0, 0, 0];
         let data = test_images::tiff_gray16(2, 2, &px16);
         assert!(matches!(
-            prepare_image(&data, "", AlphaMode::SoftMask, false),
+            prepare_image(&data, "", AlphaMode::SoftMask),
             Err(ImageSkipReason::UnsupportedEncoding { .. })
         ));
     }
@@ -2612,7 +2585,7 @@ mod tests {
         for fixture in &fixtures {
             for cut in 0..=fixture.len() {
                 for mode in [AlphaMode::SoftMask, AlphaMode::Flatten([255; 3])] {
-                    let _ = prepare_image(&fixture[..cut], "image/tiff", mode, false);
+                    let _ = prepare_image(&fixture[..cut], "image/tiff", mode);
                 }
             }
             for _ in 0..400 {
@@ -2624,7 +2597,7 @@ mod tests {
                 /* Keep the byte-order magic so the sniffer still routes to
                 TIFF (content-type would too, but this exercises both). */
                 m[0..4].copy_from_slice(&fixture[0..4]);
-                if let Ok(p) = prepare_image(&m, "", AlphaMode::SoftMask, false) {
+                if let Ok(p) = prepare_image(&m, "", AlphaMode::SoftMask) {
                     let channels = match p.color {
                         ImageColor::Gray => 1,
                         ImageColor::Rgb => 3,
@@ -2644,7 +2617,7 @@ mod tests {
     #[test]
     fn tiff_without_the_feature_is_an_unsupported_format() {
         assert_eq!(
-            prepare_image(b"II*\0\x08\0\0\0\0\0", "", AlphaMode::SoftMask, false),
+            prepare_image(b"II*\0\x08\0\0\0\0\0", "", AlphaMode::SoftMask),
             Err(ImageSkipReason::UnsupportedFormat { format: "TIFF" })
         );
     }
@@ -2653,7 +2626,7 @@ mod tests {
     #[test]
     fn gif_without_the_feature_is_an_unsupported_format() {
         assert_eq!(
-            prepare_image(b"GIF89a\x01\x00\x01\x00", "", AlphaMode::SoftMask, false),
+            prepare_image(b"GIF89a\x01\x00\x01\x00", "", AlphaMode::SoftMask),
             Err(ImageSkipReason::UnsupportedFormat { format: "GIF" })
         );
     }
@@ -2662,12 +2635,7 @@ mod tests {
     #[test]
     fn webp_without_the_feature_is_an_unsupported_format() {
         assert_eq!(
-            prepare_image(
-                &test_images::WEBP_LOSSY_4X4_RED,
-                "",
-                AlphaMode::SoftMask,
-                false
-            ),
+            prepare_image(&test_images::WEBP_LOSSY_4X4_RED, "", AlphaMode::SoftMask),
             Err(ImageSkipReason::UnsupportedFormat { format: "WebP" })
         );
     }

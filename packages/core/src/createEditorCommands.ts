@@ -1210,12 +1210,11 @@ export interface EditorCommands {
     /** `A1b` / `A2u` / `X3`, or `Ua1` — issue #360: the tagged,
      *  accessible PDF/UA-1 export (on a PDF/A-2u base; `A2u` itself stays
      *  untagged). Issue #849 — `Plain` promises no conformance: what a print
-     *  uses, because it leaves the least out (an archival or a print-shop
-     *  profile cannot carry a CMYK picture, a printed page must). What an
-     *  export did leave out is `createEditorState().lastExportNotes()`
-     *  (issue #190). Issue #937 — `pageBackground: false` leaves the page
-     *  colour out, as a print does; without it the PDF looks like the
-     *  screen. */
+     *  uses, because the inks of a CMYK picture go to the printer as they are
+     *  (the other profiles say how they look in sRGB). What an export left out
+     *  is `createEditorState().lastExportNotes()` (issue #190). Issue #937 —
+     *  `pageBackground: false` leaves the page colour out, as a print does;
+     *  without it the PDF looks like the screen. */
     exportPdf(conformance: PdfConformance, opts?: { pageBackground?: boolean }): Promise<Event>;
     /** `SaveDocument { format: 'html' }` — `crates/format-html` (Sprint 9). */
     exportHtml(): Promise<Event>;
