@@ -991,6 +991,9 @@ pub struct ParagraphBox {
     /// What tracked changes show beside the text ([`ReviewMarks`]).
     /// Paint-only — it never moves geometry (not part of any fingerprint).
     pub review_mark: Option<Box<ReviewMarks>>,
+    /// Issue #1261 — the text the box was laid out from, for the formatting
+    /// marks ([`crate::format_marks`]). Paint-only like the above.
+    pub source: Option<std::sync::Arc<crate::ParagraphSource>>,
 }
 
 /// What a paragraph's tracked changes show beside its own text.
@@ -1064,6 +1067,9 @@ pub struct ParaFlow {
     /// on, and nothing but where that line stands depends on the width
     /// ([`ParagraphBox::move_to_width`]).
     pub fits_from: Option<f32>,
+    /// Issue #1261 — the last paragraph of a table cell: its end is the
+    /// cell's.
+    pub ends_cell: bool,
 }
 
 impl ParagraphBox {
@@ -1090,6 +1096,7 @@ impl ParagraphBox {
             keep_next: false,
             flow: ParaFlow::default(),
             review_mark: None,
+            source: None,
         }
     }
 

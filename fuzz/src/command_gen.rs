@@ -2727,6 +2727,7 @@ classify_variants! {
     SetListFormat { .. } => true, // gen_list_command (#1221)
     GetNumbering => true, // gen_list_command (#1221)
     SetHeadingNumbers { .. } => true, // gen_list_command (#1224)
+    SetFormattingMarks { .. } => false, // #1261 - the blind draw reaches it
 }
 
 thread_local! {
@@ -3529,7 +3530,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 186;
+        const EXPECTED_VARIANT_COUNT: usize = 187;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

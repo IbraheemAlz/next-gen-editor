@@ -5484,6 +5484,7 @@ mod tests {
             keep_next: false,
             flow: layout::ParaFlow::default(),
             review_mark: None,
+            source: None,
         };
         let page = PageBox {
             size: Size {

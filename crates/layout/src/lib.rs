@@ -24,6 +24,7 @@ mod cuts_meet_tests;
 pub mod decor;
 pub mod drawing;
 pub mod floats;
+pub mod format_marks;
 #[cfg(test)]
 mod fragment_layout_tests;
 mod glyph_fallback;
@@ -99,6 +100,7 @@ pub use drawing::{
 };
 pub use engine::{ColumnBand, ColumnLayout};
 pub use floats::{resolve_page_floats, story_frame_page};
+pub use format_marks::{BreakKind, BreakNames, Mark, MarkSheet, ParagraphSource};
 pub use line_runs::LineRuns;
 pub use mark::{empty_line_extents, empty_mark_pitch, mark_line_ratio};
 pub use marker::ListMarker;

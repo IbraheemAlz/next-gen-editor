@@ -55,6 +55,7 @@ import type {
     LogicalPos,
     LogicalRange,
     MarkupView,
+    FormattingMarkNames,
     Rect,
     BlockPath,
     BridgeWatermark,
@@ -737,6 +738,11 @@ export interface EditorCommands {
     /** Issue #77 — Alt+F9: paint `{ INSTRUCTION }` codes in place of
      *  results. Pure display state; `state.fieldCodeView()` mirrors it. */
     setFieldCodeView(enabled: boolean): Promise<Event>;
+    /** Issue #1261 — paint the formatting marks (spaces, tabs, paragraph ends,
+     *  breaks) on the pages, or stop. `names` is what the lines of the breaks
+     *  say. The screen's alone: no document, copy or export has them, and a new
+     *  engine has to be told again. */
+    setFormattingMarks(enabled: boolean, names: FormattingMarkNames): Promise<Event>;
     /** Issue #77 — replace the code of the field the caret addresses
      *  (`state.fieldAtCaret()`); the cached result stays until the next
      *  update (Word parity). `at` defaults to the live caret; pass
@@ -1462,6 +1468,8 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         updateFields: () => dispatch({ type: 'UPDATE_FIELDS' }),
         setFieldCodeView: (enabled) =>
             dispatch({ type: 'SET_FIELD_CODE_VIEW', enabled }),
+        setFormattingMarks: (enabled, names) =>
+            dispatch({ type: 'SET_FORMATTING_MARKS', enabled, names }),
         setFieldInstruction: (instruction, at) =>
             dispatch({
                 type: 'SET_FIELD_INSTRUCTION',

@@ -1,13 +1,15 @@
 /**
- * The View tab's own switches (issue #863): the ruler, and the colours of the
- * controls around the document. The zoom is `ZoomControls`, the headings are
- * `NavigationPane`.
+ * The View tab's own switches (issue #863): the ruler, the formatting marks and
+ * the colours of the controls around the document. The zoom is `ZoomControls`,
+ * the headings are `NavigationPane`.
  */
-import { createSignal, For, Show, type Component } from 'solid-js';
+import { createEffect, createSignal, For, on, onCleanup, Show, type Component } from 'solid-js';
+import { createEditorCommands, onUiRequest, useEngine, withShortcut } from '@nge/core';
 import { keep, kept } from './browserStore';
 import { createMenu } from './createMenu';
+import { formattingMarksShown, nameBreaksAgain, turnFormattingMarks } from './formattingMarks';
 import { Chevron, Icon, Tick, type IconName } from './icons';
-import { t } from './language';
+import { interfaceLanguage, t } from './language';
 import { chooseTheme, themeChoice, type ThemeChoice } from './theme';
 
 const RULER = 'nge.ruler';
@@ -37,6 +39,31 @@ export const RulerButton: Component = () => (
         <span class="nge-btn__word">{t('Ruler')}</span>
     </button>
 );
+
+/** Issue #1261 — its key asks for it too. */
+export const FormattingMarksButton: Component = () => {
+    const cmd = createEditorCommands();
+    const turn = (): void => void turnFormattingMarks(cmd);
+    onCleanup(onUiRequest(useEngine(), 'formatting-marks', turn));
+    /* The names of the breaks stand on the page. */
+    createEffect(on(interfaceLanguage, () => void nameBreaksAgain(cmd), { defer: true }));
+    return (
+        <button
+            class="nge-btn"
+            type="button"
+            title={withShortcut(
+                t('Breaks, spaces, tabs and paragraph ends on the page; never printed'),
+                'formatting-marks',
+            )}
+            aria-pressed={formattingMarksShown()}
+            data-active={formattingMarksShown()}
+            onClick={turn}
+        >
+            <Icon name="formatting-marks" />
+            <span class="nge-btn__word">{t('Formatting Marks')}</span>
+        </button>
+    );
+};
 
 const THEMES: readonly { choice: ThemeChoice; icon: IconName; word: string }[] = [
     { choice: 'light', icon: 'light-mode', word: 'Light' },

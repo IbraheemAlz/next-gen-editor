@@ -4018,6 +4018,7 @@ pub fn split_paragraph_owned(
             ..para.flow
         },
         review_mark: tail_marks,
+        source: para.source.clone(),
     };
     let mut head = ParagraphBox {
         size: Size {
@@ -4172,6 +4173,7 @@ mod tests {
             keep_next: false,
             flow: ParaFlow::default(),
             review_mark: None,
+            source: None,
         }
     }
 
@@ -4441,6 +4443,7 @@ mod tests {
                 keep_next: false,
                 flow: ParaFlow::default(),
                 review_mark: None,
+                source: None,
             })],
             source_rid: None,
         }
@@ -4498,6 +4501,7 @@ mod tests {
             keep_next: false,
             flow: ParaFlow::default(),
             review_mark: None,
+            source: None,
         }
     }
 

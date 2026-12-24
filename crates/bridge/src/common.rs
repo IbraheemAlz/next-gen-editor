@@ -531,6 +531,20 @@ pub struct BridgeWatermark {
     pub diagonal: bool,
 }
 
+/// Issue #1261 — what `Command::SetFormattingMarks` writes on the dotted line
+/// of a break; an empty name leaves the dots alone.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(default)]
+pub struct FormattingMarkNames {
+    pub page: String,
+    pub column: String,
+    pub section_next_page: String,
+    pub section_continuous: String,
+    pub section_even_page: String,
+    pub section_odd_page: String,
+}
+
 /// Issue #860 — what decorates every page (`SelectionChanged.page_marks`).
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug)]
 pub struct BridgePageMarks {

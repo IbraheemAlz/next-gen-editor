@@ -68,6 +68,7 @@ Walks the **line geometry** (`document_geometry()`'s flat `Vec<LineGeom>`), not 
 | Gesture | Behaviour |
 | --- | --- |
 | Single click | Hit-test → place caret at nearest slot. Anchor + caret collapse to same position. Reset `ideal_x`. `[DONE]` |
+| Click behind the letters of a line that a page break ends | The caret stands in FRONT of the break, so that Delete takes it (#1261); End, Up and Down do the same. A drag out of the letters and Shift+End take the break in. Not measured in Word for the web. `[DONE]` |
 | Drag | `pointermove` during drag → extend selection (anchor pinned at down position, caret follows). Cross-page drags continue to resolve via document-absolute coords. A drag over a whole paragraph that ends behind its text takes the paragraph's mark along, as do Shift+End and Ctrl+Shift+End (#608). `[DONE]` |
 | Double-click | Selects the WORD under the pointer — the word model of §II (the same one word motion uses): a text / punctuation / object unit **with the separators after it** (cursor memo §6), chosen from the logical character under the pointer, or the line's logical last word past its end (#553). A double-click on a space selects the word that space trails. Issue #598: the second PRESS selects (`SELECT_UNITS_IN_PAGE { unit: Word, from = to }`, so a key typed right after it replaces the word); the `dblclick` event only selects (`SELECT_WORD_AT`, same resolution) when no press did. Typing over the selection keeps its trailing separators when a word follows (`engine::words::typing_replace_end`): `one two three`, double-click `two`, type `X` → `one X three` — Google Docs does the same; the owner kept it over Word for the web's `Gdelta` (#723 not planned, 2026-12-23). The SAME rule covers an IME commit (and its preview, #571), and every paste since #605: a single- or multi-line plain paste (`a\nb` → `one a` / `b three`) and an HTML paste (its last paragraph's text decides); a paste ending in a space of its own replaces the whole selection. `[DONE]` |
 | Drag after a double / triple click | Grows by whole words / paragraphs (cursor memo §6): `SELECT_UNITS_IN_PAGE { from: the press, to: the pointer }` on every move. Forward, the anchor is the first unit's start and the caret the far end of the unit under the pointer; back past the first unit, the anchor is its END — the double-clicked word stays selected. `[DONE]` (#598) |
@@ -458,6 +459,7 @@ Document them here so they aren't lost; pick them up when a user requests them.
 | Ctrl+Shift+- (also Alt+Shift+-) | non-breaking hyphen | Win |
 | Ctrl+Alt+- | optional hyphen | Win |
 | Alt+= (no key on a Mac) | equation at the caret (issue #898) | web, Win |
+| Ctrl+Shift+P | formatting marks on / off (#1261; Word: Ctrl+Shift+8) | Docs |
 | Ctrl+Alt+M | a new comment on the selected words (#1280); where one is refused, the reason | web (its right-click menu, 2026-12-24) |
 
 - A key is the Latin letter the layout has there, else the physical key (#971): Ctrl+Z is Undo on a German keyboard too, Ctrl+A is Select all on a French one, and every key works on an Arabic layout. An AltGr character is always typed (#678).

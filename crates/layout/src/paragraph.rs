@@ -16,6 +16,7 @@ use crate::boxes::{
 };
 use crate::break_rules::{BreakRules, is_justify_space};
 use crate::check_box;
+use crate::format_marks::ParagraphSource;
 use crate::glyph_fallback::{GapContext, ShapedText, fill_gaps, needs_filling};
 use crate::line_fill::{ComposedLine, LineFiller, LineFit, blank_lead};
 use crate::marker::{ListMarker, MarkerLead, ShapedMarker};
@@ -716,6 +717,7 @@ fn layout_paragraph_in(
             ..Default::default()
         },
         review_mark: None,
+        source: Some(ParagraphSource::of(&cfg)),
     };
     WrappedParagraph {
         paragraph,
@@ -966,6 +968,7 @@ pub fn layout_paragraph_wrapped_with_cap(
         keep_next: false,
         flow: crate::boxes::ParaFlow::default(),
         review_mark: None,
+        source: Some(ParagraphSource::of(&cfg)),
     };
     WrappedParagraph {
         paragraph,

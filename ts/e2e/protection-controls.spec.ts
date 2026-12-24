@@ -166,7 +166,7 @@ test('read-only: no control is left enabled that only produces a refusal', async
         /Go to page$/,
         /^Word Count$/,
         /^(Show )?Comments$/,
-        /^(Ruler|Navigation|Dark Mode)$/,
+        /^(Ruler|Formatting Marks|Navigation|Dark Mode)$/,
         /^Settings/,
         /^Markup view: /,
         /^Name of the document/,
