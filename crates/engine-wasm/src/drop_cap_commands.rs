@@ -191,7 +191,7 @@ impl Engine {
     ) -> Event {
         let doc = self.undo.current().clone();
         let selected = self.selected_of(&at.path).filter(|_| live);
-        let site = doc.drop_cap_site_of(&bridge_path_to_engine(&at.path), selected);
+        let site = doc.drop_cap_site_of(&bridge_path_to_engine(&at.path), selected.clone());
         let has = settings_to_bridge(self, site.as_ref().and_then(|s| s.current.as_ref()));
         let (family, _) = self.picked_font(want.font_family.as_deref(), None);
         let want = BridgeDropCap {
@@ -238,7 +238,19 @@ impl Engine {
         }
         if let Some(sel) = self.selection.take() {
             let moved = |p| to_bridge_pos(site.moved(&to_engine_pos(p), wanted.is_some()));
-            self.store_selection(moved(sel.anchor), moved(sel.caret), None);
+            let (mut anchor, mut caret) = (moved(sel.anchor), moved(sel.caret));
+            /* The space behind the dropped word does not stay selected alone. */
+            let rest = anchor.offset.min(caret.offset)..anchor.offset.max(caret.offset);
+            let text = self.undo.current();
+            let text = text.paragraph_at_path(&bridge_path_to_engine(&caret.path));
+            let blank = text.is_some_and(|p| {
+                let rest = p.text.get(rest.start as usize..rest.end as usize);
+                rest.is_some_and(|rest| rest.trim().is_empty())
+            });
+            if blank && selected.is_some_and(|was| was.start < site.letter) {
+                (anchor.offset, caret.offset) = (rest.start, rest.start);
+            }
+            self.store_selection(anchor, caret, None);
         }
         match (&wanted, &site.current) {
             (None, _) => self.announce(AnnouncementPriority::Polite, "Drop cap removed"),
