@@ -91,7 +91,7 @@ import {
     createEditorState,
     looksLikePicture,
     recoveredWhole,
-    tEngine,
+    tError,
     useEngine,
     useFontRegistry,
     type Event,
@@ -508,7 +508,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
             setPasswordError(
                 evt.kind === 'WrongPassword'
                     ? t('That password is incorrect. Try again.')
-                    : tEngine(evt.message),
+                    : tError(evt.message),
             );
             return;
         }

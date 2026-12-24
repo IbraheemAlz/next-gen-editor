@@ -153,7 +153,7 @@ fn changed_levels<'b>(
             });
         }
     }
-    changes.sort_by_key(|c| c.ilvl);
+    engine::sort::by_key(changes, |c| c.ilvl);
     Some(b)
 }
 

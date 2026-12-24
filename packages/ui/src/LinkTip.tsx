@@ -1,7 +1,8 @@
 /**
  * LinkTip — where the link under a resting pointer leads (issue #891), before
  * anyone follows it: the document's own tip for it, the address in full
- * (`shownAddress`) and the way to follow it.
+ * (`shownAddress`) and the way to follow it. On the reference of a footnote or
+ * an endnote it is the note's text, as in Word (issue #133).
  *
  * The engine is asked once per rest (`RESOLVE_LINK_AT_POINT` reads, it moves
  * no caret). Any key, press or scroll takes the tip away, and it never stands
@@ -35,10 +36,15 @@ const goal = (link: LinkInfo): string => {
 export const LinkTip: Component<{ quiet: boolean }> = (props) => {
     const cmd = createEditorCommands();
     const state = createEditorState();
-    const [tip, setTip] = createSignal<{ on: HTMLElement; box: LinkBox; link: LinkInfo }>();
+    const [tip, setTip] = createSignal<{
+        on: HTMLElement;
+        box: LinkBox;
+        link: LinkInfo | undefined;
+        note: string;
+    }>();
     const [at, setAt] = createSignal({ x: 0, y: 0 });
     let tipEl: HTMLDivElement | undefined;
-    const shown = () => (props.quiet ? undefined : tip());
+    const shown = () => (props.quiet && !tip()?.note ? undefined : tip());
 
     createEffect(() => {
         const now = shown();
@@ -59,9 +65,10 @@ export const LinkTip: Component<{ quiet: boolean }> = (props) => {
             const ratio = deviceRatioFor(state.zoom(), window.devicePixelRatio || 1);
             const page = Number(on.dataset['pageIndex']);
             const evt = await cmd.resolveLinkAtPoint(page, { x: x * ratio, y: y * ratio });
-            const link = evt.type === 'LINK_TARGET' ? evt.link : undefined;
-            const box = act === acts ? linkBox(state, on, link) : undefined;
-            if (link && box) setTip({ on, box, link });
+            const under = evt.type === 'LINK_TARGET' ? evt : undefined;
+            const { link, note } = { link: under?.link, note: under?.note };
+            const box = act === acts ? linkBox(state, on, note ?? link) : undefined;
+            if (box && (link || note?.text)) setTip({ on, box, link, note: note?.text ?? '' });
         };
         const onMove = (e: PointerEvent): void => {
             const on = e.target instanceof HTMLCanvasElement ? pageOf(e.target) : undefined;
@@ -98,19 +105,34 @@ export const LinkTip: Component<{ quiet: boolean }> = (props) => {
                         role="tooltip"
                         style={{ left: `${at().x}px`, top: `${at().y}px` }}
                     >
-                        <Show when={now().link.tooltip}>
-                            {(words) => <span dir="auto">{words()}</span>}
+                        <Show when={now().note}>
+                            {(words) => (
+                                <span class="nge-linktip__note" dir="auto">
+                                    {words()}
+                                </span>
+                            )}
                         </Show>
-                        <span
-                            class="nge-linktip__goal"
-                            dir={now().link.destination.type === 'PLACE' ? 'auto' : 'ltr'}
-                        >
-                            {goal(now().link)}
-                        </span>
-                        <span class="nge-linktip__how">
-                            {deadLink(now().link.destination) ??
-                                t('{keys}+click to follow', { keys: onApple() ? '⌘' : 'Ctrl' })}
-                        </span>
+                        <Show when={now().link}>
+                            {(link) => (
+                                <>
+                                    <Show when={link().tooltip}>
+                                        {(words) => <span dir="auto">{words()}</span>}
+                                    </Show>
+                                    <span
+                                        class="nge-linktip__goal"
+                                        dir={link().destination.type === 'PLACE' ? 'auto' : 'ltr'}
+                                    >
+                                        {goal(link())}
+                                    </span>
+                                    <span class="nge-linktip__how">
+                                        {deadLink(link().destination) ??
+                                            t('{keys}+click to follow', {
+                                                keys: onApple() ? '⌘' : 'Ctrl',
+                                            })}
+                                    </span>
+                                </>
+                            )}
+                        </Show>
                     </div>
                 </Portal>
             )}

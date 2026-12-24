@@ -24,9 +24,9 @@ import {
  * Everything under test goes through the REAL UI: the File menu opens the
  * document, the Styles dropdown sets the spacing (`Heading 1` = 12 pt
  * before, 24 pt after; `Heading 2` = 0 after), a mouse drag over the page canvas selects cells
- * and the selection overlay's boxes — one per laid-out line — give the row
- * pitch; a real click lands in the gap. `__dispatch` only reads a click
- * target's caret rect (setup). */
+ * and the selection overlay's boxes — one per cell, the whole cell (#1130) —
+ * give the row heights; a real click lands in the gap. `__dispatch` only
+ * reads a click target's caret rect (setup). */
 
 test.use({ viewport: { width: 1280, height: 1000 } });
 
@@ -59,9 +59,8 @@ async function applyStyle(page: Page, label: string): Promise<void> {
     await settle(page);
 }
 
-/** Drag from cell A1 to cell B2: the line box of row 1 and of row 2 in the
- *  first column, in pt. */
-async function rows(page: Page, ptPx: number): Promise<{ top: number; h: number }[]> {
+/** Drag from cell A1 to cell B2: the heights of row 1 and of row 2, in pt. */
+async function rows(page: Page, ptPx: number): Promise<[number, number]> {
     const a = await caretRectAt(page, inCell(TABLE, 0, 0), 1);
     const b = await caretRectAt(page, inCell(TABLE, 1, 1), 1);
     await caretRectAt(page, block(0));
@@ -69,8 +68,9 @@ async function rows(page: Page, ptPx: number): Promise<{ top: number; h: number 
     const boxes = await selectionBoxes(page, 4);
     const left = Math.min(...boxes.map((r) => r.x));
     const column = boxes.filter((r) => r.x - left < 1);
-    expect(column, 'one line box per row in the first column').toHaveLength(2);
-    return column.map((r) => ({ top: r.y / ptPx, h: r.h / ptPx }));
+    expect(column, 'one box per row in the first column').toHaveLength(2);
+    const [first, second] = column as [(typeof column)[0], (typeof column)[0]];
+    return [first.h / ptPx, second.h / ptPx];
 }
 
 async function clickIn(page: Page, x: number, y: number): Promise<void> {
@@ -92,12 +92,9 @@ test('a style with spacing makes the row taller; the gap belongs to its paragrap
     const dpr = await page.evaluate(() => window.devicePixelRatio || 1);
     const ptPx = (await caretRectAt(page, block(0))).x / dpr / 72;
 
-    /* Normal's 8 pt after, from the template. */
+    /* Normal's 8 pt after, from the template: compared at the end with the
+       rows that have none. */
     const plain = await rows(page, ptPx);
-    expect(plain[1]!.top - (plain[0]!.top + plain[0]!.h), 'Normal: 8 pt under A1').toBeCloseTo(
-        8,
-        0,
-    );
 
     /* Heading 1 on A1, through the Styles dropdown: 12 pt above it, 24 pt
        below it. */
@@ -106,11 +103,10 @@ test('a style with spacing makes the row taller; the gap belongs to its paragrap
     await clickIn(page, a1.x, a1.y + a1.h / 2);
     await applyStyle(page, 'Heading 1');
     const heading = await rows(page, ptPx);
-    expect(heading[1]!.top - (heading[0]!.top + heading[0]!.h), '24 pt under A1').toBeCloseTo(
-        24,
-        0,
-    );
-    expect(heading[0]!.top - plain[0]!.top, '12 pt above A1').toBeCloseTo(12, 0);
+    expect(heading[0] - plain[0], '12 pt above and 24 pt under A1, no 8 pt').toBeCloseTo(28, 0);
+    expect(heading[1], 'the other row is as it was').toBeCloseTo(plain[1], 0);
+    const lower = await caretRectAt(page, inCell(TABLE, 0, 0), 1);
+    expect((lower.y - a1.y) / dpr / ptPx, '12 pt above A1').toBeCloseTo(12, 0);
     /* The neighbour B1 did not move: the spacing is A1's. */
     const b1 = await caretRectAt(page, inCell(TABLE, 0, 1), 1);
     expect(b1.y / dpr / ptPx, 'B1 stays at the row top').toBeCloseTo(a1.y / dpr / ptPx, 0);
@@ -130,13 +126,11 @@ test('a style with spacing makes the row taller; the gap belongs to its paragrap
     await clickIn(page, now.x, now.y + now.h / 2);
     await applyStyle(page, 'Heading 2');
     const none = await rows(page, ptPx);
-    expect(none[1]!.top - (none[0]!.top + none[0]!.h), 'B1 still holds the row').toBeCloseTo(8, 0);
+    expect(none[0], 'B1 still holds the row').toBeCloseTo(plain[0], 0);
     const b = await caretRectAt(page, inCell(TABLE, 0, 1), 1);
     await clickIn(page, b.x, b.y + b.h / 2);
     await applyStyle(page, 'Heading 2');
     const flat = await rows(page, ptPx);
-    expect(flat[1]!.top - (flat[0]!.top + flat[0]!.h), 'after = 0: edge to edge').toBeCloseTo(
-        0,
-        0,
-    );
+    expect(plain[0] - flat[0], 'Normal: 8 pt under A1; after = 0: none').toBeCloseTo(8, 0);
+    expect(flat[1], 'row 2 keeps its 8 pt').toBeCloseTo(plain[1], 0);
 });

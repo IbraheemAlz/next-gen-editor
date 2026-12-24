@@ -25,6 +25,7 @@ import { createSignal, createEffect, For, Show, type Component } from 'solid-js'
 import {
     createEditorCommands,
     tEngine,
+    tError,
     type Alignment,
     type BridgeParaPropertiesPatch,
     type BridgeSpanStylePatch,
@@ -258,7 +259,7 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
             if (evt.type === 'ERROR') {
                 /* Engine refusal (unknown style id, …) resolves as a
                  * normal Event::Error reply — surface it inline. */
-                setError(tEngine(evt.message));
+                setError(tError(evt.message));
                 return;
             }
             props.onClose();

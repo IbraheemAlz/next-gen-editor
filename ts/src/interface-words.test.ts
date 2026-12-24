@@ -35,7 +35,13 @@ const AS_THEY_ARE: Readonly<Record<string, readonly string[]>> = {
         'Cross-origin isolated:',
         'yes',
         'no',
+        'LANGUAGES',
+        'RENDERERS',
     ],
+    /* Papers, kinds of PDF and samples of numbers have one name everywhere. */
+    'packages/ui/src/SizeMenu.tsx': ['PAGE_SIZES'],
+    'packages/ui/src/FileMenu.tsx': ['PDF_CONFORMANCES'],
+    'packages/ui/src/CaptionDialog.tsx': ['NUMBERS'],
     /* The place of a change in the engine's own terms, for developers too. */
     'packages/ui/src/revisionLocation.ts': ['up to block', 'table depth'],
     /* These go into the document, and faces have one name everywhere. */
@@ -45,6 +51,7 @@ const AS_THEY_ARE: Readonly<Record<string, readonly string[]>> = {
         'Times New Roman',
         'Noto Naskh Arabic',
         'Scheherazade New',
+        'PRESETS',
     ],
     /* What stands on the keys. */
     'packages/core/src/formatShortcuts.ts': ['Page Up', 'Page Down'],

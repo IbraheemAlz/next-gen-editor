@@ -151,3 +151,11 @@ export function tEngine(said: string): string {
     }
     return said;
 }
+
+/** What an `ERROR` of the engine says. The name of its command in front
+ *  (`OpenDocument: …`) goes where there are other words for the rest. */
+export function tError(message: string): string {
+    const bare = message.replace(/^[A-Za-z][A-Za-z0-9]*: /, '');
+    const said = tEngine(bare);
+    return said === bare ? message : said;
+}
