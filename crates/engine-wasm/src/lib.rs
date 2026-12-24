@@ -2289,30 +2289,40 @@ impl Engine {
 }
 
 /// The [`Engine::comments_snapshot`] rows of `doc`, one per comment range
-/// (`comment_ranges` order). Issue #254 — each carries its full anchor
+/// (`comment_ranges` order), then those outside the body (issue #264, story by
+/// story). Issue #254 — each carries its full anchor
 /// paths next to the flat `last_block_index` (a cell comment's flat index
 /// is its paragraph's index inside the cell, not a top-level block).
 fn comment_rows(doc: &engine::DocumentTree) -> Vec<CommentOut> {
-    doc.comment_ranges
-        .iter()
-        .map(|r| {
-            let def = doc.comment_defs.get(&r.id).cloned().unwrap_or_default();
-            CommentOut {
-                id: r.id,
-                text: def.text(),
-                author: def.author,
-                date: def.date,
-                resolved: def.resolved,
-                parent_id: def.parent_id,
-                start_block: r.start.path.last_block_index().unwrap_or(0),
-                start_offset: r.start.offset,
-                end_block: r.end.path.last_block_index().unwrap_or(0),
-                end_offset: r.end.offset,
-                start_path: engine_to_bridge_path(r.start.path.clone()),
-                end_path: engine_to_bridge_path(r.end.path.clone()),
-            }
-        })
-        .collect()
+    let row = |id: u32, start: &EnginePos, end: &EnginePos, story| {
+        let def = doc.comment_defs.get(&id).cloned().unwrap_or_default();
+        CommentOut {
+            id,
+            text: def.text(),
+            author: def.author,
+            date: def.date,
+            resolved: def.resolved,
+            parent_id: def.parent_id,
+            start_block: start.path.last_block_index().unwrap_or(0),
+            start_offset: start.offset,
+            end_block: end.path.last_block_index().unwrap_or(0),
+            end_offset: end.offset,
+            start_path: engine_to_bridge_path(start.path.clone()),
+            end_path: engine_to_bridge_path(end.path.clone()),
+            story,
+        }
+    };
+    let of_body = doc.comment_ranges.iter();
+    let mut rows: Vec<CommentOut> = of_body.map(|r| row(r.id, &r.start, &r.end, None)).collect();
+    let elsewhere = doc.story_comments();
+    if !elsewhere.is_empty() {
+        let markers = doc.note_markers();
+        rows.extend(elsewhere.iter().map(|c| {
+            let story = review_story::revision_story(&c.story, &markers);
+            row(c.id, &c.start, &c.end, story)
+        }));
+    }
+    rows
 }
 
 #[derive(::serde::Serialize)]
@@ -2542,6 +2552,10 @@ struct CommentOut {
     /// flat index for older consumers.
     start_path: BridgeBlockPath,
     end_path: BridgeBlockPath,
+    /// Issue #264 — the header, footer, note or text box the text is in;
+    /// absent for the body. The paths are places of that story.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    story: Option<review_story::RevisionStoryOut>,
 }
 
 /// Issue #506 - a decoded picture and the fingerprint of the blob bytes it
@@ -12803,7 +12817,13 @@ impl Engine {
                 range,
                 text,
                 author,
-            } => self.over_selection(range, |e, r| e.do_insert_comment(r, text, author)),
+            } => {
+                let named = range.is_some();
+                self.over_selection(range, |e, r| {
+                    let r = if named { r } else { e.word_at_caret(r) };
+                    e.do_insert_comment(r, text, author)
+                })
+            }
             Command::DeleteComment { id } => self.do_delete_comment(id),
             Command::ResolveComment { id, resolved } => self.do_resolve_comment(id, resolved),
             Command::ReplyToComment {
@@ -17771,6 +17791,7 @@ impl Engine {
                     author: def.map(|d| d.author.clone()).unwrap_or_default(),
                     resolved: def.is_some_and(|d| d.resolved),
                     rects,
+                    rtl: geom.iter().any(|l| l.rtl && l.path == start.path),
                 })
             })
             .collect();
@@ -23853,6 +23874,30 @@ impl Engine {
         }
         self.announce(AnnouncementPriority::Polite, announcement);
         self.selection_changed()
+    }
+
+    /// Issue #1229 — a bare caret stands for the word it is in or touches, as
+    /// in Word; between spaces, or where nothing is written, for its place.
+    fn word_at_caret(&self, at: BridgeLogicalRange) -> BridgeLogicalRange {
+        if at.start != at.end {
+            return at;
+        }
+        let path = bridge_to_engine_path(at.start.path.clone());
+        let word = self.undo.current().paragraph_at_path(&path).and_then(|p| {
+            let offset = p.snap_offset(at.start.offset) as usize;
+            engine::words::text_at_caret(&p.text, offset)
+        });
+        let to = |offset: usize| BridgeLogicalPos {
+            path: at.start.path.clone(),
+            offset: offset as u32,
+        };
+        match word {
+            Some((start, end)) => BridgeLogicalRange {
+                start: to(start),
+                end: to(end),
+            },
+            None => at,
+        }
     }
 
     /// `Command::InsertComment` (Sprint 7 UI Edition). Stamped with the
@@ -37872,6 +37917,9 @@ mod list_comment_noop_tests;
 
 #[cfg(test)]
 mod comment_edit_tests;
+
+#[cfg(test)]
+mod comment_story_tests;
 
 /// Issues #752 / #744 / #778 — Backspace at an item's start, Restart /
 /// Continue numbering, RTL list geometry.

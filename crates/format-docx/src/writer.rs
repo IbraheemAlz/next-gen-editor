@@ -5701,6 +5701,38 @@ fn write_docx_raw(
             parts.extend(comment_parts.replaced.get_mut(&names.comments));
             revision_ids::finalize(&mut parts, &reserved);
         }
+        /* Issue #264 — the marks of a deleted comment leave the headers,
+        footers and notes too: a part written anew, and one that would go
+        through as it came. */
+        let deleted = comment_anchors::deleted_ids(doc);
+        if !deleted.is_empty() {
+            let without = |xml: &[u8]| comment_anchors::without_deleted(xml, &deleted);
+            let anew = (hf_replacements.values_mut())
+                .chain(hf_new_parts.iter_mut().map(|(_, _, bytes, ..)| bytes))
+                .chain(footnotes_bytes.as_mut())
+                .chain(endnotes_bytes.as_mut());
+            for bytes in anew {
+                if let Some(stripped) = without(bytes) {
+                    *bytes = stripped;
+                }
+            }
+            let of_rid = |rid| {
+                let target = &existing_rels.by_id(rid)?.target;
+                let (parts, main) = (&archive.other_entries, names.main.as_str());
+                Some(crate::opc::archive::resolve_in_package(parts, main, target))
+            };
+            let rids = doc.headers.keys().chain(doc.footers.keys());
+            let mut stories: Vec<String> = rids.filter_map(|rid| of_rid(rid)).collect();
+            stories.extend([&names.footnotes, &names.endnotes].map(|name| name.to_string()));
+            for (name, bytes) in &archive.other_entries {
+                if stories.contains(name)
+                    && !hf_replacements.contains_key(name)
+                    && let Some(stripped) = without(bytes)
+                {
+                    hf_replacements.insert(name.clone(), stripped);
+                }
+            }
+        }
 
         /* Issue #636 — the main part's new relationships and the package's
         new content types, each spliced once through the ONE row helper
@@ -11702,7 +11734,8 @@ mod tests {
     #[test]
     fn edited_paragraph_keeps_comment_anchors() {
         let (xml, archive) = comment_archive();
-        assert_eq!(archive.document.comment_ranges.len(), 1);
+        /* The second comment is on the place of its reference (#264). */
+        assert_eq!(archive.document.comment_ranges.len(), 2);
         assert_eq!(archive.document.comment_defs.len(), 2);
         let zero = write_docx(&archive, &archive.document).expect("zero-edit");
         assert_eq!(document_xml_of(&zero), xml);
@@ -11921,6 +11954,12 @@ mod comment_sides_tests;
 #[cfg(test)]
 #[path = "writer_comment_edit_tests.rs"]
 mod comment_edit_tests;
+
+/// Issue #264 — comments of a file in its headers, footers, notes and text
+/// boxes.
+#[cfg(test)]
+#[path = "writer_comment_story_tests.rs"]
+mod comment_story_tests;
 
 /// Issues #857 / #855 — hidden text, character spacing / scale / position.
 #[cfg(test)]

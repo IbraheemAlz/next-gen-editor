@@ -28,6 +28,13 @@
     color: var(--nge-color-primary);
 }
 
+/* The header or note it is in, or that its text is gone. */
+.nge-cm__place {
+    margin: 0 0 var(--nge-space-1);
+    font-size: var(--nge-font-size-xs);
+    color: var(--nge-color-text-muted);
+}
+
 /* As high as what it holds, where the browser can do that. */
 .nge-cm__edit-box {
     field-sizing: content;

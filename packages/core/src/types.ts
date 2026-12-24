@@ -638,6 +638,10 @@ export interface CommentSnapshot {
      *  trips through `word/commentsExtended.xml`
      *  `<w15:commentEx w15:paraIdParent>`. */
     parent_id?: number;
+    /** Issue #264 — the header, footer, note or text box its text is in: the
+     *  places above are places of that story. Absent for the body. Only a file
+     *  brings such a comment; `goToPlace` finds the way to it. */
+    story?: RevisionStory;
 }
 
 /**

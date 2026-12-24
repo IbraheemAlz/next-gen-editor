@@ -95,6 +95,11 @@ pub use captions::{Caption, CaptionLabel};
 /// whose paragraph is gone.
 #[cfg(test)]
 mod comment_place_tests;
+/// Issue #264 — comments in headers, footers, notes and text boxes.
+mod comment_stories;
+#[cfg(test)]
+mod comment_stories_tests;
+pub use comment_stories::StoryComment;
 /// Issue #1180 — the text of a comment.
 mod comment_text;
 #[cfg(test)]
@@ -10759,9 +10764,9 @@ impl DocumentTree {
     /// CLONED from the parent's range (same `start` / `end`) — Word
     /// anchors replies on the parent's span, and the snapshot loop
     /// (which iterates `comment_ranges`) then surfaces the reply
-    /// without any special-casing. A parent that carries no range
-    /// (orphan def) still accepts the reply; no range is pushed in
-    /// that case, mirroring the parent's own anchor-less state.
+    /// without any special-casing. A parent outside the body has marks
+    /// instead of a range, and so has the reply (issue #264); one that is
+    /// marked nowhere still accepts it.
     ///
     /// Returns `None` when `parent_id` names no existing comment —
     /// the wasm layer maps that to `Event::Error`.
@@ -10776,8 +10781,8 @@ impl DocumentTree {
             return None;
         }
         let new_id = self.next_comment_id();
-        let mut comment_defs = self.comment_defs.clone();
-        comment_defs.insert(
+        let mut doc = self.clone();
+        doc.comment_defs.insert(
             new_id,
             CommentDef {
                 author,
@@ -10790,48 +10795,18 @@ impl DocumentTree {
                 edited: false,
             },
         );
-        let mut comment_ranges = self.comment_ranges.clone();
-        if let Some(parent_range) = self.comment_ranges.iter().find(|r| r.id == parent_id) {
-            comment_ranges.push(CommentRange {
+        match self.comment_ranges.iter().find(|r| r.id == parent_id) {
+            Some(parent) => doc.comment_ranges.push(CommentRange {
                 id: new_id,
-                start: parent_range.start.clone(),
-                end: parent_range.end.clone(),
-            });
+                start: parent.start.clone(),
+                end: parent.end.clone(),
+            }),
+            None => {
+                if let Some(marked) = doc.with_story_reply(parent_id, new_id) {
+                    doc = marked;
+                }
+            }
         }
-        let doc = Self {
-            blocks: self.blocks.clone(),
-            body_section: self.body_section.clone(),
-            headers: self.headers.clone(),
-            footers: self.footers.clone(),
-            media: self.media.clone(),
-            footnote_stories: self.footnote_stories.clone(),
-            endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
-            notes_dirty: self.notes_dirty.clone(),
-            comment_defs,
-            comment_ranges,
-            deleted_comments: self.deleted_comments.clone(),
-            settings: self.settings.clone(),
-            styles: self.styles.clone(),
-            table_styles: self.table_styles.clone(),
-            style_defaults: self.style_defaults.clone(),
-            style_run_defaults: self.style_run_defaults.clone(),
-            line_number_style: self.line_number_style.clone(),
-            default_char_style: self.default_char_style.clone(),
-            char_styles: self.char_styles.clone(),
-            styles_dirty: self.styles_dirty,
-            numbering: self.numbering.clone(),
-            hf_dirty: self.hf_dirty.clone(),
-            hf_copied_from: self.hf_copied_from.clone(),
-            settings_dirty: self.settings_dirty,
-            document_root_attrs: self.document_root_attrs.clone(),
-            part_root_attrs: self.part_root_attrs.clone(),
-            document_envelope: self.document_envelope.clone(),
-            source_package: self.source_package.clone(),
-            theme: self.theme.clone(),
-            charts: self.charts.clone(),
-        };
         Some((doc, new_id))
     }
 

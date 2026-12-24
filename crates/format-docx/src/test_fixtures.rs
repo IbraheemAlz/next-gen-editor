@@ -1573,6 +1573,11 @@ pub use settings::*;
 mod tab_details;
 pub use tab_details::*;
 
+/// Issue #264 — comments in headers, footers, notes and text boxes.
+#[path = "test_fixtures_story_comments.rs"]
+mod story_comments;
+pub use story_comments::*;
+
 /// Issue #1073 — tab stops in the styles.
 #[path = "test_fixtures_style_tabs.rs"]
 mod style_tabs;
