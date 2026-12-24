@@ -6,7 +6,7 @@ use super::atoms::drawn;
 use super::setter::Piece;
 use super::{MathBase, MathGlyph, MathGlyphRun};
 use crate::glyph_fallback::{GapContext, ShapedText, fill_gaps, needs_filling};
-use crate::missing_text::note_text;
+use crate::missing_text::{note_text, text_face};
 use engine::math::MathAlphabet;
 use engine::math_letters::{is_symbol_letter, styled_letter};
 use std::cell::Cell;
@@ -204,6 +204,8 @@ impl<'a> Faces<'a> {
     ) -> Piece {
         let base = first_strong_direction(text).unwrap_or(ShapingDirection::Ltr);
         let mut out = Piece::default();
+        /* Where each byte's character begins on the line. */
+        let mut starts: Vec<Option<f32>> = vec![None; text.len()];
         for run in analyze_bidi(text, base).visual_runs {
             let run_text = &text[run.range.clone()];
             let rtl = run.direction == ShapingDirection::Rtl;
@@ -212,6 +214,7 @@ impl<'a> Faces<'a> {
                 segments.reverse();
             }
             for (range, script, complex) in segments {
+                let first = run.range.start + range.start;
                 let segment = &run_text[range];
                 /* A joined script is never slanted: `m:sty` speaks of the
                 mathematical letters. */
@@ -222,10 +225,9 @@ impl<'a> Faces<'a> {
                     true => family_cs.or(self.family_cs),
                     false => family.or(self.family),
                 };
-                let Some(resolved) = own.or_else(|| {
-                    self.fonts
-                        .resolve_detailed(script, family, look.bold, italic)
-                }) else {
+                let Some(resolved) =
+                    own.or_else(|| text_face(self.fonts, script, family, look.bold, italic))
+                else {
                     continue;
                 };
                 let shaped = ShapedText {
@@ -258,8 +260,29 @@ impl<'a> Faces<'a> {
                     parts.reverse();
                 }
                 for part in parts {
+                    let mut pen = out.width;
+                    for g in &part.glyphs {
+                        let at = first + (part.range.start + g.cluster) as usize;
+                        let edge = if rtl { pen + g.x_advance } else { pen };
+                        if let Some(start) = starts.get_mut(at) {
+                            *start = Some(match *start {
+                                Some(x) if rtl => x.max(edge),
+                                Some(x) => x.min(edge),
+                                None => edge,
+                            });
+                        }
+                        pen += g.x_advance;
+                    }
                     add_words(&mut out, &part, segment, look);
                 }
+            }
+        }
+        /* The parts of a ligature stand where it begins. */
+        let mut last = 0.0;
+        for (at, _) in text.char_indices() {
+            last = starts[at].unwrap_or(last);
+            if at > 0 {
+                out.inner.push(last);
             }
         }
         out

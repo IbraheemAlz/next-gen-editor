@@ -214,6 +214,22 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## Bold and italic faces
+
+Unmodified files (issue #474), each under the SIL Open Font License 1.1 with
+its text beside it in `ts/public/fonts/licenses/`:
+
+- `ts/public/fonts/Liberation{Sans,Serif,Mono}-{Bold,Italic,BoldItalic}.ttf`:
+  the Liberation Fonts, version 2.1.5,
+  <https://github.com/liberationfonts/liberation-fonts>. Digitized data
+  copyright (c) 2010 Google Corporation, copyright (c) 2012 Red Hat, Inc.
+  Taken from Ubuntu's package `fonts-liberation` 1:2.1.5-3build1.
+  License: `Liberation-OFL.txt`.
+- `ts/public/fonts/NotoNaskhArabic-Bold.ttf`: Noto Naskh Arabic, version 2.004,
+  <https://github.com/notofonts/arabic>. Copyright 2019-2020 Google LLC. Taken
+  from Ubuntu's package `fonts-noto-core` 20201225-2build1.
+  License: `NotoNaskhArabic-OFL.txt`.
+
 ## Symbols fonts
 
 `ts/public/fonts/NotoSansSymbols2-Regular.ttf` (version 2.003, copyright 2017
@@ -225,10 +241,11 @@ The license text ships beside them:
 
 ## Emoji font
 
-`ts/public/fonts/NotoColorEmoji.ttf` (version 2.051, copyright 2022 Google Inc.)
-is an unmodified file of the Noto project,
-<https://github.com/googlefonts/noto-emoji>, under the SIL Open Font License 1.1.
-The license text ships beside it:
+`ts/public/fonts/NotoColorEmoji-1.ttf` and the files numbered after it are Noto
+Color Emoji (version 2.051, copyright 2022 Google Inc.) of the Noto project,
+<https://github.com/googlefonts/noto-emoji>, under the SIL Open Font License 1.1,
+cut into parts by `tools/emoji-font/split.py`; the pictures are unchanged. The
+license text ships beside them:
 `ts/public/fonts/licenses/NotoColorEmoji-OFL.txt`.
 
 ## DejaVu Math TeX Gyre (font)

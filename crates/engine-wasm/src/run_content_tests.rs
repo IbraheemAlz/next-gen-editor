@@ -360,6 +360,7 @@ fn automatic_hyphenation_follows_the_settings_and_languages() {
         Some(&engine::Lang {
             val: Some("en-US".into()),
             bidi: Some("ar-SA".into()),
+            east_asia: Some("en-US".into()),
         })
     );
     assert_eq!(

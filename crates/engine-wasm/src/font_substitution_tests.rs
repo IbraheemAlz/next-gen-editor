@@ -359,6 +359,67 @@ fn a_word_document_takes_its_line_pitch_from_the_faces() {
     assert_eq!(engine_built, word, "one line-pitch model (issue #475)");
 }
 
+/// Issue #474 — a line is as high as in the font the document names, not as
+/// in the one that draws it: Georgia (drawn by Gelasio) 1.136 em, Arabic
+/// text in Tahoma (drawn by Noto Naskh) 1.207 em. An empty paragraph and the
+/// caret ask the same.
+#[test]
+fn a_replaced_font_keeps_its_own_line_height() {
+    let look = |family: &str| SpanStyle {
+        font_size: Some(20.0),
+        font_family: EngineFontFamily::from_display_name(family),
+        ..Default::default()
+    };
+    let para = |text: &str, look: SpanStyle| {
+        engine::Block::Paragraph(engine::Paragraph {
+            text: text.into(),
+            spans: vec![engine::StyleRun {
+                start: 0,
+                end: text.len() as u32,
+                style: look.clone(),
+            }],
+            mark_style: Some(Box::new(look)),
+            ..Default::default()
+        })
+    };
+    let arabic = SpanStyle {
+        rtl: Some(true),
+        ..look("Tahoma").with_cs_twins()
+    };
+    let mut e = engine_with_editor_faces(DocumentTree::from_blocks(vec![
+        para("Georgia", look("Georgia")),
+        para("", look("Georgia")),
+        para("\u{0645}\u{0631}\u{062D}\u{0628}\u{0627}", arabic),
+    ]));
+    let georgia = 20.0 * 2327.0 / 2048.0;
+    let tahoma = 20.0 * 2472.0 / 2048.0;
+    let heights = paragraph_heights(&e);
+    for (got, want) in heights.iter().zip([georgia, georgia, tahoma]) {
+        assert!((got - want).abs() < 1e-3, "{heights:?} vs {want}");
+    }
+    let (pages, _, _, _) = e.build_pages(1.0, false, None).expect("layout");
+    let drawn: Vec<_> = pages[0]
+        .blocks
+        .iter()
+        .flat_map(|b| &b.as_paragraph().expect("paragraph").lines)
+        .flat_map(|l| l.runs.iter().map(|r| r.font.as_str()))
+        .collect();
+    assert_eq!(drawn, ["gelasio", "noto-naskh"]);
+    for (block, want) in [(0, georgia), (1, georgia), (2, tahoma)] {
+        let caret = bpos_top(block, 0);
+        let range = BridgeLogicalRange {
+            start: caret.clone(),
+            end: caret.clone(),
+        };
+        let evt = apply(&mut e, Command::SetSelection { range, caret });
+        let Event::SelectionChanged { caret, .. } = evt else {
+            panic!("{evt:?}");
+        };
+        let height = caret.h / e.scale();
+        assert!((height - want).abs() < 1e-2, "{block}: {height} vs {want}");
+    }
+}
+
 /// Under Word's pitch an empty paragraph is as tall as its MARK's face at
 /// the mark's size (issue #370's rule, here for the font pitch): a 24 pt
 /// mark gives a 24 pt line.
@@ -388,8 +449,8 @@ fn an_empty_word_paragraph_is_sized_by_its_mark() {
 /// out with the editor's boot faces: the Latin text in Carlito, the Arabic
 /// in Noto Naskh Arabic, at Word's font-derived pitch — Word 2013's Normal
 /// `w:line="259"` multiple of Carlito's 1.221 em at 11 pt for a Latin
-/// line, of Noto Naskh's 1.703 em at the 14 pt `w:szCs` for an Arabic
-/// one. One page; geometry pinned.
+/// line, of Simplified Arabic's own 1.658 em (issue #474) at the 14 pt
+/// `w:szCs` for an Arabic one. One page; geometry pinned.
 #[test]
 fn the_substitution_fixture_lays_out_in_its_substitutes() {
     let doc = format_docx::read_docx(&format_docx::test_fixtures::substitution_fonts_docx())
@@ -415,7 +476,7 @@ fn the_substitution_fixture_lays_out_in_its_substitutes() {
     let texts = format_docx::test_fixtures::SUBSTITUTION_FIXTURE_TEXTS;
     let multiple = 259.0 / 240.0;
     let latin_line = 11.0 * 2500.0 / 2048.0 * multiple;
-    let arabic_line = 14.0 * 1703.0 / 1000.0 * multiple;
+    let arabic_line = 14.0 * 3395.0 / 2048.0 * multiple;
     for (i, block) in pages[0].blocks.iter().enumerate() {
         let para = block.as_paragraph().expect("paragraph");
         for line in &para.lines {
@@ -448,5 +509,6 @@ fn the_substitution_fixture_lays_out_in_its_substitutes() {
     );
 }
 
-/// Recorded on this change via `--nocapture` (issue #329).
-const PINNED_SUBSTITUTION_FIXTURE: u64 = 0xcba13d7802220a94;
+/// Recorded on this change via `--nocapture` (issue #329). Re-pinned for issue
+/// #474: the Arabic lines are as high as in Simplified Arabic.
+const PINNED_SUBSTITUTION_FIXTURE: u64 = 0xe5b20e5aff9eb8c0;

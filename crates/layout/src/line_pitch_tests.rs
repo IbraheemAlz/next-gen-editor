@@ -308,6 +308,7 @@ fn on_the_first_page(multiple: f32, after: f32, part: f32, boxed: bool) -> (usiz
             style: engine::BorderStyle::Single,
             size_eighth_pt: 4,
             color: Some([0, 0, [0, 255][n % 2], 255]),
+            color_theme: None,
             space_pt: Some(1),
             shadow: false,
             frame: false,

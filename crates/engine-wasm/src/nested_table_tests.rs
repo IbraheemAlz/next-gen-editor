@@ -406,9 +406,11 @@ pub(super) fn empty_sctx() -> StyleContext<'static> {
         table_styles: Box::leak(Box::default()),
         para_defaults: Box::leak(Box::default()),
         charts: None,
+        media: None,
         table_cell: false,
         ground: None,
         measuring: false,
+        boxes: 0,
     }
 }
 

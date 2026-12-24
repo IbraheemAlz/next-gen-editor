@@ -1,9 +1,10 @@
 //! Issue #707 — font variants synthesized at test time.
 //!
-//! Only `-Regular` files ship (`ts/public/fonts/`), and no font binary may be
-//! committed (the `format-pdf` `cff_test_font` precedent), so a test that
-//! needs a bold or italic FILE derives one from a shipped face by patching
-//! the fields the engine classifies faces by: `OS/2.usWeightClass` (the
+//! Few families ship their bold and italic files (`ts/public/fonts.json`
+//! `styles`), and no font is committed for a test (the `format-pdf`
+//! `cff_test_font` precedent), so a test that needs a certain weight or a
+//! family it can name derives one from a shipped face by patching the fields
+//! the engine classifies faces by: `OS/2.usWeightClass` (the
 //! weight, [`crate::LoadedFont::weight`]) and the `OS/2.fsSelection` italic
 //! bit ([`crate::LoadedFont::is_italic`]). Outlines and the `name` table stay
 //! as they are, so the variant belongs to its source's family — or, derived
@@ -14,27 +15,23 @@
 //! nothing in the engine calls it, so the linker drops it from the wasm
 //! artifact.
 
+/// Where the sfnt table directory of `data` lists table `tag`.
+fn sfnt_record(data: &[u8], tag: &[u8; 4]) -> Option<usize> {
+    let tables = u16::from_be_bytes([*data.get(4)?, *data.get(5)?]);
+    (0..usize::from(tables))
+        .map(|i| 12 + 16 * i)
+        .find(|&record| data.get(record..record + 4) == Some(tag))
+}
+
 /// `data`'s table `tag` as `(offset, length)` in the file, from the sfnt
 /// table directory; `None` when the face has no such table.
 pub fn sfnt_table(data: &[u8], tag: &[u8; 4]) -> Option<(usize, usize)> {
-    let u16_at = |at: usize| Some(u16::from_be_bytes([*data.get(at)?, *data.get(at + 1)?]));
     let u32_at = |at: usize| {
-        Some(u32::from_be_bytes([
-            *data.get(at)?,
-            *data.get(at + 1)?,
-            *data.get(at + 2)?,
-            *data.get(at + 3)?,
-        ]))
+        let bytes = data.get(at..at + 4)?.try_into().ok()?;
+        usize::try_from(u32::from_be_bytes(bytes)).ok()
     };
-    for i in 0..usize::from(u16_at(4)?) {
-        let record = 12 + 16 * i;
-        if data.get(record..record + 4)? == tag {
-            let offset = usize::try_from(u32_at(record + 8)?).ok()?;
-            let len = usize::try_from(u32_at(record + 12)?).ok()?;
-            return Some((offset, len));
-        }
-    }
-    None
+    let record = sfnt_record(data, tag)?;
+    Some((u32_at(record + 8)?, u32_at(record + 12)?))
 }
 
 /// `data` with `bytes` written at `offset` into table `tag`.
@@ -49,6 +46,90 @@ pub fn patched(data: &[u8], tag: &[u8; 4], offset: usize, bytes: &[u8]) -> Vec<u
     );
     let mut out = data.to_vec();
     out[start + offset..start + offset + bytes.len()].copy_from_slice(bytes);
+    out
+}
+
+/// `data` with a `name` table that holds nothing but the family's name, once
+/// per `(Windows language id, name)`: a font of a host (issue #430).
+///
+/// # Panics
+/// When the face has no `name` table.
+pub fn renamed(data: &[u8], names: &[(u16, &str)]) -> Vec<u8> {
+    const WINDOWS: u16 = 3;
+    const UNICODE_BMP: u16 = 1;
+    const FAMILY: u16 = 1;
+    let count = names.len() as u16;
+    let mut table: Vec<u8> = Vec::new();
+    let mut text: Vec<u8> = Vec::new();
+    let push = |table: &mut Vec<u8>, values: &[u16]| {
+        table.extend(values.iter().flat_map(|v| v.to_be_bytes()));
+    };
+    push(&mut table, &[0, count, 6 + 12 * count]);
+    for (language, name) in names {
+        let at = text.len() as u16;
+        text.extend(name.encode_utf16().flat_map(u16::to_be_bytes));
+        let len = text.len() as u16 - at;
+        push(
+            &mut table,
+            &[WINDOWS, UNICODE_BMP, *language, FAMILY, len, at],
+        );
+    }
+    table.extend(text);
+    with_table(data, b"name", &table)
+}
+
+/// The shipped parts of the colour emoji face (issue #908), each under its id
+/// of `ts/public/fonts.json`, in the order the shell asks for them.
+pub fn emoji_faces() -> Vec<(String, Vec<u8>)> {
+    let fonts = concat!(env!("CARGO_MANIFEST_DIR"), "/../../ts/public/fonts");
+    let part = |i: u32| {
+        let bytes = std::fs::read(format!("{fonts}/NotoColorEmoji-{i}.ttf")).ok()?;
+        Some((format!("noto-emoji-{i}"), bytes))
+    };
+    (1..).map_while(part).collect()
+}
+
+/// `data` with a `cmap` of these characters alone, each drawn with the glyph
+/// of the second one: a font for a script none of the shipped ones has
+/// (issue #415).
+///
+/// # Panics
+/// When `data` is no font, or has none of the second characters.
+pub fn remapped(data: &[u8], chars: &[(char, char)]) -> Vec<u8> {
+    let face = rustybuzz::ttf_parser::Face::parse(data, 0).expect("a font");
+    let mut chars = chars.to_vec();
+    chars.sort_unstable();
+    chars.dedup_by_key(|(c, _)| *c);
+    let mut table: Vec<u8> = Vec::new();
+    for v in [0u16, 1, 3, 10] {
+        table.extend(v.to_be_bytes());
+    }
+    table.extend(12u32.to_be_bytes());
+    for v in [12u16, 0] {
+        table.extend(v.to_be_bytes());
+    }
+    let groups = chars.len() as u32;
+    for v in [16 + 12 * groups, 0, groups] {
+        table.extend(v.to_be_bytes());
+    }
+    for (c, like) in chars {
+        let glyph = face.glyph_index(like).expect("a glyph").0;
+        for v in [u32::from(c), u32::from(c), u32::from(glyph)] {
+            table.extend(v.to_be_bytes());
+        }
+    }
+    with_table(data, b"cmap", &table)
+}
+
+/// `data` with other bytes for its table `tag`.
+fn with_table(data: &[u8], tag: &[u8; 4], table: &[u8]) -> Vec<u8> {
+    let record = sfnt_record(data, tag).expect("the table exists");
+    let mut out = data.to_vec();
+    out.resize(out.len().next_multiple_of(4), 0);
+    let at = out.len() as u32;
+    out[record + 8..record + 12].copy_from_slice(&at.to_be_bytes());
+    out[record + 12..record + 16].copy_from_slice(&(table.len() as u32).to_be_bytes());
+    out.extend(table);
     out
 }
 
@@ -127,6 +208,20 @@ mod tests {
         /* The family is the source's: the name table is untouched. */
         assert_eq!(bold.family_names(), regular.family_names());
         assert!(bold.covers('A'));
+    }
+
+    /// Issue #430 — the name of a face is the one Windows and Word list it
+    /// by: English, whatever language the file puts first.
+    #[test]
+    fn a_renamed_face_says_its_english_name() {
+        let arabic = "\u{062E}\u{0637}";
+        let names = [(0x0401, arabic), (0x0409, "HP Simplified")];
+        let face = LoadedFont::parse("f".into(), renamed(LIBERATION, &names)).expect("parse");
+        assert_eq!(face.family_names(), [arabic, "HP Simplified"]);
+        assert_eq!(face.family_name(), Some("HP Simplified"));
+        let only = LoadedFont::parse("f".into(), renamed(LIBERATION, &names[..1])).expect("parse");
+        assert_eq!(only.family_name(), Some(arabic));
+        assert!(face.covers('A'));
     }
 
     #[test]

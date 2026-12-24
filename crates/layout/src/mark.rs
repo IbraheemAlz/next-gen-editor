@@ -37,6 +37,7 @@
 //! only documents whose marks really differ move.
 
 use crate::boxes::StyleSpan;
+use crate::missing_text::text_face;
 use text_pipeline::{FontStack, LoadedFont, Script};
 
 /// The face, size and font id one piece of `span` shapes with, exactly as the
@@ -57,8 +58,8 @@ fn mark_face<'a>(
     } else {
         Script::Latin
     };
-    let (id, face, _) = fonts.resolve(script, sf.font_family, sf.bold, sf.italic)?;
-    Some((id.as_str(), face, sf.px_size))
+    let r = text_face(fonts, script, sf.font_family, sf.bold, sf.italic)?;
+    Some((r.id.as_str(), r.face, sf.px_size))
 }
 
 /// Single-line height of `face` at `px`: ascent + descent + line gap.

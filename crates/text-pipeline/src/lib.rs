@@ -24,6 +24,8 @@ pub mod math_font;
 pub mod normalize;
 pub mod script;
 pub mod shape;
+#[cfg(test)]
+mod style_file_tests;
 pub mod substitution;
 pub mod symbol_fonts;
 /// Issue #707 — bold / italic variants of the shipped faces, synthesized for
@@ -41,7 +43,7 @@ pub use emoji::{emoji_presentation, may_hold_emoji};
 pub use fonts::{
     FamilyMatch, FamilyResolution, FontError, FontId, FontMetrics, FontStack, GlyphMetrics,
     LineMetrics, LoadedFont, MAX_OUTLINE_PX, MAX_RASTER_PX, OutlineCmd, RasterizedGlyph, Resolved,
-    Synthesis,
+    Synthesis, line_metrics_of,
 };
 pub use hyphenate::Hyphenator;
 pub use justify::{Alignment, JustifyMode};
@@ -55,5 +57,8 @@ pub use shape::{
     ShapeContext, ShapedGlyph, ShapedRun, ShapingDirection, continues_cluster, shape_text,
     shape_text_in_context,
 };
-pub use substitution::{SUBSTITUTIONS, ScriptClass, Substitution, family_key, substitution_for};
+pub use substitution::{
+    SUBSTITUTIONS, ScriptClass, Substitution, family_key, known_spelling, published_line_metrics,
+    same_family, substitution_for,
+};
 pub use symbol_fonts::{SymbolFont, WINGDINGS_BULLETS, map_symbol_text};

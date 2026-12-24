@@ -575,10 +575,9 @@ pub struct FloatSpec {
 
 /// Issue #69 — which laid-out paragraph on a page owns a float's anchor,
 /// so hit-testing can map the float back to an engine block path.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FloatAnchorRef {
-    /// `page.blocks[block]` (a paragraph, or a table when `cell` is set:
-    /// then `rows[row].cells[col].content[inner]`).
+    /// `page.blocks[block]` (a paragraph, or a table when `cell` is set).
     Body {
         block: usize,
         cell: Option<CellAnchorRef>,
@@ -601,24 +600,45 @@ pub enum FloatAnchorRef {
 impl FloatAnchorRef {
     /// The block of the page or band the anchor stands in, and the cell when
     /// that is a table.
-    pub fn place(&self) -> (usize, Option<CellAnchorRef>) {
-        match *self {
+    pub fn place(&self) -> (usize, Option<&CellAnchorRef>) {
+        match self {
             Self::Body { block, cell }
             | Self::Header { block, cell }
-            | Self::Footer { block, cell } => (block, cell),
+            | Self::Footer { block, cell } => (*block, cell.as_ref()),
         }
+    }
+
+    /// The number of its paragraph ([`ParagraphBox::source_paragraph_id`]) in
+    /// the document; `blocks` are the page's or band's own.
+    pub fn paragraph_id(&self, blocks: &[LayoutBlock]) -> Option<u32> {
+        let (block, cell) = self.place();
+        let (mut found, mut first) = (blocks.get(block)?, 0);
+        for step in cell.map_or(&[][..], |c| &c.0) {
+            let LayoutBlock::Table(t) = found else {
+                return None;
+            };
+            let row = t.rows.get(step.row)?;
+            first += row.first_paragraph;
+            found = row.cells.get(step.col)?.content.get(step.inner)?;
+        }
+        Some(first.saturating_add(found.as_paragraph()?.source_paragraph_id))
     }
 }
 
-/// Issue #69 — table-cell coordinates of a float anchored inside a cell.
+/// Issue #69 / #1100 — where a float anchored in a table stands: a step for
+/// every table around its paragraph, the outermost first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CellAnchorRef(pub std::sync::Arc<[CellStep]>);
+
+/// One table's part of a [`CellAnchorRef`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CellAnchorRef {
+pub struct CellStep {
     /// `rows[row].cells[col].content[inner]` of the laid-out table.
     pub row: usize,
     pub col: usize,
     pub inner: usize,
-    /// The same paragraph in the document: `(row, cell, block)`. A table cut
-    /// by a page end counts its rows anew, and a cut cell its content.
+    /// The same in the document: `(row, cell, block)`. A table cut by a page
+    /// end counts its rows anew, and a cut cell its content.
     pub source: (u32, u32, u32),
 }
 
@@ -657,7 +677,44 @@ pub struct FloatBox {
     pub drawing: Option<std::sync::Arc<crate::DrawingBox>>,
 }
 
+/// Issue #1009 — what the floating objects of a page lie on, the lowest first,
+/// as Word stacks them whatever a header's object says about the text: the
+/// header and the footer whole, their own text between their two layers, then
+/// all that is the body's (measured in Word for the web, 2026-12-24).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FloatLayer {
+    /// A header's or footer's, behind its text.
+    BandBehind,
+    /// … in front of it, behind all of the body.
+    BandFront,
+    /// The body's, behind its text. The objects of a text box count from the
+    /// box: they have the body's two layers.
+    BodyBehind,
+    BodyFront,
+}
+
+impl FloatLayer {
+    /// The objects of this layer that paint, the lowest first.
+    pub fn of(self, floats: &[FloatBox]) -> Vec<&FloatBox> {
+        let mut out: Vec<&FloatBox> = floats
+            .iter()
+            .filter(|f| f.layer() == self && f.paints())
+            .collect();
+        engine::sort::by_key(&mut out, |f| f.z_order);
+        out
+    }
+}
+
 impl FloatBox {
+    pub fn layer(&self) -> FloatLayer {
+        match (&self.anchor, self.behind_doc) {
+            (FloatAnchorRef::Body { .. }, true) => FloatLayer::BodyBehind,
+            (FloatAnchorRef::Body { .. }, false) => FloatLayer::BodyFront,
+            (_, true) => FloatLayer::BandBehind,
+            (_, false) => FloatLayer::BandFront,
+        }
+    }
+
     /// `true` when the object paints. A hidden one is kept for hit-testing
     /// only; a picture or text box of no area has nothing to show, while a
     /// drawing may — a straight line is as flat as its box (issue #856).
@@ -718,12 +775,13 @@ pub struct VisualRun {
     /// Byte range in the source paragraph text this run was shaped from.
     pub source_range: Range<u32>,
     pub attrs: TextAttrs,
-    /// Issue #329 — the face whose line metrics stand in for [`Self::font`]'s
-    /// in a font-derived line pitch ([`crate::FontLinePitch`]): set when the
-    /// run's family was substituted and the substitution names the
-    /// original's metric clone (Arabic text in a run named Arial shapes with
-    /// a Naskh face but takes Arial's — Liberation Sans's — line height, as
-    /// Word lays it out with Arial). `None` uses `font`'s own metrics.
+    /// Issue #329 — whose line metrics (`FontStack::line_metrics`: a face's
+    /// id, or a replaced family of published metrics, #474) stand in for
+    /// [`Self::font`]'s in a font-derived line pitch
+    /// ([`crate::FontLinePitch`]): set when the run's family was substituted
+    /// by a face of another line height (Arabic text in a run named Arial
+    /// shapes with a Naskh face but takes Arial's — Liberation Sans's — line
+    /// height, as Word lays it out with Arial). `None` uses `font`'s own.
     pub metrics_font: Option<FontId>,
     /// Issues #764 / #784 — what the run's glyphs STAND FOR when it is not
     /// the source text at [`Self::source_range`], `None` for every other
@@ -1355,6 +1413,19 @@ pub fn stacked_height(blocks: &[LayoutBlock]) -> f32 {
         .fold(0.0_f32, f32::max)
 }
 
+/// Issue #318 — deepest table nesting level laid out as a grid. The
+/// outermost table of a story is level 0; a table at this level or deeper
+/// is flattened to its paragraphs, in document (walk) order, stacked in
+/// the cell that holds it — a paint, never a hang — and the layout
+/// reports `LayoutDegradeReason::NestingCapped`. Thirty-two levels is
+/// far beyond any human-authored document (the deepest in the real-world
+/// corpus is four) yet keeps every box-tree walker downstream (paginator,
+/// renderer, PDF export, hit-testing) inside a bounded recursion; the
+/// model holds typed nesting up to `engine::MAX_TABLE_NESTING` (64 cells,
+/// issue #378 — every door keeps it); `InsertTable` stops at this depth.
+pub const MAX_TABLE_LAYOUT_DEPTH: u32 = 32;
+const _: () = assert!(MAX_TABLE_LAYOUT_DEPTH <= engine::MAX_TABLE_NESTING);
+
 /// A laid-out table block (Phase 5 PR 2). `origin` is relative to the
 /// parent `PageBox` content area (or, for a nested table, to its
 /// containing `TableCellBox` origin).
@@ -1478,7 +1549,11 @@ pub struct TableCellBox {
     pub grid_span: u8,
     pub v_merge: engine::VMergeRole,
     pub borders: engine::CellBorders,
+    /// The colour behind the cell: what its text stands on.
     pub shading: Option<[u8; 4]>,
+    /// Issue #1060 — the lines of its shading's pattern; `shading` is then
+    /// what they add up to ([`Self::shade`]).
+    pub shade_lines: Option<engine::ShadeLines>,
     /// Recursive content — paragraphs and nested tables. Phase 5 PR 2
     /// recursion bound: practical 8 levels (matches Word). Deeper
     /// nesting silently truncates with a placeholder.
@@ -1509,6 +1584,9 @@ pub struct TableCellBox {
     /// line rather than a border of the cell or of its style region: at a
     /// page break such an edge is the table's outer border.
     pub table_lines: [bool; 2],
+    /// Issue #1061 — its text is turned: `content` lies in a space of its own
+    /// ([`Self::content_transform`]).
+    pub turn: Option<crate::cell_turn::CellTurn>,
 }
 
 impl TableRowBox {
@@ -1520,15 +1598,6 @@ impl TableRowBox {
             .get(index)
             .and_then(|c| c.content_of)
             .unwrap_or(own)
-    }
-
-    /// Whether the content of `cell`, one of the row's, is cut at its box
-    /// ([`TableCellBox::content_limit`]): a row of an exact height does not
-    /// grow with it, nor does a merged cell whose last row has one (issue
-    /// #1053).
-    pub fn clips(&self, cell: &TableCellBox) -> bool {
-        let merged = cell.v_merge == engine::VMergeRole::Restart;
-        self.exact_height || merged && stacked_height(&cell.content) > cell.content_limit() + 0.5
     }
 }
 
@@ -1550,11 +1619,23 @@ impl TableCellBox {
         )
     }
 
+    /// What the cell is painted with.
+    pub fn shade(&self) -> Option<engine::Shade> {
+        self.shading.map(|rgba| engine::Shade {
+            rgba,
+            lines: self.shade_lines,
+        })
+    }
+
     /// Issue #648 — the horizontal extent the cell's paragraph borders may
     /// paint in, in the space its content origins live in: the cell's own
     /// box. A paragraph border stands in the cell padding; one that would
     /// reach past the cell edge is not drawn (Word clips it to the cell).
     pub fn decor_clip(&self) -> Option<(f32, f32)> {
+        if self.turn.is_some() {
+            let [x0, _, x1, _] = self.edges_in_content(false);
+            return Some((x0, x1));
+        }
         Some((
             self.gap.left - self.padding_left,
             self.size.width - self.gap.right - self.padding_left,
@@ -1564,6 +1645,9 @@ impl TableCellBox {
     /// Where the cell's box ends, below its content's origin: what an
     /// `exact` row cuts its content at.
     pub fn content_limit(&self) -> f32 {
+        if self.turn.is_some() {
+            return self.edges_in_content(false)[3];
+        }
         self.size.height - self.gap.bottom - self.padding_top
     }
 }

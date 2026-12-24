@@ -63,45 +63,51 @@ pub fn read_document_theme(
 
 /// Issue #355 — the slot bindings of one `<w:rFonts>` element
 /// (§17.3.2.26): per slot, the theme attribute when present (it
-/// supersedes a name on the same element), else [`FontBinding::Name`] when
-/// the slot is named, else nothing.
+/// supersedes a name on the same element), else, when the slot is named,
+/// [`FontBinding::Name`], or issue #415 [`FontBinding::Named`] where the name
+/// is another than `own`, the family the reader takes for the element's Latin
+/// one (`w:ascii`, else `w:hAnsi`).
 ///
 /// `None` when the element binds no slot (a bare `w:hint`) and for the
-/// canonical shapes — no theme attribute, and exactly the name claims the
-/// model's own names imply: a Latin name on both `ascii` and `hAnsi` (or
-/// neither), a complex-script name on `cs` only when the model holds it
-/// (`cs_modeled` — the reader resolved it into `font_family_cs`, issue
-/// #249), an `eastAsia` name only alongside the Latin pair. A family
-/// without bindings claims exactly those slots in
-/// [`engine::SpanStyle::merged_with`] (`ascii` + `hAnsi` for a Latin name,
-/// `cs` for `font_family_cs`), so the two are the same statement for
-/// everything layout resolves (it has no East Asian class), an
-/// engine-authored family round-trips to an equal style (whichever script
-/// slots it set), and Word's common all-four-names spelling keeps
-/// coalescing with an equally formatted neighbour instead of splitting a
-/// shaping run over a slot nothing reads. A `w:cs` name the model cannot
-/// hold keeps the bindings explicit, so its `cs` claim survives the
-/// cascade (an inherited `w:cstheme` must not take that run's Arabic
-/// text over).
-pub fn rfonts_bindings(e: &BytesStart, cs_modeled: bool) -> Option<Box<RunFontBindings>> {
+/// canonical shape: no theme attribute, one Latin name on both `ascii` and
+/// `hAnsi` (or on neither), a complex-script name on `cs` only when the model
+/// holds it (`cs_modeled` — the reader resolved it into `font_family_cs`,
+/// issue #249), and no `eastAsia`. A family without bindings says exactly that
+/// in [`engine::SpanStyle::merged_with`], so an engine-authored family
+/// round-trips to an equal style, whichever script slots it set. A `w:cs` name
+/// the model cannot hold keeps the bindings explicit, so its `cs` claim
+/// survives the cascade (an inherited `w:cstheme` must not take that run's
+/// Arabic text over).
+pub fn rfonts_bindings(
+    e: &BytesStart,
+    own: Option<&engine::FontFamily>,
+    cs_modeled: bool,
+) -> Option<Box<RunFontBindings>> {
     let w_attr = |key: &[u8]| crate::schema::ct_rpr::attr_val(e, key);
     let slot = |name: &[u8], theme: &[u8]| match w_attr(theme) {
         Some(t) => Some(FontBinding::Theme(t)),
         None => w_attr(name).map(|_| FontBinding::Name),
     };
+    let beside = |name: &[u8], theme: &[u8]| match slot(name, theme) {
+        Some(FontBinding::Name) => {
+            let family = w_attr(name).and_then(|n| crate::schema::ct_rpr::family_from_docx(&n));
+            let other = family.filter(|f| Some(f) != own);
+            Some(other.map_or(FontBinding::Name, FontBinding::Named))
+        }
+        bound => bound,
+    };
     let b = RunFontBindings {
         ascii: slot(b"w:ascii", b"w:asciiTheme"),
-        h_ansi: slot(b"w:hAnsi", b"w:hAnsiTheme"),
-        east_asia: slot(b"w:eastAsia", b"w:eastAsiaTheme"),
+        h_ansi: beside(b"w:hAnsi", b"w:hAnsiTheme"),
+        east_asia: beside(b"w:eastAsia", b"w:eastAsiaTheme"),
         cs: slot(b"w:cs", b"w:cstheme"),
     };
     let named = Some(FontBinding::Name);
     let latin_pair = b.ascii == named && b.h_ansi == named;
     let latin_none = b.ascii.is_none() && b.h_ansi.is_none();
     let cs_implied = b.cs.is_none() || (b.cs == named && cs_modeled);
-    let east_asia_implied = b.east_asia.is_none() || (latin_pair && b.east_asia == named);
     let canonical =
-        (latin_pair || (latin_none && b.cs == named)) && cs_implied && east_asia_implied;
+        (latin_pair || (latin_none && b.cs == named)) && cs_implied && b.east_asia.is_none();
     (!b.is_empty() && !canonical).then(|| Box::new(b))
 }
 
@@ -109,11 +115,20 @@ pub fn rfonts_bindings(e: &BytesStart, cs_modeled: bool) -> Option<Box<RunFontBi
 /// `Some` whenever `w:themeColor` is present (`none` included, so it
 /// round-trips).
 pub fn theme_color_ref(e: &BytesStart) -> Option<Box<ThemeColorRef>> {
+    theme_ref(e, [b"w:themeColor", b"w:themeTint", b"w:themeShade"])
+}
+
+/// The colour of the theme that three attributes of `e` name: which one, its
+/// tint and its shade.
+pub(crate) fn theme_ref(
+    e: &BytesStart,
+    [color, tint, shade]: [&[u8]; 3],
+) -> Option<Box<ThemeColorRef>> {
     let w_attr = |key: &[u8]| crate::schema::ct_rpr::attr_val(e, key);
     Some(Box::new(ThemeColorRef {
-        color: w_attr(b"w:themeColor")?,
-        tint: w_attr(b"w:themeTint"),
-        shade: w_attr(b"w:themeShade"),
+        color: w_attr(color)?,
+        tint: w_attr(tint),
+        shade: w_attr(shade),
     }))
 }
 

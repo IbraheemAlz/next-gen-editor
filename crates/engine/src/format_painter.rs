@@ -145,7 +145,9 @@ fn spelled(defaults: &SpanStyle, style: SpanStyle) -> SpanStyle {
     s.underline.get_or_insert(UnderlineStyle::None);
     s.vert_align.get_or_insert(VertAlign::Baseline);
     s.highlight.get_or_insert(NO_COLOR);
-    s.bg_color.get_or_insert(NO_COLOR);
+    if s.bg_pattern.is_none() {
+        s.bg_color.get_or_insert(NO_COLOR);
+    }
     if !s.says_color() {
         s.color = Some(AUTOMATIC);
     }
@@ -194,7 +196,9 @@ fn direct_formatting(source: &CopiedText, base: &SpanStyle) -> SpanStyle {
         let binding = s.font_bindings.as_deref().and_then(|b| b.cs.clone());
         (s.font_family_cs.clone(), binding)
     };
+    let shading = |s: &SpanStyle| (s.bg_color, s.bg_pattern.clone());
     let (rgb, color_theme) = pick(color(look), color(base), (None, None));
+    let (bg_color, bg_pattern) = pick(shading(look), shading(base), (None, None));
     let (font_family, raw_font_family, font_theme, mut bindings) = pick(
         latin_font(look),
         latin_font(base),
@@ -213,7 +217,8 @@ fn direct_formatting(source: &CopiedText, base: &SpanStyle) -> SpanStyle {
         italic_cs: field!(italic_cs),
         underline: field!(underline),
         strike: field!(strike),
-        bg_color: field!(bg_color),
+        bg_color,
+        bg_pattern,
         highlight: field!(highlight),
         font_family,
         raw_font_family,
@@ -402,7 +407,7 @@ impl DocumentTree {
             let (lo, hi) = (para.snap_offset(target.lo), para.snap_offset(target.hi));
             if lo < hi {
                 let look = direct(&text);
-                let objects = para.object_extents();
+                let objects = para.unwritten_extents();
                 let edges: Vec<u32> = objects.iter().flat_map(|&(a, b)| [a, b]).collect();
                 *para = para.restyle_pieces(lo, hi, &edges, |at, style| {
                     if objects.iter().any(|&(a, b)| a <= at && at < b) {
@@ -411,6 +416,7 @@ impl DocumentTree {
                         repainted_run(&style, &look)
                     }
                 });
+                para.plain_formulas(lo, hi);
             }
             if mark {
                 let own = para.mark_style.as_deref().cloned().unwrap_or_default();

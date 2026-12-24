@@ -40,7 +40,7 @@ pub(crate) fn element(settings: &DocumentSettings) -> String {
     };
     let mut out = format!("<w:background w:color=\"{r:02X}{g:02X}{b:02X}\"");
     if let Some(theme) = &settings.page_color_theme {
-        crate::writer::push_theme_color(theme, &mut out);
+        crate::schema::ct_shd::push_theme_ref(Some(theme), ["Color", "Tint", "Shade"], &mut out);
     }
     out.push_str("/>");
     out

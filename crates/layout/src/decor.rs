@@ -9,8 +9,9 @@ use crate::boxes::{
     LayoutBlock, LineBox, LineHyphen, MarkerBox, PageBorderBox, PageBox, Point, PositionedGlyph,
     Size, TextAttrs, VisualRun,
 };
+use crate::missing_text::text_face;
 use crate::page::Margins;
-use text_pipeline::{FontStack, Script, ShapingDirection, shape_text};
+use text_pipeline::{FontStack, Resolved, Script, ShapingDirection, shape_text};
 
 /// The page border box of a `size` page with `margins` (both already in
 /// layout units, i.e. multiplied by `scale`), or `None` when no edge
@@ -97,9 +98,12 @@ pub fn shape_gutter_run(
         bold,
         italic,
     } = style;
-    let (font_id, face, synthesis) = fonts
-        .resolve(Script::Latin, family, bold, italic)
-        .or_else(|| fonts.resolve(Script::Latin, None, bold, italic))?;
+    let Resolved {
+        id: font_id,
+        face,
+        synthesis,
+        ..
+    } = text_face(fonts, Script::Latin, family, bold, italic)?;
     let shaped = shape_text(face, text, ShapingDirection::Ltr, px_size);
     let glyphs: Vec<PositionedGlyph> = shaped
         .glyphs
@@ -237,6 +241,7 @@ mod tests {
             style: engine::BorderStyle::Single,
             size_eighth_pt: 12,
             color: None,
+            color_theme: None,
             space_pt: Some(space),
             shadow: false,
             frame: false,

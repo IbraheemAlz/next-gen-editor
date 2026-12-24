@@ -40,6 +40,7 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
         underline,
         strike,
         bg_color,
+        bg_pattern,
         highlight,
         font_family,
         font_family_cs,
@@ -62,7 +63,8 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
         color_theme,
         // `w:val` only decides hyphenation, which the key mixes in through
         // the resolved hyphenatable ranges (and the hyphenator identity);
-        // `w:bidi` the order of the numbers in right-to-left text too.
+        // `w:bidi` the order of the numbers in right-to-left text too, and
+        // `w:eastAsia` the theme font of East Asian text.
         lang,
     } = style;
     font_size.map(f32::to_bits).hash(h);
@@ -74,7 +76,7 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
     italic_cs.hash(h);
     underline.hash(h);
     strike.hash(h);
-    bg_color.hash(h);
+    (bg_color, bg_pattern).hash(h);
     highlight.hash(h);
     font_family.hash(h);
     font_family_cs.hash(h);
@@ -85,7 +87,9 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
     advanced.hash(h);
     typography.hash(h);
     rtl.hash(h);
-    lang.as_deref().and_then(|l| l.bidi.as_deref()).hash(h);
+    let lang = lang.as_deref();
+    lang.and_then(|l| l.bidi.as_deref()).hash(h);
+    lang.and_then(|l| l.east_asia.as_deref()).hash(h);
     raw_font_family.hash(h);
     font_theme.hash(h);
     font_bindings.hash(h);
@@ -353,6 +357,7 @@ pub(crate) fn paragraph_layout_key(
         keep_next: _,
         keep_lines: _,
         page_break_before: _,
+        page_break_before_off: _,
         // Border / shading rules are stamped onto the box after the lookup;
         // the room of a border (issue #648) is added there too, around text
         // lines that do not depend on it.
@@ -491,8 +496,12 @@ pub(crate) fn paragraph_layout_key(
         // colour of its automatic text.
         ground: _,
         charts,
+        media,
         // Part of `StyleContext::break_rules`, hashed below.
         measuring: _,
+        // Issue #163 — only says whether a box fits its text: the height
+        // is hashed (`text_box_fit::keyed`).
+        boxes: _,
     } = sctx;
     theme_key.hash(&mut h);
     sctx.automatic_color(para).hash(&mut h);
@@ -508,6 +517,7 @@ pub(crate) fn paragraph_layout_key(
             0x859_u16.hash(&mut h);
             chart.hash(&mut h);
         }
+        crate::foreign_pictures::hash_drawn(io, media, &mut h);
     }
     /* Issue #370 — an EMPTY paragraph's line is sized by its mark (the
     pilcrow's size / face). Mixed in only for empty paragraphs, so every

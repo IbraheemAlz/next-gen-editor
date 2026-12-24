@@ -139,6 +139,7 @@ impl DocumentTree {
             lang: Some(Box::new(Lang {
                 val: Some(val.into()),
                 bidi: Some(bidi.into()),
+                ..Default::default()
             })),
             grab_bag: Some(Box::new(GrabBag {
                 fragments: vec![format!(r#"<w:lang w:val="{val}" w:bidi="{bidi}"/>"#).into_bytes()],

@@ -85,11 +85,12 @@ fn larger(x: (f32, f32), y: (f32, f32)) -> (f32, f32) {
     (x.0.max(y.0), x.1.max(y.1))
 }
 
-/// Ascent and descent of the face `run` is measured by, at its size.
+/// Ascent and descent of the font `run` is measured by, at its size.
 fn face_of(fonts: &FontStack, run: &VisualRun) -> Option<(f32, f32)> {
-    let named = run.metrics_font.as_deref().and_then(|id| fonts.face(id));
-    let face = named.or_else(|| fonts.face(&run.font))?;
-    Some(face.line_metrics().scaled(run.attrs.px_size))
+    let named = run.metrics_font.as_deref();
+    let named = named.and_then(|id| fonts.line_metrics(id));
+    let metrics = named.or_else(|| fonts.line_metrics(&run.font))?;
+    Some(metrics.scaled(run.attrs.px_size))
 }
 
 /// The room of a line whose height follows its faces (issue #329).
