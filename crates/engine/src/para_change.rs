@@ -80,7 +80,9 @@ pub(crate) fn is_mark_rpr_fragment(f: &[u8]) -> bool {
     f.starts_with(b"<w:rPr") && matches!(f.get(6), Some(b'>' | b'/' | b' '))
 }
 
-fn without_change_fragment(bag: &mut Option<Box<GrabBag>>) {
+/// The bytes of a recorded change that no longer say what the model does: the
+/// writer spells the record itself where there are none.
+pub(crate) fn without_change_fragment(bag: &mut Option<Box<GrabBag>>) {
     if let Some(b) = bag.as_deref_mut() {
         b.fragments.retain(|f| !is_change_fragment(f));
         if b.fragments.is_empty() {

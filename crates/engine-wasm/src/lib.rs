@@ -18103,11 +18103,13 @@ impl Engine {
                 if io.fits_its_text() {
                     im.height_emu = text_box_fit::shown_height_emu(im.rect.h, self.scale());
                 }
-                /* Issues #856 / #1099 — a drawing carries its turn itself; a
-                text box is drawn upright (#166). */
+                /* Issues #856 / #1099 — a drawing carries its turn itself, a
+                picture with a border its crop (#1338); a text box is drawn
+                upright (#166). */
                 let framing = io.framing();
                 im.can_turn = framing.is_some();
-                if let Some(framing) = framing.filter(|_| io.drawing.is_some()) {
+                let drawn = io.drawing.is_some() || io.look.is_some();
+                if let Some(framing) = framing.filter(|_| drawn) {
                     im.rotation_deg = framing.degrees() as f32;
                     im.framing = picture_commands::to_bridge_framing(&framing);
                 }
