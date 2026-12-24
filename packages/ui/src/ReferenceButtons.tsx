@@ -79,9 +79,7 @@ export const FiguresButton: Component = () => {
             blocked={
                 state.editingStory()
                     ? t('A table of figures belongs in the body of the document')
-                    : state.cellProperties()
-                      ? t('A table of figures stands outside other tables')
-                      : gate.refusal()?.title
+                    : gate.refusal()?.title
             }
         />
     );

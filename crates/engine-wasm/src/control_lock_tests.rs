@@ -420,6 +420,7 @@ fn picture() -> Value {
         },
         fit: bridge::ImageFit::Original,
         more: Vec::new(),
+        pasted: false,
     })
     .expect("a command")
 }

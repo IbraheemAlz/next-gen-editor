@@ -7,7 +7,19 @@ import { tEngine } from '@nge/core';
 import type { SpokenPart } from '../engine/types';
 import { byLanguage, type LanguageRun } from './text-language';
 
-export const spokenRuns = (part: SpokenPart): readonly LanguageRun[] =>
-    part.type === 'TEXT'
-        ? byLanguage(part.text)
-        : [{ text: tEngine(part.text), lang: undefined }];
+/** The pieces of a message with a pause between them, each cut where its
+ *  language changes. */
+export function spokenPieces(parts: readonly SpokenPart[]): readonly (readonly LanguageRun[])[] {
+    const pieces: LanguageRun[][] = [];
+    for (const part of parts) {
+        if (part.type === 'WORDS') {
+            pieces.push([{ text: tEngine(part.text), lang: undefined }]);
+            continue;
+        }
+        const runs = byLanguage(part.text, part.languages);
+        const before = part.goes_on ? pieces.at(-1) : undefined;
+        if (before) before.push(...runs);
+        else pieces.push([...runs]);
+    }
+    return pieces;
+}

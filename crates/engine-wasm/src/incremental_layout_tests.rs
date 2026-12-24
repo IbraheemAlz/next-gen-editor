@@ -20,8 +20,8 @@ fn block_on<F: std::future::Future>(fut: F) -> F::Output {
     }
 }
 
-struct Twins {
-    quick: Engine,
+pub(crate) struct Twins {
+    pub(crate) quick: Engine,
     full: Engine,
     /// Every page the quick one gave a name, by its name.
     named: HashMap<u64, PageBox>,
@@ -31,7 +31,7 @@ struct Twins {
 
 impl Twins {
     /// Two engines on `doc`, laid out `depth` points deep.
-    fn new(doc: DocumentTree, depth: f32) -> Self {
+    pub(crate) fn new(doc: DocumentTree, depth: f32) -> Self {
         let engine = |doc| {
             let mut e = test_engine_with_doc(doc);
             e.lazy_layout.min_target_y = depth;
@@ -55,7 +55,7 @@ impl Twins {
         out
     }
 
-    fn apply(&mut self, cmd: &Command, what: &str) {
+    pub(crate) fn apply(&mut self, cmd: &Command, what: &str) {
         let a = block_on(self.quick.apply(cmd.clone()));
         let b = self.in_full(|e| block_on(e.apply(cmd.clone())));
         assert_eq!(format!("{a:?}"), format!("{b:?}"), "{what}: the reply");
@@ -1127,6 +1127,74 @@ fn a_layout_reads_the_notes_of_the_document_once() {
         assert_eq!(tally().layouts, layouts + 1, "it is laid out again");
         assert_eq!(WALKS.with(std::cell::Cell::get), before + 1);
     }
+}
+
+/// Issue #1357 — the part of a cut row below the break has what the one above
+/// left of the height the row states: a line more there is one less here.
+#[test]
+fn a_cut_row_of_a_stated_height_is_laid_out_as_in_full() {
+    use format_docx::test_fixtures::*;
+    let lines = |n: usize| -> String { (0..n).map(|i| look_para(&format!("line {i}"))).collect() };
+    let long = look_cell("", &["a"; 20].join("</w:t><w:br/><w:t>"));
+    let rows = [
+        look_row("<w:trHeight w:val=\"6000\"/>", &[long]),
+        look_row("", &[look_cell("", "last")]),
+    ];
+    let table = look_table("<w:tblLayout w:type=\"fixed\"/>", &[3000], &rows);
+    let body = format!("{}{table}{}", lines(36), lines(90));
+    let doc = table_geometry_tests::open(&table_look_docx(&body, "", 15));
+    let mut twins = Twins::new(doc.undo.current().clone(), 1.0e9);
+    let path = |steps: Vec<BridgePathStep>| BridgeLogicalPos {
+        path: BridgeBlockPath { steps },
+        offset: 0,
+    };
+    let block = |idx: u32| BridgePathStep::Block { idx };
+    let parts = |t: &Twins| -> Vec<f32> {
+        let (pages, ..) = t.quick.build_pages(1.0, false, None).expect("lays out");
+        let blocks = pages.iter().flat_map(|p| p.blocks.iter());
+        let rows = blocks
+            .filter_map(LayoutBlock::as_table)
+            .flat_map(|t| &t.rows);
+        let cut = rows.filter(|r| r.source_row == 0);
+        cut.map(|r| r.size.height.round()).collect()
+    };
+    let mut seen = vec![parts(&twins)];
+    /* The table goes down line by line over the end of the page. */
+    let above = path(vec![block(3)]);
+    twins.apply(&select(above.clone(), above), "the caret");
+    for i in 0..16 {
+        twins.apply(&Command::SplitParagraph { at: None }, &format!("line {i}"));
+        seen.push(parts(&twins));
+    }
+    /* A text longer than the height, and a height that is more again. */
+    let cell = BridgePathStep::Cell { row: 0, col: 0 };
+    let table = path(vec![block(52)]);
+    let inside = path(vec![block(52), cell, block(0)]);
+    twins.apply(&select(inside.clone(), inside), "into the row");
+    for i in 0..8 {
+        twins.apply(&Command::SplitParagraph { at: None }, &format!("row {i}"));
+        seen.push(parts(&twins));
+    }
+    let patch = bridge::TablePropertiesPatch {
+        rows: Some(bridge::TableRowsPatch {
+            height: Some(bridge::TableRowHeight::AtLeast { points: 500.0 }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let table_path = table.path;
+    twins.apply(&Command::SetTableProperties { table_path, patch }, "higher");
+    seen.push(parts(&twins));
+    for i in 0..25 {
+        twins.apply(&Command::Undo, &format!("undo {i}"));
+    }
+    assert_eq!(parts(&twins), seen[0]);
+    let cut = seen.iter().filter(|p| p.len() == 2);
+    let cut: Vec<f32> = cut.map(|p| p.iter().sum()).collect();
+    assert!(seen.contains(&vec![300.0]), "{seen:?}");
+    assert!(cut.iter().filter(|&&h| h == 300.0).count() > 8, "{seen:?}");
+    assert!(cut.iter().any(|&h| h > 300.0 && h < 500.0), "{seen:?}");
+    assert_eq!(cut.last(), Some(&500.0), "{seen:?}");
 }
 
 /// Issue #1310 — the last row of a table goes along with the text below it, so

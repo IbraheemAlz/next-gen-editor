@@ -61,6 +61,7 @@ fn its_original_size_is_the_one_it_came_in_with() {
         image,
         fit: bridge::ImageFit::FitPage,
         more: Vec::new(),
+        pasted: false,
     };
     apply(&mut e, insert);
     let im = the_picture(&mut e);

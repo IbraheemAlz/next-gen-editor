@@ -1,6 +1,7 @@
 //! Issue #127 — what a saved file says of itself.
 
 use super::*;
+use crate::incremental_layout_tests::Twins;
 use engine::file_record::{FileRecord, Moment};
 use format_doc::test_builder::{DocSpec, Para, build};
 use format_docx::parts::core_props::{CoreProps, parse_core_props_xml};
@@ -433,6 +434,76 @@ fn a_letter_behind_a_save_lays_out_its_own_page() {
     let pages = after.pages - before.pages;
     let fresh = after.fresh_pages - before.fresh_pages;
     assert!(pages > 5 && fresh <= 3, "{fresh} of {pages}");
+}
+
+/// So a layout goes on from places that are older than the save: a date put in
+/// behind it, into the text or into the header, is this save's all the same.
+#[test]
+fn a_date_put_in_behind_a_save_is_laid_out_as_in_full() {
+    let body = "<w:p><w:r><w:t>Some words.</w:t></w:r></w:p>".repeat(300);
+    let bytes = with_core(&docx_with_body(&body), &core_xml("T"));
+    let format = DocFormat::Docx;
+    let insert = |text: &str| Command::InsertText {
+        at: None,
+        text: text.into(),
+    };
+    let caret_to = |block| Command::SetSelection {
+        range: BridgeLogicalRange {
+            start: bpos_top(block, 4),
+            end: bpos_top(block, 4),
+        },
+        caret: bpos_top(block, 4),
+    };
+    let date = |block: u32, offset: u32| {
+        let kind = bridge::FieldKind::Date;
+        let instruction = "SAVEDATE \\@ \"HH:mm\"".into();
+        let at = Some(bpos_top(block, offset + 2));
+        [
+            Command::InsertField { at: None, kind },
+            Command::SetFieldInstruction { at, instruction },
+        ]
+    };
+    for in_header in [false, true] {
+        let mut steps = vec![
+            clock(21),
+            Command::OpenDocument {
+                bytes: bytes.clone(),
+                format,
+                name: None,
+                defaults: None,
+                limits: None,
+                password: None,
+            },
+            insert("a"),
+            clock(22),
+            Command::SaveDocument { format },
+            clock(21),
+            insert("b"),
+        ];
+        if in_header {
+            let area = bridge::HeaderFooterArea::Header;
+            let (page, slot) = (0, None);
+            steps.push(Command::EnterHeaderFooter { page, area, slot });
+            steps.extend(date(0, 0));
+            steps.extend([Command::ExitHeaderFooter, caret_to(150)]);
+        } else {
+            steps.push(caret_to(150));
+            steps.extend(date(150, 4));
+        }
+        steps.push(insert("c"));
+        let mut twins = Twins::new(DocumentTree::from_text(""), 1.0e9);
+        for (step, cmd) in steps.iter().enumerate() {
+            twins.apply(cmd, &format!("in the header: {in_header}, step {step}"));
+        }
+        assert!(twins.quick.undo.current().shows_file_times());
+        let pages = live_field_tests::painted(&twins.quick).concat();
+        let line = if in_header {
+            "Somec words."
+        } else {
+            "Some22:30c words."
+        };
+        assert!(pages.contains(&format!("\n{line}\n")), "{pages}");
+    }
 }
 
 /// The clock of a save is not that of the page: the shell puts the page's back

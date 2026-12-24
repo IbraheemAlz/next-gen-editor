@@ -123,11 +123,11 @@ fn in_every_story_with_the_key_too() {
         }
         run(&mut e, Command::Undo);
         assert!(read(&e).contains("|[r0c0 r1c0 r2c0]"), "{home:?}");
-        /* Beside the table it is the column break, which only the page has. */
+        /* Beside the table it is the column break, which a note has not. */
         select(&mut e, bpos_top(0, 0), bpos_top(0, 0));
         let evt = apply(&mut e, Command::InsertColumnBreak);
         let refused = matches!(evt, Event::Error { .. });
-        assert_eq!(refused, home != Home::Page, "{home:?}: {evt:?}");
+        assert_eq!(refused, home == Home::Note, "{home:?}: {evt:?}");
     }
 }
 

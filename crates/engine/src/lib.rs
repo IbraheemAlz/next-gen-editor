@@ -247,7 +247,7 @@ mod direct_borders;
 /// What one sets by hand, and what stays of it in the document (#1143, #1146,
 /// #1199).
 mod direct_format;
-pub use direct_borders::{BorderEdges, BordersApart};
+pub use direct_borders::{BorderEdges, BordersApart, BordersPatch};
 /// Issue #1133 — a paragraph mark in the result of a field.
 mod cut_fields;
 pub use cut_fields::JoinedResult;
@@ -858,6 +858,7 @@ pub use theme::{
     ThemeFonts,
 };
 pub use toc::{TocEntry, TocHeading, TocPlace};
+pub use whole_fields::tocs_in_markup;
 
 /// Top-level document block (Phase 5 PR 1). Tables sit alongside
 /// paragraphs in the body; future block variants (Phase 7 floating
@@ -16665,6 +16666,12 @@ impl UndoStack {
     /// that armed it did not push (refused, or a no-op).
     pub fn end_coalesce(&mut self) {
         self.coalesce = false;
+    }
+
+    /// Whether the command at work continues the current step
+    /// ([`Self::coalesce_next_push`]) and has pushed nothing yet.
+    pub fn is_coalescing(&self) -> bool {
+        self.coalesce
     }
 
     /// Issues #690 / #672 — the ONE commit for a mutation that may

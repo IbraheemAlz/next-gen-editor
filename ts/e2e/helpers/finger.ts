@@ -15,14 +15,22 @@ const HOLD_MS = 700;
 
 export async function fingerOf(page: Page) {
     const cdp = await page.context().newCDPSession(page);
-    const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', at?: Place): Promise<unknown> =>
-        cdp.send('Input.dispatchTouchEvent', { type, touchPoints: at ? [at] : [] });
+    const touch = (
+        type: 'touchStart' | 'touchMove' | 'touchEnd',
+        at?: Place,
+        time: { timestamp?: number } = {},
+    ): Promise<unknown> =>
+        cdp.send('Input.dispatchTouchEvent', { type, touchPoints: at ? [at] : [], ...time });
     return {
-        /** `times` taps in quick succession. */
+        /** `times` taps in quick succession: by the time they say, a tenth of a
+         *  second apart. The browser counts them by it, and on a machine with
+         *  much to do a third tap came as the second. */
         async tap(at: Place, times = 1): Promise<void> {
+            const first = Date.now() / 1000;
             for (let i = 0; i < times; i++) {
-                await touch('touchStart', at);
-                await touch('touchEnd');
+                const timestamp = first + i / 10;
+                await touch('touchStart', at, { timestamp });
+                await touch('touchEnd', undefined, { timestamp: timestamp + 0.05 });
             }
             await settle(page);
         },
