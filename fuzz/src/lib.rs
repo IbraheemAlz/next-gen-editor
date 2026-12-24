@@ -673,6 +673,7 @@ fn touches_font_sizes(cmd: &bridge::Command) -> bool {
     matches!(
         cmd,
         C::ApplyFormatting { .. }
+            | C::ApplyCharacterStyle { .. }
             | C::ModifyStyle { .. }
             | C::PasteHtml { .. }
             | C::LoadDocx { .. }

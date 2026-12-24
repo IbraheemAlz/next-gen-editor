@@ -36,6 +36,14 @@ fn style_at(p: &Paragraph, at: u32) -> SpanStyle {
         .unwrap_or_default()
 }
 
+/// A run that names the character style `id` and says nothing else.
+fn named(id: &str) -> SpanStyle {
+    SpanStyle {
+        char_style: Some(id.into()),
+        ..SpanStyle::default()
+    }
+}
+
 fn import(spec: &DocSpec) -> crate::DocImport {
     read_doc(&build(spec)).expect("the built document imports")
 }
@@ -1150,7 +1158,8 @@ fn the_style_sheet_becomes_the_engine_style_table() {
         (Some(true), Some(16.0), family("Arial"))
     );
 
-    /* The character style is folded into its run with its id. */
+    /* The run names its character style (issue #801); what the style gives
+    it stays in the style table. */
     let quoted = ps[2].text.find("quoted").expect("quoted") as u32;
     assert_eq!(ps[2].spans.len(), 1, "{:?}", ps[2].spans);
     assert_eq!(
@@ -1158,9 +1167,13 @@ fn the_style_sheet_becomes_the_engine_style_table() {
         (quoted, quoted + 6)
     );
     let s = &ps[2].spans[0].style;
-    assert_eq!(s.char_style.as_deref(), Some("QuoteChar"));
-    assert_eq!(s.italic, Some(true));
-    assert_eq!(s.color, Some([0x80, 0, 0, 255]));
+    assert_eq!(*s, named("QuoteChar"));
+    let quote = &doc.char_styles["QuoteChar"];
+    assert_eq!(quote.based_on.as_deref(), Some("DefaultParagraphFont"));
+    assert!(doc.char_styles["DefaultParagraphFont"].is_default);
+    let look = doc.resolve_text_style(ps[2].style_id.as_deref(), Some(s));
+    assert_eq!(look.italic, Some(true));
+    assert_eq!(look.color, Some([0x80, 0, 0, 255]));
 
     /* Direct formatting stays direct, over the style. */
     assert_eq!(ps[3].direct_overrides.direction, Some(TextDirection::Ltr));
@@ -1451,7 +1464,12 @@ fn a_hostile_style_sheet_terminates_and_keeps_what_it_can() {
     let run_a = doc.resolve_style_run_cascade(Some("LoopA"));
     assert_eq!(run_a.bold, Some(true));
     /* A character style based on a paragraph style keeps its own sprms. */
-    assert_eq!(style_at(ps[1], 0).italic, Some(true));
+    let odd = &doc.char_styles["Odd"];
+    assert_eq!(
+        (odd.run.italic, odd.based_on.as_deref()),
+        (Some(true), None)
+    );
+    assert_eq!(style_at(ps[1], 0), named("Odd"));
 }
 
 /// A style sheet or font table that cannot be read whole does not refuse

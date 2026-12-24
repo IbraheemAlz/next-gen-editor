@@ -2,10 +2,11 @@
 //! to the text and its look, review mode, and the places links point to
 //! (`links.rs`, `link_style.rs`).
 
+use crate::char_styles::{CharacterStyle, CharacterStyles, builtin_character_style};
 use crate::{
     Block, BlockPath, Bookmark, DocumentTree, Field, Hyperlink, InlineKind, InlineObject,
-    LINK_COLOR, LinkEdit, LinkScope, LinkStyle, LogicalPos, NoteKind, NoteStory, NoteType,
-    Paragraph, PathStep, ReviewStamp, RevisionKind, SourceAttr, SpanStyle, StyleRun, ThemeColorRef,
+    LINK_COLOR, LinkEdit, LinkScope, LogicalPos, NoteKind, NoteStory, NoteType, Paragraph,
+    PathStep, ReviewStamp, RevisionKind, SourceAttr, SpanStyle, StyleRun, ThemeColorRef,
     UnderlineStyle, openable_url,
 };
 
@@ -27,38 +28,37 @@ fn bold() -> SpanStyle {
 }
 
 /// The two styles Word defines for links, as a reader records them.
-fn word_styles() -> Vec<LinkStyle> {
-    let look = |id: &str, slot: &str, color, followed| LinkStyle {
-        id: id.into(),
-        run: SpanStyle {
-            color: Some(color),
-            color_theme: Some(Box::new(ThemeColorRef {
-                color: slot.into(),
+fn word_styles() -> CharacterStyles {
+    let look = |id: &str, slot: &str, color| {
+        let style = CharacterStyle {
+            id: id.into(),
+            name: id.into(),
+            run: SpanStyle {
+                color: Some(color),
+                color_theme: Some(Box::new(ThemeColorRef {
+                    color: slot.into(),
+                    ..Default::default()
+                })),
+                underline: Some(UnderlineStyle::Single),
                 ..Default::default()
-            })),
-            underline: Some(UnderlineStyle::Single),
+            },
             ..Default::default()
-        },
-        followed,
+        };
+        (String::from(id), style)
     };
-    vec![
-        look(
-            "FollowedHyperlink",
-            "followedHyperlink",
-            [1, 2, 3, 255],
-            true,
-        ),
-        look("Hyperlink", "hyperlink", LINK_COLOR, false),
-    ]
+    CharacterStyles::from([
+        look("FollowedHyperlink", "followedHyperlink", [1, 2, 3, 255]),
+        look("Hyperlink", "hyperlink", LINK_COLOR),
+    ])
 }
 
-/// A run in link style `n` of [`word_styles`], bold when `strong`.
+/// A run in a link style, the one of a followed link (`0`) or of a link
+/// (`1`), bold when `strong`.
 fn dressed(n: usize, strong: bool) -> SpanStyle {
-    let style = word_styles().swap_remove(n);
     SpanStyle {
-        char_style: Some(style.id),
+        char_style: Some(["FollowedHyperlink", "Hyperlink"][n].into()),
         bold: strong.then_some(true),
-        ..style.run
+        ..Default::default()
     }
 }
 
@@ -116,7 +116,7 @@ fn attr(name: &str, value: &str) -> SourceAttr {
 
 fn tree(paras: Vec<Paragraph>) -> DocumentTree {
     let mut doc = DocumentTree::from_blocks(paras.into_iter().map(Block::Paragraph));
-    doc.link_styles = word_styles();
+    doc.char_styles = word_styles();
     doc
 }
 
@@ -158,13 +158,12 @@ fn show(p: &Paragraph) -> String {
             other => format!("{other:?}"),
         }));
         let s = p.style_at(a);
-        let own_look = s.char_style.is_none();
         for (on, name) in [
             (s.bold == Some(true), "b"),
             (s.char_style.as_deref() == Some("Hyperlink"), "L"),
             (s.char_style.as_deref() == Some("FollowedHyperlink"), "V"),
-            (own_look && s.color.is_some(), "c"),
-            (own_look && s.underline.is_some(), "u"),
+            (s.color.is_some(), "c"),
+            (s.underline.is_some(), "u"),
         ] {
             if on {
                 what.push(name.into());
@@ -357,16 +356,17 @@ fn the_first_link_brings_words_link_style() {
     assert_eq!(show(first(&out)), format!("[hello|L {A}] world"));
     let style = out.link_style().expect("a style");
     assert!(out.styles_dirty);
+    let default = out.default_char_style_id().expect("the default style");
+    let word = builtin_character_style("Hyperlink", &default).expect("a built-in");
+    assert_eq!(*style, word);
+    let shown = out.resolve_text_style(None, Some(&first(&out).style_at(0)));
     assert_eq!(
-        style.run,
-        SpanStyle {
-            char_style: None,
-            ..dressed(1, false)
-        }
+        (shown.color, shown.underline),
+        (Some(LINK_COLOR), Some(UnderlineStyle::Single))
     );
     /* The next link uses the same one. */
     let (again, _) = set(&out, &selection(&out, 6, 11), address(B));
-    assert_eq!(again.link_styles, out.link_styles);
+    assert_eq!(again.char_styles, out.char_styles);
 
     /* `Hyperlink` is a paragraph style's id here: two styles never share
     one. */

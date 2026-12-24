@@ -171,8 +171,8 @@ impl Toggle {
         })
     }
 
-    /// The value at this level: `style` is what the styles under this
-    /// level give the property (`None`: inherited from further down),
+    /// The value at this level: `style` is what this level starts from
+    /// (`None`: whatever the levels under it give, said by saying nothing),
     /// `shown` what the text would show without this sprm.
     fn resolve(self, style: Option<bool>, shown: bool) -> Option<bool> {
         match self {
@@ -320,14 +320,13 @@ impl CharProps {
         }
     }
 
-    /// The engine span style of this level on top of `base`, the
-    /// character-style chain the level starts from (what 0x80, "the
-    /// style's value", means; a run's carries its id in `char_style`).
-    /// `shown` is everything the text shows without this level (document
-    /// defaults → paragraph style chain → `base`): what 0x81 turns
-    /// around. A run's span is therefore `.docx`'s: the character style
-    /// chain plus the direct formatting, the paragraph style folded at
-    /// layout (`build_style_spans`).
+    /// The engine span style of this level on top of `base` (for a run: the
+    /// id of its character style, `char_style`, and nothing else; 0x80, "the
+    /// style's value", therefore says nothing). `shown` is everything the
+    /// text shows without this level (document defaults → paragraph style
+    /// chain → character style chain): what 0x81 turns around. A run's span
+    /// is therefore `.docx`'s: the character style's id plus the direct
+    /// formatting, the styles folded at layout (`build_style_spans`).
     pub(crate) fn resolve(
         &self,
         base: &SpanStyle,

@@ -88,8 +88,7 @@ pub(super) fn rpr_change_xml(rev: &Revision) -> String {
 /// record is `<w:rPr/>`: the element is required.
 fn push_original_rpr(prev: Option<&SpanStyle>, out: &mut String) {
     let prev = prev.map_or_else(SpanStyle::default, SpanStyle::for_typing);
-    let mut children = rpr_children(&prev);
-    children.leave_to_link_style(&prev, None);
+    let children = rpr_children(&prev);
     if children.is_empty() {
         out.push_str("<w:rPr/>");
     } else {

@@ -338,11 +338,12 @@ impl DocumentTree {
         let DocumentTree {
             styles,
             table_styles,
-            link_styles,
+            char_styles,
             styles_dirty,
             style_defaults,
             style_run_defaults,
             default_char_style,
+            line_number_style,
             numbering,
             theme,
             charts,
@@ -368,15 +369,15 @@ impl DocumentTree {
             part_root_attrs: _,
             document_envelope: _,
             source_package: _,
-            line_number_style: _,
         } = from;
         self.styles = styles.clone();
         self.table_styles = table_styles.clone();
-        self.link_styles = link_styles.clone();
+        self.char_styles = char_styles.clone();
         self.styles_dirty = *styles_dirty;
         self.style_defaults = style_defaults.clone();
         self.style_run_defaults = style_run_defaults.clone();
         self.default_char_style = default_char_style.clone();
+        self.line_number_style = line_number_style.clone();
         self.numbering = numbering.clone();
         self.theme = theme.clone();
         self.charts = charts.clone();

@@ -26,8 +26,8 @@ fn hash_disc<T, H: Hasher>(value: &T, h: &mut H) {
 }
 
 /// Every layout-read field of a run style. Used for the cascade base
-/// (`sctx.run_base`), each span's direct formatting, and the paragraph
-/// mark's style, so a field is classified once for all three.
+/// (`sctx.run_base`), each span's direct formatting ([`hash_run`]), and the
+/// paragraph mark's style, so a field is classified once for all three.
 fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
     let engine::SpanStyle {
         font_size,
@@ -42,7 +42,8 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
         bg_color,
         font_family,
         font_family_cs,
-        // Never read by layout: only `merged_with` copies the name.
+        // A name: what the style gives the text is hashed resolved, where
+        // the style table is at hand (`hash_run`).
         char_style: _,
         caps,
         small_caps,
@@ -82,6 +83,23 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
     font_bindings.hash(h);
     color_theme.hash(h);
     style.forces_complex_script().hash(h);
+}
+
+/// A run's (or a paragraph mark's) own formatting and, when it names a
+/// character style (issue #801), what it looks like with it over `base`:
+/// the definition is document state, so an edited style never meets the old
+/// one's box.
+fn hash_run<H: Hasher>(
+    style: &engine::SpanStyle,
+    sctx: &StyleContext,
+    base: &engine::SpanStyle,
+    h: &mut H,
+) {
+    hash_span_style(style, h);
+    if style.char_style.is_some() {
+        0x801_u16.hash(h);
+        hash_span_style(&sctx.text_style(base, Some(style)), h);
+    }
 }
 
 fn hash_indent<H: Hasher>(indent: &engine::Indent, h: &mut H) {
@@ -399,13 +417,15 @@ pub(crate) fn paragraph_layout_key(
     /* Issue #29/#21 — the resolved run-cascade base feeds span
     materialization, so two style-table states must never collide on a
     key. `style_id` itself is covered by what it resolves to. */
-    hash_span_style(&sctx.run_base(style_id.as_deref()), &mut h);
+    let run_base = sctx.run_base(style_id.as_deref());
+    hash_span_style(&run_base, &mut h);
     /* Issue #558 — the default character style sits between that base
-    and every run naming no character style. Mixed in only when there is
-    one, so every other document keeps its keys. */
-    if let Some(default_char) = sctx.cascade.default_character() {
+    and every run naming no character style: what such text starts from.
+    Mixed in only when there is one, so every other document keeps its
+    keys. */
+    if sctx.cascade.default_character().is_some() {
         0x55_u8.hash(&mut h);
-        hash_span_style(default_char, &mut h);
+        hash_span_style(&sctx.text_style(&run_base, None), &mut h);
     }
     /* Issue #355 — the theme decides what a font binding names. */
     let StyleContext {
@@ -434,8 +454,6 @@ pub(crate) fn paragraph_layout_key(
         // paragraph's `props`.
         table_styles: _,
         para_defaults: _,
-        /* Issue #846 — read by the IME preview only, never cached. */
-        link_styles: _,
         charts,
         // Part of `StyleContext::break_rules`, hashed below.
         measuring: _,
@@ -461,14 +479,14 @@ pub(crate) fn paragraph_layout_key(
         && let Some(mark) = mark_style.as_deref()
     {
         0x70_u8.hash(&mut h);
-        hash_span_style(mark, &mut h);
+        hash_run(mark, &sctx, &run_base, &mut h);
     }
     /* Issues #329 / #475 — under Word's font-derived pitch (every
     document's model) the paragraph mark's face sizes any line with no
     text run (a doubled soft break, not only an empty paragraph). */
     if let Some(mark) = mark_style.as_deref() {
         0x329_u16.hash(&mut h);
-        hash_span_style(mark, &mut h);
+        hash_run(mark, &sctx, &run_base, &mut h);
     }
     /* Audit gap A.H2 — the laid-out max width: the same paragraph at
     page-wide vs column-narrow widths breaks differently. */
@@ -478,7 +496,7 @@ pub(crate) fn paragraph_layout_key(
         let engine::StyleRun { start, end, style } = run;
         start.hash(&mut h);
         end.hash(&mut h);
-        hash_span_style(style, &mut h);
+        hash_run(style, &sctx, &run_base, &mut h);
     }
 
     /* Issue #69 (and #44) — inline objects are layout inputs. Undo / redo

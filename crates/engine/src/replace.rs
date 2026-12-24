@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use im::Vector;
 
+use crate::char_styles::CharacterStyles;
 use crate::find::{FindResults, Reader};
 use crate::protection::FORM_TEXT_PLACEHOLDER;
 use crate::stories::{StoryRef, StoryRoot};
@@ -445,7 +446,7 @@ impl Paragraph {
         }
         let before = self.revisions.clone();
         /* The replaced text's own look goes on below, a link's included. */
-        let edit = self.insert_inheriting(start, text, &[]);
+        let edit = self.insert_inheriting(start, text, &CharacterStyles::new());
         tracked::record_insertion(
             self,
             &before,

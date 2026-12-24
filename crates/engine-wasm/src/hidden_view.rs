@@ -226,7 +226,7 @@ pub(super) fn shown_insertion(
             walk.hidden.in_table_cell(layer.as_ref()).typing_style(
                 &p.delete_text(at.offset, end),
                 at.offset,
-                &doc.link_styles,
+                &doc.char_styles,
             )
         })
     });

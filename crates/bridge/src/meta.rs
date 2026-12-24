@@ -668,6 +668,8 @@ command_meta! {
     DistributeTable { .. } => M::FORMAT.journal_resolved() ; (),
     AutoFitTable { .. } => M::FORMAT.journal_resolved() ; (),
     SortTable { .. } => M::EDIT ; (),
+    // Issue #801 - run formatting, like ApplyFormatting.
+    ApplyCharacterStyle { .. } => M::FORMAT.protection(P::Formatting) ; (style_id: T::Line),
     // Issue #847 - the engine refines the class of these two: what touches
     // characters only is `Formatting` (`protection_gate`).
     ClearFormatting { .. } => M::FORMAT ; (),
@@ -984,7 +986,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 150;
+    const EXPECTED_VARIANT_COUNT: usize = 151;
 
     #[test]
     fn command_meta_is_exhaustive() {

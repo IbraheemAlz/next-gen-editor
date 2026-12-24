@@ -281,49 +281,61 @@ fn highlight_language_script_and_direction_stay() {
     );
 }
 
-/// A shading the CHARACTER STYLE gave a run is the style's look and goes
-/// with it; one the run spells itself is a highlight and stays.
+/// Issue #801 — text in a character style only names it: clearing takes the
+/// name, and with it everything the style gave, its shading included. The
+/// text's own highlight stays, and so does the style in the document.
 #[test]
-fn a_character_style_takes_its_own_shading_with_it() {
-    let marked = SpanStyle {
-        char_style: Some("Marked".into()),
-        bg_color: Some([255, 255, 0, 255]),
-        italic: Some(true),
-        ..Default::default()
-    };
-    let d = edit(&doc(&["styledown"]), 0, |p| {
-        *p = p.apply_style(0, 9, marked.clone());
-        let run = |start: u32, end: u32, rpr: &[u8]| SourceRun {
-            start,
-            end,
-            rpr: Some(rpr.to_vec()),
-            style: marked.clone(),
-            ..Default::default()
-        };
-        p.source_markup = Some(Box::new(SourceMarkup {
-            text_len: 9,
-            runs: vec![
-                run(0, 6, b"<w:rPr><w:rStyle w:val=\"Marked\"/></w:rPr>"),
-                run(
-                    6,
-                    9,
-                    b"<w:rPr><w:rStyle w:val=\"Marked\"/><w:highlight w:val=\"yellow\"/></w:rPr>",
-                ),
-            ],
-            ..Default::default()
-        }));
-    });
-    let c = clear(&d, pos(0, 0), pos(0, 9), ClearScope::Character);
-    let p = para(&c, 0);
-    assert_eq!(p.style_at(0), SpanStyle::default(), "the style's shading");
-    assert_eq!(
-        p.style_at(6),
-        SpanStyle {
-            bg_color: marked.bg_color,
+fn a_character_style_goes_with_all_it_gave() {
+    let yellow = Some([255, 255, 0, 255]);
+    let mut d = doc(&["styledown"]);
+    d.char_styles.insert(
+        "Marked".into(),
+        CharacterStyle {
+            name: "Marked".into(),
+            run: SpanStyle {
+                bg_color: Some([200, 200, 200, 255]),
+                italic: Some(true),
+                ..Default::default()
+            },
             ..Default::default()
         },
-        "the run's own highlight"
     );
+    let named = SpanStyle::char_style_patch(Some("Marked"));
+    let d = edit(&d, 0, |p| {
+        *p = p.apply_style(0, 9, named.clone());
+        *p = p.apply_style(
+            6,
+            9,
+            SpanStyle {
+                bg_color: yellow,
+                ..Default::default()
+            },
+        );
+        p.mark_style = Some(Box::new(named.clone()));
+    });
+    let look = |d: &DocumentTree, at: u32| {
+        let s = d.resolve_text_style(None, Some(&para(d, 0).style_at(at)));
+        (s.italic, s.bg_color)
+    };
+    assert_eq!(look(&d, 0), (Some(true), Some([200, 200, 200, 255])));
+    assert_eq!(look(&d, 6), (Some(true), yellow));
+    for scope in [ClearScope::Character, ClearScope::All] {
+        let c = clear(&d, pos(0, 0), pos(0, 9), scope);
+        assert_eq!(para(&c, 0).style_at(0), SpanStyle::default(), "{scope:?}");
+        assert_eq!(look(&c, 0), (None, None), "{scope:?}");
+        assert_eq!(look(&c, 6), (None, yellow), "{scope:?}");
+        assert!(c.char_styles.contains_key("Marked"), "{scope:?}");
+        /* The mark is the paragraph's: only Clear All takes the whole of it. */
+        let mark = para(&c, 0).mark_style.clone().unwrap_or_default();
+        let expected = (scope == ClearScope::Character).then(|| "Marked".to_owned());
+        assert_eq!(mark.char_style, expected, "{scope:?}");
+    }
+    let kept = d.try_clear_formatting(
+        &d.range_targets(&pos(0, 0), &pos(0, 9)),
+        ClearScope::Paragraph,
+        FormatReview::default(),
+    );
+    assert!(kept.is_none(), "Ctrl+Q leaves the characters alone");
 }
 
 /// Pictures, note references and links stay what they are; a link's text

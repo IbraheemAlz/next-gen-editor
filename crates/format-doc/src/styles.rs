@@ -17,9 +17,11 @@
 //!   `next` by id; the Normal style (`istd` 0, `sti` 0 — `istdNormal`) is
 //!   the default paragraph style (`is_default`). A paragraph in Normal
 //!   keeps `style_id: None`, as Word writes a `.docx` (no `<w:pStyle>`).
-//! - **Character styles** (`sprmCIstd`) are folded into the run's span
-//!   with their id in `char_style`, exactly what the `.docx` reader does
-//!   with `<w:rStyle>`; "Default Paragraph Font" is no character style.
+//! - **Character styles** become `CharacterStyle`s the same way (issue
+//!   #801); a run's `sprmCIstd` is its `char_style` id, exactly what the
+//!   `.docx` reader does with `<w:rStyle>`: nothing of the style enters the
+//!   span. "Default Paragraph Font" is the default character style, which no
+//!   run names.
 //! - **Toggle operands** 0x80 / 0x81 (2.9.327) resolve against the chain
 //!   under the level that carries them ([`crate::props::CharProps::resolve`]).
 //!
@@ -31,8 +33,10 @@
 
 use std::collections::{HashMap, HashSet};
 
+use engine::char_styles::CharacterStyles;
 use engine::{
-    Block, MAX_STYLE_CHAIN, ParaProperties, ParagraphStyle, SpanStyle, StyleCascade, TextDirection,
+    Block, CharacterStyle, MAX_STYLE_CHAIN, ParaProperties, ParagraphStyle, SpanStyle,
+    StyleCascade, TextDirection,
 };
 
 use crate::ffn::FontTable;
@@ -118,8 +122,6 @@ enum Slot {
     },
     Character {
         id: String,
-        /// The character-style chain folded root first.
-        run: Box<SpanStyle>,
     },
 }
 
@@ -128,6 +130,8 @@ enum Slot {
 pub(crate) struct StyleSheet {
     /// `DocumentTree::styles`.
     pub(crate) paragraph_styles: HashMap<String, ParagraphStyle>,
+    /// `DocumentTree::char_styles`.
+    pub(crate) character_styles: CharacterStyles,
     /// `DocumentTree::style_defaults`.
     pub(crate) para_defaults: ParaProperties,
     /// `DocumentTree::style_run_defaults`.
@@ -218,7 +222,20 @@ impl StyleSheet {
 
         let mut slots = vec![Slot::None; styles.len()];
         let mut paragraph_styles = HashMap::new();
+        let mut character_styles = CharacterStyles::new();
         let para_defaults = ParaProperties::default();
+        let style_name = |std: &Std| {
+            std.name
+                .clone()
+                .filter(|_| builtin(std.sti).is_none())
+                .or_else(|| builtin_name(std))
+                .unwrap_or_default()
+        };
+        /* The id of the style `i` when it is of the kind `kind`. */
+        let id_of = |i: u16, kind: Stk| match (kind_at(i), ids.get(usize::from(i))) {
+            (Some(k), Some(Some(id))) if k == kind => Some(id.clone()),
+            _ => None,
+        };
         for (istd, std) in styles.iter().enumerate() {
             let (Some(std), Some(id)) = (std, ids.get(istd).and_then(Option::as_ref)) else {
                 continue;
@@ -240,26 +257,18 @@ impl StyleSheet {
                         under_run = under_run.merged_with(run.clone());
                         own = (pp.props, run);
                     }
-                    let para_id = |i: u16| match (kind_at(i), ids.get(usize::from(i))) {
-                        (Some(Stk::Paragraph), Some(Some(id))) => Some(id.clone()),
-                        _ => None,
-                    };
-                    let next = para_id(std.istd_next).filter(|n| n != id);
+                    let next = id_of(std.istd_next, Stk::Paragraph).filter(|n| n != id);
                     paragraph_styles.insert(
                         id.clone(),
                         ParagraphStyle {
                             id: id.clone(),
-                            name: std
-                                .name
-                                .clone()
-                                .filter(|_| builtin(std.sti).is_none())
-                                .or_else(|| builtin_name(std))
-                                .unwrap_or_default(),
+                            name: style_name(std),
                             /* A style based on itself has no parent. */
-                            based_on: para_id(std.istd_base).filter(|b| b != id),
+                            based_on: id_of(std.istd_base, Stk::Paragraph).filter(|b| b != id),
                             para: own.0,
                             run: own.1,
                             next,
+                            link: None,
                             is_default: default_istd == Some(istd),
                             /* Issue #658 — the STD's hidden / semi-hidden /
                             quick-style flags and uiPriority are not read
@@ -273,22 +282,35 @@ impl StyleSheet {
                         list,
                     };
                 }
-                Stk::Character if std.sti != STI_DEFAULT_PARAGRAPH_FONT => {
+                Stk::Character => {
+                    let mut under = SpanStyle::default();
                     let mut run = SpanStyle::default();
                     for s in chain(istd, Stk::Character).iter().rev() {
-                        let own = own_run(&s.chpx, &run, &fonts);
-                        run = run.merged_with(own);
+                        run = own_run(&s.chpx, &under, &fonts);
+                        under = under.merged_with(run.clone());
                     }
-                    slots[istd] = Slot::Character {
-                        id: id.clone(),
-                        run: Box::new(run),
-                    };
+                    let is_default = std.sti == STI_DEFAULT_PARAGRAPH_FONT;
+                    character_styles.insert(
+                        id.clone(),
+                        CharacterStyle {
+                            id: id.clone(),
+                            name: style_name(std),
+                            based_on: id_of(std.istd_base, Stk::Character).filter(|b| b != id),
+                            run,
+                            is_default,
+                            ..CharacterStyle::default()
+                        },
+                    );
+                    if !is_default {
+                        slots[istd] = Slot::Character { id: id.clone() };
+                    }
                 }
                 _ => {}
             }
         }
         StyleSheet {
             paragraph_styles,
+            character_styles,
             para_defaults,
             run_defaults,
             fonts,
@@ -297,9 +319,10 @@ impl StyleSheet {
         }
     }
 
-    /// The engine's cascade over the paragraph styles (build one per walk).
+    /// The engine's cascade over the imported styles (build one per walk).
     pub(crate) fn cascade(&self) -> StyleCascade<'_> {
         StyleCascade::new(&self.paragraph_styles)
+            .with_character_styles(&self.character_styles, &self.run_defaults)
     }
 
     /// Format every paragraph of `blocks` — table cells at any depth
@@ -354,15 +377,15 @@ impl StyleSheet {
         }
     }
 
-    /// The span a run in character style `istd` starts from: the style's
-    /// folded properties and its id (`char_style`); empty for none.
+    /// The span a run in character style `istd` starts from: the style's id
+    /// (`char_style`) and nothing else; empty for none.
     pub(crate) fn character_base(&self, istd: Option<u16>) -> SpanStyle {
-        match self.slot(istd) {
-            Slot::Character { id, run } => SpanStyle {
-                char_style: Some(id.clone()),
-                ..(**run).clone()
+        SpanStyle {
+            char_style: match self.slot(istd) {
+                Slot::Character { id } => Some(id.clone()),
+                _ => None,
             },
-            _ => SpanStyle::default(),
+            ..SpanStyle::default()
         }
     }
 }

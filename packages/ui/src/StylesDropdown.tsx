@@ -1,5 +1,5 @@
 /**
- * StylesDropdown — paragraph styles picker.
+ * StylesDropdown — the style menu: paragraph and character styles.
  *
  * **Sprint 12 (#11)** — wired through the real engine path. Each
  * entry dispatches `Command::ApplyStyle { style_id }`; the engine
@@ -18,16 +18,23 @@
  * weight / slant / colour. The list is asked for when the menu opens, when
  * a document arrives (the shared signal is cleared), when the caret's
  * style is one the list does not name yet, and after a style edit.
- * Character styles cannot be applied yet (#801), so none are listed.
+ *
+ * **Issue #801** — the "Character styles" section between the two lists the
+ * document's character styles (Emphasis, Strong, Subtle Reference, its own)
+ * by the same rules; a row puts the selected text in that style
+ * (`cmd.applyCharacterStyle`), or, with only a caret, what is typed next.
+ * "Default Paragraph Font" takes it out of every character style. The trigger
+ * names the character style of text that is in one, and says which kind of
+ * style it names. Text in the character half of a linked paragraph style
+ * ("Heading 1" applied to a few words) is in that style.
  *
  * **Issue #29** — the active indicator is a truthful engine
  * read-back: it derives from `state.paragraphStyleId()` (the caret
- * paragraph's `<w:pStyle>`, carried on every SELECTION_CHANGED),
- * the default paragraph style when the paragraph names none. A click
- * still sets a brief optimistic echo for snappy UX, but the next
- * engine read-back always wins — the echo is cleared as soon as
- * `paragraphStyleId` updates (or immediately if the engine refuses
- * the apply with `Event::Error`).
+ * paragraph's `<w:pStyle>`, carried on every SELECTION_CHANGED) and
+ * `state.characterStyleId()`, the default paragraph style when the
+ * paragraph names none. A click still sets a brief optimistic echo for
+ * snappy UX, which lasts until the engine's reply is in: the read-back it
+ * carries is the truth (a refusal changed nothing).
  *
  * **Issue #21** — each row of a style the document defines carries a
  * hover/focus-revealed ✎ edit button that opens `StyleEditDialog` for
@@ -52,6 +59,7 @@ import {
     createEditorCommands,
     createEditorState,
     styleShortcutLabel,
+    type Event,
     type ParagraphStyleId,
     type StyleGalleryEntry,
 } from '@nge/core';
@@ -61,6 +69,12 @@ import { StyleEditDialog } from './StyleEditDialog';
 import { previewCss, styleMenuModel } from './styleMenuModel';
 import './StylesDropdown.css';
 
+/** The styles at the caret, by id. */
+interface AtCaret {
+    paragraph: string | undefined;
+    character: string | undefined;
+}
+
 export const StylesDropdown: Component = () => {
     const cmd = createEditorCommands();
     const state = createEditorState();
@@ -68,30 +82,37 @@ export const StylesDropdown: Component = () => {
      * the arrow-key model, Escape / Tab and the outside-press dismissal. */
     const menu = createMenu();
     const moreLabelId = createUniqueId();
+    const characterLabelId = createUniqueId();
     /* #29 — optimistic echo shown between the click and the engine's
      * SELECTION_CHANGED read-back. Never the source of truth. */
-    const [optimistic, setOptimistic] = createSignal<ParagraphStyleId | undefined>(
-        undefined,
-    );
+    const [optimistic, setOptimistic] = createSignal<AtCaret | undefined>(undefined);
     const [editTarget, setEditTarget] = createSignal<
-        { id: ParagraphStyleId; label: string } | undefined
+        { entry: StyleGalleryEntry; character: boolean } | undefined
     >(undefined);
-
-    /* Engine read-back wins: any update to the caret paragraph's
-     * `<w:pStyle>` (post-apply, caret move, undo, …) clears the echo. */
-    createEffect(() => {
-        void state.paragraphStyleId();
-        setOptimistic(undefined);
-    });
 
     const ready = () => state.selection() !== undefined;
     /* Issue #449 - APPLY_STYLE / MODIFY_STYLE are refused by every
-       protection mode, so the whole menu (apply + edit) locks. */
+       protection mode; a character style is run formatting, which a
+       "tracked changes only" document admits. */
     const gate = protectionGate(state, 'applyStyle', 'modifyStyle');
+    const characterGate = protectionGate(state, 'applyCharacterStyle');
+    const locked = () => gate.locked() && characterGate.locked();
 
-    const model = createMemo(() =>
-        styleMenuModel(state.styleGallery(), optimistic() ?? state.paragraphStyleId()),
-    );
+    const atCaret = (): AtCaret => ({
+        paragraph: state.paragraphStyleId(),
+        character: state.characterStyleId(),
+    });
+    const model = createMemo(() => {
+        const at = optimistic() ?? atCaret();
+        return styleMenuModel(
+            state.styleGallery(),
+            at.paragraph,
+            state.characterStyleGallery(),
+            at.character,
+        );
+    });
+    const label = () =>
+        `${model().activeKind === 'character' ? 'Character' : 'Paragraph'} style: ${model().activeLabel}`;
 
     /* Issue #658 — keep the shared list fresh. Each trigger is a boolean
        memo, never the list itself: the reply feeds `styleGallery`, and a
@@ -102,13 +123,9 @@ export const StylesDropdown: Component = () => {
     createEffect(() => {
         if (needsList()) refresh();
     });
-    const activeUnlisted = createMemo(() => {
-        const id = state.paragraphStyleId();
-        const list = state.styleGallery();
-        return id !== undefined && list !== undefined && !list.some((e) => e.id === id);
-    });
+    const outdated = createMemo(() => model().outdated);
     createEffect(() => {
-        if (activeUnlisted()) refresh();
+        if (outdated()) refresh();
     });
     createEffect(
         on(
@@ -120,17 +137,22 @@ export const StylesDropdown: Component = () => {
         ),
     );
 
-    const apply = async (id: ParagraphStyleId) => {
-        setOptimistic(id);
+    const applying = async (echo: AtCaret, send: () => Promise<Event>) => {
+        setOptimistic(echo);
         menu.close();
-        /* Sprint 12 — real engine path: writes `<w:pStyle>` + folds
-         * the style cascade. */
-        const evt = await cmd.applyStyle(id);
-        if (evt.type === 'ERROR') {
-            /* Engine refused — drop the echo so the truthful
-             * read-back shows through again. */
+        try {
+            await send();
+        } finally {
             setOptimistic(undefined);
         }
+    };
+    /* Sprint 12 — real engine path: writes `<w:pStyle>` + folds
+     * the style cascade. */
+    const apply = (id: ParagraphStyleId) =>
+        applying({ ...atCaret(), paragraph: id }, () => cmd.applyStyle(id));
+    const applyCharacter = (entry: StyleGalleryEntry) => {
+        const id = entry.is_default ? undefined : entry.id;
+        return applying({ ...atCaret(), character: id }, () => cmd.applyCharacterStyle(id));
     };
 
     /* Issue #748 — each heading row names its keyboard shortcut
@@ -145,6 +167,24 @@ export const StylesDropdown: Component = () => {
         return mac ? `Meta+Alt+${digit}` : `Control+Alt+${digit}`;
     };
 
+    const EditButton = (props: { entry: StyleGalleryEntry; character: boolean }) => (
+        <button
+            class="nge-styles__edit"
+            type="button"
+            role="menuitem"
+            aria-label={`Edit style ${props.entry.name}`}
+            disabled={gate.locked()}
+            title={gate.title(`Edit the "${props.entry.name}" style definition`)}
+            onClick={() => {
+                menu.close();
+                setEditTarget({ entry: props.entry, character: props.character });
+            }}
+        >
+            <span aria-hidden="true">✎</span>
+        </button>
+    );
+    const builtInTitle = (entry: StyleGalleryEntry) =>
+        entry.latent ? `${entry.name} (Word built-in)` : '';
     /* Rows are keyed by POSITION (`<Index>`): opening the menu re-asks the
        engine, and a reply that changed (a style materialized or renamed
        since) updates the rows in place instead of re-creating them, so the
@@ -158,7 +198,8 @@ export const StylesDropdown: Component = () => {
                 aria-checked={model().activeId === props.entry().id}
                 aria-keyshortcuts={ariaShortcut(props.entry().id)}
                 data-nge-style={props.entry().id}
-                title={props.entry().latent ? `${props.entry().name} (Word built-in)` : undefined}
+                disabled={gate.locked()}
+                title={gate.title(builtInTitle(props.entry()))}
                 onClick={() => void apply(props.entry().id)}
             >
                 <span class="nge-styles__preview" style={previewCss(props.entry())}>
@@ -173,19 +214,32 @@ export const StylesDropdown: Component = () => {
                 </Show>
             </button>
             <Show when={!props.entry().latent}>
-                <button
-                    class="nge-styles__edit"
-                    type="button"
-                    role="menuitem"
-                    aria-label={`Edit style ${props.entry().name}`}
-                    title={`Edit the "${props.entry().name}" style definition`}
-                    onClick={() => {
-                        menu.close();
-                        setEditTarget({ id: props.entry().id, label: props.entry().name });
-                    }}
-                >
-                    <span aria-hidden="true">✎</span>
-                </button>
+                <EditButton entry={props.entry()} character={false} />
+            </Show>
+        </li>
+    );
+    const CharacterRow = (props: { entry: Accessor<StyleGalleryEntry> }) => (
+        <li role="none" class="nge-styles__row">
+            <button
+                class="nge-styles__item"
+                type="button"
+                role="menuitemradio"
+                aria-checked={model().activeCharacterId === props.entry().id}
+                data-nge-character-style={props.entry().id}
+                disabled={characterGate.locked()}
+                title={characterGate.title(
+                    props.entry().is_default
+                        ? 'No character style: the text looks like its paragraph'
+                        : builtInTitle(props.entry()),
+                )}
+                onClick={() => void applyCharacter(props.entry())}
+            >
+                <span class="nge-styles__preview" style={previewCss(props.entry())}>
+                    {props.entry().name}
+                </span>
+            </button>
+            <Show when={!props.entry().latent && !props.entry().is_default}>
+                <EditButton entry={props.entry()} character={true} />
             </Show>
         </li>
     );
@@ -195,9 +249,9 @@ export const StylesDropdown: Component = () => {
             <button
                 class="nge-btn nge-styles__trigger"
                 type="button"
-                aria-label="Paragraph style"
-                disabled={!ready() || gate.locked()}
-                title={gate.title('Paragraph style')}
+                aria-label={label()}
+                disabled={!ready() || locked()}
+                title={locked() ? gate.title(label()) : label()}
                 {...menu.trigger}
             >
                 <span class="nge-styles__label">{model().activeLabel}</span>
@@ -206,6 +260,23 @@ export const StylesDropdown: Component = () => {
             <Show when={menu.open()}>
                 <ul class="nge-styles__menu" {...menu.list}>
                     <Index each={model().quick}>{(entry) => <Row entry={entry} />}</Index>
+                    <Show when={model().character.length > 0}>
+                        <li role="separator" class="nge-styles__separator" />
+                        <li role="none" class="nge-styles__section">
+                            <span id={characterLabelId} class="nge-styles__heading">
+                                Character styles
+                            </span>
+                            <ul
+                                role="group"
+                                class="nge-styles__group nge-styles__group--character"
+                                aria-labelledby={characterLabelId}
+                            >
+                                <Index each={model().character}>
+                                    {(entry) => <CharacterRow entry={entry} />}
+                                </Index>
+                            </ul>
+                        </li>
+                    </Show>
                     <Show when={model().more.length > 0}>
                         <li role="separator" class="nge-styles__separator" />
                         <li role="none" class="nge-styles__section">
@@ -220,7 +291,9 @@ export const StylesDropdown: Component = () => {
                         </li>
                     </Show>
                     <li role="none" class="nge-styles__note">
-                        Writes <code>&lt;w:pStyle&gt;</code>; folds the style cascade.
+                        A character style formats the selected text
+                        (<code>&lt;w:rStyle&gt;</code>), the others its paragraphs
+                        (<code>&lt;w:pStyle&gt;</code>).
                     </li>
                 </ul>
             </Show>
@@ -228,8 +301,9 @@ export const StylesDropdown: Component = () => {
                 {(t) => (
                     <StyleEditDialog
                         open={true}
-                        styleId={t().id}
-                        styleLabel={t().label}
+                        styleId={t().entry.id}
+                        styleLabel={t().entry.name}
+                        character={t().character}
                         onClose={() => {
                             setEditTarget(undefined);
                             /* A rename / restyle changes the list. */

@@ -15,6 +15,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::html_char_style::{self, CharStyleSpan};
 use crate::html_hidden::{Hiding, displayed, tag_hides};
 pub use crate::html_list::{OpenLists, list_tag, number_attributes};
 use crate::html_table;
@@ -431,13 +432,29 @@ fn style_attr(s: &SpanStyle) -> Option<String> {
     if css.is_empty() { None } else { Some(css) }
 }
 
-/// Emit one styled run: a `<span style>` wrapper for colour/family/size, then
-/// nested `<b>/<i>/<u>/<s>` for the flags.
-fn emit_run(text: &str, s: &SpanStyle, out: &mut String) {
-    let span = style_attr(s);
-    if let Some(css) = &span {
+/// What a run looks like, and (issue #801) its own formatting when that
+/// names a character style: the look is the style's too.
+#[derive(Clone, Copy)]
+struct RunLook<'a> {
+    look: &'a SpanStyle,
+    named: Option<&'a SpanStyle>,
+}
+
+/// Emit one styled run: a `<span style>` wrapper for colour/family/size (and
+/// the run's character style, [`html_char_style`]), then nested
+/// `<b>/<i>/<u>/<s>` for the flags.
+fn emit_run(text: &str, run: RunLook<'_>, out: &mut String) {
+    let s = run.look;
+    let css = style_attr(s);
+    let span = css.is_some() || run.named.is_some();
+    if span {
         out.push_str("<span");
-        push_attr(out, "style", css);
+        if let Some(own) = run.named {
+            html_char_style::push_attrs(own, out);
+        }
+        if let Some(css) = &css {
+            push_attr(out, "style", css);
+        }
         out.push('>');
     }
     let flags: [(bool, &str); 4] = [
@@ -464,7 +481,7 @@ fn emit_run(text: &str, s: &SpanStyle, out: &mut String) {
             out.push('>');
         }
     }
-    if span.is_some() {
+    if span {
         out.push_str("</span>");
     }
 }
@@ -585,11 +602,19 @@ fn emit_paragraph_content(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
         while p.spans.get(run_idx).is_some_and(|r| snap(r.end) <= lo) {
             run_idx += 1;
         }
-        let style = p
+        let own = p
             .spans
             .get(run_idx)
             .filter(|r| snap(r.start) <= lo)
             .map_or(&default, |r| &r.style);
+        /* Issue #801 — the run says only the NAME of its character style. */
+        let look = w.source.map_or(std::borrow::Cow::Borrowed(own), |doc| {
+            doc.run_look(p.style_id.as_deref(), own)
+        });
+        let run = RunLook {
+            look: &look,
+            named: matches!(look, std::borrow::Cow::Owned(_)).then_some(own),
+        };
         let link = links.iter().position(|(s, e, _)| *s <= lo && lo < *e);
         if link != open {
             if open.is_some() {
@@ -602,7 +627,7 @@ fn emit_paragraph_content(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
             }
             open = link;
         }
-        emit_styled_text_with_objects(p, &mut next_obj_idx, (lo, hi), style, w, out);
+        emit_styled_text_with_objects(p, &mut next_obj_idx, (lo, hi), run, w, out);
     }
     if open.is_some() {
         out.push_str("</a>");
@@ -655,7 +680,7 @@ fn emit_styled_text_with_objects(
     p: &Paragraph,
     next_obj_idx: &mut usize,
     (lo, hi): (usize, usize),
-    style: &SpanStyle,
+    run: RunLook<'_>,
     w: &mut Writer<'_>,
     out: &mut String,
 ) {
@@ -671,7 +696,7 @@ fn emit_styled_text_with_objects(
             break;
         }
         if at > start {
-            emit_run(text_slice(&p.text, start, at), style, out);
+            emit_run(text_slice(&p.text, start, at), run, out);
         }
         emit_inline_object(obj, w, out);
         /* Skip the OBJECT REPLACEMENT CHARACTER (U+FFFC, 3 UTF-8 bytes). */
@@ -680,7 +705,7 @@ fn emit_styled_text_with_objects(
         *next_obj_idx += 1;
     }
     if start < hi {
-        emit_run(text_slice(&p.text, start, hi), style, out);
+        emit_run(text_slice(&p.text, start, hi), run, out);
     }
 }
 
@@ -1207,7 +1232,7 @@ fn collapse_ws(s: &str) -> String {
 /// references in the value are decoded (issue #713: the writer escapes
 /// every attribute value, so `&quot;` / `&amp;` must read back as `"` /
 /// `&` — a link's `?a=1&amp;b=2` is `?a=1&b=2`).
-fn extract_attr(body: &str, name: &str) -> Option<String> {
+pub(crate) fn extract_attr(body: &str, name: &str) -> Option<String> {
     extract_attr_raw(body, name).map(decode_entities)
 }
 
@@ -1861,7 +1886,10 @@ fn picture_skip(body: &str, src: Option<&str>, refusal: Option<DataUriRefusal>) 
 /// - paragraph formatting: every parsed paragraph's resolved `props` are
 ///   re-derived through the target's style cascade (its style id — a
 ///   heading's `HeadingN` — then what the markup set directly), as for any
-///   paragraph the engine mints (#560).
+///   paragraph the engine mints (#560);
+/// - character styles (issue #801, [`html_char_style`]): text keeps the one it
+///   was copied with where the target knows it, a Word built-in the target
+///   lacks coming with its definition.
 ///
 /// A target-less parse ([`from_html`], [`from_html_blocks`]) keeps picture
 /// pointers only and makes no list paragraphs (there is no numbering to
@@ -1886,6 +1914,12 @@ pub struct HtmlTarget<'a> {
     /// Issue #749 — the fragment's Word list levels and their kinds
     /// ([`mso_list_kinds`]: `(list, level) -> bulleted?`).
     mso_lists: HashMap<(u32, u8), bool>,
+    /// Issue #801 — the target with the built-in character styles the
+    /// fragment needs.
+    styled: Option<crate::DocumentTree>,
+    /// Issue #801 — each character style the fragment names: the target's id
+    /// for it, `None` where the target knows no such style.
+    character_styles: HashMap<String, Option<String>>,
 }
 
 /// Issue #749 — which list of the FRAGMENT a list item belongs to.
@@ -1937,6 +1971,9 @@ pub struct HtmlAdoption {
     /// The target's numbering with the lists the fragment needed — `None`
     /// when it needed none the target lacked.
     pub numbering: Option<Arc<NumberingDefinitions>>,
+    /// Issue #801 — the target with the character styles the fragment needed
+    /// ([`crate::DocumentTree::adopt_styles_of`]); `None` when it lacked none.
+    pub styled: Option<crate::DocumentTree>,
     /// Issue #616 — the pictures the fragment carried that did not come
     /// across, counted per reason (in [`PictureSkip`] order; no entry for a
     /// reason with none).
@@ -1947,18 +1984,9 @@ impl<'a> HtmlTarget<'a> {
     /// Adopt into `doc`: its media, numbering and style cascade.
     pub fn new(doc: &'a crate::DocumentTree) -> Self {
         HtmlTarget {
-            media: HtmlMedia {
-                existing: Some(&doc.media),
-                added: Vec::new(),
-                skipped: Vec::new(),
-            },
-            formulas: None,
             doc: Some(doc),
             numbering: Some(doc.numbering.clone()),
-            lists: Vec::new(),
-            own_lists: HashMap::new(),
-            numbering_grew: false,
-            mso_lists: HashMap::new(),
+            ..Self::media_only(&doc.media)
         }
     }
 
@@ -1972,20 +2000,9 @@ impl<'a> HtmlTarget<'a> {
     /// Adopt pictures only, into a document whose media map is `existing`
     /// (no lists, no style cascade).
     pub fn media_only(existing: &'a HashMap<String, ImageBlob>) -> Self {
-        HtmlTarget {
-            media: HtmlMedia {
-                existing: Some(existing),
-                added: Vec::new(),
-                skipped: Vec::new(),
-            },
-            formulas: None,
-            doc: None,
-            numbering: None,
-            lists: Vec::new(),
-            own_lists: HashMap::new(),
-            numbering_grew: false,
-            mso_lists: HashMap::new(),
-        }
+        let mut target = Self::pointers_only();
+        target.media.existing = Some(existing);
+        target
     }
 
     /// Keys only — the pre-#579 parse ([`from_html`], [`from_html_blocks`]).
@@ -2003,6 +2020,8 @@ impl<'a> HtmlTarget<'a> {
             own_lists: HashMap::new(),
             numbering_grew: false,
             mso_lists: HashMap::new(),
+            styled: None,
+            character_styles: HashMap::new(),
         }
     }
 
@@ -2020,6 +2039,7 @@ impl<'a> HtmlTarget<'a> {
         HtmlAdoption {
             media: self.media.added,
             numbering: self.numbering.filter(|_| self.numbering_grew),
+            styled: self.styled,
             skipped,
         }
     }
@@ -2108,6 +2128,30 @@ impl<'a> HtmlTarget<'a> {
             num_id,
             ilvl: level.min(8),
         })
+    }
+
+    /// The target's id for the character style `id` of the fragment, its
+    /// definition added when it is a Word built-in the target lacks; `None`
+    /// when the target knows no such style.
+    pub(crate) fn character_style(&mut self, id: &str) -> Option<String> {
+        if let Some(known) = self.character_styles.get(id) {
+            return known.clone();
+        }
+        let known = self.adopt_character_style(id);
+        self.character_styles.insert(id.to_owned(), known.clone());
+        known
+    }
+
+    fn adopt_character_style(&mut self, id: &str) -> Option<String> {
+        let doc = self.styled.as_ref().or(self.doc)?;
+        let (defined, id) = doc.with_char_style_for(id);
+        if defined.char_styles.get(&id)?.is_default {
+            return None;
+        }
+        if !doc.char_styles.contains_key(&id) {
+            self.styled = Some(defined);
+        }
+        Some(id)
     }
 
     /// Re-derive `p`'s resolved paragraph properties through the target's
@@ -2789,6 +2833,8 @@ struct Frame {
     /// Issue #749 — a `mso-list: Ignore` element: Word's marker text for
     /// applications without list support; nothing inside it is content.
     ignore: bool,
+    /// Issue #801 — text copied in a character style the target knows.
+    character: Option<CharStyleSpan>,
 }
 
 /// Issue #749 — the end of Word's "no list support" block starting at
@@ -2985,11 +3031,16 @@ fn from_html_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Paragraph> {
     let bytes = html.as_bytes();
     let mut i = 0;
 
-    /* Resolved style = every stacked frame's style merged bottom-to-top. */
+    /* Resolved style = every stacked frame's style merged bottom-to-top;
+    issue #801 — in a character style, that is what the text looks like. */
     let resolved = |stack: &[Frame]| -> SpanStyle {
-        stack.iter().fold(SpanStyle::default(), |acc, f| {
+        let look = stack.iter().fold(SpanStyle::default(), |acc, f| {
             acc.merged_with(f.style.clone())
-        })
+        });
+        match stack.iter().rev().find_map(|f| f.character.as_ref()) {
+            Some(style) => style.formatting(&look),
+            None => look,
+        }
     };
     let link = |links: &[Option<String>]| links.last().cloned().flatten();
     /* Issue #981 — whether what comes now is Word's hidden text. */
@@ -3225,10 +3276,14 @@ fn from_html_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Paragraph> {
                 if let Some(style) = style {
                     *open_styles.entry(name.clone()).or_default() += 1;
                     ignoring += usize::from(ignore);
+                    let character = (name == "span")
+                        .then(|| CharStyleSpan::open(tag_body, target))
+                        .flatten();
                     stack.push(Frame {
                         tag: name,
                         style,
                         ignore,
+                        character,
                     });
                 }
             }
@@ -3269,6 +3324,9 @@ pub struct HtmlDocument {
     /// name (minted for an empty numbering): the opened document's
     /// [`crate::DocumentTree::numbering`].
     pub numbering: Arc<NumberingDefinitions>,
+    /// Issue #801 — the character styles its text is in, when there are any
+    /// (the opened document takes them: [`crate::DocumentTree::adopt_styles_of`]).
+    pub styled: Option<crate::DocumentTree>,
 }
 
 /// Issue #339 — parse a complete `.html` file: the `<body>` content when
@@ -3310,6 +3368,7 @@ pub fn from_html_document(html: &str) -> HtmlDocument {
         direction,
         media: adopted.media,
         numbering: adopted.numbering.unwrap_or_default(),
+        styled: adopted.styled,
     }
 }
 
@@ -4536,8 +4595,28 @@ mod tests {
         assert!(html.contains(&format!("href=\"https://example.com/?q={escaped}\"")));
         /* The clipboard writer (picture bytes, `ul` / heading lookups)
         escapes alike. */
-        let clip = to_clipboard_html(&[Block::Paragraph(p)], &doc_with_media(HashMap::new()));
+        let mut source = doc_with_media(HashMap::new());
+        let style = crate::CharacterStyle {
+            id: hostile.into(),
+            ..Default::default()
+        };
+        source.char_styles.insert(style.id.clone(), style);
+        p.spans.push(StyleRun {
+            start: 0,
+            end: 1,
+            style: SpanStyle {
+                char_style: Some(hostile.into()),
+                ..SpanStyle::default()
+            },
+        });
+        let clip = to_clipboard_html(&[Block::Paragraph(p)], &source);
         assert!(!clip.html.contains("onerror=\""), "{}", clip.html);
+        assert!(
+            clip.html
+                .contains(&format!("data-nge-character-style=\"{escaped}\"")),
+            "{}",
+            clip.html
+        );
 
         let back = from_html_blocks(&html);
         let q = para_of(&back[0]);

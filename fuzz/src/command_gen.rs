@@ -2255,6 +2255,7 @@ classify_variants! {
     DistributeTable { .. } => true, // gen_table_command (#864)
     AutoFitTable { .. } => true, // gen_table_command (#864)
     SortTable { .. } => true, // gen_table_command (#864)
+    ApplyCharacterStyle { .. } => false,
     // #847 / #848 - no wire data but a unit enum: the blind draw reaches all.
     ClearFormatting { .. } => false,
     CopyFormatting => false,
@@ -3077,7 +3078,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 150;
+        const EXPECTED_VARIANT_COUNT: usize = 151;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

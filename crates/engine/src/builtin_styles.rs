@@ -17,7 +17,9 @@
 //! `Title` 28 pt, condensed by 0.5 pt; `Subtitle` 14 pt `#595959`. The theme fonts and the
 //! theme-colour bindings of Word's definitions are not reproduced (an
 //! engine-authored document has no theme): the headings take the body
-//! font. A style the table already defines is never touched.
+//! font. A style the table already defines is never touched. Each comes
+//! with its linked character half (`Heading1Char`, issue #801,
+//! [`crate::char_styles`]).
 
 use crate::{DocumentTree, ParaProperties, ParagraphStyle, SpanStyle, StyleCascade};
 
@@ -128,6 +130,8 @@ pub fn builtin_paragraph_style(id: &str, normal: &str) -> Option<ParagraphStyle>
         where it was offered once it is materialized. */
         gallery: crate::style_gallery::builtin_gallery(&name),
         name,
+        /* Issue #801 — `with_style_for` links it to its character half. */
+        link: None,
     })
 }
 
@@ -188,6 +192,10 @@ impl DocumentTree {
         }
         if id != normal {
             out.styles.insert(id.into(), def);
+            /* Issue #801 — Word defines a heading, the title and the
+            subtitle as LINKED styles: applied to a few words they act
+            through this half. */
+            out.add_character_half(id);
         }
         out.styles_dirty = true;
         (out, id.to_owned())

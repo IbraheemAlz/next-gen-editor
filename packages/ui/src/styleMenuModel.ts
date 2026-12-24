@@ -1,10 +1,11 @@
 /**
- * Issue #658 — what the paragraph-style menu (`StylesDropdown`) shows, as a
- * pure function of the engine's gallery (`Event::StyleGallery`, already
- * filtered, ordered and named by `engine::DocumentTree::style_gallery`) and
- * the caret paragraph's style id (`SelectionChanged.paragraph_style_id`).
- * No ordering or filtering happens here — only the split into the two
- * sections, which row is the active one and how a row previews.
+ * Issue #658 — what the style menu (`StylesDropdown`) shows, as a pure
+ * function of the engine's gallery (`Event::StyleGallery`, already filtered,
+ * ordered and named by `engine::DocumentTree::style_gallery` /
+ * `character_gallery`) and the styles at the caret (`SelectionChanged`'s
+ * `paragraph_style_id` and, issue #801, `character_style_id`).
+ * No ordering or filtering happens here — only the split into the
+ * sections, which rows are the active ones and how a row previews.
  *
  * DOM-free so it is unit-tested (`styleMenuModel.test.ts`).
  */
@@ -15,12 +16,24 @@ export interface StyleMenuModel {
     readonly quick: readonly StyleGalleryEntry[];
     /** Everything else ("More styles"), in the engine's order. */
     readonly more: readonly StyleGalleryEntry[];
+    /** Issue #801 — the character styles, in the engine's order: the
+     *  default one, which takes the text out of the others, first. */
+    readonly character: readonly StyleGalleryEntry[];
     /** The id the menu marks checked: the caret paragraph's style, else
-     *  (a paragraph naming none) the default paragraph style. */
+     *  (a paragraph naming none) the default paragraph style. Text in the
+     *  character half of a linked style (Heading 1 on a few words) is in
+     *  that style. */
     readonly activeId: string | undefined;
+    /** The character style marked checked: the text's, if it is in one. */
+    readonly activeCharacterId: string | undefined;
+    /** Which kind of style `activeLabel` names: a character style shows in
+     *  front of the paragraph's, as in Word's style box. */
+    readonly activeKind: 'paragraph' | 'character';
     /** The trigger's label: the active style's display name; an id the
      *  gallery does not list (a hidden style, a dangling id) as written. */
     readonly activeLabel: string;
+    /** A style at the caret is in neither list: they are older than it. */
+    readonly outdated: boolean;
 }
 
 /** The label shown before the first gallery reply arrives. */
@@ -29,8 +42,11 @@ const FALLBACK_LABEL = 'Normal';
 export function styleMenuModel(
     gallery: readonly StyleGalleryEntry[] | undefined,
     paragraphStyleId: string | undefined,
+    characterGallery?: readonly StyleGalleryEntry[],
+    characterStyleId?: string,
 ): StyleMenuModel {
     const rows = gallery ?? [];
+    const character = characterGallery ?? [];
     const quick = rows.filter((e) => e.quick);
     const more = rows.filter((e) => !e.quick);
     const fallback = rows.find((e) => e.is_default);
@@ -42,11 +58,27 @@ export function styleMenuModel(
     const named = paragraphStyleId !== undefined
         ? rows.find((e) => e.id === paragraphStyleId)
         : undefined;
-    const activeId = named?.id ?? (paragraphStyleId === undefined ? fallback?.id : undefined);
-    const activeLabel = named?.name
-        ?? (paragraphStyleId === undefined ? fallback?.name : paragraphStyleId)
-        ?? FALLBACK_LABEL;
-    return { quick, more, activeId, activeLabel };
+    const linked = characterStyleId !== undefined
+        ? rows.find((e) => e.character_half === characterStyleId)
+        : undefined;
+    const inCharacter = characterStyleId !== undefined && linked === undefined
+        ? { id: characterStyleId, row: character.find((e) => e.id === characterStyleId) }
+        : undefined;
+    const paragraph = linked ?? named ?? (paragraphStyleId === undefined ? fallback : undefined);
+    return {
+        quick,
+        more,
+        character,
+        activeId: paragraph?.id,
+        activeCharacterId: inCharacter?.row?.id,
+        activeKind: inCharacter !== undefined ? 'character' : 'paragraph',
+        activeLabel: inCharacter !== undefined
+            ? inCharacter.row?.name ?? inCharacter.id
+            : paragraph?.name ?? paragraphStyleId ?? FALLBACK_LABEL,
+        outdated: gallery !== undefined
+            && ((paragraphStyleId !== undefined && named === undefined)
+                || (inCharacter !== undefined && inCharacter.row === undefined)),
+    };
 }
 
 /** Word's gallery shows each style in its own look, the size kept to what
@@ -55,7 +87,7 @@ export const PREVIEW_MIN_PX = 11;
 export const PREVIEW_MAX_PX = 20;
 
 /** The inline CSS of a row's label: the style's size (points at 96 / 72
- *  CSS px, clamped to the row), weight, slant, underline and colour;
+ *  CSS px, clamped to the row), weight, slant, lines, capitals and colour;
  *  empty for an entry without a preview. */
 export function previewCss(entry: StyleGalleryEntry): string {
     const p = entry.preview;
@@ -67,7 +99,10 @@ export function previewCss(entry: StyleGalleryEntry): string {
     }
     if (p.bold) parts.push('font-weight: 700');
     if (p.italic) parts.push('font-style: italic');
-    if (p.underline) parts.push('text-decoration: underline');
+    const lines = [p.underline && 'underline', p.strike && 'line-through'].filter(Boolean);
+    if (lines.length > 0) parts.push(`text-decoration: ${lines.join(' ')}`);
+    if (p.caps) parts.push('text-transform: uppercase');
+    else if (p.small_caps) parts.push('font-variant-caps: small-caps');
     if (p.color && p.color.a > 0) {
         const hex = [p.color.r, p.color.g, p.color.b]
             .map((c) => c.toString(16).padStart(2, '0'))

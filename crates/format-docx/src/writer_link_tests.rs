@@ -695,7 +695,8 @@ fn a_new_link_is_written_as_word_writes_it() {
             run("<w:b/>", " now"),
         )
     );
-    assert_eq!(back.link_styles, doc.link_styles);
+    assert_eq!(back.link_style(), doc.link_style());
+    assert_eq!(back.char_styles, doc.char_styles);
     let (was, is) = (
         doc.blocks[0].as_paragraph().expect("paragraph"),
         back.blocks[0].as_paragraph().expect("paragraph"),
@@ -724,7 +725,8 @@ fn a_new_link_is_in_the_documents_own_link_style() {
         )
     );
     let p = back.blocks[0].as_paragraph().expect("paragraph");
-    assert_eq!(p.style_at(0).color, Some([0xCC, 0, 0, 0xFF]));
+    let shown = back.resolve_text_style(None, Some(&p.style_at(0)));
+    assert_eq!(shown.color, Some([0xCC, 0, 0, 0xFF]));
 }
 
 /// `see [here] now` with a link whose run repeats the look, as some

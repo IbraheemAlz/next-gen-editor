@@ -130,6 +130,8 @@ fn emit_document_body(
 /// default, or a caller's painted-label override (see
 /// [`to_html_with_note_markers`]).
 struct Media<'a> {
+    /// Issue #801 — a run names its character style; what it looks like is
+    /// in the document's style table.
     doc: &'a DocumentTree,
     headings: engine::toc::HeadingLevels<'a>,
     blobs: &'a HashMap<String, engine::ImageBlob>,
@@ -372,7 +374,8 @@ fn emit_paragraph(p: &Paragraph, lists: &mut OpenLists, media: &Media<'_>, out: 
             );
         }
         if re > rs {
-            emit_text_segment(p, media, &mut obj_idx, rs, re, &run.style, out);
+            let style = media.doc.run_look(p.style_id.as_deref(), &run.style);
+            emit_text_segment(p, media, &mut obj_idx, rs, re, &style, out);
         }
         cursor = re;
     }

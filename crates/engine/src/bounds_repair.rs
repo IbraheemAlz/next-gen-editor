@@ -819,11 +819,12 @@ impl DocumentTree {
         if let Some(style) = self.default_char_style.as_mut() {
             n += repair_span_style_sizes(style);
         }
-        for style in &mut self.link_styles {
-            n += repair_span_style_sizes(&mut style.run);
-        }
         for style in self.styles.values_mut() {
             n += repair_para_props(&mut style.para);
+            n += repair_span_style_sizes(&mut style.run);
+        }
+        /* Issue #801 — the character styles' sizes. */
+        for style in self.char_styles.values_mut() {
             n += repair_span_style_sizes(&mut style.run);
         }
         /* Issue #679 — a list level's `<w:ind>` is what the marker

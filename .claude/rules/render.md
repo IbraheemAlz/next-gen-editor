@@ -77,14 +77,16 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   on the later letter's side facing the earlier one, so a mark is never
   separated from its base.
 - **A run's formatting has ONE fold (issue #558).** `docDefaults <w:rPr>
-  → pStyle chain <w:rPr>` (`StyleContext::run_base`) `→ the default
-  character style (only when the run names no character style) → the
-  run's own span`: `StyleContext::text_style` /
-  `engine::StyleCascade::text_style`. Span materialization, the paragraph
+  → pStyle chain <w:rPr>` (`StyleContext::run_base`) `→ the character
+  style the run names, else the default one → the run's own span`:
+  `StyleContext::text_style` / `engine::StyleCascade::text_style`. The
+  character level TOGGLES bold, italic, strike, caps and small caps (issue
+  #801, `docx.md`): it is no plain `merged_with`. Span materialization, the paragraph
   mark (an empty line's pitch, the mark on a last line), the IME preview,
   hyphenation and the caret / toolbar read-back all go through it — never
   `run_base.merged_with(span)` by hand. The paragraph cache key hashes the
-  default character style.
+  default character style and the folded definition of every one the
+  paragraph's runs name.
 - **Line composition (issues #702 / #703 / #706 / #760 / #761 / #767).**
   `layout::line_fill::LineFiller` is THE greedy filler: `compose_width_lines`
   and the float-wrap composer both fill their lines through it (never add a

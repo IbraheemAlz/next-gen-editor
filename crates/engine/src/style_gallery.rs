@@ -44,6 +44,12 @@
 //!    definition, and the materialized style carries Word's gallery
 //!    metadata ([`builtin_gallery`]), so it stays where it was listed.
 //!
+//! Issue #801 — [`DocumentTree::character_gallery`] is the same list for the
+//! CHARACTER styles, by the same rules. Two differences: the default one leads
+//! and is always there (applying it takes text out of every other), and the
+//! character half of a linked paragraph style (`Heading 1 Char`) is listed as
+//! that style ([`GalleryEntry::character_half`]), never apart, as in Word.
+//!
 //! Read-only: nothing here changes the model. The gallery metadata itself
 //! is never edited by a command; the `.docx` writer keeps a source style's
 //! `<w:uiPriority>` / `<w:qFormat>` / … bytes and writes the model's flags
@@ -52,6 +58,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::builtin_styles::{BUILTIN_PARAGRAPH_STYLES, builtin_paragraph_style};
+use crate::char_styles::{DEFAULT_CHARACTER_STYLE, OFFERED_CHARACTER_STYLES};
 use crate::{Block, DocumentTree, Paragraph, SpanStyle, for_each_paragraph_nested};
 
 /// Word's `w:defUIPriority` (every Word template's `<w:latentStyles>`): the
@@ -119,6 +126,41 @@ pub const BUILTIN_GALLERY: &[(&str, i32, bool)] = &[
     ("toc 8", 39, false),
     ("toc 9", 39, false),
 ];
+
+/// Issue #801 — [`BUILTIN_GALLERY`] for Word's built-in CHARACTER styles.
+pub const BUILTIN_CHARACTER_GALLERY: &[(&str, i32, bool)] = &[
+    ("Default Paragraph Font", 1, false),
+    ("Subtle Emphasis", 19, true),
+    ("Emphasis", 20, true),
+    ("Intense Emphasis", 21, true),
+    ("Strong", 22, true),
+    ("Subtle Reference", 31, true),
+    ("Intense Reference", 32, true),
+    ("Book Title", 33, true),
+];
+
+fn builtin_character_entry(name: &str) -> Option<(i32, bool)> {
+    BUILTIN_CHARACTER_GALLERY
+        .iter()
+        .find(|(n, _, _)| n.eq_ignore_ascii_case(name))
+        .map(|&(_, priority, quick)| (priority, quick))
+}
+
+/// Issue #801 — the gallery metadata Word writes on its built-in character
+/// style named `name`: its `w:uiPriority` and `w:qFormat`; the default one
+/// and the reference styles (`footnote reference`, `annotation reference`)
+/// stay out of the user interface until used, `Hyperlink` only asks to come
+/// up then.
+pub fn builtin_character_gallery(name: &str) -> StyleGallery {
+    let (priority, quick) = builtin_character_entry(name).unwrap_or((DEFAULT_UI_PRIORITY, false));
+    StyleGallery {
+        ui_priority: Some(priority),
+        q_format: quick,
+        semi_hidden: !quick && name != "Hyperlink",
+        unhide_when_used: !quick,
+        hidden: false,
+    }
+}
 
 /// Rule 5 — the latent built-in headings shown in the Quick Styles
 /// section up front: Heading 1–3, the levels a keyboard shortcut applies
@@ -195,6 +237,11 @@ fn builtin_ui_name(name: &str) -> Option<String> {
         "envelope address" => "Envelope Address",
         "envelope return" => "Envelope Return",
         "macro" => "Macro Text",
+        "page number" => "Page Number",
+        "line number" => "Line Number",
+        "footnote reference" => "Footnote Reference",
+        "endnote reference" => "Endnote Reference",
+        "annotation reference" => "Comment Reference",
         _ => return None,
     };
     Some(shown.to_owned())
@@ -211,10 +258,11 @@ pub fn style_display_name(id: &str, name: &str) -> String {
     builtin_ui_name(name).unwrap_or_else(|| name.to_owned())
 }
 
-/// One row of the gallery ([`DocumentTree::style_gallery`]).
+/// One row of the gallery ([`DocumentTree::style_gallery`],
+/// [`DocumentTree::character_gallery`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct GalleryEntry {
-    /// The `w:styleId` `ApplyStyle` takes.
+    /// The `w:styleId` `ApplyStyle` / `ApplyCharacterStyle` takes.
     pub id: String,
     /// What the menu shows ([`style_display_name`]).
     pub name: String,
@@ -224,8 +272,11 @@ pub struct GalleryEntry {
     pub latent: bool,
     /// The document's default paragraph style — what a paragraph naming
     /// no style is formatted with (or, when the table has none, the latent
-    /// `Normal`).
+    /// `Normal`); of the character styles, the default one of those.
     pub is_default: bool,
+    /// Issue #801 — the id of a paragraph style's character half
+    /// (`<w:link>`): what text this style was applied to alone names.
+    pub character_half: Option<String>,
     /// The style's resolved TEXT formatting — docDefaults → its `basedOn`
     /// chain's `<w:rPr>` → the default character style
     /// ([`crate::StyleCascade::text_style`]) — for a preview; for a latent
@@ -300,6 +351,7 @@ impl DocumentTree {
                     quick,
                     latent: false,
                     is_default: default_id == Some(style.id.as_str()),
+                    character_half: self.character_half(&style.id).map(|h| h.id.clone()),
                     preview: Some(preview),
                 },
             ));
@@ -350,6 +402,7 @@ impl DocumentTree {
                     quick,
                     latent: true,
                     is_default: id == "Normal" && default_id.is_none(),
+                    character_half: None,
                     preview: Some(preview),
                 },
             ));
@@ -358,6 +411,59 @@ impl DocumentTree {
             (
                 !e.quick,
                 !e.is_default,
+                *priority,
+                e.name.to_lowercase(),
+                e.id.clone(),
+            )
+        });
+        rows.into_iter().map(|(_, entry)| entry).collect()
+    }
+
+    /// Issue #801 — the character styles a style menu lists, in order (module
+    /// docs). A row previews its style over the document's body text.
+    pub fn character_gallery(&self) -> Vec<GalleryEntry> {
+        /* With the built-ins the document lacks: what applying one adds. */
+        let mut doc = self.clone();
+        for id in std::iter::once(DEFAULT_CHARACTER_STYLE).chain(OFFERED_CHARACTER_STYLES) {
+            doc = doc.with_char_style_for(id).0;
+        }
+        let used = self.named_character_styles();
+        let any_quick = self.char_styles.values().any(|s| s.gallery.q_format);
+        let cascade = doc.style_cascade();
+        let body = cascade.run(&doc.style_run_defaults, None);
+        let mut rows: Vec<(i32, GalleryEntry)> = Vec::new();
+        for style in doc.char_styles.values() {
+            let g = style.gallery;
+            let in_use = style.is_default || used.contains(style.id.as_str());
+            let half = style.link.as_deref().and_then(|p| doc.character_half(p));
+            if half.is_some_and(|h| h.id == style.id) || g.hidden || (g.semi_hidden && !in_use) {
+                continue;
+            }
+            let builtin = builtin_character_entry(&style.name);
+            let own = SpanStyle::char_style_patch(Some(&style.id));
+            rows.push((
+                g.ui_priority
+                    .or(builtin.map(|(priority, _)| priority))
+                    .unwrap_or(DEFAULT_UI_PRIORITY),
+                GalleryEntry {
+                    id: style.id.clone(),
+                    name: style_display_name(&style.id, &style.name),
+                    quick: if any_quick {
+                        g.q_format
+                    } else {
+                        builtin.is_some_and(|(_, quick)| quick)
+                    },
+                    latent: !self.char_styles.contains_key(&style.id),
+                    is_default: style.is_default,
+                    character_half: None,
+                    preview: Some(cascade.text_style(&body, Some(&own))),
+                },
+            ));
+        }
+        rows.sort_by_cached_key(|(priority, e)| {
+            (
+                !e.is_default,
+                !e.quick,
                 *priority,
                 e.name.to_lowercase(),
                 e.id.clone(),

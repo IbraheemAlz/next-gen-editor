@@ -24,8 +24,9 @@
 //! that produces it over the target's own style ([`direct_formatting`]) — a
 //! heading's words painted onto body text become large and blue; body text
 //! painted onto a heading's words writes the bold off. A character style the
-//! source names is applied as one. Everything the target had is replaced,
-//! its highlight included.
+//! source names is applied as one (issue #801: by name; only what the style
+//! does not give is direct). Everything the target had is replaced, its
+//! highlight and its character style included.
 //!
 //! What clearing keeps (`clear_format`) painting keeps too: the target's
 //! language, script direction and recorded revisions, the characters
@@ -86,8 +87,8 @@ impl CopiedText {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 #[serde(default)]
 struct CopiedText {
-    /// Its own run formatting: the character style and what that folds in,
-    /// the unmodeled look.
+    /// Its own run formatting: the character style it names, its direct
+    /// formatting, the unmodeled look.
     own: SpanStyle,
     /// What it looks like: every level folded, the unset ones spelled
     /// ([`spelled`]).
@@ -151,32 +152,17 @@ fn spelled(defaults: &SpanStyle, style: SpanStyle) -> SpanStyle {
     s
 }
 
-/// The direct formatting that makes text over `base` (its paragraph
-/// style's run formatting) look like `source` (module docs): the
-/// properties whose look differs, and all of the source's own when it names
-/// a character style (the folded properties belong to it).
+/// The direct formatting that makes text over `base` (what its paragraph
+/// style and the source's character style give it) look like `source` (module
+/// docs): the properties whose look differs.
 fn direct_formatting(source: &CopiedText, base: &SpanStyle) -> SpanStyle {
     let CopiedText { own, look } = source;
-    let styled = own.char_style.is_some();
-    fn pick<T: PartialEq>(styled: bool, set: bool, own: T, look: T, base: T, unset: T) -> T {
-        if styled && set {
-            own
-        } else if look == base {
-            unset
-        } else {
-            look
-        }
+    fn pick<T: PartialEq>(look: T, base: T, unset: T) -> T {
+        if look == base { unset } else { look }
     }
     macro_rules! field {
         ($($name:ident).+) => {
-            pick(
-                styled,
-                own.$($name).+.is_some(),
-                own.$($name).+.clone(),
-                look.$($name).+.clone(),
-                base.$($name).+.clone(),
-                None,
-            )
+            pick(look.$($name).+.clone(), base.$($name).+.clone(), None)
         };
     }
     /* One property each: a colour with its theme binding, a script's font
@@ -196,31 +182,13 @@ fn direct_formatting(source: &CopiedText, base: &SpanStyle) -> SpanStyle {
         let binding = s.font_bindings.as_deref().and_then(|b| b.cs.clone());
         (s.font_family_cs.clone(), binding)
     };
-    let (rgb, color_theme) = pick(
-        styled,
-        color(own) != (None, None),
-        color(own),
-        color(look),
-        color(base),
-        (None, None),
-    );
-    let none = SpanStyle::default();
+    let (rgb, color_theme) = pick(color(look), color(base), (None, None));
     let (font_family, raw_font_family, font_theme, mut bindings) = pick(
-        styled,
-        latin_font(own) != latin_font(&none),
-        latin_font(own),
         latin_font(look),
         latin_font(base),
-        latin_font(&none),
+        latin_font(&SpanStyle::default()),
     );
-    let (font_family_cs, cs_binding) = pick(
-        styled,
-        cs_font(own) != (None, None),
-        cs_font(own),
-        cs_font(look),
-        cs_font(base),
-        (None, None),
-    );
+    let (font_family_cs, cs_binding) = pick(cs_font(look), cs_font(base), (None, None));
     bindings.cs = cs_binding;
     SpanStyle {
         font_size: field!(font_size),
@@ -350,8 +318,9 @@ impl DocumentTree {
     /// Issue #847 — Ctrl+Space at a bare caret: the formatting that makes
     /// text typed at `at` with `own` (what typing there produces) look like
     /// its paragraph's style again, spelled property by property (a style
-    /// patch can set, never unset). What clearing keeps is not in it. `None`
-    /// when typing there already looks like the style.
+    /// patch can set, never unset); a character style is left by name
+    /// ([`SpanStyle::char_style_patch`]). What clearing keeps is not in it.
+    /// `None` when typing there already looks like the style.
     pub fn plain_typing_patch(
         &self,
         at: &LogicalPos,
@@ -360,8 +329,15 @@ impl DocumentTree {
     ) -> Option<SpanStyle> {
         let para = self.paragraph_at_path(&at.path)?;
         let plain = self.copied_text(&at.path, para, Self::cleared_typing_style(own), defaults);
-        let now = self.resolve_text_style_at(&at.path, para.style_id.as_deref(), Some(own));
-        let patch = direct_formatting(&plain, &spelled(defaults, now));
+        let unnamed = SpanStyle {
+            char_style: None,
+            ..own.clone()
+        };
+        let now = self.resolve_text_style_at(&at.path, para.style_id.as_deref(), Some(&unnamed));
+        let mut patch = direct_formatting(&plain, &spelled(defaults, now));
+        if own.char_style.is_some() {
+            patch.char_style = SpanStyle::char_style_patch(None).char_style;
+        }
         (patch != SpanStyle::default()).then_some(patch)
     }
 
@@ -379,7 +355,8 @@ impl DocumentTree {
         /* A built-in style this document no longer defines (its definition
         was undone, issue #785) is defined again; one it never had is the
         default style. */
-        let (doc, style_id) = match copied.paragraph.as_deref().and_then(|p| p.style_id.clone()) {
+        let (mut doc, style_id) = match copied.paragraph.as_deref().and_then(|p| p.style_id.clone())
+        {
             Some(id) => {
                 let (doc, id) = self.with_style_for(&id);
                 let known = doc.styles.contains_key(&id);
@@ -387,6 +364,20 @@ impl DocumentTree {
             }
             None => (self.clone(), None),
         };
+        /* The character styles the same way (issue #801). */
+        let mut named = |text: &CopiedText| -> CopiedText {
+            let mut text = text.clone();
+            text.own.char_style = text.own.char_style.and_then(|id| {
+                let (defined, id) = doc.with_char_style_for(&id);
+                let known = defined.char_styles.contains_key(&id);
+                doc = defined;
+                known.then_some(id)
+            });
+            text
+        };
+        let text = named(&copied.text);
+        let mark_text = copied.paragraph.as_deref().map(|p| named(&p.mark));
+        let mark_text = mark_text.as_ref().unwrap_or(&text);
         let paths: Vec<BlockPath> = targets.iter().map(|t| t.path.clone()).collect();
         let cascade = doc.style_cascade();
         let mut blocks = doc.blocks.clone();
@@ -396,7 +387,8 @@ impl DocumentTree {
             if let Some(source) = copied.paragraph.as_deref() {
                 paint_paragraph(para, source, style_id.as_deref(), &doc, &cascade);
             }
-            /* What its paragraph style (painted above) gives the text. */
+            /* What its paragraph style (painted above) and the character
+            style give the text. */
             let run_base = doc.run_cascade_at(&target.path, para.style_id.as_deref());
             let direct = |text: &CopiedText| {
                 let named = SpanStyle {
@@ -408,7 +400,7 @@ impl DocumentTree {
             };
             let (lo, hi) = (para.snap_offset(target.lo), para.snap_offset(target.hi));
             if lo < hi {
-                let look = direct(&copied.text);
+                let look = direct(&text);
                 let objects = para.object_extents();
                 let edges: Vec<u32> = objects.iter().flat_map(|&(a, b)| [a, b]).collect();
                 *para = para.restyle_pieces(lo, hi, &edges, |at, style| {
@@ -420,12 +412,8 @@ impl DocumentTree {
                 });
             }
             if mark {
-                let source = copied
-                    .paragraph
-                    .as_deref()
-                    .map_or(&copied.text, |p| &p.mark);
                 let own = para.mark_style.as_deref().cloned().unwrap_or_default();
-                let mut look = repainted_run(&own, &direct(source));
+                let mut look = repainted_run(&own, &direct(mark_text));
                 /* A mark's unmodeled children ride the paragraph's bag. */
                 look.grab_bag = None;
                 para.mark_style = para.mark_from(look);

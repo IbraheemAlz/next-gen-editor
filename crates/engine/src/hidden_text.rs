@@ -31,9 +31,10 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
+use crate::char_styles::CharacterStyles;
 use crate::{
-    Block, BlockPath, DocumentTree, InlineKind, InlineObject, LinkStyle, Paragraph, PathStep,
-    RangeTarget, SpanStyle, StyleCascade, Table, TableCellLayer, TableFormat, TableStyle,
+    Block, BlockPath, DocumentTree, InlineKind, InlineObject, Paragraph, PathStep, RangeTarget,
+    SpanStyle, StyleCascade, Table, TableCellLayer, TableFormat, TableStyle,
     mutate_paragraph_in_top, resolve_table_layers,
 };
 
@@ -279,7 +280,10 @@ impl<'a> HiddenText<'a> {
         HiddenText {
             styles_hide: hides(run_defaults)
                 || cascade.default_character().is_some_and(hides)
-                || cascade.styles.values().any(|s| hides(&s.run)),
+                || cascade.styles.values().any(|s| hides(&s.run))
+                || cascade
+                    .character_styles()
+                    .is_some_and(|styles| styles.values().any(|s| hides(&s.run))),
             tables_hide: table_styles
                 .values()
                 .any(|t| t.parts.values().any(|p| hides(&p.run))),
@@ -426,23 +430,22 @@ impl<'a> HiddenText<'a> {
     /// there: the visible character before `at`, at the visible start the
     /// one after it, the paragraph mark's when no text shows) — and the
     /// typed text shows, whatever hides the text around it. At either end
-    /// of a link it does not look like one (issue #846, `link_styles`:
-    /// [`Paragraph::typing_style_beside_links`]).
-    pub fn typing_style(&self, p: &Paragraph, at: u32, link_styles: &[LinkStyle]) -> SpanStyle {
+    /// of a link it does not look like one (issue #846, `styles`: the
+    /// document's character styles, [`Paragraph::typing_style_beside_links`]).
+    pub fn typing_style(&self, p: &Paragraph, at: u32, styles: &CharacterStyles) -> SpanStyle {
         let seen = self.visible(p);
         let style = if seen.is_whole() {
-            p.typing_style_beside_links(at, link_styles)
+            p.typing_style_beside_links(at, styles)
         } else {
-            without_ranges(p, seen.hidden())
-                .typing_style_beside_links(seen.to_visible(at), link_styles)
+            without_ranges(p, seen.hidden()).typing_style_beside_links(seen.to_visible(at), styles)
         };
         self.unhidden(p, style)
     }
 
     /// The own formatting `style` of a run of `p`, changed only as far as
     /// it takes for the run to show: its own `vanish` goes; where a style
-    /// would hide it then (its character style is folded into it), it says
-    /// that it is not hidden.
+    /// (its character style too) hides it then, it says that it is not
+    /// hidden.
     fn unhidden(&self, p: &Paragraph, style: SpanStyle) -> SpanStyle {
         let base = self.cascade.run(self.run_defaults, p.style_id.as_deref());
         let hides = |own: &SpanStyle| self.hides(&self.cascade.text_style(&base, Some(own)));
@@ -453,7 +456,7 @@ impl<'a> HiddenText<'a> {
             vanish: None,
             ..style
         };
-        if bare.char_style.is_none() && !hides(&bare) {
+        if !hides(&bare) {
             return bare;
         }
         SpanStyle {

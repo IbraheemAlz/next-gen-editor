@@ -214,6 +214,90 @@ fn a_painted_word_looks_like_its_source() {
     }
 }
 
+/// Issue #801 — a character style is carried by NAME: the painted text names
+/// it, has as direct formatting only what the style does not give, and follows
+/// a later change of the style.
+#[test]
+fn a_character_style_is_painted_by_name() {
+    let red = Some([192, 0, 0, 255]);
+    let (mut d, id) =
+        doc(&["source", "a target here", "a target here"]).with_char_style_for("Strong");
+    d = heading(&d, 2);
+    d = edit(&d, 0, |p| {
+        *p = p.set_style(
+            0,
+            6,
+            SpanStyle {
+                char_style: Some(id.clone()),
+                color: red,
+                ..Default::default()
+            },
+        );
+    });
+    let copied = copy(&d, target(0, 0, 3, false));
+    let body = paint(&d, &copied, target(1, 2, 8, false));
+    assert_eq!(para(&body, 1).style_at(2), para(&d, 0).style_at(0));
+    /* `Strong` toggles the heading's bold off; the source is bold. */
+    let on_heading = paint(&d, &copied, target(2, 2, 8, false));
+    let own = para(&on_heading, 2).style_at(2);
+    assert_eq!(
+        (own.char_style.as_deref(), own.bold),
+        (Some("Strong"), Some(true))
+    );
+    assert_eq!(look(&on_heading, 2, 2), look(&d, 0, 0));
+    /* Plain text painted over it takes the style away again. */
+    let plain = copy(&body, target(1, 0, 1, false));
+    let back = paint(&body, &plain, target(1, 2, 8, false));
+    assert_eq!(para(&back, 1).style_at(2), SpanStyle::default());
+    let mut restyled = body.clone();
+    restyled
+        .char_styles
+        .get_mut(&id)
+        .expect("Strong")
+        .run
+        .italic = Some(true);
+    assert_eq!(look(&restyled, 1, 2).italic, Some(true));
+}
+
+/// A copied character style the document does not define any more (the edit
+/// that brought it was undone) is defined again when it is Word's; a name that
+/// stands for nothing is not written.
+#[test]
+fn a_painted_character_style_is_defined() {
+    let empty = doc(&["source", "a target here"]);
+    let (with, id) = empty.with_char_style_for("Strong");
+    let with = edit(&with, 0, |p| {
+        *p = p.set_style(0, 6, SpanStyle::char_style_patch(Some(&id)));
+    });
+    let copied = copy(&with, target(0, 0, 3, false));
+    assert!(empty.char_styles.is_empty());
+    let painted = paint(&empty, &copied, target(1, 2, 8, false));
+    assert_eq!(
+        para(&painted, 1).style_at(2),
+        SpanStyle::char_style_patch(Some("Strong"))
+    );
+    assert_eq!(
+        painted.char_styles["Strong"].run,
+        with.char_styles["Strong"].run
+    );
+    assert!(painted.styles_dirty);
+
+    let unknown = edit(&empty, 0, |p| {
+        let mut own = SpanStyle::char_style_patch(Some("Nowhere"));
+        own.italic = Some(true);
+        *p = p.set_style(0, 6, own);
+    });
+    let copied = copy(&unknown, target(0, 0, 3, false));
+    let painted = paint(&unknown, &copied, target(1, 2, 8, false));
+    assert_eq!(
+        para(&painted, 1).style_at(2),
+        SpanStyle {
+            italic: Some(true),
+            ..Default::default()
+        }
+    );
+}
+
 /// The least direct formatting: what the style already gives is not
 /// spelled again.
 #[test]
@@ -648,7 +732,7 @@ fn the_brush_takes_what_shows_and_never_hides() {
         s.run.vanish = Some(true);
     }
     let at = pos(0, 2);
-    let own = d.hidden_text().typing_style(para(&d, 0), 2, &[]);
+    let own = d.hidden_text().typing_style(para(&d, 0), 2, &d.char_styles);
     assert_eq!(own.vanish, Some(false));
     assert_eq!(d.plain_typing_patch(&at, &own, &defaults()), None);
 }

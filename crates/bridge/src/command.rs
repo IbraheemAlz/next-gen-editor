@@ -1193,8 +1193,10 @@ pub enum Command {
     /// style on every paragraph the range spans. The engine sets
     /// `Paragraph.style_id` and recomputes the resolved `props` view
     /// (`style_cascade(style_id) ∪ direct_overrides`); pre-existing
-    /// `direct_overrides` are preserved verbatim. Character styles
-    /// (`<w:rStyle>`) are out of scope. Issue #748 — `range: None`
+    /// `direct_overrides` are preserved verbatim. Issue #801 — a style
+    /// with a character half (`<w:link>`: every heading) applied to PART
+    /// of one paragraph formats that text through its half
+    /// ([`Command::ApplyCharacterStyle`]), as Word does. Issue #748 — `range: None`
     /// binds to the engine-owned live selection (a keyboard shortcut
     /// never reads the shell's lagging mirror), like `ApplyFormatting`.
     /// Issue #747 — the paragraphs' text takes the style: direct
@@ -1225,8 +1227,10 @@ pub enum Command {
     },
 
     /// Issue #21 — mutate an existing style DEFINITION and re-cascade
-    /// every dependent paragraph (assignment stays `ApplyStyle`).
-    /// Unknown `style_id` replies `Event::Error`.
+    /// every dependent paragraph (assignment stays `ApplyStyle`). Issue
+    /// #801 — or a character style's (its run properties, name and parent;
+    /// it has no paragraph properties); the two halves of a linked style
+    /// change together. Unknown `style_id` replies `Event::Error`.
     ModifyStyle {
         style_id: String,
         properties: BridgeStyleProperties,
@@ -1405,6 +1409,22 @@ pub enum Command {
         to: u32,
         keys: Vec<TableSortKey>,
         header: bool,
+    },
+    /// Issue #801 — put text in a CHARACTER style (`<w:rStyle>`), or, with
+    /// `style_id: None`, in none (the document's default one). Character
+    /// formatting like [`Command::ApplyFormatting`] in every respect:
+    /// `range: None` is the engine's live selection, the same characters
+    /// and paragraph marks are covered (cells, a rectangle of cells, every
+    /// story), a caret arms the style for the text typed next, review mode
+    /// records it, and the text's direct formatting stays (Word).
+    ///
+    /// `style_id` is an id of `Event::StyleGallery.character_styles`; a
+    /// Word built-in the document does not define is materialized from
+    /// Word's definition. An id that names no character style is a typed
+    /// `Event::Error` (`NoSuchTarget`).
+    ApplyCharacterStyle {
+        range: Option<LogicalRange>,
+        style_id: Option<String>,
     },
     /// Issue #847 — Word's three ways back to plain formatting, on the
     /// engine's LIVE selection: Clear All Formatting (the toolbar), Ctrl+Space

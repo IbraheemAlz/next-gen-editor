@@ -325,8 +325,8 @@ impl DocumentTree {
     /// Issue #617 — the document the clipboard's `.docx` fragment is
     /// written from: `blocks` (a slice of this document or of one of its
     /// stories) with what they name here — the pictures' bytes (issue
-    /// #579), the list definitions, the root's namespace bindings (issue
-    /// #468). A trailing table gets the paragraph Word wants behind it.
+    /// #579), the list definitions, the styles (issue #801), the root's
+    /// namespace bindings (issue #468). A trailing table gets the paragraph Word wants behind it.
     pub fn clipboard_fragment(&self, mut blocks: Vec<Block>) -> DocumentTree {
         if matches!(blocks.last(), Some(Block::Table(_))) {
             blocks.push(Block::Paragraph(self.new_paragraph()));
@@ -342,6 +342,9 @@ impl DocumentTree {
         let mut out = DocumentTree::from_blocks(blocks);
         out.media = media;
         out.numbering = self.numbering.clone();
+        out.adopt_styles_of(self);
+        out.style_defaults = self.style_defaults.clone();
+        out.style_run_defaults = self.style_run_defaults.clone();
         out.document_root_attrs = self.document_root_attrs.clone();
         out
     }

@@ -26,12 +26,10 @@ fn in_story(
 ) -> Result<DocumentTree> {
     let tree = doc.story_tree(at).context("the story is gone")?;
     let done = edit(&tree).context("the edit changed nothing")?;
-    let (link_styles, styles_dirty) = (done.link_styles.clone(), done.styles_dirty);
     let mut doc = doc
-        .with_story_blocks(at, done.blocks.into_iter().collect())
+        .with_story_blocks(at, done.blocks.iter().cloned().collect())
         .context("the story is gone")?;
-    doc.link_styles = link_styles;
-    doc.styles_dirty |= styles_dirty;
+    doc.adopt_styles_of(&done);
     Ok(doc)
 }
 

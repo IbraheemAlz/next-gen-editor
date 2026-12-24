@@ -92,8 +92,7 @@ impl Engine {
 
     /// Arm `patch` for the text typed next at the bare caret.
     fn arm_format(&mut self, patch: SpanStyle) -> Event {
-        let armed = self.pending_format.clone().unwrap_or_default();
-        self.pending_format = Some(armed.merged_with(patch));
+        self.arm_typing_format(patch);
         self.selection_changed()
     }
 

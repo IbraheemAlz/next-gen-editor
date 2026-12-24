@@ -66,6 +66,12 @@ mod backspace_tests;
 mod block_remap;
 pub mod chart;
 pub use block_remap::CellMove;
+/// Issue #801 — character styles (`<w:rStyle>`): the table, the built-in
+/// ones, the toggle rule, linked halves.
+pub mod char_styles;
+#[cfg(test)]
+mod char_styles_tests;
+pub use char_styles::{CharacterStyle, CharacterStyles};
 /// Issue #459 - the 22-inch bound on drawing extents and offsets.
 mod emu_bounds;
 pub use emu_bounds::{
@@ -268,7 +274,7 @@ mod link_style;
 #[cfg(test)]
 mod link_tests;
 mod links;
-pub use link_style::{LINK_COLOR, LinkStyle};
+pub use link_style::LINK_COLOR;
 pub use links::{LinkEdit, LinkScope, ParagraphLink, TOP_OF_DOCUMENT, openable_url};
 /* Issues #846 / #850 - headings in document order, and bookmarks. */
 mod outline;
@@ -355,12 +361,13 @@ mod drop_cap;
 mod drop_cap_tests;
 pub mod horizontal_line;
 pub mod html;
+/// Issue #801 — a run's character style across the HTML clipboard.
+mod html_char_style;
 mod html_hidden;
 /// Issues #970 / #993 — a list across the HTML clipboard.
 mod html_list;
 /// Issue #858 — a formula across the HTML clipboard.
 pub mod html_math;
-/// Issue #617 — a table's own formatting across the HTML clipboard.
 mod html_table;
 /// Issue #858 — Office Math formulas: the bounded, flat tree an
 /// [`InlineKind::Math`] object holds, and its one-line text form.
@@ -723,19 +730,28 @@ pub struct DocumentTree {
     /// pre-#558 snapshot encodes unchanged.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_char_style: Option<SpanStyle>,
-    /// Issue #846 — the character styles links are shown in: `Hyperlink`
-    /// and, for one that was followed, `FollowedHyperlink` ([`LinkStyle`]).
-    /// Read from `styles.xml`; the engine adds Word's `Hyperlink` when it
-    /// makes a link in a document without one, and the save then writes it.
-    /// Skipped when empty.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub link_styles: Vec<LinkStyle>,
+    /// Issue #801 — the document's CHARACTER styles by `w:styleId`
+    /// ([`char_styles`]): what a run's `<w:rStyle>`
+    /// ([`SpanStyle::char_style`]) resolves against, what a style menu
+    /// lists ([`Self::character_gallery`]) and what the writer adds to /
+    /// patches in `styles.xml` when one was applied or edited
+    /// (`styles_dirty`). A run holds its direct formatting only, so an
+    /// edited definition restyles it. Skipped when empty: a document
+    /// without character styles encodes as before the field existed, and an
+    /// older snapshot (its runs still hold their style's properties) reads
+    /// with an empty table and keeps its look.
+    #[serde(
+        serialize_with = "crate::snapshot::ser_sorted_map",
+        skip_serializing_if = "std::collections::HashMap::is_empty"
+    )]
+    pub char_styles: char_styles::CharacterStyles,
 }
 
 /// Sprint 12 (#11) — one `<w:style w:type="paragraph">` entry,
 /// modelled in the engine so the live editor can apply / re-resolve
-/// styles without the format-docx crate's `StyleTable`. Character
-/// styles + table styles are deliberately out of scope.
+/// styles without the format-docx crate's `StyleTable`. The character
+/// styles are [`char_styles`] (issue #801), the table styles
+/// [`table_style`] (issue #356).
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
 #[serde(default)]
 pub struct ParagraphStyle {
@@ -781,6 +797,12 @@ pub struct ParagraphStyle {
     /// (and every engine-authored style) encodes unchanged.
     #[serde(skip_serializing_if = "StyleGallery::is_unset")]
     pub gallery: StyleGallery,
+    /// Issue #801 — `<w:link w:val>`: the character style that is this
+    /// style's character half (`Heading1` → `Heading1Char`), through which it
+    /// acts on part of a paragraph ([`DocumentTree::with_character_half`]).
+    /// Skipped when `None`, so an older snapshot encodes unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
 }
 
 /// Phase 8a — author + date + body for one entry of `word/comments.xml`.
@@ -2917,11 +2939,12 @@ pub struct SpanStyle {
     /// [`Self::font_bindings`]`.cs` (issue #355).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub font_family_cs: Option<FontFamily>,
-    /// Issue #104 — the run's `<w:rStyle>` character-style id. The reader
-    /// still folds the style's properties into the span (the layout and
-    /// toolbar read one flat style); the id rides along so a regenerated
-    /// run writes `<w:rStyle>` back instead of flattening the character
-    /// style into direct formatting (Word's "clear formatting" keeps it).
+    /// Issues #104 / #801 — the run's `<w:rStyle>` character-style id. The
+    /// span holds the run's DIRECT formatting only: what the style gives the
+    /// text is read from the document's table at every use
+    /// ([`StyleCascade::text_style`], [`char_styles`]), so an edited style
+    /// restyles its runs and a regenerated run writes `<w:rStyle>` instead of
+    /// flattening the character style into direct formatting.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub char_style: Option<String>,
     /// `<w:caps/>` — display every character of the run as its uppercase
@@ -3212,7 +3235,8 @@ impl SpanStyle {
             bg_color: patch.bg_color.or(self.bg_color),
             font_family,
             font_family_cs: patch.font_family_cs.or(self.font_family_cs),
-            char_style: patch.char_style.or(self.char_style),
+            /* Issue #801 — an empty id in a patch says "in none". */
+            char_style: SpanStyle::patched_char_style(self.char_style, patch.char_style),
             caps: patch.caps.or(self.caps),
             small_caps: patch.small_caps.or(self.small_caps),
             vert_align: patch.vert_align.or(self.vert_align),
@@ -5570,7 +5594,7 @@ impl Paragraph {
         &mut self,
         off: u32,
         text: &str,
-        link_styles: &[LinkStyle],
+        styles: &char_styles::CharacterStyles,
     ) -> TextEdit {
         /* Issue #276 — pick the span to continue on the PRE-edit
         paragraph, at the offset `splice_text` snaps to. */
@@ -5586,7 +5610,7 @@ impl Paragraph {
         it (`map_range`), so it does not look like it either. */
         let beside_link = self
             .link_left_behind(off)
-            .map(|_| self.typing_style_beside_links(off, link_styles));
+            .map(|_| self.typing_style_beside_links(off, styles));
         /* Issues #199 / #106 / #252 — ONE splice drives the source
         markup here and the comment anchors below. */
         let e = self.splice_text(off, 0, text);
@@ -8109,7 +8133,7 @@ impl DocumentTree {
             style_run_defaults: SpanStyle::default(),
             line_number_style: None,
             default_char_style: None,
-            link_styles: Vec::new(),
+            char_styles: std::collections::HashMap::new(),
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
@@ -8170,7 +8194,7 @@ impl DocumentTree {
             style_run_defaults: SpanStyle::default(),
             line_number_style: None,
             default_char_style: None,
-            link_styles: Vec::new(),
+            char_styles: std::collections::HashMap::new(),
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
@@ -8233,7 +8257,7 @@ impl DocumentTree {
             style_run_defaults: SpanStyle::default(),
             line_number_style: None,
             default_char_style: None,
-            link_styles: Vec::new(),
+            char_styles: std::collections::HashMap::new(),
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
@@ -8276,7 +8300,7 @@ impl DocumentTree {
             style_run_defaults: SpanStyle::default(),
             line_number_style: None,
             default_char_style: None,
-            link_styles: Vec::new(),
+            char_styles: std::collections::HashMap::new(),
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
@@ -8319,7 +8343,7 @@ impl DocumentTree {
             style_run_defaults: SpanStyle::default(),
             line_number_style: None,
             default_char_style: None,
-            link_styles: Vec::new(),
+            char_styles: std::collections::HashMap::new(),
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
@@ -8415,7 +8439,7 @@ impl DocumentTree {
             style_run_defaults: SpanStyle::default(),
             line_number_style: None,
             default_char_style: None,
-            link_styles: Vec::new(),
+            char_styles: std::collections::HashMap::new(),
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),
@@ -9459,7 +9483,7 @@ impl DocumentTree {
                 style_run_defaults: self.style_run_defaults.clone(),
                 line_number_style: self.line_number_style.clone(),
                 default_char_style: self.default_char_style.clone(),
-                link_styles: self.link_styles.clone(),
+                char_styles: self.char_styles.clone(),
                 styles_dirty: self.styles_dirty,
                 numbering: self.numbering.clone(),
                 hf_dirty: self.hf_dirty.clone(),
@@ -9485,7 +9509,7 @@ impl DocumentTree {
         };
         let mut edit = None;
         let mutated = mutate_paragraph_in_top(&mut blocks, &target, |para| {
-            edit = Some(para.insert_inheriting(at.offset, text, &self.link_styles));
+            edit = Some(para.insert_inheriting(at.offset, text, &self.char_styles));
         });
         if mutated.is_none() {
             return self.clone();
@@ -9511,7 +9535,7 @@ impl DocumentTree {
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
             default_char_style: self.default_char_style.clone(),
-            link_styles: self.link_styles.clone(),
+            char_styles: self.char_styles.clone(),
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
@@ -9548,7 +9572,7 @@ impl DocumentTree {
             if p.text.is_empty() {
                 return;
             }
-            let style = p.mark_of_first_text(p.unlinked_style_at(0, &self.link_styles));
+            let style = p.mark_of_first_text(p.unlinked_style_at(0, &self.char_styles));
             if style != p.mark_style.as_deref().cloned().unwrap_or_default() {
                 p.mark_style = Some(Box::new(style));
                 p.dirty = true;
@@ -9994,7 +10018,7 @@ impl DocumentTree {
             style_run_defaults: split.style_run_defaults.clone(),
             line_number_style: split.line_number_style.clone(),
             default_char_style: split.default_char_style.clone(),
-            link_styles: split.link_styles.clone(),
+            char_styles: split.char_styles.clone(),
             styles_dirty: split.styles_dirty,
             numbering: split.numbering.clone(),
             hf_dirty: split.hf_dirty.clone(),
@@ -10187,7 +10211,7 @@ impl DocumentTree {
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
             default_char_style: self.default_char_style.clone(),
-            link_styles: self.link_styles.clone(),
+            char_styles: self.char_styles.clone(),
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
@@ -10289,7 +10313,7 @@ impl DocumentTree {
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
             default_char_style: self.default_char_style.clone(),
-            link_styles: self.link_styles.clone(),
+            char_styles: self.char_styles.clone(),
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
@@ -10372,7 +10396,7 @@ impl DocumentTree {
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
             default_char_style: self.default_char_style.clone(),
-            link_styles: self.link_styles.clone(),
+            char_styles: self.char_styles.clone(),
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
@@ -10462,7 +10486,7 @@ impl DocumentTree {
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
             default_char_style: self.default_char_style.clone(),
-            link_styles: self.link_styles.clone(),
+            char_styles: self.char_styles.clone(),
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
@@ -10506,7 +10530,7 @@ impl DocumentTree {
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
             default_char_style: self.default_char_style.clone(),
-            link_styles: self.link_styles.clone(),
+            char_styles: self.char_styles.clone(),
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
@@ -10619,13 +10643,14 @@ impl DocumentTree {
     pub fn style_cascade(&self) -> StyleCascade<'_> {
         StyleCascade::new(&self.styles)
             .with_default_character(self.default_char_style.as_ref())
+            .with_character_styles(&self.char_styles, &self.style_run_defaults)
             .with_paragraph_defaults(&self.style_defaults)
     }
 
     /// Issue #558 — the effective formatting of text whose own run
     /// formatting is `own` (`None`: no span covers it) in a `style_id`
-    /// paragraph: `docDefaults → pStyle chain → the default character
-    /// style (when `own` names no character style) → own`
+    /// paragraph: `docDefaults → pStyle chain → its character style (the
+    /// default one when `own` names none) → own`
     /// ([`StyleCascade::text_style`]).
     pub fn resolve_text_style(&self, style_id: Option<&str>, own: Option<&SpanStyle>) -> SpanStyle {
         let cascade = self.style_cascade();
@@ -10683,7 +10708,10 @@ impl DocumentTree {
     /// the markers are re-stamped. Issue #747 — the paragraph's text
     /// takes the style: direct CHARACTER formatting covering most of it
     /// is removed, emphasis on part of it stays
-    /// ([`Paragraph::reset_direct_formatting_for_style`]).
+    /// ([`Paragraph::reset_direct_formatting_for_style`]). Issue #801 — text
+    /// of the range in the character half of a linked style ("Heading 1" on
+    /// a few words) is in that paragraph style: the new one takes its place.
+    /// A character style of its own (`Emphasis`) stays.
     pub fn set_paragraph_style(
         &self,
         start: LogicalPos,
@@ -10724,7 +10752,12 @@ impl DocumentTree {
             }
         }
         let cascade = self.style_cascade();
-        self.try_format_range_paragraphs(start, end, |para| {
+        let (start, end) = order_positions(start, end);
+        let targets = self.range_targets(&start, &end);
+        let paths: Vec<BlockPath> = targets.iter().map(|t| t.path.clone()).collect();
+        let mut blocks = self.blocks.clone();
+        mutate_format_in_top(&mut blocks, &paths, |k, para| {
+            self.take_out_of_linked_halves(para, &targets[k]);
             /* Issue #747 — the text takes the style: direct character
             formatting covering most of the paragraph goes (Word). */
             *para = para.reset_direct_formatting_for_style();
@@ -10734,7 +10767,7 @@ impl DocumentTree {
         /* Issue #630 — a style that binds a list (`List Bullet`, a
         numbered heading) makes its paragraphs list items now: their
         markers are stamped with the rest of the document's. */
-        .map(|doc| doc.with_list_markers_refreshed())
+        .then(|| self.with_blocks(blocks).with_list_markers_refreshed())
     }
 
     /// Issue #21 — mutate an existing style definition in-place and
@@ -10773,6 +10806,7 @@ impl DocumentTree {
         if let Some(pp) = para_patch {
             def.para = def.para.clone().merged_with(pp);
         }
+        let linked_run_patch = run_patch.clone();
         if let Some(rp) = run_patch {
             def.run = def.run.clone().merged_with(rp);
         }
@@ -10784,6 +10818,15 @@ impl DocumentTree {
         }
         if def == *current {
             return None;
+        }
+        /* Issue #801 — the two halves of a linked style have the same run
+        formatting: the character half takes the change too. */
+        let mut char_styles = self.char_styles.clone();
+        if let (Some(patch), Some(half)) = (
+            linked_run_patch,
+            def.link.as_deref().and_then(|l| char_styles.get_mut(l)),
+        ) {
+            half.run = half.run.clone().merged_with(patch);
         }
         let mut styles = self.styles.clone();
         styles.insert(style_id.to_string(), def);
@@ -10838,6 +10881,7 @@ impl DocumentTree {
             headers,
             footers,
             styles,
+            char_styles,
             styles_dirty: true,
             ..self.clone()
         };
@@ -11133,7 +11177,7 @@ impl DocumentTree {
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
             default_char_style: self.default_char_style.clone(),
-            link_styles: self.link_styles.clone(),
+            char_styles: self.char_styles.clone(),
             styles_dirty: self.styles_dirty,
             numbering: next_numbering,
             hf_dirty: self.hf_dirty.clone(),
@@ -11227,7 +11271,7 @@ impl DocumentTree {
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
             default_char_style: self.default_char_style.clone(),
-            link_styles: self.link_styles.clone(),
+            char_styles: self.char_styles.clone(),
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
@@ -11296,7 +11340,7 @@ impl DocumentTree {
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
             default_char_style: self.default_char_style.clone(),
-            link_styles: self.link_styles.clone(),
+            char_styles: self.char_styles.clone(),
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
@@ -11495,7 +11539,7 @@ impl DocumentTree {
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
             default_char_style: self.default_char_style.clone(),
-            link_styles: self.link_styles.clone(),
+            char_styles: self.char_styles.clone(),
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
@@ -11963,7 +12007,7 @@ impl DocumentTree {
                 style_run_defaults: self.style_run_defaults.clone(),
                 line_number_style: self.line_number_style.clone(),
                 default_char_style: self.default_char_style.clone(),
-                link_styles: self.link_styles.clone(),
+                char_styles: self.char_styles.clone(),
                 styles_dirty: self.styles_dirty,
                 numbering: self.numbering.clone(),
                 hf_dirty: self.hf_dirty.clone(),
@@ -12111,7 +12155,7 @@ impl DocumentTree {
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
             default_char_style: self.default_char_style.clone(),
-            link_styles: self.link_styles.clone(),
+            char_styles: self.char_styles.clone(),
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
@@ -12227,7 +12271,7 @@ impl DocumentTree {
                 style_run_defaults: self.style_run_defaults.clone(),
                 line_number_style: self.line_number_style.clone(),
                 default_char_style: self.default_char_style.clone(),
-                link_styles: self.link_styles.clone(),
+                char_styles: self.char_styles.clone(),
                 styles_dirty: self.styles_dirty,
                 numbering: self.numbering.clone(),
                 hf_dirty: self.hf_dirty.clone(),
@@ -12253,7 +12297,7 @@ impl DocumentTree {
         let layer = self.table_layer_at(&at.path);
         let hidden = self.hidden_text();
         let hidden = hidden.in_table_cell(layer.as_ref());
-        let typed = hidden.typing_style(p, at.offset, &self.link_styles);
+        let typed = hidden.typing_style(p, at.offset, &self.char_styles);
         let offset = hidden.visible(p).past_hidden_tail(at.offset);
         let at = LogicalPos { offset, ..at };
         let (left, mut right) = p.split_typing(at.offset, typed);
@@ -12299,7 +12343,7 @@ impl DocumentTree {
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
             default_char_style: self.default_char_style.clone(),
-            link_styles: self.link_styles.clone(),
+            char_styles: self.char_styles.clone(),
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
@@ -12457,7 +12501,7 @@ impl DocumentTree {
                     style_run_defaults: self.style_run_defaults.clone(),
                     line_number_style: self.line_number_style.clone(),
                     default_char_style: self.default_char_style.clone(),
-                    link_styles: self.link_styles.clone(),
+                    char_styles: self.char_styles.clone(),
                     styles_dirty: self.styles_dirty,
                     numbering: self.numbering.clone(),
                     hf_dirty: self.hf_dirty.clone(),
@@ -12517,7 +12561,7 @@ impl DocumentTree {
                 style_run_defaults: self.style_run_defaults.clone(),
                 line_number_style: self.line_number_style.clone(),
                 default_char_style: self.default_char_style.clone(),
-                link_styles: self.link_styles.clone(),
+                char_styles: self.char_styles.clone(),
                 styles_dirty: self.styles_dirty,
                 numbering: self.numbering.clone(),
                 hf_dirty: self.hf_dirty.clone(),
@@ -12748,7 +12792,7 @@ impl DocumentTree {
                 style_run_defaults: self.style_run_defaults.clone(),
                 line_number_style: self.line_number_style.clone(),
                 default_char_style: self.default_char_style.clone(),
-                link_styles: self.link_styles.clone(),
+                char_styles: self.char_styles.clone(),
                 styles_dirty: self.styles_dirty,
                 numbering: self.numbering.clone(),
                 hf_dirty: self.hf_dirty.clone(),
@@ -13059,7 +13103,7 @@ impl DocumentTree {
             style_run_defaults: self.style_run_defaults.clone(),
             line_number_style: self.line_number_style.clone(),
             default_char_style: self.default_char_style.clone(),
-            link_styles: self.link_styles.clone(),
+            char_styles: self.char_styles.clone(),
             styles_dirty: self.styles_dirty,
             numbering: self.numbering.clone(),
             hf_dirty: self.hf_dirty.clone(),
@@ -14189,6 +14233,11 @@ pub struct StyleCascade<'a> {
     /// ([`DocumentTree::style_defaults`]) for [`Self::direction`]; `None`
     /// from [`Self::new`], set by [`DocumentTree::style_cascade`].
     para_defaults: Option<&'a ParaProperties>,
+    /// Issue #801 — the document's character styles
+    /// ([`DocumentTree::char_styles`]) and its `<w:rPrDefault>` (a toggle
+    /// property it turns on no style turns off) for [`Self::text_style`];
+    /// `None` from [`Self::new`], set by [`DocumentTree::style_cascade`].
+    char_styles: Option<(&'a char_styles::CharacterStyles, &'a SpanStyle)>,
 }
 
 impl<'a> StyleCascade<'a> {
@@ -14205,7 +14254,20 @@ impl<'a> StyleCascade<'a> {
             default_char: None,
             table_layer: None,
             para_defaults: None,
+            char_styles: None,
         }
+    }
+
+    /// Issue #801 — this cascade with the document's character styles and
+    /// its run defaults ([`DocumentTree::char_styles`],
+    /// [`DocumentTree::style_run_defaults`]).
+    pub fn with_character_styles(
+        mut self,
+        styles: &'a char_styles::CharacterStyles,
+        run_defaults: &'a SpanStyle,
+    ) -> Self {
+        self.char_styles = Some((styles, run_defaults));
+        self
     }
 
     /// Issue #731 — this cascade with the document's paragraph defaults
@@ -14277,6 +14339,12 @@ impl<'a> StyleCascade<'a> {
         self.default_char
     }
 
+    /// Issue #801 — the document's character styles, where this cascade is
+    /// a document's ([`Self::with_character_styles`]).
+    pub fn character_styles(&self) -> Option<&'a char_styles::CharacterStyles> {
+        self.char_styles.map(|(styles, _)| styles)
+    }
+
     /// The style a paragraph whose `style_id` is `style_id` is formatted
     /// with: that style when the document defines it, else the default
     /// paragraph style — a paragraph naming no style, or one the document
@@ -14340,20 +14408,31 @@ impl<'a> StyleCascade<'a> {
 
     /// Issue #558 — the formatting of TEXT whose own run formatting is
     /// `own` (`None`: text no span covers) in a paragraph whose run
-    /// baseline is `base` ([`Self::run`]): `base → the default character
-    /// style → own`, the default character style only when `own` names
-    /// no character style (`SpanStyle::char_style`: a named style's chain
-    /// is folded into the span by the reader and replaces the default,
-    /// ECMA-376 §17.7.4.17). The ONE fold every consumer of a run's
-    /// effective formatting goes through — span materialization, the
-    /// paragraph mark, the caret / toolbar read-back.
+    /// baseline is `base` ([`Self::run`]): `base → the text's character
+    /// style → own`. The character style is the one `own` names
+    /// (`SpanStyle::char_style`, issue #801: its `<w:basedOn>` chain, read
+    /// from the document's table — a style the document does not define
+    /// gives nothing), else the default one (ECMA-376 §17.7.4.17), never
+    /// both. It TOGGLES the on / off properties the paragraph level gives
+    /// (§17.7.3, [`char_styles`]); `own` is direct formatting and wins as
+    /// written. The ONE fold every consumer of a run's effective formatting
+    /// goes through — span materialization, the paragraph mark, the caret /
+    /// toolbar read-back.
     pub fn text_style(&self, base: &SpanStyle, own: Option<&SpanStyle>) -> SpanStyle {
-        let mut out = base.clone();
-        if own.is_none_or(|s| s.char_style.is_none())
-            && let Some(default_char) = self.default_char
-        {
-            out = out.merged_with(default_char.clone());
-        }
+        let character = match own.and_then(|s| s.char_style.as_deref()) {
+            Some(id) => self
+                .char_styles
+                .and_then(|(styles, _)| char_styles::fold_character_style(styles, id)),
+            None => self.default_char.map(std::borrow::Cow::Borrowed),
+        };
+        let out = match character {
+            Some(character) => char_styles::over_paragraph_level(
+                base.clone(),
+                &character,
+                self.char_styles.map(|(_, defaults)| defaults),
+            ),
+            None => base.clone(),
+        };
         match own {
             Some(own) => out.merged_with(own.clone()),
             None => out,
@@ -17282,6 +17361,7 @@ mod tests {
                 },
                 run: SpanStyle::default(),
                 next: None,
+                link: None,
                 is_default: false,
                 gallery: StyleGallery::default(),
             },
@@ -17365,6 +17445,7 @@ mod tests {
                 },
                 run: SpanStyle::default(),
                 next: None,
+                link: None,
                 is_default: false,
                 gallery: StyleGallery::default(),
             },
@@ -17382,6 +17463,7 @@ mod tests {
                 },
                 run: SpanStyle::default(),
                 next: None,
+                link: None,
                 is_default: false,
                 gallery: StyleGallery::default(),
             },
@@ -18289,6 +18371,7 @@ mod tests {
                 },
                 run: SpanStyle::default(),
                 next: None,
+                link: None,
                 is_default: false,
                 gallery: StyleGallery::default(),
             },
@@ -20146,7 +20229,7 @@ mod tests {
             style_run_defaults: SpanStyle::default(),
             line_number_style: None,
             default_char_style: None,
-            link_styles: Vec::new(),
+            char_styles: std::collections::HashMap::new(),
             styles_dirty: false,
             numbering: Default::default(),
             hf_dirty: HfDirty::default(),

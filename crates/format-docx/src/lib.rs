@@ -82,9 +82,9 @@ pub fn build_clipboard_fragment_docx(
     let Some(package) = source_package else {
         return writer::build_minimal_docx(doc);
     };
-    /* Issue #765 — the fragment's lists come with everything the source part
-    says of them: patched there when the editor added one, else the part
-    itself. */
-    let fragment = writer::build_fragment_docx(doc, package.entry(opc::archive::NUMBERING_XML))?;
+    /* Issues #765 / #801 — the fragment's lists and styles come with
+    everything the source parts say of them: patched there when the editor
+    changed one, else the parts themselves. */
+    let fragment = writer::build_fragment_docx(doc, Some(package))?;
     opc::splice::add_style_parts(&fragment, package)
 }

@@ -632,14 +632,39 @@ paths:
   keeps no character style. The reader folds its chain once
   (`StyleResolver::default_character_style`, `None` when it formats
   nothing — Word's own is empty) into `DocumentTree::default_char_style`;
-  it NEVER enters a span (spans bake only the character style they name),
-  so the run writer never spells it. Every consumer folds it through ONE
+  it NEVER enters a span (no character style does, #801 below), so the run
+  writer never spells it. Every consumer folds it through ONE
   rule, `StyleCascade::text_style` (`DocumentTree::resolve_text_style`):
   span materialization, the paragraph mark / empty line, the caret and
   toolbar read-back, hyphenation, the IME preview, the paragraph cache
   key. Harness: `tools/roundtrip` step 67 (`default_char_style.docx`);
   `tools/corpus-native`'s `unstyled_runs` / `default_char_style_formats`
   columns; e2e `default-character-style.spec.ts`.
+- **A run NAMES its character style, it never holds it (issue #801).**
+  `SpanStyle::char_style` is the `<w:rStyle>` id; the span beside it is the
+  run's DIRECT formatting only. The definitions are the document's
+  (`DocumentTree::char_styles`: own `<w:rPr>`, `basedOn`, `<w:link>`,
+  gallery flags), folded at every read by `StyleCascade::text_style`, so an
+  edited definition restyles its runs, clearing gives the paragraph's look
+  back, and a regenerated run writes the id and no copy. Never fold a style
+  into a span again. Toggle properties (bold, italic, strike, caps, small
+  caps, hidden, the complex-script twins; ECMA-376 §17.7.3) TOGGLE the paragraph
+  level: `Strong` in a bold heading is upright; an explicit OFF in a style
+  leaves the paragraph's value, one the docDefaults turn on stays on, the
+  run's own formatting is absolute.
+  `Command::ApplyCharacterStyle` is a formatting patch whose only field is
+  the style (`SpanStyle::char_style_patch`), so it reaches text as
+  `ApplyFormatting` does (targets, stories, review mode, the typing style)
+  and keeps the direct formatting; no id, or the default style's, clears. A
+  Word built-in the document lacks is materialized when TEXT takes it
+  (`with_char_style_for`: by id, else by Word's name), not when a caret arms
+  it. `ApplyStyle` over part of ONE paragraph acts through the style's linked
+  character half (`with_character_half`); a style without one (`Normal`) is
+  the paragraph's, and the selected text leaves the half of the style it was
+  in (`take_out_of_linked_halves`; a character style of its own stays).
+  `ModifyStyle` on one half edits both. A format without styles reads `DocumentTree::run_look`. Harness:
+  `tools/roundtrip` steps 247 - 249; engine `char_styles_tests`, engine-wasm
+  `char_style_tests`; e2e `character-styles.spec.ts`.
 
 - **Table styles are read, resolved and never materialised (issue #356);
   the only ones written are Word's built-ins (#864, below).**
@@ -723,7 +748,7 @@ The `tools/roundtrip/` harness asserts:
   resets the text to it (issue #747, `Paragraph::reset_direct_formatting_for_style`:
   a direct property more than half the characters carry, the mark counted
   as one, goes from every run and the mark; highlight, language, the grab
-  bag and character-style runs stay), and a Word built-in style the table
+  bag and the run's character style stay), and a Word built-in style the table
   lacks (`Heading1`–`9`, `Title`, `Subtitle`, `Normal`) is materialized from
   Word's definition first (issue #785, `engine::builtin_styles`,
   `styles_dirty`). The writer re-emits the bag fragment while
@@ -1003,12 +1028,14 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   (`PartRels::copy`). A save without the source package has no rows at all, so
   whatever holds a link (paragraph, table, note, text box) is written from the
   model there (`names_a_lost_row`), never replayed.
-- **The link look is a character style (issue #846).** `DocumentTree::
-  link_styles` is the document's own `Hyperlink` / `FollowedHyperlink`, or
-  Word's definition, which a save adds to `styles.xml` with the first link
-  that needs it (every other byte kept). Put it on or take it off only
-  through `LinkStyle` / `Paragraph::unlinked_style`: a span holds the
-  style's properties folded with the run's own.
+- **The link look is a character style (issue #846).** The document's own
+  `Hyperlink` / `FollowedHyperlink` in `DocumentTree::char_styles` (by id,
+  else by Word's name: `DocumentTree::link_style`), or Word's definition,
+  which a save adds to `styles.xml` with the first link that needs it (every
+  other byte kept). Put it on or take it off only through
+  `link_style::LinkLook` / `Paragraph::unlinked_style`: a link's run names
+  the style and says nothing itself about what the style gives, so the look
+  shows; coming off, only what repeats the style goes with it.
 - **Content spans (issue #244).** A complex field with no result that
   the model does not represent (legacy form fields: `FORMCHECKBOX`,
   `FORMDROPDOWN`, an empty `FORMTEXT`, `<w:ffData>` in the begin
@@ -1485,11 +1512,14 @@ and the unmodeled children of the styles it kept). With a source part
 
 Only the LAST source element of an id is compared (the parsed table's).
 `build_styles_xml` remains the path for a package without `styles.xml`
-(`build_minimal_docx`, an engine-authored tree). Character / table /
-numbering styles are not mirrored into the engine's PARAGRAPH-style model:
-the part's own bytes are the source of truth, and format-docx's
-`StyleTable` already models their id / name / type / `basedOn` for the
-read-time cascade. Table styles are mirrored READ-ONLY (issue #356, below);
+(`build_minimal_docx`, an engine-authored tree); it defines every character
+style the package's runs name, edited or not (issue #627,
+`character_styles_to_write`). Character styles are mirrored and patched like
+the paragraph ones (issue #801). Numbering styles are not mirrored: the
+part's own bytes are the source of truth, and format-docx's `StyleTable`
+models their id / name / type / `basedOn` for the read-time cascade. A
+clipboard fragment sends the source's part, patched once a style was edited
+(`build_fragment_docx`). Table styles are mirrored READ-ONLY (issue #356, below);
 the patch never writes them.
 Harness: `tools/roundtrip` step 58 (`styles_patch.docx`);
 `tools/corpus-native`'s `style_check` (bold toggled on `Heading1` or the
@@ -1622,13 +1652,13 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   `ApplyFormatting` with no `font_slot`, ModifyStyle, HTML paste);
   `TextAttrsPatch.font_slot` = `Latin` / `ComplexScript` (the `cs_only`
   flag) narrows it.
-- `SpanStyle::char_style` keeps the run's `<w:rStyle>` id next to the
-  folded style properties; the writer emits it first. A source
+- `SpanStyle::char_style` is the run's `<w:rStyle>` id (nothing else of the
+  style is in the span, #801); the writer emits it first. A source
   `<w:rPrChange>`'s recorded `<w:rStyle>` rides `Revision::prev_attrs`
   the same way, so rejecting the change writes it back (#295 × #104).
 - The paragraph mark (`Paragraph::mark_style`, #293) goes through the
   same `apply_rpr`, so its twins (`<w:bCs>`, `<w:szCs>`, `w:cs`) are
-  modeled there too; `<w:rStyle>` stays verbatim on a mark.
+  modeled there too, and so is its `<w:rStyle>`.
 - On/off properties write an explicit OFF (`<w:b w:val="0"/>`).
 - A regenerated `<w:rPr>` adopts its source by MEANING
   (`schema::source_markup::adopt_source_rpr_children`): a child whose
@@ -1696,8 +1726,9 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
 ## Hidden text and character spacing (issues #857 / #855)
 
 - `<w:vanish>` is `SpanStyle::vanish` (`None` unset, `Some(false)` an
-  explicit off, written as `w:val="0"`), folded like bold (the toggle XOR of
-  §17.7.3 is missing for all of them: #913); `<w:spacing>` (twips), `<w:w>`
+  explicit off, written as `w:val="0"`), folded like bold (a character style
+  toggles the paragraph level, #801; a table style's layer does not toggle
+  yet, #913); `<w:spacing>` (twips), `<w:w>`
   (percent, read with or without `%`) and `<w:position>` (half-points) of a
   run are `SpanStyle::advanced` (`engine::CharAdvanced`, clamped to Word's
   ranges on read; an explicit `0` / `100` is kept, it overrides a style). A
@@ -1784,8 +1815,9 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   keeps `style_id` (`None` for Normal, as Word writes a `.docx`) and its
   direct PAPX as `direct_overrides`, and its `props` come from
   `StyleCascade::recompute` — never a second fold in the importer. A run's
-  span is its character-style chain (`sprmCIstd`, id in `char_style`) +
-  direct CHPX; the paragraph style is folded at layout like `.docx`. Toggle
+  span is its direct CHPX and the NAME of its character style (`sprmCIstd` ->
+  `char_style`), whose definition is an entry of `DocumentTree::char_styles`
+  (#801); both styles are folded at layout like `.docx`. Toggle
   operands 0x80 / 0x81 resolve against the chain under the level that
   carries them (`CharProps::resolve`); a physical `sprmPJc80` against the
   style's direction. Font slots keep the font table's NAME

@@ -28,13 +28,13 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use crate::fields::FieldInstruction;
-use crate::link_style::link_look_of;
+use crate::link_style::{LinkLook, link_look_of};
 use crate::outline::is_hidden_bookmark;
 use crate::toc::{entry_text_at, is_toc_bookmark};
 use crate::tracked::{subtract, union};
 use crate::{
-    Block, BlockPath, Bookmark, DocumentTree, Field, Hyperlink, InlineKind, LinkStyle, LogicalPos,
-    Paragraph, RangeTarget, ReviewStamp, RevisionKind, SourceAttr, SpanStyle, TextEdit,
+    Block, BlockPath, Bookmark, DocumentTree, Field, Hyperlink, InlineKind, LogicalPos, Paragraph,
+    RangeTarget, ReviewStamp, RevisionKind, SourceAttr, SpanStyle, TextEdit,
     for_each_paragraph_nested, html, mutate_paragraph_in_top, tracked_format,
     visit_rendered_paragraphs, xml_unescape,
 };
@@ -330,9 +330,9 @@ pub struct LinkEdit<'a> {
 enum LookChange<'a> {
     Keep,
     /// The link look goes on.
-    PutOn(&'a LinkStyle),
+    PutOn(&'a LinkLook),
     /// A link already followed points somewhere new: it looks unvisited.
-    Unvisit(&'a LinkStyle),
+    Unvisit(&'a LinkLook),
     /// The text is no link any more.
     TakeOff,
 }
@@ -456,12 +456,12 @@ impl DocumentTree {
                     && para.spans.iter().any(|s| {
                         s.start < link.end
                             && link.start < s.end
-                            && link_look_of(&s.style, &self.link_styles).is_some_and(|l| l.followed)
+                            && link_look_of(&s.style, &self.char_styles).is_some_and(|l| l.followed)
                     });
-                let (doc, style) = if visited {
-                    self.with_link_style()
+                let (doc, look) = if visited {
+                    self.with_link_look()
                 } else {
-                    (self.clone(), LinkStyle::default())
+                    (self.clone(), LinkLook::default())
                 };
                 let (doc, end) = doc.rewrite_link(
                     Rewrite {
@@ -471,7 +471,7 @@ impl DocumentTree {
                         link: Some(link.edited(para, address)),
                         text,
                         look: if visited {
-                            LookChange::Unvisit(&style)
+                            LookChange::Unvisit(&look)
                         } else {
                             LookChange::Keep
                         },
@@ -504,7 +504,7 @@ impl DocumentTree {
         edit: LinkEdit<'_>,
         review: Option<ReviewStamp<'_>>,
     ) -> Option<(Self, LogicalPos)> {
-        let (doc, style) = self.with_link_style();
+        let (doc, look) = self.with_link_look();
         let pos = LogicalPos::new(path.clone(), at);
         let mut doc = match review {
             Some(r) => doc.tracked_insert_text(pos, text, r.author.to_owned(), r.date.to_owned()),
@@ -520,7 +520,7 @@ impl DocumentTree {
             let before = self.paragraph_at_path(path)?;
             let layer = self.table_layer_at(path);
             let rules = self.hidden_text().in_table_cell(layer.as_ref());
-            let style = rules.typing_style(before, at, &self.link_styles);
+            let style = rules.typing_style(before, at, &self.char_styles);
             doc.edit_paragraph(path, |p| *p = p.set_style(at, end, style));
         }
         if let Some(typing) = edit.typing {
@@ -531,7 +531,7 @@ impl DocumentTree {
             path,
             (at, end),
             Some(Hyperlink::to(address)),
-            LookChange::PutOn(&style),
+            LookChange::PutOn(&look),
             None,
         );
         Some((doc, LogicalPos::new(path.clone(), end)))
@@ -545,7 +545,7 @@ impl DocumentTree {
         text: Option<&str>,
         review: Option<ReviewStamp<'_>>,
     ) -> Option<(Self, LogicalPos)> {
-        let (mut doc, style) = self.with_link_style();
+        let (mut doc, look) = self.with_link_look();
         let mut caret = None;
         for &(path, lo, hi) in ranges {
             let (next, end) = doc.rewrite_link(
@@ -555,7 +555,7 @@ impl DocumentTree {
                     hi,
                     link: Some(Hyperlink::to(address)),
                     text,
-                    look: LookChange::PutOn(&style),
+                    look: LookChange::PutOn(&look),
                 },
                 review,
             )?;
@@ -739,13 +739,13 @@ impl DocumentTree {
         match look {
             LookChange::Keep => style,
             LookChange::PutOn(link) => link.put_on(style),
-            LookChange::Unvisit(link) => match link_look_of(&style, &self.link_styles) {
+            LookChange::Unvisit(link) => match link_look_of(&style, &self.char_styles) {
                 Some(old) if old.followed => {
-                    link.put_on(para.unlinked_style(range, style, &self.link_styles))
+                    link.put_on(para.unlinked_style(range, style, &self.char_styles))
                 }
                 _ => style,
             },
-            LookChange::TakeOff => para.unlinked_style(range, style, &self.link_styles),
+            LookChange::TakeOff => para.unlinked_style(range, style, &self.char_styles),
         }
     }
 

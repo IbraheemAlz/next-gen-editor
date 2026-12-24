@@ -26,8 +26,9 @@ fn save_styles(archive: &DocxArchive, doc: &engine::DocumentTree) -> (Vec<u8>, S
     (bytes, styles)
 }
 
-/// A run-property change on `Heading 1` rewrites exactly its `<w:sz>`:
-/// the theme fonts, the theme colour, `<w:kern>`, `<w:uiPriority>`,
+/// A run-property change on `Heading 1` rewrites exactly its `<w:sz>` and
+/// (issue #801) the one of its linked character style, the same style in
+/// Word: the theme fonts, the theme colour, `<w:kern>`, `<w:uiPriority>`,
 /// `<w:rsid>`, every other style and `<w:latentStyles>` stay.
 #[test]
 fn modify_style_rewrites_only_the_edited_child() {
@@ -41,15 +42,23 @@ fn modify_style_rewrites_only_the_edited_child() {
         .modify_style("Heading1", None, Some(bigger), None, None);
     let (bytes, out) = save_styles(&archive, &doc);
     assert_eq!(
-        out,
-        STYLES_PATCH_XML.replacen(r#"<w:sz w:val="32"/>"#, r#"<w:sz w:val="40"/>"#, 1)
+        STYLES_PATCH_XML.matches(r#"<w:sz w:val="32"/>"#).count(),
+        2,
+        "Heading 1 and Heading 1 Char"
     );
-    let back = read_docx(&bytes).expect("re-read");
     assert_eq!(
-        back.document
-            .resolve_style_run_cascade(Some("Heading1"))
-            .font_size,
+        out,
+        STYLES_PATCH_XML.replace(r#"<w:sz w:val="32"/>"#, r#"<w:sz w:val="40"/>"#)
+    );
+    let back = read_docx(&bytes).expect("re-read").document;
+    assert_eq!(
+        back.resolve_style_run_cascade(Some("Heading1")).font_size,
         Some(20.0)
+    );
+    assert_eq!(
+        back.char_styles["Heading1Char"].run.font_size,
+        Some(20.0),
+        "both halves"
     );
 }
 

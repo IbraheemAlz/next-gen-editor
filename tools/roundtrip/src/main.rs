@@ -30,6 +30,7 @@
 //! Exit 0 on PASS, non-zero on FAIL.
 
 mod char_effects;
+mod char_styles;
 mod charts;
 mod comments;
 mod complex_script;
@@ -529,6 +530,9 @@ fn run_default() -> Result<()> {
     /* Step 242 — issue #872: exact margins keep their sign beside another
     page-setup change. */
     page_setup::run_exact_margins_roundtrip()?;
+    /* Steps 247 - 249 — issue #801: a run names its character style,
+    `styles.xml` changes only where one is first used or edited. */
+    char_styles::run_character_styles_roundtrip()?;
 
     println!("\nPASS");
     Ok(())

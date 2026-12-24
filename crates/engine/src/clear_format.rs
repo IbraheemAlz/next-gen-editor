@@ -27,8 +27,8 @@
 //!
 //! - the highlight ("the Clear Formatting command will not remove
 //!   highlighting", Microsoft). `<w:highlight>` and run shading share one
-//!   slot in the model, so run shading stays with it; a shading only the
-//!   character style gave goes with the style;
+//!   slot in the model, so run shading stays with it; a shading the character
+//!   style gives goes with the style (issue #801: the run only names it);
 //! - what is no look: the language and proofing, the script direction
 //!   (`<w:rtl/>`, `<w:cs/>`), structural marks, a recorded revision.
 //!
@@ -155,20 +155,12 @@ fn with_look(
     bag_of(fragments)
 }
 
-/// The run formatting `style` once cleared (module docs). `own_shading`:
-/// the highlight / shading is the run's own, not its character style's.
-fn cleared_run(style: &SpanStyle, own_shading: bool) -> SpanStyle {
-    let grab_bag = with_look(&style.grab_bag, KEPT_RUN_CHILDREN, Vec::new());
-    /* The typed `<w:lang>` is a copy of the element in the bag; one with no
-    element behind it on a run naming a character style is that style's. */
-    let own_lang = style.char_style.is_none()
-        || GrabBag::fragments_of(&grab_bag)
-            .iter()
-            .any(|f| element_name(f) == b"w:lang");
+/// The run formatting `style` once cleared (module docs).
+fn cleared_run(style: &SpanStyle) -> SpanStyle {
     SpanStyle {
-        bg_color: style.bg_color.filter(|_| own_shading),
-        lang: style.lang.clone().filter(|_| own_lang),
-        grab_bag,
+        bg_color: style.bg_color,
+        lang: style.lang.clone(),
+        grab_bag: with_look(&style.grab_bag, KEPT_RUN_CHILDREN, Vec::new()),
         ..SpanStyle::default()
     }
 }
@@ -178,7 +170,7 @@ fn cleared_run(style: &SpanStyle, own_shading: bool) -> SpanStyle {
 /// it.
 pub(crate) fn repainted_run(target: &SpanStyle, look: &SpanStyle) -> SpanStyle {
     SpanStyle {
-        lang: cleared_run(target, false).lang,
+        lang: target.lang.clone(),
         grab_bag: with_look(
             &target.grab_bag,
             KEPT_RUN_CHILDREN,
@@ -186,13 +178,6 @@ pub(crate) fn repainted_run(target: &SpanStyle, look: &SpanStyle) -> SpanStyle {
         ),
         ..look.clone()
     }
-}
-
-/// `true` when `rpr` (a source `<w:rPr>`) spells a highlight or a shading.
-fn spells_shading(rpr: &[u8]) -> bool {
-    [b"<w:highlight".as_slice(), b"<w:shd".as_slice()]
-        .iter()
-        .any(|tag| rpr.windows(tag.len()).any(|w| w == *tag))
 }
 
 impl Paragraph {
@@ -218,28 +203,13 @@ impl Paragraph {
     /// left alone (module docs).
     fn with_cleared_text(&self, lo: u32, hi: u32) -> Paragraph {
         let objects = self.object_extents();
-        /* The source runs, while their offsets still hold: the only place
-        that tells a run's own shading from its character style's. */
-        let source = self
-            .source_markup
-            .as_deref()
-            .filter(|m| m.offsets_valid(self.text.len()))
-            .map_or(&[][..], |m| m.runs.as_slice());
-        let edges: Vec<u32> = objects
-            .iter()
-            .flat_map(|&(a, b)| [a, b])
-            .chain(source.iter().flat_map(|r| [r.start, r.end]))
-            .collect();
+        let edges: Vec<u32> = objects.iter().flat_map(|&(a, b)| [a, b]).collect();
         self.restyle_pieces(lo, hi, &edges, |at, style| {
             if objects.iter().any(|&(a, b)| a <= at && at < b) {
-                return style;
+                style
+            } else {
+                cleared_run(&style)
             }
-            let own_shading = style.char_style.is_none()
-                || source
-                    .iter()
-                    .find(|r| r.start <= at && at < r.end && r.style == style)
-                    .is_none_or(|r| r.rpr.as_deref().is_some_and(spells_shading));
-            cleared_run(&style, own_shading)
         })
     }
 
@@ -252,8 +222,7 @@ impl Paragraph {
     /// children the mark has now (format-docx `with_mark_revisions`).
     fn clear_mark(&mut self, unmodeled: bool) {
         if let Some(mark) = self.mark_style.as_deref() {
-            let cleared = cleared_run(mark, mark.char_style.is_none());
-            self.mark_style = Some(Box::new(cleared));
+            self.mark_style = Some(Box::new(cleared_run(mark)));
         }
         if unmodeled {
             self.clear_unmodeled_mark();
@@ -505,6 +474,6 @@ impl DocumentTree {
     /// highlight and the language kept, like [`Self::try_clear_formatting`]
     /// leaves selected text.
     pub fn cleared_typing_style(style: &SpanStyle) -> SpanStyle {
-        cleared_run(style, style.char_style.is_none())
+        cleared_run(style)
     }
 }

@@ -5,6 +5,7 @@
 use std::borrow::Cow;
 
 use super::*;
+use crate::char_styles::CharacterStyle;
 use crate::{
     InlineObject, LogicalPos, NoteAnchor, NoteKind, ParagraphStyle, PathStep, StyleRun, TableCell,
     TableRegion, TableRow, TableStylePart, TextBoxStory,
@@ -488,7 +489,7 @@ fn text_typed_beside_hidden_text_shows_in_the_formatting_of_the_visible_text() {
     let mut d = doc(vec![p]);
     let typed = |d: &DocumentTree, at: u32| {
         let p = d.paragraph_at_path(&BlockPath::top(0)).unwrap();
-        d.hidden_text().typing_style(p, at, &[])
+        d.hidden_text().typing_style(p, at, &d.char_styles)
     };
     // Both ends of the hidden run are the place after the bold `B`.
     assert_eq!((typed(&d, 2), typed(&d, 8)), (bold.clone(), bold.clone()));
@@ -526,15 +527,35 @@ fn text_typed_under_a_style_that_hides_says_that_it_shows() {
         .insert("Notes".into(), style("Notes", None, off(true)));
     let mut p = runs(&[(SECRET, false)]);
     p.style_id = Some("Notes".into());
-    assert_eq!(d.hidden_text().typing_style(&p, 6, &[]), off(false));
-    // A character style is folded into its run: the run keeps naming it.
+    assert_eq!(
+        d.hidden_text().typing_style(&p, 6, &d.char_styles),
+        off(false)
+    );
+    // In a character style that hides, too: the text stays in it.
+    let hush = CharacterStyle {
+        id: "Hush".into(),
+        run: off(true),
+        ..Default::default()
+    };
+    d.char_styles.insert("Hush".into(), hush);
+    let named = |vanish| SpanStyle {
+        char_style: Some("Hush".into()),
+        bold: Some(true),
+        vanish,
+        ..Default::default()
+    };
     let mut p = runs(&[(SECRET, true)]);
-    p.spans[0].style.char_style = Some("Hush".into());
-    let mut mark = p.spans[0].style.clone();
-    mark.bold = Some(true);
-    p.mark_style = Some(Box::new(mark.clone()));
-    mark.vanish = Some(false);
-    assert_eq!(d.hidden_text().typing_style(&p, 6, &[]), mark);
+    p.spans[0].style = named(None);
+    p.mark_style = Some(Box::new(named(None)));
+    assert_eq!(d.hidden_text().ranges(&p), [(0, 6)]);
+    assert_eq!(
+        d.hidden_text().typing_style(&p, 6, &d.char_styles),
+        named(Some(false))
+    );
+    // Hidden twice is shown (ECMA-376 §17.7.3): the style's `vanish`
+    // toggles the paragraph style's.
+    p.style_id = Some("Notes".into());
+    assert_eq!(d.hidden_text().ranges(&p), []);
 }
 
 #[test]

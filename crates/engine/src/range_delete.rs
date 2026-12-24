@@ -840,7 +840,7 @@ impl DocumentTree {
                     style_defaults: self.style_defaults.clone(),
                     style_run_defaults: self.style_run_defaults.clone(),
                     default_char_style: self.default_char_style.clone(),
-                    link_styles: self.link_styles.clone(),
+                    char_styles: self.char_styles.clone(),
                     ..DocumentTree::default()
                 };
                 let (Some(first), Some(last)) = (
