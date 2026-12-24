@@ -49,6 +49,8 @@ mod art;
 #[cfg(test)]
 mod art_tests;
 mod borders;
+#[cfg(test)]
+mod bounds_tests;
 mod budget;
 mod cp1252;
 #[cfg(test)]

@@ -2,7 +2,7 @@
 //! the whole document. Each version of Word wrote a longer structure with the
 //! older one at its front, so what an old file does not have reads as absent.
 
-use engine::{DocumentSettings, NotePosition, NoteProps, PageNumFormat};
+use engine::{DocumentSettings, MAX_POINT_FIELD_TWIPS, NotePosition, NoteProps, PageNumFormat};
 
 use crate::le::{u16_at, u32_at};
 use crate::sepx::{note_format, note_restart, note_start};
@@ -48,7 +48,7 @@ pub(crate) fn settings(dop: &[u8]) -> DocumentSettings {
         mirror_margins: flag(more, 21),
         /* The flag says the opposite of the setting. */
         do_not_expand_shift_return: copts60.is_some() && !flag(copts60, 13),
-        default_tab_stop: some(OFF_DXA_TAB),
+        default_tab_stop: some(OFF_DXA_TAB).map(|v| v.min(MAX_POINT_FIELD_TWIPS as u32)),
         hyphenation_zone: some(OFF_DXA_HOT_Z),
         consecutive_hyphen_limit: some(OFF_CONSEC_HYP_LIM),
         gutter_at_top: flag(zoom, 15),
