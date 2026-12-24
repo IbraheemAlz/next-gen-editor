@@ -119,7 +119,7 @@ impl Engine {
             return refuse(ErrorKind::NotInParagraph, "the caret is not in text");
         };
         self.invalidate_layout_snapshot();
-        self.undo.push(doc);
+        self.push_edit(doc);
         let caret = to_bridge_pos(caret);
         let caret = self.with_selection_doc(|d| clamp_pos(d, caret));
         self.caret_affinity = CaretAffinity::default();

@@ -39,6 +39,7 @@ pub fn rpr_child_is_modeled(name: &[u8]) -> bool {
             | b"w:u"
             | b"w:shd"
             | b"w:vertAlign"
+            | b"w:rtl"
     )
 }
 
@@ -165,7 +166,7 @@ pub fn mark_rpr_style(fragment: &[u8]) -> SpanStyle {
 
 /// Issue #293 — the top-level children of a captured `<w:rPr>` fragment
 /// that [`mark_rpr_style`] does NOT model (everything outside
-/// [`apply_rpr`]'s arms and `<w:rStyle>`: `<w:lang>`, `<w:rtl>`, foreign
+/// [`apply_rpr`]'s arms and `<w:rStyle>`: `<w:lang>`, `<w:cs>`, foreign
 /// extensions), verbatim, in source order — what a regenerated mark
 /// `<w:rPr>` must keep. (Its `<w:rPrChange>` history is lifted out at read
 /// since issue #372 and re-injected by the writer.)
@@ -339,6 +340,8 @@ pub fn apply_rpr(name: &[u8], e: &BytesStart, style: &mut SpanStyle) {
         `<w:specVanish/>` (a style separator's mark, always beside
         `<w:vanish/>`) hide nothing here and ride the grab bag. */
         b"w:vanish" => style.vanish = Some(toggle_on(e)),
+        /* Issue #852 — right-to-left text (`<w:cs/>` rides the grab bag). */
+        b"w:rtl" => style.rtl = Some(toggle_on(e)),
         /* Issue #855 — character spacing, scale, position. */
         b"w:spacing" => {
             if let Some(v) = char_measure(e, 20.0) {

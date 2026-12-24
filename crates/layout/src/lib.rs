@@ -37,6 +37,9 @@ pub mod paginate;
 pub mod para_border;
 pub mod paragraph;
 pub mod pattern;
+mod probe;
+#[cfg(test)]
+mod probe_tests;
 pub mod shape;
 pub mod shape_geometry;
 #[cfg(test)]

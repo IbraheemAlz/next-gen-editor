@@ -132,35 +132,17 @@ fn theme_bound_runs_shape_against_the_theme_faces() {
 fn word_default_theme_names_reach_layout_and_substitute() {
     let doc = read(&theme_word_default_docx());
     let sctx = StyleContext::of(&doc);
-    let ids = |i: u32| -> Vec<(Option<String>, Option<String>)> {
+    /* One family per run: the complex-script one where it is marked. */
+    let ids = |i: u32| -> Vec<String> {
         let p = doc.nth_paragraph(i).expect("paragraph");
         build_style_spans(p, sctx, 11.0, [0, 0, 0, 255], 1.0)
             .into_iter()
-            .map(|s| {
-                /* The complex-script piece's family (issue #359's twin set). */
-                let cs = s.face_for(true).font_family.map(str::to_string);
-                (s.font_family, cs)
-            })
+            .map(|s| s.font_family.expect("a named family"))
             .collect()
     };
-    let pair = |l: &str, c: &str| (Some(l.to_string()), Some(c.to_string()));
-    assert_eq!(ids(0), [pair("calibri-light", "times-new-roman")]);
-    assert_eq!(
-        ids(1),
-        [
-            pair("calibri", "arial"),
-            pair("amiri", "amiri"),
-            pair("calibri", "arial")
-        ]
-    );
-    assert_eq!(
-        ids(2),
-        [
-            pair("calibri", "arial"),
-            pair("calibri", "times-new-roman"),
-            pair("calibri", "arial")
-        ]
-    );
+    assert_eq!(ids(0), ["calibri-light", "times-new-roman"]);
+    assert_eq!(ids(1), ["calibri", "amiri", "calibri"]);
+    assert_eq!(ids(2), ["arial", "times-new-roman", "arial"]);
     /* Theme colours: heading accent1 shaded BF, accent2, text1 tinted A6. */
     let colours = |i: u32| -> Vec<[u8; 4]> {
         let p = doc.nth_paragraph(i).expect("paragraph");
@@ -169,7 +151,7 @@ fn word_default_theme_names_reach_layout_and_substitute() {
             .map(|s| s.color)
             .collect()
     };
-    assert_eq!(colours(0), [[0x2F, 0x54, 0x96, 255]]);
+    assert_eq!(colours(0), [[0x2F, 0x54, 0x96, 255]; 2]);
     assert_eq!(
         colours(3),
         [

@@ -50,16 +50,18 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
         vert_align,
         vanish,
         advanced,
+        rtl,
         raw_font_family,
         font_theme,
         // The only layout read of the grab bag is `forces_complex_script()`
-        // (the `<w:rtl/>` / `<w:cs/>` routing flag), hashed below.
+        // (`<w:cs/>`), hashed below.
         grab_bag: _,
         font_bindings,
         color_theme,
-        // Only decides hyphenation, which the key mixes in through the
-        // resolved hyphenatable ranges (and the hyphenator identity).
-        lang: _,
+        // `w:val` only decides hyphenation, which the key mixes in through
+        // the resolved hyphenatable ranges (and the hyphenator identity);
+        // `w:bidi` the order of the numbers in right-to-left text too.
+        lang,
     } = style;
     font_size.map(f32::to_bits).hash(h);
     font_size_cs.map(f32::to_bits).hash(h);
@@ -78,6 +80,8 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
     vert_align.as_ref().map(std::mem::discriminant).hash(h);
     vanish.hash(h);
     advanced.hash(h);
+    rtl.hash(h);
+    lang.as_deref().and_then(|l| l.bidi.as_deref()).hash(h);
     raw_font_family.hash(h);
     font_theme.hash(h);
     font_bindings.hash(h);

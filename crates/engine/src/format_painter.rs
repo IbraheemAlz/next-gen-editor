@@ -148,6 +148,7 @@ fn spelled(defaults: &SpanStyle, style: SpanStyle) -> SpanStyle {
     }
     s.char_style = None;
     s.lang = None;
+    s.rtl = None;
     s.grab_bag = None;
     s
 }
@@ -219,6 +220,7 @@ fn direct_formatting(source: &CopiedText, base: &SpanStyle) -> SpanStyle {
         },
         grab_bag: own.grab_bag.clone(),
         lang: None,
+        rtl: None,
     }
 }
 

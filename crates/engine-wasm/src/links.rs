@@ -217,7 +217,7 @@ impl Engine {
             None => edited,
             Some(part) => write_story(base, &part, &edited),
         };
-        self.undo.push(doc);
+        self.push_edit(doc);
         if let Some(at) = caret {
             let at = self.with_selection_doc(|d| clamp_pos(d, to_bridge_pos(at)));
             self.caret_affinity = CaretAffinity::default();

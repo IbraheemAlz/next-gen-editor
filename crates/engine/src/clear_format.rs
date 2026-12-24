@@ -83,7 +83,6 @@ impl RangeTarget {
 const KEPT_RUN_CHILDREN: &[&[u8]] = &[
     b"w:lang",
     b"w:noProof",
-    b"w:rtl",
     b"w:cs",
     b"w:webHidden",
     b"w:specVanish",
@@ -160,6 +159,7 @@ fn cleared_run(style: &SpanStyle) -> SpanStyle {
     SpanStyle {
         bg_color: style.bg_color,
         lang: style.lang.clone(),
+        rtl: style.rtl,
         grab_bag: with_look(&style.grab_bag, KEPT_RUN_CHILDREN, Vec::new()),
         ..SpanStyle::default()
     }
@@ -171,6 +171,7 @@ fn cleared_run(style: &SpanStyle) -> SpanStyle {
 pub(crate) fn repainted_run(target: &SpanStyle, look: &SpanStyle) -> SpanStyle {
     SpanStyle {
         lang: target.lang.clone(),
+        rtl: target.rtl,
         grab_bag: with_look(
             &target.grab_bag,
             KEPT_RUN_CHILDREN,

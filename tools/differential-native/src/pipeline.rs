@@ -25,9 +25,9 @@ use engine::{
     Paragraph, SpanStyle, Table, TextDirection,
 };
 use layout::{
-    ComplexScriptAttrs, FontLinePitch, LayoutBlock, Margins, PageBox,
-    PaginatePageGeometry as LayoutPageGeometry, Paginator, ParagraphBox, ParagraphConfig, Point,
-    Size, StyleSpan, TableBox, TableCellBox, TableRowBox, layout_paragraph,
+    FontLinePitch, LayoutBlock, Margins, PageBox, PaginatePageGeometry as LayoutPageGeometry,
+    Paginator, ParagraphBox, ParagraphConfig, Point, Size, StyleSpan, TableBox, TableCellBox,
+    TableRowBox, layout_paragraph,
 };
 use text_pipeline::{Alignment as TpAlignment, FontStack, Script, ShapingDirection};
 
@@ -268,14 +268,16 @@ fn span_from_style(
     text: &str,
     theme: Option<&engine::DocumentTheme>,
 ) -> StyleSpan {
+    /* Issues #359 / #852 — a run shows ONE of its two sets, picked by its
+    mark, exactly as engine-wasm's `StyleContext::run_face` does. */
     let run_text = text.get(start as usize..end as usize).unwrap_or("");
-    let latin_family = style
-        .resolve_font(theme, engine::FontClass::latin_for(run_text), None)
-        .map(|r| r.family.id().to_string());
-    let cs_family = style
-        .resolve_font(theme, engine::FontClass::ComplexScript, Some("Arab"))
-        .map(|r| r.family.id().to_string());
-    let span = StyleSpan {
+    let font_family = match style.forces_complex_script() {
+        true => style.resolve_font(theme, engine::FontClass::ComplexScript, Some("Arab")),
+        false => style.resolve_font(theme, engine::FontClass::latin_for(run_text), None),
+    }
+    .map(|r| r.family.id().to_string());
+    let style = style.clone().shown_set();
+    StyleSpan {
         start,
         end,
         px_size: style.font_size.unwrap_or(DEFAULT_FONT_SIZE_PT),
@@ -285,24 +287,15 @@ fn span_from_style(
         underline: style.underline.unwrap_or(engine::UnderlineStyle::None),
         strike: style.strike.unwrap_or(false),
         bg_color: style.bg_color,
-        font_family: latin_family,
+        font_family,
         caps_transform: style.caps.unwrap_or(false),
         baseline_shift_px: 0.0,
         cs: None,
-        fx: Default::default(),
-    };
-    /* Issues #359 / #104 / #249 — complex-script text lays out with the
-    run's complex-script twins, exactly as engine-wasm's
-    `build_style_spans` resolves them. */
-    let cs = ComplexScriptAttrs {
-        px_size: style.font_size_cs.unwrap_or(DEFAULT_FONT_SIZE_PT),
-        baseline_shift_px: 0.0,
-        bold: style.bold_cs.unwrap_or(false),
-        italic: style.italic_cs.unwrap_or(false),
-        font_family: cs_family,
-        whole_span: style.forces_complex_script(),
-    };
-    span.with_cs(cs)
+        fx: layout::SpanFx {
+            order: Some(style.run_order()),
+            ..Default::default()
+        },
+    }
 }
 
 /// Fold `style_run_defaults → pStyle-chain <w:rPr> → direct span formatting`

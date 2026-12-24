@@ -216,8 +216,15 @@ fn every_hashed_paragraph_field_changes_the_key() {
         ("style.color_theme", |p| {
             span_style_mut(p).color_theme = Some(Box::default())
         }),
+        ("style.rtl", |p| span_style_mut(p).rtl = Some(true)),
+        ("style.lang.bidi", |p| {
+            span_style_mut(p).lang = Some(Box::new(engine::Lang {
+                bidi: Some("he-IL".into()),
+                ..Default::default()
+            }))
+        }),
         ("style.forces_complex_script", |p| {
-            engine::GrabBag::push_into(&mut span_style_mut(p).grab_bag, b"<w:rtl/>".to_vec())
+            engine::GrabBag::push_into(&mut span_style_mut(p).grab_bag, b"<w:cs/>".to_vec())
         }),
         ("inline_objects.len", |p| {
             p.inline_objects.push(p.inline_objects[0].clone())

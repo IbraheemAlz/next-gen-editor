@@ -258,6 +258,7 @@ mod range_target_tests;
 mod revision_tests;
 mod revisions;
 /// Issue #715 — a section re-addressed across one Undo / Redo.
+mod run_direction;
 mod section_history;
 pub use section_history::section_after_history_step;
 /// Issue #787 — a text box re-addressed across one Undo / Redo.
@@ -2904,15 +2905,13 @@ impl DocumentEnvelope {
 /// bold / italic / underline / strikethrough flags, a background (highlight)
 /// colour, and a font family. All are carried through layout and render.
 ///
-/// Issues #359 / #104 / #249 — OOXML formats every character with ONE of
-/// two property sets chosen by its script class: the Latin slots
-/// (`font_size` = `<w:sz>`, …) or their complex-script twins
-/// (`font_size_cs` = `<w:szCs>`, …) for Arabic / Hebrew / Thai / …
-/// characters ([`text_pipeline`'s `is_complex_script`]) and for every
-/// character of a run flagged `<w:rtl/>` / `<w:cs/>`
-/// ([`Self::forces_complex_script`]). The twins cascade independently,
-/// exactly like Word: a run with `<w:sz w:val="22"/><w:szCs
-/// w:val="28"/>` lays its Latin text out at 11 pt and its Arabic at 14 pt.
+/// Issues #359 / #104 / #249 / #852 — a run is formatted with ONE of two
+/// property sets: the Latin slots (`font_size` = `<w:sz>`, …), or their
+/// complex-script twins (`font_size_cs` = `<w:szCs>`, …) when it is marked
+/// `<w:rtl/>` or `<w:cs/>` ([`Self::forces_complex_script`]). The twins
+/// cascade independently, exactly like Word: under `<w:sz w:val="22"/>
+/// <w:szCs w:val="28"/>` an unmarked run is 11 pt and a marked one 14 pt,
+/// whatever script their letters are in.
 /// Engine-authored formatting writes both slots
 /// ([`Self::with_cs_twins`]) unless the caller names one.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
@@ -2982,6 +2981,15 @@ pub struct SpanStyle {
     /// snapshots while unset.
     #[serde(skip_serializing_if = "CharAdvanced::is_unset")]
     pub advanced: CharAdvanced,
+    /// Issue #852 — `<w:rtl/>`: the run's text reads from right to left. It
+    /// picks the property set the text is formatted with
+    /// ([`Self::forces_complex_script`]) and the order it stands in on a
+    /// mixed line (`text_pipeline::RunOrder`). Folds like [`Self::bold`],
+    /// but for a CHARACTER style: Word ignores the element there
+    /// ([`StyleCascade::text_style`]). What typed and pasted text says is
+    /// decided by [`run_direction`]. Absent from snapshots while unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rtl: Option<bool>,
     /// Audit gap A.M2 — verbatim font family name from `<w:rFonts w:ascii>`
     /// when the engine cannot resolve it to a loaded face. Round-tripped
     /// back into the writer so a save preserves the author's
@@ -3040,6 +3048,17 @@ pub struct Lang {
 }
 
 impl Lang {
+    /// Issue #852 — complex-script text of this language is in Hebrew
+    /// letters (Hebrew under its two codes, Yiddish).
+    pub fn is_hebrew(&self) -> bool {
+        self.bidi.as_deref().is_some_and(|tag| {
+            let language = tag.split(['-', '_']).next().unwrap_or("");
+            ["he", "iw", "yi"]
+                .iter()
+                .any(|code| language.eq_ignore_ascii_case(code))
+        })
+    }
+
     /// `patch`'s set attributes over `base`'s (`None` when neither names
     /// anything).
     pub fn merged_with(base: Option<Box<Lang>>, patch: Option<Box<Lang>>) -> Option<Box<Lang>> {
@@ -3183,14 +3202,62 @@ impl SpanStyle {
         self.bg_color.filter(|&[_, _, _, alpha]| alpha != 0)
     }
 
-    /// Issue #359 — `true` when the run carries `<w:rtl/>` or `<w:cs/>`
-    /// (both ride the grab bag): OOXML then formats EVERY character of the
-    /// run — Latin digits and punctuation included — with the
-    /// complex-script twins (ECMA-376 Part 1 §17.3.2.7 / §17.3.2.30).
+    /// Issues #359 / #852 — whether the run's text is formatted with the
+    /// complex-script twins: `<w:rtl/>` or `<w:cs/>` (which rides the grab
+    /// bag) says so for EVERY character of the run, Latin digits and
+    /// punctuation included (ECMA-376 Part 1 §17.3.2.7 / §17.3.2.30). And
+    /// nothing else does: Word formats Arabic, Hebrew or Thai text in a run
+    /// without either with the LATIN set (measured on its pages,
+    /// 2026-12-24).
     pub fn forces_complex_script(&self) -> bool {
-        GrabBag::fragments_of(&self.grab_bag)
-            .iter()
-            .any(|f| toggle_fragment_on(f, b"w:rtl") || toggle_fragment_on(f, b"w:cs"))
+        self.rtl == Some(true)
+            || GrabBag::fragments_of(&self.grab_bag)
+                .iter()
+                .any(|f| toggle_fragment_on(f, b"w:cs"))
+    }
+
+    /// Issue #852 — this style with the set its text shows in the Latin
+    /// slots, where a reader looks: [`Self::complex_script_view`] of a run
+    /// marked so ([`Self::forces_complex_script`]), itself otherwise.
+    pub fn shown_set(self) -> SpanStyle {
+        match self.forces_complex_script() {
+            true => self.complex_script_view(),
+            false => self,
+        }
+    }
+
+    /// Issue #852 — how the run's text is ordered on a mixed line.
+    pub fn run_order(&self) -> text_pipeline::RunOrder {
+        use text_pipeline::RunOrder;
+        match self.rtl {
+            Some(true) if self.lang.as_deref().is_some_and(Lang::is_hebrew) => {
+                RunOrder::RightToLeftHebrew
+            }
+            Some(true) => RunOrder::RightToLeft,
+            _ => RunOrder::LeftToRight,
+        }
+    }
+
+    /// Issue #852 — `<w:rtl/>` out of the grab bag and onto [`Self::rtl`]:
+    /// where a snapshot from before the field holds it.
+    pub fn lift_rtl(&mut self) {
+        let Some(bag) = self.grab_bag.as_deref_mut() else {
+            return;
+        };
+        let is_rtl = |f: &[u8]| {
+            f.strip_prefix(b"<w:rtl")
+                .and_then(|rest| rest.first())
+                .is_some_and(|c| matches!(c, b'/' | b'>') || c.is_ascii_whitespace())
+        };
+        bag.fragments.retain(|f| {
+            if is_rtl(f) {
+                self.rtl = Some(toggle_fragment_on(f, b"w:rtl"));
+            }
+            !is_rtl(f)
+        });
+        if bag.is_empty() {
+            self.grab_bag = None;
+        }
     }
 
     /// Overlay `patch`'s set fields onto `self`.
@@ -3251,6 +3318,7 @@ impl SpanStyle {
             vert_align: patch.vert_align.or(self.vert_align),
             vanish: patch.vanish.or(self.vanish),
             advanced: self.advanced.merged_with(patch.advanced),
+            rtl: patch.rtl.or(self.rtl),
             raw_font_family,
             font_theme,
             /* Issue #84 — same "set field wins" rule as every slot above:
@@ -5599,7 +5667,7 @@ impl Paragraph {
     /// does ([`DocumentTree::insert_text`], which this is the paragraph half
     /// of): the text continues the formatting before it, and every overlay
     /// moves by its own rule. The caller marks the paragraph dirty.
-    pub(crate) fn insert_inheriting(
+    pub fn insert_inheriting(
         &mut self,
         off: u32,
         text: &str,
@@ -16360,14 +16428,17 @@ mod tests {
     }
 
     #[test]
-    fn rtl_or_cs_in_the_bag_forces_complex_script() {
+    fn the_rtl_or_the_cs_of_a_run_forces_complex_script() {
         let mut s = SpanStyle::default();
         assert!(!s.forces_complex_script());
         GrabBag::push_into(&mut s.grab_bag, b"<w:lang w:val=\"en-US\"/>".to_vec());
         assert!(!s.forces_complex_script());
-        GrabBag::push_into(&mut s.grab_bag, b"<w:rtl w:val=\"0\"/>".to_vec());
+        s.rtl = Some(false);
         assert!(!s.forces_complex_script());
         GrabBag::push_into(&mut s.grab_bag, b"<w:cs/>".to_vec());
+        assert!(s.forces_complex_script());
+        s.grab_bag = None;
+        s.rtl = Some(true);
         assert!(s.forces_complex_script());
     }
 

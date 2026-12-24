@@ -1645,9 +1645,10 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   `font_theme_cs` (`w:cstheme`). Read apart, cascaded independently (an
   unset twin takes the cascade's twin, never the Latin value — Word's
   rule), written from their own slot. Never fold one into the other.
-- Layout picks the set per piece by script class
-  (`text_pipeline::is_complex_script`; a grab-bag `<w:rtl/>` / `<w:cs/>`
-  forces the twins for the whole run — `SpanStyle::forces_complex_script`).
+- Layout picks the set per RUN, by its mark alone (issue #852, measured in
+  Word): `<w:rtl/>` (`SpanStyle::rtl`) or a grab-bag `<w:cs/>` shows all its
+  text in the twins, any other run in the Latin set, whatever script its
+  letters are in (`SpanStyle::forces_complex_script`; `text-model.md`).
 - Engine-authored formatting sets both (`SpanStyle::with_cs_twins`:
   `ApplyFormatting` with no `font_slot`, ModifyStyle, HTML paste);
   `TextAttrsPatch.font_slot` = `Latin` / `ComplexScript` (the `cs_only`

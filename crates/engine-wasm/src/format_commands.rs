@@ -78,7 +78,7 @@ impl Engine {
             };
             return self.story_mutate_changed(move |_| changed, caret, true);
         }
-        if !self.undo.push_if_changed(changed) {
+        if !self.push_edit_if_changed(changed) {
             return self.selection_changed();
         }
         self.layout_cache.get_mut().clear();

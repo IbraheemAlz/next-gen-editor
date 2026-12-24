@@ -69,6 +69,7 @@ mod table_markup;
 mod table_merge;
 mod table_toggles;
 mod table_tools;
+mod text_model;
 mod theme;
 mod tracked_coverage;
 mod tracked_format;
@@ -541,6 +542,9 @@ fn run_default() -> Result<()> {
     /* Steps 247 - 249 — issue #801: a run names its character style,
     `styles.xml` changes only where one is first used or edited. */
     char_styles::run_character_styles_roundtrip()?;
+    /* Steps 255 - 259 — text as Word writes and reads it. 255, issue #852: the
+    direction of a run. */
+    text_model::run_typed_direction_roundtrip()?;
 
     println!("\nPASS");
     Ok(())

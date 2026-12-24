@@ -733,7 +733,7 @@ impl Engine {
             }
             *at = moved(&StoryRef::body(), host, *at);
         }
-        self.undo.push(replaced.doc);
+        self.push_edit(replaced.doc);
         if let Some(caret) = caret {
             self.put_caret(caret);
         }

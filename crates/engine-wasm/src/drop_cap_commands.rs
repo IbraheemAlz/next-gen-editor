@@ -213,7 +213,7 @@ impl Engine {
                 lowered: s.lowered.clamp(-MAX_LOWERED, MAX_LOWERED),
             }
         });
-        if !self.undo.push_if_changed(changed) {
+        if !self.push_edit_if_changed(changed) {
             return self.selection_changed();
         }
         if let Some(sel) = self.selection.take() {

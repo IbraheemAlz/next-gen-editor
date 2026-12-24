@@ -137,6 +137,7 @@ fn a_symbol_run_draws_the_bullet_its_code_stands_for() {
         &[span(text.len(), Some("symbol"))],
         ShapingDirection::Ltr,
         &[],
+        None,
     );
     assert!(
         (measured - para.lines[0].width).abs() < 0.01,

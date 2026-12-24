@@ -171,7 +171,7 @@ fn read(blocks: &[LayoutBlock], out: &mut Vec<String>) {
 
 /// Compose `text` where the selection is and commit it: nothing on the page
 /// changes with the commit.
-fn commits_unchanged(e: &mut Engine, text: &str, what: &str) {
+pub(super) fn commits_unchanged(e: &mut Engine, text: &str, what: &str) {
     apply(e, Command::BeginComposition { at: None });
     compose(e, text);
     let composing = ink(e, true);

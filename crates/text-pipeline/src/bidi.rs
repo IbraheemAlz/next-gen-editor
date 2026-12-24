@@ -16,7 +16,30 @@ use crate::shape::ShapingDirection;
 use icu_properties::CodePointMapData;
 use icu_properties::props::BidiClass;
 use std::ops::Range;
-use unicode_bidi::{BidiClass as UbaClass, BidiInfo, Level, ParagraphInfo};
+use unicode_bidi::{
+    BidiClass as UbaClass, BidiDataSource, BidiInfo, HardcodedBidiData, Level, ParagraphInfo,
+};
+
+/// Issues #852 / #959 — how a run of a WordprocessingML document says its
+/// text reads (`<w:rtl/>`). Word orders every stretch of runs that say the
+/// same on its own ([`ParagraphBidi::of_runs`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum RunOrder {
+    /// No `<w:rtl/>`: from left to right, whatever the paragraph does.
+    #[default]
+    LeftToRight,
+    /// `<w:rtl/>`: from right to left; its numbers are Arabic ones.
+    RightToLeft,
+    /// `<w:rtl/>` in Hebrew (`<w:lang w:bidi="he-IL"/>`): its numbers are
+    /// European ones, so `12-34` and `50%` stay as they are typed.
+    RightToLeftHebrew,
+}
+
+impl RunOrder {
+    pub fn is_rtl(self) -> bool {
+        self != RunOrder::LeftToRight
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct VisualRun {
@@ -45,7 +68,12 @@ pub struct ParagraphBidi {
     base: ShapingDirection,
     classes: Vec<UbaClass>,
     levels: Vec<Level>,
+    /// What a line is laid out in, one behind the other in the direction of
+    /// the paragraph: the UAX #9 paragraphs of the text, or the pieces its
+    /// runs order it in ([`Self::of_runs`]).
     paragraphs: Vec<ParagraphInfo>,
+    /// [`Self::paragraphs`] are the pieces of [`Self::of_runs`].
+    by_runs: bool,
 }
 
 impl ParagraphBidi {
@@ -67,6 +95,79 @@ impl ParagraphBidi {
             classes: info.original_classes,
             levels: info.levels,
             paragraphs: info.paragraphs,
+            by_runs: false,
+        }
+    }
+
+    /// [`Self::new`] for text whose runs say how they read: `runs`, sorted
+    /// and disjoint; text none of them covers is a [`RunOrder::LeftToRight`]
+    /// one.
+    ///
+    /// Issues #852 / #959 — the rule is measured on Word's own pages
+    /// (2026-12-24, 40 lines in paragraphs of both directions): every maximal
+    /// stretch of runs that say the same is ordered on its own by UAX #9,
+    /// with what it says as the embedding direction and as the text around
+    /// it, and the stretches follow each other in the direction of the
+    /// paragraph. An unmarked stretch in a right-to-left paragraph is an
+    /// island read from left to right: its full stop stands at its right end.
+    /// In a marked one a number is an Arabic number unless a Latin letter
+    /// stands in front of it (rule W2 as after an Arabic letter: `50%` shows
+    /// as `%50`), and a slash separates numbers instead of joining them
+    /// (`5/6/2026` shows as `2026/6/5`). Tabs and the white space a line ends
+    /// with belong to the paragraph, as rule L1 says.
+    pub fn of_runs(text: &str, base: ShapingDirection, runs: &[(Range<usize>, RunOrder)]) -> Self {
+        let mut this = Self::new(text, base);
+        let rtl = matches!(base, ShapingDirection::Rtl);
+        if !rtl && runs.iter().all(|(_, order)| !order.is_rtl()) {
+            return this;
+        }
+        this.by_runs = true;
+        this.paragraphs.clear();
+        for parts in stretches(text.len(), runs) {
+            order_stretch(text, &parts, &mut this.levels);
+            let (first, last) = (&parts[0], &parts[parts.len() - 1]);
+            this.push_pieces(first.0.start..last.0.end, first.1.is_rtl());
+        }
+        this
+    }
+
+    /// The pieces a stretch is laid out in: itself, cut at every tab and
+    /// paragraph separator, which stand on the level of the paragraph with
+    /// the white space in front of them (L1).
+    fn push_pieces(&mut self, stretch: Range<usize>, rtl: bool) {
+        let base = self.base_level();
+        let own = match rtl {
+            true => Level::rtl(),
+            false => Level::ltr(),
+        };
+        let separates = |class| matches!(class, UbaClass::S | UbaClass::B);
+        let mut push = |range: Range<usize>, level| {
+            if !range.is_empty() {
+                self.paragraphs.push(ParagraphInfo { range, level });
+            }
+        };
+        let mut from = stretch.start;
+        let mut at = stretch.start;
+        while at < stretch.end {
+            if !separates(self.classes[at]) {
+                at += 1;
+                continue;
+            }
+            let start = space_start(&self.classes, from..at);
+            while at < stretch.end && separates(self.classes[at]) {
+                at += 1;
+            }
+            push(from..start, own);
+            push(start..at, base);
+            from = at;
+        }
+        push(from..stretch.end, own);
+    }
+
+    fn base_level(&self) -> Level {
+        match self.base {
+            ShapingDirection::Ltr => Level::ltr(),
+            ShapingDirection::Rtl => Level::rtl(),
         }
     }
 
@@ -83,12 +184,24 @@ impl ParagraphBidi {
         let first = self
             .paragraphs
             .partition_point(|p| p.range.end <= range.start);
-        for para in self.paragraphs[first..]
+        /* L1 for a line of pieces: the white space it ends with is a piece of
+        the paragraph's own level. */
+        let ink = match self.by_runs {
+            true => space_start(&self.classes, range.clone()),
+            false => range.end,
+        };
+        let tail = (ink < range.end).then(|| ParagraphInfo {
+            range: ink..range.end,
+            level: self.base_level(),
+        });
+        for (para, end) in self.paragraphs[first..]
             .iter()
-            .take_while(|p| p.range.start < range.end)
+            .take_while(|p| p.range.start < ink)
+            .map(|p| (p, ink))
+            .chain(tail.iter().map(|p| (p, range.end)))
         {
             let lo = para.range.start.max(range.start);
-            let hi = para.range.end.min(range.end);
+            let hi = para.range.end.min(end);
             if lo >= hi {
                 continue;
             }
@@ -127,11 +240,232 @@ impl ParagraphBidi {
         if matches!(self.base, ShapingDirection::Rtl) {
             pieces.reverse();
         }
+        let mut visual_runs: Vec<VisualRun> = Vec::new();
+        for run in pieces.concat() {
+            match visual_runs.last_mut() {
+                /* A piece ends where the marks change, not the text's order. */
+                Some(last) if self.by_runs && last.level == run.level && last.goes_on_in(&run) => {
+                    last.range.start = last.range.start.min(run.range.start);
+                    last.range.end = last.range.end.max(run.range.end);
+                }
+                _ => visual_runs.push(run),
+            }
+        }
         BidiAnalysis {
             paragraph_direction: self.base,
-            visual_runs: pieces.concat(),
+            visual_runs,
         }
     }
+}
+
+impl VisualRun {
+    /// Whether `next`, the run on the right of this one, is the text behind it
+    /// (in front of it, read from right to left): the two are one run.
+    fn goes_on_in(&self, next: &VisualRun) -> bool {
+        match self.direction {
+            ShapingDirection::Ltr => self.range.end == next.range.start,
+            ShapingDirection::Rtl => next.range.end == self.range.start,
+        }
+    }
+}
+
+/// Where the white space (and the invisible marks L1 counts to it) that
+/// `range` ends with starts.
+fn space_start(classes: &[UbaClass], range: Range<usize>) -> usize {
+    use UbaClass::*;
+    let space = |class| {
+        matches!(
+            class,
+            WS | BN | FSI | LRI | RLI | PDI | LRE | RLE | LRO | RLO | PDF
+        )
+    };
+    let mut start = range.end;
+    while start > range.start && space(classes[start - 1]) {
+        start -= 1;
+    }
+    start
+}
+
+/// The maximal stretches of text that say the same direction, each with the
+/// parts that say it: all of `0..len`, the text between `runs` as text that
+/// says nothing.
+fn stretches(len: usize, runs: &[(Range<usize>, RunOrder)]) -> Vec<Vec<(Range<usize>, RunOrder)>> {
+    let mut out: Vec<Vec<(Range<usize>, RunOrder)>> = Vec::new();
+    let mut push = |range: Range<usize>, order: RunOrder| {
+        if range.is_empty() {
+            return;
+        }
+        match out.last_mut() {
+            Some(parts) if parts[0].1.is_rtl() == order.is_rtl() => match parts.last_mut() {
+                Some((last, same)) if *same == order => last.end = range.end,
+                _ => parts.push((range, order)),
+            },
+            _ => out.push(vec![(range, order)]),
+        }
+    };
+    let mut at = 0;
+    for (range, order) in runs {
+        let from = range.start.clamp(at, len);
+        push(at..from, RunOrder::LeftToRight);
+        at = range.end.clamp(from, len);
+        push(from..at, *order);
+    }
+    push(at..len, RunOrder::LeftToRight);
+    out
+}
+
+/// The levels of one stretch of [`ParagraphBidi::of_runs`]: `parts` of
+/// `text`, one behind the other, `levels` the paragraph's.
+fn order_stretch(text: &str, parts: &[(Range<usize>, RunOrder)], levels: &mut [Level]) {
+    /* What a part starts with decides what its numbers are (W2): behind an
+    Arabic letter they are Arabic ones, behind a Hebrew one European ones.
+    Both have an invisible mark that counts as the letter. */
+    const ARABIC_LETTER_MARK: &str = "\u{061C}";
+    const RIGHT_TO_LEFT_MARK: &str = "\u{200F}";
+    if parts.iter().all(|(_, order)| !order.is_rtl()) {
+        for (range, _) in parts {
+            let own = BidiInfo::new(&text[range.clone()], Some(Level::ltr()));
+            levels[range.clone()].copy_from_slice(&own.levels);
+        }
+        return;
+    }
+    let mark = |order: &RunOrder| match order {
+        RunOrder::RightToLeftHebrew => RIGHT_TO_LEFT_MARK,
+        _ => ARABIC_LETTER_MARK,
+    };
+    let led: String = parts
+        .iter()
+        .flat_map(|(range, order)| [mark(order), &text[range.clone()]])
+        .collect();
+    let own = BidiInfo::new_with_data_source(&MarkedRun, &led, Some(Level::rtl()));
+    let mut at = 0;
+    for (range, order) in parts {
+        at += mark(order).len();
+        levels[range.clone()].copy_from_slice(&own.levels[at..at + range.len()]);
+        at += range.len();
+    }
+}
+
+/// The bidi classes in a run marked `<w:rtl/>`: Unicode's, but for the slash.
+struct MarkedRun;
+
+impl BidiDataSource for MarkedRun {
+    fn bidi_class(&self, c: char) -> UbaClass {
+        match c {
+            '/' => UbaClass::ES,
+            _ => HardcodedBidiData.bidi_class(c),
+        }
+    }
+}
+
+/// What a character is to [`typed_marks`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypedKind {
+    /// It has a direction of its own.
+    Letter,
+    /// A digit, or what belongs to a number: the point in `3.5`, the dash in
+    /// `12-34`, the percent sign behind `50`.
+    Number,
+    /// Neither: it stands with the text around it.
+    Neutral,
+}
+
+/// Issue #852 — what one character of text says to the run it is stored in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TypedMark {
+    /// The run is marked `<w:rtl/>`.
+    pub rtl: bool,
+    pub kind: TypedKind,
+    /// The letter that decides it is Hebrew (class R): behind it a number
+    /// keeps its order, so the run has to name the language
+    /// ([`RunOrder::RightToLeftHebrew`]).
+    pub hebrew: bool,
+}
+
+/// Issue #852 — the marks `text` needs, typed in one paragraph of the
+/// direction `base`, for Word to show it in the order UAX #9 gives it: one per
+/// BYTE (a character's bytes say the same).
+///
+/// A document has no direction per character, only the runs' marks, and Word
+/// orders every stretch of equal marks on its own
+/// ([`ParagraphBidi::of_runs`]). So a letter says what it is; what is no letter
+/// says the direction UAX #9 resolves for it: the space between two Arabic
+/// words is marked, the brackets around a Latin word in Arabic text too, the
+/// full stop at the end goes with the paragraph. A number belongs to the
+/// letters in front of it, or to the Latin letter it touches (`3M`); with none
+/// in front it says nothing, or Word would turn `012-3456` around.
+///
+/// Word's own rule, by the keyboard, comes to the same runs for spaces,
+/// brackets and numbers (18 typed lines, 2026-12-24). It differs for a comma
+/// or full stop right behind an Arabic word: that is marked in Word also when
+/// the sentence goes on in Latin, and then jumps to the word's other side.
+/// Two things are Word's and not UAX #9's: a percent or currency sign stays
+/// with its marked number, and the numbers of a marked date change places
+/// around the slash.
+pub fn typed_marks(text: &str, base: ShapingDirection) -> Vec<TypedMark> {
+    use UbaClass::*;
+    let bidi = ParagraphBidi::new(text, base);
+    let is_digit = |class: UbaClass| matches!(class, EN | AN);
+    let mut marks: Vec<TypedMark> = Vec::with_capacity(text.len());
+    /* What one level holds is shown as one piece, so it is marked as one. */
+    let mut letter: Option<UbaClass> = None;
+    let mut from = 0;
+    while from < text.len() {
+        let level = bidi.levels[from];
+        let len = bidi.levels[from..].iter().take_while(|&&l| l == level);
+        let piece = &bidi.classes[from..from + len.count()];
+        let holds = |class: UbaClass| piece.contains(&class);
+        let rtl = level.is_rtl()
+            || !holds(L)
+                && (holds(EN) && matches!(letter, Some(R | AL)) || holds(AN) && !holds(EN));
+        for &class in piece {
+            match class {
+                B => letter = None,
+                L | R | AL => letter = Some(class),
+                _ => {}
+            }
+            marks.push(TypedMark {
+                rtl,
+                kind: match class {
+                    L | R | AL => TypedKind::Letter,
+                    /* W1: it is part of the character it stands on. */
+                    NSM => marks.last().map_or(TypedKind::Neutral, |on| on.kind),
+                    _ if is_digit(class) => TypedKind::Number,
+                    _ => TypedKind::Neutral,
+                },
+                hebrew: letter == Some(R),
+            });
+        }
+        from += piece.len();
+    }
+    /* What belongs to a number (W4, W5): one separator between two digits,
+    and the signs in front of and behind it. */
+    let digit = |marks: &[TypedMark], at: usize| {
+        let class = bidi.classes.get(at).copied();
+        class.is_some_and(is_digit).then(|| marks[at])
+    };
+    let mut at = 0;
+    while at < text.len() {
+        let class = bidi.classes[at];
+        let mut end = at + 1;
+        while end < text.len()
+            && (!text.is_char_boundary(end) || class == ET && bidi.classes[end] == ET)
+        {
+            end += 1;
+        }
+        let before = at.checked_sub(1).and_then(|at| digit(&marks, at));
+        let after = digit(&marks, end);
+        let number = match class {
+            ES | CS if before.is_some_and(|b| b.rtl == marks[at].rtl) => after.and(before),
+            ET => before.or(after),
+            _ => None,
+        };
+        if let Some(number) = number {
+            marks[at..end].fill(number);
+        }
+        at = end;
+    }
+    marks
 }
 
 /// Run the Unicode Bidi Algorithm on `text` as ONE line of one paragraph
@@ -160,6 +494,14 @@ pub fn first_strong_direction(text: &str) -> Option<ShapingDirection> {
     }
     None
 }
+
+#[cfg(test)]
+#[path = "bidi_run_order_tests.rs"]
+mod run_order_tests;
+
+#[cfg(test)]
+#[path = "typed_marks_tests.rs"]
+mod typed_marks_tests;
 
 #[cfg(test)]
 mod tests {

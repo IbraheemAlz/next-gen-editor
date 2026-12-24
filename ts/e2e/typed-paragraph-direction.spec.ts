@@ -77,7 +77,8 @@ test('Arabic typed into a new paragraph makes it RTL, and the save carries <w:bi
     expect(saved, 'SAVE_DOCX answered DOCUMENT_SAVED').not.toBeNull();
     const xml = readZipEntry(new Uint8Array(saved!), 'word/document.xml');
     const paragraphXml = xml.split('</w:p>');
-    const typed = paragraphXml.find((p) => p.includes('>مرحبا بالعالم</w:t>'));
+    /* The start page's own Arabic is a run of the first paragraph (#852). */
+    const typed = paragraphXml.findLast((p) => p.includes('>مرحبا بالعالم</w:t>'));
     expect(typed, xml).toContain('<w:bidi/>');
     const seed = paragraphXml.find((p) => p.includes('>Hello world '));
     expect(seed, xml).not.toContain('<w:bidi');

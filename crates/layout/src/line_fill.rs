@@ -34,16 +34,15 @@ use crate::hyphen::{
     append_break_hyphen, auto_hyphen_point, break_hyphen_advance, ends_at_soft_hyphen,
 };
 use crate::paragraph::{
-    InlineObjectInfoKind, ParagraphConfig, build_line, char_break_fit_width, ink_end, measure_text,
-    paragraph_bidi, segment_fits,
+    InlineObjectInfoKind, ParagraphConfig, build_line, char_break_fit_width, ink_end, segment_fits,
 };
+use crate::probe::Probe;
 use crate::tabs::{
     LineFrame, PlacedTab, Reach, TabAt, TabRules, apply_placed_tabs, pen_at, tabs_of,
 };
-use std::cell::Cell;
 use std::ops::Range;
 use std::sync::Arc;
-use text_pipeline::{Alignment, ParagraphBidi, break_opportunities};
+use text_pipeline::{Alignment, break_opportunities};
 
 /// One composed line before it is positioned: the shaped box, and how it
 /// was filled — what justification and alignment go by.
@@ -133,8 +132,8 @@ impl Filling {
 /// resolved once per composition.
 pub(crate) struct LineFiller<'c, 'a> {
     pub cfg: &'c ParagraphConfig<'a>,
-    /// The paragraph's UAX #9 levels (#706).
-    pub bidi: ParagraphBidi,
+    /// The paragraph's order (#706) and the widths of its text.
+    probe: Probe<'c, 'a>,
     /// UAX #14 opportunities over the whole text, ascending.
     breaks: Vec<usize>,
     /// Every tab of the text, ascending, and the stops they choose from.
@@ -142,21 +141,17 @@ pub(crate) struct LineFiller<'c, 'a> {
     rules: TabRules<'a>,
     /// The display formulas, ascending, each with the spaces behind it.
     displays: Vec<Range<usize>>,
-    /// The last segment measured, `(from, to, advance)`. The one that
-    /// overflows a line opens the next one, which asks for it again.
-    measured: Cell<(usize, usize, f32)>,
 }
 
 impl<'c, 'a> LineFiller<'c, 'a> {
     pub(crate) fn new(cfg: &'c ParagraphConfig<'a>) -> Self {
         LineFiller {
             cfg,
-            bidi: paragraph_bidi(cfg),
+            probe: Probe::new(cfg),
             breaks: break_opportunities(cfg.text),
             tabs: tabs_of(cfg.text, cfg.inline_objects),
             rules: TabRules::of(cfg),
             displays: displays_of(cfg),
-            measured: Cell::new((0, 0, 0.0)),
         }
     }
 
@@ -221,8 +216,8 @@ impl<'c, 'a> LineFiller<'c, 'a> {
                 let tab = tabs.next_if(|t| t.at < b);
                 let to = tab.map_or(b, |t| t.at);
                 if f.placed < to {
-                    let advance = self.measure(f.placed, to);
-                    if !segment_fits(self.cfg, width, f.advance, f.placed, to, advance) {
+                    let advance = self.probe.advance(start, f.placed..to);
+                    if !segment_fits(&self.probe, start, width, f.advance, f.placed, to, advance) {
                         return self.wrap(f, to, width, whole, previous);
                     }
                     f.advance += advance;
@@ -275,8 +270,15 @@ impl<'c, 'a> LineFiller<'c, 'a> {
         next line. */
         if let Some(previous) = previous
             && let Some(hy) = cfg.hyphenation
-            && let Some(at) =
-                auto_hyphen_point(cfg, hy, previous, f.start, f.placed, to, f.advance, width)
+            && let Some(at) = auto_hyphen_point(
+                &self.probe,
+                hy,
+                previous,
+                f.start,
+                f.placed..to,
+                f.advance,
+                width,
+            )
             && at > f.start
         {
             return Some(f.end(at, LineHyphen::Auto));
@@ -303,7 +305,7 @@ impl<'c, 'a> LineFiller<'c, 'a> {
         /* Not even the first piece fits on a fresh line. Force a break
         inside it so the word wraps instead of overflowing the page (CSS
         `overflow-wrap: anywhere`). */
-        let end = char_break_fit_width(cfg, &self.bidi, f.start, to, width);
+        let end = char_break_fit_width(&self.probe, f.start, f.start, to, width);
         Some(f.end(end, LineHyphen::None))
     }
 
@@ -328,8 +330,8 @@ impl<'c, 'a> LineFiller<'c, 'a> {
         any better: cut it where this one ends. Without room for a single
         cluster the tab has the line to itself. */
         let room = width - tab.text_from();
-        let cut = char_break_fit_width(self.cfg, &self.bidi, tab.end, to, room);
-        let end = if self.measure(tab.end, cut) <= room {
+        let cut = char_break_fit_width(&self.probe, f.start, tab.end, to, room);
+        let end = if self.probe.advance(f.start, tab.end..cut) <= room {
             cut
         } else {
             tab.end
@@ -346,26 +348,8 @@ impl<'c, 'a> LineFiller<'c, 'a> {
             return f.advance;
         }
         let from = last.map_or(f.start, |t| t.at);
-        let piece = build_line(self.cfg, &self.bidi, from, tab.end);
+        let piece = build_line(self.cfg, &self.probe.bidi, from, tab.end);
         pen_at(&piece, last, tab.at, self.cfg.text, self.cfg.base_direction)
-    }
-
-    /// The advance of `text[from..to)` ([`measure_text`]).
-    fn measure(&self, from: usize, to: usize) -> f32 {
-        let (f, t, advance) = self.measured.get();
-        if (f, t) == (from, to) {
-            return advance;
-        }
-        let advance = measure_text(
-            self.cfg.fonts,
-            &self.cfg.text[from..to],
-            from as u32,
-            self.cfg.spans,
-            self.cfg.base_direction,
-            self.cfg.inline_objects,
-        );
-        self.measured.set((from, to, advance));
-        advance
     }
 
     /// Shape the line `[start..fit.end)` the filler settled on: its hyphen
@@ -373,7 +357,7 @@ impl<'c, 'a> LineFiller<'c, 'a> {
     /// which the composer knows — a fragment (#460) may end where a line of
     /// the whole paragraph wrapped.
     pub(crate) fn line(&self, start: usize, fit: LineFit, wrapped: bool) -> ComposedLine {
-        let mut line = build_line(self.cfg, &self.bidi, start, fit.end);
+        let mut line = build_line(self.cfg, &self.probe.bidi, start, fit.end);
         if self.stands_alone(start) {
             fill_with_formula(&mut line, fit.width);
         }
@@ -413,7 +397,7 @@ impl<'c, 'a> LineFiller<'c, 'a> {
     /// it.
     pub(crate) fn blank_line(&self, at: usize, frame: LineFrame) -> ComposedLine {
         ComposedLine {
-            line: build_line(self.cfg, &self.bidi, at, at),
+            line: build_line(self.cfg, &self.probe.bidi, at, at),
             broke: false,
             width: frame.width,
             to_margin: false,

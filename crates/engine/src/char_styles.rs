@@ -230,6 +230,9 @@ pub(crate) fn over_paragraph_level(
     let plain = SpanStyle {
         /* A style's `<w:rPr>` names no character style. */
         char_style: None,
+        /* Issue #852 — Word ignores `<w:rtl/>` in a character style
+        (measured 2026-12-24); a paragraph style's counts. */
+        rtl: below.rtl,
         ..below.clone().merged_with(character.clone())
     };
     with_toggles(plain, |toggle| {

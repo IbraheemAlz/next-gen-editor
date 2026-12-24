@@ -102,6 +102,8 @@ impl LinkLook {
             lang: _,
             vanish: _,
             advanced,
+            /* No character style says it (issue #852). */
+            rtl: _,
         } = &self.run;
         out.advanced = out.advanced.beyond(*advanced);
         drop_given!(

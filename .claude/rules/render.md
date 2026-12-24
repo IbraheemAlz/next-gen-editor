@@ -14,13 +14,15 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
 - `PositionedGlyph` stores advances/offsets only, no absolute `x`; position is
   the run pen plus the cumulative `x_advance`. The pen advances for glyph id 0
   (`.notdef`) too, even though it is not drawn.
-- Issues #359 / #104 / #249 — a `StyleSpan` carries an optional
-  complex-script set (`StyleSpan::cs`: size, shift, weight, slant,
-  family; `None` when equal to the Latin set). `build_line` and the
-  width probe segment by script AND complex-script class
-  (`segment_by_script_class`) and shape each piece with
-  `StyleSpan::face_for(complex)` — keep the two in step, and never read
-  `span.px_size` / `span.bold` / `span.font_family` directly for a piece.
+- Issues #359 / #104 / #249 / #852 — a run shows ONE of its two sets
+  (size, weight, slant, family), picked by its mark in engine-wasm
+  (`StyleContext::run_face`, `text-model.md`); the `StyleSpan` holds that
+  one. Only DrawingML text, which has no mark (a chart's labels), still
+  carries a second set (`StyleSpan::cs`). `build_line` and the width probe
+  segment by script AND complex-script class (`segment_by_script_class`)
+  and shape each piece with `StyleSpan::face_for(complex)` — keep the two
+  in step, and never read `span.px_size` / `span.bold` /
+  `span.font_family` directly for a piece.
 - **A line's text has ONE shaping plan (issue #701).** `build_line`
   (per BiDi run) and the width probe `measure_text` both shape through
   `shape_stretch`: `plan_pieces` cuts the stretch at every script-class
@@ -104,7 +106,8 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   committed while a segment is placed re-tests the rest of that segment
   on the fresh line — never defer it into the next segment's measurement
   (that cut the next word mid-word in every narrow cell). (3) Every line
-  is reordered from ONE `ParagraphBidi` per composition (#706) — never
+  is reordered from ONE `ParagraphBidi` per composition (#706), made of the
+  text and the marks of its runs (`ParagraphBidi::of_runs`, #852) — never
   call `analyze_bidi` on a line's text. (4) Every line is broken,
   justified and aligned in ITS width (#760): `LineWidths::avail(i)` =
   content width − `first_line_offset_px(i)` of the line's ABSOLUTE index

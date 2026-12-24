@@ -274,12 +274,8 @@ fn a_decimal_stop_takes_the_numbers_of_its_cells_as_in_word() {
                     /* The tab typed there: the next test. */
                     4 => continue,
                     5 => (300.0 - front).max(0.0),
-                    /* The end of the text is its leading edge here, and `5 kg`
-                    has its number there. */
-                    6 if text == "5 kg" => 1000.0,
-                    /* A minus sign reads before the number there: to the
-                    right of its fraction. */
-                    6 if text == "-3.25" => 1000.0 - behind - arial_width("-"),
+                    /* The end of the text is its leading edge here: a run
+                    that is not marked right-to-left keeps its order (#959). */
                     6 => 1000.0 - behind,
                     _ => cell_width - whole,
                 };
