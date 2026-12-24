@@ -274,6 +274,15 @@ describe('a page that goes while the engine is behind', () => {
     });
 });
 
+/** The page behind a reload that carries the document: what its engine is told. */
+async function carriedOver() {
+    const page = await openPage();
+    void page.client.init({} as OffscreenCanvas).catch(() => undefined);
+    const first = FakeWorker.last;
+    await vi.waitFor(() => expect(FakeWorker.last).not.toBe(first));
+    return { page, recover: await FakeWorker.last.asked('RECOVER') };
+}
+
 describe('a reload that carries the document', () => {
     it('out of an engine that hangs goes on behind the command it hangs in', async () => {
         const page = await busyPage();
@@ -285,11 +294,7 @@ describe('a reload that carries the document', () => {
         expect(page.client.changesUnderWay, 'nobody is asked: all of it goes along').toBe(false);
         page.goes();
 
-        const next = await openPage();
-        void next.client.init({} as OffscreenCanvas).catch(() => undefined);
-        const first = FakeWorker.last;
-        await vi.waitFor(() => expect(FakeWorker.last).not.toBe(first));
-        const recover = await FakeWorker.last.asked('RECOVER');
+        const { page: next, recover } = await carriedOver();
         expect(texts(recover)).toBe('Mn');
         await next.recovered(recover);
         await vi.waitFor(() =>
@@ -298,6 +303,23 @@ describe('a reload that carries the document', () => {
                 lostCommands: 1,
             }),
         );
+    });
+
+    it('out of a crash brings what was typed behind it, too (#1273)', async () => {
+        const page = await busyPage();
+        /* It died between two commands: none of them is to blame. */
+        const dead = FakeWorker.last;
+        dead.onmessage?.({ data: { trap: true } } as MessageEvent);
+        await vi.waitFor(() => expect(FakeWorker.last).not.toBe(dead));
+        await FakeWorker.last.asked('RECOVER');
+        page.client.typedAhead = () => [insert('u'), insert('t')];
+        await page.client.prepareCarryOver();
+        page.goes();
+
+        const { page: next, recover } = await carriedOver();
+        expect(texts(recover)).toBe('Minut');
+        await next.recovered(recover);
+        await vi.waitFor(() => expect(next.client.lastRecovery).toMatchObject({ lostCommands: 0 }));
     });
 });
 

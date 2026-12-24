@@ -72,8 +72,9 @@ paths:
 ## What a page takes along when it goes (issue #1370)
 
 - **A page that is loaded anew or closed leaves the next one its tail** (`page-note.ts`): the rows it knows, what the
-  engine had not come to, and the keys that had no engine to go to (`PostOrder.ahead`, #1273). The next page goes on with it as after a crash (`LogTail.leave`, `takeUp`, then `handOver`): the
-  log says what has run by then, so nothing is run twice.
+  engine had not come to, and the keys that had no engine to go to (`PostOrder.ahead`, #1273). The next page goes on with
+  it as after a crash (`LogTail.leave`, `takeUp`, then `handOver`): the log says what has run by then, so nothing is run
+  twice.
 - The note stands in `localStorage`, the only storage that has it when the page is gone. It is written at `beforeunload`,
   at `pagehide` and when the page goes out of sight (a phone ends such a page without a word), and taken back when the
   page stays. Never put what has not run into the log itself: a command the engine hangs in would stop every replay.
