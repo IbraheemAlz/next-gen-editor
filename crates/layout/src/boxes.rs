@@ -964,6 +964,10 @@ pub struct ParaFlow {
     /// on body-story paragraphs (header / footer / note / cell stories
     /// ignore the property, as Word does).
     pub page_break_before: bool,
+    /// Issue #1071 — the paragraph is ONE line in every width from this one
+    /// on, and nothing but where that line stands depends on the width
+    /// ([`ParagraphBox::move_to_width`]).
+    pub fits_from: Option<f32>,
 }
 
 impl ParagraphBox {

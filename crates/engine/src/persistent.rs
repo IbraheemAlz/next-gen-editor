@@ -19,7 +19,7 @@
 use im::vector as chunks;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
-use std::ops::{Bound, RangeBounds};
+use std::ops::{Bound, Range, RangeBounds};
 use std::sync::Arc;
 
 /// See the module docs. The methods are those of [`im::Vector`], and those of
@@ -170,6 +170,26 @@ impl<T> Vector<T> {
 
     /// Whether the two hold the very same elements: nothing changed from one
     /// to the other.
+    /// The elements in `range`, shared with `self`.
+    pub fn part(&self, range: Range<usize>) -> Self {
+        let mut part = self.clone();
+        part.truncate(range.end);
+        part.split_off(range.start)
+    }
+
+    /// Issue #1071 — what an edit changed: the elements that `self` and
+    /// `before` do not share, counted from both ends; the range here and the
+    /// one there.
+    pub fn changed_since(&self, before: &Self) -> (Range<usize>, Range<usize>) {
+        let same = |(a, b): &(&Arc<T>, &Arc<T>)| Arc::ptr_eq(a, b);
+        let front = self.iter_shared().zip(before.iter_shared());
+        let front = front.take_while(same).count();
+        let most = self.len().min(before.len()) - front;
+        let back = self.iter_shared().rev().zip(before.iter_shared().rev());
+        let back = back.take(most).take_while(same).count();
+        (front..self.len() - back, front..before.len() - back)
+    }
+
     pub fn ptr_eq(&self, other: &Self) -> bool {
         self.len() == other.len()
             && (self.items.ptr_eq(&other.items)

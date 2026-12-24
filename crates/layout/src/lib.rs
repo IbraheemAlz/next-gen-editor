@@ -116,7 +116,7 @@ pub use paragraph::{
     wrap_band_cap,
 };
 pub use pattern::{MAX_PATTERN_TILES, PatternBudget, pattern_tile_bound};
-pub use row_cells::RowCells;
+pub use row_cells::{Reach, RowCells, RowFacts};
 pub use table_bidi::{mirror_bidi_visual, mirror_rows};
 pub use table_border::{border_room, cell_inset, close_last_row, table_border_pieces};
 pub use table_merge::{align_cells, fit_merged_cells, recompute_vmerge_spans};

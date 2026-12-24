@@ -324,6 +324,8 @@ pub use review_view::{ReviewLens, ReviewView};
 #[cfg(test)]
 mod review_view_tests;
 mod revisions;
+#[cfg(test)]
+mod revisions_since_tests;
 /// Issue #852 — which runs are marked right-to-left, and who marks them.
 mod run_direction;
 /// Issue #967 — a tracked change of a section's page setup.

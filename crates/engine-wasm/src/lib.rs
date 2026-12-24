@@ -81,6 +81,8 @@ mod hidden_view;
 /// Issue #922 — the screen layout, made from the last one.
 mod incremental_layout;
 mod kept_table;
+#[cfg(test)]
+mod kept_table_tests;
 /// Issues #846 / #149 / #850 - links, and the places they point to.
 mod links;
 mod list_marker;
@@ -6532,6 +6534,9 @@ thread_local! {
     static TABLE_GRID_LAYOUTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Issue #318 — autofit column solves actually run (memo misses).
     static AUTOFIT_SOLVES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Test-only: how many table rows were laid out, cell by cell
+    /// (issue #1071).
+    pub(crate) static ROWS_LAID_OUT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Lay out an `engine::Table` into a `layout::TableBox`. Column widths
@@ -6774,6 +6779,76 @@ impl<'t> TablePlan<'t> {
         }
     }
 
+    /// Where the cells of `row` stand, laid out left to right: the index of
+    /// each, its first grid column, its left edge and its width.
+    fn places<'a>(
+        &'a self,
+        row: &'a engine::TableRow,
+    ) -> impl Iterator<Item = (usize, usize, f32, f32)> + 'a {
+        let columns = &self.columns;
+        /* Issue #986 — the columns the row skips stay empty. */
+        let skipped = usize::from(row.props.grid_before).min(columns.len());
+        let mut x = columns[..skipped].iter().fold(0.0_f32, |x, w| x + w);
+        row.grid_extents().map(move |(ci, col_cursor, span)| {
+            let cell_width: f32 = if columns.is_empty() {
+                /* No grid info — give every cell an equal share. */
+                self.width / row.cells.len().max(1) as f32
+            } else {
+                /* Sum N spanned columns starting at `col_cursor`. */
+                let lo = col_cursor.min(columns.len());
+                let hi = (col_cursor + span).min(columns.len());
+                columns[lo..hi].iter().sum::<f32>().max(1.0)
+            };
+            let left = x;
+            x += cell_width;
+            (ci, col_cursor, left, cell_width)
+        })
+    }
+
+    /// Issue #1071 — put `row`, the settled row `ri` of this table in other
+    /// columns, into these. `false`: it has to be laid out again. Only lines
+    /// of text that fit both columns come out of that as they are, none
+    /// higher or lower.
+    fn take_in(&self, ri: usize, row: &mut TableRowBox) -> bool {
+        let Some(model) = self.table.rows.get(ri) else {
+            return false;
+        };
+        let room = |cell: &TableCellBox, width: f32| {
+            let [start, end] = match self.rtl {
+                true => [cell.padding_right, cell.padding_left],
+                false => [cell.padding_left, cell.padding_right],
+            };
+            cell_text_width((width - start - end).max(0.0))
+        };
+        let places = || self.places(model).map(|(.., x, width)| (x, width));
+        let stands = |((_, width), cell): ((f32, f32), &TableCellBox)| {
+            let room = room(cell, width);
+            let mut blocks = cell.content.iter();
+            blocks.all(|b| b.as_paragraph().is_some_and(|p| p.stands_in(room)))
+        };
+        if model.cells.len() != row.cells.len() || !places().zip(&row.cells).all(stands) {
+            return false;
+        }
+        let mut row_width = 0.0_f32;
+        let mut place = places();
+        row.cells.shift(|cell| {
+            let Some((x, width)) = place.next() else {
+                return;
+            };
+            let room = room(cell, width);
+            for block in &mut cell.content {
+                if let LayoutBlock::Paragraph(p) = block {
+                    p.move_to_width(room);
+                }
+            }
+            cell.size.width = width;
+            cell.origin.x = if self.rtl { self.width - x - width } else { x };
+            row_width += width;
+        });
+        row.size.width = row_width.max(self.width);
+        true
+    }
+
     /// The rows `range`, each by itself: [`Self::settle`] comes next.
     fn lay_out(
         &self,
@@ -6791,27 +6866,17 @@ impl<'t> TablePlan<'t> {
         ri: usize,
         row: &engine::TableRow,
     ) -> TableRowBox {
-        let (scale, columns) = (self.scale, &self.columns);
+        #[cfg(test)]
+        ROWS_LAID_OUT.with(|n| n.set(n.get() + 1));
+        let scale = self.scale;
         let (format, rooms) = (&self.styled.format, &self.styled.rooms);
         let props = format.row(ri);
         let row_tint = change_bars::row_tint(row);
         let mut cells_out: Vec<TableCellBox> = Vec::with_capacity(row.cells.len());
-        /* Issue #986 — the columns the row skips stay empty. */
-        let skipped = usize::from(row.props.grid_before).min(columns.len());
-        let mut x = columns[..skipped].iter().fold(0.0_f32, |x, w| x + w);
         let mut row_height = 0.0_f32;
-        for (ci, col_cursor, span) in row.grid_extents() {
+        for (ci, col_cursor, x, cell_width) in self.places(row) {
             let cell = &row.cells[ci];
             let styled = format.cell(ri, ci);
-            let cell_width: f32 = if columns.is_empty() {
-                /* No grid info — give every cell an equal share. */
-                self.width / row.cells.len().max(1) as f32
-            } else {
-                /* Sum N spanned columns starting at `col_cursor`. */
-                let lo = col_cursor.min(columns.len());
-                let hi = (col_cursor + span).min(columns.len());
-                columns[lo..hi].iter().sum::<f32>().max(1.0)
-            };
             /* Phase 2 audit (gap B.1/B.2) — the cell's margins, with the
             room of its borders: the row's top border stands above its
             content, the text starts beside a line, never on it. */
@@ -6856,7 +6921,6 @@ impl<'t> TablePlan<'t> {
                 gap: pad.gap,
                 table_lines: styled.map(|f| f.table_lines).unwrap_or_default(),
             });
-            x += cell_width;
         }
         /* `<w:trHeight>`: `atLeast` is a floor under the measured
         content height; `exact` (issue #169) IS the row height — the
@@ -7876,6 +7940,11 @@ fn collapsed_block(
     LayoutBlock::Paragraph(p)
 }
 
+/// The width the paragraphs of a cell are laid out in.
+fn cell_text_width(content_width_px: f32) -> f32 {
+    content_width_px.max(1.0)
+}
+
 /// One cell's blocks at `content_width_px`, stacked from `y = 0`.
 /// `depth` is the nesting level a table among `blocks` sits at (the
 /// enclosing table's plus one): inner tables come from the
@@ -7915,7 +7984,7 @@ fn layout_cell_blocks(
                           collapsed: bool| {
         let sctx = tl.sctx.in_cell(layer);
         if collapsed {
-            let width = content_width_px.max(1.0);
+            let width = cell_text_width(content_width_px);
             let lb = collapsed_block(p, tl.cfg, sctx, width, 0.0);
             return (lb, (0.0, 0.0));
         }
@@ -7925,7 +7994,7 @@ fn layout_cell_blocks(
             tl.fonts,
             tl.cfg,
             tl.scale,
-            content_width_px.max(1.0),
+            cell_text_width(content_width_px),
             sctx,
             tl.cache,
         );

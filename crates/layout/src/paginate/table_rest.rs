@@ -8,7 +8,6 @@
 //! pages it covers.
 
 use super::*;
-use crate::table_split::row_lines;
 
 /// A shorter table stays whole.
 const LONG: usize = 64;
@@ -29,7 +28,7 @@ impl TableRest {
 
     fn next(&mut self) -> Option<TableRowBox> {
         let row = self.rows.pop()?;
-        self.lines -= row_lines(&row);
+        self.lines -= row.cells.facts().lines;
         Some(row)
     }
 
@@ -54,12 +53,6 @@ thread_local! {
     pub(crate) static WHOLE_TABLES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Whether a vertical merge may go on into `row`.
-fn may_continue(row: &TableRowBox) -> bool {
-    let mut cells = row.cells.iter();
-    cells.any(|c| c.v_merge == engine::VMergeRole::Continue)
-}
-
 impl Paginator<'_> {
     /// A long table comes into the flow: the rows behind the first page wait.
     /// The answer is what waited before, for [`Self::table_done`].
@@ -73,7 +66,7 @@ impl Paginator<'_> {
         {
             let mut rows = std::mem::take(&mut t.rows);
             rows.reverse();
-            let lines = rows.iter().map(row_lines).sum();
+            let lines = rows.iter().map(|r| r.cells.facts().lines).sum();
             self.rest = TableRest { rows, lines };
             self.next_rows(t);
         }
@@ -97,7 +90,7 @@ impl Paginator<'_> {
         let mut height: f32 = t.rows.iter().map(|r| r.size.height).sum();
         let mut behind = false;
         while let Some(next) = self.rest.rows.last() {
-            if !may_continue(next) {
+            if !next.cells.facts().continues_merge {
                 if behind {
                     break;
                 }

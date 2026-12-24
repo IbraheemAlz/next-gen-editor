@@ -3323,21 +3323,11 @@ impl<'r> Paginator<'r> {
     /// [`Self::for_each_paragraph_in_block`] for the paragraphs that hold a
     /// field. The cells of a row without one stay shared (issue #1071).
     fn for_each_field_paragraph(block: &mut LayoutBlock, f: &mut impl FnMut(&mut ParagraphBox)) {
-        fn has_fields(block: &LayoutBlock) -> bool {
-            match block {
-                LayoutBlock::Paragraph(p) => !p.fields.is_empty(),
-                LayoutBlock::Table(t) => t.rows.iter().any(row_has_fields),
-            }
-        }
-        fn row_has_fields(row: &TableRowBox) -> bool {
-            let mut blocks = row.cells.iter().flat_map(|c| &c.content);
-            blocks.any(has_fields)
-        }
         match block {
             LayoutBlock::Paragraph(p) if p.fields.is_empty() => {}
             LayoutBlock::Paragraph(p) => f(p),
             LayoutBlock::Table(t) => {
-                for row in t.rows.iter_mut().filter(|r| row_has_fields(r)) {
+                for row in t.rows.iter_mut().filter(|r| r.cells.facts().fields) {
                     for inner in row.cells.iter_mut().flat_map(|c| &mut c.content) {
                         Self::for_each_field_paragraph(inner, f);
                     }
@@ -4085,6 +4075,9 @@ fn anchors_on_line(line: &LineBox) -> Vec<(NoteAnchor, String)> {
 /// origin's content and is skipped).
 fn anchors_in_row(row: &TableRowBox) -> Vec<(NoteAnchor, String)> {
     let mut out = Vec::new();
+    if !row.cells.facts().notes {
+        return out;
+    }
     for cell in &row.cells {
         if matches!(cell.v_merge, engine::VMergeRole::Continue) {
             continue;

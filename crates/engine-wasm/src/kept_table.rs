@@ -10,7 +10,9 @@
 //! - everything that is not a block ([`incremental_layout`]'s `Inputs`): the
 //!   tables live in the layout memory and go with it;
 //! - the width of the column of text: part of what a kept table is found by;
-//! - the columns, and the formatting the table gives the row: compared here;
+//! - the columns: a row whose lines fit the new ones too is moved into them
+//!   ([`TablePlan::take_in`]), any other laid out again;
+//! - the formatting the table gives the row: compared here;
 //! - the rows it is merged with, and whether it is the last one:
 //!   [`KeptTable::renew`] lays out such rows with the changed ones.
 //!
@@ -269,30 +271,43 @@ impl KeptTable {
         tl.asks = Some(self.asks.moved_to(table, gone, more));
         let plan = TablePlan::new(tl, table, self.available_width_px, 0);
         let asks = tl.asks.take().unwrap_or_default();
-        let bits = |c: &[f32]| c.iter().map(|w| w.to_bits()).collect::<Vec<_>>();
-        if bits(&plan.columns) != bits(&self.columns) || plan.width != self.width {
-            (head, tail) = (0, 0);
-        }
+        let (mut rows, mut paragraphs) = (self.rows, self.paragraphs);
+        let (changed, any) = (head..old.len() - tail, rows[0].clone());
+        rows.splice(changed.clone(), std::iter::repeat_n(any, more));
+        paragraphs.splice(changed, std::iter::repeat_n(0, more));
 
         /* The rows to lay out: the changed ones, a last row that was not the
-        last one or is it no more, and what merges tie to them. */
-        let (mut lo, mut hi) = (head, new.len() - tail);
+        last one or is it no more, … */
+        let mut stale = vec![false; new.len()];
+        stale[head..head + more].fill(true);
         if tail == 0 {
-            lo = lo.min(old.len() - 1).min(new.len() - 1);
+            stale[old.len().min(new.len()) - 1] = true;
         }
-        while lo > 0 && (continues_merge(old.get(lo)) || continues_merge(new.get(lo))) {
-            lo -= 1;
+        if head > 0 && continues_merge(old.get(head)) {
+            stale[head - 1] = true;
         }
-        while hi < new.len() && continues_merge(new.get(hi)) {
-            hi += 1;
+        /* … those that come out otherwise in the new columns … */
+        let bits = |c: &[f32]| c.iter().map(|w| w.to_bits()).collect::<Vec<_>>();
+        if bits(&plan.columns) != bits(&self.columns) || plan.width != self.width {
+            for (i, row) in rows.iter_mut().enumerate() {
+                stale[i] = stale[i] || !plan.take_in(i, row);
+            }
         }
-        let old_hi = old.len() - (new.len() - hi);
+        /* … and what merges tie to them. */
+        let tied: Vec<bool> = new.iter().map(|r| continues_merge(Some(r))).collect();
+        for i in 1..new.len() {
+            stale[i] |= tied[i] && stale[i - 1];
+        }
+        for i in (1..new.len()).rev() {
+            stale[i - 1] |= tied[i] && stale[i];
+        }
         /* A row that is taken over, by itself. */
-        if let Some(i) = lo.checked_sub(1).filter(|&i| !continues_merge(new.get(i))) {
+        let first = stale.iter().position(|&s| s).unwrap_or(new.len());
+        if let Some(i) = first.checked_sub(1).filter(|&i| !tied[i]) {
             let mut again = plan.lay_out(tl, i..i + 1);
             plan.settle(&mut again, i);
             again.iter_mut().for_each(|row| _ = number_row(row));
-            let known = &self.rows[i];
+            let known = &rows[i];
             let same = again.iter().all(|row| {
                 row.cells == known.cells
                     && row.size == known.size
@@ -305,12 +320,18 @@ impl KeptTable {
             }
         }
 
-        let mut fresh = plan.lay_out(tl, lo..hi);
-        plan.settle(&mut fresh, lo);
-        let counts: Vec<u32> = fresh.iter_mut().map(number_row).collect();
-        let (mut rows, mut paragraphs) = (self.rows, self.paragraphs);
-        rows.splice(lo..old_hi, fresh);
-        paragraphs.splice(lo..old_hi, counts);
+        let mut from = first;
+        while from < new.len() {
+            let run = from + stale[from..].iter().take_while(|&&s| s).count();
+            let mut fresh = plan.lay_out(tl, from..run);
+            plan.settle(&mut fresh, from);
+            for (i, mut row) in (from..run).zip(fresh) {
+                paragraphs[i] = number_row(&mut row);
+                rows[i] = row;
+            }
+            let next = stale[run..].iter().position(|&s| s);
+            from = next.map_or(new.len(), |n| run + n);
+        }
         for (i, row) in rows.iter_mut().enumerate() {
             row.source_row = i as u32;
         }
