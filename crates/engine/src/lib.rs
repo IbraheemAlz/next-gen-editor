@@ -15298,11 +15298,7 @@ fn splice_block_in_top(top: &mut Vector<Block>, path: &BlockPath, with: Vec<Bloc
     let n = *n as usize;
     let here = top.get(n)?;
     if inner.is_empty() {
-        let mut with = with.into_iter();
-        top.set(n, with.next()?);
-        for (i, block) in with.enumerate() {
-            top.insert(n + 1 + i, block);
-        }
+        top.splice(n..=n, with);
         return Some(());
     }
     let mut table = here.clone();
