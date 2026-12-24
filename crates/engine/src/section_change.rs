@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::revision_refs::RevisionPick;
 use crate::{
     Block, BlockPath, DocumentTree, HeaderFooterRefs, LogicalPos, Paragraph, PathStep, ReviewStamp,
-    Revision, SectionProps, SectionType, mutate_paragraph_in_top,
+    Revision, RevisionKind, SectionProps, SectionType, mutate_paragraph_in_top,
 };
 
 /// One `<w:sectPrChange>` (module docs).
@@ -41,13 +41,13 @@ impl SectionProps {
     fn is_like(&self, other: &Self) -> bool {
         let recorded = |s: &Self| Self {
             source_xml: None,
-            ..s.clone().to_record()
+            ..s.clone().into_record()
         };
         recorded(self) == recorded(other)
     }
 
     /// What a record holds of these properties.
-    fn to_record(self) -> Self {
+    fn into_record(self) -> Self {
         Self {
             header_refs: HeaderFooterRefs::default(),
             footer_refs: HeaderFooterRefs::default(),
@@ -72,7 +72,7 @@ impl SectionProps {
         self.change = review.map(|stamp| {
             Box::new(SectionChange {
                 revision: stamp.format_change(),
-                before: was.clone().to_record(),
+                before: was.clone().into_record(),
             })
         });
         self.change.is_some()
@@ -84,7 +84,7 @@ impl SectionProps {
             *self = Self {
                 header_refs: std::mem::take(&mut self.header_refs),
                 footer_refs: std::mem::take(&mut self.footer_refs),
-                ..change.before.to_record()
+                ..change.before.into_record()
             };
         }
     }
@@ -190,20 +190,33 @@ impl DocumentTree {
 
     /// Issue #488 — remove the mark of paragraph `i` of `container`, put in
     /// under review, as if it had never been there
-    /// ([`Self::merge_paragraph_with_next`]). A section break also said how
-    /// the text behind it begins; that is again how the whole section began.
+    /// ([`Self::merge_paragraph_with_next`]). What was changed about its look
+    /// goes with it: the whole paragraph's mark looks as this one did at
+    /// first. A section break also said how the text behind it begins; that
+    /// is again how the whole section began.
     pub(crate) fn take_back_mark(&mut self, container: &[PathStep], i: u32) -> bool {
         let mut path = BlockPath {
             steps: container.to_vec(),
         };
         path.steps.push(PathStep::Block(i));
-        let began = self
-            .block_at(&path)
-            .and_then(Block::as_paragraph)
-            .and_then(|p| p.section_end.as_ref())
-            .map(|s| s.section_type);
+        let Some(head) = self.block_at(&path).and_then(Block::as_paragraph) else {
+            return false;
+        };
+        let began = head.section_end.as_ref().map(|s| s.section_type);
+        let restyled = |r: &&Revision| r.kind == RevisionKind::FormatChange;
+        let look = (!head.text.is_empty())
+            .then(|| head.mark_revisions.iter().find(restyled))
+            .flatten()
+            .map(|change| {
+                let mut mark = head.clone();
+                mark.reject_mark_format_change(change);
+                mark.mark_style
+            });
         if !self.merge_paragraph_with_next(container, i) {
             return false;
+        }
+        if let Some(look) = look {
+            let _ = mutate_paragraph_in_top(&mut self.blocks, &path, |p| p.mark_style = look);
         }
         if let Some(kind) = began.filter(|_| container.is_empty()) {
             self.change_section_at(i, |section| section.begin_with(kind));

@@ -6106,8 +6106,23 @@ fn typed_text_direction(
 /// (U+FFFC — a picture, a note body's self-mark: a new footnote's body is
 /// the mark and a space, Word's empty-note shape).
 fn holds_no_text(text: &str) -> bool {
-    text.chars()
-        .all(|c| c == '\u{FFFC}' || engine::text_input::is_space_or_break(c))
+    text.chars().all(is_no_text)
+}
+
+fn is_no_text(c: char) -> bool {
+    c == '\u{FFFC}' || engine::text_input::is_space_or_break(c)
+}
+
+/// [`holds_no_text`] of what stays of `p` from byte `from` on: text that is
+/// marked as deleted is on its way out, so a paragraph typed over in review
+/// mode turns as it does without.
+fn keeps_no_text(p: &engine::Paragraph, from: usize) -> bool {
+    let gone = |at: usize| {
+        let mut deletions = p.revisions.iter().filter(|r| r.kind.removes_on_accept());
+        deletions.any(|r| (r.start as usize..r.end as usize).contains(&at))
+    };
+    let mut kept = p.text.char_indices().filter(|(at, _)| *at >= from);
+    kept.all(|(at, c)| is_no_text(c) || gone(at))
 }
 
 /// [`typed_text_direction`] for `text` landing in the paragraph at `at`
@@ -6118,7 +6133,7 @@ fn typed_direction_at(
     text: &str,
 ) -> Option<engine::TextDirection> {
     let p = doc.paragraph_at_path(&bridge_to_engine_path(at.clone()))?;
-    typed_text_direction(holds_no_text(&p.text), p.props.direction, text)
+    typed_text_direction(keeps_no_text(p, 0), p.props.direction, text)
 }
 
 /// The base direction an IME composition previews with: the direction the
@@ -6132,7 +6147,7 @@ fn composition_base_direction(
     cfg: &RenderConfig,
     sctx: StyleContext,
 ) -> ShapingDirection {
-    match typed_text_direction(holds_no_text(&para.text), para.props.direction, composition) {
+    match typed_text_direction(keeps_no_text(para, 0), para.props.direction, composition) {
         Some(engine::TextDirection::Rtl) => ShapingDirection::Rtl,
         Some(engine::TextDirection::Ltr) | None => resolve_base_direction(para, cfg, sctx),
     }
@@ -6179,13 +6194,10 @@ fn multiline_typed_direction(
     text: &str,
 ) -> Option<(u32, engine::TextDirection)> {
     let p = doc.paragraph_at_path(&bridge_to_engine_path(start.path.clone()))?;
-    let tail_empty = p
-        .text
-        .get(start.offset as usize..)
-        .is_none_or(holds_no_text);
+    let tail_empty = keeps_no_text(p, start.offset as usize);
     text.split('\n').enumerate().find_map(|(i, line)| {
         let was_empty = if i == 0 {
-            holds_no_text(&p.text)
+            keeps_no_text(p, 0)
         } else {
             tail_empty
         };
@@ -12871,7 +12883,7 @@ impl Engine {
             .undo
             .current()
             .paragraph_at_path(&pos.path)
-            .and_then(|p| typed_text_direction(holds_no_text(&p.text), p.props.direction, &text));
+            .and_then(|p| typed_text_direction(keeps_no_text(p, 0), p.props.direction, &text));
         let at_path = engine_to_bridge_path(pos.path.clone());
         let new_doc = self.undo.current().insert_text(pos, &text);
         let new_doc = with_typed_direction(new_doc, &at_path, &at_path, typed, None);
@@ -38970,12 +38982,17 @@ mod live_place_tests;
 #[cfg(test)]
 mod review_record_tests;
 
-/// ... of a command that changes sections (issue #967).
+/// ... of a command that changes a paragraph's properties (issue #867).
 #[cfg(test)]
 mod review_paragraph_tests;
 
+/// ... of a command that changes sections (issue #967).
 #[cfg(test)]
 mod review_section_tests;
+
+/// ... of many commands after one another, chosen at random.
+#[cfg(test)]
+mod review_random_tests;
 
 /// Issue #922 — random documents for the equality tests of the shortcuts.
 #[cfg(test)]

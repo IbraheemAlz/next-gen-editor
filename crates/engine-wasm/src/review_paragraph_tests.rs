@@ -2,7 +2,9 @@
 //! takes its list number or its indent (issue #867), a list that starts
 //! again, and every paragraph command inside a header or a footer.
 
-use super::review_record_tests::{A4, caret, check, done, open, p, save};
+use super::review_record_tests::{
+    A4, assert_same_package, caret, check, done, open, p, parts, save, track,
+};
 use super::*;
 use crate::story_tab_tests::apply;
 use bridge::{HeaderFooterArea as Area, ListNumbering, SelectionFormat};
@@ -138,4 +140,63 @@ fn a_headers_paragraphs_are_recorded() {
             });
         }
     }
+}
+
+/// Found by `review_random_tests`: the look of a mark that an Enter made, or
+/// that an Enter copied, goes with it.
+#[test]
+fn a_rejected_enter_leaves_the_mark_as_it_looked() {
+    let source = fixtures::settings_docx(&(p("One paragraph.") + &p("Next.")), A4, "", "");
+    let before = parts(&save(&mut open(&source)));
+    let bold = || Command::ToggleFormatting {
+        attr: bridge::FormattingToggle::Bold,
+        underline_style: None,
+    };
+    let enter = |e: &mut Engine| {
+        caret(e, 0, 4);
+        done(apply(e, Command::SplitParagraph { at: None }));
+    };
+    let embolden_mark = |e: &mut Engine| {
+        let range = BridgeLogicalRange {
+            start: bpos_top(0, 1),
+            end: bpos_top(1, 1),
+        };
+        let caret = range.end.clone();
+        done(apply(e, Command::SetSelection { range, caret }));
+        done(apply(e, bold()));
+    };
+    for enter_first in [true, false] {
+        let mut e = open(&source);
+        track(&mut e, true);
+        if enter_first {
+            enter(&mut e);
+        }
+        embolden_mark(&mut e);
+        if !enter_first {
+            enter(&mut e);
+        }
+        track(&mut e, false);
+        done(apply(&mut e, Command::RejectAllRevisions));
+        assert_same_package(&before, &parts(&save(&mut e)), "taken back");
+    }
+}
+
+/// Arabic typed over a whole paragraph turns it right-to-left, as without
+/// review mode: what is marked as deleted is no text it keeps.
+#[test]
+fn a_paragraph_typed_over_in_arabic_turns() {
+    let source = fixtures::settings_docx(&(p("English") + &p("Next.")), A4, "", "");
+    check(&source, &|e| {
+        let range = BridgeLogicalRange {
+            start: bpos_top(0, 0),
+            end: bpos_top(0, 7),
+        };
+        let caret = range.end.clone();
+        done(apply(e, Command::SetSelection { range, caret }));
+        let text = "\u{0646}\u{0635}".to_string();
+        done(apply(e, Command::InsertText { at: None, text }));
+        let doc = e.undo.stored();
+        let direction = doc.nth_paragraph(0).and_then(|p| p.props.direction);
+        assert_eq!(direction, Some(engine::TextDirection::Rtl));
+    });
 }

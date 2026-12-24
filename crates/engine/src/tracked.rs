@@ -314,9 +314,21 @@ impl DocumentTree {
                 let mut right = out.paragraph_at_path(&right_path)?.clone();
                 right.settle_props_change(original, review).then_some(right)
             });
+            /* The new mark looks like the old one, and what is pending about
+            that look is pending here too: a rejection finds the first one
+            on either of them. */
+            let pending = original.iter().flat_map(|p| &p.mark_revisions);
+            let restyled = pending
+                .filter(|r| r.kind == RevisionKind::FormatChange)
+                .map(|r| Revision {
+                    id: None,
+                    ..r.clone()
+                });
+            let new_mark = std::iter::once(mark_change(RevisionKind::Insert, author, date));
+            let new_mark: Vec<Revision> = new_mark.chain(restyled).collect();
             let mut blocks = out.blocks.clone();
             let _ = mutate_paragraph_in_top(&mut blocks, &path, |p| {
-                p.mark_revisions = vec![mark_change(RevisionKind::Insert, author, date)];
+                p.mark_revisions = new_mark;
                 p.dirty = true;
             });
             if let Some(right) = right {

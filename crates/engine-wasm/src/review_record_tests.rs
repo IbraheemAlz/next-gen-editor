@@ -65,7 +65,7 @@ pub(super) fn save(e: &mut Engine) -> Vec<u8> {
     }
 }
 
-fn track(e: &mut Engine, enabled: bool) {
+pub(super) fn track(e: &mut Engine, enabled: bool) {
     let evt = apply(e, Command::ToggleTrackChanges { enabled });
     assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
 }
@@ -131,7 +131,7 @@ fn plain_spelling(xml: &str) -> String {
 
 /// The main part and every header and footer read the same in `a` and `b`.
 #[track_caller]
-fn assert_reads_the_same(a: &Parts, b: &Parts, what: &str) {
+pub(super) fn assert_reads_the_same(a: &Parts, b: &Parts, what: &str) {
     for (name, xml) in a {
         let read = ["word/document", "word/header", "word/footer", "word/styles"];
         if read.iter().any(|r| name.starts_with(r)) {
