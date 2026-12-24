@@ -390,6 +390,37 @@ pub struct ParagraphConfig<'a> {
     pub breaks: BreakRules<'a>,
 }
 
+impl<'a> ParagraphConfig<'a> {
+    /// The same text in other spans, without a number: to measure it.
+    pub(crate) fn with_spans<'s>(&self, spans: &'s [StyleSpan]) -> ParagraphConfig<'s>
+    where
+        'a: 's,
+    {
+        ParagraphConfig {
+            text: self.text,
+            fonts: self.fonts,
+            inline_objects: self.inline_objects,
+            spans,
+            base_direction: self.base_direction,
+            max_width: self.max_width,
+            line_height: self.line_height,
+            line_height_exact: self.line_height_exact,
+            alignment: self.alignment,
+            indent_start_px: self.indent_start_px,
+            indent_end_px: self.indent_end_px,
+            first_line_indent_px: self.first_line_indent_px,
+            hanging_indent_px: self.hanging_indent_px,
+            marker_text: None,
+            px_size_for_marker: self.px_size_for_marker,
+            tab_stops_px: self.tab_stops_px,
+            default_tab_px: self.default_tab_px,
+            font_line: self.font_line,
+            hyphenation: self.hyphenation,
+            breaks: self.breaks,
+        }
+    }
+}
+
 /// Issue #329 — Word's line pitch for a paragraph of a `.docx` document
 /// (`<w:spacing w:lineRule>` `auto` / `atLeast`; `exact` stays on the
 /// configured pitch): a line's single height is the largest
@@ -449,6 +480,12 @@ fn layout_paragraph_in(
         return shown
             .compose(cfg, |cfg| layout_paragraph_in(cfg, fragment))
             .restored(&shown);
+    }
+    /* Issue #1189 — small text over words. */
+    if let Some(guided) = crate::guide::Guided::of(&cfg) {
+        return guided
+            .compose(cfg, |cfg| layout_paragraph_in(cfg, fragment))
+            .with_guides(&guided);
     }
     /* Whoever asks for the span or the object at a place looks it up. */
     debug_assert!(cfg.spans.windows(2).all(|w| w[0].end <= w[1].start));
@@ -775,6 +812,14 @@ impl WrappedParagraph {
             ..self
         }
     }
+
+    /// With the small texts over its words (issue #1189).
+    fn with_guides(self, guided: &crate::guide::Guided) -> Self {
+        Self {
+            paragraph: guided.over_words(self.paragraph),
+            ..self
+        }
+    }
 }
 
 /// Issue #82 / #347 — the defensive cap on composed bands: generous,
@@ -811,6 +856,13 @@ pub fn layout_paragraph_wrapped_with_cap(
                 layout_paragraph_wrapped_with_cap(cfg, cutouts, band_cap)
             })
             .restored(&shown);
+    }
+    if let Some(guided) = crate::guide::Guided::of(&cfg) {
+        return guided
+            .compose(cfg, |cfg| {
+                layout_paragraph_wrapped_with_cap(cfg, cutouts, band_cap)
+            })
+            .with_guides(&guided);
     }
     use crate::wrap::{MIN_SEGMENT_LINE_HEIGHTS, next_band_edge, segments_for_band};
 
@@ -1973,8 +2025,18 @@ fn shape_stretch<'f, 'o>(
     /* Issue #855 — character spacing and scale, over the glyphs of every
     face the text ended up in. */
     for shaped in &mut out {
-        if let ShapedPiece::Text { piece, glyphs, .. } = shaped {
+        if let ShapedPiece::Text {
+            piece,
+            range,
+            glyphs,
+            ..
+        } = shaped
+        {
             crate::char_fx::space_and_scale(glyphs, &piece.span.fx, direction);
+            /* Issue #1189 — the room a small text over the word asks for. */
+            if let Some(room) = &piece.span.fx.guide {
+                crate::guide::make_room(glyphs, range.start, room);
+            }
         }
     }
     out
@@ -2163,6 +2225,44 @@ pub(crate) fn build_line(
         segment: 0,
         hyphen: crate::boxes::LineHyphen::None,
     }
+}
+
+/// Issue #1189 — `text` on a line of its own, in the looks `spans` and the
+/// direction `around`: its baseline and height are the caller's.
+pub(crate) fn set_line(
+    fonts: &FontStack,
+    text: &str,
+    spans: &[StyleSpan],
+    around: ShapingDirection,
+) -> LineBox {
+    let own = RunInputs {
+        fonts,
+        spans,
+        inline_objects: &[],
+    };
+    let order = bidi_of(text, spans, around).line(text, 0..text.len());
+    let runs = line_runs(&own, text, 0, &order);
+    LineBox {
+        width: line_advance(&runs),
+        origin: Point::default(),
+        baseline: 0.0,
+        height: 0.0,
+        spare: 0.0,
+        runs: runs.into(),
+        alignment: Alignment::Start,
+        source_start: 0,
+        segments: Vec::new(),
+        segment: 0,
+        hyphen: crate::boxes::LineHyphen::None,
+    }
+}
+
+/// Issue #1189 — the width of the narrowest line of `cfg`'s paragraph that has
+/// its band to itself.
+pub(crate) fn narrowest_line(cfg: &ParagraphConfig<'_>) -> f32 {
+    let content = (cfg.max_width - cfg.indent_start_px - cfg.indent_end_px).max(0.0);
+    let widths = LineWidths::of(cfg, content);
+    widths.avail(0).min(widths.avail(1))
 }
 
 /// What the runs of a line are made from, beside its text.

@@ -410,14 +410,37 @@ fn note_marks<'a>(
 }
 
 /// The longest stretch between two break opportunities (its trailing white
-/// space hangs, issue #702) and the widest line of paragraph `p` laid out
-/// without wrapping. `seen` is what shows of its text (issue #857).
+/// space hangs, issue #702; a space in it, before which no line ends, does not)
+/// and the widest line of paragraph `p` laid out without wrapping. `seen` is
+/// what shows of its text (issue #857).
 fn unwrapped_widths(
     p: &engine::Paragraph,
     seen: &engine::VisibleText<'_>,
     laid: &ParagraphBox,
 ) -> (f32, f32) {
-    let stops = layout::line_opportunities(&seen.text, note_marks(p, seen));
+    let mut stops = layout::line_opportunities(&seen.text, note_marks(p, seen));
+    /* Issue #1189 — no line ends inside a word with small text over it. */
+    let guided = p.guided_words();
+    let seen_at = |at: u32| seen.to_visible(at) as usize;
+    let words = guided.iter();
+    let words: Vec<_> = words
+        .map(|(word, _)| seen_at(word.start)..seen_at(word.end))
+        .collect();
+    stops.retain(|&at| {
+        let word = words.get(words.partition_point(|word| word.end <= at));
+        word.is_none_or(|word| at <= word.start)
+    });
+    /* Where the letters of each stretch end. */
+    let mut from = 0;
+    let ends = stops.iter().copied().chain([seen.text.len()]);
+    let ends: Vec<usize> = ends
+        .map(|to| {
+            let stretch = seen.text.get(from..to).unwrap_or_default();
+            let end = from + stretch.trim_end().len();
+            from = to;
+            end
+        })
+        .collect();
     let mut segments = vec![0.0_f32; stops.len() + 1];
     let mut line_width = 0.0_f32;
     for line in &laid.lines {
@@ -426,14 +449,18 @@ fn unwrapped_widths(
             for g in &run.glyphs {
                 let at = run.source_range.start + g.cluster;
                 let c = p.text.get(at as usize..).and_then(|t| t.chars().next());
+                let shown_at = seen_at(at);
+                let segment = stops.partition_point(|&s| s <= shown_at);
                 if c.is_some_and(char::is_whitespace) {
+                    if c != Some('\t') && shown_at < ends[segment] {
+                        segments[segment] += g.x_advance;
+                    }
                     continue;
                 }
                 let mut asked = g.x_advance;
                 if c == Some('\u{FFFC}') || run.math.is_some() {
                     asked -= line_filling(p, run, at, g.x_advance);
                 }
-                let segment = stops.partition_point(|&s| s <= seen.to_visible(at) as usize);
                 segments[segment] += asked;
                 ink += asked;
             }

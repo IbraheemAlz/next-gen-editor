@@ -39,11 +39,12 @@ fn lines(blocks: &[LayoutBlock], on_page: Transform, found: &mut dyn FnMut([f32;
     for block in blocks {
         match block {
             LayoutBlock::Paragraph(p) => {
-                for line in p.painted_lines() {
+                for (line, from) in p.painted_lines() {
                     let glyphs = line.runs.iter().flat_map(|r| &r.glyphs);
                     let width: f32 = glyphs.map(|g| g.x_advance).sum();
                     if width > 0.0 {
-                        let (x, y) = (p.origin.x + line.origin.x, p.origin.y + line.origin.y);
+                        let (x, y) = (p.origin.x + from.x, p.origin.y + from.y);
+                        let (x, y) = (x + line.origin.x, y + line.origin.y);
                         found(on_page.map_rect([x, y, x + width, y + line.height]));
                     }
                 }

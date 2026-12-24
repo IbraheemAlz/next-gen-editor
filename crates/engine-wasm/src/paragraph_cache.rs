@@ -333,6 +333,18 @@ fn line_heap_bytes(line: &LineBox) -> usize {
         + alloc_bytes::<layout::VisualRun>(line.runs.len())
         + alloc_bytes::<layout::LineSegment>(line.segments.len())
         + line.runs.iter().map(run_heap_bytes).sum::<usize>()
+        + guides_heap_bytes(line.runs.guides())
+}
+
+/// Bytes behind the small texts over the words of a line (issue #1189).
+fn guides_heap_bytes(guides: &[layout::GuideBox]) -> usize {
+    if guides.is_empty() {
+        return 0;
+    }
+    let own = |guide: &layout::GuideBox| str_bytes(&guide.text) + line_heap_bytes(&guide.line);
+    alloc_bytes::<Vec<layout::GuideBox>>(1)
+        + alloc_bytes::<layout::GuideBox>(guides.len())
+        + guides.iter().map(own).sum::<usize>()
 }
 
 /// Estimated heap + inline bytes of a laid-out paragraph: the box, its

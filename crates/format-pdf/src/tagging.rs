@@ -50,6 +50,10 @@ pub(crate) enum Owner {
     Link(u32, u32),
     /// The `n`-th figure of the export.
     Figure(u32),
+    /// Issue #1189 — the word at a byte of a paragraph that has a small text
+    /// over it (`RB` in a `Ruby`), and that small text (`RT` beside it).
+    Word(u32, u32),
+    SmallText(u32, u32),
 }
 
 /// One recorded child of an owner, in paint order. `byte` is the child's
@@ -123,6 +127,9 @@ pub(crate) struct TagState {
     /// How many links the paragraph has in front of the open sequence.
     links_before: usize,
     text_para: Option<u32>,
+    /// Issue #1189 — the paragraph whose text goes on behind the word with a
+    /// small text that is being shown: no glyph switches its sequence.
+    text_behind_word: Option<u32>,
 }
 
 impl TagState {
@@ -140,6 +147,15 @@ impl TagState {
                 Kid::Child { owner, .. } => self.content_before(owner, page),
             })
         })
+    }
+
+    /// `child`, which starts at `byte`, is in `parent`: once.
+    fn adopt(&mut self, parent: Owner, child: Owner, byte: u32) {
+        let kids = self.kids.entry(parent).or_default();
+        let there = |k: &Kid| matches!(*k, Kid::Child { owner, .. } if owner == child);
+        if !kids.iter().any(there) {
+            kids.push(Kid::Child { owner: child, byte });
+        }
     }
 
     fn figure_role(&self, n: u32) -> Role {
@@ -168,6 +184,9 @@ enum Role {
     Formula,
     Link,
     Span,
+    Ruby,
+    RB,
+    RT,
 }
 
 impl Role {
@@ -193,6 +212,9 @@ impl Role {
             Role::Formula => b"Formula",
             Role::Link => b"Link",
             Role::Span => b"Span",
+            Role::Ruby => b"Ruby",
+            Role::RB => b"RB",
+            Role::RT => b"RT",
         }
     }
 }
@@ -314,6 +336,8 @@ impl SemCtx<'_> {
             Owner::Label(_) => Role::Lbl,
             Owner::Link(..) => Role::Link,
             Owner::Figure(n) => self.st.borrow().tag.figure_role(n),
+            Owner::Word(..) => Role::RB,
+            Owner::SmallText(..) => Role::RT,
         }
     }
 
@@ -390,26 +414,18 @@ impl SemCtx<'_> {
                 None => return,
             }
         };
-        let link = self.link_at(id, byte).and_then(|i| {
-            let start = self.sem.paragraph(id)?.links.get(i)?.start;
-            Some((i as u32, start))
-        });
-        let owner = link.map_or(Owner::Para(id), |(i, _)| Owner::Link(id, i));
+        let (owner, link) = self.text_owner(id, byte);
         let links_before = match (link, self.sem.paragraph(id)) {
             (None, Some(p)) => p.links.partition_point(|l| l.start <= byte),
             _ => 0,
         };
         if open != Some(owner) || open_after != links_before {
             self.close_mc(c);
-            if let Some((_, start)) = link {
-                let mut st = self.st.borrow_mut();
-                let kids = st.tag.kids.entry(Owner::Para(id)).or_default();
-                if !kids
-                    .iter()
-                    .any(|k| matches!(*k, Kid::Child { owner: o, .. } if o == owner))
-                {
-                    kids.push(Kid::Child { owner, byte: start });
-                }
+            if let Some(start) = link {
+                self.st
+                    .borrow_mut()
+                    .tag
+                    .adopt(Owner::Para(id), owner, start);
             }
             self.open_mc(c, owner, byte);
             self.st.borrow_mut().tag.links_before = links_before;
@@ -420,6 +436,69 @@ impl SemCtx<'_> {
             st.tag.kids.get_mut(&owner).and_then(|k| k.last_mut())
         {
             *b = (*b).min(byte);
+        }
+    }
+
+    /// What the text at `byte` of paragraph `id` belongs to: the hyperlink it
+    /// is in, with that one's first byte, or the paragraph.
+    fn text_owner(&self, id: u32, byte: u32) -> (Owner, Option<u32>) {
+        let link = self.link_at(id, byte).and_then(|i| {
+            let start = self.sem.paragraph(id)?.links.get(i)?.start;
+            Some((Owner::Link(id, i as u32), start))
+        });
+        match link {
+            Some((owner, start)) => (owner, Some(start)),
+            None => (Owner::Para(id), None),
+        }
+    }
+
+    /// Issue #1189 — letters of the word at byte `start`, which has a small
+    /// text over it, are about to show, inside the paragraph's text object.
+    /// The word is shown to its end, and its small text next
+    /// ([`Self::guide_begin`]).
+    pub(crate) fn word_begin(&self, c: &mut Content, start: u32) {
+        if !self.tagging() {
+            return;
+        }
+        let (id, open) = {
+            let tag = &self.st.borrow().tag;
+            let Some(id) = tag.text_para.or(tag.text_behind_word) else {
+                return;
+            };
+            (id, tag.open)
+        };
+        let owner = Owner::Word(id, start);
+        if open == Some(owner) {
+            return;
+        }
+        self.close_mc(c);
+        let (around, link) = self.text_owner(id, start);
+        {
+            let tag = &mut self.st.borrow_mut().tag;
+            if let Some(start) = link {
+                tag.adopt(Owner::Para(id), around, start);
+            }
+            tag.adopt(around, owner, start);
+            (tag.text_para, tag.text_behind_word) = (None, Some(id));
+        }
+        self.open_mc(c, owner, start);
+    }
+
+    /// The word of [`Self::word_begin`] is shown; its small text is about to.
+    pub(crate) fn guide_begin(&self, c: &mut Content, start: u32) {
+        let Some(id) = self.st.borrow().tag.text_behind_word else {
+            return;
+        };
+        self.close_mc(c);
+        self.open_mc(c, Owner::SmallText(id, start), start);
+    }
+
+    /// The word is shown, and its small text: the paragraph's text goes on.
+    pub(crate) fn word_end(&self, c: &mut Content) {
+        let behind = self.st.borrow_mut().tag.text_behind_word.take();
+        if behind.is_some() {
+            self.close_mc(c);
+            self.st.borrow_mut().tag.text_para = behind;
         }
     }
 
@@ -683,27 +762,7 @@ impl Builder<'_, '_> {
     /// Paragraph `id`'s content (its sequences, links, inline figures)
     /// into `node`, plus any link of it that only has annotations.
     fn attach_para(&mut self, node: usize, id: u32) {
-        self.owner_node.insert(Owner::Para(id), node);
-        let mut kids: Vec<Kid> = self.kids(Owner::Para(id)).to_vec();
-        /* Logical reading order (stable: equal positions keep paint
-        order — a sequence split across pages, a label before text). */
-        engine::sort::by_key(&mut kids, Kid::byte);
-        for kid in kids {
-            match kid {
-                Kid::Mcr { page, mcid, .. } => {
-                    self.nodes[node].kids.push(NKid::Mcr { page, mcid });
-                }
-                Kid::Child {
-                    owner: owner @ Owner::Link(..),
-                    ..
-                } => self.link(owner, node),
-                Kid::Child {
-                    owner: owner @ Owner::Figure(_),
-                    ..
-                } => self.figure(owner, node),
-                Kid::Child { .. } => {}
-            }
-        }
+        self.attach_kids(node, Owner::Para(id));
         let annotation_only: Vec<u32> = self
             .annots_of
             .range((id, 0)..=(id, u32::MAX))
@@ -713,6 +772,43 @@ impl Builder<'_, '_> {
         for l in annotation_only {
             self.link(Owner::Link(id, l), node);
         }
+    }
+
+    /// Everything recorded of `owner` into `node`.
+    fn attach_kids(&mut self, node: usize, owner: Owner) {
+        self.owner_node.insert(owner, node);
+        let mut kids: Vec<Kid> = self.kids(owner).to_vec();
+        /* Logical reading order (stable: equal positions keep paint
+        order — a sequence split across pages, a label before text). */
+        engine::sort::by_key(&mut kids, Kid::byte);
+        for kid in kids {
+            match kid {
+                Kid::Mcr { page, mcid, .. } => {
+                    self.nodes[node].kids.push(NKid::Mcr { page, mcid });
+                }
+                Kid::Child { owner, .. } => match owner {
+                    Owner::Link(..) => self.link(owner, node),
+                    Owner::Figure(_) => self.figure(owner, node),
+                    Owner::Word(..) => self.ruby(owner, node),
+                    Owner::Para(_) | Owner::Label(_) | Owner::SmallText(..) => {}
+                },
+            }
+        }
+    }
+
+    /// Issue #1189 — a word and the small text over it.
+    fn ruby(&mut self, owner: Owner, parent: usize) {
+        let Owner::Word(id, start) = owner else {
+            return;
+        };
+        if self.owner_node.contains_key(&owner) {
+            return;
+        }
+        let ruby = self.add(Role::Ruby, parent, Attr::None);
+        let word = self.add(Role::RB, ruby, Attr::None);
+        self.attach_mcrs(word, owner);
+        let small = self.add(Role::RT, ruby, Attr::None);
+        self.attach_mcrs(small, Owner::SmallText(id, start));
     }
 
     fn link(&mut self, owner: Owner, parent: usize) {
@@ -727,7 +823,7 @@ impl Builder<'_, '_> {
             Role::Link
         };
         let node = self.add(role, parent, Attr::None);
-        self.attach_mcrs(node, owner);
+        self.attach_kids(node, owner);
         for i in annots {
             let a = &self.annots[i];
             self.nodes[node].kids.push(NKid::Objr {
@@ -989,6 +1085,8 @@ impl Collected<'_> {
             Owner::Label(id) => (0, id, 1),
             Owner::Link(id, l) => (1, id, l),
             Owner::Figure(n) => (2, n, 0),
+            Owner::Word(id, start) => (3, id, start),
+            Owner::SmallText(id, start) => (4, id, start),
         });
         for o in orphans {
             if b.owner_node.contains_key(&o) {
@@ -1005,6 +1103,11 @@ impl Collected<'_> {
                 }
                 Owner::Link(..) => b.link(o, doc),
                 Owner::Figure(_) => b.figure(o, doc),
+                Owner::Word(..) => b.ruby(o, doc),
+                Owner::SmallText(..) => {
+                    let node = b.add(Role::Span, doc, Attr::None);
+                    b.attach_mcrs(node, o);
+                }
             }
         }
         /* An annotation whose link never got an element (its paragraph

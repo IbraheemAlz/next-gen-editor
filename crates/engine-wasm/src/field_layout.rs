@@ -846,5 +846,8 @@ fn to_source_offsets(
             }
             run.source_range = start..map(run.source_range.end).max(start);
         }
+        for guide in line.runs.guides_mut() {
+            guide.word = map(guide.word.start)..map(guide.word.end);
+        }
     }
 }

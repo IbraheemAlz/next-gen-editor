@@ -187,8 +187,8 @@ use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use font_program::{FontProgram, GlyphCodes, Outlines};
 use layout::{
-    BorderUnits, DrawingBox, FloatLayer, LayoutBlock, PageBox, ParagraphBox, TabLeaderKind,
-    TableBox, VisualRun,
+    BorderUnits, DrawingBox, FloatLayer, LayoutBlock, LineBox, PageBox, ParagraphBox,
+    TabLeaderKind, TableBox, VisualRun,
 };
 use pdf_writer::types::{
     CidFontType, OutputIntentSubtype, PageMode, SystemInfo, TabOrder, TextRenderingMode,
@@ -1872,7 +1872,7 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
         artifact_begin(&mut content, res, ArtifactKind::Layout);
         content.begin_text();
         for n in &page.decor.line_numbers {
-            show_marker(&mut content, page_h, n, [0.0, 0.0], res);
+            show_own_text(&mut content, page_h, (&n.line, &n.text), [0.0, 0.0], res);
         }
         content.end_text();
         artifact_end(&mut content, res);
@@ -2547,7 +2547,10 @@ fn emit_paragraph_text(
     decoration passes are artifacts; the marker and line glyphs are the
     paragraph's (or its links') marked content. */
     let tagging = res.sem.is_some_and(|s| s.tagging());
-    let runs = || para.painted_lines().flat_map(|l| l.runs.iter());
+    let runs = || {
+        let lines = para.painted_lines();
+        lines.flat_map(|(line, _)| line.runs.iter())
+    };
 
     /* Background highlights — a run's `bg_color` fills the line's full
     height across the run's advance so adjacent highlights tile. */
@@ -2555,9 +2558,9 @@ fn emit_paragraph_text(
     if highlights {
         artifact_begin(content, res, ArtifactKind::Decoration);
     }
-    for line in para.painted_lines() {
-        let line_x = para_x + line.origin.x;
-        let line_top = para_y + line.origin.y;
+    for (line, from) in para.painted_lines() {
+        let line_x = para_x + from.x + line.origin.x;
+        let line_top = para_y + from.y + line.origin.y;
         let mut pen = 0.0_f32;
         for run in &line.runs {
             let advance = run_advance(run);
@@ -2623,7 +2626,8 @@ fn emit_paragraph_text(
     content.begin_text();
     if let Some(marker) = &para.marker {
         let labeled = res.sem.is_some_and(|s| s.label_begin(content, id));
-        show_marker(content, page_h, marker, [para_x, para_y], res);
+        let own = (&marker.line, &marker.text[..]);
+        show_own_text(content, page_h, own, [para_x, para_y], res);
         if labeled && let Some(sem) = res.sem {
             sem.label_end(content);
         }
@@ -2637,7 +2641,18 @@ fn emit_paragraph_text(
         /* Layout-space baseline — distance down from the page top. */
         let baseline = para_y + line.origin.y + line.baseline;
         let mut pen = 0.0_f32;
+        let mut guided = None;
+        let mut shown: Vec<u32> = Vec::new();
         for run in &line.runs {
+            /* Issue #1189 — small text over a word is read behind it. */
+            let over = guide_over(line, run);
+            if over != guided {
+                show_guide(content, page_h, guided, [line_x, baseline], &mut shown, res);
+                guided = over;
+            }
+            if let (Some(guide), Some(sem)) = (over, res.sem) {
+                sem.word_begin(content, guide.word.start);
+            }
             if let Some(math) = &run.math {
                 let at = [line_x + pen, baseline - run.attrs.baseline_shift_px];
                 let byte = run.source_range.start;
@@ -2648,6 +2663,7 @@ fn emit_paragraph_text(
             let src = RunSource::body(text, line, run, res.stack);
             pen += show_run(content, page_h, run, &src, line_x + pen, baseline, res);
         }
+        show_guide(content, page_h, guided, [line_x, baseline], &mut shown, res);
     }
     if let Some(sem) = res.sem {
         sem.text_end(content);
@@ -2734,9 +2750,9 @@ fn emit_paragraph_text(
     if decorations {
         artifact_begin(content, res, ArtifactKind::Decoration);
     }
-    for line in para.painted_lines() {
-        let line_x = para_x + line.origin.x;
-        let baseline = para_y + line.origin.y + line.baseline;
+    for (line, from) in para.painted_lines() {
+        let line_x = para_x + from.x + line.origin.x;
+        let baseline = para_y + from.y + line.origin.y + line.baseline;
         let mut pen = 0.0_f32;
         for run in &line.runs {
             let advance = run_advance(run);
@@ -2796,21 +2812,53 @@ fn emit_paragraph_text(
     }
 }
 
-/// The letters of a list item's number or a line's, whose place is relative to
-/// `at`, inside an open text object.
-fn show_marker(
+/// The letters of a line that has a text of its own (the number of a list item
+/// or of a line, the small text over a word), whose place is relative to `at`,
+/// inside an open text object.
+fn show_own_text(
     content: &mut Content,
     page_h: f32,
-    marker: &layout::MarkerBox,
+    (line, text): (&LineBox, &str),
     at: [f32; 2],
     res: &Res<'_>,
 ) {
-    let line = &marker.line;
     let mut x = at[0] + line.origin.x;
     let baseline = at[1] + line.origin.y + line.baseline;
     for run in &line.runs {
-        let src = RunSource::marker(marker, run);
+        let src = RunSource::own(text, run);
         x += show_run(content, page_h, run, &src, x, baseline, res);
+    }
+}
+
+/// Issue #1189 — the small text over the word that `run` of `line` is of.
+fn guide_over<'l>(line: &'l LineBox, run: &VisualRun) -> Option<&'l layout::GuideBox> {
+    let bytes = &run.source_range;
+    let guides = line.runs.guides().iter();
+    let mut over = guides.filter(|g| g.word.start < bytes.end && bytes.start < g.word.end);
+    over.next()
+}
+
+/// Show the small text `guide`, whose word is shown and whose line starts at
+/// `foot` on its baseline. A word that is read in both directions can stand in
+/// two places of its line: its small text is `shown` once.
+fn show_guide(
+    content: &mut Content,
+    page_h: f32,
+    guide: Option<&layout::GuideBox>,
+    foot: [f32; 2],
+    shown: &mut Vec<u32>,
+    res: &Res<'_>,
+) {
+    let Some(guide) = guide else { return };
+    if !shown.contains(&guide.word.start) {
+        shown.push(guide.word.start);
+        if let Some(sem) = res.sem {
+            sem.guide_begin(content, guide.word.start);
+        }
+        show_own_text(content, page_h, (&guide.line, &guide.text), foot, res);
+    }
+    if let Some(sem) = res.sem {
+        sem.word_end(content);
     }
 }
 

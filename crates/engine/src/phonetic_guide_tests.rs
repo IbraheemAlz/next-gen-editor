@@ -83,6 +83,13 @@ fn the_small_text_is_that_of_its_runs() {
     assert_eq!(guide.runs[2].rpr, guide.runs[0].rpr);
 }
 
+/// The word and its small text struck out together.
+#[test]
+fn the_small_text_of_a_deleted_word_is_read() {
+    let rt = "<w:r><w:delText xml:space=\"preserve\">up </w:delText></w:r>";
+    assert_eq!(read("", rt).text(), "up ");
+}
+
 /// What the small text, one line of letters, has no place for.
 #[test]
 fn a_small_text_is_one_line() {

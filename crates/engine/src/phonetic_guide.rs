@@ -267,7 +267,8 @@ fn small_text(head: &Head<'_>, rt: Option<usize>) -> Vec<GuideRun> {
             (Within::Run(run), name) => {
                 match name {
                     b"rPr" => runs[run].rpr = head.bytes(i).to_vec(),
-                    b"t" => show(run, &head.text(i)),
+                    /* Struck out together with its word. */
+                    b"t" | b"delText" => show(run, &head.text(i)),
                     b"tab" | b"br" | b"cr" => show(run, " "),
                     b"noBreakHyphen" => show(run, "\u{2011}"),
                     _ => {}

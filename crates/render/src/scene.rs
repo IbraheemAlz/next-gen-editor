@@ -1099,8 +1099,8 @@ fn paint_paragraph(
 ) {
     let para_x = base_x + para.origin.x;
     let para_y = base_y + para.origin.y;
-    for line in para.painted_lines() {
-        paint_line(line, (para_x, para_y), units, cmds);
+    for (line, from) in para.painted_lines() {
+        paint_line(line, (para_x + from.x, para_y + from.y), units, cmds);
     }
     /* Issue #262 — a tracked change on the paragraph mark. */
     if let Some((bars, [r, g, b, a])) =

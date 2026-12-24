@@ -91,6 +91,10 @@ mod chart;
 mod chart_commands;
 mod column_breaks;
 mod whole_results;
+/* Issue #1189 — the small text over a word. */
+mod word_guides;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod word_guides_tests;
 use chart::{chart_description, chart_key, chart_picture, restore_charts};
 mod comment_edit;
 /// Issue #1163 — what is drawn over commented text.
@@ -4733,6 +4737,7 @@ impl<'a> StyleContext<'a> {
             expand_soft_break: !self.measuring && !as_typed,
             squeeze_spaces: !self.measuring && squeezes,
             clearing,
+            guides: &[],
         }
     }
 
@@ -8066,6 +8071,7 @@ fn with_paragraph_config<R>(
                 no_caps: s.do_not_hyphenate_caps,
             });
     let clearing = para.clearing_breaks();
+    let guides = word_guides::word_guides(para, sctx, cfg.px_size, scale);
     let para_cfg = ParagraphConfig {
         text: &para.text,
         fonts,
@@ -8086,7 +8092,10 @@ fn with_paragraph_config<R>(
         default_tab_px: sctx.default_tab_px(scale),
         font_line,
         hyphenation: hyphenation.as_ref(),
-        breaks: sctx.break_rules(&clearing),
+        breaks: layout::BreakRules {
+            guides: &guides,
+            ..sctx.break_rules(&clearing)
+        },
     };
     lay_out(para_cfg)
 }
