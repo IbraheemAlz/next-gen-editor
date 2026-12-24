@@ -696,7 +696,7 @@ pub struct LineBox {
     pub height: f32,
     /// Content width — natural, or the justified target.
     pub width: f32,
-    pub runs: Vec<VisualRun>,
+    pub runs: crate::LineRuns,
     pub alignment: Alignment,
     /// Source byte offset where this line begins. Normally redundant with
     /// `runs[0].source_range.start`, but load-bearing for EMPTY lines that

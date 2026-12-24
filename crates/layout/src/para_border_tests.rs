@@ -51,7 +51,7 @@ fn bare(lines: usize, id: u32) -> ParagraphBox {
                 baseline: 15.0,
                 height: LINE,
                 width: 200.0,
-                runs: Vec::new(),
+                runs: Default::default(),
                 alignment: text_pipeline::Alignment::Start,
                 source_start: i as u32,
                 segments: Vec::new(),

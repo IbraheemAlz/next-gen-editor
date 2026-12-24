@@ -92,7 +92,8 @@ fn word_paragraph(id: u32, range: Range<usize>, width: f32) -> ParagraphBox {
                 metrics_font: None,
                 reads_as: None,
                 math: None,
-            }],
+            }]
+            .into(),
             alignment: text_pipeline::Alignment::Start,
             source_start: at as u32,
             segments: Vec::new(),

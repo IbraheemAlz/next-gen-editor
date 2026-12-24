@@ -26418,7 +26418,7 @@ mod tests {
             baseline: 0.0,
             height: 20.0,
             width: 27.0,
-            runs: vec![run],
+            runs: vec![run].into(),
             alignment: Alignment::Start,
             source_start: 0,
             segments: Vec::new(),

@@ -939,7 +939,7 @@ mod tests {
                     baseline: 12.0,
                     height: 16.0,
                     width: 400.0,
-                    runs: Vec::new(),
+                    runs: Default::default(),
                     alignment: Alignment::Start,
                     source_start: 0,
                     segments: Vec::new(),

@@ -530,7 +530,8 @@ mod tests {
                 metrics_font: None,
                 reads_as: None,
                 math: None,
-            }],
+            }]
+            .into(),
             alignment: Alignment::Start,
             source_start: 0,
             segments: Vec::new(),

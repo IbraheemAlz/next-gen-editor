@@ -25,6 +25,7 @@ mod justify_space_tests;
 #[cfg(test)]
 mod line_compose_tests;
 mod line_fill;
+mod line_runs;
 #[cfg(test)]
 mod line_width_tests;
 pub mod mark;
@@ -73,6 +74,7 @@ pub use drawing::{
 };
 pub use engine::{ColumnBand, ColumnLayout};
 pub use floats::{resolve_page_floats, story_frame_page};
+pub use line_runs::LineRuns;
 pub use mark::{empty_line_extents, empty_mark_pitch, mark_line_ratio};
 pub use missing_text::{MissingText, note_unseen_text, take_missing_text};
 pub use page::{A4Page, Margins};

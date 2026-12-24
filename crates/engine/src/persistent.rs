@@ -95,9 +95,16 @@ impl<T> Vector<T> {
         self.items.truncate(len);
     }
 
-    /// Whether the two are the same list, nothing changed in between.
+    /// Whether the two hold the very same elements: nothing changed from one
+    /// to the other.
     pub fn ptr_eq(&self, other: &Self) -> bool {
-        self.items.ptr_eq(&other.items)
+        self.len() == other.len()
+            && (self.items.ptr_eq(&other.items)
+                /* A short list has no chunk of its own to compare. */
+                || self
+                    .iter_shared()
+                    .zip(other.iter_shared())
+                    .all(|(a, b)| Arc::ptr_eq(a, b)))
     }
 }
 
@@ -280,10 +287,15 @@ mod tests {
     /// copy shares every one that was not touched.
     #[test]
     fn an_edit_copies_the_element_it_changes_and_no_other() {
+        for n in [0, 1, 3, 500] {
+            let then = list(n);
+            assert!(then.clone().ptr_eq(&then), "{n}");
+            assert_eq!(list(n).ptr_eq(&then), n == 0, "{n}");
+        }
         let then = list(500);
         let mut now = then.clone();
-        assert!(now.ptr_eq(&then));
         now.get_mut(250).expect("in range").push('!');
+        assert!(!now.ptr_eq(&then));
         assert_eq!(copied(&then, &now), 1);
         now.insert(100, "new".into());
         assert_eq!(copied(&then, &now), 2);

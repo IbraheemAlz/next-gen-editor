@@ -546,7 +546,7 @@ fn layout_paragraph_in(
             baseline,
             height,
             width: 0.0,
-            runs: Vec::new(),
+            runs: Default::default(),
             alignment: cfg.alignment,
             /* Empty paragraph → caret at offset 0 (issue #460: an empty
             fragment's caret sits at the fragment's start). */
@@ -2473,7 +2473,7 @@ pub(crate) fn build_line(
         origin: Point::default(),
         baseline: 0.0,
         height: 0.0,
-        runs,
+        runs: runs.into(),
         alignment: cfg.alignment,
         /* The line's source offset — load-bearing when the range is empty
         (a soft-break placeholder line) and `runs` carries no byte info. */
@@ -3468,7 +3468,7 @@ mod tests {
             baseline: 0.0,
             height: 0.0,
             width: 0.0,
-            runs,
+            runs: runs.into(),
             alignment: Alignment::Start,
             source_start: 0,
             segments: Vec::new(),

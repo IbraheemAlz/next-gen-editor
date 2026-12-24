@@ -296,7 +296,9 @@ fn run_heap_bytes(run: &layout::VisualRun) -> usize {
 pub(crate) fn paragraph_box_bytes(p: &ParagraphBox) -> usize {
     let mut bytes = size_of::<ParagraphBox>() + alloc_bytes::<LineBox>(p.lines.len());
     for line in &p.lines {
-        bytes += alloc_bytes::<layout::VisualRun>(line.runs.len())
+        /* The runs stand behind the shared pointer of `layout::LineRuns`. */
+        bytes += alloc_bytes::<Vec<layout::VisualRun>>(1)
+            + alloc_bytes::<layout::VisualRun>(line.runs.len())
             + alloc_bytes::<layout::LineSegment>(line.segments.len());
         for run in &line.runs {
             bytes += run_heap_bytes(run);
