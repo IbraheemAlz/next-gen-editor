@@ -826,7 +826,8 @@ The `tools/roundtrip/` harness asserts:
   predicate *and* emit it through the `PrChildren` sink in `writer.rs`
   at its rank — never both bag it and emit it (duplicate child).
 - Bags never cascade (`merged_with` keeps the patch's bag, else the
-  receiver's); style definitions carry none. Adjacent spans coalesce only
+  receiver's); style definitions carry none, but for those of a `.doc`, which
+  has no `styles.xml` to leave them in (#1365). Adjacent spans coalesce only
   when the whole `SpanStyle` — bag included — is equal.
 - **A part written again keeps what is around its blocks (issues #112 /
   #136):** prolog, start tag, end tag, tail (`DocumentEnvelope`; of a header or

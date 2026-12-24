@@ -6,8 +6,8 @@ use std::fmt::{Debug, Write};
 
 use engine::drawing::{Drawing, ShapeFill, ShapeGeometry};
 use engine::{
-    Block, DocumentTree, InlineKind, NoteType, Paragraph, Revision, SectionProps, SpanStyle,
-    StyleRun, Table,
+    Block, DocumentTree, GrabBag, InlineKind, NoteType, Paragraph, Revision, SectionProps,
+    SpanStyle, StyleRun, Table,
 };
 
 /// A document imported, saved as a `.docx` and read again says the same.
@@ -30,7 +30,28 @@ pub(crate) fn assert_survives_a_save(document: &DocumentTree) -> DocumentTree {
         is.named.clone_from(&was.named);
     }
     assert_same(document, &after);
+    let paragraph = document.styles.values().map(|s| (&s.id, &s.run));
+    let character = document.char_styles.values().map(|s| (&s.id, &s.run));
+    for (id, run) in paragraph.chain(character) {
+        let says = saved_style(&after, id);
+        for kept in GrabBag::fragments_of(&run.grab_bag) {
+            let kept = String::from_utf8_lossy(kept);
+            assert!(says.contains(&*kept), "{id} has lost {kept}: {says}");
+        }
+    }
     after
+}
+
+/// The `<w:style>` of `id` in the package `saved` was read from. What the model
+/// has no field for is read from there by nobody, so it is looked up here.
+pub(crate) fn saved_style(saved: &DocumentTree, id: &str) -> String {
+    let package = saved.source_package.as_deref().expect("a package");
+    let part = package.entry("word/styles.xml").expect("styles");
+    let part = String::from_utf8_lossy(part);
+    let named = format!(" w:styleId=\"{id}\"");
+    let at = part.find(&named).unwrap_or_else(|| panic!("no style {id}"));
+    let end = part[at..].find("</w:style>").expect("its end");
+    part[at..at + end].to_owned()
 }
 
 #[track_caller]
@@ -95,12 +116,18 @@ pub(crate) fn describe(d: &DocumentTree) -> String {
         line(&mut out, 0, "style", &links);
         line(&mut out, 1, "gallery", &s.gallery);
         line(&mut out, 1, "para", &bare(&s.para));
-        line(&mut out, 1, "run", &s.run);
+        line(&mut out, 1, "run", &bagless(&s.run));
     }
     let mut styles: Vec<_> = d.char_styles.values().collect();
     engine::sort::by_key(&mut styles, |s| s.id.clone());
     for s in styles {
-        line(&mut out, 0, "character style", s);
+        let run = bagless(&s.run);
+        line(
+            &mut out,
+            0,
+            "character style",
+            &engine::CharacterStyle { run, ..s.clone() },
+        );
     }
     line(&mut out, 0, "paragraph defaults", &bare(&d.style_defaults));
     line(&mut out, 0, "run defaults", &d.style_run_defaults);
@@ -159,6 +186,14 @@ fn bare(p: &engine::ParaProperties) -> engine::ParaProperties {
     let mut p = p.clone();
     (p.grab_bag, p.change) = (None, None);
     p
+}
+
+/// The formatting of a style without the XML it carries along ([`saved_style`]).
+fn bagless(run: &SpanStyle) -> SpanStyle {
+    SpanStyle {
+        grab_bag: None,
+        ..run.clone()
+    }
 }
 
 /// `style` without the `<w:rPrChange>` it was read with: its record says it.
@@ -316,7 +351,7 @@ fn paragraph(out: &mut String, depth: usize, p: &Paragraph) {
                 out,
                 depth,
                 "picture",
-                &(o.at, width_emu, height_emu, framing),
+                &(o.at, width_emu, height_emu, framing, &o.look),
             ),
             kind => line(out, depth, "object", &(o.at, kind)),
         }

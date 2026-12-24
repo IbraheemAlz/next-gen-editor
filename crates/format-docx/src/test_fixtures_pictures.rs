@@ -392,3 +392,40 @@ pub fn pictures_in_looks_docx(looks: &[(&str, &str)]) -> Vec<u8> {
         &[("rId7", image.as_str(), "media/image1.png")],
     )
 }
+
+/// Issue #1376 — the same page in VML, as Word 97 to 2003 had it and as Word
+/// writes it in compatibility mode: the attributes of each `<v:shape>` and what
+/// stands in it behind its `<v:imagedata>`. The first picture brings Word's
+/// shape type for a picture along (without a border) when `with_type`.
+pub fn vml_pictures_docx(with_type: bool, shapes: &[(&str, &str)]) -> Vec<u8> {
+    let pictures: String = shapes
+        .iter()
+        .enumerate()
+        .map(|(i, (says, rest))| {
+            let kind = match (i, with_type) {
+                (0, true) => crate::parts::page_vml::PICTURE_TYPE,
+                _ => "",
+            };
+            format!(
+                "<w:p><w:r><w:pict>{kind}<v:shape id=\"_x0000_i{}\" type=\"#_x0000_t75\" \
+                 style=\"width:144pt;height:72pt\" {says}><v:imagedata r:id=\"rId7\" \
+                 o:title=\"flag\"/>{rest}</v:shape></w:pict></w:r></w:p>",
+                1025 + i
+            )
+        })
+        .collect();
+    let document = format!(
+        "<w:document xmlns:w=\"{W_NS}\" xmlns:r=\"{R_NS}\" \
+         xmlns:v=\"urn:schemas-microsoft-com:vml\" \
+         xmlns:o=\"urn:schemas-microsoft-com:office:office\" \
+         xmlns:w10=\"urn:schemas-microsoft-com:office:word\">\
+         <w:body>{pictures}</w:body></w:document>"
+    );
+    let png = flag_png();
+    let image = format!("{R_NS}/image");
+    super::docx_of(
+        &document,
+        &[("word/media/image1.png", png.as_slice())],
+        &[("rId7", image.as_str(), "media/image1.png")],
+    )
+}

@@ -16,6 +16,9 @@ pub enum LegacyContent {
     /// Pictures the file does not hold or holds damaged, and shapes it does
     /// not say the outline of.
     Pictures,
+    /// The border of a picture that has one on some of its sides only (issue
+    /// #1376).
+    PictureBorders,
     /// The header and footer stories.
     HeadersFooters,
     /// Footnotes and endnotes.
@@ -52,6 +55,9 @@ impl LegacyContent {
             }
             LegacyContent::Pictures => {
                 "pictures and drawn shapes that are damaged or not in the file"
+            }
+            LegacyContent::PictureBorders => {
+                "the borders of pictures that have one on some of their sides only"
             }
             LegacyContent::HeadersFooters => "headers and footers, which are damaged",
             LegacyContent::Notes => "footnotes or endnotes, which are damaged",

@@ -967,8 +967,8 @@ fn emit_character_style(def: &CharacterStyle, out: &mut String) {
 }
 
 /// The `<w:rPr>` of a style. A run brings the bytes of what is only read of it
-/// along; a style keeps none, so its kerning is written from what was read
-/// (issue #912: the styles of a `.doc`).
+/// along, and so does a style of a `.doc` (issue #1365); one that was read from
+/// a `.docx` keeps none, so its kerning is written from what was read (#912).
 fn emit_style_rpr(run: &SpanStyle, out: &mut String) {
     let mut run = run.clone();
     let kept = engine::GrabBag::fragments_of(&run.grab_bag);

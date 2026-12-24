@@ -3,7 +3,7 @@
 
 use crate::opc::archive::DocxArchive;
 use crate::test_fixtures::{
-    border_look, bordered_picture_docx, pictures_in_looks_docx, shape_look,
+    border_look, bordered_picture_docx, pictures_in_looks_docx, shape_look, vml_pictures_docx,
 };
 use crate::{read_docx, write_docx};
 use engine::drawing::{
@@ -130,6 +130,71 @@ fn a_picture_fill_covers_its_rectangle() {
         panic!("{fill:?}")
     };
     assert_eq!((crop.left, crop.right), (-50_000, -50_000));
+}
+
+/// Issue #1376 — a picture in VML has the border its shape says: the stroke,
+/// which Word's shape type for a picture switches off, or the borders of its
+/// four sides. The model has one line, so a border under it only is none.
+#[test]
+fn a_picture_in_vml_has_the_border_of_its_shape() {
+    let sides = |of: &[&str]| -> String {
+        let side = |s: &&str| format!("<w10:border{s} type=\"double\" width=\"8\"/>");
+        of.iter().map(side).collect()
+    };
+    let around = sides(&["top", "left", "bottom", "right"]);
+    let source = vml_pictures_docx(
+        true,
+        &[
+            (
+                r##"stroked="t" strokecolor="#c00000" strokeweight="3pt""##,
+                r#"<v:stroke dashstyle="dash"/>"#,
+            ),
+            ("", ""),
+            (r##"stroked="f" strokecolor="#c00000""##, ""),
+            (r##"o:bordertopcolor="#00c000""##, &around),
+            ("", &sides(&["bottom"])),
+        ],
+    );
+    let archive = read_docx(&source).unwrap();
+    let looks = looks(&archive);
+    let stroked = line(&looks[0]);
+    assert_eq!(
+        (stroked.width_emu, &stroked.paint, stroked.join),
+        (
+            38_100,
+            &ShapeFill::Solid([0xC0, 0, 0, 255]),
+            ShapeLineJoin::Miter
+        )
+    );
+    assert_eq!(stroked.dash[..], [4_000, 3_000]);
+    let four = line(&looks[3]);
+    assert_eq!(
+        (four.width_emu, four.paint, four.stripes),
+        (
+            38_100,
+            ShapeFill::Solid([0, 0xC0, 0, 255]),
+            LineStripes::Double
+        )
+    );
+    assert_eq!([&looks[1], &looks[2], &looks[4]], [&None, &None, &None]);
+    assert_eq!(
+        body(&write_docx(&archive, &archive.document).unwrap()),
+        body(&source)
+    );
+}
+
+/// A picture whose shape type the document does not define has no border, but
+/// for one that says so itself.
+#[test]
+fn a_picture_in_vml_without_its_type_has_no_border() {
+    let source = vml_pictures_docx(false, &[("", ""), ("stroked=\"t\"", "")]);
+    let looks = looks(&read_docx(&source).unwrap());
+    assert_eq!(looks[0], None);
+    let line = line(&looks[1]);
+    assert_eq!(
+        (line.width_emu, line.paint),
+        (9_525, ShapeFill::Solid([0, 0, 0, 255]))
+    );
 }
 
 /// Issue #869 — a new wrap changes the wrap and the layer. The outline, the

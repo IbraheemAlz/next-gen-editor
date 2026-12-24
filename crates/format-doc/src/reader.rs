@@ -37,7 +37,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use engine::drawing::Drawing;
+use engine::drawing::{Drawing, Shape, ShapeLine};
 use engine::media::mint_media_key;
 use engine::numbering::NumberingDefinitions;
 use engine::text_input::{COLUMN_BREAK, LINE_BREAK, PAGE_BREAK, REPLACEMENT};
@@ -52,6 +52,7 @@ use format_docx::run_properties_xml;
 use crate::anchors::{Anchors, What};
 use crate::art::{Art, Inline};
 use crate::budget::Budget;
+use crate::drawing::line;
 use crate::error::DocError;
 use crate::fields::{Closed, OpenFields, Overlays, overlays};
 use crate::fkp::{Bins, Run};
@@ -605,15 +606,16 @@ impl<'a> Walk<'a> {
         kind: InlineKind,
         props: &Rc<CharProps>,
     ) -> Result<(), DocError> {
-        self.placed(build, kind, None, None, props)
+        self.placed(build, kind, (None, None), None, props)
     }
 
-    /// Add an object that stands at `anchor`, or in the line.
+    /// Add an object that stands at `anchor`, or in the line, with what is
+    /// painted for it and, of a picture, the line around it (issue #1376).
     fn placed(
         &mut self,
         build: &mut ParaBuild,
         kind: InlineKind,
-        drawing: Option<Drawing>,
+        (drawing, border): (Option<Drawing>, Option<ShapeLine>),
         anchor: Option<FloatAnchor>,
         props: &Rc<CharProps>,
     ) -> Result<(), DocError> {
@@ -624,7 +626,12 @@ impl<'a> Walk<'a> {
             anchor: anchor.map(Box::new),
             source_xml: None,
             drawing: drawing.map(Arc::new),
-            look: None,
+            look: border.map(|line| {
+                Arc::new(Shape {
+                    line: Some(line),
+                    ..Shape::default()
+                })
+            }),
         });
         self.put(build, OBJECT, props)
     }
@@ -673,8 +680,12 @@ impl<'a> Walk<'a> {
                 blip,
                 size: (width_emu, height_emu),
                 framing,
+                border,
+                open_border,
             } => {
                 if let Some(rel_id) = self.media_key(&blip)? {
+                    let open = u32::from(open_border);
+                    self.report.add(LegacyContent::PictureBorders, open);
                     let kind = InlineKind::Image {
                         rel_id,
                         width_emu,
@@ -682,7 +693,7 @@ impl<'a> Walk<'a> {
                         media_key: None,
                         framing,
                     };
-                    return self.object(build, kind, props);
+                    return self.placed(build, kind, (None, border), None, props);
                 }
             }
             Inline::Twin => return Ok(()),
@@ -704,7 +715,9 @@ impl<'a> Walk<'a> {
             self.report.add(LegacyContent::Pictures, 1);
             return Ok(());
         };
-        self.placed(&mut story.build, kind, drawing, found.anchor, props)
+        let border = found.picture.and_then(|_| line(found.shape));
+        let shown = (drawing, border);
+        self.placed(&mut story.build, kind, shown, found.anchor, props)
     }
 
     /// The paragraph that the mark `c` at `at` ends: 0x0D ends a paragraph,
