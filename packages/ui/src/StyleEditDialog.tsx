@@ -296,6 +296,7 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
     const apply = () => {
         const problem = problemIn();
         if (problem) answer.say(problem);
+        else if (!touched()) props.onClose();
         else void answer.send(() => cmd.modifyStyle(props.styleId, buildProperties()));
     };
 
@@ -317,12 +318,8 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                         class="nge-btn nge-btn--primary"
                         type="submit"
                         form={formId}
-                        disabled={!touched() || answer.busy()}
-                        title={
-                            touched()
-                                ? t('Modify the "{name}" definition', { name: props.styleId })
-                                : t('Every field is "Leave unchanged" — nothing to apply')
-                        }
+                        disabled={answer.busy()}
+                        title={t('Modify the "{name}" definition', { name: props.styleId })}
                     >
                         {t('Apply')}
                     </button>

@@ -2025,8 +2025,6 @@ export const ARABIC: Words = {
     'Blank fields are left unchanged. Applied changes show wherever the document uses this style.':
         'تُترك الحقول الفارغة دون تغيير. وتظهر التغييرات المطبّقة حيثما استُخدم هذا النمط في المستند.',
     'Modify the "{name}" definition': 'تعديل تعريف «{name}»',
-    'Every field is "Leave unchanged" — nothing to apply':
-        'كل الحقول «ترك دون تغيير»: لا شيء لتطبيقه',
     'Display name': 'الاسم المعروض',
     'Single (1.0)': 'مفرد (1.0)',
     'Double (2.0)': 'مزدوج (2.0)',

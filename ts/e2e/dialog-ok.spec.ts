@@ -195,6 +195,68 @@ test('a number no dialog takes is refused with a sentence, and the dialog stays'
     expect(await saved(page)).toMatch(/<w:background [^>]*w:color="12AB34"/i);
 });
 
+test('a number the ribbon does not take is refused with a sentence, and the text keeps what it has', async ({
+    page,
+}) => {
+    await open(page, BODY);
+    const start = await documentState(page);
+    const toast = page.locator('.nge-toast__message');
+    for (const [tab, name, typed] of [
+        ['Home', 'Font size (pt)', '0'],
+        ['Layout', 'Spacing before (pt)', '5000'],
+        ['Layout', 'Indent left (in)', '-99'],
+    ] as const) {
+        await openTab(page, tab);
+        const box = page.getByRole('spinbutton', { name, exact: true }).or(
+            page.getByRole('combobox', { name, exact: true }),
+        );
+        const was = await box.inputValue();
+        await box.fill(typed);
+        await box.press('Enter');
+        await expect(toast, name).toContainText('outside the allowed range');
+        await expect(box, name).toHaveValue(was);
+        await expect(input(page), name).toBeFocused();
+        await expect(toast).toHaveCount(0, { timeout: 15_000 });
+    }
+    expect(await documentState(page)).toEqual(start);
+});
+
+test('a width and a colour no line takes are refused with a sentence', async ({ page }) => {
+    await open(page, BODY);
+    await (await ribbonTool(page, 'Home', 'Paragraph borders')).click();
+    const said = modal(page).getByRole('alert');
+    const width = modal(page).getByLabel('Width', { exact: true });
+    await width.fill('99999');
+    await width.press('Enter');
+    await expect(said).toContainText('Enter a width from');
+    await expect(width).toHaveValue('96');
+    const color = modal(page).getByRole('textbox', { name: 'Colour' });
+    await color.fill('blue');
+    await color.press('Enter');
+    await expect(said).toHaveText('Enter a colour such as #1F4E79.');
+    await expect(modal(page)).toBeVisible();
+});
+
+test('one Undo takes back a size given to Latin and complex scripts alike', async ({ page }) => {
+    await open(page, BODY);
+    await press(page, 'Shift+End');
+    const start = await documentState(page);
+    const before = await saved(page);
+    await (await ribbonTool(page, 'Home', /^Font dialog/)).click();
+    for (const slot of ['Latin', 'ComplexScript']) {
+        await modal(page)
+            .locator(`[data-nge-font-slot="${slot}"][data-nge-field="size"]`)
+            .fill('20');
+    }
+    await page.keyboard.press('Enter');
+    await expectBackInText(page);
+    expect((await documentState(page)).undoSteps).toBe(start.undoSteps + 1);
+    expect(await saved(page)).toMatch(/<w:sz w:val="40"\/><w:szCs w:val="40"\/>/);
+    await page.keyboard.press('Control+z');
+    await settle(page);
+    expect(await saved(page)).toBe(before);
+});
+
 const COLUMNS = (n: number) => `<w:cols w:num="${n}" w:space="720"/>`;
 const sect = (inner: string) =>
     '<w:sectPr><w:type w:val="continuous"/><w:pgSz w:w="11906" w:h="16838"/>' +
@@ -221,6 +283,10 @@ test('OK without a change changes nothing, not even where the selection differs'
         Columns: () => layoutDialog(page, 'Columns', 'More Columns'),
         'Line Numbers': () => layoutDialog(page, 'Line Numbers', 'Line Numbering Options...'),
         'Page color': () => layoutDialog(page, 'Page color', 'More Colors…'),
+        'Edit Style': async () => {
+            await openTab(page, 'Home');
+            await styleDialog(page, 'Heading 1');
+        },
     };
     for (const [name, openDialog] of Object.entries(dialogs)) {
         await press(page, 'Control+a');

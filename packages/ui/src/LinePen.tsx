@@ -93,7 +93,10 @@ export const LinePen: Component<LinePenProps> = (props) => {
                         onNumber={props.pen.setWidth}
                         onChange={() => {
                             const typed = props.pen.width();
-                            if (penWidth(typed) !== typed) props.onRefused(widthRange());
+                            if (penWidth(typed) === typed) return;
+                            props.onRefused(widthRange());
+                            /* What the next OK takes stands in the box. */
+                            props.pen.setWidth(penWidth);
                         }}
                         onLeave={() => props.pen.setWidth(penWidth)}
                     />
