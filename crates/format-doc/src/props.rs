@@ -53,6 +53,7 @@ const C_HPS: u16 = 0x4A43;
 const C_ISS: u16 = 0x2A48;
 const C_HIGHLIGHT: u16 = 0x2A0C;
 const C_ISTD: u16 = 0x4A30;
+const C_ISTD_PERMUTE: u16 = 0xCA31;
 const C_RG_FTC0: u16 = 0x4A4F;
 const C_RG_FTC2: u16 = 0x4A51;
 const C_FTC_BI: u16 = 0x4A5E;
@@ -73,6 +74,7 @@ const C_SHD: u16 = 0xCA71;
 
 // Paragraph sprms (2.6.2).
 const P_ISTD: u16 = 0x4600;
+const P_ISTD_PERMUTE: u16 = 0xC601;
 const P_JC80: u16 = 0x2403;
 const P_JC: u16 = 0x2461;
 const P_F_KEEP: u16 = 0x2405;
@@ -114,6 +116,9 @@ const ILFO_NONE: i16 = -2047;
 const ILVL_SKIPPED: u8 = 0x0C;
 /// The deepest list level.
 const MAX_ILVL: u8 = 8;
+/// The styles of a paragraph and of text that name none (2.4.6.6).
+const ISTD_NORMAL: u16 = 0;
+const ISTD_DEFAULT_CHARACTER: u16 = 10;
 /// A tab stop is taken away by a position at most this far from it.
 const TAB_REACH: i32 = 25;
 
@@ -358,7 +363,15 @@ impl CharProps {
                 let said = after_size(p).and_then(shd).flatten();
                 self.shading = said.map(|fill| fill.unwrap_or(engine::text_ground::NO_COLOR));
             }
-            C_ISTD => self.istd = u16_of(p),
+            C_ISTD => {
+                self.reset();
+                self.istd = u16_of(p);
+            }
+            C_ISTD_PERMUTE => {
+                if let Some(istd) = permuted(p, self.istd.unwrap_or(ISTD_DEFAULT_CHARACTER)) {
+                    self.istd = Some(istd);
+                }
+            }
             C_RG_FTC0 => self.ftc_ascii = u16_of(p),
             C_RG_FTC2 => self.ftc_other = u16_of(p),
             C_FTC_BI => self.ftc_bi = u16_of(p),
@@ -369,23 +382,26 @@ impl CharProps {
             C_SYMBOL => {
                 self.special.symbol = u16_of(p).zip(crate::le::u16_at(p.operand, 2));
             }
-            /* Back to the paragraph style, but for what the character is
-            and the two properties the specification keeps with it. */
-            C_PLAIN => {
-                let mut toggles = [None; TOGGLED];
-                toggles[T_RTL] = self.toggles[T_RTL];
-                *self = CharProps {
-                    style: SpanStyle {
-                        highlight: self.style.highlight,
-                        ..SpanStyle::default()
-                    },
-                    toggles,
-                    special: self.special,
-                    ..CharProps::default()
-                };
-            }
+            C_PLAIN => self.reset(),
             _ => {}
         }
+    }
+
+    /// Back to the paragraph style (`sprmCPlain`; `sprmCIstd` begins with
+    /// it), but for what the character is and the two properties the
+    /// specification keeps with it.
+    fn reset(&mut self) {
+        let mut toggles = [None; TOGGLED];
+        toggles[T_RTL] = self.toggles[T_RTL];
+        *self = CharProps {
+            style: SpanStyle {
+                highlight: self.style.highlight,
+                ..SpanStyle::default()
+            },
+            toggles,
+            special: self.special,
+            ..CharProps::default()
+        };
     }
 
     /// The engine span style of this level on top of `base` (for a run: the
@@ -461,6 +477,17 @@ enum TabChange {
         reach: i32,
     },
     Set(TabStop),
+}
+
+/// The style that the `SPPOperand` (2.9.257) of `p` puts in the place of
+/// `istd`; `None` when it leaves that one alone. The operand: a size, a byte
+/// that says nothing, the first and the last style it is about, and the new
+/// one of each.
+fn permuted(p: &Prl, istd: u16) -> Option<u16> {
+    let b = after_size(p)?;
+    let (first, last) = (u16_at(b, 1)?, u16_at(b, 3)?);
+    let i = istd.checked_sub(first).filter(|_| istd <= last)?;
+    u16_at(b, 5 + 2 * usize::from(i))
 }
 
 /// The bytes behind the size byte of an operand of variable size.
@@ -569,6 +596,16 @@ impl ParaProps {
         }
     }
 
+    /// Take the paragraph style `istd` (`sprmPIstd`): the style brings all
+    /// of its formatting, so what the paragraph said of its own before is
+    /// gone (issue #1093), but for its place in a table.
+    fn take_style(&mut self, istd: u16) {
+        *self = ParaProps {
+            table: self.table,
+            ..ParaProps::of_style(Some(istd))
+        };
+    }
+
     /// Apply one paragraph sprm (any other sprm is ignored).
     pub(crate) fn apply(&mut self, p: &Prl) {
         let props = &mut self.props;
@@ -577,7 +614,16 @@ impl ParaProps {
         };
         let unsigned = |p: &Prl| u16_of(p).map(|v| i32::from(v).min(MAX_POINT_FIELD_TWIPS));
         match p.op {
-            P_ISTD => self.istd = u16_of(p),
+            P_ISTD => {
+                if let Some(istd) = u16_of(p) {
+                    self.take_style(istd);
+                }
+            }
+            P_ISTD_PERMUTE => {
+                if let Some(istd) = permuted(p, self.istd.unwrap_or(ISTD_NORMAL)) {
+                    self.take_style(istd);
+                }
+            }
             P_JC80 => self.jc = p.operand.first().map(|&v| (v, true)),
             P_JC => self.jc = p.operand.first().map(|&v| (v, false)),
             P_F_KEEP => props.keep_lines = bool8(p),

@@ -72,6 +72,8 @@ mod plc;
 mod props;
 mod reader;
 mod report;
+#[cfg(test)]
+mod revision_tests;
 mod sections;
 mod sepx;
 mod sprm;

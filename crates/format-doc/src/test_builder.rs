@@ -43,6 +43,7 @@
 //! byte 2048.
 
 pub mod art;
+pub mod changes;
 pub mod lists;
 pub mod stories;
 
@@ -482,7 +483,7 @@ pub fn font_table(fonts: &[String]) -> Vec<u8> {
 
 /// Property-modifier builders ([MS-DOC] 2.6): each returns one `Prl`.
 pub mod sprm {
-    fn prl(op: u16, operand: &[u8]) -> Vec<u8> {
+    pub(super) fn prl(op: u16, operand: &[u8]) -> Vec<u8> {
         let mut v = op.to_le_bytes().to_vec();
         v.extend_from_slice(operand);
         v

@@ -127,7 +127,7 @@ fn a_change_of_the_stops_is_written_as_a_change() {
     let archive = read_docx(&docx).expect("read");
     let doc = &archive.document;
     let source = part(&docx, DOCUMENT);
-    let changes: [(u32, Vec<(TabKind, i32)>, &str); 4] = [
+    let changes = [
         /* The right stop taken off the ruler. */
         (0, vec![CENTER], "<w:tab w:val=\"clear\" w:pos=\"9360\"/>"),
         /* The centre one dragged. */
