@@ -126,6 +126,8 @@ fn a_character_style_says_what_it_leaves_to_the_paragraph() {
         small_caps: true,
         script: true,
         behind: true,
+        language: true,
+        language_cs: true,
     };
     assert_eq!(loud.silent, Some(silent));
 
@@ -488,6 +490,69 @@ fn borders_are_told_and_changed() {
     apply(&mut e, Command::Undo);
     assert!(!e.undo.can_undo(), "one step");
     assert_eq!(definitions(&mut e), before);
+}
+
+/// Issue #1375 — the language of a style's Latin and of its complex-script
+/// text, with what the style beneath says; each is changed by itself, and text
+/// in the style speaks it.
+#[test]
+fn languages_are_told_and_changed() {
+    let paragraph = "<w:p><w:pPr><w:pStyle w:val=\"Own\"/></w:pPr><w:r><w:t>own</w:t></w:r></w:p>";
+    let styles = "<w:style w:type=\"paragraph\" w:customStyle=\"1\" w:styleId=\"Base\">\
+         <w:name w:val=\"Base\"/><w:rPr><w:lang w:val=\"de-DE\" w:eastAsia=\"ja-JP\"/></w:rPr>\
+         </w:style><w:style w:type=\"paragraph\" w:customStyle=\"1\" w:styleId=\"Own\">\
+         <w:name w:val=\"Own\"/><w:basedOn w:val=\"Base\"/><w:rPr>\
+         <w:lang w:eastAsia=\"ko-KR\" w:bidi=\"he-IL\"/></w:rPr></w:style>\
+         <w:style w:type=\"character\" w:customStyle=\"1\" w:styleId=\"Loud\">\
+         <w:name w:val=\"Loud\"/><w:rPr><w:lang w:val=\"fr-FR\"/></w:rPr></w:style>";
+    let source = format_docx::test_fixtures::package_with_styles(paragraph, "", styles);
+    let mut e = open(&source);
+    let spoken = |e: &mut Engine, id: &str| {
+        let style = report(e, id);
+        (style.attrs.language, style.language_cs)
+    };
+    let two = |latin: &str, complex: &str| (latin.to_owned(), complex.to_owned());
+    assert_eq!(spoken(&mut e, "Own"), two("de-DE", "he-IL"));
+    assert_eq!(spoken(&mut e, "Base"), two("de-DE", "ar-SA"));
+    let silent = report(&mut e, "Loud").silent.expect("a character style");
+    assert_eq!((silent.language, silent.language_cs), (false, true));
+
+    let before = definitions(&mut e);
+    let named = |tag: &str| {
+        Some(BridgeSpanStylePatch {
+            language: Some(tag.into()),
+            ..Default::default()
+        })
+    };
+    let properties = BridgeStyleProperties {
+        run_props: named("en-GB"),
+        complex_script: named("ar-EG"),
+        ..Default::default()
+    };
+    change(&mut e, "Own", properties);
+    assert_eq!(spoken(&mut e, "Own"), two("en-GB", "ar-EG"));
+    let xml = definition(&mut e, "Own");
+    /* What was said of text in a third script stands. */
+    for part in [
+        "w:val=\"en-GB\"",
+        "w:eastAsia=\"ko-KR\"",
+        "w:bidi=\"ar-EG\"",
+    ] {
+        assert!(xml.contains(part), "{part} in {xml}");
+    }
+    assert_eq!(xml.matches("<w:lang").count(), 1, "{xml}");
+    assert_eq!(e.caret_style(&bpos_top(0, 1), true).language, "en-GB");
+    apply(&mut e, Command::Undo);
+    assert!(!e.undo.can_undo(), "one step");
+    assert_eq!(definitions(&mut e), before);
+
+    /* What is no language says nothing. */
+    let properties = BridgeStyleProperties {
+        run_props: named("no tag"),
+        ..Default::default()
+    };
+    change(&mut e, "Own", properties);
+    assert!(!e.undo.can_undo());
 }
 
 /// A character style has no paragraphs: what the document gives those is not

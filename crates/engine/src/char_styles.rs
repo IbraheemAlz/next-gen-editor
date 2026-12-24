@@ -617,7 +617,7 @@ impl DocumentTree {
         let current = self.char_styles.get(id)?;
         let mut def = current.clone();
         if let Some(patch) = &run_patch {
-            def.run = def.run.merged_with(patch.clone());
+            def.run = def.run.formatted_with(patch.clone());
         }
         if let Some(parent) = based_on {
             def.based_on = parent;
@@ -634,7 +634,7 @@ impl DocumentTree {
             run_patch,
             def.link.as_deref().and_then(|l| out.styles.get_mut(l)),
         ) {
-            half.run = half.run.clone().merged_with(patch);
+            half.run = half.run.clone().formatted_with(patch);
         }
         out.char_styles.insert(id.to_owned(), def);
         out.styles_dirty = true;

@@ -202,3 +202,53 @@ fn the_indent_of_the_list_a_style_is_in_is_shown() {
     let moved = settings(&d, start(720)).expect("a change");
     assert_eq!(moved.style_settings("Own").unwrap().indent.start_twips, 720);
 }
+
+/// Issue #1375 — a language goes to the text of its script, into the definition
+/// and into what a save writes of it; the other half of a linked style has it
+/// too, and what the style said of its other text stays. A style of a `.docx`
+/// has left its bytes in the file, one of a `.doc` holds them.
+#[test]
+fn a_language_is_said_for_the_text_of_its_script_in_both_halves() {
+    let three = Lang {
+        val: Some("fr-FR".into()),
+        bidi: Some("he-IL".into()),
+        east_asia: Some("ja-JP".into()),
+    };
+    let egypt = Lang {
+        bidi: Some("ar-EG".into()),
+        ..three.clone()
+    };
+    let change = || StyleChange {
+        run: Some(SpanStyle {
+            lang: Some(Box::new(Lang::named(LangSlot::ComplexScript, "ar-EG"))),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let element =
+        |bidi| format!("<w:lang w:val=\"fr-FR\" w:eastAsia=\"ja-JP\" w:bidi=\"{bidi}\"/>");
+    for holds_its_bytes in [true, false] {
+        let mut d = doc();
+        let own = d.styles.get_mut("Own").expect("the style");
+        own.link = Some("Loud".into());
+        let loud = d.char_styles.get_mut("Loud").expect("the style");
+        loud.link = Some("Own".into());
+        for run in [&mut own.run, &mut loud.run] {
+            run.lang = Some(Box::new(three.clone()));
+            if holds_its_bytes {
+                GrabBag::push_into(&mut run.grab_bag, element("he-IL").into_bytes());
+            }
+        }
+        for id in ["Own", "Loud"] {
+            let next = d.try_change_style(id, change()).expect("no refusal");
+            let next = next.expect("a change");
+            for run in [&next.styles["Own"].run, &next.char_styles["Loud"].run] {
+                assert_eq!(run.lang.as_deref(), Some(&egypt), "{id}");
+                let bytes = GrabBag::fragments_of(&run.grab_bag);
+                assert_eq!(bytes, [element("ar-EG").into_bytes()], "{id}");
+            }
+            let again = next.try_change_style(id, change()).expect("no refusal");
+            assert!(again.is_none(), "{id}: nothing to write");
+        }
+    }
+}

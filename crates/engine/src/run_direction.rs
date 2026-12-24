@@ -1058,7 +1058,20 @@ impl SpanStyle {
             Some(())
         });
         if named.is_none() {
-            let lang = format!("<w:lang {}\"{tag}\"/>", attribute_of(slot));
+            /* The definition of a style leaves its bytes in `styles.xml`. The
+            element that takes their place there says the other languages too
+            (issue #1375). */
+            let mut lang = String::from("<w:lang");
+            for slot in LangSlot::ALL {
+                if let Some(tag) = self.lang.as_deref().and_then(|l| l.of(slot)) {
+                    lang.push(' ');
+                    lang.push_str(attribute_of(slot));
+                    lang.push('"');
+                    crate::html::escape_attr_into(tag, &mut lang);
+                    lang.push('"');
+                }
+            }
+            lang.push_str("/>");
             GrabBag::push_into(&mut self.grab_bag, lang.into_bytes());
         }
     }

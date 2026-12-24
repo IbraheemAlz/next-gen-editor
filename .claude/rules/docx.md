@@ -837,8 +837,11 @@ The `tools/roundtrip/` harness asserts:
   at its rank — never both bag it and emit it (duplicate child).
 - Bags never cascade (`merged_with` keeps the patch's bag, else the
   receiver's); style definitions carry none, but for those of a `.doc`, which
-  has no `styles.xml` to leave them in (#1365). Adjacent spans coalesce only
-  when the whole `SpanStyle` — bag included — is equal.
+  has no `styles.xml` to leave them in (#1365), and the `<w:lang>` of one that
+  was given a language (#1375). An element put into the bag of a style takes the
+  place of the file's, so it says ALL the style says there (`name_language`).
+  Adjacent spans coalesce only when the whole `SpanStyle` — bag included — is
+  equal.
 - **A part written again keeps what is around its blocks (issues #112 /
   #136):** prolog, start tag, end tag, tail (`DocumentEnvelope`; of a header or
   footer `PartLayout::envelope`). `writer_roots.rs` `complete` is the ONE place

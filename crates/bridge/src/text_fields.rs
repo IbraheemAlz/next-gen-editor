@@ -338,8 +338,10 @@ impl TextSlots for BridgeSpanStylePatch {
             font_slot: _,
             effects: _,
             script: _,
+            language,
         } = self;
-        font_family.visit_text("properties.run_props.font_family", TextClass::Line, f)
+        font_family.visit_text("properties.run_props.font_family", TextClass::Line, f)?;
+        language.visit_text("properties.run_props.language", TextClass::Line, f)
     }
 }
 

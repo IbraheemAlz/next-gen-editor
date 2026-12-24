@@ -3568,6 +3568,11 @@ pub struct BridgeSpanStylePatch {
     #[serde(default)]
     #[tsify(optional)]
     pub script: Option<VerticalScript>,
+    /// Issue #1375 — a language tag, for the text of the script it is written
+    /// in (`ar-EG`: complex-script text), whatever `font_slot` says.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub language: Option<String>,
 }
 
 /// Issue #21 — the `ModifyStyle` payload. `based_on` re-parents when
