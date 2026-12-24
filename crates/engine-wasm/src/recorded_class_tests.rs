@@ -100,7 +100,7 @@ const SAMPLES: &[(At, &str)] = &[
     ),
     (
         INTRO,
-        r#""INSERT_PAGE_NUMBERS","area":"Header","place":"Center","with_count":false"#,
+        r#""INSERT_PAGE_NUMBERS","area":"Footer","place":"Center","with_count":false"#,
     ),
     (INTRO, r#""REMOVE_PAGE_NUMBERS""#),
     (INTRO, r#""SET_PAGE_NUMBERING","format":"upperRoman""#),
@@ -190,7 +190,10 @@ fn page() -> Vec<u8> {
     ]
     .concat();
     let lines = ["Intro and more.", "Annual report", "one", "two", "three"];
-    let body = lines.map(p).concat() + &grid() + &p("After the table.") + &figure;
+    /* Of no style: a new table brings "Table Grid" along, and a table that
+    named it without a definition would have its lines then (#1331). */
+    let table = grid().replace("<w:tblStyle w:val=\"TableGrid\"/>", "");
+    let body = lines.map(p).concat() + &table + &p("After the table.") + &figure;
     let mut e = open(&fixtures::settings_docx(&body, A4, "", ""));
     let mut send = |at: (u32, u32), row: &str| {
         caret(&mut e, at.0, at.1);
@@ -260,21 +263,28 @@ fn every_command_of_the_class_has_its_row() {
     assert_eq!(rows, class);
 }
 
+/// Those that are not are named together.
 #[test]
 fn every_command_of_the_class_is_recorded_whole() {
     let source = page();
+    let mut failed = Vec::new();
     for (at, cmd) in samples() {
-        println!("{}", cmd.kind().name());
+        let name = cmd.kind().name();
+        println!("{name}");
         let edit = |e: &mut Engine| done(send(e, at, &cmd));
-        match cmd {
+        let proof = std::panic::AssertUnwindSafe(|| match cmd {
             /* The mark of what it repeats stays, unseen; that of a list of
             contents where the file was saved in between. */
             Command::InsertReference { .. } | Command::InsertToc { .. } => {
                 check_rejected(&source, &edit, assert_reads_the_same);
             }
             _ => check(&source, &edit),
+        });
+        if std::panic::catch_unwind(proof).is_err() {
+            failed.push(name);
         }
     }
+    assert!(failed.is_empty(), "not recorded whole: {failed:?}");
 }
 
 #[test]
