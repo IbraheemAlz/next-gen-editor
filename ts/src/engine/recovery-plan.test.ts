@@ -121,11 +121,24 @@ describe('pickRecoveryBase (#241 / #268)', () => {
         expect(choice.snapshotFallbacks).toBe(0);
     });
 
+    /** Rows `from`..=`to`, each of them typing but the last, an Undo. */
+    const rows = (from: number, to: number, without: number[] = []): LoggedCommand[] =>
+        Array.from({ length: to - from + 1 }, (_, i) => from + i)
+            .filter((seq) => !without.includes(seq))
+            .map((seq) => ({
+                seq,
+                cmd: (seq === to
+                    ? { type: 'UNDO' }
+                    : { type: 'INSERT_TEXT', text: 'x' }) as Command,
+            }));
+
     it('takes an older base that can do the Undo again the newest cannot (#1427)', async () => {
         const behind = restored({ layout_dependent_commands: 1 });
         const choice = await pickRecoveryBase(
             [snap(30), snap(20), logBase()],
             script({ 30: behind, 20: restored() }),
+            undefined,
+            { commands: rows(1, 31) },
         );
         expect(choice.base.seq).toBe(20);
         expect(choice.attempted).toEqual([30, 20]);
@@ -137,21 +150,41 @@ describe('pickRecoveryBase (#241 / #268)', () => {
         const choice = await pickRecoveryBase(
             [snap(30), snap(20), logBase()],
             script({ 30: behind, 20: behind, 0: behind }),
+            undefined,
+            { commands: rows(1, 31) },
         );
         expect(choice.base.seq).toBe(30);
         expect(choice.attempted).toEqual([30, 20, 0, 30]);
     });
 
-    /** Rows `from`..=`to`, each of them typing but the last, an Undo. */
-    const rows = (from: number, to: number, without: number[] = []): LoggedCommand[] =>
-        Array.from({ length: to - from + 1 }, (_, i) => from + i)
-            .filter((seq) => !without.includes(seq))
-            .map((seq) => ({
-                seq,
-                cmd: (seq === to
-                    ? { type: 'UNDO' }
-                    : { type: 'INSERT_TEXT', text: 'x' }) as Command,
-            }));
+    it('takes the one that did more again, where none did everything (#1427)', async () => {
+        /* Behind @30 a click that only the page had, and the Undo. */
+        const choice = await pickRecoveryBase(
+            [snap(30), snap(20), logBase()],
+            script({
+                30: restored({ layout_dependent_commands: 2 }),
+                20: restored({ layout_dependent_commands: 1 }),
+                0: restored({ layout_dependent_commands: 1 }),
+            }),
+            undefined,
+            { commands: rows(1, 32) },
+        );
+        expect(choice.base.seq).toBe(20);
+        expect(choice.attempted).toEqual([30, 20, 0, 20]);
+    });
+
+    it('tries no older base for a row that comes out the same from each of them', async () => {
+        const click = { type: 'PLACE_CARET_AT_POINT', page: 0, at: { x: 1, y: 2 } } as Command;
+        /* The Undo @28 is in the snapshot. */
+        const commands = [...rows(1, 28), ...[29, 30, 31].map((seq) => ({ seq, cmd: click }))];
+        const choice = await pickRecoveryBase(
+            [snap(30), snap(20), logBase()],
+            script({ 30: restored({ layout_dependent_commands: 1 }) }),
+            undefined,
+            { commands },
+        );
+        expect(choice.attempted).toEqual([30]);
+    });
 
     it('does not leave the newest base for one whose rows were never all written (#1427)', async () => {
         const behind = restored({ layout_dependent_commands: 1 });

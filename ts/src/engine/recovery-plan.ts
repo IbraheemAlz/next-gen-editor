@@ -22,7 +22,7 @@ export type TailRows = Pick<RecoveryLog, 'commands'> & Partial<Pick<RecoveryLog,
  *  4 - full tail, package present (or none needed);
  *  3.5 - the same, but the replay could not do again what a command did (issue
  *      #1427: an Undo of a step the base does not hold any more). An older base
- *      with a longer tail may; among equals the newest stays;
+ *      with a longer tail may ({@link undoes}); among equals the newest stays;
  *  3.25 - the same, but `missing` rows of the tail were never written: what they
  *      did, and where the rows behind them belong, only a newer base knows;
  *  3 - full tail, but the snapshot's source package was lost (the session
@@ -59,6 +59,12 @@ export function recoveryRankCeiling(candidate: RecoveryCandidate, missing = 0): 
     return complete ? 2 : 1;
 }
 
+/** Issue #1427 - whether an older base may do again what this one could not:
+ *  there is an Undo behind it. Any other row that needs what no replay has (the
+ *  place of a click, the pages of a table of contents) needs it from every base. */
+const undoes = (base: RecoveryCandidate, { commands }: TailRows): boolean =>
+    commands.some(({ seq, cmd }) => seq > base.seq && cmd.type === 'UNDO');
+
 export interface RecoveryChoice<E extends RecoverAttempt> {
     /** The winning attempt's reply (re-dispatched when a later, worse
      *  attempt left the engine in its state). */
@@ -76,9 +82,10 @@ export interface RecoveryChoice<E extends RecoverAttempt> {
 }
 
 /** Walk `candidates` (newest snapshot first, ending with the snapshot-less
- *  log base), SCORE each by [`recoveryRank`] and keep the best; stop at a
- *  perfect 4; skip a candidate whose ceiling cannot beat the best so far
- *  (`rows` says which of an older base's tail were never written).
+ *  log base), SCORE each by [`recoveryRank`] and keep the best, of two that
+ *  could not do everything again the one that did more; stop at a perfect 4, or
+ *  where no older base does better; skip a candidate whose ceiling cannot beat
+ *  the best so far. `rows`: what was written, and what never was.
  *  Every `attempt` starts the engine from a reset, so when the last attempt
  *  was not the winner the winner is attempted once more. */
 export async function pickRecoveryBase<E extends RecoverAttempt>(
@@ -90,13 +97,14 @@ export async function pickRecoveryBase<E extends RecoverAttempt>(
     let evt: E | undefined;
     let base: RecoveryCandidate | undefined;
     let bestRank = -2;
+    let bestLeft = 0;
     let current: RecoveryCandidate | undefined;
     let snapshotFallbacks = 0;
     let pinnedFailed = false;
     const packageLostAttempts: RecoveryCandidate[] = [];
     const attempted: number[] = [];
     for (const candidate of candidates) {
-        if (bestRank >= 4) break;
+        if (bestRank >= 4 || (bestRank === 3.5 && base && !undoes(base, rows))) break;
         const missing = countJournalGap(candidate, rows.commands, rows.journalGapSeqs);
         if (recoveryRankCeiling(candidate, missing) <= bestRank) continue;
         const result = await attempt(candidate);
@@ -117,8 +125,10 @@ export async function pickRecoveryBase<E extends RecoverAttempt>(
                     'source package; looking for an older base that has it',
             );
         }
-        if (rank > bestRank) {
+        const left = result.layout_dependent_commands ?? 0;
+        if (rank > bestRank || (rank === 3.5 && bestRank === 3.5 && left < bestLeft)) {
             bestRank = rank;
+            bestLeft = left;
             evt = result;
             base = candidate;
         }
