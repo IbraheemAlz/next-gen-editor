@@ -13,11 +13,11 @@ use engine::{
 use format_docx::test_fixtures::{line_numbers_docx, package_with_sect_extra, page_borders_docx};
 use format_docx::write_docx;
 
-/// The fixtures' section as a change writes it (a gutter of 0 is the default
-/// and is left out).
+/// The start of the fixtures' section, which no change of its decoration
+/// touches.
 const A4: &str = "<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/>\
      <w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" \
-     w:header=\"720\" w:footer=\"720\"/>";
+     w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/>";
 
 fn sides(sides: BorderSides) -> PageBordersPatch {
     PageBordersPatch {

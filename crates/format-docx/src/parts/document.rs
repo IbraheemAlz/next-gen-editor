@@ -1036,7 +1036,7 @@ fn lower_text_box(
 /// role enum. Unknown / absent values default to `Default` — matches the
 /// spec's behaviour: a `<w:headerReference>` with no `w:type` covers
 /// every page where no more-specific variant is selected.
-fn parse_header_footer_role(v: Option<&str>) -> HeaderFooterRole {
+pub(crate) fn parse_header_footer_role(v: Option<&str>) -> HeaderFooterRole {
     match v.map(str::trim) {
         Some("first") => HeaderFooterRole::First,
         Some("even") => HeaderFooterRole::Even,
@@ -1403,9 +1403,9 @@ impl SectPrAccum {
 /// would lower it in place. The writer runs this over a section's
 /// `source_xml` and compares the result to the live properties: equal ⇒
 /// the bytes still describe the section and are written verbatim (a
-/// *verified* passthrough); different ⇒ page setup or the section type
-/// changed and the element regenerates (another header reference alone is put
-/// into the bytes, issue #102). `source_xml` is left `None` on the result so
+/// *verified* passthrough); different ⇒ page setup, the section type or its
+/// headers changed, and the children that say so are written into the bytes
+/// (issue #102). `source_xml` is left `None` on the result so
 /// the comparison is purely on properties.
 pub(crate) fn parse_sect_pr_fragment(
     xml: &[u8],

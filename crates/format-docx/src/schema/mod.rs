@@ -12,6 +12,7 @@ pub mod comment_anchors;
 pub(crate) mod ct_pbdr;
 pub mod ct_ppr;
 pub mod ct_rpr;
+pub(crate) mod ct_sectpr;
 pub mod ct_tbl;
 pub mod drawing;
 pub(crate) mod drawing_patch;

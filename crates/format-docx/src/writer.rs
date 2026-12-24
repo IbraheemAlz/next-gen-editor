@@ -4503,8 +4503,11 @@ fn push_utf8(bytes: &[u8], out: &mut String) {
 
 /// Issue #112 — the section's source bytes, when a re-parse of them yields
 /// exactly its live properties: they stand in for a regenerated
-/// `<w:sectPr>`. Issue #102 — with the new references in them when only the
-/// section's headers and footers changed (its first header, a watermark).
+/// `<w:sectPr>`. Issue #102 — else the source element with only the children
+/// that say something else now ([`ppr_splice::splice_sect_pr`]): the line
+/// grid, the paper tray, the vertical alignment of a cover page and whatever
+/// the model does not know stay. `None` when that would not read back as the
+/// live section (a malformed element): it is written anew.
 fn sect_pr_from_source(props: &engine::SectionProps) -> Option<Cow<'_, str>> {
     /* The re-parse fills a `<w:sectPr>` that omits `<w:pgSz>` / `<w:pgMar>`
     with the same fallback the reader used (issue #109's default page
@@ -4517,18 +4520,12 @@ fn sect_pr_from_source(props: &engine::SectionProps) -> Option<Cow<'_, str>> {
     if same_section_props(&read, props) {
         return Some(Cow::Borrowed(src));
     }
-    let read = engine::SectionProps {
-        header_refs: props.header_refs.clone(),
-        footer_refs: props.footer_refs.clone(),
-        ..read
-    };
-    if !same_section_props(&read, props) {
-        return None;
-    }
-    let mut references = String::new();
-    emit_hf_references("w:headerReference", &props.header_refs, &mut references);
-    emit_hf_references("w:footerReference", &props.footer_refs, &mut references);
-    crate::section_source::with_references(src, &references).map(Cow::Owned)
+    let live = sect_pr_children(props);
+    let spliced = ppr_splice::splice_sect_pr(src, &sect_pr_children(&read), &live)?;
+    /* Compared as it is written: a margin typed between two twips reads back
+    as the twip it was rounded to. */
+    let again = parse_sect_pr_fragment(spliced.as_bytes(), default_geometry);
+    (sect_pr_children(&again) == live).then_some(Cow::Owned(spliced))
 }
 
 /// Issue #349 — verified-reuse equality of two sections' properties
@@ -4875,59 +4872,93 @@ fn emit_cols(cols: &engine::ColumnSpec, out: &mut String) {
 /// r:id/>` per populated role slot, stable default → first → even order.
 /// Requires `xmlns:r` bound at the document root
 /// ([`doc_has_section_hf_refs`] feeds the root-variant selection).
-fn emit_hf_references(elem: &str, refs: &engine::HeaderFooterRefs, out: &mut String) {
-    for (role, rid) in [
+fn hf_references(elem: &str, refs: &engine::HeaderFooterRefs) -> Vec<String> {
+    [
         ("default", refs.default.as_deref()),
         ("first", refs.first.as_deref()),
         ("even", refs.even.as_deref()),
-    ] {
-        if let Some(rid) = rid {
-            out.push_str(&format!("<{elem} w:type=\"{role}\" r:id=\""));
-            push_escaped_attr(rid, out);
-            out.push_str("\"/>");
-        }
-    }
+    ]
+    .into_iter()
+    .filter_map(|(role, rid)| {
+        let mut out = format!("<{elem} w:type=\"{role}\" r:id=\"");
+        push_escaped_attr(rid?, &mut out);
+        out.push_str("\"/>");
+        Some(out)
+    })
+    .collect()
 }
 
 /// Phase 3 (#40) — emit one complete `<w:sectPr>…</w:sectPr>` from a
-/// [`engine::SectionProps`], children in the TRUE CT_SectPr schema
-/// sequence (ECMA-376 §17.6.17): headerReference*/footerReference* →
-/// type → pgSz → pgMar → pgNumType → cols → titlePg → bidi → rtlGutter.
-/// `pgSz`/`pgMar` always emit (Word stamps them in every sectPr it
-/// writes — dropping them makes Word fall back to Letter on reopen); the
-/// remaining children skip their defaults. `w:orient="landscape"` rides pgSz when
-/// width exceeds height, closing audit gap C.5's metadata loss.
+/// [`engine::SectionProps`]: its source, with what changed in it
+/// ([`sect_pr_from_source`]), else its children one after the other.
 fn emit_sect_pr(props: &engine::SectionProps, out: &mut String) {
-    /* Issue #112 — verified passthrough: the source `<w:sectPr>` bytes
-    stand in for the regenerated element while a re-parse of them still
-    yields these exact properties (so `<w:docGrid>`, `w:rsidSect` and
-    every other unmodeled child survive a resave), or while only the
-    header and footer references changed; a changed page setup or type
-    falls through to regeneration. */
     if let Some(source) = sect_pr_from_source(props) {
         out.push_str(&source);
         return;
     }
     out.push_str("<w:sectPr>");
-    emit_hf_references("w:headerReference", &props.header_refs, out);
-    emit_hf_references("w:footerReference", &props.footer_refs, out);
+    for (_, child) in sect_pr_children(props) {
+        out.push_str(&child);
+    }
+    out.push_str("</w:sectPr>");
+}
+
+/// The children a `<w:sectPr>` with these properties has, each with its
+/// place in the TRUE CT_SectPr sequence (ECMA-376 §17.6.17,
+/// [`crate::schema::ct_sectpr::sect_pr_child_rank`]). `pgSz`/`pgMar` always
+/// emit (Word stamps them in every sectPr it writes — dropping them makes
+/// Word fall back to Letter on reopen); the remaining children skip their
+/// defaults. `w:orient="landscape"` rides pgSz when width exceeds height,
+/// closing audit gap C.5's metadata loss.
+fn sect_pr_children(props: &engine::SectionProps) -> Vec<(u16, String)> {
+    let mut children: Vec<(u16, String)> = Vec::new();
+    let mut push = |xml: String| {
+        if !xml.is_empty() {
+            let rank = crate::schema::ct_sectpr::sect_pr_child_rank(fragment_qname(xml.as_bytes()));
+            children.push((rank, xml));
+        }
+    };
+    let emitted = |emit: &dyn Fn(&mut String)| {
+        let mut xml = String::new();
+        emit(&mut xml);
+        xml
+    };
+    for (elem, refs) in [
+        ("w:headerReference", &props.header_refs),
+        ("w:footerReference", &props.footer_refs),
+    ] {
+        for reference in hf_references(elem, refs) {
+            push(reference);
+        }
+    }
     /* Issue #80 — CT_SectPr order: footnotePr, endnotePr precede type. */
-    emit_note_pr("w:footnotePr", &props.footnote_props, out);
-    emit_note_pr("w:endnotePr", &props.endnote_props, out);
-    emit_sect_type(props.section_type, out);
+    push(emitted(&|out| {
+        emit_note_pr("w:footnotePr", &props.footnote_props, out)
+    }));
+    push(emitted(&|out| {
+        emit_note_pr("w:endnotePr", &props.endnote_props, out)
+    }));
+    push(emitted(&|out| emit_sect_type(props.section_type, out)));
     let g = &props.geometry;
     let tw = |pt: f32| (pt * 20.0).round() as i64;
-    out.push_str(&format!(
-        "<w:pgSz w:w=\"{}\" w:h=\"{}\"",
+    let orient = if g.width > g.height {
+        " w:orient=\"landscape\""
+    } else {
+        ""
+    };
+    push(format!(
+        "<w:pgSz w:w=\"{}\" w:h=\"{}\"{orient}/>",
         tw(g.width),
         tw(g.height)
     ));
-    if g.width > g.height {
-        out.push_str(" w:orient=\"landscape\"");
-    }
-    out.push_str("/>");
-    out.push_str(&format!(
-        "<w:pgMar w:top=\"{}\" w:right=\"{}\" w:bottom=\"{}\" w:left=\"{}\" w:header=\"{}\" w:footer=\"{}\"",
+    /* Issue #610 — the binding gutter, only when there is one (absent
+    reads as 0). */
+    let gutter = match tw(g.gutter) {
+        0 => String::new(),
+        gutter => format!(" w:gutter=\"{gutter}\""),
+    };
+    push(format!(
+        "<w:pgMar w:top=\"{}\" w:right=\"{}\" w:bottom=\"{}\" w:left=\"{}\" w:header=\"{}\" w:footer=\"{}\"{gutter}/>",
         tw(g.margin_top),
         tw(g.margin_right),
         tw(g.margin_bottom),
@@ -4935,38 +4966,32 @@ fn emit_sect_pr(props: &engine::SectionProps, out: &mut String) {
         tw(g.header_offset),
         tw(g.footer_offset)
     ));
-    /* Issue #610 — the binding gutter, only when there is one (absent
-    reads as 0). */
-    if tw(g.gutter) != 0 {
-        out.push_str(&format!(" w:gutter=\"{}\"", tw(g.gutter)));
-    }
-    out.push_str("/>");
     /* Issue #328 — CT_SectPr order: pgMar, paperSrc, pgBorders,
     lnNumType, pgNumType. */
     if let Some(b) = &props.page_borders {
-        emit_pg_borders(b, out);
+        push(emitted(&|out| emit_pg_borders(b, out)));
     }
     if let Some(n) = &props.line_numbering {
-        emit_ln_num_type(n, out);
+        push(emitted(&|out| emit_ln_num_type(n, out)));
     }
-    emit_pg_num_type(props.page_num, out);
+    push(emitted(&|out| emit_pg_num_type(props.page_num, out)));
     /* Issue #705 — one column that keeps a "Line between" or a space of
     its own says so: both come back with the second column, as in Word. */
     if !props.columns.is_implicit() {
-        emit_cols(&props.columns, out);
-    }
-    if props.title_pg {
-        out.push_str("<w:titlePg/>");
+        push(emitted(&|out| emit_cols(&props.columns, out)));
     }
     /* Issue #460 — CT_SectPr order: titlePg, textDirection, bidi,
     rtlGutter (#610). */
-    if props.bidi {
-        out.push_str("<w:bidi/>");
+    for (on, xml) in [
+        (props.title_pg, "<w:titlePg/>"),
+        (props.bidi, "<w:bidi/>"),
+        (g.rtl_gutter, "<w:rtlGutter/>"),
+    ] {
+        if on {
+            push(xml.to_string());
+        }
     }
-    if g.rtl_gutter {
-        out.push_str("<w:rtlGutter/>");
-    }
-    out.push_str("</w:sectPr>");
+    children
 }
 
 /// Phase 3 (#40) — exact-compare against the stock A4 constructor. The
@@ -11280,8 +11305,8 @@ mod tests {
         assert!(!out.contains("alt text that must survive"), "{out}");
     }
 
-    /// Issue #112 — the trailing `<w:sectPr>` is the source's bytes until
-    /// page setup changes, then it regenerates.
+    /// Issue #112 — the trailing `<w:sectPr>` is the source's bytes; issue
+    /// #102 — a page setup change writes what changed into them.
     #[test]
     fn section_source_is_verbatim_until_page_setup_changes() {
         let xml = word_document(r#"<w:p><w:r><w:t>x</w:t></w:r></w:p>"#);
@@ -11300,10 +11325,7 @@ mod tests {
             out.contains(r#"<w:pgSz w:w="16840" w:h="11900" w:orient="landscape"/>"#),
             "{out}"
         );
-        assert!(
-            !out.contains("w:docGrid"),
-            "regenerated: unmodeled children gone"
-        );
+        assert!(out.contains("<w:docGrid"), "the line grid stays: {out}");
         assert!(out.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n<w:document xmlns:wpc="));
         assert!(out.ends_with("</w:sectPr></w:body>\r\n</w:document>\r\n"));
     }
@@ -12013,6 +12035,11 @@ mod theme_tests;
 #[cfg(test)]
 #[path = "writer_columns_tests.rs"]
 mod columns_tests;
+
+/// Issue #102 — an edited `<w:sectPr>` keeps what the model does not hold.
+#[cfg(test)]
+#[path = "writer_section_splice_tests.rs"]
+mod section_splice_tests;
 
 /// Issue #865 — `<w:sectPrChange>`: what a section was, not what it is.
 #[cfg(test)]

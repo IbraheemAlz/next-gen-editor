@@ -839,9 +839,9 @@ the writer replays:
   (`InlineObject::source_xml` — `<w:drawing>`, `<mc:AlternateContent>`,
   `<w:pict>`, `<w:object>`; `schema::drawing::scan_drawing` lowers them)
   are re-emitted only while a re-parse of the bytes still yields the live
-  typed fields; a page-setup change regenerates (#102), a section that only got
-  another header or footer keeps the rest of its `<w:sectPr>`
-  (`section_source::with_references`). Issue #191 — a resized or
+  typed fields; a changed section is its source element with only the changed
+  children in it (#102, `ppr_splice::splice_sect_pr`, read back before it is
+  used). Issue #191 — a resized or
   dragged picture's `<w:drawing>` is PATCHED (`schema::drawing_patch`): only
   `<wp:extent>`, the picture's `<a:ext>`, the rotation's share of
   `<wp:effectExtent>`, a relative `<wp14:sizeRelH>` / `V` the new size

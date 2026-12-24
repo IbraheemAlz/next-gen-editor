@@ -1391,12 +1391,11 @@ pub struct SectionProps {
     /// Issue #112 — the raw `<w:sectPr>…</w:sectPr>` bytes these
     /// properties were read from. The `.docx` writer re-emits them
     /// verbatim as long as a re-parse of the bytes still yields these
-    /// exact properties (a *verified* passthrough: `<w:docGrid>`,
-    /// `w:rsidSect` and every other unmodeled child survive a zero-edit
-    /// resave), with the new references in them when only the section's
-    /// headers and footers changed, and regenerates from the typed fields
-    /// the moment page setup or the section type changed. `None` for an
-    /// engine-authored section. Ignored by equality-of-properties checks.
+    /// exact properties (a *verified* passthrough), and else writes the
+    /// children that say something else now into them (issue #102), so
+    /// `<w:docGrid>`, `w:rsidSect` and every other unmodeled child stay with
+    /// the section whatever is edited. `None` for an engine-authored section.
+    /// Ignored by equality-of-properties checks.
     #[serde(default, with = "serde_bytes")]
     pub source_xml: Option<Vec<u8>>,
 }

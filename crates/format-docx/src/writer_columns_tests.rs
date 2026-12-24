@@ -1,7 +1,7 @@
 //! Issue #460 — uneven text columns: `<w:cols w:equalWidth="0">` with one
 //! `<w:col w:w w:space>` per column, `w:sep`, and the section's `<w:bidi/>`
 //! through the reader and the writer (a zero-edit save keeps the
-//! `<w:sectPr>` bytes; a page-setup change regenerates them faithfully).
+//! `<w:sectPr>` bytes; a page-setup change writes the columns it is about).
 
 use super::tests::{build_docx_with_styles, document_xml_of};
 use super::*;
@@ -111,14 +111,14 @@ fn a_zero_edit_save_keeps_the_section_bytes() {
     );
 }
 
-/// A page-setup change regenerates the section: the explicit widths, the
+/// A page-setup change that narrows the text area: the explicit widths, the
 /// separator and the direction are written in Word's spelling and read
-/// back unchanged. Issue #705 — the wider left margin narrows the text area
+/// back unchanged, and the line grid stays (#102). Issue #705 — the wider left margin narrows the text area
 /// from 9026 to 8666 twips, and the columns are written at the widths they
 /// are laid out at (2880 + 720 + 5426, each × 8666 / 9026), not at the ones
 /// of the old text area.
 #[test]
-fn a_regenerated_section_writes_the_uneven_columns_back() {
+fn a_page_setup_change_writes_the_uneven_columns_back() {
     let archive = open(SECT_PR);
     let edited = archive.document.set_section_margins_at(
         LogicalPos::new(BlockPath::top(0), 0),
@@ -133,7 +133,10 @@ fn a_regenerated_section_writes_the_uneven_columns_back() {
         xml.contains(r#"<w:cols w:num="2" w:sep="1" w:space="720" w:equalWidth="0"><w:col w:w="2765" w:space="691"/><w:col w:w="5210"/></w:cols>"#),
         "{xml}"
     );
-    assert!(xml.contains("<w:bidi/></w:sectPr>"), "{xml}");
+    assert!(
+        xml.contains(r#"</w:cols><w:bidi/><w:docGrid w:linePitch="360"/></w:sectPr>"#),
+        "{xml}"
+    );
     let reread = read_docx(&saved).expect("reread");
     let s = &reread.document.body_section;
     assert_eq!(s.columns, edited.body_section.columns);
@@ -215,21 +218,21 @@ fn an_overlong_column_list_is_reported_once() {
 
 /// Issue #705 — what a one-column section says about its next columns, the
 /// space between them and the line between, waits for them, in Word and
-/// here: it is read on a plain body and survives a regenerated `<w:sectPr>`.
+/// here: it is read on a plain body and survives a page-setup change as the
+/// file spells it.
 #[test]
 fn one_column_keeps_the_space_and_the_line_of_the_next_ones() {
     let line = r#"<w:cols w:sep="1" w:space="720"/>"#;
     let metric = r#"<w:cols w:space="708"/>"#;
     let none = r#"<w:cols w:space="0"/>"#;
     let listed = r#"<w:cols w:equalWidth="0"><w:col w:w="9360"/></w:cols>"#;
-    for (cols, separator, gutter_pt, written) in [
-        (line, true, 36.0, line),
-        (metric, false, 35.4, metric),
-        (none, false, 0.0, none),
-        /* The default space is not worth an element. */
-        ("", false, 36.0, ""),
-        (r#"<w:cols w:space="720"/>"#, false, 36.0, ""),
-        (listed, false, 36.0, ""),
+    for (cols, separator, gutter_pt) in [
+        (line, true, 36.0),
+        (metric, false, 35.4),
+        (none, false, 0.0),
+        ("", false, 36.0),
+        (r#"<w:cols w:space="720"/>"#, false, 36.0),
+        (listed, false, 36.0),
     ] {
         let want = engine::ColumnSpec {
             separator,
@@ -246,7 +249,9 @@ fn one_column_keeps_the_space_and_the_line_of_the_next_ones() {
         let saved = write_docx(&archive, &wider).expect("write");
         let xml = document_xml_of(&saved);
         assert!(
-            xml.contains(&format!(r#"w:footer="720"/>{written}</w:sectPr>"#)),
+            xml.contains(&format!(
+                r#"w:footer="720" w:gutter="0"/>{cols}</w:sectPr>"#
+            )),
             "{cols}: {xml}"
         );
         let reread = read_docx(&saved).expect("reread");
