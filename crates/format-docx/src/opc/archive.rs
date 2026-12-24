@@ -1098,13 +1098,10 @@ fn normalise_part(
     }
 }
 
-/// Guess a MIME type from a `word/media/*` archive entry name. The OOXML
-/// spec routes media discovery through the rels `Type` attribute; this
-/// helper is the fallback for archives that drop the `Type` (or for
-/// future formats the parser does not catalogue yet). Defaults to
-/// `application/octet-stream`: the bytes may still say what it is
-/// (`engine::media::image_type`).
-fn guess_image_mime(entry: &str) -> &'static str {
+/// The MIME type of a `word/media/*` entry: what its ending says, and where
+/// that says nothing (`image1.tmp`, `photo.jfif`, no ending at all: issue
+/// #1242) what its bytes say. `application/octet-stream` when neither does.
+fn image_mime(entry: &str, data: &[u8]) -> &'static str {
     let lower = entry.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match lower.as_str() {
         "png" => "image/png",
@@ -1117,7 +1114,7 @@ fn guess_image_mime(entry: &str) -> &'static str {
         "emf" => "image/x-emf",
         "wmf" => "image/x-wmf",
         "pct" | "pict" => "image/x-pict",
-        _ => "application/octet-stream",
+        _ => engine::media::sniff_image_type(data).unwrap_or("application/octet-stream"),
     }
 }
 
@@ -1291,7 +1288,7 @@ fn register_part_media(
             media.insert(
                 entry.clone(),
                 ImageBlob {
-                    content_type: guess_image_mime(&entry).to_string(),
+                    content_type: image_mime(&entry, &bytes).to_string(),
                     data: bytes.into(),
                 },
             );
@@ -1388,6 +1385,19 @@ mod tests {
     use super::*;
     use std::io::Write;
     use zip::write::{SimpleFileOptions, ZipWriter};
+
+    /// Issue #1242 — a picture may have any ending, or none.
+    #[test]
+    fn a_picture_with_an_unusual_name_has_the_type_of_its_bytes() {
+        let jpeg = [0xFF, 0xD8, 0xFF, 0xE0];
+        assert_eq!(image_mime("word/media/photo.jfif", &jpeg), "image/jpeg");
+        assert_eq!(image_mime("word/media/image1", &jpeg), "image/jpeg");
+        let png = b"\x89PNG\r\n\x1a\n";
+        assert_eq!(image_mime("word/media/image1.tmp", png), "image/png");
+        assert_eq!(image_mime("word/media/logo.WMF", b""), "image/x-wmf");
+        let unknown = "application/octet-stream";
+        assert_eq!(image_mime("word/media/image1.tmp", b"?"), unknown);
+    }
 
     /// Issue #188 — rel targets resolve against the SOURCE part's name.
     #[test]
