@@ -145,6 +145,8 @@ mod note_nav;
 mod note_numbers;
 mod note_options;
 mod note_separators;
+/// Issues #945 / #1276 — the room an object takes in its line of text.
+mod object_room;
 /// Issues #1024 / #903 — a picture, shape or line selected as an object.
 mod object_selection;
 /// Issue #491 — open-time `DocxError` → typed `Event::Error` (one table).
@@ -3800,20 +3802,6 @@ fn image_wrap_mode(anchor: &engine::FloatAnchor) -> bridge::ImageWrapMode {
     }
 }
 
-/// Issue #191 — the box a line reserves for an inline picture whose
-/// unrotated frame is `size`: the frame itself, or a turned one's bounding
-/// box.
-fn inline_picture_bounds(size: layout::Size, framing: &engine::ImageFraming) -> layout::Size {
-    if framing.rotation == 0 {
-        return size;
-    }
-    let (w, h) = framing.bounds(f64::from(size.width), f64::from(size.height));
-    layout::Size {
-        width: w as f32,
-        height: h as f32,
-    }
-}
-
 /// Phase 7 — build the layout-side inline object table for one paragraph.
 /// EMU dimensions become layout pixels at the current scale: 914400 EMU is
 /// one inch, one inch is 72 pt, so `px = emu * scale / 12700`. The
@@ -3882,6 +3870,7 @@ fn build_inline_object_infos(
                     height_px: drawing.size.height,
                     kind: layout::paragraph::InlineObjectInfoKind::Image {
                         picture: layout::InlinePicture::Drawing(std::sync::Arc::new(drawing)),
+                        foot: layout::Point::default(),
                     },
                 }
             }
@@ -3905,18 +3894,15 @@ fn build_inline_object_infos(
                 /* Issue #69 — a `<wp:anchor>` image floats: the sentinel
                 reserves no width and the positioning spec rides to the
                 paginator (`layout::floats`) with EMUs already scaled to
-                layout px. `<wp:inline>` keeps the Phase 7 in-line box.
-                Issue #191 — of a turned picture, the line reserves the
-                bounding box of its frame (`<wp:effectExtent>`: "the
-                appropriate line height for inline objects"). */
+                layout px. `<wp:inline>` keeps the Phase 7 in-line box and
+                (issue #1276) the room its file says it needs. */
                 /* Issue #859 — a chart paints as a drawing of its own. */
                 let chart = chart_picture(kind, size, scale, fonts, sctx.charts);
                 let drawing = match chart {
                     Some(_) => None,
                     None => drawing_of(obj, *width_emu, *height_emu),
                 };
-                /* A drawing reserves its extent whatever it is turned by: its
-                shapes hold their own turn. */
+                /* The shapes of a drawing hold their own turn. */
                 let (size, framing) = drawing
                     .as_ref()
                     .map_or((size, *framing), |d| (d.size, Default::default()));
@@ -3935,10 +3921,18 @@ fn build_inline_object_infos(
                             wrap: float_wrap_from_anchor(anchor, scale),
                         },
                     ),
-                    None => (
-                        inline_picture_bounds(size, &framing),
-                        layout::paragraph::InlineObjectInfoKind::Image { picture },
-                    ),
+                    None => {
+                        let room = object_room::in_line(obj, size, scale);
+                        let picture = match room.is_the_frame(size) {
+                            true => picture,
+                            false => picture.with_frame(size),
+                        };
+                        let foot = room.foot;
+                        (
+                            room.size,
+                            layout::paragraph::InlineObjectInfoKind::Image { picture, foot },
+                        )
+                    }
                 };
                 layout::paragraph::InlineObjectInfo {
                     at: obj.at,
@@ -3994,8 +3988,8 @@ fn build_inline_object_infos(
                 },
             },
             /* Issue #83 — a text box rides the float path (an in-line
-            one pinned to its own glyph: character / line frames at zero
-            offset, no wrap). Its story is laid out after pagination
+            one stands on the baseline at its own glyph, `layout::floats`, and
+            nothing wraps around it). Its story is laid out after pagination
             (`attach_text_box_frames`), when the box's page is final. */
             engine::InlineKind::TextBox {
                 width_emu,
@@ -4038,15 +4032,28 @@ fn build_inline_object_infos(
                         layout::FloatWrap::default(),
                     ),
                 };
+                let size = layout::Size {
+                    width: engine::emu_to_pt(*width_emu) * scale,
+                    height: engine::emu_to_pt(*height_emu) * scale,
+                };
+                let (reserved, foot) = match obj.anchor {
+                    Some(_) => (size, layout::Point::default()),
+                    None => {
+                        let room = object_room::in_line(obj, size, scale);
+                        (room.size, room.foot)
+                    }
+                };
                 layout::paragraph::InlineObjectInfo {
                     at: obj.at,
-                    width_px: engine::emu_to_pt(*width_emu) * scale,
-                    height_px: engine::emu_to_pt(*height_emu) * scale,
+                    width_px: reserved.width,
+                    height_px: reserved.height,
                     kind: layout::paragraph::InlineObjectInfoKind::TextBox {
                         spec,
                         wrap,
                         text_box: Box::new(glyph),
                         drawing,
+                        size,
+                        foot,
                     },
                 }
             }
@@ -39765,6 +39772,10 @@ mod picture_replace_tests;
 /* Issue #1338 - a picture with a border in text that runs up or down. */
 #[cfg(test)]
 mod picture_turned_text_tests;
+
+/* Issues #945 / #1276 - the room an object takes in its line of text. */
+#[cfg(test)]
+mod object_room_tests;
 
 /* Issue #1097 - a photo stands the way it was held. */
 #[cfg(test)]

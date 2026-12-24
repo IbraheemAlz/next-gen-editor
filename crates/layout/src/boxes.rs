@@ -307,6 +307,9 @@ pub struct PositionedGlyph {
     pub cluster: u32,
     pub x_advance: f32,
     pub y_advance: f32,
+    /// Where the glyph is drawn, from the pen and up from the baseline; of an
+    /// object in the line of text, where the lower left corner of its unturned
+    /// frame stands in the room the line keeps for it (issue #1276).
     pub x_offset: f32,
     pub y_offset: f32,
     /// A synthetic glyph layout inserted — a Kashida Tatweel (U+0640). Drawn
@@ -314,9 +317,8 @@ pub struct PositionedGlyph {
     /// byte<->glyph map is not corrupted (Backlog #2).
     pub synthetic: bool,
     /// Phase 7 / issue #856 — when set, this glyph anchors an in-line
-    /// picture or drawing: the renderer paints it at the glyph's pen
-    /// position, standing on the baseline, `x_advance` wide. The text
-    /// glyph itself is **not** drawn.
+    /// picture or drawing: the renderer paints it at
+    /// [`Self::picture_frame_at`]. The text glyph itself is **not** drawn.
     pub inline_picture: Option<crate::InlinePicture>,
     /// Phase 8a / issue #80 — when set, this glyph is the FIRST glyph of
     /// a note marker (`"1"`, `"iv"`, …): the marker text itself. The
@@ -331,11 +333,11 @@ pub struct PositionedGlyph {
     /// The paginator reserves the note's band space when the line carrying
     /// this glyph is placed.
     pub inline_note_anchor: Option<engine::NoteAnchor>,
-    /// Phase 7 — physical height of the anchored inline object in layout
-    /// pixels. Folded into the line's ascent so the line grows to host
-    /// the image without clipping. Issue #191 — of a ROTATED picture, its
-    /// bounding box (as `x_advance` is the box's width); the frame inside is
-    /// [`Self::picture_frame_at`].
+    /// Phase 7 — how much height the line keeps for the anchored inline
+    /// object, in layout pixels, as `x_advance` is the width it keeps. Folded
+    /// into the line's ascent so the line grows to host the image without
+    /// clipping. Issue #1276 — with what the object takes past its box; the
+    /// object itself is [`Self::picture_frame_at`].
     pub inline_object_height: f32,
     /// Issue #69 — when set, this glyph is the U+FFFC sentinel of a
     /// FLOATING object (`<wp:anchor>`). The glyph itself reserves no
@@ -383,36 +385,45 @@ pub struct PictureFrame {
 }
 
 impl PositionedGlyph {
+    /// `true` for an object that stands in the line of text: a picture, a
+    /// drawing, a text box in line with the text (issue #83).
+    pub fn is_object_in_line(&self) -> bool {
+        let boxed = |f: &FloatGlyph| f.text_box.as_ref().is_some_and(|t| t.inline);
+        self.inline_picture.is_some() || self.float.as_deref().is_some_and(boxed)
+    }
+
+    /// The size of the picture or drawing in the line, as if it were not
+    /// turned.
+    pub fn picture_size(&self) -> Size {
+        match &self.inline_picture {
+            Some(crate::InlinePicture::Framed(p)) => p.frame.size,
+            Some(crate::InlinePicture::Drawing(d)) => d.size,
+            _ => Size {
+                width: self.x_advance,
+                height: self.inline_object_height,
+            },
+        }
+    }
+
     /// Issue #191 — an inline picture as the painters, the hit-test and the
     /// PDF place it: the top-left and size of its UNROTATED frame, given the
-    /// pen and the line's baseline, and its framing. The box the glyph
-    /// reserves stands on the baseline; the frame is centred in it (for an
-    /// upright picture the two are the same rect).
+    /// pen and the line's baseline, and its framing. Where in the room of the
+    /// glyph the frame stands is the glyph's offset; the painter turns it
+    /// about its middle.
     pub fn picture_frame_at(
         &self,
         pen_x: f32,
         baseline: f32,
     ) -> (Point, Size, engine::ImageFraming) {
-        let (w, h) = (self.x_advance, self.inline_object_height);
-        let top = baseline - h;
-        let Some(crate::InlinePicture::Framed(p)) = &self.inline_picture else {
-            return (
-                Point { x: pen_x, y: top },
-                Size {
-                    width: w,
-                    height: h,
-                },
-                engine::ImageFraming::default(),
-            );
-        };
-        let PictureFrame { size, framing } = p.frame;
+        let size = self.picture_size();
+        let framing = self.inline_picture.as_ref().map(|p| p.framing());
         (
             Point {
-                x: pen_x + (w - size.width) / 2.0,
-                y: top + (h - size.height) / 2.0,
+                x: pen_x + self.x_offset,
+                y: baseline - self.y_offset - size.height,
             },
             size,
-            framing,
+            framing.unwrap_or_default(),
         )
     }
 }

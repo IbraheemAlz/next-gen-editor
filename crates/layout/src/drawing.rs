@@ -94,22 +94,22 @@ pub struct DrawingText {
     pub transform: Transform,
 }
 
-/// What an in-line object's sentinel glyph paints. Pictures and drawings
-/// alike stand on the baseline, `x_advance` wide and
-/// `inline_object_height` tall.
+/// What an in-line object's sentinel glyph paints
+/// ([`crate::PositionedGlyph::picture_frame_at`] is the place).
 #[derive(Debug, Clone, PartialEq)]
 pub enum InlinePicture {
     /// The `DocumentTree::media` key of a picture (a key no media answers
     /// to paints the placeholder) that fills the box upright and whole.
     Media(String),
-    /// Issue #191 — a cropped, turned or mirrored picture. Boxed: rare, and
-    /// glyphs are cloned by the million.
+    /// Issue #191 — a cropped, turned or mirrored picture, or (issue #1276) one
+    /// that takes room past its frame. Boxed: rare, and glyphs are cloned by
+    /// the million.
     Framed(Box<FramedPicture>),
     Drawing(Arc<DrawingBox>),
 }
 
 /// Issue #191 — a picture with the frame it is cropped, turned or mirrored
-/// in; an in-line one stands centred in the box its glyph reserves.
+/// in.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FramedPicture {
     pub media_key: String,
@@ -138,6 +138,14 @@ impl InlinePicture {
             return InlinePicture::Media(media_key);
         }
         Self::framed(media_key, size, framing, None)
+    }
+
+    /// The same picture in a room of the line that is not its frame.
+    pub fn with_frame(self, size: Size) -> Self {
+        match self {
+            InlinePicture::Media(key) => Self::framed(key, size, Default::default(), None),
+            framed => framed,
+        }
     }
 
     /// [`Self::new`] for a picture that paints as `drawn`.

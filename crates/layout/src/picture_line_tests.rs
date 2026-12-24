@@ -30,6 +30,7 @@ fn line_height(text: &str, picture: f32) -> (f32, f32) {
             height_px: picture,
             kind: InlineObjectInfoKind::Image {
                 picture: InlinePicture::Media("rId9".into()),
+                foot: Default::default(),
             },
         })
         .collect();

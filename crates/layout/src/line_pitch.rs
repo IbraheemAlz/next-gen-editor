@@ -16,8 +16,10 @@
 //! * "at least" adds what is missing ABOVE the text;
 //! * "exactly" puts the baseline at four fifths of the line, whatever stands in
 //!   it;
-//! * a picture stands on the baseline and reaches as far up as it is high. The
-//!   multiple counts on the text beside it. On a line of pictures alone the run
+//! * a picture (a shape, a text box in line with the text) stands on the
+//!   baseline and reaches as far up as the room is that it keeps: its height
+//!   and what its file says it takes past that (issue #1276). The multiple
+//!   counts on the text beside it. On a line of pictures alone the run
 //!   they stand in counts like a picture as high as one of its lines, and
 //!   nothing hangs below the baseline: a decorative line of no height still
 //!   takes a line;
@@ -107,7 +109,7 @@ fn from_faces(
     type Largest = Option<(f32, f32)>;
     let (mut text, mut blank, mut beside_pictures) = (Largest::None, Largest::None, Largest::None);
     for run in line.runs.iter().filter(|run| !run.glyphs.is_empty()) {
-        for g in run.glyphs.iter().filter(|g| g.inline_picture.is_some()) {
+        for g in run.glyphs.iter().filter(|g| g.is_object_in_line()) {
             picture = picture.max(g.inline_object_height);
         }
         let Some(mut size) = face_of(fonts, run) else {
@@ -118,7 +120,7 @@ fn from_faces(
             size = larger(size, (math.ascent, math.descent));
         }
         let bytes = run.source_range.start as usize..run.source_range.end as usize;
-        let kind = if run.glyphs.iter().all(|g| g.inline_picture.is_some()) {
+        let kind = if run.glyphs.iter().all(|g| g.is_object_in_line()) {
             &mut beside_pictures
         } else if run.glyphs.iter().all(|g| g.float.is_some()) {
             /* A floating object is not on the line. */
@@ -183,7 +185,7 @@ fn from_nominal(cfg: &ParagraphConfig<'_>, line: &LineBox, number: Option<&LineB
         if let Some(math) = &run.math {
             font = larger(font, (math.ascent, math.descent));
         }
-        for g in run.glyphs.iter().filter(|g| g.inline_picture.is_some()) {
+        for g in run.glyphs.iter().filter(|g| g.is_object_in_line()) {
             picture = picture.max(g.inline_object_height);
         }
     }

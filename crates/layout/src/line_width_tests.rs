@@ -398,6 +398,7 @@ fn image(at: usize, width: f32) -> InlineObjectInfo {
         height_px: 20.0,
         kind: InlineObjectInfoKind::Image {
             picture: crate::InlinePicture::Media("rId9".into()),
+            foot: Default::default(),
         },
     }
 }

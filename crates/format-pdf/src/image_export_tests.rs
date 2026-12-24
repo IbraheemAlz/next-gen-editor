@@ -103,6 +103,7 @@ fn image_page(stack: &FontStack) -> PageBox {
             height_px: 30.0,
             kind: InlineObjectInfoKind::Image {
                 picture: InlinePicture::Media("rIdPng".into()),
+                foot: Default::default(),
             },
         },
         InlineObjectInfo {
@@ -111,6 +112,7 @@ fn image_page(stack: &FontStack) -> PageBox {
             height_px: 20.0,
             kind: InlineObjectInfoKind::Image {
                 picture: InlinePicture::Media("rIdJpg".into()),
+                foot: Default::default(),
             },
         },
     ];
@@ -1533,6 +1535,7 @@ fn a_turned_inline_picture_paints_in_the_box_the_line_reserves() {
         },
         framing,
     ));
+    (glyph.x_offset, glyph.y_offset) = (5.0, -5.0);
     let (x, baseline, w, h) = inline_rect(&page, "rIdPng");
     assert_eq!((w, h), (40.0, 30.0));
     let (left, bottom) = (x, page.size.height - baseline);
@@ -1589,6 +1592,7 @@ pub(super) fn framed_pictures_fixture()
                 ..Default::default()
             },
         ));
+        (glyph.x_offset, glyph.y_offset) = (5.0, -5.0);
     }
     (stack, page, media(), TEXT)
 }

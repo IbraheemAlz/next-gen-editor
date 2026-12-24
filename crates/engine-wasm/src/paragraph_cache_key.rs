@@ -187,12 +187,16 @@ fn hash_inline_object<H: Hasher>(io: &engine::InlineObject, h: &mut H) {
         at,
         kind,
         anchor,
-        // Verbatim source markup for the writer.
+        // Verbatim source markup for the writer, but for the room it asks
+        // for (issue #1276).
         source_xml: _,
         drawing,
         look,
     } = io;
     at.hash(h);
+    if anchor.is_none() {
+        format_docx::schema::effect_extent::effect_extent(io).hash(h);
+    }
     /* Issue #856 — everything it paints is lowered onto the glyph; so is
     what a picture is shown in (#1338). */
     drawing.hash(h);

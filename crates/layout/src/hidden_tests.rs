@@ -288,6 +288,7 @@ fn a_hidden_picture_takes_no_room() {
         height_px: 80.0,
         kind: InlineObjectInfoKind::Image {
             picture: crate::InlinePicture::Media(rel.into()),
+            foot: Default::default(),
         },
     };
     let objects = [picture(1, "hidden"), picture(5, "shown")];
