@@ -25,7 +25,8 @@ fn save(archive: &DocxArchive, doc: &DocumentTree) -> Result<Vec<u8>> {
 /// `target` with the whole body of `from` copied and pasted behind it.
 fn pasted(from: &DocumentTree, target: &DocumentTree) -> DocumentTree {
     let blocks: Vec<_> = from.blocks.iter().cloned().collect();
-    let html = to_clipboard_html_with(&blocks, from, &ObjectCopier::new(from, &StoryPart::Body));
+    let objects = ObjectCopier::new(from, &StoryPart::Body);
+    let html = to_clipboard_html_with(&blocks, from, &objects, &|| from.note_markers());
     let paster = ObjectPaster::new(target);
     let mut reader = HtmlTarget::new(target).with_object_reader(&paster);
     let blocks = from_html_blocks_into(&html.html, &mut reader);

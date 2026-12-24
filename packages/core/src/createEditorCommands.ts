@@ -843,8 +843,9 @@ export interface EditorCommands {
      *  it is; a view that hides the changes gives way to All Markup. */
     goToChange(to: ChangeTarget): Promise<Event>;
     /** Accepts (or rejects) the tracked changes the selection touches, or the
-     *  one the caret is in: one undo step. */
-    resolveSelectedChanges(accept: boolean): Promise<Event>;
+     *  one the caret is in; with `changes` those records (`revision_id`s)
+     *  instead, wherever they are. One undo step. */
+    resolveSelectedChanges(accept: boolean, changes?: number[]): Promise<Event>;
     insertComment(
         text: string,
         author: string,
@@ -1480,8 +1481,12 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         rejectAllRevisions: () => dispatch({ type: 'REJECT_ALL_REVISIONS' }),
         setMarkupView: (view) => dispatch({ type: 'SET_MARKUP_VIEW', view }),
         goToChange: (to) => dispatch({ type: 'GO_TO_CHANGE', to }),
-        resolveSelectedChanges: (accept) =>
-            dispatch({ type: 'RESOLVE_SELECTED_CHANGES', accept }),
+        resolveSelectedChanges: (accept, changes) =>
+            dispatch({
+                type: 'RESOLVE_SELECTED_CHANGES',
+                accept,
+                ...(changes === undefined ? {} : { changes }),
+            }),
         insertComment: (text, author, range) =>
             dispatch({
                 type: 'INSERT_COMMENT',

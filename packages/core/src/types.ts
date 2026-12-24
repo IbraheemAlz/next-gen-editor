@@ -434,6 +434,64 @@ export interface RecoveryReport {
         | 'session-kept';
 }
 
+/** Which formatting a tracked change is about, as `engine::LOOKS` lists it
+ *  (a native test compares the two). */
+export type ChangedLook =
+    | 'style'
+    | 'list'
+    | 'bold'
+    | 'not-bold'
+    | 'italic'
+    | 'not-italic'
+    | 'underline'
+    | 'not-underline'
+    | 'strikethrough'
+    | 'not-strikethrough'
+    | 'superscript'
+    | 'not-superscript'
+    | 'subscript'
+    | 'not-subscript'
+    | 'all-caps'
+    | 'not-all-caps'
+    | 'small-caps'
+    | 'not-small-caps'
+    | 'hidden'
+    | 'not-hidden'
+    | 'font-size'
+    | 'font-color'
+    | 'highlight'
+    | 'not-highlight'
+    | 'font'
+    | 'character-spacing'
+    | 'language'
+    | 'centered'
+    | 'justified'
+    | 'align-left'
+    | 'align-right'
+    | 'indent'
+    | 'spacing'
+    | 'text-direction'
+    | 'borders'
+    | 'shading'
+    | 'tabs'
+    | 'line-and-page-breaks'
+    | 'outline-level';
+
+/** What a tracked change covers that is no text (`engine::HELD`). */
+export type ChangedObject =
+    | 'picture'
+    | 'chart'
+    | 'shape'
+    | 'text-box'
+    | 'horizontal-line'
+    | 'watermark'
+    | 'page-break'
+    | 'column-break'
+    | 'line-break'
+    | 'tab'
+    | 'space'
+    | 'object';
+
 /** Read-only revision row consumed by the Track Changes sidebar. */
 export interface RevisionSnapshot {
     block: number;
@@ -479,6 +537,17 @@ export interface RevisionSnapshot {
     /** Issue #368 — the story the change is in when it is not the body:
      *  `block`, `start`, `end` and `path` are rooted in it. */
     story?: RevisionStory;
+    /** The first `revision_id` of the change this record is part of. The
+     *  records that share it are one step of Previous / Next, one card of
+     *  the review pane and one decision. */
+    change?: number;
+    /** The text it covers, on one line and cut behind 301 characters. The
+     *  text in a table row is said by the row's record alone. */
+    text?: string;
+    /** What else it covers. */
+    holds?: ChangedObject[];
+    /** Which formatting it changed (kind `format`). */
+    look?: ChangedLook[];
 }
 
 /** Issue #368 — the header, footer, note or text box a tracked change is
