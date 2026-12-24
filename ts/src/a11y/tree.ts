@@ -42,6 +42,10 @@
  * chapter is noise): its number opens the heading's own text, so the
  * screen reader's list of headings reads "1.2 Scope".
  *
+ * Issue #1323: text under a tracked change stands in an `<ins>` / `<del>` that
+ * says whose it is, commented text in a `<mark>` whose `aria-details` names the
+ * thread: a `role="comment"` region behind the paragraph its text begins in.
+ *
  * Phase 5 PR 3b: nodes are now `A11yNode` (`Paragraph | Table`), not flat
  * paragraphs. Tables render as `<table role="table">` with `<tr role="row">`
  * and `<td role="gridcell" aria-rowspan aria-colspan>`. Continue-rows of a
@@ -60,6 +64,8 @@
  * them in array order is correct. */
 import type {
     A11yCell,
+    A11yChange,
+    A11yComment,
     A11yNode,
     A11yNoteKind,
     A11yNoteRef,
@@ -72,6 +78,7 @@ import type {
 } from '../engine/types';
 
 import { shownAddress, t } from '@nge/core';
+import { authorName } from '@nge/ui';
 import { planLists, type NodeShape } from './lists';
 import { byLanguage, languageOf, languageOfParagraph, type TextLanguage } from './text-language';
 
@@ -112,6 +119,11 @@ export function noteDomId(id: string): string {
  *  engine's stable `<path>@<at>` story address). */
 export function textBoxDomId(id: string): string {
     return `nge-a11y-tb-${id}`;
+}
+
+/** Issue #1323 — the DOM id of a comment's region (`A11yComment.id`). */
+export function commentDomId(id: string): string {
+    return `nge-a11y-${id}`;
 }
 
 /** Issue #203 — "Footnote 3" / "Endnote iv" (bare kind for a custom mark). */
@@ -227,6 +239,52 @@ function buildLink(link: A11yLink): HTMLElement {
     return a;
 }
 
+/** Issue #1323 — what each kind of change is and says. */
+const CHANGES: Record<A11yChange['kind'], { tag: 'ins' | 'del'; words: string }> = {
+    INSERTED: { tag: 'ins', words: 'Inserted by {author}' },
+    DELETED: { tag: 'del', words: 'Deleted by {author}' },
+    MOVED_HERE: { tag: 'ins', words: 'Moved here by {author}' },
+    MOVED_AWAY: { tag: 'del', words: 'Moved away by {author}' },
+};
+
+/** Issue #1323 — the element around text somebody has to decide on. */
+function buildChange(change: A11yChange): HTMLElement {
+    const { tag, words } = CHANGES[change.kind];
+    const el = document.createElement(tag);
+    say(el, 'aria-description', () => t(words, { author: authorName(change.author) }));
+    return el;
+}
+
+/** Issue #1323 — the element around text with comments. */
+function buildCommented(ids: readonly string[]): HTMLElement {
+    const el = document.createElement('mark');
+    el.setAttribute('aria-details', ids.map(commentDomId).join(' '));
+    return el;
+}
+
+/** An element around several runs: what it is for, and how it is made. */
+interface Wrapper {
+    readonly key: string;
+    build(): HTMLElement;
+}
+
+/** The elements a run stands in, outermost first. */
+function wrappersOf(run: A11yRun): Wrapper[] {
+    const { comments = [], change, link } = run;
+    const all: Wrapper[] = [];
+    if (comments.length > 0) {
+        all.push({ key: comments.join(' '), build: () => buildCommented(comments) });
+    }
+    if (change !== undefined) {
+        all.push({ key: `${change.kind} ${change.author}`, build: () => buildChange(change) });
+    }
+    /* A note's mark is a link of its own. */
+    if (link !== undefined && run.note_ref === undefined) {
+        all.push({ key: JSON.stringify(link), build: () => buildLink(link) });
+    }
+    return all;
+}
+
 /** Issue #758 — a list marker as the text a screen reader speaks before the
  *  item ("1. "). */
 function buildMarker(marker: string): HTMLElement {
@@ -284,21 +342,22 @@ function buildParagraph(p: A11yParagraph): HTMLParagraphElement {
        mirrored as text. */
     const stack: HTMLElement[] = [el];
     const top = (): HTMLElement => stack[stack.length - 1] ?? el;
-    /* Issue #892 — the runs of one link stand in one element. */
-    let open: { key: string; host: HTMLElement; el: HTMLElement } | undefined;
+    /* Issues #892 / #1323 — the runs of one link, of one change, under the same
+       comments stand in one element. */
+    let open: { key: string; el: HTMLElement }[] = [];
+    let host = el;
     const put = (run: A11yRun): void => {
-        const host = top();
-        if (run.link === undefined || run.note_ref !== undefined) {
-            open = undefined;
-            host.append(...buildRun(run, lang));
-            return;
+        if (host !== top()) open = [];
+        host = top();
+        const around = wrappersOf(run);
+        const other = around.findIndex((wrapper, i) => open[i]?.key !== wrapper.key);
+        open.length = Math.min(open.length, other < 0 ? around.length : other);
+        for (const { key, build } of around.slice(open.length)) {
+            const wrapper = build();
+            (open.at(-1)?.el ?? host).append(wrapper);
+            open.push({ key, el: wrapper });
         }
-        const key = JSON.stringify(run.link);
-        if (open?.key !== key || open.host !== host) {
-            open = { key, host, el: buildLink(run.link) };
-            host.appendChild(open.el);
-        }
-        open.el.append(...buildRun(run, lang));
+        (open.at(-1)?.el ?? host).append(...buildRun(run, lang));
     };
     for (const run of p.runs) {
         if (run.object !== undefined || run.note_ref !== undefined || !BIDI_CONTROL.test(run.text)) {
@@ -434,12 +493,44 @@ function buildNote(node: Extract<A11yNode, { kind: 'NOTE' }>): HTMLElement {
     return el;
 }
 
+/** Lines of text, each a paragraph in its own language. */
+function buildLines(text: string): HTMLElement[] {
+    return text.split('\n').map((line) => {
+        const el = document.createElement('p');
+        const lang = languageOf(line);
+        if (lang !== undefined) el.lang = lang;
+        el.dir = 'auto';
+        el.append(line);
+        return el;
+    });
+}
+
+/** Issue #1323 — a comment and its answers. */
+function buildComment(node: A11yComment): HTMLElement {
+    const build = (by: string, author: string, text: string): HTMLElement => {
+        const el = document.createElement('div');
+        el.setAttribute('role', 'comment');
+        say(el, 'aria-label', () => t(by, { author: authorName(author) }));
+        el.append(...buildLines(text));
+        return el;
+    };
+    const by = node.resolved ? 'Comment by {author}, resolved' : 'Comment by {author}';
+    const el = build(by, node.author, node.text);
+    el.id = commentDomId(node.id);
+    el.dataset.storyId = node.id;
+    for (const { author, text } of node.replies ?? []) {
+        el.append(build('Answer by {author}', author, text));
+    }
+    return el;
+}
+
 /** Dispatch on `A11yNode.kind` — single entry point for builders + recursion. */
 function buildNode(node: A11yNode): HTMLElement {
     if (node.kind === 'TABLE') return buildTable(node);
     if (node.kind === 'STORY') return buildStory(node);
     if (node.kind === 'TEXT_BOX') return buildTextBox(node);
     if (node.kind === 'NOTE') return buildNote(node);
+    if (node.kind === 'COMMENT') return buildComment(node);
     return buildParagraph(node);
 }
 
@@ -481,7 +572,7 @@ function shiftSlot(slot: Slot, by: number): void {
     const inside = el.querySelectorAll<HTMLElement>('[data-story-id], [data-object-ref]');
     for (const named of [el, ...inside]) {
         const { storyId, objectRef } = named.dataset;
-        if (storyId !== undefined && named.dataset.noteKind === undefined) {
+        if (storyId !== undefined && named.id === textBoxDomId(storyId)) {
             const id = movedAddress(storyId, by);
             named.dataset.storyId = id;
             named.id = textBoxDomId(id);
@@ -496,7 +587,7 @@ function shiftSlot(slot: Slot, by: number): void {
 
 /** Issue #758 — what `node` is to the list structure around it. */
 function shapeOf(node: A11yNode): NodeShape {
-    if (node.kind === 'TEXT_BOX') return { kind: 'region' };
+    if (node.kind === 'TEXT_BOX' || node.kind === 'COMMENT') return { kind: 'region' };
     if (node.kind === 'NOTE') return { kind: node.note_kind === 'Endnote' ? 'other' : 'region' };
     if (node.kind !== 'PARAGRAPH' || !node.list) return { kind: 'other' };
     const list = { numId: node.list.num_id, level: node.list.level, marker: node.list.marker };

@@ -60,6 +60,7 @@ use web_sys::OffscreenCanvasRenderingContext2d;
 /// its deltas.
 mod a11y_delta;
 mod a11y_memory;
+mod a11y_review;
 /// Issue #162 - the text boxes of headers and footers.
 mod band_boxes;
 mod block_paths;
@@ -11044,7 +11045,7 @@ fn push_run(
     text: &str,
     (s, e): (u32, u32),
     style: &SpanStyle,
-    link: Option<&bridge::A11yLink>,
+    facts: &a11y_review::RunFacts,
 ) {
     if s >= e {
         return;
@@ -11063,11 +11064,12 @@ fn push_run(
             .is_visible(),
         note_ref: None,
         object: None,
-        link: link.cloned(),
+        link: facts.link.clone(),
+        change: facts.change.clone(),
+        comments: facts.comments.clone(),
     };
     let reads_like = |r: &A11yRun| {
-        (r.bold, r.italic, r.underline) == (run.bold, run.italic, run.underline)
-            && r.link == run.link
+        (r.bold, r.italic, r.underline) == (run.bold, run.italic, run.underline) && facts.of(r)
     };
     match runs.last_mut() {
         Some(last) if *text_end == s && reads_like(last) => last.text.push_str(&run.text),
@@ -11093,10 +11095,14 @@ fn push_run(
 /// layer, the paragraph style chain — then `StyleContext::text_style`,
 /// #558): a header-row cell a table style bolds reads bold, like a
 /// Heading 1. Without one, direct formatting.
+///
+/// Issue #1323 — `comments` are the threads on the text; a run ends where they
+/// do, and where a tracked change does.
 fn a11y_runs(
     para: &engine::Paragraph,
     subs: &[A11ySentinelMark],
     sctx: Option<StyleContext>,
+    comments: &[a11y_review::Commented],
 ) -> Vec<A11yRun> {
     let run_base = sctx.map(|s| s.run_base(para.style_id.as_deref()));
     let effective = |own: Option<&SpanStyle>| match (sctx, run_base.as_ref()) {
@@ -11115,16 +11121,12 @@ fn a11y_runs(
         /* Issue #892 — the pieces end where links do. */
         let mut edges = vec![s, e];
         let inside = |at: &u32| s < *at && *at < e;
-        edges.extend(links.iter().flat_map(|l| [l.start, l.end]).filter(inside));
+        edges.extend(a11y_review::edges(para, &links, comments).filter(inside));
         edges.sort_unstable();
         edges.dedup();
         for piece in edges.windows(2) {
             let (s, e) = (piece[0], piece[1]);
-            let link = links
-                .iter()
-                .find(|l| l.start <= s && s < l.end)
-                .map(a11y_delta::a11y_link);
-            let link = link.as_ref();
+            let facts = a11y_review::RunFacts::at(para, &links, comments, s);
             let mut cursor = s;
             for m in subs.iter().filter(|m| m.at >= s && m.at < e) {
                 push_run(
@@ -11133,7 +11135,7 @@ fn a11y_runs(
                     &para.text,
                     (cursor, m.at),
                     style,
-                    link,
+                    &facts,
                 );
                 runs.push(A11yRun {
                     text: m.text.clone(),
@@ -11145,7 +11147,9 @@ fn a11y_runs(
                         .is_visible(),
                     note_ref: m.note_ref.clone(),
                     object: m.object.clone(),
-                    link: link.cloned(),
+                    link: facts.link.clone(),
+                    change: facts.change.clone(),
+                    comments: facts.comments.clone(),
                 });
                 let stood_for = para.text[m.at as usize..].chars().next();
                 cursor = (m.at + stood_for.map_or(0, char::len_utf8) as u32).min(e);
@@ -11156,7 +11160,7 @@ fn a11y_runs(
                 &para.text,
                 (cursor, e),
                 style,
-                link,
+                &facts,
             );
         }
     };
@@ -11393,6 +11397,8 @@ struct A11yDirs<'a> {
     styles: engine::StyleCascade<'a>,
     base: ShapingDirection,
     headings: &'a engine::toc::HeadingLevels<'a>,
+    /// Issue #1323 — the document's comments.
+    threads: &'a a11y_review::Threads<'a>,
     /// Issue #859 — the document's charts: what a chart object is called.
     charts: Option<&'a engine::chart::ChartTable>,
 }
@@ -11417,6 +11423,8 @@ struct A11yScope<'a> {
     /// through (the cascade the renderer folds, a table cell's style
     /// layer included); `None` reads direct span formatting only.
     sctx: Option<StyleContext<'a>>,
+    /// Issue #1323 — the comments met in the story so far; `None` in the body.
+    story: Option<&'a RefCell<a11y_review::StoryThreads>>,
 }
 
 impl A11yScope<'static> {
@@ -11427,6 +11435,7 @@ impl A11yScope<'static> {
         notes: None,
         self_marker: None,
         sctx: None,
+        story: None,
     };
 }
 
@@ -11478,6 +11487,11 @@ fn build_a11y_nodes_of<'b>(
     scope: A11yScope<'_>,
 ) -> Vec<A11yNode> {
     let mut out = Vec::new();
+    let story = RefCell::default();
+    let scope = A11yScope {
+        story: Some(&story),
+        ..scope
+    };
     for (i, b) in blocks.into_iter().enumerate() {
         push_a11y_block(&mut out, i, b, dirs, scope);
     }
@@ -11511,6 +11525,7 @@ fn push_a11y_paragraph(
     scope: A11yScope<'_>,
     path: &str,
 ) {
+    let comments = dirs.threads.on(p, path, scope.story);
     /* Issue #857 — a hidden paragraph is not there, nor is what is
     anchored in hidden text. */
     let hidden = scope.sctx.map(|s| s.hidden);
@@ -11536,6 +11551,7 @@ fn push_a11y_paragraph(
             p,
             &a11y_inline_marks(p, scope, path, dirs.charts),
             scope.sctx,
+            &comments,
         ),
     }));
     push_a11y_text_boxes(out, p, &gone, dirs, scope, path);
@@ -11562,6 +11578,7 @@ fn push_a11y_paragraph(
             out.extend(build_a11y_note(notes.doc, anchor, marker, dirs));
         }
     }
+    out.extend(dirs.threads.regions(&comments));
 }
 
 /// Whether byte `at` lies in one of the half-open `ranges`.
@@ -11611,6 +11628,7 @@ fn push_a11y_text_boxes(
                 notes: scope.notes,
                 self_marker: None,
                 sctx: scope.sctx,
+                story: None,
             },
         );
         out.push(A11yNode::TextBox(bridge::A11yTextBox {
@@ -26920,6 +26938,8 @@ mod tests {
                 note_ref: None,
                 object: None,
                 link: None,
+                change: None,
+                comments: Vec::new(),
             }],
         })
     }
@@ -39243,6 +39263,8 @@ mod word_select_tests;
 
 #[cfg(test)]
 mod caret_reading_tests;
+#[cfg(test)]
+mod a11y_review_tests;
 
 /// Epic #555 — the navigation rows of the cursor matrix: selection
 /// collapse, the wrap-point line hint, the column-true vertical probe,

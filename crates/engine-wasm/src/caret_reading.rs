@@ -377,14 +377,7 @@ impl<'d> Page<'d> {
                 .iter()
                 .find(|l| l.start <= at && at < l.end)
                 .map(|l| l.start),
-            change: p
-                .revisions
-                .iter()
-                .filter(|r| r.kind.wraps_text() && r.start <= at && at < r.end)
-                /* A deletion inside somebody's insertion is what the reader
-                has to know. */
-                .max_by_key(|r| r.kind.removes_on_accept())
-                .map(|r| r.kind),
+            change: a11y_review::change_at(p, at).map(|r| r.kind),
             comments: self.comments_at(path, at),
         }
     }

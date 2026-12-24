@@ -86,6 +86,7 @@ export type { NavigationPaneProps } from './NavigationPane';
 export { FindHighlights } from './FindHighlights';
 export type { FindHighlightsProps } from './FindHighlights';
 export { commentFocusFor } from './commentFocus';
+export { authorName } from './reviewer';
 export type { CommentFocus, CommentList, CommentPlace } from './commentFocus';
 export { ReviewColumn } from './ReviewColumn';
 export { reviewPaneFor } from './reviewPane';

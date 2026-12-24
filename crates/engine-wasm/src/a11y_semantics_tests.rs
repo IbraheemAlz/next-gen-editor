@@ -477,7 +477,7 @@ fn an_edit_reads_its_own_blocks() {
 /// The region `id` inside `node`.
 fn region_in<'a>(node: &'a mut A11yNode, id: &str) -> Option<&'a mut A11yNode> {
     let nodes: Vec<&mut A11yNode> = match node {
-        A11yNode::Paragraph(_) => Vec::new(),
+        A11yNode::Paragraph(_) | A11yNode::Comment(_) => Vec::new(),
         A11yNode::Table(t) => {
             let cells = t.rows.iter_mut().flat_map(|r| &mut r.cells);
             cells.flat_map(|c| &mut c.nodes).collect()
