@@ -138,6 +138,7 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     SET_PARAGRAPH_BORDERS: 'setParagraphBorders',
     SET_PAGE_MARGINS: 'setPageMargins',
     SET_PAGE_ORIENTATION: 'setPageOrientation',
+    SET_SECTION_DIRECTION: 'setSectionDirection',
     TOGGLE_LIST: 'toggleList',
     CHANGE_LIST_LEVEL: 'internal', // API; the Tab key reaches it engine-side through TAB_KEY (#664)
     SHIFT_LIST_INDENT: 'internal', // Tab on a list's first item, resolved engine-side from TAB_KEY (#768)
@@ -278,6 +279,8 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         setPageMarginsAtCaret: ['SET_PAGE_MARGINS'],
         setPageOrientation: ['SET_PAGE_ORIENTATION'],
         setPageOrientationAtCaret: ['SET_PAGE_ORIENTATION'],
+        setSectionDirection: ['SET_SECTION_DIRECTION'],
+        setSectionDirectionAtCaret: ['SET_SECTION_DIRECTION'],
         openDocument: ['SET_ZOOM', 'OPEN_DOCUMENT'],
         saveDocument: ['SAVE_DOCUMENT'],
         saveDocx: ['SAVE_DOCX'],

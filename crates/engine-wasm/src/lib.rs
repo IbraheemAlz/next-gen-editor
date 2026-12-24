@@ -7,8 +7,8 @@
 use bridge::{
     A11yCell, A11yNode, A11yParagraph, A11yPatch, A11yRow, A11yRun, A11yTable, A11yTree,
     Alignment as BridgeAlignment, AnnouncementPriority, BlockPath as BridgeBlockPath,
-    BridgeBorderStroke, BridgeBorderStyle, BridgeCellBorders, BridgeCellProperties, BridgeIndent,
-    BridgeSectionGeometry, BridgeStyleProperties, Color, Command,
+    BridgeBorderStroke, BridgeBorderStyle, BridgeCellBorders, BridgeCellProperties, BridgeColumn,
+    BridgeIndent, BridgeSectionGeometry, BridgeStyleProperties, Color, Command,
     DefaultPageSize as BridgeDefaultPageSize, Direction, DocFormat, DocumentDefaults, EngineStats,
     Event, FontMetrics as BridgeMetrics, ImageBlob as BridgeImageBlob, ImageFit,
     LayoutDegradeReason, LayoutDegraded, LogicalPos as BridgeLogicalPos,
@@ -3801,6 +3801,22 @@ impl<'a> StyleContext<'a> {
         }
     }
 
+    /// Issue #639 — the document's `<w:defaultTabStop>`, twips
+    /// ([`engine::DocumentSettings::default_tab_stop_twips`]).
+    fn default_tab_twips(&self) -> u32 {
+        self.settings
+            .map_or(engine::DocumentSettings::DEFAULT_TAB_STOP, |s| {
+                s.default_tab_stop_twips()
+            })
+    }
+
+    /// Issue #639 — the distance between automatic tab stops as the layout
+    /// takes it (`ParagraphConfig::default_tab_px`): scaled like every other
+    /// measure.
+    fn default_tab_px(&self, scale: f32) -> f32 {
+        twips_to_layout_px(self.default_tab_twips() as i32, scale)
+    }
+
     /// Issue #355 — the layout font ids for a cascade-merged run style:
     /// `(Latin slot, complex-script slot)`, theme bindings resolved
     /// through the document theme (`SpanStyle::resolve_font`). The Latin
@@ -4666,6 +4682,7 @@ fn layout_note_paragraph_with_composition(
         px_size_for_marker: cfg.px_size * scale,
         inline_objects: &infos,
         tab_stops_px: &tab_stops_to_layout_px(&para.props.tab_stops, scale),
+        default_tab_px: sctx.default_tab_px(scale),
         font_line,
         hyphenation: None,
     })
@@ -5023,6 +5040,7 @@ fn apply_page_decor(
                     &numbering,
                     &mut n,
                     numbering.distance() * scale,
+                    sections[s].bidi,
                     fonts,
                     style,
                 );
@@ -5346,6 +5364,7 @@ fn lay_out_header_footer_box(
                     px_size_for_marker: cfg.px_size * scale,
                     inline_objects: &inline_infos,
                     tab_stops_px: &tab_stops_to_layout_px(&para.props.tab_stops, scale),
+                    default_tab_px: sctx.default_tab_px(scale),
                     font_line,
                     hyphenation: None,
                 });
@@ -5422,7 +5441,9 @@ fn assign_source_ids_blocks(blocks: &mut [LayoutBlock], next_id: &mut u32) {
 /// Phase 6 — scale an `engine::PageGeometry` into the paginator's geometry
 /// type. `engine::PageGeometry` carries pt values directly (the OOXML twips
 /// → pt conversion happened at parse time); the paginator operates in
-/// layout pixels, so every coordinate multiplies by `scale`.
+/// layout pixels, so every coordinate multiplies by `scale`. Issue #610 —
+/// `geom` is a section's [`engine::Section::page_geometry`] (the gutter
+/// already spent), never its raw `geometry`.
 fn scaled_paginator_geometry(geom: engine::PageGeometry, scale: f32) -> PaginatorGeometry {
     PaginatorGeometry {
         width: geom.width * scale,
@@ -5790,11 +5811,10 @@ fn effective_layout_indents(para: &engine::Paragraph, scale: f32) -> (f32, f32, 
 
 /// Audit gap A.M3 / L2.1 (#6) — convert `engine::TabStop` positions
 /// (pt at scale=1) into `(device-px, layout::paragraph::TabKind)`
-/// pairs the layout pass consumes. `Clear` kinds drop here (the
-/// layout treats absence as "no stop"; clear-of-inherited only
-/// matters for the cascade resolver, not the line builder). Sorted
-/// ascending by position so `next_tab_stop_after`'s `min_by` scan is
-/// monotonic.
+/// pairs the layout pass consumes. `Clear` and `Bar` kinds drop here:
+/// neither is a stop (clear-of-inherited only matters for the cascade
+/// resolver; a bar is a rule a tab passes, issue #808). Sorted ascending
+/// by position.
 fn tab_stops_to_layout_px(
     stops: &[engine::TabStop],
     scale: f32,
@@ -5807,7 +5827,7 @@ fn tab_stops_to_layout_px(
                 engine::TabKind::Center => layout::paragraph::TabKind::Center,
                 engine::TabKind::Right => layout::paragraph::TabKind::Right,
                 engine::TabKind::Decimal => layout::paragraph::TabKind::Decimal,
-                engine::TabKind::Clear => return None,
+                engine::TabKind::Clear | engine::TabKind::Bar => return None,
             };
             /* Issue #81 — the stop's leader rides to the renderer. */
             let leader = match s.leader {
@@ -7231,6 +7251,7 @@ fn with_paragraph_config<R>(
         px_size_for_marker: cfg.px_size * scale,
         inline_objects: &inline_infos,
         tab_stops_px: &tab_stops_to_layout_px(&para.props.tab_stops, scale),
+        default_tab_px: sctx.default_tab_px(scale),
         font_line,
         hyphenation: hyphenation.as_ref(),
     };
@@ -11491,7 +11512,9 @@ impl Engine {
                 at,
                 count,
                 gutter_pt,
-            } => self.do_set_columns(at, count, gutter_pt),
+                cols,
+                separator,
+            } => self.do_set_columns(at, count, gutter_pt, cols, separator),
             Command::InsertPageBreak { at } => self.do_insert_page_break(at),
             Command::InsertSectionBreak { at, kind } => self.do_insert_section_break(at, kind),
             Command::EnterHeaderFooter { page, area, slot } => {
@@ -11540,6 +11563,9 @@ impl Engine {
             } => self.do_set_page_margins(at, top_pt, right_pt, bottom_pt, left_pt),
             Command::SetPageOrientation { at, orientation } => {
                 self.do_set_page_orientation(at, orientation)
+            }
+            Command::SetSectionDirection { at, direction } => {
+                self.do_set_section_direction(at, direction)
             }
 
             // Sprint 5 (UI Edition) — list toggle. Off path mutates
@@ -13518,7 +13544,7 @@ impl Engine {
         let mut note_width = sections
             .first()
             .map_or(engine::PageGeometry::a4().content_width(), |s| {
-                s.geometry.content_width()
+                s.page_geometry().content_width()
             })
             * scale;
         let mut endnotes_placed: std::collections::HashSet<engine::NoteAnchor> =
@@ -13623,7 +13649,9 @@ impl Engine {
             StoryTarget::Body | StoryTarget::Note { .. } | StoryTarget::TextBox { .. } => None,
         };
         'outer: for (sect_idx, section) in sections.iter().enumerate() {
-            let geom = scaled_paginator_geometry(section.geometry, scale);
+            /* Issue #610 — the section's page as it lays out: its binding
+            gutter folded into the margin it widens. */
+            let geom = scaled_paginator_geometry(section.page_geometry(), scale);
             /* Audit gap A.M12 — `Continuous` section break swaps
             geometry / columns / page-numbering in place on the SAME
             paginator without flushing the page. The new section's
@@ -13678,7 +13706,7 @@ impl Engine {
                     through the one per-page helper (the last page's
                     margins are mirrored for that page's parity). */
                     let nominal = sections.get(sect_idx - 1).map_or(geom.margins, |s| {
-                        scaled_paginator_geometry(s.geometry, scale).margins
+                        scaled_paginator_geometry(s.page_geometry(), scale).margins
                     });
                     emitted_pages.push(PageBox {
                         size: filler_geom.0,
@@ -13787,7 +13815,7 @@ impl Engine {
                 /* Issue #130 — the page now flushes with this section's
                 geometry: notes committed from here on lay out at its
                 width (a same-width swap keeps the installed table). */
-                let w = section.geometry.content_width() * scale;
+                let w = section.page_geometry().content_width() * scale;
                 if w.to_bits() != note_width.to_bits() {
                     note_width = w;
                     let (bodies, notice) = note_table_at(
@@ -13806,7 +13834,7 @@ impl Engine {
                 }
             } else {
                 /* Issue #130 — this section's note table. */
-                note_width = section.geometry.content_width() * scale;
+                note_width = section.page_geometry().content_width() * scale;
                 let (note_bodies, continuation_notice) = note_table_at(
                     &mut note_tables,
                     note_width,
@@ -14070,6 +14098,7 @@ impl Engine {
                                     px_size_for_marker: cfg.px_size * scale,
                                     inline_objects: &[],
                                     tab_stops_px: &tab_stops_px,
+                                    default_tab_px: sctx.default_tab_px(scale),
                                     font_line,
                                     hyphenation: None,
                                 },
@@ -17507,6 +17536,7 @@ impl Engine {
                         engine::TabKind::Right => bridge::BridgeTabKind::Right,
                         engine::TabKind::Decimal => bridge::BridgeTabKind::Decimal,
                         engine::TabKind::Clear => bridge::BridgeTabKind::Clear,
+                        engine::TabKind::Bar => bridge::BridgeTabKind::Bar,
                     },
                     leader: Some(match s.leader {
                         engine::TabLeader::None => bridge::BridgeTabLeader::None,
@@ -17587,6 +17617,9 @@ impl Engine {
             )
         });
         let geo = section.geometry;
+        /* Issue #610 — the margins are the document's; the text area is
+        what the gutter leaves of them. */
+        let page = section.page_geometry();
         let orientation = if geo.width > geo.height {
             BridgePageOrientation::Landscape
         } else {
@@ -17600,8 +17633,28 @@ impl Engine {
             margin_bottom_pt: geo.margin_bottom,
             margin_left_pt: geo.margin_left,
             orientation,
+            text_left_pt: page.margin_left,
+            text_width_pt: page.content_width(),
             columns: section.columns.column_count() as u32,
             column_gutter_pt: section.columns.gutter_pt,
+            /* Issue #705 — the columns the layout uses, for the Columns
+            dialog. */
+            cols: section
+                .column_layout_pt()
+                .defs()
+                .into_iter()
+                .map(|c| BridgeColumn {
+                    width_pt: c.width_pt,
+                    space_pt: c.space_pt,
+                })
+                .collect(),
+            equal_column_width: !section.columns.has_explicit_widths(),
+            column_separator: section.columns.separator,
+            direction: if section.bidi {
+                Direction::Rtl
+            } else {
+                Direction::Ltr
+            },
             section_index,
             section_count,
             /* Issue #74 — checkbox state for the story-mode toolbar. */
@@ -19708,8 +19761,11 @@ impl Engine {
                 );
             }
             let doc = self.undo.current();
-            let cleared = doc.set_section_hf_ref_at(sect_pos, is_header, role, None);
-            self.undo.push(cleared);
+            let cleared = doc.try_set_section_hf_ref_at(sect_pos, is_header, role, None);
+            /* Issue #812 — already linked: nothing to clear. */
+            if !self.undo.push_if_changed(cleared) {
+                return self.selection_changed();
+            }
             self.dirty.invalidate(full_page_rect(self.scale()));
             match self.resolved_hf_rid(section_idx, is_header, role) {
                 Some((resolved, _)) => {
@@ -19764,8 +19820,15 @@ impl Engine {
             path: EngineBlockPath::top(anchor_block),
             offset: 0,
         };
-        let doc = self.undo.current().set_section_title_pg_at(pos, enabled);
-        self.undo.push(doc);
+        let doc = self
+            .undo
+            .current()
+            .try_set_section_title_pg_at(pos, enabled);
+        /* Issue #812 — already so: no step, and the open story stays as it
+        is (no role can have flipped). */
+        if !self.undo.push_if_changed(doc) {
+            return self.selection_changed();
+        }
         self.invalidate_layout_snapshot();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Some((page, area)) = story {
@@ -19788,8 +19851,11 @@ impl Engine {
     /// [`Self::do_set_title_page`].
     fn do_set_even_odd_headers(&mut self, enabled: bool) -> Event {
         let (_, story) = self.section_anchor_for_toggles();
-        let doc = self.undo.current().with_even_odd_headers(enabled);
-        self.undo.push(doc);
+        let doc = self.undo.current().try_with_even_odd_headers(enabled);
+        /* Issue #812 — see `do_set_title_page`. */
+        if !self.undo.push_if_changed(doc) {
+            return self.selection_changed();
+        }
         self.invalidate_layout_snapshot();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Some((page, area)) = story {
@@ -22114,6 +22180,7 @@ impl Engine {
                     bridge::BridgeTabKind::Right => engine::TabKind::Right,
                     bridge::BridgeTabKind::Decimal => engine::TabKind::Decimal,
                     bridge::BridgeTabKind::Clear => engine::TabKind::Clear,
+                    bridge::BridgeTabKind::Bar => engine::TabKind::Bar,
                 },
                 leader: s.leader.map(|l| match l {
                     bridge::BridgeTabLeader::None => engine::TabLeader::None,
@@ -22295,14 +22362,17 @@ impl Engine {
         } else {
             props.based_on.map(Some)
         };
-        let new_doc = self.undo.current().modify_style(
+        let new_doc = self.undo.current().try_modify_style(
             &style_id,
             para_patch,
             run_patch,
             based_on,
             props.display_name,
         );
-        self.undo.push(new_doc);
+        /* Issue #812 — the style already says all of it. */
+        if !self.undo.push_if_changed(new_doc) {
+            return self.selection_changed();
+        }
         self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -22531,24 +22601,22 @@ impl Engine {
     ) -> Event {
         /* Issue #503 - what no single field shows (the guard bounded each
         margin to 0..=1584): the pair on one axis must leave at least 0.1 in
-        of text area on THIS section's page. */
-        let page = self
-            .undo
-            .current()
-            .section_geometry_at(&to_engine_pos(at.clone()));
-        if let Err(axis) = engine::margins_leave_text_area(
-            page.width,
-            page.height,
-            top_pt,
-            right_pt,
-            bottom_pt,
-            left_pt,
-        ) {
+        of text area on THIS section's page, its binding gutter (#610)
+        included. */
+        let pos = to_engine_pos(at);
+        let doc = self.undo.current();
+        if let Err(axis) = doc.section_margins_fit_at(&pos, top_pt, right_pt, bottom_pt, left_pt) {
+            let page = doc.section_geometry_at(&pos);
+            let gutter = if page.gutter > 0.0 {
+                format!(" with a {} pt gutter", page.gutter)
+            } else {
+                String::new()
+            };
             return Event::error_kind(
                 bridge::ErrorKind::OutOfRange,
                 format!(
                     "SetPageMargins: {} swallows the page - the margins must leave at least \
-                     {} pt (0.1 in) of text area on a {} x {} pt page",
+                     {} pt (0.1 in) of text area on a {} x {} pt page{gutter}",
                     axis.fields(),
                     engine::MIN_TEXT_AREA_PT,
                     page.width,
@@ -22556,15 +22624,20 @@ impl Engine {
                 ),
             );
         }
-        let new_doc = self.undo.current().set_section_margins_at(
-            to_engine_pos(at),
-            top_pt,
-            right_pt,
-            bottom_pt,
-            left_pt,
-        );
-        self.undo.push(new_doc);
-        self.layout_cache.get_mut().clear();
+        let new_doc = doc.try_set_section_margins_at(pos, top_pt, right_pt, bottom_pt, left_pt);
+        self.commit_page_setup(new_doc)
+    }
+
+    /// Issue #812 — commit what one page-setup command (margins,
+    /// orientation, columns, section direction) made of the document: `None`
+    /// = the section already had it, so no undo step, no repaint and nothing
+    /// to save; else one step and a full re-layout (the paragraph and table
+    /// caches are keyed by content and width: a new width misses, undo hits
+    /// again).
+    fn commit_page_setup(&mut self, new_doc: Option<DocumentTree>) -> Event {
+        if !self.undo.push_if_changed(new_doc) {
+            return self.selection_changed();
+        }
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -22584,14 +22657,18 @@ impl Engine {
         let new_doc = self
             .undo
             .current()
-            .set_section_orientation_at(to_engine_pos(at), landscape);
-        self.undo.push(new_doc);
-        self.layout_cache.get_mut().clear();
-        self.dirty.invalidate(full_page_rect(self.scale()));
-        if let Err(e) = self.maybe_repaint_result() {
-            return *e;
-        }
-        self.selection_changed()
+            .try_set_section_orientation_at(to_engine_pos(at), landscape);
+        self.commit_page_setup(new_doc)
+    }
+
+    /// `Command::SetSectionDirection` (issue #705) — Word's "Section
+    /// direction": the section's columns run right to left (`<w:bidi/>`).
+    fn do_set_section_direction(&mut self, at: BridgeLogicalPos, direction: Direction) -> Event {
+        let new_doc = self
+            .undo
+            .current()
+            .try_set_section_direction_at(to_engine_pos(at), matches!(direction, Direction::Rtl));
+        self.commit_page_setup(new_doc)
     }
 
     /// Issue #51 / #338 / #339 — install `doc` as a brand-new document:
@@ -23283,10 +23360,12 @@ impl Engine {
     /// Issue #573 — while a header / footer is edited the edit runs in
     /// that part (`resolve_story_image` gave no hops), through the story
     /// transaction, keeping the selection.
+    /// Issue #812 — `edit` answers `None` when the picture already is as
+    /// asked: no undo step, nothing to save.
     fn commit_image_edit(
         &mut self,
         hops: &[(EngineBlockPath, u32)],
-        edit: impl FnOnce(&DocumentTree) -> DocumentTree,
+        edit: impl FnOnce(&DocumentTree) -> Option<DocumentTree>,
     ) -> Event {
         if self.editing_band_part() {
             self.layout_cache.get_mut().clear();
@@ -23295,15 +23374,28 @@ impl Engine {
                 .selection
                 .as_ref()
                 .map_or_else(|| bpos_top(0, 0), |s| s.caret.clone());
-            return self.story_mutate(edit, caret, true);
+            return self.story_mutate_changed(edit, caret, true);
         }
-        let Some(new_doc) = self.undo.current().with_text_box_story_edit(hops, edit) else {
+        let mut changed = false;
+        let edited = self
+            .undo
+            .current()
+            .with_text_box_story_edit(hops, |d| match edit(d) {
+                Some(next) => {
+                    changed = true;
+                    next
+                }
+                None => d.clone(),
+            });
+        let Some(new_doc) = edited else {
             return Event::error_kind(
                 bridge::ErrorKind::NoSuchTarget,
                 "Image edit: the story chain addresses no text box",
             );
         };
-        self.undo.push(new_doc);
+        if !self.undo.push_if_changed(changed.then_some(new_doc)) {
+            return self.selection_changed();
+        }
         self.layout_cache.get_mut().clear();
         self.invalidate_layout_snapshot();
         self.dirty.invalidate(full_page_rect(self.scale()));
@@ -23340,7 +23432,7 @@ impl Engine {
             Err(e) => return *e,
         };
         self.commit_image_edit(&hops, |d| {
-            d.resize_inline_image_at(&epath, at, width_emu, height_emu)
+            d.try_resize_inline_image_at(&epath, at, width_emu, height_emu)
         })
     }
 
@@ -23374,7 +23466,7 @@ impl Engine {
             Err(e) => return *e,
         };
         self.commit_image_edit(&hops, |d| {
-            d.move_floating_image_at(&epath, at, offset_h_emu, offset_v_emu)
+            d.try_move_floating_image_at(&epath, at, offset_h_emu, offset_v_emu)
         })
     }
 
@@ -23415,25 +23507,42 @@ impl Engine {
             M::InFrontOfText => (engine::WrapKind::None, false),
         };
         self.commit_image_edit(&hops, |d| {
-            d.set_floating_image_wrap_at(&epath, at, kind, behind)
+            d.try_set_floating_image_wrap_at(&epath, at, kind, behind)
         })
     }
 
     /// `Command::SetColumns` (Sprint 2 UI Edition) — set the multi-
     /// column layout on the section containing `at`. Mutates
-    /// `Section.columns` via [`engine::DocumentTree::set_section_columns_at`]
-    /// and triggers a full repaint so the paginator re-flows.
-    fn do_set_columns(&mut self, at: BridgeLogicalPos, count: u8, gutter_pt: f32) -> Event {
+    /// `Section.columns` via
+    /// [`engine::DocumentTree::try_set_section_columns_at`] and triggers a
+    /// full repaint so the paginator re-flows. Issue #705 — a `cols` list
+    /// makes them columns of their own widths, fitted to the section's text
+    /// width; `separator` is Word's "Line between" (`None` = as it is).
+    fn do_set_columns(
+        &mut self,
+        at: BridgeLogicalPos,
+        count: u8,
+        gutter_pt: f32,
+        cols: Vec<BridgeColumn>,
+        separator: Option<bool>,
+    ) -> Event {
+        let spec = if cols.is_empty() {
+            engine::ColumnSpec::equal(count, gutter_pt)
+        } else {
+            let cols = cols
+                .into_iter()
+                .map(|c| engine::ColumnDef {
+                    width_pt: c.width_pt,
+                    space_pt: c.space_pt,
+                })
+                .collect();
+            engine::ColumnSpec::uneven(cols, gutter_pt)
+        };
         let new_doc =
             self.undo
                 .current()
-                .set_section_columns_at(to_engine_pos(at), count, gutter_pt);
-        self.undo.push(new_doc);
-        self.dirty.invalidate(full_page_rect(self.scale()));
-        if let Err(e) = self.maybe_repaint_result() {
-            return *e;
-        }
-        self.selection_changed()
+                .try_set_section_columns_at(to_engine_pos(at), spec, separator);
+        self.commit_page_setup(new_doc)
     }
 
     /// `Command::InsertPageBreak` — Word's `Ctrl+Enter`: insert a
@@ -26276,6 +26385,7 @@ mod tests {
                 px_size_for_marker: 12.0,
                 inline_objects: &[],
                 tab_stops_px: &[],
+                default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
                 font_line: None,
                 hyphenation: None,
             })
@@ -26342,6 +26452,7 @@ mod tests {
             px_size_for_marker: 12.0,
             inline_objects: &[],
             tab_stops_px: &[],
+            default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
         });
@@ -26388,6 +26499,7 @@ mod tests {
             px_size_for_marker: 16.0,
             inline_objects: &[],
             tab_stops_px: &[],
+            default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
         });
@@ -26436,6 +26548,7 @@ mod tests {
             px_size_for_marker: 12.0,
             inline_objects: &[],
             tab_stops_px: &[],
+            default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
         });
@@ -26519,6 +26632,7 @@ mod tests {
                 px_size_for_marker: 12.0,
                 inline_objects: &[],
                 tab_stops_px: &[],
+                default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
                 font_line: None,
                 hyphenation: None,
             });
@@ -26582,6 +26696,7 @@ mod tests {
             px_size_for_marker: 12.0,
             inline_objects: &[],
             tab_stops_px: &[],
+            default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
         });
@@ -35863,6 +35978,11 @@ mod page_decor_tests;
 #[cfg(test)]
 mod paragraph_border_tests;
 
+/// Issues #705 / #610 — columns of their own widths and the section
+/// direction set by command, the binding gutter in layout, the section
+/// read-back.
+#[cfg(test)]
+mod page_setup_layout_tests;
 /// Issue #360 — PDF outline / links / XMP / tagging, end to end.
 #[cfg(test)]
 mod pdf_semantics_tests;
@@ -37254,3 +37374,9 @@ mod field_cell_tests;
 /// Issues #751 / #793 — the clock a field update read is replayed with it.
 #[cfg(all(test, feature = "fuzz-native"))]
 mod field_clock_tests;
+
+/* Issues #639 / #807 / #808 - tab stops: the document's own automatic
+grid, where a tab starts, and the breaker that knows its advance, against
+Word's print rendering of the same page. */
+#[cfg(test)]
+mod tab_layout_tests;

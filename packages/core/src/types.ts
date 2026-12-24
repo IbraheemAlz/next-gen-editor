@@ -84,6 +84,7 @@ export type {
     AnnouncementPriority,
     BridgePageMarks,
     BridgeSectionGeometry,
+    BridgeColumn,
     BridgeWatermark,
     BridgeCellProperties,
     TableCellAddress,

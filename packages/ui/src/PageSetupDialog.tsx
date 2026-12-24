@@ -1,115 +1,171 @@
 /**
- * PageSetupDialog — modal editor for the section containing the
- * caret. Mutates `<w:pgMar>` (margins) and `<w:pgSz>` orientation
- * via the Sprint 4 (UI Edition) Rust additions:
- *   - `Command::SetPageMargins { at, top_pt, right_pt, bottom_pt, left_pt }`
- *   - `Command::SetPageOrientation { at, orientation }`
+ * PageSetupDialog — modal editor for the section containing the caret:
+ * orientation (`Command::SetPageOrientation`, `<w:pgSz>`), the section's
+ * direction (`Command::SetSectionDirection`, `<w:sectPr><w:bidi/>`, issue
+ * #705) and the four margins (`Command::SetPageMargins`, `<w:pgMar>`).
  *
- * Sprint 10 prefill: opens with the active section's geometry, read
- * from `createEditorState().sectionGeometry()`. Margins arrive in pt;
- * we display in the user-selected unit (inches by default — Word's
- * preset is 1 in = 72 pt). When the engine has not emitted geometry
- * yet (fresh empty document), falls back to 1-inch margins.
+ * Opens with the section's own values, read back through
+ * `createEditorState().sectionGeometry()` (1-inch margins before the engine
+ * has reported a section). Margins stay the exact points they are until the
+ * user edits them; the fields only SHOW them, rounded, in the chosen unit
+ * (`measure.ts`).
+ *
+ * Apply sends what the user changed and nothing else: a changed setting is
+ * one undo step, and an Apply without a change leaves the document alone
+ * (issue #812).
  */
-import { createSignal, createEffect, type Component } from 'solid-js';
+import { createSignal, createEffect, For, on, type Component } from 'solid-js';
 import {
     createEditorCommands,
     createEditorState,
+    type Direction,
+    type Event,
     type PageOrientation,
 } from '@nge/core';
 import { Dialog } from './Dialog';
+import { refusalText } from './ErrorToast';
+import { marginsFit, sameMargins, sectionMargins, type Margins } from './marginPresets';
+import { measureLabel, PT_PER_INCH, type MeasureUnit } from './measure';
+import { MeasureField } from './MeasureField';
 
-type Unit = 'in' | 'pt';
-
-const PT_PER_INCH = 72;
-
-function toPt(value: number, unit: Unit): number {
-    return unit === 'in' ? value * PT_PER_INCH : value;
-}
-
-function ptToUnit(pt: number, unit: Unit): number {
-    /* Round inches to 2 decimals so a 72-pt margin shows as 1.00 not
-     * 0.9999999... when fed back through f32 wire conversion. */
-    return unit === 'in' ? Math.round((pt / PT_PER_INCH) * 100) / 100 : pt;
-}
+/** Word's largest margin, 22 in (`engine::point_bounds`). */
+const MAX_MARGIN_PT = 22 * PT_PER_INCH;
 
 export interface PageSetupDialogProps {
     open: boolean;
     onClose: () => void;
     /** Default margin width (inches) when the dialog opens. */
     defaultMarginInches?: number;
+    /** What has the focus as the dialog opens: its first control, or the
+     *  margins ("Custom Margins" in the Margins menu). */
+    startAt?: 'page' | 'margins';
 }
+
+interface PageSetup {
+    orientation: PageOrientation;
+    direction: Direction;
+    margins: Margins;
+}
+
+const SIDES: readonly { side: keyof Margins; label: string }[] = [
+    { side: 'top', label: 'Top' },
+    { side: 'bottom', label: 'Bottom' },
+    { side: 'left', label: 'Left' },
+    { side: 'right', label: 'Right' },
+];
 
 export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
     const cmd = createEditorCommands();
     const state = createEditorState();
-    const [unit, setUnit] = createSignal<Unit>('in');
-    const [top, setTop] = createSignal(1);
-    const [right, setRight] = createSignal(1);
-    const [bottom, setBottom] = createSignal(1);
-    const [left, setLeft] = createSignal(1);
-    const [orientation, setOrientation] = createSignal<PageOrientation>('Portrait');
-    const [error, setError] = createSignal<string | null>(null);
-
-    /* Sprint 10 — re-seed from live engine state each time the dialog
-     * reopens. `sectionGeometry()` is the section under the caret;
-     * margins arrive in pt and the user-selected unit converts on
-     * display + apply. Falls back to the legacy default when the
-     * engine has not emitted geometry yet (fresh empty document). */
-    createEffect(() => {
-        if (!props.open) return;
-        const geom = state.sectionGeometry();
-        const fallbackPt = (props.defaultMarginInches ?? 1) * PT_PER_INCH;
-        const topPt = geom?.margin_top_pt ?? fallbackPt;
-        const rightPt = geom?.margin_right_pt ?? fallbackPt;
-        const bottomPt = geom?.margin_bottom_pt ?? fallbackPt;
-        const leftPt = geom?.margin_left_pt ?? fallbackPt;
-        /* Default unit = inches; convert pt → in. */
-        setUnit('in');
-        setTop(ptToUnit(topPt, 'in'));
-        setRight(ptToUnit(rightPt, 'in'));
-        setBottom(ptToUnit(bottomPt, 'in'));
-        setLeft(ptToUnit(leftPt, 'in'));
-        setOrientation(geom?.orientation ?? 'Portrait');
-        setError(null);
+    const uniform = (): Margins => {
+        const pt = (props.defaultMarginInches ?? 1) * PT_PER_INCH;
+        return { top: pt, right: pt, bottom: pt, left: pt };
+    };
+    const [unit, setUnit] = createSignal<MeasureUnit>('in');
+    /** The section as the dialog found it. */
+    const [before, setBefore] = createSignal<PageSetup>({
+        orientation: 'Portrait',
+        direction: 'Ltr',
+        margins: uniform(),
     });
+    const [orientation, setOrientation] = createSignal<PageOrientation>('Portrait');
+    const [direction, setDirection] = createSignal<Direction>('Ltr');
+    const [margins, setMargins] = createSignal<Margins>(uniform());
+    const [error, setError] = createSignal('');
+    const [busy, setBusy] = createSignal(false);
+    /* An entry refused by the very key or press that also applies keeps the
+       dialog open: the user has not seen yet that the value went back. */
+    let refused = false;
+    const newPress = () => (refused = false);
+
+    /* Seeded once per opening: a selection event that arrives while the
+       dialog is open must not take the user's entries away. */
+    createEffect(
+        on(
+            () => props.open,
+            (open) => {
+                if (!open) return;
+                const g = state.sectionGeometry();
+                const found: PageSetup = {
+                    orientation: g?.orientation ?? 'Portrait',
+                    direction: g?.direction ?? 'Ltr',
+                    margins: g ? sectionMargins(g) : uniform(),
+                };
+                setBefore(found);
+                setUnit('in');
+                setOrientation(found.orientation);
+                setDirection(found.direction);
+                setMargins(found.margins);
+                setError('');
+                newPress();
+            },
+        ),
+    );
+
+    const editMargins = (next: Margins) => {
+        setMargins(next);
+        setError('');
+    };
+    const marginRange = () =>
+        `from ${measureLabel(0, unit())} to ${measureLabel(MAX_MARGIN_PT, unit())}`;
 
     const apply = async () => {
-        const u = unit();
-        const t = toPt(top(), u);
-        const r = toPt(right(), u);
-        const b = toPt(bottom(), u);
-        const l = toPt(left(), u);
-        if ([t, r, b, l].some((v) => !Number.isFinite(v) || v < 0)) {
-            setError('Margins must be non-negative numbers.');
+        if (refused || busy()) return;
+        const from = before();
+        const turned = orientation() !== from.orientation;
+        const newMargins = !sameMargins(margins(), from.margins);
+        const g = state.sectionGeometry();
+        /* All of it before anything is sent: the page would be turned already
+           when the engine refused the margins. A Word file can hold a
+           negative top or bottom margin, which the command does not take. */
+        if (newMargins && SIDES.some(({ side }) => margins()[side] < 0)) {
+            setError(`Enter margins ${marginRange()}.`);
             return;
         }
+        if (g && (turned || newMargins) && !marginsFit(g, margins(), turned)) {
+            setError('These margins leave no room for text on this page. Make them smaller.');
+            return;
+        }
+        const changes: (() => Promise<Event>)[] = [];
+        if (turned) changes.push(() => cmd.setPageOrientationAtCaret(orientation()));
+        if (direction() !== from.direction) {
+            changes.push(() => cmd.setSectionDirectionAtCaret(direction()));
+        }
+        if (newMargins) {
+            const m = margins();
+            changes.push(() => cmd.setPageMarginsAtCaret(m.top, m.right, m.bottom, m.left));
+        }
+        setBusy(true);
         try {
-            await cmd.setPageOrientationAtCaret(orientation());
-            await cmd.setPageMarginsAtCaret(t, r, b, l);
+            for (const change of changes) {
+                const evt = await change();
+                if (evt.type === 'ERROR') {
+                    setError(refusalText(evt));
+                    return;
+                }
+            }
             props.onClose();
         } catch (e) {
             setError(String(e));
+        } finally {
+            setBusy(false);
         }
-    };
-
-    const setAll = (v: number) => {
-        setTop(v);
-        setRight(v);
-        setBottom(v);
-        setLeft(v);
     };
 
     return (
         <Dialog
             open={props.open}
             title="Page Setup"
-            description="Margins + orientation for the section containing the caret."
+            description="Orientation, direction and margins of the section containing the caret."
             onClose={props.onClose}
             size="md"
             footer={
                 <>
-                    <button class="nge-btn" type="button" onClick={() => setAll(unit() === 'in' ? 1 : 72)}>
+                    <button
+                        class="nge-btn"
+                        type="button"
+                        onClick={() => editMargins(uniform())}
+                    >
                         Reset to default
                     </button>
                     <button class="nge-btn" type="button" onClick={props.onClose}>
@@ -117,15 +173,27 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
                     </button>
                     <button
                         class="nge-btn nge-btn--primary"
-                        type="button"
-                        onClick={() => void apply()}
+                        type="submit"
+                        form="nge-page-setup"
+                        disabled={busy()}
+                        onPointerDown={newPress}
+                        onKeyDown={newPress}
                     >
                         Apply
                     </button>
                 </>
             }
         >
-            <form class="nge-form" onSubmit={(e) => e.preventDefault()}>
+            <form
+                id="nge-page-setup"
+                class="nge-form"
+                noValidate
+                onKeyDown={newPress}
+                onSubmit={(e) => {
+                    e.preventDefault();
+                    void apply();
+                }}
+            >
                 <div class="nge-form__row">
                     <span class="nge-form__label">Orientation</span>
                     <div class="nge-form__radiogroup" role="radiogroup" aria-label="Orientation">
@@ -154,13 +222,49 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
                     </div>
                 </div>
 
+                {/* Issue #705 — which side the section's first column is on.
+                    Paragraphs keep their own direction (the toolbar's). */}
+                <div class="nge-form__row">
+                    <span class="nge-form__label">Section direction</span>
+                    <div
+                        class="nge-form__radiogroup"
+                        role="radiogroup"
+                        aria-label="Section direction"
+                    >
+                        <button
+                            type="button"
+                            role="radio"
+                            class="nge-form__radio"
+                            title="The first column is on the left"
+                            aria-checked={direction() === 'Ltr'}
+                            data-selected={direction() === 'Ltr'}
+                            onClick={() => setDirection('Ltr')}
+                        >
+                            <span aria-hidden="true">→</span>
+                            <span>Left-to-right</span>
+                        </button>
+                        <button
+                            type="button"
+                            role="radio"
+                            class="nge-form__radio"
+                            title="The first column is on the right"
+                            aria-checked={direction() === 'Rtl'}
+                            data-selected={direction() === 'Rtl'}
+                            onClick={() => setDirection('Rtl')}
+                        >
+                            <span aria-hidden="true">←</span>
+                            <span>Right-to-left</span>
+                        </button>
+                    </div>
+                </div>
+
                 <div class="nge-form__row">
                     <label class="nge-form__label" for="nge-page-unit">Units</label>
                     <select
                         id="nge-page-unit"
                         class="nge-form__select"
                         value={unit()}
-                        onChange={(e) => setUnit(e.currentTarget.value as Unit)}
+                        onChange={(e) => setUnit(e.currentTarget.value as MeasureUnit)}
                     >
                         <option value="in">Inches</option>
                         <option value="pt">Points</option>
@@ -170,62 +274,37 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
                 <div>
                     <div class="nge-form__sublabel">Margins ({unit()})</div>
                     <div class="nge-form__grid-4">
-                        <div class="nge-form__inline">
-                            <label class="nge-form__label" for="nge-margin-top">Top</label>
-                            <input
-                                id="nge-margin-top"
-                                class="nge-form__input"
-                                type="number"
-                                min={0}
-                                step={unit() === 'in' ? 0.1 : 1}
-                                value={top()}
-                                onInput={(e) => setTop(parseFloat(e.currentTarget.value) || 0)}
-                            />
-                        </div>
-                        <div class="nge-form__inline">
-                            <label class="nge-form__label" for="nge-margin-bottom">Bottom</label>
-                            <input
-                                id="nge-margin-bottom"
-                                class="nge-form__input"
-                                type="number"
-                                min={0}
-                                step={unit() === 'in' ? 0.1 : 1}
-                                value={bottom()}
-                                onInput={(e) => setBottom(parseFloat(e.currentTarget.value) || 0)}
-                            />
-                        </div>
-                        <div class="nge-form__inline">
-                            <label class="nge-form__label" for="nge-margin-left">Left</label>
-                            <input
-                                id="nge-margin-left"
-                                class="nge-form__input"
-                                type="number"
-                                min={0}
-                                step={unit() === 'in' ? 0.1 : 1}
-                                value={left()}
-                                onInput={(e) => setLeft(parseFloat(e.currentTarget.value) || 0)}
-                            />
-                        </div>
-                        <div class="nge-form__inline">
-                            <label class="nge-form__label" for="nge-margin-right">Right</label>
-                            <input
-                                id="nge-margin-right"
-                                class="nge-form__input"
-                                type="number"
-                                min={0}
-                                step={unit() === 'in' ? 0.1 : 1}
-                                value={right()}
-                                onInput={(e) => setRight(parseFloat(e.currentTarget.value) || 0)}
-                            />
-                        </div>
+                        <For each={SIDES}>
+                            {({ side, label }) => (
+                                <div class="nge-form__inline">
+                                    <label class="nge-form__label" for={`nge-margin-${side}`}>
+                                        {label}
+                                    </label>
+                                    <MeasureField
+                                        id={`nge-margin-${side}`}
+                                        title={`Enter a margin ${marginRange()}`}
+                                        value={margins()[side]}
+                                        unit={unit()}
+                                        min={0}
+                                        max={MAX_MARGIN_PT}
+                                        autofocus={side === 'top' && props.startAt === 'margins'}
+                                        onCommit={(pt) =>
+                                            editMargins({ ...margins(), [side]: pt })
+                                        }
+                                        onReject={() => {
+                                            refused = true;
+                                            setError(`Enter a margin ${marginRange()}.`);
+                                        }}
+                                    />
+                                </div>
+                            )}
+                        </For>
                     </div>
                 </div>
 
-                {error() && (
-                    <div class="nge-form__hint" role="alert" style={{ color: 'var(--nge-color-danger)' }}>
-                        {error()}
-                    </div>
-                )}
+                <p class="nge-form__message" role="alert">
+                    <bdi>{error()}</bdi>
+                </p>
             </form>
         </Dialog>
     );

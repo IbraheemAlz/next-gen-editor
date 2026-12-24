@@ -365,6 +365,17 @@ pub enum Direction {
     Rtl,
 }
 
+/// Issue #705 — one text column of a section: its width and the space
+/// between it and the next column (0 after the last one), in points.
+/// `Command::SetColumns.cols` sets a list of them,
+/// `BridgeSectionGeometry.cols` reports the section's.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Default)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct BridgeColumn {
+    pub width_pt: f32,
+    pub space_pt: f32,
+}
+
 /// Paragraph text alignment (Backlog #9). `Start` / `End` are
 /// writing-direction-relative — they resolve against the paragraph's base
 /// direction at layout time; `Center` and `Justify` are absolute. Serializes

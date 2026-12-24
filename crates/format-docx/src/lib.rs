@@ -40,6 +40,10 @@ pub mod schema;
 pub mod style_resolver;
 #[cfg(test)]
 mod symbol_marker_tests;
+/* Issues #639 / #808 - the document's tab grid and bar stops, read and
+written back. */
+#[cfg(test)]
+mod tab_stop_tests;
 #[doc(hidden)]
 pub mod test_fixtures;
 pub mod writer;

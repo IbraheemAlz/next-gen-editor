@@ -59,6 +59,13 @@ export { WatermarkMenu } from './WatermarkMenu';
 export { HorizontalLineButton } from './HorizontalLineButton';
 export type { LayoutControlsProps } from './LayoutControls';
 
+export { ColumnsMenu } from './ColumnsMenu';
+export type { ColumnsMenuProps } from './ColumnsMenu';
+export { ColumnsDialog } from './ColumnsDialog';
+export type { ColumnsDialogProps } from './ColumnsDialog';
+export { MarginsMenu } from './MarginsMenu';
+export type { MarginsMenuProps } from './MarginsMenu';
+
 export { FileMenu } from './FileMenu';
 export type { FileMenuProps } from './FileMenu';
 

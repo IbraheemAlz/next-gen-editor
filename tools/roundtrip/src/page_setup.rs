@@ -1,0 +1,199 @@
+//! Steps 100 – 102 — page setup that a saved file must keep: the binding
+//! gutter (issue #610, `format_docx::test_fixtures::gutter_docx`, committed
+//! as `gutter_mirrored.docx`), columns of their own widths with the line
+//! between and the section direction set from the editor (issue #705), and a
+//! column count no Word document can hold (issue #729).
+
+use super::{assert_document_xml_well_formed, entry_bytes, extract_doc_xml, read_docx};
+use anyhow::{Context, Result, bail};
+use engine::{BlockPath, ColumnDef, ColumnSpec, LogicalPos};
+use format_docx::test_fixtures::{GUTTER_TEXTS, gutter_docx, package_with_sect_extra};
+use format_docx::{save_docx, write_docx};
+
+fn start() -> LogicalPos {
+    LogicalPos {
+        path: BlockPath::top(0),
+        offset: 0,
+    }
+}
+
+fn doc_xml(bytes: &[u8]) -> Result<String> {
+    String::from_utf8(extract_doc_xml(bytes)?).context("utf8 document.xml")
+}
+
+/// `xml` cut around its (only) `<w:sectPr>`: `(before, sectPr, after)`.
+fn cut_sect_pr(xml: &str) -> Result<(&str, &str, &str)> {
+    let from = xml.find("<w:sectPr").context("a sectPr")?;
+    let close = "</w:sectPr>";
+    let to = from + xml[from..].find(close).context("its end")? + close.len();
+    Ok((&xml[..from], &xml[from..to], &xml[to..]))
+}
+
+/// `saved` equals `source` outside its `<w:sectPr>`, which must be `want`.
+fn only_the_section_changed(source: &str, saved: &[u8], want: &str, what: &str) -> Result<()> {
+    assert_document_xml_well_formed(saved).with_context(|| what.to_string())?;
+    let saved = doc_xml(saved)?;
+    let ((a, _, b), (c, got, d)) = (cut_sect_pr(source)?, cut_sect_pr(&saved)?);
+    if a != c || b != d {
+        bail!("{what}: bytes outside the <w:sectPr> changed:\n{saved}");
+    }
+    if got != want {
+        bail!("{what}:\n--- expected ---\n{want}\n--- got ---\n{got}");
+    }
+    Ok(())
+}
+
+/// a. `w:gutter` is read beside the margins and the text area is narrower
+///    by it; the zero-edit save is byte-identical (both save paths).
+/// b. New margins: the regenerated `<w:pgMar>` still says the gutter (it
+///    used to be dropped with the first margin edited) and nothing else in
+///    the package changes.
+pub(super) fn run_gutter_roundtrip() -> Result<()> {
+    let fixture = gutter_docx(true, false);
+    let archive = read_docx(&fixture).context("read gutter fixture")?;
+    let doc = &archive.document;
+    let geometry = doc.body_section.geometry;
+    let page = doc.effective_sections()[0].page_geometry();
+    if geometry.gutter != 36.0 || geometry.margin_left != 72.0 || page.margin_left != 108.0 {
+        bail!("gutter not read: {geometry:?} / {page:?}");
+    }
+    let source = doc_xml(&fixture)?;
+    for (path, saved) in [
+        ("write_docx", write_docx(&archive, doc)?),
+        ("save_docx", save_docx(doc)?),
+    ] {
+        if doc_xml(&saved)? != source {
+            bail!("{path}: the untouched gutter document drifted");
+        }
+    }
+    println!("[roundtrip] step 100a OK — gutter read; zero-edit save byte-identical");
+
+    let edited = doc.set_section_margins_at(start(), 72.0, 54.0, 72.0, 54.0);
+    let saved = write_docx(&archive, &edited).context("write new margins")?;
+    only_the_section_changed(
+        &source,
+        &saved,
+        "<w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/>\
+         <w:pgMar w:top=\"1440\" w:right=\"1080\" w:bottom=\"1440\" w:left=\"1080\" \
+         w:header=\"720\" w:footer=\"720\" w:gutter=\"720\"/></w:sectPr>",
+        "new margins",
+    )?;
+    let back = read_docx(&saved).context("reread new margins")?;
+    if back.document.body_section.geometry != edited.body_section.geometry {
+        bail!("the margins or the gutter changed on the way");
+    }
+    if entry_bytes(&back, "word/settings.xml") != entry_bytes(&archive, "word/settings.xml") {
+        bail!("settings.xml changed with the margins");
+    }
+    println!("[roundtrip] step 100b OK — new margins keep the gutter");
+    Ok(())
+}
+
+/// a. Word's "Left" preset with the line between, in a right-to-left
+///    section: `<w:cols>` with one `<w:col>` per column adding up to the
+///    text width, `<w:bidi/>`; the re-read has the same columns.
+/// b. The same columns set again are no change: nothing to save.
+/// c. Back to two equal columns: no `<w:col>` is left behind, the line and
+///    the direction stay.
+pub(super) fn run_section_columns_roundtrip() -> Result<()> {
+    let fixture = gutter_docx(true, false);
+    let archive = read_docx(&fixture).context("read gutter fixture")?;
+    let source = doc_xml(&fixture)?;
+    /* 6 in of text between the margins and the gutter. */
+    let left_preset = || {
+        let col = |width_pt, space_pt| ColumnDef { width_pt, space_pt };
+        ColumnSpec::uneven(vec![col(120.0, 36.0), col(276.0, 0.0)], 36.0)
+    };
+    let edited = archive
+        .document
+        .try_set_section_columns_at(start(), left_preset(), Some(true))
+        .context("the Left preset is a change")?
+        .try_set_section_direction_at(start(), true)
+        .context("the direction is a change")?;
+    let saved = write_docx(&archive, &edited).context("write the Left preset")?;
+    let pages = "<w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/>\
+         <w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" \
+         w:header=\"720\" w:footer=\"720\" w:gutter=\"720\"/>";
+    only_the_section_changed(
+        &source,
+        &saved,
+        &format!(
+            "{pages}<w:cols w:num=\"2\" w:sep=\"1\" w:space=\"720\" w:equalWidth=\"0\">\
+             <w:col w:w=\"2400\" w:space=\"720\"/><w:col w:w=\"5520\"/></w:cols>\
+             <w:bidi/></w:sectPr>"
+        ),
+        "the Left preset",
+    )?;
+    let back = read_docx(&saved).context("reread the Left preset")?;
+    if back.document.body_section.columns != edited.body_section.columns
+        || !back.document.body_section.bidi
+    {
+        bail!(
+            "columns changed on the way: {:?}",
+            back.document.body_section
+        );
+    }
+    println!("[roundtrip] step 101a OK — uneven columns, line and direction saved and re-read");
+
+    let again = back
+        .document
+        .try_set_section_columns_at(start(), left_preset(), Some(true));
+    let same_direction = back.document.try_set_section_direction_at(start(), true);
+    if again.is_some() || same_direction.is_some() {
+        bail!("the same columns again are a change");
+    }
+    println!("[roundtrip] step 101b OK — the same columns again change nothing");
+
+    let equal = back
+        .document
+        .try_set_section_columns_at(start(), ColumnSpec::equal(2, 36.0), None)
+        .context("equal columns are a change")?;
+    let saved = write_docx(&back, &equal).context("write equal columns")?;
+    only_the_section_changed(
+        &source,
+        &saved,
+        &format!("{pages}<w:cols w:num=\"2\" w:sep=\"1\" w:space=\"720\"/><w:bidi/></w:sectPr>"),
+        "back to equal columns",
+    )?;
+    println!("[roundtrip] step 101c OK — equal columns drop the width list, keep the line");
+    Ok(())
+}
+
+/// A count and a list past Word's 45 columns: 45 are laid out, the report
+/// says so, the zero-edit save keeps the source bytes, and so does the
+/// save of an edit elsewhere in the document.
+pub(super) fn run_column_bound_roundtrip() -> Result<()> {
+    let body = format!(
+        "<w:p><w:r><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>",
+        GUTTER_TEXTS[2]
+    );
+    let list = "<w:col w:w=\"150\" w:space=\"40\"/>".repeat(60);
+    for cols in [
+        "<w:cols w:num=\"300\" w:space=\"20\"/>".to_string(),
+        "<w:cols w:num=\"99999999999999999999999\" w:space=\"20\"/>".to_string(),
+        format!("<w:cols w:num=\"60\" w:equalWidth=\"0\">{list}</w:cols>"),
+    ] {
+        let what = &cols[..cols.len().min(60)];
+        let docx = package_with_sect_extra(&body, &cols);
+        let archive = read_docx(&docx).with_context(|| what.to_string())?;
+        let doc = &archive.document;
+        let count = doc.body_section.columns.column_count();
+        if count != engine::MAX_COLUMNS {
+            bail!("{what}: read as {count} columns");
+        }
+        if !archive.warnings.iter().any(|w| w.detail().contains("45")) {
+            bail!("{what}: not reported: {:?}", archive.warnings);
+        }
+        let source = doc_xml(&docx)?;
+        if doc_xml(&write_docx(&archive, doc)?)? != source {
+            bail!("{what}: the untouched document drifted");
+        }
+        let typed = doc.insert_text(start(), "So: ");
+        let saved = doc_xml(&write_docx(&archive, &typed)?)?;
+        if saved != source.replacen(">Three:", ">So: Three:", 1) {
+            bail!("{what}: an edit rewrote more than its text:\n{saved}");
+        }
+    }
+    println!("[roundtrip] step 102 OK — more than 45 columns read as 45; the bytes are kept");
+    Ok(())
+}

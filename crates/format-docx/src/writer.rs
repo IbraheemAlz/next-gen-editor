@@ -971,6 +971,7 @@ fn ppr_children(
                 engine::TabKind::Right => "right",
                 engine::TabKind::Decimal => "decimal",
                 engine::TabKind::Clear => "clear",
+                engine::TabKind::Bar => "bar",
             };
             let pos_twips = (stop.position_pt * 20.0).round() as i32;
             /* Issue #81 — `w:leader` sits between `w:val` and `w:pos`
@@ -4309,7 +4310,7 @@ fn emit_trailing_sect_pr(doc: &DocumentTree, captured: bool, out: &mut String) {
     let needs_full = !trailing.header_refs.is_empty()
         || !trailing.footer_refs.is_empty()
         || trailing.title_pg
-        || trailing.columns.is_multi()
+        || !trailing.columns.is_implicit()
         || trailing.bidi
         || trailing.page_num != engine::PageNumType::default()
         || trailing.section_type != engine::SectionType::default()
@@ -4383,8 +4384,10 @@ fn same_section_props(a: &engine::SectionProps, b: &engine::SectionProps) -> boo
             margin_left,
             header_offset,
             footer_offset,
+            gutter,
+            rtl_gutter,
         } = *g;
-        [
+        let measures = [
             width,
             height,
             margin_top,
@@ -4393,8 +4396,10 @@ fn same_section_props(a: &engine::SectionProps, b: &engine::SectionProps) -> boo
             margin_left,
             header_offset,
             footer_offset,
+            gutter,
         ]
-        .map(f32::to_bits)
+        .map(f32::to_bits);
+        (measures, rtl_gutter)
     };
     let engine::ColumnSpec {
         count,
@@ -4408,7 +4413,9 @@ fn same_section_props(a: &engine::SectionProps, b: &engine::SectionProps) -> boo
         && *footer_refs == b.footer_refs
         && *title_pg == b.title_pg
         && *count == b.columns.count
-        && same(*gutter_pt, b.columns.gutter_pt)
+        /* Issue #705 — one column has no space beside it: the one it keeps
+        for the next columns is no reason to respell the section. */
+        && (!columns.is_multi() || same(*gutter_pt, b.columns.gutter_pt))
         /* Issue #460 — explicit widths, the separator and the section's
         direction decide the layout too: a change regenerates. */
         && *equal_width == b.columns.equal_width
@@ -4655,14 +4662,18 @@ fn emit_sect_type(t: engine::SectionType, out: &mut String) {
 }
 
 /// Audit gap A.H2 — emit `<w:cols w:num w:space/>`. Caller has already
-/// confirmed the section is multi-column. `w:space` is round-tripped in
+/// confirmed the section has columns to describe. `w:space` is round-tripped in
 /// twips to avoid pt → twip rounding drift on a value Word stamps as an
 /// exact integer (720, 360, etc.). Issue #460 — `w:sep="1"` for the line
 /// between, and `w:equalWidth="0"` with one `<w:col w:w w:space>` per
-/// column (Word's own spelling: the last column carries no space).
+/// column (Word's own spelling: the last column carries no space, and one
+/// column no `w:num`).
 fn emit_cols(cols: &engine::ColumnSpec, out: &mut String) {
     let tw = |pt: f32| (pt * 20.0).round() as i64;
-    out.push_str(&format!("<w:cols w:num=\"{}\"", cols.column_count()));
+    out.push_str("<w:cols");
+    if cols.is_multi() {
+        out.push_str(&format!(" w:num=\"{}\"", cols.column_count()));
+    }
     if cols.separator {
         out.push_str(" w:sep=\"1\"");
     }
@@ -4707,18 +4718,17 @@ fn emit_hf_references(elem: &str, refs: &engine::HeaderFooterRefs, out: &mut Str
 /// Phase 3 (#40) — emit one complete `<w:sectPr>…</w:sectPr>` from a
 /// [`engine::SectionProps`], children in the TRUE CT_SectPr schema
 /// sequence (ECMA-376 §17.6.17): headerReference*/footerReference* →
-/// type → pgSz → pgMar → pgNumType → cols → titlePg. `pgSz`/`pgMar`
-/// always emit (Word stamps them in every sectPr it writes — dropping
-/// them makes Word fall back to Letter on reopen); the remaining
-/// children skip their defaults. `w:orient="landscape"` rides pgSz when
+/// type → pgSz → pgMar → pgNumType → cols → titlePg → bidi → rtlGutter.
+/// `pgSz`/`pgMar` always emit (Word stamps them in every sectPr it
+/// writes — dropping them makes Word fall back to Letter on reopen); the
+/// remaining children skip their defaults. `w:orient="landscape"` rides pgSz when
 /// width exceeds height, closing audit gap C.5's metadata loss.
 fn emit_sect_pr(props: &engine::SectionProps, out: &mut String) {
     /* Issue #112 — verified passthrough: the source `<w:sectPr>` bytes
     stand in for the regenerated element while a re-parse of them still
-    yields these exact properties (so `<w:docGrid>`, `w:rsidSect`,
-    `w:gutter`, `<w:cols w:space>` and every other unmodeled child
-    survive a resave); a changed page setup / reference / type falls
-    through to regeneration. */
+    yields these exact properties (so `<w:docGrid>`, `w:rsidSect` and
+    every other unmodeled child survive a resave); a changed page setup /
+    reference / type falls through to regeneration. */
     if sect_pr_source_is_current(props)
         && let Some(src) = props.source_xml.as_deref()
         && let Ok(verbatim) = std::str::from_utf8(src)
@@ -4745,7 +4755,7 @@ fn emit_sect_pr(props: &engine::SectionProps, out: &mut String) {
     }
     out.push_str("/>");
     out.push_str(&format!(
-        "<w:pgMar w:top=\"{}\" w:right=\"{}\" w:bottom=\"{}\" w:left=\"{}\" w:header=\"{}\" w:footer=\"{}\"/>",
+        "<w:pgMar w:top=\"{}\" w:right=\"{}\" w:bottom=\"{}\" w:left=\"{}\" w:header=\"{}\" w:footer=\"{}\"",
         tw(g.margin_top),
         tw(g.margin_right),
         tw(g.margin_bottom),
@@ -4753,6 +4763,12 @@ fn emit_sect_pr(props: &engine::SectionProps, out: &mut String) {
         tw(g.header_offset),
         tw(g.footer_offset)
     ));
+    /* Issue #610 — the binding gutter, only when there is one (absent
+    reads as 0). */
+    if tw(g.gutter) != 0 {
+        out.push_str(&format!(" w:gutter=\"{}\"", tw(g.gutter)));
+    }
+    out.push_str("/>");
     /* Issue #328 — CT_SectPr order: pgMar, paperSrc, pgBorders,
     lnNumType, pgNumType. */
     if let Some(b) = &props.page_borders {
@@ -4762,15 +4778,21 @@ fn emit_sect_pr(props: &engine::SectionProps, out: &mut String) {
         emit_ln_num_type(n, out);
     }
     emit_pg_num_type(props.page_num, out);
-    if props.columns.is_multi() {
+    /* Issue #705 — one column that keeps a "Line between" or a space of
+    its own says so: both come back with the second column, as in Word. */
+    if !props.columns.is_implicit() {
         emit_cols(&props.columns, out);
     }
     if props.title_pg {
         out.push_str("<w:titlePg/>");
     }
-    /* Issue #460 — CT_SectPr order: titlePg, textDirection, bidi. */
+    /* Issue #460 — CT_SectPr order: titlePg, textDirection, bidi,
+    rtlGutter (#610). */
     if props.bidi {
         out.push_str("<w:bidi/>");
+    }
+    if g.rtl_gutter {
+        out.push_str("<w:rtlGutter/>");
     }
     out.push_str("</w:sectPr>");
 }
@@ -4792,6 +4814,8 @@ fn geometry_is_stock_a4(g: &engine::PageGeometry) -> bool {
         && g.margin_left.to_bits() == a4.margin_left.to_bits()
         && g.header_offset.to_bits() == a4.header_offset.to_bits()
         && g.footer_offset.to_bits() == a4.footer_offset.to_bits()
+        && g.gutter.to_bits() == a4.gutter.to_bits()
+        && !g.rtl_gutter
 }
 
 /// Repack `archive`'s sibling entries verbatim + a freshly serialized
@@ -5024,7 +5048,7 @@ fn write_docx_raw(archive: &DocxArchive, doc: &DocumentTree) -> Result<Vec<u8>, 
         regenerate would drop every unmodeled sibling — zoom, proofState,
         compat; an unchanged flag keeps the part byte-identical). A
         minimal part is synthesized only when the archive never had one
-        and a toggle is on. */
+        and a toggle is on or the document has a tab grid of its own. */
         let existing_settings = archive
             .other_entries
             .iter()
@@ -12066,6 +12090,11 @@ mod theme_tests;
 #[cfg(test)]
 #[path = "writer_columns_tests.rs"]
 mod columns_tests;
+
+/// Issue #610 — `<w:pgMar w:gutter>`, `<w:rtlGutter/>`, `<w:gutterAtTop/>`.
+#[cfg(test)]
+#[path = "writer_gutter_tests.rs"]
+mod gutter_tests;
 
 /// Issue #365 — tracked table-row revisions.
 #[cfg(test)]
