@@ -141,7 +141,7 @@ impl DocumentTree {
             out.drop_notes_gone_since(self);
         }
         out.decided_revision_ids = self.ids_out_of_use(pick);
-        let out = out.with_whole_fields(self);
+        let out = out.with_whole_fields(self).without_doubled_comments(self);
         match accept {
             true => (out, map),
             false => (out.without_unnamed_toc_marks(), map),

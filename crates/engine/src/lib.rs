@@ -106,6 +106,8 @@ mod clearing_break;
 pub use clearing_break::BreakClear;
 /// Issue #1220 — which section a new header is made in.
 mod band_home;
+/// Issue #1277 — the comments on text that is cut or copied, and pasted.
+mod comment_copy;
 /// Issue #692 — the number of a new comment, and where a comment goes
 /// whose paragraph is gone.
 #[cfg(test)]
@@ -11004,12 +11006,16 @@ impl DocumentTree {
     /// Issue #690 — an id [`Self::has_comment`] does not know leaves the
     /// tree as it is; the engine answers it with a typed error instead.
     pub fn delete_comment(&self, id: u32) -> Self {
-        /* Transitive closure of the thread rooted at `id`. Fixpoint
+        self.delete_comments(&[id])
+    }
+
+    /// [`Self::delete_comment`] for each of `ids`.
+    pub(crate) fn delete_comments(&self, ids: &[u32]) -> Self {
+        /* Transitive closure of the threads rooted at `ids`. Fixpoint
         loop — reply chains are short (Word nests one level, but a
         chain of replies-to-replies still terminates because each
         pass only ever adds ids). */
-        let mut doomed: std::collections::HashSet<u32> = std::collections::HashSet::new();
-        doomed.insert(id);
+        let mut doomed: std::collections::HashSet<u32> = ids.iter().copied().collect();
         loop {
             let before = doomed.len();
             for (cid, def) in &self.comment_defs {

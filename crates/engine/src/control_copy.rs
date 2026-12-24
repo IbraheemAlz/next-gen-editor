@@ -13,12 +13,13 @@
 use crate::content_control::{self as cc, is_control, pairs};
 use crate::{
     Block, BlockPath, BodyFragment, BodyPassthrough, DocumentTree, MarkerRole, Paragraph,
-    SourceMarker, SourceMarkup,
+    SourceMarker, SourceMarkup, comment_copy,
 };
 use std::collections::HashSet;
 
-/// The controls of the line of `p` that lie in `lo..hi`, and what its line
-/// breaks there clear (issue #1352), for the paragraph that is cut out there.
+/// The controls of the line of `p` that lie in `lo..hi`, what its line breaks
+/// there clear (issue #1352) and the names of comments there (issue #1277), for
+/// the paragraph that is cut out there.
 pub(crate) fn of_the_line(p: &Paragraph, (lo, hi): (u32, u32)) -> Option<Box<SourceMarkup>> {
     let markup = p.source_markup.as_deref()?;
     if markup.markers.is_empty() || !markup.offsets_valid(p.text.len()) {
@@ -33,8 +34,9 @@ pub(crate) fn of_the_line(p: &Paragraph, (lo, hi): (u32, u32)) -> Option<Box<Sou
         .flat_map(|(o, c)| [o, c])
         .collect();
     let clears = |mk: &SourceMarker| lo <= mk.at && mk.at < hi && p.cleared_by(mk).is_some();
+    let names = |mk: &SourceMarker| comment_copy::is_name(mk) && lo <= mk.at && mk.at <= hi;
     let markers = all.iter().enumerate();
-    let markers = markers.filter(|(i, mk)| kept.contains(i) || clears(mk));
+    let markers = markers.filter(|(i, mk)| kept.contains(i) || clears(mk) || names(mk));
     with_markers(
         markers
             .map(|(_, mk)| SourceMarker {
@@ -42,6 +44,7 @@ pub(crate) fn of_the_line(p: &Paragraph, (lo, hi): (u32, u32)) -> Option<Box<Sou
                 xml: mk.xml.clone(),
                 role: mk.role.clone(),
                 placeholder: mk.placeholder.clone(),
+                comment: mk.comment.filter(|_| names(mk)),
                 ..SourceMarker::default()
             })
             .collect(),
@@ -205,8 +208,8 @@ fn written_anew(p: &mut Paragraph) {
     (p.dirty, p.source_xml) = (true, None);
 }
 
-/// What is left of a paragraph's markup where it is pasted: its controls, and
-/// what its line breaks clear.
+/// What is left of a paragraph's markup where it is pasted: its controls, what
+/// its line breaks clear and the names of comments.
 pub(crate) fn keep_controls(p: &mut Paragraph) {
     let len = p.text.len() as u32;
     p.source_markup = of_the_line(p, (0, len));

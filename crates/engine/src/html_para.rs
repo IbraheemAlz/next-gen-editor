@@ -14,8 +14,8 @@ use crate::html_tags::{attr, raw_attr};
 use crate::html_text::{Ending, LINE_BREAK, LineText};
 use crate::text_input::OBJECT_SENTINEL;
 use crate::{
-    Alignment, Field, FieldSource, FieldSpan, Hyperlink, InlineObject, ParaProperties, Paragraph,
-    SpanStyle, StyleRun, TextDirection,
+    Alignment, CommentAnchor, Field, FieldSource, FieldSpan, Hyperlink, InlineObject,
+    ParaProperties, Paragraph, SpanStyle, StyleRun, TextDirection,
 };
 use std::rc::Rc;
 use text_pipeline::{ShapingDirection, first_strong_direction};
@@ -331,6 +331,8 @@ pub(crate) struct Para {
     blank: Option<Rc<Look>>,
     /// Issue #1352 — the line breaks that clear a side of the page.
     clears: Vec<(usize, BreakClear)>,
+    /// Issue #1277 — the ends of comments' texts.
+    comments: Vec<(usize, CommentAnchor)>,
     /// White space in its `<o:p>`: the line of an empty paragraph, unless
     /// something follows in the paragraph.
     held: Option<(String, Rc<Look>)>,
@@ -379,6 +381,11 @@ impl Para {
         self.clears.extend(clear.map(|clear| (start, clear)));
         self.dress(start, look);
         self.blank = Some(Rc::clone(look));
+    }
+
+    /// The text of `comment` begins or ends here.
+    pub(crate) fn push_comment(&mut self, comment: CommentAnchor) {
+        self.comments.push((self.text.len(), comment));
     }
 
     /// An object in the text, its anchor in `look`.
@@ -529,6 +536,9 @@ impl Para {
                     p.add_marker(clear.on_page(rtl).marker(at as u32));
                 }
             }
+        }
+        for (at, comment) in self.comments {
+            p.name_comment(at.min(p.text.len()) as u32, comment);
         }
         /* What is off where the paragraph's style has it off says nothing. */
         for run in &mut p.spans {

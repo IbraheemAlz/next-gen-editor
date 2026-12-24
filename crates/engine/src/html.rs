@@ -14,7 +14,7 @@
 
 use std::borrow::Cow;
 use std::cell::OnceCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::html_cell_text::push_in_style;
@@ -547,7 +547,10 @@ impl InlineWriter for Writer<'_> {
     }
 
     fn places(&self, p: &Paragraph) -> Vec<(u32, String)> {
-        p.fields.iter().filter_map(html_field::comment).collect()
+        let fields = p.fields.iter().filter_map(html_field::comment);
+        fields
+            .chain(crate::comment_copy::places(p, self.source))
+            .collect()
     }
 }
 
@@ -1317,6 +1320,9 @@ pub struct HtmlTarget<'a> {
     pub(crate) notes: html_note::Notes,
     /// Issue #1088 — the content controls where it lands.
     pub(crate) controls: Landing,
+    /// Issue #1277 — which ends of comments the fragment has named, `true` for
+    /// a start; `None`: it brings none ([`crate::comment_copy`]).
+    pub(crate) comments: Option<HashSet<(u32, bool)>>,
     /// Issue #1145 — what the fragment may still ask for beyond its own
     /// markup, its notes with it: cells its tables add, and bytes of style
     /// read once more ([`crate::html_reader`]).
@@ -1409,6 +1415,9 @@ pub struct HtmlAdoption {
     /// Issue #1086 — the notes its references name, for the target's stories
     /// ([`crate::DocumentTree::with_pasted_notes`]).
     pub notes: Vec<PastedNote>,
+    /// Issue #1277 — its text names comments, for the target
+    /// ([`crate::DocumentTree::with_pasted_comments`]).
+    pub commented: bool,
     /// Issue #616 — the pictures the fragment carried that did not come
     /// across, counted per reason (in [`PictureSkip`] order; no entry for a
     /// reason with none).
@@ -1484,6 +1493,7 @@ impl<'a> HtmlTarget<'a> {
             paragraph_styles: HashMap::new(),
             notes: html_note::Notes::default(),
             controls: Landing::default(),
+            comments: None,
             fill: Fill::default(),
             again: MAX_READ_AGAIN,
         }
@@ -1506,6 +1516,7 @@ impl<'a> HtmlTarget<'a> {
             numbering: self.numbering.filter(|_| self.lists.grew()),
             styled: self.styled,
             notes: self.notes.finish(),
+            commented: self.comments.is_some_and(|read| !read.is_empty()),
             skipped,
         }
     }

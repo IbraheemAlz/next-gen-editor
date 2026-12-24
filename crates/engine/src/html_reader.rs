@@ -870,6 +870,10 @@ impl<'h> Reader<'h, '_, '_> {
         if self.look().shows != Shows::All {
             return;
         }
+        if let Some(comment) = self.target.named_comment(body) {
+            self.cur.push_comment(comment);
+            return;
+        }
         if let Some(control) = self.target.carried_control(body) {
             self.cur.controls.begin(self.cur.text.len(), &control);
             let (number, block) = (self.number, None);
