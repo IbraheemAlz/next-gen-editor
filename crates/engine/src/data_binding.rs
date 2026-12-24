@@ -29,7 +29,7 @@ use crate::content_control::{
 use crate::nesting::for_each_paragraph_nested;
 use crate::{
     Block, BodyFragment, BodyPassthrough, DocumentTree, InlineKind, Paragraph, PathStep,
-    RevisionKind, StoryRef,
+    RevisionKind, StoryRef, TableRow, Vector,
 };
 
 /// One element on the way to a value.
@@ -363,10 +363,58 @@ fn envelope_mentions(bx: Option<&BodyPassthrough>) -> bool {
     })
 }
 
+/// What stands around a row: a control may hold several.
+fn around_row(row: &TableRow) -> Option<&BodyPassthrough> {
+    row.source_markup.as_deref()?.body_xml.as_deref()
+}
+
+/// Whether one of the envelopes `around`, in document order, opens a bound
+/// control that is still open behind the last of them.
+fn still_open<'a>(around: impl Iterator<Item = &'a BodyPassthrough>) -> bool {
+    let mut open: Vec<u32> = Vec::new();
+    for bx in around {
+        for f in &bx.before {
+            if let BodyFragment::Open { id, open_xml, .. } = f
+                && mentions(open_xml)
+            {
+                open.push(*id);
+            }
+        }
+        for f in &bx.after {
+            if let BodyFragment::Close { id } = f {
+                open.retain(|o| o != id);
+            }
+        }
+    }
+    !open.is_empty()
+}
+
 /// Whether a bound control opens in `blocks`: around one of them, in a row, a
 /// cell, a line, or in a text box.
 fn holds_binding<'a>(blocks: impl IntoIterator<Item = &'a Block>) -> bool {
-    let mut work: Vec<&Block> = blocks.into_iter().collect();
+    opens_binding(blocks.into_iter().collect())
+}
+
+/// [`holds_binding`] of rows of a table.
+fn rows_hold_binding<'a>(rows: impl IntoIterator<Item = &'a TableRow>) -> bool {
+    let mut work = Vec::new();
+    let mut rows = rows.into_iter();
+    rows.any(|row| row_opens_binding(row, &mut work)) || opens_binding(work)
+}
+
+/// Whether a bound control opens around `row` or one of its cells. What the
+/// cells hold is left to `work`.
+fn row_opens_binding<'a>(row: &'a TableRow, work: &mut Vec<&'a Block>) -> bool {
+    let mut cells = row.cells.iter();
+    envelope_mentions(around_row(row))
+        || cells.any(|cell| {
+            work.extend(&cell.blocks);
+            let around = cell.source_markup.as_deref();
+            envelope_mentions(around.and_then(|m| m.body_xml.as_deref()))
+        })
+}
+
+fn opens_binding(mut work: Vec<&Block>) -> bool {
     while let Some(block) = work.pop() {
         if envelope_mentions(block.body_xml()) {
             return true;
@@ -384,23 +432,35 @@ fn holds_binding<'a>(blocks: impl IntoIterator<Item = &'a Block>) -> bool {
                 }
             }
             Block::Table(t) => {
-                for row in &t.rows {
-                    let around = row.source_markup.as_deref();
-                    if envelope_mentions(around.and_then(|m| m.body_xml.as_deref())) {
-                        return true;
-                    }
-                    for cell in &row.cells {
-                        let around = cell.source_markup.as_deref();
-                        if envelope_mentions(around.and_then(|m| m.body_xml.as_deref())) {
-                            return true;
-                        }
-                        work.extend(&cell.blocks);
-                    }
+                if t.rows.iter().any(|row| row_opens_binding(row, &mut work)) {
+                    return true;
                 }
             }
         }
     }
     false
+}
+
+/// Whether a bound control stands in what an edit made of the body `was`, or
+/// around it, which is asked where the document has `any`. Of a table the rows
+/// that changed are read: a key in a long one costs its own row (issue #1071).
+fn edit_reaches_binding(was: &Vector<Block>, now: &Vector<Block>, any: bool) -> bool {
+    let (new, old) = now.changed_since(was);
+    let in_front = now.iter().take(new.start).filter_map(Block::body_xml);
+    if any && still_open(in_front) {
+        return true;
+    }
+    let of_one = (new.len(), old.len()) == (1, 1);
+    let (Some(a @ Block::Table(is)), Some(b @ Block::Table(had)), true) =
+        (now.get(new.start), was.get(old.start), of_one)
+    else {
+        return holds_binding(now.range(new).chain(was.range(old)));
+    };
+    let (new, old) = is.rows.changed_since(&had.rows);
+    let in_front = is.rows.iter().take(new.start).filter_map(around_row);
+    [a, b].iter().any(|t| envelope_mentions(t.body_xml()))
+        || any && still_open(in_front)
+        || rows_hold_binding(is.rows.range(new).chain(had.rows.range(old)))
 }
 
 /// `[lo, hi)` of `p` without its tracked deletions, an object as nothing.
@@ -597,22 +657,8 @@ impl DocumentTree {
     /// one.
     pub fn reaches_bound_controls(&self, before: &DocumentTree) -> bool {
         let (was, now) = (&before.blocks, &self.blocks);
-        if !was.ptr_eq(now) {
-            let same = |(a, b): &(&_, &_)| std::sync::Arc::ptr_eq(*a, *b);
-            let front = was.iter_shared().zip(now.iter_shared());
-            let front = front.take_while(same).count();
-            let most = was.len().min(now.len()) - front;
-            let back = was.iter_shared().rev().zip(now.iter_shared().rev());
-            let back = back.take(most).take_while(same).count();
-            for blocks in [was, now] {
-                let changed = blocks.iter_from(front).take(blocks.len() - front - back);
-                if holds_binding(changed) {
-                    return true;
-                }
-            }
-            if self.settings.bound.any && self.opens_binding_around(front) {
-                return true;
-            }
+        if !was.ptr_eq(now) && edit_reaches_binding(was, now, self.settings.bound.any) {
+            return true;
         }
         /* A header, a footer or a note has no pointers to compare. */
         let parts = [
@@ -630,27 +676,6 @@ impl DocumentTree {
             let mut both = [was, now].into_iter();
             !was.same(now) && both.any(|n| holds_binding(n.values().flat_map(|n| &n.body)))
         })
-    }
-
-    /// Whether a bound control that opened in front of block `at` of the body
-    /// is still open there.
-    fn opens_binding_around(&self, at: usize) -> bool {
-        let mut open: Vec<u32> = Vec::new();
-        for bx in self.blocks.iter().take(at).filter_map(Block::body_xml) {
-            for f in &bx.before {
-                if let BodyFragment::Open { id, open_xml, .. } = f
-                    && mentions(open_xml)
-                {
-                    open.push(*id);
-                }
-            }
-            for f in &bx.after {
-                if let BodyFragment::Close { id } = f {
-                    open.retain(|o| o != id);
-                }
-            }
-        }
-        !open.is_empty()
     }
 
     /// This document with the control `c` filled in from nowhere any more.

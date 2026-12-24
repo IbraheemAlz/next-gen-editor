@@ -3,7 +3,9 @@
 //! `bound_data_tests`).
 
 use super::*;
-use crate::{LogicalPos, MarkerRole, SourceMarker, SourceMarkup};
+use crate::{
+    LogicalPos, MarkerRole, RowSourceMarkup, SourceMarker, SourceMarkup, Table, TableCell,
+};
 
 const CORE: &str = "{6C3C8BC8-F283-45AE-878A-BAB7291924A1}";
 
@@ -148,6 +150,73 @@ fn an_edit_reaches_a_bound_control_only_where_one_stands() {
     let freed = doc.without_data_binding(&found[0]).expect("freed");
     assert!(freed.bound_controls().is_empty());
     assert_eq!(freed.content_controls().len(), 1, "the control stays");
+}
+
+/// Of a table the rows an edit changed are asked, not the others, and a control
+/// may stand around several rows.
+#[test]
+fn an_edit_in_a_table_reaches_the_controls_of_its_row() {
+    let lines = document(&["one", "T Annual report", "three", "four"], 1);
+    let in_a_row = |block: &Block| TableRow {
+        cells: vec![TableCell {
+            blocks: vec![block.clone()],
+            ..TableCell::default()
+        }],
+        ..TableRow::default()
+    };
+    let table = |around: &[Option<BodyPassthrough>]| {
+        let mut rows: Vec<TableRow> = lines.blocks.iter().map(in_a_row).collect();
+        for (row, around) in rows.iter_mut().zip(around) {
+            row.source_markup = Some(Box::new(RowSourceMarkup {
+                body_xml: around.clone().map(Box::new),
+                ..RowSourceMarkup::default()
+            }));
+        }
+        let table = Block::Table(Table {
+            grid: vec![9000],
+            rows: rows.into_iter().collect(),
+            ..Table::default()
+        });
+        let mut doc = DocumentTree::from_blocks([lines.blocks[0].clone(), table]);
+        doc.note_bound_controls();
+        doc
+    };
+    let reached = |doc: &DocumentTree, row: u32| {
+        let mut path = crate::BlockPath::top(1);
+        path.steps.push(PathStep::Cell { row, col: 0 });
+        path.steps.push(PathStep::Block(0));
+        let typed = doc.insert_text(LogicalPos::new(path, 3), "x");
+        assert!(!typed.blocks.ptr_eq(&doc.blocks), "row {row}");
+        typed.reaches_bound_controls(doc)
+    };
+    let of_a_cell = table(&[]);
+    assert_eq!(of_a_cell.bound_controls().len(), 1);
+    assert_eq!(
+        [0, 1, 2, 3].map(|row| reached(&of_a_cell, row)),
+        [false, true, false, false]
+    );
+    /* Around the second row and the third. */
+    let open = BodyFragment::Open {
+        id: 7,
+        open_xml: opener(&title_binding().replace("<w:dataBinding", "<w15:dataBinding")),
+        close_xml: b"</w:sdtContent></w:sdt>".to_vec(),
+    };
+    let around = |before, after| {
+        Some(BodyPassthrough {
+            before,
+            after,
+            ..BodyPassthrough::default()
+        })
+    };
+    let of_rows = table(&[
+        None,
+        around(vec![open], Vec::new()),
+        around(Vec::new(), vec![BodyFragment::Close { id: 7 }]),
+    ]);
+    assert_eq!(
+        [0, 1, 2, 3].map(|row| reached(&of_rows, row)),
+        [false, true, true, false]
+    );
 }
 
 /// What a part stores for the words of a control is what the control shows for
