@@ -63,7 +63,7 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   past the line AFTER the line-spacing multiple (`char_fx::growth`) and
   shifts through `baseline_shift_px`. The paragraph cache key hashes all of
   it (`hash_span_style`, exhaustive). `<w:em>` and the `<w:kern>` threshold
-  are transported, not laid out.
+  are transported, not laid out (#912).
 - **Kashida sites are cluster JUNCTIONS (issue #700).**
   `distribute_to_kashida_points` walks `line_clusters` (glyphs sharing a
   cluster value), reads each cluster's joining off ALL its characters
