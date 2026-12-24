@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, burst, settle } from './helpers/editor';
 import { documentXml, protectionSettingsXml, readZipEntry, storedDocx } from './helpers/docx';
+import { clickRect, insertPng, RED, waitForImages } from './helpers/images';
 import { block, caretRectAt, openDocx, p } from './helpers/tables';
 
 /* Issue #848 - Word's formatting shortcuts (`@nge/core` `formatShortcuts.ts`,
@@ -175,6 +176,32 @@ test('in a protected document the keys change nothing and stay prevented', async
     await press(page, 'Control+KeyD');
     await expect(page.getByRole('dialog', { name: 'Font' })).toHaveCount(0);
     expect(await savedXml(page)).toBe(original);
+});
+
+/* The engine's caret is still where it was before the click on the picture. */
+test('a key on a selected picture formats its paragraph, never the one with the caret', async ({
+    page,
+}) => {
+    await boot(page);
+    await page.locator(INPUT).focus();
+    await page.keyboard.press('Control+KeyA');
+    await page.keyboard.type('first');
+    await page.keyboard.press('Enter');
+    await settle(page);
+    await insertPng(page, RED);
+    const [picture] = await waitForImages(page, 1);
+    await page.keyboard.press('Control+Home');
+    await settle(page);
+    await clickRect(page, picture!.rect);
+    await page.keyboard.press('Control+KeyE');
+    await page.keyboard.press('Shift+F3');
+    await page.keyboard.press('Control+Shift+Space');
+    await page.keyboard.type('x');
+    const [first, second] = (await savedXml(page)).match(/<w:p[ >][\s\S]*?<\/w:p>/g)!;
+    expect(first).toContain('>first<');
+    expect(first).not.toContain('<w:jc');
+    expect(second).toContain('<w:jc w:val="center"/>');
+    expect(second).toMatch(/<w:drawing>[\s\S]*<\/w:drawing>[\s\S]*>\u00a0x</);
 });
 
 /* The keys carry no position: pressed before the engine answered the click or

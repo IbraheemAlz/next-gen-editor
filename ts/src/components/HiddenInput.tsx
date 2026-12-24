@@ -22,6 +22,7 @@ import {
 } from '../state/engine-store';
 import { editShortcut } from '../input/edit-shortcuts';
 import {
+    caretAtEdge,
     isModifierOnly,
     pictureSelection,
     planImageKey,
@@ -216,8 +217,13 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
            keeps the caret overlay hidden until the engine placed the caret,
            so the stale caret never flashes. The story is the one the next
            command runs in: a click that is still entering the picture's
-           story counts as entered. */
-        if (!isModifierOnly(e.key)) {
+           story counts as entered.
+
+           Issue #848 — a formatting key formats the picture's own paragraph
+           and keeps the object selection (`postFormatting`). */
+        const formats =
+            headingShortcut(e) !== undefined || typeof editShortcut(e) === 'object';
+        if (!isModifierOnly(e.key) && !formats) {
             const img = selectedImageForKeys();
             const res = img
                 ? runImageKey(
@@ -391,11 +397,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
         const heading = headingShortcut(e);
         if (heading) {
             e.preventDefault();
-            void props.client.dispatch({
-                type: 'APPLY_STYLE',
-                range: undefined,
-                style_id: heading,
-            });
+            postFormatting({ type: 'APPLY_STYLE', range: undefined, style_id: heading });
             return;
         }
         /* The Ctrl / Cmd shortcuts (one table, `input/edit-shortcuts.ts`).
@@ -436,8 +438,24 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
                    selection and style; the mirror lags the reply at typing
                    speed, so toggling against it lost the second Ctrl+B of
                    "Ctrl+B, type, Ctrl+B, type". */
-                void props.client.dispatch(shortcut);
+                postFormatting(shortcut);
         }
+    };
+
+    /* A formatting key with a picture object-selected means the paragraph
+       the picture stands in, while the engine's caret is wherever it was
+       before the click (issue #554): the picture becomes the engine's
+       selection first, and stays selected. A key that types (a no-break
+       space) types behind it, like a letter (issue #780). */
+    const postFormatting = (cmd: Command): void => {
+        const picture = selectedImageForKeys();
+        if (picture && cmd.type === 'INSERT_TEXT') {
+            if (!storyMatches(picture, activeStoryForKeys())) return;
+            leaveImageSelection(props.client.dispatch(caretAtEdge(picture, 'after')));
+        } else if (picture && !selectPictureInEngine(picture)) {
+            return;
+        }
+        void props.client.dispatch(cmd);
     };
 
     /* §12 — clipboard. The native copy/cut/paste events fire inside a
@@ -470,7 +488,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
        `null` when the picture cannot be addressed (a text-box picture outside
        the active story): then nothing is copied - never the stale text
        selection. */
-    const selectPictureForClipboard = (picture: SelectedImageForKeys): Promise<Event> | null => {
+    const selectPictureInEngine = (picture: SelectedImageForKeys): Promise<Event> | null => {
         if (!storyMatches(picture, activeStoryForKeys())) return null;
         return props.client.dispatch(pictureSelection(picture));
     };
@@ -478,7 +496,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
     const onCopy = (e: ClipboardEvent): void => {
         e.preventDefault();
         const picture = selectedImageForKeys();
-        if (picture && !selectPictureForClipboard(picture)) return;
+        if (picture && !selectPictureInEngine(picture)) return;
         /* Issue #57 — cache hit: setData synchronously, no await, no
            focus dependency. A miss falls through to the #48 async path
            unchanged. */
@@ -522,7 +540,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
            the delete's reply. */
         const picture = selectedImageForKeys();
         if (picture) {
-            const selected = selectPictureForClipboard(picture);
+            const selected = selectPictureInEngine(picture);
             if (!selected) return;
             selected
                 .then(async (evt) => {

@@ -384,6 +384,23 @@ fn read_only_refuses_every_change() {
         },
         Command::ToggleTrackChanges { enabled: true },
         Command::InsertPageBreak { at: bpos_top(0, 0) },
+        /* Issues #847 / #848. */
+        Command::ClearFormatting {
+            scope: bridge::ClearFormattingScope::All,
+        },
+        Command::ClearFormatting {
+            scope: bridge::ClearFormattingScope::Character,
+        },
+        Command::PasteFormatting,
+        Command::ChangeCase {
+            to: bridge::LetterCaseChange::Upper,
+        },
+        Command::FormatSelection {
+            op: bridge::SelectionFormat::AlignCenter,
+        },
+        Command::FormatSelection {
+            op: bridge::SelectionFormat::FontLarger,
+        },
     ] {
         let name = cmd.kind().name();
         let evt = apply(&mut e, cmd);
@@ -405,6 +422,10 @@ fn read_only_refuses_every_change() {
         "the refusal is announced"
     );
     /* Exempt commands. */
+    assert!(matches!(
+        apply(&mut e, Command::CopyFormatting),
+        Event::SelectionChanged { .. }
+    ));
     assert!(matches!(
         apply(&mut e, Command::Undo),
         Event::SelectionChanged { .. } | Event::UndoStateChanged { .. }

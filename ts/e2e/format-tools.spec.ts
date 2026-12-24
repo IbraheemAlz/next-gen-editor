@@ -252,7 +252,7 @@ test('Shift+F3 goes round and the menu sets a case', async ({ page }) => {
 
 /* The brush posts its paint behind the click's own command and the button its
  * copy behind the typing: nothing reads the lagging mirror. */
-test('painting right after the copy and typing right after the paint stay in order', async ({
+test('a paint right after the copy, and a caret move right after the paint, stay in order', async ({
     page,
 }) => {
     await open(page);
@@ -266,10 +266,13 @@ test('painting right after the copy and typing right after the paint stay in ord
         { click: 'button[aria-label="Format Painter"]' },
         { pointerdown: { x: to!.x, y: to!.y } },
         { pointerup: true },
+        { key: 'Home', code: 'Home', ctrl: true },
         'X',
     ]);
-    const more = paragraph(await savedXml(page), 'more');
-    expect(more.replace(/<[^>]*>/g, '')).toMatch(/^more pl?X/);
-    expect(more).toMatch(/<w:b\/><w:sz w:val="36"\/>.*?<w:t[^>]*>p\w*X/);
-    expect(paragraph(await savedXml(page), 'plain words')).not.toContain('<w:b/>');
+    const xml = await savedXml(page);
+    expect(paragraph(xml, 'more plain')).toMatch(
+        /<w:b\/><w:sz w:val="36"\/>(?:(?!<w:t)[\s\S])*<w:t[^>]*>plain</,
+    );
+    expect(paragraph(xml, 'Title')).toMatch(/<w:t[^>]*>XTitle /);
+    expect(paragraph(xml, 'Title')).not.toContain('<w:sz ');
 });
