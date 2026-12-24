@@ -258,55 +258,23 @@ fn formatting(rng: &mut Rng, doc: &DocumentTree) -> Vec<Command> {
     }
 }
 
-/// The pages with every paragraph of a table numbered like the others of the
-/// document: on the screen it counts from its row on
-/// ([`layout::TableRowBox::first_paragraph`]).
-fn numbered_as_text(pages: &[PageBox]) -> Vec<PageBox> {
-    fn number(blocks: &mut [LayoutBlock], first: u32) {
-        for block in blocks {
-            match block {
-                LayoutBlock::Paragraph(p) => {
-                    if p.source_paragraph_id != ParagraphBox::NO_SOURCE_ID {
-                        p.source_paragraph_id += first;
-                    }
-                }
-                LayoutBlock::Table(t) => {
-                    for row in &mut t.rows {
-                        let first = first + std::mem::take(&mut row.first_paragraph);
-                        for cell in &mut row.cells {
-                            number(&mut cell.content, first);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let mut pages = pages.to_vec();
-    for page in &mut pages {
-        number(&mut page.blocks, 0);
-    }
-    pages
-}
-
-/// What the caches of `e` hand out is what cold ones make, and so is what the
-/// screen shows.
+/// What the caches of `e` hand out is what cold ones make. Behind that the
+/// screen is laid out, which fills them for the next command. (That it shows
+/// what a layout in full makes is the proof of `incremental_layout_tests`.)
 fn as_with_cold_caches(e: &mut Engine, what: &str) {
     let lay = |e: &Engine| e.build_pages(2.0, false, None).expect("a layout");
     let (warm, _, _, warm_info) = lay(e);
     let kept = std::mem::replace(&mut e.layout_cache, new_layout_cache());
     let (cold, _, _, cold_info) = lay(e);
     e.layout_cache = kept;
-    let same = |pages: &[PageBox], how: &str| {
-        assert_eq!(pages.len(), cold.len(), "{what}: pages {how}");
-        for (i, (x, y)) in pages.iter().zip(&cold).enumerate() {
-            assert!(
-                same_page(x, y),
-                "{what}: page {i} {how}\n{}",
-                first_difference(x, y)
-            );
-        }
-    };
-    same(&warm, "of warm caches");
+    assert_eq!(warm.len(), cold.len(), "{what}: pages");
+    for (i, (x, y)) in warm.iter().zip(&cold).enumerate() {
+        assert!(
+            same_page(x, y),
+            "{what}: page {i}\n{}",
+            first_difference(x, y)
+        );
+    }
     assert_eq!(
         warm_info.degradations, cold_info.degradations,
         "{what}: notes"
@@ -316,9 +284,6 @@ fn as_with_cold_caches(e: &mut Engine, what: &str) {
         e.ensure_layout_snapshot(2.0, false, None)
     })
     .expect("a layout");
-    let snapshot = e.layout_snapshot.borrow();
-    let shown = numbered_as_text(&snapshot.as_ref().expect("a layout").pages);
-    same(&shown, "on the screen");
 }
 
 /// `SEEDS=200` takes that many documents, `SEED=7` this one.
