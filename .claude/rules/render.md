@@ -440,8 +440,9 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   document and set of loaded faces; an opened document is read whole, so an
   export waits for far pages too), and the registry loads what the family
   ships, all of one report with ONE repaint. What ships no such file (Amiri,
-  Carlito, Caladea, Gelasio, Selawik, Cairo, Scheherazade New) stays
-  thickened or slanted.
+  Caladea, Gelasio, Selawik, Scheherazade New) stays thickened or slanted;
+  `tools/style-fonts` takes the files in once they are on the computer. Cairo
+  has its styles in its one file (`own-fonts.md`).
   - A style file never draws a character its regular face lacks
     (`FontStack::walk_families`): two Liberation italics have private-use
     signs, and a page must not depend on which file came first.
