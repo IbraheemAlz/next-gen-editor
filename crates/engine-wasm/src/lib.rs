@@ -39296,6 +39296,8 @@ mod review_look_tests;
 /* Issue #1121 — a form filled in with review mode on. */
 #[cfg(test)]
 mod review_control_tests;
+#[cfg(test)]
+mod table_behind_control_tests;
 /* Issue #302 — the marks of a moved passage between two paragraphs. */
 #[cfg(test)]
 mod review_move_tests;
