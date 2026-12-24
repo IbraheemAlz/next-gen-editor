@@ -692,6 +692,25 @@ hard failure so CI catches a new loop instead of a silent recovery.
   (`ImageRect.rotation_deg`), reads a drag along the frame's own axes and
   hit-tests the turned shape (`ts/src/input/picture-frame.ts`).
 
+## Page colour, watermark, horizontal line (issue #860)
+
+- **The paper is not always white.** `PageDecor::background` (stamped from
+  `DocumentSettings::shown_page_color()`: a colour AND
+  `<w:displayBackgroundShape/>`) is the first thing scene, Vello and PDF paint,
+  edge to edge. Whatever blends with "the paper" (glyph edges on Canvas2D, the
+  flattened alpha of PDF/A-1b and PDF/X-3) mixes with it, never with white. The
+  export has one switch, `PdfExportOptions::with_page_background`.
+- **A watermark is ONE path** in a behind-text header float
+  (`engine-wasm/src/page_marks.rs` `watermark_drawing`): the shaped line's
+  advance fills the shape's width and its faces' `em_extents` the height, each
+  scaled on its own, then the shape is turned. It reserves no room in the
+  header, is never hit-tested, and is an `/Artifact` in a PDF.
+- **A horizontal line is an in-line object as wide as its text line; what is
+  painted, selected and resized is its BAR** (`engine::HorizontalLine::bar`, the
+  one place that knows Word's width and alignment rule). `ImageRect` reports the
+  bar, the a11y mirror a separator, a tagged PDF a decoration, HTML an `<hr>`,
+  plain text nothing.
+
 ## PDF export
 
 - PDF user space has its origin **bottom-left, y-up**; the layout engine is
