@@ -37567,6 +37567,9 @@ mod cell_paste_tests;
 /// Issue #1023 — Cell Properties over several cells.
 #[cfg(test)]
 mod cell_patch_tests;
+/// Issue #1158 — Enter behind formatted text in review mode.
+#[cfg(test)]
+mod enter_review_tests;
 /// Issue #864 — the table tools through `Engine::apply`.
 #[cfg(test)]
 mod table_commands_tests;

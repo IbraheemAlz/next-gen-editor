@@ -255,8 +255,9 @@ impl Paragraph {
         self.settle_mark_change(was, Some(stamp), look);
     }
 
-    /// The mark's half of [`Self::settle_run_changes`].
-    fn settle_mark_change(
+    /// The mark's half of [`Self::settle_run_changes`]: after an edit gave the
+    /// mark of `was` another formatting.
+    pub(crate) fn settle_mark_change(
         &mut self,
         was: &Paragraph,
         stamp: Option<ReviewStamp<'_>>,

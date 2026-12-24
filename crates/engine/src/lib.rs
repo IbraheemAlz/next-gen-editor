@@ -10126,29 +10126,25 @@ impl DocumentTree {
     /// inserted there the mark takes the formatting without the link's look
     /// (issue #846): the next text is no link. Issue #857 — hidden text
     /// typed there does not hide the mark: the paragraph (and the caret in
-    /// it) would lose its line. `review` records the change of the mark.
+    /// it) would lose its line. `review` records the change of the mark; one
+    /// that gives it the look it had at first is none (issue #1199).
     pub fn mark_follows_text(&self, para: &BlockPath, review: Option<ReviewStamp<'_>>) -> Self {
-        let mut blocks = self.blocks.clone();
-        let mut changed = false;
-        let _ = mutate_paragraph_in_top(&mut blocks, para, |p| {
-            if p.text.is_empty() {
-                return;
-            }
-            let style = p.mark_of_first_text(p.unlinked_style_at(0, &self.char_styles));
-            if style != p.mark_style.as_deref().cloned().unwrap_or_default() {
-                if let Some(stamp) = review {
-                    p.record_mark_format_change(stamp.author, stamp.date);
-                }
-                p.mark_style = Some(Box::new(style));
-                p.dirty = true;
-                changed = true;
-            }
-        });
-        if !changed {
+        let was = self.paragraph_at_path(para).filter(|p| !p.text.is_empty());
+        let Some(was) = was else {
+            return self.clone();
+        };
+        let style = was.mark_of_first_text(was.unlinked_style_at(0, &self.char_styles));
+        if style == was.mark_style.as_deref().cloned().unwrap_or_default() {
             return self.clone();
         }
+        let mut now = was.clone();
+        now.mark_style = Some(Box::new(style));
+        now.dirty = true;
+        let mut looks = tracked_format::Looks::of(self);
+        let look = looks.at(para, was.style_id.as_deref());
+        now.settle_mark_change(was, review, &look);
         let mut out = self.clone();
-        out.blocks = blocks;
+        let _ = mutate_paragraph_in_top(&mut out.blocks, para, |p| *p = now);
         out
     }
 

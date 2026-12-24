@@ -209,8 +209,10 @@ impl DocumentTree {
     /// Issue #488 — remove the mark of paragraph `i` of `container`, put in
     /// under review, as if it had never been there
     /// ([`Self::merge_paragraph_with_next`]). The mark that stays is the next
-    /// paragraph's. It keeps its look where a change of that is pending, and
-    /// where the text in front of the one taken back came with it (Enter at
+    /// paragraph's. Where all behind the one taken back is new, it stands
+    /// where it stood and is as it was, without the look typing gave it there
+    /// (issue #1158). Else it keeps its look where a change of that is pending,
+    /// and where the text in front of the one taken back came with it (Enter at
     /// the start of a paragraph); else it looks as the one taken back did at
     /// first (Enter at the end gives the new paragraph the typing look). A
     /// section break also said how the text behind it begins; that is again
@@ -227,24 +229,35 @@ impl DocumentTree {
         };
         let began = head.section_end.as_ref().map(|s| s.section_type);
         let restyled = |r: &&Revision| r.kind == RevisionKind::FormatChange;
-        let look = if head.text.is_empty() {
-            None
-        } else if tail.mark_revisions.iter().any(|r| restyled(&r))
-            || (all_inserted(head) && !all_inserted(tail))
-        {
-            Some(tail.mark_style.clone())
-        } else {
-            head.mark_revisions.iter().find(restyled).map(|change| {
-                let mut mark = head.clone();
+        let is_restyled = |p: &Paragraph| p.mark_revisions.iter().any(|r| restyled(&r));
+        let first_look = |p: &Paragraph| {
+            p.mark_revisions.iter().find(restyled).map(|change| {
+                let mut mark = p.clone();
                 mark.reject_mark_format_change(change);
                 mark.mark_style
             })
+        };
+        let as_it_was =
+            !head.text.is_empty() && !is_restyled(head) && is_restyled(tail) && all_inserted(tail);
+        let look = if head.text.is_empty() {
+            None
+        } else if as_it_was {
+            first_look(tail)
+        } else if is_restyled(tail) || (all_inserted(head) && !all_inserted(tail)) {
+            Some(tail.mark_style.clone())
+        } else {
+            first_look(head)
         };
         if !self.merge_paragraph_with_next(container, i) {
             return false;
         }
         if let Some(look) = look {
-            let _ = mutate_paragraph_in_top(&mut self.blocks, &path, |p| p.mark_style = look);
+            let _ = mutate_paragraph_in_top(&mut self.blocks, &path, |p| {
+                p.mark_style = look;
+                if as_it_was {
+                    p.mark_revisions.retain(|r| !restyled(&r));
+                }
+            });
         }
         if let Some(kind) = began.filter(|_| container.is_empty()) {
             self.change_section_at(i, |section| section.begin_with(kind));
