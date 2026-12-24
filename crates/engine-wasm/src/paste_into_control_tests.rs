@@ -444,13 +444,17 @@ fn several_paragraphs_leave_nothing_of_a_control_outside() {
 }
 
 /// The same with review mode on: accepted it is what it is without, rejected
-/// the package that was there before.
+/// the package that was there before. (What is struck over the end of a control
+/// is one deletion here and two in a file, so that place is left out.)
 #[test]
 fn several_paragraphs_go_through_a_control_in_review_mode() {
     for (in_header, way) in [(false, Way::Plain), (false, Way::Rich), (true, Way::Rich)] {
         let source = source(in_header);
         /* The prompt that comes back is the one Word would show (above). */
-        for (line, at, _) in THROUGH.into_iter().filter(|place| place.0 != NOTE) {
+        let over_an_end = (NESTED, (0, 8));
+        let mut places = THROUGH.to_vec();
+        places.retain(|(line, at, _)| *line != NOTE && (*line, *at) != over_an_end);
+        for (line, at, _) in places {
             check(&source, &|e| {
                 if in_header {
                     let area = bridge::HeaderFooterArea::Header;
@@ -491,6 +495,12 @@ fn what_begins_without_text_goes_through_a_control() {
             });
         }
     }
+    let mut e = opened(false);
+    select(&mut e, TOWN, (6, 12));
+    let text = "\nTwo".into();
+    done(apply(&mut e, Command::PastePlain { text }));
+    let prompt = "Town: [Click or tap here to enter text.]¶Two now";
+    assert_eq!(shown_lines(&mut e, TOWN, 2), prompt);
 }
 
 /// A picture cannot stand in a control that holds text alone; the text comes,

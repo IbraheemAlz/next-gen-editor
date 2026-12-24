@@ -23659,6 +23659,7 @@ impl Engine {
         };
         let new_doc = match begins.filter(|_| one) {
             Some(len) => into.text_in_its_control(new_doc, over, &from, len as u32),
+            None if !one => self.with_prompt_at(&into, new_doc, &from),
             None => new_doc,
         };
         /* Issue #1086 — the notes of the references among it. */
