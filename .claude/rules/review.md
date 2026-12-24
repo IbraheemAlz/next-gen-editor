@@ -64,4 +64,8 @@ paths:
   the document has the focus after a click on a card, and the next letter would
   replace a selection. It is sent in the task of the click, unless the list is
   old (`stale()`).
+- **With the keyboard:** Ctrl+F6 goes round the text, the ribbon and the column
+  (`landmarks.ts`; a new part of the window calls `addLandmark`), Up / Down /
+  Home / End go over whatever carries `data-nge-card`, Escape goes back to the
+  text. e2e: `review-keyboard.spec.ts`.
 - **One name** signs comments, answers and recorded changes: `reviewer.ts`.

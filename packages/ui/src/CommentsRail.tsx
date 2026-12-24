@@ -230,7 +230,9 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
         const c = rows()?.find((row) => row.id === id);
         if (c === undefined) return;
         const { start } = anchorOf(c);
-        if (editorState.editingStory() !== undefined) await cmd.exitHeaderFooter();
+        /* Its paragraph first (issue #1282): that lays out the pages down to
+           it, which `SET_SELECTION` does not, and leaves an open header. */
+        void cmd.goToPlace({ type: 'HEADING', path: start.path });
         await cmd.setSelection({ start, end: start }, start);
         setActiveId(id);
         props.onNavigate?.(c);
@@ -312,6 +314,9 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                         {(thread) => (
                             <li
                                 class={`nge-cm__card ${thread.root.resolved ? 'nge-cm__card--resolved' : ''} ${activeId() === thread.root.id ? 'nge-cm__card--active' : ''}`}
+                                tabindex={-1}
+                                aria-label={`${thread.root.author || t('Anonymous')}: ${thread.root.text}`}
+                                data-nge-card
                                 data-comment-id={thread.root.id}
                                 data-anchor={describePos(anchorOf(thread.root).start)}
                                 onClick={(e) => {
@@ -325,6 +330,11 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                         el.closest('button, textarea, input, a')
                                     )
                                         return;
+                                    void goTo(thread.id);
+                                }}
+                                onKeyDown={(e) => {
+                                    if (e.key !== 'Enter' || e.target !== e.currentTarget) return;
+                                    e.preventDefault();
                                     void goTo(thread.id);
                                 }}
                             >

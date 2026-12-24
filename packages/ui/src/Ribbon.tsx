@@ -15,7 +15,8 @@
  * What it promises:
  *   - `role="tablist"` / `tab` / `tabpanel`; the arrow keys, Home and End move
  *     between the tabs and open them, Tab goes on into the row. Ctrl+F6 goes
- *     from the document to the open tab and back, Escape goes back too.
+ *     from the document to the open tab, on to the column beside the page and
+ *     back (`landmarks.ts`), Escape goes back too.
  *   - A click never takes the focus or the selection from the document: only
  *     a box one types into takes the focus.
  *   - A row is one line at any width. When the room is short, what a group has
@@ -56,6 +57,7 @@ import { focusEditorInput } from './focus';
 import { Chevron, Icon } from './icons';
 import { interfaceLanguage, t } from './language';
 import { keepInWindow } from './keepInWindow';
+import { addLandmark, goRound } from './landmarks';
 import {
     fitGroups,
     fitStrip,
@@ -244,6 +246,14 @@ export const Ribbon: ParentComponent<RibbonProps> = (props) => {
         buttons.get(id)?.focus();
     };
 
+    addLandmark({
+        root: () => root,
+        enter: () => {
+            goTo(open());
+            return root.contains(document.activeElement);
+        },
+    });
+
     const onTabsKey = (e: KeyboardEvent) => {
         if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
         const list = shown();
@@ -264,8 +274,7 @@ export const Ribbon: ParentComponent<RibbonProps> = (props) => {
             if (document.querySelector('[aria-modal="true"]') !== null) return;
             e.preventDefault();
             e.stopPropagation();
-            if (root.contains(document.activeElement)) focusEditorInput();
-            else goTo(open());
+            goRound(e.shiftKey);
         };
         const onMouseDown = (e: MouseEvent) => {
             if (composing || !(e.target instanceof Element)) return;

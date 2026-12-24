@@ -109,6 +109,7 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
                         {(card) => (
                             <li
                                 class={`nge-tc__row nge-tc__row--${cardTone(card)}`}
+                                data-nge-card
                                 data-block={card.first.block}
                                 data-revision-id={card.first.revision_id}
                                 data-depth={card.first.depth ?? 0}
