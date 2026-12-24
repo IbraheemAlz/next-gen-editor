@@ -62,7 +62,8 @@ paths:
   there, without the height of the text beside it. A mark whose run says nothing stands on the line. Never give marks a
   size of their own again.
 - **The number in front of a note is no text for a delete key (#1191, Word):** `Paragraph::step_beside_own_number`; only
-  a selection over it takes it, there too as in Word.
+  a selection over it takes it. Ctrl+A in a note is no such selection (`Engine::whole_story`, `note_text_start`): in
+  Word it is, and a note written anew there has lost its number. What is typed over the number looks like the text.
 - **A note goes with its last reference (#1117), and that is decided by the SAVE.** The story stays in the model, so
   that Undo is whole; `writer::written_notes` writes the notes something refers to
   (`DocumentTree::all_note_reference_anchors`: struck and hidden text and a header no page shows count), and what only
