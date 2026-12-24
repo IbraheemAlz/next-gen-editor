@@ -268,7 +268,7 @@ test.fixme('a note and the text behind it undone and redone: one writes on in th
     expect((await said(page)).document!.at(-1)).toBe('P: "After and on!"');
 });
 
-test.fixme('a text box is not saved as a "Picture" (#1108)', async ({ page }) => {
+test('a text box is not saved as a "Picture" (#1108)', async ({ page }) => {
     await boot(page);
     await TEXT_BOX.enter(page);
     await page.keyboard.type('inside');
