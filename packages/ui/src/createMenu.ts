@@ -60,7 +60,7 @@ import {
     onCleanup,
     type Accessor,
 } from 'solid-js';
-import { keepInWindow } from './keepInWindow';
+import { staysInWindow } from './keepInWindow';
 import {
     initialIndex,
     menuKeyOutcome,
@@ -166,12 +166,12 @@ function directionOf(el: Element | undefined): TextDirection {
  *  (`data-flip`, laid out by the list's own stylesheet), and where neither
  *  side has the room it moves in. Before the focus moves: focusing an item
  *  outside the window scrolls the shell. */
-function openTowardsRoom(list: HTMLElement) {
+function openTowardsRoom(list: HTMLElement): () => void {
     const { left, right } = list.getBoundingClientRect();
     const cut =
         directionOf(list) === 'rtl' ? left < 0 : right > document.documentElement.clientWidth;
     if (cut) list.dataset['flip'] = '';
-    keepInWindow(list);
+    return staysInWindow(list);
 }
 
 export function createMenu(options: MenuOptions = {}): MenuController {
@@ -244,7 +244,10 @@ export function createMenu(options: MenuOptions = {}): MenuController {
         if (!open()) return;
         const edge = pendingEdge;
         pendingEdge = 'first';
-        if (listEl) (options.place ?? openTowardsRoom)(listEl);
+        if (listEl) {
+            if (options.place) options.place(listEl);
+            else onCleanup(openTowardsRoom(listEl));
+        }
         focusInitial(edge);
         const onPointerDown = (e: PointerEvent) => {
             const t = e.target;
