@@ -1094,8 +1094,10 @@ hard failure so CI catches a new loop instead of a silent recovery.
   `DocumentSettings::shown_page_color()`: a colour AND
   `<w:displayBackgroundShape/>`) is the first thing scene, Vello and PDF paint,
   edge to edge. Whatever blends with "the paper" (glyph edges on Canvas2D, the
-  flattened alpha of PDF/A-1b and PDF/X-3) mixes with it, never with white. The
-  export has one switch, `PdfExportOptions::with_page_background`.
+  flattened alpha of PDF/A-1b and PDF/X-3) mixes with it, never with white. A
+  print goes without it: `Engine::export_pdf_on_white` lays the document out as
+  if it had none (#937), `PdfExportOptions::with_page_background` only skips the
+  fill.
 - **A watermark is ONE path** in a behind-text header float
   (`engine-wasm/src/page_marks.rs` `watermark_drawing`): the shaped line's
   advance fills the shape's width and its faces' `em_extents` the height, each
@@ -1247,6 +1249,18 @@ hard failure so CI catches a new loop instead of a silent recovery.
   character, or the text with a field's value of this page (#784,
   `field_layout::to_source_offsets`; a band's box addresses the part's own
   text too). Never add a second glyph → text path.
+- **A line is one line to a reader (issue #797).** Readers collect codes from
+  left to right, turn a right-to-left line round letter by letter, and PDFium
+  (Chrome, Edge) begins a new line where a code leaves the baseline. So (1) no
+  code stands for several right-to-left letters: a glyph they share (لله in Noto
+  Naskh) keeps its last letter, the others follow as invisible text
+  (`letter_slots.rs`); (2) every code stands at the pen on the baseline: what is
+  drawn beside it (a vowel sign, a lifted letter, the alef of لا) is a composite
+  glyph with the way in it (`moved_glyphs.rs`, TrueType only). Both change the
+  copy of the face that is subset, `/W` and the program alike. Look at a change
+  here with PDFium, pdf.js, poppler and MuPDF.
+- Text below the frame of a box is not in the file (`shown_above`), as on the
+  canvas: a clip hides it from the eye only.
 - **Pictures are prepared, compressed and dropped one at a time (issue
   #710).** `encode_image` deflates a decoded image as soon as it is
   prepared (a JPEG is BORROWED from the media blob), and the export's

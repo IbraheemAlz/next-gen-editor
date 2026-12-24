@@ -40,7 +40,7 @@ fn widths(pdf: &[u8]) -> Vec<f32> {
 
 /// Each code of the page's one text object: where it starts, where the font
 /// says it ends, and what it stands for.
-fn codes(pdf: &[u8]) -> Vec<(f32, f32, String)> {
+pub(super) fn codes(pdf: &[u8]) -> Vec<(f32, f32, String)> {
     let stream = content_streams(pdf)
         .into_iter()
         .find(|s| !text_blocks(s).is_empty())
@@ -104,14 +104,18 @@ fn the_embedded_program_says_the_same_widths() {
     let stack = stack();
     let paras = [naskh("الله لا إله إلا هو")];
     let page = page(&stack, &paras);
-    let pdf = export(&page, &stack, &paras, PdfProfile::A1b);
-    let program = inflated_streams(&pdf)
+    assert_widths_agree(&export(&page, &stack, &paras, PdfProfile::A1b));
+}
+
+/// `/W` of the file's one font says what the embedded program says.
+pub(super) fn assert_widths_agree(pdf: &[u8]) {
+    let program = inflated_streams(pdf)
         .into_iter()
         .find(|s| s.starts_with(&[0, 1, 0, 0]))
         .expect("a TrueType program");
     let face = rustybuzz::ttf_parser::Face::parse(&program, 0).expect("it parses");
     let em = f32::from(face.units_per_em());
-    for (code, said) in widths(&pdf).into_iter().enumerate() {
+    for (code, said) in widths(pdf).into_iter().enumerate() {
         let own = face.glyph_hor_advance(rustybuzz::ttf_parser::GlyphId(code as u16));
         let own = f32::from(own.expect("an advance")) * 1000.0 / em;
         assert!((own - said).abs() <= 1.0, "code {code}: {own} and {said}");

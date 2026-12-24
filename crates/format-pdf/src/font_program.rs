@@ -222,6 +222,48 @@ pub(crate) fn sfnt_table(data: &[u8], tag: [u8; 4]) -> Option<&[u8]> {
     data.get(sfnt_range(data, tag)?)
 }
 
+/// The big-endian number at `at` in a table.
+pub(crate) fn be16(table: &[u8], at: usize) -> Option<u16> {
+    let bytes = table.get(at..at.checked_add(2)?)?;
+    Some(u16::from_be_bytes([bytes[0], bytes[1]]))
+}
+
+pub(crate) fn be32(table: &[u8], at: usize) -> Option<u32> {
+    let bytes = table.get(at..at.checked_add(4)?)?;
+    Some(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+}
+
+/// The font file `data` (the first face of a collection) with `replaced` in the
+/// place of its own tables of those names. Its checksums are zero: this is what
+/// the subsetter reads, never what is embedded.
+pub(crate) fn with_tables(data: &[u8], replaced: &[([u8; 4], Vec<u8>)]) -> Option<Vec<u8>> {
+    let directory = match data.get(..4)? {
+        b"ttcf" => be32(data, 12)? as usize,
+        _ => 0,
+    };
+    let head = data.get(directory..directory.checked_add(12)?)?;
+    let count = usize::from(be16(head, 4)?);
+    let mut out = head.to_vec();
+    let mut tables: Vec<u8> = Vec::with_capacity(data.len());
+    let start = 12 + count * 16;
+    for i in 0..count {
+        let record = directory + 12 + i * 16;
+        let tag: [u8; 4] = data.get(record..record + 4)?.try_into().ok()?;
+        let table = match replaced.iter().find(|(name, _)| *name == tag) {
+            Some((_, table)) => table,
+            None => sfnt_table(data, tag)?,
+        };
+        out.extend(tag);
+        out.extend([0; 4]);
+        out.extend(u32::try_from(start + tables.len()).ok()?.to_be_bytes());
+        out.extend(u32::try_from(table.len()).ok()?.to_be_bytes());
+        tables.extend(table);
+        tables.resize(tables.len().next_multiple_of(4), 0);
+    }
+    out.extend(tables);
+    Some(out)
+}
+
 /// Where in `data` that table stands.
 pub(crate) fn sfnt_range(data: &[u8], tag: [u8; 4]) -> Option<Range<usize>> {
     let slice = |at: usize, len: usize| data.get(at..at.checked_add(len)?);

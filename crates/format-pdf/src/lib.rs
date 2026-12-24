@@ -216,6 +216,9 @@ mod image_export_tests;
 mod letter_slots;
 #[cfg(test)]
 mod letter_slots_tests;
+mod moved_glyphs;
+#[cfg(test)]
+mod moved_glyphs_tests;
 mod objstm;
 mod semantic;
 #[cfg(test)]
@@ -487,6 +490,8 @@ struct FontObj {
     /// shared `&Res`: showing a glyph through [`FontObj::show_code`]
     /// assigns its subset id on first use.
     codes: RefCell<GlyphCodes>,
+    /// Issue #797 — its glyphs that are drawn beside the pen.
+    moved: RefCell<moved_glyphs::MovedGlyphs>,
 }
 
 impl FontObj {
@@ -830,6 +835,7 @@ pub fn export_pdf_document(
                     to_unicode: alloc(),
                     resource: format!("F{i}"),
                     codes: RefCell::new(GlyphCodes::subset()),
+                    moved: RefCell::new(moved_glyphs::MovedGlyphs::of(fonts.face(id))),
                 },
             )
         })
@@ -1019,14 +1025,23 @@ pub fn export_pdf_document(
                 .face(id)
                 .ok_or_else(|| format!("export_pdf: font `{id}` not in the stack"))?;
             let data = letter_slots::embedded_data(face, slots.get(id));
+            let Some(data) = fo.moved.borrow().added_to(data) else {
+                *fo.moved.borrow_mut() = moved_glyphs::MovedGlyphs::off();
+                rejected = true;
+                continue;
+            };
             let program = match &*fo.codes.borrow() {
                 GlyphCodes::Identity => Some(font_program::full_program(&data)),
-                GlyphCodes::Subset(r) => font_program::subset_program(id, &data, r).ok(),
+                GlyphCodes::Subset(r) => {
+                    let name = fo.moved.borrow().subset_name(id);
+                    font_program::subset_program(&name, &data, r).ok()
+                }
             };
             match program {
                 Some(p) => programs.push(p),
                 None => {
                     *fo.codes.borrow_mut() = GlyphCodes::Identity;
+                    *fo.moved.borrow_mut() = moved_glyphs::MovedGlyphs::off();
                     rejected = true;
                 }
             }
@@ -1045,6 +1060,7 @@ pub fn export_pdf_document(
             if matches!(*codes, GlyphCodes::Subset(_)) {
                 *codes = GlyphCodes::subset();
             }
+            fo.moved.borrow_mut().start_over();
         }
     };
     report.warnings.extend(notes.into_warnings());
@@ -1225,7 +1241,9 @@ pub fn export_pdf_document(
             .ok_or_else(|| format!("export_pdf: font `{id}` not in the stack"))?;
         embed_font(&mut pdf, id, face, fo, program, slots.get(id), *cid_set);
         /* Issue #327 — the CMap speaks the codes the content streams use. */
-        let codes = fo.codes.borrow().rekey_unicode(to_unicode.get(id));
+        let moved = fo.moved.borrow();
+        let decodes = moved.decodes(to_unicode.get(id));
+        let codes = fo.codes.borrow().rekey_unicode(decodes.as_deref());
         let cmap_z = deflate(&build_unicode_cmap(codes.as_ref()));
         pdf.stream(fo.to_unicode, &cmap_z)
             .filter(Filter::FlateDecode);
@@ -2779,10 +2797,11 @@ fn show_run(
                 pen += glyph.x_advance;
                 continue;
             }
-            let gx = run_x + pen + glyph.x_offset;
+            let start = run_x + pen;
+            let mut gx = start + glyph.x_offset;
             /* Invert the y axis: PDF origin is bottom-left. `<w:vertAlign>`
             baseline shift lifts (positive) / drops (negative) the run. */
-            let gy = page_h - (baseline - glyph.y_offset - run.attrs.baseline_shift_px);
+            let mut gy = page_h - (baseline - glyph.y_offset - run.attrs.baseline_shift_px);
             pen += glyph.x_advance;
             if !(gx.is_finite() && gy.is_finite()) {
                 /* Issue #681 — the same unparseable-operand hazard. */
@@ -2804,11 +2823,20 @@ fn show_run(
                     .actual_text(TextStr(text));
                 span_open = true;
             }
+            /* Issue #797 — a glyph drawn beside the pen is shown at the pen, as
+            one that has the way there in it. */
+            let moved = face
+                .filter(|_| joined.is_none())
+                .and_then(|face| moved_glyphs::code(run, glyph, face, fo));
+            if moved.is_some() {
+                gx = start;
+                gy = page_h - (baseline - run.attrs.baseline_shift_px);
+            }
             /* Issue #855 — `<w:w>` stretches the glyph horizontally. */
             let wide = run.attrs.fx.x_scale;
             content.set_text_matrix([wide, 0.0, shear * wide, 1.0, gx, gy]);
             /* Issue #327 — the subset's renumbered id, not the shaped one. */
-            let code = fo.show_code(glyph.id);
+            let code = moved.unwrap_or_else(|| fo.show_code(glyph.id));
             content.show(Str(&code.to_be_bytes()));
             if let Some(joined) = joined {
                 joined.show_others(content, fo, [run.attrs.px_size, wide], [gx, gy]);
@@ -3487,6 +3515,7 @@ fn embed_font(
         for a subset, CID `c` is the original glyph the remapper put at
         `c` (a subset copies its advances verbatim). */
         let widths = letter_slots::widths_em1000(face, slots);
+        let widths = fo.moved.borrow().widths(widths);
         match &*fo.codes.borrow() {
             GlyphCodes::Identity => {
                 cid.widths().consecutive(0, widths);
@@ -3762,6 +3791,7 @@ mod tests {
                         to_unicode: Ref::new(base + 5),
                         resource: format!("F{i}"),
                         codes: RefCell::new(GlyphCodes::Identity),
+                        moved: RefCell::new(moved_glyphs::MovedGlyphs::off()),
                     },
                 )
             })
