@@ -20,7 +20,6 @@
 mod builtin_table_styles_tests;
 pub mod error;
 mod media_plan;
-pub mod numbering_resolver;
 pub mod opc;
 pub mod parts;
 /// Issue #191 — crop, rotation and flips through read, save, resize, drag.
@@ -71,9 +70,12 @@ pub fn build_clipboard_fragment_docx(
     doc: &engine::DocumentTree,
     source_package: Option<&engine::SourcePackage>,
 ) -> Result<Vec<u8>, DocxError> {
-    let minimal = writer::build_minimal_docx(doc)?;
-    match source_package {
-        Some(package) => opc::splice::add_style_parts(&minimal, package),
-        None => Ok(minimal),
-    }
+    let Some(package) = source_package else {
+        return writer::build_minimal_docx(doc);
+    };
+    /* Issue #765 — the fragment's lists come with everything the source part
+    says of them: patched there when the editor added one, else the part
+    itself. */
+    let fragment = writer::build_fragment_docx(doc, package.entry(opc::archive::NUMBERING_XML))?;
+    opc::splice::add_style_parts(&fragment, package)
 }

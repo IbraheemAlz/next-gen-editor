@@ -25,7 +25,6 @@ export { DevHud } from './DevHud';
 export type { DevHudProps } from './DevHud';
 
 export { ZoomControls } from './ZoomControls';
-export type { ZoomControlsProps } from './ZoomControls';
 
 export { UnderlineStyleDropdown } from './UnderlineStyleDropdown';
 export type { UnderlineStyleDropdownProps } from './UnderlineStyleDropdown';

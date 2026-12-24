@@ -659,6 +659,15 @@ command_meta! {
     DistributeTable { .. } => M::FORMAT.journal_resolved() ; (),
     AutoFitTable { .. } => M::FORMAT.journal_resolved() ; (),
     SortTable { .. } => M::EDIT ; (),
+    // Issue #847 - the engine refines the class of these two: what touches
+    // characters only is `Formatting` (`protection_gate`).
+    ClearFormatting { .. } => M::FORMAT ; (),
+    // Session state a later command reads: logged, no document change.
+    CopyFormatting => M::VIEW ; (),
+    PasteFormatting => M::FORMAT ; (),
+    ChangeCase { .. } => M::FORMAT.protection(P::Text) ; (),
+    // Issue #848 - a font-size step is `Formatting`, refined like the above.
+    FormatSelection { .. } => M::FORMAT ; (),
 }
 
 impl CommandKind {
@@ -937,7 +946,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 123;
+    const EXPECTED_VARIANT_COUNT: usize = 128;
 
     #[test]
     fn command_meta_is_exhaustive() {

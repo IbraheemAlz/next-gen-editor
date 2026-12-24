@@ -16,7 +16,7 @@
  * one resolved value, which is acceptable for an MVP toggle.
  */
 import { type Component } from 'solid-js';
-import { createEditorCommands, createEditorState } from '@nge/core';
+import { createEditorCommands, createEditorState, withShortcut } from '@nge/core';
 import { protectionGate } from './protectionGate';
 import './SuperSubButtons.css';
 
@@ -47,7 +47,7 @@ export const SuperSubButtons: Component = () => {
                 aria-pressed={isSuper()}
                 data-active={isSuper()}
                 disabled={gate.locked()}
-                title={gate.title('Superscript')}
+                title={gate.title(withShortcut('Superscript', 'superscript'))}
                 onClick={() => void toggleSuper()}
             >
                 X<sup>2</sup>
@@ -59,7 +59,7 @@ export const SuperSubButtons: Component = () => {
                 aria-pressed={isSub()}
                 data-active={isSub()}
                 disabled={gate.locked()}
-                title={gate.title('Subscript')}
+                title={gate.title(withShortcut('Subscript', 'subscript'))}
                 onClick={() => void toggleSub()}
             >
                 X<sub>2</sub>
