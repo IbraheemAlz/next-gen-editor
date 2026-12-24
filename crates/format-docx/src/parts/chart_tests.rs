@@ -414,3 +414,22 @@ fn a_save_keeps_every_byte_of_a_chart() {
     assert_eq!(again.charts, edited.charts);
     assert_eq!(again.charts.as_ref().unwrap().len(), fx::CHART_NAMES.len());
 }
+
+/// Issue #1406 — each series copies the labels of its group.
+#[test]
+fn the_labels_of_a_group_are_copied_a_limited_number_of_times() {
+    let label = |i: usize| format!("<c:dLbl><c:idx val=\"{i}\"/><c:showVal val=\"1\"/></c:dLbl>");
+    let labels: String = (0..MAX_CHART_POINTS).map(label).collect();
+    let copied = |series: usize| -> Vec<usize> {
+        let plot = format!(
+            "<c:barChart>{}<c:dLbls>{labels}<c:showVal val=\"1\"/></c:dLbls></c:barChart>",
+            "<c:ser/>".repeat(series)
+        );
+        let s = spec(&fx::chart_part_xml(None, &plot, None));
+        s.series().map(|s| s.labels.points.len()).collect()
+    };
+    assert_eq!(copied(4), [MAX_CHART_POINTS; 4]);
+    let many = copied(200);
+    assert_eq!(many.len(), 200);
+    assert!(many.iter().sum::<usize>() <= MAX_GROUP_LABELS);
+}

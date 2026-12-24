@@ -33,6 +33,13 @@ const MAX_NODES: usize = 300_000;
 const MAX_DEPTH: usize = 40;
 /// Trend lines one series keeps.
 const MAX_TRENDLINES: usize = 8;
+/// Issue #1406 — labels of single points that the series of a group take over
+/// from it, in all of them together. Every series without labels of its own
+/// has a copy: 4,096 labels for 255 series, 26 KB of a file, took 2.3 GB. Four
+/// series with a label at every point a chart may have keep them all; beyond
+/// that the last points show the group's common label. Word writes the labels
+/// of single points into the series, never into the group.
+const MAX_GROUP_LABELS: usize = 4 * MAX_CHART_POINTS;
 /// The extensions of Office 2013 that say what labels show: a series' cells
 /// for "Value From Cells", and that labels show them. All others are skipped.
 const LABEL_EXTENSIONS: [&str; 2] = [
@@ -1011,7 +1018,9 @@ fn read_plots(env: &Env, area: &Node, spec: &mut ChartSpec) {
         };
         let mut nodes: Vec<&Node> = p.children("ser").collect();
         engine::sort::by_key(&mut nodes, |s| s.index("order").unwrap_or(u32::MAX));
-        let labels = p.child("dLbls").map(|l| env.labels(l)).unwrap_or_default();
+        let mut labels = p.child("dLbls").map(|l| env.labels(l)).unwrap_or_default();
+        let copies = nodes.len().clamp(1, MAX_CHART_SERIES);
+        labels.points.truncate(MAX_GROUP_LABELS / copies);
         let mut series: Vec<ChartSeries> = Vec::new();
         for (i, s) in nodes.into_iter().enumerate() {
             if kept >= MAX_CHART_SERIES {
