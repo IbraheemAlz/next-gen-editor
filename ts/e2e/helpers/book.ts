@@ -295,7 +295,7 @@ function stylesPart(rtl: boolean): string {
             `TOC${n}`,
             `toc ${n}`,
             'Normal',
-            `<w:tabs><w:tab w:val="right" w:leader="dot" w:pos="8630"/></w:tabs><w:spacing w:after="40"/>` +
+            `<w:tabs><w:tab w:val="right" w:leader="dot" w:pos="9350"/></w:tabs><w:spacing w:after="40"/>` +
                 `<w:ind w:${rtl ? 'start' : 'left'}="${(n - 1) * 240}"/>`,
             '',
             'Normal',
@@ -306,7 +306,7 @@ function stylesPart(rtl: boolean): string {
         `<w:sz w:val="24"/><w:szCs w:val="${rtl ? 28 : 24}"/><w:lang w:val="en-GB" w:bidi="ar-SA"/>` +
         '</w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults>' +
         '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/>' +
-        '<w:pPr><w:spacing w:after="120" w:line="300" w:lineRule="auto"/><w:jc w:val="both"/></w:pPr></w:style>' +
+        '<w:pPr><w:spacing w:after="120" w:line="276" w:lineRule="auto"/><w:jc w:val="both"/></w:pPr></w:style>' +
         '<w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:name w:val="Default Paragraph Font"/></w:style>' +
         '<w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/><w:tblPr>' +
         '<w:tblInd w:w="0" w:type="dxa"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="108" w:type="dxa"/>' +
@@ -320,12 +320,12 @@ function stylesPart(rtl: boolean): string {
         toc(1) +
         toc(2) +
         toc(3) +
-        paragraph('TableofFigures', 'table of figures', 'Normal', '<w:tabs><w:tab w:val="right" w:leader="dot" w:pos="8630"/></w:tabs><w:spacing w:after="40"/>', '', 'Normal') +
+        paragraph('TableofFigures', 'table of figures', 'Normal', '<w:tabs><w:tab w:val="right" w:leader="dot" w:pos="9350"/></w:tabs><w:spacing w:after="40"/>', '', 'Normal') +
         paragraph('Caption', 'caption', 'Normal', '<w:spacing w:after="240" w:line="240" w:lineRule="auto"/><w:jc w:val="center"/>', '<w:i/><w:iCs/><w:sz w:val="20"/><w:szCs w:val="20"/>', 'Normal') +
         paragraph('Quote', 'Quote', 'Normal', '<w:ind w:left="720" w:right="720"/>', '<w:i/><w:iCs/>', 'Normal') +
         paragraph('ListParagraph', 'List Paragraph', 'Normal', '<w:ind w:left="720"/><w:contextualSpacing/>') +
         paragraph('FootnoteText', 'footnote text', 'Normal', '<w:spacing w:after="0" w:line="240" w:lineRule="auto"/>', '<w:sz w:val="20"/><w:szCs w:val="20"/>') +
-        paragraph('Header', 'header', 'Normal', '<w:tabs><w:tab w:val="center" w:pos="4320"/><w:tab w:val="right" w:pos="8640"/></w:tabs><w:spacing w:after="0"/>', '<w:sz w:val="20"/><w:szCs w:val="20"/>') +
+        paragraph('Header', 'header', 'Normal', '<w:tabs><w:tab w:val="center" w:pos="4680"/><w:tab w:val="right" w:pos="9360"/></w:tabs><w:spacing w:after="0"/>', '<w:sz w:val="20"/><w:szCs w:val="20"/>') +
         paragraph('Footer', 'footer', 'Normal', '<w:spacing w:after="0"/><w:jc w:val="center"/>', '<w:sz w:val="20"/><w:szCs w:val="20"/>') +
         paragraph('Index1', 'index 1', 'Normal', '<w:spacing w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="left"/>', '<w:sz w:val="20"/><w:szCs w:val="20"/>') +
         paragraph('CommentText', 'annotation text', 'Normal', '<w:spacing w:line="240" w:lineRule="auto"/>', '<w:sz w:val="20"/><w:szCs w:val="20"/>') +
@@ -539,7 +539,7 @@ export function makeBook(options: BookOptions = {}): Book {
     const table = (rows: number, columns: number, words: number, named?: { row: number; word: string }): void => {
         facts.tables += 1;
         caption('table');
-        const width = Math.floor(8640 / columns);
+        const width = Math.floor(9360 / columns);
         const cell = (content: string, look = ''): string =>
             `<w:tc><w:tcPr><w:tcW w:w="${width}" w:type="dxa"/></w:tcPr>${para(run(content, look), '', '<!bidi><w:jc w:val="left"/>')}</w:tc>`;
         const head =
@@ -589,7 +589,7 @@ export function makeBook(options: BookOptions = {}): Book {
                 heading(3, oneOf(say.heads));
                 step += 1;
                 for (let k = 0; k < 8; k++) {
-                    const pieces: Piece[] = [{ text: text(1 + upTo(7)), look: '' }];
+                    const pieces: Piece[] = [{ text: text(1 + upTo(6)), look: '' }];
                     if (next() < 0.25) pieces.push({ text: ` ${sentence()}`, look: '<w:i/><w:iCs/>' });
                     if (next() < 0.2) pieces.push({ text: ` ${sentence()}`, look: '<w:b/><w:bCs/>' });
                     if (k === 3 && wrapped < Math.round((quota.wrapped * step) / steps)) {
@@ -825,7 +825,7 @@ export function makeBook(options: BookOptions = {}): Book {
         (o.landscape
             ? '<w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/>'
             : '<w:pgSz w:w="12240" w:h="15840"/>') +
-        '<w:pgMar w:top="1440" w:right="1800" w:bottom="1440" w:left="1800" w:header="720" w:footer="720" w:gutter="0"/>' +
+        '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>' +
         (o.numbers ?? '') +
         `<w:cols w:space="720"${o.columns ? ` w:num="${o.columns}"` : ''}/>` +
         (o.title ? '<w:titlePg/>' : '') +

@@ -1,0 +1,231 @@
+/**
+ * A book of 300 pages, measured (`node run.mjs --book`; no gate).
+ *
+ * `run.mjs` times a letter in a document that holds one paragraph over and
+ * over. This asks what the rest of a day with a thesis costs: the book of
+ * `ts/e2e/helpers/book.ts`, each action near its beginning and near page 200 in
+ * turns, the middle one of the rounds.
+ *
+ * On a machine that does other things as well the clock on the wall says
+ * little. So each action is also given in processor time, of the engine's
+ * worker and of the page (Linux: `/proc/<pid>/task/<tid>/schedstat`), and in
+ * what it made the page ask of the engine: how many commands, how many
+ * paragraphs were laid out.
+ */
+import { readdirSync, readFileSync } from 'node:fs';
+import { chromium } from 'playwright';
+import { makeBook } from '../../ts/e2e/helpers/book.ts';
+
+/* ------------------------------------------------------ processor time -- */
+
+const read = (file) => {
+    try {
+        return readFileSync(file, 'utf8');
+    } catch {
+        return '';
+    }
+};
+
+/** The parent of a process, `undefined` when it is gone. */
+const parentOf = (pid) => {
+    const stat = read(`/proc/${pid}/stat`);
+    return stat === '' ? undefined : Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
+};
+
+/** The threads of the page below the browser process `root`: its main thread and
+ *  the engine's worker. */
+export function findThreads(root) {
+    const parents = new Map();
+    for (const d of readdirSync('/proc')) if (/^\d+$/.test(d)) parents.set(Number(d), parentOf(d));
+    const below = (pid) => {
+        for (let p = pid, i = 0; p && i < 8; p = parents.get(p), i += 1) if (p === root) return true;
+        return false;
+    };
+    for (const pid of parents.keys()) {
+        if (!below(pid) || !read(`/proc/${pid}/cmdline`).includes('--type=renderer')) continue;
+        const workers = readdirSync(`/proc/${pid}/task`).filter((tid) =>
+            read(`/proc/${pid}/task/${tid}/comm`).startsWith('DedicatedWorker'),
+        );
+        if (workers.length > 0) return { page: [`/proc/${pid}/task/${pid}`], engine: workers.map((t) => `/proc/${pid}/task/${t}`) };
+    }
+    return undefined;
+}
+
+/** Milliseconds a set of threads ran, and waited for a processor. */
+const spent = (tasks) => {
+    let ran = 0;
+    let waited = 0;
+    for (const task of tasks) {
+        const [run, wait] = read(`${task}/schedstat`).split(' ').map(Number);
+        ran += (run || 0) / 1e6;
+        waited += (wait || 0) / 1e6;
+    }
+    return { ran, waited };
+};
+
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+
+/* ---------------------------------------------------------- the editor -- */
+
+/** Runs in the page before anything else: which commands are sent, which are
+ *  still waiting for their answer, when the first input of an action came. */
+export function watch() {
+    const waiting = new Map();
+    const w = (window.__book = { sent: {}, waiting, since: undefined, events: {} });
+    const Own = window.Worker;
+    window.Worker = class extends Own {
+        constructor(...args) {
+            super(...args);
+            super.addEventListener('message', (e) => {
+                waiting.delete(e.data?.id);
+                const type = e.data?.evt?.type;
+                if (type) w.events[type] = (w.events[type] ?? 0) + 1;
+            });
+        }
+        postMessage(message, ...rest) {
+            const type = message?.cmd?.type;
+            if (type) {
+                w.sent[type] = (w.sent[type] ?? 0) + 1;
+                waiting.set(message.id, type);
+            }
+            return super.postMessage(message, ...rest);
+        }
+    };
+    for (const type of ['keydown', 'beforeinput', 'pointerdown', 'wheel', 'change', 'compositionstart']) {
+        window.addEventListener(type, () => (w.since ??= performance.now()), true);
+    }
+    const frame = () => new Promise((done) => requestAnimationFrame(done));
+    /** Nothing waits for an answer, and two frames later nothing does either:
+     *  how long ago the first input of this action was. */
+    w.calm = async () => {
+        for (;;) {
+            while (waiting.size > 0) await new Promise((done) => setTimeout(done, 4));
+            await frame();
+            await frame();
+            if (waiting.size === 0) return performance.now() - (w.since ?? performance.now());
+        }
+    };
+    w.begin = () => {
+        w.since = undefined;
+        w.sent = {};
+        w.events = {};
+    };
+}
+
+export class Editor {
+    static async start(origin) {
+        const server = await chromium.launchServer({
+            channel: 'chrome',
+            headless: true,
+            args: ['--disable-blink-features=FileSystemAccessLocal'],
+        });
+        const browser = await chromium.connect(server.wsEndpoint());
+        const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+        const page = await context.newPage();
+        const editor = new Editor();
+        Object.assign(editor, { server, browser, context, page, problems: [] });
+        page.on('pageerror', (e) => editor.problems.push(String(e).slice(0, 300)));
+        page.on('console', (m) => {
+            if (m.type() === 'error') editor.problems.push(m.text().slice(0, 300));
+        });
+        await page.addInitScript(watch);
+        await page.goto(origin, { waitUntil: 'load', timeout: 120_000 });
+        await page.waitForFunction(() => window.__paintIdle === true, undefined, { timeout: 120_000 });
+        editor.findThreads();
+        return editor;
+    }
+
+    findThreads() {
+        this.threads = findThreads(this.server.process().pid);
+        if (!this.threads) throw new Error('no page with an engine below the browser');
+    }
+
+    processor() {
+        const engine = spent(this.threads.engine);
+        const page = spent(this.threads.page);
+        return { engine: engine.ran, page: page.ran, waited: engine.waited + page.waited };
+    }
+
+    send(command) {
+        return this.page.evaluate(async (c) => {
+            const reply = await window.__dispatch(c);
+            if (reply.type === 'ERROR') throw new Error(`${c.type}: ${reply.kind} ${reply.message}`);
+            return reply;
+        }, command);
+    }
+
+    calm() {
+        return this.page.evaluate(() => window.__book.calm());
+    }
+
+    /** Until neither the engine nor the page has anything left to do. */
+    async quiet(limit = 120_000) {
+        const until = Date.now() + limit;
+        await this.calm();
+        for (let still = 0, last = this.processor(); still < 2 && Date.now() < until; ) {
+            await sleep(120);
+            const now = this.processor();
+            const busy = now.engine - last.engine + (now.page - last.page) + (now.waited - last.waited);
+            still = busy < 6 ? still + 1 : 0;
+            last = now;
+        }
+    }
+
+    stats() {
+        return this.send({ type: 'REQUEST_STATS' });
+    }
+
+    /** What `act` costs: until its answers are on the page, and until nothing
+     *  that follows from it runs any more. */
+    async cost(act) {
+        await this.quiet();
+        const laid = await this.stats();
+        await this.page.evaluate(() => window.__book.begin());
+        const before = this.processor();
+        const started = performance.now();
+        const answer = await act(this.page, this);
+        const shown = (await this.calm()) || performance.now() - started;
+        const inputs = this.processor();
+        await this.quiet();
+        const after = this.processor();
+        const { sent, events } = await this.page.evaluate(() => {
+            const { sent, events } = window.__book;
+            return { sent: { ...sent }, events: { ...events } };
+        });
+        const now = await this.stats();
+        delete sent.REQUEST_STATS;
+        return {
+            answer,
+            shown,
+            engine: after.engine - before.engine,
+            page: after.page - before.page,
+            firstEngine: inputs.engine - before.engine,
+            waited: after.waited - before.waited,
+            laidOut: now.paragraph_cache_misses - laid.paragraph_cache_misses,
+            asked: now.paragraph_cache_hits - laid.paragraph_cache_hits,
+            sent,
+            events,
+            heapMb: now.wasm_heap_bytes / 1048576,
+        };
+    }
+
+    async open(bytes, name = 'book.docx') {
+        await this.page
+            .locator('.nge-fm input[type="file"]')
+            .setInputFiles({
+                name,
+                mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                buffer: Buffer.from(bytes),
+            });
+        await this.page.waitForFunction(() => window.__book.events.DOCUMENT_LOADED > 0, undefined, { timeout: 300_000 });
+    }
+
+    async close() {
+        await this.browser.close();
+        await this.server.close();
+    }
+}
+
+export const middle = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)];
+
+export { makeBook };
