@@ -28,6 +28,7 @@ fn image(at: u32, anchor: Option<engine::FloatAnchor>) -> engine::InlineObject {
         anchor: anchor.map(Box::new),
         source_xml: None,
         drawing: None,
+        look: None,
     }
 }
 

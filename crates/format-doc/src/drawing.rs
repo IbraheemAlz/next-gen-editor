@@ -294,6 +294,7 @@ impl<'a> Walk<'a> {
             fill,
             line: line(node),
             text,
+            shadow: None,
             text_color: None,
             own_story,
         }))
@@ -479,6 +480,7 @@ fn line(node: &Node<'_>) -> Option<ShapeLine> {
         },
         head: end(prop::START),
         tail: end(prop::END),
+        stripes: Default::default(),
     })
 }
 

@@ -137,6 +137,7 @@ fn whole_is_what_a_reader_sees() {
         anchor: None,
         source_xml: None,
         drawing: None,
+        look: None,
     };
     let first = doc.blocks[0].as_paragraph_mut().expect("a paragraph");
     first.inline_objects.push(picture);

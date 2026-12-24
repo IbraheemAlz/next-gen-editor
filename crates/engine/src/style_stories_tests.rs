@@ -30,6 +30,7 @@ fn boxed(text: &str, body: Vec<Block>, unstyled: bool) -> Block {
             anchor: None,
             source_xml: None,
             drawing: None,
+            look: None,
         }],
         ..Default::default()
     })

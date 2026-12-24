@@ -1,7 +1,9 @@
 import { test, expect, type Page } from '@playwright/test';
+import { para, run } from './helpers/combo';
+import { documentXml, storedDocx } from './helpers/docx';
 import { boot, documentText, settle } from './helpers/editor';
 import { decide, reviewRows, setTracking } from './helpers/review';
-import { openTableMenu } from './helpers/tables';
+import { openDocx, openTableMenu } from './helpers/tables';
 
 /* Issue #1101 — the review pane has one card per change and the card says what
  * was changed, as in Word for the web: "Inserted hello world", "Replaced old
@@ -113,4 +115,34 @@ test('a deleted table row says the text of its cells', async ({ page }) => {
     await decide(reviewRows(page).first(), 'Accept');
     await expectCards(page, []);
     expect(await documentText(page)).not.toContain('gone');
+});
+
+/* Issue #1206 - "block 12 · 340–352" told a writer nothing. */
+test('a card says the page of its change, and the row in a table', async ({ page }) => {
+    const by = 'w:author="Reviewer" w:date="2026-12-24T07:00:00Z"';
+    let id = 0;
+    const added = (text: string) => `<w:ins w:id="${++id}" ${by}>${run(text)}</w:ins>`;
+    const next = '<w:pageBreakBefore/>';
+    const row = (inner: string) =>
+        `<w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>${para(inner)}</w:tc></w:tr>`;
+    const grid = '<w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>';
+    const body = [
+        para(added('at the start')),
+        para(run('a table'), next),
+        `<w:tbl>${grid}${row(run('one'))}${row(added('in a cell'))}</w:tbl>`,
+        ...Array.from({ length: 60 }, (_, i) => para(run(`page ${i + 3}`), next)),
+        para(added('at the end'), next),
+    ];
+    await boot(page);
+    await openDocx(page, 'changed.docx', storedDocx(documentXml(body.join(''))));
+    const places = () =>
+        reviewRows(page).evaluateAll((rows) =>
+            rows.map((row) => row.querySelector('.nge-tc__place')?.textContent ?? ''),
+        );
+    await expect
+        .poll(places, { message: 'the last page is not laid out yet' })
+        .toEqual(['Page 1', 'Page 2, table row 2', '']);
+    await typing(page);
+    await page.keyboard.press('Control+End');
+    await expect.poll(places).toEqual(['Page 1', 'Page 2, table row 2', 'Page 63']);
 });

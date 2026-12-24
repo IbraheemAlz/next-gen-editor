@@ -25,6 +25,7 @@ fn formula(linear: &str) -> InlineObject {
         anchor: None,
         source_xml: Some(format!("<{linear}>").into_bytes()),
         drawing: None,
+        look: None,
     }
 }
 
