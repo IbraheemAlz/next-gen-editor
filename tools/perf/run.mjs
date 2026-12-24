@@ -121,11 +121,28 @@ const TABLE_REPAINT_KEYSTROKES = 40;
    Re-pin after an INTENDED cost change: run `node run.mjs` three times on a
    quiet machine (load average < 8) and apply the rule above; never to
    silence a breach. */
-const PINS = { tableRepaintP95Ms: 35 };
+const PINS = {
+    tableRepaintP95Ms: 35,
+    /* Issue #922 - a letter and an arrow on page 400 of `500p.docx`, laid out
+       to its end: the MEDIAN of forty, the slowest of three release runs
+       (2026-12-24, a busy machine: load average 53-69) x 1.5, rounded up to
+       5 ms. The p95 of these runs says what else the machine did (9-58 ms).
+       measured p50 ms : letter 19.1 / 12.7 / 14.5 · arrow 10.9 / 3.6 / 7.3
+       before #922     : letter 138 · arrow 123 (load average 35-42)
+       Re-pin by the rule above. */
+    longDocLetterP50Ms: 30,
+    longDocArrowP50Ms: 20,
+};
 
 /* Issue #922 - rounds of the six keys timed in each long document. */
 const LONG_ROUNDS = 40;
-/* Every undo step keeps the table whole: forty rounds run out of memory. */
+/* ... and what makes them the same on any machine: with all 500 pages laid
+   out a key may cost twice what it costs with the first pages only, plus
+   8 ms (then, before #922: 138 ms against 15, 123 against 5). */
+const LONG_DOC_GROWTH = { factor: 2, plusMs: 8 };
+const NOMINAL_LONG_PAGES = 500;
+/* The table is reported, not gated: it is still laid out whole (#1071).
+   Every undo step keeps a copy of it: forty rounds run out of memory. */
 const LONG_TABLE_ROUNDS = 6;
 const LONG_KEYS = {
     letter: { type: 'INSERT_TEXT', text: 'x' },
@@ -500,12 +517,38 @@ if (tables !== null && tables.openMs >= 0) {
     }
 }
 
+/* Issue #922 - a key in a long document: against its pin, and against the
+   same key with only the first pages laid out. */
+if (longDoc !== null) {
+    const { first, all } = longDoc;
+    if (first.samples === null || all.samples === null) {
+        breaches.push('500p.docx did not open or did not lay out as asked');
+    } else {
+        for (const [key, pin] of [
+            ['letter', PINS.longDocLetterP50Ms],
+            ['arrow', PINS.longDocArrowP50Ms],
+        ]) {
+            const few = percentile(first.samples[key], 50);
+            const whole = percentile(all.samples[key], 50);
+            const most = few * LONG_DOC_GROWTH.factor + LONG_DOC_GROWTH.plusMs;
+            const shown = `500p ${key} p50 ${whole.toFixed(1)}ms`;
+            if (whole >= pin) breaches.push(`${shown} (pin ${pin}ms)`);
+            if (whole >= most) {
+                breaches.push(`${shown} against ${few.toFixed(1)}ms with the first pages only`);
+            }
+        }
+        if (Math.abs(all.pages - NOMINAL_LONG_PAGES) > NOMINAL_LONG_PAGES * NOMINAL_PAGE_TOLERANCE) {
+            breaches.push(`500p.docx lays out to ${all.pages} pages, not ~${NOMINAL_LONG_PAGES}`);
+        }
+    }
+}
+
 if (breaches.length) {
     console.error(`[perf] OVER ${hardware} BUDGET — ${breaches.join('; ')}`);
     process.exit(strict ? 1 : 0);
 }
 console.log(
     `[perf] PASS — cold start, worker boot, SAB, command burst, insert p95 and open-doc within ${hardware} budgets; ` +
-        'table-heavy repaint p95 within its pin',
+        'table-heavy repaint p95 and the keys in a 500-page document within their pins',
 );
 process.exit(0);
