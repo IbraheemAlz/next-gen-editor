@@ -32,7 +32,7 @@
 import { For, Show, createSignal, onCleanup } from 'solid-js';
 import { createEditorState, t } from '@nge/core';
 import { formattingMarksShown, Icon, LayoutOptionsButton } from '@nge/ui';
-import { DEGREE, inOneTurn, MAX_SIDE_EMU } from '@nge/ui/picture-model';
+import { MAX_SIDE_EMU, turnedBy } from '@nge/ui/picture-model';
 import { pictureToolsFor } from '@nge/ui/picture-tools';
 import type { EngineClient } from '../engine/engine-client';
 import {
@@ -317,8 +317,9 @@ export function ImageHandlesOverlay(props: {
                 setTurning(false);
                 const picture = tools.picture();
                 if (degrees === im.rotationDeg || picture?.key !== pictureKey(im)) return;
+                /* Its own turn: text that runs up or down turns it too. */
                 void tools.change({
-                    framing: { ...picture.framing, rotation: inOneTurn(degrees * DEGREE) },
+                    framing: turnedBy(picture.framing, degrees - im.rotationDeg),
                 });
             },
         );

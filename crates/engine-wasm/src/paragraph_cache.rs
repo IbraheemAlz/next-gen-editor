@@ -286,7 +286,9 @@ fn drawing_bytes(d: &layout::DrawingBox) -> usize {
                     alloc_bytes::<usize>(fills.len()) + fills.iter().map(bytes).sum::<usize>()
                 }
                 layout::DrawingItem::Image(image) => str_bytes(&image.media_key),
-                layout::DrawingItem::Clip(_) | layout::DrawingItem::Unclip => 0,
+                layout::DrawingItem::Clip(_)
+                | layout::DrawingItem::Unclip
+                | layout::DrawingItem::Rule(..) => 0,
                 layout::DrawingItem::Text(text) => {
                     alloc_bytes::<LayoutBlock>(text.blocks.len())
                         + text.blocks.iter().map(block_bytes).sum::<usize>()

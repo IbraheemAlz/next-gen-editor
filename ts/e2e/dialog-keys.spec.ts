@@ -13,6 +13,7 @@ import {
     expectBackInText,
     input,
     modal,
+    okOf,
     watchDocument,
 } from './helpers/dialogs';
 import { readZipEntry } from './helpers/docx';
@@ -344,4 +345,41 @@ test('a link whose text is emptied shows its address', async ({ page }) => {
     await text.press('Enter');
     await expectBackInText(page);
     expect(await documentText(page)).toContain('example.org');
+});
+
+test('a dialog that begins with choices opens on the chosen one, and Tab comes back to it', async ({
+    page,
+}) => {
+    await openText(page, 'A line to look at');
+    const choice = (name: string) => modal(page).getByRole('radio', { name });
+    await (await ribbonTool(page, 'Insert', 'Drop Cap')).click();
+    await page.getByRole('menuitemradio', { name: 'In margin' }).click();
+    await settle(page);
+    await (await ribbonTool(page, 'Insert', 'Drop Cap')).click();
+    await page.getByRole('menuitem', { name: 'Drop Cap Options...' }).click();
+    await expect(choice('In margin')).toBeChecked();
+    await expect(choice('In margin')).toBeFocused();
+    /* Round the dialog: back over the head to OK, and forward again. */
+    const ends = [modal(page).getByRole('button', { name: 'Close' }), okOf(page)];
+    for (const end of ends) {
+        await page.keyboard.press('Shift+Tab');
+        await expect(end).toBeFocused();
+    }
+    for (const stop of [ends[0]!, choice('In margin'), modal(page).getByLabel('Font')]) {
+        await page.keyboard.press('Tab');
+        await expect(stop).toBeFocused();
+    }
+    /* Space there chooses nothing else. */
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Space');
+    await expect(choice('In margin')).toBeChecked();
+    await page.keyboard.press('Escape');
+    await expectBackInText(page);
+
+    /* In an endnote the options are those of endnotes. */
+    await (await ribbonTool(page, 'References', 'Insert endnote')).click();
+    await expect(page.getByRole('button', { name: 'Close endnote editing' })).toBeVisible();
+    await (await ribbonTool(page, 'References', 'Note Options')).click();
+    await expect(choice('Endnotes')).toBeChecked();
+    await expect(choice('Endnotes')).toBeFocused();
 });

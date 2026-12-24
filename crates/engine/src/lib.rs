@@ -589,10 +589,17 @@ pub use table_props::{
 mod table_lines;
 #[cfg(test)]
 mod table_lines_tests;
+/// Issue #1355 — cells split into columns and rows.
+mod table_split_cells;
+pub use table_split_cells::CellSplit;
 #[cfg(test)]
 mod table_props_tests;
 /// Issue #864 — rows sorted by the text, numbers or dates of columns.
 mod table_sort;
+/// Issue #1356 — one table made two.
+mod table_split;
+#[cfg(test)]
+mod table_split_cells_tests;
 pub use table_sort::{ParagraphSortKey, SortKey, SortKind, SortRefusal};
 /// Issue #660 — a tracked change of how a table, a row or a cell is set.
 mod table_change;
@@ -7975,6 +7982,12 @@ pub enum TableError {
         bottom: u32,
         right: u32,
     },
+    /// Issue #1355 — a merged cell over `over` rows was to be split into `rows`
+    /// rows, which is no divisor of them: the parts share its rows.
+    RowsNotShared {
+        rows: u32,
+        over: u32,
+    },
 }
 
 impl std::fmt::Display for TableError {
@@ -8016,6 +8029,11 @@ impl std::fmt::Display for TableError {
                 f,
                 "the cells overlap a merged region (rows {top}-{bottom}, columns {left}-{right}) \
                  that is only partly inside them; select the whole merged region to merge it"
+            ),
+            TableError::RowsNotShared { rows, over } => write!(
+                f,
+                "a merged cell over {over} rows cannot be split into {rows} rows (only into a \
+                 divisor of {over})"
             ),
         }
     }

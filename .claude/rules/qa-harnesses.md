@@ -119,9 +119,10 @@ paths:
   pixel-reproducibility on the GitHub runner is unproven across machines;
   `tools/memory-profile` / `tools/perf` are not wired into `ci.yml` at all
   (their heavier fixtures blew the runner's time cap — run them locally or
-  on a nightly schedule). Issue #258 added `tools/pdf-validate --corpus
-  tier-a --profile 1b` to the same job (~9 s locally for all 6 documents,
-  reusing the wasm build the visual-diff step already needs). Issue #393
+  on a nightly schedule). Issues #258 / #322: `tools/pdf-validate --corpus
+  tier-a` runs in the same job for `1b`, `2u` and `x3` (10 documents, each made
+  by a `generate_*_pdf_validate_fixture` test: a new feature of the PDF export
+  gets a document there, `--regen` writes it). Issue #393
   installs veraPDF 1.30.2 on the runner (pinned official installer zip +
   SHA-256, headless IzPack install into `~/verapdf`, `actions/cache`d), so
   both pdf-validate steps run the real conformance checks under `--strict`

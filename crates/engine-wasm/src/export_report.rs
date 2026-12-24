@@ -188,7 +188,7 @@ mod tests {
             skipped(
                 "b",
                 ImageSkipReason::UnsupportedEncoding {
-                    detail: "CMYK".into(),
+                    detail: "12-bit samples".into(),
                 },
             ),
             skipped(
