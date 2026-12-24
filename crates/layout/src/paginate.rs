@@ -1650,8 +1650,8 @@ impl<'r> Paginator<'r> {
                 the flow, and yet stands beside its lines: without room for
                 all of them it goes to the next page, and its paragraph with
                 it (`keep_next`), as in Word. */
-                let hangs = p.lines.last().filter(|_| block_height == 0.0);
-                let reach = hangs.map_or(block_height, |l| l.origin.y + l.height);
+                let hangs = p.lines.last().filter(|_| p.size.height == 0.0);
+                let reach = hangs.map_or(block_height, |l| l.origin.y + l.needs());
                 /* The nominal note-free fast path is byte-identical to
                 the pre-#80 "fits whole" step; the fitter takes over as
                 soon as a line carries a reference. */
