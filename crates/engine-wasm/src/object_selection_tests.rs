@@ -716,6 +716,7 @@ fn the_picture_stays_selected() {
                 above: false,
                 without_label: false,
                 picture: None,
+                chapter: None,
             },
         ]
     });

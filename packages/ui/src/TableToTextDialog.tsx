@@ -22,7 +22,7 @@ export const TableToTextDialog: Component<{ open: boolean; onClose: () => void }
         <ConvertDialog
             open={props.open}
             title={t('Convert Table to Text')}
-            command="CONVERT_TABLE_TO_TEXT"
+            data-nge-command="CONVERT_TABLE_TO_TEXT"
             onClose={props.onClose}
             apply={apply}
             input={() => [kind(), other()]}

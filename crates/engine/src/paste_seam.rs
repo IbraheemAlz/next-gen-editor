@@ -69,7 +69,7 @@ impl Paragraph {
     }
 
     /// [`Self::markup_with_room`] for the text of `pasted`, with the content
-    /// controls in it (issue #1088).
+    /// controls (issue #1088) and the ends of bookmarks (issue #1035) in it.
     fn markup_with(&self, at: u32, pasted: &Paragraph) -> Option<Box<SourceMarkup>> {
         let len = pasted.text.len() as u32;
         let mut markup = self.markup_with_room(at, len);

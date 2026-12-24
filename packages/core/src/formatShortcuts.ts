@@ -195,10 +195,18 @@ const KEY_NAMES: Readonly<Record<string, string>> = {
     PageDown: 'Page Down',
     Escape: 'Esc',
     ContextMenu: 'Menu',
+    ShiftLeft: 'Left Shift',
+    ShiftRight: 'Right Shift',
 };
 /** macOS keeps these with Cmd (Spotlight, Quit, Minimise, Hide): there the key
  *  is Control. */
 const CONTROL_ON_APPLE = new Set(['Space', 'KeyQ', 'KeyM', 'KeyH']);
+
+/** What stands on the key. Of the two Shift keys it takes a word to say which. */
+const keyName = (code: string): string =>
+    code.startsWith('Shift')
+        ? t(KEY_NAMES[code] ?? code)
+        : (KEY_NAMES[code] ?? code.replace(/^(Key|Digit|Numpad)/, ''));
 
 /** `Ctrl+Shift+>`, on a Mac `⇧⌘>`. */
 export function chordLabel([mods, code]: KeyChord, apple = onApple()): string {
@@ -212,7 +220,7 @@ export function chordLabel([mods, code]: KeyChord, apple = onApple()): string {
               ? shifted
                   ? '<'
                   : ','
-              : (KEY_NAMES[code] ?? code.replace(/^(Key|Digit|Numpad)/, ''));
+              : keyName(code);
     const held = mods === 'none' ? [] : mods.split('-');
     if (!apple) return [...held.map((m) => m[0]!.toUpperCase() + m.slice(1)), name].join('+');
     const ctrl = CONTROL_ON_APPLE.has(code) ? '⌃' : '';

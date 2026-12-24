@@ -69,3 +69,27 @@ test('a document for tracked changes takes what is recorded', async ({ page }) =
     expect(xml.match(/<w:trPr>(?:(?!<\/w:trPr>).)*<w:ins /g)).toHaveLength(3);
     expect(xml.match(/<w:sectPrChange /g)).toHaveLength(1);
 });
+
+test('its menu of breaks is open, and every break is recorded', async ({ page }) => {
+    await boot(page);
+    const body = documentXml(p('Dear reader') + p('two') + SECTION);
+    const settings = protectionSettingsXml('trackedChanges');
+    await openDocx(page, 'protected.docx', storedDocx(body, undefined, settings));
+    await expect(page.locator('.nge-protection')).toContainText('Tracked changes only');
+
+    await page.locator(INPUT).focus();
+    await page.keyboard.press('Control+Home');
+    await page.keyboard.press('End');
+    for (const name of [/^Text Wrapping Break/, /^Column Break/, /^Page Break/]) {
+        await openTab(page, 'Layout');
+        await button(page, 'Insert break').click();
+        await page.getByRole('menuitem', { name }).click();
+        await settle(page);
+    }
+    await expectNoMessage(toast(page));
+
+    const inserted = (await saved(page)).match(/<w:ins [^>]*>.*?<\/w:ins>/gs)?.join('') ?? '';
+    expect(inserted).toContain('<w:br w:type="textWrapping" w:clear="all"/>');
+    expect(inserted).toContain('<w:br w:type="column"/>');
+    expect(inserted).toContain('<w:br w:type="page"/>');
+});
