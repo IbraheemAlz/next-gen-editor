@@ -235,7 +235,10 @@ fn every_answer_names_a_place_of_the_document() {
             "{said}"
         );
     }
-    let Event::LinkTarget { link: Some(link) } = &replies[4] else {
+    let Event::LinkTarget {
+        link: Some(link), ..
+    } = &replies[4]
+    else {
         panic!("a link is there: {:?}", replies[4]);
     };
     assert_eq!((&link.path, link.start, link.end), (&first, 4, 23));

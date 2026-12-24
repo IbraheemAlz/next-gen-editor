@@ -931,7 +931,7 @@ impl Reuse {
         self.run.changed = changed;
         let mut pass = std::mem::take(&mut self.run.new);
         notes.pages.append(&mut pass.page_notes);
-        notes.pages.sort_by_key(|(page, _)| *page);
+        engine::sort::by_key(&mut notes.pages, |(page, _)| *page);
         pass.page_notes = notes.pages.clone();
         pass.flow_notes = notes.flow.clone();
         pass.sink_notes = notes.sink.clone();
@@ -970,7 +970,7 @@ impl Reuse {
         if let Some(old) = &self.run.old {
             let kept = old.frame_notes.iter();
             fresh.extend(kept.filter(|n| !unframed.contains(&(n.page as usize))));
-            fresh.sort_by_key(|n| n.page);
+            engine::sort::by_key(&mut fresh, |n| n.page);
         }
         if let Some(pass) = self.passes.last_mut() {
             pass.framed = true;

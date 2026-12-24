@@ -105,7 +105,7 @@ impl Anchors {
         ] {
             report.add(class, u32::from(read.is_err()));
         }
-        anchors.marks.sort_by_key(|m| (m.cp, m.rank));
+        engine::sort::by_key(&mut anchors.marks, |m| (m.cp, m.rank));
         anchors.read_locked_fields(table, fib);
         anchors
     }
@@ -160,7 +160,7 @@ impl Anchors {
             });
             self.locked_fields.extend(locked);
         }
-        self.locked_fields.sort_unstable();
+        engine::sort::natural(&mut self.locked_fields);
     }
 
     fn mark(&mut self, cp: u32, rank: Rank, what: What) {
@@ -213,7 +213,7 @@ impl Anchors {
                 });
             }
         }
-        notes.sort_by_key(|n| n.cp);
+        engine::sort::by_key(&mut notes, |n| n.cp);
         for (i, note) in notes.iter().enumerate().filter(|(_, n)| n.custom) {
             self.mark(note.cp, Rank::Note, What::CustomNote(i));
         }

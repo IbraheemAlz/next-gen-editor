@@ -1181,7 +1181,7 @@ impl DocumentTree {
         if start == end {
             /* Strictly inside, then ending here, then starting here. A
             stable sort keeps inner before outer. */
-            out.sort_by_key(|c| {
+            crate::sort::by_key(&mut out, |c| {
                 if c.is_empty() || (c.start != *start && c.end != *start) {
                     0
                 } else if c.end == *start {
@@ -1587,7 +1587,7 @@ fn fill_range(
             source_xml: None,
             drawing: None,
         });
-        out.inline_objects.sort_by_key(|o| o.at);
+        crate::sort::by_key(&mut out.inline_objects, |o| o.at);
     }
     SourceMarkup::note_fill(&mut out.source_markup, old_len, s, e, len, opener);
     let mut out = out.set_style(s, s + len, content.style.clone());

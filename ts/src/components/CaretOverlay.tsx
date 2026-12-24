@@ -47,6 +47,11 @@ export function CaretOverlay(props: { store: EngineStore; pageIdx?: number }) {
         if (c.y + c.h < top || c.y > bottom) return null;
         return { x: c.x, y: c.y - top, w: c.w, h: c.h };
     };
+    /* As in Word and in Google Docs, no caret blinks inside what is selected.
+       It keeps its place (the moving end of the selection, which the reveal
+       follows), and a selection that shows nothing, such as the end of an
+       empty paragraph, keeps it as the only sign of where one is. */
+    const inSelection = () => props.store.selection().rects.length > 0;
     const color = () => caretColorCss(props.store.attrsAtCaret()?.color);
     return (
         <Show when={visibleCaret()}>
@@ -63,6 +68,7 @@ export function CaretOverlay(props: { store: EngineStore; pageIdx?: number }) {
                     <div
                         ref={el}
                         class="caret"
+                        classList={{ 'caret--selecting': inSelection() }}
                         style={{
                             left: `${caret().x}px`,
                             top: `${caret().y}px`,

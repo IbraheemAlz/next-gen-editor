@@ -63,7 +63,7 @@ interface Row {
 }
 
 const size = (halfPoints: number) => `<w:sz w:val="${halfPoints}"/>`;
-const RIGHT = /<w:jc w:val="(end|right)"\/>/;
+const RIGHT = /<w:jc w:val="right"\/>/;
 const ROWS: Row[] = [
     /* The alignment keys toggle, as in Word for the web. */
     { keys: 'Control+KeyE', has: '<w:jc w:val="center"/>' },
@@ -75,7 +75,7 @@ const ROWS: Row[] = [
     { keys: 'Control+KeyL', has: '<w:jc w:val="both"/>' },
     { keys: 'Control+KeyL', before: ['Control+KeyL'], not: 'w:val="both"' },
     { keys: 'Control+KeyL', before: ['Control+KeyE'], not: 'w:val="center"' },
-    { keys: 'Control+KeyM', has: '<w:ind w:start="720"/>' },
+    { keys: 'Control+KeyM', has: '<w:ind w:left="720"/>' },
     { keys: 'Control+Shift+KeyM', before: ['Control+KeyM'], not: '<w:ind ' },
     { keys: 'Control+Digit2', has: 'w:line="480"' },
     { keys: 'Control+Digit5', has: 'w:line="360"' },
@@ -143,7 +143,7 @@ test('the alignment buttons never toggle, only the keys do', async ({ page }) =>
     await page.keyboard.type('alpha');
     for (const [name, jc] of [
         ['Align center', 'center'],
-        ['Align start', 'start'],
+        ['Align start', 'left'],
     ] as const) {
         for (let i = 0; i < 2; i++) {
             await page.getByRole('button', { name }).click();

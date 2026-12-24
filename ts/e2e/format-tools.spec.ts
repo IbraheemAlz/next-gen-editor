@@ -137,6 +137,21 @@ test('the Format Painter paints the clicked word once', async ({ page }) => {
     expect(paragraph(xml, 'more plain'), 'once').not.toContain('<w:b/>');
 });
 
+/* Word for the web and Google Docs, measured 2026-12-24. */
+test('from a bare caret the Format Painter takes the paragraph along', async ({ page }) => {
+    await open(page);
+    const [plain] = await points(page, PLAIN, 8);
+    const [source] = await points(page, CELL, 2);
+    await click(page, source!);
+    await tool(page, 'Format Painter').click();
+    await click(page, plain!);
+    const painted = paragraph(await savedXml(page), 'plain words');
+    expect(painted, 'the paragraph').toContain('<w:jc w:val="right"/>');
+    expect(painted, 'the clicked word alone').toMatch(
+        /<w:t[^>]*>plain <\/w:t><\/w:r><w:r><w:rPr><w:b\/><w:sz w:val="36"\/>.*?<\/w:rPr><w:t[^>]*>words<\/w:t><\/w:r><w:r><w:t[^>]*> here</,
+    );
+});
+
 test('a double click keeps the painter on until Escape', async ({
     page,
 }) => {

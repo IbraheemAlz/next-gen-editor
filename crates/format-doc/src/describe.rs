@@ -55,7 +55,7 @@ pub(crate) fn describe(d: &DocumentTree) -> String {
     section(&mut out, 0, &d.body_section);
     for (what, stories) in [("header", &d.headers), ("footer", &d.footers)] {
         let mut rids: Vec<_> = stories.keys().collect();
-        rids.sort();
+        engine::sort::natural(&mut rids);
         for (i, rid) in rids.into_iter().enumerate() {
             line(&mut out, 0, what, &i);
             blocks(&mut out, 1, &stories[rid]);
@@ -64,14 +64,14 @@ pub(crate) fn describe(d: &DocumentTree) -> String {
     for stories in [&d.footnote_stories, &d.endnote_stories] {
         let of_text = |n: &&engine::NoteStory| n.note_type == NoteType::Normal;
         let mut notes: Vec<_> = stories.values().filter(of_text).collect();
-        notes.sort_by_key(|n| n.id);
+        engine::sort::by_key(&mut notes, |n| n.id);
         for n in notes {
             line(&mut out, 0, "note", &(n.kind, n.id));
             blocks(&mut out, 1, &n.body);
         }
     }
     let mut comments: Vec<_> = d.comment_defs.iter().collect();
-    comments.sort_by_key(|(id, _)| **id);
+    engine::sort::by_key(&mut comments, |(id, _)| **id);
     for (id, c) in comments {
         let said = (id, &c.author, &c.date, &c.paragraphs, c.parent_id);
         line(&mut out, 0, "comment", &said);
@@ -80,7 +80,7 @@ pub(crate) fn describe(d: &DocumentTree) -> String {
         line(&mut out, 0, "commented", r);
     }
     let mut styles: Vec<_> = d.styles.values().collect();
-    styles.sort_by_key(|s| s.id.clone());
+    engine::sort::by_key(&mut styles, |s| s.id.clone());
     for s in styles {
         let links = (&s.id, &s.name, &s.based_on, &s.next, &s.link, s.is_default);
         line(&mut out, 0, "style", &links);
@@ -89,21 +89,21 @@ pub(crate) fn describe(d: &DocumentTree) -> String {
         line(&mut out, 1, "run", &s.run);
     }
     let mut styles: Vec<_> = d.char_styles.values().collect();
-    styles.sort_by_key(|s| s.id.clone());
+    engine::sort::by_key(&mut styles, |s| s.id.clone());
     for s in styles {
         line(&mut out, 0, "character style", s);
     }
     line(&mut out, 0, "paragraph defaults", &bare(&d.style_defaults));
     line(&mut out, 0, "run defaults", &d.style_run_defaults);
     let mut lists: Vec<_> = d.numbering.abstract_nums.values().collect();
-    lists.sort_by_key(|a| a.id);
+    engine::sort::by_key(&mut lists, |a| a.id);
     for list in lists {
         for level in &list.levels {
             line(&mut out, 0, "level", &(list.id, level));
         }
     }
     let mut nums: Vec<_> = d.numbering.num_instances.values().collect();
-    nums.sort_by_key(|n| n.num_id);
+    engine::sort::by_key(&mut nums, |n| n.num_id);
     for n in nums {
         line(&mut out, 0, "list", n);
     }
@@ -115,7 +115,7 @@ pub(crate) fn describe(d: &DocumentTree) -> String {
         format!("{} of {} bytes, {sum:x}", b.content_type, b.data.len())
     };
     let mut media: Vec<_> = d.media.values().map(blob).collect();
-    media.sort();
+    engine::sort::natural(&mut media);
     for picture in media {
         line(&mut out, 0, "media", &picture);
     }
@@ -183,7 +183,7 @@ fn runs(spans: &[StyleRun]) -> Vec<StyleRun> {
 fn changes(out: &mut String, depth: usize, what: &str, revisions: &[Revision]) {
     let mut all: Vec<Revision> = Vec::new();
     let mut sorted = revisions.to_vec();
-    sorted.sort_by_key(|r| (format!("{:?}", r.kind), r.start));
+    engine::sort::by_key(&mut sorted, |r| (format!("{:?}", r.kind), r.start));
     for mut r in sorted {
         r.id = None;
         r.prev_attrs = r

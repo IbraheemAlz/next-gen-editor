@@ -1052,7 +1052,7 @@ impl Paragraph {
             return self.clone();
         }
         let mut order: Vec<usize> = self.code_view_field_indices();
-        order.sort_by_key(|&i| std::cmp::Reverse(self.fields[i].start));
+        crate::sort::by_key(&mut order, |&i| std::cmp::Reverse(self.fields[i].start));
         let mut para = self.clone();
         for i in order {
             let f = &self.fields[i];
@@ -1089,7 +1089,7 @@ impl Paragraph {
             without building it on every caret mapping (issue #697). */
             .map(|f| (f.start, f.end, f.instruction.len() as u32 + 4))
             .collect();
-        v.sort_by_key(|t| t.0);
+        crate::sort::by_key(&mut v, |t| t.0);
         v
     }
 
@@ -1340,7 +1340,7 @@ impl DocumentTree {
             next.remap_text_edit_record(path, *edit);
         }
         let mut header_rids: Vec<&String> = self.headers.keys().collect();
-        header_rids.sort();
+        crate::sort::natural(&mut header_rids);
         for rid in header_rids {
             let blocks = &self.headers[rid];
             let src: Vector<Block> = blocks.iter().cloned().collect();
@@ -1363,7 +1363,7 @@ impl DocumentTree {
             }
         }
         let mut footer_rids: Vec<&String> = self.footers.keys().collect();
-        footer_rids.sort();
+        crate::sort::natural(&mut footer_rids);
         for rid in footer_rids {
             let blocks = &self.footers[rid];
             let src: Vector<Block> = blocks.iter().cloned().collect();
@@ -1548,7 +1548,7 @@ fn restamp_table(
 /// start first). The ONE rule for every result splice: the F9 / save
 /// restamp and the layout-clone substitution.
 pub fn field_splice_order<T>(mut subs: Vec<(u32, u32, T)>) -> Vec<(u32, u32, T)> {
-    subs.sort_by_key(|(s, e, _)| (*s, std::cmp::Reverse(*e)));
+    crate::sort::by_key(&mut subs, |(s, e, _)| (*s, std::cmp::Reverse(*e)));
     let mut keep: Vec<(u32, u32, T)> = Vec::with_capacity(subs.len());
     for sub in subs {
         if !keep.iter().any(|(s, e, _)| sub.0 < *e && *s < sub.1) {
@@ -1648,7 +1648,7 @@ impl Paragraph {
         let locked = self.fields.iter().filter(|f| f.is_local() && f.is_locked());
         let mut locked: Vec<(u32, u32)> = locked.map(|f| (f.start, f.end)).collect();
         /* Of ranges inside each other the outermost, in order. */
-        locked.sort_unstable_by_key(|&(start, end)| (start, std::cmp::Reverse(end)));
+        crate::sort::by_key(&mut locked, |&(start, end)| (start, std::cmp::Reverse(end)));
         locked.dedup_by(|next, kept| next.1 <= kept.1);
         self.fields.iter().enumerate().filter(move |(_, f)| {
             let outer = locked.partition_point(|&(start, _)| start <= f.start);

@@ -863,9 +863,9 @@ pub enum Command {
         at: Option<LogicalPos>,
         kind: FieldKind,
     },
-    /// Issue #80 — author a footnote referenced at `at` (a body
-    /// paragraph; rejected with `Event::Error` inside table cells and
-    /// while a story is being edited). The engine splices the reference
+    /// Issue #80 — author a footnote referenced at `at` (a paragraph of
+    /// the body or of a table cell in it, #131; rejected with
+    /// `Event::Error` while a story is being edited). The engine splices the reference
     /// anchor, creates the note story (one paragraph opening with the
     /// self-mark), renumbers every later marker, and ENTERS the new
     /// note so typing lands in it — `SelectionChanged.editing_story`
@@ -1967,6 +1967,10 @@ pub enum Command {
         #[tsify(optional)]
         other: Option<char>,
     },
+    /// Issue #133 — from the footnote or endnote reference at the caret into
+    /// its note, and from a note back behind its reference; the view follows.
+    /// Answers `SelectionChanged`; anywhere else nothing moves.
+    GoToNote,
 }
 
 /// Issue #1050 — where in a header or footer the page number stands.

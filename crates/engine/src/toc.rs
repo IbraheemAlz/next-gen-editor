@@ -803,7 +803,7 @@ impl DocumentTree {
         });
         right.bookmarks = std::mem::take(&mut left.bookmarks);
         for q in [&mut left, &mut right] {
-            q.fields.sort_by_key(|f| (f.start, f.span.is_none()));
+            crate::sort::by_key(&mut q.fields, |f| (f.start, f.span.is_none()));
         }
         let head_at = if r.first == r.last {
             left.fields
@@ -974,7 +974,7 @@ impl DocumentTree {
         }
         paras[n - 1] = pl;
         for p in paras.iter_mut() {
-            p.fields.sort_by_key(|f| (f.start, f.span.is_none()));
+            crate::sort::by_key(&mut p.fields, |f| (f.start, f.span.is_none()));
         }
         paras
     }
@@ -1325,7 +1325,7 @@ fn same_result(old: &[&Paragraph], fresh: &[Paragraph]) -> bool {
                 (f.span, f.instruction.trim().to_string(), s, e)
             })
             .collect();
-        v.sort_by(|a, b| (a.2, a.3, &a.1).cmp(&(b.2, b.3, &b.1)));
+        crate::sort::by(&mut v, |a, b| (a.2, a.3, &a.1).cmp(&(b.2, b.3, &b.1)));
         v
     }
     /* Issue #1111 — where an entry has the stop for its number itself, it is

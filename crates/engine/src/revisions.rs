@@ -912,7 +912,7 @@ pub(crate) fn restyle(para: &mut Paragraph, s: u32, e: u32, style: &SpanStyle) {
             style: style.clone(),
         });
     }
-    spans.sort_by_key(|r| r.start);
+    crate::sort::by_key(&mut spans, |r| r.start);
     para.spans = spans;
     para.dirty = true;
 }

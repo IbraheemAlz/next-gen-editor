@@ -87,7 +87,7 @@ impl Paragraph {
         /* One that carries a result is a field like any other. */
         let shown = self.fields.iter().filter(|f| f.is_local());
         out.extend(shown.filter_map(|f| TcField::parse(&f.instruction, f.start)));
-        out.sort_by_key(|f| f.at);
+        crate::sort::by_key(&mut out, |f| f.at);
         out
     }
 }

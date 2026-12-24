@@ -76,7 +76,7 @@ fn pieces(p: &Paragraph) -> Vec<Piece<'_>> {
         })
     });
     let mut out: Vec<Piece<'_>> = ends.chain(runs).collect();
-    out.sort_by_key(|piece| piece.at);
+    crate::sort::by_key(&mut out, |piece| piece.at);
     out
 }
 
