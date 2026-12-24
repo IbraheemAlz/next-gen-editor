@@ -110,12 +110,16 @@ export async function holdReplies(page: Page, command: string): Promise<void> {
     await page.evaluate((command) => {
         const client = (window as any).__engineClient;
         const dispatch = client.dispatch.bind(client);
-        const held = ((window as any).__held ??= { sent: 0, release: [] as Array<() => void> });
+        const held = ((window as any).__held = {
+            sent: 0,
+            open: false,
+            release: [] as Array<() => void>,
+        });
         client.dispatch = async (cmd: { type: string }, transfer?: Transferable[]) => {
             if (cmd.type !== command) return dispatch(cmd, transfer);
             held.sent += 1;
             const reply = await dispatch(cmd, transfer);
-            await new Promise<void>((resolve) => held.release.push(resolve));
+            if (!held.open) await new Promise<void>((resolve) => held.release.push(resolve));
             return reply;
         };
     }, command);
@@ -126,10 +130,13 @@ export async function heldSent(page: Page): Promise<number> {
     return page.evaluate(() => (window as any).__held.sent as number);
 }
 
-/** Let the held replies through, once the engine has answered. */
+/** Let the held replies through, once the engine has answered, and hold no
+ *  more of them. */
 export async function releaseReplies(page: Page): Promise<void> {
     await page.waitForFunction(() => (window as any).__held.release.length > 0);
     await page.evaluate(() => {
-        for (const resolve of (window as any).__held.release.splice(0)) resolve();
+        const held = (window as any).__held;
+        held.open = true;
+        for (const resolve of held.release.splice(0)) resolve();
     });
 }

@@ -22,6 +22,7 @@ import {
     createUniqueId,
     onCleanup,
     Show,
+    untrack,
     type Accessor,
     type Component,
 } from 'solid-js';
@@ -86,11 +87,12 @@ export const PageCounter: Component<PageCounterProps> = (props) => {
         setOpen(true);
     };
 
-    /* After the render that mounted the box: fill it in, once. */
+    /* After the render that mounted the box: fill it in, once. `untrack`: the
+     * page in view changes under an open box, the text in it is the user's. */
     createEffect(() => {
         if (!open()) return;
         if (input) {
-            input.value = String(page()?.now ?? '');
+            input.value = String(untrack(page)?.now ?? '');
             input.focus();
             input.select();
         }

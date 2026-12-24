@@ -149,7 +149,6 @@ test('typing goes on while the PDF is made; a second Ctrl+P meanwhile does nothi
     /* The next one prints again. */
     await page.keyboard.press('ControlOrMeta+p');
     await expect.poll(() => heldSent(page)).toBe(2);
-    await releaseReplies(page);
     await expect.poll(() => prints(page)).toEqual({ page: 0, frames: 2 });
 });
 
