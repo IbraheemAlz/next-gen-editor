@@ -459,7 +459,8 @@ fn typed_text_looks_like_the_text_that_shows_beside_it() {
 /// the page.
 #[test]
 fn enter_ends_the_list_in_an_item_that_looks_empty() {
-    for (shown_as, items) in [(V::NoMarkup, 1), (V::AllMarkup, 3)] {
+    /* Issue #1320 — struck text that shows makes it no other item. */
+    for shown_as in [V::NoMarkup, V::AllMarkup] {
         let mut e = engine_with(paragraphs(&["one", "two"]));
         select(&mut e, bpos_top(0, 0), bpos_top(1, 3));
         apply(
@@ -477,7 +478,7 @@ fn enter_ends_the_list_in_an_item_that_looks_empty() {
         let doc = e.undo.stored().resolve_all_revisions(true);
         let lines = (0..).map_while(|i| doc.nth_paragraph(i));
         let listed = lines.filter(|p| p.list_item.is_some()).count();
-        assert_eq!(listed, items, "{shown_as:?}");
+        assert_eq!(listed, 1, "{shown_as:?}");
         let before = e.undo.stored().resolve_all_revisions(false);
         assert_eq!(before.to_plain_text(), "one\ntwo");
         let two = before.nth_paragraph(1).expect("an item");

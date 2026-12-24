@@ -136,10 +136,10 @@ fn backspace_goes_on_over_a_struck_line_end() {
     track(&mut e, true);
     select(&mut e, false, (1, 2), (2, 0));
     delete(&mut e, true);
-    let steps = e.undo.depth();
     line_start(&mut e, 2);
     delete(&mut e, false);
-    assert_eq!(e.undo.depth(), steps, "nothing to record");
+    let two = e.undo.stored().nth_paragraph(2).expect("the item");
+    assert!(two.list_item.is_some() && two.props_change().is_none());
     let caret = e.selection.clone().expect("a caret").caret;
     assert_eq!(caret, bpos_top(1, 3), "over the end of the line above");
 }
