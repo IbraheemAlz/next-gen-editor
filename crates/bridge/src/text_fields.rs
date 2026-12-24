@@ -480,6 +480,21 @@ impl TextSlots for ImageBlob {
     }
 }
 
+/// `SetPictureWatermark.image` (issue #1347).
+impl TextSlots for Option<ImageBlob> {
+    fn visit_text(
+        &mut self,
+        path: &'static str,
+        class: TextClass,
+        f: &mut TextVisitor<'_>,
+    ) -> ControlFlow<()> {
+        match self {
+            Some(image) => image.visit_text(path, class, f),
+            None => ControlFlow::Continue(()),
+        }
+    }
+}
+
 /// `InsertImage.more`: as `image`.
 impl TextSlots for Vec<crate::ImageBlob> {
     fn visit_text(

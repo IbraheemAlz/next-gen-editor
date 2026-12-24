@@ -2142,7 +2142,11 @@ pub enum Command {
     /// step, none for the picture that is there already. Replies
     /// [`crate::Event::SelectionChanged`], `page_marks` with it.
     SetPictureWatermark {
-        image: ImageBlob,
+        /// Absent (issue #1347): the picture that is there, for another size
+        /// or colour; `InvalidArgument` when there is none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        image: Option<ImageBlob>,
         /// How large it stands, 1 being its own size (0.01 to 10); absent: as
         /// large as the page's margins allow.
         #[serde(default)]

@@ -617,9 +617,10 @@ export interface EditorCommands {
     setWatermark(watermark: BridgeWatermark | undefined): Promise<Event>;
     /** Issue #934 — a picture behind every page, in place of the watermark
      *  there is. `scale`: 1 is its own size; absent, it is as large as the
-     *  page's margins allow. */
+     *  page's margins allow. Issue #1347 — without `image` it is the picture
+     *  that is there. */
     setPictureWatermark(
-        image: ImageBlob,
+        image: ImageBlob | undefined,
         look: { scale?: number | undefined; washout: boolean },
     ): Promise<Event>;
     /** Issue #860 — Word's horizontal line at the caret, in place of the
@@ -1516,11 +1517,11 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
             dispatch(
                 {
                     type: 'SET_PICTURE_WATERMARK',
-                    image,
                     washout,
+                    ...(image && { image }),
                     ...(scale === undefined ? {} : { scale }),
                 },
-                [image.bytes.buffer as ArrayBuffer],
+                image && [image.bytes.buffer as ArrayBuffer],
             ),
         insertHorizontalLine: () => dispatch({ type: 'INSERT_HORIZONTAL_LINE' }),
         insertPageNumbers: (area, place, with_count) =>
