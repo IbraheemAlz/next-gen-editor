@@ -1842,7 +1842,7 @@ export const ARABIC: Words = {
     'Start a new section on the next ODD-numbered page (a blank filler page is added when needed — book chapters)':
         'بدء مقطع جديد في الصفحة التالية ذات الرقم الفردي (تُضاف صفحة فارغة عند الحاجة — لفصول الكتب)',
     'Paragraph borders': 'حدود الفقرة',
-    'Paragraph borders…': 'حدود الفقرة...',
+    'Paragraph borders…': 'حدود الفقرة…',
     'Page setup (paper size, orientation, section direction, margins)':
         'إعداد الصفحة (حجم الورق والاتجاه واتجاه المقطع والهوامش)',
     'Insert text box': 'إدراج مربع نص',
@@ -1858,6 +1858,63 @@ export const ARABIC: Words = {
     'Close the text box first': 'أغلق مربع النص أولًا',
     'Close the header or footer first': 'أغلق رأس الصفحة أو تذييلها أولًا',
     'Close the note first': 'أغلق الحاشية أولًا',
+
+    /* Notes, colours, styles, the ruler and the table's own menu */
+    'Insert footnote': 'إدراج حاشية سفلية',
+    'Insert a footnote at the caret': 'إدراج حاشية سفلية عند المؤشر',
+    'Insert endnote': 'إدراج تعليق ختامي',
+    'Insert an endnote at the caret': 'إدراج تعليق ختامي عند المؤشر',
+    'Close footnote editing': 'إغلاق تحرير الحاشية السفلية',
+    'Close endnote editing': 'إغلاق تحرير التعليق الختامي',
+    'Close Footnote': 'إغلاق الحاشية',
+    'Close Endnote': 'إغلاق التعليق الختامي',
+    'Return to the reference in the text (Esc)': 'العودة إلى المرجع في النص (Esc)',
+    'Highlight colour': 'لون التمييز',
+    'Text colour': 'لون الخط',
+    Reset: 'إعادة تعيين',
+    'Character style: {name}': 'نمط الحرف: {name}',
+    'Paragraph style: {name}': 'نمط الفقرة: {name}',
+    'Edit style {name}': 'تحرير النمط {name}',
+    'Edit the "{name}" style definition': 'تحرير تعريف النمط «{name}»',
+    '{name} (Word built-in)': '{name} (نمط مضمّن في Word)',
+    'No character style: the text looks like its paragraph': 'بلا نمط حرف: يظهر النص كفقرته',
+    'Character styles': 'أنماط الأحرف',
+    'More styles': 'أنماط إضافية',
+    'A character style formats the selected text, the others whole paragraphs.':
+        'يُنسّق نمط الحرف النص المحدد، وتُنسّق الأنماط الأخرى فقرات كاملة.',
+    'Page ruler — drag to set indents and tab stops':
+        'مسطرة الصفحة — اسحب لتعيين المسافات البادئة وعلامات الجدولة',
+    'First-line indent': 'مسافة بادئة للسطر الأول',
+    'Start indent (leading — right edge)': 'المسافة البادئة في البداية (الحافة اليمنى)',
+    'Left (start) indent': 'المسافة البادئة في البداية (الحافة اليسرى)',
+    'End indent (trailing edge)': 'المسافة البادئة في النهاية',
+    '{kind} tab stop — click to cycle kind, drag off ruler to remove':
+        'علامة جدولة: {kind} — انقر لتغيير نوعها، واسحبها خارج المسطرة لإزالتها',
+    '{kind} tab stop ({leader}) — click to cycle kind, drag off ruler to remove':
+        'علامة جدولة: {kind} ({leader}) — انقر لتغيير نوعها، واسحبها خارج المسطرة لإزالتها',
+    Decimal: 'عشري',
+    Bar: 'شريط',
+    'dot leader': 'أحرف سابقة: نقاط',
+    'hyphen leader': 'أحرف سابقة: شرطات',
+    'underscore leader': 'أحرف سابقة: خط سفلي',
+    'heavy leader': 'أحرف سابقة: خط سميك',
+    'middle-dot leader': 'أحرف سابقة: نقاط وسطى',
+    'Table actions': 'إجراءات الجدول',
+    Cells: 'الخلايا',
+    'Merge selected cells': 'دمج الخلايا المحددة',
+    'Select multiple cells to merge': 'حدد أكثر من خلية لدمجها',
+    'Cell Properties…': 'خصائص الخلية…',
+    'Repeat header rows': 'تكرار صفوف الرأس',
+    'Distribute rows': 'توزيع الصفوف',
+    'Distribute columns': 'توزيع الأعمدة',
+    'Right-to-left table: the first column is shown on the right':
+        'جدول من اليمين إلى اليسار: يظهر العمود الأول على اليمين',
+    'Right-to-left table': 'جدول من اليمين إلى اليسار',
+    'Drag to move the text box': 'اسحب لنقل مربع النص',
+
+    /* Units, where they stand alone */
+    pt: 'نقطة',
+    in: 'بوصة',
 };
 
 /** What the engine says to screen readers, with `{places}` for what it puts

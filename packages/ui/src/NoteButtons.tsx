@@ -20,6 +20,7 @@ import { Show, createMemo, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
 import { focusEditorInput } from './focus';
 import { Icon } from './icons';
+import { t } from './language';
 import { protectionGate } from './protectionGate';
 
 export const NoteButtons: Component = () => {
@@ -43,8 +44,8 @@ export const NoteButtons: Component = () => {
     const why = (): string | undefined => {
         const refusal = gate.refusal();
         if (refusal !== undefined) return refusal.title;
-        if (story()?.area === 'TextBox') return 'Close the text box first';
-        if (story() !== undefined) return 'Close the header or footer first';
+        if (story()?.area === 'TextBox') return t('Close the text box first');
+        if (story() !== undefined) return t('Close the header or footer first');
         if (inCell()) return 'Notes inside table cells aren’t supported yet';
         return undefined;
     };
@@ -69,24 +70,24 @@ export const NoteButtons: Component = () => {
                     <button
                         class="nge-btn"
                         type="button"
-                        aria-label="Insert footnote"
-                        title={why() ?? 'Insert a footnote at the caret'}
+                        aria-label={t('Insert footnote')}
+                        title={why() ?? t('Insert a footnote at the caret')}
                         disabled={!canInsert()}
                         onClick={() => void insert('Footnote')}
                     >
                         <Icon name="footnote" />
-                        <span class="nge-btn__word">Footnote</span>
+                        <span class="nge-btn__word">{t('Footnote')}</span>
                     </button>
                     <button
                         class="nge-btn"
                         type="button"
-                        aria-label="Insert endnote"
-                        title={why() ?? 'Insert an endnote at the caret'}
+                        aria-label={t('Insert endnote')}
+                        title={why() ?? t('Insert an endnote at the caret')}
                         disabled={!canInsert()}
                         onClick={() => void insert('Endnote')}
                     >
                         <Icon name="endnote" />
-                        <span class="nge-btn__word">Endnote</span>
+                        <span class="nge-btn__word">{t('Endnote')}</span>
                     </button>
                 </>
             }
@@ -95,12 +96,16 @@ export const NoteButtons: Component = () => {
                 <button
                     class="nge-btn"
                     type="button"
-                    aria-label={`Close ${area().toLowerCase()} editing`}
+                    aria-label={t(
+                        area() === 'Endnote' ? 'Close endnote editing' : 'Close footnote editing',
+                    )}
                     title={`Return to the document body (Esc)`}
                     onClick={() => void close()}
                 >
                     <Icon name="close" />
-                    <span class="nge-btn__word">Close {area()}</span>
+                    <span class="nge-btn__word">
+                        {t(area() === 'Endnote' ? 'Close Endnote' : 'Close Footnote')}
+                    </span>
                 </button>
             )}
         </Show>

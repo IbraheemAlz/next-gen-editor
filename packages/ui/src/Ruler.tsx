@@ -58,6 +58,7 @@ import {
     type BridgeTabStop,
 } from '@nge/core';
 import { focusEditorInput } from './focus';
+import { t } from './language';
 import { protectionGate } from './protectionGate';
 import './Ruler.css';
 
@@ -272,10 +273,10 @@ export const Ruler: Component<RulerProps> = (props) => {
      * (`<w:start>` / `<w:firstLine>`), so the label names the logical
      * property and the physical edge it currently sits on — the start
      * handle is on the RIGHT for an RTL paragraph. */
-    const firstLineLabel = () => 'First-line indent';
+    const firstLineLabel = () => t('First-line indent');
     const startIndentLabel = () =>
-        isRtl() ? 'Start indent (leading — right edge)' : 'Left (start) indent';
-    const endIndentLabel = () => 'End indent (trailing edge)';
+        t(isRtl() ? 'Start indent (leading — right edge)' : 'Left (start) indent');
+    const endIndentLabel = () => t('End indent (trailing edge)');
 
     /** Content-area width in pt: the engine's text area, which a binding
      * gutter (`<w:pgMar w:gutter>`, issue #610) makes narrower than the page
@@ -633,7 +634,7 @@ export const Ruler: Component<RulerProps> = (props) => {
             data-rtl={isRtl() ? 'true' : 'false'}
             data-locked={gate.locked() ? 'true' : 'false'}
             role="region"
-            aria-label="Page ruler — drag to set indents and tab stops"
+            aria-label={t('Page ruler — drag to set indents and tab stops')}
             title={gate.refusal()?.title}
         >
             <div
@@ -690,11 +691,15 @@ export const Ruler: Component<RulerProps> = (props) => {
                             style={{ left: `${contentPtToLeftPx(stop.position_pt)}px` }}
                             disabled={gate.locked()}
                             title={gate.title(
-                                `${tabKindName(stop.kind)} tab stop${
-                                    leaderName(stop.leader) !== null
-                                        ? ` (${leaderName(stop.leader)})`
-                                        : ''
-                                } — click to cycle kind, drag off ruler to remove`,
+                                t(
+                                    leaderName(stop.leader) === null
+                                        ? '{kind} tab stop — click to cycle kind, drag off ruler to remove'
+                                        : '{kind} tab stop ({leader}) — click to cycle kind, drag off ruler to remove',
+                                    {
+                                        kind: t(tabKindName(stop.kind)),
+                                        leader: t(leaderName(stop.leader) ?? ''),
+                                    },
+                                ),
                             )}
                             onPointerDown={(e) => onTabPointerDown(e, i(), stop)}
                             onPointerUp={(e) => onTabPointerUp(e, i())}
@@ -769,7 +774,7 @@ export const Ruler: Component<RulerProps> = (props) => {
                 </Show>
             </div>
             <Show when={props.unit === 'pt'}>
-                <span class="nge-ruler__unit-badge">pt</span>
+                <span class="nge-ruler__unit-badge">{t('pt')}</span>
             </Show>
         </div>
     );

@@ -43,6 +43,8 @@ const READ = new Set([
 const LABELLED =
     /^(?:title|label|word|words|name|text|shown|hint|heading|legend|item|option|description|detail|message|tip|note|more|less|normal|above|below)$/i;
 
+const isRead = (attribute: string): boolean => READ.has(attribute) || attribute.endsWith('Label');
+
 /** Components of the shelf that translate the words they are given. */
 const TRANSLATE_WHAT_THEY_GET = new Set(['RibbonTab', 'RibbonGroup', 'ShowCommentsButton']);
 
@@ -128,7 +130,7 @@ function unread(node: ts.Node): boolean {
         if (ts.isPropertyAssignment(up)) return up.name === child;
         if (ts.isJsxAttribute(up)) {
             const name = up.name.getText();
-            return name === 'rel' || (!READ.has(name) && !WORDS.test(node.getText()));
+            return name === 'rel' || (!isRead(name) && !WORDS.test(node.getText()));
         }
         if (ts.isNewExpression(up)) return /(?:Error|RegExp|Event|Observer)$/.test(up.expression.getText());
         if (ts.isCallExpression(up)) return UNREAD_CALLS.test(up.expression.getText());
@@ -227,7 +229,7 @@ export function wordsOf(file: string, source: string): Word[] {
             }
         } else if (ts.isJsxText(node)) {
             if (readsAsWords(node.text)) add(node, node.text, 'bare');
-        } else if (ts.isJsxAttribute(node) && READ.has(node.name.getText(tree))) {
+        } else if (ts.isJsxAttribute(node) && isRead(node.name.getText(tree))) {
             const value = node.initializer;
             const how = TRANSLATE_WHAT_THEY_GET.has(node.parent.parent.tagName.getText(tree))
                 ? 'label'
