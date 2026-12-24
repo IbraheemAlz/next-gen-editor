@@ -2259,9 +2259,9 @@ classify_variants! {
     FormatSelection { .. } => false,
     GetCaptionContext { .. } => true,
     InsertCaption { .. } => true,
+    InsertTableOfFigures { .. } => true, // gen_reference_command (#866)
     GetReferenceTargets => false,
     InsertReference { .. } => true, // gen_reference_command (#866)
-    InsertTableOfFigures { .. } => true, // gen_reference_command (#866)
     AddBookmark { .. } => true,
     DeleteBookmark { .. } => true,
     GoToPage { .. } => true, // gen_selection_command (#850)
