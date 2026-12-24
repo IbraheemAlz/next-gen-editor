@@ -572,6 +572,13 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[tsify(optional)]
         pictures_not_pasted: Vec<PictureNotPasted>,
+        /// Issue #801 — the character style (`<w:rStyle>`) of the text
+        /// `attrs_at_caret` reports, the style armed for typing included;
+        /// `None` when it is in none (the default one). Additive: skipped
+        /// on the wire when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        character_style_id: Option<String>,
     },
     /// Issue #239 — reply to `SetZoom` / `SetDeviceScale` when no
     /// `RenderPage` has run yet: there is no layout config to fold the

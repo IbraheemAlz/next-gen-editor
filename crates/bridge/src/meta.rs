@@ -650,6 +650,8 @@ command_meta! {
     GetStyleGallery => M::QUERY ; (),
     // Issue #600 - InsertTable at the engine's live caret (the toolbar's).
     InsertTableAtCaret { .. } => M::EDIT ; (),
+    // Issue #801 - run formatting, like ApplyFormatting.
+    ApplyCharacterStyle { .. } => M::FORMAT.protection(P::Formatting) ; (style_id: T::Line),
 }
 
 impl CommandKind {
@@ -928,7 +930,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 116;
+    const EXPECTED_VARIANT_COUNT: usize = 117;
 
     #[test]
     fn command_meta_is_exhaustive() {

@@ -9087,12 +9087,14 @@ fn cell_exit_step(
 /// Issues #423 / #420 — the formatting at a caret position before it is
 /// flattened (`Engine::caret_style`).
 struct CaretStyle {
-    /// docDefaults → paragraph style chain → direct span → armed pending
-    /// style: what the caret's text is laid out with.
+    /// docDefaults → paragraph style chain → character style → direct span +
+    /// armed pending style: what the caret's text is laid out with.
     full: SpanStyle,
     /// The run's own direct formatting (+ pending style): what the run
     /// itself names — the `Explicit` font source.
     direct: SpanStyle,
+    /// Issue #801 — the character style it is in (`None`: the default one).
+    char_style: Option<String>,
     /// The caret's text reads the complex-script twins (Arabic / Hebrew /
     /// … text, or a `<w:rtl/>` / `<w:cs/>` run).
     complex: bool,
@@ -11302,6 +11304,9 @@ impl Engine {
             Command::DeleteRange { range } => self.do_delete_range(range),
             Command::ReplaceRange { range, text } => self.do_replace_range(range, text),
             Command::ApplyFormatting { range, attrs } => self.apply_formatting(range, attrs),
+            Command::ApplyCharacterStyle { range, style_id } => {
+                self.do_apply_character_style(range, style_id)
+            }
             Command::ToggleFormatting {
                 attr,
                 underline_style,
@@ -11791,17 +11796,38 @@ impl Engine {
         range: Option<BridgeLogicalRange>,
         attrs: TextAttrsPatch,
     ) -> Event {
+        let default_size = self.layout_cfg.as_ref().map_or(16.0, |c| c.px_size);
+        let patch = patch_to_span_style(&attrs);
+        self.format_text("ApplyFormatting", range, patch, |range| {
+            Event::FormattingChanged {
+                range,
+                attrs: resolved_attrs(&attrs, default_size),
+            }
+        })
+    }
+
+    /// Character formatting `patch` on the text of `range` (`None`: the live
+    /// selection) — the one path of `ApplyFormatting` and, issue #801, of a
+    /// character style. `unselected` words the reply of a document without a
+    /// selection.
+    fn format_text(
+        &mut self,
+        cmd: &str,
+        range: Option<BridgeLogicalRange>,
+        patch: SpanStyle,
+        unselected: impl FnOnce(BridgeLogicalRange) -> Event,
+    ) -> Event {
         /* Issue #115 — an explicit range is a wire value: both ends must
         address a paragraph, offsets snap to char boundaries. */
         let range = match range {
-            Some(r) => match self.resolve_edit_range("ApplyFormatting", r) {
+            Some(r) => match self.resolve_edit_range(cmd, r) {
                 Ok((start, end)) => Some(BridgeLogicalRange { start, end }),
                 Err(e) => return *e,
             },
             None => None,
         };
         if self.story_active() {
-            return self.story_apply_formatting(range, attrs);
+            return self.story_format_text(range, patch);
         }
         /* `None` binds to the engine-owned live selection — mirroring
         the interactive `InsertText` path — because the UI's mirrored
@@ -11817,12 +11843,11 @@ impl Engine {
                 None => {
                     return Event::error_kind(
                         bridge::ErrorKind::NoSelection,
-                        "ApplyFormatting: no range given and no active selection",
+                        format!("{cmd}: no range given and no active selection"),
                     );
                 }
             },
         };
-        let patch = patch_to_span_style(&attrs);
         /* Sticky formatting (Backlog #11): a collapsed caret has no text to
         style. Rather than push a no-op edit, arm the patch as the pending
         style — the next interactive InsertText overlays it onto the typed
@@ -11830,12 +11855,7 @@ impl Engine {
         Gated on an active selection so the visual-diff harness (which has no
         selection) keeps its original no-op path. */
         if range.start == range.end && self.selection.is_some() {
-            let armed = self
-                .pending_format
-                .clone()
-                .unwrap_or_default()
-                .merged_with(patch);
-            self.pending_format = Some(armed);
+            self.arm_typing_format(patch);
             return self.selection_changed();
         }
         /* Issue #509 — every paragraph the range reaches (cells, rows,
@@ -11862,30 +11882,34 @@ impl Engine {
         if self.selection.is_some() {
             self.selection_changed()
         } else {
-            let default_size = self.layout_cfg.as_ref().map_or(16.0, |c| c.px_size);
-            Event::FormattingChanged {
-                range,
-                attrs: resolved_attrs(&attrs, default_size),
-            }
+            unselected(range)
         }
     }
 
     /// Character formatting `patch` over `targets` of `doc` (the body, or the
     /// active story): recorded with review mode on (issue #381; in a story
     /// since #368), plain with it off. `None` when it changes nothing (issue
-    /// #783).
+    /// #783). Issue #801 — the character style it names is defined with it.
     fn style_targets_in(
         &self,
         doc: &DocumentTree,
         targets: &[engine::RangeTarget],
-        patch: SpanStyle,
+        mut patch: SpanStyle,
     ) -> Option<DocumentTree> {
-        if self.tracking_changes {
+        let doc = char_style::defined_for(doc, &mut patch);
+        let changed = if self.tracking_changes {
             let date = self.current_review_date();
             doc.try_tracked_apply_style_targets(targets, patch, &self.review_author, &date)
         } else {
             doc.try_apply_style_targets(targets, patch)
-        }
+        };
+        /* Text that named the style while nothing defined it shows it now. */
+        changed.or_else(|| match doc {
+            std::borrow::Cow::Owned(defined) if defined.char_style_over(targets).is_some() => {
+                Some(defined)
+            }
+            _ => None,
+        })
     }
 
     /// Issue #286 — `Command::ToggleFormatting`. The target state is
@@ -17313,6 +17337,15 @@ impl Engine {
         and the per-slot one. */
         let caret_style = self.caret_style(&start, start == end);
         let fonts = self.font_slots_of(&caret_style);
+        /* Issue #801 — a selection's: the one all of its text is in. */
+        let character_style_id = if start == end {
+            caret_style.char_style.clone()
+        } else {
+            self.with_selection_doc(|d| {
+                d.char_style_over(&self.format_targets_in(d, &start, &end))
+                    .map(str::to_owned)
+            })
+        };
         Event::SelectionChanged {
             range: BridgeLogicalRange {
                 start: start.clone(),
@@ -17368,6 +17401,7 @@ impl Engine {
             reveal_caret: false,
             /* Issue #616 — set by the paste that left pictures behind. */
             pictures_not_pasted: Vec::new(),
+            character_style_id,
         }
     }
 
@@ -18007,34 +18041,36 @@ impl Engine {
         the direct span style so the toolbar reads the same cascaded
         values the renderer paints (Heading 1 reports bold even with
         zero direct formatting). Phase 3 (#39) — story-aware doc. */
-        let (mut full, mut direct, complex, script_hint) = self.with_selection_doc(|doc| {
-            doc.paragraph_at_path(&engine_path).map_or_else(
-                || (SpanStyle::default(), SpanStyle::default(), false, "Arab"),
-                |p| {
-                    let direct = if collapsed {
-                        p.typing_style_at(pos.offset)
-                    } else {
-                        p.style_at(pos.offset)
-                    };
-                    (
-                        /* Issue #558 — with the default character style;
-                        issue #356 — and a table cell's style layer. */
-                        doc.resolve_text_style_at(
-                            &engine_path,
-                            p.style_id.as_deref(),
-                            Some(&direct),
-                        ),
-                        direct,
-                        reads_complex_script(p, pos.offset, collapsed),
-                        caret_script_tag(p, pos.offset),
-                    )
-                },
+        let pending = self.pending_format.clone().filter(|_| collapsed);
+        let (full, direct, char_style, complex, script_hint) = self.with_selection_doc(|doc| {
+            let Some(p) = doc.paragraph_at_path(&engine_path) else {
+                let armed = pending.unwrap_or_default();
+                return (armed.clone(), armed, None, false, "Arab");
+            };
+            let mut direct = if collapsed {
+                p.typing_style_at(pos.offset)
+            } else {
+                p.style_at(pos.offset)
+            };
+            /* Backlog #11 — formatting armed for typing is the next text's
+            own; issue #801 — the character style among it brings its look. */
+            let mut styles = std::borrow::Cow::Borrowed(doc);
+            if let Some(mut patch) = pending {
+                styles = char_style::defined_for(doc, &mut patch);
+                direct = direct.merged_with(patch);
+            }
+            (
+                /* Issue #558 — with the default character style;
+                issue #356 — and a table cell's style layer. */
+                styles.resolve_text_style_at(&engine_path, p.style_id.as_deref(), Some(&direct)),
+                direct.clone(),
+                direct
+                    .char_style
+                    .filter(|id| styles.char_styles.get(id).is_some_and(|s| !s.is_default)),
+                reads_complex_script(p, pos.offset, collapsed),
+                caret_script_tag(p, pos.offset),
             )
         });
-        if collapsed && let Some(pending) = self.pending_format.as_ref() {
-            full = full.merged_with(pending.clone());
-            direct = direct.merged_with(pending.clone());
-        }
         /* Issues #359 / #104 / #249 — complex-script text reports (and
         toggles against) the twins it is laid out with, as Word's ribbon
         does: a caret in `w:sz="22" w:szCs="28"` Arabic shows 14 pt. */
@@ -18042,6 +18078,7 @@ impl Engine {
         CaretStyle {
             full,
             direct,
+            char_style,
             complex,
             script_hint,
         }
@@ -18304,7 +18341,9 @@ impl Engine {
         let real = self.undo.current();
         /* `with_updated_*_part` strips any stray `section_end` marker —
         a part can never masquerade as a section-boundary carrier. */
-        let new_real = write_story(real, &target, blocks);
+        let mut new_real = write_story(real, &target, blocks);
+        /* Issue #801 — a built-in style typed text took is defined. */
+        new_real.adopt_styles_of(mutated);
         self.undo.push(new_real);
         let caret = self.with_selection_doc(|d| clamp_pos(d, caret));
         self.caret_affinity = CaretAffinity::default();
@@ -18364,16 +18403,7 @@ impl Engine {
         `do_insert_text_interactive`'s `clamp_pos`'d `at`, never a raw wire
         offset, so the add cannot wrap. */
         let inserted_end = start.offset + text.len() as u32;
-        if let Some(pending) = self.pending_format.clone() {
-            new_doc = new_doc.apply_style(
-                to_engine_pos(start.clone()),
-                EnginePos {
-                    path: bridge_to_engine_path(start.path.clone()),
-                    offset: inserted_end,
-                },
-                pending,
-            );
-        }
+        new_doc = self.with_typing_format(new_doc, &start, inserted_end);
         /* Issue #293 — as in the body. */
         if was_empty {
             new_doc = new_doc.mark_follows_text(&bridge_to_engine_path(start.path.clone()));
@@ -18481,16 +18511,12 @@ impl Engine {
         }
     }
 
-    /// Story `ApplyFormatting` — span patch over the selection (or the
-    /// explicit range). Issue #296 — a collapsed caret arms sticky
+    /// [`Self::format_text`] in a story — span patch over the selection (or
+    /// the explicit range). Issue #296 — a collapsed caret arms sticky
     /// pending formatting exactly like the body path, and
     /// [`Self::story_insert_text`] overlays it onto typed text, so the
     /// toolbar preview and the typed run agree in every story.
-    fn story_apply_formatting(
-        &mut self,
-        range: Option<BridgeLogicalRange>,
-        patch: TextAttrsPatch,
-    ) -> Event {
+    fn story_format_text(&mut self, range: Option<BridgeLogicalRange>, style: SpanStyle) -> Event {
         let (start, end) = match range {
             Some(r) => ordered(r.start, r.end),
             None => match self.selection.clone() {
@@ -18498,15 +18524,9 @@ impl Engine {
                 None => return self.selection_changed(),
             },
         };
-        let style = patch_to_span_style(&patch);
         if start == end {
             if self.selection.is_some() {
-                let armed = self
-                    .pending_format
-                    .clone()
-                    .unwrap_or_default()
-                    .merged_with(style);
-                self.pending_format = Some(armed);
+                self.arm_typing_format(style);
             }
             return self.selection_changed();
         }
@@ -18528,7 +18548,8 @@ impl Engine {
                 blocks.push(engine::Block::Paragraph(new_doc.new_paragraph()));
             }
             let real = self.undo.current();
-            let new_real = write_story(real, &target, blocks);
+            let mut new_real = write_story(real, &target, blocks);
+            new_real.adopt_styles_of(new_doc);
             self.undo.push(new_real);
         }
         let kind = self
@@ -20216,16 +20237,7 @@ impl Engine {
         onto the just-inserted run. It is intentionally NOT cleared here — it
         stays armed across consecutive keystrokes so a whole typed run shares
         the style, and is dropped only when the caret moves. */
-        if let Some(pending) = self.pending_format.clone() {
-            new_doc = new_doc.apply_style(
-                to_engine_pos(start.clone()),
-                EnginePos {
-                    path: bridge_to_engine_path(start.path.clone()),
-                    offset: inserted_end,
-                },
-                pending,
-            );
-        }
+        new_doc = self.with_typing_format(new_doc, &start, inserted_end);
         /* Issue #293 — text typed into an empty paragraph formats its mark. */
         if was_empty {
             new_doc = new_doc.mark_follows_text(&bridge_to_engine_path(start.path.clone()));
@@ -22165,12 +22177,16 @@ impl Engine {
                 }
             },
         };
+        let (start, end) = ordered(range.start, range.end);
+        /* Issue #801 — part of a paragraph takes a linked style's half. */
+        if let Some(reply) = self.apply_linked_half(&start, &end, style_id.as_deref()) {
+            return reply;
+        }
         /* Issue #747 — the paragraph's text takes the style, so formatting
         armed for typing (a size picked before the text was typed) goes too:
         the next keystroke types with the style. */
         self.pending_format = None;
         if self.story_active() {
-            let (start, end) = ordered(range.start, range.end);
             let caret = start.clone();
             let sid = style_id.clone();
             return self.story_mutate_changed(
@@ -22179,7 +22195,6 @@ impl Engine {
                 true,
             );
         }
-        let (start, end) = ordered(range.start, range.end);
         let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
             d.try_set_paragraph_style(s, e, style_id.clone())
         });
@@ -22204,7 +22219,9 @@ impl Engine {
     /// Issue #21 — mutate a style definition and re-cascade. Mirrors
     /// `do_apply_style`'s invalidation discipline.
     fn do_modify_style(&mut self, style_id: String, props: BridgeStyleProperties) -> Event {
-        if !self.undo.current().styles.contains_key(&style_id) {
+        /* Issue #801 — a character style: run formatting only. */
+        let paragraph_style = self.undo.current().styles.contains_key(&style_id);
+        if !paragraph_style && !self.undo.current().char_styles.contains_key(&style_id) {
             return Event::error_kind(
                 bridge::ErrorKind::NoSuchTarget,
                 format!("ModifyStyle: unknown style id {style_id}"),
@@ -22279,13 +22296,18 @@ impl Engine {
         } else {
             props.based_on.map(Some)
         };
-        let new_doc = self.undo.current().try_modify_style(
-            &style_id,
-            para_patch,
-            run_patch,
-            based_on,
-            props.display_name,
-        );
+        let doc = self.undo.current();
+        let new_doc = if paragraph_style {
+            doc.try_modify_style(
+                &style_id,
+                para_patch,
+                run_patch,
+                based_on,
+                props.display_name,
+            )
+        } else {
+            doc.try_modify_char_style(&style_id, run_patch, based_on, props.display_name)
+        };
         /* Issue #812 — the style already says all of it. */
         if !self.undo.push_if_changed(new_doc) {
             return self.selection_changed();
@@ -36170,6 +36192,11 @@ mod font_substitution;
 /// Issue #472 — the shell-declared per-script default faces
 /// (`Command::SetFontPriority`) and `Engine::font_stack`.
 mod font_priority;
+
+/// Issue #801 — character styles on text.
+mod char_style;
+#[cfg(test)]
+mod char_style_tests;
 
 /// Issue #658 — `Command::GetStyleGallery` (the style menu's list).
 mod style_gallery;

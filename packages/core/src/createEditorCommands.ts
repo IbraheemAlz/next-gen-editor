@@ -569,15 +569,23 @@ export interface EditorCommands {
      * (#785). `range` omitted = the engine's live selection (#748).
      * `STYLE_PRESETS` only feeds the menu's preview. */
     applyStyle(styleId: ParagraphStyleId, range?: LogicalRange): Promise<Event>;
+    /** Issue #801 — put the selected text in a CHARACTER style (`<w:rStyle>`,
+     *  an id of `createEditorState().characterStyleGallery()`), or, with
+     *  `undefined`, in none. Its direct formatting stays; with only a caret
+     *  the style is what is typed next. `range` omitted = the engine's live
+     *  selection. */
+    applyCharacterStyle(styleId: string | undefined, range?: LogicalRange): Promise<Event>;
     /** Issue #21 — mutate an existing style DEFINITION (assignment is
      *  `applyStyle`); the engine re-cascades every dependent paragraph
-     *  and regenerates styles.xml on the next save. */
+     *  and regenerates styles.xml on the next save. Issue #801 — a
+     *  character style's too (it has no paragraph properties). */
     modifyStyle(styleId: ParagraphStyleId, properties: BridgeStyleProperties): Promise<Event>;
-    /** Issue #658 — the paragraph styles a style menu lists, in order
+    /** Issue #658 — the styles a style menu lists, in order
      *  (`GET_STYLE_GALLERY` → `STYLE_GALLERY`): the document's own, quick
      *  styles first, hidden ones left out, plus the latent Word built-ins
-     *  it does not define. Read-only; the reply also feeds
-     *  `createEditorState().styleGallery()`. */
+     *  it does not define; paragraph and (issue #801) character styles.
+     *  Read-only; the reply also feeds `createEditorState().styleGallery()`
+     *  and `.characterStyleGallery()`. */
     getStyleGallery(): Promise<Event>;
 
     /* Page setup (Sprint 4 UI Edition). All margin units are points. */
@@ -1063,6 +1071,8 @@ function build(
                 range,
                 style_id: styleId,
             }),
+        applyCharacterStyle: (styleId, range) =>
+            dispatch({ type: 'APPLY_CHARACTER_STYLE', range, style_id: styleId }),
         modifyStyle: (styleId, properties) =>
             dispatch({ type: 'MODIFY_STYLE', style_id: styleId, properties }),
         getStyleGallery: () => dispatch({ type: 'GET_STYLE_GALLERY' }),

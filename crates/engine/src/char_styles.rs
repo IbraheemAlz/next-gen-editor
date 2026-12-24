@@ -47,7 +47,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::style_gallery::{StyleGallery, builtin_character_gallery, style_display_name};
 use crate::{
-    DocumentTree, MAX_STYLE_CHAIN, SpanStyle, UnderlineStyle, VertAlign, for_each_paragraph_nested,
+    DocumentTree, MAX_STYLE_CHAIN, RangeTarget, SpanStyle, UnderlineStyle, VertAlign,
+    for_each_paragraph_nested,
 };
 
 /// One `<w:style w:type="character">` (module docs).
@@ -272,10 +273,26 @@ impl DocumentTree {
             return (self.clone(), id.to_owned());
         }
         let default = self.default_char_style_id();
+        if id == DEFAULT_CHARACTER_STYLE {
+            /* Whatever the document calls its own. */
+            let mut out = self.clone();
+            if default.is_none() {
+                out.add_default_char_style();
+                out.styles_dirty = true;
+            }
+            let id = out.default_char_style_id().unwrap_or_else(|| id.to_owned());
+            return (out, id);
+        }
         let Some(mut def) =
             builtin_character_style(id, default.as_deref().unwrap_or(DEFAULT_CHARACTER_STYLE))
         else {
-            return (self.clone(), id.to_owned());
+            /* The character half of a built-in paragraph style the document
+            does not hold yet (`Heading1Char`). */
+            return id
+                .strip_suffix("Char")
+                .and_then(|style| self.with_character_half(style))
+                .filter(|(_, half)| half == id)
+                .unwrap_or_else(|| (self.clone(), id.to_owned()));
         };
         if let Some(found) = self.char_style_named(&def.name) {
             return (self.clone(), found);
@@ -447,6 +464,39 @@ impl DocumentTree {
             });
         }
         out
+    }
+
+    /// Issue #801 — the character style ALL the text of `targets` is in: what
+    /// a style list shows for a selection. `None` when it is in none (the
+    /// default one counts as none, a name the document does not define too) or
+    /// in several.
+    pub fn char_style_over(&self, targets: &[RangeTarget]) -> Option<&str> {
+        let mut common: Option<&str> = None;
+        for t in targets {
+            let Some(p) = self.paragraph_at_path(&t.path) else {
+                continue;
+            };
+            let mut runs: Vec<Option<&SpanStyle>> = Vec::new();
+            let mut at = t.lo;
+            for run in p.spans.iter().filter(|r| r.start < t.hi && r.end > t.lo) {
+                /* Text no span covers has no formatting of its own. */
+                if run.start > at {
+                    return None;
+                }
+                runs.push(Some(&run.style));
+                at = run.end;
+            }
+            if at < t.hi || (t.mark && p.text.is_empty()) {
+                runs.push(p.mark_style.as_deref().filter(|_| p.text.is_empty()));
+            }
+            for run in runs {
+                let id = run?.char_style.as_deref()?;
+                if *common.get_or_insert(id) != id {
+                    return None;
+                }
+            }
+        }
+        common.filter(|id| self.char_styles.get(*id).is_some_and(|s| !s.is_default))
     }
 
     /// Issue #801 — [`Self::try_modify_style`] for a character style: the
