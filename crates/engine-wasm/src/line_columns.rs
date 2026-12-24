@@ -79,7 +79,8 @@ pub(super) fn in_column_at(geom: &[LineGeom], x: f32) -> Vec<bool> {
 
 /// The last line of the text behind the column `here` (`down`), or the first
 /// one in front of it: where a page step goes when its own column has no line
-/// left. `None` in the last (first) column.
+/// left. `None` in the last (first) column. No key goes to a line that is cut
+/// away (`cut_lines`, here and in [`next_line`]).
 pub(super) fn end_of_flow<'a>(
     geom: &'a [LineGeom],
     here: &LineColumn,
@@ -89,15 +90,10 @@ pub(super) fn end_of_flow<'a>(
         let depth = a.y_top.partial_cmp(&b.y_top).unwrap_or(Ordering::Equal);
         a.column.order.cmp(&b.column.order).then(depth)
     };
+    let shown = geom.iter().filter(|l| l.cut_by.is_none());
     match down {
-        true => geom
-            .iter()
-            .filter(|l| l.column.order > here.order)
-            .max_by(by),
-        false => geom
-            .iter()
-            .filter(|l| l.column.order < here.order)
-            .min_by(by),
+        true => shown.filter(|l| l.column.order > here.order).max_by(by),
+        false => shown.filter(|l| l.column.order < here.order).min_by(by),
     }
 }
 
@@ -126,10 +122,13 @@ pub(super) fn next_line<'a>(
         .any(|(l, r)| *r && std::ptr::eq(l, cur));
     /* Smaller is nearer, in this column and in the ones to come. */
     let depth = |l: &LineGeom| if going_up { -l.y_top } else { l.y_top };
-    let beyond = |l: &LineGeom| match l.column.order.cmp(&here.order) {
-        Ordering::Equal => depth(l) > depth(cur) + 0.5,
-        Ordering::Less => going_up,
-        Ordering::Greater => !going_up,
+    let beyond = |l: &LineGeom| {
+        let ahead = match l.column.order.cmp(&here.order) {
+            Ordering::Equal => depth(l) > depth(cur) + 0.5,
+            Ordering::Less => going_up,
+            Ordering::Greater => !going_up,
+        };
+        ahead && l.cut_by.is_none()
     };
     let nearer = |a: &LineGeom, b: &LineGeom| {
         let columns = match going_up {

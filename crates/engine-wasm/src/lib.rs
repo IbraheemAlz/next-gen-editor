@@ -70,6 +70,8 @@ mod chart;
 mod column_breaks;
 use chart::{chart_description, chart_key, chart_picture, restore_charts};
 mod content_controls;
+/// Issue #255 — text a table cell has no room for.
+mod cut_lines;
 mod error_reply;
 /// Issue #190 — what a PDF export left out, on the wire.
 mod export_report;
@@ -1456,6 +1458,9 @@ struct LineGeom {
     /// [`nearest_line`] resolves the innermost cell under the pointer
     /// first, and only then a line inside it. Empty outside tables.
     cells: Vec<HitRect>,
+    /// Issue #255 — the line is not painted: a cell that does not grow with
+    /// its text ends above it. How many steps of `path` name that cell.
+    cut_by: Option<usize>,
     /// Epic #555 row 40 — the page column the line is in.
     column: line_columns::LineColumn,
     /// Issue #557 — the line's baseline in absolute coords
@@ -8299,14 +8304,19 @@ fn nearest_line(geom: &[LineGeom], x: f32, y: f32) -> Option<&LineGeom> {
             }
         }
     }
-    geom.iter()
-        .filter(|l| l.path.steps.starts_with(scope))
-        .min_by(|a, b| {
-            band_y_dist(a, y)
-                .total_cmp(&band_y_dist(b, y))
-                .then_with(|| line_x_dist(a, x).total_cmp(&line_x_dist(b, x)))
-                .then_with(|| line_y_dist(a, y).total_cmp(&line_y_dist(b, y)))
-        })
+    let nearest = |cut_too: bool| {
+        geom.iter()
+            .filter(|l| l.path.steps.starts_with(scope) && (cut_too || l.cut_by.is_none()))
+            .min_by(|a, b| {
+                band_y_dist(a, y)
+                    .total_cmp(&band_y_dist(b, y))
+                    .then_with(|| line_x_dist(a, x).total_cmp(&line_x_dist(b, x)))
+                    .then_with(|| line_y_dist(a, y).total_cmp(&line_y_dist(b, y)))
+            })
+    };
+    /* Issue #255 — text that is cut away is under no pointer, but for a cell
+    in a cell that shows nothing else. */
+    nearest(false).or_else(|| nearest(true))
 }
 
 /// Where [`collect_paragraph_line_geom`] puts a paragraph box's lines and
@@ -8496,6 +8506,7 @@ fn collect_paragraph_line_geom(
             band_top,
             band_bottom,
             cells: frame.cells.to_vec(),
+            cut_by: None,
             column: line_columns::LineColumn::default(),
             baseline: line_y + line.baseline,
             start_byte,
@@ -8603,6 +8614,7 @@ fn collect_table_line_geom_at(
                 &cell.content,
                 Some((-cell.padding_top, cell.size.height - cell.padding_top)),
             );
+            let first = out.len();
             for (block_idx, content) in cell.content.iter().enumerate() {
                 let mut steps = Vec::with_capacity(table_path.len() + 2);
                 steps.extend_from_slice(table_path);
@@ -8643,6 +8655,15 @@ fn collect_table_line_geom_at(
                         out,
                     ),
                 }
+            }
+            if row.clips(cell) {
+                let limit = content_y + cell.content_limit();
+                cut_lines::cut(
+                    &mut out[first..],
+                    table_path.len() + 1,
+                    enclosing.len(),
+                    limit,
+                );
             }
         }
     }
@@ -9207,20 +9228,21 @@ fn reachable_at_x(geom: &[LineGeom], x_in: impl Fn(&LineGeom) -> f32) -> Vec<boo
     geom.iter()
         .map(|l| {
             let x = l.column.from_edge(x_in(l));
-            l.path.steps.iter().enumerate().all(|(i, step)| {
-                let BridgePathStep::Cell { row, .. } = *step else {
-                    return true;
-                };
-                let d = cells
-                    .get(&key(&l.path.steps[..=i]))
-                    .map_or(0.0, |e| dist(x, *e));
-                let near = rows
-                    .get(&(key(&l.path.steps[..i]), row))
-                    .into_iter()
-                    .flatten()
-                    .fold(d, |near, e| near.min(dist(x, *e)));
-                d <= near + 0.5
-            })
+            l.cut_by.is_none()
+                && l.path.steps.iter().enumerate().all(|(i, step)| {
+                    let BridgePathStep::Cell { row, .. } = *step else {
+                        return true;
+                    };
+                    let d = cells
+                        .get(&key(&l.path.steps[..=i]))
+                        .map_or(0.0, |e| dist(x, *e));
+                    let near = rows
+                        .get(&(key(&l.path.steps[..i]), row))
+                        .into_iter()
+                        .flatten()
+                        .fold(d, |near, e| near.min(dist(x, *e)));
+                    d <= near + 0.5
+                })
         })
         .collect()
 }
@@ -9424,13 +9446,13 @@ fn line_home(engine: &Engine, caret: &BridgeLogicalPos) -> Option<BridgeLogicalP
     let line = caret_line(&geom, caret, engine.caret_line_hint)?;
     let offset = engine.with_selection_doc(|d| {
         CaretWalk::of(d)
-            .text(&bridge_to_engine_path(caret.path.clone()))
+            .text(&bridge_to_engine_path(line.path.clone()))
             .map_or(line.start_byte, |t| {
                 t.out_of_hidden(line.start_byte, SeamSide::After)
             })
     });
     Some(BridgeLogicalPos {
-        path: caret.path.clone(),
+        path: line.path.clone(),
         offset,
     })
 }
@@ -9458,7 +9480,7 @@ fn line_end(engine: &Engine, caret: &BridgeLogicalPos, extend: bool) -> Option<B
     };
     let stops_before_separators = !extend && line.end_byte > line.start_byte && wrapped();
     let offset = engine.with_selection_doc(|d| {
-        let path = bridge_to_engine_path(caret.path.clone());
+        let path = bridge_to_engine_path(line.path.clone());
         let Some(seen) = CaretWalk::of(d).text(&path) else {
             return line.end_byte;
         };
@@ -9472,7 +9494,7 @@ fn line_end(engine: &Engine, caret: &BridgeLogicalPos, extend: bool) -> Option<B
         if at > line.start_byte { at } else { end }
     });
     Some(BridgeLogicalPos {
-        path: caret.path.clone(),
+        path: line.path.clone(),
         offset,
     })
 }
@@ -10008,8 +10030,10 @@ fn collect_paragraph_paths_vec(
 /// PageUp / PageDown, Home / End). A position strictly inside a line has
 /// one candidate; a WRAP point — the end of one line of the paragraph and
 /// the start of the next — has two, and the [`LineHint`] picks: the
-/// following line (default) or the preceding one. `None` when no laid-out
-/// line holds the position.
+/// following line (default) or the preceding one. Issue #255 — a position in
+/// text its cell has no room for is on the last line the cell shows, at the
+/// byte [`cut_lines::drawn_at`] says. `None` when no laid-out line holds the
+/// position.
 fn caret_line<'a>(
     geom: &'a [LineGeom],
     pos: &BridgeLogicalPos,
@@ -10020,13 +10044,15 @@ fn caret_line<'a>(
     };
     let mut lines = geom.iter().filter(holds);
     let first = lines.next()?;
-    if hint == LineHint::Preceding || pos.offset != first.end_byte || pos.offset == first.start_byte
-    {
-        return Some(first);
-    }
-    /* The position closes `first`: the next line of the paragraph that
-    starts there (a wrap point) carries it by default. */
-    Some(lines.find(|l| l.start_byte == pos.offset).unwrap_or(first))
+    let on = match hint {
+        LineHint::Following if pos.offset == first.end_byte && pos.offset != first.start_byte => {
+            /* The position closes `first`: the next line of the paragraph
+            that starts there (a wrap point) carries it by default. */
+            lines.find(|l| l.start_byte == pos.offset).unwrap_or(first)
+        }
+        _ => first,
+    };
+    Some(cut_lines::shown(geom, on))
 }
 
 /// Caret rectangle for `pos`, `caret_w` device px wide. Falls back to
@@ -10053,11 +10079,12 @@ fn caret_rect_geom(
     hint: LineHint,
     mark_extents: impl FnOnce(&BridgeBlockPath) -> Option<(f32, f32)>,
 ) -> BridgeRect {
-    let line = caret_line(geom, pos, hint).or_else(|| geom.first());
-    let Some(line) = line else {
+    let own = caret_line(geom, pos, hint);
+    let offset = own.map_or(pos.offset, |line| cut_lines::drawn_at(line, pos));
+    let Some(line) = own.or_else(|| geom.first()) else {
         return fallback;
     };
-    let (x, run) = caret_slot(line, pos.offset, affinity);
+    let (x, run) = caret_slot(line, offset, affinity);
     let extents = match run {
         Some(run) => run.caret,
         None if line.runs.is_empty() => mark_extents(&line.path),
@@ -10185,7 +10212,9 @@ fn selection_rects_geom(
     };
     let mut cells = CellBoxes::default();
     let mut rects: Vec<BridgeRect> = Vec::new();
-    for line in geom {
+    /* Issue #255 — text that is cut away is not marked over what stands in
+    its place. */
+    for line in geom.iter().filter(|l| l.cut_by.is_none()) {
         /* Skip lines whose paragraph sits before start or after end in
         document order; equal paths clip to the per-paragraph offsets. */
         let cmp_start = line.path.cmp_doc_order(&start.path);
@@ -18571,9 +18600,11 @@ impl Engine {
                 let cur = caret_line(&geom, &sel.caret, self.caret_line_hint);
                 /* Re-use the carried column if a vertical walk is in progress;
                 otherwise lock in the caret's current x. */
-                let ideal = sel.ideal_x.unwrap_or_else(|| {
-                    cur.or_else(|| geom.first())
-                        .map_or(0.0, |line| slot_x_for_byte(line, sel.caret.offset))
+                let ideal = sel.ideal_x.unwrap_or_else(|| match cur {
+                    Some(line) => slot_x_for_byte(line, cut_lines::drawn_at(line, &sel.caret)),
+                    None => geom
+                        .first()
+                        .map_or(0.0, |line| slot_x_for_byte(line, sel.caret.offset)),
                 });
                 let target: Option<&LineGeom> = match cur {
                     Some(cur) => line_columns::vertical_target(&geom, cur, ideal, going_up),
@@ -26351,6 +26382,7 @@ mod tests {
             band_top: 5.0,
             band_bottom: 25.0,
             cells: Vec::new(),
+            cut_by: None,
             column: Default::default(),
             baseline: 21.0,
             start_byte: 0,
@@ -26398,6 +26430,7 @@ mod tests {
             band_top: 5.0,
             band_bottom: 25.0,
             cells: Vec::new(),
+            cut_by: None,
             column: Default::default(),
             baseline: 21.0,
             start_byte: 0,
@@ -26439,6 +26472,7 @@ mod tests {
             band_top: 100.0,
             band_bottom: 124.0,
             cells: Vec::new(),
+            cut_by: None,
             column: Default::default(),
             baseline: 119.2,
             start_byte: 0,
@@ -27298,6 +27332,7 @@ mod tests {
             band_top: 0.0,
             band_bottom: 20.0,
             cells: Vec::new(),
+            cut_by: None,
             column: Default::default(),
             baseline: 16.0,
             start_byte: 0,
@@ -38905,6 +38940,10 @@ mod word_select_tests;
 /// Enter in an empty list item, the undo caret.
 #[cfg(test)]
 mod nav_cursor_tests;
+
+/* Issue #255 - text a row of an exact height has no room for. */
+#[cfg(test)]
+mod cut_lines_tests;
 
 /// Issues #857 / #855 — the Font dialog's effects through `ApplyFormatting`.
 #[cfg(test)]

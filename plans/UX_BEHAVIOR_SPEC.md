@@ -53,6 +53,8 @@ Walks the **line geometry** (`document_geometry()`'s flat `Vec<LineGeom>`), not 
 
 **Text columns** `[DONE]` (epic #555 row 40; not measured in Word for the web) — Up / Down follow the text: the lines of the caret's own column first, at its end the first line of the next column in reading order (page, section on the page, column; a right-to-left section begins at the right), then the next page. `ideal_x` keeps its distance from the column's leading edge. PageUp / PageDown stay in their column and go to the text's end where the column has no line left.
 
+**Text a row of an exact height has no room for** `[DONE]` (issue #255; not measured in Word for the web) — The row does not grow, its text is cut at the cell. Up / Down, the page steps, clicks and the marks of a selection pass the hidden lines by. Left / Right and typing go through them, so the text can be reached; the caret stands at the end of the last line that shows until it comes out again.
+
 **Boundary escape (table trap)** `[DONE]` — When the spatial scan finds no candidate AND the caret is inside a cell, fall back to the closest body line outside the containing table. `insert_table` auto-appends a trailing paragraph so the boundary always exists.
 
 **Slotless target lines** `[DONE]` — An empty paragraph's placeholder line has zero caret slots. When the target line is slotless, land on `line.start_byte` rather than bouncing back to the previous caret position.

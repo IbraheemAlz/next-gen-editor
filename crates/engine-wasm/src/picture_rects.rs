@@ -53,6 +53,7 @@ pub(crate) fn collect_table(
             /* Issue #91 - a fragment of a split table re-bases its rows and a
             cut cell its content: the model's own numbers. */
             let (source_row, col) = row.source_cell(c);
+            let first = out.len();
             for (i, content) in cell.content.iter().enumerate() {
                 let mut steps = Vec::with_capacity(path.len() + 2);
                 steps.extend_from_slice(path);
@@ -83,6 +84,13 @@ pub(crate) fn collect_table(
                         out,
                     ),
                 }
+            }
+            /* Issue #255 — a picture the cell has no room for is not there to
+            be clicked. */
+            if row.clips(cell) {
+                let limit = content_y + cell.content_limit();
+                let here = out.split_off(first);
+                out.extend(here.into_iter().filter(|im| im.rect.y < limit));
             }
         }
     }

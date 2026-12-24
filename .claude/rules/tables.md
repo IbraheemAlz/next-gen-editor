@@ -94,6 +94,11 @@ paths:
   too) runs through `Engine::delete_table_lines`; a section that held only the
   table keeps an empty paragraph. Deleted columns send the caret to the first
   row and leave the view alone (`deletes_columns`). e2e: `table-caret-place.spec.ts`.
+- **Text a row of an exact height has no room for (#255)** is laid out below the
+  cell and not painted. `cut_lines` marks its lines (`LineGeom::cut_by`): no
+  click, vertical key or selection rectangle meets them, and a caret on one is
+  drawn at the end of the last line that shows (`caret_line`). Left, Right and
+  typing still walk that text. e2e: `exact-row-caret.spec.ts`.
 - **Sort of paragraphs and of rows share `table_sort.rs` (#921);**
   `paragraph_run.rs` says which paragraphs a selection reaches and what their
   fields are. Whether a table has a heading row is asked of what its style draws

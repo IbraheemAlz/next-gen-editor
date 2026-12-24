@@ -224,11 +224,13 @@ fn nearest_at_depth<'a>(
     down: bool,
 ) -> Option<&'a LineGeom> {
     let beyond = |l: &LineGeom| {
-        if down {
+        let ahead = if down {
             l.y_top > from + 0.5
         } else {
             l.y_top + 0.5 < from
-        }
+        };
+        /* Issue #255 — not into text nobody sees. */
+        ahead && l.cut_by.is_none()
     };
     let by = |a: f32, b: f32| a.partial_cmp(&b).unwrap_or(core::cmp::Ordering::Equal);
     geom.iter()
@@ -590,7 +592,7 @@ impl Engine {
             };
             let ideal = sel
                 .ideal_x
-                .unwrap_or_else(|| slot_x_for_byte(cur, caret.offset));
+                .unwrap_or_else(|| slot_x_for_byte(cur, cut_lines::drawn_at(cur, caret)));
             (cur.y_top, cur.height, ideal, cur.column)
         };
         let step = (self.lazy_layout.viewport_h * scale).max(cur_h);
@@ -670,7 +672,7 @@ impl Engine {
                 Some(cur) => (
                     geom.iter().position(|l| core::ptr::eq(l, cur)),
                     sel.ideal_x
-                        .unwrap_or_else(|| slot_x_for_byte(cur, caret.offset)),
+                        .unwrap_or_else(|| slot_x_for_byte(cur, cut_lines::drawn_at(cur, caret))),
                 ),
                 None => (None, sel.ideal_x.unwrap_or(0.0)),
             }
