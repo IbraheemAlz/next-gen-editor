@@ -616,6 +616,12 @@ pub fn run_rpc_command(data: &[u8]) {
             );
         }
     }
+    /* Issue #445 — the sequence may have given the document a password: what
+    is looked at below is the package, not the encrypted file around it. */
+    engine.apply_sync(bridge::Command::SetDocumentPassword {
+        password: None,
+        withheld: false,
+    });
     /* Issue #467 — and whatever the sequence left, saving it yields no
     forbidden character (a typed refusal is a different invariant's). */
     if let bridge::Event::DocumentSaved { bytes, .. } = engine.apply_sync(bridge::Command::SaveDocx)
