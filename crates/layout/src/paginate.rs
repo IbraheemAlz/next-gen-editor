@@ -41,7 +41,9 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 mod flow_point;
+mod note_columns;
 pub use flow_point::{FlowPoint, renumber_paragraphs};
+use note_columns::NoRoom;
 
 #[path = "column_balance.rs"]
 mod column_balance;
@@ -159,12 +161,16 @@ struct PendingNote {
     first_block_index: u32,
     continued_from_previous: bool,
     continues_on_next: bool,
+    /// The columns of its section on this page (issue #722): notes that
+    /// follow one another in the same ones are one text.
+    columns: ColumnLayout,
 }
 
 impl PendingNote {
-    /// The space the note leaves above the next one of its band.
+    /// The space the note leaves above the next one of its band. Behind notes
+    /// in columns there is none: their deepest line decides.
     fn space_below(&self) -> f32 {
-        if self.continues_on_next {
+        if self.continues_on_next || self.columns.is_multi() {
             0.0
         } else {
             space_below(&self.blocks)
@@ -230,6 +236,8 @@ struct NoteCarry {
     first_block_index: u32,
     /// The blocks continue a note whose head sat on an earlier page.
     continued: bool,
+    /// The columns they are laid out for, on a page of their section's own.
+    columns: ColumnLayout,
 }
 
 /// Issue #80 — one flow item the fitter walks (a body line or a table
@@ -869,16 +877,20 @@ impl<'r> Paginator<'r> {
     /// the active section ([`ColumnLayout::resolve`]), where that stands on
     /// the page being filled.
     fn resolve_columns(&self) -> ColumnLayout {
-        let columns = ColumnLayout::resolve(
+        match self.section_shift() {
+            0.0 => self.own_columns(),
+            dx => self.own_columns().shifted(dx),
+        }
+    }
+
+    /// The same on a page of the section's own.
+    fn own_columns(&self) -> ColumnLayout {
+        ColumnLayout::resolve(
             &self.column_spec,
             self.content_width(),
             self.column_scale,
             self.column_rtl,
-        );
-        match self.section_shift() {
-            0.0 => columns,
-            dx => columns.shifted(dx),
-        }
+        )
     }
 
     /// Issue #460 — the active column layout starts at the next block of
@@ -1656,8 +1668,10 @@ impl<'r> Paginator<'r> {
                 if !is_page_band_note(*anchor) {
                     continue;
                 }
-                let seen = self.cur_notes.iter().any(|n| n.anchor == *anchor)
-                    || plan.notes.iter().any(|n| n.anchor == *anchor)
+                let notes = self.cur_notes.iter().chain(&plan.notes);
+                let waiting = self.footnote_carry.iter().chain(&plan.carry);
+                let seen = notes.map(|n| n.anchor).any(|a| a == *anchor)
+                    || waiting.map(|c| c.anchor).any(|a| a == *anchor)
                     || bodies.iter().any(|(a, _, _)| a == anchor);
                 if seen {
                     continue;
@@ -1677,6 +1691,27 @@ impl<'r> Paginator<'r> {
             } else {
                 0.0
             };
+            if self.columns.is_multi() && !bodies.is_empty() {
+                let waiver = fresh && i == 0 && plan.notes.is_empty();
+                let left = remaining - reserve - item.bottom;
+                if !(left >= 0.0 || waiver) {
+                    break;
+                }
+                let mut text = self.column_notes(&plan.notes);
+                text.room += (left - sep).max(0.0);
+                let bodies = self.uncut_notes(bodies);
+                let notes = self.notes_in_columns(&text, bodies, waiver, NoRoom::Refuse);
+                let Some(notes) = notes else { break };
+                if !notes.notes.is_empty() {
+                    band_open = true;
+                    reserve += sep + notes.height();
+                }
+                plan.notes.extend(notes.notes);
+                plan.carry.extend(notes.carry);
+                plan.clipped |= notes.clipped;
+                plan.count = i + 1;
+                continue;
+            }
             let mut above = band_space_below(if plan.notes.is_empty() {
                 &self.cur_notes
             } else {
@@ -1705,6 +1740,7 @@ impl<'r> Paginator<'r> {
                         first_block_index: 0,
                         continued_from_previous: false,
                         continues_on_next: false,
+                        columns: self.columns.clone(),
                     });
                 }
                 plan.count = i + 1;
@@ -1737,6 +1773,7 @@ impl<'r> Paginator<'r> {
                         blocks,
                         first_block_index: 0,
                         continued: false,
+                        columns: self.own_columns(),
                     });
                     continue;
                 }
@@ -1749,6 +1786,7 @@ impl<'r> Paginator<'r> {
                         first_block_index: 0,
                         continued_from_previous: false,
                         continues_on_next: false,
+                        columns: self.columns.clone(),
                     });
                     used += height;
                     continue;
@@ -1785,6 +1823,7 @@ impl<'r> Paginator<'r> {
                         blocks: tail,
                         first_block_index: tail_first,
                         continued: true,
+                        columns: self.own_columns(),
                     });
                 }
                 let hh = room.slice(&head, self.gap_rule);
@@ -1796,6 +1835,7 @@ impl<'r> Paginator<'r> {
                     first_block_index: 0,
                     continued_from_previous: false,
                     continues_on_next: continues,
+                    columns: self.columns.clone(),
                 });
                 used += hh;
                 split_done = true;
@@ -1845,6 +1885,7 @@ impl<'r> Paginator<'r> {
         }
         self.cur_notes.retain(|n| !anchors.contains(&n.anchor));
         self.footnote_carry.retain(|c| !anchors.contains(&c.anchor));
+        self.measure_column_notes();
         self.recompute_footnote_height();
     }
 
@@ -1922,6 +1963,17 @@ impl<'r> Paginator<'r> {
         } else {
             (budget * (1.0 - NOTE_BODY_RESERVE_FRACTION) - sep).max(0.0)
         };
+        if self.columns.is_multi() {
+            self.band_notes_placed.extend(fresh.iter().map(|n| n.0));
+            let mut text = self.column_notes(&[]);
+            text.room += allowance;
+            let (fresh, opens) = (self.uncut_notes(fresh), self.cur_notes.is_empty());
+            let notes = self.notes_in_columns(&text, fresh, opens, NoRoom::Wait);
+            let carry = self.commit_column_notes(notes.unwrap_or_default());
+            self.footnote_carry.extend(carry);
+            self.recompute_footnote_height();
+            return;
+        }
         let notice_h = self.notice().map_or(0.0, blocks_height);
         let mut used = 0.0_f32;
         let mut split_done = false;
@@ -1934,6 +1986,7 @@ impl<'r> Paginator<'r> {
                     blocks,
                     first_block_index: 0,
                     continued: false,
+                    columns: self.own_columns(),
                 });
                 continue;
             }
@@ -1947,6 +2000,7 @@ impl<'r> Paginator<'r> {
                     first_block_index: 0,
                     continued_from_previous: false,
                     continues_on_next: false,
+                    columns: self.columns.clone(),
                 });
                 used += height;
                 continue;
@@ -1976,6 +2030,7 @@ impl<'r> Paginator<'r> {
                     blocks: tail,
                     first_block_index: tail_first,
                     continued: true,
+                    columns: self.own_columns(),
                 });
             }
             let hh = room.slice(&head, self.gap_rule);
@@ -1987,6 +2042,7 @@ impl<'r> Paginator<'r> {
                 first_block_index: 0,
                 continued_from_previous: false,
                 continues_on_next: continues,
+                columns: self.columns.clone(),
             });
             used += hh;
             split_done = true;
@@ -2018,9 +2074,25 @@ impl<'r> Paginator<'r> {
         let mut used = 0.0_f32;
         let mut rest: Vec<NoteCarry> = Vec::new();
         let mut split_done = false;
-        for c in carry {
+        let mut carry = carry.into_iter().peekable();
+        while let Some(c) = carry.next() {
             if split_done {
                 rest.push(c);
+                continue;
+            }
+            let columns = self.placed_columns(&c.columns);
+            if columns.is_multi() {
+                let mut run = vec![c];
+                while let Some(c) = carry.next_if(|c| c.columns == run[0].columns) {
+                    run.push(c);
+                }
+                let text = self.carried_notes(&columns, allowance - used);
+                let opens = self.cur_notes.is_empty();
+                let notes = self.notes_in_columns(&text, run, opens, NoRoom::Wait);
+                let notes = notes.unwrap_or_default();
+                used += notes.height();
+                rest = self.commit_column_notes(notes);
+                split_done = !rest.is_empty();
                 continue;
             }
             let room = NoteRoom::new(band_space_below(&self.cur_notes), &c.blocks, self.gap_rule);
@@ -2033,6 +2105,7 @@ impl<'r> Paginator<'r> {
                     first_block_index: c.first_block_index,
                     continued_from_previous: c.continued,
                     continues_on_next: false,
+                    columns: columns.clone(),
                 });
                 used += height;
                 continue;
@@ -2062,6 +2135,7 @@ impl<'r> Paginator<'r> {
                     blocks: tail,
                     first_block_index: c.first_block_index + tail_first,
                     continued: true,
+                    columns: c.columns,
                 });
             }
             let hh = room.slice(&head, self.gap_rule);
@@ -2073,6 +2147,7 @@ impl<'r> Paginator<'r> {
                 first_block_index: c.first_block_index,
                 continued_from_previous: c.continued,
                 continues_on_next: continues,
+                columns: columns.clone(),
             });
             used += hh;
             split_done = true;
@@ -2111,6 +2186,7 @@ impl<'r> Paginator<'r> {
                 blocks,
                 first_block_index: 0,
                 continued: false,
+                columns: ColumnLayout::default(),
             })
             .collect();
         while let Some(c) = queue.pop_front() {
@@ -2169,6 +2245,7 @@ impl<'r> Paginator<'r> {
                     blocks: tail,
                     first_block_index: c.first_block_index + tail_first,
                     continued: true,
+                    columns: ColumnLayout::default(),
                 });
             }
             let hh = room.slice(&head, self.gap_rule);
@@ -2178,6 +2255,7 @@ impl<'r> Paginator<'r> {
                 blocks: head,
                 first_block_index: c.first_block_index,
                 continued: c.continued,
+                columns: c.columns,
             };
             self.place_endnote(cut, hh, sep, continues);
             if continues {
@@ -2202,6 +2280,7 @@ impl<'r> Paginator<'r> {
             first_block_index: c.first_block_index,
             continued_from_previous: c.continued,
             continues_on_next: continues,
+            columns: self.text_column(),
         });
         self.advance_past(height, 0.0);
     }
@@ -3306,15 +3385,20 @@ impl<'r> Paginator<'r> {
                 _ => self.geometry.margins.top + body_bottom + separator.height,
             }
         };
+        let notes = std::mem::take(&mut self.cur_notes);
+        let (entries, columns) = self.set_band(notes);
         let mut footnotes = NoteBand {
-            entries: materialize_band(std::mem::take(&mut self.cur_notes), self.gap_rule),
+            entries,
             y: footnote_band_y,
             continuation: footnote_band_continuation,
             separator,
+            columns,
         };
         self.cur_footnote_height = 0.0;
+        let notes = std::mem::take(&mut self.cur_endnotes);
+        let (entries, columns) = self.set_band(notes);
         let mut endnotes = NoteBand {
-            y: if self.cur_endnotes.is_empty() {
+            y: if entries.is_empty() {
                 0.0
             } else {
                 self.geometry.margins.top + self.cur_endnote_band_y
@@ -3324,7 +3408,8 @@ impl<'r> Paginator<'r> {
                 engine::NoteKind::Endnote,
                 self.cur_endnote_band_continuation,
             ),
-            entries: materialize_band(std::mem::take(&mut self.cur_endnotes), self.gap_rule),
+            entries,
+            columns,
         };
         self.cur_endnote_band_y = 0.0;
         self.cur_endnote_band_continuation = false;
@@ -3546,31 +3631,6 @@ pub fn stamp_page_count(pages: &mut [PageBox], total: u32) {
         page.footnotes.for_each_paragraph_mut(&mut stamp);
         page.endnotes.for_each_paragraph_mut(&mut stamp);
     }
-}
-
-/// Issue #80 — turn the page's committed notes into band entries stacked
-/// from the band's top, each moved up into the space below the note above by
-/// what the two share ([`NoteRoom::lift`]).
-fn materialize_band(notes: Vec<PendingNote>, rule: GapRule) -> Vec<FootnoteEntry> {
-    let mut out = Vec::with_capacity(notes.len());
-    let mut bottom = 0.0_f32;
-    let mut above = 0.0_f32;
-    for n in notes {
-        let y = bottom - NoteRoom::new(above, &n.blocks, rule).lift;
-        above = n.space_below();
-        bottom += n.height;
-        out.push(FootnoteEntry {
-            id: n.anchor.id,
-            kind: n.anchor.kind,
-            marker: n.marker,
-            origin: Point { x: 0.0, y },
-            blocks: n.blocks,
-            first_block_index: n.first_block_index,
-            continued_from_previous: n.continued_from_previous,
-            continues_on_next: n.continues_on_next,
-        });
-    }
-    out
 }
 
 /// Deepest bottom edge of a stacked block list. A hidden paragraph (issue
@@ -4236,6 +4296,10 @@ mod gap_rule_tests;
 #[cfg(test)]
 #[path = "note_room_tests.rs"]
 mod note_room_tests;
+
+#[cfg(test)]
+#[path = "note_columns_tests.rs"]
+mod note_columns_tests;
 
 #[cfg(test)]
 #[path = "shared_page_tests.rs"]
@@ -5889,7 +5953,7 @@ mod tests {
 
     /// Issue #80 — note bodies keyed by footnote id: each a single
     /// `n_lines × line_height` paragraph.
-    fn fake_note_bodies(specs: &[(u32, usize, f32)]) -> HashMap<NoteAnchor, NoteBody> {
+    pub(super) fn fake_note_bodies(specs: &[(u32, usize, f32)]) -> HashMap<NoteAnchor, NoteBody> {
         let mut out = HashMap::new();
         for (id, n, h) in specs {
             out.insert(
@@ -8123,6 +8187,7 @@ mod tests {
                         kind: engine::NoteKind::Footnote,
                         marker: String::new(),
                         origin: Point { x: 0.0, y: 0.0 },
+                        width: 0.0,
                         blocks: Vec::new(),
                         first_block_index: 0,
                         continued_from_previous: continued,

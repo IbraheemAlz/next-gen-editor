@@ -5050,6 +5050,8 @@ fn layout_story_blocks_cut(
                     field_layout::layout_fields(para, sctx)
                 };
                 paragraph_decor::stamp_paragraph_decor(&mut p, para, scale);
+                /* Issue #722 — asked where a note is cut between columns. */
+                p.flow.widow_control = sctx.widow_control(para);
                 LayoutBlock::Paragraph(p)
             }
             engine::Block::Table(t) => LayoutBlock::Table(layout_table_box(
@@ -5233,6 +5235,15 @@ type NoteTable = (
     Arc<HashMap<engine::NoteAnchor, layout::NoteBody>>,
     Option<layout::NoteBody>,
 );
+
+/// Issue #722 — how wide the footnotes of `section` are laid out: as its
+/// columns. Columns of different widths hold notes of the narrowest one.
+fn footnote_width(section: &engine::Section, scale: f32) -> f32 {
+    let text = section.page_geometry().content_width() * scale;
+    let columns = engine::ColumnLayout::resolve(&section.columns, text, scale, section.bidi);
+    let widths = columns.bands().iter().map(|b| b.width);
+    widths.fold(text, f32::min)
+}
 
 /// Issue #130 — the note table for `width` (layout px), laid out on
 /// first use and memoised in `tables` by the width's bits for the rest
@@ -14659,12 +14670,10 @@ impl Engine {
         let separators =
             note_separators::of_document(&doc, &font_stack, &cfg, scale, sctx, &mut cache);
         /* The width of the table the live paginator draws from. */
-        let mut note_width = sections
-            .first()
-            .map_or(engine::PageGeometry::a4().content_width(), |s| {
-                s.page_geometry().content_width()
-            })
-            * scale;
+        let mut note_width = sections.first().map_or_else(
+            || engine::PageGeometry::a4().content_width() * scale,
+            |s| footnote_width(s, scale),
+        );
         let mut endnotes_placed: std::collections::HashSet<engine::NoteAnchor> =
             std::collections::HashSet::new();
         /* Each top-level block is covered by at most one effective section. The
@@ -14951,7 +14960,7 @@ impl Engine {
                 /* Issue #130 — the page now flushes with this section's
                 geometry: notes committed from here on lay out at its
                 width (a same-width swap keeps the installed table). */
-                let w = section.page_geometry().content_width() * scale;
+                let w = footnote_width(section, scale);
                 if w.to_bits() != note_width.to_bits() {
                     note_width = w;
                     let (bodies, notice) = note_table_at(
@@ -14970,7 +14979,7 @@ impl Engine {
                 }
             } else {
                 /* Issue #130 — this section's note table. */
-                note_width = section.page_geometry().content_width() * scale;
+                note_width = footnote_width(section, scale);
                 let (note_bodies, continuation_notice) = note_table_at(
                     &mut note_tables,
                     note_width,
@@ -15419,7 +15428,7 @@ impl Engine {
                     section.end_block,
                     &note_table_at(
                         &mut note_tables,
-                        note_width,
+                        section.page_geometry().content_width() * scale,
                         &doc,
                         &font_stack,
                         &cfg,
@@ -15446,6 +15455,11 @@ impl Engine {
         A culled (viewport) build never reaches the document end, so
         it never places them — the full layout does. */
         if !culled && let Some(pag) = paginator.as_mut() {
+            let text_width = sections
+                .last()
+                .map_or(engine::PageGeometry::a4().content_width(), |s| {
+                    s.page_geometry().content_width()
+                });
             let entries = endnote_entries_for(
                 &doc,
                 sctx.hidden,
@@ -15453,7 +15467,7 @@ impl Engine {
                 u32::MAX,
                 &note_table_at(
                     &mut note_tables,
-                    note_width,
+                    text_width * scale,
                     &doc,
                     &font_stack,
                     &cfg,
@@ -20020,7 +20034,6 @@ impl Engine {
         let mut page_top = 0.0_f32;
         for page in &snap.pages {
             let content_x = page.margins.left;
-            let content_w = page.size.width - page.margins.left - page.margins.right;
             for band in [&page.footnotes, &page.endnotes] {
                 for entry in &band.entries {
                     if entry.kind != kind || i32::try_from(entry.id) != Ok(id) {
@@ -20041,7 +20054,7 @@ impl Engine {
                                     x: entry_x,
                                     y: entry_top,
                                     left: entry_x,
-                                    width: content_w,
+                                    width: entry.width,
                                     claim: claims.get(j).copied().unwrap_or(NO_CLAIM),
                                     cells: &[],
                                 },
@@ -20074,19 +20087,33 @@ impl Engine {
         let snap_cell = self.layout_snapshot.borrow();
         let snap = snap_cell.as_ref()?;
         let page = snap.pages.get(page_idx as usize)?;
-        let content_x = page.margins.left;
-        let content_w = page.size.width - page.margins.left - page.margins.right;
+        let x = at.x - page.margins.left;
+        let off = |from: f32, size: f32, v: f32| (from - v).max(v - from - size).max(0.0);
         for band in [&page.footnotes, &page.endnotes] {
-            for entry in &band.entries {
-                let x0 = content_x + entry.origin.x;
-                let y0 = band.y + entry.origin.y;
-                let y1 = y0 + entry.content_height();
-                if at.x >= x0 && at.x <= x0 + content_w && at.y >= y0 && at.y <= y1 {
-                    return Some(engine::NoteAnchor {
-                        kind: entry.kind,
-                        id: entry.id,
-                    });
-                }
+            let y = at.y - band.y;
+            /* Beside and below the point, how far away the note is. */
+            let distance = |e: &layout::FootnoteEntry| {
+                let across = off(e.origin.x, e.width, x);
+                (across, off(e.origin.y, e.content_height(), y))
+            };
+            let near = band.entries.iter().min_by(|a, b| {
+                let (a, b) = (distance(a), distance(b));
+                a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
+            });
+            let Some(near) = near else { continue };
+            /* Issue #722 — between two columns of notes, or below the shorter
+            one, a press is still among the notes. */
+            let among = |r: &layout::ColumnRegion| {
+                let bands = r.layout.bands();
+                let left = bands.iter().map(|b| b.x).fold(f32::MAX, f32::min);
+                let right = bands.iter().map(|b| b.right()).fold(0.0, f32::max);
+                (left..=right).contains(&x) && (r.top..=r.bottom).contains(&y)
+            };
+            if distance(near) == (0.0, 0.0) || band.columns.iter().any(among) {
+                return Some(engine::NoteAnchor {
+                    kind: near.kind,
+                    id: near.id,
+                });
             }
         }
         None
@@ -37419,6 +37446,10 @@ mod shared_page_tests;
 /// Issue #1056 — the columns of a section that ends on its page.
 #[cfg(test)]
 mod balanced_columns_tests;
+
+/// Issue #722 — the footnotes of a section in columns.
+#[cfg(test)]
+mod note_columns_tests;
 
 /// Issue #928 — the separator over a page's notes.
 #[cfg(test)]

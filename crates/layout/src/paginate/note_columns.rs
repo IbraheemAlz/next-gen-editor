@@ -1,0 +1,497 @@
+//! Issue #722 — the footnotes of a section in columns stand in columns.
+//!
+//! Word sets them one after the other into the columns of their section,
+//! filled evenly, whatever column their references are in: four notes of two
+//! lines under two columns are two and two (measured; before Word 2013 a note
+//! stayed under the column of its reference, which is not built). So the notes
+//! of one page with the same columns are ONE text, set by the flow that sets a
+//! balanced section ([`Paginator::least_columns`]), and all of them count when
+//! one more is asked for. What comes out depends on the notes alone: the
+//! fitter that reserves the room and the finished page agree.
+
+use super::column_balance::ColumnText;
+use super::*;
+
+/// The notes of one text, set.
+struct SetNotes {
+    /// In the order of the text, hidden paragraphs included.
+    pieces: Vec<Piece>,
+    /// Down to the deepest line, and to the end of the space under it.
+    text: f32,
+    whole: f32,
+}
+
+/// A block of a note, or the part of it in one column.
+struct Piece {
+    note: usize,
+    block: usize,
+    column: usize,
+    laid: LayoutBlock,
+}
+
+/// The notes at the end of the band being filled that are one text.
+pub(super) struct ColumnNotes<'a> {
+    columns: &'a ColumnLayout,
+    /// The ones that stand there, and what the note in front of them leaves
+    /// below itself.
+    placed: Vec<&'a PendingNote>,
+    above: f32,
+    /// How high the text may be, with all that comes behind them.
+    pub room: f32,
+}
+
+/// What became of notes that were to stand behind others.
+#[derive(Default)]
+pub(super) struct PlacedNotes {
+    pub notes: Vec<PendingNote>,
+    pub carry: Vec<NoteCarry>,
+    /// The first one began although it had no room.
+    pub clipped: bool,
+}
+
+/// What happens to a note that has no room for its first line.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum NoRoom {
+    /// The line with its reference goes on to the next page, and with it all
+    /// the notes of that line.
+    Refuse,
+    /// The note alone does, and every one behind it.
+    Wait,
+}
+
+impl PlacedNotes {
+    pub(super) fn height(&self) -> f32 {
+        self.notes.iter().map(|n| n.height).sum()
+    }
+}
+
+impl<'r> Paginator<'r> {
+    /// Whole notes of the active section.
+    pub(super) fn uncut_notes(&self, notes: Vec<(NoteAnchor, String, NoteBody)>) -> Vec<NoteCarry> {
+        let columns = self.own_columns();
+        let uncut = |(anchor, marker, blocks)| NoteCarry {
+            anchor,
+            marker,
+            blocks,
+            first_block_index: 0,
+            continued: false,
+            columns: columns.clone(),
+        };
+        notes.into_iter().map(uncut).collect()
+    }
+
+    /// The notes at the end of the band, `more` behind them, that are one text
+    /// with a note of the active section, in the room they take.
+    pub(super) fn column_notes<'a>(&'a self, more: &'a [PendingNote]) -> ColumnNotes<'a> {
+        let other = |n: &PendingNote| n.columns != self.columns;
+        let others = self.cur_notes.iter().rposition(other);
+        let (front, run) = self.cur_notes.split_at(others.map_or(0, |i| i + 1));
+        let placed: Vec<&PendingNote> = run.iter().chain(more).collect();
+        ColumnNotes {
+            columns: &self.columns,
+            room: placed.iter().map(|n| n.height).sum(),
+            above: band_space_below(front),
+            placed,
+        }
+    }
+
+    /// Carried notes in `columns` at the end of the band, with `room` for them.
+    pub(super) fn carried_notes<'a>(
+        &self,
+        columns: &'a ColumnLayout,
+        room: f32,
+    ) -> ColumnNotes<'a> {
+        ColumnNotes {
+            columns,
+            placed: Vec::new(),
+            above: band_space_below(&self.cur_notes),
+            room,
+        }
+    }
+
+    /// Put `notes` into the band. The ones that wait for the next page are handed
+    /// back.
+    pub(super) fn commit_column_notes(&mut self, notes: PlacedNotes) -> Vec<NoteCarry> {
+        if notes.clipped {
+            let page = self.cur_page_index();
+            self.watchdog.note(DegradeReason::FootnoteOverflow, page);
+        }
+        self.cur_notes.extend(notes.notes);
+        notes.carry
+    }
+
+    /// The text area of the active section as one column.
+    pub(super) fn text_column(&self) -> ColumnLayout {
+        ColumnLayout::single(self.content_width()).shifted(self.section_shift())
+    }
+
+    /// Where notes laid out for `columns` stand on the page being filled: with
+    /// the active section when they are its own (issue #1003).
+    pub(super) fn placed_columns(&self, columns: &ColumnLayout) -> ColumnLayout {
+        if *columns == self.own_columns() {
+            self.columns.clone()
+        } else {
+            columns.clone()
+        }
+    }
+
+    /// `notes` in `columns`, under a note that leaves `above` below itself.
+    fn set_notes(&self, columns: &ColumnLayout, notes: &[&[LayoutBlock]], above: f32) -> SetNotes {
+        let shown = |blocks: &&[LayoutBlock]| blocks.iter().any(|b| !b.is_collapsed());
+        let first = notes.iter().find(|n| shown(n)).copied().unwrap_or_default();
+        let before = space_above(first);
+        let lead = before - self.gap_rule.shared(above, before);
+        /* A paragraph's id tells the flow, and here, whose parts are whose.
+        Issue #857 — hidden paragraphs take no part in it. */
+        let mut blocks = Vec::new();
+        let mut owners: Vec<(u32, usize, usize)> = Vec::new();
+        let mut next_id = 0_u32;
+        let mut room = lead + 1.0;
+        for (note, body) in notes.iter().enumerate() {
+            for (block, laid) in body.iter().enumerate().filter(|(_, b)| !b.is_collapsed()) {
+                let mut laid = laid.clone();
+                owners.push((next_id, note, block));
+                Self::for_each_paragraph_in_block(&mut laid, &mut |p| {
+                    p.source_paragraph_id = next_id;
+                    next_id += 1;
+                });
+                let (before, after) = stored_gaps(&laid);
+                room += before + laid.size().height + after;
+                blocks.push(laid);
+            }
+        }
+        let text = ColumnText {
+            columns: columns.clone(),
+            blocks,
+            lead,
+            front: None,
+            refit: false,
+        };
+        /* One under the other they have room for sure. */
+        let mut set = self
+            .least_columns(&text, room)
+            .unwrap_or_else(|| self.fill_columns(&text, room));
+        let below = set.bottom;
+        for mut block in set.rest {
+            let Point { x, y } = block.origin();
+            block.set_origin(Point { x, y: y + below });
+            set.blocks.push(block);
+        }
+        let mut owner = (0, 0);
+        let mut placed = set
+            .blocks
+            .into_iter()
+            .map(|mut laid| {
+                let mut id = None;
+                Self::for_each_paragraph_in_block(&mut laid, &mut |p| {
+                    id = id.or(Some(p.source_paragraph_id));
+                    p.source_paragraph_id = ParagraphBox::NO_SOURCE_ID;
+                });
+                if let Some(id) = id {
+                    let after = owners.partition_point(|&(first, ..)| first <= id);
+                    let (_, note, block) = owners[after - 1];
+                    owner = (note, block);
+                }
+                Piece {
+                    note: owner.0,
+                    block: owner.1,
+                    column: laid.column_in(columns),
+                    laid,
+                }
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .peekable();
+        let bottom = |b: &LayoutBlock| b.origin().y + b.size().height;
+        let mut pieces = Vec::new();
+        for (note, body) in notes.iter().enumerate() {
+            let mut at = None;
+            for (block, hidden) in body.iter().enumerate() {
+                while let Some(p) = placed.next_if(|p| (p.note, p.block) == (note, block)) {
+                    at = Some((p.column, bottom(&p.laid)));
+                    pieces.push(p);
+                }
+                if hidden.is_collapsed() {
+                    let next = placed.peek().map(|p| (p.column, p.laid.origin().y));
+                    let (column, y) = at.or(next).unwrap_or_default();
+                    let x = columns.column(column).x;
+                    let mut laid = hidden.clone();
+                    laid.set_origin(Point { x, y });
+                    pieces.push(Piece {
+                        note,
+                        block,
+                        column,
+                        laid,
+                    });
+                }
+            }
+        }
+        let shown = pieces.iter().map(|p| &p.laid).filter(|b| !b.is_collapsed());
+        let (text, whole) = shown.fold((0.0_f32, 0.0_f32), |(text, whole), b| {
+            (text.max(bottom(b)), whole.max(bottom(b) + stored_gaps(b).1))
+        });
+        SetNotes {
+            pieces,
+            text,
+            whole,
+        }
+    }
+
+    /// `fresh` notes behind those of `text`. The one that does not fit is cut
+    /// where the columns are full and goes on on the next page, with every note
+    /// behind it: nothing stands below a note that goes on. The first note of a
+    /// page (`opens`) begins in any case.
+    ///
+    /// `None` when `no_room` refuses.
+    pub(super) fn notes_in_columns(
+        &self,
+        text: &ColumnNotes,
+        fresh: Vec<NoteCarry>,
+        opens: bool,
+        no_room: NoRoom,
+    ) -> Option<PlacedNotes> {
+        let ColumnNotes {
+            columns,
+            placed,
+            above,
+            room,
+        } = text;
+        let mut out = PlacedNotes::default();
+        if placed.last().is_some_and(|n| n.continues_on_next) {
+            out.carry = fresh;
+            return Some(out);
+        }
+        let mut height: f32 = placed.iter().map(|n| n.height).sum();
+        /* The room all of them take with `more` behind the others. */
+        let with = |notes: &[PendingNote], more: &[LayoutBlock]| {
+            let others = placed.iter().copied().chain(notes);
+            let mut all: Vec<&[LayoutBlock]> = others.map(|n| &n.blocks[..]).collect();
+            all.push(more);
+            let set = self.set_notes(columns, &all, *above);
+            let fits = set.text <= *room;
+            (fits, set.whole.min(*room).max(set.text))
+        };
+        let mut fresh = fresh.into_iter();
+        while let Some(c) = fresh.next() {
+            /* Far too long to try. */
+            let long = blocks_height(&c.blocks) > 2.0 * room * columns.count() as f32;
+            let whole = (!long).then(|| with(&out.notes, &c.blocks));
+            if let Some((true, h)) = whole {
+                out.notes.push(self.pending(c, h - height, false));
+                height = height.max(h);
+                continue;
+            }
+            let (head, tail, first, h) = match self.cut_note(&c.blocks, |b| with(&out.notes, b)) {
+                Some(cut) => cut,
+                None if opens && out.notes.is_empty() => {
+                    let (head, tail, first) = first_note_slice(&c.blocks, self.gap_rule);
+                    out.clipped = true;
+                    let (_, h) = with(&out.notes, &head);
+                    (head, tail, first, h)
+                }
+                None if no_room == NoRoom::Wait => {
+                    out.carry.push(c);
+                    break;
+                }
+                None => return None,
+            };
+            let goes_on = !tail.is_empty();
+            if goes_on {
+                out.carry.push(NoteCarry {
+                    anchor: c.anchor,
+                    marker: c.marker.clone(),
+                    blocks: tail,
+                    first_block_index: c.first_block_index + first,
+                    continued: true,
+                    columns: c.columns.clone(),
+                });
+            }
+            let head = NoteCarry { blocks: head, ..c };
+            out.notes.push(self.pending(head, h - height, goes_on));
+            break;
+        }
+        out.carry.extend(fresh);
+        Some(out)
+    }
+
+    /// The note `c` on the page being filled.
+    fn pending(&self, c: NoteCarry, height: f32, goes_on: bool) -> PendingNote {
+        PendingNote {
+            anchor: c.anchor,
+            marker: c.marker,
+            blocks: c.blocks,
+            height: height.max(0.0),
+            first_block_index: c.first_block_index,
+            continued_from_previous: c.continued,
+            continues_on_next: goes_on,
+            columns: self.placed_columns(&c.columns),
+        }
+    }
+
+    /// `blocks` cut behind the last line, or row, up to which they have room
+    /// (`with`), the notice that they go on included: `(head, tail, index of
+    /// the block the tail opens with, room taken)`.
+    fn cut_note(
+        &self,
+        blocks: &[LayoutBlock],
+        with: impl Fn(&[LayoutBlock]) -> (bool, f32),
+    ) -> Option<(Vec<LayoutBlock>, Vec<LayoutBlock>, u32, f32)> {
+        let mut ends: Vec<f32> = Vec::new();
+        for b in blocks.iter().filter(|b| !b.is_collapsed()) {
+            let top = b.origin().y;
+            match b {
+                LayoutBlock::Paragraph(p) => {
+                    ends.extend(p.lines.iter().map(|l| top + l.origin.y + l.height));
+                }
+                LayoutBlock::Table(t) => {
+                    ends.extend(t.rows.iter().map(|r| top + r.origin.y + r.size.height));
+                }
+            }
+        }
+        let mut found = None;
+        let (mut from, mut to) = (0, ends.len());
+        while from < to {
+            let at = from + (to - from) / 2;
+            let (mut head, tail, first) =
+                split_note_blocks(blocks, ends[at] + BALANCE_ROOM_EPSILON, self.gap_rule);
+            if head.is_empty() {
+                from = at + 1;
+                continue;
+            }
+            if let Some(notice) = self.notice().filter(|_| !tail.is_empty()) {
+                append_stacked(&mut head, notice);
+            }
+            let (fits, height) = with(&head);
+            if fits {
+                found = Some((head, tail, first, height));
+                from = at + 1;
+            } else {
+                to = at;
+            }
+        }
+        found
+    }
+
+    /// The room the notes in columns take, anew: some of them left the page.
+    pub(super) fn measure_column_notes(&mut self) {
+        let mut from = 0;
+        while from < self.cur_notes.len() {
+            let to = from + run_length(&self.cur_notes[from..]);
+            let (front, run) = self.cur_notes[..to].split_at(from);
+            if run[0].columns.is_multi() {
+                let all: Vec<&[LayoutBlock]> = run.iter().map(|n| &n.blocks[..]).collect();
+                let set = self.set_notes(&run[0].columns, &all, band_space_below(front));
+                let mut height = set.whole;
+                for note in &mut self.cur_notes[from..to] {
+                    note.height = std::mem::take(&mut height);
+                }
+            }
+            from = to;
+        }
+    }
+
+    /// The entries of a finished band, and the columns of those that stand in
+    /// columns.
+    pub(super) fn set_band(
+        &self,
+        notes: Vec<PendingNote>,
+    ) -> (Vec<FootnoteEntry>, Vec<ColumnRegion>) {
+        let mut entries = Vec::with_capacity(notes.len());
+        let mut regions = Vec::new();
+        let (mut bottom, mut above) = (0.0_f32, 0.0_f32);
+        let mut notes = notes.into_iter().peekable();
+        while let Some(n) = notes.next() {
+            if !n.columns.is_multi() {
+                let y = bottom - NoteRoom::new(above, &n.blocks, self.gap_rule).lift;
+                above = n.space_below();
+                bottom += n.height;
+                let area = n.columns.column(0);
+                entries.push(FootnoteEntry {
+                    id: n.anchor.id,
+                    kind: n.anchor.kind,
+                    marker: n.marker,
+                    origin: Point { x: area.x, y },
+                    width: area.width,
+                    blocks: n.blocks,
+                    first_block_index: n.first_block_index,
+                    continued_from_previous: n.continued_from_previous,
+                    continues_on_next: n.continues_on_next,
+                });
+                continue;
+            }
+            let mut run = vec![n];
+            while let Some(n) = notes.next_if(|n| n.columns == run[0].columns) {
+                run.push(n);
+            }
+            regions.push(self.set_run(&run, above, bottom, &mut entries));
+            above = 0.0;
+            bottom += run.iter().map(|n| n.height).sum::<f32>();
+        }
+        (entries, regions)
+    }
+
+    /// One entry per note and column of a `run` that begins at `top`.
+    fn set_run(
+        &self,
+        run: &[PendingNote],
+        above: f32,
+        top: f32,
+        entries: &mut Vec<FootnoteEntry>,
+    ) -> ColumnRegion {
+        let columns = &run[0].columns;
+        let first_block = entries.len();
+        let blocks: Vec<&[LayoutBlock]> = run.iter().map(|n| &n.blocks[..]).collect();
+        let set = self.set_notes(columns, &blocks, above);
+        let last_column = set.pieces.iter().map(|p| p.column).max().unwrap_or(0);
+        let mut at = None;
+        for piece in set.pieces {
+            let n = &run[piece.note];
+            let area = columns.column(piece.column);
+            let Point { x, y } = piece.laid.origin();
+            if at != Some((piece.note, piece.column)) {
+                let begins = at.is_none_or(|(note, _)| note != piece.note);
+                at = Some((piece.note, piece.column));
+                if let Some(above) = entries.last_mut().filter(|_| !begins) {
+                    above.continues_on_next = false;
+                }
+                entries.push(FootnoteEntry {
+                    id: n.anchor.id,
+                    kind: n.anchor.kind,
+                    marker: n.marker.clone(),
+                    origin: Point {
+                        x: area.x,
+                        y: top + y,
+                    },
+                    width: area.width,
+                    blocks: Vec::new(),
+                    first_block_index: n.first_block_index + piece.block as u32,
+                    continued_from_previous: !begins || n.continued_from_previous,
+                    continues_on_next: false,
+                });
+            }
+            let Some(entry) = entries.last_mut() else {
+                continue;
+            };
+            entry.continues_on_next = n.continues_on_next && piece.block + 1 == n.blocks.len();
+            let mut laid = piece.laid;
+            laid.set_origin(Point {
+                x: x - area.x,
+                y: top + y - entry.origin.y,
+            });
+            entry.blocks.push(laid);
+        }
+        ColumnRegion {
+            first_block,
+            layout: columns.clone(),
+            last_column,
+            top,
+            bottom: top + set.text,
+        }
+    }
+}
+
+/// How many of `notes` from the first on are one text.
+fn run_length(notes: &[PendingNote]) -> usize {
+    let with_first = |n: &&PendingNote| n.columns == notes[0].columns;
+    notes.iter().take_while(with_first).count()
+}
