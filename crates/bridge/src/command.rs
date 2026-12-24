@@ -1961,7 +1961,7 @@ pub enum FontSlot {
 }
 
 /// unchanged. The resolved counterpart is [`crate::TextAttrs`].
-#[derive(Serialize, Deserialize, Tsify, Clone, Debug)]
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub struct TextAttrsPatch {
     pub bold: Option<bool>,
@@ -1987,6 +1987,28 @@ pub struct TextAttrsPatch {
     #[serde(default)]
     #[tsify(optional)]
     pub font_slot: Option<FontSlot>,
+    /// Issues #857 / #855 — hidden text, character spacing, scale and
+    /// position; they apply to text of every script, whatever `font_slot`
+    /// says. Additive: absent = unchanged.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub effects: Option<TextEffectsPatch>,
+}
+
+/// Issues #857 / #855 — a sparse patch of [`crate::TextEffects`]; values
+/// outside Word's range are held inside it.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Default)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(default)]
+pub struct TextEffectsPatch {
+    #[tsify(optional)]
+    pub hidden: Option<bool>,
+    #[tsify(optional)]
+    pub spacing_pt: Option<f32>,
+    #[tsify(optional)]
+    pub scale_pct: Option<f32>,
+    #[tsify(optional)]
+    pub position_pt: Option<f32>,
 }
 
 /// Stable identifier for a paragraph in the document model.

@@ -29,9 +29,20 @@ pub fn glyph_path(
     px_size: f32,
     origin: (f64, f64),
     italic: bool,
+    x_scale: f32,
 ) -> Result<BezPath, FontError> {
     let cmds = font.glyph_outline(glyph_id, px_size)?;
-    Ok(path_from_outline(&cmds, origin, italic))
+    let mut path = path_from_outline(&cmds, origin, italic);
+    if x_scale != 1.0 {
+        /* Issue #855 — about the pen position; heights stay. */
+        let at = kurbo::Vec2::new(origin.0, origin.1);
+        path.apply_affine(
+            kurbo::Affine::translate(at)
+                * kurbo::Affine::scale_non_uniform(f64::from(x_scale), 1.0)
+                * kurbo::Affine::translate(-at),
+        );
+    }
+    Ok(path)
 }
 
 /// Convert scaled y-up outline commands to a y-down [`BezPath`] at `origin`.
@@ -83,7 +94,8 @@ mod tests {
             .iter()
             .map(|g| {
                 use_outline(run.px_size).then(|| {
-                    glyph_path(font, g.glyph_id, run.px_size, (g.x, g.y), run.faux_italic)
+                    let at = (g.x, g.y);
+                    glyph_path(font, g.glyph_id, run.px_size, at, run.faux_italic, 1.0)
                         .expect("outline")
                 })
             })
@@ -111,6 +123,7 @@ mod tests {
             }],
             faux_bold: false,
             faux_italic: false,
+            x_scale: 1.0,
             bg_color: None,
             overlaps: false,
         };
@@ -144,16 +157,16 @@ mod tests {
     fn hostile_sizes_are_refused() {
         let font = liberation();
         let gid = font.glyph_id('H').expect("H");
-        assert!(glyph_path(&font, gid, f32::INFINITY, (0.0, 0.0), false).is_err());
-        assert!(glyph_path(&font, gid, 1.0e12, (0.0, 0.0), false).is_err());
+        assert!(glyph_path(&font, gid, f32::INFINITY, (0.0, 0.0), false, 1.0).is_err());
+        assert!(glyph_path(&font, gid, 1.0e12, (0.0, 0.0), false, 1.0).is_err());
     }
 
     #[test]
     fn italic_shears_the_top_to_the_right() {
         let font = liberation();
         let gid = font.glyph_id('H').expect("H");
-        let upright = glyph_path(&font, gid, 5000.0, (0.0, 0.0), false).expect("p");
-        let slanted = glyph_path(&font, gid, 5000.0, (0.0, 0.0), true).expect("p");
+        let upright = glyph_path(&font, gid, 5000.0, (0.0, 0.0), false, 1.0).expect("p");
+        let slanted = glyph_path(&font, gid, 5000.0, (0.0, 0.0), true, 1.0).expect("p");
         assert!(slanted.bounding_box().x1 > upright.bounding_box().x1);
     }
 }

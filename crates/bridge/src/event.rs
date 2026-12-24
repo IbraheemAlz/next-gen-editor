@@ -1746,6 +1746,11 @@ pub struct AttrsMixed {
     /// family each character resolves to): the family box shows blank.
     #[serde(default)]
     pub font_family: bool,
+    /// Issue #857 — part of the selection is hidden text: the Font
+    /// dialog's "Hidden" box is neither on nor off.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub hidden: Option<bool>,
 }
 
 /// Issue #423 — where a script slot's resolved family came from (the

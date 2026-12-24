@@ -106,7 +106,8 @@ fn repair_size(size: &mut Option<f32>) -> u32 {
 /// number of values moved.
 pub fn repair_span_style_sizes(style: &mut SpanStyle) -> u32 {
     /* Issue #679 — exhaustive: a new run property does not compile until
-    it is classified here. Only the two sizes are measures. */
+    it is classified here. The two sizes and the spacing / scale /
+    position are measures. */
     let SpanStyle {
         font_size,
         font_size_cs,
@@ -124,6 +125,8 @@ pub fn repair_span_style_sizes(style: &mut SpanStyle) -> u32 {
         caps: _,
         small_caps: _,
         vert_align: _,
+        vanish: _,
+        advanced,
         raw_font_family: _,
         font_theme: _,
         grab_bag: _,
@@ -131,7 +134,9 @@ pub fn repair_span_style_sizes(style: &mut SpanStyle) -> u32 {
         color_theme: _,
         lang: _,
     } = style;
-    repair_size(font_size) + repair_size(font_size_cs)
+    let bounded = advanced.clamped();
+    let moved = u32::from(std::mem::replace(advanced, bounded) != bounded);
+    repair_size(font_size) + repair_size(font_size_cs) + moved
 }
 
 fn repair_tab_stops(stops: &mut Vec<TabStop>) -> u32 {

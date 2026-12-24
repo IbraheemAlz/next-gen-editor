@@ -114,6 +114,10 @@ pub struct TextAttrs {
     /// this from each glyph's pen Y when emitting paint commands.
     /// `0.0` for the baseline (the default — no per-glyph offset).
     pub baseline_shift_px: f32,
+    /// Issue #855 — the run's scale and position
+    /// ([`SpanFx::x_scale`], [`SpanFx::raise_px`]; the raise is part of
+    /// [`Self::baseline_shift_px`] already).
+    pub fx: SpanFx,
 }
 
 /// A resolved rich-text style span — a paragraph byte range `[start, end)` with
@@ -164,6 +168,51 @@ pub struct StyleSpan {
     /// formats exactly like the rest of the span (the engine leaves it
     /// `None` whenever the twins equal the Latin attributes).
     pub cs: Option<ComplexScriptAttrs>,
+    /// Issue #857 — what the run does to its text besides its face and
+    /// colour. `Default` is an ordinary run.
+    pub fx: SpanFx,
+}
+
+/// Issues #857 / #855 — see [`StyleSpan::fx`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpanFx {
+    /// `<w:vanish/>`: the span's bytes are hidden and never composed
+    /// ([`crate::hidden`]).
+    pub hidden: bool,
+    /// Set by [`crate::hidden`] only: hidden bytes were taken out right in
+    /// front of this span, so no glyph may stand for text on both sides.
+    pub seam: bool,
+    /// `<w:spacing>`: the advance added after every character
+    /// ([`crate::char_fx`]).
+    pub spacing_px: f32,
+    /// `<w:w>`: the horizontal scale of the glyphs and their advances.
+    pub x_scale: f32,
+    /// `<w:position>`: how far the run stands above the baseline; its line
+    /// grows by it.
+    pub raise_px: f32,
+}
+
+impl SpanFx {
+    /// What of it reaches a picture, a note marker or a symbol: they move
+    /// with their run, but are neither spaced nor scaled.
+    pub(crate) fn only_raised(&self) -> Self {
+        Self {
+            raise_px: self.raise_px,
+            ..Self::default()
+        }
+    }
+}
+
+impl Default for SpanFx {
+    fn default() -> Self {
+        Self {
+            hidden: false,
+            seam: false,
+            spacing_px: 0.0,
+            x_scale: 1.0,
+            raise_px: 0.0,
+        }
+    }
 }
 
 /// Issues #359 / #104 / #249 — a [`StyleSpan`]'s complex-script attribute
@@ -831,6 +880,34 @@ pub struct ParaFlow {
 impl ParagraphBox {
     /// Sentinel for a paragraph not associated with a source-doc text.
     pub const NO_SOURCE_ID: u32 = u32::MAX;
+
+    /// Issue #857 — the box of a hidden paragraph: no line, no height. It
+    /// only keeps a container's boxes parallel to its model blocks; whoever
+    /// stacks it gives it no spacing, and the next block stands under the
+    /// one before it ([`LayoutBlock::last_shown`]).
+    pub fn collapsed(width: f32, direction: ShapingDirection) -> Self {
+        ParagraphBox {
+            origin: Point::default(),
+            size: Size { width, height: 0.0 },
+            lines: Vec::new(),
+            direction,
+            marker: None,
+            source_paragraph_id: Self::NO_SOURCE_ID,
+            fields: Vec::new(),
+            page_break_after_line: Vec::new(),
+            borders: None,
+            shading: None,
+            keep_next: false,
+            flow: ParaFlow::default(),
+            review_mark: None,
+        }
+    }
+
+    /// Issue #857 — whether this is a hidden paragraph's box
+    /// ([`Self::collapsed`]).
+    pub fn is_collapsed(&self) -> bool {
+        self.lines.is_empty() && self.size.height == 0.0
+    }
 }
 
 /// A shaped list marker living in the paragraph's leading-edge gutter.
@@ -926,6 +1003,20 @@ impl LayoutBlock {
             LayoutBlock::Table(_) => (0.0, 0.0),
         }
     }
+
+    /// Issue #857 — whether this block is a hidden paragraph's
+    /// ([`ParagraphBox::collapsed`]).
+    pub fn is_collapsed(&self) -> bool {
+        self.as_paragraph().is_some_and(ParagraphBox::is_collapsed)
+    }
+
+    /// Issue #857 — the last of `stacked` that shows: what the next block
+    /// stands under. A hidden paragraph between two others does not
+    /// separate them.
+    pub fn last_shown(stacked: &mut [LayoutBlock]) -> Option<&mut LayoutBlock> {
+        stacked.iter_mut().rev().find(|b| !b.is_collapsed())
+    }
+
     pub fn as_paragraph(&self) -> Option<&ParagraphBox> {
         match self {
             LayoutBlock::Paragraph(p) => Some(p),
@@ -1000,8 +1091,9 @@ impl StackCursor {
         self.y + self.rule.added_before(self.below, before)
     }
 
-    /// Place `block` right under `above` (the block placed last, `None` for
-    /// the first one) and move past it. The gap rule says how far apart the
+    /// Place `block` right under `above` (the last block that shows,
+    /// [`LayoutBlock::last_shown`]; `None` for the first one) and move past
+    /// it. The gap rule says how far apart the
     /// two stand; when they share a border box (issue #648,
     /// [`crate::join_stacked`]) the lower one then moves up by the room the
     /// line between them no longer takes. The spacing is stamped on the box
@@ -1035,11 +1127,15 @@ impl StackCursor {
     }
 
     /// The second half of [`Self::place`]: put `block` at `y` and move past
-    /// it and the space `after` it.
+    /// it and the space `after` it. Issue #857 — a hidden paragraph takes
+    /// nothing: the gap around it is its neighbours' alone.
     pub(crate) fn settle(&mut self, block: &mut LayoutBlock, y: f32, after: f32) {
         let mut o = block.origin();
         o.y = y;
         block.set_origin(o);
+        if block.is_collapsed() {
+            return;
+        }
         self.y = y + block.size().height + after;
         self.below = after;
     }

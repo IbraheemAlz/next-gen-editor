@@ -389,6 +389,11 @@ fn layout_paragraph_in(
     cfg: ParagraphConfig<'_>,
     fragment: Option<std::ops::Range<usize>>,
 ) -> ParagraphBox {
+    /* Issue #857 — hidden text is not composed. */
+    if let Some(shown) = crate::hidden::Shown::of(&cfg) {
+        let fragment = fragment.map(|r| shown.range(r));
+        return shown.restore(shown.compose(cfg, |cfg| layout_paragraph_in(cfg, fragment)));
+    }
     /* `<w:ind w:start|end>` shrinks the available content width. First-line
     indent is applied per-line below. The remaining alignment math operates
     in the shrunken content space — alignment_origin_x positions inside it
@@ -676,6 +681,15 @@ pub fn layout_paragraph_wrapped_with_cap(
     cutouts: &[crate::wrap::WrapCutout],
     band_cap: usize,
 ) -> WrappedParagraph {
+    if let Some(shown) = crate::hidden::Shown::of(&cfg) {
+        let wrapped = shown.compose(cfg, |cfg| {
+            layout_paragraph_wrapped_with_cap(cfg, cutouts, band_cap)
+        });
+        return WrappedParagraph {
+            paragraph: shown.restore(wrapped.paragraph),
+            ..wrapped
+        };
+    }
     if cutouts.is_empty() || cfg.text.is_empty() {
         return WrappedParagraph {
             paragraph: layout_paragraph(cfg),
@@ -1070,6 +1084,7 @@ fn shape_marker(cfg: &ParagraphConfig<'_>) -> Option<MarkerBox> {
                 faux_bold: false,
                 faux_italic: false,
                 baseline_shift_px: 0.0,
+                fx: Default::default(),
             },
             metrics_font: None,
             reads_as: None,
@@ -1312,6 +1327,7 @@ fn font_line_extents(
     let mut descent = 0.0_f32;
     let mut measured = false;
     let mut inline_image_h = 0.0_f32;
+    let mut raised: Vec<(f32, f32, f32)> = Vec::new();
     for run in &line.runs {
         let face = run
             .metrics_font
@@ -1325,6 +1341,9 @@ fn font_line_extents(
             ascent = ascent.max(a);
             descent = descent.max(d);
             measured = true;
+            if run.attrs.fx.raise_px != 0.0 {
+                raised.push((a, d, run.attrs.fx.raise_px));
+            }
         }
         /* Issue #858 — a formula stands on the baseline like one letter. */
         if let Some(math) = &run.math {
@@ -1345,8 +1364,12 @@ fn font_line_extents(
     }
     let ascent = ascent.max(inline_image_h);
     let single = ascent + descent;
-    let total = (single * pitch.multiple).max(pitch.at_least).max(0.0);
-    let line_ascent = (total - descent).max(0.0);
+    /* Issue #855 — a raised or lowered run makes room on top of that. */
+    let (above, below) = crate::char_fx::growth(&raised, (ascent, descent));
+    let total = (single * pitch.multiple + above + below)
+        .max(pitch.at_least)
+        .max(0.0);
+    let line_ascent = (total - descent - below).max(0.0);
     (line_ascent, total - line_ascent)
 }
 
@@ -1933,11 +1956,20 @@ fn shape_stretch<'f, 'o>(
         while j < pieces.len() && key(j) == Some(group_key) {
             j += 1;
         }
-        shaped.extend(
-            shape_group(first.face, stretch, abs, &pieces[i..j], px_size, direction)
-                .into_iter()
-                .map(Some),
-        );
+        let shape =
+            |j: usize| shape_group(first.face, stretch, abs, &pieces[i..j], px_size, direction);
+        let mut group = shape(j);
+        /* Issue #857 — a glyph over the place hidden text was taken out of
+        would stand for text on both sides of it: the piece behind the seam
+        then opens a buffer of its own. */
+        while let Some(k) = pieces[i..j].iter().zip(&group).position(|(p, (range, _))| {
+            let behind_seam = p.span.fx.seam && p.range.start == p.span.start;
+            behind_seam && range.start != p.range.start
+        }) {
+            j = i + k;
+            group = shape(j);
+        }
+        shaped.extend(group.into_iter().map(Some));
         i = j;
     }
     let mut out: Vec<ShapedPiece<'f, 'o>> = Vec::with_capacity(pieces.len());
@@ -1993,6 +2025,13 @@ fn shape_stretch<'f, 'o>(
                 range,
                 glyphs,
             }),
+        }
+    }
+    /* Issue #855 — character spacing and scale, over the glyphs of every
+    face the text ended up in. */
+    for shaped in &mut out {
+        if let ShapedPiece::Text { piece, glyphs, .. } = shaped {
+            crate::char_fx::space_and_scale(glyphs, &piece.span.fx, direction);
         }
     }
     out
@@ -2277,7 +2316,8 @@ pub(crate) fn build_line(
                         underline: span.underline,
                         strike: span.strike,
                         bg_color: span.bg_color,
-                        baseline_shift_px: sf.baseline_shift_px,
+                        baseline_shift_px: sf.baseline_shift_px + span.fx.raise_px,
+                        fx: span.fx.only_raised(),
                     },
                     metrics_font: metrics_font.clone(),
                     reads_as: None,
@@ -2393,7 +2433,8 @@ pub(crate) fn build_line(
                     underline: span.underline,
                     strike: span.strike,
                     bg_color: span.bg_color,
-                    baseline_shift_px: sf.baseline_shift_px,
+                    baseline_shift_px: sf.baseline_shift_px + span.fx.raise_px,
+                    fx: span.fx,
                 },
                 metrics_font: metrics_font.clone(),
                 reads_as: None,
@@ -2501,7 +2542,8 @@ fn shape_note_marker(
             underline: span.underline,
             strike: span.strike,
             bg_color: span.bg_color,
-            baseline_shift_px: sf.baseline_shift_px + raise,
+            baseline_shift_px: sf.baseline_shift_px + raise + span.fx.raise_px,
+            fx: span.fx.only_raised(),
         },
         metrics_font: None,
         reads_as: None,
@@ -2582,7 +2624,8 @@ fn shape_symbol(
             underline: span.underline,
             strike: span.strike,
             bg_color: span.bg_color,
-            baseline_shift_px: sf.baseline_shift_px,
+            baseline_shift_px: sf.baseline_shift_px + span.fx.raise_px,
+            fx: span.fx.only_raised(),
         },
         metrics_font: None,
         reads_as: Some(reads_as),
@@ -3133,7 +3176,8 @@ fn inject_kashida(run: &mut VisualRun, gap: usize, extra: f32, fonts: &FontStack
         let adv = face
             .glyph_metrics('\u{0640}', run.attrs.px_size)
             .ok()?
-            .advance_width;
+            .advance_width
+            * run.attrs.fx.x_scale;
         (adv > 0.0).then_some((gid, adv))
     });
     let Some((tw_gid, tw_adv)) = tatweel else {
@@ -3335,6 +3379,7 @@ mod tests {
             strike: false,
             bg_color: None,
             baseline_shift_px: 0.0,
+            fx: Default::default(),
         }
     }
 
@@ -3745,6 +3790,7 @@ mod tests {
             caps_transform: false,
             baseline_shift_px: 0.0,
             cs: None,
+            fx: Default::default(),
         }
         .with_cs(crate::boxes::ComplexScriptAttrs {
             px_size: 20.0,
@@ -3860,6 +3906,7 @@ mod tests {
             caps_transform: false,
             baseline_shift_px: 0.0,
             cs: None,
+            fx: Default::default(),
         };
         let max_width = 300.0;
         let para = layout_paragraph(ParagraphConfig {

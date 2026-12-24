@@ -47,6 +47,8 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
         caps,
         small_caps,
         vert_align,
+        vanish,
+        advanced,
         raw_font_family,
         font_theme,
         // The only layout read of the grab bag is `forces_complex_script()`
@@ -73,6 +75,8 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
     caps.hash(h);
     small_caps.hash(h);
     vert_align.as_ref().map(std::mem::discriminant).hash(h);
+    vanish.hash(h);
+    advanced.hash(h);
     raw_font_family.hash(h);
     font_theme.hash(h);
     font_bindings.hash(h);
@@ -399,6 +403,9 @@ pub(crate) fn paragraph_layout_key(
         // marker texts hashed below (issue #356: a table cell's style
         // layer rides the cascade, so `run_base` folds it).
         cascade: _,
+        // Issue #857 — what the paragraph hides follows from its spans,
+        // its mark and the run base hashed above.
+        hidden: _,
         run_defaults: _,
         note_markers: _,
         theme: _,

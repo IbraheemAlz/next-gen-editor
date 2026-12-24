@@ -39,6 +39,31 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   pre- / post-context (`text_pipeline::ShapeContext`) so Arabic letters
   keep their joining forms (a face's `calt` cannot see across). Never
   shape a piece with a bare `shape_text` call in layout again.
+- **Hidden text never reaches the composer (issue #857).**
+  `materialize_span` marks a hidden span (`StyleSpan::fx`,
+  `SpanFx::hidden`); both composers lay out the text a reader sees
+  (`layout::hidden::Shown`) and the finished box gets its STORED offsets
+  back. So hidden text has no glyph, width, height, break opportunity or
+  object, and no run's `source_range` covers a byte of it. Glyphs on both
+  sides of a seam shape as neighbours but never merge into one
+  (`SpanFx::seam`). The caret geometry gives hidden bytes to the line they
+  stand on (`give_hidden_bytes_to_lines`). A paragraph hidden with its mark
+  is `ParagraphBox::collapsed`: no line, no spacing, no border room.
+- **Character spacing, scale and position are advances and offsets of
+  shaped text (issue #855).** `engine::CharAdvanced` (`<w:spacing>`,
+  `<w:w>`, `<w:position>`) lands on `SpanFx`; `layout::char_fx::
+  space_and_scale` runs inside `shape_stretch`, so `build_line`, the width
+  probe, justification and the caret slots read the same advances. Shape
+  first, then space: the amount follows EVERY cluster, the last one
+  included, Arabic letters keep their joined shapes and part with real gaps
+  (no Tatweel), and no cluster is condensed past its own width. `x_scale`
+  stretches advances, offsets and the glyph itself (`GlyphRun::x_scale`:
+  Canvas2D fills the outline, Vello a glyph transform, the PDF the text
+  matrix), never the height. A raised / lowered run adds what it reaches
+  past the line AFTER the line-spacing multiple (`char_fx::growth`) and
+  shifts through `baseline_shift_px`. The paragraph cache key hashes all of
+  it (`hash_span_style`, exhaustive). `<w:em>` and the `<w:kern>` threshold
+  are transported, not laid out (#912).
 - **Kashida sites are cluster JUNCTIONS (issue #700).**
   `distribute_to_kashida_points` walks `line_clusters` (glyphs sharing a
   cluster value), reads each cluster's joining off ALL its characters

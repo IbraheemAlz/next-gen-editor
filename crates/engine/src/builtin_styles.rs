@@ -14,7 +14,7 @@
 //! read Heading 1 at 20 pt, issue #747), headings in the accent colour
 //! `#0F4761` (6–7 `#595959`, 8–9 `#272727`; 4, 6 and 8 italic), each kept
 //! with the next paragraph and on one page, with its outline level;
-//! `Title` 28 pt; `Subtitle` 14 pt `#595959`. The theme fonts and the
+//! `Title` 28 pt, condensed by 0.5 pt; `Subtitle` 14 pt `#595959`. The theme fonts and the
 //! theme-colour bindings of Word's definitions are not reproduced (an
 //! engine-authored document has no theme): the headings take the body
 //! font. A style the table already defines is never touched.
@@ -94,7 +94,14 @@ pub fn builtin_paragraph_style(id: &str, normal: &str) -> Option<ParagraphStyle>
         "Title" => (
             "Title".to_owned(),
             spaced(0, 80),
-            run(Some(28.0), None, false),
+            SpanStyle {
+                /* Issue #855 — condensed by half a point, as Word's. */
+                advanced: crate::CharAdvanced {
+                    spacing_twips: Some(-10),
+                    ..Default::default()
+                },
+                ..run(Some(28.0), None, false)
+            },
         ),
         "Subtitle" => (
             "Subtitle".to_owned(),

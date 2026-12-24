@@ -9,6 +9,11 @@ use super::*;
 fn sctx() -> StyleContext<'static> {
     StyleContext {
         cascade: engine::StyleCascade::new(Box::leak(Box::default())),
+        hidden: engine::HiddenText::new(
+            engine::StyleCascade::new(Box::leak(Box::default())),
+            Box::leak(Box::default()),
+            Box::leak(Box::default()),
+        ),
         run_defaults: Box::leak(Box::default()),
         note_markers: None,
         note_self_mark: None,

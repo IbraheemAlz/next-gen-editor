@@ -56,12 +56,18 @@ fn in_flow(b: &Block) -> bool {
         if engine::page_decor::drop_cap_from_bag(&p.props.grab_bag).is_some())
 }
 
-/// The block a gap points at: the nearest one in the flow on that side.
+/// The block a gap points at: the nearest one in the flow on that side. A
+/// hidden paragraph (issue #857) takes no room, so it is nobody's neighbour.
 fn neighbour<'a>(
     at: &dyn Fn(usize) -> Option<&'a Block>,
     mut indices: impl Iterator<Item = usize>,
+    sctx: StyleContext,
 ) -> Option<&'a Block> {
-    indices.by_ref().map_while(at).find(|b| in_flow(b))
+    let shows = |b: &Block| !matches!(b, Block::Paragraph(p) if sctx.hidden.paragraph(p));
+    indices
+        .by_ref()
+        .map_while(at)
+        .find(|b| in_flow(b) && shows(b))
 }
 
 /// Both are items of one list, at whatever levels.
@@ -115,8 +121,8 @@ pub(crate) fn gaps_px(
         }
         Some(Block::Table(_)) => false,
     };
-    let above = drops(automatic[0], neighbour(at, (0..place.index).rev()));
-    let below = drops(automatic[1], neighbour(at, place.index + 1..));
+    let above = drops(automatic[0], neighbour(at, (0..place.index).rev(), sctx));
+    let below = drops(automatic[1], neighbour(at, place.index + 1.., sctx));
     (
         if above { 0.0 } else { own[0] },
         if below { 0.0 } else { own[1] },

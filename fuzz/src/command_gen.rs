@@ -697,6 +697,7 @@ impl Scenario {
                         caps: None,
                         small_caps: None,
                         font_slot: None,
+                        effects: None,
                     },
                 },
             ],
@@ -837,6 +838,7 @@ impl Scenario {
                         caps: None,
                         small_caps: None,
                         font_slot: None,
+                        effects: None,
                     },
                 };
                 vec![
@@ -911,6 +913,7 @@ impl Scenario {
                         caps: None,
                         small_caps: None,
                         font_slot: None,
+                        effects: None,
                     },
                 },
                 // After the oversize paragraph: no band reaches the table.
@@ -1182,6 +1185,7 @@ fn gen_targeted_command(u: &mut Unstructured) -> Option<Command> {
                 caps: None,
                 small_caps: None,
                 font_slot: None,
+                effects: None,
             },
         },
         6 => Command::SetParagraphAlign {

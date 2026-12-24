@@ -2437,7 +2437,9 @@ fn show_run(
                     .actual_text(TextStr(text));
                 span_open = true;
             }
-            content.set_text_matrix([1.0, 0.0, shear, 1.0, gx, gy]);
+            /* Issue #855 — `<w:w>` stretches the glyph horizontally. */
+            let wide = run.attrs.fx.x_scale;
+            content.set_text_matrix([wide, 0.0, shear * wide, 1.0, gx, gy]);
             /* Issue #327 — the subset's renumbered id, not the shaped one. */
             let code = fo.show_code(glyph.id);
             content.show(Str(&code.to_be_bytes()));
@@ -3373,6 +3375,7 @@ mod tests {
             caps_transform: false,
             baseline_shift_px: 0.0,
             cs: None,
+            fx: Default::default(),
         }
     }
 
@@ -3513,6 +3516,7 @@ mod tests {
             caps_transform: false,
             baseline_shift_px: 0.0,
             cs: None,
+            fx: Default::default(),
         }];
         let para = layout_paragraph(ParagraphConfig {
             text: "hi",
@@ -5094,6 +5098,7 @@ mod tests {
                 strike: false,
                 bg_color: None,
                 baseline_shift_px: 0.0,
+                fx: Default::default(),
             },
             metrics_font: None,
             reads_as: None,

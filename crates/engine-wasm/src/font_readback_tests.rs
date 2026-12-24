@@ -233,6 +233,7 @@ fn default_style_and_explicit_sources_follow_the_cascade_level() {
                 caps: None,
                 small_caps: None,
                 font_slot: Some(FontSlot::ComplexScript),
+                effects: None,
             },
         },
     );
@@ -282,6 +283,7 @@ fn a_pending_style_reads_explicit_on_its_slot() {
                 caps: None,
                 small_caps: None,
                 font_slot: Some(FontSlot::ComplexScript),
+                effects: None,
             },
         },
     );

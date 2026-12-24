@@ -394,6 +394,7 @@ fn every_resolved_selection_move_replays_exactly_without_layout() {
                 caps: None,
                 small_caps: None,
                 font_slot: None,
+                effects: None,
             },
         },
     );

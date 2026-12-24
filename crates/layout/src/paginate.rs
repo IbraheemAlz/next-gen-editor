@@ -3432,8 +3432,9 @@ fn restack_blocks(blocks: &mut [LayoutBlock], rule: GapRule) {
             x: b.placement_dx(),
             y: 0.0,
         });
-        let before = if i == 0 { 0.0 } else { before };
-        at.place(above.last_mut(), b, before, after);
+        let first = above.iter().all(LayoutBlock::is_collapsed);
+        let before = if first { 0.0 } else { before };
+        at.place(LayoutBlock::last_shown(above), b, before, after);
     }
 }
 
@@ -3473,7 +3474,7 @@ fn split_note_blocks(
         /* Issue #648 — measured as it lands in the head: joined to the
         border box above it, its own box closed. */
         let mut c = b.clone();
-        let y = at.join(head.last_mut(), &mut c, before);
+        let y = at.join(LayoutBlock::last_shown(&mut head), &mut c, before);
         tail_first = idx as u32;
         if y + c.size().height <= budget {
             place_in_slice(&mut head, c, &mut at, y, after);
@@ -3497,7 +3498,7 @@ fn split_note_blocks(
             Some(hd) => place_in_slice(&mut head, hd, &mut at, y, 0.0),
             /* Nothing of it stays: the box it had joined ends above it. */
             None => {
-                if let Some(last) = head.last_mut() {
+                if let Some(last) = LayoutBlock::last_shown(&mut head) {
                     para_border::close_below(last);
                 }
             }
@@ -3536,6 +3537,15 @@ fn first_note_slice(
     blocks: &[LayoutBlock],
     rule: GapRule,
 ) -> (Vec<LayoutBlock>, Vec<LayoutBlock>, u32) {
+    /* Issue #857 — a hidden paragraph is no slice: the first block that
+    shows is. */
+    let lead = blocks.iter().take_while(|b| b.is_collapsed()).count();
+    if lead > 0 && lead < blocks.len() {
+        let (shown, tail, tail_first) = first_note_slice(&blocks[lead..], rule);
+        let mut head = blocks[..lead].to_vec();
+        head.extend(shown);
+        return (head, tail, tail_first + lead as u32);
+    }
     let Some(first) = blocks.first() else {
         return (Vec::new(), Vec::new(), 0);
     };
@@ -4143,6 +4153,7 @@ mod tests {
                 strike: false,
                 bg_color: None,
                 baseline_shift_px: 0.0,
+                fx: Default::default(),
             },
             metrics_font: None,
             reads_as: None,
@@ -5750,6 +5761,7 @@ mod tests {
                 strike: false,
                 bg_color: None,
                 baseline_shift_px: 0.0,
+                fx: Default::default(),
             },
             metrics_font: None,
             reads_as: None,

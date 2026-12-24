@@ -6,6 +6,7 @@
 
 pub mod border_paint;
 pub mod boxes;
+mod char_fx;
 pub mod column_flow;
 #[cfg(test)]
 mod column_flow_tests;
@@ -14,6 +15,7 @@ pub mod floats;
 #[cfg(test)]
 mod fragment_layout_tests;
 mod glyph_fallback;
+mod hidden;
 pub mod hyphen;
 #[cfg(test)]
 mod line_compose_tests;
@@ -51,8 +53,9 @@ pub use boxes::{
     FloatGlyph, FloatOffsetPx, FloatSpec, FloatWrap, FontId, FootnoteEntry, GapRule,
     HeaderFooterBox, LayoutBlock, LayoutField, LineBox, LineHyphen, LineSegment, MarkerBox,
     NoteBand, PageBorderBox, PageBox, PageDecor, ParaFlow, ParagraphBox, PictureFrame, Point,
-    PositionedGlyph, Size, SpanFace, StackCursor, StyleSpan, TabLeaderKind, TableBox, TableCellBox,
-    TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph, VisualRun, WrapSide, stacked_height,
+    PositionedGlyph, Size, SpanFace, SpanFx, StackCursor, StyleSpan, TabLeaderKind, TableBox,
+    TableCellBox, TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph, VisualRun, WrapSide,
+    stacked_height,
 };
 pub use column_flow::{ColumnReflow, refit_fragment};
 pub use engine::{ColumnBand, ColumnLayout};

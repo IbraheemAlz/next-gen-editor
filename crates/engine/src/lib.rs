@@ -309,6 +309,12 @@ pub mod base64;
 /// Issue #487 — the `ST_Border` line styles, classified once.
 pub mod border_line;
 pub use border_line::{BorderGap, BorderLine};
+/// Issue #855 — character spacing, scale and position.
+mod char_advanced;
+pub use char_advanced::{CharAdvanced, MAX_CHAR_OFFSET_PT, MAX_CHAR_SCALE_PCT};
+/// Issue #857 — which text is hidden, and the text a reader sees.
+mod hidden_text;
+pub use hidden_text::{HiddenText, SeamSide, VisibleText, visible_pieces};
 /// Issue #782 — the language of DATE / TIME names (tables + resolution).
 pub mod date_language;
 pub use date_language::{ArabicMonths, DateLanguage};
@@ -2750,6 +2756,16 @@ pub struct SpanStyle {
     /// is preserved so a run-style override can defeat an inherited
     /// super/subscript from the style cascade.
     pub vert_align: Option<VertAlign>,
+    /// Issue #857 — `<w:vanish/>`: hidden text. Folds like [`Self::bold`]
+    /// (a style can hide text, an explicit OFF shows it again); what it
+    /// hides, and from whom, is [`hidden_text`]'s business. Absent from
+    /// snapshots while unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vanish: Option<bool>,
+    /// Issue #855 — character spacing, scale and position. Absent from
+    /// snapshots while unset.
+    #[serde(skip_serializing_if = "CharAdvanced::is_unset")]
+    pub advanced: CharAdvanced,
     /// Audit gap A.M2 — verbatim font family name from `<w:rFonts w:ascii>`
     /// when the engine cannot resolve it to a loaded face. Round-tripped
     /// back into the writer so a save preserves the author's
@@ -3010,6 +3026,8 @@ impl SpanStyle {
             caps: patch.caps.or(self.caps),
             small_caps: patch.small_caps.or(self.small_caps),
             vert_align: patch.vert_align.or(self.vert_align),
+            vanish: patch.vanish.or(self.vanish),
+            advanced: self.advanced.merged_with(patch.advanced),
             raw_font_family,
             font_theme,
             /* Issue #84 — same "set field wins" rule as every slot above:
@@ -8244,12 +8262,19 @@ impl DocumentTree {
     /// never paints (`first` without `titlePg`, `even` without
     /// `evenAndOddHeaders`) and a part no section references contribute
     /// nothing here; the writer's keep-list is
-    /// [`Self::all_note_reference_anchors`].
+    /// [`Self::all_note_reference_anchors`]. Issue #857 — neither does a
+    /// hidden reference: its note is neither shown nor numbered.
     pub fn note_references(&self) -> Vec<NoteReference> {
+        self.note_references_under(self.hidden_text())
+    }
+
+    /// [`Self::note_references`] under an explicit view of the hidden text.
+    pub fn note_references_under(&self, hidden: HiddenText<'_>) -> Vec<NoteReference> {
+        let hidden = Some(hidden);
         let mut out = Vec::new();
         if self.headers.is_empty() && self.footers.is_empty() {
             for (idx, b) in self.blocks.iter().enumerate() {
-                walk_block_note_refs(b, idx as u32, NoteContainer::Body, &mut out);
+                walk_block_note_refs(b, idx as u32, NoteContainer::Body, hidden, &mut out);
             }
             return out;
         }
@@ -8263,14 +8288,14 @@ impl DocumentTree {
                     NoteContainer::Footer
                 };
                 for b in p.blocks {
-                    walk_block_note_refs(b, p.at, container, out);
+                    walk_block_note_refs(b, p.at, container, hidden, out);
                 }
                 next += 1;
             }
         };
         for (idx, b) in self.blocks.iter().enumerate() {
             emit_parts_up_to(idx as u32, &mut out);
-            walk_block_note_refs(b, idx as u32, NoteContainer::Body, &mut out);
+            walk_block_note_refs(b, idx as u32, NoteContainer::Body, hidden, &mut out);
         }
         emit_parts_up_to(u32::MAX, &mut out);
         out
@@ -8316,13 +8341,14 @@ impl DocumentTree {
     /// Issue #278 — every note any story of the document references,
     /// painted or not: [`Self::note_references`] plus the references in
     /// header / footer parts no painted role shows (an unreferenced part,
-    /// a `first` slot without `titlePg`). The writer's "referenced notes
+    /// a `first` slot without `titlePg`) and the hidden ones (issue #857).
+    /// The writer's "referenced notes
     /// only" filter keeps exactly these — a part that survives the save
     /// must never lose the note it points at.
     pub fn all_note_reference_anchors(&self) -> std::collections::HashSet<NoteAnchor> {
         let mut out: Vec<NoteReference> = Vec::new();
         for (idx, b) in self.blocks.iter().enumerate() {
-            walk_block_note_refs(b, idx as u32, NoteContainer::Body, &mut out);
+            walk_block_note_refs(b, idx as u32, NoteContainer::Body, None, &mut out);
         }
         for (parts, container) in [
             (&self.headers, NoteContainer::Header),
@@ -8330,7 +8356,7 @@ impl DocumentTree {
         ] {
             for blocks in parts.values() {
                 for b in blocks {
-                    walk_block_note_refs(b, 0, container, &mut out);
+                    walk_block_note_refs(b, 0, container, None, &mut out);
                 }
             }
         }
@@ -8378,8 +8404,16 @@ impl DocumentTree {
     /// relabels those footnotes per page after pagination (issue #129,
     /// driven by [`Self::each_page_note_numbering`]).
     pub fn note_markers(&self) -> std::collections::HashMap<NoteAnchor, String> {
+        self.note_markers_under(self.hidden_text())
+    }
+
+    /// [`Self::note_markers`] under an explicit view of the hidden text.
+    pub fn note_markers_under(
+        &self,
+        hidden: HiddenText<'_>,
+    ) -> std::collections::HashMap<NoteAnchor, String> {
         let sections = self.effective_sections();
-        let refs = self.note_references();
+        let refs = self.note_references_under(hidden);
         let mut out = std::collections::HashMap::with_capacity(refs.len());
         for kind in [NoteKind::Footnote, NoteKind::Endnote] {
             let mut counter: Option<u32> = None;
@@ -8418,6 +8452,15 @@ impl DocumentTree {
     pub fn each_page_note_numbering(
         &self,
     ) -> std::collections::HashMap<NoteAnchor, (u32, PageNumFormat)> {
+        self.each_page_note_numbering_under(self.hidden_text())
+    }
+
+    /// [`Self::each_page_note_numbering`] under an explicit view of the
+    /// hidden text.
+    pub fn each_page_note_numbering_under(
+        &self,
+        hidden: HiddenText<'_>,
+    ) -> std::collections::HashMap<NoteAnchor, (u32, PageNumFormat)> {
         let mut out = std::collections::HashMap::new();
         if self.footnote_stories.is_empty() {
             return out;
@@ -8434,7 +8477,7 @@ impl DocumentTree {
         if each_page.iter().all(Option::is_none) {
             return out;
         }
-        for r in self.note_references() {
+        for r in self.note_references_under(hidden) {
             if r.anchor.kind != NoteKind::Footnote || r.custom_mark {
                 continue;
             }
@@ -8926,7 +8969,15 @@ impl DocumentTree {
     /// "Include textboxes, footnotes and endnotes" option); headers and
     /// footers are counted here since issue #73 (typing in a band moves
     /// the count), where Word leaves them out.
+    ///
+    /// Issue #857 — hidden text is not counted, like Word's Word Count
+    /// while it is not shown.
     fn for_each_counted_paragraph(&self, f: &mut impl FnMut(&Paragraph)) {
+        self.without_hidden_text().for_each_shown_paragraph(f);
+    }
+
+    /// The walk of [`Self::for_each_counted_paragraph`].
+    fn for_each_shown_paragraph(&self, f: &mut impl FnMut(&Paragraph)) {
         /* `depth` = text-box stories entered; the model holds at most
         `MAX_TEXT_BOX_NESTING` of them (issue #378), so the walk never
         needs to go deeper. */
@@ -9037,9 +9088,12 @@ impl DocumentTree {
     /// before and after. Inline objects (images, footnote refs) render
     /// as the placeholder marker `[image]` / `[footnote N]` so the
     /// caller never silently drops them.
+    ///
+    /// Issue #857 — the text a reader sees: hidden text never leaves the
+    /// document this way ([`Self::without_hidden_text`]).
     pub fn to_plain_text(&self) -> String {
         let mut out = String::new();
-        for block in self.blocks.iter() {
+        for block in self.without_hidden_text().blocks.iter() {
             match block {
                 Block::Paragraph(p) => {
                     push_paragraph_plain(p, &mut out);
@@ -9293,7 +9347,9 @@ impl DocumentTree {
     /// paragraph saves with a mark that agrees with its text. A no-op when
     /// they already agree (plain typing inherits the mark). Of a link
     /// inserted there the mark takes the formatting without the link's look
-    /// (issue #846): the next text is no link.
+    /// (issue #846): the next text is no link. Issue #857 — hidden text
+    /// typed there does not hide the mark: the paragraph (and the caret in
+    /// it) would lose its line.
     pub fn mark_follows_text(&self, para: &BlockPath) -> Self {
         let mut blocks = self.blocks.clone();
         let mut changed = false;
@@ -9301,10 +9357,13 @@ impl DocumentTree {
             if p.text.is_empty() {
                 return;
             }
-            let style = SpanStyle {
+            let mut style = SpanStyle {
                 grab_bag: None,
                 ..p.unlinked_style_at(0, &self.link_styles)
             };
+            if style.vanish == Some(true) {
+                style.vanish = p.mark_style.as_deref().and_then(|m| m.vanish);
+            }
             if style != p.mark_style.as_deref().cloned().unwrap_or_default() {
                 p.mark_style = Some(Box::new(style));
                 p.dirty = true;
@@ -14414,11 +14473,16 @@ fn splice_inline_object(para: &mut Paragraph, offset: u32, kind: InlineKind) -> 
 /// Issue #278 — the note references inside a free-standing block list (a
 /// text-box story, a note body, a header part), in story order, tagged
 /// `container` and hosted by top-level block 0. Layout uses it to carry
-/// a text box's references on its sentinel glyph.
-pub fn note_references_in_blocks(blocks: &[Block], container: NoteContainer) -> Vec<NoteReference> {
+/// a text box's references on its sentinel glyph. Issue #857 — without
+/// the ones `hidden` hides.
+pub fn note_references_in_blocks(
+    blocks: &[Block],
+    container: NoteContainer,
+    hidden: HiddenText<'_>,
+) -> Vec<NoteReference> {
     let mut out = Vec::new();
     for b in blocks {
-        walk_block_note_refs(b, 0, container, &mut out);
+        walk_block_note_refs(b, 0, container, Some(hidden), &mut out);
     }
     out
 }
@@ -14460,16 +14524,26 @@ fn painted_hf_roles(title_pg: bool, even_and_odd: bool) -> Vec<HeaderFooterRole>
 /// a paragraph's inline objects by anchor offset — a text box's story
 /// is walked at its anchor's position — and a table's cells row-major,
 /// depth-first. Recursion follows the model's own nesting (cells in
-/// cells, boxes in boxes), which the reader bounds.
+/// cells, boxes in boxes), which the reader bounds. What `hidden` hides is
+/// left out (issue #857; `None`: nothing).
 fn walk_block_note_refs(
     block: &Block,
     top: u32,
     container: NoteContainer,
+    hidden: Option<HiddenText<'_>>,
     out: &mut Vec<NoteReference>,
 ) {
     match block {
         Block::Paragraph(p) => {
-            let mut objs: Vec<&InlineObject> = p.inline_objects.iter().collect();
+            if p.inline_objects.is_empty() {
+                return;
+            }
+            let gone = hidden.map(|h| h.ranges(p)).unwrap_or_default();
+            let mut objs: Vec<&InlineObject> = p
+                .inline_objects
+                .iter()
+                .filter(|o| !gone.iter().any(|&(lo, hi)| (lo..hi).contains(&o.at)))
+                .collect();
             objs.sort_by_key(|o| o.at);
             for obj in objs {
                 let (anchor, custom_mark) = match &obj.kind {
@@ -14501,7 +14575,7 @@ fn walk_block_note_refs(
                             other => other,
                         };
                         for b in &story.body {
-                            walk_block_note_refs(b, top, inner, out);
+                            walk_block_note_refs(b, top, inner, hidden, out);
                         }
                         continue;
                     }
@@ -14524,10 +14598,13 @@ fn walk_block_note_refs(
                 NoteContainer::Body => NoteContainer::TableCell,
                 other => other,
             };
-            for row in &t.rows {
-                for cell in &row.cells {
+            let layers = hidden.and_then(|h| h.table_layers(t));
+            for (r, row) in t.rows.iter().enumerate() {
+                for (c, cell) in row.cells.iter().enumerate() {
+                    let layer = layers.as_ref().and_then(|f| f.layer(r, c));
+                    let hidden = hidden.map(|h| h.in_table_cell(layer));
                     for b in &cell.blocks {
-                        walk_block_note_refs(b, top, inner, out);
+                        walk_block_note_refs(b, top, inner, hidden, out);
                     }
                 }
             }

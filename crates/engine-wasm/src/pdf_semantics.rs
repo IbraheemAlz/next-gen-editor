@@ -25,19 +25,22 @@ pub(crate) enum Story {
 
 /// One entry per paragraph of `block`, in `walk_block_texts` order (table
 /// rows × cells × cell blocks, `VMergeRole::Continue` cells skipped).
+/// `hidden` is what `doc` hides (issue #857).
 pub(crate) fn walk_block_semantics(
     doc: &engine::DocumentTree,
+    hidden: &engine::HiddenText<'_>,
     block: &engine::Block,
     story: Story,
     out: &mut Vec<ParagraphSemantics>,
 ) {
-    walk_in_cells(doc, block, story, &mut Vec::new(), out);
+    walk_in_cells(doc, hidden, block, story, &mut Vec::new(), out);
 }
 
 /// [`walk_block_semantics`] with the stack of table cells enclosing
 /// `block` (outermost first) — every paragraph records it for tagging.
 fn walk_in_cells(
     doc: &engine::DocumentTree,
+    hidden: &engine::HiddenText<'_>,
     block: &engine::Block,
     story: Story,
     cells: &mut Vec<CellSemantics>,
@@ -45,7 +48,7 @@ fn walk_in_cells(
 ) {
     match block {
         engine::Block::Paragraph(p) => {
-            let mut sem = paragraph_semantics(doc, p, story);
+            let mut sem = paragraph_semantics(doc, hidden, p, story);
             sem.cells = cells.clone();
             out.push(sem);
         }
@@ -55,6 +58,7 @@ fn walk_in_cells(
             let table = out.len() as u32;
             /* Issue #716 — the ONE reading of a vertical merge. */
             let row_spans = t.row_spans();
+            let layers = hidden.table_layers(t);
             for (r, row) in t.rows.iter().enumerate() {
                 for (c, cell) in row.cells.iter().enumerate() {
                     if cell.props.v_merge == engine::VMergeRole::Continue {
@@ -68,8 +72,10 @@ fn walk_in_cells(
                         col_span: u32::from(cell.props.grid_span.max(1)),
                         row_span: row_spans[r][c],
                     });
+                    let layer = layers.as_ref().and_then(|f| f.layer(r, c));
+                    let hidden = (*hidden).in_table_cell(layer);
                     for b in &cell.blocks {
-                        walk_in_cells(doc, b, story, cells, out);
+                        walk_in_cells(doc, &hidden, b, story, cells, out);
                     }
                     cells.pop();
                 }
@@ -81,6 +87,7 @@ fn walk_in_cells(
 /// The semantics of one paragraph.
 fn paragraph_semantics(
     doc: &engine::DocumentTree,
+    hidden: &engine::HiddenText<'_>,
     p: &engine::Paragraph,
     story: Story,
 ) -> ParagraphSemantics {
@@ -91,7 +98,7 @@ fn paragraph_semantics(
     ParagraphSemantics {
         heading,
         title: heading
-            .map(|_| engine::toc::entry_text(p))
+            .map(|_| engine::toc::entry_text(p, hidden))
             .unwrap_or_default(),
         links: p
             .links()
@@ -124,6 +131,7 @@ fn paragraph_semantics(
                 })
             })
             .collect(),
+        hidden: hidden.ranges(p),
     }
 }
 

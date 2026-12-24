@@ -597,7 +597,8 @@ fn tagging_semantics_come_from_the_model() {
     let doc = tagged_doc();
     let mut out = Vec::new();
     for b in doc.blocks.iter() {
-        pdf_semantics::walk_block_semantics(&doc, b, pdf_semantics::Story::Body, &mut out);
+        let hidden = doc.hidden_text();
+        pdf_semantics::walk_block_semantics(&doc, &hidden, b, pdf_semantics::Story::Body, &mut out);
     }
     /* Heading, body, three list items, five table paragraphs (the
     `Continue` cell is skipped), the Arabic paragraph. */

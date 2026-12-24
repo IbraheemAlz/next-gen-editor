@@ -197,8 +197,9 @@ pub fn render_canvas2d(
                 };
                 /* Issue #436 — past the mask rasterizer's cap the glyph is
                 filled from its outline instead of being skipped. Issue #858 —
-                so is one that stands in another's box. */
-                if run.overlaps || crate::outline::use_outline(run.px_size) {
+                so is one that stands in another's box, and (issue #855) a
+                horizontally scaled one: a mask has the glyph's own width. */
+                if run.overlaps || crate::outline::use_outline(run.px_size) || run.x_scale != 1.0 {
                     for g in &run.glyphs {
                         match crate::outline::glyph_path(
                             &font,
@@ -206,6 +207,7 @@ pub fn render_canvas2d(
                             run.px_size,
                             (g.x, g.y),
                             run.faux_italic,
+                            run.x_scale,
                         ) {
                             Ok(path) => fill_outline(
                                 ctx,
@@ -388,11 +390,12 @@ fn run_bbox(run: &GlyphRun) -> Option<Rect> {
         y1 = y1.max(g.y);
     }
     let pad = f64::from(run.px_size);
+    let wide = pad * f64::from(run.x_scale.max(1.0));
     /* To the right the last glyph itself: an emoji is 1.25 em wide. */
     Some(Rect::new(
-        x0 - pad,
+        x0 - wide,
         y0 - 2.0 * pad,
-        x1 + 1.5 * pad,
+        x1 + 1.5 * wide,
         y1 + pad,
     ))
 }

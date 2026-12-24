@@ -1532,6 +1532,22 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   document part is committed as text, `formulas_document.xml`, for the golden
   and the e2e; `NGE_UPDATE_FIXTURES=1 cargo test -p format-docx formula`).
 
+## Hidden text and character spacing (issues #857 / #855)
+
+- `<w:vanish>` is `SpanStyle::vanish` (`None` unset, `Some(false)` an
+  explicit off, written as `w:val="0"`), folded like bold (the toggle XOR of
+  §17.7.3 is missing for all of them: #913); `<w:spacing>` (twips), `<w:w>`
+  (percent, read with or without `%`) and `<w:position>` (half-points) of a
+  run are `SpanStyle::advanced` (`engine::CharAdvanced`, clamped to Word's
+  ranges on read; an explicit `0` / `100` is kept, it overrides a style). A
+  mark's (`mark_style`) and a style's go the same way.
+- `<w:webHidden/>`, `<w:specVanish/>`, `<w:kern>` and `<w:em>` ride the
+  grab bag untouched. `<w:trPr><w:hidden/>` hides nothing (Word for the
+  web prints such a row, #915).
+- The saved file always holds the hidden text; only what leaves the
+  document another way (clipboard, HTML, PDF, plain text) omits it.
+- Harness: `tools/roundtrip` steps 145 / 146 (`char_effects.rs`).
+
 ## Legacy `.doc` import (issue #567)
 
 - **One dispatch, by bytes.** `Engine::load_docx_bytes_with_limits` sends an OLE

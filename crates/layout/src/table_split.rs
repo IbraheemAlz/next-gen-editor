@@ -123,9 +123,10 @@ fn split_cell_blocks(
     budget: f32,
     gap: GapRule,
 ) -> (Vec<LayoutBlock>, Vec<LayoutBlock>, usize) {
-    /* Where block `j` stands when it opens the tail whole. */
-    let lead = |j: usize| match j.checked_sub(1) {
-        Some(above) => gap.added_before(blocks[above].flow_spacing().1, blocks[j].flow_spacing().0),
+    /* Where block `j` stands when it opens the tail whole. Issue #857 — the
+    block above it is the last one that shows. */
+    let lead = |j: usize| match blocks[..j].iter().rev().find(|b| !b.is_collapsed()) {
+        Some(above) => gap.added_before(above.flow_spacing().1, blocks[j].flow_spacing().0),
         None => blocks[j].origin().y,
     };
     let mut head: Vec<LayoutBlock> = Vec::new();
@@ -133,7 +134,9 @@ fn split_cell_blocks(
     for (i, b) in blocks.iter().enumerate() {
         let origin = b.origin();
         let h = b.size().height;
-        if origin.y + h + para_border::closing_delta(b).max(0.0) <= budget {
+        /* Issue #857 — a hidden paragraph takes no room: it never opens
+        the tail. */
+        if b.is_collapsed() || origin.y + h + para_border::closing_delta(b).max(0.0) <= budget {
             head.push(b.clone());
             continue;
         }
@@ -168,6 +171,11 @@ fn split_cell_blocks(
         let mut prev_bottom = origin.y + h;
         for (j, rest) in blocks.iter().enumerate().skip(i + 1) {
             let mut c = rest.clone();
+            if tail.is_empty() && c.is_collapsed() {
+                tail_first += 1;
+                head.push(c);
+                continue;
+            }
             let o = c.origin();
             if tail.is_empty() {
                 /* The cut fell between two blocks, maybe two members of one
@@ -183,7 +191,7 @@ fn split_cell_blocks(
             tail.push(c);
         }
         if !tail.is_empty()
-            && let Some(last) = head.last_mut()
+            && let Some(last) = LayoutBlock::last_shown(&mut head)
         {
             para_border::close_below(last);
         }
@@ -325,10 +333,12 @@ pub(crate) fn split_row_in_cells(
         } else {
             (Vec::new(), content.to_vec(), 0)
         };
-        if rule == SplitRule::EveryCell && head.is_empty() && !content.is_empty() {
+        /* Issue #857 — a hidden paragraph's box places nothing. */
+        let shows = |blocks: &[LayoutBlock]| blocks.iter().any(|b| !b.is_collapsed());
+        if rule == SplitRule::EveryCell && !shows(&head) && shows(&content) {
             return None;
         }
-        if !head.is_empty() {
+        if shows(&head) {
             progressed = true;
             head_h = head_h.max(content_bottom(&head) + pads);
             spaced_height = spaced_height.max(stacked_height(&head) + pads);

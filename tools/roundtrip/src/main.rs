@@ -29,6 +29,7 @@
 //!
 //! Exit 0 on PASS, non-zero on FAIL.
 
+mod char_effects;
 mod comments;
 mod complex_script;
 mod default_char_style;
@@ -491,6 +492,10 @@ fn run_default() -> Result<()> {
     formulas::run_formulas_roundtrip()?;
     /* Step 115 — issues #846 / #285 / #164: links in every kind of story. */
     links::run_story_links_roundtrip()?;
+    /* Steps 145 / 146 — issues #857 / #855: hidden text and character
+    spacing / scale / position are written from the model. */
+    char_effects::run_hidden_text_roundtrip()?;
+    char_effects::run_character_spacing_roundtrip()?;
 
     println!("\nPASS");
     Ok(())

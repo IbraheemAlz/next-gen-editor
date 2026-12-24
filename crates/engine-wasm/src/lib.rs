@@ -24,8 +24,9 @@ use engine::words::{word_stop_backward, word_stop_forward};
 use engine::{
     Alignment as EngineAlignment, BlockPath as EngineBlockPath, DocumentTree,
     FontFamily as EngineFontFamily, LogicalPos as EnginePos, PathStep as EnginePathStep, RowDelete,
-    SpanStyle, UndoStack,
+    SeamSide, SpanStyle, UndoStack,
 };
+use hidden_view::{CaretWalk, OBJECT_LEN};
 use kurbo::Rect;
 use layout::{
     A4Page, ComplexScriptAttrs, LayoutBlock, LineBox, PageBox, ParagraphBox, ParagraphConfig,
@@ -60,6 +61,7 @@ mod export_report;
 mod field_layout;
 /// Epic #555 row 2 — caret stops on grapheme cluster boundaries only.
 mod grapheme_slots;
+mod hidden_view;
 /// Issues #846 / #149 / #850 - links, and the places they point to.
 mod links;
 /// Issue #506 - which media blobs still need a decoded bitmap (content
@@ -81,6 +83,7 @@ mod read_report;
 /// outcome of each tail command).
 mod replay_journal;
 mod save_report;
+mod text_effects;
 pub(crate) use paragraph_cache_key::paragraph_layout_key;
 /// Issue #503 (residue) - the command-boundary border stroke width guard
 /// (`2..=48` eighths of a point, Word's 1/4 pt ..= 6 pt).
@@ -2911,6 +2914,10 @@ fn resolved_attrs(patch: &TextAttrsPatch, default_size: f32) -> TextAttrs {
         language: patch.language.clone().unwrap_or_default(),
         caps: patch.caps.unwrap_or(false),
         small_caps: patch.small_caps.unwrap_or(false),
+        effects: text_effects::of(&text_effects::with_patch(
+            SpanStyle::default(),
+            patch.effects,
+        )),
     }
 }
 
@@ -3750,7 +3757,8 @@ fn text_box_note_anchors(
     story: &engine::TextBoxStory,
     sctx: StyleContext,
 ) -> Vec<(engine::NoteAnchor, String)> {
-    engine::note_references_in_blocks(&story.body, engine::NoteContainer::TextBox)
+    let container = engine::NoteContainer::TextBox;
+    engine::note_references_in_blocks(&story.body, container, sctx.hidden)
         .into_iter()
         .map(|r| {
             let mark = if r.custom_mark {
@@ -3800,6 +3808,8 @@ struct StyleContext<'a> {
     /// Issue #846 — what text composed beside a link must not look like
     /// ([`composition_preview`], which is never cached).
     link_styles: &'a [engine::LinkStyle],
+    /// Issue #857 — what the document hides.
+    hidden: engine::HiddenText<'a>,
 }
 
 impl<'a> StyleContext<'a> {
@@ -3811,6 +3821,7 @@ impl<'a> StyleContext<'a> {
             table_styles: &doc.table_styles,
             para_defaults: &doc.style_defaults,
             cascade: doc.style_cascade(),
+            hidden: doc.hidden_text(),
             run_defaults: &doc.style_run_defaults,
             note_markers: None,
             note_self_mark: None,
@@ -3929,6 +3940,7 @@ impl<'a> StyleContext<'a> {
         let base: StyleContext<'b> = self;
         StyleContext {
             cascade: base.cascade.in_table_cell(layer),
+            hidden: base.hidden.in_table_cell(layer),
             ..base
         }
     }
@@ -4012,6 +4024,13 @@ fn materialize_span(
         caps_transform: false,
         baseline_shift_px,
         cs: None,
+        fx: layout::SpanFx {
+            hidden: sctx.hidden.hides(style),
+            spacing_px: style.advanced.spacing_pt() * scale,
+            x_scale: style.advanced.scale(),
+            raise_px: style.advanced.raise_pt() * scale,
+            ..Default::default()
+        },
     };
     /* Issues #359 / #104 / #249 — the complex-script twins, resolved
     through the same cascade (an unset twin takes the document
@@ -4262,6 +4281,7 @@ fn composition_layout_spans(
         caps_transform: false,
         baseline_shift_px: 0.0,
         cs: None,
+        fx: Default::default(),
     };
     /* Issue #359 — an Arabic composition previews at the complex-script
     size (and, #355, in the complex-script face) it will commit with. */
@@ -4596,6 +4616,7 @@ fn layout_story_blocks_cut(
 ) -> Vec<LayoutBlock> {
     let mut out: Vec<LayoutBlock> = Vec::with_capacity(blocks.len());
     let mut stack = layout::StackCursor::new(sctx.gap_rule());
+    let collapsed = sctx.hidden.collapsed(blocks);
     for (block_idx, block) in blocks.iter().enumerate() {
         let mut lb = match block {
             engine::Block::Paragraph(para) => {
@@ -4610,6 +4631,16 @@ fn layout_story_blocks_cut(
                         && (c.at.offset as usize) <= para.text.len()
                         && para.text.is_char_boundary(c.at.offset as usize)
                 });
+                if comp.is_none() && collapsed.get(block_idx) == Some(&true) {
+                    out.push(collapsed_block(
+                        para,
+                        cfg,
+                        sctx,
+                        content_width,
+                        stack.top_for(0.0),
+                    ));
+                    continue;
+                }
                 let cuts = plan
                     .get(&(block_idx as u32))
                     .map(Vec::as_slice)
@@ -4661,7 +4692,7 @@ fn layout_story_blocks_cut(
         let mut o = lb.origin();
         o.x = lb.placement_dx();
         lb.set_origin(o);
-        stack.place(out.last_mut(), &mut lb, before, after);
+        stack.place(LayoutBlock::last_shown(&mut out), &mut lb, before, after);
         out.push(lb);
     }
     out
@@ -4749,7 +4780,7 @@ fn build_note_bodies(
     Option<layout::NoteBody>,
 ) {
     let mut bodies: HashMap<engine::NoteAnchor, layout::NoteBody> = HashMap::new();
-    for r in doc.note_references() {
+    for r in doc.note_references_under(sctx.hidden) {
         if bodies.contains_key(&r.anchor) {
             continue;
         }
@@ -4853,8 +4884,10 @@ fn note_table_at<'t>(
 /// reference in a cell or a text box counts at its host block, one in a
 /// header / footer part at the start block of the first section painting
 /// the part, so those endnotes trail with the rest.
+#[allow(clippy::too_many_arguments)]
 fn endnote_entries_for(
     doc: &DocumentTree,
+    hidden: engine::HiddenText,
     start: u32,
     end: u32,
     bodies: &HashMap<engine::NoteAnchor, layout::NoteBody>,
@@ -4862,7 +4895,7 @@ fn endnote_entries_for(
     placed: &mut std::collections::HashSet<engine::NoteAnchor>,
 ) -> Vec<(engine::NoteAnchor, String, layout::NoteBody)> {
     let mut out = Vec::new();
-    for r in doc.note_references() {
+    for r in doc.note_references_under(hidden) {
         if r.anchor.kind != engine::NoteKind::Endnote
             || r.top_block < start
             || r.top_block >= end
@@ -5311,6 +5344,7 @@ fn lay_out_header_footer_box(
 ) -> layout::HeaderFooterBox {
     let mut out: Vec<LayoutBlock> = Vec::with_capacity(blocks.len());
     let mut stack = layout::StackCursor::new(sctx.gap_rule());
+    let collapsed = sctx.hidden.collapsed(blocks);
     for (block_idx, block) in blocks.iter().enumerate() {
         let mut lb = match block {
             engine::Block::Paragraph(para) => {
@@ -5327,6 +5361,16 @@ fn lay_out_header_footer_box(
                         && (c.at.offset as usize) <= para.text.len()
                         && para.text.is_char_boundary(c.at.offset as usize)
                 });
+                if comp.is_none() && collapsed.get(block_idx) == Some(&true) {
+                    out.push(collapsed_block(
+                        para,
+                        cfg,
+                        sctx,
+                        content_width,
+                        stack.top_for(0.0),
+                    ));
+                    continue;
+                }
                 /* Issue #571 — the ONE splice (a replaced selection taken
                 out). */
                 let preview = comp.map(|c| {
@@ -5444,7 +5488,7 @@ fn lay_out_header_footer_box(
         room from the body as in a cell. Issue #648 — identically bordered
         neighbours are one box. */
         let (before, after) = paragraph_gap::story_gaps_px(blocks, block_idx, scale, sctx);
-        stack.place(out.last_mut(), &mut lb, before, after);
+        stack.place(LayoutBlock::last_shown(&mut out), &mut lb, before, after);
         out.push(lb);
     }
     layout::HeaderFooterBox {
@@ -6692,7 +6736,9 @@ fn measure_unbreakable_width_uncached(
     for block in blocks {
         match block {
             engine::Block::Paragraph(para) => {
-                let (mc, xc) = paragraph_min_max_advance(para, fonts, cfg, scale);
+                /* Issue #857 — hidden text needs no room in the column. */
+                let seen = tl.sctx.hidden.visible(para);
+                let (mc, xc) = paragraph_min_max_advance(&seen.text, fonts, cfg, scale);
                 if mc > min_content {
                     min_content = mc;
                 }
@@ -6739,16 +6785,16 @@ fn measure_unbreakable_width_uncached(
 /// adjacent pair, measures the segment's shaped advance via
 /// `shape_text`. Returns `(longest_segment, sum_of_segments)`.
 fn paragraph_min_max_advance(
-    para: &engine::Paragraph,
+    text: &str,
     fonts: &FontStack,
     cfg: &RenderConfig,
     scale: f32,
 ) -> (f32, f32) {
     use text_pipeline::break_opportunities;
-    if para.text.is_empty() {
+    if text.is_empty() {
         return (0.0, 0.0);
     }
-    let breaks = break_opportunities(&para.text);
+    let breaks = break_opportunities(text);
     let mut longest = 0.0_f32;
     let mut total = 0.0_f32;
     for window in breaks.windows(2) {
@@ -6757,8 +6803,7 @@ fn paragraph_min_max_advance(
         if a >= b {
             continue;
         }
-        let seg = &para.text[a..b];
-        let seg_w = measure_segment_advance(seg, fonts, cfg, scale);
+        let seg_w = measure_segment_advance(&text[a..b], fonts, cfg, scale);
         if seg_w > longest {
             longest = seg_w;
         }
@@ -6921,7 +6966,8 @@ fn flattened_intrinsic_width(tl: &mut TableLayout<'_, '_>, table: &engine::Table
     }
     let (mut lo, mut hi) = (0.0_f32, 0.0_f32);
     for para in flatten_table_paragraphs(table) {
-        let (mc, xc) = paragraph_min_max_advance(para, tl.fonts, tl.cfg, tl.scale);
+        let seen = tl.sctx.hidden.visible(para);
+        let (mc, xc) = paragraph_min_max_advance(&seen.text, tl.fonts, tl.cfg, tl.scale);
         lo = lo.max(mc);
         hi = hi.max(xc);
     }
@@ -7343,6 +7389,24 @@ fn cached_paragraph_is_consistent(
             .all(|l| l.source_start <= len && l.runs.iter().all(|r| r.source_range.end <= len))
 }
 
+/// Issue #857 — the block of a hidden paragraph in a container whose boxes
+/// run parallel to its model blocks (a cell, a note, a text box, a header):
+/// no line, no spacing, nothing painted
+/// ([`layout::ParagraphBox::collapsed`]). The body, whose boxes carry their
+/// paths, skips such a paragraph instead. Which paragraphs these are is the
+/// container's rule, [`engine::HiddenText::collapsed`].
+fn collapsed_block(
+    para: &engine::Paragraph,
+    cfg: &RenderConfig,
+    sctx: StyleContext,
+    width: f32,
+    y: f32,
+) -> LayoutBlock {
+    let mut p = ParagraphBox::collapsed(width, resolve_base_direction(para, cfg, sctx));
+    p.origin.y = y;
+    LayoutBlock::Paragraph(p)
+}
+
 /// One cell's blocks at `content_width_px`, stacked from `y = 0`.
 /// `depth` is the nesting level a table among `blocks` sits at (the
 /// enclosing table's plus one): inner tables come from the
@@ -7366,8 +7430,9 @@ fn layout_cell_blocks(
 ) -> Vec<LayoutBlock> {
     let mut out: Vec<LayoutBlock> = Vec::with_capacity(blocks.len());
     let mut at = layout::StackCursor::new(tl.sctx.gap_rule());
+    let collapsed = tl.sctx.in_cell(layer).hidden.collapsed(blocks);
     let mut stack = |mut lb: LayoutBlock, (before, after): (f32, f32), out: &mut Vec<_>| {
-        at.place(out.last_mut(), &mut lb, before, after);
+        at.place(LayoutBlock::last_shown(out), &mut lb, before, after);
         out.push(lb);
     };
     /* Issue #455 — a cell paragraph is stamped with its decorations like
@@ -7377,8 +7442,14 @@ fn layout_cell_blocks(
     let cell_paragraph = |tl: &mut TableLayout<'_, '_>,
                           p: &engine::Paragraph,
                           place: Place<'_>,
-                          layer: Option<&engine::TableCellLayer>| {
+                          layer: Option<&engine::TableCellLayer>,
+                          collapsed: bool| {
         let sctx = tl.sctx.in_cell(layer);
+        if collapsed {
+            let width = content_width_px.max(1.0);
+            let lb = collapsed_block(p, tl.cfg, sctx, width, 0.0);
+            return (lb, (0.0, 0.0));
+        }
         let p = sctx.cell_paragraph(p);
         let mut pb = layout_paragraph_cached(
             &p,
@@ -7401,13 +7472,15 @@ fn layout_cell_blocks(
     for (i, b) in blocks.iter().enumerate() {
         match b {
             engine::Block::Paragraph(p) => {
-                let (lb, spacing) = cell_paragraph(tl, p, Place::in_flow(&at, i), layer);
+                let gone = collapsed.get(i) == Some(&true);
+                let (lb, spacing) = cell_paragraph(tl, p, Place::in_flow(&at, i), layer, gone);
                 stack(lb, spacing, &mut out);
             }
             engine::Block::Table(t) if depth >= MAX_TABLE_LAYOUT_DEPTH => {
                 tl.nesting_capped = true;
                 for p in flatten_table_paragraphs(t) {
-                    let (lb, spacing) = cell_paragraph(tl, p, Place::alone(), None);
+                    let gone = tl.sctx.hidden.paragraph(p);
+                    let (lb, spacing) = cell_paragraph(tl, p, Place::alone(), None, gone);
                     stack(lb, spacing, &mut out);
                 }
             }
@@ -7675,7 +7748,10 @@ fn block_hit_claims(blocks: &[LayoutBlock], container: Option<(f32, f32)>) -> Ve
         }
     };
     let boxes: Vec<(f32, f32, f32, f32)> = blocks.iter().map(extent).collect();
-    let beside = |a: usize, b: usize| boxes[a].0 < boxes[b].1 && boxes[b].0 < boxes[a].1;
+    /* Issue #857 — a paragraph that takes no room is beside nothing. */
+    let beside = |a: usize, b: usize| {
+        !blocks[b].is_collapsed() && boxes[a].0 < boxes[b].1 && boxes[b].0 < boxes[a].1
+    };
     let n = boxes.len();
     let mut below = vec![0.0_f32; n];
     for i in 0..n {
@@ -8744,15 +8820,17 @@ fn story_edge_pos(doc: &DocumentTree, at_end: bool) -> BridgeLogicalPos {
 /// as a single user-perceived character (UX_BEHAVIOR_SPEC.md §I.1).
 /// At the start of a paragraph the caret jumps to the end of the
 /// previous paragraph in the doc-flat walk; at byte 0 of the document
-/// it pins.
+/// it pins. Like every step here it walks the VISIBLE text (issue #857,
+/// [`hidden_view::CaretWalk`]).
 fn step_left(doc: &DocumentTree, pos: BridgeLogicalPos) -> BridgeLogicalPos {
     use unicode_segmentation::UnicodeSegmentation;
-    let off = pos.offset as usize;
+    let walk = CaretWalk::of(doc);
     let engine_path = bridge_to_engine_path(pos.path.clone());
-    if let Some(para) = doc.paragraph_at_path(&engine_path) {
+    if let Some(seen) = walk.text(&engine_path) {
+        let off = seen.to_visible(pos.offset) as usize;
         if off > 0 {
-            let text = &para.text;
-            let target = text
+            let target = seen
+                .text
                 .grapheme_indices(true)
                 .map(|(i, _)| i)
                 .take_while(|&i| i < off)
@@ -8760,14 +8838,11 @@ fn step_left(doc: &DocumentTree, pos: BridgeLogicalPos) -> BridgeLogicalPos {
                 .unwrap_or(0);
             return BridgeLogicalPos {
                 path: pos.path,
-                offset: target as u32,
+                offset: seen.to_stored(target as u32, SeamSide::After),
             };
         }
-        if let Some((prev_path, prev_para)) = doc_paragraph_neighbor(doc, &engine_path, false) {
-            return BridgeLogicalPos {
-                path: engine_to_bridge_path(prev_path),
-                offset: prev_para.text.len() as u32,
-            };
+        if let Some((prev_path, _)) = doc_paragraph_neighbor(doc, &engine_path, false) {
+            return walk.edge_of(&prev_path, true);
         }
     }
     pos
@@ -8792,9 +8867,16 @@ fn line_home(engine: &Engine, caret: &BridgeLogicalPos) -> Option<BridgeLogicalP
     wrap point acts on the line the caret is drawn on. */
     let geom = engine.document_geometry().ok()?;
     let line = caret_line(&geom, caret, engine.caret_line_hint)?;
+    let offset = engine.with_selection_doc(|d| {
+        CaretWalk::of(d)
+            .text(&bridge_to_engine_path(caret.path.clone()))
+            .map_or(line.start_byte, |t| {
+                t.out_of_hidden(line.start_byte, SeamSide::After)
+            })
+    });
     Some(BridgeLogicalPos {
         path: caret.path.clone(),
-        offset: line.start_byte,
+        offset,
     })
 }
 
@@ -8819,20 +8901,21 @@ fn line_end(engine: &Engine, caret: &BridgeLogicalPos, extend: bool) -> Option<B
             l.path == line.path && l.start_byte == line.end_byte && l.end_byte > l.start_byte
         })
     };
-    let offset = if !extend && line.end_byte > line.start_byte && wrapped() {
-        engine
-            .with_selection_doc(|d| {
-                d.paragraph_at_path(&bridge_to_engine_path(caret.path.clone()))
-                    .map(|p| {
-                        engine::words::trailing_separators_start(&p.text, line.end_byte as usize)
-                            as u32
-                    })
-            })
-            .filter(|&at| at > line.start_byte)
-            .unwrap_or(line.end_byte)
-    } else {
-        line.end_byte
-    };
+    let stops_before_separators = !extend && line.end_byte > line.start_byte && wrapped();
+    let offset = engine.with_selection_doc(|d| {
+        let path = bridge_to_engine_path(caret.path.clone());
+        let Some(seen) = CaretWalk::of(d).text(&path) else {
+            return line.end_byte;
+        };
+        let end = seen.out_of_hidden(line.end_byte, SeamSide::Before);
+        if !stops_before_separators {
+            return end;
+        }
+        let at =
+            engine::words::trailing_separators_start(&seen.text, seen.to_visible(end) as usize);
+        let at = seen.to_stored(at as u32, SeamSide::Before);
+        if at > line.start_byte { at } else { end }
+    });
     Some(BridgeLogicalPos {
         path: caret.path.clone(),
         offset,
@@ -8846,27 +8929,22 @@ fn line_end(engine: &Engine, caret: &BridgeLogicalPos, extend: bool) -> Option<B
 /// the caret's paragraph, or of the previous paragraph when the caret is
 /// already there (the document start pins).
 fn step_paragraph(doc: &DocumentTree, pos: BridgeLogicalPos, forward: bool) -> BridgeLogicalPos {
+    let walk = CaretWalk::of(doc);
     let engine_path = bridge_to_engine_path(pos.path.clone());
-    let Some(para) = doc.paragraph_at_path(&engine_path) else {
+    let Some(seen) = walk.text(&engine_path) else {
         return pos;
-    };
-    let start_of = |path: EngineBlockPath| BridgeLogicalPos {
-        path: engine_to_bridge_path(path),
-        offset: 0,
     };
     if forward {
         return match doc_paragraph_neighbor(doc, &engine_path, true) {
-            Some((next, _)) => start_of(next),
-            None => BridgeLogicalPos {
-                path: pos.path,
-                offset: para.text.len() as u32,
-            },
+            Some((next, _)) => walk.edge_of(&next, false),
+            None => walk.edge_of(&engine_path, true),
         };
     }
-    if pos.offset > 0 {
-        return start_of(engine_path);
+    if seen.to_visible(pos.offset) > 0 {
+        return walk.edge_of(&engine_path, false);
     }
-    doc_paragraph_neighbor(doc, &engine_path, false).map_or(pos, |(prev, _)| start_of(prev))
+    doc_paragraph_neighbor(doc, &engine_path, false)
+        .map_or(pos, |(prev, _)| walk.edge_of(&prev, false))
 }
 
 /// Jump one word backward in logical byte order — the engine half of
@@ -8876,24 +8954,22 @@ fn step_paragraph(doc: &DocumentTree, pos: BridgeLogicalPos, forward: bool) -> B
 /// end of the previous paragraph in the doc-flat walk (descending into
 /// cells); at document start it pins.
 fn step_word_left(doc: &DocumentTree, pos: BridgeLogicalPos) -> BridgeLogicalPos {
+    let walk = CaretWalk::of(doc);
     let engine_path = bridge_to_engine_path(pos.path.clone());
-    let Some(para) = doc.paragraph_at_path(&engine_path) else {
+    let Some(seen) = walk.text(&engine_path) else {
         return pos;
     };
-    let text = &para.text;
-    let off = (pos.offset as usize).min(text.len());
+    let off = (seen.to_visible(pos.offset) as usize).min(seen.text.len());
     if off == 0 {
-        if let Some((prev_path, prev_para)) = doc_paragraph_neighbor(doc, &engine_path, false) {
-            return BridgeLogicalPos {
-                path: engine_to_bridge_path(prev_path),
-                offset: prev_para.text.len() as u32,
-            };
+        if let Some((prev_path, _)) = doc_paragraph_neighbor(doc, &engine_path, false) {
+            return walk.edge_of(&prev_path, true);
         }
         return pos;
     }
+    let target = word_stop_backward(&seen.text, off) as u32;
     BridgeLogicalPos {
         path: pos.path,
-        offset: word_stop_backward(text, off) as u32,
+        offset: seen.to_stored(target, SeamSide::After),
     }
 }
 
@@ -8903,24 +8979,22 @@ fn step_word_left(doc: &DocumentTree, pos: BridgeLogicalPos) -> BridgeLogicalPos
 /// of the current word). At paragraph end the caret hops to offset 0 of
 /// the next paragraph; at document end it pins.
 fn step_word_right(doc: &DocumentTree, pos: BridgeLogicalPos) -> BridgeLogicalPos {
+    let walk = CaretWalk::of(doc);
     let engine_path = bridge_to_engine_path(pos.path.clone());
-    let Some(para) = doc.paragraph_at_path(&engine_path) else {
+    let Some(seen) = walk.text(&engine_path) else {
         return pos;
     };
-    let text = &para.text;
-    let off = (pos.offset as usize).min(text.len());
-    if off >= text.len() {
+    let off = (seen.to_visible(pos.offset) as usize).min(seen.text.len());
+    if off >= seen.text.len() {
         if let Some((next_path, _)) = doc_paragraph_neighbor(doc, &engine_path, true) {
-            return BridgeLogicalPos {
-                path: engine_to_bridge_path(next_path),
-                offset: 0,
-            };
+            return walk.edge_of(&next_path, false);
         }
         return pos;
     }
+    let target = word_stop_forward(&seen.text, off) as u32;
     BridgeLogicalPos {
         path: pos.path,
-        offset: word_stop_forward(text, off) as u32,
+        offset: seen.to_stored(target, SeamSide::Before),
     }
 }
 
@@ -8929,26 +9003,24 @@ fn step_word_right(doc: &DocumentTree, pos: BridgeLogicalPos) -> BridgeLogicalPo
 /// paragraph in the flat walk; at the document end it pins.
 fn step_right(doc: &DocumentTree, pos: BridgeLogicalPos) -> BridgeLogicalPos {
     use unicode_segmentation::UnicodeSegmentation;
-    let off = pos.offset as usize;
+    let walk = CaretWalk::of(doc);
     let engine_path = bridge_to_engine_path(pos.path.clone());
-    if let Some(para) = doc.paragraph_at_path(&engine_path) {
-        let text = &para.text;
-        if off < text.len() {
-            let target = text
+    if let Some(seen) = walk.text(&engine_path) {
+        let off = seen.to_visible(pos.offset) as usize;
+        if off < seen.text.len() {
+            let target = seen
+                .text
                 .grapheme_indices(true)
                 .map(|(i, _)| i)
                 .find(|&i| i > off)
-                .unwrap_or(text.len());
+                .unwrap_or(seen.text.len());
             return BridgeLogicalPos {
                 path: pos.path,
-                offset: target as u32,
+                offset: seen.to_stored(target as u32, SeamSide::Before),
             };
         }
         if let Some((next_path, _)) = doc_paragraph_neighbor(doc, &engine_path, true) {
-            return BridgeLogicalPos {
-                path: engine_to_bridge_path(next_path),
-                offset: 0,
-            };
+            return walk.edge_of(&next_path, false);
         }
     }
     pos
@@ -8984,20 +9056,21 @@ enum CollapsedDelete {
 /// Walk the document's paragraphs in linear order (depth-first into
 /// table cells) and return the neighbour of `path`. `forward` selects
 /// the next paragraph; otherwise the previous. `None` when at the
-/// boundary.
+/// boundary. A paragraph that takes no line (issue #857) is no neighbour.
 fn doc_paragraph_neighbor(
     doc: &DocumentTree,
     path: &EngineBlockPath,
     forward: bool,
 ) -> Option<(EngineBlockPath, engine::Paragraph)> {
+    let walk = CaretWalk::of(doc);
     let paths = doc_paragraph_paths(doc);
     let pos = paths.iter().position(|p| p == path)?;
-    let target = if forward {
-        pos.checked_add(1)?
+    let candidate = if forward {
+        paths[pos + 1..].iter().find(|p| walk.takes_a_line(p))
     } else {
-        pos.checked_sub(1)?
-    };
-    let candidate = paths.get(target)?.clone();
+        paths[..pos].iter().rev().find(|p| walk.takes_a_line(p))
+    }?
+    .clone();
     let para = doc.paragraph_at_path(&candidate)?.clone();
     Some((candidate, para))
 }
@@ -9068,25 +9141,22 @@ fn cell_exit_step(
     let Some(at) = paths.iter().position(|p| *p == here) else {
         return stepped;
     };
+    let walk = CaretWalk::of(doc);
+    let stops = |p: &&EngineBlockPath| !inside(p) && walk.takes_a_line(p);
     let target = if going_right ^ rtl_table {
         paths[at + 1..]
             .iter()
-            .find(|p| !inside(p))
-            .map(|p| (p.clone(), 0))
+            .find(stops)
+            .map(|p| walk.edge_of(p, false))
     } else {
-        paths[..at].iter().rev().find(|p| !inside(p)).map(|p| {
-            let len = doc.paragraph_at_path(p).map_or(0, |q| q.text.len() as u32);
-            (p.clone(), len)
-        })
+        paths[..at]
+            .iter()
+            .rev()
+            .find(stops)
+            .map(|p| walk.edge_of(p, true))
     };
-    match target {
-        Some((path, offset)) => BridgeLogicalPos {
-            path: engine_to_bridge_path(path),
-            offset,
-        },
-        /* The table is the first / last thing in the story: pin. */
-        None => caret.clone(),
-    }
+    /* The table is the first / last thing in the story: pin. */
+    target.unwrap_or_else(|| caret.clone())
 }
 
 /// Issues #423 / #420 — the formatting at a caret position before it is
@@ -9795,16 +9865,20 @@ fn restyle_replacement(
     start: &BridgeLogicalPos,
     len: usize,
 ) -> DocumentTree {
-    let Some(style) = style.filter(|_| len > 0) else {
-        return doc;
+    let doc = match style.filter(|_| len > 0) {
+        Some(style) => {
+            let at = to_engine_pos(start.clone());
+            let linked = doc
+                .paragraph_at_path(&at.path)
+                .is_some_and(|p| p.link_over(at.offset).is_some());
+            let end = start.offset + len as u32;
+            let style = if linked { style.in_link } else { style.outside };
+            doc.set_span_style(at, end, style)
+        }
+        None => doc,
     };
-    let at = to_engine_pos(start.clone());
-    let linked = doc
-        .paragraph_at_path(&at.path)
-        .is_some_and(|p| p.link_over(at.offset).is_some());
-    let end = start.offset + len as u32;
-    let style = if linked { style.in_link } else { style.outside };
-    doc.set_span_style(at, end, style)
+    /* Issue #857 — text the user puts in shows. */
+    hidden_view::shown_insertion(doc, start, len)
 }
 
 /// Order two positions into document order (path, then offset).
@@ -10174,6 +10248,10 @@ fn a11y_runs(
     let len = para.text.len() as u32;
     let mut runs: Vec<A11yRun> = Vec::new();
     let push = |runs: &mut Vec<A11yRun>, s: u32, e: u32, style: SpanStyle| {
+        /* Issue #857 — hidden text is not read out. */
+        if sctx.is_some_and(|c| c.hidden.hides(&style)) {
+            return;
+        }
         let mut cursor = s;
         for m in subs.iter().filter(|m| m.at >= s && m.at < e) {
             push_run(runs, &para.text, cursor, m.at, style.clone());
@@ -10515,6 +10593,13 @@ fn push_a11y_paragraph(
     scope: A11yScope<'_>,
     path: &str,
 ) {
+    /* Issue #857 — a hidden paragraph is not there, nor is what is
+    anchored in hidden text. */
+    let hidden = scope.sctx.map(|s| s.hidden);
+    if hidden.is_some_and(|h| h.paragraph(p)) {
+        return;
+    }
+    let gone = hidden.map(|h| h.ranges(p)).unwrap_or_default();
     /* Issue #195 — the paragraph's OWN base direction (explicit bidi →
     its style cascade → the layout base; issue #731: never its text),
     exactly as layout resolves it. */
@@ -10531,7 +10616,7 @@ fn push_a11y_paragraph(
         list: a11y_delta::a11y_list_item(p),
         runs: a11y_runs(p, &a11y_inline_marks(p, scope, path), scope.sctx),
     }));
-    push_a11y_text_boxes(out, p, dirs, scope, path);
+    push_a11y_text_boxes(out, p, &gone, dirs, scope, path);
     /* Issue #203 — the footnotes FIRST referenced in this paragraph
     follow it (after its text boxes), in reference order. Endnotes
     collect at the end of the tree instead (`build_a11y_nodes`). */
@@ -10541,6 +10626,7 @@ fn push_a11y_paragraph(
             .iter()
             .filter_map(|io| note_ref_anchor(&io.kind).map(|a| (io.at, a)))
             .filter(|(_, a)| a.kind == engine::NoteKind::Footnote)
+            .filter(|(at, _)| !in_ranges(&gone, *at))
             .collect();
         refs.sort_by_key(|(at, _)| *at);
         for (_, anchor) in refs {
@@ -10556,10 +10642,17 @@ fn push_a11y_paragraph(
     }
 }
 
-/// Issue #165 — the text-box regions anchored in paragraph `p`.
+/// Whether byte `at` lies in one of the half-open `ranges`.
+fn in_ranges(ranges: &[(u32, u32)], at: u32) -> bool {
+    ranges.iter().any(|&(lo, hi)| lo <= at && at < hi)
+}
+
+/// Issue #165 — the text-box regions anchored in paragraph `p`, outside
+/// its `hidden` ranges (issue #857).
 fn push_a11y_text_boxes(
     out: &mut Vec<A11yNode>,
     p: &engine::Paragraph,
+    hidden: &[(u32, u32)],
     dirs: A11yDirs<'_>,
     scope: A11yScope<'_>,
     path: &str,
@@ -10571,6 +10664,7 @@ fn push_a11y_text_boxes(
         .inline_objects
         .iter()
         .filter(|io| matches!(io.kind, engine::InlineKind::TextBox { .. }))
+        .filter(|io| !in_ranges(hidden, io.at))
         .collect();
     boxes.sort_by_key(|io| io.at);
     for io in boxes {
@@ -10680,6 +10774,7 @@ fn build_a11y_table(
 /// default, Word's ribbon) both.
 fn patch_to_span_style(attrs: &TextAttrsPatch) -> SpanStyle {
     let style = patch_to_latin_span_style(attrs);
+    let style = text_effects::with_patch(style, attrs.effects);
     match attrs.font_slot.unwrap_or_default() {
         bridge::FontSlot::Both => style.with_cs_twins(),
         bridge::FontSlot::Latin => style,
@@ -10706,6 +10801,8 @@ fn patch_to_latin_span_style(attrs: &TextAttrsPatch) -> SpanStyle {
         bold / italic. */
         caps: attrs.caps,
         small_caps: attrs.small_caps,
+        vanish: None,
+        advanced: Default::default(),
         /* Audit gap A.M1 — `<w:vertAlign>` toggles map from the
         existing `script: Option<VerticalScript>` patch field. The
         bridge enum's `Normal` variant ⇒ explicit `Baseline`
@@ -10951,6 +11048,9 @@ impl Engine {
         every handler refusal all return through here). */
         let mut evt = error_reply::stamp(self.apply_command(cmd).await, cmd_kind);
         self.undo.end_coalesce();
+        /* Issue #857 — a caret never stays in a paragraph that takes no
+        line (the reply already says where it is). */
+        self.selection = self.settled_selection();
         if matches!(evt, Event::Error { .. }) {
             /* A refused command leaves the caret where it was drawn. */
             self.caret_line_hint = hint_before;
@@ -12041,6 +12141,7 @@ impl Engine {
             caps: None,
             small_caps: None,
             font_slot: None,
+            effects: None,
         };
         match attr {
             T::Bold => {
@@ -13936,6 +14037,15 @@ impl Engine {
                 page_paths.push(Vec::new());
             }
 
+            /* Issue #857 — the section's hidden paragraphs take no part in
+            the flow. */
+            let collapsed = sctx.hidden.collapsed(
+                (section.start_block..section.end_block).map_while(|i| doc.blocks.get(i as usize)),
+            );
+            let is_collapsed =
+                |i: u32| collapsed.get((i - section.start_block) as usize) == Some(&true);
+            /* The last block of this section that took part in it. */
+            let mut placed: Option<u32> = None;
             for block_idx in section.start_block..section.end_block {
                 /* Audit gap C.H1 — viewport-cull stop. Check at the
                 top of every block (so we don't half-process a block).
@@ -13991,11 +14101,13 @@ impl Engine {
                         /* Issue #648 — stopping between two paragraphs of
                         one border box: the last one's bottom border goes
                         once its follower is laid out under it. */
-                        let border_pending = block_idx > section.start_block
-                            && paragraph_decor::may_share_border_box(
-                                doc.blocks.get(block_idx as usize - 1),
-                                doc.blocks.get(block_idx as usize),
-                            );
+                        let next = (block_idx..section.end_block).find(|&i| !is_collapsed(i));
+                        let border_pending = placed.zip(next).is_some_and(|(above, next)| {
+                            paragraph_decor::may_share_border_box(
+                                doc.blocks.get(above as usize),
+                                doc.blocks.get(next as usize),
+                            )
+                        });
                         if balance_pending || notes_pending || border_pending {
                             open_from_page = Some(
                                 emitted_pages.len()
@@ -14023,6 +14135,7 @@ impl Engine {
                             &mut cache,
                         );
                         assign_source_ids_table(&mut tb, &mut next_para_id);
+                        placed = Some(block_idx);
                         let prev_pages_in_pag = pag.page_count_emitted();
                         pag.push_block(LayoutBlock::Table(tb), 0.0, 0.0);
                         after_keep_next = false;
@@ -14067,6 +14180,12 @@ impl Engine {
                                 && para.text.is_char_boundary(off as usize))
                             .then_some((c, off, end))
                         });
+                        if comp.is_none() && is_collapsed(block_idx) {
+                            next_para_id += 1;
+                            processed_blocks += 1;
+                            continue;
+                        }
+                        placed = Some(block_idx);
                         /* Issue #82 — this paragraph's wrap cutouts
                         (the id `next_para_id` is about to be stamped). */
                         let mut owned_cuts: Vec<layout::WrapCutout> =
@@ -14241,11 +14360,10 @@ impl Engine {
                         section waits for it instead of taking flow. */
                         if let Some(dc) =
                             engine::page_decor::drop_cap_from_bag(&para.props.grab_bag)
-                            && block_idx + 1 < section.end_block
-                            && matches!(
-                                doc.blocks.get(block_idx as usize + 1),
-                                Some(engine::Block::Paragraph(_))
-                            )
+                            && (block_idx + 1..section.end_block)
+                                .find(|&i| !is_collapsed(i))
+                                .and_then(|i| doc.blocks.get(i as usize))
+                                .is_some_and(|b| b.as_paragraph().is_some())
                         {
                             drop_carry = Some(DropCapCarry {
                                 cap: dc,
@@ -14289,6 +14407,7 @@ impl Engine {
             {
                 let entries = endnote_entries_for(
                     &doc,
+                    sctx.hidden,
                     section.start_block,
                     section.end_block,
                     &note_table_at(
@@ -14316,6 +14435,7 @@ impl Engine {
         if !culled && let Some(pag) = paginator.as_mut() {
             let entries = endnote_entries_for(
                 &doc,
+                sctx.hidden,
                 0,
                 u32::MAX,
                 &note_table_at(
@@ -14748,10 +14868,12 @@ impl Engine {
             metadata: pdf_semantics::document_metadata(doc),
             ..Default::default()
         };
+        let hidden = doc.hidden_text();
         for b in doc.blocks.iter() {
             walk_block_texts(b, &mut para_texts);
             pdf_semantics::walk_block_semantics(
                 doc,
+                &hidden,
                 b,
                 pdf_semantics::Story::Body,
                 &mut semantics.paragraphs,
@@ -14832,6 +14954,7 @@ impl Engine {
                     walk_block_texts(b, &mut para_texts);
                     pdf_semantics::walk_block_semantics(
                         doc,
+                        &hidden,
                         b,
                         pdf_semantics::Story::Note,
                         &mut semantics.paragraphs,
@@ -16134,6 +16257,7 @@ impl Engine {
         code-view paragraph is skipped inside). */
         let code_view = self.field_code_view;
         self.with_selection_doc(|doc| {
+            hidden_view::give_hidden_bytes_to_lines(&mut geom, doc, code_view);
             grapheme_slots::snap_slots_to_graphemes(&mut geom, doc, code_view)
         });
         Ok(self.geometry_to_source_offsets(geom))
@@ -16169,7 +16293,8 @@ impl Engine {
         if doc.comment_ranges.is_empty() {
             return None;
         }
-        let display = self.body_geometry_display().ok()?;
+        let mut display = self.body_geometry_display().ok()?;
+        hidden_view::give_hidden_bytes_to_lines(&mut display, doc, self.field_code_view);
         let geom = if self.field_code_view {
             geometry_to_source_offsets_in(display, doc)
         } else {
@@ -16694,6 +16819,13 @@ impl Engine {
         caret: BridgeLogicalPos,
         ideal_x: Option<f32>,
     ) {
+        /* Issue #857 — a caret rests only in a paragraph with a line. */
+        let (anchor, caret) = if anchor == caret {
+            let at = self.settled_pos(&caret);
+            (at.clone(), at)
+        } else {
+            (anchor, caret)
+        };
         let echo = self
             .live_placed_ends()
             .is_some_and(|p| p.shown.0 == anchor && p.shown.1 == caret);
@@ -16803,6 +16935,7 @@ impl Engine {
         is not in grows away from it), so every field the range reaches
         into is covered whole; both ends inside one field select part of
         its result. */
+        let (anchor, to) = self.with_selection_doc(|d| CaretWalk::of(d).trimmed(anchor, to));
         let (anchor, to) = self.widen_selection_over_fields(anchor, to, None);
         self.pending_format = None;
         /* Audit gap B.M4 — shift+click is a non-arrow caret motion;
@@ -16903,10 +17036,25 @@ impl Engine {
                     WordTarget::Char(at) | WordTarget::LineEnd { end: at, .. } => (at, at),
                 };
                 let range = self.with_selection_doc(|d| {
-                    d.paragraph_at_path(&engine_path).map_or(unresolved, |p| {
-                        let (lo, hi) = p.word_bounds(word_probe_offset(&p.text, target));
-                        p.expand_range_over_fields(lo, hi)
-                    })
+                    let (Some(p), Some(seen)) = (
+                        d.paragraph_at_path(&engine_path),
+                        CaretWalk::of(d).text(&engine_path),
+                    ) else {
+                        return unresolved;
+                    };
+                    /* Issue #857 — a word of the text a reader sees. */
+                    let shown = seen.paragraph(p);
+                    let target = match target {
+                        WordTarget::Char(at) => WordTarget::Char(seen.to_visible(at)),
+                        WordTarget::LineEnd { start, end } => WordTarget::LineEnd {
+                            start: seen.to_visible(start),
+                            end: seen.to_visible(end),
+                        },
+                    };
+                    let (lo, hi) = shown.word_bounds(word_probe_offset(&shown.text, target));
+                    let hi = seen.to_stored(hi, SeamSide::Before);
+                    let lo = seen.to_stored(lo, SeamSide::After).min(hi);
+                    p.expand_range_over_fields(lo, hi)
                 });
                 (path, range)
             }
@@ -17048,7 +17196,7 @@ impl Engine {
         {
             let forward = (direction == MoveDirection::Right) != para_rtl;
             let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
-            let to = if forward { end } else { start };
+            let to = self.settled_pos(if forward { &end } else { &start });
             self.pending_format = None;
             self.caret_affinity = if direction == MoveDirection::Right {
                 CaretAffinity::TrailingX
@@ -17313,7 +17461,9 @@ impl Engine {
         ends sit in different fields grows to cover them whole: the focus
         in the direction of travel, the anchor away from it. */
         let (anchor, new_caret) = if extend {
-            self.widen_selection_over_fields(sel.anchor.clone(), new_caret, Some(forward))
+            let (anchor, to) = self
+                .with_selection_doc(|d| CaretWalk::of(d).trimmed(sel.anchor.clone(), new_caret));
+            self.widen_selection_over_fields(anchor, to, Some(forward))
         } else {
             (new_caret.clone(), new_caret)
         };
@@ -17385,7 +17535,7 @@ impl Engine {
         /* Issue #708 — the reply's geometry is display: a replay without
         layout answers `NotReady` here after the command took effect. */
         let _display = self.display_scope();
-        let Some(sel) = self.selection.clone() else {
+        let Some(sel) = self.settled_selection() else {
             return Event::error_kind(
                 bridge::ErrorKind::NoSelection,
                 "selection_changed: no active selection",
@@ -17438,7 +17588,9 @@ impl Engine {
             },
             caret: caret_rect_geom(
                 &geom,
-                &sel.caret,
+                &self.with_selection_doc(|d| {
+                    CaretWalk::of(d).drawn(&geom, &sel.caret, self.caret_line_hint)
+                }),
                 fallback,
                 CARET_WIDTH * scale,
                 self.caret_affinity,
@@ -17807,7 +17959,7 @@ impl Engine {
         text at its `w:szCs` 14 pt beside Latin text at 11 pt is not a
         mixed size, each script is uniform (the box shows the first
         character's slot, as for a caret). */
-        type Flags = (bool, bool, engine::UnderlineStyle, bool);
+        type Flags = (bool, bool, engine::UnderlineStyle, bool, bool);
         type Face = (f32, Option<engine::FontFamily>);
         let mut first: Option<Flags> = None;
         let mut first_face: [Option<Face>; 2] = [None, None];
@@ -17818,6 +17970,7 @@ impl Engine {
                 s.italic.unwrap_or(false),
                 s.underline.unwrap_or(engine::UnderlineStyle::None),
                 s.strike.unwrap_or(false),
+                s.vanish.unwrap_or(false),
             );
             let face: Face = (
                 s.font_size.unwrap_or(default_size),
@@ -17831,6 +17984,9 @@ impl Engine {
                     mixed.italic |= f.1 != flags.1;
                     mixed.underline |= f.2 != flags.2;
                     mixed.strike |= f.3 != flags.3;
+                    if f.4 != flags.4 {
+                        mixed.hidden = Some(true);
+                    }
                 }
             }
             match &first_face[usize::from(complex)] {
@@ -18170,7 +18326,10 @@ impl Engine {
                 || (SpanStyle::default(), SpanStyle::default(), false, "Arab"),
                 |p| {
                     let direct = if collapsed {
-                        p.typing_style_beside_links(pos.offset, &doc.link_styles)
+                        let layer = doc.table_layer_at(&engine_path);
+                        doc.hidden_text()
+                            .in_table_cell(layer.as_ref())
+                            .typing_style(p, pos.offset, &doc.link_styles)
                     } else {
                         p.style_at(pos.offset)
                     };
@@ -18246,6 +18405,7 @@ impl Engine {
             language: String::new(),
             caps: style.caps.unwrap_or(false),
             small_caps: style.small_caps.unwrap_or(false),
+            effects: text_effects::of(&style),
         }
     }
 
@@ -18567,6 +18727,7 @@ impl Engine {
         } else {
             base.split_paragraph(to_engine_pos(split_at.clone()))
         };
+        let new_doc = hidden_view::shown_split(new_doc, &base, &split_at.path);
         let next_path = engine::bump_last_block_index(&bridge_to_engine_path(split_at.path));
         let caret = BridgeLogicalPos {
             path: engine_to_bridge_path(next_path),
@@ -18631,7 +18792,7 @@ impl Engine {
             },
             CollapsedDelete::SelectField(lo, hi) => self.select_for_field_delete(lo, hi, forward),
             CollapsedDelete::Range(del_start, del_end) => {
-                match self.delete_or_mark(&temp, del_start, del_end, !forward, RowDelete::Remove) {
+                match self.delete_seen(&temp, &del_start, &del_end, !forward) {
                     Ok((new_doc, caret)) => self.commit_story_edit(&new_doc, caret),
                     Err(e) => *e,
                 }
@@ -18747,6 +18908,7 @@ impl Engine {
             path: engine_to_bridge_path(caret_pos.path),
             offset: caret_pos.offset,
         };
+        let new_doc = hidden_view::shown_lines(new_doc, &start, &caret);
         let new_doc = match typed {
             Some((line, d)) => with_typed_direction(
                 new_doc,
@@ -19057,6 +19219,7 @@ impl Engine {
             Err(e) => return *e,
         };
         let (new_doc, id) = doc.insert_note_at(to_engine_pos(at.clone()), kind);
+        let new_doc = hidden_view::shown_insertion(new_doc, &at, OBJECT_LEN);
         self.undo.push(new_doc);
         self.invalidate_layout_snapshot();
         /* The body caret lands right after the new reference so exiting
@@ -19399,6 +19562,11 @@ impl Engine {
             );
         }
         let (new_doc, host, mut box_at) = doc.insert_text_box_at(pos, width_emu, height_emu);
+        let anchor = BridgeLogicalPos {
+            path: at.path.clone(),
+            offset: box_at,
+        };
+        let new_doc = hidden_view::shown_insertion(new_doc, &anchor, OBJECT_LEN);
         self.undo.push(new_doc);
         self.invalidate_layout_snapshot();
         /* The body caret lands right after the anchor so leaving the box
@@ -20160,6 +20328,7 @@ impl Engine {
         cannot wrap. */
         if let Some(temp) = story {
             let new_doc = temp.insert_field_at(to_engine_pos(at.clone()), instruction, &cached);
+            let new_doc = hidden_view::shown_insertion(new_doc, &at, cached.len());
             let caret = BridgeLogicalPos {
                 path: at.path,
                 offset: at.offset + cached.len() as u32,
@@ -20170,6 +20339,7 @@ impl Engine {
             self.undo
                 .current()
                 .insert_field_at(to_engine_pos(at.clone()), instruction, &cached);
+        let new_doc = hidden_view::shown_insertion(new_doc, &at, cached.len());
         let caret = BridgeLogicalPos {
             path: at.path,
             offset: at.offset + cached.len() as u32,
@@ -20573,6 +20743,7 @@ impl Engine {
         } else {
             base.split_paragraph(to_engine_pos(split_at.clone()))
         };
+        let new_doc = hidden_view::shown_split(new_doc, &base, &split_at.path);
         let next_path = engine::bump_last_block_index(&bridge_to_engine_path(split_at.path));
         let caret = BridgeLogicalPos {
             path: engine_to_bridge_path(next_path),
@@ -20641,7 +20812,7 @@ impl Engine {
             CollapsedDelete::SelectField(lo, hi) => self.select_for_field_delete(lo, hi, forward),
             CollapsedDelete::Range(del_start, del_end) => {
                 let doc = self.undo.current();
-                match self.delete_or_mark(doc, del_start, del_end, !forward, RowDelete::Remove) {
+                match self.delete_seen(doc, &del_start, &del_end, !forward) {
                     Ok((new_doc, caret)) => self.commit_edit(new_doc, caret),
                     Err(e) => *e,
                 }
@@ -20964,9 +21135,15 @@ impl Engine {
         /* Issue #752 (Word and Google Docs, oracle C4 / C5) — Backspace at
         a list item's start removes its number first, then its indent;
         only a paragraph with neither joins the previous one. */
-        if !forward && caret.offset == 0 {
+        let walk = CaretWalk::of(doc);
+        if !forward {
             let path = bridge_to_engine_path(caret.path.clone());
-            if doc.backspace_outdents_at(&path) {
+            /* Issue #857 — its visible start: text hidden in front of the
+            caret does not make it another place. */
+            let at_start = walk
+                .text(&path)
+                .is_some_and(|t| t.to_visible(caret.offset) == 0);
+            if at_start && doc.backspace_outdents_at(&path) {
                 return CollapsedDelete::Outdent(path);
             }
         }
@@ -20976,26 +21153,34 @@ impl Engine {
             Some(FieldDeleteStep::Delete(start, end)) => (start, end),
         };
         let start_path = bridge_to_engine_path(start.path.clone());
-        if engine::same_parent(&start_path, &bridge_to_engine_path(end.path.clone())) {
+        let end_path = bridge_to_engine_path(end.path.clone());
+        if engine::same_parent(&start_path, &end_path) {
             return CollapsedDelete::Range(start, end);
         }
         if !forward {
             return CollapsedDelete::Nothing;
         }
-        let Some(first) = doc.next_table_first_paragraph(&start_path) else {
+        let next = doc.next_table_first_paragraph(&start_path);
+        /* Issue #857 — hidden paragraphs may stand before the table. */
+        let k = start_path.steps.len().saturating_sub(1);
+        let enters = end_path.steps.len() > start_path.steps.len()
+            && end_path.steps[..k] == start_path.steps[..k];
+        let beside = next.is_some();
+        let Some(first) = next.or_else(|| enters.then_some(end_path)) else {
             return CollapsedDelete::Nothing;
         };
         let removable = !tracking
+            && beside
             && doc
                 .paragraph_at_path(&start_path)
                 .is_some_and(|p| p.text.is_empty() && p.section_end.is_none());
         if removable {
             CollapsedDelete::JoinNextTable(start_path)
         } else {
-            CollapsedDelete::EnterNextTable(BridgeLogicalPos {
+            CollapsedDelete::EnterNextTable(walk.settle(&BridgeLogicalPos {
                 path: engine_to_bridge_path(first),
                 offset: 0,
-            })
+            }))
         }
     }
 
@@ -21017,22 +21202,28 @@ impl Engine {
         by_word: bool,
     ) -> Option<(BridgeLogicalPos, BridgeLogicalPos)> {
         let engine_path = bridge_to_engine_path(caret.path.clone());
-        let para = doc.paragraph_at_path(&engine_path)?;
-        let para_len = para.text.len() as u32;
+        let stored = doc.paragraph_at_path(&engine_path)?;
+        /* Issue #857 — a step reads the text a reader sees, and its range
+        starts and ends beside what it takes: hidden text at the caret is
+        no part of it ([`hidden_view::CaretWalk::pieces`] leaves out what
+        lies inside). */
+        let seen = CaretWalk::of(doc).text(&engine_path)?;
+        let para = seen.paragraph(stored);
+        let at = seen.to_visible(caret.offset);
+        let on = |offset: u32, side: SeamSide| BridgeLogicalPos {
+            path: caret.path.clone(),
+            offset: seen.to_stored(offset, side),
+        };
         if forward {
-            if caret.offset < para_len {
+            if at < para.text.len() as u32 {
                 let to = if by_word {
                     /* Ctrl+Delete — up to where Ctrl+Right stops (epic
                     #555 row 20: the same word classes). */
-                    word_stop_forward(&para.text, caret.offset as usize) as u32
+                    word_stop_forward(&para.text, at as usize) as u32
                 } else {
-                    para.next_offset(caret.offset)
+                    para.next_offset(at)
                 };
-                let end = BridgeLogicalPos {
-                    path: caret.path.clone(),
-                    offset: to,
-                };
-                Some((caret, end))
+                Some((on(at, SeamSide::After), on(to, SeamSide::Before)))
             } else if let Some((next_path, _)) = doc_paragraph_neighbor(doc, &engine_path, true) {
                 Some((
                     caret,
@@ -21044,22 +21235,18 @@ impl Engine {
             } else {
                 None
             }
-        } else if caret.offset > 0 {
+        } else if at > 0 {
             let from = if by_word {
                 /* Ctrl+Backspace — back to where Ctrl+Left stops (epic
                 #555 row 20: the same word classes). */
-                word_stop_backward(&para.text, caret.offset as usize) as u32
+                word_stop_backward(&para.text, at as usize) as u32
             } else {
                 /* Issue #776 — a combining mark goes alone, its letter
                 stays (Word and Google Docs; the arrows and Delete step
                 over the whole cluster). */
-                para.backspace_offset(caret.offset)
+                para.backspace_offset(at)
             };
-            let start = BridgeLogicalPos {
-                path: caret.path.clone(),
-                offset: from,
-            };
-            Some((start, caret))
+            Some((on(from, SeamSide::After), on(at, SeamSide::Before)))
         } else if let Some((prev_path, prev_para)) =
             doc_paragraph_neighbor(doc, &engine_path, false)
         {
@@ -21723,7 +21910,7 @@ impl Engine {
         /* Issue #731 — the lines decide their paragraphs' direction as
         if typed with Enter between them. */
         let typed = multiline_typed_direction(&base, &start, &normalized);
-        let first = start.path.clone();
+        let first = start.clone();
         /* Issue #366 — with review mode on, every pasted line is a
         tracked insertion and every newline an inserted paragraph mark. */
         let date = self.tracking_changes.then(|| self.current_review_date());
@@ -21735,11 +21922,12 @@ impl Engine {
             None => base.insert_multiline(to_engine_pos(start), &normalized),
         };
         let caret = to_bridge_pos(caret);
+        let new_doc = hidden_view::shown_lines(new_doc, &first, &caret);
         /* Issue #662 — with review mode on the stamp is recorded. */
         let new_doc = match typed {
             Some((line, d)) => with_typed_direction(
                 new_doc,
-                &block_path_plus(&first, line),
+                &block_path_plus(&first.path, line),
                 &caret.path,
                 Some(d),
                 review,
@@ -21850,6 +22038,7 @@ impl Engine {
             _ => None,
         };
         let landing = start.path.clone();
+        let from = to_engine_pos(start.clone());
         /* Issue #366 — with review mode on, the pasted content (and every
         paragraph mark it creates) is a tracked insertion. */
         let date = self.tracking_changes.then(|| self.current_review_date());
@@ -21860,6 +22049,7 @@ impl Engine {
             }
             None => base.insert_rich_blocks(to_engine_pos(start), &blocks_in),
         };
+        let new_doc = hidden_view::shown_paste(new_doc, &from, &caret);
         /* Issue #662 — with review mode on the stamp is recorded. */
         let new_doc = with_typed_direction(new_doc, &landing, &landing, typed, review);
         let reply = self.commit_edit(new_doc, to_bridge_pos(caret));
@@ -22449,6 +22639,8 @@ impl Engine {
                     .and_then(engine::FontFamily::from_id),
                 caps: r.caps,
                 small_caps: r.small_caps,
+                vanish: None,
+                advanced: Default::default(),
                 vert_align: None,
                 raw_font_family: r.font_family,
                 font_theme: None,
@@ -23372,13 +23564,14 @@ impl Engine {
         };
         /* Issue #804 — with review mode on the picture is a tracked
         insertion, like any other inserted content. */
-        let at = to_engine_pos(at);
+        let pos = to_engine_pos(at.clone());
         let new_doc = if self.tracking_changes {
             let (author, date) = (&self.review_author, self.current_review_date());
-            base.tracked_insert_inline_image_at(at, engine_blob, w_emu, h_emu, author, &date)
+            base.tracked_insert_inline_image_at(pos, engine_blob, w_emu, h_emu, author, &date)
         } else {
-            base.insert_inline_image_at(at, engine_blob, w_emu, h_emu)
+            base.insert_inline_image_at(pos, engine_blob, w_emu, h_emu)
         };
+        let new_doc = hidden_view::shown_insertion(new_doc, &at, OBJECT_LEN);
         self.undo.push(new_doc);
         const SENTINEL_LEN: u32 = '\u{FFFC}'.len_utf8() as u32;
         if replacing {
@@ -25489,6 +25682,7 @@ mod tests {
             strike: false,
             bg_color: None,
             baseline_shift_px: 0.0,
+            fx: Default::default(),
         };
         let glyph = |cluster: u32, adv: f32, synthetic: bool| layout::PositionedGlyph {
             id: 1,
@@ -26304,6 +26498,11 @@ mod tests {
     fn empty_sctx() -> StyleContext<'static> {
         StyleContext {
             cascade: engine::StyleCascade::new(Box::leak(Box::default())),
+            hidden: engine::HiddenText::new(
+                engine::StyleCascade::new(Box::leak(Box::default())),
+                Box::leak(Box::default()),
+                Box::leak(Box::default()),
+            ),
             run_defaults: Box::leak(Box::default()),
             note_markers: None,
             note_self_mark: None,
@@ -26342,6 +26541,11 @@ mod tests {
         let run_defaults = engine::SpanStyle::default();
         let sctx = StyleContext {
             cascade: engine::StyleCascade::new(&styles),
+            hidden: engine::HiddenText::new(
+                engine::StyleCascade::new(&styles),
+                &run_defaults,
+                Box::leak(Box::default()),
+            ),
             run_defaults: &run_defaults,
             note_markers: None,
             note_self_mark: None,
@@ -26411,6 +26615,11 @@ mod tests {
         let styles = std::collections::HashMap::new();
         let ctx = |theme: Option<&'static engine::DocumentTheme>, key| StyleContext {
             cascade: engine::StyleCascade::new(Box::leak(Box::new(styles.clone()))),
+            hidden: engine::HiddenText::new(
+                engine::StyleCascade::new(Box::leak(Box::new(styles.clone()))),
+                Box::leak(Box::new(run_defaults.clone())),
+                Box::leak(Box::default()),
+            ),
             run_defaults: Box::leak(Box::new(run_defaults.clone())),
             note_markers: None,
             note_self_mark: None,
@@ -26526,6 +26735,7 @@ mod tests {
                 caps_transform: false,
                 baseline_shift_px: 0.0,
                 cs: None,
+                fx: Default::default(),
             }];
             layout_paragraph(ParagraphConfig {
                 text: "hi",
@@ -26581,6 +26791,7 @@ mod tests {
             caps_transform: false,
             baseline_shift_px: 0.0,
             cs: None,
+            fx: Default::default(),
         }
     }
 
@@ -36578,6 +36789,7 @@ mod wire_validation_tests {
             caps: None,
             small_caps: None,
             font_slot: None,
+            effects: None,
         }
     }
 
@@ -37524,6 +37736,15 @@ mod word_select_tests;
 /// Enter in an empty list item, the undo caret.
 #[cfg(test)]
 mod nav_cursor_tests;
+
+/// Issues #857 / #855 — the Font dialog's effects through `ApplyFormatting`.
+#[cfg(test)]
+mod text_effects_tests;
+
+/// Issue #857 — hidden text on the page, under the keys and in what leaves
+/// the editor.
+#[cfg(test)]
+mod hidden_view_tests;
 
 /// Issue #774 — a typing / deleting burst is ONE undo step (oracle H1).
 #[cfg(test)]
