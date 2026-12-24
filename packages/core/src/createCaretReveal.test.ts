@@ -360,6 +360,16 @@ describe('other paper through the caret reveal (#1112)', () => {
         h.dispose();
     });
 
+    it('the page stands still when the caret is in the window as before', async () => {
+        /* From the head of column 2 into the middle of a wider column 1. */
+        const h = await onPage20(selectionChanged(LINE + 150, NEW_PAPER));
+        await h.cmd.setPageOrientationAtCaret('Landscape');
+        paint(h.viewport, 40);
+        await later();
+        expect(h.viewport.scrollTop).toBe(LINE - 300);
+        h.dispose();
+    });
+
     it('a caret one had scrolled away from is not fetched', async () => {
         const h = await onPage20();
         h.viewport.wheelTo(120);

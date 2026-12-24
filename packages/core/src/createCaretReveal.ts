@@ -40,9 +40,10 @@
  *
  * Issue #1112 — other paper (margins, size, orientation, columns) moves every
  * line, and the caret with its text. The facade asks `holdCaret(engine)` before
- * it sends such a command; when the caret was in view, it is put back at the
- * same height in the window once the new pages are painted, as a zoom does
- * (`createZoomAnchor.ts`). A caret out of view stays out of view. The zoom
+ * it sends such a command; when the caret was in view and the new pages take
+ * it out of the window, it is put back at the same height in it, as a zoom does
+ * (`createZoomAnchor.ts`). A page that still shows the caret stands still, and
+ * a caret out of view stays out of view. The zoom
  * that "Fit width" asks for when the paper changes belongs to it
  * (`holdThroughZoom`).
  */
@@ -103,8 +104,8 @@ export function revealCaretPage(engine: EngineHandle, sentAt: number): void {
 
 /** Issue #1112 — asked by the facade before it sends a command that moves
  *  every line. The answer, called behind the engine's reply, keeps the caret
- *  at its height in the window if the document changed (a user scroll after
- *  the command was sent wins); `undefined`: the caret is not in view.
+ *  in the window if the document changed (a user scroll after the command was
+ *  sent wins); `undefined`: the caret is not in view.
  *  Internal to `@nge/core`. */
 export function holdCaret(engine: EngineHandle): (() => void) | undefined {
     return hosts.get(engine)?.hold();
@@ -275,10 +276,12 @@ export function createCaretReveal(opts: CaretRevealOptions): void {
         }
         /* Its page card comes with a later paint. */
         if (box.estimated) return;
-        scrolling(viewport, () => {
-            viewport.scrollTop = box.top - req.above;
-            keepBoxVisible(viewport, box, 0);
-        });
+        if (revealScroll(viewport, box, 0)) {
+            scrolling(viewport, () => {
+                viewport.scrollTop = box.top - req.above;
+                keepBoxVisible(viewport, box, 0);
+            });
+        }
         req.placed = true;
     };
 

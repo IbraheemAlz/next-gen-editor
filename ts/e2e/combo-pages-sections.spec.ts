@@ -29,10 +29,14 @@ import { decideAll, setTracking } from './helpers/review';
 test.use({ viewport: { width: 1500, height: 1300 } });
 
 const SECTION_BREAK = 'Section Break (Next Page)';
-/** Where the caret stands in the window, CSS px from its top. */
-const caretY = async (page: Page): Promise<number> => {
+/** Is the whole caret in the window? */
+const caretSeen = async (page: Page): Promise<boolean> => {
     await settle(page);
-    return (await page.locator('.editor-page .caret').boundingBox())!.y;
+    return page.evaluate(() => {
+        const caret = document.querySelector('.editor-page .caret')?.getBoundingClientRect();
+        const view = document.querySelector('.editor-viewport')!.getBoundingClientRect();
+        return caret !== undefined && caret.top >= view.top && caret.bottom <= view.bottom;
+    });
 };
 /** Paper and margins of every section: `15840x12240 720/720/720/720`. */
 const papers = (xml: string): string[] =>
@@ -54,23 +58,20 @@ test('the line one works on stays in the window when the paper changes, page 15 
     await page.keyboard.press('Enter');
     await expect.poll(async () => (await caretAt(page))?.page).toBe(14);
     for (let i = 0; i < 20; i++) await page.keyboard.press('ArrowDown');
-    const staysBehind = async (button: string, item: string | RegExp) => {
-        const before = await caretY(page);
+    const change = async (button: string, item: string | RegExp) => {
         await choose(page, 'Layout', button, item);
         await expect
-            .poll(async () => Math.abs((await caretY(page)) - before), {
-                message: `${button}: the caret where it was`,
-            })
-            .toBeLessThan(2);
+            .poll(() => caretSeen(page), { message: `${button}: the caret is in the window` })
+            .toBe(true);
     };
-    await staysBehind('Orientation', 'Landscape');
-    await staysBehind('Margins', /^Narrow/);
-    await staysBehind('Size', /^A5/);
-    await staysBehind('Columns', /^Two/);
+    await change('Orientation', 'Landscape');
+    await change('Margins', /^Narrow/);
+    await change('Size', /^A5/);
+    await change('Columns', /^Two/);
     /* As wide as the window: the zoom follows the new paper. */
     await choose(page, 'View', 'Zoom', /Page Width/i);
-    await staysBehind('Orientation', 'Portrait');
-    await staysBehind('Orientation', 'Landscape');
+    await change('Orientation', 'Portrait');
+    await change('Orientation', 'Landscape');
     /* Somebody who looks at another page stays there. */
     const card = (await page.locator('.editor-viewport').boundingBox())!;
     await page.mouse.move(card.x + 700, card.y + 500);

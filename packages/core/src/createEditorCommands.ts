@@ -1071,7 +1071,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         engine.dispatch(cmd, transfer);
 
     /* Issue #1112 - other paper moves every line of the document: the caret
-       one was looking at stays where it is in the window. */
+       one was looking at stays in the window. */
     const setPaper = async (cmd: Command): Promise<Event> => {
         const keep = holdCaret(engine);
         const evt = await dispatch(cmd);
