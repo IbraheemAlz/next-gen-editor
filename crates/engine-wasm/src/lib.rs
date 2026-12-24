@@ -12425,6 +12425,7 @@ impl Engine {
                 direction,
                 margins,
                 mirror_margins,
+                vertical_alignment,
             } => {
                 let margins = margins.unwrap_or_default();
                 self.do_set_page_setup(
@@ -12446,6 +12447,7 @@ impl Engine {
                             bottom: margins.bottom_pt,
                             left: margins.left_pt,
                         },
+                        v_align: vertical_alignment.map(page_setup_commands::vertical_to_engine),
                         mirror_margins,
                     },
                 )
@@ -14953,6 +14955,7 @@ impl Engine {
                 which starts below the deepest of them. */
                 pag.balance_current_section_columns();
                 pag.set_section_cursor(geom);
+                pag.set_vertical_alignment(section.v_align);
                 pag.set_section_bands(headers, footers, section.title_pg);
                 /* Re-install the new section's column descriptor.
                 `set_columns` already resets `cur_column_index = 0`
@@ -15036,6 +15039,7 @@ impl Engine {
                 /* Issue #460 — a fragment entering a column of another
                 width is re-laid at that width. */
                 .with_reflow(&column_reflow);
+                pag.set_vertical_alignment(section.v_align);
                 if section.columns.is_multi() {
                     pag.set_section_columns(&section.columns, scale, section.bidi);
                 }
@@ -15131,7 +15135,10 @@ impl Engine {
                                 doc.blocks.get(next as usize),
                             )
                         });
-                        if balance_pending || notes_pending || border_pending {
+                        /* Issue #1080 — text that stands in the middle or
+                        at the foot of its page moves up as more joins it. */
+                        let text_moves = paginator.as_ref().is_some_and(Paginator::text_can_move);
+                        if balance_pending || notes_pending || border_pending || text_moves {
                             /* Issue #823 — right behind a page break that
                             box ends the page before: its follower opens it
                             there. */
@@ -18785,10 +18792,11 @@ impl Engine {
         })
     }
 
-    /// Sprint 11 (#13) — extract the paragraph-under-caret's
-    /// `<w:tabs>` stops as a wire-shaped `Vec<BridgeTabStop>`. Empty
-    /// when the caret is not inside a paragraph or when the paragraph
-    /// has no custom tabs (Ruler renders the default grid).
+    /// Sprint 11 (#13) — the tab stops the paragraph under the caret shows,
+    /// its styles' among them (issue #1073), as a wire-shaped
+    /// `Vec<BridgeTabStop>`. Empty when the caret is not inside a paragraph
+    /// or when the paragraph has no custom tabs (Ruler renders the default
+    /// grid).
     ///
     /// Issue #145 — `leader` always rides back as a concrete `Some` (the
     /// read-back is not a patch): the Ruler needs the real leader to
@@ -18800,9 +18808,7 @@ impl Engine {
             let Some(para) = d.paragraph_at_path(&engine_path) else {
                 return Vec::new();
             };
-            para.props
-                .tab_stops
-                .iter()
+            engine::tab_stops::shown(&para.props.tab_stops)
                 .map(|s| bridge::BridgeTabStop {
                     position_pt: s.position_pt,
                     kind: match s.kind {
@@ -18955,6 +18961,7 @@ impl Engine {
             page_number_format: section.page_num.format.token().to_owned(),
             page_number_start: section.page_num.start,
             mirror_margins: self.undo.current().settings.mirror_margins,
+            vertical_alignment: page_setup_commands::vertical_to_bridge(section.v_align),
             selected_sections,
             mixed,
         })
@@ -23596,16 +23603,16 @@ impl Engine {
     }
 
     /// Sprint 11 (#13) — `Command::SetTabStops`. The Ruler dispatches
-    /// once on drag-release; the entire stops vector replaces the
-    /// paragraph's `<w:pPr><w:tabs>` so one drag = one undo entry.
+    /// once on drag-release with every stop the paragraph is to show, so
+    /// one drag = one undo entry; what of them the paragraph has to say
+    /// itself is `DocumentTree::try_set_tab_stops`'s.
     ///
     /// Issue #145 — `s.leader: None` (the wire default for a caller
     /// that only edits position) is forwarded as `None` into
-    /// [`engine::TabStopPatch`], which `Engine::set_tab_stops` then
-    /// resolves per paragraph against that paragraph's *own current*
-    /// leader — never hard-defaulted to `TabLeader::None` here, which
-    /// is what used to erase a TOC entry's dot leader on the first
-    /// drag.
+    /// [`engine::TabStopPatch`], which the engine resolves per paragraph
+    /// against that paragraph's *own current* leader — never
+    /// hard-defaulted to `TabLeader::None` here, which is what used to
+    /// erase a TOC entry's dot leader on the first drag.
     fn do_set_tab_stops(
         &mut self,
         range: BridgeLogicalRange,
@@ -37191,6 +37198,9 @@ mod paper_size_tests;
 mod export_link_tests;
 #[cfg(test)]
 mod page_setup_scope_tests;
+/* Issue #1080 - the text of a page in the middle, at the foot, spread. */
+#[cfg(all(test, feature = "fuzz-native"))]
+mod page_valign_tests;
 /// Issues #1017 / #1018 — links in every story of a PDF, and to a bookmark in
 /// front of a table, a row or a cell.
 #[cfg(test)]
@@ -37543,6 +37553,11 @@ mod open_unreadable_tests;
 /// refusals are typed and change nothing.
 #[cfg(all(test, feature = "fuzz-native"))]
 mod doc_open_tests;
+
+/// Issue #1081 — the tracked changes of a legacy `.doc`: listed, decided,
+/// saved as `.docx`.
+#[cfg(all(test, feature = "fuzz-native"))]
+mod doc_review_tests;
 
 /// Issue #345 — the document-protection firewall (`Engine::protection_gate`).
 mod protection_gate;
@@ -38777,6 +38792,11 @@ mod tab_layout_tests;
 is cut behind it, against Word's print rendering. */
 #[cfg(test)]
 mod tab_detail_tests;
+
+/* Issue #1073 - the tab stops of the styles: where text stands, the ruler's
+read-back and its edits. */
+#[cfg(test)]
+mod style_tabs_tests;
 
 /* Issues #840 / #872 - a paragraph's own widow control and a section's exact
 top / bottom margins, from the file to the page. */

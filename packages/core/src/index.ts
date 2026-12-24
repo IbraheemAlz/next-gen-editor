@@ -333,6 +333,7 @@ export type {
     PageBordersPatch,
     PageBorderSides,
     PageBorderPages,
+    PageVerticalAlignment,
     BorderColor,
     LineNumberingPatch,
     LineNumberRestart,

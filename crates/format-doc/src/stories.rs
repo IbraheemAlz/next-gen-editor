@@ -32,6 +32,8 @@ impl Walk<'_> {
     pub(crate) fn blocks(&mut self, paragraphs: Vec<ParaOut>) -> Vec<Block> {
         let assembled = assemble(paragraphs);
         self.report.add(LegacyContent::Tables, assembled.flattened);
+        self.report
+            .add(LegacyContent::TrackedChanges, assembled.changed);
         let mut blocks = assembled.blocks;
         if !matches!(blocks.last(), Some(Block::Paragraph(_))) {
             blocks.push(Block::Paragraph(Paragraph::default()));
@@ -181,15 +183,20 @@ pub(crate) fn notes_and_comments(
         *dirty = true;
     }
     for (id, comment) in anchors.comments.iter().enumerate() {
-        let paragraphs = walk
-            .story(comment.story.clone(), Part::Comment)?
+        let paragraphs = walk.story(comment.story.clone(), Part::Comment)?;
+        let paragraphs = paragraphs
             .into_iter()
-            .map(|p| plain(&p.paragraph.text))
-            .collect();
+            .map(|p| Block::Paragraph(p.paragraph));
+        let mut said = DocumentTree::from_blocks(paragraphs);
+        /* Plain text holds no changes: it is what their acceptance leaves. */
+        if said.has_revisions() {
+            said = said.resolve_all_revisions(true);
+        }
+        let texts = said.blocks.iter().filter_map(Block::as_paragraph);
         let def = CommentDef {
             author: comment.author.clone(),
             date: comment.date.clone(),
-            paragraphs,
+            paragraphs: texts.map(|p| plain(&p.text)).collect(),
             parent_id: comment.parent,
             ..CommentDef::default()
         };

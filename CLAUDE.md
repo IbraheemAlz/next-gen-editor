@@ -93,6 +93,7 @@ Each file is loaded when a file it is about is read; read it yourself before you
 - `clipboard-and-links.md`: Clipboard, HTML, links
 - `text-model.md`: Text, characters, styles, formatting commands
 - `lists-and-dates.md`: Lists, numbers, date fields
+- `tab-stops.md`: Tab stops of styles and paragraphs
 - `tables.md`: Tables
 - `files-and-pages.md`: File menu, printing, export notes, page setup, find
 - `accessibility.md`: The accessibility mirror

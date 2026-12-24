@@ -401,6 +401,19 @@ fn a_pasted_note_renumbers_the_pages_behind_it() {
     }
     assert_eq!(twins.quick.undo.current().note_references().len(), 3);
 }
+/// Issue #1080 — what joins a page moves the text above it.
+#[test]
+fn aligned_pages_are_laid_out_as_in_full() {
+    let with = With {
+        aligned: true,
+        ..With::EVERYTHING
+    };
+    for seed in more(&[5]) {
+        run(seed, 20, 8, with, 1.0e9);
+        run(seed + 1, 20, 8, with, 700.0);
+    }
+    nothing_was_lost();
+}
 
 /// Plain pages, where an edit leaves most of them alone.
 #[test]

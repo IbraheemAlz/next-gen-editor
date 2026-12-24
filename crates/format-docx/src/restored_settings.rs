@@ -14,8 +14,9 @@
 //! Both sources of those values come back with the snapshot: the source
 //! package, and the kept bytes in front of `<w:body>`.
 //!
-//! The same holds for a tracked change of a section (issue #967): the bytes of
-//! the section kept it, and a model without it means it was decided.
+//! The same holds for a tracked change of a section (issue #967) and for its
+//! vertical alignment (issue #1080): the bytes of the section kept them, and a
+//! model without them means that they were decided, or set to the top.
 //!
 //! So does what a table style says about margins, places and rows (issue
 //! #726): without it the text of a recovered session's tables would stand on
@@ -23,13 +24,13 @@
 
 use crate::opc::part_names::PartNames;
 use crate::page_background;
-use crate::parts::document::parse_sect_pr_fragment;
+use crate::parts::document::{parse_recorded_sect_pr, parse_sect_pr_fragment};
 use crate::parts::numbering::{link_list_styles, parse_numbering_xml};
 use crate::parts::settings::{SettingsPart, parse_settings_xml};
 use crate::parts::styles::{StyleTable, parse_styles_xml};
 use engine::builtin_table_styles::builtin_table_style;
 use engine::numbering::{AbstractNum, LvlDef, NumberingDefinitions};
-use engine::{DocumentSettings, DocumentTree};
+use engine::{DocumentSettings, DocumentTree, PageGeometry, SectionProps};
 use std::sync::Arc;
 
 /// The first snapshot format that records the page colour.
@@ -37,6 +38,9 @@ const RECORDS_PAGE_COLOR: u8 = 3;
 
 /// The first one that records tracked changes of sections.
 const RECORDS_SECTION_CHANGES: u8 = 4;
+
+/// The first one that records where the text of a page stands.
+const RECORDS_VERTICAL_ALIGNMENT: u8 = 5;
 
 /// Give every entry of a restored undo history, its source package attached,
 /// the settings its snapshot lacks. `format` is the version the snapshot was
@@ -64,6 +68,13 @@ pub fn complete_restored_settings(history: &mut [DocumentTree], format: u8) {
     let knows_color = format >= RECORDS_PAGE_COLOR;
     for doc in history {
         complete_table_styles(doc, &styles);
+        doc.complete_style_tab_stops(|id| match id {
+            None => styles.defaults.para.tab_stops.clone(),
+            Some(id) => {
+                let file = styles.by_id.get(id);
+                file.map_or_else(Vec::new, |def| def.para.tab_stops.clone())
+            }
+        });
         if let Some(part) = &part {
             fill_absent(&mut doc.settings, part);
             doc.settings.display_background |= !knows_color && part.display_background;
@@ -72,10 +83,27 @@ pub fn complete_restored_settings(history: &mut [DocumentTree], format: u8) {
             doc.settings.page_color =
                 page_background::read_color(&doc.document_envelope.root_to_body);
         }
-        if format < RECORDS_SECTION_CHANGES {
+        if format < RECORDS_VERTICAL_ALIGNMENT {
             let page = doc.settings.default_page_size.geometry();
-            doc.read_section_changes(|xml| parse_sect_pr_fragment(xml, page).change);
+            doc.complete_sections(|section| complete_section(section, page, format));
         }
+    }
+}
+
+/// What the bytes of a section say and a snapshot of `format` does not.
+fn complete_section(section: &mut SectionProps, page: PageGeometry, format: u8) {
+    /* No command of such a build changed the alignment. */
+    let v_align = |s: &SectionProps| {
+        let xml = s.source_xml.as_deref().unwrap_or_default();
+        parse_recorded_sect_pr(xml, page).v_align
+    };
+    section.v_align = v_align(section);
+    if format < RECORDS_SECTION_CHANGES && section.change.is_none() {
+        let xml = section.source_xml.as_deref().unwrap_or_default();
+        section.change = parse_sect_pr_fragment(xml, page).change;
+    }
+    if let Some(change) = section.change.as_deref_mut() {
+        change.before.v_align = v_align(&change.before);
     }
 }
 

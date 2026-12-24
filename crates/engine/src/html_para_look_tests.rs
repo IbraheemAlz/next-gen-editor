@@ -512,8 +512,8 @@ fn stops_of_the_targets_style_are_cleared() {
     assert_eq!(
         own.tab_stops,
         [
-            stop(144.0, TabKind::Left, TabLeader::None),
-            stop(72.0, TabKind::Clear, TabLeader::None)
+            stop(72.0, TabKind::Clear, TabLeader::None),
+            stop(144.0, TabKind::Left, TabLeader::None)
         ]
     );
 }

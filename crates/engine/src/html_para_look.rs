@@ -760,22 +760,11 @@ fn beyond(mut look: ParaProperties, given: &ParaProperties) -> ParaProperties {
         look.keep_lines = None;
     }
     look.page_break_before &= !given.page_break_before;
-    if look.tab_stops == given.tab_stops {
-        look.tab_stops.clear();
-    } else if !look.tab_stops.is_empty() {
-        /* The stops of the style are there as well, in Word. */
-        let gone = given.tab_stops.iter().filter(|stop| {
-            let there = |own: &TabStop| (own.position_pt - stop.position_pt).abs() < 0.05;
-            stop.kind != TabKind::Clear && !look.tab_stops.iter().any(there)
-        });
-        let gone: Vec<TabStop> = gone
-            .map(|stop| TabStop {
-                position_pt: stop.position_pt,
-                kind: TabKind::Clear,
-                leader: TabLeader::None,
-            })
-            .collect();
-        look.tab_stops.extend(gone);
+    /* Stops add up (issue #1073): the ones the style does not give, and a
+    `Clear` for each of its own that the look lacks. A look that names none
+    says nothing about them. */
+    if !look.tab_stops.is_empty() {
+        look.tab_stops = crate::tab_stops::own_for(&look.tab_stops, &given.tab_stops, &[]);
     }
     look
 }

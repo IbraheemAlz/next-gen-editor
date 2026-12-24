@@ -1562,6 +1562,7 @@ fn gen_measure_command(u: &mut Unstructured) -> Option<Command> {
                 }
             }),
             mirror_margins: some(u).then(|| some(u)),
+            vertical_alignment: some(u).then(|| u.arbitrary().unwrap_or_default()),
         },
         0 => Command::SetPageMargins {
             at: maybe_pos(u),
