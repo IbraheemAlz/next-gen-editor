@@ -213,7 +213,17 @@ fn choosing_an_undefined_style_the_table_names_defines_it() {
     let (mut doc, path) = doc_with_table();
     doc.table_styles.clear();
     let styled = doc.try_apply_table_style(&path, Some(TABLE_GRID)).unwrap();
-    assert!(styled.table_styles.contains_key(TABLE_GRID));
+    let named = &styled.table_at_path(&path).unwrap().props.table_style_id;
+    assert_eq!(styled.table_style_for(TABLE_GRID), named.as_deref());
+    assert!(
+        styled
+            .table_format(styled.table_at_path(&path).unwrap())
+            .cell(0, 0)
+            .unwrap()
+            .borders
+            .top
+            .is_some()
+    );
     let again = styled.try_apply_table_style(&path, Some(TABLE_GRID));
     assert!(again.is_none());
 }

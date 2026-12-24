@@ -221,10 +221,8 @@ fn page() -> Vec<u8> {
     ]
     .concat();
     let lines = ["Intro and more.", "Annual report", "one", "two", "three"];
-    /* Of no style: a new table brings "Table Grid" along, and a table that
-    named it without a definition would have its lines then (#1331). */
-    let table = grid().replace("<w:tblStyle w:val=\"TableGrid\"/>", "");
-    let body = lines.map(p).concat() + &table + &p("After the table.") + &figure;
+    /* It names a style the file does not define (#1331). */
+    let body = lines.map(p).concat() + &grid() + &p("After the table.") + &figure;
     let mut e = open(&fixtures::settings_docx(&body, A4, "", ""));
     let mut send = |at: (u32, u32), row: &str| {
         caret(&mut e, at.0, at.1);

@@ -36,7 +36,7 @@ use crate::parts::document::{parse_recorded_sect_pr, parse_sect_pr_fragment};
 use crate::parts::numbering::{link_list_styles, parse_numbering_xml};
 use crate::parts::settings::{SettingsPart, parse_settings_xml};
 use crate::parts::styles::{StyleDef, StyleKind, StyleTable, parse_styles_xml};
-use engine::builtin_table_styles::builtin_table_style;
+use engine::builtin_table_styles::{builtin_table_style, builtin_table_style_named};
 use engine::numbering::{AbstractNum, LvlDef, NumberingDefinitions};
 use engine::{DocumentSettings, DocumentTree, PageGeometry, SectionProps, SpanStyle};
 use std::collections::HashMap;
@@ -202,7 +202,8 @@ fn complete_table_styles(doc: &mut DocumentTree, file: &StyleTable) {
         match file.by_id.get(id).and_then(|def| def.table.as_deref()) {
             Some(read) => style.complete_from(read),
             None => {
-                if let Some(built_in) = builtin_table_style(id, None) {
+                let id = builtin_table_style_named(&style.name).unwrap_or_else(|| id.clone());
+                if let Some(built_in) = builtin_table_style(&id, None) {
                     style.complete_from(&built_in);
                 }
             }

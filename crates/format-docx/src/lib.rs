@@ -76,6 +76,8 @@ pub mod style_resolver;
 mod style_tabs_tests;
 #[cfg(test)]
 mod symbol_marker_tests;
+#[cfg(test)]
+mod undefined_table_style_tests;
 /* Issues #639 / #808 - the document's tab grid and bar stops, read and
 written back. */
 /// What a reviewer leaves in a saved file.

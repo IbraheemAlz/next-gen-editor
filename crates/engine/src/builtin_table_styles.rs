@@ -19,7 +19,7 @@ use crate::{
     DocumentTree, FontBinding, LineHeight, ParaProperties, RunFontBindings, ShadingPattern,
     SpanStyle, StyledTableProps, TableRegion, TableStyle, TableStylePart, ThemeColorRef, theme,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 
 /// Where a gallery lists a style.
@@ -738,6 +738,11 @@ pub fn builtin_table_style_name(id: &str) -> Option<String> {
     Builtin::parse(id).map(Builtin::name)
 }
 
+/// The id of the built-in Word calls `name`.
+pub fn builtin_table_style_named(name: &str) -> Option<String> {
+    Builtin::named(name).map(Builtin::id)
+}
+
 /// Whether one of the built-in table styles is named `name`.
 pub(crate) fn is_builtin_table_name(name: &str) -> bool {
     name.eq_ignore_ascii_case(TABLE_NORMAL_NAME) || Builtin::named(name).is_some()
@@ -1028,7 +1033,7 @@ impl DocumentTree {
         if builtin_table_style_name(id).is_some() {
             return Some(id.to_owned());
         }
-        Builtin::named(&self.table_styles.get(id)?.name).map(Builtin::id)
+        builtin_table_style_named(&self.table_styles.get(id)?.name)
     }
 
     /// Issue #864 — `self` with table style `id` defined: as it is when the
@@ -1037,15 +1042,60 @@ impl DocumentTree {
     /// when it is a built-in the document lacks. `None` for an id nobody
     /// defines. Issue #925 — a document that has tables but no default table
     /// style does not get one: it would give all of them the cell margins of
-    /// Word's, which they were not laid out with.
+    /// Word's, which they were not laid out with. Issue #1331 — nor does a
+    /// table that names the built-in undefined, and shows without it, get it
+    /// this way: the definition stands under a free id then (`TableGrid1`),
+    /// so ask [`Self::table_style_for`] what to name.
     pub fn with_table_style(&self, id: &str) -> Option<Self> {
         if self.table_style_for(id).is_some() {
             return Some(self.clone());
         }
         let theme = self.theme.as_deref();
-        let def = builtin_table_style(id, theme)?;
+        let mut def = builtin_table_style(id, theme)?;
+        if id != TABLE_NORMAL && self.named_table_styles().contains(id) {
+            def.id = self.own_style_id(id);
+        }
         let mut out = self.clone();
         out.define_table_style(def);
+        Some(out)
+    }
+
+    /// Every table style some table of the document names, or named before a
+    /// tracked change, defined or not.
+    pub(crate) fn named_table_styles(&self) -> HashSet<&str> {
+        let mut named = HashSet::new();
+        self.for_each_block_anywhere(&mut |block| {
+            if let Block::Table(t) = block {
+                let before = t.props.change.as_ref().map(|c| &c.before);
+                let states = [Some(&t.props), before].into_iter().flatten();
+                named.extend(states.filter_map(|p| p.table_style_id.as_deref()));
+            }
+        });
+        named
+    }
+
+    /// Issue #1331 — a story of `document` as an edit left it (`self`), whose
+    /// tree knew the tables of the story alone: a style it defined under a
+    /// name that a table elsewhere has undefined goes to a free id.
+    pub(crate) fn beside_undefined_names(&self, document: &DocumentTree) -> Option<Self> {
+        if self.table_styles.same(&document.table_styles) {
+            return None;
+        }
+        let named = document.named_table_styles();
+        let new =
+            |id: &&String| !document.table_styles.contains_key(*id) && named.contains(id.as_str());
+        let new: Vec<String> = self.table_styles.keys().filter(new).cloned().collect();
+        let mut out = (!new.is_empty()).then(|| self.clone())?;
+        for id in new {
+            let free = document.own_style_id(&id);
+            if let Some(mut def) = out.table_styles.remove(&id) {
+                def.id.clone_from(&free);
+                out.table_styles.insert(free.clone(), def);
+            }
+            for block in &mut out.blocks {
+                name_table_style(block, &id, &free);
+            }
+        }
         Some(out)
     }
 
@@ -1069,8 +1119,8 @@ impl DocumentTree {
     /// (`None`: none, "Clear"), with Word's definition added to the document
     /// when it lacks it. Only `<w:tblStyle>` changes: the options
     /// (`<w:tblLook>`) and what the cells set themselves stay, as in Word.
-    /// A table that already names it changes too when nobody had defined it:
-    /// now it shows. `None` when nothing changed, the path addresses no
+    /// A table that already names it changes too when nobody had defined it
+    /// (now it shows). `None` when nothing changed, the path addresses no
     /// table or nobody defines the style.
     pub fn try_apply_table_style(
         &self,
@@ -1082,16 +1132,25 @@ impl DocumentTree {
             None => self.clone(),
         };
         let style = style_id.and_then(|id| base.table_style_for(id));
-        let named = base.try_mutate_table(table_path.clone(), |t| {
+        base.try_mutate_table(table_path.clone(), |t| {
             if t.props.table_style_id.as_deref() == style {
                 return false;
             }
             t.props.table_style_id = style.map(str::to_owned);
             true
-        });
-        named.or_else(|| {
-            let defined = base.table_styles.len() > self.table_styles.len();
-            (defined && base.table_at_path(table_path).is_some()).then_some(base)
         })
+    }
+}
+
+/// The tables of `block` in the style `from`, at any depth, in the style `to`.
+fn name_table_style(block: &mut Block, from: &str, to: &str) {
+    let Block::Table(t) = block else { return };
+    if t.props.table_style_id.as_deref() == Some(from) {
+        t.props.table_style_id = Some(to.to_owned());
+    }
+    for cell in t.rows.iter_mut().flat_map(|row| &mut row.cells) {
+        for inner in &mut cell.blocks {
+            name_table_style(inner, from, to);
+        }
     }
 }
