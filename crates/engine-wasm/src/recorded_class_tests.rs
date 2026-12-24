@@ -18,6 +18,8 @@ use format_docx::test_fixtures as fixtures;
 #[derive(Clone, Copy)]
 enum At {
     Text(u32, u32),
+    /// The bytes selected of a block.
+    Words(u32, u32, u32),
     /// In the middle cell of the table.
     Cell,
     /// In the first line, with the heading's look on the brush.
@@ -164,6 +166,11 @@ const SAMPLES: &[(At, &str)] = &[
     (At::Cell, r#""DELETE_TABLE_SELECTION","axis":"Rows""#),
     (At::Cell, r#""MOVE_PARAGRAPHS","up":true"#),
     (
+        At::Words(0, 6, 10),
+        r#""DROP_SELECTION","page":0,"at":{"x":0,"y":0},"copy":false,
+           "to":{"path":{"steps":[{"kind":"BLOCK","idx":6}]},"offset":6}"#,
+    ),
+    (
         At::Cell,
         r#""SORT_TABLE","table_path":@,"from":0,"to":2,"header":false,
            "keys":[{"column":0,"descending":true}]"#,
@@ -251,6 +258,14 @@ fn send(e: &mut Engine, at: At, cmd: &Command) -> Event {
     match at {
         At::Text(block, offset) => {
             caret(e, block, offset);
+        }
+        At::Words(block, from, to) => {
+            let (start, caret) = (bpos_top(block, from), bpos_top(block, to));
+            let range = BridgeLogicalRange {
+                start,
+                end: caret.clone(),
+            };
+            done(apply(e, Command::SetSelection { range, caret }));
         }
         At::Cell => {
             let steps = vec![

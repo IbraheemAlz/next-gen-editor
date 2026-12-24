@@ -131,7 +131,7 @@ impl Engine {
                     }
                 }
             }
-            Event::HitResult { pos } => *pos = way.pos(pos, Reach::Caret),
+            Event::HitResult { pos, .. } => *pos = way.pos(pos, Reach::Caret),
             Event::FormattingChanged { range, .. } => {
                 range_out(&way, range);
             }

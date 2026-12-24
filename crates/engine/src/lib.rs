@@ -16714,6 +16714,17 @@ impl UndoStack {
         self.coalesce = false;
     }
 
+    /// Issue #1239 — this stack is `before` again, a copy of it from before an
+    /// edit that is not to be. The counter goes on: what was made of that edit
+    /// must not be taken for the next one's.
+    pub fn go_back_to(&mut self, before: Self) {
+        if self.refuses_edits() {
+            return;
+        }
+        let revision = self.revision + 1;
+        *self = Self { revision, ..before };
+    }
+
     pub fn undo(&mut self) -> bool {
         if self.cursor == 0 || self.refuses_edits() {
             return false;

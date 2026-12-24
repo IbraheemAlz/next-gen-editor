@@ -102,6 +102,21 @@
     cursor: move;
 }
 
+/* Issue #1239 — a press here takes hold of the selected text; the text on its
+   way, or staying where it is too, and where it cannot be let go. */
+.editor-canvas--selected {
+    cursor: default;
+}
+.editor-canvas--moves-text {
+    cursor: grabbing;
+}
+.editor-canvas--copies-text {
+    cursor: copy;
+}
+.editor-canvas--no-drop {
+    cursor: not-allowed;
+}
+
 /* Issue #1175 — a press here takes hold of a line of a table. */
 .editor-canvas--column-line {
     cursor: col-resize;

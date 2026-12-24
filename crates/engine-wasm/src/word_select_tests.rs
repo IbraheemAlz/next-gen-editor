@@ -135,7 +135,7 @@ fn stop_x(line: &LineGeom, byte: u32) -> f32 {
 
 fn hit_offset(e: &mut Engine, at: BridgePoint) -> u32 {
     match apply(e, Command::HitTest { at }) {
-        Event::HitResult { pos } => pos.offset,
+        Event::HitResult { pos, .. } => pos.offset,
         other => panic!("HitTest: {other:?}"),
     }
 }
@@ -676,7 +676,7 @@ fn headless_engine_selects_the_logical_last_word() {
     let line = &geom[0];
     let at = below(line, right_of_ink(line));
     match e.apply_sync(Command::HitTest { at }) {
-        Event::HitResult { pos } => assert_eq!(pos.offset, MIXED.len() as u32),
+        Event::HitResult { pos, .. } => assert_eq!(pos.offset, MIXED.len() as u32),
         other => panic!("HitTest: {other:?}"),
     }
     match e.apply_sync(Command::SelectWordAt { at }) {

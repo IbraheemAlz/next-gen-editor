@@ -332,6 +332,10 @@ impl Engine {
         if let Some(entry) = self.dragged_line_entry(cmd) {
             return entry;
         }
+        /* Issue #1239 — text that was dragged says where it went. */
+        if ok && let Some(entry) = self.drop_journal_entry(cmd) {
+            return entry;
+        }
         match engine::snapshot::encode(&self.selection_session()) {
             Ok(state) => Command::RestoreSelection { state },
             /* Unreachable for plain data; never lose the command. */

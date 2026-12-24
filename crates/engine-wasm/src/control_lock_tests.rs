@@ -404,6 +404,11 @@ fn on_text(at: Place) -> Vec<Value> {
     out
 }
 
+/// Text goes along with the mouse (#1239) only where some is selected.
+fn dropped(to: BridgeLogicalPos, copy: bool) -> Value {
+    json!({"type": "DROP_SELECTION", "page": 0, "at": {"x": 0, "y": 0}, "copy": copy, "to": to})
+}
+
 fn picture() -> Value {
     serde_json::to_value(Command::InsertImage {
         at: None,
@@ -567,6 +572,7 @@ fn everything(at: Place) -> Vec<(Place, Value)> {
     with(at, on_paragraphs(at));
     with(caret, on_paragraphs(at));
     with(at, on_text(at));
+    with(at, vec![dropped(FREE.pos(0), false)]);
     with(caret, on_text(at));
     with(at, put_in(at));
     with(caret, put_in(at));
@@ -626,6 +632,21 @@ fn locked_content_is_changed_by_no_command() {
         assert_eq!(saved(&mut e), source, "control {id}");
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Nor does text from beside it come in with the mouse.
+#[test]
+fn no_text_is_dropped_into_locked_content() {
+    let mut e = form();
+    let source = saved(&mut e);
+    for (id, at) in FIXED {
+        for copy in [false, true] {
+            select(&mut e, FREE);
+            let evt = send(&mut e, &dropped(at.pos(at.to), copy));
+            assert!(locked(&evt), "control {id}: {}", brief(&evt));
+            assert_eq!(saved(&mut e), source, "control {id}");
+        }
+    }
 }
 
 /// The same commands beside the controls do what they do, and the controls stay

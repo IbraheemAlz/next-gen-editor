@@ -81,6 +81,20 @@ impl Engine {
         !matches!(self.last_mark(doc, start, end), LastMark::Stays)
     }
 
+    /// How far what Cut takes with `[start, end]` goes: to the next paragraph
+    /// where the last mark goes along.
+    pub(super) fn end_with_mark(
+        &self,
+        doc: &DocumentTree,
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
+    ) -> BridgeLogicalPos {
+        match self.last_mark(doc, start, end) {
+            LastMark::UpTo(next) => next,
+            LastMark::Stays | LastMark::AboveTable => end.clone(),
+        }
+    }
+
     /// [`Self::delete_range_or_mark`], and the last paragraph's mark with it
     /// where whole paragraphs are selected: what Delete (`forward`),
     /// Backspace and Cut do with the selection `[start, end]` (ordered) of
