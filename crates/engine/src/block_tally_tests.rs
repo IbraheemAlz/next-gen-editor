@@ -158,6 +158,35 @@ fn a_letter_leaves_the_rest_of_a_view_the_same() {
     }
 }
 
+/// Issue #1337 — a view shows the other notes and headers as they were, too.
+#[test]
+fn a_letter_in_a_note_leaves_the_other_ones_of_a_view_the_same() {
+    let mut doc = long(5);
+    doc.blocks[0] = reviewed("first new");
+    let story = |text: &str| vec![reviewed(text)];
+    for id in 1..=3 {
+        doc = doc.with_updated_note_story(NoteKind::Footnote, id, story("note new"));
+        doc = doc.with_updated_header_part(&format!("rId{id}"), story("head new"));
+    }
+    let typed = doc.with_updated_note_story(NoteKind::Footnote, 2, story("note newer"));
+    let typed = typed.with_updated_header_part("rId3", story("head newer"));
+    for view in VIEWS {
+        let before = ReviewLens::new(&doc, view).expect("changes");
+        let plain = ReviewLens::new(&typed, view).expect("changes");
+        let lens = plain.clone().sharing(&before);
+        let (then, now) = (before.shown(), lens.shown());
+        let notes = now.footnote_stories.written_since(&then.footnote_stories);
+        let notes: Vec<_> = notes.map(|(id, ..)| *id).collect();
+        assert_eq!(notes, [2], "{view:?}");
+        let headers = now.headers.written_since(&then.headers);
+        let headers: Vec<_> = headers.map(|(rid, ..)| &rid[..]).collect();
+        assert_eq!(headers, ["rId3"], "{view:?}");
+        let plain = plain.shown();
+        assert!(now.footnote_stories == plain.footnote_stories, "{view:?}");
+        assert!(now.headers == plain.headers, "{view:?}");
+    }
+}
+
 /// Which parts beside the body count is for the body to say: a note without
 /// its reference is no part of the document.
 #[test]
