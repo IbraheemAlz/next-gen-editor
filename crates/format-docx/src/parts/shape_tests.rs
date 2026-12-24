@@ -149,8 +149,6 @@ fn a_group_places_its_children_through_its_child_space() {
     let arrow = &nested.shapes[1].frame;
     assert_eq!(arrow.rotation, 5_400_000);
     assert_eq!(boxes(nested)[1], [1_260_000, 180_000, 720_000, 360_000]);
-    let text = nested.shapes[0].text.as_ref().expect("text");
-    assert_eq!(text.story.body.len(), 1);
     assert_eq!(nested.shapes[0].text_color, Some([255; 4]), "white on blue");
 }
 
@@ -271,6 +269,72 @@ fn a_shape_with_text_keeps_its_story() {
     let object = &objects(&doc)[0];
     assert!(matches!(object.kind, InlineKind::TextBox { .. }));
     assert_eq!(object.drawing, None);
+}
+
+/// A group with ONE text box can be typed into: the story is the object's,
+/// with the body properties of its own shape. A group with several is one
+/// object that is painted whole and saved from its bytes: the story writer
+/// would put one text into every box.
+#[test]
+fn a_group_is_a_text_box_only_with_one_text() {
+    let doc = read_docx(&shapes_docx()).expect("read").document;
+    let group = &objects(&doc)[20];
+    let InlineKind::TextBox { story, .. } = &group.kind else {
+        panic!("a text box")
+    };
+    assert_eq!(
+        story.body[0].as_paragraph().map(|p| p.text.as_str()),
+        Some("Group")
+    );
+    assert_eq!(story.v_align, engine::TextBoxVAlign::Center);
+    let shapes = &group.drawing.as_ref().expect("a drawing").shapes;
+    let own: Vec<bool> = shapes.iter().map(|s| s.own_story).collect();
+    assert_eq!(own, [true, false]);
+    assert!(shapes.iter().all(|s| s.text.is_none()));
+
+    let text = |t: &str| {
+        format!(
+            "<wps:wsp><wps:spPr><a:prstGeom prst=\"rect\"/></wps:spPr><wps:txbx><w:txbxContent>\
+             <w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:txbxContent></wps:txbx></wps:wsp>"
+        )
+    };
+    let two = format!(
+        "<wpg:wgp><wpg:grpSpPr/>{}{}</wpg:wgp>",
+        text("One"),
+        text("Two")
+    );
+    let xml = body(&inline(&two, "g"));
+    let docx = docx_of(&xml, &[], &[]);
+    let archive = read_docx(&docx).expect("read");
+    let object = &objects(&archive.document)[0];
+    assert!(matches!(object.kind, InlineKind::Image { .. }));
+    let texts: Vec<&str> = object
+        .stories()
+        .filter_map(|s| s.body[0].as_paragraph())
+        .map(|p| p.text.as_str())
+        .collect();
+    assert_eq!(texts, ["One", "Two"]);
+    /* Typing beside it keeps every byte of it. */
+    let end = engine::LogicalPos {
+        path: engine::BlockPath::top(0),
+        offset: 3,
+    };
+    let doc = archive.document.insert_text(end, "x");
+    let saved = crate::write_docx(&archive, &doc).expect("save");
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(saved)).expect("zip");
+    let mut out = String::new();
+    std::io::Read::read_to_string(
+        &mut zip.by_name("word/document.xml").expect("part"),
+        &mut out,
+    )
+    .expect("utf-8");
+    let drawing = xml
+        .split_once("<w:drawing>")
+        .and_then(|(_, r)| r.split_once("</w:drawing>"))
+        .expect("a drawing")
+        .0;
+    assert!(out.contains(drawing), "{out}");
+    assert!(out.contains(">x</w:t>"), "{out}");
 }
 
 /// A picture inside a group is painted in its place, not over the group.

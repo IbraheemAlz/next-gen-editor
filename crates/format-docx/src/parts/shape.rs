@@ -92,13 +92,56 @@ fn lower_object(io: &mut InlineObject, scope: &PartScope<'_>, types: &mut VmlTyp
     };
     let top = parse(source);
     let Some(object) = top.first() else { return };
-    let text_box = matches!(io.kind, InlineKind::TextBox { .. });
+    /* A group of several text boxes is no text box: its texts are painted in
+    their places, and it is saved from its bytes. (The story writer puts one
+    story into every `<w:txbxContent>` of its object.) */
+    let stories = texts(object);
+    let text_box = matches!(io.kind, InlineKind::TextBox { .. }) && stories.len() == 1;
     let lowered = if object.is("drawing") {
-        Reader { scope, source }.drawing(object, text_box)
+        Reader {
+            scope,
+            source,
+            text_box,
+        }
+        .drawing(object)
     } else {
         shape_vml::lower(object, source, scope, types, text_box)
     };
     let Some(mut lowered) = lowered else { return };
+    if let InlineKind::TextBox {
+        width_emu,
+        height_emu,
+        story,
+    } = &mut io.kind
+    {
+        if !text_box {
+            io.source_xml = story.source_xml.take().map(String::into_bytes);
+            io.kind = InlineKind::Image {
+                rel_id: String::new(),
+                width_emu: *width_emu,
+                height_emu: *height_emu,
+                media_key: None,
+                framing: Default::default(),
+            };
+        } else if lowered.drawing.shapes.len() > 1 {
+            /* The scan of the bytes took the last body properties of the
+            group for the story's. */
+            let TextBoxStory {
+                inset_left_emu,
+                inset_top_emu,
+                inset_right_emu,
+                inset_bottom_emu,
+                v_align,
+                ..
+            } = TextBoxStory::default();
+            (story.inset_left_emu, story.inset_top_emu) = (inset_left_emu, inset_top_emu);
+            (story.inset_right_emu, story.inset_bottom_emu) = (inset_right_emu, inset_bottom_emu);
+            story.v_align = v_align;
+            if let Some(b) = stories.first().and_then(|sp| sp.child("bodyPr")) {
+                textbox::apply_body_pr(&b.start, story);
+            }
+        }
+    }
     match &mut io.kind {
         InlineKind::Image {
             rel_id,
@@ -129,6 +172,19 @@ fn lower_object(io: &mut InlineObject, scope: &PartScope<'_>, types: &mut VmlTyp
         _ => {}
     }
     io.drawing = Some(Arc::new(lowered.drawing));
+}
+
+/// The shapes that carry a `<w:txbxContent>`.
+fn texts(object: &Node) -> Vec<&Node> {
+    let mut out = Vec::new();
+    let mut open = vec![object];
+    while let Some(n) = open.pop() {
+        if n.at(&["txbx", "txbxContent"]).is_some() || n.at(&["textbox", "txbxContent"]).is_some() {
+            out.push(n);
+        }
+        open.extend(&n.children);
+    }
+    out
 }
 
 /// A cheap look at the bytes: a plain picture is not parsed again.
@@ -268,10 +324,13 @@ impl Space {
 struct Reader<'a> {
     scope: &'a PartScope<'a>,
     source: &'a [u8],
+    /// The object is a text box: the shape around its one
+    /// `<w:txbxContent>` holds the object's own story.
+    text_box: bool,
 }
 
 impl Reader<'_> {
-    fn drawing(&self, object: &Node, text_box: bool) -> Option<Lowered> {
+    fn drawing(&self, object: &Node) -> Option<Lowered> {
         let place = object.child("inline").or_else(|| object.child("anchor"))?;
         let extent = place.child("extent");
         let side = |k: &[u8]| {
@@ -296,7 +355,6 @@ impl Reader<'_> {
                     ..own_frame(content)
                 },
                 None,
-                text_box,
             ));
         } else if content.is("wgp") || content.is("lockedCanvas") {
             self.group(content, &whole, true, None, &mut shapes);
@@ -395,9 +453,9 @@ impl Reader<'_> {
                 return;
             }
             if c.is("wsp") || c.is("sp") || c.is("cxnSp") {
-                out.push(self.shape(c, space.place(own_frame(c)), fill, false));
+                out.push(self.shape(c, space.place(own_frame(c)), fill));
             } else if c.is("pic") {
-                let mut shape = self.shape(c, space.place(own_frame(c)), fill, false);
+                let mut shape = self.shape(c, space.place(own_frame(c)), fill);
                 if let Some(blip) = self.fill(c, None) {
                     shape.fill = blip;
                 }
@@ -416,18 +474,13 @@ impl Reader<'_> {
     }
 
     /// One `<wps:wsp>`, `<a:sp>`, `<dsp:sp>`, `<wps:cxnSp>` or `<pic:pic>`
-    /// standing at `frame`. `text_box`: its text is the object's own story.
-    fn shape(
-        &self,
-        sp: &Node,
-        frame: ShapeFrame,
-        group: Option<&ShapeFill>,
-        text_box: bool,
-    ) -> Shape {
+    /// standing at `frame`.
+    fn shape(&self, sp: &Node, frame: ShapeFrame, group: Option<&ShapeFill>) -> Shape {
         let theme = self.scope.theme;
         let props = sp.child("spPr");
         let style = sp.child("style");
         let reference = |name: &str| style.and_then(|s| s.child(name));
+        let own_story = self.text_box && sp.at(&["txbx", "txbxContent"]).is_some();
         let fill = props
             .and_then(|p| self.fill(p, group))
             .or_else(|| reference("fillRef").map(|r| theme.style_fill(r, self.scope.media)))
@@ -441,8 +494,9 @@ impl Reader<'_> {
                 reference("lnRef"),
                 self.scope.media,
             ),
-            text: if text_box { None } else { self.text(sp) },
+            text: if own_story { None } else { self.text(sp) },
             text_color: reference("fontRef").and_then(|r| theme.color(r, None)),
+            own_story,
         }
     }
 
@@ -450,10 +504,11 @@ impl Reader<'_> {
     fn text(&self, sp: &Node) -> Option<Box<ShapeText>> {
         let mut story = TextBoxStory::default();
         let body = match (sp.at(&["txbx", "txbxContent"]), sp.child("txBody")) {
-            (Some(content), _) => sp.child("bodyPr").inspect(|_| {
+            (Some(content), _) => {
                 let bytes = self.source.get(content.range.clone()).unwrap_or_default();
                 story.body = self.scope.story(bytes);
-            }),
+                sp.child("bodyPr")
+            }
             (None, Some(body)) => {
                 story.body = super::shape_text::paragraphs(body, self.scope.theme);
                 body.child("bodyPr")
@@ -499,6 +554,7 @@ impl Reader<'_> {
         Reader {
             scope: &scope,
             source: &part.xml,
+            text_box: false,
         }
         .members(tree, &Space::whole(w, h), None, &mut shapes);
         if shapes.is_empty() {

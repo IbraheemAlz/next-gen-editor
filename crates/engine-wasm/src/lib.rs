@@ -3332,10 +3332,8 @@ fn build_inline_object_infos(
                 its own outline, and the text inside the rectangle that
                 outline leaves for it. */
                 let drawing = drawing_of(obj, *width_emu, *height_emu);
-                if drawing.is_some()
-                    && let Some([shape]) = obj.drawing.as_ref().map(|d| d.shapes.as_slice())
-                {
-                    shape_layout::fit_text_box(&mut glyph, shape, *width_emu, *height_emu, scale);
+                if let Some(d) = obj.drawing.as_deref() {
+                    shape_layout::fit_text_box(&mut glyph, d, *width_emu, *height_emu, scale);
                 }
                 let (spec, wrap) = match obj.anchor.as_deref() {
                     Some(anchor) => (
@@ -35784,6 +35782,11 @@ mod band_picture_tests;
 /// the display list, the PDF, the reported rects and the saved file.
 #[cfg(test)]
 mod picture_framing_tests;
+
+/// Issue #856 — shapes, groups, lines and VML from the opened file to the
+/// display list, the PDF, the commands and the saved file.
+#[cfg(test)]
+mod shape_tests;
 
 #[cfg(test)]
 mod para_style_edit_tests;

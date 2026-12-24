@@ -104,9 +104,14 @@ pub struct Shape {
     pub text: Option<Box<ShapeText>>,
     /// What text in the shape is drawn in where neither its run nor a style
     /// names a colour (`<a:fontRef>` of the shape's style: white on a blue
-    /// box). Set for a text box too, whose text is not in [`Self::text`].
+    /// box).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text_color: Option<[u8; 4]>,
+    /// The object is a text box and this shape holds its story
+    /// (`InlineKind::TextBox`), the one that can be typed into; it is set
+    /// over the drawing and never stands in [`Self::text`].
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub own_story: bool,
 }
 
 /// Where a shape stands: a box, mirrored and then turned about its centre.
@@ -396,6 +401,7 @@ impl Drawing {
                 line,
                 text,
                 text_color: _,
+                own_story: _,
             } = shape;
             n += repair_frame(frame) + repair_fill(fill);
             if let Some(ShapeLine {

@@ -478,6 +478,19 @@ pub(crate) fn paragraph_layout_key(
     a layout input: inserting a note renumbers every later reference
     without touching its paragraph's text. */
     for obj in inline_objects {
+        /* Issue #856 — the text of grouped shapes is set with the host (a
+        text box's own story is not): what its paragraphs take from the
+        styles is an input of the host. Their content is in the drawing's
+        hash above. */
+        if let Some(d) = obj.drawing.as_deref()
+            && !matches!(obj.kind, engine::InlineKind::TextBox { .. })
+        {
+            for story in d.stories() {
+                engine::for_each_paragraph_nested(&story.body, &mut |_, p| {
+                    paragraph_layout_key(p, cfg, scale, 0.0, sctx).hash(&mut h);
+                });
+            }
+        }
         match &obj.kind {
             engine::InlineKind::FootnoteRef { id, .. } => {
                 1u8.hash(&mut h);

@@ -228,30 +228,23 @@ impl ShapeContext<'_> {
 }
 
 /// Issue #856 — the text of a text box inside the rectangle its shape's
-/// outline leaves for it; the shape itself is the box's drawing.
+/// outline leaves for it; the shape itself is painted by the box's drawing,
+/// of which it may be one of several.
 pub(crate) fn fit_text_box(
     glyph: &mut layout::TextBoxGlyph,
-    shape: &Shape,
+    drawing: &Drawing,
     width_emu: i64,
     height_emu: i64,
     scale: f32,
 ) {
-    let frame = ShapeFrame {
-        x_emu: 0,
-        y_emu: 0,
-        width_emu,
-        height_emu,
-        ..shape.frame
+    glyph.fill = None;
+    glyph.outline = None;
+    let shapes = fitted(drawing, width_emu, height_emu);
+    let Some(shape) = shapes.iter().find(|s| s.own_story) else {
+        return;
     };
     let px = f64::from(scale) / engine::EMU_PER_PT as f64;
-    let [l, t, r, b] = paint_shape(
-        &Shape {
-            frame,
-            ..shape.clone()
-        },
-        px,
-    )
-    .text_rect;
+    let [l, t, r, b] = paint_shape(shape, px).text_rect;
     let (w, h) = (
         (width_emu as f64 * px) as f32,
         (height_emu as f64 * px) as f32,
@@ -259,8 +252,6 @@ pub(crate) fn fit_text_box(
     for (inset, by) in glyph.insets.iter_mut().zip([l, t, w - r, h - b]) {
         *inset += by.max(0.0);
     }
-    glyph.fill = None;
-    glyph.outline = None;
     glyph.text_color = shape.text_color;
 }
 

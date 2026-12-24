@@ -250,7 +250,7 @@ impl Outline {
             /* A ten-thousandth of a path unit: far below what is drawn, and
             it leaves no rounding noise in the text. */
             let at = |v: f64, origin: f64| ((v - origin) * 10_000.0).round() / 10_000.0;
-            let (x, y) = (at(x, self.origin.0), at(y, self.origin.1));
+            let (x, y) = (at(*x, self.origin.0), at(*y, self.origin.1));
             let _ = write!(self.body, " {x} {y}");
         }
         self.body.push('\n');

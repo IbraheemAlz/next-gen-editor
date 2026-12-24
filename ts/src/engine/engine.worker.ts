@@ -61,6 +61,9 @@ import CELL_DECOR_DOCX_URL from '../../../crates/format-docx/tests/fixtures/cell
 import BORDER_STYLES_DOCX_URL from '../../../crates/format-docx/tests/fixtures/border_styles.docx?url';
 /* Issue #191 — the `picture-framing` golden. */
 import FRAMED_PICTURES_DOCX_URL from '../../../crates/format-docx/tests/fixtures/framed_pictures.docx?url';
+/* Issue #856 — the `shapes` golden: a text fixture, packed here. */
+import SHAPES_DOCUMENT_URL from '../../../crates/format-docx/tests/fixtures/shapes_document.xml?url';
+import { docxOfDocumentXml } from '../harness/stored-zip';
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -1232,6 +1235,28 @@ async function handleInit(msg: InitMsg): Promise<void> {
                 viewport: { x: 0, y: 0, w: 0, h: 0 },
                 dirty: undefined,
             });
+            break;
+        }
+
+        case 'shapes': {
+            /* Issue #856 — the reference document's rows of shapes (presets,
+               gradient, dashes, a turned rectangle, an arrow, a group at half
+               scale, VML, the horizontal line), then text in shapes, a
+               freeform, a turned group and two floating shapes. A4 at 1:1. */
+            await dispatch({
+                type: 'RENDER_PAGE',
+                text: '',
+                font_id: LATIN_ID,
+                base_direction: 'LTR',
+                px_size: 15,
+                line_height: 22,
+                align: 'START',
+            } as Command);
+            const document = new TextDecoder().decode(await fetchBytes(SHAPES_DOCUMENT_URL));
+            paintEvt = await dispatch({
+                type: 'LOAD_DOCX',
+                bytes: docxOfDocumentXml(document),
+            } as Command);
             break;
         }
 

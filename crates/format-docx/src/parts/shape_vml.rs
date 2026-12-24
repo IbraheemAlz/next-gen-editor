@@ -72,6 +72,7 @@ pub(crate) fn lower(
         scope,
         source,
         types,
+        text_box,
     };
     /* A picture is painted from its bytes (`rel_id`), an OLE object from its
     preview picture. */
@@ -102,7 +103,7 @@ pub(crate) fn lower(
             y_emu: 0,
             ..frame
         };
-        shapes.push(vml.shape(shape, at_zero, geometry, text_box));
+        shapes.push(vml.shape(shape, at_zero, geometry));
         (frame.width_emu, frame.height_emu)
     } else {
         let side = |k: &str| style.len(k, EMU_EXTENT).unwrap_or(0);
@@ -118,7 +119,7 @@ pub(crate) fn lower(
         if shape.is("group") {
             vml.group(shape, frame, &mut shapes);
         } else {
-            shapes.push(vml.shape(shape, frame, vml.geometry(shape), text_box));
+            shapes.push(vml.shape(shape, frame, vml.geometry(shape)));
         }
         (w, h)
     };
@@ -161,6 +162,8 @@ struct Vml<'a> {
     scope: &'a PartScope<'a>,
     source: &'a [u8],
     types: &'a VmlTypes,
+    /// See `shape::Reader`.
+    text_box: bool,
 }
 
 impl Vml<'_> {
@@ -227,7 +230,7 @@ impl Vml<'_> {
             }
             if c.is("line") || c.is("polyline") || c.is("curve") {
                 if let Some((geometry, frame)) = self.points(c, &space, false) {
-                    out.push(self.shape(c, space.place(frame), geometry, false));
+                    out.push(self.shape(c, space.place(frame), geometry));
                 }
                 continue;
             }
@@ -254,7 +257,7 @@ impl Vml<'_> {
             if c.is("group") {
                 self.group(c, frame, out);
             } else {
-                let mut shape = self.shape(c, frame, self.geometry(c), false);
+                let mut shape = self.shape(c, frame, self.geometry(c));
                 if let Some(im) = c.child("imagedata") {
                     let key = im
                         .attr("r:id")
@@ -272,8 +275,9 @@ impl Vml<'_> {
         }
     }
 
-    fn shape(&self, s: &Node, frame: ShapeFrame, geometry: ShapeGeometry, text_box: bool) -> Shape {
+    fn shape(&self, s: &Node, frame: ShapeFrame, geometry: ShapeGeometry) -> Shape {
         let kind = self.shape_type(s);
+        let own_story = self.text_box && s.at(&["textbox", "txbxContent"]).is_some();
         Shape {
             frame,
             geometry,
@@ -283,8 +287,9 @@ impl Vml<'_> {
                 self.fill(s, kind)
             },
             line: self.line(s, kind),
-            text: if text_box { None } else { self.text(s) },
+            text: if own_story { None } else { self.text(s) },
             text_color: None,
+            own_story,
         }
     }
 
