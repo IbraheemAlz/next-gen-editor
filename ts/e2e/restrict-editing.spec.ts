@@ -49,10 +49,11 @@ async function protect(page: Page, kind: string, password?: string): Promise<voi
     await settle(page);
 }
 
-/** The badge > Stop protection, up to the question for the password. */
+/** The badge and Enter, up to the question for the password. */
 async function askToStop(page: Page): Promise<void> {
     await badge(page).click();
-    await replyTo(page, ['STOP_PROTECTION'], () => button(page, 'Stop protection').click());
+    await expect(button(page, 'Stop protection')).toBeFocused();
+    await replyTo(page, ['STOP_PROTECTION'], () => page.keyboard.press('Enter'));
     await expect(box(page).getByLabel('Password')).toBeFocused();
 }
 
@@ -117,7 +118,7 @@ test('a document is protected here with a password, and the password ends it', a
     await expect(box(page).getByRole('alert')).toBeEmpty();
     await page.keyboard.type('sesame 7');
     await page.keyboard.press('Enter');
-    await expect(box(page).getByRole('alert')).toHaveText('the password is incorrect');
+    await expect(box(page).getByRole('alert')).toHaveText('That password is incorrect. Try again.');
     await expectNoMessage(page.locator('.nge-fm__error'));
     await page.keyboard.type(PASSWORD);
     await page.keyboard.press('Enter');
@@ -131,15 +132,20 @@ test('a document is protected here with a password, and the password ends it', a
 test('a crash changes nothing about it, and no password is stored', async ({ page }) => {
     await report(page);
     await protect(page, 'Comments only', PASSWORD);
-    await crash(page);
+    /* Nothing is lost, so the banner about a crash has nothing to say. */
+    const whole = { tailDropped: false, refusedCommands: 0, layoutDependentCommands: 0 };
+    expect(await crash(page)).toMatchObject(whole);
     await expect(badge(page)).toHaveText('Comments only');
     await askToStop(page);
+    await page.keyboard.type('Sesam');
+    await page.keyboard.press('Enter');
+    await expect(box(page).getByRole('alert')).toContainText('incorrect');
     await page.keyboard.type(PASSWORD);
     await page.keyboard.press('Enter');
     await expect(badge(page)).toHaveCount(0);
     await type(page, 'After. ');
-    expect(await journal(page)).not.toContain(PASSWORD);
-    await crash(page);
+    expect(await journal(page)).not.toContain('Sesam');
+    expect(await crash(page)).toMatchObject(whole);
     await expect(badge(page)).toHaveCount(0);
     expect(await documentText(page)).toContain('After. The report');
 });
@@ -161,7 +167,7 @@ test('a double click on the margin puts no header into a protected document', as
     await boot(page);
     await openFile(page, picked(readFileSync(readOnly)));
     await expect(badge(page)).toHaveText('Read-only');
-    const top = (await page.locator('.nge-page canvas, canvas').first().boundingBox())!;
+    const top = (await page.locator('canvas').first().boundingBox())!;
     await page.mouse.dblclick(top.x + top.width / 2, top.y + 30);
     await expect(toast(page)).toContainText('this page has no header or footer here');
     expect(readZipEntry(await saveFile(page), '[Content_Types].xml')).not.toContain('header');

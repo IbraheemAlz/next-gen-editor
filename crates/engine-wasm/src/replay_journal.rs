@@ -311,7 +311,7 @@ impl Engine {
             };
         }
         /* Issue #447 — without the password. */
-        if let Some(entry) = self.protection_journal_entry(cmd, ok) {
+        if ok && let Some(entry) = self.protection_journal_entry(cmd) {
             return entry;
         }
         /* Issue #47 — the change that was at hand. */

@@ -134,16 +134,17 @@ impl Engine {
         self.selection_changed()
     }
 
-    /// What the journal keeps of the two commands (`ok`: the engine took it).
-    pub(crate) fn protection_journal_entry(&self, cmd: &Command, ok: bool) -> Option<Command> {
+    /// What the journal keeps of the two commands, which the engine has just
+    /// taken.
+    pub(crate) fn protection_journal_entry(&self, cmd: &Command) -> Option<Command> {
         match cmd {
             Command::StopProtection { .. } => Some(Command::StopProtection {
                 password: None,
-                proven: ok,
+                proven: true,
             }),
             Command::ProtectDocument { mode, password, .. } => {
                 let stored = self.undo.stored().settings.protection.as_ref();
-                let seal = stored.filter(|p| ok && p.has_password()).and_then(|p| {
+                let seal = stored.filter(|p| p.has_password()).and_then(|p| {
                     let bytes = |text: &Option<String>| engine::base64::decode(text.as_deref()?);
                     Some(ProtectionSeal {
                         hash: bytes(&p.hash)?,
@@ -155,7 +156,7 @@ impl Engine {
                 Some(Command::ProtectDocument {
                     mode: *mode,
                     password: None,
-                    withheld: !ok || (named && seal.is_none()),
+                    withheld: named && seal.is_none(),
                     seal,
                 })
             }

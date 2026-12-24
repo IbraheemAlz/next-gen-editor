@@ -71,8 +71,9 @@ export function createRestrictFlow(deps: RestrictFlowDeps): RestrictFlow {
             say(t('Nothing was changed because the editor restarted. Try again.'));
         } else if (answer.type !== 'ERROR') {
             show(undefined);
-        } else if (answer.kind === 'WrongPassword' && !asksPassword) {
-            show({ asksPassword: true });
+        } else if (answer.kind === 'WrongPassword') {
+            if (asksPassword) say(t('That password is incorrect. Try again.'));
+            else show({ asksPassword: true });
         } else {
             say(tEngine(stripCommandPrefix(answer.message)));
         }

@@ -41,7 +41,7 @@ describe('stopping a protection', () => {
         expect(box?.error).toBe('Type the password.');
         expect(stop).toHaveBeenCalledTimes(1);
         await flow.stop('guess');
-        expect(box).toEqual({ asksPassword: true, error: 'the password is incorrect' });
+        expect(box?.error).toBe('That password is incorrect. Try again.');
         flow.typed();
         expect(box).toEqual({ asksPassword: true });
         await flow.stop('right');

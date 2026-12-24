@@ -70,7 +70,6 @@ export const RestrictEditingButton: Component = () => {
             class="nge-btn"
             type="button"
             aria-haspopup="dialog"
-            aria-pressed={state.protection() !== undefined}
             title={blocked() ?? t('Choose what others may change in this document')}
             disabled={state.selection() === undefined || blocked() !== undefined}
             onClick={() => requestUi(engine, 'restrict-editing')}
@@ -117,11 +116,6 @@ export const RestrictEditingDialog: Component = () => {
     createEffect(() => {
         if (asksPassword()) firstBox?.focus();
     });
-    /* Word says so too, and a box that is shut has nothing to say. */
-    const retype = (field: HTMLInputElement | undefined) => {
-        field?.focus();
-        field?.select();
-    };
 
     const passwordBox = (
         name: string,
@@ -154,7 +148,8 @@ export const RestrictEditingDialog: Component = () => {
     const submit = async () => {
         if (stopping() !== undefined) {
             await flow.stop(password());
-            if (box()?.error !== undefined) retype(firstBox);
+            /* The next one is typed over the wrong one. */
+            if (box()?.error !== undefined) firstBox?.select();
             return;
         }
         /* Enter behind the first one goes on to the second. */
@@ -189,6 +184,7 @@ export const RestrictEditingDialog: Component = () => {
                             class="nge-btn nge-btn--primary"
                             type="submit"
                             form={`${id}-form`}
+                            autofocus
                             data-nge-command="STOP_PROTECTION"
                         >
                             {t('Stop protection')}
