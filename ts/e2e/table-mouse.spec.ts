@@ -219,22 +219,25 @@ test('the lines on a further page are those of the same table', async ({ page })
     await settle(page);
     const [first] = await frames(page, 0);
     const [next] = await frames(page, 1);
-    expect(first!.rows.at(-1)).toMatchObject({ row: 2, continues: true });
+    expect(first!.rows.at(-1)).toMatchObject({ row: 2, cut: true });
     expect(next!.rows.slice(0, 2)).toMatchObject([
         { row: 0, repeated: true },
-        { row: 2, continues: false },
+        { row: 2, cut: true },
     ]);
 
     /* The copy of the heading: its line is the column's. */
     await drag(page, await behind(page, 0, { n: 1 }), { x: 40 }, 1);
     near((await saved(page)).columns, [3000, 1800]);
-    /* The rest of the cut row: the whole of it gets higher. */
-    const rest = (await frames(page, 1))[0]!.rows[1]!;
-    await second.scrollIntoViewIfNeeded();
-    await drag(page, await under(page, 1, { n: 1 }), { y: 30 }, 1);
-    const then = (await frames(page, 1))[0]!.rows[1]!;
-    expect(then.row).toBe(2);
-    expect(then.bottom - then.top).toBeGreaterThan(rest.bottom - rest.top + 20);
+    /* The rest of the cut row is as high as its text; the row behind it is
+       dragged as on any page. */
+    await pointerAt(page, await under(page, 1, { n: 1 }), 'text', 1);
+    const height = async (): Promise<number> => {
+        const last = (await frames(page, 1))[0]!.rows[2]!;
+        return last.bottom - last.top;
+    };
+    const was = await height();
+    await drag(page, await under(page, 2, { n: 1 }), { y: 30 }, 1);
+    expect(await height()).toBeGreaterThan(was + 25);
 });
 
 test('a table in a cell has its own lines', async ({ page }) => {

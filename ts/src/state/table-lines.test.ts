@@ -26,7 +26,7 @@ const row = (n: number, cells: TableFrameCell[], more = {}): TableFrameRow => ({
     top: 100 + n * 20,
     bottom: 120 + n * 20,
     repeated: false,
-    continues: false,
+    cut: false,
     cells,
     ...more,
 });
@@ -81,7 +81,7 @@ describe('the line under the pointer', () => {
         const wide = frame([
             row(0, [cell(0, 50, 250, { to: 1 }), cell(2, 250, 350)]),
             row(1, [cell(0, 50, 150, { joined: true }), cell(1, 150, 250), cell(2, 250, 350)]),
-            row(2, three(), { continues: true }),
+            row(2, three(), { cut: true }),
         ]);
         expect(lineAt(wide, 150, 110)).toBeUndefined();
         expect(lineAt(wide, 250, 110)).toEqual(behind(1));
@@ -200,6 +200,7 @@ describe('beside a table', () => {
         const start = tablePickAt([plain], { x: 40, y: 150 }, 1)!;
         expect(pickOnTo(start, [next], { x: 40, y: 105 })).toMatchObject({ from: 2, to: 5 });
         expect(pickOnTo(start, [next], { x: 40, y: 150 })).toMatchObject({ from: 2, to: 6 });
+        expect(at(next, 40, 105)).toBeUndefined();
         expect(pickOnTo(start, [], { x: 40, y: 150 })).toBeUndefined();
         const other = frame(next.rows, { table_path: { steps: [] } });
         expect(pickOnTo(start, [other], { x: 40, y: 150 })).toBeUndefined();

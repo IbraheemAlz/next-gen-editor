@@ -631,12 +631,7 @@ impl Table {
     /// Take `measured` — the widths the columns are laid out with, in twips
     /// — for the grid; a list that does not fit the grid is ignored (the
     /// grid is then the best there is).
-    pub(crate) fn adopt_measured(
-        &mut self,
-        measured: &[i32],
-        room: i32,
-        changed: &mut bool,
-    ) {
+    pub(crate) fn adopt_measured(&mut self, measured: &[i32], room: i32, changed: &mut bool) {
         self.ensure_grid(room, changed);
         if measured.len() == self.grid.len() && measured.iter().all(|&w| w > 0) {
             self.grid = measured

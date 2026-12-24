@@ -47,7 +47,8 @@ paths:
     Word for the web (`engine/src/table_lines.rs`). Then every cell states its width; AutoFit stays as it was, so a
     column that fits its contents stops at its longest word, which a trial layout says (`column_drag`). A row is never
     lower than its text. The sizes come off the page: journalled resolved.
-  - A heading shown again and the rest of a cut row name the real row; where the page cuts a row is no line to drag.
+  - A heading shown again names the real row: its lines move it, but it is no row to pick. A row that a page cuts has no
+    line to drag under any of its parts: its rest is as high as its text, whatever height is stated (#1357).
   - `SELECT_TABLE_LINES` is about the stored document, rows a review view hides included; `to` past the end is the end. It
     states the rectangle itself: where rows skip columns, the two corners would say less.
 

@@ -37495,12 +37495,12 @@ mod enter_review_tests;
 /// Issue #864 — the table tools through `Engine::apply`.
 #[cfg(test)]
 mod table_commands_tests;
-/// Issue #1175 — what the pointer learns of a page's tables, and the drag.
-#[cfg(test)]
-mod table_frames_tests;
 /// Issue #1064 — Delete Rows / Delete Columns over the selection.
 #[cfg(test)]
 mod table_delete_command_tests;
+/// Issue #1175 — what the pointer learns of a page's tables, and the drag.
+#[cfg(test)]
+mod table_frames_tests;
 /// Issue #921 — paragraphs sorted, and their fields counted.
 #[cfg(test)]
 mod text_table_command_tests;

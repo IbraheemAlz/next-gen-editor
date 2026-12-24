@@ -10,12 +10,23 @@ use super::*;
 use bridge::{TableAxis, TableFrame, TableFrameCell, TableFrameRow, TableLine};
 use engine::{GridRect, VMergeRole};
 
-/// The boxes of a table on a page, and those it goes on with in the next
-/// column or on the next page.
+/// The boxes of a table on a page, and those in the column or on the page in
+/// front of it and behind it.
 #[derive(Clone, Copy)]
 struct Part<'a> {
+    before: Option<&'a TableBox>,
     table: &'a TableBox,
     next: Option<&'a TableBox>,
+}
+
+impl<'a> Part<'a> {
+    fn whole(table: &'a TableBox) -> Self {
+        Self {
+            before: None,
+            table,
+            next: None,
+        }
+    }
 }
 
 impl Engine {
@@ -57,13 +68,21 @@ impl Engine {
                     let LayoutBlock::Table(table) = block else {
                         continue;
                     };
-                    let next = blocks(pi)
-                        .skip(i + 1)
-                        .chain(blocks(pi + 1))
-                        .filter(|(_, p)| *p == path)
-                        .find_map(|(b, _)| b.as_table());
+                    let earlier = pi.checked_sub(1).into_iter().flat_map(blocks);
+                    let earlier = earlier.chain(blocks(pi).take(i));
+                    let later = blocks(pi).skip(i + 1).chain(blocks(pi + 1));
+                    let part = Part {
+                        before: earlier
+                            .filter(|(_, p)| *p == path)
+                            .filter_map(|(b, _)| b.as_table())
+                            .next_back(),
+                        table,
+                        next: later
+                            .filter(|(_, p)| *p == path)
+                            .find_map(|(b, _)| b.as_table()),
+                    };
                     let idx = path.last_block_index().unwrap_or(0);
-                    add(Part { table, next }, idx, (left, page.margins.top));
+                    add(part, idx, (left, page.margins.top));
                 }
             }
             StoryTarget::Header { page: at, .. } | StoryTarget::Footer { page: at, .. } => {
@@ -77,7 +96,7 @@ impl Engine {
                 {
                     for (i, block) in band.blocks.iter().enumerate() {
                         if let Some(table) = block.as_table() {
-                            add(Part { table, next: None }, i as u32, (left, top));
+                            add(Part::whole(table), i as u32, (left, top));
                         }
                     }
                 }
@@ -92,7 +111,7 @@ impl Engine {
                         for (i, block) in entry.blocks.iter().enumerate() {
                             if let Some(table) = block.as_table() {
                                 let idx = entry.first_block_index + i as u32;
-                                add(Part { table, next: None }, idx, at);
+                                add(Part::whole(table), idx, at);
                             }
                         }
                     }
@@ -340,6 +359,8 @@ fn collect(
         rows: Vec::with_capacity(part.table.rows.len()),
     };
     let mut inside = Vec::new();
+    /* The first row here may be the rest of the last one there. */
+    let earlier = part.before.and_then(|t| t.own_rows().next_back());
     for (r, row) in part.table.rows.iter().enumerate() {
         let (left, top) = (x + row.origin.x, y + row.origin.y);
         let below = part.table.rows.get(r + 1);
@@ -350,6 +371,7 @@ fn collect(
             None => part.next.and_then(|t| t.own_rows().next()),
         };
         let rest = onward.filter(|n| n.source_row == row.source_row);
+        let begun = earlier.filter(|b| !row.repeated && b.source_row == row.source_row);
         let under = below.or(onward);
         let mut cells = Vec::with_capacity(row.cells.len());
         for (c, cell) in row.cells.iter().enumerate() {
@@ -386,6 +408,10 @@ fn collect(
                     .and_then(|n| n.cells.get(c))
                     .filter(|n| n.content_offset == idx)
                     .and_then(|n| n.content.first()?.as_table());
+                let before = begun
+                    .and_then(|b| b.cells.get(c))
+                    .filter(|b| b.content_offset + b.content.len() as u32 == idx + 1)
+                    .and_then(|b| b.content.last()?.as_table());
                 let mut steps = path.to_vec();
                 steps.push(BridgePathStep::Cell {
                     row: source_row,
@@ -393,7 +419,12 @@ fn collect(
                 });
                 steps.push(BridgePathStep::Block { idx });
                 let at = (cx + table.origin.x, cy + table.origin.y);
-                collect(Part { table, next }, &steps, at, level + 1, &mut inside);
+                let part = Part {
+                    before,
+                    table,
+                    next,
+                };
+                collect(part, &steps, at, level + 1, &mut inside);
             }
         }
         frame.rows.push(TableFrameRow {
@@ -401,7 +432,7 @@ fn collect(
             top,
             bottom: top + row.size.height,
             repeated: row.repeated,
-            continues: rest.is_some(),
+            cut: rest.is_some() || begun.is_some(),
             cells,
         });
     }

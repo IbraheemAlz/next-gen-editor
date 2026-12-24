@@ -491,7 +491,10 @@ impl Engine {
         table: &engine::Table,
     ) -> Option<(Twips, Twips)> {
         let (rows, columns) = self.measure_lines(doc, path, table)?;
-        Some((rows.into_iter().map(|(_, height)| height).collect(), columns))
+        Some((
+            rows.into_iter().map(|(_, height)| height).collect(),
+            columns,
+        ))
     }
 
     /// The same, each height with its row: one of which nothing shows (issue

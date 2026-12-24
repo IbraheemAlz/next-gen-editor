@@ -70,12 +70,12 @@ function columnLine(frame: TableFrame, { x, y }: Point, reach: number): LineHit 
     return best;
 }
 
-/** The line under a row at `(x, y)`: not inside merged cells, and not where
- *  the page ends and the row goes on. */
+/** The line under a row at `(x, y)`: not inside merged cells, and not under a
+ *  part of one that a page cuts. */
 function rowLine(frame: TableFrame, { x, y }: Point, reach: number): LineHit | undefined {
     const row = frame.rows.find(
         (r) =>
-            !r.continues &&
+            !r.cut &&
             near(y, r.bottom, reach) &&
             r.cells.some((c) => !c.joined && x >= c.left && x <= c.right),
     );
@@ -181,7 +181,8 @@ function pickIn(frame: TableFrame, at: Point, ratio: number): Pick | undefined {
     if (front <= 0 || front > (inCell(frame) ? INNER_STRIP_PX : ROW_STRIP_PX) * ratio) {
         return undefined;
     }
-    const row = frame.rows.find((r) => at.y >= r.top && at.y < r.bottom);
+    /* The copy of a heading row is no row to select. */
+    const row = frame.rows.find((r) => !r.repeated && at.y >= r.top && at.y < r.bottom);
     return row && { frame, axis: 'Rows', from: row.row, to: row.row };
 }
 

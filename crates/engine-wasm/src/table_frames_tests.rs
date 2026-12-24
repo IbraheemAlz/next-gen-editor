@@ -79,7 +79,7 @@ fn a_page_says_where_the_lines_of_its_tables_are() {
     assert_eq!(t.rows.len(), 2);
     for (r, row) in t.rows.iter().enumerate() {
         assert_eq!(row.row as usize, r);
-        assert!(!row.repeated && !row.continues);
+        assert!(!row.repeated && !row.cut);
         let [a, b] = &row.cells[..] else {
             panic!("two cells")
         };
@@ -158,7 +158,8 @@ fn a_table_in_a_cell_comes_behind_the_one_it_stands_in() {
     let steps = &inner.table_path.steps;
     assert_eq!(steps[1], BridgePathStep::Cell { row: 0, col: 1 });
     assert_eq!(steps[2], BridgePathStep::Block { idx: 1 });
-    assert!(inner.left > outer.rows[0].cells[1].left);
+    /* In the mode this file names, its text stands where the text does. */
+    assert!(close(inner.left, outer.rows[0].cells[1].left));
     assert!(inner.rows[0].top > outer.rows[0].top);
     assert!(inner.rows[0].bottom <= outer.rows[0].bottom);
     /* Its line moves its columns, the host stays. */
@@ -196,22 +197,15 @@ fn a_page_break_shows_the_heading_again_and_cuts_a_row() {
     let first = &frames(&mut e, 0)[0];
     let said = |t: &TableFrame| -> Vec<(u32, bool, bool)> {
         let rows = t.rows.iter();
-        rows.map(|r| (r.row, r.repeated, r.continues)).collect()
+        rows.map(|r| (r.row, r.repeated, r.cut)).collect()
     };
     assert_eq!(said(first), [(0, false, false), (1, false, true)]);
     let second = &frames(&mut e, 1)[0];
     assert_eq!(
         said(second),
-        [(0, true, false), (1, false, false), (2, false, false)]
+        [(0, true, false), (1, false, true), (2, false, false)]
     );
     assert_eq!(second.table_path, first.table_path);
-    /* The line under the rest of the row moves the row by what it was moved. */
-    let before = heights(&e);
-    let rest = second.rows[1].bottom - second.rows[1].top;
-    drag(&mut e, under(1), 400);
-    assert_eq!(heights(&e)[1], before[1] + 400);
-    let now = &frames(&mut e, 1)[0].rows[1];
-    assert!(close(now.bottom - now.top, rest + 20.0), "{now:?}");
 }
 
 #[test]

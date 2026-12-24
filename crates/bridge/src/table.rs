@@ -478,8 +478,9 @@ pub struct TableFrameRow {
     pub bottom: f32,
     /// A heading row's copy on top of a later page.
     pub repeated: bool,
-    /// The row goes on on the next page: what ends here is the page.
-    pub continues: bool,
+    /// Only a part of the row stands here: a page or column break cuts it.
+    /// Nobody drags the line under it.
+    pub cut: bool,
     pub cells: Vec<TableFrameCell>,
 }
 
