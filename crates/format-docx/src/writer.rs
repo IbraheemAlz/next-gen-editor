@@ -2670,7 +2670,12 @@ fn wrapping_revisions(para: &Paragraph) -> Vec<Revision> {
         let from = edges.partition_point(|&e| e <= r.start);
         let to = edges.partition_point(|&e| e < r.end).max(from);
         let mut cuts = edges[from..to].to_vec();
-        crossed.by(r.start, r.end, &mut cuts);
+        /* Beside a link each piece is an element of its own. */
+        let mut piece = r.start;
+        for &end in edges[from..to].iter().chain([&r.end]) {
+            crossed.by(piece, end, &mut cuts);
+            piece = end;
+        }
         cuts.sort_unstable();
         cuts.dedup();
         for edge in cuts {
