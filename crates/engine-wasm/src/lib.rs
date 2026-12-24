@@ -23307,7 +23307,7 @@ impl Engine {
         /* Issue #1120 — over a content control's first words: its text (a
         control of the copy stands beside it, issue #1088). */
         let new_doc = match blocks_in.first() {
-            Some(engine::Block::Paragraph(p0)) if p0.source_markup.is_none() => {
+            Some(engine::Block::Paragraph(p0)) if !p0.holds_a_control() => {
                 let len = p0.text.len() as u32;
                 into.text_in_its_control(new_doc, (&replaced.0, &replaced.1), &from, len)
             }
@@ -37663,6 +37663,9 @@ mod typed_direction_tests;
 mod run_marks_tests;
 #[cfg(test)]
 mod text_wrapping_break_tests;
+
+#[cfg(test)]
+mod clearing_break_copy_tests;
 /// Issue #603 — layout facts measured in Word's page rendering, end to end
 /// from a `.docx`.
 #[cfg(test)]

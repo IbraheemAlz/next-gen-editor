@@ -507,6 +507,7 @@ fn emit_own_content(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
                 own: named,
                 page: false,
                 theme: w.source.and_then(|doc| doc.theme.as_deref()),
+                clears: &[],
             },
             blank,
             out,

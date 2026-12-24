@@ -13,6 +13,7 @@
 //! The markup is untrusted: what is open, how far an end tag looks for its
 //! start tag and how deep tables nest is bounded, and nothing is read twice.
 
+use crate::clearing_break::BreakClear;
 use crate::control_copy::stand_around;
 use crate::html::{
     COPIED_MARK, HtmlTarget, LINK_TARGET, extract_attr, find_ci, parse_img, safe_link_target,
@@ -716,7 +717,9 @@ impl<'h> Reader<'h, '_, '_> {
             self.blank_line();
             return;
         }
-        self.cur.push_break(kind, &look);
+        let clear = raw_attr(tag.body, "clear").and_then(BreakClear::of_html);
+        self.cur
+            .push_break(kind, clear.filter(|_| kind == LINE_BREAK), &look);
     }
 
     /// An empty paragraph.
