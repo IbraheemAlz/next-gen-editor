@@ -166,6 +166,7 @@ impl<'r> Paginator<'r> {
             lead,
             front: None,
             refit: false,
+            refused: HashSet::new(),
         };
         /* One under the other they have room for sure. */
         let mut set = self
@@ -258,7 +259,8 @@ impl<'r> Paginator<'r> {
             room,
         } = text;
         let mut out = PlacedNotes::default();
-        if placed.last().is_some_and(|n| n.continues_on_next) {
+        let last = placed.last().copied().or(self.cur_notes.last());
+        if last.is_some_and(|n| n.continues_on_next) {
             out.carry = fresh;
             return Some(out);
         }
@@ -371,6 +373,45 @@ impl<'r> Paginator<'r> {
             }
         }
         found
+    }
+
+    /// How high the band gets with `more` whole at its end, down to its last
+    /// line (issue #1056). Behind a note that goes on they wait and take
+    /// nothing. `None`: they are far too long.
+    pub(super) fn band_with(&self, more: &[NoteCarry]) -> Option<f32> {
+        let last = self.cur_notes.last();
+        if more.is_empty() || last.is_some_and(|n| n.continues_on_next) {
+            return Some(self.cur_footnote_height);
+        }
+        let text = self.column_notes(&[]);
+        let columns = text.columns.count() as f32;
+        let one_column: f32 = more.iter().map(|n| blocks_height(&n.blocks)).sum();
+        if one_column > 2.0 * self.geometry.content_height() * columns {
+            return None;
+        }
+        let placed = text.placed.iter().map(|n| &n.blocks[..]);
+        let more = more.iter().map(|n| &n.blocks[..]);
+        let all: Vec<&[LayoutBlock]> = placed.chain(more).collect();
+        let set = self.set_notes(text.columns, &all, text.above);
+        Some(self.cur_footnote_height - text.room + self.gap_to_open() + set.text)
+    }
+
+    /// `notes` at the end of the band, all of which may be `room` high (issue
+    /// #1056).
+    pub(super) fn notes_below(&self, room: f32, notes: Vec<NoteCarry>) -> Option<PlacedNotes> {
+        let mut text = self.column_notes(&[]);
+        let left = room - self.cur_footnote_height - self.gap_to_open();
+        text.room += (left + BALANCE_ROOM_EPSILON).max(0.0);
+        self.notes_in_columns(&text, notes, false, NoRoom::Refuse)
+    }
+
+    /// The room of the separator when the next note is the first of the band.
+    fn gap_to_open(&self) -> f32 {
+        if self.cur_notes.is_empty() {
+            self.footnote_gap(false)
+        } else {
+            0.0
+        }
     }
 
     /// The room the notes in columns take, anew: some of them left the page.

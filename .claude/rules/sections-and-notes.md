@@ -3,7 +3,7 @@ description: Page and column breaks, page setup of several sections, sections th
 paths:
   - "crates/engine/src/{page_breaks,page_part,section_scope,page_setup}*.rs"
   - "crates/engine-wasm/src/{break_commands,page_setup_commands,block_paths,note_separators}*.rs"
-  - "crates/layout/src/{column_balance,note_separator,note_columns_tests,shared_page_tests}*.rs"
+  - "crates/layout/src/{column_balance,column_refill_tests,note_separator,note_columns_tests,shared_page_tests}*.rs"
   - "crates/layout/src/paginate/**"
   - "crates/format-docx/src/schema/{breaks,ct_sectpr}.rs"
   - "packages/ui/src/{LayoutControls,OrientationMenu,SizeMenu,pageSizes}*"
@@ -34,7 +34,15 @@ paths:
   "Justified" (here: evenly between the blocks of a column).
 - **Balanced columns are a trial flow (#1056), `column_balance.rs`:** the same paginator in columns of the
   least height that holds the text. A rule of the flow (widows, keep-with-next, header rows) is never written
-  a second time for it. Part 2, a band that grows while the columns are filled, is open.
+  a second time for it.
+- **The text of a page in columns ends above the notes of ALL of them (#1056, measured, `paginate/column_refill.rs`).**
+  A note met in a later column rises over the end of an earlier one, so `turn_page` fills such a page again above the
+  notes whose references it still reaches then. The first line it does not opens the next page with its note, whole,
+  and the columns stay as high as without it. What loses its place is `moved_on`: `Paginator::flow` puts it in front
+  of everything that waits.
+  Whoever turns a page by hand uses `close_page`. A cut block's tail travels in `moved_on` too (`takes_tail`):
+  whoever holds it lets go of it. Text behind a column break by hand, and a block of more than four pages, stay as
+  the flow placed them, with a `ColumnBalanceFallback`. The page in progress is provisional (`text_can_move`).
 - **Block paths are read off the finished pages** (`block_paths.rs`, by paragraph id), never predicted while
   blocks are pushed.
 - **The separator over the notes is a paragraph of the document (#928, `note_separators.rs`):** its formatting

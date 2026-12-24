@@ -35,12 +35,14 @@ use crate::table_split::{RowSplit, SplitRule, restack_rows, row_cut_points, spli
 use crate::watchdog::{BlockFingerprint, DegradeReason, DegradeStage, LayoutDegradation, Watchdog};
 use engine::{ColumnLayout, ColumnSpec};
 use engine::{NoteAnchor, NotePosition};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
+mod column_refill;
 mod flow_point;
 mod note_columns;
 mod page_valign;
+use column_refill::Waiting;
 pub use flow_point::{FlowPoint, renumber_paragraphs};
 use note_columns::NoRoom;
 
@@ -282,8 +284,9 @@ struct CutBlock {
     /// Its pieces are `cur_blocks[first..end]`.
     first: usize,
     end: usize,
-    /// The block as it came to the page.
-    whole: LayoutBlock,
+    /// The block as it came to the page, `None` for one of more pages than
+    /// [`CUT_BLOCK_PAGES`].
+    whole: Option<LayoutBlock>,
 }
 
 /// Issue #1056 — a block of more pages than this is not copied before a cut:
@@ -419,12 +422,16 @@ pub struct Paginator<'r> {
     /// Issue #871 — a column break put text of the active section into the
     /// column it stands in, on the page being filled.
     column_broken: bool,
-    /// Issue #1056 — the blocks cut between columns of the page being filled,
-    /// in order, and whether the last one still goes on. Not kept for text
-    /// that is only tried out ([`Self::fill_columns`]).
+    /// Issue #1056 — the blocks of the active section cut between columns of
+    /// the page being filled, in order, and whether the last one still goes
+    /// on. Not kept for text that is only tried out ([`Self::fill_columns`]).
     cur_cuts: Vec<CutBlock>,
     cut_goes_on: bool,
     keeps_cut_blocks: bool,
+    moved_on: column_refill::MovedOn,
+    /// Issue #1056 — for text that is tried out: no line with one of these
+    /// references has room ([`Self::fill_columns`]).
+    refused: HashSet<NoteAnchor>,
     /// Issue #1056 — for a flow that opens behind a break in a longer one:
     /// the block in front of it.
     front: Option<LayoutBlock>,
@@ -560,6 +567,8 @@ impl<'r> Paginator<'r> {
             cur_cuts: Vec::new(),
             cut_goes_on: false,
             keeps_cut_blocks: true,
+            moved_on: Default::default(),
+            refused: HashSet::new(),
             front: None,
             page_break_before_gap: true,
             pages: Vec::new(),
@@ -955,6 +964,8 @@ impl<'r> Paginator<'r> {
         self.page_align.end_section(has_text);
         self.cur_section_start_idx = self.cur_blocks.len();
         self.cur_section_top = (!self.page_is_empty()).then_some(self.cur_y);
+        /* Their places are those in front of the balance. */
+        self.cur_cuts.clear();
     }
 
     /// Issue #460 — the flushed page's [`ColumnRegion`]s: every recorded
@@ -1337,7 +1348,7 @@ impl<'r> Paginator<'r> {
         new_footers: HeaderBands,
         title_pg: bool,
     ) {
-        self.flush_page();
+        self.close_page();
         self.next_geometry = None;
         self.next_bands = None;
         self.page_align = Default::default();
@@ -1375,18 +1386,23 @@ impl<'r> Paginator<'r> {
     /// Close the in-progress page (without changing geometry) — used when a
     /// caller wants a hard page break independent of overflow.
     pub fn force_page_break(&mut self) {
-        self.flush_page();
+        self.close_page();
     }
 
     /// Issue #871 — a column break: what follows goes into the next column,
     /// from the last (or only) one onto the next page. Past the page cap
     /// nothing breaks any more.
     pub fn force_column_break(&mut self) {
-        if !self.capped {
+        while !self.capped {
             self.column_broken = self.advance_column();
-            if !self.column_broken {
-                self.flush_page();
+            if self.column_broken {
+                return;
             }
+            self.flush_page();
+            if self.moved_on.is_empty() {
+                return;
+            }
+            self.flow(Vec::new());
         }
     }
 
@@ -1474,44 +1490,29 @@ impl<'r> Paginator<'r> {
         observe_first: bool,
         observe: bool,
     ) {
-        let mut next = Some(Repush {
-            block,
-            before,
-            after,
-        });
-        let mut count = observe_first;
-        while let Some(Repush {
-            block,
-            before,
-            after,
-        }) = next
-        {
-            next = self.place_step(block, before, after, count, observe);
-            count = observe;
-        }
-        if std::mem::take(&mut self.cut_goes_on)
-            && let Some(cut) = self.cur_cuts.last_mut()
-        {
-            cut.end = self.cur_blocks.len();
-        }
+        self.flow(vec![Waiting {
+            repush: Repush {
+                block,
+                before,
+                after,
+            },
+            count: observe_first,
+            observe,
+        }]);
     }
 
     /// Issue #1056 — a block `height` high is about to be cut at the cursor:
-    /// when it goes on in another column of this page, keep it whole for
-    /// whoever fills these columns again.
+    /// in a page of several columns, keep it whole for whoever fills them
+    /// again.
     fn keep_cut_block(&mut self, height: f32, block: impl FnOnce() -> LayoutBlock) {
         let columns = self.columns.count();
         let page = self.geometry.content_height() * columns as f32;
-        if self.keeps_cut_blocks
-            && !self.cut_goes_on
-            && usize::from(self.cur_column_index) + 1 < columns
-            && height <= page * CUT_BLOCK_PAGES
-        {
+        if self.keeps_cut_blocks && !self.cut_goes_on && columns > 1 {
             let first = self.cur_blocks.len();
             self.cur_cuts.push(CutBlock {
                 first,
                 end: first + 1,
-                whole: block(),
+                whole: (height <= page * CUT_BLOCK_PAGES).then(block),
             });
             self.cut_goes_on = true;
         }
@@ -1656,6 +1657,14 @@ impl<'r> Paginator<'r> {
             - self.footer_intrusion(self.page_role())
     }
 
+    /// Where the text of the page being filled ends at the latest: above its
+    /// footnotes and what the footer takes.
+    fn text_foot(&self) -> f32 {
+        self.geometry.content_height()
+            - self.cur_footnote_height
+            - self.footer_intrusion(self.page_role())
+    }
+
     /// Issue #80 — the deadline fitter. Walks `items` (lines or rows) in
     /// order and decides how many fit in `remaining` once the notes
     /// anchored on them are reserved at the page bottom. Notes already on
@@ -1682,6 +1691,9 @@ impl<'r> Paginator<'r> {
         let mut band_open = !self.cur_notes.is_empty();
         let notice_h = self.notice().map_or(0.0, blocks_height);
         for (i, item) in items.iter().enumerate() {
+            if item.anchors.iter().any(|(a, _)| self.refused.contains(a)) {
+                break;
+            }
             let mut bodies: Vec<(NoteAnchor, String, Vec<LayoutBlock>)> = Vec::new();
             for (anchor, marker) in &item.anchors {
                 if !is_page_band_note(*anchor) {
@@ -2186,15 +2198,7 @@ impl<'r> Paginator<'r> {
         if notes.is_empty() {
             return;
         }
-        if self.columns.is_multi() {
-            let deepest = self.cur_blocks[self.cur_section_start_idx.min(self.cur_blocks.len())..]
-                .iter()
-                .map(|b| b.origin().y + b.size().height)
-                .fold(0.0_f32, f32::max);
-            self.cur_y = self.cur_y.max(deepest);
-            self.cur_below = 0.0;
-            self.cur_column_index = 0;
-        }
+        self.leave_columns();
         let notice_h = self.notice().map_or(0.0, blocks_height);
         let mut queue: VecDeque<NoteCarry> = notes
             .into_iter()
@@ -2241,9 +2245,12 @@ impl<'r> Paginator<'r> {
                 let fresh = self.cur_blocks.is_empty() && !band_open && self.cur_notes.is_empty();
                 if !fresh {
                     /* Nothing of it fits here: close the page and retry on
-                    a fresh one (the fresh page always makes progress). */
+                    a fresh one (the fresh page always makes progress), below
+                    the text that had no room either (issue #1056). */
                     queue.push_front(c);
                     self.flush_page();
+                    self.flow(Vec::new());
+                    self.leave_columns();
                     continue;
                 }
                 let (h0, t0, f0) = first_note_slice(&c.blocks, self.gap_rule);
@@ -2280,6 +2287,15 @@ impl<'r> Paginator<'r> {
             if continues {
                 self.flush_page();
             }
+        }
+    }
+
+    /// The cursor goes below the deepest column of the active section.
+    fn leave_columns(&mut self) {
+        if self.columns.is_multi() {
+            self.cur_y = self.cur_y.max(self.section_bottom());
+            self.cur_below = 0.0;
+            self.cur_column_index = 0;
         }
     }
 
@@ -2549,11 +2565,7 @@ impl<'r> Paginator<'r> {
         let in_front = self.cur_section_start_idx.saturating_sub(start);
         let columns_in_front = (in_front > 0).then(|| self.columns_of(start));
         let chain = self.detach_keep_chain();
-        let follower_before = if chain.is_empty() {
-            0.0
-        } else {
-            block_space_before(&block)
-        };
+        let moves_alone = chain.is_empty();
         let mut chain = chain.into_iter().peekable();
         let mut opens = true;
         if let Some(columns) = columns_in_front.filter(|_| chain.peek().is_some()) {
@@ -2566,13 +2578,24 @@ impl<'r> Paginator<'r> {
             self.open_column_region();
         } else {
             self.advance_column_or_flush_page();
+            /* Issue #1056 — text of the page that was left opens this one; it
+            may end with the block itself. */
+            if moves_alone && self.moved_on.takes_tail() {
+                return None;
+            }
+            opens = self.moved_on.is_empty();
         }
+        let before = if moves_alone && opens {
+            0.0
+        } else {
+            block_space_before(&block)
+        };
         for b in chain {
             self.push_moved(b, std::mem::take(&mut opens));
         }
         Some(Repush {
             block,
-            before: follower_before,
+            before,
             after,
         })
     }
@@ -2648,7 +2671,7 @@ impl<'r> Paginator<'r> {
             /* Force the flush even when head was empty (page break at
             the very first line — produces a blank "current page"
             then the tail starts fresh; matches Word's behaviour). */
-            self.flush_page();
+            self.close_page();
             self.cur_follows_break = true;
             return tail_opt.map(|tail| Repush {
                 block: LayoutBlock::Paragraph(tail),
@@ -3334,6 +3357,13 @@ impl<'r> Paginator<'r> {
         section's blank page, the note-drain pages of `finish`) still
         shows its bands, and so their notes. */
         self.seed_band_notes();
+        /* Issue #1056 — a note of a later column may stand where the text of
+        an earlier one ends. */
+        if self.moved_on.is_empty() && self.text_meets_notes() && !self.fill_columns_again() {
+            let page = self.cur_page_index();
+            self.watchdog
+                .note(DegradeReason::ColumnBalanceFallback, page);
+        }
         let mut blocks = std::mem::take(&mut self.cur_blocks);
         /* `cur_y` is re-seeded at the END of this fn — the opening
         offset depends on the NEXT page's role, which is only known
@@ -3593,7 +3623,7 @@ impl<'r> Paginator<'r> {
             || !self.cur_notes.is_empty()
             || !self.cur_endnotes.is_empty()
         {
-            self.flush_page();
+            self.close_page();
         }
         /* Issue #80 — drain a continuation that outlived the body: each
         flush applies the carry to a fresh band and consumes at least
@@ -4357,6 +4387,10 @@ mod note_room_tests;
 #[cfg(test)]
 #[path = "note_columns_tests.rs"]
 mod note_columns_tests;
+
+#[cfg(test)]
+#[path = "column_refill_tests.rs"]
+mod column_refill_tests;
 
 #[cfg(test)]
 #[path = "shared_page_tests.rs"]
@@ -6026,7 +6060,7 @@ mod tests {
 
     /// An `n_lines` paragraph whose line `line_idx` anchors footnote `id`
     /// (issue #92 fixtures put the reference deep inside the paragraph).
-    fn fake_paragraph_with_footnote_ref_on_line(
+    pub(super) fn fake_paragraph_with_footnote_ref_on_line(
         id: u32,
         line_idx: usize,
         n_lines: usize,
@@ -7549,7 +7583,7 @@ mod tests {
 
     /// A one-cell row whose cell holds one paragraph of `n_lines` lines of
     /// `line_h` (row height = the paragraph height; no padding).
-    fn fake_row(n_lines: usize, line_h: f32, header: bool) -> TableRowBox {
+    pub(super) fn fake_row(n_lines: usize, line_h: f32, header: bool) -> TableRowBox {
         let h = n_lines as f32 * line_h;
         TableRowBox {
             origin: Point::default(),
