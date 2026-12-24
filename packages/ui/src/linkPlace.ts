@@ -1,6 +1,7 @@
 /* Where a link is on its page card, for its card (issue #846) and its tip
  * (issue #891), and the words for one that leads nowhere. */
 import { deviceRatioFor, type EditorState, type LinkDestination, type LinkInfo } from '@nge/core';
+import { t } from './language';
 
 /** CSS px of a page card. */
 export interface LinkBox {
@@ -62,9 +63,9 @@ export function placeBy(on: HTMLElement, box: LinkBox, el: HTMLElement): { x: nu
 export function deadLink(to: LinkDestination): string | undefined {
     switch (to.type) {
         case 'MISSING':
-            return 'This place is not in the document';
+            return t('This place is not in the document');
         case 'BLOCKED':
-            return 'This address cannot be opened from here';
+            return t('This address cannot be opened from here');
         default:
             return undefined;
     }

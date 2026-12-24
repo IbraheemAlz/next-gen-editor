@@ -7,6 +7,7 @@ import { createSignal, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
 import { createTableTools } from './createTableTools';
 import { Icon } from './icons';
+import { t } from './language';
 import { protectionGate } from './protectionGate';
 import { untrackedReason } from './reviewGate';
 import { SortDialog } from './SortDialog';
@@ -28,7 +29,9 @@ export const SortButton: Component = () => {
     };
     const why = () => {
         if (state.selection() === undefined) return undefined;
-        if (!tools.inTable() && !overSeveral()) return 'Sort: select the paragraphs to sort first';
+        if (!tools.inTable() && !overSeveral()) {
+            return t('Sort: select the paragraphs to sort first');
+        }
         return untrackedReason(state);
     };
     const open = async () => {
@@ -47,8 +50,8 @@ export const SortButton: Component = () => {
             <button
                 class="nge-btn nge-btn--icon"
                 type="button"
-                aria-label="Sort"
-                title={gate.title(why() ?? 'Sort the selected paragraphs or the rows of the table')}
+                aria-label={t('Sort')}
+                title={gate.title(why() ?? t('Sort the selected paragraphs or the rows of the table'))}
                 disabled={state.selection() === undefined || gate.locked() || why() !== undefined}
                 onClick={() => void open()}
             >

@@ -19,11 +19,12 @@
 //! (issues #250 / #252 / #253).
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use crate::nesting::{MAX_TABLE_NESTING, for_each_paragraph_nested};
 use crate::resolve_map::{BlockFate, ResolveMap, StoryMap};
 use crate::revision_refs::RevisionPick;
-use crate::stories::StoryRef;
+use crate::stories::{StoryRef, push_story};
 use crate::text_remap::TextEdit;
 use crate::whole_fields::{pieces_inside, take_out_of_body};
 use crate::{
@@ -44,38 +45,6 @@ impl DocumentTree {
                 .stories()
                 .iter()
                 .any(|(_, blocks)| blocks_have_revisions(blocks))
-    }
-
-    /// [`Self::has_revisions`] of what an edit made of `before`, a document
-    /// without any: only what the two do not share is read (issue #1071).
-    pub fn has_revisions_since(&self, before: &Self) -> bool {
-        let beside = self.headers.same(&before.headers)
-            && self.footers.same(&before.footers)
-            && self.footnote_stories.same(&before.footnote_stories)
-            && self.endnote_stories.same(&before.endnote_stories);
-        if !beside {
-            return self.has_revisions();
-        }
-        let (now, was) = self.blocks.changed_since(&before.blocks);
-        let mut blocks = self.blocks.part(now.clone());
-        if now.len() == was.len() {
-            for (i, old) in before.blocks.range(was).enumerate() {
-                if let (Some(Block::Table(t)), Block::Table(old)) = (blocks.get(i), old) {
-                    let (rows, _) = t.rows.changed_since(&old.rows);
-                    let rows = t.rows.part(rows);
-                    blocks.set(i, Block::Table(Table { rows, ..t.clone() }));
-                }
-            }
-        }
-        /* With the notes: one may have become part of the text. */
-        let changed = Self {
-            blocks,
-            body_section: self.body_section.clone(),
-            footnote_stories: self.footnote_stories.clone(),
-            endnote_stories: self.endnote_stories.clone(),
-            ..Self::default()
-        };
-        changed.has_revisions()
     }
 
     /// Issue #262 — accept (`accept == true`) or reject every tracked
@@ -749,6 +718,32 @@ fn blocks_have_revisions(blocks: &[&Block]) -> bool {
             || p.section_change().is_some();
     });
     any || blocks.iter().any(|b| block_has_row_revisions(b))
+}
+
+/// How many paragraphs or rows `block` is that carry a tracked change
+/// ([`crate::ChangeTally`]): a body has one where one of its blocks has.
+pub(crate) fn changes_in(block: &Block) -> u32 {
+    let Block::Table(t) = block else {
+        return u32::from(block_has_revisions(block));
+    };
+    let changed = t.rows.iter_shared().filter(|row| {
+        let mut rows = crate::Vector::new();
+        rows.push_shared(Arc::clone(row));
+        block_has_revisions(&Block::Table(Table {
+            rows,
+            ..Table::default()
+        }))
+    });
+    changed.count() as u32
+}
+
+/// Whether `block`, or a text box in it, carries a tracked change.
+pub(crate) fn block_has_revisions(block: &Block) -> bool {
+    let mut stories = Vec::new();
+    push_story(StoryRef::body(), vec![block], &mut stories);
+    stories
+        .iter()
+        .any(|(_, blocks)| blocks_have_revisions(blocks))
 }
 
 /// Issue #365 — `block` is (or holds, down to [`MAX_TABLE_NESTING`]

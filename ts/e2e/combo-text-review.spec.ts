@@ -200,12 +200,14 @@ test('changes in the body, the header, a note and a cell are undone in the order
     expect(await said(page)).toEqual({
         document: [
             'P(pStyle=Heading1): "Annual report 2026"',
-            'P: "The first year was good.{footnote 1}"',
+            'P: "The first year was good."<rStyle=FootnoteReference>"{footnote 1}"',
             ...before.document!.slice(2, 7),
             '    P: "now in the cell"',
             ...before.document!.slice(8),
         ],
-        footnotes: ['P(pStyle=FootnoteText): <vertAlign=superscript>"{number}"<>" see page 2"'],
+        footnotes: [
+            'P(pStyle=FootnoteText): <rStyle=FootnoteReference>"{number}"<>" see page 2"',
+        ],
         header1: ['P(pStyle=Header): "Draft"'],
     });
 });

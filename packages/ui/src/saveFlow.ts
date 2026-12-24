@@ -40,6 +40,8 @@ import {
     type OnDisk,
 } from './fileVersion';
 import { stripCommandPrefix } from './openErrorCopy';
+import { tEngine } from '@nge/core';
+import { t } from './language';
 
 /** What a save needs of the browser's `FileSystemFileHandle`. */
 export interface DiskFile {
@@ -113,13 +115,25 @@ export const SLOW_SAVE_MS = 400;
 
 const notSaved = (why: string): SaveOutcome => ({ kind: 'not-saved', why });
 
-const RESTARTED = notSaved(
-    'The document could not be saved because the editor restarted. Try again.',
-);
-const REPLACED = notSaved(
-    'The document was not saved: another one was opened before the save could begin.',
-);
-const NO_PLACE = notSaved('The document is not saved: you chose no place for it.');
+/* What is always the same is said in the language of the moment it is read. */
+const RESTARTED: SaveOutcome = {
+    kind: 'not-saved',
+    get why() {
+        return t('The document could not be saved because the editor restarted. Try again.');
+    },
+};
+const REPLACED: SaveOutcome = {
+    kind: 'not-saved',
+    get why() {
+        return t('The document was not saved: another one was opened before the save could begin.');
+    },
+};
+const NO_PLACE: SaveOutcome = {
+    kind: 'not-saved',
+    get why() {
+        return t('The document is not saved: you chose no place for it.');
+    },
+};
 
 const errorName = (e: unknown): string =>
     typeof e === 'object' && e !== null && 'name' in e ? String(e.name) : '';
@@ -128,24 +142,31 @@ const leftAlone = ({ name, now }: FileConflict): SaveOutcome => ({
     kind: 'not-saved',
     why:
         now === 'gone'
-            ? `The document is not saved: “${name}” is gone, and you chose no other place.`
-            : `The document is not saved: “${name}” stays as it was changed elsewhere.`,
+            ? t('The document is not saved: “{file}” is gone, and you chose no other place.', {
+                  file: name,
+              })
+            : t('The document is not saved: “{file}” stays as it was changed elsewhere.', {
+                  file: name,
+              }),
     elsewhere: true,
 });
 
 const changedMeanwhile = (file: string): SaveOutcome => ({
     kind: 'not-saved',
-    why:
-        `“${file}” is not saved: it was changed elsewhere just now. Save again to choose ` +
-        'what happens to it.',
+    why: t(
+        '“{file}” is not saved: it was changed elsewhere just now. Save again to choose ' +
+            'what happens to it.',
+        { file },
+    ),
     elsewhere: true,
 });
 
 const refused = (file: string): SaveOutcome => ({
     kind: 'not-saved',
-    why:
-        `“${file}” is not saved: the browser may not change it. Save again and allow that, ` +
-        'or save the document in another place.',
+    why: t(
+        '“{file}” is not saved: the browser may not change it. Save again and allow that, or save the document in another place.',
+        { file },
+    ),
     elsewhere: true,
 });
 
@@ -153,7 +174,7 @@ const refused = (file: string): SaveOutcome => ({
 function writeFailure(file: string, e: unknown): SaveOutcome {
     const failed = (why: string): SaveOutcome => ({
         kind: 'not-saved',
-        why: `“${file}” could not be saved${why}`,
+        why,
         elsewhere: true,
     });
     switch (errorName(e)) {
@@ -162,22 +183,34 @@ function writeFailure(file: string, e: unknown): SaveOutcome {
             return refused(file);
         case 'QuotaExceededError':
             return failed(
-                ': the disk is full. Free some space, or save the document in another place.',
+                t(
+                    '“{file}” could not be saved: the disk is full. Free some space, or save the document in another place.',
+                    { file },
+                ),
             );
         case 'NotFoundError':
             return notSaved(
-                `“${file}” could not be saved: the file or its folder is gone. Save again to ` +
-                    'choose a new place.',
+                t(
+                    '“{file}” could not be saved: the file or its folder is gone. Save again to choose a new place.',
+                    { file },
+                ),
             );
         case 'NoModificationAllowedError':
         case 'InvalidModificationError':
         case 'InvalidStateError':
             return failed(
-                ': another program may be using it. Close it there, or save the document in ' +
-                    'another place.',
+                t(
+                    '“{file}” could not be saved: another program may be using it. Close it there, or save the document in another place.',
+                    { file },
+                ),
             );
         default:
-            return failed('. Try again, or save the document in another place.');
+            return failed(
+                t(
+                    '“{file}” could not be saved. Try again, or save the document in another place.',
+                    { file },
+                ),
+            );
     }
 }
 
@@ -416,8 +449,8 @@ function answered(evt: Event): SaveOutcome | undefined {
     const why = evt.type === 'ERROR' ? stripCommandPrefix(evt.message) : '';
     return notSaved(
         why
-            ? `The document could not be saved: ${why}`
-            : 'The document could not be saved. Try again.',
+            ? t('The document could not be saved: {why}', { why: tEngine(why) })
+            : t('The document could not be saved. Try again.'),
     );
 }
 

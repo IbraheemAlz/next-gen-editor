@@ -10,6 +10,7 @@ import { createEffect, For, Show, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
 import { choiceList } from './choiceList';
 import { Icon } from './icons';
+import { interfaceLanguage, t } from './language';
 import { languagesFor } from './languages';
 import { protectionGate } from './protectionGate';
 
@@ -24,8 +25,11 @@ export const LanguageList: Component = () => {
     const language = (): string =>
         state.attrsMixed()?.language ? '' : (state.attrsAtCaret()?.language ?? '');
     const show = () => (list.value = language());
-    /* After the options of the new language are in. */
-    createEffect(show);
+    /* After the options are in: of a new language, and in another interface. */
+    createEffect(() => {
+        void interfaceLanguage();
+        show();
+    });
 
     const choose = async (value: string): Promise<void> => {
         if (value && state.selection() && !gate.locked()) await cmd.applyAttrs({ language: value });
@@ -39,16 +43,16 @@ export const LanguageList: Component = () => {
             <select
                 ref={list}
                 class="nge-select nge-statusbar__select"
-                aria-label="Language"
+                aria-label={t('Language')}
                 disabled={gate.locked()}
-                title={gate.title('Language of the selected text')}
+                title={gate.title(t('Language of the selected text'))}
                 {...choiceList((value) => void choose(value))}
             >
                 <Show when={language() === ''}>
                     <option value="" />
                 </Show>
-                <For each={languagesFor(language())}>
-                    {(l) => <option value={l.value}>{l.label}</option>}
+                <For each={languagesFor(language(), interfaceLanguage())}>
+                    {(l) => <option value={l.value}>{t(l.label)}</option>}
                 </For>
             </select>
         </label>

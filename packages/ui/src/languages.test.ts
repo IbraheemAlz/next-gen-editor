@@ -14,8 +14,8 @@ describe('the language list', () => {
     });
 
     it('names a language in words, and one without a name by its tag', () => {
-        expect(languageName('ar-SA')).toBe('Arabic (Saudi Arabia)');
         expect(languageName('it-IT')).toMatch(/^Italian/);
+        expect(languageName('pt-BR', 'ar')).toMatch(/البرتغالية/);
         expect(languageName('x-none')).toBe('x-none');
     });
 });

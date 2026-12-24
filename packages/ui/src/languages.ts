@@ -15,12 +15,11 @@ export const LANGUAGES: readonly { value: string; label: string }[] = [
     { value: 'he-IL', label: 'Hebrew' },
 ];
 
-/** The name of the language `tag`; the tag itself where nothing names it. */
-export function languageName(tag: string): string {
-    const offered = LANGUAGES.find((l) => l.value === tag);
-    if (offered) return offered.label;
+/** The name of the language `tag` in the language `of` the interface; the tag
+ *  itself where nothing names it. */
+export function languageName(tag: string, of = 'en'): string {
     try {
-        return new Intl.DisplayNames('en', { type: 'language' }).of(tag) ?? tag;
+        return new Intl.DisplayNames(of, { type: 'language' }).of(tag) ?? tag;
     } catch {
         return tag;
     }
@@ -28,7 +27,10 @@ export function languageName(tag: string): string {
 
 /** The list for text in `current`, which is in it too when it is a language
  *  the list does not offer (a document may be in any). */
-export function languagesFor(current: string): readonly { value: string; label: string }[] {
+export function languagesFor(
+    current: string,
+    of = 'en',
+): readonly { value: string; label: string }[] {
     if (!current || LANGUAGES.some((l) => l.value === current)) return LANGUAGES;
-    return [{ value: current, label: languageName(current) }, ...LANGUAGES];
+    return [{ value: current, label: languageName(current, of) }, ...LANGUAGES];
 }

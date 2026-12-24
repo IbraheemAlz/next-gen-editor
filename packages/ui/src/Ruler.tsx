@@ -62,6 +62,7 @@ import {
     type BridgeTabStop,
 } from '@nge/core';
 import { focusEditorInput } from './focus';
+import { interfaceLanguage, t } from './language';
 import { isEvenPage, textLeftOn } from './pageSide';
 import { protectionGate } from './protectionGate';
 import './Ruler.css';
@@ -141,15 +142,15 @@ function tabKindName(k: BridgeTabKind): string {
 function leaderName(l: BridgeTabLeader | undefined): string | null {
     switch (l) {
         case 'Dot':
-            return 'dot leader';
+            return t('dot leader');
         case 'Hyphen':
-            return 'hyphen leader';
+            return t('hyphen leader');
         case 'Underscore':
-            return 'underscore leader';
+            return t('underscore leader');
         case 'Heavy':
-            return 'heavy leader';
+            return t('heavy leader');
         case 'MiddleDot':
-            return 'middle-dot leader';
+            return t('middle-dot leader');
         default:
             return null;
     }
@@ -170,6 +171,19 @@ const A4_FALLBACK = {
     margin_left_pt: 72,
     margin_right_pt: 72,
 };
+
+/** A mark: px from the page's left edge, and its number when it has one. */
+interface Tick {
+    x: number;
+    major: boolean;
+    label: string;
+}
+
+/** The engine tells the page's measures with every key: only a list that looks
+ *  different is a new one, or each key would build all marks anew. */
+const sameTicks = (a: Tick[], b: Tick[]): boolean =>
+    a.length === b.length &&
+    a.every((tick, i) => tick.x === b[i]!.x && tick.label === b[i]!.label);
 
 export const Ruler: Component<RulerProps> = (props) => {
     const cmd = createEditorCommands();
@@ -263,9 +277,12 @@ export const Ruler: Component<RulerProps> = (props) => {
      * the desk) without resizing the ruler or the viewport; re-measure on
      * the frame after the engine's zoom lands, once the card's new CSS
      * size has been laid out. The page-card ResizeObserver above covers
-     * the later geometry `PAINTED`; this covers the reply itself. */
+     * the later geometry `PAINTED`; this covers the reply itself.
+     * Issue #454 — a pane that changes sides with the language moves the page
+     * and resizes nothing. */
     createEffect(() => {
         void state.zoom();
+        void interfaceLanguage();
         const raf = requestAnimationFrame(measurePage);
         onCleanup(() => cancelAnimationFrame(raf));
     });
@@ -289,10 +306,10 @@ export const Ruler: Component<RulerProps> = (props) => {
      * (`<w:start>` / `<w:firstLine>`), so the label names the logical
      * property and the physical edge it currently sits on — the start
      * handle is on the RIGHT for an RTL paragraph. */
-    const firstLineLabel = () => 'First-line indent';
+    const firstLineLabel = () => t('First-line indent');
     const startIndentLabel = () =>
-        isRtl() ? 'Start indent (leading — right edge)' : 'Left (start) indent';
-    const endIndentLabel = () => 'End indent (trailing edge)';
+        t(isRtl() ? 'Start indent (leading — right edge)' : 'Left (start) indent');
+    const endIndentLabel = () => t('End indent (trailing edge)');
 
     /** Content-area width in pt: the engine's text area, which a binding
      * gutter (`<w:pgMar w:gutter>`, issue #610) makes narrower than the page
@@ -592,9 +609,9 @@ export const Ruler: Component<RulerProps> = (props) => {
         return middle === null ? 0 : middle - totalPx() / 2;
     };
 
-    const ticks = createMemo(() => {
+    const drawnTicks = (): Tick[] => {
         const tot = totalWidthPt();
-        const out: { x: number; major: boolean; label: string }[] = [];
+        const out: Tick[] = [];
         const ticksPerPt = MINOR_PER_INCH / PT_PER_INCH;
         const totalTicks = Math.floor(tot * ticksPerPt);
         for (let i = 0; i <= totalTicks; i++) {
@@ -615,7 +632,8 @@ export const Ruler: Component<RulerProps> = (props) => {
             out.push({ x: ptToPx(pt), major, label });
         }
         return out;
-    });
+    };
+    const ticks = createMemo(drawnTicks, undefined, { equals: sameTicks });
 
     /* ---- handle positions ------------------------------------------ */
 
@@ -659,7 +677,7 @@ export const Ruler: Component<RulerProps> = (props) => {
             data-rtl={isRtl() ? 'true' : 'false'}
             data-locked={gate.locked() ? 'true' : 'false'}
             role="region"
-            aria-label="Page ruler — drag to set indents and tab stops"
+            aria-label={t('Page ruler — drag to set indents and tab stops')}
             title={gate.refusal()?.title}
         >
             <div
@@ -713,11 +731,15 @@ export const Ruler: Component<RulerProps> = (props) => {
                             style={{ left: `${contentPtToLeftPx(stop.position_pt)}px` }}
                             disabled={gate.locked()}
                             title={gate.title(
-                                `${tabKindName(stop.kind)} tab stop${
-                                    leaderName(stop.leader) !== null
-                                        ? ` (${leaderName(stop.leader)})`
-                                        : ''
-                                } — click to cycle kind, drag off ruler to remove`,
+                                t(
+                                    leaderName(stop.leader) === null
+                                        ? '{kind} tab stop — click to cycle kind, drag off ruler to remove'
+                                        : '{kind} tab stop ({leader}) — click to cycle kind, drag off ruler to remove',
+                                    {
+                                        kind: t(tabKindName(stop.kind)),
+                                        leader: leaderName(stop.leader) ?? '',
+                                    },
+                                ),
                             )}
                             onPointerDown={(e) => onTabPointerDown(e, i(), stop)}
                             onPointerUp={(e) => onTabPointerUp(e, i())}
@@ -792,7 +814,7 @@ export const Ruler: Component<RulerProps> = (props) => {
                 </Show>
             </div>
             <Show when={props.unit === 'pt'}>
-                <span class="nge-ruler__unit-badge">pt</span>
+                <span class="nge-ruler__unit-badge">{t('pt')}</span>
             </Show>
         </div>
     );

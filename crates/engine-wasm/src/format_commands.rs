@@ -66,7 +66,11 @@ impl Engine {
 
     /// Commit `changed` (over [`Self::format_doc`]) as one undo step, the
     /// selection kept; `None`: nothing changed, nothing happens.
-    fn commit_format(&mut self, changed: Option<DocumentTree>, announcement: &str) -> Event {
+    pub(crate) fn commit_format(
+        &mut self,
+        changed: Option<DocumentTree>,
+        announcement: &str,
+    ) -> Event {
         if self.story_active() {
             let Some(caret) = self.selection.as_ref().map(|s| s.caret.clone()) else {
                 return no_selection("format");

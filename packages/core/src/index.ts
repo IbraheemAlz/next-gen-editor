@@ -55,14 +55,24 @@ export type { StyleKeyEvent } from './styleShortcuts';
 /* Issue #848 - the formatting shortcuts, and the keys that open a dialog. */
 export {
     FORMAT_SHORTCUT_IDS,
+    chordLabel,
     formatShortcut,
+    formatShortcutKeys,
     formatShortcutLabel,
     onApple,
     withShortcut,
 } from './formatShortcuts';
-export type { FormatKeyEvent, FormatShortcutAction, FormatShortcutId } from './formatShortcuts';
+export type {
+    FormatKeyEvent,
+    FormatShortcutAction,
+    FormatShortcutId,
+    KeyChord,
+} from './formatShortcuts';
 export { onUiRequest, requestUi } from './uiRequests';
 export type { UiRequest } from './uiRequests';
+/* Issue #1186 - whether something is in no file yet, as a signal. */
+export { unsavedChangesOf } from './unsavedChanges';
+export type { UnsavedChanges } from './unsavedChanges';
 /* Issue #847 - the Format Painter's state. */
 export { createFormatPainter, formatPainterFor } from './formatPainter';
 /* Issue #938 - the theme colours of the document, for the palettes. */
@@ -124,6 +134,21 @@ export type {
 
 export { FontRegistryProvider, useFontRegistry } from './FontRegistryProvider';
 export type { FontRegistryProviderProps } from './FontRegistryProvider';
+
+/* Issue #454 - the words of the interface, in its language. */
+export {
+    interfaceDirection,
+    interfaceLanguage,
+    interfaceLocale,
+    tList,
+    setInterfaceLanguage,
+    t,
+    tEngine,
+    tError,
+    tn,
+    tParts,
+} from './i18n';
+export type { InterfaceLanguage, TextValues } from './i18n';
 
 export { createTelemetryConfig } from './createTelemetryConfig';
 export type { TelemetryConfig } from './createTelemetryConfig';
@@ -311,7 +336,12 @@ export type {
     FieldKind,
     TocSwitches,
     ListKind,
+    HeadingNumbering,
+    HeadingNumbers,
     ListNumbering,
+    ListFormat,
+    ListFormatInUse,
+    ListScheme,
     LogicalPos,
     LogicalRange,
     BlockPath,
