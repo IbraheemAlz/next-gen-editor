@@ -227,17 +227,48 @@ pub struct Decoded<T> {
 
 /// Serialize `payload` behind the versioned header.
 pub fn encode<T: Serialize + ?Sized>(payload: &T) -> Result<Vec<u8>, SnapshotError> {
-    let mut out = Vec::with_capacity(4096);
+    encode_in(payload, 4096)
+}
+
+/// [`encode`] of a whole document or package. Issue #1071 — its bytes are
+/// counted first: a buffer that doubles as it fills leaves holes behind that
+/// the next one does not fit into, and wasm memory never shrinks again. The
+/// first snapshot of a table of 15,000 cells took 96 MiB of heap that way.
+pub fn encode_document<T: Serialize + ?Sized>(payload: &T) -> Result<Vec<u8>, SnapshotError> {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(HEADER_LEN);
+    write_payload(payload, &mut count)?;
+    encode_in(payload, count.0)
+}
+
+fn encode_in<T: Serialize + ?Sized>(payload: &T, room: usize) -> Result<Vec<u8>, SnapshotError> {
+    let mut out = Vec::with_capacity(room);
     out.extend_from_slice(&MAGIC);
     out.push(FORMAT_VERSION);
+    write_payload(payload, &mut out)?;
+    Ok(out)
+}
+
+fn write_payload<T: Serialize + ?Sized>(
+    payload: &T,
+    to: &mut impl std::io::Write,
+) -> Result<(), SnapshotError> {
     /* `with_struct_map` = named fields. Positional (array) structs would be
     ~30 % smaller but only tolerate APPENDED fields; named maps tolerate
     any addition, which is the whole point of `#[serde(default)]`. */
-    let mut ser = rmp_serde::Serializer::new(&mut out).with_struct_map();
+    let mut ser = rmp_serde::Serializer::new(to).with_struct_map();
     payload
         .serialize(&mut ser)
-        .map_err(|e| SnapshotError::Encode(e.to_string()))?;
-    Ok(out)
+        .map_err(|e| SnapshotError::Encode(e.to_string()))
 }
 
 /// Validate the header and return the version byte without decoding.

@@ -93,3 +93,24 @@ fn a_long_table_is_written_down_once() {
         assert!(text(fresh.undo.current()) == text(&doc), "{rows} rows");
     }
 }
+
+/// The bytes get their room at once, those of the package too: a document this
+/// large must not leave the heap a multiple of itself.
+#[test]
+fn a_snapshot_is_counted_before_it_is_written() {
+    let mut doc = with_table(300);
+    doc.source_package = Some(std::sync::Arc::new(engine::SourcePackage {
+        entries: vec![engine::PackageEntry {
+            name: "word/document.xml".into(),
+            data: vec![b'x'; 100_000],
+            media_ref: None,
+        }],
+    }));
+    let e = test_engine_with_doc(doc);
+    let (bytes, key, package) = e.detached_snapshot(None).expect("encodes");
+    let package = package.expect("not stored yet");
+    assert!(key.is_some() && package.len() > 100_000);
+    for (what, bytes) in [("document", bytes), ("package", package)] {
+        assert_eq!(bytes.capacity(), bytes.len(), "{what}");
+    }
+}

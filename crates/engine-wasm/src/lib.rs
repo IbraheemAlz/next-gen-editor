@@ -13734,7 +13734,7 @@ impl Engine {
         let mut state = self.capture_snapshot_with(false);
         let Some(package) = self.undo.current().source_package.clone() else {
             /* No package (engine-authored document): nothing to detach. */
-            return Ok((engine::snapshot::encode(&state)?, None, None));
+            return Ok((engine::snapshot::encode_document(&state)?, None, None));
         };
         let mut cache = self.detached_package.borrow_mut();
         let cached_key = cache
@@ -13744,7 +13744,7 @@ impl Engine {
         let (key, encoded) = match cached_key {
             Some(key) => (key, None),
             None => {
-                let encoded = engine::snapshot::encode(&*package)?;
+                let encoded = engine::snapshot::encode_document(&*package)?;
                 let key = engine::package::package_key(&encoded);
                 *cache = Some(DetachedPackage {
                     package: package.clone(),
@@ -13759,12 +13759,16 @@ impl Engine {
         } else {
             match encoded {
                 Some(bytes) => Some(bytes),
-                None => Some(engine::snapshot::encode(&*package)?),
+                None => Some(engine::snapshot::encode_document(&*package)?),
             }
         };
         state.source_package = None;
         state.package_hash = Some(key.clone());
-        Ok((engine::snapshot::encode(&state)?, Some(key), shipped))
+        Ok((
+            engine::snapshot::encode_document(&state)?,
+            Some(key),
+            shipped,
+        ))
     }
 
     /// Issue #52 — the user zoom fraction the engine renders at; `1.0`
@@ -13917,7 +13921,7 @@ impl Engine {
     /// Issue #85 — `Engine::snapshot()`: the versioned envelope
     /// (`engine::snapshot`) of [`Self::capture_snapshot`].
     fn snapshot_bytes(&self) -> Result<Vec<u8>, SnapshotError> {
-        engine::snapshot::encode(&self.capture_snapshot())
+        engine::snapshot::encode_document(&self.capture_snapshot())
     }
 
     /// Issue #85 — `Engine::restore()`: decode `bytes`, apply that
