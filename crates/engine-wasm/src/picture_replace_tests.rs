@@ -132,7 +132,8 @@ fn dressed(blip: &str) -> String {
     )
 }
 
-/// One of them in the body, one in the header.
+/// `body` of them in the body, `head` in the header, whose own list of files
+/// names the picture only then: a file that a part names stays.
 fn dressed_package(body: usize, head: usize) -> Vec<u8> {
     let blip = "<a:blip r:embed=\"rId5\" cstate=\"print\"><a:extLst><a:ext uri=\"{28A0092B-C50C-407E-A947-70E740481C1C}\"/></a:extLst></a:blip>";
     let line =
@@ -141,7 +142,9 @@ fn dressed_package(body: usize, head: usize) -> Vec<u8> {
         ("rId5", IMAGE, "media/image1.png", false),
         ("rId8", LINK, "https://pictures.example/flag", true),
     ];
-    fixtures::pictures_package(&line(body), &format!("{}<w:p/>", line(head)), &rows, &rows)
+    let of_header = if head > 0 { &rows[..] } else { &[] };
+    let header = format!("{}<w:p/>", line(head));
+    fixtures::pictures_package(&line(body), &header, &rows, of_header)
 }
 
 #[test]
@@ -216,7 +219,10 @@ fn the_old_file_goes_with_the_last_picture_that_shows_it() {
             slot: None,
         },
     );
-    let logo = the_picture(&mut e);
+    let logo = pictures(&mut e)
+        .into_iter()
+        .find(|im| im.story_area.is_some())
+        .expect("the one in the header");
     apply(&mut e, replace(&logo));
     let package = Package::of(save(&mut e));
     assert!(

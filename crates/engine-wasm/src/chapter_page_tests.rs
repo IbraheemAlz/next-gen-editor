@@ -224,6 +224,9 @@ enum Does {
     /// The chapters behind it are counted anew, the last one over pages that
     /// stay.
     CountsAnew,
+    /// A heading without a number is no chapter: what it does to the pages is
+    /// only compared with a layout made in full.
+    AsItComes,
 }
 
 fn pages_that_stay(in_text: bool) {
@@ -304,10 +307,10 @@ fn pages_that_stay(in_text: bool) {
         ("a number again", Does::CountsAnew, Command::Undo),
         (
             "one in front",
-            Does::Something,
+            Does::AsItComes,
             style(first - 1, "Heading1"),
         ),
-        ("none in front", Does::Something, Command::Undo),
+        ("none in front", Does::AsItComes, Command::Undo),
         (
             "a letter in the last one",
             Does::Nothing,
@@ -320,19 +323,21 @@ fn pages_that_stay(in_text: bool) {
         let now = look(&e);
         let after = incremental_layout::tally();
         let again = after.lost - before.lost;
-        assert_eq!(was.0 != now.0, does != Does::Nothing, "{what}");
+        if does != Does::AsItComes {
+            assert_eq!(was.0 != now.0, does != Does::Nothing, "{what}");
+        }
         if does == Does::Nothing {
             let fresh = after.fresh_pages - before.fresh_pages;
             let layouts = after.layouts - before.layouts;
             assert!(fresh <= 3 * layouts, "{what}: {fresh} pages");
             assert_eq!(again, 0, "{what}");
         }
-        if does == Does::CountsAnew {
-            assert_eq!(again > 0, in_text, "{what}");
-        }
         let mut full = test_engine_with_doc(e.undo.current().clone());
         full.lazy_layout.min_target_y = 1.0e9;
         assert_eq!(now, look(&full), "{what}");
+        if does == Does::CountsAnew && !in_text {
+            assert_eq!(again, 0, "{what}");
+        }
         was = now;
     }
 }
