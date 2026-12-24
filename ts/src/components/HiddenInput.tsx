@@ -63,6 +63,9 @@ const PAGE_SCROLL_OVERLAP_PX = 40;
  *  Chrome on a Mac sends it by way of its menu; Safari sends none. */
 const PASTE_EVENT_MS = 300;
 
+/** Keys that lead from one control to the next, or say nothing alone. */
+const MOVES_FOCUS: ReadonlySet<string> = new Set(['Tab', 'Shift', 'Alt', 'AltGraph', 'Escape']);
+
 export function HiddenInput(props: { client: EngineClient; store: EngineStore }) {
     let ref: HTMLTextAreaElement | undefined;
 
@@ -166,8 +169,16 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
         const a = document.activeElement;
         if (!a || a === document.body || a === ref) focus();
     };
+    /* Issue #1155 — the button that had the focus went with its notice, its card
+       or its row: a key that is nobody's belongs to the document. What moves the
+       focus on from there stays the browser's. */
+    const onStrayKey = (e: KeyboardEvent): void => {
+        if (e.target !== document.body || MOVES_FOCUS.has(e.key)) return;
+        if (document.querySelector('[aria-modal="true"]') === null) focus();
+    };
     onMount(() => {
         focus();
+        document.addEventListener('keydown', onStrayKey, true);
         /* In the capture phase: a box may stop a press at itself. */
         document.addEventListener('pointerdown', onPointerDown, true);
         document.addEventListener('pointercancel', onPointerCancel);
@@ -175,6 +186,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
         window.addEventListener('focus', onWindowFocus);
     });
     onCleanup(() => {
+        document.removeEventListener('keydown', onStrayKey, true);
         document.removeEventListener('pointerdown', onPointerDown, true);
         document.removeEventListener('pointercancel', onPointerCancel);
         document.removeEventListener('pointerup', onPointerUp);
