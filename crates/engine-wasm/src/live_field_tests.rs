@@ -286,3 +286,85 @@ fn a_value_beside_a_float_flows_around_it() {
     assert_eq!(places(&pb), places(&plain));
     assert_eq!(float, beside);
 }
+
+/// The cells of a row over a page break: every part shows its own page.
+#[test]
+fn a_cell_over_a_page_break_shows_the_number_of_each_page() {
+    let cell = |content: &str| format!("<w:tc><w:tcPr/>{content}</w:tc>");
+    let long = paragraph(&[
+        run(&words(80)),
+        page_field("5"),
+        run(&words(250)),
+        page_field("5"),
+    ]);
+    let table = format!(
+        "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"4680\"/><w:gridCol w:w=\"4680\"/>\
+         </w:tblGrid><w:tr>{}{}</w:tr></w:tbl>",
+        cell(&long),
+        cell(&paragraph(&[page_field("7")])),
+    );
+    let mut e = open(&[table, paragraph(&[run("after")])].concat());
+    let (pages, _, _, info) = e.build_pages(1.0, false, None).expect("layout");
+    assert!(info.degradations.is_empty(), "{:?}", info.degradations);
+    assert_eq!(pages.len(), 2, "the row stands on two pages");
+    apply(&mut e, Command::UpdateFields);
+    let engine::Block::Table(t) = &e.undo.current().blocks[0] else {
+        panic!("a table");
+    };
+    let text = |c: usize| {
+        let paragraph = t.rows[0].cells[c].blocks[0].as_paragraph();
+        paragraph.expect("text").text.clone()
+    };
+    assert!(
+        text(0).contains("[1]") && text(0).ends_with("[2]"),
+        "{}",
+        text(0)
+    );
+    assert_eq!(text(1), "[1]");
+}
+
+/// A number that moves to the next page when it says this one, and back when
+/// it says the next: the rounds end, and the layout says so.
+#[test]
+fn a_number_that_settles_nowhere_ends_with_a_note() {
+    let roman = "<w:pgNumType w:fmt=\"upperRoman\"/>";
+    let front = "<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>".repeat(7);
+    let laid = |content: &[String]| {
+        let body = [front.clone(), paragraph(content)].concat();
+        let mut e = at_scale_1(DocumentTree::from_text(""));
+        apply(
+            &mut e,
+            Command::OpenDocument {
+                bytes: settings_docx(&body, &sect("", LETTER, INCH, roman), "", ""),
+                format: DocFormat::Docx,
+                name: Some("roman.docx".into()),
+                defaults: None,
+                limits: None,
+                password: None,
+            },
+        );
+        let (pages, _, _, info) = e.build_pages(1.0, false, None).expect("layout");
+        (e, pages, info.degradations)
+    };
+    /* The words the eighth page has room for. */
+    let (_, pages, _) = laid(&[run(&words(900))]);
+    let eighth = pages[7].blocks.last().expect("text").as_paragraph();
+    let line = eighth.expect("text").lines.last().expect("a line").clone();
+    let end = line.runs.iter().map(|r| r.source_range.end).max();
+    let all = words(900);
+    let (before, behind) = all.split_at(end.expect("text") as usize);
+    let before = before.trim_end().rsplit_once(' ').expect("words").0;
+
+    let mut unsettled = 0;
+    for narrow in 1..24 {
+        let fill = format!("{before} {}", "i".repeat(narrow));
+        let content = [run(&fill), field("PAGE", "I"), run(" "), run(behind)];
+        let (_, pages, notes) = laid(&content);
+        assert_eq!(pages.len(), 9, "{narrow}");
+        let capped = |n: &LayoutDegraded| n.reason == LayoutDegradeReason::PageRefCap;
+        assert!(notes.iter().all(capped), "{notes:?}");
+        assert!(notes.len() <= 1, "said once: {notes:?}");
+        unsettled += notes.len();
+    }
+    assert!(unsettled > 0, "one of them has no page to stay on");
+}
