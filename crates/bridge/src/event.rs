@@ -2112,6 +2112,20 @@ pub struct AttrsMixed {
     #[serde(default)]
     #[tsify(optional)]
     pub hidden: Option<bool>,
+    /// Issue #308 — `true`: part of the selection is superscript, another
+    /// part is not. So are the three below.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub superscript: Option<bool>,
+    #[serde(default)]
+    #[tsify(optional)]
+    pub subscript: Option<bool>,
+    #[serde(default)]
+    #[tsify(optional)]
+    pub caps: Option<bool>,
+    #[serde(default)]
+    #[tsify(optional)]
+    pub small_caps: Option<bool>,
 }
 
 /// Issue #423 — where a script slot's resolved family came from (the

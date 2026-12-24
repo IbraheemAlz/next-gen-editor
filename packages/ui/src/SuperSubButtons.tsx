@@ -17,6 +17,7 @@ export const SuperSubButtons: Component = () => (
             shortcut="subscript"
             class="nge-vscript__btn"
             on={(a) => a.script === 'Subscript'}
+            mixed={(m) => m.subscript === true}
         />
         <FormatToggle
             attr="Superscript"
@@ -25,6 +26,7 @@ export const SuperSubButtons: Component = () => (
             shortcut="superscript"
             class="nge-vscript__btn"
             on={(a) => a.script === 'Superscript'}
+            mixed={(m) => m.superscript === true}
         />
     </>
 );

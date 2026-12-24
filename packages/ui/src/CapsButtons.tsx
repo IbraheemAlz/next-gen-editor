@@ -16,6 +16,7 @@ export const CapsButtons: Component = () => (
             icon="caps"
             shortcut="caps"
             on={(a) => a.caps}
+            mixed={(m) => m.caps === true}
         />
         <FormatToggle
             attr="SmallCaps"
@@ -23,6 +24,7 @@ export const CapsButtons: Component = () => (
             icon="small-caps"
             shortcut="small-caps"
             on={(a) => a.small_caps}
+            mixed={(m) => m.small_caps === true}
         />
     </>
 );

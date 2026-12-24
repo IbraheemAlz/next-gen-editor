@@ -9325,9 +9325,9 @@ struct CellRect {
     cols: (u32, u32),
 }
 
-/// Issue #509 — per toggle flag: set on EVERY character of a range
-/// ([`Engine::range_flags`]). `ToggleFormatting` clears a flag only when
-/// all of the range has it.
+/// Issue #509 — which toggles are on: for one run ([`RangeFlags::of`]), or on
+/// EVERY character of a range ([`Engine::range_flags`]). `ToggleFormatting`
+/// clears a flag only when all of the range has it.
 #[derive(Debug, Clone, Copy)]
 struct RangeFlags {
     bold: bool,
@@ -9338,6 +9338,23 @@ struct RangeFlags {
     subscript: bool,
     caps: bool,
     small_caps: bool,
+}
+
+impl RangeFlags {
+    /// Of a run's formatting, folded and in the set the run shows.
+    fn of(s: &SpanStyle) -> Self {
+        let line = s.underline.unwrap_or(engine::UnderlineStyle::None);
+        Self {
+            bold: s.bold == Some(true),
+            italic: s.italic == Some(true),
+            strike: s.strike == Some(true),
+            underline: !matches!(line, engine::UnderlineStyle::None),
+            superscript: s.vert_align == Some(engine::VertAlign::Superscript),
+            subscript: s.vert_align == Some(engine::VertAlign::Subscript),
+            caps: s.caps == Some(true),
+            small_caps: s.small_caps == Some(true),
+        }
+    }
 }
 
 /// Issue #507 — Left / Right at a line's visual edge inside a table cell.
@@ -18748,7 +18765,7 @@ impl Engine {
         text at its `w:szCs` 14 pt beside Latin text at 11 pt is not a
         mixed size, each set is uniform (the box shows the first
         character's, as for a caret). */
-        type Flags = (bool, bool, engine::UnderlineStyle, bool);
+        type Flags = (RangeFlags, engine::UnderlineStyle);
         type Face = (f32, Option<engine::FontFamily>);
         /* What shows and, apart from it, the hidden text (issue #857): that
         one has a say only where nothing else is selected. */
@@ -18762,10 +18779,8 @@ impl Engine {
             let (first, first_face) = (&mut firsts[hidden], &mut first_faces[hidden]);
             let mixed = &mut mixes[hidden];
             let flags: Flags = (
-                s.bold.unwrap_or(false),
-                s.italic.unwrap_or(false),
+                RangeFlags::of(&s),
                 s.underline.unwrap_or(engine::UnderlineStyle::None),
-                s.strike.unwrap_or(false),
             );
             let face: Face = (
                 s.font_size.unwrap_or(default_size),
@@ -18775,10 +18790,20 @@ impl Engine {
             match first {
                 None => *first = Some(flags),
                 Some(f) => {
-                    mixed.bold |= f.0 != flags.0;
-                    mixed.italic |= f.1 != flags.1;
-                    mixed.underline |= f.2 != flags.2;
-                    mixed.strike |= f.3 != flags.3;
+                    let part = |on: fn(&RangeFlags) -> bool| on(&f.0) != on(&flags.0);
+                    let also = |to: &mut Option<bool>, on: fn(&RangeFlags) -> bool| {
+                        if part(on) {
+                            *to = Some(true);
+                        }
+                    };
+                    also(&mut mixed.superscript, |f| f.superscript);
+                    also(&mut mixed.subscript, |f| f.subscript);
+                    also(&mut mixed.caps, |f| f.caps);
+                    also(&mut mixed.small_caps, |f| f.small_caps);
+                    mixed.bold |= part(|f| f.bold);
+                    mixed.italic |= part(|f| f.italic);
+                    mixed.underline |= f.1 != flags.1;
+                    mixed.strike |= part(|f| f.strike);
                 }
             }
             match &first_face[usize::from(complex)] {
@@ -18793,7 +18818,8 @@ impl Engine {
             let Some(p) = doc.paragraph_at_path(&t.path) else {
                 continue;
             };
-            let base = styles.run(&doc.style_run_defaults, p.style_id.as_deref());
+            /* A table cell's style layer included, as in `range_flags`. */
+            let base = doc.run_cascade_at(&t.path, p.style_id.as_deref());
             sample_paragraph_segments(p, t.lo, t.hi, &mut |raw| {
                 record(styles.text_style(&base, Some(&raw)));
             });
@@ -18848,19 +18874,16 @@ impl Engine {
         if samples.iter().any(|s| s.vanish != Some(true)) {
             samples.retain(|s| s.vanish != Some(true));
         }
-        let all = |pred: &dyn Fn(&SpanStyle) -> bool| samples.iter().all(pred);
+        let all = |on: fn(&RangeFlags) -> bool| samples.iter().all(|s| on(&RangeFlags::of(s)));
         Some(RangeFlags {
-            bold: all(&|s| s.bold == Some(true)),
-            italic: all(&|s| s.italic == Some(true)),
-            strike: all(&|s| s.strike == Some(true)),
-            underline: all(&|s| {
-                s.underline
-                    .is_some_and(|u| !matches!(u, engine::UnderlineStyle::None))
-            }),
-            superscript: all(&|s| s.vert_align == Some(engine::VertAlign::Superscript)),
-            subscript: all(&|s| s.vert_align == Some(engine::VertAlign::Subscript)),
-            caps: all(&|s| s.caps == Some(true)),
-            small_caps: all(&|s| s.small_caps == Some(true)),
+            bold: all(|f| f.bold),
+            italic: all(|f| f.italic),
+            strike: all(|f| f.strike),
+            underline: all(|f| f.underline),
+            superscript: all(|f| f.superscript),
+            subscript: all(|f| f.subscript),
+            caps: all(|f| f.caps),
+            small_caps: all(|f| f.small_caps),
         })
     }
 
@@ -38312,6 +38335,10 @@ mod composition_style_tests;
 /// commit, whatever stands in it.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod composition_page_tests;
+
+/// Issue #308 — a selection raised, lowered or in capitals in part says so.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod mixed_formatting_tests;
 
 /// Issue #893 — typed addresses become links.
 #[cfg(test)]
