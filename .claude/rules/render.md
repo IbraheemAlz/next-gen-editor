@@ -663,6 +663,21 @@ hard failure so CI catches a new loop instead of a silent recovery.
   the cell's box (`TableCellBox::decor_clip`: a side line past the cell edge
   is dropped). Never stroke a `ParagraphBox` rect.
 
+## Drawn check boxes (issues #862 / #275)
+
+- `layout::check_box` is the ONE description of a drawn box (side, place
+  under the baseline, stroke, mark): a legacy form field's
+  (`InlineObjectInfoKind::FormBox`: 0.8 of the text's size or of its own
+  `w:size`, at the pen) and a box character (U+2610 to U+2612 and their
+  like) no loaded face has, in a full-width cell. Such a run holds one
+  glyph of id 0 with an advance and says the character in `reads_as`;
+  `VisualRun::check_box_at` gives the lines to the scene
+  (`push_check_box`) and to the PDF (`emit_check_box`, no missing glyph).
+  A loaded face that has the character draws it itself.
+- A legacy list is its chosen entry shaped as ONE caret object
+  (`InlineObjectInfoKind::FormText`). `build_line` and `measure_text` size
+  both through the same helpers.
+
 ## Picture frames (issue #191)
 
 - **The model, `ImageRect.rect` and every painter speak of the UNROTATED

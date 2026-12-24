@@ -803,9 +803,8 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   target re-derives `w:anchor`. Typing at either end of a link stays
   outside it.
 - **Content spans (issue #244).** A complex field with no result that
-  the model does not represent (legacy form fields: `FORMCHECKBOX`,
-  `FORMDROPDOWN`, an empty `FORMTEXT`, `<w:ffData>` in the begin
-  `fldChar`) is ONE marker with `MarkerRole::Content`: the whole `begin …
+  the model does not represent (an empty `FORMTEXT`, a zero-result field
+  of an unknown kind) is ONE marker with `MarkerRole::Content`: the whole `begin …
   end` run range (balanced, root-bound), replacing the markers captured
   inside it (name bookmark, text-less runs). Kept out of the field model.
   A field nested in another field's *instruction* is never a span of its
@@ -813,6 +812,29 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   Tier 3: when the offsets go stale they are still written, at the offset
   clamped to the text, and `write_docx_with_notes` reports
   `WriteNote::StaleMarkupClamped` (verbatim markers stay dropped).
+- **Legacy form fields are objects (issues #275 / #448).** A
+  `FORMCHECKBOX` / `FORMDROPDOWN` with `<w:ffData>` is one
+  `InlineKind::FormField` on a U+FFFC; its runs `begin … end` are
+  `InlineObject::source_xml`, written back as they are (no `<w:r>` around
+  them), and comment anchors in them count as carried
+  (`comment_anchors.rs`). `engine::form_field` reads and patches the bytes:
+  a tick writes `<w:checked>`, a choice `<w:result>`, nothing else. They
+  take values only under `forms` protection
+  (`Engine::form_fields_live`), where they answer as a control without a
+  frame; `DocumentTree::form_stops` is the Tab order of a protected form.
+  Fixture `form_fields.docx`.
+- **Content controls (issue #862).** The bytes of an `<w:sdt>`'s opener are
+  the only truth: `engine::content_control` reads a `ContentControl` from
+  them on demand (run level: the `MarkerRole::Open` marker; block / row /
+  cell level: the `BodyFragment::Open`) and every change patches only the
+  elements it is about (`with_checked`, `with_full_date`,
+  `with_last_value`, `with_placeholder_flag`), the rest of the `sdtPr`
+  verbatim. Never keep a second copy of a control's properties in the
+  model. The placeholder's text comes from the glossary part
+  (`parts/glossary.rs`), else from what the control showed when it was
+  opened. `control_refusal` is the ONE rule for locks and for controls that
+  take no typing. `tools/roundtrip` step 220, fixture
+  `content_controls.docx`.
 - **Run-level wrappers (issue #245).** An in-paragraph `<w:sdt>` keeps
   its runs as paragraph content; its wrapper rides as a marker pair —
   `MarkerRole::Open { id, close_xml }` (`<w:sdt>…<w:sdtContent>`, the
