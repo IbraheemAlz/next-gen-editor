@@ -82,7 +82,8 @@ paths:
   page stays. Never put what has not run into the log itself: a command the engine hangs in would stop every replay.
 - **Whoever reads the log of a page that is gone reads its note with it** (`notedBeside` in `event-log.ts`): the log may
   say that all is saved. Nothing is written for that at the start, which may get no answer from the storage. Set aside,
-  the note is the `meta` row `page-tail` of the archived log.
+  the note is the `meta` row `page-tail` of the archived log. The session that Recover sets aside leaves one, too: its
+  engine may hang.
 - Two engines at most get what never ran; then it counts as lost. Of what was typed for another document (behind an open)
   only the number is noted.
 - The note about a document with a password is encrypted without waiting (`sealNow`): with a strip of the key stream made

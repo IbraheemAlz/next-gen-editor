@@ -696,11 +696,10 @@ export class EngineClient {
     }
 
     /** Issue #1370 - the page may be about to go: the next one gets what no log
-     *  has. Whether there is any of it. */
-    private leaveTail(): boolean {
+     *  has. Whether there is any of it. `ahead`: the keys no engine was given. */
+    private leaveTail(ahead = this.typedAhead()): boolean {
         /* Whose log it is, is not settled yet: a note there is another page's. */
         if (this.logSession === undefined) return false;
-        const ahead = this.typedAhead();
         const unknown = ahead.indexOf(undefined);
         const typed = (unknown < 0 ? ahead : ahead.slice(0, unknown)) as Command[];
         const left = this.tail.leave(
@@ -1136,8 +1135,10 @@ export class EngineClient {
         const done = this.recoveryPending!.promise;
         /* What it still writes must not get into the session brought back. */
         if (!retired.ok) await new Promise((stopped) => setTimeout(stopped, STOPPED_MS));
-        /* Issue #98 - this session is set aside from what is stored of it. */
+        /* Issue #98 - this session is set aside from what is stored of it, and from what
+           an engine that hangs never came to (#1370). */
         const stored = await this.storeTail();
+        this.leaveTail([]);
         let setAside: string | undefined;
         const unsaved = (!stored && !this.mark.clean) || (await this.activeLogUnsaved());
         /* Issue #1022 - this document gives way to another one, too. */
@@ -1149,6 +1150,7 @@ export class EngineClient {
             } catch (e: unknown) {
                 console.error('[recovery] the current session could not be set aside', e);
                 if (unsaved) {
+                    this.staysOpen(); // This page goes on with its own tail.
                     this.handOver('engine-reload');
                     await done;
                     throw new Error(NOT_SET_ASIDE);

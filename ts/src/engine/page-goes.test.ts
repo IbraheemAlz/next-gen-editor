@@ -320,6 +320,31 @@ describe('a page that goes while the engine is behind', () => {
         expect(texts(await third.recovers())).toBe('Min');
     });
 
+    it('goes into the copy when another session takes its place', async () => {
+        (await busyPage()).goes();
+        const page = await openPage();
+        await page.start();
+        const hangs = FakeWorker.last;
+        hangs.up();
+        for (const letter of 'new') page.type(letter);
+        /* Recover is pressed, and the engine hangs: it is given 3 s to end. */
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        void page.client.recoverPreviousSession().catch(() => undefined);
+        await vi.advanceTimersByTimeAsync(6000);
+        vi.useRealTimers();
+        await soon(() => expect(FakeWorker.last).not.toBe(hangs));
+        const recover = await FakeWorker.last.asked('RECOVER');
+        expect(texts(recover)).toBe('Min');
+        await page.recovered(recover);
+        expect(note()).toBeUndefined();
+
+        expect(page.client.previousSessions).toMatchObject([{ lastWordsMissing: true }]);
+        const back = await page.recovers();
+        expect(texts(back), 'all but the one it hangs in').toBe('ew');
+        await page.recovered(back);
+        expect(page.client.lastRecovery).toMatchObject({ lostCommands: 1 });
+    });
+
     it('leaves nothing when nothing would be lost', async () => {
         const page = await openPage();
         await page.start();
