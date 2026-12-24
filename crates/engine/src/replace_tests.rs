@@ -593,6 +593,25 @@ fn review_mode_keeps_the_field_and_the_link_of_what_it_replaces() {
     assert_eq!((p.hyperlinks[0].start, p.hyperlinks[0].end), (4, 9));
 }
 
+#[test]
+fn review_mode_marks_each_match_by_whose_text_it_is() {
+    /* "cat |cat |c{at}t cat", the second word mine and pending. */
+    let mut p = para("cat cat c12at cat").apply_style(9, 11, hidden());
+    p.revisions = vec![revision(RevisionKind::Insert, 4, 8, "Me")];
+    let doc = reviewed(&doc_of(p.clone()), "cat", "ox");
+    assert_eq!(
+        marked(first(&doc)),
+        "[+ox][-cat] [+ox ox][-c]12[-at] [+ox][-cat]",
+        "one insertion where two of mine meet"
+    );
+    let kept = doc.resolve_all_revisions(true);
+    assert_eq!(first(&kept).text, "ox ox ox12 ox");
+    /* All of it mine: nothing is marked. */
+    p.revisions = vec![revision(RevisionKind::Insert, 0, 17, "Me")];
+    let doc = reviewed(&doc_of(p), "cat", "ox");
+    assert_eq!(marked(first(&doc)), "[+ox ox ox12 ox]");
+}
+
 /* ---- one pass over a paragraph ---- */
 
 /// The replacements of a paragraph made one at a time with the paragraph's

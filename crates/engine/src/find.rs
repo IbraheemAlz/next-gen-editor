@@ -1261,7 +1261,7 @@ fn removed_ranges(p: &Paragraph) -> Vec<(u32, u32)> {
 }
 
 /// Merge the overlapping or adjacent ranges of a sorted list.
-pub(crate) fn merge_touching(ranges: &mut Vec<(u32, u32)>) {
+fn merge_touching(ranges: &mut Vec<(u32, u32)>) {
     ranges.dedup_by(|next, kept| {
         let joined = next.0 <= kept.1;
         if joined {

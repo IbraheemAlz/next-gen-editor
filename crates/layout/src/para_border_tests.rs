@@ -611,6 +611,33 @@ fn a_box_goes_on_over_balanced_columns() {
     }
 }
 
+/// The part of a box above a column break has no bottom line and no room for
+/// one: what follows the columns starts right under its text.
+#[test]
+fn a_box_open_at_a_balanced_column_break_ends_with_its_text() {
+    let mut pag = paginator();
+    pag.set_columns(2, 0.0);
+    let col = pag.column_width();
+    for (id, lines) in [(1, 2), (2, 1), (3, 1)] {
+        let mut p = para(lines, id, &boxed());
+        p.size.width = col;
+        pag.push_block(block(p), 0.0, 0.0);
+    }
+    pag.balance_current_section_columns();
+    pag.push_block(block(bare(1, 4)), 0.0, 0.0);
+    let pages = pag.finish();
+    let spans: Vec<(f32, f32)> = pages[0]
+        .blocks
+        .iter()
+        .map(|b| (b.origin().y, b.origin().y + b.size().height))
+        .collect();
+    let two = 6.0 + 2.0 * LINE;
+    assert_eq!(
+        spans,
+        [(0.0, two), (0.0, LINE), (LINE, two), (two, two + LINE)]
+    );
+}
+
 /// The first block of a balanced section had continued the box of the
 /// section above it (same column, same width): the balance closes that box
 /// and the section starts below it.

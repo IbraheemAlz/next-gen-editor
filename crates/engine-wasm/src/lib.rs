@@ -4103,7 +4103,7 @@ impl<'a> StyleContext<'a> {
     /// table column): a soft break stretches a justified line to whatever
     /// width it is offered (issue #603), which says nothing about the text.
     fn measuring(mut self) -> Self {
-        self.measuring = false;
+        self.measuring = true;
         self
     }
 

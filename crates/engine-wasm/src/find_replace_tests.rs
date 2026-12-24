@@ -559,6 +559,36 @@ fn a_match_over_a_field_selects_the_whole_field() {
     assert_eq!(find(&mut e, "cat").current, None);
 }
 
+/// Both select the whole field: the one gone to is the current one, and the
+/// one that is replaced.
+#[test]
+fn two_matches_at_the_ends_of_a_field_are_told_apart() {
+    let mut para = Paragraph {
+        text: "see cat and cat, cat".into(),
+        ..Default::default()
+    };
+    para.fields.push(engine::Field {
+        start: 4,
+        end: 15,
+        instruction: "REF other".into(),
+        span: None,
+        source: None,
+    });
+    let mut e = engine_with(DocumentTree::from_blocks(vec![Block::Paragraph(para)]));
+    use MatchTarget::{Next, Previous};
+    for (to, want) in [(Next, 0), (Next, 1), (Next, 2), (Next, 0)]
+        .into_iter()
+        .chain([(Previous, 2), (Previous, 1), (Previous, 0)])
+    {
+        go(&mut e, "cat", to);
+        assert_eq!(find(&mut e, "cat").current, Some(want), "{to:?}");
+    }
+    go(&mut e, "cat", MatchTarget::Index { index: 1 });
+    assert_eq!(selected(&e).1, "cat and cat");
+    assert_eq!(replace(&mut e, "cat", "dog").replaced, 1);
+    assert_eq!(body_text(&e, 0), "see cat and dog, cat");
+}
+
 #[test]
 fn a_composition_commits_in_the_story_the_search_leaves() {
     let mut e = everywhere();
@@ -1001,6 +1031,11 @@ fn a_match_around_hidden_text_is_one_and_leaves_it_there() {
         2,
         8,
     )]));
+    for beside in ["ab", "cd"] {
+        go(&mut e, beside, MatchTarget::FromSelection);
+        assert_eq!(find(&mut e, beside).current, Some(0), "{beside}");
+        caret_at(&mut e, 0, 0);
+    }
     go(&mut e, "abcd", MatchTarget::FromSelection);
     let found = find(&mut e, "abcd");
     assert_eq!((found.count, found.current), (1, Some(0)));
