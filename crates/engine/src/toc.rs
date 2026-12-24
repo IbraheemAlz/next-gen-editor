@@ -436,8 +436,8 @@ fn shown_cells<'d>(
 
 /// The TOC regions of the blocks `home` leads into, and of the tables among
 /// them, in document order.
-fn regions_in<'d>(
-    blocks: &mut dyn Iterator<Item = &'d Block>,
+fn regions_in(
+    blocks: &mut dyn Iterator<Item = &Block>,
     home: &BlockPath,
     depth: u32,
     out: &mut Vec<TocRegion>,
