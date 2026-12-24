@@ -118,6 +118,20 @@ fn a_picture_cut_to_a_shape_names_it() {
     assert_eq!(geometry, [round, ShapeGeometry::preset("ellipse")]);
 }
 
+/// Issue #869 — a picture that fills a shape, here what lies behind another
+/// one, covers the rectangle it names.
+#[test]
+fn a_picture_fill_covers_its_rectangle() {
+    let look = border_look(
+        r#"<a:blipFill><a:blip r:embed="rId7"/><a:stretch><a:fillRect l="25000" r="25000"/></a:stretch></a:blipFill><a:ln><a:noFill/></a:ln>"#,
+    );
+    let fill = looks(&read(&[&look]))[0].clone().expect("a look").fill;
+    let ShapeFill::Picture { crop, .. } = fill else {
+        panic!("{fill:?}")
+    };
+    assert_eq!((crop.left, crop.right), (-50_000, -50_000));
+}
+
 /// Issue #869 — a new wrap changes the wrap and the layer. The outline, the
 /// effects, the shape and the name are the file's.
 #[test]
