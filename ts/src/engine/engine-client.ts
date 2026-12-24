@@ -517,6 +517,8 @@ export class EngineClient {
     /** Issue #837 - the requests of `OUT_OF_TURN` that wait for their answer. */
     private outOfTurn = new Set<number>();
     private pendingWrites = 0;
+    /** Issue #1436 - see `editsInFlight`. */
+    private pendingEdits = 0;
     /** Issue #260 — request ids of in-flight write commands (`isWrite`). */
     private writeIds = new Set<number>();
     /** Issue #260 — bumped as each write's reply arrives (before the reply
@@ -1060,10 +1062,15 @@ export class EngineClient {
      *  leaves them to the next one (#1273). */
     typedAhead: () => ReadonlyArray<Command | undefined> = () => [];
 
-    /** Issue #388 - whether closing the page now would lose edits: the
-     *  document differs from the last save and no carry-over is prepared. */
+    /** Issue #1436 - how many of them are for another document that is on its
+     *  way: they go with the page, but change nothing in this one. */
+    typedForNext: () => number = () => 0;
+
+    /** Issue #388 - whether closing the document now would lose edits: it
+     *  differs from the last save and no carry-over is prepared. */
     get hasUnsavedChanges(): boolean {
-        return this.typedAhead().length > 0 || (!this.mark.clean && !this.carryOverPrepared);
+        const typed = this.typedAhead().length > this.typedForNext();
+        return typed || (!this.mark.clean && !this.carryOverPrepared);
     }
 
     /** Issue #1370 - whether the engine still has changes to make: the mark is
@@ -2090,7 +2097,9 @@ export class EngineClient {
         }
         /* Issue #650 - counted when POSTED (the worker runs commands in
            order), before the first await below. */
-        if (meta.moves_selection || meta.mutates_doc) this.stateWritesSent += 1;
+        const edits = meta.moves_selection || meta.mutates_doc ? 1 : 0;
+        this.stateWritesSent += edits;
+        this.pendingEdits += edits;
         if (meta.mutates_doc) this.documentWritesSent += 1;
         if (write) this.pendingWrites += 1;
         const settleOpen = meta.new_document ? this.trackOpen() : undefined;
@@ -2116,6 +2125,7 @@ export class EngineClient {
             }
         } finally {
             if (write) this.pendingWrites -= 1;
+            this.pendingEdits -= edits;
             settleOpen?.();
         }
         if (!r.ok) throw new Error(r.error);
@@ -2205,6 +2215,12 @@ export class EngineClient {
      *  the synchronous clipboard cache must not be trusted. */
     get writesInFlight(): number {
         return this.pendingWrites;
+    }
+
+    /** Issue #1436 - those of them that are no scroll, zoom or font: they may
+     *  move the selection or change the document. */
+    get editsInFlight(): number {
+        return this.pendingEdits;
     }
 
     /** Issue #260 — a counter that moves whenever a write command (any

@@ -1,7 +1,7 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
 import { boot, settle } from './helpers/editor';
-import { openFile, type PickedFile } from './helpers/files';
+import { openFile, pickFile } from './helpers/files';
 import { clickRect, insertPng, pixels, waitForImages } from './helpers/images';
 import { ar, told, Walk } from './helpers/interface-walk';
 import { replyTo } from './helpers/replies';
@@ -352,14 +352,10 @@ test('what opens from the page, and what the editor answers, is Arabic too', asy
     await question.getByRole('button', { name: ar('Don’t save') }).click();
     await told(page);
     await expect(question).toHaveCount(0);
-    const refused = (file: PickedFile) =>
-        replyTo(page, ['OPEN_DOCUMENT'], () =>
-            page.locator('.nge-fm input[type="file"]').setInputFiles(file),
-        );
-    await refused({ name: 'تالف.docx', mimeType: DOCX_MIME, buffer: Buffer.from('no package') });
+    await pickFile(page, { name: 'تالف.docx', mimeType: DOCX_MIME, buffer: Buffer.from('no package') });
     await expect(page.locator('.nge-fm__error')).toBeVisible();
     await walk.look('a damaged file');
-    await refused(fixture('encrypted_agile.docx'));
+    await pickFile(page, fixture('encrypted_agile.docx'));
     const locked = page.getByRole('dialog', { name: ar('Password required') });
     await locked.locator('input').fill('wrong');
     await replyTo(page, ['OPEN_DOCUMENT'], () =>
