@@ -33,9 +33,10 @@
 //! mark `<w:rPr>`'s last child, and the resolver's mark walk accepts (drop
 //! the record) or rejects (restore `prev_attrs`) it.
 
+use crate::para_change::is_mark_rpr_fragment;
 use crate::text_ground::{AUTOMATIC, NO_COLOR};
 use crate::{
-    BlockPath, DocumentTree, Paragraph, RangeTarget, Revision, RevisionKind, SpanStyle,
+    BlockPath, DocumentTree, GrabBag, Paragraph, RangeTarget, Revision, RevisionKind, SpanStyle,
     StyleCascade, UnderlineStyle, VertAlign,
 };
 
@@ -176,6 +177,19 @@ impl Paragraph {
             prev_attrs: self.mark_style.as_deref().cloned(),
             move_name: None,
         });
+    }
+
+    /// What the paragraph mark says about its look.
+    pub(crate) fn mark_look(&self) -> SpanStyle {
+        self.mark_style.as_deref().cloned().unwrap_or_default()
+    }
+
+    /// The mark says `look` from now on. One that comes to say nothing says so
+    /// where its file spells something: `None` is the mark as the file has it.
+    pub(crate) fn set_mark_look(&mut self, look: SpanStyle) {
+        let mut spelled = GrabBag::fragments_of(&self.props.grab_bag).iter();
+        let spelled = spelled.any(|f| is_mark_rpr_fragment(f));
+        self.mark_style = (spelled || look != SpanStyle::default()).then(|| Box::new(look));
     }
 
     /// Issue #489 — the covered mark takes the character formatting
