@@ -22,9 +22,9 @@ use crate::revision_refs::row_paragraphs;
 use crate::text_ground::NO_COLOR;
 use crate::text_input::{COLUMN_BREAK, OBJECT_SENTINEL, PAGE_BREAK};
 use crate::{
-    Alignment, BlockPath, DocumentTree, InlineKind, InlineObject, NoteAnchor, ObjectText,
-    ParaPropsChange, Paragraph, PathStep, RangeTarget, RevisionEntry, RevisionKind, RevisionSlot,
-    SpanStyle, TextDirection, VertAlign,
+    Alignment, DocumentTree, InlineKind, InlineObject, NoteAnchor, ObjectText, ParaPropsChange,
+    Paragraph, PathStep, RangeTarget, RevisionEntry, RevisionKind, RevisionSlot, SpanStyle,
+    TextDirection, VertAlign,
 };
 
 /// The most characters of one record's text that are handed out: one more than
@@ -119,7 +119,7 @@ impl DocumentTree {
             }
         }
         /* The rows that said their text, by their change. */
-        let mut said: HashSet<(u32, &BlockPath, u32)> = HashSet::new();
+        let mut said: SaidRows<'_> = HashSet::new();
         /* The numbers of the notes take a walk over the whole document. */
         let markers: OnceCell<HashMap<NoteAnchor, String>> = OnceCell::new();
         let mut out = Vec::with_capacity(entries.len());
@@ -146,7 +146,7 @@ impl DocumentTree {
                 };
                 (words.change, words.place) = (change, place);
                 if let RevisionSlot::Row { row, .. } = e.at.slot {
-                    said.insert((change, &e.at.path, row));
+                    said.insert((change, &e.at.path.steps, row));
                 }
                 out.push(words);
             }
@@ -156,14 +156,15 @@ impl DocumentTree {
     }
 }
 
-/// Whether `e` lies in one of the rows `said` holds of its change.
-fn in_a_row(said: &HashSet<(u32, &BlockPath, u32)>, change: u32, e: &RevisionEntry<'_>) -> bool {
+/// Rows of a table: their change, the steps to the table, the row.
+type SaidRows<'a> = HashSet<(u32, &'a [PathStep], u32)>;
+
+/// Whether `e` lies in one of the rows `said` holds of its change: one
+/// question for each table around it, however many rows there are.
+fn in_a_row(said: &SaidRows<'_>, change: u32, e: &RevisionEntry<'_>) -> bool {
     let steps = &e.at.path.steps;
-    said.iter().any(|(of, table, r)| {
-        let step = steps.get(table.steps.len());
-        *of == change
-            && steps.starts_with(&table.steps)
-            && matches!(step, Some(PathStep::Cell { row, .. }) if row == r)
+    steps.iter().enumerate().any(|(depth, step)| {
+        matches!(step, PathStep::Cell { row, .. } if said.contains(&(change, &steps[..depth], *row)))
     })
 }
 
