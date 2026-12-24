@@ -915,7 +915,8 @@ fn every_field_is_a_unit() {
         lang: _,
         /* Which style it is in, not how it looks. */
         char_style: _,
-        /* Stays with the text. */
+        /* Stay with the text: markup nobody here writes, and what is read of it. */
         grab_bag: _,
+        typography: _,
     } = SpanStyle::default();
 }
