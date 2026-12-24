@@ -134,7 +134,19 @@ const PINS = {
        Re-pin by the rule above. */
     longDocLetterP50Ms: 30,
     longDocArrowP50Ms: 20,
+    /* Issue #1071 - the same around row 4,000 of `table-5000r.docx`, and a
+       letter in the paragraph above that table:
+       load 60-79      : letter 33.9 · arrow 16.8 · above 46.8 · 253 / 277 MiB
+       load 78-110     : letter 59.4 · arrow 20.4 · above 55.1 · 252 / 278 MiB
+                         (the letter in 500 pages took 48.5 in that run)
+       before #1071    : letter 742 (forty rounds ran out of memory) */
+    longTableLetterP50Ms: 60,
+    longTableArrowP50Ms: 30,
+    aboveTableLetterP50Ms: 75,
 };
+/* ... and the wasm heap the forty rounds may leave behind, with eighty undo
+   steps on the stack. */
+const LONG_TABLE_HEAP_MB = 300;
 
 /* Issue #922 - rounds of the six keys timed in each long document. */
 const LONG_ROUNDS = 40;
@@ -561,12 +573,32 @@ if (longDoc !== null) {
     }
 }
 
+/* Issue #1071 - a key in a table of 5,000 rows, and above it. */
+if (longTable !== null) {
+    for (const [name, run, pins] of [
+        ['in the 5,000-row table', longTable.inside, { letter: PINS.longTableLetterP50Ms, arrow: PINS.longTableArrowP50Ms }],
+        ['above the 5,000-row table', longTable.above, { letter: PINS.aboveTableLetterP50Ms }],
+    ]) {
+        if (run.samples === null) {
+            breaches.push(`${name}: did not open or did not lay out as asked`);
+            continue;
+        }
+        for (const [key, pin] of Object.entries(pins)) {
+            const took = percentile(run.samples[key], 50);
+            if (took >= pin) breaches.push(`${key} ${name} p50 ${took.toFixed(1)}ms (pin ${pin}ms)`);
+        }
+        if (run.heapMb >= LONG_TABLE_HEAP_MB) {
+            breaches.push(`${name}: ${run.heapMb.toFixed(0)} MiB of wasm heap (pin ${LONG_TABLE_HEAP_MB} MiB)`);
+        }
+    }
+}
+
 if (breaches.length) {
     console.error(`[perf] OVER ${hardware} BUDGET — ${breaches.join('; ')}`);
     process.exit(strict ? 1 : 0);
 }
 console.log(
     `[perf] PASS — cold start, worker boot, SAB, command burst, insert p95 and open-doc within ${hardware} budgets; ` +
-        'table-heavy repaint p95 and the keys in a 500-page document within their pins',
+        'table-heavy repaint p95 and the keys in a 500-page document and a 5,000-row table within their pins',
 );
 process.exit(0);
