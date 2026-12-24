@@ -18,9 +18,9 @@ rmp-serde = { workspace = true }
 sha2 = { workspace = true }
 unicode-segmentation = { workspace = true }
 # Sprint 11 (#17) — UAX-#29 word segmentation for `word_count`.
-# `WordSegmenter::new_auto` is the same constructor `text-pipeline` already
-# uses for `LineSegmenter`, so the compiled-in data tables are shared
-# (no incremental wasm bloat beyond the workspace's existing icu surface).
+# `WordSegmenter::new_lstm` reads the same language models as `text-pipeline`'s
+# `LineSegmenter::new_auto`, so they are linked once. `WordSegmenter::new_auto`
+# would add the 2.0 MB Chinese / Japanese dictionary, which nothing here asks.
 icu_segmenter = { workspace = true }
 # Issue #776 — general categories for the Backspace step (`backspace`).
 icu_properties = { workspace = true }
