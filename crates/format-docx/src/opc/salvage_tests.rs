@@ -437,6 +437,36 @@ fn a_text_with_tags_that_do_not_match_keeps_every_word() {
     }
 }
 
+/// One bracket is gone: the paragraph keeps its look, and no setting stands loose
+/// in the saved file, which Word would refuse.
+#[test]
+fn settings_that_lost_their_start_are_read_and_saved_in_their_place() {
+    for (body, saved) in [
+        (
+            "<w:p>;w:pPr><w:bidi/><w:jc w:val=\"center\"/></w:pPr><w:r><w:t>a</w:t></w:r></w:p>",
+            "<w:p><w:pPr><w:bidi/><w:jc w:val=\"center\"/></w:pPr><w:r>",
+        ),
+        (
+            "<w:p><w:pPr><w:bidi/><w:jc w:val=\"center\"/></w:pPr><w:r>;w:rPr><w:b/></w:rPr>\
+             <w:t>a</w:t></w:r></w:p>",
+            "<w:r><w:rPr><w:b/></w:rPr><w:t>a</w:t></w:r>",
+        ),
+    ] {
+        let docx = docx_with_body(body);
+        assert!(read_docx(&docx).is_err(), "{body}");
+        let archive = repaired(&docx).unwrap();
+        assert_eq!(text(&archive), ["a"], "{body}");
+        let Block::Paragraph(p) = &archive.document.blocks[0] else {
+            panic!("a paragraph");
+        };
+        assert_eq!(p.props.alignment, Some(engine::Alignment::Center), "{body}");
+        let entries = assert_saves_sound(&archive);
+        let main = entries.iter().find(|(n, _)| n == "word/document.xml");
+        let main = String::from_utf8_lossy(&main.expect("the text").1);
+        assert!(main.contains(saved), "{main}");
+    }
+}
+
 #[test]
 fn a_chart_whose_part_is_lost_goes_and_a_link_keeps_its_words() {
     let chart = "<w:p><w:r><w:t>a</w:t></w:r><w:r><w:drawing><wp:inline xmlns:wp=\"urn:wp\">\

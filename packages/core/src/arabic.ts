@@ -803,8 +803,8 @@ export const ARABIC: Words = {
         'تعذّرت قراءة أحد القياسات؛ واستُخدمت القيمة الافتراضية بدلًا منه.',
     'A measurement was out of range and has been limited to the nearest valid value.':
         'كان أحد القياسات خارج النطاق، فاستُخدمت أقرب قيمة صالحة.',
-    'A field was not closed properly; it was closed at the end of its paragraph.':
-        'لم يكن أحد الحقول مغلقًا إغلاقًا صحيحًا؛ وقد أُغلق عند نهاية فقرته.',
+    'A field has no end in the file; its text stays as it is and is not updated.':
+        'لا نهاية لأحد الحقول في الملف؛ يبقى نصه كما هو ولا يُحدَّث.',
     'A stray field marker with no field was ignored.': 'تم تجاهل علامة حقل لا حقل لها.',
     'Fields are nested too deeply; the innermost levels are shown as code.':
         'الحقول متداخلة بعمق زائد؛ وتظهر مستوياتها الداخلية كرموز.',

@@ -9,6 +9,11 @@
 //! reader takes ([`mended`]), or, when it still does not, the words alone
 //! ([`words_only`]).
 //!
+//! A setting whose `<w:pPr>` or `<w:rPr>` is lost stood loose in the text: it was
+//! forgotten, and Word refuses such a file. It gets another one, and so do the
+//! settings of a table, a row, a cell and a section, those of a paragraph or a run
+//! that lost its own start ([`SETTINGS`]), and words without their `<w:t>`.
+//!
 //! A picture, a shape, a chart or a formula has children it cannot be without
 //! (ECMA-376 Part 1 §20.2.2.5, §20.4.2.8), and a save writes its bytes as they
 //! are. So one that lost a part of itself goes as a whole (issue #1422), and
@@ -22,6 +27,10 @@
 //! package limits allow.
 
 use crate::opc::well_formed::{first_invalid_name, is_xml_name, readable_text};
+use crate::schema::ct_ppr::ppr_child_rank;
+use crate::schema::ct_rpr::{rpr_child_rank, schema_rank};
+use crate::schema::ct_sectpr::sect_pr_child_rank;
+use crate::schema::ct_tbl::{tbl_pr_child_rank, tc_pr_child_rank, tr_pr_child_rank};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
 use std::borrow::Cow;
@@ -85,6 +94,64 @@ const STRUCTURE: &[Kind] = &[
     Kind::Run,
 ];
 
+/// The settings of one kind of structure.
+struct Settings {
+    of: Kind,
+    name: &'static [u8],
+    /// What stands around them, in front of the content (behind it in a body).
+    holder: &'static [u8],
+    rank: fn(&[u8]) -> u16,
+}
+
+const fn settings(
+    of: Kind,
+    name: &'static [u8],
+    holder: &'static [u8],
+    rank: fn(&[u8]) -> u16,
+) -> Settings {
+    Settings {
+        of,
+        name,
+        holder,
+        rank,
+    }
+}
+
+/// In the order in which two of one kind stand.
+const SETTINGS: &[Settings] = &[
+    settings(Kind::Paragraph, b"w:p", b"w:pPr", ppr_child_rank),
+    settings(Kind::Run, b"w:r", b"w:rPr", rpr_child_rank),
+    settings(Kind::Table, b"w:tbl", b"w:tblPr", tbl_pr_child_rank),
+    settings(Kind::Table, b"w:tbl", b"w:tblGrid", |name| {
+        schema_rank(&[b"w:gridCol"], name, b"w:tblGridChange")
+    }),
+    settings(Kind::Row, b"w:tr", b"w:tblPrEx", tbl_pr_child_rank),
+    settings(Kind::Row, b"w:tr", b"w:trPr", tr_pr_child_rank),
+    settings(Kind::Cell, b"w:tc", b"w:tcPr", tc_pr_child_rank),
+    settings(Kind::Story, b"w:body", b"w:sectPr", sect_pr_child_rank),
+];
+
+impl Settings {
+    /// Those of `kind`: what two hold (`<w:jc>` in a row) is of the first here.
+    fn of(kind: Kind) -> impl Iterator<Item = (usize, &'static Self)> {
+        let all = SETTINGS.iter().enumerate().rev();
+        all.filter(move |(_, s)| s.of == kind)
+    }
+
+    fn know(&self, name: &[u8]) -> bool {
+        (self.rank)(name) != u16::MAX - 1 || name.strip_suffix(b"Change") == Some(self.holder)
+    }
+
+    /// Whether the tag `e` is one of them.
+    fn hold(&self, e: &BytesStart<'_>) -> bool {
+        /* The spacing of letters has a value, that of a paragraph has none. */
+        let letters = || matches!(e.try_get_attribute("w:val"), Ok(Some(_)));
+        let name = e.name();
+        self.know(name.as_ref())
+            && (name.as_ref() != b"w:spacing" || letters() == (self.of == Kind::Run))
+    }
+}
+
 /// `<wp:extent>`, `<v:shape>`, `<m:f>`: what stands in an object and nowhere
 /// else in a text.
 fn is_of_an_object(name: &[u8]) -> bool {
@@ -116,8 +183,11 @@ struct Open {
     kind: Kind,
     /// Where its start tag stands in what is written.
     at: usize,
-    /// The last block, row or cell in it.
+    /// The last block, row or cell in it; of a paragraph the last run, of a run
+    /// what it holds beside its settings.
     last: Option<Kind>,
+    /// The last one of [`SETTINGS`] whose holder is in it.
+    settled: Option<usize>,
     /// Where its content begins.
     content: usize,
     /// A picture, a shape, a chart, a formula: whole or not there.
@@ -132,12 +202,33 @@ struct Open {
     words: Vec<u8>,
 }
 
+impl Open {
+    /// Whether it stands around blocks or runs and has none of its own.
+    fn stands_around(&self) -> bool {
+        match self.name.as_slice() {
+            b"w:hyperlink" | b"w:fldSimple" | b"w:dir" | b"w:bdo" => true,
+            name => self.kind == Kind::Wrapper && name != b"w:sdt",
+        }
+    }
+
+    /// Whether what stands behind the settings is in it already.
+    fn has_content(&self) -> bool {
+        match self.kind {
+            Kind::Table => self.last == Some(Kind::Row),
+            Kind::Row => self.last == Some(Kind::Cell),
+            _ => self.last.is_some(),
+        }
+    }
+}
+
 struct Mender {
     out: Vec<u8>,
     open: Vec<Open>,
     max_depth: usize,
     /// The first element was written: there is something to close.
     rooted: bool,
+    /// The tag in front of this one was a start that cannot be read.
+    lost_start: bool,
     /// See [`Mended::lost_object`].
     lost_object: bool,
 }
@@ -275,11 +366,18 @@ impl Mender {
         let Some(parent) = self.open.last_mut() else {
             return;
         };
+        let holder = SETTINGS.iter().position(|s| s.holder == name);
+        parent.settled = holder.or(parent.settled);
         match kind {
             Kind::Paragraph | Kind::Table | Kind::Row | Kind::Cell => parent.last = Some(kind),
             Kind::Wrapper if last.is_some() => parent.last = last,
             /* Nothing stands behind the section of the body. */
             _ if name == b"w:sectPr" => parent.last = Some(Kind::Other),
+            _ if matches!(parent.kind, Kind::Cell | Kind::Story) || holder.is_some() => {}
+            Kind::Run => parent.last = Some(kind),
+            /* A link around runs. */
+            _ if last == Some(Kind::Run) => parent.last = last,
+            _ if parent.kind == Kind::Run => parent.last = Some(Kind::InRun),
             _ => {}
         }
     }
@@ -310,6 +408,7 @@ impl Mender {
             kind: kind(name),
             at,
             last: None,
+            settled: None,
             content: self.out.len(),
             object,
             broken: loose,
@@ -467,7 +566,109 @@ impl Mender {
         readings.iter().any(|tag| inside[last..].starts_with(tag))
     }
 
+    /// `e` is next, in no object. A setting, or what holds settings, gets the
+    /// elements around it that lost their start; what is no setting stands behind
+    /// the lost end of a `<w:pPr>`.
+    fn room_for_setting(&mut self, e: &BytesStart<'_>, empty: bool) {
+        let name = e.name();
+        let name = name.as_ref();
+        if !name.starts_with(b"w:") {
+            return;
+        }
+        while let Some(open) = self.open.last() {
+            let Some(around) = SETTINGS.iter().find(|s| s.holder == open.name) else {
+                break;
+            };
+            /* The mark of a paragraph is inserted or deleted. */
+            let tracked = matches!(name, b"w:ins" | b"w:del" | b"w:moveFrom" | b"w:moveTo");
+            let is_mark = || {
+                self.open
+                    .iter()
+                    .rev()
+                    .nth(1)
+                    .is_some_and(|o| o.name == b"w:pPr")
+            };
+            if around.hold(e) || (tracked && is_mark()) {
+                return;
+            }
+            /* That mark and a section have settings of their own in a `<w:pPr>`. */
+            let own = |s: &&Settings| matches!(s.of, Kind::Run | Kind::Story) && s.hold(e);
+            if around.of == Kind::Paragraph
+                && let Some(own) = SETTINGS.iter().find(own)
+            {
+                return self.begin(own.holder);
+            }
+            if around.know(name) {
+                return;
+            }
+            self.close(None);
+        }
+        /* `<w:ins>` around rows is no setting of a row. */
+        if kind(name) == Kind::Wrapper && !empty {
+            return;
+        }
+        let Some(at) = self.nearest(STRUCTURE, &[]) else {
+            return;
+        };
+        let open = &self.open[at];
+        let of = open.kind;
+        if !self.open[at + 1..].iter().all(Open::stands_around) {
+            return;
+        }
+        if of != Kind::Story && self.open.len() == at + 1 && !open.has_content() {
+            for (i, own) in Settings::of(of) {
+                if name == own.holder && open.settled != Some(i) {
+                    return;
+                }
+                if own.hold(e) && open.settled < Some(i) {
+                    return self.begin(own.holder);
+                }
+            }
+        }
+        let inside: &[Kind] = match of {
+            Kind::Story | Kind::Cell => &[Kind::Paragraph, Kind::Table],
+            Kind::Table => &[Kind::Row],
+            Kind::Row => &[Kind::Cell],
+            Kind::Paragraph => &[Kind::Run],
+            _ => &[],
+        };
+        let is_of = |s: &Settings| s.hold(e) || name == s.holder;
+        let mut lost = inside.iter().flat_map(|kind| Settings::of(*kind));
+        let lost = lost.find(|(_, s)| is_of(s));
+        /* One more of the same kind, whose start is lost with the end of this. */
+        let next = || {
+            Settings::of(of).find(|(_, s)| is_of(s) && (of != Kind::Story || open.name == s.name))
+        };
+        let Some((_, lost)) = lost.or_else(next) else {
+            return;
+        };
+        match lost.of {
+            Kind::Story => {
+                self.close_down_to(at + 1);
+                return self.begin(lost.holder);
+            }
+            Kind::Row => _ = self.room_for_row(),
+            Kind::Cell => _ = self.room_for_cell(),
+            Kind::Run => self.room_for_run(),
+            _ => {
+                if of == Kind::Table {
+                    self.close_down_to(at);
+                }
+                self.room_for_block();
+            }
+        }
+        self.begin(lost.name);
+        if lost.hold(e) {
+            self.begin(lost.holder);
+        }
+    }
+
     fn room_for_section(&mut self) {
+        /* A paragraph that lost its `<w:pPr>`, not the one in front of the end. */
+        let fresh = |o: &Open| o.name == b"w:p" && !o.has_content() && o.settled.is_none();
+        if self.lost_start && self.open.last().is_some_and(fresh) {
+            self.begin(b"w:pPr");
+        }
         let there = [&b"w:pPr"[..], b"w:body", b"w:sectPrChange"];
         if self
             .open
@@ -488,6 +689,7 @@ impl Mender {
         let name = name.as_ref();
         let Some(tag) = usable_tag(e, raw, empty) else {
             self.breaks_objects();
+            self.lost_start = !empty;
             return true;
         };
         let mut attributes = e.attributes();
@@ -529,12 +731,14 @@ impl Mender {
             _ => {
                 if self.object_around().is_none() {
                     self.room_for_object(name);
+                    self.room_for_setting(e, empty);
                 }
                 let fits = !reading || self.room_for_reading(name);
                 /* Nothing stands beside the root. */
                 fits && (!self.rooted || !self.open.is_empty())
             }
         };
+        self.lost_start = false;
         if !fits {
             return true;
         }
@@ -581,6 +785,34 @@ impl Mender {
         self.close(Some(raw));
     }
 
+    /// Whether the innermost element is one of the text that holds none itself.
+    fn holds_no_text(&self) -> bool {
+        let is_one = |o: &Open| {
+            STRUCTURE.contains(&o.kind)
+                || o.stands_around()
+                || SETTINGS.iter().any(|s| s.holder == o.name)
+        };
+        self.object_around().is_none() && self.open.last().is_some_and(is_one)
+    }
+
+    /// `text` stands where none can: words of a run or a paragraph whose `<w:t>` is
+    /// lost, or what is left of a tag (`;w:t>words`), which goes.
+    fn loose_words(&mut self, text: &[u8]) {
+        let from = text.iter().rposition(|&b| b == b'>').map_or(0, |at| at + 1);
+        let words = &text[from..];
+        let around = self.nearest(STRUCTURE, &[]).map(|at| self.open[at].kind);
+        if words.iter().all(u8::is_ascii_whitespace)
+            || !matches!(around, Some(Kind::Run | Kind::Paragraph))
+        {
+            return;
+        }
+        self.room_for_text();
+        let at = self.out.len();
+        self.out.extend_from_slice(b"<w:t xml:space=\"preserve\">");
+        self.push(b"w:t", at);
+        self.out.extend_from_slice(words);
+    }
+
     fn other(&mut self, event: &Event<'_>, raw: &[u8], last: bool) {
         let written = match event {
             /* The text the part breaks off in: half a character is none. */
@@ -596,6 +828,9 @@ impl Mender {
             self.breaks_objects();
         }
         let blank = written.iter().all(u8::is_ascii_whitespace);
+        if matches!(event, Event::Text(_)) && !blank && self.holds_no_text() {
+            return self.loose_words(written);
+        }
         if !self.open.is_empty() || blank || matches!(event, Event::Decl(_)) {
             self.out.extend_from_slice(written);
         }
@@ -723,6 +958,7 @@ pub(crate) fn mended(xml: &[u8], max_depth: usize) -> Option<Mended> {
         open: Vec::new(),
         max_depth,
         rooted: false,
+        lost_start: false,
         lost_object: false,
     };
     walk(&body, |event, raw, place| {
@@ -798,6 +1034,7 @@ pub(crate) fn words_only(xml: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::opc::limits::{PackageLimits, read_package_entries};
 
     const HEAD: &str = "<w:document xmlns:w=\"urn:w\" xmlns:mc=\"urn:mc\" xmlns:wp=\"urn:wp\" xmlns:a=\"urn:a\" \
                         xmlns:pic=\"urn:pic\" xmlns:wps=\"urn:wps\" xmlns:v=\"urn:v\" xmlns:o=\"urn:o\" \
@@ -1159,6 +1396,149 @@ mod tests {
             ),
         ] {
             assert_eq!(mend(&format!("{broken}{TAIL}")), mended, "{broken}");
+        }
+    }
+
+    /// Every sound part of the test documents comes out as it went in, but for a
+    /// byte order mark, white space and the paragraph Word wants behind a table in
+    /// a cell.
+    #[test]
+    fn sound_documents_stay_as_they_are() {
+        let said = |xml: &[u8]| -> Vec<u8> {
+            let xml = xml.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(xml);
+            let said = xml.iter().filter(|b| !b.is_ascii_whitespace());
+            let said = String::from_utf8(said.copied().collect()).expect("UTF-8");
+            said.replace("<w:p/>", "").into_bytes()
+        };
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+        let mut parts = 0;
+        for file in std::fs::read_dir(folder).expect("a folder") {
+            let path = file.expect("a file").path();
+            if path.extension().is_none_or(|e| e != "docx") {
+                continue;
+            }
+            let bytes = std::fs::read(&path).expect("a file");
+            for (name, data) in
+                read_package_entries(&bytes, &PackageLimits::DEFAULT).expect("a package")
+            {
+                if !name.starts_with("word/") || !name.ends_with(".xml") {
+                    continue;
+                }
+                parts += 1;
+                let (was, is) = (said(&data), mended(&data, 4096).expect("text"));
+                let is = said(&is.xml);
+                let at = was.iter().zip(&is).position(|(a, b)| a != b);
+                let at = at.unwrap_or(was.len().min(is.len()));
+                let near = |x: &[u8]| {
+                    let x = &x[at.saturating_sub(80)..(at + 80).min(x.len())];
+                    String::from_utf8_lossy(x).into_owned()
+                };
+                assert!(was == is, "{path:?} {name}\n{}\n{}", near(&was), near(&is));
+            }
+        }
+        assert!(parts > 150, "{parts}");
+    }
+
+    /// A setting stands in its `<w:pPr>`, or Word refuses the file: one that lost
+    /// it, or the start of its paragraph, run, table, row or cell, has it again.
+    #[test]
+    fn settings_whose_start_is_lost_are_no_loose_ones() {
+        let cell = |settings: &str, text: &str| {
+            format!(
+                "<w:tc><w:tcPr>{settings}</w:tcPr><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>"
+            )
+        };
+        let whole = format!(
+            "<w:p><w:pPr><w:keepNext/><w:tabs><w:tab w:val=\"left\"/></w:tabs><w:bidi/>\
+             <w:spacing w:before=\"2\"/><w:jc w:val=\"center\"/><w:rPr><w:b/><w:sz w:val=\"2\"/></w:rPr>\
+             </w:pPr><w:hyperlink w:anchor=\"a\"><w:r><w:rPr><w:u/></w:rPr><w:t>l</w:t></w:r></w:hyperlink><w:r><w:rPr><w:b/><w:spacing w:val=\"2\"/></w:rPr><w:t>a</w:t></w:r><w:r><w:rPr>\
+             <w:i/></w:rPr><w:t>b</w:t></w:r></w:p>\
+             <w:tbl><w:tblPr><w:tblW w:w=\"0\"/><w:jc w:val=\"center\"/></w:tblPr><w:tblGrid>\
+             <w:gridCol w:w=\"1\"/></w:tblGrid><w:tr><w:tblPrEx><w:tblBorders/></w:tblPrEx><w:trPr>\
+             <w:cantSplit/><w:jc w:val=\"end\"/></w:trPr>{}{}</w:tr></w:tbl>\
+             <w:p><w:pPr><w:sectPr><w:pgSz w:w=\"1\"/><w:cols w:num=\"2\"/></w:sectPr></w:pPr></w:p>\
+             <w:p><w:r><w:t>c</w:t></w:r></w:p>\
+             <w:sectPr><w:headerReference r:id=\"r\"/><w:pgSz w:w=\"1\"/><w:bidi/></w:sectPr>",
+            cell("<w:tcW w:w=\"1\"/><w:shd w:fill=\"F\"/>", "x"),
+            cell("<w:tcW w:w=\"2\"/>", "y"),
+        );
+        assert_eq!(mend(&format!("{whole}{TAIL}")), whole);
+        let mut hits = 0;
+        for tag in [
+            "<w:p>",
+            "<w:pPr>",
+            "<w:r>",
+            "<w:rPr>",
+            "<w:t>",
+            "<w:tbl>",
+            "<w:tblPr>",
+            "<w:tblGrid>",
+            "<w:tblPrEx>",
+            "<w:tr>",
+            "<w:trPr>",
+            "<w:tc>",
+            "<w:tcPr>",
+            "<w:sectPr>",
+        ] {
+            for (at, _) in whole.match_indices(tag) {
+                hits += 1;
+                /* The first letter of the name, the bracket, the whole tag. */
+                for lost in [
+                    tag.replacen(':', ";", 1),
+                    tag.replacen('<', ";", 1),
+                    String::new(),
+                ] {
+                    let hit = format!("{}{lost}{}{TAIL}", &whole[..at], &whole[at + tag.len()..]);
+                    let mended = mend(&hit).replace(" xml:space=\"preserve\"", "");
+                    /* `<w:p>` in front of nothing but a section is that of the body;
+                    a paragraph without settings joins the one before it. */
+                    let rest = &whole[at..];
+                    let section = rest.starts_with("<w:pPr><w:sectPr>") && !lost.contains(";p");
+                    if section || (tag == "<w:p>" && !rest.starts_with("<w:p><w:pPr>")) {
+                        continue;
+                    }
+                    assert_eq!(mended, whole, "{lost:?} for {tag} at {at}");
+                }
+            }
+        }
+        assert!(hits > 25, "{hits}");
+    }
+
+    /// What is no setting stands behind the lost end of a `<w:pPr>`, a tag that lost
+    /// its bracket is no word, and words that lost theirs are.
+    #[test]
+    fn a_lost_end_or_bracket_leaves_nothing_loose() {
+        for (hit, mended) in [
+            (
+                "<w:p><w:pPr><w:jc/><w:bookmarkStart w:id=\"1\"/><w:r><w:t>a</w:t></w:r></w:p>",
+                "<w:p><w:pPr><w:jc/></w:pPr><w:bookmarkStart w:id=\"1\"/><w:r><w:t>a</w:t></w:r></w:p>",
+            ),
+            (
+                "<w:tbl><w:tblPr><w:tblW/><w:tblGrid/><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl><w:p/>",
+                "<w:tbl><w:tblPr><w:tblW/></w:tblPr><w:tblGrid/><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl><w:p/>",
+            ),
+            (
+                "<w:p><w:r><w:rPr><w:b/><w:tab/><w:t>a</w:t></w:r></w:p>",
+                "<w:p><w:r><w:rPr><w:b/></w:rPr><w:tab/><w:t>a</w:t></w:r></w:p>",
+            ),
+            /* The end of a paragraph and the start of the next one. */
+            (
+                "<w:p><w:r><w:t>a</w:t></w:r><w:keepNext/></w:pPr><w:r><w:t>b</w:t></w:r></w:p>",
+                "<w:p><w:r><w:t>a</w:t></w:r></w:p><w:p><w:pPr><w:keepNext/></w:pPr><w:r><w:t>b</w:t></w:r></w:p>",
+            ),
+            (
+                "<w:p>;w:jc w:val=\"center\"/><w:r>;w:t>a</w:t></w:r>w:r><w:r>b</w:t></w:r></w:p>",
+                "<w:p><w:r><w:t xml:space=\"preserve\">a</w:t></w:r><w:r><w:t xml:space=\"preserve\">b</w:t></w:r></w:p>",
+            ),
+            /* The settings of a content control are not those of a run. */
+            (
+                "<w:p><w:sdt><w:sdtPr><w:rPr><w:b/></w:rPr><w:alias/></w:sdtPr><w:sdtContent>\
+                 <w:r><w:t>a</w:t></w:r></w:sdtContent></w:sdt></w:p><w;p/>",
+                "<w:p><w:sdt><w:sdtPr><w:rPr><w:b/></w:rPr><w:alias/></w:sdtPr><w:sdtContent>\
+                 <w:r><w:t>a</w:t></w:r></w:sdtContent></w:sdt></w:p>",
+            ),
+        ] {
+            assert_eq!(mend(&format!("{hit}{TAIL}")), mended, "{hit}");
         }
     }
 

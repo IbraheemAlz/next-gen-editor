@@ -130,7 +130,10 @@ paths:
   picture, shape, chart or formula that lost a part (the text breaks off in it,
   a tag or an attribute cannot be read, its start is gone) goes as a whole
   (`mend.rs`, #1422) and is reported as a missing picture; the text of its
-  boxes stays, behind the paragraph.
+  boxes stays, behind the paragraph. A setting (`<w:jc>`) that lost the start of
+  its `<w:pPr>`, or of the paragraph around that, gets it again: `SETTINGS` in
+  `mend.rs`, by the lists of `schema/ct_*.rs`, so a new setting belongs in those.
+  Sound markup goes through unchanged (a test over all fixtures).
   The limits hold as in any open. Each kind of loss is ONE warning
   (`DocxWarning::Damaged`, `DamagedPart`) that names the parts; a file without
   any text left is refused. The shell opens the result under a new name
