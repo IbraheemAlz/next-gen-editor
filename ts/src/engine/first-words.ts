@@ -39,6 +39,7 @@ function startOf(node: A11yNode): string {
         /* The same letterhead stands on many documents. */
         case 'STORY':
         case 'NOTE':
+        case 'COMMENT':
             return '';
     }
 }

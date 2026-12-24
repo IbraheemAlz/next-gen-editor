@@ -270,7 +270,7 @@ impl DocumentTree {
 
 /// The start indent one half-inch stop on from `indent`'s; out never past
 /// the point where the first line meets the margin.
-fn indent_stop(indent: &Indent, more: bool) -> i32 {
+pub(crate) fn indent_stop(indent: &Indent, more: bool) -> i32 {
     let at = indent.start_twips;
     if more {
         let next = (at.div_euclid(INDENT_STOP_TWIPS) + 1) * INDENT_STOP_TWIPS;

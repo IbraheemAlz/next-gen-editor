@@ -547,11 +547,10 @@ test('while changes are recorded: deciding is offered, what cannot be recorded i
     await open(page);
     await setTracking(page, true);
     await rightClick(page, inCell(block(TABLE_AT), 0, 0), 1);
-    for (const name of ['Delete column', 'Sort…']) {
-        await expect(row(page, name)).toBeDisabled();
-        await expect(row(page, name)).toHaveAttribute('title', /turn off Track Changes first/);
-    }
-    await expect(row(page, 'Insert row below')).toBeEnabled();
+    await expect(row(page, 'Delete column')).toBeDisabled();
+    await expect(row(page, 'Delete column')).toHaveAttribute('title', /turn off Track Changes first/);
+    /* Rows that change places are recorded (#660). */
+    for (const name of ['Insert row below', 'Sort…']) await expect(row(page, name)).toBeEnabled();
     await page.keyboard.press('Escape');
     await rightClick(page, block(PLAIN), 6);
     await page.keyboard.press('Escape');

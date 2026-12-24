@@ -128,9 +128,12 @@ impl DocumentTree {
 
     /// Does a level key at the paragraph at `path` move its whole list (issue
     /// #768)? At the first item it does, but a heading whose level is its
-    /// style's takes the style of the next one (issue #1224).
+    /// style's takes the style of the next one (issue #1224), and so does an
+    /// item of "List Bullet" (issue #1250).
     pub fn level_key_moves_list(&self, path: &BlockPath) -> bool {
-        !self.has_level_of_its_style(path) && self.is_first_list_item(path)
+        let para = self.paragraph_at_path(path);
+        let by_style = para.is_some_and(|p| self.has_list_style_beside(p));
+        !by_style && !self.has_level_of_its_style(path) && self.is_first_list_item(path)
     }
 
     /// Issue #752 — does a collapsed Backspace at offset 0 of the
