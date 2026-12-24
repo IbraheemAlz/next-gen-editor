@@ -1261,7 +1261,10 @@ pub enum LetterCaseChange {
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub enum SelectionFormat {
     /// Sides of the PAGE: each paragraph's direction decides whether that
-    /// is its start or its end.
+    /// is its start or its end. The alignment keys toggle, as in Word for
+    /// the web: when every paragraph is aligned so already they go back to
+    /// their start side, and that side's own key makes them justified.
+    /// `SetParagraphAlign`, the toolbar's command, never toggles.
     AlignLeft,
     AlignCenter,
     AlignRight,

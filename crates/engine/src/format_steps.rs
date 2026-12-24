@@ -7,7 +7,8 @@
 //!   size is increased to the next available setting").
 //! - [`DocumentTree::try_align_to`]: Ctrl+L / Ctrl+R name a SIDE of the
 //!   page; the model stores the logical alignment, so the side is resolved
-//!   per paragraph from its direction.
+//!   per paragraph from its direction. The keys toggle:
+//!   [`DocumentTree::align_key_back`].
 //! - [`DocumentTree::try_step_indent`]: Ctrl+M / Ctrl+Shift+M move the
 //!   start indent to the next / previous half-inch stop; a list item
 //!   changes its level, as Tab at its start does (issue #768).
@@ -99,6 +100,18 @@ pub enum AlignTo {
     Justify,
 }
 
+impl AlignTo {
+    /// The logical alignment this is in a paragraph of that direction.
+    fn in_paragraph(self, rtl: bool) -> Alignment {
+        match (self, rtl) {
+            (Self::Left, false) | (Self::Right, true) => Alignment::Start,
+            (Self::Right, false) | (Self::Left, true) => Alignment::End,
+            (Self::Center, _) => Alignment::Center,
+            (Self::Justify, _) => Alignment::Justify,
+        }
+    }
+}
+
 impl DocumentTree {
     /// The properties the paragraph at `path` lays out with: its own
     /// cascade plus its table style's layer (issue #356).
@@ -144,17 +157,35 @@ impl DocumentTree {
     /// Issue #848 — align every paragraph of the range to `to`.
     pub fn try_align_to(&self, start: LogicalPos, end: LogicalPos, to: AlignTo) -> Option<Self> {
         self.try_format_shown(start, end, |para, shown, rtl| {
-            let align = match (to, rtl) {
-                (AlignTo::Left, false) | (AlignTo::Right, true) => Alignment::Start,
-                (AlignTo::Right, false) | (AlignTo::Left, true) => Alignment::End,
-                (AlignTo::Center, _) => Alignment::Center,
-                (AlignTo::Justify, _) => Alignment::Justify,
-            };
+            let align = to.in_paragraph(rtl);
             if shown.alignment.unwrap_or(Alignment::Start) != align {
                 para.props.alignment = Some(align);
                 para.direct_overrides.alignment = Some(align);
             }
         })
+    }
+
+    /// Issue #848 — the alignment keys toggle, as in Word for the web (read
+    /// from its saved files, 2026-12-24). `Some`: every paragraph of
+    /// `targets` shows `to` already, so the key takes it back, and this is
+    /// what they become: their start side, or justified when `to` is that
+    /// side itself (the first paragraph's direction decides). `None`: the key
+    /// aligns ([`Self::try_align_to`]).
+    pub fn align_key_back(&self, targets: &[RangeTarget], to: AlignTo) -> Option<Alignment> {
+        let mut back = None;
+        for t in targets {
+            let para = self.paragraph_at_path(&t.path)?;
+            let shown = self.laid_out_props(&t.path, para).alignment;
+            let align = to.in_paragraph(self.lays_out_rtl(&t.path, para));
+            if shown.unwrap_or(Alignment::Start) != align {
+                return None;
+            }
+            back = back.or(Some(match align {
+                Alignment::Start => Alignment::Justify,
+                _ => Alignment::Start,
+            }));
+        }
+        back
     }
 
     /// Issue #848 — `multiple` lines of spacing (1, 1.5, 2) in every

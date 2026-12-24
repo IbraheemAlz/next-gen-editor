@@ -116,6 +116,41 @@ fn a_side_resolves_per_paragraph_direction() {
     );
 }
 
+/// Word for the web: a key takes its own alignment back, to the start side;
+/// the start side's own key makes it justified. Right to left is the mirror
+/// image.
+#[test]
+fn an_alignment_key_takes_its_alignment_back() {
+    use Alignment::{Center, End, Justify, Start};
+    let one = |d: &DocumentTree, to| d.align_key_back(&d.range_targets(&pos(0, 0), &pos(0, 0)), to);
+    let d = doc(&["one", "two"]);
+    assert_eq!(one(&d, AlignTo::Left), Some(Justify), "left by default");
+    for (now, to, back) in [
+        (Start, AlignTo::Left, Some(Justify)),
+        (Justify, AlignTo::Left, None),
+        (Center, AlignTo::Left, None),
+        (Center, AlignTo::Center, Some(Start)),
+        (Justify, AlignTo::Justify, Some(Start)),
+        (End, AlignTo::Right, Some(Start)),
+        (Start, AlignTo::Right, None),
+    ] {
+        let d = d.set_alignment(pos(0, 0), pos(0, 0), now);
+        assert_eq!(one(&d, to), back, "{to:?} on {now:?}");
+    }
+    let rtl = d.set_direction(pos(0, 0), pos(0, 0), TextDirection::Rtl);
+    assert_eq!(one(&rtl, AlignTo::Right), Some(Justify));
+    let left = rtl.set_alignment(pos(0, 0), pos(0, 0), End);
+    assert_eq!(one(&left, AlignTo::Left), Some(Start));
+
+    /* Only when every paragraph is aligned so. */
+    let both = d.range_targets(&pos(0, 0), &pos(1, 1));
+    let first = d.set_alignment(pos(0, 0), pos(0, 0), Center);
+    assert_eq!(first.align_key_back(&both, AlignTo::Center), None);
+    let all = first.set_alignment(pos(1, 0), pos(1, 0), Center);
+    assert_eq!(all.align_key_back(&both, AlignTo::Center), Some(Start));
+    assert_eq!(all.align_key_back(&[], AlignTo::Center), None);
+}
+
 #[test]
 fn line_spacing_that_already_shows_is_no_change() {
     let d = DocumentTree::from_text("one");

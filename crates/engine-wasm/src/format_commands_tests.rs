@@ -115,26 +115,18 @@ fn each_command_is_one_step_and_a_repeat_is_none() {
     select(&mut e, (0, 0), (0, 5));
     toggle(&mut e, FormattingToggle::Bold);
     apply(&mut e, Command::CopyFormatting);
-    let steps: Vec<Command> = [
-        F::AlignCenter,
-        F::AlignRight,
-        F::AlignJustify,
-        F::AlignLeft,
-        F::SpacingDouble,
-        F::SpacingOneAndHalf,
-        F::SpacingSingle,
-    ]
-    .into_iter()
-    .map(|op| Command::FormatSelection { op })
-    .chain([
-        Command::ChangeCase { to: Case::Upper },
-        Command::ClearFormatting { scope: Clear::All },
-        Command::PasteFormatting,
-        Command::ClearFormatting {
-            scope: Clear::Character,
-        },
-    ])
-    .collect();
+    let steps: Vec<Command> = [F::SpacingDouble, F::SpacingOneAndHalf, F::SpacingSingle]
+        .into_iter()
+        .map(|op| Command::FormatSelection { op })
+        .chain([
+            Command::ChangeCase { to: Case::Upper },
+            Command::ClearFormatting { scope: Clear::All },
+            Command::PasteFormatting,
+            Command::ClearFormatting {
+                scope: Clear::Character,
+            },
+        ])
+        .collect();
     for cmd in steps {
         let before = depth(&e);
         let seq = e.document_mutation_seq();
@@ -150,6 +142,55 @@ fn each_command_is_one_step_and_a_repeat_is_none() {
         assert_eq!(depth(&e), before + 1, "{cmd:?} again changes nothing");
         assert_eq!(e.document_mutation_seq(), seq, "{cmd:?} again is no edit");
     }
+}
+
+/// The alignment keys toggle (Word for the web), over a range and at a bare
+/// caret, one step a press. The toolbar's command does not.
+#[test]
+fn an_alignment_key_pressed_again_takes_it_back() {
+    use engine::Alignment::{Center, End, Justify, Start};
+    let mut e = engine_with(&["first", "second"]);
+    let shown = |e: &Engine| [0, 1].map(|p| para(e, p).props.alignment);
+    select(&mut e, (0, 0), (1, 6));
+    for (op, align) in [
+        (F::AlignCenter, Center),
+        (F::AlignCenter, Start),
+        (F::AlignRight, End),
+        (F::AlignRight, Start),
+        (F::AlignJustify, Justify),
+        (F::AlignJustify, Start),
+        (F::AlignLeft, Justify),
+        (F::AlignLeft, Start),
+    ] {
+        let before = depth(&e);
+        format(&mut e, op);
+        assert_eq!(depth(&e), before + 1, "{op:?} is one step");
+        assert_eq!(shown(&e), [Some(align); 2], "{op:?}");
+    }
+    caret(&mut e, 0, 2);
+    format(&mut e, F::AlignCenter);
+    assert_eq!(shown(&e), [Some(Center), Some(Start)]);
+    /* One of the two is not centred yet: the key centres both. */
+    select(&mut e, (0, 0), (1, 6));
+    format(&mut e, F::AlignCenter);
+    assert_eq!(shown(&e), [Some(Center); 2]);
+    caret(&mut e, 0, 2);
+    format(&mut e, F::AlignCenter);
+    assert_eq!(shown(&e), [Some(Start), Some(Center)]);
+
+    let before = depth(&e);
+    apply(
+        &mut e,
+        Command::SetParagraphAlign {
+            range: BridgeLogicalRange {
+                start: bpos_top(1, 0),
+                end: bpos_top(1, 0),
+            },
+            align: BridgeAlignment::Center,
+        },
+    );
+    assert_eq!(depth(&e), before, "the button keeps it centred");
+    assert_eq!(shown(&e), [Some(Start), Some(Center)]);
 }
 
 /// Bold armed at a caret is off again after Ctrl+Space, and Ctrl+Space in
@@ -301,7 +342,10 @@ fn a_cell_rectangle_keeps_to_its_cells() {
         span(&mut e, at(row, col, 0), at(row, col, 0));
         type_text(&mut e, "cell text");
     }
-    /* The left column. */
+    /* The left column. Its first cell is centred already: the key asks the
+    whole rectangle, so it does not go back while the other is centred. */
+    span(&mut e, at(0, 0, 0), at(0, 0, 0));
+    format(&mut e, F::AlignCenter);
     span(&mut e, at(0, 0, 0), at(1, 0, 9));
     let read = |e: &Engine, row, col| {
         let path = bridge_to_engine_path(cell(row, col));

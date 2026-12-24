@@ -364,7 +364,7 @@ Document them here so they aren't lost; pick them up when a user requests them.
 | Ctrl+Shift+> / Ctrl+Shift+< | next / previous size of the size list | Win |
 | Ctrl+D | Font dialog | Win |
 | Shift+F3 | next letter case | Win |
-| Ctrl+L / E / R / J | align left / centre / right / justify | web |
+| Ctrl+L / E / R / J | align left / centre / right / justify; again: back (see below) | web |
 | Ctrl+M / Ctrl+Shift+M | indent more / less (a list item: its level) | Win |
 | Ctrl+1 / 2 / 5 | line spacing 1 / 2 / 1.5 | Win |
 | Ctrl+. (also Ctrl+Shift+L) | bulleted list on / off | web (Win) |
@@ -379,7 +379,7 @@ Document them here so they aren't lost; pick them up when a user requests them.
 
 - Keys are matched on the physical key, so they work on an Arabic layout; an AltGr character is always typed (#678).
 - **The browser's own action is prevented for every row** while the document has the focus, also when the command does nothing (a protected document) - Ctrl+L, Ctrl+D, Ctrl+R, Ctrl+J, Ctrl+E and Ctrl+1 / 2 / 5 are all browser shortcuts. A text box of the page keeps its keys.
-- **Alignment keys set, they never toggle** (Word for the web); Ctrl+L / Ctrl+R are the sides of the PAGE, so in a right-to-left paragraph Ctrl+R is the start.
+- **The alignment keys toggle, the buttons do not** (Word for the web, read from its saved files, 2026-12-24). When every selected paragraph is aligned so already, the key takes it back: Ctrl+E on centred, Ctrl+J on justified and Ctrl+R on right-aligned text go to the paragraph's start side; Ctrl+L makes left-aligned text justified and justified text left-aligned. Ctrl+L / Ctrl+R are the sides of the PAGE, so a right-to-left paragraph is the mirror image: Ctrl+R is its start side. Ctrl+R and the right-to-left half are by analogy, not observed yet (#905).
 - **Ctrl+Shift+N opens a private window in Chrome** before the page sees the key (an installed app's window delivers it): Ctrl+Alt+0 is the key that always works, and the one the style menu shows.
 - **Zoom has no key of ours.** Word for the web leaves Ctrl+Plus / Ctrl+Minus / Ctrl+0 to the browser's own zoom; so do we (the zoom buttons and Fit width stay). Ctrl+= and Ctrl+Shift+= are the exception: Word's subscript and superscript. Windows Word moved subscript to Ctrl+Shift+- in 2024 only to free Ctrl+= for a zoom it does not have on the web. A layout with `+` / `-` on other physical keys (German) keeps them for the browser too.
 - Not bound here: Ctrl+F / H / K / P (find, replace, link, print), Ctrl+Shift+D (the Dev HUD).

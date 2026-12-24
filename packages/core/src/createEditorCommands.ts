@@ -266,8 +266,9 @@ export interface EditorCommands {
     pasteFormatting(): Promise<Event>;
     /** Change the letters' case; `Cycle` is Shift+F3's next one. */
     changeCase(to: LetterCaseChange): Promise<Event>;
-    /** What a formatting key does: align to a side of the page, one indent
-     *  or size step, line spacing, a list on or off. */
+    /** What a formatting key does: align to a side of the page (pressed
+     *  again: back; `setParagraphAlign` never toggles), one indent or size
+     *  step, line spacing, a list on or off. */
     formatSelection(op: SelectionFormat): Promise<Event>;
 
     /* Paragraph — `range` defaults to current selection. */

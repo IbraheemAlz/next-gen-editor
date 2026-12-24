@@ -63,10 +63,17 @@ interface Row {
 }
 
 const size = (halfPoints: number) => `<w:sz w:val="${halfPoints}"/>`;
+const RIGHT = /<w:jc w:val="(end|right)"\/>/;
 const ROWS: Row[] = [
+    /* The alignment keys toggle, as in Word for the web. */
     { keys: 'Control+KeyE', has: '<w:jc w:val="center"/>' },
-    { keys: 'Control+KeyR', has: /<w:jc w:val="(end|right)"\/>/ },
+    { keys: 'Control+KeyE', before: ['Control+KeyE'], not: 'w:val="center"' },
+    { keys: 'Control+KeyR', has: RIGHT },
+    { keys: 'Control+KeyR', before: ['Control+KeyR'], not: RIGHT },
     { keys: 'Control+KeyJ', has: '<w:jc w:val="both"/>' },
+    { keys: 'Control+KeyJ', before: ['Control+KeyJ'], not: 'w:val="both"' },
+    { keys: 'Control+KeyL', has: '<w:jc w:val="both"/>' },
+    { keys: 'Control+KeyL', before: ['Control+KeyL'], not: 'w:val="both"' },
     { keys: 'Control+KeyL', before: ['Control+KeyE'], not: 'w:val="center"' },
     { keys: 'Control+KeyM', has: '<w:ind w:start="720"/>' },
     { keys: 'Control+Shift+KeyM', before: ['Control+KeyM'], not: '<w:ind ' },
@@ -126,6 +133,22 @@ test('each formatting key does what it does in Word, in one undo step', async ({
 });
 
 const literal = (s: string): RegExp => new RegExp(s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+
+test('the alignment buttons never toggle, only the keys do', async ({ page }) => {
+    await boot(page);
+    await page.locator(INPUT).focus();
+    await page.keyboard.press('Control+KeyA');
+    await page.keyboard.type('alpha');
+    for (const [name, jc] of [
+        ['Align center', 'center'],
+        ['Align start', 'start'],
+    ] as const) {
+        for (let i = 0; i < 2; i++) {
+            await page.getByRole('button', { name }).click();
+            expect(await savedXml(page), name).toContain(`<w:jc w:val="${jc}"/>`);
+        }
+    }
+});
 
 test('Ctrl+D opens the Font dialog; a text box of the page keeps its keys', async ({ page }) => {
     await boot(page);

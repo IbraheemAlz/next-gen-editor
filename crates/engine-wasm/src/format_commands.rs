@@ -235,13 +235,12 @@ impl Engine {
         let Some(span) = self.live_span() else {
             return no_selection("FormatSelection");
         };
-        let align = |to: AlignTo| move |d: &DocumentTree, s, e| d.try_align_to(s, e, to);
         let space = |lines: f32| move |d: &DocumentTree, s, e| d.try_space_lines(s, e, lines);
         match op {
-            F::AlignLeft => self.format_paragraphs(span, "Aligned left", align(AlignTo::Left)),
-            F::AlignCenter => self.format_paragraphs(span, "Centered", align(AlignTo::Center)),
-            F::AlignRight => self.format_paragraphs(span, "Aligned right", align(AlignTo::Right)),
-            F::AlignJustify => self.format_paragraphs(span, "Justified", align(AlignTo::Justify)),
+            F::AlignLeft => self.key_align(span, AlignTo::Left, "Aligned left"),
+            F::AlignCenter => self.key_align(span, AlignTo::Center, "Centered"),
+            F::AlignRight => self.key_align(span, AlignTo::Right, "Aligned right"),
+            F::AlignJustify => self.key_align(span, AlignTo::Justify, "Justified"),
             F::IndentMore => self.format_paragraphs(span, "Indent increased", |d, s, e| {
                 d.try_step_indent(s, e, true)
             }),
@@ -273,6 +272,23 @@ impl Engine {
         };
         let changed = self.fold_pieces_in(&doc, &start, &end, !self.story_active(), f);
         self.commit_format(changed, said)
+    }
+
+    /// An alignment key: aligned to `to`, or — every paragraph is already —
+    /// back (`DocumentTree::align_key_back`). Asked once for the whole
+    /// selection, so the cells of a rectangle change together.
+    fn key_align(&mut self, span: Span, to: AlignTo, said: &str) -> Event {
+        let back = self.with_selection_doc(|d| {
+            d.align_key_back(&self.format_targets_in(d, &span.0, &span.1), to)
+        });
+        let Some(align) = back else {
+            return self.format_paragraphs(span, said, |d, s, e| d.try_align_to(s, e, to));
+        };
+        let said = match align {
+            engine::Alignment::Justify => "Justified",
+            _ => "Aligned start",
+        };
+        self.format_paragraphs(span, said, |d, s, e| d.try_set_alignment(s, e, align))
     }
 
     /// A list key: the list on, or — every paragraph shows it already — off.
