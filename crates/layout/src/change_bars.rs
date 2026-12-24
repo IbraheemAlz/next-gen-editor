@@ -4,7 +4,7 @@
 //! paragraph's box, so the body, table cells, headers, footers, notes and text
 //! boxes all have bars by the one walk below. A pure function of the laid-out
 //! page, like its border and its line numbers ([`crate::decor`]): the engine
-//! says how they look once the pages are final, both painters ask for them.
+//! runs it once the pages are final, both painters read the result.
 //!
 //! Lines that changed one after the other share a bar, whatever the spacing
 //! between them; an unchanged line parts it. A bar stands beside the column of
@@ -37,23 +37,8 @@ pub struct ChangeBarStyle {
     pub right: bool,
 }
 
-/// Let `page` show the bars of its changed lines. Where they stand is asked
-/// when somebody looks at the page ([`PageBox::change_bars`]).
+/// Give `page` the bars of its changed lines.
 pub fn mark_changed_lines(page: &mut PageBox, style: ChangeBarStyle) {
-    page.decor.change_bars = Some(style);
-}
-
-impl PageBox {
-    /// The bars of the page, to paint them or to find the one that was
-    /// clicked. Reads every line of it, those of its header and footer too: not
-    /// to be asked of all pages on the way of a key (issue #1389).
-    pub fn change_bars(&self) -> ChangeBars {
-        let style = self.decor.change_bars;
-        style.map_or_else(ChangeBars::default, |style| bars_of(self, style))
-    }
-}
-
-fn bars_of(page: &PageBox, style: ChangeBarStyle) -> ChangeBars {
     let width = style.width * page.scale;
     let mut bars = Vec::new();
     for (band, lines) in flows(page) {
@@ -61,10 +46,16 @@ fn bars_of(page: &PageBox, style: ChangeBarStyle) -> ChangeBars {
         let rects = lines.bars().into_iter();
         bars.extend(rects.map(|(top, bottom)| (x, top, width, bottom - top)));
     }
-    ChangeBars {
-        color: style.color,
-        bars,
-    }
+    /* The first change of a document gives its page a bar and leaves the others
+    as they are. */
+    page.decor.change_bars = if bars.is_empty() {
+        ChangeBars::default()
+    } else {
+        ChangeBars {
+            color: style.color,
+            bars,
+        }
+    };
 }
 
 /// Something changed at the end of the page's text that is no part of any

@@ -1907,7 +1907,7 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
 
     /* Issue #47 — the bars beside changed lines, where scene.rs paints
     them. */
-    let change_bars = page.change_bars();
+    let change_bars = &page.decor.change_bars;
     if !change_bars.bars.is_empty() {
         artifact_begin(&mut content, res, ArtifactKind::Layout);
         content.save_state();

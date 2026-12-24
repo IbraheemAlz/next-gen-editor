@@ -42,7 +42,7 @@ fn page(e: &Engine) -> ([u8; 4], Vec<f32>) {
     let snapshot = e.layout_snapshot.borrow();
     let page = &snapshot.as_ref().expect("laid out").pages[0];
     let tops = page.blocks.iter().map(|b| page.margins.top + b.origin().y);
-    (page.change_bars().color, tops.collect())
+    (page.decor.change_bars.color, tops.collect())
 }
 
 #[test]
@@ -83,7 +83,7 @@ fn the_bars_go_and_come_with_the_view() {
     let painted = |e: &Engine| {
         let snapshot = e.layout_snapshot.borrow();
         let page = &snapshot.as_ref().expect("laid out").pages[0];
-        page.change_bars().bars.len()
+        page.decor.change_bars.bars.len()
     };
     let pdf = |e: &mut Engine| {
         let conformance = bridge::PdfConformance::Plain;

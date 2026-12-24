@@ -64,6 +64,12 @@ pub struct SourcePackage {
     /// how many do: a save adds no more of them, and leaves these alone.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub drawings_alike: Vec<(u32, u32)>,
+    /// Issues #299 / #1443 — the relationships the main part names for what a
+    /// person can delete from it (a picture, a chart, a link), in order. The
+    /// part itself is not kept here: a save tells by them what the text has
+    /// lost since.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rows_named: Vec<String>,
 }
 
 /// One archive entry, verbatim.
@@ -270,6 +276,7 @@ impl SourcePackage {
             entries: Vec::new(),
             signed_as: self.signed_as.clone(),
             drawings_alike: self.drawings_alike.clone(),
+            rows_named: self.rows_named.clone(),
         }
     }
 
