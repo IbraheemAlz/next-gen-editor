@@ -1820,8 +1820,10 @@ pub enum Command {
     /// and move to next" is this and then [`Command::GoToChange`].
     ResolveSelectedChanges {
         accept: bool,
-        /// These instead, by `revision_id`: what the journal keeps of a
-        /// decision about the change `GoToChange` had gone to.
+        /// These records instead, by `revision_id`, wherever they are: a
+        /// card of the review pane, and what the journal keeps of a decision
+        /// about the change `GoToChange` had gone to. A typed error when none
+        /// of them is there any more.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         changes: Option<Vec<u32>>,

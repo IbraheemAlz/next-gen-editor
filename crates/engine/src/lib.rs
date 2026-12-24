@@ -192,6 +192,10 @@ pub use format_steps::{AlignTo, FONT_SIZE_LIST, FontSizeStep};
 mod change_steps;
 #[cfg(test)]
 mod change_steps_tests;
+mod change_words;
+#[cfg(test)]
+mod change_words_tests;
+pub use change_words::{ChangeWords, HELD, LOOKS};
 mod changed_places;
 #[cfg(test)]
 mod changed_places_tests;

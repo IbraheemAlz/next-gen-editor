@@ -174,17 +174,18 @@ test('with a selection, everything in it is decided at once', async ({ page }) =
     await page.keyboard.press('Control+End');
     await page.keyboard.press('Enter');
     await page.keyboard.type('last');
-    await expect(reviewRows(page)).toHaveCount(4);
+    /* `zero `, and ` four` with the line typed behind it. */
+    await expect(reviewRows(page)).toHaveCount(2);
 
     /* The first line: ` four`, `zero ` and nothing of the second. */
     await page.keyboard.press('Control+Home');
     await page.keyboard.press('Shift+End');
     await step(page, 'Reject and move to next');
-    await expect(reviewRows(page)).toHaveCount(2);
+    await expect(reviewRows(page)).toHaveCount(1);
     expect(await documentText(page)).toBe('one two three\nlast');
     await typing(page);
     await page.keyboard.press('Control+z');
-    await expect(reviewRows(page)).toHaveCount(4);
+    await expect(reviewRows(page)).toHaveCount(2);
 });
 
 test('a row of the review pane goes to its change', async ({ page }) => {
@@ -196,9 +197,9 @@ test('a row of the review pane goes to its change', async ({ page }) => {
     await page.keyboard.press('Home');
     await page.keyboard.type('zero ');
     await expect(reviewRows(page)).toHaveCount(2);
-    /* The changes of one paragraph are listed in the order they were made. */
+    /* Listed as they stand in the document, not as they were made. */
     await reviewRows(page).nth(0).getByTitle('Go to this change').click();
-    expect(await selected(page)).toBe(' two');
-    await reviewRows(page).nth(1).getByTitle('Go to this change').click();
     expect(await selected(page)).toBe('zero ');
+    await reviewRows(page).nth(1).getByTitle('Go to this change').click();
+    expect(await selected(page)).toBe(' two');
 });

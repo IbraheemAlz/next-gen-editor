@@ -128,6 +128,8 @@ export type { TelemetryProviderProps } from './TelemetryProvider';
 export type {
     EngineClientLike,
     EngineClientSnapshots,
+    ChangedLook,
+    ChangedObject,
     RevisionSnapshot,
     RevisionStory,
     CommentSnapshot,
