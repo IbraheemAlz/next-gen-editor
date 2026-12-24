@@ -27,7 +27,7 @@ export interface KeyGroup {
     readonly rows: readonly KeyRow[];
 }
 
-type FormatGroup = 'text' | 'paragraph' | 'insert';
+type FormatGroup = 'text' | 'paragraph' | 'insert' | 'window';
 
 /** Where a formatting key stands in the list, and its words. */
 const FORMAT: Readonly<Record<FormatShortcutId, readonly [FormatGroup, string]>> = {
@@ -68,6 +68,7 @@ const FORMAT: Readonly<Record<FormatShortcutId, readonly [FormatGroup, string]>>
     'column-break': ['insert', 'Column break'],
     equation: ['insert', 'Equation'],
     'new-comment': ['insert', 'New comment'],
+    'formatting-marks': ['window', 'Show or hide the formatting marks'],
 };
 
 const row = (label: string, ...keys: KeyChord[]): KeyRow => ({ label, keys });
@@ -192,6 +193,7 @@ export function keyGroups(apple = onApple()): readonly KeyGroup[] {
                 row('This list', KEY_LIST_KEY),
                 row('To the ribbon and back', ['ctrl', 'F6']),
                 row('Show only the tabs of the ribbon, or all of it', ['ctrl', 'F1']),
+                ...formatting('window'),
                 row('Close a box, or leave a header, note or text box', ['none', 'Escape']),
             ],
         },

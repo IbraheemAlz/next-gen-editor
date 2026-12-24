@@ -36,7 +36,14 @@ export { DevHud } from './DevHud';
 export type { DevHudProps } from './DevHud';
 
 export { FullSizeButton, ZoomControls, ZoomMenu } from './ZoomControls';
-export { RulerButton, rulerShown, startRuler, ThemeMenu } from './ViewControls';
+export {
+    FormattingMarksButton,
+    RulerButton,
+    rulerShown,
+    startRuler,
+    ThemeMenu,
+} from './ViewControls';
+export { breakNames, formattingMarksShown, startFormattingMarks } from './formattingMarks';
 export { WordCountButton } from './WordCountButton';
 export { ClipboardButton } from './ClipboardButton';
 
@@ -58,6 +65,8 @@ export {
     RotateMenu,
     WrapTextMenu,
 } from './PictureTabTools';
+export { ShapeFillMenu, ShapeOutlineMenu, TextMarginsButton } from './ShapeLookTools';
+export { ShapesMenu } from './ShapesMenu';
 export { AltTextDialog } from './AltTextDialog';
 export type { AltTextDialogProps } from './AltTextDialog';
 export { PictureSizeDialog } from './PictureSizeDialog';
@@ -119,6 +128,7 @@ export type { ColumnsDialogProps } from './ColumnsDialog';
 export { LineNumbersMenu } from './LineNumbersMenu';
 export { LineNumbersDialog } from './LineNumbersDialog';
 export type { LineNumbersDialogProps } from './LineNumbersDialog';
+export { HyphenationMenu } from './HyphenationMenu';
 export { PageBordersMenu } from './PageBordersMenu';
 export { DropCapMenu } from './DropCapMenu';
 export { DropCapDialog } from './DropCapDialog';
@@ -157,6 +167,7 @@ export type { SizeMenuProps } from './SizeMenu';
 
 export { StylesDropdown } from './StylesDropdown';
 export { ListButtons, RemoveListButton } from './ListButtons';
+export { HeadingNumbersMenu } from './HeadingNumbersMenu';
 export {
     IndentBoxes,
     IndentButtons,
@@ -164,6 +175,8 @@ export {
     ParagraphShadingButton,
     SpacingBoxes,
 } from './ParagraphControls';
+export { ParagraphDialog, ParagraphDialogButton } from './ParagraphDialog';
+export type { ParagraphReport } from './ParagraphDialog';
 export {
     AllRevisionsButtons,
     CommentTools,

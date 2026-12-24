@@ -1,0 +1,31 @@
+.nge-paragraph__section {
+    min-width: 0;
+    margin: 0;
+    padding: var(--nge-space-1) var(--nge-space-3) var(--nge-space-2);
+    border: 1px solid var(--nge-color-border);
+    border-radius: var(--nge-radius-md);
+}
+
+/* Two pairs of a word and its box in a row, one where the window is narrow. */
+.nge-paragraph__fields {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: var(--nge-space-2) var(--nge-space-4);
+}
+
+.nge-paragraph__field {
+    display: grid;
+    /* Wider only for a list with a long word, as in Arabic. */
+    grid-template-columns: 1fr minmax(124px, max-content);
+    align-items: center;
+    gap: var(--nge-space-2);
+}
+
+.nge-paragraph__wide {
+    grid-column: 1 / -1;
+}
+
+/* Away from OK. */
+.nge-paragraph__reset {
+    margin-inline-end: auto;
+}

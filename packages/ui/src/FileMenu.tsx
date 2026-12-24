@@ -18,7 +18,8 @@
  *     open-warnings banner, and a save writes a new `.docx`).
  *     **Recent files** (issue #1188, `RecentFilesMenu.tsx`): the last ten
  *     files, where the browser hands out handles to them.
- *   - **Save** (`Ctrl/Cmd+S`) → `Command::SaveDocument { format: Docx }`,
+ *   - **Save** (`Ctrl/Cmd+S`) → `Command::SaveDocument`, as the kind of
+ *     Word's the file is (issue #1193: a template, a file with macros),
  *     into the file the document came from (issue #895, `saveFlow.ts`): in
  *     Chrome and Edge the document counts as saved once that file is
  *     written. A file somebody else changed meanwhile is never replaced
@@ -94,10 +95,13 @@ import {
     createEditorCommands,
     createEditorState,
     looksLikePicture,
+    nextDocumentFor,
+    readAsWritten,
     recoveredWhole,
     tError,
     useEngine,
     useFontRegistry,
+    wordFormatOf,
     type Event,
     type PdfConformance,
 } from '@nge/core';
@@ -256,6 +260,8 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         const name = docName() ?? props.defaultFilename ?? 'document';
         return name.replace(/\.[^.]+$/, '');
     };
+    /* Issue #1193 - which of Word's files the document is. */
+    const wordFormat = () => wordFormatOf(docName()) ?? 'docx';
 
     const saves = createDocumentSaves({
         save: (format) => cmd.saveDocument(format),
@@ -278,10 +284,10 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         return place;
     };
     const saving = createSaveFlow({
-        forFile: () => engine.saveForFile!(),
+        forFile: (name) => engine.saveForFile!(wordFormatOf(name)),
         askPlace: boxes.askPlace && askPlace,
-        download: () => cmd.saveDocument('docx'),
-        suggestedName: () => `${stem()}.docx`,
+        download: () => cmd.saveDocument(wordFormat()),
+        suggestedName: () => `${stem()}.${wordFormat()}`,
         onFile: (name) => {
             setDocName(name);
             /* That there is a file with a password is for nobody else to read. */
@@ -334,11 +340,11 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
             switch (evt.type) {
                 case 'DOCUMENT_SAVED':
                     if (engine.isForFile?.(evt)) break;
-                    if (!saves.onSaved(evt.bytes)) break;
+                    if (!saves.onSaved(evt)) break;
                     engine.savedAsDownload?.();
                     /* The download has the name it was offered under. */
-                    names.choose(`${stem()}.docx`);
-                    setDocName(`${stem()}.docx`);
+                    names.choose(`${stem()}.${evt.format ?? 'docx'}`);
+                    setDocName(`${stem()}.${evt.format ?? 'docx'}`);
                     break;
                 /* An open or a close, this menu's or the host's. What this
                    menu opened gets its name back in `openFile`. */
@@ -432,6 +438,17 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         onCleanup(() => window.removeEventListener('keydown', handler, true));
     });
 
+    /** Issue #259 - until `work` is done, what is typed is for the document it
+     *  brings (or for this one, when none comes). */
+    const bringing = async <T,>(work: () => Promise<T>): Promise<T> => {
+        const over = nextDocumentFor(engine).announce();
+        try {
+            return await work();
+        } finally {
+            over();
+        }
+    };
+
     /** Send the command that puts another document in this one's place. */
     const replacing = async (send: () => Promise<Event>): Promise<Event> => {
         const aside = await engine.setSessionAside?.();
@@ -467,7 +484,10 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                  * task: no other document can be in the window yet. */
                 if (evt.type !== 'ERROR') {
                     setDocName(file.name);
-                    saving.replaced(ours, known);
+                    /* A save must not take the place of a file that is not
+                     * all here: it asks for a name of its own. */
+                    if (readAsWritten(evt)) saving.replaced(ours, known);
+                    else saving.replaced();
                     /* Issue #1188 - that there is a file with a password is
                      * for nobody else to read. */
                     if (onDisk) void (pw === undefined ? recent.add(onDisk) : recent.forget(onDisk));
@@ -482,7 +502,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         /* First, like every other entry (issue #1044): a large file takes a
          * while, and a menu opened meanwhile is not this one's to close. */
         closeAll();
-        const evt = await openFile(picked);
+        const evt = await bringing(() => openFile(picked));
         /* Else picking the same file again would be no change. */
         if (fileInput) fileInput.value = '';
         if (typeof evt === 'string') {
@@ -527,7 +547,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         const picked = locked();
         if (!picked || unlocking() || password() === '') return;
         setUnlocking(true);
-        const evt = await openFile(picked, password());
+        const evt = await bringing(() => openFile(picked, password()));
         setUnlocking(false);
         if (typeof evt === 'string') {
             setPasswordError(evt);
@@ -554,7 +574,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         }
         let evt: Event;
         try {
-            evt = await replacing(() => cmd.closeDocument());
+            evt = await bringing(() => replacing(() => cmd.closeDocument()));
         } catch {
             sayRestarted('closed');
             return;
@@ -591,6 +611,10 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
 
     const leaveDocument = async (reason: LeaveReason, file?: PickedFile) => {
         closeAll();
+        /* Chosen with the keys, the menu gives them back to its button, and a
+         * space typed for the new document opened the menu again (#259). A
+         * question asked now takes them, and gives them back here. */
+        focusEditorInput();
         setOneMoreClick(false);
         await leave.request(reason, file);
     };

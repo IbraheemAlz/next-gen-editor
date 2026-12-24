@@ -19,17 +19,18 @@
 //! (issues #250 / #252 / #253).
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use crate::nesting::{MAX_TABLE_NESTING, for_each_paragraph_nested};
 use crate::resolve_map::{BlockFate, ResolveMap, StoryMap};
 use crate::revision_refs::RevisionPick;
-use crate::stories::StoryRef;
+use crate::stories::{StoryRef, push_story};
 use crate::text_remap::TextEdit;
 use crate::whole_fields::{pieces_inside, take_out_of_body};
 use crate::{
-    Block, BlockPath, CellMove, DocumentTree, Paragraph, PathStep, Revision, RevisionKind,
-    SpanStyle, StyleRun, Table, bump_last_block_index, delete_block_at_path, envelope,
-    mutate_paragraph_in_top, parent_container_len, replace_block_in_top,
+    Block, BlockPath, CellMove, DocumentTree, Paragraph, PathStep, Revision, RevisionKind, Table,
+    bump_last_block_index, delete_block_at_path, envelope, mutate_paragraph_in_top,
+    parent_container_len, replace_block_in_top,
 };
 
 impl DocumentTree {
@@ -44,38 +45,6 @@ impl DocumentTree {
                 .stories()
                 .iter()
                 .any(|(_, blocks)| blocks_have_revisions(blocks))
-    }
-
-    /// [`Self::has_revisions`] of what an edit made of `before`, a document
-    /// without any: only what the two do not share is read (issue #1071).
-    pub fn has_revisions_since(&self, before: &Self) -> bool {
-        let beside = self.headers.same(&before.headers)
-            && self.footers.same(&before.footers)
-            && self.footnote_stories.same(&before.footnote_stories)
-            && self.endnote_stories.same(&before.endnote_stories);
-        if !beside {
-            return self.has_revisions();
-        }
-        let (now, was) = self.blocks.changed_since(&before.blocks);
-        let mut blocks = self.blocks.part(now.clone());
-        if now.len() == was.len() {
-            for (i, old) in before.blocks.range(was).enumerate() {
-                if let (Some(Block::Table(t)), Block::Table(old)) = (blocks.get(i), old) {
-                    let (rows, _) = t.rows.changed_since(&old.rows);
-                    let rows = t.rows.part(rows);
-                    blocks.set(i, Block::Table(Table { rows, ..t.clone() }));
-                }
-            }
-        }
-        /* With the notes: one may have become part of the text. */
-        let changed = Self {
-            blocks,
-            body_section: self.body_section.clone(),
-            footnote_stories: self.footnote_stories.clone(),
-            endnote_stories: self.endnote_stories.clone(),
-            ..Self::default()
-        };
-        changed.has_revisions()
     }
 
     /// Issue #262 — accept (`accept == true`) or reject every tracked
@@ -93,8 +62,8 @@ impl DocumentTree {
     ///    the paragraph with the next one; otherwise the mark just loses
     ///    its revision. A mark in front of a table or at the end of its
     ///    container cannot merge and only loses its revision (issue #755:
-    ///    an accepted deleted mark of a paragraph left EMPTY in front of a
-    ///    table removes the paragraph, as the untracked deletion does —
+    ///    one of a paragraph left EMPTY in front of a table takes the
+    ///    paragraph with it, as the untracked deletion does —
     ///    [`Self::remove_emptied_before_table`]); a mark
     ///    carrying a section break merges by Word's rule (issue #367 —
     ///    [`Self::merge_paragraph_with_next`]: the text joins the
@@ -440,7 +409,7 @@ impl DocumentTree {
                 BlockFate::RunsOn { len }
             };
         }
-        if removes && self.remove_emptied_before_table(container, i) {
+        if removes && self.remove_emptied_before_table(container, i, accept) {
             return BlockFate::Goes;
         }
         let _ = mutate_paragraph_in_top(&mut self.blocks, &path, |p| {
@@ -549,6 +518,31 @@ impl DocumentTree {
         if gone.is_empty() {
             return false;
         }
+        let mut left_container = false;
+        let mut take = |doc: &Self| {
+            let mut doc = doc.clone();
+            left_container = doc.take_table_rows(table, &gone);
+            doc
+        };
+        if gone.len() as u32 == before {
+            if let Some((doc, _)) = self.without_table(table, |doc| Some(take(doc))) {
+                *self = doc;
+            }
+        } else {
+            let is_gone = |r: usize, _, _| gone.binary_search(&(r as u32)).is_ok();
+            let cells = crate::table_delete::cells_that_go(t, is_gone);
+            *self = self.around_cells_left(table, &cells, take);
+        }
+        left_container
+    }
+
+    /// [`Self::remove_table_rows`], the bookmarks in the rows settled: `gone`
+    /// names some of the table's rows, in order.
+    fn take_table_rows(&mut self, table: &BlockPath, gone: &[u32]) -> bool {
+        let Some(t) = self.table_at_path(table) else {
+            return false;
+        };
+        let before = t.rows.len() as u32;
         let Some((PathStep::Block(idx), container)) = table.steps.split_last() else {
             return false;
         };
@@ -614,13 +608,18 @@ impl DocumentTree {
 
     /// Issue #755 — a mark of paragraph `i` of `container` that goes but
     /// cannot merge because a table follows it: when its paragraph is left
-    /// empty ([`vanishes_whole`]) and its mark ends no section, the
-    /// paragraph goes. Accepting a deletion then leaves what the untracked
-    /// deletion of a range from a paragraph's start into a table does
-    /// (#615, `range_delete.rs`); rejecting an insertion (#866, a caption
-    /// above a table) leaves the document as it was. `false` — nothing
-    /// done — otherwise (the mark just loses its revision).
-    fn remove_emptied_before_table(&mut self, container: &[PathStep], i: u32) -> bool {
+    /// empty ([`vanishes_whole`]), the paragraph goes. Accepting a deletion
+    /// then leaves what the untracked deletion of a range from a paragraph's
+    /// start into a table does (#615, `range_delete.rs`); rejecting an
+    /// insertion (#866, a caption above a table; #1076, a section break)
+    /// leaves the document as it was. `false` — nothing done — otherwise
+    /// (the mark just loses its revision).
+    fn remove_emptied_before_table(
+        &mut self,
+        container: &[PathStep],
+        i: u32,
+        accept: bool,
+    ) -> bool {
         let path = child(container, i);
         let (Some(Block::Paragraph(head)), Some(Block::Table(_))) = (
             self.block_at(&path),
@@ -628,13 +627,22 @@ impl DocumentTree {
         ) else {
             return false;
         };
-        if !vanishes_whole(head) || head.section_end.is_some() {
+        if !vanishes_whole(head) {
             return false;
         }
+        let ended = head.section_end.clone();
         if delete_block_at_path(&mut self.blocks, &path).is_none() {
             return false;
         }
         self.remap_block_splice(container, i, 1, 0);
+        /* A break goes here as it does in front of a paragraph
+        ([`Self::merge_paragraph_with_next`], [`Self::take_back_mark`]). */
+        if let Some(section) = ended.filter(|_| container.is_empty()) {
+            self.backfill_dropped_refs(i, &section.header_refs, &section.footer_refs);
+            if !accept {
+                self.change_section_at(i, |s| s.begin_with(section.section_type));
+            }
+        }
         true
     }
 
@@ -704,6 +712,7 @@ impl DocumentTree {
             if let Some(joined) = &joined {
                 merged.body_xml = joined.body_xml.clone();
             }
+            merged.back_into_line();
             let _ = delete_block_at_path(&mut self.blocks, &next);
             let _ = replace_block_in_top(&mut self.blocks, &path, Block::Paragraph(merged));
             if let Some(joined) = &joined {
@@ -751,6 +760,32 @@ fn blocks_have_revisions(blocks: &[&Block]) -> bool {
     any || blocks.iter().any(|b| block_has_row_revisions(b))
 }
 
+/// How many paragraphs or rows `block` is that carry a tracked change
+/// ([`crate::ChangeTally`]): a body has one where one of its blocks has.
+pub(crate) fn changes_in(block: &Block) -> u32 {
+    let Block::Table(t) = block else {
+        return u32::from(block_has_revisions(block));
+    };
+    let changed = t.rows.iter_shared().filter(|row| {
+        let mut rows = crate::Vector::new();
+        rows.push_shared(Arc::clone(row));
+        block_has_revisions(&Block::Table(Table {
+            rows,
+            ..Table::default()
+        }))
+    });
+    changed.count() as u32
+}
+
+/// Whether `block`, or a text box in it, carries a tracked change.
+pub(crate) fn block_has_revisions(block: &Block) -> bool {
+    let mut stories = Vec::new();
+    push_story(StoryRef::body(), vec![block], &mut stories);
+    stories
+        .iter()
+        .any(|(_, blocks)| blocks_have_revisions(blocks))
+}
+
 /// Issue #365 — `block` is (or holds, down to [`MAX_TABLE_NESTING`]
 /// levels — issue #440) a table row carrying a tracked change.
 fn block_has_row_revisions(block: &Block) -> bool {
@@ -785,7 +820,8 @@ fn child(container: &[PathStep], i: u32) -> BlockPath {
 }
 
 /// An empty paragraph with nothing positioned in it (an end of a field over
-/// several paragraphs is something): merging it away leaves the next paragraph
+/// several paragraphs is something) but runs without a letter, as they are
+/// written into an empty paragraph: merging it away leaves the next paragraph
 /// exactly as it was.
 fn vanishes_whole(p: &Paragraph) -> bool {
     p.text.is_empty()
@@ -795,7 +831,27 @@ fn vanishes_whole(p: &Paragraph) -> bool {
         && p.body_xml.is_none()
         && p.source_markup
             .as_deref()
-            .is_none_or(|m| m.markers.is_empty())
+            .is_none_or(|m| m.markers.iter().all(|mk| is_blank_run(&mk.xml)))
+}
+
+/// `<w:r>` with nothing but its properties and `<w:t>`s without text.
+fn is_blank_run(xml: &[u8]) -> bool {
+    let Ok(mut rest) = std::str::from_utf8(xml) else {
+        return false;
+    };
+    let mut in_properties = false;
+    while let Some((tag, behind)) = rest.strip_prefix('<').and_then(|t| t.split_once('>')) {
+        let (closes, empty) = (tag.starts_with('/'), tag.ends_with('/'));
+        let name = tag.trim_matches('/').split_ascii_whitespace().next();
+        match name {
+            Some("w:rPr") => in_properties = !closes && !empty,
+            Some("w:r" | "w:t") => {}
+            _ if in_properties => {}
+            _ => return false,
+        }
+        rest = behind;
+    }
+    rest.is_empty()
 }
 
 /// `head` + `tail` for a resolved paragraph-mark revision: the head's
@@ -826,8 +882,9 @@ fn resolve_text_revisions(
     }
     for r in revs.iter().filter(|r| r.kind == RevisionKind::FormatChange) {
         if !accept {
+            /* Equal neighbours join again: a run is cut as it was. */
             if let Some(prev) = &r.prev_attrs {
-                restyle(para, r.start, r.end, prev);
+                *para = para.set_style(r.start, r.end, prev.clone());
             }
         } else {
             drop_format_change_records(para, r.start, r.end);
@@ -941,44 +998,6 @@ fn drop_format_change_records(para: &mut Paragraph, s: u32, e: u32) {
     if s < e && recorded {
         *para = para.restyle_with(s, e, |style| style.for_typing());
     }
-}
-
-/// Give bytes `[s, e)` of `para` the style `style` (a rejected
-/// formatting change restores the recorded one).
-pub(crate) fn restyle(para: &mut Paragraph, s: u32, e: u32, style: &SpanStyle) {
-    let (s, e) = (para.snap_offset(s), para.snap_offset(e));
-    if s >= e {
-        return;
-    }
-    let mut spans = Vec::with_capacity(para.spans.len() + 2);
-    for r in &para.spans {
-        if r.end <= s || r.start >= e {
-            spans.push(r.clone());
-            continue;
-        }
-        if r.start < s {
-            spans.push(StyleRun {
-                end: s,
-                ..r.clone()
-            });
-        }
-        if r.end > e {
-            spans.push(StyleRun {
-                start: e,
-                ..r.clone()
-            });
-        }
-    }
-    if *style != SpanStyle::default() {
-        spans.push(StyleRun {
-            start: s,
-            end: e,
-            style: style.clone(),
-        });
-    }
-    crate::sort::by_key(&mut spans, |r| r.start);
-    para.spans = spans;
-    para.dirty = true;
 }
 
 /// The moves one resolution pass resolved: whether any, and their

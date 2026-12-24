@@ -110,7 +110,7 @@ enum TableCut {
 }
 
 /// The path of block `idx` of the container `c` leads into.
-fn child(c: &[PathStep], idx: u32) -> BlockPath {
+pub(crate) fn child(c: &[PathStep], idx: u32) -> BlockPath {
     let mut steps = c.to_vec();
     steps.push(PathStep::Block(idx));
     BlockPath { steps }
@@ -172,10 +172,10 @@ impl DocumentTree {
     /// the start of the paragraph after it; with none there, to the
     /// nearest place that can hold it — the first cell of a table that
     /// follows, else the end of the paragraph before. Where neither can
-    /// (nothing is left in the container, or a table precedes: two tables
-    /// never become adjacent and a cell never ends in one) an empty
-    /// paragraph is put in the table's place. `None`, nothing changed,
-    /// when `table` addresses no table.
+    /// (nothing is left in the container, or in the table's section: issue
+    /// #1104; or a table precedes: two tables never become adjacent and a
+    /// cell never ends in one) an empty paragraph is put in the table's
+    /// place. `None`, nothing changed, when `table` addresses no table.
     pub fn delete_whole_table(&self, table: &BlockPath) -> Option<(Self, LogicalPos)> {
         self.table_at_path(table)?;
         let (PathStep::Block(i), c) = table.steps.split_last()? else {
@@ -184,29 +184,44 @@ impl DocumentTree {
         let i = *i;
         let before = i.checked_sub(1).map(|p| child(c, p));
         let after = child(c, i + 1);
-        let is_paragraph = |p: &BlockPath| self.paragraph_at_path(p).is_some();
-        let fresh = !is_paragraph(&after)
+        let last = self.block_at(&after).is_none();
+        let fresh = self.paragraph_at_path(&after).is_none()
             && match &before {
-                Some(before) => !is_paragraph(before),
-                None => self.block_at(&after).is_none(),
+                Some(before) => self
+                    .paragraph_at_path(before)
+                    .is_none_or(|p| last && p.section_end.is_some()),
+                None => last,
             };
         let insert = if fresh {
             vec![Block::Paragraph(self.new_paragraph())]
         } else {
             Vec::new()
         };
-        /* Issue #866 — a bookmark that only starts or ends in the table
-        closes up where the table was. */
+        let (doc, caret) =
+            self.without_table(table, |doc| doc.splice_container(c, i, 1, insert))?;
+        Some((doc.with_list_markers_refreshed(), caret))
+    }
+
+    /// What `take_out` makes of this tree by removing the table at `table`,
+    /// and the position its place has now. Issue #866 — a bookmark that only
+    /// starts or ends in the table closes up there.
+    pub(crate) fn without_table(
+        &self,
+        table: &BlockPath,
+        take_out: impl FnOnce(&Self) -> Option<Self>,
+    ) -> Option<(Self, LogicalPos)> {
+        let (PathStep::Block(i), c) = table.steps.split_last()? else {
+            return None;
+        };
         let ends = |doc: &Self| Some((doc.first_position_in(table)?, doc.last_position_in(table)?));
         let lifted = ends(self).and_then(|(from, to)| self.lift_bookmarks(&from, &to, false));
         let (host, bookmarks) = lifted.unwrap_or_else(|| (self.clone(), Vec::new()));
-        let doc = host.splice_container(c, i, 1, insert)?;
+        let doc = take_out(&host)?;
         let caret = doc
             .first_position_in(table)
-            .or_else(|| doc.last_position_in(&before?))
+            .or_else(|| doc.last_position_in(&child(c, i.checked_sub(1)?)))
             .unwrap_or_else(|| LogicalPos::new(table.clone(), 0));
-        let doc = doc.set_down_bookmarks(&caret, bookmarks);
-        Some((doc.with_list_markers_refreshed(), caret))
+        Some((doc.set_down_bookmarks(&caret, bookmarks), caret))
     }
 
     /// Epic #555 row 28 — whether Delete at the paragraph at `para` removes

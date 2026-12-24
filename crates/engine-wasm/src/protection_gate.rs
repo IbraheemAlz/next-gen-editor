@@ -94,44 +94,6 @@ impl Engine {
         }
     }
 
-    /// What `cmd` needs the protection to allow: its class in
-    /// `bridge::meta`, except for the one selection move that may be an
-    /// edit. Issue #745 — `MoveCaret { NextCell }` (what Tab becomes in a
-    /// cell) appends a row when it leaves a table's last cell, and is then
-    /// held to `InsertRow`'s class; every other cell step stays exempt.
-    pub(crate) fn protection_class(&self, cmd: &Command) -> ProtectionClass {
-        let appends_row = matches!(
-            cmd,
-            Command::MoveCaret {
-                direction: MoveDirection::NextCell,
-                ..
-            }
-        ) && self.selection.as_ref().is_some_and(|sel| {
-            let step = self.with_selection_doc(|d| cell_tab_step(d, &sel.anchor, &sel.caret, true));
-            matches!(step, CellTabStep::AppendRowAndMoveTo { .. })
-        });
-        if appends_row {
-            return bridge::CommandKind::InsertRow.meta().protection;
-        }
-        /* Issues #847 / #848 — what touches characters only is run
-        formatting, like Bold. */
-        use bridge::SelectionFormat as F;
-        let characters_only = match cmd {
-            Command::ClearFormatting { scope } => *scope == bridge::ClearFormattingScope::Character,
-            Command::PasteFormatting => !self.paints_paragraphs(),
-            Command::FormatSelection { op } => matches!(
-                op,
-                F::FontLarger | F::FontSmaller | F::FontPointUp | F::FontPointDown
-            ),
-            _ => false,
-        };
-        if characters_only {
-            ProtectionClass::Formatting
-        } else {
-            cmd.meta().protection
-        }
-    }
-
     /// Issue #47 — the page of the Original view is what the document was
     /// before its changes: there is no place in it to type to. `Some`: `cmd`
     /// would, and is refused.
@@ -324,6 +286,35 @@ impl Engine {
             return self.commit_composition_with(c, edit);
         }
         edit(self)
+    }
+
+    /// `doc` (the body) with `text` typed over `[start, end)`, and where the
+    /// text starts, while the document is protected for filling in forms and
+    /// that is in a text form field: the edit [`Self::fill_text_field`]
+    /// commits. `None` anywhere else.
+    pub(crate) fn typed_into_form_field(
+        &self,
+        doc: &DocumentTree,
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
+        text: &str,
+    ) -> Option<(DocumentTree, BridgeLogicalPos)> {
+        if self.protection_mode() != Some(engine::ProtectionEdit::Forms) {
+            return None;
+        }
+        let edit = FormEdit::Text {
+            inserts: !text.is_empty(),
+        };
+        let (s, e) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
+        let FormRegion::TextField { field } = doc.form_region_for_edit(&s, &e, edit)? else {
+            return None;
+        };
+        let (out, behind) = doc.fill_form_text_field(&s.path, field, s.offset, e.offset, text)?;
+        let start = BridgeLogicalPos {
+            path: start.path.clone(),
+            offset: behind.saturating_sub(text.len() as u32),
+        };
+        Some((out, start))
     }
 
     /// Fill in the text form field `field` of the paragraph `start` sits in

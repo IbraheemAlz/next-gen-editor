@@ -12,8 +12,8 @@
  * renders these, and a host with its own chrome can render them however
  * it likes.
  */
-import { t, tn } from './i18n';
-import type { ReadWarning, ReadWarningKind } from './types';
+import { t, tEngine, tn } from './i18n';
+import type { Event, ReadWarning, ReadWarningKind } from './types';
 
 /** One sentence per warning class: what happened and what it means. */
 export const READ_WARNING_LABELS: Record<ReadWarningKind, string> = {
@@ -34,7 +34,46 @@ export const READ_WARNING_LABELS: Record<ReadWarningKind, string> = {
         'A part of the file is not well-formed XML; what could be repaired was repaired, and a repaired part will be rewritten on save.',
     LegacyContentNotImported: 'Not imported from this Word 97-2003 (.doc) file',
     PictureNotLoaded: 'A picture was not loaded',
+    DigitallySigned: 'This document is digitally signed',
+    MacrosNotRun: 'This document has macros',
 };
+
+/** Issues #1193 / #1197 - what a file is, and what that means for the work on
+ *  it: nothing went wrong, so these are no issues. */
+const FACTS: Partial<Record<ReadWarningKind, string>> = {
+    DigitallySigned: 'Saving a change removes the signature.',
+    MacrosNotRun: 'They stay in the file. They do not run here.',
+};
+
+/** A thing to know about the file that was opened. */
+export interface OpenFact {
+    readonly kind: ReadWarningKind;
+    readonly title: string;
+    readonly detail: string;
+}
+
+export function openFacts(warnings: readonly ReadWarning[]): OpenFact[] {
+    return warnings.flatMap(({ kind }) => {
+        const detail = FACTS[kind];
+        return detail === undefined
+            ? []
+            : [{ kind, title: t(READ_WARNING_LABELS[kind]), detail: t(detail) }];
+    });
+}
+
+/** What the reader had trouble with: the report without its facts. */
+export function openIssues(warnings: readonly ReadWarning[]): ReadWarning[] {
+    return warnings.filter(({ kind }) => FACTS[kind] === undefined);
+}
+
+/** Whether the document that `evt` opened holds all its file does. A part that
+ *  was no Word document, or was damaged, is in the file only: a save there
+ *  would be the end of it. */
+export function readAsWritten(evt: Event): boolean {
+    const lost: readonly ReadWarningKind[] = ['NotWordprocessingMl', 'MalformedPart'];
+    const warnings = evt.type === 'DOCUMENT_LOADED' ? (evt.warnings ?? []) : [];
+    return !warnings.some(({ kind }) => lost.includes(kind));
+}
 
 /** Issue #567 — a class of `.doc` content the importer does not model:
  *  one issue per class (its `count` is how many occurrences, shown in the
@@ -42,9 +81,9 @@ export const READ_WARNING_LABELS: Record<ReadWarningKind, string> = {
 const PER_CLASS_KINDS: ReadonlySet<ReadWarning['kind']> = new Set(['LegacyContentNotImported']);
 
 /** Total number of issues (coalesced entries count once per occurrence;
- *  a per-class entry counts once). */
+ *  a per-class entry counts once, a fact not at all). */
 export function openWarningCount(warnings: readonly ReadWarning[]): number {
-    return warnings.reduce(
+    return openIssues(warnings).reduce(
         (n, w) => n + (PER_CLASS_KINDS.has(w.kind) ? 1 : Math.max(1, w.count ?? 1)),
         0,
     );
@@ -81,7 +120,7 @@ export function openWarningSummary(warnings: readonly ReadWarning[]): string {
 export function describeReadWarning(w: ReadWarning): string {
     const label = t(READ_WARNING_LABELS[w.kind] ?? w.kind);
     const where = w.part ? ` [${w.part}]` : '';
-    const detail = w.detail ? ` (${w.detail})` : '';
+    const detail = w.detail ? ` (${tEngine(w.detail)})` : '';
     const times = (w.count ?? 1) > 1 ? ` ×${w.count}` : '';
     return `${label}${detail}${where}${times}`;
 }

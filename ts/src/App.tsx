@@ -6,7 +6,7 @@
  * `VITE_NGE_DEV_HOOKS=1` builds (`dev-hooks.ts`); live validation against
  * a built bundle needs that flag too. Document state lives in the engine (§9) —
  * App holds only UI signals. */
-import { batch, createEffect, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
+import { batch, createEffect, createSignal, For, onCleanup, onMount, Show, untrack } from 'solid-js';
 import { EditorCanvas } from './components/EditorCanvas';
 import { ExtraPageCanvas } from './components/ExtraPageCanvas';
 import { CaretOverlay } from './components/CaretOverlay';
@@ -17,12 +17,14 @@ import { HiddenInput } from './components/HiddenInput';
 import { CaretReveal } from './components/CaretReveal';
 import { ZoomAnchor } from './components/ZoomAnchor';
 import {
+    breakNames,
     ChangeBars,
     CommentHighlights,
     ContentControls,
     EquationFrame,
     FindHighlights,
     focusEditorInput,
+    formattingMarksShown,
 } from '@nge/ui';
 import { SdkShelf } from './sdk-bridge';
 import { AccessibilityTree } from './components/AccessibilityTree';
@@ -146,6 +148,14 @@ async function setupEngine(client: EngineClient, fonts: FontRegistry): Promise<s
        `liberation`) won Latin text. Recovery wipes the engine's font setup
        along with its font map, so this runs on every (re)boot. */
     await fonts.applyScriptDefaults();
+    /* Issue #1261 — the browser keeps the switch, no engine does. */
+    if (formattingMarksShown()) {
+        await client.dispatch({
+            type: 'SET_FORMATTING_MARKS',
+            enabled: true,
+            names: breakNames(),
+        });
+    }
     if (client.lastRecovery?.layoutRestored) {
         const repaint = await client.dispatch({
             type: 'SET_DEVICE_SCALE',
@@ -287,8 +297,9 @@ export function App() {
        about, which is still selected. So a key that is nobody's (#1155) waits
        until something has the focus again. */
     let answering = false;
+    /* Somebody's effect may be what moves the focus: `booting` is not its. */
     const onFocusIn = (): void => {
-        if (!booting()) answering = false;
+        if (!untrack(booting)) answering = false;
     };
     document.addEventListener('focusin', onFocusIn);
     onCleanup(() => document.removeEventListener('focusin', onFocusIn));

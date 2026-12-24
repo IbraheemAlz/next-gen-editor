@@ -49,6 +49,8 @@
 mod anchors;
 mod art;
 #[cfg(test)]
+mod art_budget_tests;
+#[cfg(test)]
 mod art_tests;
 mod borders;
 #[cfg(test)]
@@ -59,12 +61,23 @@ mod crypt;
 #[cfg(test)]
 mod describe;
 mod dop;
+mod drawing;
+#[cfg(test)]
+mod drawing_tests;
 mod error;
 mod ffn;
 mod fib;
 mod fields;
 mod fkp;
+#[cfg(test)]
+mod form_tests;
+mod forms;
+#[cfg(test)]
+mod frame_tests;
+mod frames;
 mod le;
+#[cfg(test)]
+mod letter_tests;
 mod lists;
 #[cfg(test)]
 mod locked_field_tests;
@@ -89,6 +102,8 @@ mod story_tests;
 mod stsh;
 mod styles;
 mod table;
+#[cfg(test)]
+mod table_look_tests;
 mod tap;
 #[doc(hidden)]
 pub mod test_builder;
@@ -248,13 +263,17 @@ fn read_streams(fib: &fib::Fib, streams: &Streams) -> Result<DocImport, DocError
     );
     let (lists, lists_damaged) = lists::read(table, fib, &fonts);
     report.add(LegacyContent::Lists, u32::from(lists_damaged));
-    let styles = styles::StyleSheet::new(stsh.as_ref(), fonts, &lists);
+    let styles = styles::StyleSheet::new(stsh.as_ref(), fonts, &lists, &mut budget)?;
     let anchors = Anchors::read(table, fib, &mut report);
-    let art = art::Art::read(word, table, data, fib, &mut report);
+    let art = art::Art::read(word, table, data, fib, &mut budget, &mut report)?;
     let dop = {
         let (fc, lcb) = fib.pair(pair::DOP);
         le::slice(table, fc, lcb).unwrap_or_default()
     };
+    report.add(
+        LegacyContent::Protection,
+        u32::from(dop::protected_by_password(dop)),
+    );
 
     let source = Source {
         word,

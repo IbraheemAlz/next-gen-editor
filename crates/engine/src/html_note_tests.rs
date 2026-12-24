@@ -8,7 +8,7 @@ use crate::html::{
 use crate::html_note::CopiedNote;
 use crate::html_object::ObjectWriter;
 use crate::{
-    Block, BlockPath, DocumentTree, FieldSource, InlineKind, InlineObject, LogicalPos, NoteAnchor,
+    Block, BlockPath, DocumentTree, Field, InlineKind, InlineObject, LogicalPos, NoteAnchor,
     NoteKind, Paragraph, ReviewStamp, RevisionKind, SpanStyle,
 };
 
@@ -19,7 +19,7 @@ impl ObjectWriter for NoObjects {
         None
     }
 
-    fn form(&self, _: &FieldSource) -> Option<Vec<u8>> {
+    fn form(&self, _: &Field) -> Option<Vec<u8>> {
         None
     }
 
@@ -490,4 +490,37 @@ fn each_note_is_read_once() {
     assert_eq!(references(&blocks).len(), 1);
     assert_eq!(adopted.notes.len(), 1);
     assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+}
+
+/// Issue #1145 — what the tables of one paste may add is one amount for the
+/// text and all its notes: 40 notes with a merged table each were 40 times
+/// 65,536 cells from 180 KB of markup.
+#[test]
+fn the_tables_of_all_notes_share_what_one_paste_may_add() {
+    const NOTES: usize = 40;
+    let merged = format!(
+        "<table><tr>{}{}</table>",
+        "<td rowspan=0>x".repeat(63),
+        "<tr>".repeat(1_100)
+    );
+    let mut html = String::from("<p>");
+    for i in 0..NOTES {
+        html.push_str(&format!(
+            "<a style=\"mso-footnote-id:n{i}\">\
+             <sup style=\"mso-special-character:footnote\">1</sup></a>"
+        ));
+    }
+    html.push_str("</p><div style=\"mso-element:footnote-list\">");
+    for i in 0..NOTES {
+        html.push_str(&format!(
+            "<div style=\"mso-element:footnote\" id=\"n{i}\">{merged}</div>"
+        ));
+    }
+    html.push_str("</div>");
+    let (_, adopted) = paste(&html, &doc(&[""]), PastePlace::Body);
+    assert_eq!(adopted.notes.len(), NOTES);
+    let tables = adopted.notes.iter().flat_map(|n| &n.body);
+    let rows = tables.filter_map(Block::as_table).flat_map(|t| &t.rows);
+    let cells: usize = rows.map(|row| row.cells.len()).sum();
+    assert_eq!(cells, NOTES * 63 + 65_536);
 }

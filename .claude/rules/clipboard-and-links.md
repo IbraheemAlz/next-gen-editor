@@ -30,12 +30,17 @@ paths:
   2048 bytes, objects 500 and 64 MiB of them unpacked) and looks at a byte a fixed number of times. Addresses go
   through `safe_link_target`, a field code through the allow-list `html_field::PASTED`: nothing that reads a file,
   runs, asks or fetches is pasted as a field, only as its text.
+- **A budget that is used up ends its loop (#1145):** what waited for it is given up (merges end, a style is not read
+  again), never asked for once more. What a paste may add or have read again is ONE amount for its text and all its
+  notes (`HtmlTarget::{fill, again}`), and a whole table's merges are read by `Table::merge_owners`, not cell by cell.
+  The fuzz target `html_reader` makes such markup.
 - **Three audiences, three texts.** Other programs get CSS they know, our reader the same markup plus `data-nge-*`,
   a text field the plain text (a line break is a new line, no U+FFFC). Chrome keeps `data-nge-*`, `mso-*`,
   comments and empty spans on all four clipboard paths; the async ones turn `href="#x"` into an address of the
   page, so a place in the document is also in `data-nge-href`.
 - **Hidden text is on no flavour.** The copy that has it (`CLIPBOARD_PAYLOAD.own_html`) stays in the page
-  (`own-copy.ts`) and only the paste of that very copy, in that page, gets it. Deleted text is on none.
+  (`own-copy.ts`) and only the paste of that very copy, in that page, gets it. Deleted text is on none. A cut of
+  whole paragraphs keeps `cut_html` there instead (`asCut`, #1195): it ends with the mark the cut took.
 - **A field** is `data-nge-field` (and Word's `mso-field-code`, `mso-field-lock`) around its result; one over several
   paragraphs is written as Word's `supportFields` comments; a `HYPERLINK` is a link. A text form field also has its
   settings.
@@ -62,6 +67,13 @@ paths:
   several paragraphs the first goes into a control in the line, the rest behind it. A control that holds text alone gets
   the text of it in its own look, its lines joined by a line break where it takes several, else by a space; what is no
   text stays out and is told (`PictureSkipReason::TextOnly`).
+- **A content control is copied where a cut would take it away** (`control_copy.rs`, #1088): the selection reaches past
+  it, or its prompt, its box is all that is selected. Of any other the text is copied, and so it is of one around rows
+  or cells. In HTML it is a `<span>` or, around paragraphs, a `<div>` with its markup in `data-nge-control`
+  (`html_control.rs`), written and read through the filter of the objects: its properties by a list of names, never what
+  is in it. What it names in other parts (its data, the entry of its prompt) stays only where the target has the very
+  same parts; the prompt goes along as text. The id stays when it is free (a move), else the copy gets one of its own,
+  always the same one. In review mode the text is pasted: a control cannot be recorded as inserted yet (#1088).
 - **An object without HTML of its own** (shape, group, text box, chart, check box, form list) is a small `.docx`
   package in `data-nge-object`, beside the text other programs show. `format_docx::ObjectCopier` / `ObjectPaster`
   write and read it; `clipboard/filter.rs` says what markup may come in. Pasted markup names PART names, never
@@ -93,6 +105,13 @@ paths:
   `linkPlace.ts` puts them. The PDF's side table (`walk_story_semantics`) holds EVERY story, in the order of
   `para_texts`, and `bookmarks_of` is the one reading of where a bookmark is, for an exported HTML file too: it asks
   once per story and gives a name one `id` (`Media::story`).
+- **Two readings of links (#1035):** `Paragraph::links()` is what an edit may touch, `followed_links()` adds the
+  cross-references, for whoever follows, shows or exports. A reference has the card without its tools.
+- **The link of a picture (#894)** is `Hyperlink::in_drawing`, over exactly its U+FFFC: Word writes it into the object's
+  own `<wp:docPr>` (`object_props.rs` alone edits that), its row belongs to the part the picture stands in. A
+  `<w:hyperlink>` around the picture wins, and is what a NEW link on one becomes. A floating picture is found at its
+  turned frame, before the text under it, one behind the text after it (`links.rs` `link_under`); its card and its
+  mirror are the picture's. In review mode the link changes in place: no text does.
 
 ## Rules that stood in CLAUDE.md until 2026-12-24
 

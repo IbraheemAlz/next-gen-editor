@@ -9,6 +9,7 @@ import { createEffect, onCleanup, onMount } from 'solid-js';
 import {
     formatPainterFor,
     headingShortcut,
+    nextDocumentFor,
     onApple,
     onUiRequest,
     requestUi,
@@ -46,6 +47,7 @@ import {
     PasteTooLargeError,
     ClipboardWriteError,
     CutNotDeletedError,
+    asCut,
     copy,
     cut,
     isEmptyPayload,
@@ -82,6 +84,12 @@ export function HiddenInput(props: {
        overtakes a paste that is still reading its data. */
     const order = createPostOrder();
     const post = (cmd: Command): Promise<Event> => order.run(() => props.client.dispatch(cmd));
+    /* Issue #259 — another document is on its way: what is typed from now on is
+       for that one, however long its file takes to read. */
+    const next = nextDocumentFor(props.client);
+    createEffect(() => {
+        if (next.coming()) onCleanup(order.patientPlace().leave);
+    });
     /* Issue #98 — nobody stops typing because the engine crashed: the keys wait
        for the next one, and its caret stands where the last one's stood. */
     createEffect(() => (props.engineReady ? order.release() : order.hold()));
@@ -248,15 +256,13 @@ export function HiddenInput(props: {
     const onBeforeInput = (e: InputEvent): void => {
         if (e.isComposing) return; /* the composition handlers own this */
         e.preventDefault();
-        /* The mirror caret is only a readiness gate (no selection yet
-           ⇒ nothing to edit); every mapped command is caret-relative and
-           resolves against the engine's LIVE selection (#53/#64). */
-        if (props.store.caretLogical()) {
-            const { start, end } = props.store.selection().range;
-            const plan = planInput(e, JSON.stringify(start) !== JSON.stringify(end));
-            if (plan.kind === 'post') for (const cmd of plan.commands) void post(cmd);
-            else if (plan.kind === 'refuse') props.store.setUiError(plan.why);
-        }
+        /* Every mapped command is caret-relative and resolves against the
+           engine's LIVE selection (#53/#64). So none waits until this page has
+           heard of a caret: what is typed first counts too (#259). */
+        const { start, end } = props.store.selection().range;
+        const plan = planInput(e, JSON.stringify(start) !== JSON.stringify(end));
+        if (plan.kind === 'post') for (const cmd of plan.commands) void post(cmd);
+        else if (plan.kind === 'refuse') props.store.setUiError(plan.why);
         if (ref) ref.value = '';
     };
 
@@ -308,33 +314,16 @@ export function HiddenInput(props: {
             }
         }
 
-        /* Issue #898 — Escape leaves the equation the caret is in, before it
-           leaves the header that holds it. In the body also when the page
-           does not know yet: the engine leaves none when there is none. */
-        const equation = e.key === 'Escape' && equationForKeys();
-        if (equation || (equation === undefined && !editingStoryForPointer())) {
+        /* Escape goes one step out of what the caret is in: an equation (issue
+           #898), the text of a text box and then the box (#167), a note, back to
+           its reference (#133), a header or footer (#39). The engine says which:
+           the page may not have heard yet that the note is there. Lives HERE,
+           not on a second window-level listener: Dialog.tsx's own Escape handler
+           doesn't stopPropagation, so a global one would leave the header, too,
+           when a dialog closes. */
+        if (e.key === 'Escape' && (equationForKeys() !== false || editingStoryForPointer())) {
             e.preventDefault();
-            void post({ type: 'MOVE_CARET', direction: 'OutOfEquation', extend: false });
-            return;
-        }
-
-        /* Phase 3 (#39) — Esc leaves header/footer editing (Word
-           parity). Lives HERE, not on a second window-level listener:
-           HiddenInput already owns every editing-adjacent key, and
-           Dialog.tsx's own Escape handler doesn't stopPropagation — a
-           global listener would double-fire when a dialog closes while
-           a story is active. */
-        const story = e.key === 'Escape' ? editingStoryForPointer() : undefined;
-        if (story) {
-            e.preventDefault();
-            /* Issue #167 — out of a text box by one step: the text, the box,
-               the text around it. Issue #133 — from a note back to its
-               reference. */
-            const inNote = story.area === 'Footnote' || story.area === 'Endnote';
-            const inBox = story.area === 'TextBox';
-            void post({
-                type: inBox ? 'STEP_OUT' : inNote ? 'GO_TO_NOTE' : 'EXIT_HEADER_FOOTER',
-            });
+            void post({ type: 'STEP_OUT' });
             return;
         }
 
@@ -470,15 +459,12 @@ export function HiddenInput(props: {
             !e.altKey
         ) {
             e.preventDefault();
-            const caret = props.store.caretLogical();
-            if (caret) {
-                /* Issue #53 — engine-live caret, not the async mirror. */
-                void post({
-                    type: 'INSERT_TEXT',
-                    at: undefined,
-                    text: '\u2028',
-                });
-            }
+            /* Issue #53 — engine-live caret, not the async mirror. */
+            void post({
+                type: 'INSERT_TEXT',
+                at: undefined,
+                text: '\u2028',
+            });
             return;
         }
 
@@ -517,6 +503,7 @@ export function HiddenInput(props: {
                 void post({ type: 'REDO' });
                 break;
             case 'font-dialog':
+            case 'formatting-marks':
             case 'new-comment':
                 requestUi(props.client, shortcut);
                 break;
@@ -604,7 +591,7 @@ export function HiddenInput(props: {
            that was just written. */
         const hit = order.waiting ? undefined : prefetch.take();
         if (hit && isEmptyPayload(hit)) return;
-        if (hit && e && writeSync(props.client, e, hit)) {
+        if (hit && e && writeSync(props.client, e, asCut(hit))) {
             props.client
                 .dispatch({ type: 'DELETE_AT_CARET', forward: false, by_word: false })
                 .catch(() => {

@@ -9,9 +9,15 @@
 use crate::{
     BridgeBlockPath, BridgePathStep, Engine, EngineBlockPath, LayoutBlock, MAX_TABLE_LAYOUT_DEPTH,
     TableBox, collect_paragraph_image_rects, collect_text_box_image_rects, engine_to_bridge_path,
-    float_image_rect,
+    float_host_path, float_image_rect,
 };
 use layout::FloatBox;
+
+#[cfg(test)]
+thread_local! {
+    /// The pages whose lines were read for pictures.
+    pub(crate) static PAGES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 impl Engine {
     /// `Event::Painted::image_count`: the pictures `GetImageRects` can list
@@ -81,6 +87,53 @@ pub(crate) fn list_float(
     }
 }
 
+/// Every picture the body has on `page`, whose absolute top is `page_top` and
+/// whose blocks are at `paths`: in its lines and cells, beside its text and in
+/// its text boxes, which are objects too (issues #83 / #167). The list is in
+/// paint order: of the objects under a point the last one is seen.
+pub(crate) fn collect_body(
+    page: &layout::PageBox,
+    paths: &[EngineBlockPath],
+    page_top: f32,
+    out: &mut Vec<bridge::ImageRect>,
+) {
+    #[cfg(test)]
+    PAGES_READ.set(PAGES_READ.get() + 1);
+    let content_x = page.margins.left;
+    let content_y = page_top + page.margins.top;
+    /* Issue #69 — the paginator placed the floats (`PageBox::floats`,
+    page-relative px); one whose anchor has no path in the body belongs to a
+    header or footer and is an object only while that part is edited (#573). */
+    let floats = from_below(&page.floats);
+    let list = |behind: bool, out: &mut Vec<bridge::ImageRect>| {
+        for f in floats.iter().filter(|f| f.behind_doc == behind) {
+            if let Some(host) = float_host_path(paths, f) {
+                list_float(f, host, (0.0, page_top), &[], out);
+            }
+        }
+    };
+    list(true, out);
+    for (i, (block, path)) in page.blocks.iter().zip(paths).enumerate() {
+        match block {
+            LayoutBlock::Paragraph(p) => {
+                let column_x = content_x + page.column_band_of(i).x;
+                let path = engine_to_bridge_path(path.clone());
+                collect_paragraph_image_rects(p, (content_x, column_x), content_y, &path, out);
+            }
+            LayoutBlock::Table(t) => collect_table(
+                t,
+                &[BridgePathStep::Block {
+                    idx: path.last_block_index().unwrap_or(0),
+                }],
+                (content_x + t.origin.x, content_y + t.origin.y),
+                0,
+                out,
+            ),
+        }
+    }
+    list(false, out);
+}
+
 /// Every picture in the cells of `table`, nested tables included. `path` is
 /// the table's own address, `(x, y)` its absolute origin in device px. The
 /// cells of the last level that is laid out as a grid are not mapped, as for
@@ -96,7 +149,7 @@ pub(crate) fn collect_table(
     if level.saturating_add(1) >= MAX_TABLE_LAYOUT_DEPTH {
         return;
     }
-    for row in &table.rows {
+    for row in table.own_rows() {
         for (c, cell) in row.cells.iter().enumerate() {
             if cell.v_merge == engine::VMergeRole::Continue {
                 continue;
@@ -136,6 +189,13 @@ pub(crate) fn collect_table(
                         out,
                     ),
                 }
+            }
+            /* Issue #255 — a picture the cell has no room for is not there to
+            be clicked. */
+            if row.clips(cell) {
+                let limit = content_y + cell.content_limit();
+                let here = out.split_off(first);
+                out.extend(here.into_iter().filter(|im| im.rect.y < limit));
             }
             if cell.turn.is_some() {
                 out[first..]

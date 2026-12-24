@@ -21,6 +21,7 @@ fn blank_line(origin: Point, width: f32, source_start: u32) -> LineBox {
         origin,
         baseline: 8.0,
         height: 10.0,
+        spare: 0.0,
         width,
         runs: Vec::new().into(),
         alignment: text_pipeline::Alignment::Start,
@@ -48,6 +49,7 @@ fn para(y: f32, lines: u32, changed: &[(u32, u32)]) -> ParagraphBox {
         },
         lines: (0..lines).map(line).collect(),
         review_mark: ReviewMarks::new(None, changed.to_vec()),
+        source: None,
         ..ParagraphBox::collapsed(500.0, text_pipeline::ShapingDirection::Ltr)
     }
 }

@@ -111,7 +111,7 @@ fn clear(d: &DocumentTree, a: LogicalPos, b: LogicalPos, scope: ClearScope) -> D
         .expect("something to clear")
 }
 
-/// The caret's whole paragraph, as the engine hands a bare caret on.
+/// The whole paragraph with its mark.
 fn whole(at: u32, len: u32) -> Vec<RangeTarget> {
     vec![RangeTarget {
         path: BlockPath::top(at),
@@ -136,7 +136,7 @@ fn dressed() -> DocumentTree {
                 ..Default::default()
             },
             line_height: Some(LineHeight::Auto { twips: 480 }),
-            page_break_before: true,
+            page_break_before: Some(true),
             shading: Some([1, 2, 3, 255]),
             outline_level: Some(2),
             grab_bag: bag(&[b"<w:outlineLvl w:val=\"2\"/>", b"<w:contextualSpacing/>"]),
@@ -164,6 +164,27 @@ fn clear_all_returns_a_paragraph_to_plain_normal_text() {
     );
     assert_eq!(p.props.spacing.after_twips, 160, "Normal's own");
     assert!(p.dirty);
+}
+
+/// Issue #905 — what a bare caret stands for: the paragraph is reset, and of
+/// its characters the word at the caret alone.
+#[test]
+fn the_mark_with_one_word_resets_the_paragraph_and_that_word() {
+    let d = dressed();
+    let target = RangeTarget {
+        lo: 6,
+        ..whole(0, 11)[0].clone()
+    };
+    let c = d
+        .try_clear_formatting(&[target], ClearScope::All, None)
+        .expect("cleared");
+    let p = para(&c, 0);
+    assert_eq!(p.style_id, None);
+    assert_eq!(p.direct_overrides, ParaProperties::default());
+    assert_eq!(p.style_at(0), bold_big(), "the other word stays");
+    assert_eq!(p.style_at(5), bold_big());
+    assert_eq!(p.style_at(6), SpanStyle::default());
+    assert_eq!(p.mark_style.as_deref(), Some(&SpanStyle::default()));
 }
 
 /// The style's paragraph formatting shows again after Ctrl+Q; the style and
@@ -380,7 +401,7 @@ fn objects_links_and_fields_are_not_formatting() {
             start: 0,
             end: 2,
             target: "https://example.com".into(),
-            attrs: Vec::new(),
+            ..Default::default()
         }];
     });
     let c = clear(&d, pos(0, 0), pos(0, text.len() as u32), ClearScope::All);

@@ -203,6 +203,7 @@ use text_pipeline::{FontStack, LoadedFont};
 
 #[cfg(test)]
 mod cff_test_font;
+mod check_boxes;
 mod color_glyphs;
 mod drawing;
 #[cfg(test)]
@@ -1916,11 +1917,16 @@ fn emit_page_borders(
 
 /// Issue #83 / #121 / #165 — one layer of the page's floating objects.
 fn emit_floats(content: &mut Content, page: &PageBox, layer: FloatLayer, res: &Res<'_>) {
+    let hosts = AnchorBlocks {
+        body: &page.blocks,
+        header: page.header.as_ref().map_or(&[], |b| &b.blocks),
+        footer: page.footer.as_ref().map_or(&[], |b| &b.blocks),
+    };
     emit_float_group(
         content,
         page.size.height,
         &page.floats,
-        &page.blocks,
+        hosts,
         0.0,
         0.0,
         layer,
@@ -1962,13 +1968,21 @@ fn decoration_pass(content: &mut Content, res: &Res<'_>, pass: impl Fn(&mut Cont
     }
 }
 
-/// Issue #360 — the source paragraph a float is anchored in, resolved
-/// against the blocks its anchor indexes (the page's, or a text box
-/// story's for a nested float). `None` for a band anchor.
-fn anchor_paragraph(blocks: &[LayoutBlock], anchor: &layout::FloatAnchorRef) -> Option<u32> {
+/// The blocks the anchors of a group of floats index: the page's and its
+/// bands', or a text box story's for a nested group.
+#[derive(Clone, Copy)]
+struct AnchorBlocks<'a> {
+    body: &'a [LayoutBlock],
+    header: &'a [LayoutBlock],
+    footer: &'a [LayoutBlock],
+}
+
+/// Issue #360 — the source paragraph a float is anchored in.
+fn anchor_paragraph(hosts: AnchorBlocks<'_>, anchor: &layout::FloatAnchorRef) -> Option<u32> {
     match anchor {
-        layout::FloatAnchorRef::Body { .. } => anchor.paragraph_id(blocks),
-        layout::FloatAnchorRef::Header { .. } | layout::FloatAnchorRef::Footer { .. } => None,
+        layout::FloatAnchorRef::Body { .. } => anchor.paragraph_id(hosts.body),
+        layout::FloatAnchorRef::Header { .. } => anchor.paragraph_id(hosts.header),
+        layout::FloatAnchorRef::Footer { .. } => anchor.paragraph_id(hosts.footer),
     }
 }
 
@@ -1983,7 +1997,7 @@ fn emit_float_group(
     content: &mut Content,
     page_h: f32,
     floats: &[layout::FloatBox],
-    blocks: &[LayoutBlock],
+    hosts: AnchorBlocks<'_>,
     base_x: f32,
     base_y: f32,
     layer: FloatLayer,
@@ -2000,16 +2014,21 @@ fn emit_float_group(
         if let Some(kind) = band {
             artifact_begin(content, res, kind);
         }
+        let anchor = anchor_paragraph(hosts, &f.anchor);
+        let (at, size) = f.painted_rect();
+        let (x, y) = (base_x + at.x, page_h - (base_y + at.y));
+        let covered = [x, y - size.height, x + size.width, y];
+        if let (Some(sem), None) = (res.sem, &f.text_box) {
+            sem.object_placed(anchor, f.at, covered);
+        }
         match (f.text_box.as_deref(), f.drawing.as_deref()) {
             (Some(tb), _) => emit_text_box(content, page_h, f, tb, base_x, base_y, res),
             (None, Some(d)) => {
-                let anchor = anchor_paragraph(blocks, &f.anchor);
                 let (x, y) = (base_x + f.origin.x, base_y + f.origin.y);
                 let place = [x, y, f.size.width, f.size.height];
                 emit_figure_drawing(content, page_h, d, place, &f.framing, (anchor, f.at), res);
             }
             (None, None) => {
-                let anchor = anchor_paragraph(blocks, &f.anchor);
                 let mark = figure_begin(content, res, &f.rel_id, &f.framing, anchor, f.at);
                 emit_image(
                     content,
@@ -2027,10 +2046,7 @@ fn emit_float_group(
                 if let Some(sem) = res.sem {
                     sem.figure_end(content, mark);
                 }
-                let (at, size) = f.painted_rect();
-                let (x, y) = (base_x + at.x, page_h - (base_y + at.y));
-                let rect = [x, y - size.height, x + size.width, y];
-                res.drawings.borrow_mut().cover(rect);
+                res.drawings.borrow_mut().cover(covered);
             }
         }
         if band.is_some() {
@@ -2225,8 +2241,13 @@ fn emit_text_box(
         content.rect(x, pdf_y, w, h);
         content.clip_nonzero();
         content.end_path();
+        let hosts = AnchorBlocks {
+            body: &tb.blocks,
+            header: &[],
+            footer: &[],
+        };
         let group = |content: &mut Content, layer| {
-            emit_float_group(content, page_h, &tb.floats, &tb.blocks, cx, cy, layer, res);
+            emit_float_group(content, page_h, &tb.floats, hosts, cx, cy, layer, res);
         };
         group(content, FloatLayer::BodyBehind);
         decoration_pass(content, res, |c| {
@@ -2509,6 +2530,9 @@ fn emit_paragraph_text(
     decoration_pass(content, res, |c| {
         color_glyphs::paint(c, page_h, para, [para_x, para_y], res);
     });
+    decoration_pass(content, res, |c| {
+        check_boxes::paint(c, page_h, para, [para_x, para_y]);
+    });
 
     /* Issue #144 — tab leaders (`<w:tab w:leader>`, e.g. TOC dot
     leaders). `show_run` draws nothing for a leadered tab glyph (see
@@ -2520,10 +2544,7 @@ fn emit_paragraph_text(
     viewer copies out of Word); heavy / middleDot — and any font that
     can't shape the fill character — fall back to a plain filled rule,
     the PDF twin of `render/scene.rs::push_tab_leader`. */
-    let leaders = tagging
-        && runs().any(|r| {
-            r.glyphs.iter().any(|g| g.leader.is_some()) || r.check_box_at(0.0, 0.0).is_some()
-        });
+    let leaders = tagging && runs().any(|r| r.glyphs.iter().any(|g| g.leader.is_some()));
     if leaders {
         artifact_begin(content, res, ArtifactKind::Decoration);
     }
@@ -2532,11 +2553,6 @@ fn emit_paragraph_text(
         let baseline = para_y + line.origin.y + line.baseline;
         let mut pen = 0.0_f32;
         for run in &line.runs {
-            if let Some(shape) =
-                run.check_box_at(line_x + pen, baseline - run.attrs.baseline_shift_px)
-            {
-                emit_check_box(content, page_h, &shape, run.attrs.color);
-            }
             for glyph in &run.glyphs {
                 let x0 = line_x + pen;
                 let x1 = x0 + glyph.x_advance;
@@ -2733,9 +2749,6 @@ fn show_run(
         0.0
     };
     let decodes = res.to_unicode.get(&run.font);
-    /* Issues #862 / #275 — a drawn check box is no missing glyph:
-    `emit_check_box` paints it once the text object is closed. */
-    let drawn = run.check_box_at(0.0, 0.0).is_some();
     let face = res.stack.face(&run.font);
     let stand_in = face.and_then(|f| f.glyph_id(engine::run_content::UNKNOWN_SYMBOL));
     let mut pen = 0.0_f32;
@@ -2796,7 +2809,7 @@ fn show_run(
         }
         /* Issues #681 / #861 — a character no face draws is a box (or a
         gap) on the page; say so. */
-        if !drawn && text_map::text_not_drawn(run, &cluster, face, stand_in) {
+        if text_map::text_not_drawn(run, &cluster, face, stand_in) {
             res.notes.borrow_mut().not_drawn(cluster.source_text());
         }
     }
@@ -2805,37 +2818,6 @@ fn show_run(
         content.set_text_rendering_mode(TextRenderingMode::Fill);
     }
     pen
-}
-
-/// Issues #862 / #275 — the lines of a drawn check box, the PDF twin of
-/// `render/scene.rs::push_check_box`. Outside any text object.
-fn emit_check_box(
-    content: &mut Content,
-    page_h: f32,
-    shape: &layout::CheckBoxShape,
-    [r, g, b, _]: [u8; 4],
-) {
-    let strokes = shape.strokes();
-    if !strokes
-        .iter()
-        .flatten()
-        .all(|p| p.x.is_finite() && p.y.is_finite())
-    {
-        return;
-    }
-    content.save_state();
-    content.set_stroke_rgb(
-        f32::from(r) / 255.0,
-        f32::from(g) / 255.0,
-        f32::from(b) / 255.0,
-    );
-    content.set_line_width(shape.stroke);
-    for [a, b] in strokes {
-        content.move_to(a.x, page_h - a.y);
-        content.line_to(b.x, page_h - b.y);
-    }
-    content.stroke();
-    content.restore_state();
 }
 
 /// Issue #144 — the Unicode character a "repeated glyph" tab leader tiles.
@@ -5465,6 +5447,7 @@ mod tests {
                     origin: Point { x: -20.0, y: 0.0 },
                     baseline: 14.0,
                     height: 26.0,
+                    spare: 0.0,
                     width: 10.0,
                     runs: vec![run].into(),
                     alignment: Alignment::Start,
@@ -5484,6 +5467,7 @@ mod tests {
             keep_next: false,
             flow: layout::ParaFlow::default(),
             review_mark: None,
+            source: None,
         };
         let page = PageBox {
             size: Size {

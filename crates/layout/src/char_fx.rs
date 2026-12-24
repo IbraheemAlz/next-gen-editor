@@ -47,13 +47,22 @@ pub(crate) fn space_and_scale(
     }
 }
 
-/// Whether the letters of text with the effects `fx` stand apart: a ligature
-/// would keep some of them together and take their spacing, so the optional
-/// ones are off (`text_pipeline::ShapeContext::no_ligatures`). Not in the
-/// complex scripts: there `liga` holds what the script needs (shadda with
-/// kasra, the word Allah), and the letters keep their joined shapes.
+/// Whether the letters of text with the effects `fx` stand apart: the document
+/// does not ask for ligatures (issue #912), or it spaces the letters, and a
+/// ligature would keep some of them together and take their spacing. The
+/// optional ones are off then (`text_pipeline::ShapeContext::no_ligatures`).
+/// Not in the complex scripts: there `liga` holds what the script needs
+/// (shadda with kasra, the word Allah), and the letters keep their joined
+/// shapes.
 pub(crate) fn stands_apart(fx: &SpanFx, complex: bool) -> bool {
-    fx.spacing_px != 0.0 && !complex
+    (fx.spacing_px != 0.0 || fx.unjoined) && !complex
+}
+
+/// Whether the pairs of letters of text with the effects `fx` keep their own
+/// widths (issue #912). A complex script keeps its kerning: some faces place
+/// joined letters and marks by it.
+pub(crate) fn unkerned(fx: &SpanFx, complex: bool) -> bool {
+    fx.unkerned && !complex
 }
 
 /// How much a line grows above and below for the runs `<w:position>` moves

@@ -236,16 +236,18 @@ test('on a picture: it is selected, and the rows are the picture\'s', async ({ p
     const [picture] = await waitForImages(page, 1);
     await clickRect(page, picture!.rect, { button: 'right' });
     await expect(page.locator('.image-handles')).toBeVisible();
-    expect(await rows(page)).toEqual([
-        ...CLIPBOARD,
-        'Link…',
-        'New Comment',
-        '-',
-        'Wrap Text',
-        'Alt text…',
-        'Size and Position…',
-        'Crop',
-    ]);
+    await expect
+        .poll(() => rows(page))
+        .toEqual([
+            ...CLIPBOARD,
+            'Link…',
+            'New Comment',
+            '-',
+            'Wrap Text',
+            'Alt text…',
+            'Size and Position…',
+            'Crop',
+        ]);
     await expect(row(page, /^Copy/)).toBeEnabled();
 
     /* The keys: the letter of a row, and the arrow into its list. */
@@ -459,9 +461,9 @@ test('in a table: its rows stand below the text\'s, all of them in the window', 
     await expect(row(page, 'Merge cells')).toHaveAttribute('title', 'Select several cells to merge');
     await row(page, 'Insert row below').click();
     await expect(page.locator('.a11y-mirror table tr')).toHaveCount(3);
-    /* The caret is where the press put it. */
+    /* The caret goes into the new row, under the place of the press (#1104). */
     await page.keyboard.type('Q');
-    expect(await documentText(page)).toContain('BQ1');
+    expect(await documentText(page)).toContain('A1\tB1\n\tQ\nA2\tB2');
 });
 
 test('in a header: into it from the margin, out of it again; the keys follow', async ({ page }) => {

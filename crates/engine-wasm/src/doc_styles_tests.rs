@@ -183,7 +183,7 @@ fn the_styles_lay_the_document_out() {
 /// `0x1b02ba57a5e432a4`. Issue #852 — a paragraph mark that is not marked
 /// right-to-left has the plain size (12 pt), not the complex-script one
 /// (14 pt), in a right-to-left paragraph too; was `0xa92941c0869ba901`.
-const PINNED_FINGERPRINT: &str = "0x1624039d21b1f601";
+const PINNED_FINGERPRINT: &str = "0xa5ad8f8afbfda23e";
 
 /// The caret in a Normal paragraph reads back Normal's Arial — served by
 /// its metric clone (the test engine's Liberation Sans), exactly as a

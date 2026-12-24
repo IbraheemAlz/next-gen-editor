@@ -93,6 +93,7 @@ Each file is loaded when a file it is about is read; read it yourself before you
 - `clipboard-and-links.md`: Clipboard, HTML, links
 - `text-model.md`: Text, characters, styles, formatting commands
 - `equations.md`: Equations: typing, changing, their size and colour (issues #898 / #1027 / #899)
+- `formatting-marks.md`: Formatting marks (issue #1261)
 - `lists-and-dates.md`: Lists, numbers, date fields
 - `tab-stops.md`: Tab stops of styles and paragraphs
 - `tables.md`: Tables
@@ -159,7 +160,7 @@ Each file is loaded when a file it is about is read; read it yourself before you
 - **`EditorCanvas`** (`components/EditorCanvas.tsx`) owns the `<canvas>` and `transferControlToOffscreen()`s it once. Crash recovery is a Solid remount: `App` bumps a `canvasGen` signal, `<For each={[canvasGen()]}>` disposes the dead `<canvas>` and mounts a fresh one. The canvas carries **no `tabindex`** — a focusable canvas steals focus from the hidden textarea.
 - **The engine owns the selection.** It holds `selection` (anchor + caret) and `composition` state; every interactive edit is caret-relative, advances the engine caret, and emits `SelectionChanged`. The worker queue serializes commands, so a stale UI-side caret never misplaces text — fast typing and async clipboard stay correct. This is *the* invariant that makes the UI race-free.
 - **Hit-testing** (`engine-wasm`): `document_geometry` flattens the box tree into per-line `CaretSlot`s (absolute x ↔ source byte), inverting the renderer's coordinate walk. pixel→logical, logical→caret-rect, and selection rects all go through it. Selection rects are per-line bounding boxes at the time (discontinuous BiDi rects shipped later, see "Where the deferred work landed" below).
-- **Content controls work like Word's (issue #862; the old form fields: #275 / #448).** `SelectionChanged.control` (`ControlState`: kind and value, title, range, rects, locks, look) says which control the selection is in; `Command::SetControlValue { at, value }` ticks, chooses or sets a date, one undo step, nothing when nothing changes. `engine-wasm/src/content_controls.rs` holds every rule and stands right behind the protection gate (`control_gate`): a placeholder is one object (`widen_over_placeholders` in `store_selection`) that goes with the first character and is back, selected, in the edit that empties the control (`settle_controls`); the arrows and a click stop ON a check box, Space ticks it; locks and controls that take no typing answer a typed error (`ControlContentLocked`, `ControlLocked`, `ControlNotTypable`) the toast words, and the formatting buttons go through `protectionRefusal` too. A link command asks about the text it changes, not about the caret (`control_link_gate`); Replace says why, Replace All counts what it left (`replaced.skipped`); a match never lies across a control's boundary and a prompt is no text (`engine::content_control::search_walls`, #845). A new command that puts content at the caret joins `insertion_range`. A click ticks through a SECOND command: the reply to the press says `control.clicked`, `pointer.ts` sends `SET_CONTROL_VALUE` when the button comes up without a drag; a selection command never edits the document. `@nge/ui` `ContentControls` (one per page) draws the frame, the title tab, the list and the calendar (`controlCalendar.ts`, Hijri with it); `aria-hidden` frame, the state in words in its live region. e2e: `content-controls.spec.ts`, `form-fields.spec.ts`; native: `content_controls_tests.rs`, `form_field_tests.rs`.
+- **Content controls work like Word's (issue #862; the old form fields: #275 / #448).** `SelectionChanged.control` (`ControlState`: kind and value, title, range, rects, locks, look) says which control the selection is in; `Command::SetControlValue { at, value }` ticks, chooses or sets a date, one undo step, nothing when nothing changes. `engine-wasm/src/content_controls.rs` holds every rule for values and typing, `control_gate.rs` right behind the protection gate the locks of every other command (issue #1045, `docx.md` "Locks"): a placeholder is one object (`widen_over_placeholders` in `store_selection`) that goes with the first character and is back, selected, in the edit that empties the control (`settle_controls`); the arrows and a click stop ON a check box, Space ticks it; locks and controls that take no typing answer a typed error (`ControlContentLocked`, `ControlLocked`, `ControlNotTypable`) the toast words, and the formatting buttons go through `protectionRefusal` too. A link command asks about the text it changes, not about the caret (`control_link_gate`); Replace says why, Replace All counts what it left (`replaced.skipped`); a match never lies across a control's boundary and a prompt is no text (`engine::content_control::search_walls`, #845). A new command says what it changes with its `.reach(..)`; one that puts content at the caret joins `insertion_range`. A click ticks through a SECOND command: the reply to the press says `control.clicked`, `pointer.ts` sends `SET_CONTROL_VALUE` when the button comes up without a drag; a selection command never edits the document. `@nge/ui` `ContentControls` (one per page) draws the frame, the title tab, the list and the calendar (`controlCalendar.ts`, Hijri with it); `aria-hidden` frame, the state in words in its live region. e2e: `content-controls.spec.ts`, `form-fields.spec.ts`; native: `content_controls_tests.rs`, `form_field_tests.rs`.
 - **Caret / selection / a11y are DOM overlays**, not canvas-drawn — `CaretOverlay`, `SelectionOverlay`, and a visually-hidden `AccessibilityTree` (`role="document"`, one `<p dir>` per paragraph, `<span>` per style run; the browser's UAX-#9 handles BiDi for the screen reader). The worker broadcasts an `AccessibilityTreeDelta` (changed-paragraph patches) after every doc mutation (fine-grained deltas shipped in Phase 5, see below). Engine geometry is device-px; overlays divide by `devicePixelRatio`.
 - **Schema growth (additive).** Phase 4 added the `HitTest`, `SelectWordAt`, `DeleteAtCaret`, `RequestAccessibilityTree`, `GetSelectionAsClipboard`, `PastePlain` commands; the `HitResult` and `ClipboardPayload` events; the `Point` type; and `can_undo`/`can_redo` on `SelectionChanged`. The dead `AccessibilityTreeChanged` + `A11yDelta`/`A11yNode` were repurposed (the event now carries `A11yTree`) — done only because they had zero consumers.
 
@@ -178,7 +179,7 @@ D5.10 are external/human sign-offs, not code.
   tag-triggered (`v*`): builds the WASM artifact + static site + SBOM and
   publishes a GitHub Release, but only after its `ci` job (issue #691: ci.yml
   reused through `workflow_call`, so the tagged commit runs the same blocking
-  `rust-native` / `wasm` / `e2e` gates as `main`) is green. Cosign signing is a
+  `rust-lint` / `rust-native` / `wasm` / `e2e` gates as `main`) is green. Cosign signing is a
   commented-out stub.
 
 ## SDK architecture — the "Monaco Standard" (post-`beta.3`)
@@ -334,17 +335,18 @@ Engine backlog" references a real issue.
   literal); that needs the shell-origin command trace of issue #724.
 - `cargo clippy --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings`
   (issue #437) — the fuzz crate is its own workspace, so the workspace clippy
-  run never lints it; `ci.yml`'s `rust-native` job runs this as its own step.
+  run never lints it; `ci.yml`'s `rust-lint` job runs this as its own step.
 - `cargo check --manifest-path fuzz/Cargo.toml` — the D5.5 fuzz crate
   compiles. `cargo test --manifest-path fuzz/Cargo.toml` (issue #229) — the
   fuzz crate's own unit tests, including the #186/#187 regression-seed
-  checks. Both run inside `ci.yml`'s blocking `rust-native` job, alongside
-  fmt/clippy/`cargo test --workspace` — not a separate silent lane.
-- CI (`ci.yml`), blocking: `rust-native` (fmt + clippy + `cargo test
-  --workspace` + `--features fuzz-native` + shape-regression + roundtrip + the two fuzz-crate steps
-  above; 30 min cap), `wasm` (build + size
+  checks. Both run in `ci.yml`'s blocking `rust-lint` job, behind fmt and clippy.
+- CI (`ci.yml`), blocking: `rust-lint` (fmt + clippy + the two fuzz-crate steps
+  above), `rust-native` (`cargo test --workspace` + `--features fuzz-native` +
+  shape-regression + roundtrip + parity; 30 min cap each), `wasm` (build + size
   budget + `wasm-pack test` + the `engine-wasm-pkg` artifact upload),
-  `e2e` (this suite, issue #230). Non-blocking (`continue-on-error: true`):
+  `e2e` (this suite, issue #230, in four parts side by side: `--shard`, about 50
+  tests a minute each, 20 min cap; add a part when one comes near it).
+  Non-blocking (`continue-on-error: true`):
   `qa-harness` runs `tools/visual-diff --tier A` (capped at 3 min), then
   `first-paint.spec.ts` in a window under `xvfb-run` (issue #699), then
   `tools/pdf-validate --corpus tier-a --profile 1b --strict` (issue #258,

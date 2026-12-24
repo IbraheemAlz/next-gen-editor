@@ -46,8 +46,8 @@ use bridge::{
     BridgeTabKind, BridgeTabStop, Command, Direction, DocumentPlace, FieldKind, HeaderFooterArea,
     ImageBlob, ImageFit, ImageWrapMode, InsertSide, LineNumberingPatch, ListKind, LogicalPos,
     LogicalRange, MoveDirection, PageBordersPatch, PageOrientation, PaperSize, PictureFraming,
-    PictureOffset, PictureSize, SectionBreakKind, SelectionModifier, TablePropertiesPatch,
-    TextAttrsPatch, TextBoxHop, UnderlineStyle,
+    PictureOffset, PictureSize, SectionBreakKind, SelectionModifier, ShapeInsets, ShapeLookPatch,
+    ShapePreset, TablePropertiesPatch, TextAttrsPatch, TextBoxHop, UnderlineStyle,
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -253,6 +253,10 @@ fn border_stroke(u: &mut Unstructured) -> Option<BridgeBorderStroke> {
         /* Word's 0..=31, and one past it (issue #824). */
         space_pt: u
             .choose(&[None, Some(0), Some(1), Some(31), Some(32)])
+            .copied()
+            .unwrap_or_default(),
+        shadow: u
+            .choose(&[None, Some(false), Some(true)])
             .copied()
             .unwrap_or_default(),
     })
@@ -1207,6 +1211,8 @@ fn gen_targeted_command(u: &mut Unstructured) -> Option<Command> {
                     Alignment::End,
                     Alignment::Center,
                     Alignment::Justify,
+                    Alignment::Left,
+                    Alignment::Right,
                 ])
                 .ok()?,
         },
@@ -1476,6 +1482,7 @@ fn gen_page_decor_command(u: &mut Unstructured) -> Command {
                     style: line.as_ref().map(|s| s.style),
                     size_eighth_pt: line.map(|s| s.size_eighth_pt),
                     color: u.arbitrary().unwrap_or_default(),
+                    shadow: None,
                 },
                 pages: u.arbitrary().unwrap_or_default(),
             }
@@ -1524,7 +1531,11 @@ fn gen_page_decor_command(u: &mut Unstructured) -> Command {
 /// Issue #874: `SetPageSetup`, any of its parts together.
 fn gen_measure_command(u: &mut Unstructured) -> Option<Command> {
     let some = |u: &mut Unstructured| u.ratio(1, 2).unwrap_or(false);
-    Some(match small(u, 6) {
+    Some(match small(u, 7) {
+        7 => Command::SetParagraphProperties {
+            range: u.ratio(3, 4).unwrap_or(true).then(|| range(u)),
+            patch: paragraph_patch(u),
+        },
         4 => Command::SetParagraphSpacing {
             range: Some(range(u)),
             before_pt: maybe_gap(u),
@@ -1634,6 +1645,38 @@ fn gen_measure_command(u: &mut Unstructured) -> Option<Command> {
     })
 }
 
+/// Issue #1214 - what the Paragraph dialog sends: any switches, the measures
+/// at their bounds and past them, and settings given back to the style.
+fn paragraph_patch(u: &mut Unstructured) -> bridge::ParagraphPropertiesPatch {
+    let some = |u: &mut Unstructured| u.ratio(1, 2).unwrap_or(false);
+    let mut patch: bridge::ParagraphPropertiesPatch = u.arbitrary().unwrap_or_default();
+    patch.from_style.truncate(16);
+    let set = &mut patch.set;
+    set.outline_level = some(u).then(|| small(u, 10) as u8);
+    for indent in [
+        &mut set.start_pt,
+        &mut set.end_pt,
+        &mut set.left_pt,
+        &mut set.right_pt,
+        &mut set.first_line_pt,
+    ] {
+        *indent = some(u).then(|| points_or_hostile(u, 200));
+    }
+    (set.before_pt, set.after_pt) = (maybe_gap(u), maybe_gap(u));
+    set.line = some(u).then(|| match small(u, 2) {
+        0 => bridge::LineDistance::Multiple {
+            lines: multiplier_or_hostile(u),
+        },
+        1 => bridge::LineDistance::AtLeast {
+            pt: unsigned_points_or_hostile(u, 60),
+        },
+        _ => bridge::LineDistance::Exactly {
+            pt: unsigned_points_or_hostile(u, 60),
+        },
+    });
+    patch
+}
+
 fn cell_margins(u: &mut Unstructured) -> bridge::CellMarginSides {
     let some = |u: &mut Unstructured| u.ratio(1, 2).unwrap_or(false);
     bridge::CellMarginSides {
@@ -1675,7 +1718,7 @@ fn gen_table_command(u: &mut Unstructured) -> Option<Command> {
             percent: unsigned_points_or_hostile(u, 100),
         },
     };
-    Some(match small(u, 8) {
+    Some(match small(u, 10) {
         6 => Command::DeleteTableSelection {
             axis: *u.choose(&[TableAxis::Rows, TableAxis::Columns]).ok()?,
         },
@@ -1748,6 +1791,13 @@ fn gen_table_command(u: &mut Unstructured) -> Option<Command> {
                 .collect(),
             separator: u.arbitrary().unwrap_or_default(),
             header: some(u),
+        },
+        8 => Command::ConvertTextToTable {
+            separator: u.arbitrary().unwrap_or_default(),
+            columns: small(u, 65),
+        },
+        9 => Command::ConvertTableToText {
+            separator: u.arbitrary().unwrap_or_default(),
         },
         _ => Command::SetTableProperties {
             table_path,
@@ -1981,6 +2031,87 @@ fn gen_note_command(u: &mut Unstructured) -> Option<Command> {
     })
 }
 
+/// Issues #1221 / #1223 — the format of a list over the live selection or a
+/// curated range: what the menus offer, and what the command refuses.
+fn gen_list_command(u: &mut Unstructured) -> Option<Command> {
+    use bridge::{HeadingNumbers, ListFormat, ListNumbering, ListScheme};
+    let place = |u: &mut Unstructured| u.ratio(1, 2).unwrap_or(false).then(|| range(u));
+    let word = |u: &mut Unstructured, of: &[&str]| -> Option<String> {
+        Some((*u.choose(of).ok()?).to_owned())
+    };
+    Some(match small(u, 11) {
+        0 => Command::GetNumbering,
+        1 => Command::SetListNumbering {
+            at: None,
+            mode: *u
+                .choose(&[
+                    ListNumbering::Restart,
+                    ListNumbering::Continue,
+                    ListNumbering::StartAt { value: 0 },
+                    ListNumbering::StartAt { value: 32_767 },
+                    ListNumbering::StartAt { value: u32::MAX },
+                ])
+                .ok()?,
+        },
+        10 => Command::SetHeadingNumbers { numbers: None },
+        11 => Command::SetHeadingNumbers {
+            numbers: Some(HeadingNumbers {
+                word: word(
+                    u,
+                    &[
+                        "",
+                        "Chapter",
+                        "\u{627}\u{644}\u{641}\u{635}\u{644}",
+                        " ",
+                        "%2",
+                        "%",
+                    ],
+                )?,
+                arabic_digits: bool::arbitrary(u).ok()?,
+            }),
+        },
+        2 => Command::ChangeListLevel {
+            range: place(u),
+            delta: *u.choose(&[1, -1, i8::MAX, i8::MIN]).ok()?,
+        },
+        3 | 4 => Command::SetListFormat {
+            range: place(u),
+            format: ListFormat::Levels {
+                scheme: ListScheme::arbitrary(u).ok()?,
+            },
+        },
+        5 => Command::SetListFormat {
+            range: place(u),
+            format: ListFormat::Bullet {
+                text: word(u, &["•", "–", "✓", "%1", "", "\u{F0B7}"])?,
+            },
+        },
+        _ => Command::SetListFormat {
+            range: place(u),
+            format: ListFormat::Number {
+                format: word(
+                    u,
+                    &[
+                        "decimal",
+                        "lowerRoman",
+                        "arabicAlpha",
+                        "custom",
+                        "bullet",
+                        "?",
+                    ],
+                )?,
+                pattern: match small(u, 2) {
+                    0 => Some("\u{661}, \u{662}, \u{663}, ...".to_owned()),
+                    1 => Some("001, 002, ...".to_owned()),
+                    _ => None,
+                },
+                before: word(u, &["", "(", "%1", "%", "Chapter "])?,
+                after: word(u, &["", ".", ")", " -", "%2"])?,
+            },
+        },
+    })
+}
+
 /// Inline images + issue #82 text wrap. `InsertImage` lands a real
 /// image (tiny placeholder bytes — the native harness never decodes
 /// them; dimensions from tiny to `u32`-scale to stress the EMU math and
@@ -1988,7 +2119,7 @@ fn gen_note_command(u: &mut Unstructured) -> Option<Command> {
 /// path + byte offset — curated so it actually hits an image often,
 /// with every wrap mode, instead of only the blind half's reject path.
 fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
-    Some(match small(u, 6) {
+    Some(match small(u, 8) {
         0 => Command::InsertImage {
             at: Some(pos(u)),
             image: ImageBlob {
@@ -2073,6 +2204,37 @@ fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
             text: text(u),
             decorative: u.ratio(1, 2).unwrap_or(false),
             story: story_chain(u),
+        },
+        /* Issue #1304 - a shape made here or read from a file, painted again
+        and again: its markup is written anew each time. */
+        7 => Command::SetShapeLook {
+            path: BlockPath::top(small(u, 3)),
+            at: if u.ratio(1, 2).unwrap_or(true) {
+                0
+            } else {
+                small(u, 40)
+            },
+            look: ShapeLookPatch {
+                outline_width_emu: u
+                    .ratio(1, 2)
+                    .unwrap_or(false)
+                    .then(|| emu_or_hostile(u, 100_000)),
+                insets: u.ratio(1, 2).unwrap_or(false).then(|| ShapeInsets {
+                    left_emu: emu_or_hostile(u, 200_000),
+                    top_emu: small_i64(u, 200_000).abs(),
+                    right_emu: small_i64(u, 200_000).abs(),
+                    bottom_emu: small_i64(u, 200_000).abs(),
+                }),
+                ..ShapeLookPatch::arbitrary(u).ok()?
+            },
+            story: story_chain(u),
+        },
+        /* Issue #1305 - at the caret as often as at a place of its own. */
+        8 => Command::InsertShape {
+            at: u.ratio(1, 2).unwrap_or(false).then(|| pos(u)),
+            shape: ShapePreset::arbitrary(u).ok()?,
+            width_emu: emu_or_hostile(u, 1_800_000),
+            height_emu: small_i64(u, 900_000).abs().max(1),
         },
         /* Issue #934 - in every header, often in place of the last one. */
         6 => Command::SetPictureWatermark {
@@ -2294,6 +2456,7 @@ pub fn gen_command_sequence(u: &mut Unstructured, max_len: usize) -> Vec<Command
             72..=76 => gen_table_command(u),
             77..=80 => gen_reference_command(u),
             81..=84 => gen_equation_command(u),
+            85..=87 => gen_list_command(u),
             // Blind, full-schema coverage — `Arbitrary::arbitrary` only
             // consumes what it needs from `u`, so the byte stream still has
             // entropy left for further loop iterations afterward.
@@ -2553,9 +2716,9 @@ classify_variants! {
     SetDropCap { .. } => true,          // gen_page_decor_command (#865)
     SetPageSetup { .. } => true, // gen_measure_command (#874)
     ToggleList { .. } => true, // gen_targeted_command
-    ChangeListLevel { .. } => false,
+    ChangeListLevel { .. } => true, // gen_list_command (#1221)
     ShiftListIndent { .. } => false,
-    SetListNumbering { .. } => false,
+    SetListNumbering { .. } => true, // gen_list_command (#1221)
     SetParagraphIndent { .. } => true, // gen_targeted_command
     SetLineSpacing { .. } => true,         // gen_targeted_command
     SetParagraphSpacing { .. } => true,    // gen_measure_command (#815)
@@ -2640,8 +2803,20 @@ classify_variants! {
     GetThemeColors => false,
     SetTextThemeColor { .. } => false, // #938 - the blind draw reaches it
     EditComment { .. } => false,
+    GetParagraphProperties => false,
+    SetParagraphProperties { .. } => true, // gen_measure_command (#1214)
+    // Issue #1215 - one flag: the blind draw reaches it.
+    SetAutoHyphenation { .. } => false,
     SetDocumentPassword { .. } => false,
     SetPictureWatermark { .. } => true, // gen_image_command (#934)
+    SetListFormat { .. } => true, // gen_list_command (#1221)
+    GetNumbering => true, // gen_list_command (#1221)
+    SetHeadingNumbers { .. } => true, // gen_list_command (#1224)
+    SetFormattingMarks { .. } => false, // #1261 - the blind draw reaches it
+    ConvertTextToTable { .. } => true, // gen_table_command (#920)
+    ConvertTableToText { .. } => true, // gen_table_command (#920)
+    SetShapeLook { .. } => true, // gen_image_command (#1304)
+    InsertShape { .. } => true, // gen_image_command (#1305)
 }
 
 thread_local! {
@@ -3444,7 +3619,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 183;
+        const EXPECTED_VARIANT_COUNT: usize = 194;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

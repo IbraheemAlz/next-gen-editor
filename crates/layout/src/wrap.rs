@@ -1054,6 +1054,7 @@ mod tests {
                     },
                     baseline: 12.0,
                     height: 16.0,
+                    spare: 0.0,
                     width: 400.0,
                     runs: Default::default(),
                     alignment: Alignment::Start,
@@ -1074,6 +1075,7 @@ mod tests {
             keep_next: false,
             flow: crate::boxes::ParaFlow::default(),
             review_mark: None,
+            source: None,
         })
     }
 

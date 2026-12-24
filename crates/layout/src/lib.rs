@@ -7,6 +7,9 @@
 /* The model of a table asks for it, see `engine`. */
 #![recursion_limit = "256"]
 
+pub mod band_drawings;
+#[cfg(test)]
+mod band_drawings_tests;
 mod bar_tabs;
 pub mod border_paint;
 pub mod boxes;
@@ -24,6 +27,7 @@ mod cuts_meet_tests;
 pub mod decor;
 pub mod drawing;
 pub mod floats;
+pub mod format_marks;
 #[cfg(test)]
 mod fragment_layout_tests;
 mod glyph_fallback;
@@ -34,6 +38,7 @@ mod justify_space_tests;
 #[cfg(test)]
 mod line_compose_tests;
 mod line_fill;
+mod line_pitch;
 mod line_runs;
 #[cfg(test)]
 mod line_width_tests;
@@ -61,6 +66,8 @@ pub mod shade;
 pub mod shape;
 pub mod shape_geometry;
 #[cfg(test)]
+mod squeeze_tests;
+#[cfg(test)]
 mod tab_tests;
 pub mod table_bidi;
 pub mod table_border;
@@ -76,6 +83,7 @@ pub mod wrap;
 #[cfg(test)]
 mod wrap_fixtures;
 
+pub use band_drawings::BandDrawing;
 pub use border_paint::{
     BorderEdge, BorderPiece, BorderSide, BorderUnits, border_pieces, border_thickness,
 };
@@ -84,11 +92,12 @@ pub use boxes::{
     FloatAnchorRef, FloatBox, FloatGlyph, FloatLayer, FloatOffsetPx, FloatSpec, FloatWrap, FontId,
     FootnoteEntry, GapRule, HeaderFooterBox, LayoutBlock, LayoutField, LineBox, LineHyphen,
     LineSegment, LiveText, MAX_TABLE_LAYOUT_DEPTH, MarkerBox, NoteBand, PageBorderBox, PageBox,
-    PageDecor, ParaFlow, ParagraphBox, PictureFrame, Point, PositionedGlyph, ReadsAs, ReviewMarks,
-    Size, SpanFace, SpanFx, StackCursor, StyleSpan, TabLeaderKind, TableBox, TableCellBox,
-    TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph, VisualRun, WrapSide, stacked_height,
+    PageColumn, PageDecor, ParaFlow, ParagraphBox, PictureFrame, Point, PositionedGlyph, ReadsAs,
+    ReviewMarks, Size, SpanFace, SpanFx, StackCursor, StyleSpan, TabLeaderKind, TableBox,
+    TableCellBox, TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph, VisualRun, WrapSide,
+    stacked_height,
 };
-pub use break_rules::{BreakRules, INERT_BREAK};
+pub use break_rules::{BreakRules, INERT_BREAK, NoteMark, line_opportunities};
 pub use cell_diagonal::CellDiagonal;
 pub use cell_turn::{CellTurn, fit_line};
 pub use check_box::{CheckBoxShape, CheckMark, check_mark, without_drawn_boxes};
@@ -99,6 +108,7 @@ pub use drawing::{
 };
 pub use engine::{ColumnBand, ColumnLayout};
 pub use floats::{resolve_page_floats, story_frame_page};
+pub use format_marks::{BreakKind, BreakNames, Mark, MarkSheet, ParagraphSource};
 pub use line_runs::LineRuns;
 pub use mark::{empty_line_extents, empty_mark_pitch, mark_line_ratio};
 pub use marker::ListMarker;
@@ -115,9 +125,9 @@ pub use para_border::{
     paragraph_decor, text_inset,
 };
 pub use paragraph::{
-    FontLinePitch, InlineObjectInfo, ParagraphConfig, WrappedParagraph, layout_paragraph,
-    layout_paragraph_fragment, layout_paragraph_wrapped, layout_paragraph_wrapped_with_cap,
-    wrap_band_cap,
+    FontLinePitch, InlineObjectInfo, ParagraphConfig, SUPERSCRIPT_RAISE, SUPERSCRIPT_SCALE,
+    WrappedParagraph, layout_paragraph, layout_paragraph_fragment, layout_paragraph_wrapped,
+    layout_paragraph_wrapped_with_cap, wrap_band_cap,
 };
 pub use pattern::{MAX_PATTERN_TILES, PatternBudget, pattern_tile_bound};
 pub use row_cells::{Reach, RowCells, RowFacts};
