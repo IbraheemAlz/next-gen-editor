@@ -55,12 +55,11 @@ async function ink(page: Page): Promise<number> {
     return all[0] as number;
 }
 
-/** The first line row by row: how dark each point is on white paper (0 to 765).
- *  Not how many are painted: a run on bare paper leaves the ground of its soft
- *  edges to the page, one that touches a picture is mixed with it. */
-async function firstLine(page: Page): Promise<number[][]> {
-    return page.evaluate(async () => {
-        const [left, top, width, height] = [90, 128, 260, 22];
+/** A part of the page row by row: how dark each point is on white paper (0 to
+ *  765). Not how many are painted: a run on bare paper leaves the ground of its
+ *  soft edges to the page, one that touches a picture is mixed with it. */
+async function dark(page: Page, part: [number, number, number, number]): Promise<number[][]> {
+    return page.evaluate(async ([left, top, width, height]) => {
         const points = Array.from({ length: width * height }, (_, i) => ({
             x: left + (i % width),
             y: top + Math.floor(i / width),
@@ -70,7 +69,14 @@ async function firstLine(page: Page): Promise<number[][]> {
         ).__engineClient.probePagePixels(0, points);
         const dark = pixels.map(([r, g, b, a]) => Math.round(((765 - r - g - b) * a) / 255));
         return Array.from({ length: height }, (_, y) => dark.slice(y * width, (y + 1) * width));
-    });
+    }, part);
+}
+
+const firstLine = (page: Page): Promise<number[][]> => dark(page, [90, 128, 260, 22]);
+
+/** All that is on the first line, its picture too. */
+async function onFirstLine(page: Page): Promise<number> {
+    return (await dark(page, [90, 90, 600, 64])).flat().reduce((sum, v) => sum + v, 0);
 }
 
 /** In how many points each row differs, rows without a difference left out. */
@@ -102,11 +108,14 @@ test('a picture beside the word stays, and the commit moves nothing', async ({ p
     await start(page);
     const ime = await inputMethod(page);
     const before = await ink(page);
+    const line = await onFirstLine(page);
     const at = await caret(page);
 
     await ime.composing('wo');
     await ime.composing('words');
-    expect(await ink(page), 'the word came to what was there').toBeGreaterThan(before);
+    /* 765 is one black point: five letters are more than sixty of them. */
+    const came = (await onFirstLine(page)) - line;
+    expect(came, 'the word came to what was there').toBeGreaterThan(60 * 765);
     const composing = await firstLine(page);
     const behind = await caret(page);
     expect(behind, 'the caret goes along behind the word').toBeGreaterThan(at + 15);
@@ -117,7 +126,7 @@ test('a picture beside the word stays, and the commit moves nothing', async ({ p
     await ime.commit('words');
     await expect(mirror).toContainText('Some wordstext');
     const after = await ink(page);
-    expect(after).toBeGreaterThan(before);
+    expect((await onFirstLine(page)) - line).toBeGreaterThan(60 * 765);
     const goes = differences(composing, await firstLine(page));
     expect(goes.length, 'the line under the word goes, nothing else').toBeGreaterThan(0);
     expect(goes.length).toBeLessThan(3);

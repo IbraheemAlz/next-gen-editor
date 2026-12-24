@@ -260,13 +260,9 @@ impl Engine {
         let Some(band) = self.active_story.band() else {
             return;
         };
-        let said = match band.part.header {
-            true => "Editing header",
-            false => "Editing footer",
-        };
         self.active_story = band.story();
         self.caret_to_story_start();
-        self.announce(AnnouncementPriority::Polite, said);
+        self.announce_story();
     }
 
     pub(super) fn caret_to_story_start(&mut self) {

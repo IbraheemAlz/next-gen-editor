@@ -2928,6 +2928,7 @@ classify_variants! {
     GetChart { .. } => false,
     SetChart { .. } => true, // gen_image_command (#947)
     SetNoteNumbering { .. } => true, // gen_note_command (#1339)
+    SetCaretReading { .. } => false, // #1322 - the blind draw reaches it
 }
 
 thread_local! {
@@ -3730,7 +3731,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 202;
+        const EXPECTED_VARIANT_COUNT: usize = 203;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

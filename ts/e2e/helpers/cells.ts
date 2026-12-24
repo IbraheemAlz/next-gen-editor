@@ -76,6 +76,8 @@ export async function mirrorRows(page: Page): Promise<string[][]> {
                 .flatMap((el) => {
                     if (el.tagName === 'TABLE') return ['[...]'];
                     if (el.tagName === 'P') return [el.textContent ?? ''];
+                    /* What somebody said about the text is not the text. */
+                    if (el.getAttribute('role') === 'comment') return [];
                     return [...el.querySelectorAll('p')].map((q) => q.textContent ?? '');
                 })
                 .join('|');

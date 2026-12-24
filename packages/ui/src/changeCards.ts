@@ -150,7 +150,8 @@ function cut(text: string): string {
 }
 
 function label(first: RevisionSnapshot, records: readonly RevisionSnapshot[]): string {
-    const rows = records.filter((r) => r.row !== undefined);
+    /* A row that is set another way was there before: it is no new row. */
+    const rows = records.filter((r) => r.row !== undefined && r.formatted === undefined);
     const text = records.filter((r) => r.row === undefined && !r.mark);
     const [row] = rows;
     if (row !== undefined && !text.some((r) => r.text || r.holds)) {

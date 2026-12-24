@@ -686,7 +686,7 @@ for (const [where, pPr, x] of [
     ['one line', '', MARGIN],
     ['one right-to-left line', '<w:bidi/>', PAGE_W - MARGIN - 56],
 ] as const) {
-    test(`A drop cap on ${where} hangs beside it, what follows begins below (#865)`, async ({
+    test(`A drop cap on ${where} hangs beside it, what follows runs beside it too (#865)`, async ({
         page,
     }) => {
         await openLetter(page, letter(), p('Hello world', pPr) + p(SENTENCE.repeat(5)));
@@ -694,8 +694,8 @@ for (const [where, pPr, x] of [
         const tall = await tallest(page, x, 56, 100);
         expect(Math.abs(tall - lettersHeight(3)), `${tall} px`).toBeLessThanOrEqual(2);
         const next = await caretRectAt(page, block(2));
-        expect(next.y).toBeGreaterThan(MARGIN + 3 * LINE - 1);
-        expect(next.y).toBeLessThan(MARGIN + 6 * LINE);
+        expect(next.y).toBeGreaterThan(MARGIN + LINE - 1);
+        expect(next.y).toBeLessThan(MARGIN + 2 * LINE);
         await undo(page);
         expect(await documentText(page)).toMatch(/^Hello world\nHere is/);
     });

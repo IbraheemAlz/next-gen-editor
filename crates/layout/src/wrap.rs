@@ -636,11 +636,14 @@ pub fn derive_plan(
     plan
 }
 
-/// `(key, page index, page-relative y)` of every wrapping float.
+/// `(key, page index, page-relative y)` of every wrapping float the text takes
+/// along. An object of a header or footer has one key and one place on all its
+/// pages: seen there again, it does not swing.
 fn float_positions(pages: &[PageBox]) -> Vec<(FloatKey, usize, f32)> {
     let mut out = Vec::new();
     for (pi, page) in pages.iter().enumerate() {
-        for f in objects(page) {
+        let goes_along = |f: &&FloatBox| matches!(f.anchor, FloatAnchorRef::Body { .. });
+        for f in objects(page).filter(goes_along) {
             if let Some(key) = float_key(page, f) {
                 out.push((key, pi, f.origin.y));
             }

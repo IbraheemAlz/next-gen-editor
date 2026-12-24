@@ -42,6 +42,10 @@
  * chapter is noise): its number opens the heading's own text, so the
  * screen reader's list of headings reads "1.2 Scope".
  *
+ * Issue #1323: text under a tracked change stands in an `<ins>` / `<del>` that
+ * says whose it is, commented text in a `<mark>` whose `aria-details` names the
+ * thread: a `role="comment"` region behind the paragraph its text begins in.
+ *
  * Phase 5 PR 3b: nodes are now `A11yNode` (`Paragraph | Table`), not flat
  * paragraphs. Tables render as `<table role="table">` with `<tr role="row">`
  * and `<td role="gridcell" aria-rowspan aria-colspan>`. Continue-rows of a
@@ -60,8 +64,11 @@
  * them in array order is correct. */
 import type {
     A11yCell,
+    A11yChange,
+    A11yComment,
     A11yNode,
     A11yNoteKind,
+    A11yNoteRef,
     A11yLink,
     A11yObjectRef,
     A11yParagraph,
@@ -71,14 +78,24 @@ import type {
 } from '../engine/types';
 
 import { shownAddress, t } from '@nge/core';
+import { authorName } from '@nge/ui';
 import { planLists, type NodeShape } from './lists';
+import { byLanguage, languageOf, languageOfParagraph, type TextLanguage } from './text-language';
 
 /** What the attributes of an element say in the language of the interface:
  *  they are said again when it changes (`A11yReconciler.relabel`). */
 const spoken = new WeakMap<Element, Map<string, () => string>>();
 
+/** Issue #1324 - an element is read in the language of its name, whatever the
+ *  text around it is in. */
+function putWords(el: Element, attribute: string, words: string): void {
+    el.setAttribute(attribute, words);
+    if (attribute !== 'alt' && attribute !== 'aria-label') return;
+    setAttr(el, 'lang', languageOf(words) ?? null);
+}
+
 function say(el: Element, attribute: string, words: () => string): void {
-    el.setAttribute(attribute, words());
+    putWords(el, attribute, words());
     const all = spoken.get(el) ?? new Map<string, () => string>();
     spoken.set(el, all.set(attribute, words));
 }
@@ -102,6 +119,11 @@ export function noteDomId(id: string): string {
  *  engine's stable `<path>@<at>` story address). */
 export function textBoxDomId(id: string): string {
     return `nge-a11y-tb-${id}`;
+}
+
+/** Issue #1323 — the DOM id of a comment's region (`A11yComment.id`). */
+export function commentDomId(id: string): string {
+    return `nge-a11y-${id}`;
 }
 
 /** Issue #203 — "Footnote 3" / "Endnote iv" (bare kind for a custom mark). */
@@ -157,30 +179,36 @@ function buildObjectRun(object: A11yObjectRef): HTMLElement {
     return a;
 }
 
-/** Build the element for one run — a `<span>`, (issue #203) an
- *  `<a role="doc-noteref">` for a footnote / endnote reference mark, or
- *  (issue #215) an inline image / text box object. Links are kept out of
- *  the tab order: the hidden textarea owns focus. */
-function buildRun(run: A11yRun): HTMLElement {
-    let el: HTMLElement;
-    if (run.object !== undefined) {
-        el = buildObjectRun(run.object);
-    } else if (run.note_ref !== undefined) {
-        const a = document.createElement('a');
-        a.setAttribute('role', 'doc-noteref');
-        a.href = `#${noteDomId(run.note_ref.id)}`;
-        a.tabIndex = -1;
-        const { kind } = run.note_ref;
-        say(a, 'aria-label', () => noteLabel(kind, run.text));
-        a.dataset.noteRef = run.note_ref.id;
-        el = a;
-    } else {
-        el = document.createElement('span');
-    }
+/** Issue #203 — the reference mark of a note: a link to its region. */
+function buildNoteRef(ref: A11yNoteRef, marker: string): HTMLElement {
+    const a = document.createElement('a');
+    a.setAttribute('role', 'doc-noteref');
+    a.href = `#${noteDomId(ref.id)}`;
+    a.tabIndex = -1;
+    say(a, 'aria-label', () => noteLabel(ref.kind, marker));
+    a.dataset.noteRef = ref.id;
+    a.textContent = marker;
+    return a;
+}
+
+/** Build the elements of one run: the object or the reference mark it is, else
+ *  a `<span>` for its text, or one for each language in it (issue #1324;
+ *  `around` is the paragraph's). Links are kept out of the tab order: the
+ *  hidden textarea owns focus. */
+function buildRun(run: A11yRun, around: TextLanguage | undefined): HTMLElement[] {
     const style = runStyle(run);
-    if (style) el.style.cssText = style;
-    el.textContent = run.text;
-    return el;
+    const styled = (el: HTMLElement): HTMLElement => {
+        if (style) el.style.cssText = style;
+        return el;
+    };
+    if (run.object !== undefined) return [styled(buildObjectRun(run.object))];
+    if (run.note_ref !== undefined) return [styled(buildNoteRef(run.note_ref, run.text))];
+    return byLanguage(run.text).map(({ text, lang }) => {
+        const el = document.createElement('span');
+        if (lang !== undefined && lang !== around) el.lang = lang;
+        el.textContent = text;
+        return styled(el);
+    });
 }
 
 /** Issue #892 — the element around the text of a link. `role="link"` is said
@@ -209,6 +237,52 @@ function buildLink(link: A11yLink): HTMLElement {
         );
     }
     return a;
+}
+
+/** Issue #1323 — what each kind of change is and says. */
+const CHANGES: Record<A11yChange['kind'], { tag: 'ins' | 'del'; words: string }> = {
+    INSERTED: { tag: 'ins', words: 'Inserted by {author}' },
+    DELETED: { tag: 'del', words: 'Deleted by {author}' },
+    MOVED_HERE: { tag: 'ins', words: 'Moved here by {author}' },
+    MOVED_AWAY: { tag: 'del', words: 'Moved away by {author}' },
+};
+
+/** Issue #1323 — the element around text somebody has to decide on. */
+function buildChange(change: A11yChange): HTMLElement {
+    const { tag, words } = CHANGES[change.kind];
+    const el = document.createElement(tag);
+    say(el, 'aria-description', () => t(words, { author: authorName(change.author) }));
+    return el;
+}
+
+/** Issue #1323 — the element around text with comments. */
+function buildCommented(ids: readonly string[]): HTMLElement {
+    const el = document.createElement('mark');
+    el.setAttribute('aria-details', ids.map(commentDomId).join(' '));
+    return el;
+}
+
+/** An element around several runs: what it is for, and how it is made. */
+interface Wrapper {
+    readonly key: string;
+    build(): HTMLElement;
+}
+
+/** The elements a run stands in, outermost first. */
+function wrappersOf(run: A11yRun): Wrapper[] {
+    const { comments = [], change, link } = run;
+    const all: Wrapper[] = [];
+    if (comments.length > 0) {
+        all.push({ key: comments.join(' '), build: () => buildCommented(comments) });
+    }
+    if (change !== undefined) {
+        all.push({ key: `${change.kind} ${change.author}`, build: () => buildChange(change) });
+    }
+    /* A note's mark is a link of its own. */
+    if (link !== undefined && run.note_ref === undefined) {
+        all.push({ key: JSON.stringify(link), build: () => buildLink(link) });
+    }
+    return all;
 }
 
 /** Issue #758 — a list marker as the text a screen reader speaks before the
@@ -247,7 +321,13 @@ function hasContent(p: A11yParagraph): boolean {
  *  note) carry no `dir` and nothing is inherited. */
 function buildParagraph(p: A11yParagraph): HTMLParagraphElement {
     const el = document.createElement('p');
-    el.dir = p.resolved_direction === 'Rtl' ? 'rtl' : 'ltr';
+    const rtl = p.resolved_direction === 'Rtl';
+    el.dir = rtl ? 'rtl' : 'ltr';
+    /* Issue #1324 — the voice for it: a screen reader takes another one where
+       the language changes. */
+    const text = p.runs.map((run) => (run.note_ref === undefined ? run.text : ''));
+    const lang = languageOfParagraph(text.join(''), rtl);
+    if (lang !== undefined) el.lang = lang;
     if (p.heading !== undefined) {
         if (hasContent(p)) {
             el.setAttribute('role', 'heading');
@@ -262,21 +342,22 @@ function buildParagraph(p: A11yParagraph): HTMLParagraphElement {
        mirrored as text. */
     const stack: HTMLElement[] = [el];
     const top = (): HTMLElement => stack[stack.length - 1] ?? el;
-    /* Issue #892 — the runs of one link stand in one element. */
-    let open: { key: string; host: HTMLElement; el: HTMLElement } | undefined;
+    /* Issues #892 / #1323 — the runs of one link, of one change, under the same
+       comments stand in one element. */
+    let open: { key: string; el: HTMLElement }[] = [];
+    let host: HTMLElement = el;
     const put = (run: A11yRun): void => {
-        const host = top();
-        if (run.link === undefined || run.note_ref !== undefined) {
-            open = undefined;
-            host.appendChild(buildRun(run));
-            return;
+        if (host !== top()) open = [];
+        host = top();
+        const around = wrappersOf(run);
+        const other = around.findIndex((wrapper, i) => open[i]?.key !== wrapper.key);
+        open.length = Math.min(open.length, other < 0 ? around.length : other);
+        for (const { key, build } of around.slice(open.length)) {
+            const wrapper = build();
+            (open.at(-1)?.el ?? host).append(wrapper);
+            open.push({ key, el: wrapper });
         }
-        const key = JSON.stringify(run.link);
-        if (open?.key !== key || open.host !== host) {
-            open = { key, host, el: buildLink(run.link) };
-            host.appendChild(open.el);
-        }
-        open.el.appendChild(buildRun(run));
+        (open.at(-1)?.el ?? host).append(...buildRun(run, lang));
     };
     for (const run of p.runs) {
         if (run.object !== undefined || run.note_ref !== undefined || !BIDI_CONTROL.test(run.text)) {
@@ -320,10 +401,12 @@ const BIDI_OPENERS: Record<string, { override: boolean; dir: 'ltr' | 'rtl' }> = 
 const BIDI_POP = '‬';
 const BIDI_CONTROL = /[‪-‮]/;
 
-/** Build a `<td role="gridcell">` for one cell, recursing on nested nodes. */
-function buildCell(cell: A11yCell): HTMLTableCellElement {
-    const td = document.createElement('td');
-    td.setAttribute('role', 'gridcell');
+/** Build a `<td role="gridcell">` for one cell, recursing on nested nodes; one
+ *  that heads its column (issue #198) is a `<th scope="col">`. */
+function buildCell(cell: A11yCell, header: boolean): HTMLTableCellElement {
+    const td = document.createElement(header ? 'th' : 'td');
+    td.setAttribute('role', header ? 'columnheader' : 'gridcell');
+    if (header) td.setAttribute('scope', 'col');
     if (cell.row_span > 1) td.setAttribute('aria-rowspan', String(cell.row_span));
     if (cell.col_span > 1) td.setAttribute('aria-colspan', String(cell.col_span));
     td.dataset.row = String(cell.row);
@@ -335,7 +418,7 @@ function buildCell(cell: A11yCell): HTMLTableCellElement {
 function buildRow(row: A11yRow): HTMLTableRowElement {
     const tr = document.createElement('tr');
     tr.setAttribute('role', 'row');
-    for (const cell of row.cells) tr.appendChild(buildCell(cell));
+    for (const cell of row.cells) tr.appendChild(buildCell(cell, row.header ?? false));
     return tr;
 }
 
@@ -412,12 +495,44 @@ function buildNote(node: Extract<A11yNode, { kind: 'NOTE' }>): HTMLElement {
     return el;
 }
 
+/** Lines of text, each a paragraph in its own language. */
+function buildLines(text: string): HTMLElement[] {
+    return text.split('\n').map((line) => {
+        const el = document.createElement('p');
+        const lang = languageOf(line);
+        if (lang !== undefined) el.lang = lang;
+        el.dir = 'auto';
+        el.append(line);
+        return el;
+    });
+}
+
+/** Issue #1323 — a comment and its answers. */
+function buildComment(node: A11yComment): HTMLElement {
+    const build = (by: string, author: string, text: string): HTMLElement => {
+        const el = document.createElement('div');
+        el.setAttribute('role', 'comment');
+        say(el, 'aria-label', () => t(by, { author: authorName(author) }));
+        el.append(...buildLines(text));
+        return el;
+    };
+    const by = node.resolved ? 'Comment by {author}, resolved' : 'Comment by {author}';
+    const el = build(by, node.author, node.text);
+    el.id = commentDomId(node.id);
+    el.dataset.storyId = node.id;
+    for (const { author, text } of node.replies ?? []) {
+        el.append(build('Answer by {author}', author, text));
+    }
+    return el;
+}
+
 /** Dispatch on `A11yNode.kind` — single entry point for builders + recursion. */
 function buildNode(node: A11yNode): HTMLElement {
     if (node.kind === 'TABLE') return buildTable(node);
     if (node.kind === 'STORY') return buildStory(node);
     if (node.kind === 'TEXT_BOX') return buildTextBox(node);
     if (node.kind === 'NOTE') return buildNote(node);
+    if (node.kind === 'COMMENT') return buildComment(node);
     return buildParagraph(node);
 }
 
@@ -459,7 +574,7 @@ function shiftSlot(slot: Slot, by: number): void {
     const inside = el.querySelectorAll<HTMLElement>('[data-story-id], [data-object-ref]');
     for (const named of [el, ...inside]) {
         const { storyId, objectRef } = named.dataset;
-        if (storyId !== undefined && named.dataset.noteKind === undefined) {
+        if (storyId !== undefined && named.id === textBoxDomId(storyId)) {
             const id = movedAddress(storyId, by);
             named.dataset.storyId = id;
             named.id = textBoxDomId(id);
@@ -474,7 +589,7 @@ function shiftSlot(slot: Slot, by: number): void {
 
 /** Issue #758 — what `node` is to the list structure around it. */
 function shapeOf(node: A11yNode): NodeShape {
-    if (node.kind === 'TEXT_BOX') return { kind: 'region' };
+    if (node.kind === 'TEXT_BOX' || node.kind === 'COMMENT') return { kind: 'region' };
     if (node.kind === 'NOTE') return { kind: node.note_kind === 'Endnote' ? 'other' : 'region' };
     if (node.kind !== 'PARAGRAPH' || !node.list) return { kind: 'other' };
     const list = { numId: node.list.num_id, level: node.list.level, marker: node.list.marker };
@@ -491,7 +606,7 @@ function sameShape(a: NodeShape, b: NodeShape): boolean {
     );
 }
 
-function setAttr(el: HTMLElement, name: string, value: string | null): void {
+function setAttr(el: Element, name: string, value: string | null): void {
     if (value === null) el.removeAttribute(name);
     else if (el.getAttribute(name) !== value) el.setAttribute(name, value);
 }
@@ -522,6 +637,8 @@ function buildSlot(node: A11yNode, reuse?: Slot): Slot {
         el.append(marker, built);
     }
     setAttr(el, 'dir', built.dir);
+    /* The marker is read with its item. */
+    setAttr(el, 'lang', built.lang || null);
     setAttr(el, 'aria-level', String(list.level));
     return { el, shape, marker, para: built, numbered };
 }
@@ -749,7 +866,7 @@ export function createA11yReconciler(root: HTMLElement): A11yReconciler {
 
     const relabel = (): void => {
         for (const el of root.querySelectorAll('[aria-label], [aria-description], [alt]')) {
-            spoken.get(el)?.forEach((words, attribute) => el.setAttribute(attribute, words()));
+            spoken.get(el)?.forEach((words, attribute) => putWords(el, attribute, words()));
         }
     };
 

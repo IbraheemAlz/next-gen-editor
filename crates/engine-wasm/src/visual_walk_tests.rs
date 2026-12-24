@@ -38,7 +38,9 @@ impl std::fmt::Debug for Place {
 }
 
 fn place(e: &mut Engine) -> Place {
-    let sel = e.selection.clone().expect("a caret");
+    let mut sel = e.selection.clone().expect("a caret");
+    /* With Shift: where the next press goes on from. */
+    (_, sel.caret) = e.extension_ends().expect("a caret");
     let geom = e.geometry_at_caret(&sel.caret).expect("the lines");
     let inside = matches!(sel.kind, SelectionKind::Equation { .. });
     let line = match inside {
@@ -229,10 +231,15 @@ fn go_through(e: &mut Engine, rtl: bool, runs: Runs) -> Walked<()> {
             }
         }
     }
-    let held = walk(e, on, true).map_err(|why| format!("with Shift, {why}"))?;
+    let shift = |why: String| format!("with Shift, {why}");
+    let held = walk(e, on, true).map_err(shift)?;
+    to_the_end(e, &held[held.len() - 1], on).map_err(shift)?;
     let anchor = e.selection.clone().expect("a selection").anchor;
-    assert_eq!(anchor, held[0].at, "Shift holds the other end");
-    walk(e, back, true).map_err(|why| format!("with Shift, {why}"))?;
+    /* A floating object at that end stays outside of it (#987). */
+    let rests = |p: BridgeLogicalPos| e.with_selection_doc(|d| CaretWalk::of(d).before_floats(p));
+    let other_end = rests(held[0].at.clone());
+    assert_eq!(rests(anchor), other_end, "Shift holds the other end");
+    walk(e, back, true).map_err(shift)?;
     Ok(())
 }
 
@@ -473,7 +480,7 @@ const WORDS: [&str; 34] = [
 fn some_text(r: &mut Rng, words: usize) -> String {
     let mut out = String::new();
     for _ in 0..words {
-        out.push_str(*r.pick(&WORDS));
+        out.push_str(r.pick::<&str>(&WORDS));
         if r.chance(70) {
             out.push(' ');
         }

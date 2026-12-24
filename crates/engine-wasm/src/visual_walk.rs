@@ -208,6 +208,15 @@ pub(super) fn stops(line: &LineGeom) -> Vec<Stop> {
     if !all.is_empty() {
         out.extend(at_place(all.len()));
     }
+    /* A stretch without a width (a floating object between two numbers) leaves
+    two of them at one place: the later one of the text, as beside لا. */
+    out.dedup_by(|next, kept| {
+        let same = (next.x - kept.x).abs() <= ONE_PLACE;
+        if same && next.byte > kept.byte {
+            *kept = *next;
+        }
+        same
+    });
     out
 }
 
@@ -241,6 +250,9 @@ impl Choice<'_> {
     }
 }
 
+/// Which of its two claims a place gets, if this rule says so.
+type Rule<'a> = &'a dyn Fn(&[Option<Claim>; 2]) -> Option<Claim>;
+
 fn choose(places: &[[Option<Claim>; 2]], seams: usize, rtl: bool) -> Vec<Option<Claim>> {
     let mut stands = vec![[None; 2]; seams];
     for (p, claims) in places.iter().enumerate() {
@@ -264,8 +276,7 @@ fn choose(places: &[[Option<Claim>; 2]], seams: usize, rtl: bool) -> Vec<Option<
         _ => None,
     };
     let any = |claims: &[Option<Claim>; 2]| claims.iter().flatten().next().copied();
-    let rules: [&dyn Fn(&[Option<Claim>; 2]) -> Option<Claim>; 3] =
-        [&only, &as_the_paragraph, &any];
+    let rules: [Rule<'_>; 3] = [&only, &as_the_paragraph, &any];
     for rule in rules {
         for (p, claims) in places.iter().enumerate() {
             if choice.chosen[p].is_some() {
