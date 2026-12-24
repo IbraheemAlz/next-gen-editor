@@ -8276,13 +8276,18 @@ fn build_line_run_geom(line: &LineBox, line_abs_x: f32, faces: &FaceMap) -> Vec<
 }
 
 /// Whether `run` is a picture, a drawing, a formula, a note mark, a form
-/// field or a symbol: one character that is no letter.
+/// field or a symbol: one character that is no letter. The place of a floating
+/// object may be in one run with the letters behind it.
 fn stands_for_an_object(run: &layout::VisualRun) -> bool {
+    let bytes = run.source_range.end.saturating_sub(run.source_range.start);
     run.math.is_some()
         || matches!(run.reads_as, Some(layout::ReadsAs::Symbol(_)))
-        || run.glyphs.first().is_some_and(|g| {
-            g.inline_picture.is_some() || g.inline_footnote_marker.is_some() || g.float.is_some()
-        })
+        || bytes as usize <= '\u{FFFC}'.len_utf8()
+            && run.glyphs.first().is_some_and(|g| {
+                g.inline_picture.is_some()
+                    || g.inline_footnote_marker.is_some()
+                    || g.float.is_some()
+            })
 }
 
 /// Distance from `v` to the closed interval `[lo, hi]`; `0.0` inside it.
