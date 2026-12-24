@@ -133,7 +133,6 @@ export const CellPropertiesDialog: Component<CellPropertiesDialogProps> = (props
                                 value={f().borders}
                                 onChange={(borders) => set({ borders })}
                                 idPrefix="nge-cell"
-                                cells
                             />
                         </div>
 

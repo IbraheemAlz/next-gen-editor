@@ -1,24 +1,17 @@
 /**
- * BorderEditor — a reusable per-edge border editor shared by the cell
- * (issue #45) and paragraph (issue #41) border pickers.
- *
- * Model: a "pen" (style + width + colour) plus a 4-edge diagram. Picking
- * the pen sets the stroke that clicking an edge paints onto THAT edge
- * only, so each of top/right/bottom/left holds an independent stroke —
- * genuinely distinct per-edge styles, not one value fanned to all four.
- * "All" paints every edge with the current pen; "None" clears them. The box
- * in the middle shows the lines as they will look.
+ * BorderEditor — the lines of the selected cells (issues #45 / #1067), each a
+ * button of the diagram: a click on one gives it the line of the pen
+ * (`LinePen`) or takes it away, so every line can look different. "All" gives
+ * the four sides the line of the pen, "None" takes every line away, the two
+ * across a cell with them. The box in the middle shows the lines as they will
+ * look. A line that is switched off is one of style `None`; one without a value
+ * is a line the cells do not share.
  *
  * Controlled: renders `props.value` and reports edits via `props.onChange`.
  */
-import { createSignal, For, Show, type Component } from 'solid-js';
-import { type BridgeBorderStroke, type BridgeBorderStyle } from '@nge/core';
-import {
-    DEFAULT_BORDER_EIGHTH_PT,
-    MAX_BORDER_EIGHTH_PT,
-    MIN_BORDER_EIGHTH_PT,
-    penWidth,
-} from './borderPen';
+import { For, Show, untrack, type Component } from 'solid-js';
+import type { BridgeBorderStroke } from '@nge/core';
+import { penLike } from './borderDraft';
 import {
     DIAGONALS,
     isDrawn,
@@ -28,54 +21,33 @@ import {
     type CellLine,
     type CellLines,
 } from './cellPropertiesForm';
+import { createLinePen, LinePen } from './LinePen';
 import { LineSketch } from './LineSketch';
-import { NumberField } from './NumberField';
-import { fromHex } from './pagePalette';
 import './BorderEditor.css';
 
-const BORDER_STYLES: BridgeBorderStyle[] = [
-    'Single',
-    'Double',
-    'Dotted',
-    'Dashed',
-];
+const LINES: readonly CellLine[] = [...SIDES, ...DIAGONALS];
 
 export interface BorderEditorProps {
     value: CellLines;
     onChange: (next: CellLines) => void;
     /** Unique prefix for input ids so two editors can coexist. */
     idPrefix: string;
-    /** The lines of table cells: the two across a cell too (issue #1067). A
-     *  line switched off is then one of style `None`, and one without a value
-     *  a line the cells do not share. */
-    cells?: boolean;
 }
 
 export const BorderEditor: Component<BorderEditorProps> = (props) => {
-    const lines = (): readonly CellLine[] => (props.cells ? [...SIDES, ...DIAGONALS] : SIDES);
-    const off = () => (props.cells ? NO_LINE : undefined);
-    /* The "pen": what a click paints onto an edge. Independent of the
-       stored per-edge strokes so different edges can carry different
-       styles (pick pen → click top; change pen → click bottom). */
-    const [penStyle, setPenStyle] = createSignal<BridgeBorderStyle>('Single');
-    /** As typed; `penWidth` is what it draws. */
-    const [penWidthEighth, setPenWidthEighth] = createSignal<number>(DEFAULT_BORDER_EIGHTH_PT);
-    const [penColorHex, setPenColorHex] = createSignal('#000000');
-
-    const pen = (): BridgeBorderStroke => ({
-        style: penStyle(),
-        size_eighth_pt: penWidth(penWidthEighth()),
-        color: fromHex(penColorHex()),
-    });
+    /* It opens with the first line one sees, else with Word's. */
+    const pen = createLinePen(
+        untrack(() => penLike(LINES.map((line) => props.value[line]).find(isDrawn))),
+    );
 
     const edgeOn = (edge: CellLine): boolean => isDrawn(props.value[edge]);
     const pressed = (edge: CellLine) =>
-        props.cells && props.value[edge] === undefined ? 'mixed' : edgeOn(edge);
+        props.value[edge] === undefined ? 'mixed' : edgeOn(edge);
 
     const toggleEdge = (edge: CellLine) =>
-        props.onChange({ ...props.value, [edge]: edgeOn(edge) ? off() : pen() });
+        props.onChange({ ...props.value, [edge]: edgeOn(edge) ? NO_LINE : pen.line() });
 
-    const setLines = (edges: readonly CellLine[], stroke: BridgeBorderStroke | undefined) =>
+    const setLines = (edges: readonly CellLine[], stroke: BridgeBorderStroke) =>
         props.onChange({
             ...props.value,
             ...Object.fromEntries(edges.map((edge) => [edge, stroke])),
@@ -83,100 +55,27 @@ export const BorderEditor: Component<BorderEditorProps> = (props) => {
 
     return (
         <div class="nge-borders">
-            <div class="nge-borders__pen">
-                <div class="nge-form__row">
-                    <label
-                        class="nge-form__label"
-                        for={`${props.idPrefix}-border-style`}
-                    >
-                        Style
-                    </label>
-                    <select
-                        id={`${props.idPrefix}-border-style`}
-                        class="nge-form__select"
-                        value={penStyle()}
-                        onChange={(e) =>
-                            setPenStyle(e.currentTarget.value as BridgeBorderStyle)
-                        }
-                    >
-                        {BORDER_STYLES.map((s) => (
-                            <option value={s}>{s}</option>
-                        ))}
-                    </select>
-                </div>
-
-                <div class="nge-form__row">
-                    <label
-                        class="nge-form__label"
-                        for={`${props.idPrefix}-border-width`}
-                    >
-                        Width
-                    </label>
-                    <div class="nge-form__inline">
-                        <NumberField
-                            id={`${props.idPrefix}-border-width`}
-                            class="nge-form__input"
-                            min={MIN_BORDER_EIGHTH_PT}
-                            max={MAX_BORDER_EIGHTH_PT}
-                            step={1}
-                            value={penWidthEighth()}
-                            onNumber={setPenWidthEighth}
-                            onLeave={() => setPenWidthEighth(penWidth)}
-                            style={{ width: '72px' }}
-                        />
-                        <span class="nge-form__hint">
-                            ⅛ pt — {(penWidth(penWidthEighth()) / 8).toFixed(2)} pt
-                        </span>
-                    </div>
-                </div>
-
-                <div class="nge-form__row">
-                    <label
-                        class="nge-form__label"
-                        for={`${props.idPrefix}-border-color`}
-                    >
-                        Colour
-                    </label>
-                    <div class="nge-form__inline">
-                        <input
-                            id={`${props.idPrefix}-border-color-picker`}
-                            class="nge-form__input nge-form__input--color"
-                            type="color"
-                            value={penColorHex()}
-                            onInput={(e) => setPenColorHex(e.currentTarget.value)}
-                            aria-label="Border colour picker"
-                        />
-                        <input
-                            id={`${props.idPrefix}-border-color`}
-                            class="nge-form__input"
-                            type="text"
-                            dir="ltr"
-                            value={penColorHex()}
-                            onInput={(e) => setPenColorHex(e.currentTarget.value)}
-                        />
-                    </div>
-                </div>
-            </div>
+            <LinePen pen={pen} idPrefix={props.idPrefix} />
 
             <div class="nge-borders__diagram" role="group" aria-label="Edges">
                 <div class="nge-borders__presets">
                     <button
                         class="nge-btn nge-btn--sm"
                         type="button"
-                        onClick={() => setLines(SIDES, pen())}
+                        onClick={() => setLines(SIDES, pen.line())}
                     >
                         All
                     </button>
                     <button
                         class="nge-btn nge-btn--sm"
                         type="button"
-                        onClick={() => setLines(lines(), off())}
+                        onClick={() => setLines(LINES, NO_LINE)}
                     >
                         None
                     </button>
                 </div>
                 <div class="nge-borders__grid">
-                    <For each={lines()}>
+                    <For each={LINES}>
                         {(edge) => (
                             <button
                                 class={`nge-borders__edge nge-borders__edge--${edge}`}
@@ -191,7 +90,7 @@ export const BorderEditor: Component<BorderEditorProps> = (props) => {
                                     when={(DIAGONALS as readonly CellLine[]).includes(edge)}
                                     fallback={LINE_NAMES[edge].charAt(0)}
                                 >
-                                    <LineSketch lines={{ [edge]: pen() }} size={14} bare />
+                                    <LineSketch lines={{ [edge]: pen.line() }} size={14} bare />
                                 </Show>
                             </button>
                         )}

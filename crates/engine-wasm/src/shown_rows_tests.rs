@@ -2,6 +2,7 @@
 //! what is read out and in the file.
 
 use super::*;
+use crate::a11y_semantics_tests::apply_patches;
 use crate::cell_flow::tests::open;
 use crate::tab_layout_tests::apply;
 
@@ -198,4 +199,25 @@ fn a_hidden_row_is_not_read_out_and_stays_in_the_file() {
     let again = format_docx::read_docx(&saved).expect("read").document;
     let rows = |d: &DocumentTree| d.blocks.get(1).unwrap().as_table().unwrap().rows.len();
     assert_eq!([rows(&again), rows(e.undo.current())], [8, 8]);
+}
+
+/// Issue #1071 sends a screen reader the rows an edit changed, by their place:
+/// the rows of its table are the ones that show.
+#[test]
+fn the_mirror_follows_a_key_beside_a_hidden_row() {
+    let mut e = open(&table(12, true));
+    let mut mirror = Vec::new();
+    apply_patches(&mut mirror, e.build_a11y_delta());
+    for row in [0, 2, 9] {
+        select(&mut e, at(row, 1, 0), at(row, 1, 0));
+        let letter = Command::InsertText {
+            at: None,
+            text: "x".into(),
+        };
+        for cmd in [letter, Command::Undo] {
+            apply(&mut e, cmd);
+            apply_patches(&mut mirror, e.build_a11y_delta());
+            assert!(mirror == e.build_a11y_nodes(), "row {row}");
+        }
+    }
 }

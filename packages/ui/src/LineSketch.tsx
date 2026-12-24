@@ -32,7 +32,12 @@ const width = (line: BridgeBorderStroke) => Math.min(4, Math.max(1, line.size_ei
 const DASHES: { [style in BridgeBorderStroke['style']]?: string } = {
     Dotted: '1 2',
     Dashed: '4 2',
+    DashSmallGap: '4 1',
+    DotDash: '4 2 1 2',
+    DotDotDash: '4 2 1 2 1 2',
 };
+/** Whether a line consists of several; the picture shows two of them. */
+const isCompound = (line: BridgeBorderStroke) => /^(Double|Triple|Thin|Thick.)/.test(line.style);
 
 export const LineSketch: Component<LineSketchProps> = (props) => {
     /* Room for half of the thickest line. */
@@ -66,10 +71,10 @@ export const LineSketch: Component<LineSketchProps> = (props) => {
                                 <line
                                     {...place(line)}
                                     stroke={stroke().color ? toHex(stroke().color!) : 'currentColor'}
-                                    stroke-width={stroke().style === 'Double' ? 3 : width(stroke())}
+                                    stroke-width={isCompound(stroke()) ? 3 : width(stroke())}
                                     stroke-dasharray={DASHES[stroke().style]}
                                 />
-                                <Show when={stroke().style === 'Double'}>
+                                <Show when={isCompound(stroke())}>
                                     <line {...place(line)} class="nge-linesketch__gap" />
                                 </Show>
                             </>
