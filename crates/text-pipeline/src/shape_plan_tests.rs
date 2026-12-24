@@ -36,7 +36,7 @@ fn read_anew(
         ShapingDirection::Ltr => Direction::LeftToRight,
         ShapingDirection::Rtl => Direction::RightToLeft,
     });
-    let features = switched_off(&context, text.len() as u32);
+    let features = switched_off(&context, text.len() as u32, direction);
     let shaped = rustybuzz::shape(font.face_rustybuzz(), &features, buffer);
     let scale = 24.0 / font.face_rustybuzz().units_per_em() as f32;
     let all = shaped.glyph_infos().iter().zip(shaped.glyph_positions());

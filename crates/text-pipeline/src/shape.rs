@@ -66,21 +66,32 @@ pub struct ShapeContext<'a> {
     pub no_kerning: &'a [Range<u32>],
 }
 
+/// The end of a range that holds every text and is not the open one.
+const PAST_EVERY_TEXT: u32 = u32::MAX - 1;
+
 /// What `context` switches off in a buffer of `len` bytes. The fields are set
 /// by hand: rustybuzz 0.20's `Feature::new` stores the end of `a..b` as
 /// `b - 1` and its shaper then asks `cluster < end`, so the last character
 /// would keep its ligatures. A whole buffer is said with the open range, for
 /// which the shaper leaves the lookups out.
-fn switched_off(context: &ShapeContext<'_>, len: u32) -> Vec<Feature> {
-    let off = |tag: &[u8; 4], r: &Range<u32>| Feature {
+///
+/// Issue #1449 — but not for the kerning of a right-to-left one: rustybuzz
+/// 0.20.1 turns such a buffer around to read a `kern` table and, with nothing
+/// of it asked for, not back. Its glyphs would stand from left to right.
+fn switched_off(context: &ShapeContext<'_>, len: u32, direction: ShapingDirection) -> Vec<Feature> {
+    let off = |tag: &[u8; 4], r: &Range<u32>, whole: u32| Feature {
         tag: Tag::from_bytes(tag),
         value: 0,
         start: r.start,
-        end: if r.end < len { r.end } else { u32::MAX },
+        end: if r.end < len { r.end } else { whole },
     };
-    let ligatures = |r| [off(b"liga", r), off(b"clig", r)];
+    let ligatures = |r| [b"liga", b"clig"].map(|tag| off(tag, r, u32::MAX));
     let joined = context.no_ligatures.iter().flat_map(ligatures);
-    let kerned = context.no_kerning.iter().map(|r| off(b"kern", r));
+    let to = match direction {
+        ShapingDirection::Ltr => u32::MAX,
+        ShapingDirection::Rtl => PAST_EVERY_TEXT,
+    };
+    let kerned = context.no_kerning.iter().map(|r| off(b"kern", r, to));
     joined.chain(kerned).collect()
 }
 
@@ -124,7 +135,10 @@ impl ShapePlans {
             Arc::new(ShapePlan::new(face, direction, script, None, features))
         };
         /* A plan for a part of one buffer serves no other text. */
-        if features.iter().any(|f| f.start != 0 || f.end != u32::MAX) {
+        if features
+            .iter()
+            .any(|f| f.start != 0 || f.end < PAST_EVERY_TEXT)
+        {
             return make();
         }
         let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -189,7 +203,7 @@ pub fn shape_text_in_context(
     });
     /* Infer script + language from the input codepoints unless caller has set them. */
     buffer.guess_segment_properties();
-    let features = switched_off(&context, text.len() as u32);
+    let features = switched_off(&context, text.len() as u32, direction);
     let plan = font.shape_plans().of(face, &buffer, &features);
     let glyph_buf = rustybuzz::shape_with_plan(face, &plan, buffer);
     let infos = glyph_buf.glyph_infos();
