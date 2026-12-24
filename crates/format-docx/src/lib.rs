@@ -68,6 +68,8 @@ pub mod schema;
 mod schema_required_tests;
 pub mod shape_look;
 #[cfg(test)]
+mod shape_look_room_tests;
+#[cfg(test)]
 mod shape_look_tests;
 pub mod style_resolver;
 #[cfg(test)]

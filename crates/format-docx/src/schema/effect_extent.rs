@@ -15,7 +15,7 @@
 use engine::{ImageFraming, InlineKind, InlineObject};
 
 use super::drawing_patch::{framing_of, taken};
-use super::drawing_places::attr;
+use super::drawing_places::{attr, with_attr};
 use super::measure::{EMU_COORD, EMU_EXTENT, Measure, MeasureSpec, angle_of, emu};
 
 /// The edges in the order Word writes them: left, top, right, bottom.
@@ -51,6 +51,76 @@ impl Stand {
         self.turn()
             .upright_effect_extent_emu(self.size.0, self.size.1)
     }
+
+    /// [`Self::share`] of a shape with an outline `line` EMU wide around it.
+    fn outlined_share(self, line: i64) -> (i64, i64) {
+        let reach = 2 * outline_reach(line);
+        let (turn, (w, h)) = (self.turn(), self.size);
+        let ink = turn.bounds_emu(w.saturating_add(reach), h.saturating_add(reach));
+        let boxed = turn.line_box(w, h);
+        let past = |ink: i64, boxed: i64| (ink.saturating_sub(boxed) / 2).max(0);
+        (past(ink.0, boxed.0), past(ink.1, boxed.1))
+    }
+}
+
+/// Issue #1447 - what the outline of a shape asks for past its extent. Half of
+/// it lies there, but Word wrote less: 1.5 pt for a line of 3.5 pt, 2.5 pt for
+/// one of 6 pt. A GUESS that fits these two files, all that was measured: steps
+/// of half a point, one less than would hold it, so nothing for a 1 pt line.
+fn outline_reach(line: i64) -> i64 {
+    const STEP: i64 = 6_350;
+    let steps = (line.max(0) / 2 + STEP - 1) / STEP;
+    (steps - 1).max(0) * STEP
+}
+
+/// The `<w:drawing>` of a shape whose outline was `was` EMU wide and is `now`
+/// wide (0 = none), with the outline's share exchanged: what the file asks for
+/// beyond it (a shadow) stays. `None` when nothing changes.
+pub(crate) fn with_outline(drawing: &str, was: i64, now: i64) -> Option<String> {
+    if !drawing.starts_with("<w:drawing") {
+        return None;
+    }
+    let (stand, edges) = said(drawing.as_bytes())?;
+    let (before, after) = (stand.outlined_share(was), stand.outlined_share(now));
+    if before == after {
+        return None;
+    }
+    let four = |(h, v): (i64, i64)| [h, v, h, v];
+    let (before, after) = (four(before), four(after));
+    let says: [i64; 4] = core::array::from_fn(|edge| {
+        let rest = edges[edge].unwrap_or(0).saturating_sub(before[edge]);
+        rest.max(0).saturating_add(after[edge])
+    });
+    let head = drawing.split("<a:graphicData").next()?;
+    let head = head.split("<wp:wrap").next()?;
+    let mut out = drawing.to_string();
+    if let Some(tag) = tag_of(head, "<wp:effectExtent") {
+        let new = EDGES
+            .iter()
+            .zip(says)
+            .fold(tag.to_string(), |tag, (edge, v)| {
+                with_attr(&tag, edge, &v.to_string())
+            });
+        let at = head.find(tag)?;
+        out.replace_range(at..at + tag.len(), &new);
+        return Some(out);
+    }
+    if says == [0; 4] {
+        return None;
+    }
+    /* Optional, right behind the extent. */
+    let extent = tag_of(head, "<wp:extent")?;
+    let mut at = head.find(extent)? + extent.len();
+    if !extent.ends_with("/>") {
+        const CLOSE: &str = "</wp:extent>";
+        at += head.get(at..)?.find(CLOSE)? + CLOSE.len();
+    }
+    let [l, t, r, b] = says;
+    out.insert_str(
+        at,
+        &format!("<wp:effectExtent l=\"{l}\" t=\"{t}\" r=\"{r}\" b=\"{b}\"/>"),
+    );
+    Some(out)
 }
 
 /// Word's files are a line's width (1.5 pt) short of the turn's share here and
