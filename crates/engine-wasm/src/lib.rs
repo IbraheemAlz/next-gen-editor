@@ -1471,6 +1471,9 @@ struct LineGeom {
     /// Hit-target rectangle's width — page content width for body
     /// paragraphs, cell content width for cell paragraphs.
     hit_width: f32,
+    /// Issue #1142 — left edge and width of the text area its paragraph
+    /// stands in: the column, the content of the cell, of the note, of the box.
+    area: (f32, f32),
     y_top: f32,
     height: f32,
     /// Issues #568 / #572 (cursor memo §2) — the line's vertical HIT band,
@@ -8740,6 +8743,7 @@ fn collect_paragraph_line_geom(
             start_x: line_x,
             hit_left,
             hit_width,
+            area: (para_x, para_box.size.width),
             y_top: line_y,
             height: line.height,
             band_top,
@@ -10417,6 +10421,22 @@ fn caret_rect_geom(
         y: line.baseline - above,
         w: caret_w,
         h: above + below,
+    })
+}
+
+/// Issue #1142 — the text area the line of the caret stands in, in points of
+/// its page: what the ruler is over. None for turned text, which runs across it.
+fn text_area_at(
+    geom: &[LineGeom],
+    caret: &BridgeLogicalPos,
+    hint: LineHint,
+    scale: f32,
+) -> Option<bridge::BridgeTextArea> {
+    let line = caret_line(geom, caret, hint).filter(|l| l.turn.is_none())?;
+    let (left, width) = line.area;
+    Some(bridge::BridgeTextArea {
+        left_pt: left / scale,
+        width_pt: width / scale,
     })
 }
 
@@ -19399,7 +19419,12 @@ impl Engine {
             slot_formats: mixed.marked_in(fonts.formats),
             attrs_mixed: mixed.shown,
             paragraph_direction: self.paragraph_direction_over(&start, &end),
-            section_geometry: self.section_geometry_for_caret(&sel.caret.path),
+            section_geometry: self
+                .section_geometry_for_caret(&sel.caret.path)
+                .map(|section| BridgeSectionGeometry {
+                    caret_area: text_area_at(&geom, &sel.caret, self.caret_line_hint, scale),
+                    ..section
+                }),
             cell_properties: self.cell_properties_for_caret(&sel.caret.path),
             tab_stops: self.tab_stops_for_caret(&shown),
             paragraph_indent: self.indent_for_caret(&shown),
@@ -19680,6 +19705,7 @@ impl Engine {
             vertical_alignment: page_setup_commands::vertical_to_bridge(section.v_align),
             selected_sections,
             mixed,
+            caret_area: None,
         })
     }
 
@@ -26636,6 +26662,7 @@ mod tests {
             start_x: 0.0,
             hit_left: 0.0,
             hit_width: 100.0,
+            area: (0.0, 100.0),
             y_top: 5.0,
             height: 20.0,
             band_top: 5.0,
@@ -26684,6 +26711,7 @@ mod tests {
             start_x: 0.0,
             hit_left: 0.0,
             hit_width: 100.0,
+            area: (0.0, 100.0),
             y_top: 5.0,
             height: 20.0,
             band_top: 5.0,
@@ -26725,6 +26753,7 @@ mod tests {
             start_x: hit_left,
             hit_left,
             hit_width,
+            area: (hit_left, hit_width),
             y_top: 100.0,
             height: 24.0,
             band_top: 100.0,
@@ -27596,6 +27625,7 @@ mod tests {
             start_x: 0.0,
             hit_left: 0.0,
             hit_width: 100.0,
+            area: (0.0, 100.0),
             y_top: 0.0,
             height: 20.0,
             band_top: 0.0,
@@ -38145,6 +38175,8 @@ mod table_cursor_tests;
 #[cfg(all(test, feature = "fuzz-native"))]
 mod hf_entry_caret_tests;
 
+#[cfg(test)]
+mod caret_area_tests;
 /// Issue #557 — the caret is the caret run's ascent + descent (an empty
 /// paragraph: the mark's), hung off the baseline, not the line box
 /// (`fuzz-native`).

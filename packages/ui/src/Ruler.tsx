@@ -2,8 +2,10 @@
  * Ruler — horizontal page ruler for indentation + tab stops.
  *
  * Sprint 11 (#13). Reads the active section's geometry through
- * `createEditorState().sectionGeometry()`, so the 0-mark aligns to
- * the content-area leading edge of the section under the caret.
+ * `createEditorState().sectionGeometry()`. The 0-mark stands at the
+ * leading edge of the text area the caret is in (`caret_area`, issue
+ * #1142): the column, the table cell, the note or the text box; without
+ * one at that of the section.
  * Falls back to A4 + 1-inch margins when the engine has not emitted
  * geometry yet (fresh, empty document).
  *
@@ -298,6 +300,7 @@ export const Ruler: Component<RulerProps> = (props) => {
     const contentWidthPt = () => {
         const g = geom();
         if (!g) return A4_FALLBACK.width_pt - A4_FALLBACK.margin_left_pt - A4_FALLBACK.margin_right_pt;
+        if (g.caret_area) return g.caret_area.width_pt;
         return g.text_width_pt ?? g.width_pt - g.margin_left_pt - g.margin_right_pt;
     };
 
@@ -322,6 +325,8 @@ export const Ruler: Component<RulerProps> = (props) => {
      * asymmetric. */
     const physLeftMarginPt = () => {
         const g = geom();
+        /* It is on the page the caret is on, mirrored or not. */
+        if (g?.caret_area) return g.caret_area.left_pt;
         const left = g?.text_left_pt ?? g?.margin_left_pt ?? A4_FALLBACK.margin_left_pt;
         return textLeftOn(onEvenSide(), totalWidthPt(), left, contentWidthPt());
     };
