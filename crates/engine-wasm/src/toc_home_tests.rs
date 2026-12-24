@@ -107,22 +107,20 @@ fn update_fields_brings_the_list_in_a_cell_up_to_date() {
     apply(&mut e, Command::UpdateFields);
     assert_eq!(e.undo.depth(), steps + 1, "nothing left to update");
 
-    put_caret(&mut e, in_cell(1, 2));
+    /* Text goes where the caret is, whatever place the command names. */
+    let heading = bridge::LogicalPos {
+        path: bridge::BlockPath::top(2),
+        offset: 0,
+    };
+    put_caret(&mut e, heading);
     let more = Command::InsertText {
-        at: Some(bridge::LogicalPos {
-            path: bridge::BlockPath::top(2),
-            offset: 0,
-        }),
+        at: None,
         text: "The ".into(),
     };
     apply(&mut e, more);
     put_caret(&mut e, in_cell(1, 2));
     apply(&mut e, Command::UpdateFields);
-    let shown = cell_texts(&e);
-    assert!(
-        shown[..2].iter().any(|t| t.starts_with("The ")),
-        "{shown:?}"
-    );
+    assert_eq!(cell_texts(&e), ["The First\t2", "Second\t3", "Behind"]);
     assert_eq!(caret(&e), in_cell(0, 0), "in the list: at its start");
 
     apply(&mut e, Command::Undo);
