@@ -2530,18 +2530,22 @@ function broadcastAnnouncements(): void {
     }
 }
 
+/** A step of the worker's own work, between two commands: the engine can die in
+ *  it as well, and nobody waits for an answer that would say so. */
+const ownTurn = <T,>(step: () => Promise<T>): Promise<T> =>
+    enqueue(async () => {
+        try {
+            return await step();
+        } catch (e: unknown) {
+            if (engineDied(e)) reportDeath(undefined, String(e));
+            throw e;
+        }
+    });
+
 /* Issues #506 / #1179 - the pictures of the pages, decoded with the browser's
    own pipeline between the commands (see `media-decode.ts`). */
 const pictureIo: PictureLoaderIo<ImageBitmap> = {
-    turn: (step) =>
-        enqueue(async () => {
-            try {
-                return await step();
-            } catch (e: unknown) {
-                if (engineDied(e)) reportDeath(undefined, String(e));
-                throw e;
-            }
-        }),
+    turn: ownTurn,
     wanted: () => (engine?.wanted_pictures() ?? []) as WantedPicture[],
     file: ({ name, width, height }) =>
         engine?.picture_file(name, width, height) as PictureFile | undefined,
@@ -2750,7 +2754,7 @@ function partsStored(): Promise<void> {
 async function storeParts(): Promise<void> {
     for (;;) {
         /* The snapshot that takes everything older out brings its own. */
-        const part = await enqueue(async () =>
+        const part = await ownTurn(async () =>
             snap.aloneNextSnapshot ? undefined : partToStore([...snap.storedParts]),
         );
         if (part === undefined) return;
