@@ -87,6 +87,8 @@ export interface SaveFlowDeps {
     suggestedName(): string;
     /** The document in the window is in this file from now on. */
     onFile(name: string): void;
+    /** The file Save goes to from now on, if any. */
+    onHold(file: DiskFile | undefined): void;
     /** The file being written while that takes long enough to say so. */
     onSlow(name: string | undefined): void;
     /** The document's file is not as this window left it: the question to show
@@ -301,6 +303,11 @@ export function createSaveFlow(deps: SaveFlowDeps): SaveFlow {
         }
     };
 
+    const hold = (forDoc: Doc, file: DiskFile | undefined) => {
+        forDoc.file = file;
+        if (doc === forDoc) deps.onHold(file);
+    };
+
     const download = async (): Promise<SaveOutcome> => {
         let evt: Event;
         try {
@@ -337,12 +344,12 @@ export function createSaveFlow(deps: SaveFlowDeps): SaveFlow {
                 }
             } catch (e) {
                 if (errorName(e) === 'NotFoundError' && forDoc.file === file) {
-                    forDoc.file = undefined;
+                    hold(forDoc, undefined);
                 }
                 return writeFailure(file.name, e);
             }
             save.written();
-            forDoc.file = file;
+            hold(forDoc, file);
             const written = await file.getFile?.().catch(() => undefined);
             forDoc.known = versionOfBytes(evt.bytes, written?.lastModified);
             if (doc === forDoc) deps.onFile(file.name);
@@ -395,7 +402,8 @@ export function createSaveFlow(deps: SaveFlowDeps): SaveFlow {
         save: () => request(false),
         saveAs: () => request(true),
         replaced: (file, known) => {
-            doc = { file, known };
+            doc = { known };
+            hold(doc, file);
             answer?.('cancel');
         },
         answer: (given) => answer?.(given),

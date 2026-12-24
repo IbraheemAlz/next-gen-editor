@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import {
     checkpointNotices,
+    openElsewhereNotice,
     previousSessionNotice,
     recoveryDegraded,
     recoveryNotices,
@@ -261,5 +262,14 @@ describe('previousSessionNotice (#388)', () => {
     it('falls back to the archive time when the last edit is unknown', () => {
         const [n] = previousSessionNotice(info({ lastEditAt: undefined }), fmt);
         expect(n?.detail).toContain('last edit around t100');
+    });
+});
+
+describe('openElsewhereNotice (#1058)', () => {
+    it('names the file that another tab has open too', () => {
+        expect(openElsewhereNotice(undefined)).toEqual([]);
+        const [n] = openElsewhereNotice('Report.docx');
+        expect(n?.kind).toBe('open-elsewhere');
+        expect(n?.title).toBe('“Report.docx” is also open in another tab.');
     });
 });

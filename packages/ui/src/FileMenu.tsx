@@ -127,6 +127,7 @@ import {
 import { Chevron } from './icons';
 import { openErrorMessage } from './openErrorCopy';
 import { openPickedFile } from './openFile';
+import { openFilesFor } from './openFiles';
 import { createPdfMaker } from './pdfMaker';
 import { createPrintFlow, type PrintState } from './printFlow';
 import { PrintMessage } from './PrintMessage';
@@ -248,6 +249,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         download: () => cmd.saveDocument('docx'),
         suggestedName: () => `${stem()}.docx`,
         onFile: setDocName,
+        onHold: openFilesFor(engine).hold,
         onSlow: setSlowSave,
         onConflict: setConflict,
     });

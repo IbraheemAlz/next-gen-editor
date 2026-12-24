@@ -93,6 +93,7 @@ function rig(over: { pickers?: boolean; place?: () => Promise<DiskFile> } = {}) 
     const place = vi.fn(over.place ?? (() => Promise.reject(failure('AbortError'))));
     const slow = vi.fn();
     const names: string[] = [];
+    const held: (string | undefined)[] = [];
     const questions: FileConflict[] = [];
     let conflict: FileConflict | undefined;
     const forFile = vi.fn(async (): Promise<FileSave> => {
@@ -116,6 +117,7 @@ function rig(over: { pickers?: boolean; place?: () => Promise<DiskFile> } = {}) 
         },
         suggestedName: () => 'Report.docx',
         onFile: (name) => names.push(name),
+        onHold: (file) => held.push(file?.name),
         onSlow: slow,
         onConflict: (question) => {
             conflict = question;
@@ -129,6 +131,7 @@ function rig(over: { pickers?: boolean; place?: () => Promise<DiskFile> } = {}) 
         conflict: () => conflict,
         downloads,
         names,
+        held,
         place,
         slow,
         forFile,
@@ -278,6 +281,12 @@ describe('Save as', () => {
         await r.flow.save();
         expect(copy.disk.history).toEqual(['one', 'one two']);
         expect(first.disk.history).toEqual([]);
+        expect(r.held.slice(0, 2), 'the other tabs are told which file is open here').toEqual([
+            'Report.docx',
+            'Copy.docx',
+        ]);
+        r.flow.replaced();
+        expect(r.held.at(-1)).toBeUndefined();
     });
 
     it('that does not work leaves the document with its own file', async () => {

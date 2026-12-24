@@ -36,14 +36,18 @@ async function fileMenu(page: Page, item: RegExp): Promise<void> {
     await page.getByRole('menuitem', { name: item }).click();
 }
 
+async function open(page: Page, name: string): Promise<void> {
+    await answerBoxes(page, name);
+    await replyTo(page, ['OPEN_DOCUMENT'], () => fileMenu(page, /^Open/));
+    await settle(page);
+}
+
 /** A page with a file of this text open. */
 async function opened(page: Page, text = 'The report', name = 'Report.docx'): Promise<void> {
     await useRealFiles(page);
     await boot(page);
     await writeFile(page, name, docx(text));
-    await answerBoxes(page, name);
-    await replyTo(page, ['OPEN_DOCUMENT'], () => fileMenu(page, /^Open/));
-    await settle(page);
+    await open(page, name);
 }
 
 /** Type at the start of the document. */
@@ -56,12 +60,12 @@ async function type(page: Page, text: string): Promise<void> {
 
 const save = (page: Page) => page.keyboard.press('ControlOrMeta+s');
 
-/** Ctrl+S that ends in a written file, without a question. */
+/** Ctrl+S of something typed that ends in a written file, without a question. */
 async function saveQuietly(page: Page, name = 'Report.docx'): Promise<void> {
-    await replyTo(page, ['SAVE_DOCUMENT'], () => save(page));
+    await save(page);
+    await expect.poll(() => unsaved(page)).toBe(false);
     await expect(says(page)).toHaveText(`Saved “${name}”.`);
     await expect(dialogs(page)).toHaveCount(0);
-    expect(await unsaved(page)).toBe(false);
 }
 
 const unsaved = (page: Page): Promise<boolean> =>
@@ -238,4 +242,49 @@ test('a write that breaks off half way: the file is as it was, the document unsa
 
     await saveQuietly(page);
     expect(await textInFile(page, 'Report.docx')).toBe('Mine. The report');
+});
+
+test('the same file in two tabs: both are told, and neither replaces the other unasked', async ({
+    context,
+    page: first,
+}) => {
+    const notice = (page: Page) => page.locator('[data-kind="open-elsewhere"]');
+    await opened(first);
+    const second = await context.newPage();
+    await useRealFiles(second);
+    await boot(second);
+    await writeFile(second, 'Other.docx', docx('Another one'));
+    await open(second, 'Other.docx');
+    await expect(notice(second)).toHaveCount(0);
+
+    await open(second, 'Report.docx');
+    await expect(notice(second)).toContainText('“Report.docx” is also open in another tab.');
+    await expect(notice(first)).toHaveCount(1);
+
+    /* Both type and save. */
+    await first.bringToFront();
+    await type(first, 'First. ');
+    await saveQuietly(first);
+    await second.bringToFront();
+    await type(second, 'Second. ');
+    await save(second);
+    await expect(changed(second)).toBeVisible();
+    await answerBoxes(second, 'Second.docx');
+    await button(second, 'Save a copy…').click();
+    await expect(says(second)).toHaveText('Saved “Second.docx”.');
+    expect(await textInFile(second, 'Report.docx')).toBe('First. The report');
+    expect(await textInFile(second, 'Second.docx')).toBe('Second. The report');
+
+    /* The second one has a file of its own now. */
+    await expect(notice(second)).toHaveCount(0);
+    await expect(notice(first)).toHaveCount(0);
+
+    /* Told again, and dismissed for as long as it lasts. */
+    await open(second, 'Report.docx');
+    await expect(notice(second)).toHaveCount(1);
+    await second.getByRole('button', { name: 'Dismiss recovery notice' }).click();
+    await expect(notice(second)).toHaveCount(0);
+    await expect(notice(first)).toHaveCount(1);
+    await second.close();
+    await expect(notice(first), 'a closed tab has it no more').toHaveCount(0);
 });

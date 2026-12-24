@@ -33,6 +33,9 @@
  * Issue #190 - and a PDF export or a print that left something out (pictures
  * a PDF cannot carry, characters no font draws): one line per kind
  * (`data-kind="export-notes"`), until dismissed or the next export.
+ *
+ * Issue #1058 - and a file that another tab has open too (`data-kind=
+ * "open-elsewhere"`), while it has.
  */
 import { createEffect, createMemo, createSignal, For, Show, type Component } from 'solid-js';
 import {
@@ -40,6 +43,7 @@ import {
     createEditorState,
     missingFontNotice,
     exportNotices,
+    openElsewhereNotice,
     pasteNotices,
     previousSessionNotice,
     recoveryNotices,
@@ -53,6 +57,7 @@ import {
     type RecoveryReport,
     type SaveNote,
 } from '@nge/core';
+import { openFilesFor } from './openFiles';
 import './RecoveryBanner.css';
 
 function localTime(ms: number): string {
@@ -127,6 +132,12 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
     const [exportDismissed, setExportDismissed] = createSignal<ExportNote[] | undefined>(
         undefined,
     );
+    /* Issue #1058 - dismissed until the other tab lets go of the file. */
+    const { elsewhere } = openFilesFor(engine);
+    const [elsewhereDismissed, setElsewhereDismissed] = createSignal(false);
+    createEffect(() => {
+        if (elsewhere() === undefined) setElsewhereDismissed(false);
+    });
     const notices = createMemo(() => {
         const options: RecoveryNoticeOptions = {};
         if (props.formatTime) options.formatTime = props.formatTime;
@@ -158,6 +169,7 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
             ...previous,
             ...recovery,
             ...checkpoint,
+            ...(elsewhereDismissed() ? [] : openElsewhereNotice(elsewhere())),
             ...saved,
             ...exported,
             ...pasted,
@@ -257,6 +269,7 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
                         setPasteDismissed(() => state.lastPasteNotes());
                         setMissingFontDismissed(missingFont()?.title);
                         setExportDismissed(() => state.lastExportNotes());
+                        setElsewhereDismissed(true);
                         setPreviousDismissed(newestPrevious());
                         void engine.dismissPreviousSessions?.();
                     }}
