@@ -37687,7 +37687,7 @@ mod section_endnote_tests;
 #[cfg(test)]
 mod strike_line_tests;
 /// Issue #1213 — lines and backgrounds stand on whole device pixels.
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod whole_pixel_tests;
 
 /// Issue #133 — between a reference and its note.
