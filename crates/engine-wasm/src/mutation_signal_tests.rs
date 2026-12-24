@@ -60,6 +60,23 @@ fn text_doc() -> DocumentTree {
     })
 }
 
+/// [`text_doc`] with the bookmark `Mark` over its first word.
+fn go_to_mark() -> Command {
+    Command::GoToPlace {
+        place: bridge::DocumentPlace::Bookmark {
+            name: "Mark".into(),
+        },
+        select: true,
+    }
+}
+
+fn bookmark_doc() -> DocumentTree {
+    let at = |offset| engine::LogicalPos::new(EngineBlockPath::top(0), offset);
+    text_doc()
+        .with_bookmark(&engine::StoryRef::body(), "Mark", &at(0), &at(5))
+        .expect("a new bookmark")
+}
+
 /// `[Table 2×2, Paragraph "tail"]`.
 fn table_doc() -> DocumentTree {
     DocumentTree::from_text("tail").insert_table(EngineBlockPath::top(0), 2, 2)
@@ -158,6 +175,55 @@ fn mutating_cases() -> Vec<Case> {
     let t = WirePath::top(0);
     vec![
         case("text: insert", text_doc, vec![], insert("x")),
+        case(
+            "bookmarks: add",
+            text_doc,
+            vec![],
+            Command::AddBookmark {
+                name: "Mark".into(),
+            },
+        ),
+        case(
+            "captions: insert",
+            text_doc,
+            vec![],
+            Command::InsertCaption {
+                label: "Figure".into(),
+                text: "x".into(),
+                number: bridge::CaptionNumber::Arabic,
+                above: false,
+                without_label: false,
+                picture: None,
+            },
+        ),
+        case(
+            "references: insert",
+            text_doc,
+            vec![],
+            Command::InsertReference {
+                bookmark: None,
+                at: Some(bpos_top(1, 0)),
+                content: bridge::ReferenceContent::Text,
+                link: true,
+            },
+        ),
+        case(
+            "captions: table of figures",
+            text_doc,
+            vec![],
+            Command::InsertTableOfFigures {
+                label: "Figure".into(),
+                with_number: true,
+            },
+        ),
+        case(
+            "bookmarks: delete",
+            bookmark_doc,
+            vec![],
+            Command::DeleteBookmark {
+                name: "Mark".into(),
+            },
+        ),
         case(
             "text: replace the found word",
             text_doc,
@@ -648,6 +714,7 @@ fn query_cases() -> Vec<Case> {
                 place: bridge::DocumentPlace::Bookmark {
                     name: "_top".into(),
                 },
+                select: false,
             },
         ),
         case(
@@ -686,6 +753,27 @@ fn query_cases() -> Vec<Case> {
             vec![],
             Command::ClearFormatting {
                 scope: bridge::ClearFormattingScope::All,
+            },
+        ),
+        case(
+            "captions: what one would caption",
+            text_doc,
+            vec![],
+            Command::GetCaptionContext { picture: None },
+        ),
+        case(
+            "references: what to refer to",
+            text_doc,
+            vec![],
+            Command::GetReferenceTargets,
+        ),
+        case("bookmarks: go to", bookmark_doc, vec![], go_to_mark()),
+        case(
+            "bookmarks: add where it is",
+            bookmark_doc,
+            vec![go_to_mark()],
+            Command::AddBookmark {
+                name: "Mark".into(),
             },
         ),
         case("outline", text_doc, vec![], Command::GetDocumentOutline),

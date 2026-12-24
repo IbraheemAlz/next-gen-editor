@@ -1462,6 +1462,76 @@ pub enum Command {
     FormatSelection {
         op: SelectionFormat,
     },
+
+    /// Issue #866 — mark the live selection as the bookmark `name`; a caret
+    /// marks the place it stands at. A bookmark of that name moves here. The
+    /// selection stays; one undo step. Refused with `InvalidArgument` for a
+    /// name Word does not take: it starts with a letter and holds letters,
+    /// digits and underscores, 40 characters at most.
+    AddBookmark {
+        name: String,
+    },
+    /// Issue #866 — delete the bookmark `name`; the text it marks stays.
+    DeleteBookmark {
+        name: String,
+    },
+
+    /// Issue #866 — what a caption made now would caption, and the labels
+    /// in use with the number each takes there. A pure read; replies
+    /// [`crate::Event::CaptionContext`].
+    GetCaptionContext {
+        /// The selected picture's place in the text: a picture is selected
+        /// in the shell.
+        #[serde(default)]
+        picture: Option<LogicalPos>,
+    },
+    /// Issue #866 — Word's Insert Caption: a paragraph in the `Caption`
+    /// style with the label, its next number (a `SEQ` field) and `text`,
+    /// above or below the picture, the table the caret is in, or the caret's
+    /// paragraph (an empty one becomes the caption). The captions behind it
+    /// are renumbered in the same undo step; the caret moves to its end.
+    /// Body only.
+    InsertCaption {
+        label: String,
+        text: String,
+        number: CaptionNumber,
+        above: bool,
+        /// Write the number without the label.
+        without_label: bool,
+        #[serde(default)]
+        picture: Option<LogicalPos>,
+    },
+    /// Issue #866 — a table of figures at the caret: a `TOC` field that
+    /// lists the captions of one label with their pages (Word's
+    /// `TOC \h \z \c "Figure"`). Placed and refused like
+    /// [`Self::InsertToc`], and rebuilt by `UpdateFields` with it.
+    InsertTableOfFigures {
+        label: String,
+        /// `false` lists the texts alone, without label and number.
+        with_number: bool,
+    },
+
+    /// Issue #866 — what a cross-reference can name: the numbered items,
+    /// headings, captions and notes of the body, in document order (the
+    /// bookmarks are in [`Self::GetDocumentOutline`]). A pure read; replies
+    /// [`crate::Event::ReferenceTargets`].
+    GetReferenceTargets,
+    /// Issue #866 — Word's Insert Cross-reference over the live selection,
+    /// in any story: a `REF`, `PAGEREF` or `NOTEREF` field that repeats
+    /// `content` of the bookmark `bookmark`, or of the target at `at`
+    /// ([`crate::ReferenceTarget::at`]), which gets a hidden `_Ref…` bookmark
+    /// when it has none. One undo step. `OutOfRange` when the target is not
+    /// there, or has no such content. `UpdateFields` brings it up to date.
+    InsertReference {
+        #[serde(default)]
+        bookmark: Option<String>,
+        #[serde(default)]
+        at: Option<LogicalPos>,
+        content: ReferenceContent,
+        /// A click on it goes to the target, in Word too (`\h`).
+        link: bool,
+    },
+
     /// Issue #850 — Go to page: put the caret at the start of page `page`'s
     /// first body line. `page` is the 1-based PHYSICAL page, the number
     /// the status bar counts ("Page 3 of 12"), not the formatted number a
@@ -1570,12 +1640,18 @@ pub enum Command {
         page: u32,
         at: Point,
     },
-    /// Issues #149 / #850 — put the caret at a place of the document and
-    /// reveal it: a followed link, an entry of the navigation pane. Leaves a
-    /// header, note or text box; lays the document out as far as needed. A
-    /// place that is gone is `NoSuchTarget`.
+    /// Issues #149 / #850 / #866 — put the caret at a place of the document,
+    /// in whatever story it is, and reveal it: a followed link, an entry of
+    /// the navigation pane, the Bookmark dialog. Lays the document out as far
+    /// as needed. A place that is gone is `NoSuchTarget`; one no page shows
+    /// (an unused header) or the caret cannot be put in is
+    /// `UnsupportedHere`. Nothing has moved then.
     GoToPlace {
         place: DocumentPlace,
+        /// Select what the bookmark covers, as Word's Go To does; the caret
+        /// is the end it starts at.
+        #[serde(default)]
+        select: bool,
     },
     /// Issue #860 — the colour of every page (`<w:background w:color>` with
     /// `<w:displayBackgroundShape/>`); absent takes it away. One undo step,
@@ -1595,6 +1671,51 @@ pub enum Command {
     /// Issue #860 — Word's horizontal line (full width, 1.5 pt, grey) at
     /// the caret, in place of the selection. The caret stands after it.
     InsertHorizontalLine,
+}
+
+/// Issue #866 — what a cross-reference repeats of its target.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum ReferenceContent {
+    /// The text of a heading, an item or a bookmark; a whole caption.
+    Text,
+    /// The paragraph's number with the levels above it that the place of
+    /// the reference needs.
+    Number,
+    /// The number as the paragraph shows it.
+    NumberAlone,
+    /// The number with every level above it.
+    FullNumber,
+    Page,
+    /// "above" or "below".
+    Position,
+    /// "Figure 3".
+    LabelAndNumber,
+    CaptionText,
+    NoteNumber,
+    /// A note's number, set like a note mark.
+    NoteMark,
+}
+
+/// Issue #866 — how a caption writes its number: the `\*` switch of its
+/// `SEQ` field.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum CaptionNumber {
+    /// 1, 2, 3
+    Arabic,
+    /// a, b, c
+    LowerLetter,
+    /// A, B, C
+    UpperLetter,
+    /// i, ii, iii
+    LowerRoman,
+    /// I, II, III
+    UpperRoman,
+    /// The letters in dictionary order: أ, ب, ت
+    ArabicAlpha,
+    /// The letters in their numeric order: أ, ب, ج
+    ArabicAbjad,
 }
 
 /// Issue #847 — which formatting a [`Command::ClearFormatting`] clears.

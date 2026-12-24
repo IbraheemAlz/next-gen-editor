@@ -146,6 +146,8 @@ export { SortTableDialog } from './SortTableDialog';
 export type { SortTableDialogProps } from './SortTableDialog';
 export { HeaderFooterButtons } from './HeaderFooterButtons';
 export { FieldButtons } from './FieldButtons';
+export { ReferencesMenu } from './ReferencesMenu';
+export type { ReferencesMenuProps } from './ReferencesMenu';
 export { LinkButton } from './LinkButton';
 export { LinkDialog } from './LinkDialog';
 export type { LinkDialogProps } from './LinkDialog';
