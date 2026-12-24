@@ -1150,8 +1150,11 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
            scrolls (`createZoomAnchor`) remembers what the user looks at
            before the page cards resize, and puts it back after the repaint. */
         setZoom: (scale) => {
-            if (!holdThroughZoom(engine, scale)) beginZoomAnchor(engine, scale);
-            return dispatch({ type: 'SET_ZOOM', scale });
+            const answered = holdThroughZoom(engine, scale);
+            if (!answered) beginZoomAnchor(engine, scale);
+            const reply = dispatch({ type: 'SET_ZOOM', scale });
+            if (answered) void reply.then(answered, answered);
+            return reply;
         },
         setDeviceScale: (scale) => dispatch({ type: 'SET_DEVICE_SCALE', scale }),
         setViewport: (rect) => dispatch({ type: 'SET_VIEWPORT', rect }),
