@@ -490,6 +490,18 @@ impl Engine {
         path: &EngineBlockPath,
         table: &engine::Table,
     ) -> Option<(Twips, Twips)> {
+        let (rows, columns) = self.measure_lines(doc, path, table)?;
+        Some((rows.into_iter().map(|(_, height)| height).collect(), columns))
+    }
+
+    /// The same, each height with its row: one of which nothing shows (issue
+    /// #915) has none.
+    pub(crate) fn measure_lines(
+        &self,
+        doc: &DocumentTree,
+        path: &EngineBlockPath,
+        table: &engine::Table,
+    ) -> Option<(Vec<(u32, i32)>, Twips)> {
         let cfg = self.layout_cfg.as_ref()?;
         if self.fonts.is_empty() {
             return None;
@@ -505,7 +517,7 @@ impl Engine {
         let twips = |px: f32| (px / scale * 20.0).round() as i32;
         let height = |(ri, r): (usize, &TableRowBox)| {
             let beside = styled.rooms.beside_height(ri, r.exact_height);
-            twips(r.size.height - r.closing() - beside)
+            (r.source_row, twips(r.size.height - r.closing() - beside))
         };
         Some((
             laid.rows.iter().enumerate().map(height).collect(),

@@ -30,6 +30,7 @@ import { createFinger } from './finger';
 import { grabSelected } from '../state/object-grab';
 import { storyMatches, storyOfImage } from './image-keys';
 import { attachLinkFollow } from './link-follow';
+import { createTablePointer } from './table-pointer';
 
 /** Pointer travel (CSS px) past which a press and its release are a drag, not
  *  a click. */
@@ -254,13 +255,21 @@ export function attachPointer(
         return true;
     };
 
-    /* Issue #167 — the pointer says where a press takes hold of a text box
-       instead of going into its text. */
-    const showBorder = (e: PointerEvent): void => {
+    const objectUnder = (e: MouseEvent) => {
         const dpr = deviceRatio();
         const g = toGlobal(e);
-        const on = imageAtPoint(g.x / dpr, g.y / dpr, activeStoryForKeys());
+        return imageAtPoint(g.x / dpr, g.y / dpr, activeStoryForKeys());
+    };
+    /* Issue #1175 — the lines of the tables on this page. */
+    const tables = createTablePointer(canvas, client, pageIdx, toLocal, CLICK_SLOP_PX);
+    /* The pointer says what a press takes hold of instead of going into the
+       text: a text box by its border (issue #167), a line of a table. */
+    const showHold = (e: PointerEvent): void => {
+        const on = objectUnder(e);
         canvas.classList.toggle('editor-canvas--border', on?.textBox === true);
+        /* The brush of the Format Painter marks text, whatever is there. */
+        if (on || painter.mode() !== 'off') tables.leave();
+        else tables.hover(e);
     };
 
     /* Whether a press for a menu leaves the selection as it is. */
@@ -316,6 +325,7 @@ export function attachPointer(
         unitGesture = undefined;
         press = undefined;
         pressedPicture = false;
+        tables.begin();
         byFinger = e.pointerType === 'touch';
         if (byFinger) {
             finger.down(e);
@@ -337,6 +347,11 @@ export function attachPointer(
                 gesture += 1;
                 void placeCaret(toLocal(e));
             }
+            return;
+        }
+        /* An object lies in front of the table it stands in. */
+        if (painter.mode() === 'off' && !objectUnder(e) && tables.press(e)) {
+            canvas.setPointerCapture(e.pointerId);
             return;
         }
         if (!pressPage(e)) return;
@@ -427,8 +442,13 @@ export function attachPointer(
 
     const onPointerMove = (e: PointerEvent): void => {
         finger.move(e);
+        if (tables.holds(e)) {
+            if ((e.buttons & 1) === 0) return tables.cancel();
+            const onLine = tables.move(e);
+            if (onLine && pressPage(onLine)) dragging = e.pointerId;
+        }
         if (dragging !== e.pointerId) {
-            if (dragging === undefined && e.buttons === 0) showBorder(e);
+            if (dragging === undefined && e.buttons === 0) showHold(e);
             return;
         }
         /* Let go of where the page did not hear it. */
@@ -496,6 +516,10 @@ export function attachPointer(
 
     const onPointerUp = (e: PointerEvent): void => {
         finger.end(e);
+        /* Issue #1175 — a press on a line that moved none is one like any
+           other. */
+        const onLine = tables.holds(e) ? tables.up(e) : undefined;
+        if (onLine && pressPage(onLine)) dragging = e.pointerId;
         const selectedText = dragging === e.pointerId;
         if (selectedText) dragging = undefined;
         if (canvas.hasPointerCapture(e.pointerId)) {
@@ -507,10 +531,12 @@ export function attachPointer(
     };
     const onPointerLost = (e: PointerEvent): void => {
         finger.end(e);
+        if (tables.holds(e)) tables.cancel();
         if (dragging === e.pointerId) dragging = undefined;
     };
 
     const onDblClick = (e: MouseEvent): void => {
+        if (tables.dragged()) return;
         /* Bump past the two single-clicks' in-flight hit-tests so their
            SET_SELECTIONs are dropped and the word selection survives. */
         gesture += 1;
@@ -578,6 +604,7 @@ export function attachPointer(
        resolves the click's owning cell engine-side and falls back to
        `SELECT_ALL` when the hit lands outside any cell. */
     const onClick = (e: MouseEvent): void => {
+        if (tables.dragged()) return;
         /* Issue #1137 - a tap: the finger scrolled nothing and was not held. */
         if (byFinger) {
             if (finger.held()) return;
@@ -602,6 +629,7 @@ export function attachPointer(
     canvas.addEventListener('pointermove', onPointerMove);
     canvas.addEventListener('pointerup', onPointerUp);
     canvas.addEventListener('pointercancel', onPointerLost);
+    canvas.addEventListener('pointerleave', tables.leave);
     canvas.addEventListener('lostpointercapture', onPointerLost);
     canvas.addEventListener('touchend', onTouchEnd);
     canvas.addEventListener('contextmenu', onContextMenu);
@@ -616,6 +644,8 @@ export function attachPointer(
         canvas.removeEventListener('pointermove', onPointerMove);
         canvas.removeEventListener('pointerup', onPointerUp);
         canvas.removeEventListener('pointercancel', onPointerLost);
+        canvas.removeEventListener('pointerleave', tables.leave);
+        tables.cancel();
         canvas.removeEventListener('lostpointercapture', onPointerLost);
         canvas.removeEventListener('touchend', onTouchEnd);
         canvas.removeEventListener('contextmenu', onContextMenu);

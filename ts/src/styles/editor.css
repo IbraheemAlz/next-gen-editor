@@ -102,6 +102,25 @@
     cursor: move;
 }
 
+/* Issue #1175 — a press here takes hold of a line of a table. */
+.editor-canvas--column-line {
+    cursor: col-resize;
+}
+.editor-canvas--row-line {
+    cursor: row-resize;
+}
+/* The line on its way. */
+.table-guide {
+    position: absolute;
+    z-index: 3;
+    pointer-events: none;
+    border-left: 1px dashed var(--nge-color-primary);
+}
+.table-guide--level {
+    border-left: 0;
+    border-top: 1px dashed var(--nge-color-primary);
+}
+
 /* Issue #847 — the Format Painter is armed: a brush beside the text cursor
    (white outline, so it shows on dark text and pictures). */
 .editor-viewport--painting .editor-canvas {

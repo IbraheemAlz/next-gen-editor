@@ -15,7 +15,8 @@ use crate::review::{ChangeTarget, MarkupView};
 use crate::shape::{ShapeLookPatch, ShapePreset};
 use crate::table::{
     CellMarginSides, ParagraphSortKey, TableAlignment, TableAutoFit, TableAxis, TableCellsPatch,
-    TableColumnsPatch, TableRowsPatch, TableSortKey, TableStyleOptions, TableWidth, TextSeparator,
+    TableColumnsPatch, TableLine, TableRowsPatch, TableSortKey, TableStyleOptions, TableWidth,
+    TextSeparator,
 };
 
 /// A command issued to the engine. Serialized internally-tagged
@@ -2212,6 +2213,29 @@ pub enum Command {
         shape: ShapePreset,
         width_emu: i64,
         height_emu: i64,
+    },
+    /// Issue #1175 — the tables on page `page` (0-based) of the text that is
+    /// being edited, for the pointer: its lines and its rows and columns.
+    /// Answers [`crate::Event::TableFrames`].
+    GetTableFrames {
+        page: u32,
+    },
+    /// Issue #1175 — a line of the table at `table_path` was dragged by `by`
+    /// twips, in reading direction or down. A line between two columns gives
+    /// one what it takes from the other, the last one makes the last column
+    /// and the table wider or narrower, the line under a row makes the row
+    /// higher or lower. No column gets narrower than its longest word (in a
+    /// fixed table: than a letter needs), no row lower than its text. One undo
+    /// step, none when nothing moves. `measured`: what the engine read off the
+    /// page (the columns' widths, or the row's height, in twips); only its own
+    /// journal fills it.
+    MoveTableLine {
+        table_path: BlockPath,
+        line: TableLine,
+        by: i32,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[tsify(optional)]
+        measured: Vec<i32>,
     },
 }
 

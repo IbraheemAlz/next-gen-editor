@@ -219,6 +219,8 @@ mod shown_rows_tests;
 mod table_cache;
 /// Issue #864 — table styles, Table Properties, distribute, AutoFit, sort.
 mod table_commands;
+/// Issue #1175 — the lines of a table under the pointer.
+mod table_frames;
 mod table_rooms;
 /// Issue #864 — an autofit table laid out from the widths it states.
 mod table_widths;
@@ -1810,6 +1812,10 @@ pub struct Engine {
     /// for every selection-moving command except the ones that set it
     /// from geometry.
     caret_line_hint: LineHint,
+    /// Issue #1175 — how far the last `MoveTableLine` moved its line, and the
+    /// sizes it started from: what the journal needs of it. `None` when the
+    /// line stayed.
+    dragged_line: Option<(i32, Vec<i32>)>,
     /// Issue #1050 — the kind of page the last `InsertPageNumbers` went to,
     /// for the journal.
     numbered_role: engine::HeaderFooterRole,
@@ -2007,6 +2013,7 @@ fn assemble_engine(
         lazy_layout: LazyLayoutState::default(),
         caret_affinity: CaretAffinity::default(),
         caret_line_hint: LineHint::default(),
+        dragged_line: None,
         numbered_role: Default::default(),
         undo_carets: HashMap::new(),
         pending_announcements: Vec::new(),
@@ -12412,6 +12419,13 @@ impl Engine {
                 keys,
                 header,
             } => self.do_sort_table(table_path, (from, to), keys, header),
+            Command::GetTableFrames { page } => self.do_get_table_frames(page),
+            Command::MoveTableLine {
+                table_path,
+                line,
+                by,
+                measured,
+            } => self.do_move_table_line(table_path, line, by, measured),
             Command::SelectWordAt { at } => self.do_select_word_at(at),
             Command::SelectParagraphAt { at } => self.do_select_paragraph_at(at),
             Command::SelectUnitsInPage {
@@ -37378,6 +37392,9 @@ mod enter_review_tests;
 /// Issue #864 — the table tools through `Engine::apply`.
 #[cfg(test)]
 mod table_commands_tests;
+/// Issue #1175 — what the pointer learns of a page's tables, and the drag.
+#[cfg(test)]
+mod table_frames_tests;
 /// Issue #1064 — Delete Rows / Delete Columns over the selection.
 #[cfg(test)]
 mod table_delete_command_tests;

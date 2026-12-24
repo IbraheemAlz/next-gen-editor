@@ -533,6 +533,10 @@ pub use table_props::{
 };
 #[cfg(test)]
 mod table_props_tests;
+/// Issue #1175 — a line of a table that is dragged.
+mod table_lines;
+#[cfg(test)]
+mod table_lines_tests;
 /// Issue #864 — rows sorted by the text, numbers or dates of columns.
 mod table_sort;
 pub use table_sort::{ParagraphSortKey, SortKey, SortKind, SortRefusal};

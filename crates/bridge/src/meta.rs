@@ -895,6 +895,8 @@ command_meta! {
     // Issue #1304 - like every picture command: the story is named.
     SetShapeLook { .. } => M::FORMAT.reach(R::Object) ; (),
     InsertShape { .. } => M::EDIT.inserts().reach(R::Insertion) ; (),
+    GetTableFrames { .. } => M::QUERY ; (),
+    MoveTableLine { .. } => M::FORMAT.journal_resolved().reach(R::Table) ; (),
 }
 
 impl CommandKind {
@@ -1219,7 +1221,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 194;
+    const EXPECTED_VARIANT_COUNT: usize = 196;
 
     #[test]
     fn command_meta_is_exhaustive() {
@@ -1542,6 +1544,7 @@ mod tests {
                 K::GoToChange,
                 K::ResolveSelectedChanges,
                 K::GoToNote,
+                K::MoveTableLine,
             ],
             "a new layout-dependent command is journalled resolved (and the engine's \
              `journal_entry` knows its resolved form)"
@@ -1557,6 +1560,7 @@ mod tests {
                     | K::SetEvenOddHeaders
                     | K::DistributeTable
                     | K::AutoFitTable
+                    | K::MoveTableLine
                     | K::InsertPageNumbers
                     | K::ResolveSelectedChanges
             );
