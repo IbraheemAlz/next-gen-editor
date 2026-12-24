@@ -86,6 +86,7 @@ mod links;
 mod list_marker;
 /// Issue #964 — where a command that names no place acts.
 mod live_place;
+mod mark_selection;
 /// Issue #506 - which media blobs still need a decoded bitmap (content
 /// fingerprints, so a re-minted key is decoded again).
 mod media_registry;
@@ -1757,7 +1758,8 @@ pub struct Engine {
     /// Issue #489 — the ordered `(start, end)` of a live selection that
     /// INCLUDES the paragraph mark of its last paragraph: Select All, a
     /// triple-click paragraph selection, a quadruple-click cell selection
-    /// (Word selects the pilcrow / end-of-cell mark with them). The model
+    /// (Word selects the pilcrow / end-of-cell mark with them), and what
+    /// goes past the end of a whole paragraph ([`mark_selection`]). The model
     /// has no caret position after a mark, so the selection's shape cannot
     /// say it; the command that made it does. Character formatting over
     /// that selection patches the mark too
@@ -12814,7 +12816,10 @@ impl Engine {
         text. Toggling the same button merges over the prior pending value.
         Gated on an active selection so the visual-diff harness (which has no
         selection) keeps its original no-op path. */
-        if range.start == range.end && self.selection.is_some() {
+        if range.start == range.end
+            && self.selection.is_some()
+            && !self.holds_mark_alone(&range.start, &range.end)
+        {
             self.arm_typing_format(patch);
             return self.selection_changed();
         }
@@ -17773,7 +17778,12 @@ impl Engine {
     /// Extension never switches stories — the moving end stays in the
     /// document the anchor lives in (`do_extend_selection` clamps there).
     fn do_extend_selection_to_point(&mut self, page_idx: u32, at: BridgePoint) -> Event {
-        let (pos, hint) = match self.hit_test_in_page_hinted(page_idx, at) {
+        let hit = self.page_point_to_document(page_idx, at).and_then(|at| {
+            let geom = self.geometry_at_point(at)?;
+            let on_mark = mark_selection::is_on_mark(&geom, at.x, at.y);
+            Ok((hit_test_geom_hinted(&geom, at.x, at.y), on_mark))
+        });
+        let ((pos, hint), on_mark) = match hit {
             Ok(hit) => hit,
             Err(e) => return *e,
         };
@@ -17783,7 +17793,13 @@ impl Engine {
         if self.press_stays_on_object(&pos, page_idx, at) {
             return self.selection_changed();
         }
-        self.do_extend_selection(pos)
+        self.extend_selection(pos);
+        /* Issue #608 — the pointer may have come back from the mark. */
+        self.mark_selection = None;
+        if on_mark {
+            self.note_mark_of_whole_paragraph();
+        }
+        self.selection_changed()
     }
 
     /// Issue #615 — the ONE place a selection the user makes is stored
@@ -17911,6 +17927,11 @@ impl Engine {
 
     /// `Command::ExtendSelection` — keep the anchor, move the caret to `to`.
     fn do_extend_selection(&mut self, to: BridgeLogicalPos) -> Event {
+        self.extend_selection(to);
+        self.selection_changed()
+    }
+
+    fn extend_selection(&mut self, to: BridgeLogicalPos) {
         /* Issue #117 — same clamp as `SetSelection`. */
         let to = self.with_selection_doc(|d| clamp_pos(d, to));
         /* Issue #615 — from the anchor the user placed, not a row edge
@@ -17931,7 +17952,6 @@ impl Engine {
         leading-x seam slot. */
         self.caret_affinity = CaretAffinity::default();
         self.store_selection(anchor, to, None);
-        self.selection_changed()
     }
 
     /// `Command::SelectWordAt` — select the word under a document point
@@ -18453,6 +18473,9 @@ impl Engine {
         self.caret_affinity = new_affinity;
         self.caret_line_hint = new_hint;
         self.store_selection(anchor, new_caret, new_ideal);
+        if extend && matches!(direction, MoveDirection::LineEnd | MoveDirection::DocEnd) {
+            self.note_mark_of_whole_paragraph();
+        }
         self.selection_changed()
     }
 
@@ -19957,7 +19980,7 @@ impl Engine {
                 None => return self.selection_changed(),
             },
         };
-        if start == end {
+        if start == end && !self.holds_mark_alone(&start, &end) {
             if self.selection.is_some() {
                 self.arm_typing_format(style);
             }
@@ -37299,6 +37322,10 @@ mod line_pitch_tests;
 /// Issue #489 — a selection that includes a paragraph mark formats it.
 #[cfg(test)]
 mod mark_format_tests;
+
+/// Issue #608 — ... and which selections include it.
+#[cfg(test)]
+mod mark_selection_tests;
 
 /// Issues #662 / #677 — paragraph commands with review mode on record the
 /// paragraph's `<w:pPrChange>`.

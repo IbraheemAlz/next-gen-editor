@@ -76,17 +76,24 @@ paths:
   a rectangle. The last paragraph's mark is covered too when the selection includes
   it: Select All, a triple-click or a drag by paragraphs (`SelectParagraphAt`,
   `SelectUnitsInPage { unit: Paragraph }` — both through `select_unit_range`), a
-  cell selection (`SelectCellAt`). The model has no caret position after a mark,
+  cell selection (`SelectCellAt`), and, over a paragraph from its first letter on, a
+  drag or Shift+click that ends behind the text, Shift+End and Ctrl+Shift+End (#608,
+  `mark_selection.rs`: half a mark's width, not measured in Word). The model has no
+  caret position after a mark,
   so those commands record it (`Engine::mark_selection`, dropped by `apply` once the selection
   changes) and `format_targets_in` asks `range_targets_with_end_mark`. A range
-  that stops at the last character leaves the mark. The mark's face sizes the last
+  that stops at the last character leaves the mark. A mark selected ALONE (Select All in
+  an empty document, a triple-click on an empty line: start == end) takes formatting at
+  once; only at a bare caret does it wait for the text: a command that arms at a caret asks
+  `Engine::holds_mark_alone` first. The mark's face sizes the last
   line (`mark_line_metrics`), so "Ctrl+A -> 8 pt" shrinks every line, and an
   emptied paragraph types with it (#293). Readers (`attrs_mixed_over`,
   `range_flags`) still sample a mark only for a paragraph with no text. Review
   mode records the mark's change too (issue #372: one `FormatChange` per mark in
   `mark_revisions`, written as the mark's `<w:rPrChange>` — see `docx.md`). The
   writer adds the mark's `<w:rPr>` as a pure insertion (`tools/roundtrip` step 66).
-  e2e: `mark-format.spec.ts` reads line heights off the selection overlay. List
+  e2e: `mark-format.spec.ts` and `mark-selection.spec.ts` read line heights off the
+  selection overlay. List
   markers are stamped over the same deep walk (`visit_rendered_paragraphs` /
   `rendered_paragraphs_mut`, also the `.docx` reader's `resolve_markers_blocks`):
   a numId counts in document order through cells; a marker stamp is derived state
