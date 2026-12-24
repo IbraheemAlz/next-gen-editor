@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::numbering::ListSynthesisKind;
 use crate::{
-    BlockPath, Caption, CaptionChapter, CaptionLabel, ChapterSeparator, DocumentTree, LogicalPos,
+    BlockPath, Caption, CaptionLabel, ChapterSeparator, DocumentTree, InChapter, LogicalPos,
     PageNumFormat, Paragraph, ReferenceContent, ReferenceEnv, StoryRef,
 };
 
@@ -77,7 +77,7 @@ fn caption(level: u8, separator: ChapterSeparator) -> Caption {
         format: PageNumFormat::Decimal,
         above: false,
         without_label: false,
-        chapter: Some(CaptionChapter { level, separator }),
+        chapter: Some(InChapter { level, separator }),
     }
 }
 

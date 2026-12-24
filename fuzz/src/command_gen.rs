@@ -2036,6 +2036,7 @@ fn gen_reference_command(u: &mut Unstructured) -> Option<Command> {
                 .ok()?)
             .to_string(),
             start_at: u.arbitrary().ok()?,
+            chapter: u.arbitrary().ok()?,
         },
         8 => Command::InsertReference {
             bookmark: Some(name(u)?),

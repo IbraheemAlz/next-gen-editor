@@ -107,7 +107,7 @@ mod block_move;
 mod captions;
 /// Issue #1249 — where places stand after an edit that moved blocks or cells.
 mod carried_places;
-pub use captions::{Caption, CaptionChapter, CaptionLabel, ChapterSeparator, NumberLook};
+pub use captions::{Caption, CaptionLabel, ChapterSeparator, InChapter, NumberLook};
 /// Issue #1077 — the "Text Wrapping" break.
 mod clearing_break;
 pub use clearing_break::BreakClear;
@@ -1655,11 +1655,15 @@ pub struct Section {
 /// section_first_page + n)` instead of the absolute count. `None`
 /// keeps doc-wide numbering. `format` is how the number is written
 /// ([`PageNumFormat`]; a `w:fmt` that is no format reads as decimal).
+/// `chapter` puts the number of the page's chapter in front of it (issue
+/// #1194, `w:chapStyle` / `w:chapSep`); which one that is only the layout
+/// knows ([`PageTexts::chapter`]).
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(default)]
 pub struct PageNumType {
     pub start: Option<u32>,
     pub format: PageNumFormat,
+    pub chapter: Option<InChapter>,
 }
 
 impl PageNumType {

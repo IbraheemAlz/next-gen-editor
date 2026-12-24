@@ -12990,9 +12990,11 @@ impl Engine {
                 role,
             } => self.do_insert_page_numbers(area, place, with_count, role),
             Command::RemovePageNumbers => self.do_remove_page_numbers(),
-            Command::SetPageNumbering { format, start_at } => {
-                self.do_set_page_numbering(&format, start_at)
-            }
+            Command::SetPageNumbering {
+                format,
+                start_at,
+                chapter,
+            } => self.do_set_page_numbering(&format, start_at, chapter),
             Command::InsertColumnBreak => self.do_insert_column_break(),
             Command::InsertTextWrappingBreak => self.do_insert_text_wrapping_break(),
             Command::SetMarkupView { view } => self.do_set_markup_view(view),
@@ -15255,7 +15257,7 @@ impl Engine {
         (Word paginates fully for its page counts too). */
         let asked = match &reuse {
             Some(r) => r.asked(),
-            None => page_texts::Asked::of(&doc, None),
+            None => page_texts::Asked::of(&doc, &sections, None),
         };
         let cull_budget = if asked.needs_every_page() {
             None
@@ -19646,6 +19648,7 @@ impl Engine {
                 .map(page_decor_commands::line_numbering_to_bridge),
             page_number_format: section.page_num.format.token().to_owned(),
             page_number_start: section.page_num.start,
+            page_number_chapter: section.page_num.chapter.map(captions::chapter_to_wire),
             footnote_numbering: self.note_numbering_shown(engine::NoteKind::Footnote, &section),
             endnote_numbering: self.note_numbering_shown(engine::NoteKind::Endnote, &section),
             mirror_margins: self.undo.current().settings.mirror_margins,

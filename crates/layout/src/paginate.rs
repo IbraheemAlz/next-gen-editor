@@ -841,7 +841,7 @@ impl<'r> Paginator<'r> {
         let waiting = self.next_page_num.and_then(|n| n.start);
         self.next_page_num = Some(engine::PageNumType {
             start: page_num.start.or(waiting),
-            format: page_num.format,
+            ..page_num
         });
     }
 
@@ -3440,14 +3440,14 @@ impl HeaderFooterBox {
 /// that puts a document together from several (issue #876) stamps the whole
 /// again, blank sheets included. `language` is the text's (`\* Ordinal`).
 /// Issue #1317 — with it what [`crate::PageDecor::texts`] says, which is not
-/// known any earlier; the chapter of a page in its header and footer alone.
+/// known any earlier; the title of a page's chapter in its header and footer
+/// alone, the number of it in front of the page's own wherever that stands
+/// (issue #1194).
 pub fn stamp_page_count(pages: &mut [PageBox], total: u32, language: engine::DateLanguage) {
-    let env = engine::FieldEnv::default()
-        .with_language(language)
-        .with_page(None, Some(total));
+    let env = engine::FieldEnv::default().with_language(language);
     let stamp = |env: &engine::FieldEnv, para: &mut ParagraphBox| {
         for f in para.fields.iter_mut() {
-            /* No other field has a value from the count alone. */
+            /* No other field has a value from this alone. */
             if let Some(count) = f.value(env) {
                 f.evaluated_text = Some(count);
             }
@@ -3455,6 +3455,9 @@ pub fn stamp_page_count(pages: &mut [PageBox], total: u32, language: engine::Dat
     };
     for page in pages {
         let texts = &page.decor.texts;
+        let number = page.decor.number.clone();
+        let number = number.map(|shown| (page.page_number, shown));
+        let env = env.with_page(number, Some(total));
         let of_bands = env.with_texts(texts.clone());
         let of_text = env.with_texts(texts.of_the_text());
         let mut in_band = |para: &mut ParagraphBox| stamp(&of_bands, para);
@@ -5412,6 +5415,7 @@ mod tests {
                 engine::PageNumType {
                     start: Some(u32::MAX - 1),
                     format,
+                    chapter: None,
                 },
                 7,
             );

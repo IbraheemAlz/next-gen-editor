@@ -2285,6 +2285,11 @@ pub struct BridgeSectionGeometry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub endnote_numbering: Option<NoteNumbering>,
+    /// Issue #1194 — the number of the chapter stands in front of the page's
+    /// ("2-14"); absent when it does not. Additive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub page_number_chapter: Option<crate::CaptionChapter>,
     /// Issue #610 — the DOCUMENT-wide `<w:mirrorMargins/>` state:
     /// `margin_left_pt` / `margin_right_pt` are the inside / outside
     /// margins, and an even page has them the other way round. Additive.
