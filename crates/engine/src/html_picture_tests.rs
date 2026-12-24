@@ -109,6 +109,12 @@ fn a_border_has_its_width_colour_and_dashes() {
     assert_eq!(border("<a:ln><a:noFill/></a:ln>"), "");
     assert_eq!(border("<a:ln w=\"9525\"/><a:effectLst/>"), "");
     assert_eq!(border("<a:lnRef idx=\"1\"></a:lnRef>"), "");
+    /* The border of a picture in a group is not the group's. */
+    let mut group = picture(None, Some(&format!("<a:ln w=\"19050\">{red}</a:ln>")));
+    if let InlineKind::Image { rel_id, .. } = &mut group.kind {
+        rel_id.clear();
+    }
+    assert_eq!(css(&group), (None, String::new()));
 }
 
 #[test]

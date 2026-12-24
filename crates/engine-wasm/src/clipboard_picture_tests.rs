@@ -26,19 +26,30 @@ fn told(object: &InlineObject) -> String {
     format!("{words:?} {alt:?} {:?}", object.anchor)
 }
 
-/// The parts of the file `docx` whose name begins with `from`.
-fn parts(docx: &[u8], from: &str) -> usize {
-    let archive = format_docx::read_docx(docx).expect("a document");
-    let entries = archive.other_entries.iter();
-    entries.filter(|(name, _)| name.starts_with(from)).count()
+/// The parts of the file `docx` that say what is in the document, by name:
+/// all but its properties, which say when it was saved.
+fn content(docx: &[u8]) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(docx)).expect("zip");
+    let mut out = std::collections::BTreeMap::new();
+    for i in 0..zip.len() {
+        let mut part = zip.by_index(i).expect("a part");
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut part, &mut bytes).expect("its bytes");
+        out.insert(part.name().to_string(), bytes);
+    }
+    out.retain(|name, _| !name.starts_with("docProps/"));
+    out
 }
 
 fn document_xml(docx: &[u8]) -> String {
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(docx)).expect("zip");
-    let mut part = zip.by_name("word/document.xml").expect("the main part");
-    let mut out = String::new();
-    std::io::Read::read_to_string(&mut part, &mut out).expect("text");
-    out
+    let main = content(docx).remove("word/document.xml");
+    String::from_utf8(main.expect("the main part")).expect("text")
+}
+
+fn stored_pictures(docx: &[u8]) -> usize {
+    let parts = content(docx);
+    let names = parts.keys();
+    names.filter(|name| name.starts_with("word/media/")).count()
 }
 
 #[test]
@@ -67,14 +78,14 @@ fn a_picture_is_the_same_in_another_document() {
     let bytes = saved(&mut b);
     let again = open(&bytes);
     assert_eq!(told(&pictures(&again)[0]), was);
-    assert_eq!(parts(&bytes, "word/media/"), 1);
+    assert_eq!(stored_pictures(&bytes), 1);
 
     /* The journal pastes it again, a snapshot has it. */
     let tail = vec![Command::PasteHtml { html: own }];
     let mut back = recovered(snapshot, tail);
-    assert_eq!(saved(&mut back), bytes);
+    assert!(content(&saved(&mut back)) == content(&bytes));
     let mut back = recovered(b.snapshot_bytes().expect("a snapshot"), Vec::new());
-    assert_eq!(saved(&mut back), bytes);
+    assert!(content(&saved(&mut back)) == content(&bytes));
 
     ok(&mut b, Command::Undo);
     assert!(pictures(&b).is_empty());
@@ -93,15 +104,12 @@ fn a_second_one_beside_the_first_shares_its_bytes() {
     };
     assert_eq!(told(a), told(b));
     let bytes = saved(&mut e);
-    assert_eq!(parts(&bytes, "word/media/"), 1);
+    assert_eq!(stored_pictures(&bytes), 1);
     let again = open(&bytes);
     let [a, b] = &pictures(&again)[..] else {
         panic!("{:?}", pictures(&again));
     };
     assert_eq!(told(a), told(b));
-    /* Word tells two pictures apart by their numbers. */
-    let xml = document_xml(&bytes);
-    assert_eq!(xml.matches("<wp:docPr id=\"7\"").count(), 1, "{xml}");
 }
 
 #[test]

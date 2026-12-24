@@ -90,8 +90,11 @@ pub fn picture_place(object: &InlineObject, doc: Option<&DocumentTree>) -> Pictu
             }
         }
     }
-    let source = object.source_xml.as_deref().unwrap_or_default();
-    if let Some(line) = std::str::from_utf8(source).ok().and_then(border_of) {
+    /* A group may hold a picture with a border: that one is not the group's. */
+    let is_picture = matches!(&object.kind, InlineKind::Image { rel_id, .. } if !rel_id.is_empty());
+    let source = object.source_xml.as_deref().filter(|_| is_picture);
+    let source = source.and_then(|xml| std::str::from_utf8(xml).ok());
+    if let Some(line) = source.and_then(border_of) {
         css.push(format!("border:{}", border_css(&line, false)));
     }
     out.css = css.join(";");
