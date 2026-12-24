@@ -73,10 +73,18 @@ impl RangeTarget {
     /// only some of its characters: its mark, or all of its (non-empty)
     /// text? The ONE rule Clear All Formatting and the Format Painter ask
     /// (Word: "If you want to copy text and paragraph formatting, select an
-    /// entire paragraph, including the paragraph mark").
+    /// entire paragraph, including the paragraph mark"). Struck text counts
+    /// only where nothing else is there: a page may not show it.
     pub fn includes_paragraph(&self, para: &Paragraph) -> bool {
-        let len = para.text.len() as u32;
-        self.mark || (len > 0 && self.lo == 0 && self.hi >= len)
+        let covered = |at: usize| self.lo as usize <= at && at < self.hi as usize;
+        let mut kept = para.kept_chars().map(|(at, _)| at).peekable();
+        self.mark
+            || match kept.peek() {
+                Some(_) => kept.all(covered),
+                None => {
+                    !para.text.is_empty() && self.lo == 0 && self.hi as usize >= para.text.len()
+                }
+            }
     }
 }
 

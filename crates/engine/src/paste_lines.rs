@@ -27,15 +27,17 @@ impl SourceMarkup {
 }
 
 impl Paragraph {
-    /// An empty paragraph with everything this one has beside its text.
+    /// An empty paragraph with everything this one has beside its text. It
+    /// never looked otherwise: what is recorded of this one's look is not its.
     fn twin(&self) -> Paragraph {
         let markup = self.source_markup.as_deref();
-        Paragraph {
+        let mut twin = Paragraph {
             source_markup: markup.map(|m| Box::new(m.of_twin())),
-            dirty: true,
             ..Paragraph::default()
         }
-        .with_look_of(self)
+        .with_look_of(self);
+        crate::para_change::accept(&mut twin);
+        twin
     }
 
     /// This empty paragraph with `text` in it, in the look `look`.

@@ -271,9 +271,16 @@ fn a_header_that_asks_anew_is_answered_on_every_page() {
     assert_eq!(now, shown(e.undo.current().clone()), "as laid out in full");
     let chapters: Vec<_> = now.iter().map(|head| head.replace("in: ", "")).collect();
     assert_eq!(chapters, ["One", "One", "Two", "Three", "Three"]);
-    apply(&mut e, Command::Undo);
-    assert_eq!(layout(&e), before);
-    assert!(incremental_layout::tally().bands >= bands + 2);
+    let (at, text) = (None, "!".into());
+    apply(&mut e, Command::InsertText { at, text });
+    let (longer, _) = layout(&e);
+    assert_eq!(longer, shown(e.undo.current().clone()), "a letter more");
+    assert!(longer != now);
+    for was in [(now, asked), before] {
+        apply(&mut e, Command::Undo);
+        assert_eq!(layout(&e), was);
+    }
+    assert!(incremental_layout::tally().bands >= bands + 4);
 }
 
 /// 300 headings, a header that names them: a letter costs its page, a letter in

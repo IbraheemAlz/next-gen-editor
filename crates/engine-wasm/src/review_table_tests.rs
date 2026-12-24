@@ -427,6 +427,16 @@ fn what_no_record_can_say_is_refused() {
             row: 0,
             col: 0,
         },
+        Command::SplitCells {
+            table_path: table(),
+            from_row: 0,
+            from_col: 0,
+            to_row: 0,
+            to_col: 0,
+            columns: 2,
+            rows: 1,
+            merge_first: false,
+        },
     ];
     let mut e = open(&page());
     let before = parts(&save(&mut e));

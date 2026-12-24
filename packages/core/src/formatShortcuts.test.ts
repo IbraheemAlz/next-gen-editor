@@ -72,6 +72,8 @@ const TABLE: readonly (readonly [FormatShortcutId, string, string, string, unkno
     ['copy-formatting', 'KeyC', 'CA', 'Ctrl+Alt+C', { type: 'COPY_FORMATTING' }],
     ['paste-formatting', 'KeyV', 'CA', 'Ctrl+Alt+V', { type: 'PASTE_FORMATTING' }],
     ['new-comment', 'KeyM', 'CA', 'Ctrl+Alt+M', 'new-comment'],
+    ['footnote', 'KeyF', 'CA', 'Ctrl+Alt+F', { type: 'INSERT_FOOTNOTE' }],
+    ['endnote', 'KeyD', 'CA', 'Ctrl+Alt+D', { type: 'INSERT_ENDNOTE' }],
     ['no-break-space', 'Space', 'CS', 'Ctrl+Shift+Space', insert('\u00a0')],
     ['no-break-hyphen', 'Minus', 'CS', 'Ctrl+Shift+-', insert('\u2011')],
     ['optional-hyphen', 'Minus', 'CA', 'Ctrl+Alt+-', insert('\u00ad')],
@@ -168,5 +170,14 @@ describe('formatShortcut', () => {
         expect(formatShortcutLabel('clear-character', true)).toBe('⌃Space');
         expect(formatShortcutLabel('change-case', true)).toBe('⇧F3');
         expect(withShortcut('Bold', 'bold', true)).toBe('Bold (⌘B)');
+    });
+
+    /* Issue #1380 - Cmd+Option+D is the key of the Dock. */
+    it('has the endnote key of Word for Mac there', () => {
+        expect(formatShortcut(press('KeyE', 'MA'), true)).toEqual({ type: 'INSERT_ENDNOTE' });
+        expect(formatShortcut(press('KeyD', 'MA'), true)).toBeUndefined();
+        expect(formatShortcut(press('KeyE', 'CA'), false)).toBeUndefined();
+        expect(formatShortcutLabel('endnote', true)).toBe('⌥⌘E');
+        expect(formatShortcutLabel('footnote', true)).toBe('⌥⌘F');
     });
 });

@@ -62,10 +62,10 @@ const COPY: Record<ExportNoteKind, NoteCopy> = {
         line: (n) =>
             tn(
                 n.count,
-                '1 picture uses colours or a compression this kind of PDF cannot carry (CMYK, ' +
-                    'for example).',
-                '{n} pictures use colours or a compression this kind of PDF cannot carry (CMYK, ' +
-                    'for example).',
+                '1 picture uses colours or a compression a PDF cannot carry (a JPEG with ' +
+                    '12 bits, for example).',
+                '{n} pictures use colours or a compression a PDF cannot carry (a JPEG with ' +
+                    '12 bits, for example).',
             ),
     },
     PictureDamaged: {

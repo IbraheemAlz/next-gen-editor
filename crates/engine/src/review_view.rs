@@ -22,9 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::revision_refs::RevisionPick;
 use crate::stories::{StoryRef, StoryRoot};
-use crate::{
-    Block, BlockPath, DocumentTree, LogicalPos, PlacedAt, RangeTarget, Reach, ResolveMap, Shared,
-};
+use crate::{Block, BlockPath, DocumentTree, LogicalPos, PlacedAt, RangeTarget, Reach, ResolveMap};
 
 /// How the page shows tracked changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -88,11 +86,6 @@ impl ReviewLens {
     /// who keeps something of a page asks by identity what an edit changed:
     /// a paragraph with a tracked change nobody touched did not.
     pub fn sharing(mut self, before: &ReviewLens) -> Self {
-        fn part<T: PartialEq>(now: &mut Shared<T>, then: &Shared<T>) {
-            if now == then {
-                *now = then.clone();
-            }
-        }
         let shown = Arc::make_mut(&mut self.shown);
         let before = &*before.shown;
         shown.blocks = std::mem::take(&mut shown.blocks).sharing(&before.blocks);
@@ -107,10 +100,10 @@ impl ReviewLens {
                 }
             }
         }
-        part(&mut shown.headers, &before.headers);
-        part(&mut shown.footers, &before.footers);
-        part(&mut shown.footnote_stories, &before.footnote_stories);
-        part(&mut shown.endnote_stories, &before.endnote_stories);
+        shown.headers.share(&before.headers);
+        shown.footers.share(&before.footers);
+        shown.footnote_stories.share(&before.footnote_stories);
+        shown.endnote_stories.share(&before.endnote_stories);
         self
     }
 
