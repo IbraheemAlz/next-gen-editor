@@ -437,7 +437,7 @@ fn a_letter_behind_a_save_lays_out_its_own_page() {
 }
 
 /// So a layout goes on from places that are older than the save: a date put in
-/// behind it is this save's all the same.
+/// behind it, into the text or into the header, is this save's all the same.
 #[test]
 fn a_date_put_in_behind_a_save_is_laid_out_as_in_full() {
     let body = "<w:p><w:r><w:t>Some words.</w:t></w:r></w:p>".repeat(300);
@@ -447,39 +447,63 @@ fn a_date_put_in_behind_a_save_is_laid_out_as_in_full() {
         at: None,
         text: text.into(),
     };
-    let mut twins = Twins::new(DocumentTree::from_text(""), 1.0e9);
-    for (step, cmd) in [
-        clock(21),
-        Command::OpenDocument {
-            bytes,
-            format,
-            name: None,
-            defaults: None,
-            limits: None,
-            password: None,
+    let caret_to = |block| Command::SetSelection {
+        range: BridgeLogicalRange {
+            start: bpos_top(block, 4),
+            end: bpos_top(block, 4),
         },
-        insert("a"),
-        clock(22),
-        Command::SaveDocument { format },
-        clock(21),
-        insert("b"),
-        Command::InsertField {
-            at: Some(bpos_top(150, 4)),
-            kind: bridge::FieldKind::Date,
-        },
-        Command::SetFieldInstruction {
-            at: Some(bpos_top(150, 6)),
-            instruction: "SAVEDATE \\@ \"HH:mm\"".into(),
-        },
-        insert("c"),
-    ]
-    .iter()
-    .enumerate()
-    {
-        twins.apply(cmd, &format!("step {step}"));
+        caret: bpos_top(block, 4),
+    };
+    let date = |block: u32, offset: u32| {
+        let kind = bridge::FieldKind::Date;
+        let instruction = "SAVEDATE \\@ \"HH:mm\"".into();
+        let at = Some(bpos_top(block, offset + 2));
+        [
+            Command::InsertField { at: None, kind },
+            Command::SetFieldInstruction { at, instruction },
+        ]
+    };
+    for in_header in [false, true] {
+        let mut steps = vec![
+            clock(21),
+            Command::OpenDocument {
+                bytes: bytes.clone(),
+                format,
+                name: None,
+                defaults: None,
+                limits: None,
+                password: None,
+            },
+            insert("a"),
+            clock(22),
+            Command::SaveDocument { format },
+            clock(21),
+            insert("b"),
+        ];
+        if in_header {
+            let area = bridge::HeaderFooterArea::Header;
+            let (page, slot) = (0, None);
+            steps.push(Command::EnterHeaderFooter { page, area, slot });
+            steps.extend(date(0, 0));
+            steps.extend([Command::ExitHeaderFooter, caret_to(150)]);
+        } else {
+            steps.push(caret_to(150));
+            steps.extend(date(150, 4));
+        }
+        steps.push(insert("c"));
+        let mut twins = Twins::new(DocumentTree::from_text(""), 1.0e9);
+        for (step, cmd) in steps.iter().enumerate() {
+            twins.apply(cmd, &format!("in the header: {in_header}, step {step}"));
+        }
+        assert!(twins.quick.undo.current().shows_file_times());
+        let pages = live_field_tests::painted(&twins.quick).concat();
+        let line = if in_header {
+            "Somec words."
+        } else {
+            "Some22:30c words."
+        };
+        assert!(pages.contains(&format!("\n{line}\n")), "{pages}");
     }
-    let pages = live_field_tests::painted(&twins.quick).concat();
-    assert!(pages.contains("\nSome22:30c words.\n"), "{pages}");
 }
 
 /// The clock of a save is not that of the page: the shell puts the page's back
