@@ -14,6 +14,7 @@
 
 use crate::error::{DocxError, DocxWarning};
 use crate::parts::document::{BlockPlace, CommentEvent, is_block_level_marker, misplaced_block};
+use crate::parts::styles::set_border_edge;
 use crate::schema::block_envelope::{BlockEnvelopes, PassthroughSlot};
 use crate::schema::ct_ppr::parse_jc;
 use crate::schema::ct_rpr::{attr_val, parse_hex_color, toggle_on};
@@ -22,12 +23,12 @@ use crate::schema::grab_bag::{
     NamespaceScope, bound_by_root, capture_subtree, slice_element, slice_fragment, stash,
 };
 use crate::schema::mce;
-use crate::schema::measure::{SIGNED_TWIPS, TWIPS, attr_measure_twips};
+use crate::schema::measure::{MeasureSpec, SIGNED_TWIPS, TWIPS, attr_measure_twips};
 use crate::schema::source_markup::raw_attrs;
 use engine::{
-    Block, BorderStroke, BorderStyle, CellBorders, CellMargins, CellSourceMarkup, CellWidth,
-    GrabBag, RowHeight, RowSourceMarkup, SourceElement, Table, TableCell, TableProperties,
-    TableRow, TableSourceMarkup, VMergeRole, VerticalAlign,
+    Block, BorderStroke, BorderStyle, CellBorders, CellMargins, CellProperties, CellSourceMarkup,
+    CellWidth, GrabBag, RowHeight, RowProperties, RowSourceMarkup, SourceElement, Table, TableCell,
+    TableProperties, TableRow, TableSourceMarkup, VMergeRole, VerticalAlign,
 };
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
@@ -849,7 +850,7 @@ fn parse_table_bytes_at(
                     }
                     b"w:tr" if nested_tbl_depth == 0 => {
                         if let Some(mut row) = cur_row.take() {
-                            bound_row_columns(&mut row);
+                            bound_row_columns(&mut row, grid.len());
                             /* Whatever follows the last cell (whitespace
                             before `</w:tr>`) rides it. */
                             tc_env.finish(&mut row.cells);
@@ -999,8 +1000,20 @@ fn parse_table_bytes_at(
 /// `<w:gridSpan>` says (up to 255: a few kilobytes of cells would lay out as
 /// a million columns). The bytes stay: the source model takes the same value,
 /// so nothing counts as edited.
-fn bound_row_columns(row: &mut TableRow) {
+///
+/// Issue #986 - the columns the row skips count too, and a count the table
+/// has no room for (`grid`: the columns its `<w:tblGrid>` lists, 0 = none
+/// listed) is ignored: ECMA-376 §17.4.14 / §17.4.15.
+fn bound_row_columns(row: &mut TableRow, grid: usize) {
     let mut room = engine::MAX_TABLE_COLS as usize;
+    let grid = if grid == 0 { room } else { grid };
+    if usize::from(row.props.grid_before) >= grid {
+        (row.props.grid_before, row.props.width_before) = (0, None);
+    }
+    if row.cells_end() + usize::from(row.props.grid_after) > grid {
+        (row.props.grid_after, row.props.width_after) = (0, None);
+    }
+    room -= usize::from(row.props.grid_before);
     for cell in &mut row.cells {
         let span = usize::from(cell.props.grid_span.max(1));
         if span > 1 && span > room {
@@ -1313,7 +1326,7 @@ fn handle_property_start(
             }
         }
         _ => {
-            handle_property_inner(name, e, grid, props, cur_row, cur_cell, parent);
+            handle_property_inner(name, e, props, cur_row, cur_cell, parent);
         }
     }
 }
@@ -1336,50 +1349,111 @@ fn handle_property_empty(
             }
         }
         _ => {
-            handle_property_inner(name, e, grid, props, cur_row, cur_cell, parent);
+            handle_property_inner(name, e, props, cur_row, cur_cell, parent);
         }
     }
 }
 
+/// `<w:gridBefore w:val>` / `<w:gridAfter w:val>`, held to Word's column
+/// limit.
+fn skipped_columns(e: &BytesStart) -> u8 {
+    attr_val(e, b"w:val")
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .unwrap_or(0)
+        .min(engine::MAX_TABLE_COLS) as u8
+}
+
+/// Issue #726 — `<w:tblPr>`, `<w:trPr>` and `<w:tcPr>` read outside a table:
+/// those of a table style, of one of its parts, or a single child of them.
+#[derive(Debug)]
+pub(crate) struct LooseProps {
+    pub(crate) table: TableProperties,
+    row: Option<TableRow>,
+    cell: Option<TableCell>,
+}
+
+impl Default for LooseProps {
+    fn default() -> Self {
+        Self {
+            table: TableProperties::default(),
+            row: Some(TableRow::default()),
+            cell: Some(TableCell::default()),
+        }
+    }
+}
+
+impl LooseProps {
+    /// Read the leaf `name` under `parent` by the table walk's own handler.
+    pub(crate) fn read(&mut self, name: &[u8], e: &BytesStart, parent: &[u8]) {
+        handle_property_inner(
+            name,
+            e,
+            &mut self.table,
+            &mut self.row,
+            &mut self.cell,
+            parent,
+        );
+    }
+
+    /// Read the start tag `e` inside the elements `open`.
+    fn open(&mut self, e: &BytesStart, open: &[Vec<u8>]) {
+        handle_property_start(
+            e.name().as_ref(),
+            e,
+            &mut Vec::new(),
+            &mut self.table,
+            &mut self.row,
+            &mut self.cell,
+            open,
+        );
+    }
+
+    pub(crate) fn into_parts(self) -> (TableProperties, RowProperties, CellProperties) {
+        (
+            self.table,
+            self.row.map(|r| r.props).unwrap_or_default(),
+            self.cell.map(|c| c.props).unwrap_or_default(),
+        )
+    }
+}
+
 /// Issue #668 — what ONE `<w:tblPr>` / `<w:trPr>` / `<w:tcPr>` child
-/// (`parent`) says to the model: `xml` (a single empty element) read by
-/// the walk's own handler into default table / row / cell properties.
-/// `None` for anything else. The writer's source-twin adoption compares a
-/// twin's reading with the regenerated child's.
+/// (`parent`) says to the model: `xml` (one element, issue #988 with the
+/// empty ones inside it) read by the walk's own handlers into default table
+/// / row / cell properties. `None` for anything else, a `<w:tcPrChange>`
+/// among them. The writer's source-twin adoption compares a twin's reading
+/// with the regenerated child's.
 pub(crate) fn fold_property_child(
     parent: &[u8],
     xml: &[u8],
-) -> Option<(
-    TableProperties,
-    engine::RowProperties,
-    engine::CellProperties,
-)> {
+) -> Option<(TableProperties, RowProperties, CellProperties)> {
     let mut reader = Reader::from_reader(xml);
+    reader.config_mut().trim_text(true);
     let mut buf = Vec::new();
-    let mut props = TableProperties::default();
-    let mut row = Some(TableRow::default());
-    let mut cell = Some(TableCell::default());
-    match reader.read_event_into(&mut buf).ok()? {
-        Event::Empty(e) => handle_property_inner(
-            e.name().as_ref(),
-            &e,
-            &mut Vec::new(),
-            &mut props,
-            &mut row,
-            &mut cell,
-            parent,
-        ),
-        _ => return None,
+    let mut read = LooseProps::default();
+    let mut open = vec![parent.to_vec()];
+    let mut elements = 0;
+    loop {
+        elements += usize::from(open.len() == 1);
+        match reader.read_event_into(&mut buf).ok()? {
+            Event::Empty(e) => read.read(e.name().as_ref(), &e, open.last()?),
+            Event::Start(e) => {
+                if open.len() > 1 {
+                    return None;
+                }
+                read.open(&e, &open);
+                open.push(e.name().as_ref().to_vec());
+            }
+            Event::End(_) => {
+                open.pop();
+            }
+            Event::Eof => break,
+            _ => return None,
+        }
+        buf.clear();
     }
-    buf.clear();
-    if !matches!(reader.read_event_into(&mut buf).ok()?, Event::Eof) {
-        return None;
-    }
-    Some((
-        props,
-        row.map(|r| r.props).unwrap_or_default(),
-        cell.map(|c| c.props).unwrap_or_default(),
-    ))
+    /* The element and the end of the text. */
+    (elements == 2).then(|| read.into_parts())
 }
 
 /// Shared between Start + Empty event handlers — every per-cell /
@@ -1387,7 +1461,6 @@ pub(crate) fn fold_property_child(
 fn handle_property_inner(
     name: &[u8],
     e: &BytesStart,
-    _grid: &mut Vec<i32>,
     props: &mut TableProperties,
     cur_row: &mut Option<TableRow>,
     cur_cell: &mut Option<TableCell>,
@@ -1417,6 +1490,7 @@ fn handle_property_inner(
                     Some("bottom") => VerticalAlign::Bottom,
                     _ => VerticalAlign::Top,
                 };
+                cell.props.v_align_top = cell.props.v_align == VerticalAlign::Top;
             }
             b"w:shd" => {
                 cell.props.shading = attr_val(e, b"w:fill").and_then(|v| parse_hex_color(&v));
@@ -1436,33 +1510,14 @@ fn handle_property_inner(
     if let Some(cell) = cur_cell.as_mut()
         && parent == b"w:tcMar"
     {
-        let twips = cell_margin_twips(e);
-        let m = cell
-            .props
-            .cell_margins
-            .get_or_insert_with(CellMargins::default);
-        match name {
-            b"w:top" => m.top_twips = Some(twips),
-            b"w:bottom" => m.bottom_twips = Some(twips),
-            b"w:left" | b"w:start" => m.left_twips = Some(twips),
-            b"w:right" | b"w:end" => m.right_twips = Some(twips),
-            _ => {}
-        }
+        read_cell_margin(name, e, cell.props.cell_margins.get_or_insert_default());
         return;
     }
     /* Phase 2 audit (gap B.2) — table-default `<w:tblCellMar>` edges.
     Children are `<w:top>` / `<w:left|start>` / `<w:bottom>` /
     `<w:right|end>` with `w:w` twips. */
     if parent == b"w:tblCellMar" {
-        let twips = cell_margin_twips(e);
-        let m = &mut props.cell_margins;
-        match name {
-            b"w:top" => m.top_twips = Some(twips),
-            b"w:bottom" => m.bottom_twips = Some(twips),
-            b"w:left" | b"w:start" => m.left_twips = Some(twips),
-            b"w:right" | b"w:end" => m.right_twips = Some(twips),
-            _ => {}
-        }
+        read_cell_margin(name, e, &mut props.cell_margins);
         return;
     }
     /* Cell border edges — parent must be `<w:tcBorders>` and we must
@@ -1470,16 +1525,7 @@ fn handle_property_inner(
     if let Some(cell) = cur_cell.as_mut()
         && parent == b"w:tcBorders"
     {
-        let edge = match name {
-            b"w:top" => Some(&mut cell.props.borders.as_mut().unwrap().top),
-            b"w:left" | b"w:start" => Some(&mut cell.props.borders.as_mut().unwrap().left),
-            b"w:bottom" => Some(&mut cell.props.borders.as_mut().unwrap().bottom),
-            b"w:right" | b"w:end" => Some(&mut cell.props.borders.as_mut().unwrap().right),
-            _ => None,
-        };
-        if let Some(edge_slot) = edge {
-            *edge_slot = Some(parse_border_stroke(e));
-        }
+        set_border_edge(&mut cell.props.borders, name, e);
         return;
     }
     /* Row-scoped properties (under `<w:trPr>`). */
@@ -1495,7 +1541,8 @@ fn handle_property_inner(
                 if let Some(t) = twips {
                     row.props.height = Some(match rule.as_deref() {
                         Some("exact") => RowHeight::Exact { twips: t },
-                        Some("atLeast") => RowHeight::AtLeast { twips: t },
+                        /* As the writer spells it: over a style's height. */
+                        Some("auto") if t == 0 => RowHeight::Auto,
                         _ => RowHeight::AtLeast { twips: t },
                     });
                 }
@@ -1504,8 +1551,21 @@ fn handle_property_inner(
             `0` / `false` / `off` is OFF (the override of a table
             style's value). The ONE toggle parser the run properties
             use, like `<w:bidiVisual>` below. */
-            b"w:cantSplit" => row.props.cant_split = toggle_on(e),
-            b"w:tblHeader" => row.props.header = toggle_on(e),
+            b"w:cantSplit" => {
+                row.props.cant_split = toggle_on(e);
+                row.props.cant_split_off = !row.props.cant_split;
+            }
+            b"w:tblHeader" => {
+                row.props.header = toggle_on(e);
+                row.props.header_off = !row.props.header;
+            }
+            /* Issue #986 — the grid columns the row skips in front of its
+            first cell and behind its last one, and how wide they are. */
+            b"w:gridBefore" => row.props.grid_before = skipped_columns(e),
+            b"w:gridAfter" => row.props.grid_after = skipped_columns(e),
+            b"w:wBefore" => row.props.width_before = parse_cell_width(e),
+            b"w:wAfter" => row.props.width_after = parse_cell_width(e),
+            b"w:tblCellSpacing" => row.props.cell_spacing = parse_cell_width(e),
             /* Issue #365 — a tracked row insertion / deletion. */
             b"w:ins" | b"w:del" => {
                 let kind = if name == b"w:ins" {
@@ -1525,10 +1585,11 @@ fn handle_property_inner(
     if parent == b"w:tblPr" {
         match name {
             b"w:tblW" => props.width = parse_cell_width(e),
+            b"w:tblCellSpacing" => props.cell_spacing = parse_cell_width(e),
             b"w:tblInd" => {
-                /* Issue #349 — signed (a table may hang into the margin). */
-                if let Some(v) = attr_measure_twips(e, b"w:w", SIGNED_TWIPS) {
+                if let Some(v) = table_distance(e, SIGNED_TWIPS) {
                     props.indent_twips = v;
+                    props.indent_stated = v == 0;
                 }
             }
             b"w:tblStyle" => {
@@ -1555,36 +1616,43 @@ fn handle_property_inner(
                     Some("fixed") => engine::TableLayout::Fixed,
                     _ => engine::TableLayout::Autofit,
                 };
+                props.autofit_stated = props.layout == engine::TableLayout::Autofit;
             }
             _ => {}
         }
         return;
     }
     /* Table-level borders. */
-    if parent == b"w:tblBorders"
-        && let Some(b) = props.borders.as_mut()
-    {
-        let edge = match name {
-            b"w:top" => Some(&mut b.top),
-            b"w:left" | b"w:start" => Some(&mut b.left),
-            b"w:bottom" => Some(&mut b.bottom),
-            b"w:right" | b"w:end" => Some(&mut b.right),
-            b"w:insideH" => Some(&mut b.inside_h),
-            b"w:insideV" => Some(&mut b.inside_v),
-            _ => None,
-        };
-        if let Some(slot) = edge {
-            *slot = Some(parse_border_stroke(e));
-        }
+    if parent == b"w:tblBorders" {
+        set_border_edge(&mut props.borders, name, e);
     }
 }
 
-/// One `<w:tcMar>` / `<w:tblCellMar>` edge's `w:w` in twips. Issue #407 —
-/// through the measure reader (`ST_TwipsMeasure`: a negative or non-finite
-/// padding is unusable and reported, a huge one clamped); an absent or
-/// unusable value reads as `CT_TblWidth`'s default 0, as before.
-fn cell_margin_twips(e: &BytesStart) -> i32 {
-    attr_measure_twips(e, b"w:w", TWIPS).unwrap_or(0)
+/// One edge of a `<w:tcMar>` / `<w:tblCellMar>`.
+fn read_cell_margin(edge: &[u8], e: &BytesStart, margins: &mut CellMargins) {
+    let slot = match edge {
+        b"w:top" => &mut margins.top_twips,
+        b"w:bottom" => &mut margins.bottom_twips,
+        b"w:left" | b"w:start" => &mut margins.left_twips,
+        b"w:right" | b"w:end" => &mut margins.right_twips,
+        _ => return,
+    };
+    if let Some(twips) = table_distance(e, TWIPS) {
+        *slot = Some(twips);
+    }
+}
+
+/// A `CT_TblWidth` that is a distance and no width (an indent, a cell
+/// margin), in twips; `None` where it says nothing usable. Issue #183 — one
+/// in `pct` or `auto` "shall be ignored" (ECMA-376 §17.4.50, §17.4.42).
+/// Issue #349 — `dxa`, the default type, through the measure reader.
+fn table_distance(e: &BytesStart, spec: MeasureSpec) -> Option<i32> {
+    match attr_val(e, b"w:type").as_deref() {
+        Some("pct" | "auto") => None,
+        Some("nil") => Some(0),
+        _ if attr_val(e, b"w:w").is_none() => Some(0),
+        _ => attr_measure_twips(e, b"w:w", spec),
+    }
 }
 
 /// `<w:tblW>` / `<w:tcW>` (`CT_TblWidth`). Issue #349 — a `dxa` value goes

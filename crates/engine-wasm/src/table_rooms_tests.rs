@@ -30,6 +30,7 @@ fn borders(token: &str, outer: u16, inner: u16) -> Option<engine::CellBorders> {
         right: stroke(token, outer),
         inside_h: stroke(token, inner),
         inside_v: stroke(token, inner),
+        ..engine::CellBorders::default()
     })
 }
 
@@ -84,7 +85,7 @@ fn doc_with(table: engine::Table) -> DocumentTree {
     ] {
         doc.blocks.push_back(b);
     }
-    doc
+    in_word_2013_mode(doc)
 }
 
 fn build(e: &Engine, scale: f32) -> Vec<PageBox> {
@@ -254,15 +255,10 @@ fn a_table_stands_with_its_outer_edges_in_the_band() {
             .find_map(LayoutBlock::as_table)
             .expect("a table");
         let mut x = [f32::MAX, f32::MIN];
-        layout::table_border_pieces(
-            t,
-            [t.origin.x, 0.0],
-            layout::BorderUnits::screen(1.0),
-            &mut |p| {
-                let (l, _, r, _) = p.rect();
-                x = [x[0].min(l), x[1].max(r)];
-            },
-        );
+        layout::table_border_pieces(t, [t.origin.x, 0.0], layout::BorderUnits::PDF, &mut |p| {
+            let (l, _, r, _) = p.rect();
+            x = [x[0].min(l), x[1].max(r)];
+        });
         (x[0], band - x[1], band)
     };
     let (left, right, band) = edges(None, 0, false);
@@ -319,7 +315,8 @@ fn a_long_table_breaks_where_its_borders_leave_room() {
 
 /// A page part of a table opens with the room of the line drawn there: under
 /// a repeated header row the header's, when that is the thicker one (as in
-/// the style "Grid Table 1 Light"), else the row's own.
+/// the style "Grid Table 1 Light"), else the row's own; under nothing the
+/// table's top border (issue #923).
 #[test]
 fn a_page_part_opens_with_the_room_of_its_first_line() {
     use engine::{RowHeight, VerticalAlign};
@@ -368,8 +365,8 @@ fn a_page_part_opens_with_the_room_of_its_first_line() {
     }
     /* No header row: the thick line stayed with the row above the break. */
     for t in &parts(0, None, VerticalAlign::Top)[1..] {
-        assert_eq!(heights(t)[..2], [12.0, 15.0]);
-        near(text_at(t, 0, 0).1, 0.0, "at the top of the page");
+        assert_eq!(heights(t)[..2], [12.5, 15.0]);
+        near(text_at(t, 0, 0).1, 0.5, "under the table's top border");
     }
 }
 
@@ -437,7 +434,7 @@ fn the_left_border_of_a_right_to_left_table_is_on_the_right() {
     });
     let t = lay_out(t);
     let mut lines = Vec::new();
-    layout::table_border_pieces(&t, [0.0, 0.0], layout::BorderUnits::screen(1.0), &mut |p| {
+    layout::table_border_pieces(&t, [0.0, 0.0], layout::BorderUnits::PDF, &mut |p| {
         let (l, _, r, _) = p.rect();
         lines.push([l, r]);
     });

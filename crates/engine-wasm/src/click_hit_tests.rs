@@ -368,6 +368,7 @@ fn an_rtl_tables_short_cell_keeps_its_clicks() {
         grid: vec![2400, 2400],
         props: engine::TableProperties {
             bidi_visual: true,
+            cell_margins: engine::CellMargins::STOCK,
             ..Default::default()
         },
         rows: vec![row_of(vec![

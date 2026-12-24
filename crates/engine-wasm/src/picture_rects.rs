@@ -50,14 +50,15 @@ pub(crate) fn collect_table(
             /* Issue #377 - the padded content origin, where it is painted. */
             let content_x = x + row.origin.x + cell.origin.x + cell.padding_left;
             let content_y = y + row.origin.y + cell.origin.y + cell.padding_top;
+            /* Issue #91 - a fragment of a split table re-bases its rows and a
+            cut cell its content: the model's own numbers. */
+            let (source_row, col) = row.source_cell(c);
             for (i, content) in cell.content.iter().enumerate() {
                 let mut steps = Vec::with_capacity(path.len() + 2);
                 steps.extend_from_slice(path);
-                /* Issue #91 - a fragment of a split table re-bases its rows and
-                a cut cell its content: the model's own numbers. */
                 steps.push(BridgePathStep::Cell {
-                    row: row.source_row,
-                    col: c as u32,
+                    row: source_row,
+                    col,
                 });
                 steps.push(BridgePathStep::Block {
                     idx: cell.content_offset + i as u32,

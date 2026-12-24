@@ -623,6 +623,15 @@ pub mod sprm {
     pub fn brc80(width: u8, brc_type: u8, ico: u8) -> [u8; 4] {
         [width, brc_type, ico, 0]
     }
+    /// `sprmTSetBrc`: `sides` of the cells `first .. lim` get a line of `rgb`,
+    /// `width` eighths of a point thick.
+    pub fn set_brc(first: u8, lim: u8, sides: u8, width: u8, rgb: [u8; 3]) -> Vec<u8> {
+        let [r, g, b] = rgb;
+        prl(
+            0xD62F,
+            &[11, first, lim, sides, r, g, b, 0, width, 0x01, 0, 0],
+        )
+    }
     /// `sprmTSetShd`: cells `first .. lim` shaded with a solid RGB fill.
     pub fn set_shd(first: u8, lim: u8, rgb: [u8; 3]) -> Vec<u8> {
         let mut operand = vec![12, first, lim];

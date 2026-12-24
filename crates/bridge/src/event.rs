@@ -2290,6 +2290,10 @@ pub enum LayoutDegradeReason {
     /// the page's room, already clipped by the flow); the flow's own
     /// unbalanced placement was kept.
     ColumnBalanceFallback,
+    /// Issue #1020 — the dashed, wavy and striped borders of a page need
+    /// more pieces than a page may have (a crafted table with thousands of
+    /// rows); the rest of them were drawn as solid lines.
+    BorderPatternCapped,
 }
 
 /// Issue #87 — one degradation note on `Event::Painted`. `page` is the

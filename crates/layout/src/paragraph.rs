@@ -1750,6 +1750,19 @@ struct Piece<'o> {
     symbol: Option<char>,
 }
 
+/// Issue #852 — the script `span`'s text is set in where its characters say
+/// `script`. A stretch without a letter (the digits between two Arabic words)
+/// says none: in a run marked right-to-left it is Arabic text, so a run that
+/// names no font sets it in the default face for Arabic, as a file does that
+/// names this face.
+fn script_in_run(span: &StyleSpan, script: Script, complex: bool) -> Script {
+    let marked = span.fx.order.is_some_and(RunOrder::is_rtl);
+    match script {
+        Script::Common if marked && span.face_for(complex).font_family.is_none() => Script::Arabic,
+        script => script,
+    }
+}
+
 /// Cut `stretch` (paragraph byte `abs` onwards) into [`Piece`]s, logical
 /// order, at every script-class change, style-span boundary and own-piece
 /// object. A piece is a unit of FORMATTING; [`shape_stretch`] decides
@@ -1771,6 +1784,7 @@ fn plan_pieces<'o>(
             let Some(span) = style_at(spans, cursor) else {
                 break;
             };
+            let script = script_in_run(&span, script, complex);
             let mut piece_end = span.end.min(seg_end);
             /* Issue #80 — a note marker is its own piece: the U+FFFC
             sentinel shapes as the marker's digits at superscript size,

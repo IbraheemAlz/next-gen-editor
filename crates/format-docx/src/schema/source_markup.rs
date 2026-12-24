@@ -1353,6 +1353,10 @@ fn parse_empty_element(xml: &str) -> Option<(Vec<u8>, RawAttrs)> {
 /// bare toggle, a `pct25` cell pattern the model does not hold. Only a child
 /// `fold` reads nothing from (`T::default()`: a `<w:pStyle>`, an unmodeled
 /// element) needs the attribute comparison.
+///
+/// Issue #988 — a child with children of its own (`<w:tcBorders>`) is taken
+/// as a whole the same way, and one the user changed line by line
+/// ([`adopt_container`]).
 pub fn adopt_source_children<T: PartialEq + Default>(
     children: &mut [(u16, String)],
     source: &[u8],
@@ -1365,6 +1369,15 @@ pub fn adopt_source_children<T: PartialEq + Default>(
     let mut used = vec![false; twins.len()];
     for (_, xml) in children.iter_mut() {
         let Some((name, attrs)) = parse_empty_element(xml) else {
+            let mut same_name = twins.iter().enumerate().filter(|(i, t)| {
+                !used[*i] && !t.3 && element_name(xml).is_some_and(|n| n.as_bytes() == t.0)
+            });
+            if let Some((i, t)) = same_name.next()
+                && let Some(adopted) = adopt_container(xml, &t.2, &fold)
+            {
+                *xml = adopted;
+                used[i] = true;
+            }
             continue;
         };
         let Some(i) = twins
@@ -1395,32 +1408,119 @@ pub fn adopt_source_children<T: PartialEq + Default>(
     }
 }
 
-/// Issue #735 — the explicit-OFF twin of an `ST_OnOff` toggle: the bytes
-/// of the LAST top-level `name` child of `source` (a raw `<w:trPr>` /
-/// `<w:tblPr>`, wrapper included) when it is an empty element the toggle
-/// parser reads as OFF (`w:val` `0` / `false` / `off`), else `None`.
-///
-/// A toggle's absence already means off, so the model holds no more than a
-/// `bool` and a regenerated property element writes nothing for an off
-/// flag — which would drop a source's explicit OFF, the override of a table
-/// style's value. The writer asks this for a flag the model says is off and
-/// re-emits the answer: an explicit OFF is written only where the source
-/// spelled one. The reading goes through [`toggle_on`], the one on/off
-/// parser the run properties use.
-pub fn explicit_off_twin(source: &[u8], name: &[u8]) -> Option<String> {
-    let (_, _, raw, empty) = top_level_children(source)
+/// The name of the element `xml` begins with.
+fn element_name(xml: &str) -> Option<&str> {
+    let rest = xml.strip_prefix('<')?;
+    rest.split(|c: char| c == '>' || c == '/' || c.is_ascii_whitespace())
+        .next()
+}
+
+/// Issue #988 — `xml`, a regenerated child with children of its own
+/// (`<w:tcBorders>`, `<w:tcMar>`), beside its source twin: the twin's bytes
+/// when both say the same, else each child the edit left alone in its
+/// source bytes. A child it did change keeps the theme colour it names as
+/// long as the colour is the same. `None` where `fold` reads nothing from the
+/// twin: the child is none of the model's.
+fn adopt_container<T: PartialEq + Default>(
+    xml: &str,
+    twin: &[u8],
+    fold: impl Fn(&[u8]) -> Option<T>,
+) -> Option<String> {
+    let name = element_name(xml)?;
+    let source = fold(twin).filter(|read| *read != T::default())?;
+    if fold(xml.as_bytes())? == source {
+        return String::from_utf8(twin.to_vec()).ok();
+    }
+    let alone = |child: &[u8]| {
+        let whole = [
+            format!("<{name}>").as_bytes(),
+            child,
+            format!("</{name}>").as_bytes(),
+        ]
+        .concat();
+        fold(&whole)
+    };
+    let nothing = alone(b"")?;
+    let twins: Vec<(Child, T)> = top_level_children(twin)
         .into_iter()
-        .rev()
+        .filter_map(|c| alone(&c.2).filter(|read| *read != nothing).map(|r| (c, r)))
+        .collect();
+    let mut out = format!("<{name}>");
+    for (child, attrs, raw, _) in top_level_children(xml.as_bytes()) {
+        let read = alone(&raw)?;
+        let kept = twins.iter().find(|(_, r)| *r == read).map(|(t, _)| &t.2);
+        let bytes = kept.unwrap_or(&raw);
+        let twin = twins
+            .iter()
+            .map(|(t, _)| t)
+            .find(|t| same_edge(&t.0, &child));
+        match twin
+            .filter(|_| kept.is_none())
+            .map(|t| theme_colour(&attrs, &t.1))
+        {
+            Some(theme) if !theme.is_empty() => {
+                let mut open = String::from_utf8(bytes.strip_suffix(b"/>")?.to_vec()).ok()?;
+                for (k, v) in theme {
+                    open.push_str(&format!(
+                        " {}=\"{}\"",
+                        std::str::from_utf8(k).ok()?,
+                        std::str::from_utf8(v).ok()?
+                    ));
+                }
+                out.push_str(&open);
+                out.push_str("/>");
+            }
+            _ => out.push_str(std::str::from_utf8(bytes).ok()?),
+        }
+    }
+    out.push_str(&format!("</{name}>"));
+    Some(out)
+}
+
+/// Whether two children of a set of borders or margins are the same side:
+/// `w:start` / `w:end` are the newer names of `w:left` / `w:right`.
+fn same_edge(a: &[u8], b: &[u8]) -> bool {
+    let side = |n: &[u8]| -> Vec<u8> {
+        match n {
+            b"w:start" => b"w:left".to_vec(),
+            b"w:end" => b"w:right".to_vec(),
+            _ => n.to_vec(),
+        }
+    };
+    side(a) == side(b)
+}
+
+/// The attributes of `source` that name the theme colour behind its
+/// `w:color`, when `attrs` has that very colour.
+fn theme_colour<'s>(attrs: &RawAttrs, source: &'s RawAttrs) -> Vec<(&'s [u8], &'s [u8])> {
+    let color = |attrs: &RawAttrs| {
+        let (_, v) = attrs.iter().find(|(k, _)| k == b"w:color")?;
+        Some(v.to_ascii_uppercase())
+    };
+    if color(attrs).is_none() || color(attrs) != color(source) {
+        return Vec::new();
+    }
+    source
+        .iter()
+        .filter(|(k, _)| k.starts_with(b"w:theme"))
+        .map(|(k, v)| (k.as_slice(), v.as_slice()))
+        .collect()
+}
+
+/// Issue #183 — the bytes of the `name` child of `source` (a raw
+/// `<w:tblPr>`, wrapper included) when `fold` reads nothing from it: a value
+/// the model has no place for (`<w:tblInd w:w="50%" w:type="pct"/>`), which a
+/// regenerated element would lose.
+pub fn unread_twin<T: PartialEq + Default>(
+    source: &[u8],
+    name: &[u8],
+    fold: impl Fn(&[u8]) -> Option<T>,
+) -> Option<String> {
+    let (_, _, raw, _) = top_level_children(source)
+        .into_iter()
         .find(|(n, ..)| n.as_slice() == name)?;
-    if !empty {
-        return None;
-    }
-    let mut reader = Reader::from_reader(raw.as_slice());
-    let mut buf = Vec::new();
-    match reader.read_event_into(&mut buf).ok()? {
-        Event::Empty(e) if !crate::schema::ct_rpr::toggle_on(&e) => String::from_utf8(raw).ok(),
-        _ => None,
-    }
+    let unread = fold(&raw)? == T::default();
+    unread.then(|| String::from_utf8(raw).ok()).flatten()
 }
 
 /// Issue #249 — what one `<w:rPr>` child element says to the model: the

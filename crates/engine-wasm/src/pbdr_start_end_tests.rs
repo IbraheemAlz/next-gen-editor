@@ -70,5 +70,6 @@ const GOLDEN_X: [i32; 3] = [67, 529, 67];
 /// Issue #329 — one line of the test face (Liberation Sans, 16 px) under
 /// Word's font-derived pitch: 18.4 px (was the configured 26 px). Issue
 /// #648 — a side line without a top or bottom one covers exactly its text;
-/// the last one covers two paragraphs.
-const GOLDEN_Y: [(i32, i32); 3] = [(72, 18), (90, 18), (109, 37)];
+/// the last one covers two paragraphs. Issue #989 — whole pixels: the lines
+/// of two paragraphs meet.
+const GOLDEN_Y: [(i32, i32); 3] = [(72, 18), (90, 19), (109, 37)];

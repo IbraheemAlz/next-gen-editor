@@ -24,15 +24,6 @@ pub(crate) fn laid_out(text: &str) -> Option<String> {
         .then(|| text.chars().map(as_laid).collect())
 }
 
-/// `text` as it reads in a cell: without its page breaks.
-pub(crate) fn read(text: &str) -> std::borrow::Cow<'_, str> {
-    if text.contains(PAGE_BREAK) {
-        std::borrow::Cow::Owned(text.replace(PAGE_BREAK, ""))
-    } else {
-        std::borrow::Cow::Borrowed(text)
-    }
-}
-
 /// Issue #871 — the page and column breaks of `text` for a screen reader,
 /// which says what they are: the characters themselves say nothing and join the
 /// words on both sides.

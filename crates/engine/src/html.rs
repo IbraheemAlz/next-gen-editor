@@ -2460,7 +2460,7 @@ mod tests {
 
     /// Round-trip the cell shading + top-border through HTML and back.
     /// Issue #503 (residue): a pasted border width lands inside Word's
-    /// 1/4 pt ..= 6 pt (2..=48 eighths of a point) whatever the CSS says -
+    /// 1/4 pt ..= 12 pt (2..=96 eighths of a point) whatever the CSS says -
     /// hostile numbers clamp, what is no length is no width (CSS `medium`),
     /// and a line of no width is none.
     #[test]
@@ -2481,10 +2481,16 @@ mod tests {
                 .map(|s| s.size_eighth_pt)
         };
         assert_eq!(width("1px"), Some(6));
-        assert_eq!(width("8px"), Some(48), "6 pt itself");
-        assert_eq!(width("8.2px"), Some(48), "49 eighths -> 48");
-        assert_eq!(width("1e30px"), Some(48));
-        assert_eq!(width("99999px"), Some(48));
+        assert_eq!(width("16px"), Some(96), "12 pt itself");
+        assert_eq!(width("16.2px"), Some(96), "97 eighths -> 96");
+        assert_eq!(width("1e30px"), Some(96));
+        assert_eq!(width("99999px"), Some(96));
+        /* Issue #988 - Word writes points, others any CSS length. */
+        assert_eq!(width("1.0pt"), Some(8));
+        assert_eq!(width(".5PT"), Some(4));
+        assert_eq!(width("1mm"), Some(23));
+        assert_eq!(width("thin"), Some(6));
+        assert_eq!(width("1e30pt"), Some(96));
         assert_eq!(width("0px"), None);
         assert_eq!(width("0"), None);
         assert_eq!(width("0.01px"), Some(2), "a drawn line is at least 1/4 pt");
@@ -3411,7 +3417,10 @@ mod tests {
         };
         Table {
             grid: vec![1440, 2000, 4513],
-            props: TableProperties::default(),
+            props: TableProperties {
+                cell_margins: crate::CellMargins::STOCK,
+                ..TableProperties::default()
+            },
             rows: vec![
                 row(vec![
                     cell("a", 1, VMergeRole::None),

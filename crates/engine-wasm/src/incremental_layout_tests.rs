@@ -372,33 +372,64 @@ fn an_edit_in_a_longer_text_lays_out_its_own_pages() {
     assert!(tally.fresh_pages * 4 < tally.pages * 3, "{tally:?}");
 }
 
-/// A picture that moves its own paragraph finds no rest and is held where it
-/// was (`layout::WrapConvergence`): pages the flow did not make. Of two of
-/// them the first one's text changes, so it is held now and then; the pages of
-/// the second one must not say it stands where it was only held.
+/// A page of two paragraphs. The picture of the second one stands half a line
+/// above it, over the right half of the first one's last line: a line that
+/// reaches so far gives way, which moves the second paragraph and its picture
+/// down, which gives the line its room back.
+fn page_with_a_picture_above_its_paragraph(text: &str) -> [Block; 2] {
+    let mut above = engine::Paragraph {
+        text: text.into(),
+        ..Default::default()
+    };
+    above.props.page_break_before = true;
+    above.direct_overrides.page_break_before = true;
+    let mut below = engine::Paragraph {
+        text: "\u{FFFC}Below it.".into(),
+        ..Default::default()
+    };
+    let half = 9026 / 2 * 635;
+    below.inline_objects.push(engine::InlineObject {
+        at: 0,
+        kind: engine::InlineKind::Image {
+            rel_id: "nge_img_1".into(),
+            width_emu: half,
+            height_emu: 6 * 12_700,
+            media_key: None,
+            framing: Default::default(),
+        },
+        anchor: Some(Box::new(engine::FloatAnchor {
+            position_h: engine::HPosition {
+                offset: engine::FloatOffset::Emu(half),
+                ..Default::default()
+            },
+            position_v: engine::VPosition {
+                offset: engine::FloatOffset::Emu(-6 * 12_700),
+                ..Default::default()
+            },
+            wrap: engine::WrapKind::Square,
+            ..Default::default()
+        })),
+        source_xml: None,
+        drawing: None,
+    });
+    [Block::Paragraph(above), Block::Paragraph(below)]
+}
+
+/// Such a picture finds no rest and is held where it was
+/// (`layout::WrapConvergence`): a page the flow did not make. Of two of them
+/// the second one is held all the time, the first one now and then, as its
+/// text is typed: neither may say that its picture stands where it is only
+/// held.
 #[test]
 fn a_layout_with_a_held_float_is_made_in_full() {
-    let framed = format_docx::test_fixtures::framed_pictures_docx();
-    let mut doc = format_docx::read_docx(&framed).expect("read").document;
-    let pictures = doc.blocks.len() as u32;
-    let filler = |n: u32| {
-        let text = format!("Paragraph {n} of the text around the pictures, a few words long.");
-        Block::Paragraph(engine::Paragraph {
-            text,
-            ..Default::default()
-        })
-    };
-    let framed = doc.blocks.clone();
-    let mut blocks: Vec<Block> = framed.iter().cloned().collect();
-    blocks.extend((0..60).map(filler));
-    blocks.extend(framed.iter().cloned());
-    blocks.extend((60..70).map(filler));
-    doc.blocks = blocks.into();
+    let words = "words of a line ";
+    let mut doc = DocumentTree::from_blocks(
+        page_with_a_picture_above_its_paragraph("")
+            .into_iter()
+            .chain(page_with_a_picture_above_its_paragraph(&words.repeat(5))),
+    );
+    doc.style_run_defaults.font_size = Some(12.0);
     let mut twins = Twins::new(doc, 1.0e9);
-    for e in [&mut twins.quick, &mut twins.full] {
-        let cfg = e.layout_cfg.as_mut().expect("a layout config");
-        (cfg.px_size, cfg.line_height) = (24.0, 36.0);
-    }
     let held = |e: &Engine| {
         let snapshot = e.layout_snapshot.borrow();
         let notes = &snapshot.as_ref().expect("a layout").info.degradations;
@@ -406,20 +437,50 @@ fn a_layout_with_a_held_float_is_made_in_full() {
         notes.iter().filter(|n| n.reason == oscillates).count()
     };
     twins.compare("opened");
-    let mut seen = std::collections::HashSet::from([held(&twins.quick)]);
-    for round in 0..4 {
-        for block in 0..pictures {
-            let at = crate::bpos_top(block, 0);
-            let what = format!("round {round}, block {block}");
-            twins.apply(&select(at.clone(), at), &what);
-            twins.apply(&type_text("some more words "), &what);
-            seen.insert(held(&twins.quick));
-        }
+    let at = crate::bpos_top(0, 0);
+    twins.apply(&select(at.clone(), at), "the caret");
+    let mut seen = Vec::new();
+    for word in 0..20 {
+        twins.apply(&type_text(words), &format!("the words {word}"));
+        seen.push(held(&twins.quick));
     }
     println!("{:?}, held at once: {seen:?}", tally());
-    assert!(
-        seen.contains(&1) && seen.contains(&2),
-        "held at once: {seen:?}"
-    );
+    seen.dedup();
+    assert_eq!(seen[..5], [1, 2, 1, 2, 1], "held at once");
     assert_eq!(tally().lost, 0, "a rule is missing");
+}
+
+/// Issue #923 — a paragraph at the foot of a page keeps room for the bottom
+/// line of its border box unless the box goes on in the next paragraph: what
+/// changes there is laid out from the paragraph in front of it.
+#[test]
+fn boxes_of_borders_are_laid_out_as_in_full() {
+    let line = bridge::BridgeBorderStroke {
+        style: bridge::BridgeBorderStyle::Single,
+        size_eighth_pt: 96,
+        color: None,
+    };
+    for seed in more(&[2]) {
+        let mut rng = Rng::new(seed);
+        let doc = varied_document(&mut rng, 60, With::default());
+        let mut twins = Twins::new(doc, 1.0e9);
+        twins.compare(&format!("seed {seed}: opened"));
+        for step in 0..60 {
+            let blocks = twins.quick.undo.current().blocks.len();
+            let at = bpos_top(rng.below(blocks) as u32, 0);
+            let edge = rng.chance(75).then(|| line.clone());
+            let borders = bridge::BridgeCellBorders {
+                top: edge.clone(),
+                left: edge.clone(),
+                bottom: edge.clone(),
+                right: edge,
+            };
+            let cmd = Command::SetParagraphBorders {
+                range: Some(range_at(&at)),
+                borders,
+            };
+            twins.apply(&cmd, &format!("seed {seed} step {step}"));
+        }
+    }
+    nothing_was_lost();
 }

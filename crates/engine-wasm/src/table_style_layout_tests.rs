@@ -147,7 +147,9 @@ fn header_row_shading_bold_and_banded_rows_come_from_the_table_style() {
         Some(BANDED_GRID_COLOR),
         "the table perimeter"
     );
-    assert_eq!(t.outer_borders, engine::CellBorders::default());
+    /* What closes the table at a page cut (issue #923). */
+    let closing = t.outer_borders.bottom.as_ref();
+    assert_eq!(closing.and_then(|s| s.color), Some(BANDED_GRID_COLOR));
 
     /* The paint: three header fills, six band fills, white glyph runs. */
     let scene = render::scene::build_document_scene(&pages, 0.0);

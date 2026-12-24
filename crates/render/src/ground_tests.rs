@@ -207,7 +207,7 @@ fn a_word_that_leaves_its_shaded_cell_is_composited() {
         padding_top: 0.0,
         padding_right: 5.0,
         padding_bottom: 0.0,
-        content_offset: 0,
+        ..Default::default()
     };
     let mut shaded = paragraph("abcd");
     shaded.shading = Some(layout::ParagraphFill::around_indents(
@@ -235,8 +235,7 @@ fn a_word_that_leaves_its_shaded_cell_is_composited() {
         exact_height: false,
         border_above: 0.0,
         border_below: 0.0,
-        closed: false,
-        changed: false,
+        ..Default::default()
     };
     let table = TableBox {
         origin,

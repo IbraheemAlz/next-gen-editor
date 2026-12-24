@@ -1289,7 +1289,7 @@ pub fn stacked_height(blocks: &[LayoutBlock]) -> f32 {
 /// A laid-out table block (Phase 5 PR 2). `origin` is relative to the
 /// parent `PageBox` content area (or, for a nested table, to its
 /// containing `TableCellBox` origin).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct TableBox {
     pub origin: Point,
     pub size: Size,
@@ -1298,9 +1298,11 @@ pub struct TableBox {
     /// multiple entries.
     pub columns: Vec<f32>,
     pub rows: Vec<TableRowBox>,
-    /// Outer table border strokes — painted by the renderer over the
-    /// entire table rectangle. `None` per-edge ⇒ no stroke (Word's default
-    /// table has no borders unless `<w:tblBorders>` says so).
+    /// The table's own four outer borders (`<w:tblBorders>`). The cells at
+    /// its sides have them as their edges, so no painter reads them here,
+    /// except for the frame of a table whose cells stand apart
+    /// ([`TableRowBox::spaced`]); a page break closes the part above it and
+    /// opens the one below it with them (issue #923).
     pub outer_borders: engine::CellBorders,
     /// Issue #173 — signed offset of the table's left edge from the left
     /// edge of the band it was laid out for (the column, a cell's content
@@ -1312,7 +1314,7 @@ pub struct TableBox {
     pub placement_dx: f32,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct TableRowBox {
     /// Relative to parent [`TableBox`] origin.
     pub origin: Point,
@@ -1351,25 +1353,50 @@ pub struct TableRowBox {
     /// row above it ON THE PAGE. A page break puts another row there, or
     /// none (`stand_under` in [`crate::table_border`]).
     pub border_above: f32,
-    /// Issue #875 — the thickness of the row's bottom border: the room it
-    /// takes where nothing follows the row. Everywhere else the line is the
-    /// next row's top border, whose room that row's cells have in their
-    /// `padding_top`.
+    /// Issue #875 — the thickness of the row's bottom border where another
+    /// row follows: the line is that row's top border, whose room its cells
+    /// have in their `padding_top`.
     pub border_below: f32,
-    /// That room is part of `size.height` (and of the cells' heights and
-    /// `padding_bottom`): the row ends its table, or the part of it above a
-    /// page break ([`crate::close_last_row`]).
+    /// Issue #923 — the room above the row where it opens a part of the
+    /// table (nothing stands above it on its page), and below it where it
+    /// closes one: the table's own outer border stands there, unless the
+    /// cells have one of their own.
+    pub border_opening: f32,
+    pub border_closing: f32,
+    /// [`Self::border_closing`] is part of `size.height` (and of the cells'
+    /// heights and `padding_bottom`): the row ends its table, or the part of
+    /// it above a page break ([`crate::close_last_row`]).
     pub closed: bool,
+    /// Issue #877 — `<w:tblCellSpacing>`: the table's cells stand apart.
+    /// Each has a box of its own inside its place in the grid
+    /// ([`TableCellBox::gap`]) with four lines of its own, and the table's
+    /// outer borders go around them all; opening and closing a part is the
+    /// room of that frame and of the space beside it.
+    pub spaced: bool,
     /// Issue #47 — the row itself is a tracked change (inserted, deleted), so
     /// all of its lines count as changed ([`crate::change_bars`]).
     pub changed: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+/// Issue #877 — the space around a cell's own box, inside its place in the
+/// grid. Nothing where the cells of a table share their lines.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct CellGap {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct TableCellBox {
     /// Relative to parent [`TableRowBox`] origin.
     pub origin: Point,
     pub size: Size,
+    /// The first grid column the cell stands on
+    /// (`engine::TableRow::grid_extents`): a row may skip columns in front
+    /// of its first cell (issue #986), so no sum over the cells says it.
+    pub grid_col: u32,
     pub grid_span: u8,
     pub v_merge: engine::VMergeRole,
     pub borders: engine::CellBorders,
@@ -1394,15 +1421,72 @@ pub struct TableCellBox {
     /// cells starts mid-cell (a paragraph cut at a line boundary keeps
     /// its own index, like a body paragraph split across pages).
     pub content_offset: u32,
+    /// Issue #1053 — the model cell (row, cell index) `content` comes from
+    /// where that is not the one the box stands for: a cell merged over rows
+    /// that a page break parts goes on with its text beside the later ones.
+    pub content_of: Option<(u32, u32)>,
+    /// Issue #877 — part of the paddings above.
+    pub gap: CellGap,
+    /// Issue #923 — whether the cell's top / its bottom edge is the table's
+    /// line rather than a border of the cell or of its style region: at a
+    /// page break such an edge is the table's outer border.
+    pub table_lines: [bool; 2],
+}
+
+impl TableRowBox {
+    /// The model cell (row, cell index) whose content the box of the row's
+    /// cell `index` shows.
+    pub fn source_cell(&self, index: usize) -> (u32, u32) {
+        let own = (self.source_row, index as u32);
+        self.cells
+            .get(index)
+            .and_then(|c| c.content_of)
+            .unwrap_or(own)
+    }
+
+    /// Whether the content of `cell`, one of the row's, is cut at its box
+    /// ([`TableCellBox::content_limit`]): a row of an exact height does not
+    /// grow with it, nor does a merged cell whose last row has one (issue
+    /// #1053).
+    pub fn clips(&self, cell: &TableCellBox) -> bool {
+        let merged = cell.v_merge == engine::VMergeRole::Restart;
+        self.exact_height || merged && stacked_height(&cell.content) > cell.content_limit() + 0.5
+    }
 }
 
 impl TableCellBox {
+    /// The box the cell's fill and lines belong to, in the space of its row:
+    /// its place in the grid, or inside it where the cells stand apart
+    /// (issue #877).
+    pub fn frame(&self) -> (Point, Size) {
+        let g = self.gap;
+        (
+            Point {
+                x: self.origin.x + g.left,
+                y: self.origin.y + g.top,
+            },
+            Size {
+                width: (self.size.width - g.left - g.right).max(0.0),
+                height: (self.size.height - g.top - g.bottom).max(0.0),
+            },
+        )
+    }
+
     /// Issue #648 — the horizontal extent the cell's paragraph borders may
     /// paint in, in the space its content origins live in: the cell's own
     /// box. A paragraph border stands in the cell padding; one that would
     /// reach past the cell edge is not drawn (Word clips it to the cell).
     pub fn decor_clip(&self) -> Option<(f32, f32)> {
-        Some((-self.padding_left, self.size.width - self.padding_left))
+        Some((
+            self.gap.left - self.padding_left,
+            self.size.width - self.gap.right - self.padding_left,
+        ))
+    }
+
+    /// Where the cell's box ends, below its content's origin: what an
+    /// `exact` row cuts its content at.
+    pub fn content_limit(&self) -> f32 {
+        self.size.height - self.gap.bottom - self.padding_top
     }
 }
 

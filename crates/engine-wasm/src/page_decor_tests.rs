@@ -247,8 +247,9 @@ fn line_numbers_count_body_lines_and_skip_suppressed_paragraphs_and_tables() {
 /// a word that fits only without its trailing space no longer wraps; was
 /// `0x526587202909f420`. Issue #864 — the fixture's one-column table is as
 /// wide as its cell's `<w:tcW>` (200 pt), not stretched to the margins; was
-/// `0xf865d0cd18ea417a`.
-const LINE_NUMBERS_FINGERPRINT: &str = "0x41597f5816d56947";
+/// `0xf865d0cd18ea417a`. Issue #925 — no style of the fixture names a cell
+/// margin, so the cell's text stands at its edge; was `0x41597f5816d56947`.
+const LINE_NUMBERS_FINGERPRINT: &str = "0xcf34d58ebc7cedf0";
 
 /// Issue #487 — a right-to-left section numbers its lines in the RIGHT
 /// margin: each number starts `w:distance` past the text column's right edge
@@ -798,12 +799,13 @@ fn styled_borders_reach_the_display_list_as_their_pattern() {
     let b = page.decor.borders.as_ref().expect("border box");
     assert_eq!((b.origin.x, b.origin.y), (45.75, 45.75));
     /* The double page border: two lines per edge, each as wide as the
-    gap between them (sz 12 = 1.5 px at scale 1), the outer one passing the
-    inner one at the corners — two concentric rectangles. */
+    gap between them (sz 12 = 1.5 px at scale 1, drawn as two whole ones),
+    the outer one passing the inner one at the corners — two concentric
+    rectangles. */
     let page_rects = fill_rects(&scene, PAGE_BORDER_RGBA);
     assert_eq!(page_rects.len(), 8, "{page_rects:?}");
     let ([ox0, oy0, ox1, oy1], [ix0, iy0, ix1, _]) = (page_rects[0], page_rects[1]);
-    let w = 1.5;
+    let w = 2.0;
     assert!((oy1 - oy0 - w).abs() < 1e-4, "line width");
     assert!((iy0 - oy1 - w).abs() < 1e-3, "gap = width");
     assert!(ox0 < ix0 && ox1 > ix1, "the outer line passes the corners");
@@ -964,14 +966,12 @@ fn a_double_table_border_paints_two_lines_per_edge() {
             .inspect(|s| assert_eq!(s.style.line(), engine::BorderLine::Double))
             .count()
     };
-    let edges = painted(&table.outer_borders)
-        + table
-            .rows
-            .iter()
-            .flat_map(|r| r.cells.iter())
-            .map(|c| painted(&c.borders))
-            .sum::<usize>();
-    assert_eq!(table.outer_borders, engine::CellBorders::default());
+    let edges = table
+        .rows
+        .iter()
+        .flat_map(|r| r.cells.iter())
+        .map(|c| painted(&c.borders))
+        .sum::<usize>();
     assert_eq!(edges, 4, "the box's four edges, each painted once");
     let cell = &table.rows[0].cells[0];
     let text: f32 = cell.content.iter().map(|b| b.size().height).sum();

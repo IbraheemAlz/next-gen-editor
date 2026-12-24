@@ -388,23 +388,20 @@ impl Engine {
             return None;
         }
         let scale = self.scale();
-        let room = doc.text_area_at(path).width_twips()?;
-        let laid = layout_table_box(
-            table,
-            twips_to_layout_px(room, scale),
-            &self.font_stack(&cfg.font_id),
-            cfg,
-            scale,
-            StyleContext::of(doc),
-            &mut self.layout_cache.borrow_mut(),
-        );
+        let room = twips_to_layout_px(doc.text_area_at(path).width_twips()?, scale);
+        let depth = (path.steps.len() / 2) as u32;
+        let fonts = self.font_stack(&cfg.font_id);
+        let mut cache = self.layout_cache.borrow_mut();
+        let mut tl = TableLayout::new(&fonts, cfg, scale, StyleContext::of(doc), &mut cache);
+        let laid = layout_table_box_at(&mut tl, table, room, depth);
+        let styled = tl.styled(table, depth);
         let twips = |px: f32| (px / scale * 20.0).round() as i32;
-        let height = |r: &TableRowBox| {
-            let above = if r.exact_height { 0.0 } else { r.border_above };
-            twips(r.size.height - r.closing() - above)
+        let height = |(ri, r): (usize, &TableRowBox)| {
+            let beside = styled.rooms.beside_height(ri, r.exact_height);
+            twips(r.size.height - r.closing() - beside)
         };
         Some((
-            laid.rows.iter().map(height).collect(),
+            laid.rows.iter().enumerate().map(height).collect(),
             laid.columns.iter().map(|&w| twips(w)).collect(),
         ))
     }
@@ -421,7 +418,7 @@ impl Engine {
         let laid = self.measure(doc, path, table)?.0;
         let mut bare = table.clone();
         for row in &mut bare.rows {
-            row.props.height = None;
+            row.props.height = Some(engine::RowHeight::Auto);
         }
         let needed = self.measure(doc, path, &bare)?.0;
         let rows = laid.get(from..=to)?;
@@ -443,7 +440,8 @@ impl Engine {
         let path = bridge_to_engine_path(table_path.clone());
         let doc = self.with_selection_page(DocumentTree::clone);
         let t = doc.table_at_path(&path)?;
-        let props = t.shared_props(rect);
+        let format = doc.table_format(t);
+        let props = t.shared_props(&format, rect);
         let measured = self.measure_table(&doc, &path);
         let shown = |sizes: Option<&Twips>, from: u32, to: u32| {
             let sizes = sizes?.get(from as usize..=to as usize)?;
@@ -466,16 +464,16 @@ impl Engine {
             from_col: rect.left,
             to_row: rect.bottom,
             to_col: rect.right,
-            alignment: match t.props.alignment {
+            alignment: match format.props.alignment {
                 Some(engine::Alignment::Center) => bridge::TableAlignment::Center,
                 Some(engine::Alignment::End) => bridge::TableAlignment::End,
                 _ => bridge::TableAlignment::Start,
             },
-            indent_pt: to_pt(t.props.indent_twips),
+            indent_pt: to_pt(format.props.indent_twips.unwrap_or(0)),
             width: wire_width(t.props.width),
             style_id: t.props.table_style_id.clone(),
             style_options: options_of(t.props.effective_look()),
-            autofit: matches!(t.props.layout, engine::TableLayout::Autofit),
+            autofit: !format.is_fixed(),
             bidi_visual: doc.table_is_bidi_visual(t),
             sortable: !t
                 .rows
@@ -484,7 +482,7 @@ impl Engine {
                 .any(|c| c.props.v_merge != engine::VMergeRole::None),
             width_shown_pt: columns.map(|c| to_pt(c.iter().sum())),
             header: props.header,
-            header_rows: t.header_row_count() as u32,
+            header_rows: format.header_rows() as u32,
             allow_break: props.cant_split.map(|c| !c),
             row_height: props.height.map(wire_height),
             row_height_shown_pt: shown(rows, rect.top, rect.bottom),

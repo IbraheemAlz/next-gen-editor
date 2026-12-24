@@ -467,9 +467,11 @@ fn spaced_band(p: &ParagraphBox, base_y: f32) -> (f32, f32) {
     )
 }
 
+/// `got` covers whole pixels (issue #989), none further from `want`.
 #[track_caller]
 fn same_rect(got: [f32; 4], want: [f32; 4], what: &str) {
-    let near = got.iter().zip(want).all(|(a, b)| (a - b).abs() < 0.02);
+    let on = |(a, b): (&f32, f32)| a.fract() == 0.0 && (a - b).abs() < 1.0;
+    let near = got.iter().zip(want).all(on);
     assert!(near, "{what}: {got:?}, not {want:?}");
 }
 
@@ -504,7 +506,7 @@ fn a_bar_is_a_line_over_its_paragraph_and_the_spacing() {
         }
         /* The first paragraph's space-before is on the page, and the three
         lines meet. */
-        assert!((lines[0].1[1] - top).abs() < 0.02, "at {scale}: {lines:?}");
+        assert!((lines[0].1[1] - top).abs() < 1.0, "at {scale}: {lines:?}");
         for i in 0..2 {
             assert!(lines[i].1[3] >= lines[i + 1].1[1] - 0.02, "{lines:?}");
         }

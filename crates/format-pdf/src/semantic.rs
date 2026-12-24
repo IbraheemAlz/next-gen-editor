@@ -89,6 +89,12 @@ pub struct CellSemantics {
     pub col_span: u32,
     /// Rows spanned (`w:vMerge` restart + its continuations, ≥ 1).
     pub row_span: u32,
+    /// Issue #986 — the grid columns the row skips in front of this cell /
+    /// behind it: the first one of the row says the first, the last one the
+    /// second. PDF rows are all as wide as the table, so an empty `TD`
+    /// stands there.
+    pub skipped_before: u32,
+    pub skipped_after: u32,
 }
 
 /// Issue #360 — one picture anchored in a paragraph (tagging).

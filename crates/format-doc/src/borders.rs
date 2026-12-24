@@ -422,7 +422,7 @@ mod tests {
         assert_eq!(b.color, Some([255, 0, 0, 255]));
         assert_eq!(b.space_pt, Some(2));
         /* A width past 6 pt is held to it; a thin one to 1/4 pt. */
-        assert_eq!(brc80(&[200, 0x03, 0, 0], false).unwrap().size_eighth_pt, 48);
+        assert_eq!(brc80(&[200, 0x03, 0, 0], false).unwrap().size_eighth_pt, 96);
         assert_eq!(brc80(&[0, 0x01, 0, 0], false).unwrap().size_eighth_pt, 2);
         assert_eq!(
             brc80(&[4, 0x14, 0, 0], false).unwrap().style,

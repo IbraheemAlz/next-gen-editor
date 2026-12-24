@@ -1,6 +1,9 @@
 use super::*;
 use crate::reader::read_docx;
-use crate::test_fixtures::{PAGE_COLOR, page_marks_docx, rich_numbering_docx, settings_docx};
+use crate::test_fixtures::{
+    LOOK_NORMAL_TABLE, LOOK_STYLE, PAGE_COLOR, page_marks_docx, rich_numbering_docx, settings_docx,
+    styled_look_body, table_look_docx,
+};
 use crate::writer::save_docx;
 use engine::{BlockPath, LogicalPos};
 
@@ -148,6 +151,34 @@ fn an_older_sessions_list_levels_come_from_the_file() {
     let name = "word/numbering.xml";
     let saved = |d: &DocumentTree| part(&save_docx(&edit(d)).expect("save"), name);
     assert!(saved(&history[2]) == saved(&doc), "the same part");
+}
+
+/// Issue #726 — a build that knew text, fills and lines of a table style
+/// only: margins, places and rows come from the file, or from Word's own
+/// definition of a style the editor added.
+#[test]
+fn an_older_sessions_table_styles_are_completed() {
+    let styles = format!("{LOOK_NORMAL_TABLE}{LOOK_STYLE}");
+    let docx = table_look_docx(&styled_look_body("", "", "", 1), &styles, 15);
+    let mut doc = read_docx(&docx).expect("read").document;
+    let added = builtin_table_style("PlainTable1", None).expect("a built-in style");
+    doc.table_styles.insert("PlainTable1".into(), added);
+    let mut old = doc.clone();
+    for style in old.table_styles.values_mut() {
+        style.props = Default::default();
+        for part in style.parts.values_mut() {
+            part.cell_margins = None;
+            part.v_align = None;
+            part.row = Default::default();
+        }
+        style.parts.retain(|_, part| !part.is_empty());
+    }
+    assert_ne!(old.table_styles, doc.table_styles);
+    let mut history = [old.clone(), old];
+    complete_restored_settings(&mut history, 3);
+    for old in &history {
+        assert_eq!(old.table_styles, doc.table_styles);
+    }
 }
 
 #[test]

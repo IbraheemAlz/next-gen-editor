@@ -1583,6 +1583,11 @@ pub use page_margins::*;
 mod table_style;
 pub use table_style::*;
 
+/* How tables look and measure, in packages whose numbers are easy to read. */
+#[path = "test_fixtures_table_look.rs"]
+mod table_look;
+pub use table_look::*;
+
 /// Issue #382 — a paragraph centred by a tracked change whose
 /// `<w:pPrChange>` (`w:id="7"`, by Ann) records it right-aligned, then a
 /// plain paragraph. No styles part.

@@ -158,6 +158,11 @@ pub enum DegradeReason {
     /// page (a block taller than the page's room, already clipped by the
     /// flow): the flow's own (unbalanced) placement was kept.
     ColumnBalanceFallback,
+    /// Issue #1020 — the dashed, wavy and striped borders of a page need
+    /// more pieces than [`crate::PatternBudget::PAGE`] (a crafted table with
+    /// thousands of rows): the rest of them were drawn as solid lines. The
+    /// painter's note, not the paginator's.
+    BorderPatternCapped,
 }
 
 impl DegradeReason {
@@ -186,6 +191,7 @@ impl DegradeReason {
             DegradeReason::TableCacheMismatch => "TABLE_CACHE_MISMATCH",
             DegradeReason::FloatWrapCapped => "FLOAT_WRAP_CAPPED",
             DegradeReason::ColumnBalanceFallback => "COLUMN_BALANCE_FALLBACK",
+            DegradeReason::BorderPatternCapped => "BORDER_PATTERN_CAPPED",
         }
     }
 }

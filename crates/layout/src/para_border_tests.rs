@@ -507,6 +507,32 @@ fn a_border_group_goes_on_over_a_page_break() {
     assert!(near(&rule, [-7.0, 0.0, WIDTH + 7.0, 1.0]), "{rule:?}");
 }
 
+/// Issue #923 — a paragraph whose box goes on in the next one keeps no room
+/// for a bottom line that is never drawn under it; one whose box ends there
+/// does, and moves its last line on when the line has no room.
+#[test]
+fn a_box_that_goes_on_needs_no_room_to_close() {
+    let pages = |goes_on: bool, next: &CellBorders| {
+        let mut pag = paginator();
+        pag.push_block(block(bare(1, 0)), 0.0, 0.0);
+        /* 20 + 10 + 6 + 8 lines = 196; the bottom border needs 6 more. */
+        let mut p = para(8, 1, &boxed());
+        p.borders.as_mut().unwrap().goes_on = goes_on;
+        pag.push_block(block(p), 10.0, 0.0);
+        pag.push_block(block(para(2, 2, next)), 0.0, 0.0);
+        pag.finish()
+    };
+    let goes_on = pages(true, &boxed());
+    assert_eq!(lines_on(&goes_on), [vec![1, 8], vec![2]]);
+    assert_fits(&goes_on);
+    let (above, below) = (&goes_on[0].blocks[1], &goes_on[1].blocks[0]);
+    assert_eq!(above.size().height, 6.0 + 8.0 * LINE);
+    assert_eq!(below.size().height, 2.0 * LINE + 6.0);
+    let ends = pages(false, &CellBorders::default());
+    assert_eq!(lines_on(&ends), [vec![1, 7], vec![1, 2]]);
+    assert_fits(&ends);
+}
+
 /// A member that does not fit leaves the cursor and the box above it as if
 /// it had never been tried: the same pages as with a page break before it.
 #[test]
@@ -635,6 +661,29 @@ fn a_box_open_at_a_balanced_column_break_ends_with_its_text() {
         spans,
         [(0.0, two), (0.0, LINE), (LINE, two), (two, two + LINE)]
     );
+}
+
+/// Issue #923 — a member with a follower fits a column without the bottom
+/// line it never gets there: three lines under the top border are as high as
+/// the two others above the bottom one.
+#[test]
+fn a_balanced_column_keeps_no_room_for_a_box_that_goes_on() {
+    let mut pag = paginator();
+    pag.set_columns(2, 0.0);
+    let col = pag.column_width();
+    for (id, lines) in [(1, 1), (2, 1), (3, 2)] {
+        let mut p = para(lines, id, &boxed());
+        p.size.width = col;
+        pag.push_block(block(p), 0.0, 0.0);
+    }
+    pag.balance_current_section_columns();
+    pag.push_block(block(bare(1, 4)), 0.0, 0.0);
+    let pages = pag.finish();
+    let blocks = &pages[0].blocks;
+    let xs: Vec<f32> = blocks.iter().map(|b| b.origin().x).collect();
+    assert_eq!(xs, [0.0, 0.0, col, 0.0]);
+    let tops: Vec<f32> = blocks.iter().map(|b| b.origin().y).collect();
+    assert_eq!(tops, [0.0, 6.0 + LINE, 0.0, 6.0 + 2.0 * LINE]);
 }
 
 /// The first block of a balanced section had continued the box of the

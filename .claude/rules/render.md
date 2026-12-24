@@ -785,7 +785,7 @@ hard failure so CI catches a new loop instead of a silent recovery.
   room; and a nested table whose grid does not fit narrows its columns
   towards their content (`GridRole::Yields`). Only a fixed-layout host
   narrower than a nested word is overflowed (words are never broken, #7).
-  A page-level table keeps its grid as a hard floor (#820).
+  A page-level table's grid gives way too, to a word only (#820, `tables.md`).
 - **Stated widths decide an autofit table (issues #625 / #864,
   `engine-wasm/src/table_widths.rs`).** As soon as `<w:tblW>` or any
   `<w:tcW>` says something, the columns are what the cells ask (never
@@ -905,7 +905,7 @@ hard failure so CI catches a new loop instead of a silent recovery.
   line drawn there (`border_above`). A vertical line is centred on its
   grid line and never widens the grid: `layout::cell_inset` = max(cell
   margin, half the line). A table is placed, and fills 100 %, by the OUTER
-  edges of its frame (`outside`; Word's mode 15, older modes: #183). Never
+  edges of its frame (`outside`; older modes: `tables.md`). Never
   read `CellMargins` for a cell's padding directly.
 - A page border's `w:space` ends at the border: from the page edge to its
   OUTER side, from the text to its INNER side (`decor::page_border_box`).
@@ -915,8 +915,8 @@ hard failure so CI catches a new loop instead of a silent recovery.
   note separator `NoteBand::separator_rule(page)`, the column rule
   `COLUMN_RULE_WIDTH * page.scale`, and the paginator reserves the note
   separator's gap scaled too. Never a literal px in `scene.rs`; a new
-  point-sized decoration joins `border_scale_tests` (scene at scale 4 = the
-  one at scale 2, times two).
+  point-sized decoration joins `border_scale_tests` (scene at scale 16 =
+  the one at scale 8, times two, but for whole pixels, #989).
 - **A paragraph border takes room, in ONE module (#648):
   `layout::para_border`.** `ParagraphBox::set_borders` grows the box by
   `w:space` + thickness above and below and moves the lines down, so every
@@ -926,7 +926,7 @@ hard failure so CI catches a new loop instead of a silent recovery.
   with `text_top()` / `text_height()` (wrap cutouts, the paragraph frame of a
   float, the field reshape's height check). The room uses
   `BorderUnits::layout` (no minimum line), so page breaks do not depend on
-  the zoom; a line the painter clamps to 1 px grows OUTWARD.
+  the zoom; what the painter rounds a line by (#989) goes OUTWARD.
 - **Identical neighbours are one box.** Same strokes, same indents, stacked
   directly in one column / cell: no border between them, or the `w:between`
   rule (`CellBorders::inside_h`) with its space on both sides; the gap

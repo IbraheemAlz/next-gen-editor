@@ -40,6 +40,7 @@ pub fn mirror_bidi_visual(table: &mut TableBox) {
         for cell in &mut row.cells {
             cell.origin.x = width - cell.origin.x - cell.size.width;
             std::mem::swap(&mut cell.padding_left, &mut cell.padding_right);
+            std::mem::swap(&mut cell.gap.left, &mut cell.gap.right);
             std::mem::swap(&mut cell.borders.left, &mut cell.borders.right);
         }
     }
@@ -133,7 +134,7 @@ mod tests {
                     padding_top: 0.0,
                     padding_right: 7.0,
                     padding_bottom: 0.0,
-                    content_offset: 0,
+                    ..Default::default()
                 })
                 .collect(),
             header: false,
@@ -142,8 +143,7 @@ mod tests {
             exact_height: false,
             border_above: 0.0,
             border_below: 0.0,
-            closed: false,
-            changed: false,
+            ..Default::default()
         }
     }
 

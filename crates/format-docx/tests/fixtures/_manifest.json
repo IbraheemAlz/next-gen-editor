@@ -805,6 +805,25 @@
         "document_xml_drift_bytes": 0
       }
     },
+    "table_lines.docx": {
+      "generator": "handcrafted",
+      "phase_introduced": 12,
+      "asserts": {
+        "paragraph_count": 7,
+        "paragraph_texts": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ]
+      },
+      "roundtrip": {
+        "document_xml_drift_bytes": 0
+      }
+    },
     "table_merge_absorb.docx": {
       "generator": "handcrafted",
       "phase_introduced": 12,

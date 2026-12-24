@@ -82,11 +82,14 @@ fn cell(paras: &[(usize, f32, f32)], shift: f32) -> TableCellBox {
         padding_top: 2.0,
         padding_right: 0.0,
         padding_bottom: 3.0,
-        content_offset: 0,
+        ..Default::default()
     }
 }
 
-fn row(cells: Vec<TableCellBox>) -> TableRowBox {
+fn row(mut cells: Vec<TableCellBox>) -> TableRowBox {
+    for (i, c) in cells.iter_mut().enumerate() {
+        c.grid_col = i as u32;
+    }
     let height = cells
         .iter()
         .map(|c| stacked_height(&c.content) + c.padding_top + c.padding_bottom)
@@ -104,8 +107,7 @@ fn row(cells: Vec<TableCellBox>) -> TableRowBox {
         exact_height: false,
         border_above: 0.0,
         border_below: 0.0,
-        closed: false,
-        changed: false,
+        ..Default::default()
     }
 }
 

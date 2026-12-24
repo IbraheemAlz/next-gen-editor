@@ -8,6 +8,7 @@ mod bar_tabs;
 pub mod border_paint;
 pub mod boxes;
 mod break_rules;
+mod cell_diagonal;
 pub mod change_bars;
 mod char_fx;
 pub mod check_box;
@@ -55,6 +56,7 @@ pub mod shape_geometry;
 mod tab_tests;
 pub mod table_bidi;
 pub mod table_border;
+mod table_merge;
 pub mod table_place;
 mod table_split;
 #[cfg(test)]
@@ -70,8 +72,8 @@ pub use border_paint::{
     BorderEdge, BorderPiece, BorderSide, BorderUnits, border_pieces, border_thickness,
 };
 pub use boxes::{
-    COLUMN_RULE_WIDTH, CellAnchorRef, ColumnRegion, ComplexScriptAttrs, FloatAnchorRef, FloatBox,
-    FloatGlyph, FloatOffsetPx, FloatSpec, FloatWrap, FontId, FootnoteEntry, GapRule,
+    COLUMN_RULE_WIDTH, CellAnchorRef, CellGap, ColumnRegion, ComplexScriptAttrs, FloatAnchorRef,
+    FloatBox, FloatGlyph, FloatOffsetPx, FloatSpec, FloatWrap, FontId, FootnoteEntry, GapRule,
     HeaderFooterBox, LayoutBlock, LayoutField, LineBox, LineHyphen, LineSegment, LiveText,
     MarkerBox, NoteBand, PageBorderBox, PageBox, PageDecor, ParaFlow, ParagraphBox, PictureFrame,
     Point, PositionedGlyph, ReadsAs, ReviewMarks, Size, SpanFace, SpanFx, StackCursor, StyleSpan,
@@ -79,6 +81,7 @@ pub use boxes::{
     VisualRun, WrapSide, stacked_height,
 };
 pub use break_rules::{BreakRules, INERT_BREAK};
+pub use cell_diagonal::CellDiagonal;
 pub use check_box::{CheckBoxShape, CheckMark, check_mark, without_drawn_boxes};
 pub use column_flow::{ColumnReflow, refit_fragment};
 pub use drawing::{
@@ -106,9 +109,10 @@ pub use paragraph::{
     layout_paragraph_fragment, layout_paragraph_wrapped, layout_paragraph_wrapped_with_cap,
     wrap_band_cap,
 };
-pub use pattern::{MAX_PATTERN_TILES, pattern_tile_bound};
+pub use pattern::{MAX_PATTERN_TILES, PatternBudget, pattern_tile_bound};
 pub use table_bidi::mirror_bidi_visual;
 pub use table_border::{border_room, cell_inset, close_last_row, table_border_pieces};
+pub use table_merge::{align_cells, fit_merged_cells, recompute_vmerge_spans};
 pub use table_place::{place_table, resolve_table_placement};
 pub use vector::{
     GradientStop, LineCap, LineJoin, PathItem, PathSeg, Transform, VectorPaint, VectorPath,
