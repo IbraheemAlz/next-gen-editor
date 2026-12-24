@@ -23,23 +23,25 @@
 
 use super::table_cache::{row_box_bytes, with_captured_notes};
 use super::*;
+use std::collections::VecDeque;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
 /// A table with fewer rows is laid out as a whole, through the caches.
 const KEPT_ROWS: usize = 32;
-/// So many tables are kept, those laid out last.
+/// Past so many versions of tables, or past so much that they weigh together
+/// (issue #1411), those go that a command has left behind: one that changes
+/// every row finds nothing to take over in the last version.
 const KEPT_TABLES: usize = 16;
-/// And so much they weigh together (issue #1411): a command that changes every
-/// row finds nothing to take over, and leaves the whole last version behind.
 const KEPT_BYTES: usize = 128 * 1024 * 1024;
 
 pub(crate) struct KeptTables {
     /// The one laid out last comes first.
-    tables: Vec<KeptTable>,
-    /// Which layout is being made ([`Self::next_layout`]).
-    layout: u64,
+    tables: VecDeque<KeptTable>,
+    /// What is being laid out ([`Self::next_layout`]), until it was asked for
+    /// its tables ([`Self::find_left`]).
+    doc: Option<DocumentTree>,
     /// See [`KEPT_BYTES`].
     most_bytes: usize,
 }
@@ -65,8 +67,8 @@ struct KeptTable {
     /// What each of them weighs, and all together ([`row_box_bytes`]).
     weights: Vec<usize>,
     bytes: usize,
-    /// The layout it was made in, or taken over by.
-    layout: u64,
+    /// No table of the document takes its rows from it any more.
+    left: bool,
 }
 
 /// What the cells of each row ask of their columns (issue #62), so that an
@@ -145,6 +147,14 @@ fn continues_merge(row: Option<&engine::TableRow>) -> bool {
     })
 }
 
+/// Whether `a` and `b` are versions of one table: their first row is the very
+/// same one, or their last.
+fn same_table(a: &engine::Table, b: &engine::Table) -> bool {
+    let same = |(a, b): (&Arc<engine::TableRow>, &Arc<engine::TableRow>)| Arc::ptr_eq(a, b);
+    let (mut a, mut b) = (a.rows.iter_shared(), b.rows.iter_shared());
+    a.next().zip(b.next()).is_some_and(same) || a.next_back().zip(b.next_back()).is_some_and(same)
+}
+
 /// Whether the table's formatting has the same to say about two versions of a
 /// row.
 pub(crate) fn same_shape(a: &engine::TableRow, b: &engine::TableRow) -> bool {
@@ -175,18 +185,18 @@ pub(crate) fn number_rows(table: &mut TableBox, next_id: &mut u32) {
 }
 
 impl KeptTables {
-    /// None so far; together they are to weigh `most_bytes` at most.
+    /// None so far. Past `most_bytes` those go that are left behind.
     pub(crate) fn weighing(most_bytes: usize) -> Self {
         Self {
-            tables: Vec::new(),
-            layout: 0,
+            tables: VecDeque::new(),
+            doc: None,
             most_bytes,
         }
     }
 
-    /// The same tables, for another layout.
-    pub(crate) fn next_layout(mut self) -> Self {
-        self.layout += 1;
+    /// The same tables, for a layout of `doc`.
+    pub(crate) fn next_layout(mut self, doc: &DocumentTree) -> Self {
+        self.doc = Some(doc.clone());
         self
     }
 
@@ -195,16 +205,50 @@ impl KeptTables {
         self.tables.iter().map(|t| t.bytes).sum()
     }
 
-    /// Keep `table`, and let the oldest go while all weigh too much. Those of
-    /// the layout being made stay, whatever they weigh: their cells are those
-    /// on the pages, and the next key takes its rows from them.
-    fn keep(&mut self, mut table: KeptTable) {
-        table.layout = self.layout;
-        self.tables.insert(0, table);
-        self.tables.truncate(KEPT_TABLES);
-        let old = |t: &KeptTable| t.layout != self.layout;
-        while self.bytes() > self.most_bytes && self.tables.last().is_some_and(old) {
-            self.tables.pop();
+    /// Whether there are more versions than there is room for.
+    fn is_full(&self) -> bool {
+        self.tables.len() > KEPT_TABLES || self.bytes() > self.most_bytes
+    }
+
+    /// Keep `table`, the first version of its rows in a column so wide. While
+    /// there are too many, those that were left behind go, the oldest first.
+    /// The last version of a table the document has stays, however many it has
+    /// and whatever they weigh: their cells are those on the pages, so little
+    /// would be won, and a line typed in front of them would lay each of them
+    /// out as a whole.
+    fn keep_new(&mut self, tl: &mut TableLayout<'_, '_>, table: KeptTable) {
+        for other in &mut self.tables {
+            let width = other.available_width_px.to_bits();
+            let moved = width != table.available_width_px.to_bits();
+            other.left |= moved && same_table(&other.table, &table.table);
+        }
+        self.tables.push_front(table);
+        if self.is_full()
+            && let Some(doc) = self.doc.take()
+        {
+            self.find_left(tl, &doc);
+        }
+        while self.is_full()
+            && let Some(oldest) = self.tables.iter().rposition(|t| t.left)
+        {
+            self.tables.remove(oldest);
+        }
+    }
+
+    /// Mark what no table of `doc` takes its rows from. This walks over all
+    /// blocks: once a layout, and only when a table was laid out as a whole.
+    fn find_left(&mut self, tl: &mut TableLayout<'_, '_>, doc: &DocumentTree) {
+        for kept in &mut self.tables {
+            kept.left = true;
+        }
+        let tables = doc.blocks.iter().filter_map(engine::Block::as_table);
+        for table in tables.filter(|t| Self::wants(t)) {
+            let shown = tl.shown(table);
+            let table = shown.as_deref().map_or(table, |(seen, _)| seen);
+            let mut kept = self.tables.iter_mut();
+            if let Some(last) = kept.find(|k| k.left && same_table(&k.table, table)) {
+                last.left = false;
+            }
         }
     }
 
@@ -226,6 +270,7 @@ impl KeptTables {
         let shown = tl.shown(table);
         let table = shown.as_deref().map_or(table, |(seen, _)| seen);
         let last = self.take(table, available_width_px);
+        let is_new = last.is_none();
         let ((kept, mut laid), notes) = with_captured_notes(|| {
             let renewed = last.and_then(|last| last.renew(tl, table));
             renewed.unwrap_or_else(|| KeptTable::new(tl, table, available_width_px))
@@ -242,26 +287,23 @@ impl KeptTables {
         } else if notes.is_empty() {
             /* What a layout has to say is said by every one of them: such a
             table is laid out in full. */
-            self.keep(kept);
+            if is_new {
+                self.keep_new(tl, kept);
+            } else {
+                self.tables.push_front(kept);
+            }
         }
         laid
     }
 
-    /// The version of `table` laid out last.
+    /// The last version of `table`. The flow comes to the tables in the order
+    /// it came to them last time, so it is one of the oldest.
     fn take(&mut self, table: &engine::Table, available_width_px: f32) -> Option<KeptTable> {
-        let ends = |t: &engine::Table| {
-            let mut rows = t.rows.iter_shared();
-            Some((Arc::clone(rows.next()?), rows.next_back().map(Arc::clone)))
-        };
-        let (first, last) = ends(table)?;
-        let at = self.tables.iter().position(|k| {
+        let at = self.tables.iter().rposition(|k| {
             k.available_width_px.to_bits() == available_width_px.to_bits()
-                && ends(&k.table).is_some_and(|(f, l)| {
-                    let same = |(a, b): (&Arc<_>, &Arc<_>)| Arc::ptr_eq(a, b);
-                    same((&f, &first)) || l.as_ref().zip(last.as_ref()).is_some_and(same)
-                })
+                && same_table(&k.table, table)
         })?;
-        Some(self.tables.remove(at))
+        self.tables.remove(at)
     }
 }
 
@@ -288,7 +330,7 @@ impl KeptTable {
             rows,
             bytes: weights.iter().sum(),
             weights,
-            layout: 0,
+            left: false,
         };
         let laid = plan.table_box(kept.rows.clone());
         (kept, laid)
@@ -425,7 +467,7 @@ impl KeptTable {
             paragraphs,
             bytes: weights.iter().sum(),
             weights,
-            layout: 0,
+            left: false,
         };
         let laid = plan.table_box(kept.rows.clone());
         Some((kept, laid))

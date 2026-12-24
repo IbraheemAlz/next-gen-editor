@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { copied } from './helpers/clipboard';
-import { boot, ribbonTool, settle } from './helpers/editor';
+import { boot, ribbonTool, settle, viewAtRest, viewportScroll } from './helpers/editor';
 import {
     decideAll,
     openThroughFileMenu,
@@ -154,6 +154,44 @@ test('a click on a bar shows the changes, another one puts them away', async ({ 
 
     await decideAll(page, 'Accept');
     await expect(bars).toHaveCount(0);
+});
+
+/* Issue #1389 — the engine names the bars of the pages that have a canvas. */
+test('a page that is scrolled to has its bar to click on', async ({ page }) => {
+    await page.keyboard.press('Control+End');
+    const card = (n: number) => page.locator(`.editor-page[data-page-index="${n}"]`);
+    for (let n = 1; n <= 9; n++) {
+        await page.keyboard.press('Control+Enter');
+        await expect(card(n).locator('.caret')).toHaveCount(1);
+    }
+    await page.keyboard.type('the last page');
+    await viewAtRest(page);
+    const last = card(9);
+    const bar = last.locator('.nge-change-bar');
+    await expect(bar).toHaveCount(1);
+    const { scrollTop } = await viewportScroll(page);
+
+    /* One more change while that page has none. */
+    await page.keyboard.press('Control+Home');
+    await expect(last.locator('canvas')).toHaveCount(0);
+    await page.keyboard.type('x');
+    await viewAtRest(page);
+
+    /* The page can get its canvas after the scroll's last command, and nothing
+       need follow it: only a page under test asks for the statistics every 5
+       seconds. */
+    const sending = (on: boolean) =>
+        page.evaluate((on) => {
+            const w = window as any;
+            w.__send ??= w.__engineClient.dispatch;
+            w.__engineClient.dispatch = on ? w.__send : () => new Promise(() => undefined);
+        }, on);
+    await sending(false);
+    await page.locator('.editor-viewport').evaluate((v, y) => (v.scrollTop = y), scrollTop);
+    await expect(bar).toHaveCount(1);
+    await sending(true);
+    await bar.click();
+    await expect(viewButton(page, 'Simple Markup')).toBeVisible();
 });
 
 test('find counts what the page shows', async ({ page }) => {

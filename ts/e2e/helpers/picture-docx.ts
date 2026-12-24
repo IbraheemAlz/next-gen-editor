@@ -41,7 +41,8 @@ export const NS =
     'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ' +
     'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" ' +
     'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' +
-    'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"';
+    'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" ' +
+    'xmlns:v="urn:schemas-microsoft-com:vml"';
 export const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
 export const XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
 /** A4, 1 in side / bottom margins; `top` (twips) and the header distance

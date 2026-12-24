@@ -143,6 +143,7 @@ impl DocumentTree {
             ..self.clone()
         };
         next.styles.insert(style_id.to_string(), def);
+        next.renew_halves_over(style_id, self);
         Some(next.with_styles_applied())
     }
 }

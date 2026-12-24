@@ -4,7 +4,7 @@
 //! paragraph's box, so the body, table cells, headers, footers, notes and text
 //! boxes all have bars by the one walk below. A pure function of the laid-out
 //! page, like its border and its line numbers ([`crate::decor`]): the engine
-//! runs it once the pages are final, both painters read the result.
+//! says how they look once the pages are final, both painters ask for them.
 //!
 //! Lines that changed one after the other share a bar, whatever the spacing
 //! between them; an unchanged line parts it. A bar stands beside the column of
@@ -37,25 +37,58 @@ pub struct ChangeBarStyle {
     pub right: bool,
 }
 
-/// Give `page` the bars of its changed lines.
-pub fn mark_changed_lines(page: &mut PageBox, style: ChangeBarStyle) {
-    let width = style.width * page.scale;
-    let mut bars = Vec::new();
-    for (band, lines) in flows(page) {
-        let x = beside(page, band, style.right, width);
-        let rects = lines.bars().into_iter();
-        bars.extend(rects.map(|(top, bottom)| (x, top, width, bottom - top)));
+/// What a page knows of its bars ([`crate::PageDecor`]): how they look, once it
+/// has a changed line. Where they stand is looked up by whoever shows the page
+/// ([`PageBox::change_bars`]).
+///
+/// It makes no page another one: the first change of a document gives it to all
+/// of them, and those without a changed line are what they were. Whether two
+/// pages show the same bars says [`PageBox::same_change_bars`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ChangeBarLook(Option<ChangeBarStyle>);
+
+impl PartialEq for ChangeBarLook {
+    fn eq(&self, _: &Self) -> bool {
+        true
     }
-    /* The first change of a document gives its page a bar and leaves the others
-    as they are. */
-    page.decor.change_bars = if bars.is_empty() {
-        ChangeBars::default()
-    } else {
+}
+
+/// Let `page` show the bars of its changed lines.
+pub fn mark_changed_lines(page: &mut PageBox, style: ChangeBarStyle) {
+    page.decor.change_bars = ChangeBarLook(Some(style));
+}
+
+impl PageBox {
+    /// The bars of the page, to paint them or to find the one that was
+    /// clicked. Reads every line of it, those of its header and footer too: not
+    /// to be asked of all pages on the way of a key (issue #1389).
+    pub fn change_bars(&self) -> ChangeBars {
+        let Some(style) = self.decor.change_bars.0 else {
+            return ChangeBars::default();
+        };
+        let width = style.width * self.scale;
+        let mut bars = Vec::new();
+        for (band, lines) in flows(self) {
+            let x = beside(self, band, style.right, width);
+            let rects = lines.bars().into_iter();
+            bars.extend(rects.map(|(top, bottom)| (x, top, width, bottom - top)));
+        }
+        /* No bars are the same in every look. */
+        if bars.is_empty() {
+            return ChangeBars::default();
+        }
         ChangeBars {
             color: style.color,
             bars,
         }
-    };
+    }
+
+    /// Whether `other`, a page with the same lines, shows the same bars. The
+    /// lines are read only where the bars would look different.
+    pub fn same_change_bars(&self, other: &Self) -> bool {
+        let [a, b] = [self, other].map(|page| page.decor.change_bars.0);
+        a == b || self.change_bars() == other.change_bars()
+    }
 }
 
 /// Something changed at the end of the page's text that is no part of any

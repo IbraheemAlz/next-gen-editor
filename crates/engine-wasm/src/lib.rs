@@ -613,7 +613,9 @@ struct EngineSnapshotV1 {
     /// recorded), with the typing burst the CURRENT step still collects:
     /// a recovered session undoes to the same carets and continues a burst
     /// exactly as the live one would have (a replayed keystroke amends the
-    /// restored step instead of pushing one). Empty when no entry has
+    /// restored step instead of pushing one; behind a cut history that holds
+    /// this step alone it pushes the rest of it, which
+    /// [`UndoStack::undoes_less`] knows, #1427). Empty when no entry has
     /// carets (and in pre-#774 snapshots), so those bytes are unchanged.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     undo_carets: Vec<Option<UndoCarets>>,
@@ -629,8 +631,8 @@ struct EngineSnapshotV1 {
     /// where the live one did. Absent when there is none.
     #[serde(skip_serializing_if = "Option::is_none")]
     caret_in_result: Option<caret_in_result::CaretInResult>,
-    /// Issue #127 — what the file says of itself ([`file_says`]). Absent when
-    /// it says nothing, or the package does.
+    /// Issue #127 — what the file says of itself ([`file_says`]). Absent while
+    /// an opened file and the history say it all.
     #[serde(skip_serializing_if = "Option::is_none")]
     file_says: Option<file_says::FileSays>,
     /// Issue #1150 — the pictures the documents name and the larger parts of
@@ -2369,9 +2371,12 @@ impl Engine {
 
     /// Issue #1418 — a word is being composed (an input method has it open).
     /// No snapshot holds it, so the worker takes none meanwhile: behind one the
-    /// end of the composition finds nothing to commit, and the word is gone.
+    /// end of the composition finds nothing to commit, and the word is gone. Nor
+    /// does one hold that a change of the story committed it already
+    /// (`composition_flushed`): behind that one the browser's own end of it
+    /// would commit it once more, in the other story.
     pub fn composing(&self) -> bool {
-        self.composition.is_some()
+        self.composition.is_some() || self.composition_flushed
     }
 
     /// Issue #47 — moves whenever the page shows another text: with every
@@ -14294,11 +14299,12 @@ impl Engine {
             let state_before = self.replay_state_key();
             let audit_before = self.layout_audit.counts();
             /* Issue #1427 — this Undo took a step back live that the base
-            does not hold: here it takes nothing back. */
+            does not hold, or not from its beginning: here it takes back
+            nothing, or less. */
             let behind_history = history_cut
                 && !tail_replaced_document
                 && matches!(cmd, Command::Undo)
-                && !self.undo.can_undo();
+                && self.undo.undoes_less();
             let reply = Box::pin(self.apply(cmd)).await;
             let audit = self.layout_audit.counts();
             /* Issue #503 - the replay goes through the same guards as a
@@ -14488,10 +14494,7 @@ impl Engine {
             markup_view: self.markup_view(),
             file_has_password: self.file_password != file_password::FilePassword::None,
             caret_in_result: self.caret_in_result().cloned(),
-            file_says: self.file_says.captured(
-                self.mutation_seq,
-                self.undo.current().source_package.is_some(),
-            ),
+            file_says: self.file_says.captured(self.mutation_seq, undo_cursor > 0),
             parts: Default::default(),
         }
     }

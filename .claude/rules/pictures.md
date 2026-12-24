@@ -52,10 +52,16 @@ paths:
 - **No edit copies a picture's bytes** (#1059): the map is `Shared`, a blob `engine::media::SharedBytes`; an opened
   file's package shares them (#410), and a snapshot names them (`session-and-recovery.md`, #1150). But WHILE a file is
   opened the heap grows by four times its size, and never shrinks: `node tools/memory-profile/run.mjs photos` (#410).
+- **A deleted picture leaves with the last undo step that shows it** (#299, `engine/unshown_pictures.rs`, at every
+  overflow of `UndoStack::push`), never earlier: Undo needs it, and a paste of cut photos over the clipboard's budget
+  names them by key alone. A new place that names a picture key joins `shown_apart`, or its picture is lost. Keys of
+  an opened file (`word/media/...`) never go.
 - **A float that finds no rest is held** (a turned picture that moves its own paragraph: `WrapConvergence`), and a
   layout that holds one is made in full, never from the last one (`Reuse::held`).
 - **A picture's relationship belongs to the part it stands in** (`media_plan.rs`): the same picture in the body and
-  in a header is one file and two rows. An inserted picture nothing shows any more is not written.
+  in a header is one file and two rows. An inserted picture nothing shows any more is not written, nor is one of the
+  opened file that was deleted (#299, `gone_parts.rs`; `SourcePackage::rows_named` remembers what the text named,
+  for its source is not kept). One that nothing named when the file was read stays.
 - **A part is a picture because an IMAGE relationship leads to it** (#223), wherever it lies: an embedded object or a
   film in `word/media/` is none. Its name may be escaped in the relationship or in the archive (`target_candidates`).
 - **A picture whose file is not in the document** (#225, `TargetMode="External"`) is a frame that names the file:
