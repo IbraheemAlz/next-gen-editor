@@ -127,13 +127,18 @@ impl SourceMarker {
 const LAST_EDIT: &str = "_GoBack";
 
 impl SourceMarkup {
+    /// Another paragraph has the attributes that name ONE from now on.
+    pub(crate) fn forget_identity(&mut self) {
+        self.attrs
+            .retain(|a| !crate::PARAGRAPH_IDENTITY_ATTRS.contains(&a.name.as_str()));
+    }
+
     /// Issue #1095 — the markup of a copy of the paragraph that stands
     /// beside it in the same file: without the attributes that name ONE
     /// paragraph, and without `_GoBack`.
     pub(crate) fn of_copy(&self) -> Self {
         let mut copy = self.clone();
-        copy.attrs
-            .retain(|a| !crate::PARAGRAPH_IDENTITY_ATTRS.contains(&a.name.as_str()));
+        copy.forget_identity();
         let tags_of = |m: &SourceMarker| tags(&m.xml).into_iter().map(|(_, tag)| tag);
         let last_edit = copy.markers.iter().flat_map(tags_of).find_map(|tag| {
             matches!(&tag, Tag::Start { name, .. } if name == LAST_EDIT)

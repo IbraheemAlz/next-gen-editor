@@ -43,7 +43,7 @@ use engine::control_date::control_date_text;
 use engine::form_field::{self, FormField, PlacedField};
 use format_docx::parts::glossary;
 
-use crate::protection_gate::{TextIntent, TextTarget};
+use crate::protection_gate::TextIntent;
 
 /// The text of a control whose content lies in one paragraph.
 fn control_text(doc: &DocumentTree, c: &PlacedControl) -> Option<String> {
@@ -59,7 +59,7 @@ fn control_text(doc: &DocumentTree, c: &PlacedControl) -> Option<String> {
 /// Whether a selection `[start, end]` that lies within the control's
 /// content is IN it: at a run-level control's edge the caret is inside
 /// only where typing would continue the content.
-fn holds(c: &PlacedControl, start: &EnginePos, end: &EnginePos) -> bool {
+pub(crate) fn holds(c: &PlacedControl, start: &EnginePos, end: &EnginePos) -> bool {
     if start != end || c.is_empty() || !c.is_run_level() {
         return true;
     }
@@ -89,64 +89,18 @@ fn earlier_form(
     new: &DocumentTree,
     c: &PlacedControl,
 ) -> Option<PlacedControl> {
-    let after = new.content_controls();
-    let i = after.iter().position(|n| n.site == c.site)?;
-    earlier_among(&old.content_controls(), &after, i).cloned()
-}
-
-/// Which of the controls `before` an edit was the `i`-th of those `after` it:
-/// the one with its id, else, of as many, the one in its place.
-fn earlier_among<'a>(
-    before: &'a [PlacedControl],
-    after: &[PlacedControl],
-    i: usize,
-) -> Option<&'a PlacedControl> {
-    if let Some(id) = after[i].control.id {
+    let before = old.content_controls();
+    if let Some(id) = c.control.id {
         let mut same = before.iter().filter(|o| o.control.id == Some(id));
         if let (Some(o), None) = (same.next(), same.next()) {
-            return Some(o);
+            return Some(o.clone());
         }
     }
-    before.get(i).filter(|_| before.len() == after.len())
-}
-
-/// Issue #1121 — where text goes in over a selection that review mode struck
-/// from `start` to `end`: in front of the struck text, but never in front of
-/// the control that text is in. There it goes behind it.
-pub(crate) fn place_beside_struck(
-    doc: &DocumentTree,
-    start: EnginePos,
-    end: EnginePos,
-) -> EnginePos {
-    let opens_control = start.path == end.path
-        && start.offset < end.offset
-        && doc
-            .content_controls_at(&start, &end)
-            .iter()
-            .any(|c| c.is_run_level() && c.start == start);
-    if opens_control { end } else { start }
-}
-
-/// A prompt that is back in a control a decision emptied.
-pub(crate) struct PromptBack {
-    /// The story, as the document before the decision names it.
-    pub(crate) story: engine::StoryRef,
-    /// The place in the decided document, before any prompt was put into it.
-    pub(crate) at: EnginePos,
-    pub(crate) len: u32,
-}
-
-impl PromptBack {
-    /// `pos` of `story`, moved by the prompts `back` in front of it.
-    pub(crate) fn shift(back: &[Self], story: &engine::StoryRef, mut pos: EnginePos) -> EnginePos {
-        let from = pos.offset;
-        for p in back {
-            if p.story == *story && p.at.path == pos.path && p.at.offset < from {
-                pos.offset += p.len;
-            }
-        }
-        pos
-    }
+    let after = new.content_controls();
+    let i = after.iter().position(|n| n.site == c.site)?;
+    (before.len() == after.len())
+        .then(|| before.into_iter().nth(i))
+        .flatten()
 }
 
 /// The look a control's own text takes.
@@ -769,44 +723,6 @@ impl Engine {
         (write_story(&new, &part, &tree), placed)
     }
 
-    /// Text typed (committed, pasted) over the beginning of a run-level
-    /// control's content stays in the control: text inserted AT the opener
-    /// would land in front of it (the travel rule of issue #245), so it goes
-    /// in behind the old text, which is then taken out. In review mode the
-    /// old text stays: [`place_beside_struck`].
-    fn replace_from_opener(
-        &mut self,
-        cmd: &Command,
-        doc: &DocumentTree,
-        target: &TextTarget,
-    ) -> Option<Event> {
-        let (start, end) = (&target.start, &target.end);
-        let (s, e) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
-        let from_opener = !self.tracking_changes
-            && !target.text.is_empty()
-            && !target.text.contains('\n')
-            && s.path == e.path
-            && s.offset < e.offset
-            && doc
-                .content_controls_at(&s, &e)
-                .iter()
-                .any(|c| c.is_run_level() && !c.control.placeholder && c.start == s && c.end != e);
-        if !from_opener {
-            return None;
-        }
-        let out = doc.insert_text(e.clone(), &target.text).delete_range(s, e);
-        /* Issue #512 audit: `start` comes out of `text_intent`, which builds
-        it from the live selection or a clamped position, never from a raw
-        wire offset, so the add cannot wrap. */
-        let caret = BridgeLogicalPos {
-            path: start.path.clone(),
-            offset: start.offset + target.text.len() as u32,
-        };
-        Some(self.perform_form_edit(cmd, |engine| {
-            engine.commit_in_selection_doc(out, caret.clone(), caret)
-        }))
-    }
-
     /// Whether `[start, end]` reaches into locked content without covering
     /// its control whole.
     fn locked_content(&self, start: &BridgeLogicalPos, end: &BridgeLogicalPos) -> bool {
@@ -881,10 +797,8 @@ impl Engine {
             }
             _ => {}
         }
-        match doc.control_refusal(&s, &e, inserts(&target.edit)) {
-            Some(why) => Some(self.refuse_control_edit(name, Some(cmd), why)),
-            None => self.replace_from_opener(cmd, &doc, &target),
-        }
+        let why = doc.control_refusal(&s, &e, inserts(&target.edit))?;
+        Some(self.refuse_control_edit(name, Some(cmd), why))
     }
 
     /// Backspace / Delete on the selected placeholder (or box) of `c`.
@@ -956,7 +870,7 @@ impl Engine {
     }
 
     /// `doc` with the placeholder back in the control `c`.
-    fn with_placeholder(
+    pub(crate) fn with_placeholder(
         &self,
         doc: &DocumentTree,
         c: &PlacedControl,
@@ -1013,59 +927,6 @@ impl Engine {
             }
         }
         (new, None)
-    }
-
-    /// Issue #1121 — `new`, what a decision about tracked changes made of
-    /// `old`: every control it emptied shows its prompt again, in every story,
-    /// wherever the caret is.
-    pub(crate) fn with_prompts_back(
-        &self,
-        old: &DocumentTree,
-        new: &DocumentTree,
-        map: &engine::ResolveMap,
-    ) -> (DocumentTree, Vec<PromptBack>) {
-        let mut out = new.clone();
-        let mut back = Vec::new();
-        let tree = |doc: &DocumentTree, at: &engine::StoryRef| match at.is_body() {
-            true => Some(doc.clone()),
-            false => doc.story_tree(at),
-        };
-        for (was, is) in map.changed_stories(new) {
-            let (Some(before), Some(mut story)) = (tree(old, &was), tree(&out, &is)) else {
-                continue;
-            };
-            let before = before.content_controls();
-            let mut after = story.content_controls();
-            let put = back.len();
-            /* From the end, so that the places in front stay; read again after
-            each: a control around another one is not empty any more. */
-            for i in (0..after.len()).rev() {
-                let c = &after[i];
-                if !c.is_empty() || c.control.placeholder || !c.control.has_placeholder() {
-                    continue;
-                }
-                if earlier_among(&before, &after, i).is_none_or(|c| c.is_empty()) {
-                    continue;
-                }
-                let Some((filled, start, end)) = self.with_placeholder(&story, c) else {
-                    continue;
-                };
-                back.push(PromptBack {
-                    story: was.clone(),
-                    len: end.offset.saturating_sub(start.offset),
-                    at: start,
-                });
-                story = filled;
-                after = story.content_controls();
-            }
-            if back.len() > put {
-                out = match is.is_body() {
-                    true => story,
-                    false => write_story(&out, &is, &story),
-                };
-            }
-        }
-        (out, back)
     }
 
     /// Issue #448 — tick an old check box or choose an entry of an old list.

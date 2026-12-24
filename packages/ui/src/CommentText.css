@@ -1,0 +1,36 @@
+/* "Edit" stands at the top of its comment, in the line of the name. */
+.nge-cm__card,
+.nge-cm__reply {
+    position: relative;
+}
+
+.nge-cm__card-head {
+    padding-inline-end: 28px;
+}
+
+.nge-cm__edit {
+    position: absolute;
+    top: var(--nge-space-2);
+    inset-inline-end: var(--nge-space-2);
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    color: var(--nge-color-text-muted);
+}
+
+.nge-cm__reply .nge-cm__edit {
+    top: calc(-1 * var(--nge-space-1));
+    inset-inline-end: calc(-1 * var(--nge-space-1));
+}
+
+.nge-cm__edit:hover:not(:disabled),
+.nge-cm__edit:focus-visible {
+    color: var(--nge-color-primary);
+}
+
+/* As high as what it holds, where the browser can do that. */
+.nge-cm__edit-box {
+    field-sizing: content;
+    min-height: 3lh;
+    max-height: 50vh;
+}

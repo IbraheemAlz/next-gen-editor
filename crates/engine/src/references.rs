@@ -18,9 +18,10 @@ use crate::nesting::for_each_paragraph_nested;
 use crate::numbering::NumFmt;
 use crate::text_input::is_break;
 use crate::toc::{HeadingLevels, entry_text, entry_text_at};
+use crate::tracked_fields::NewResult;
 use crate::{
     BlockPath, BookmarkRange, DocumentTree, Field, FieldInstruction, InlineKind, LogicalPos,
-    NoteAnchor, NoteKind, Paragraph, SpanStyle, StoryRef, TextDirection, VertAlign,
+    NoteAnchor, NoteKind, PageLabels, Paragraph, SpanStyle, StoryRef, TextDirection, VertAlign,
 };
 use std::collections::HashMap;
 
@@ -72,8 +73,8 @@ pub enum ReferenceContent {
 /// What a reference needs to know that the document does not say.
 #[derive(Default)]
 pub struct ReferenceEnv {
-    /// The page each paragraph starts on, as its number shows.
-    pub pages: HashMap<BlockPath, String>,
+    /// The page the text is on, as its number shows.
+    pub pages: PageLabels,
     /// The number each note shows.
     pub notes: HashMap<NoteAnchor, String>,
 }
@@ -378,7 +379,7 @@ impl DocumentTree {
             return None;
         }
         let places = Places::of(self);
-        self.with_field_results(review, |site: StoryField<'_>| {
+        self.with_field_results(NewResult::asked(review), |site: StoryField<'_>| {
             let code = reference_code(site.field)?;
             let at = LogicalPos::new(site.path.clone(), site.field.start);
             self.reference_value(site.story, &at, &code, env, &places)
@@ -455,7 +456,7 @@ impl DocumentTree {
                 if has("p") || !home.is_body() {
                     return None;
                 }
-                return env.pages.get(&mark.start.path).cloned();
+                return env.pages.at(&mark.start).map(str::to_owned);
             }
             "NOTEREF" => {
                 let p = self.story_paragraph(home, &mark.start.path)?;

@@ -4,8 +4,8 @@
 //! stands behind the old one, the old mark comes back with all it holds.
 
 use super::review_record_tests::{
-    self as harness, assert_reads_the_same, caret, done, open, p, parts, save, track,
-    without_unused_styles,
+    self as harness, assert_reads_the_same, assert_same_package, caret, done, open, p, parts, save,
+    track, without_unused_styles,
 };
 use super::*;
 use crate::story_tab_tests::apply;
@@ -137,14 +137,27 @@ fn an_old_mark_comes_back_with_all_it_holds() {
 /// goes whole, and the old one is what the caption's line was.
 #[test]
 fn an_empty_paragraph_comes_back_as_it_was_set() {
-    let last = "<w:p><w:pPr><w:pStyle w:val=\"Heading1\"/><w:jc w:val=\"center\"/></w:pPr></w:p>";
+    let last = "<w:p w:rsidR=\"00A1\"><w:pPr><w:pStyle w:val=\"Heading1\"/><w:jc w:val=\"center\"/>\
+                </w:pPr></w:p>";
     let source = docx_with_styles(&(p("Intro") + last), STYLES);
-    harness::check(&source, &|e| {
-        caret(e, 1, 0);
-        let text = "A new line".into();
-        done(apply(e, Command::InsertText { at: None, text }));
-        done(apply(e, figure()));
-    });
+    for text in ["", "A new line"] {
+        let mut e = open(&source);
+        let before = parts(&save(&mut e));
+        track(&mut e, true);
+        caret(&mut e, 1, 0);
+        if !text.is_empty() {
+            let text = text.into();
+            done(apply(&mut e, Command::InsertText { at: None, text }));
+        }
+        done(apply(&mut e, figure()));
+        track(&mut e, false);
+        let recorded = save(&mut e);
+        for mut e in [e, open(&recorded)] {
+            done(apply(&mut e, Command::RejectAllRevisions));
+            let back = without_unused_styles(parts(&save(&mut e)), &before);
+            assert_same_package(&before, &back, "taken back");
+        }
+    }
 }
 
 #[test]

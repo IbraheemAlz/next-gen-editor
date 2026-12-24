@@ -74,7 +74,7 @@ const PROPERTIES: &[Property] = &[
         clear: |s| s.advanced.position_half_pt = None,
     },
     Property {
-        carried: |s| s.color.is_some() || s.color_theme.is_some(),
+        carried: SpanStyle::says_color,
         clear: |s| {
             s.color = None;
             s.color_theme = None;

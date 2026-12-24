@@ -13,7 +13,7 @@
 
 use std::collections::HashSet;
 
-use crate::toc::{TocRegion, inserted_by, region_tail_index, with_paragraph_format_of};
+use crate::toc::{TocPlace, TocRegion, inserted_by, region_tail_index};
 use crate::tracked::{mark_change, stamp_inserted, tracked_delete_span};
 use crate::{
     Block, BlockPath, DocumentTree, Field, FieldSpan, Paragraph, PathStep, ReviewStamp, Revision,
@@ -24,7 +24,7 @@ impl DocumentTree {
     /// [`Self::regenerate_tocs`], recorded by `review`.
     pub fn with_tocs_recorded(
         &self,
-        page_of: &dyn Fn(usize) -> Option<String>,
+        page_of: &dyn Fn(TocPlace) -> Option<String>,
         review: ReviewStamp<'_>,
     ) -> (Self, bool) {
         let regions = self.toc_regions();
@@ -46,17 +46,20 @@ impl DocumentTree {
     fn with_toc_recorded(
         &self,
         i: usize,
-        page_of: &dyn Fn(usize) -> Option<String>,
+        page_of: &dyn Fn(TocPlace) -> Option<String>,
         review: ReviewStamp<'_>,
     ) -> Option<Self> {
-        let region = |doc: &Self| doc.toc_regions().into_iter().nth(i).filter(|r| r.closed);
+        let region = |doc: &Self| {
+            let found = doc.toc_regions().into_iter().nth(i);
+            found.filter(TocRegion::is_updated)
+        };
         let r = region(self)?;
         let switches = Self::toc_switches_of(&r);
         let entries = self.toc_entries(&switches, page_of);
-        let (styled, style) = self.with_toc_style(&switches);
+        let (styled, styles) = self.with_toc_styles(&switches, &entries);
         let shows = |doc: &Self| {
             let r = region(doc);
-            r.is_some_and(|r| doc.toc_shows(&r, &switches, &entries, style.as_deref()))
+            r.is_some_and(|r| doc.toc_shows(&r, &switches, &entries, &styles))
         };
         if shows(&styled.with_own_toc_changes(&r, review.author, true)) {
             return None;
@@ -73,7 +76,7 @@ impl DocumentTree {
             return Some(first);
         }
         let r = region(&first)?;
-        let new = first.toc_entry_paragraphs(&r, &switches, &entries, style.as_deref());
+        let new = first.toc_entry_paragraphs(&r, &switches, &entries, &styles);
         first.with_toc_result_recorded(&r, new, review)
     }
 
@@ -98,7 +101,7 @@ impl DocumentTree {
             .filter(|e| e.at.story.is_body() && e.revision.author == author)
             .filter(|e| match e.at.path.steps.as_slice() {
                 [PathStep::Block(b)] => {
-                    (r.first..=r.last).contains(b) && inside(*b, e.at.slot, &e.revision)
+                    (r.first..=r.last).contains(b) && inside(*b, e.at.slot, e.revision)
                 }
                 _ => false,
             })
@@ -158,7 +161,7 @@ impl DocumentTree {
             /* The text in front of the field stays, in the look of the first
             entry behind it. */
             let led = |p: &mut Paragraph| {
-                *p = with_paragraph_format_of(p.clone(), &entry);
+                *p = p.clone().with_look_of(&entry);
                 p.keep_attachments_of(first);
                 p.settle_props_change(first, Some(review));
             };
@@ -222,12 +225,12 @@ impl DocumentTree {
         let shared = match new.first_mut().filter(|_| one) {
             _ if alone => lead.concat(&last).concat(&rest),
             Some(entry) => {
-                *entry = with_paragraph_format_of(lead.concat(entry), entry);
+                *entry = lead.concat(entry).with_look_of(entry);
                 last.concat(&rest)
             }
             None => last.concat(&rest),
         };
-        let mut shared = with_paragraph_format_of(shared, &last);
+        let mut shared = shared.with_look_of(&last);
         if !alone || from == 0 {
             shared.keep_source_of(&rest, true);
         }

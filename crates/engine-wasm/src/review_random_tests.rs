@@ -148,14 +148,7 @@ fn any_edits_can_be_taken_back_or_kept() {
             let (start, end) = ordered(sel.anchor, sel.caret);
             done(apply(&mut e, select(BridgeLogicalRange { start, end })));
 
-            let cmd = match command(&mut rng) {
-                /* Issue #1094: without review mode the last line looks like the
-                text behind the selection. */
-                Command::PastePlain { .. } if range.start != range.end => {
-                    Command::SplitParagraph { at: None }
-                }
-                cmd => cmd,
-            };
+            let cmd = command(&mut rng);
             made.push(format!("{:?}..{:?} {cmd:?}", range.start, range.end));
             done(apply(&mut plain, cmd.clone()));
             done(apply(&mut e, cmd));

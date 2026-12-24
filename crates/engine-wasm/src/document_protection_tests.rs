@@ -646,15 +646,17 @@ fn forms_protection_confines_edits_to_form_content() {
         &mut e,
         Command::SplitParagraph { at: None }
     )));
-    assert!(
-        is_protected(&apply(
-            &mut e,
-            Command::PasteHtml {
-                html: "<p>x</p>".into(),
-            },
-        )),
-        "a rich paste needs a block-level control"
-    );
+    let rich = || Command::PasteHtml {
+        html: "<p>x</p><p>y</p>".into(),
+    };
+    /* Issue #1120 — a rich paste stays in the control, as one line. */
+    let evt = apply(&mut e, rich());
+    assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
+    assert_eq!(text_of(&e, 1), "Name: Yourx y name here.");
+    apply(&mut e, Command::Undo);
+    caret(&mut e, 1, 2);
+    assert!(is_protected(&apply(&mut e, rich())));
+    assert_eq!(text_of(&e, 1), "Name: Your name here.");
 
     /* Run-level content control `Your name here` ([6, 20) of paragraph 1). */
     caret(&mut e, 1, 20);

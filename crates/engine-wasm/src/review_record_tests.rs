@@ -104,8 +104,10 @@ pub(super) fn assert_same_package(a: &Parts, b: &Parts, what: &str) {
 /// `xml:space`.
 fn plain_spelling(xml: &str) -> String {
     const END: &str = "</w:r>";
-    let body = xml
-        .find("<w:document ")
+    let root = ["<w:document ", "<w:hdr ", "<w:ftr "];
+    let body = root
+        .iter()
+        .find_map(|root| xml.find(root))
         .map_or(0, |i| i + xml[i..].find('>').expect("a root start tag") + 1);
     let mut out = xml[body..].replace(" xml:space=\"preserve\"", "");
     let mut from = 0;

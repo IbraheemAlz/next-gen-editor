@@ -16,6 +16,11 @@
  * classification); what they resolved to is the engine's answer
  * (`Engine.journal_entry`).
  *
+ * Issue #831 - the row of a command that recorded tracked changes or a comment
+ * says when (`recordedAt`). A change is named by a hash of its author, time,
+ * text and place, so a decision in the same tail of the log finds its change
+ * again only when the replay records it at that time (`replayOf`).
+ *
  * A pure module (no wasm, no DOM) so the worker imports it and vitest
  * covers it. */
 import type { Command } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
@@ -76,4 +81,18 @@ export function journalEntry(
         console.warn('[worker] journal entry not resolved; logging the command as sent', e);
         return journalSafe(cmd);
     }
+}
+
+/** The row of `cmd`, which recorded something at `time` (`Engine.review_clock`;
+ *  `undefined`: nothing). One command stays one row: both sides count them
+ *  (`log-tail.ts`). */
+export function recordedAt(cmd: Command, time: string | undefined): Command {
+    return time === undefined ? cmd : { ...cmd, recorded_at: time };
+}
+
+/** What a replay runs for the row `cmd`. */
+export function replayOf(cmd: Command): Command[] {
+    const { recorded_at: date, ...own } = cmd as Command & { recorded_at?: string };
+    if (date === undefined) return [cmd];
+    return [{ type: 'SET_REVIEW_IDENTITY', author: '', date, next_only: true }, own as Command];
 }

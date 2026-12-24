@@ -435,24 +435,6 @@ impl ResolveMap {
         out
     }
 
-    /// The stories something went from, each as the document before names it
-    /// and as `after` does, the last of `after` first: what is written into
-    /// one of them moves the address of none that is still to come.
-    pub fn changed_stories(&self, after: &DocumentTree) -> Vec<(StoryRef, StoryRef)> {
-        let now = after.story_refs();
-        let place = |at: &StoryRef| now.iter().position(|r| r == at);
-        let mut out: Vec<_> = self
-            .stories
-            .keys()
-            .filter_map(|at| {
-                let is = self.story_after(after, at)?;
-                Some((place(&is), at.clone(), is))
-            })
-            .collect();
-        crate::sort::by_key(&mut out, |(place, ..)| std::cmp::Reverse(*place));
-        out.into_iter().map(|(_, was, is)| (was, is)).collect()
-    }
-
     /// Where the position `pos` of the story `at` of the document before
     /// stands in `after` (rooted in the same story there,
     /// [`Self::story_after`]).

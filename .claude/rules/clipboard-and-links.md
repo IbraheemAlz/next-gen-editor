@@ -40,8 +40,9 @@ paths:
   the Word fragment included, a cut, a web page and a text file are made of the document with every change accepted, so
   the resolver says what that means for a row, a paragraph mark, a note or a move. A new way out asks `taken_from` or
   `taken_whole`. Original goes along as it is shown; a selection of nothing but struck text leaves the clipboard alone.
-- **A field** is `data-nge-field` (and Word's `mso-field-code`) around its result; one over several paragraphs is
-  written as Word's `supportFields` comments; a `HYPERLINK` is a link. A text form field also has its settings.
+- **A field** is `data-nge-field` (and Word's `mso-field-code`, `mso-field-lock`) around its result; one over several
+  paragraphs is written as Word's `supportFields` comments; a `HYPERLINK` is a link. A text form field also has its
+  settings.
 - **What a table's style makes of the text in a cell** (`html_cell_text`) stands on one `<span>` per paragraph;
   `data-nge-given` lets our paste drop it where the table gets it from its style again.
 - **How a paragraph looks (#1085) is `html_para_look`, both ways.** The CSS says everything it shows; `data-nge-own`
@@ -52,8 +53,18 @@ paths:
 - **Whose CSS it is decides what counts** (`html_para_look::Origin`): word processors mean every value, a web page
   only its indents and the lines around a paragraph; its gaps and its line height are the page's. Google Docs counts
   lines from 1.2; Word for the web says the line height in `data-ccp-props` only. In a list the indents are the list's.
-- **A reviewed paste that ends in the target's own mark records its new look** as a `<w:pPrChange>`
-  (`settle_replaced_props`), or a rejected paste would leave the paragraph formatted.
+- **The mark says how a paragraph looks, and a paste brings none for the text it ends in** (`paste_seam.rs`, #1114 /
+  #373 / #1107): text of the target that its mark still ends keeps the target's look, whatever was put in front of it. A
+  paragraph that says nothing (empty, or only struck text) takes the whole look of what comes in, its mark's formatting
+  too; review mode records that (`settle_replaced_look`), or a rejected paste would leave the paragraph formatted.
+- **A pasted line of plain text is typed text** (`paste_lines.rs`, #1094 / #309 / #1124): every line is a paragraph like
+  the one it goes into, all in the ONE look typing has at that place (the first replaced character's, armed formatting,
+  a link's without the link). One line goes the way of typing itself (`plain_paste.rs`). The blocks are made first and
+  put in at once (`put_in`): a paste never inserts in a loop.
+- **A paste goes into the content control it is pasted into** (`control_text.rs`, #1120), in the place of its prompt. Of
+  several paragraphs the first goes into a control in the line, the rest behind it. A control that holds text alone gets
+  the text of it in its own look, its lines joined by a line break where it takes several, else by a space; what is no
+  text stays out and is told (`PictureSkipReason::TextOnly`).
 - **An object without HTML of its own** (shape, group, text box, chart, check box, form list) is a small `.docx`
   package in `data-nge-object`, beside the text other programs show. `format_docx::ObjectCopier` / `ObjectPaster`
   write and read it; `clipboard/filter.rs` says what markup may come in. Pasted markup names PART names, never

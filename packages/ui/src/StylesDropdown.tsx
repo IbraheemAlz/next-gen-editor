@@ -158,11 +158,12 @@ export const StylesDropdown: Component = () => {
 
     /* Issue #748 — each heading row names its keyboard shortcut
      * (Ctrl+Alt+1 / 2 / 3; Cmd+Option on a Mac), from the ONE table the
-     * shell's key handler reads (`@nge/core` `styleShortcuts`). */
+     * shell's key handler reads (`@nge/core` `styleShortcuts`); the key
+     * applies a built-in, whatever its id is in this document (#844). */
     const mac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
-    const shortcut = (id: ParagraphStyleId) => styleShortcutLabel(id, mac);
-    const ariaShortcut = (id: ParagraphStyleId) => {
-        const label = styleShortcutLabel(id, false);
+    const shortcut = (id: ParagraphStyleId | undefined) => id && styleShortcutLabel(id, mac);
+    const ariaShortcut = (id: ParagraphStyleId | undefined) => {
+        const label = id && styleShortcutLabel(id, false);
         if (!label) return undefined;
         const digit = label.slice(-1);
         return mac ? `Meta+Alt+${digit}` : `Control+Alt+${digit}`;
@@ -197,7 +198,7 @@ export const StylesDropdown: Component = () => {
                 type="button"
                 role="menuitemradio"
                 aria-checked={model().activeId === props.entry().id}
-                aria-keyshortcuts={ariaShortcut(props.entry().id)}
+                aria-keyshortcuts={ariaShortcut(props.entry().builtin_id)}
                 data-nge-style={props.entry().id}
                 disabled={gate.locked()}
                 title={gate.title(builtInTitle(props.entry()))}
@@ -206,7 +207,7 @@ export const StylesDropdown: Component = () => {
                 <span class="nge-styles__preview" style={previewCss(props.entry())}>
                     {props.entry().name}
                 </span>
-                <Show when={shortcut(props.entry().id)}>
+                <Show when={shortcut(props.entry().builtin_id)}>
                     {(label) => (
                         <span class="nge-styles__shortcut" aria-hidden="true">
                             {label()}

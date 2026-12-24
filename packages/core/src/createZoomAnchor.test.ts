@@ -48,6 +48,7 @@ const GAP_100 = 64;
 const A4 = 1123;
 const N_PAGES = 6;
 const CLIENT_H = 700;
+const CLIENT_W = 1000;
 
 /** The page cards at `zoom` (what the shell's DOM holds once painted). */
 function cards(zoom: number): PageSpan[] {
@@ -63,9 +64,20 @@ function cards(zoom: number): PageSpan[] {
 
 interface HostModel {
     domZoom: number;
-    viewport: { scrollTop: number; clientHeight: number; readonly scrollHeight: number };
+    viewport: {
+        scrollTop: number;
+        scrollLeft: number;
+        clientHeight: number;
+        clientWidth: number;
+        readonly scrollHeight: number;
+    };
     y(page: number, offset100: number, zoom?: number): number;
-    caret(page: number, offset100: number, zoom: number): { x: number; y: number; w: number; h: number };
+    caret(
+        page: number,
+        offset100: number,
+        zoom: number,
+        x100?: number,
+    ): { x: number; y: number; w: number; h: number };
 }
 
 /** A modelled host: a scrolled viewport over `cards(domZoom)`. */
@@ -74,7 +86,9 @@ function host(): HostModel {
         domZoom: 1,
         viewport: {
             scrollTop: 0,
+            scrollLeft: 0,
             clientHeight: CLIENT_H,
+            clientWidth: CLIENT_W,
             get scrollHeight(): number {
                 const last = cards(model.domZoom).at(-1)!;
                 return last.top + last.height + DESK;
@@ -85,8 +99,8 @@ function host(): HostModel {
             return cards(zoom)[page]!.top + offset100 * zoom;
         },
         /** The engine's caret rect for that point (device px = css px here). */
-        caret(page: number, offset100: number, zoom: number) {
-            return { x: 0, y: model.y(page, offset100, zoom), w: 1, h: 20 * zoom };
+        caret(page: number, offset100: number, zoom: number, x100 = 0) {
+            return { x: x100 * zoom, y: model.y(page, offset100, zoom), w: 1, h: 20 * zoom };
         },
     };
     return model;
@@ -147,7 +161,7 @@ async function mount(h: HostModel, opts: { anchor?: boolean } = {}) {
         if (opts.anchor !== false) {
             createZoomAnchor({
                 viewport: () => h.viewport as unknown as HTMLElement,
-                caretBox: (caret) => ({ top: caret.y, left: 0, width: caret.w, height: caret.h }),
+                caretBox: (c) => ({ top: c.y, left: c.x, width: c.w, height: c.h }),
                 pages: () => cards(h.domZoom),
             });
         }
@@ -161,10 +175,10 @@ async function mount(h: HostModel, opts: { anchor?: boolean } = {}) {
 async function applyZoom(
     h: HostModel,
     zoom: number,
-    caretAt: { page: number; offset100: number },
+    caretAt: { page: number; offset100: number; x100?: number },
     version: number,
 ): Promise<void> {
-    emit(selectionChanged(zoom, h.caret(caretAt.page, caretAt.offset100, zoom)));
+    emit(selectionChanged(zoom, h.caret(caretAt.page, caretAt.offset100, zoom, caretAt.x100)));
     h.domZoom = zoom;
     emit(painted(version));
     await flush();
@@ -210,6 +224,28 @@ describe('createZoomAnchor + cmd.setZoom (#312)', () => {
         /* The page-3 point that was at the centre is still there. */
         const centreAfter = h.y(3, 250) - h.viewport.scrollTop;
         expect(Math.abs(centreAfter - CLIENT_H / 2)).toBeLessThan(1);
+        dispose();
+    });
+
+    it('a caret in the window stays in it sideways, one that is not leaves the view alone (#1149)', async () => {
+        const h = host();
+        const { cmd, dispose } = await mount(h);
+        /* An Arabic line starts at the right of its page. */
+        const at = { page: 2, offset100: 400, x100: 700 };
+        h.viewport.scrollTop = h.y(2, 400) - 300;
+        emit(selectionChanged(1, h.caret(2, 400, 1, 700)));
+        await cmd.setZoom(1.25);
+        await applyZoom(h, 1.25, at, 2);
+        expect(h.viewport.scrollLeft, 'still in the window').toBe(0);
+        await cmd.setZoom(2);
+        await applyZoom(h, 2, at, 3);
+        expect(h.viewport.scrollLeft, 'as far as it needs').toBe(1400 + 1 + 32 - CLIENT_W);
+        expect(Math.abs(h.y(2, 400) - h.viewport.scrollTop - 300)).toBeLessThan(1);
+        /* Somebody who looks at the other side of the page. */
+        h.viewport.scrollLeft = 0;
+        await cmd.setZoom(3);
+        await applyZoom(h, 3, at, 4);
+        expect(h.viewport.scrollLeft).toBe(0);
         dispose();
     });
 

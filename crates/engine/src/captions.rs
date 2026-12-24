@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use crate::nesting::{MAX_TEXT_BOX_NESTING, for_each_paragraph_nested};
 use crate::toc::HeadingLevels;
 use crate::tracked::{mark_change, stamp_inserted};
+use crate::tracked_fields::NewResult;
 use crate::{
     Block, BlockList, BlockPath, DocumentTree, Field, FieldInstruction, InlineKind, LogicalPos,
     PageNumFormat, Paragraph, PathStep, ReviewStamp, RevisionKind, StoryRef, TextDirection,
@@ -300,7 +301,7 @@ impl DocumentTree {
         if numbers.is_empty() {
             return None;
         }
-        self.with_field_results(review, |site| {
+        self.with_field_results(NewResult::asked(review), |site| {
             numbers
                 .get(site.story)?
                 .get(&(site.path.clone(), site.index))
@@ -512,6 +513,20 @@ impl DocumentTree {
     ) -> Option<Self> {
         let mut blocks = self.blocks.clone();
         mutate_paragraph_in_top(&mut blocks, path, f)?;
+        Some(self.with_blocks(blocks))
+    }
+
+    /// `self` with `f` applied to the paragraphs at `paths`. A table that
+    /// holds many of them is copied once.
+    pub fn with_paragraphs(
+        &self,
+        paths: &[BlockPath],
+        mut f: impl FnMut(&BlockPath, &mut Paragraph),
+    ) -> Option<Self> {
+        let mut blocks = self.blocks.clone();
+        for path in paths {
+            mutate_paragraph_in_top(&mut blocks, path, |p| f(path, p))?;
+        }
         Some(self.with_blocks(blocks))
     }
 }

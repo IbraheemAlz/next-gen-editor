@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use tsify_next::Tsify;
 
 use crate::command::{
-    BridgeCellBorders, BridgeDropCap, BridgeTabStop, FontSlot, HeaderFooterArea, LineNumberRestart,
-    ListKind, PageBorderPages, PageOrientation, PageVerticalAlignment,
+    BorderEdges, BridgeCellBorders, BridgeDropCap, BridgeTabStop, FontSlot, HeaderFooterArea,
+    LineNumberRestart, ListKind, PageBorderPages, PageOrientation, PageVerticalAlignment,
 };
 use crate::common::{
     Alignment, BlockPath, BridgeColumn, BridgePageMarks, Color, ControlState, Direction, DocFormat,
@@ -508,6 +508,13 @@ pub enum Event {
         /// colour from the live document (mirrors how `cell_properties`
         /// feeds the cell border editor) instead of always opening blank.
         paragraph_borders: Option<BridgeCellBorders>,
+        /// Issue #657 — the edges where the selected paragraphs have other
+        /// lines, or some have none. Absent: they agree, or there is one
+        /// paragraph. One line at several distances from the text is no edge
+        /// of these: its `space_pt` in `paragraph_borders` is absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        paragraph_borders_mixed: Option<BorderEdges>,
         /// Phase 3 (#39) — the active header/footer story, or `None` in
         /// body mode. While `Some`, `range`/`caret`/`rects` (and every
         /// caret-relative command) are expressed in STORY space — paths
@@ -905,6 +912,13 @@ pub enum Event {
         tiles: Vec<crate::TableStyleTile>,
     },
 
+    /// Issue #938 — reply to [`crate::Command::GetThemeColors`]: the palette
+    /// row by row, ten colours in each, the theme's own first and five rows
+    /// of their shades. A document without a theme is offered Office's.
+    ThemeColors {
+        swatches: Vec<crate::ThemeSwatch>,
+    },
+
     /// Reply to `Command::GetSelectionAsClipboard` — the selection as
     /// clipboard MIME payloads (`html` / `docx_fragment` populated since
     /// Phase 5 sprint 7's rich-clipboard work).
@@ -1211,6 +1225,12 @@ pub struct StyleGalleryEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub character_half: Option<String>,
+    /// Issue #844 — the built-in id by which a command names this paragraph
+    /// style, whatever its own id is: `Heading1` for the `berschrift1` of a
+    /// German document. Absent for a style that is no Word built-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub builtin_id: Option<String>,
     /// The style's resolved text formatting for a preview (for a latent
     /// entry, the Word definition applying it materializes, #785).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1621,6 +1641,9 @@ pub enum PictureSkipReason {
     /// Issue #1084 - a text box pasted into a text box or a note, which hold
     /// none (as in Word); its text is pasted.
     TextBox,
+    /// Issue #1120 - a picture pasted into a content control that holds text
+    /// alone.
+    TextOnly,
 }
 
 /// Issue #616 - `count` pictures of one paste that did not come across for

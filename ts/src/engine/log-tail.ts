@@ -11,8 +11,9 @@
  *   - the PAGE (`LogTail`) keeps every row until it hears that. It spells them
  *     itself, by the same two functions as the worker (`journalEntry`: no
  *     password; `journalRows`: the clock in front), so a key costs one number on
- *     its reply. Only what the engine resolved against the page layout (a click,
- *     #708) is told on the reply after it.
+ *     its reply, in review mode the time of its change beside it (#831). Only what
+ *     the engine resolved against the page layout (a click, #708) is told on the
+ *     reply after it.
  *
  * After a crash `recover()` hands over what the storage does not have
  * (`handOver`): the rows, and behind them the commands the engine never came
@@ -22,7 +23,7 @@
 import { commandMeta } from '@nge/core/command-meta';
 import { JOURNAL_BACKLOG_MAX } from './checkpoint-retry';
 import type { LoggedCommand, RecoveryLog } from './event-log';
-import { isJournalled, journalEntry } from './journal-safe';
+import { isJournalled, journalEntry, recordedAt } from './journal-safe';
 import { namesPictures } from './large-copy';
 import { journalRows, type RenderClock } from './render-clock';
 import type { Command } from './types';
@@ -31,6 +32,8 @@ import type { Command } from './types';
 export interface LogNote {
     /** On the reply to a logged command: the number of its (last) row. */
     row?: number;
+    /** ... and when it recorded tracked changes or a comment (`recordedAt`). */
+    recorded?: string;
     /** Every row up to this one is in the storage, or in a snapshot that is. */
     stored?: number;
     /** Rows the page cannot spell itself. From a dying worker: all that are not
@@ -147,8 +150,8 @@ const changesDocument = (sent: SentCommand): boolean => commandMeta(sent.cmd.typ
 
 /** The rows of `sent` as the worker spells them. What was resolved against the
  *  layout stands as sent: a replay reports it (`layoutDependentCommands`). */
-const rowsOf = ({ cmd, clock }: SentCommand): Command[] =>
-    journalRows([journalEntry(cmd, true, (asSent) => asSent)], clock);
+const rowsOf = ({ cmd, clock }: SentCommand, recorded?: string): Command[] =>
+    journalRows([recordedAt(journalEntry(cmd, true, (asSent) => asSent), recorded)], clock);
 
 /** What the next worker recovers from ({@link LogTail.handOver}). */
 export interface Handover {
@@ -204,10 +207,11 @@ export class LogTail {
         return [...this.rows].flatMap(([seq, cmd]) => (cmd === undefined ? [] : { seq, cmd }));
     }
 
-    /** `sent` was answered, and its last row has the number `row`. */
-    answered(sent: SentCommand, row: number): void {
+    /** `sent` was answered, and its last row has the number `row`. What it changed
+     *  under review is `recorded` at that time. */
+    answered(sent: SentCommand, row: number, recorded?: string): void {
         /* One row, or two: the clock the engine took goes in front. */
-        const rows = rowsOf(sent).slice(this.newest - row);
+        const rows = rowsOf(sent, recorded).slice(this.newest - row);
         rows.forEach((cmd, i) => {
             this.hold(row - rows.length + 1 + i, sent.moved === true ? undefined : cmd);
         });

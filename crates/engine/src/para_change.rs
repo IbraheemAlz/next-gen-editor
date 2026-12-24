@@ -19,9 +19,7 @@
 //! style, direct properties and list binding (the paragraph MARK's run
 //! properties, which ride the same bag, stay) and re-cascades.
 //!
-//! Table-level changes (`<w:tblPrChange>`, `<w:trPrChange>`,
-//! `<w:tcPrChange>`, `<w:tblGridChange>`) are not modeled: they stay
-//! verbatim grab-bag bytes.
+//! How a table, its rows and cells are set: [`crate::table_change`].
 //!
 //! Issue #662 — a paragraph-level command made IN the editor with review
 //! mode on records one too, through ONE recorder
@@ -299,7 +297,9 @@ impl Paragraph {
     /// Issue #1216 — this new line stands behind `before` and nothing it could
     /// join follows: it ends with the mark that was there first, `before` with
     /// the new one. What is still to be decided of the old mark comes along,
-    /// and how that mark and its paragraph were set is recorded.
+    /// and how that mark and its paragraph were set is recorded. Where `before`
+    /// holds only new text a rejection leaves this line alone: then it is the
+    /// element of the file that `before` was.
     pub(crate) fn take_over_mark(&mut self, before: &mut Paragraph, stamp: ReviewStamp<'_>) {
         let new = crate::tracked::mark_change(RevisionKind::Insert, stamp.author, stamp.date);
         self.mark_revisions = std::mem::replace(&mut before.mark_revisions, vec![new]);
@@ -309,6 +309,49 @@ impl Paragraph {
             self.mark_style = own;
         }
         self.settle_replaced_props(before, stamp);
+        if self.source_markup.is_none()
+            && crate::revisions::holds_only_new_text(before)
+            && let Some(was) = before.source_markup.as_deref_mut()
+        {
+            self.source_markup = Some(Box::new(SourceMarkup {
+                text_len: self.text.len() as u32,
+                attrs: was.attrs.clone(),
+                ppr: was.ppr.clone(),
+                ..SourceMarkup::default()
+            }));
+            was.forget_identity();
+        }
+    }
+
+    /// Issue #1107 — [`Self::settle_replaced_props`] and the formatting of
+    /// the mark with it: all of a paragraph's look.
+    pub(crate) fn settle_replaced_look(
+        &mut self,
+        was: &Paragraph,
+        stamp: ReviewStamp<'_>,
+        look: &crate::tracked_format::Look<'_>,
+    ) {
+        self.settle_replaced_props(was, stamp);
+        self.settle_mark_change(was, Some(stamp), look);
+    }
+
+    /// The mark's half of [`Self::settle_run_changes`].
+    fn settle_mark_change(
+        &mut self,
+        was: &Paragraph,
+        stamp: Option<ReviewStamp<'_>>,
+        look: &crate::tracked_format::Look<'_>,
+    ) {
+        if self.mark_style == was.mark_style {
+            return;
+        }
+        if let Some(stamp) = stamp {
+            /* Record against the formatting the mark HAD. */
+            let now = std::mem::replace(&mut self.mark_style, was.mark_style.clone());
+            self.record_mark_format_change(stamp.author, stamp.date);
+            self.mark_style = now;
+        }
+        self.drop_restored_mark_change(look);
     }
 }
 
@@ -367,14 +410,7 @@ impl Paragraph {
             }
             self.drop_restored_format_changes(lo, hi, look);
         }
-        if self.mark_style != was.mark_style {
-            if let Some(stamp) = stamp {
-                let now = std::mem::replace(&mut self.mark_style, was.mark_style.clone());
-                self.record_mark_format_change(stamp.author, stamp.date);
-                self.mark_style = now;
-            }
-            self.drop_restored_mark_change(look);
-        }
+        self.settle_mark_change(was, stamp, look);
         let changed = self.revisions != revisions || self.mark_revisions != mark_revisions;
         if changed {
             self.dirty = true;

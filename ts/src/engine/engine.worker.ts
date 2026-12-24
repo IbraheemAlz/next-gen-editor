@@ -33,7 +33,7 @@ import { newSnapshotState, snapshotDue, takeSnapshotFlow } from './snapshot-flow
 import { FirstWords } from './first-words';
 import { countJournalGap, pickRecoveryBase } from './recovery-plan';
 import { engineDied } from './engine-death';
-import { isJournalled, journalEntry } from './journal-safe';
+import { isJournalled, journalEntry, recordedAt, replayOf } from './journal-safe';
 import { createRowLedger } from './log-tail';
 import { clockAfter, journalRows, renderClock, type RenderClock } from './render-clock';
 import { CanvasContextWatcher, forcedEvents, type ForcedPhase } from './canvas-context';
@@ -1808,7 +1808,9 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
                 log_tail:
                     candidate.tailComplete === false
                         ? []
-                        : msg.commands.filter((c) => c.seq > candidate.seq).map((c) => c.cmd),
+                        : msg.commands
+                              .filter((c) => c.seq > candidate.seq)
+                              .flatMap((c) => replayOf(c.cmd)),
                 ...(msg.rendererDowngrade ? { renderer_downgrade: msg.rendererDowngrade } : {}),
                 /* Issue #212 — the detached package the snapshot names. */
                 ...(candidate.package ? { package: candidate.package } : {}),
@@ -1956,7 +1958,8 @@ function largePasteIo(running: Engine, log: Command[]): LargePasteIo {
     return {
         run: async (cmd) => {
             const evt = await dispatch(cmd);
-            log.push(journalEntry(cmd, evt.type !== 'ERROR', resolve));
+            const row = journalEntry(cmd, evt.type !== 'ERROR', resolve);
+            log.push(recordedAt(row, running.review_clock()));
             /* Only the paste is news. */
             if (cmd.type !== 'PASTE_HTML') running.drain_announcements();
             return evt;
@@ -2032,6 +2035,8 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
             self.postMessage({ evt: { type: 'DOCUMENT_CLOSED' } satisfies Event });
         }
         const logged = refusedText === undefined && isJournalled(msg.cmd);
+        /* Issue #831 - when it recorded its changes, for the row on both sides. */
+        const recorded = large ? undefined : ran.review_clock();
         self.postMessage({
             id: msg.id,
             ok: true,
@@ -2042,6 +2047,7 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
             ...(large && large.leftOut.length > 0 ? { leftOut: large.leftOut } : {}),
             /* Issue #98 - the number of the last row written below. */
             ...(logged ? { row: logSequence + (clock ? 1 : 0) + (large ? pasted.length : 1) } : {}),
+            ...(recorded !== undefined ? { recorded } : {}),
             ...ledger.news(),
         });
         answering = undefined;
@@ -2059,10 +2065,13 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
                now: nothing else has reached the engine since the reply).
                Issue #751 - the clock it read goes in front of it. */
             const entry = (): Command =>
-                journalEntry(
-                    msg.cmd,
-                    evt.type !== 'ERROR',
-                    (cmd, ok) => engine!.journal_entry(cmd, ok) as Command,
+                recordedAt(
+                    journalEntry(
+                        msg.cmd,
+                        evt.type !== 'ERROR',
+                        (cmd, ok) => engine!.journal_entry(cmd, ok) as Command,
+                    ),
+                    recorded,
                 );
             const resolved = commandMeta(msg.cmd.type).journal === 'resolved';
             let seq = logSequence;

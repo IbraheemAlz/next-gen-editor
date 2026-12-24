@@ -204,7 +204,7 @@ pub(super) fn run_figures_roundtrip() -> Result<()> {
         .document
         .insert_toc_at(&at(0, 5), &figures)
         .context("a place for it")?;
-    let page = |_: usize| Some("1".to_owned());
+    let page = |_: engine::TocPlace| Some("1".to_owned());
     let (doc, _) = stub.regenerate_tocs(&page);
     for saved in [write_docx(&archive, &doc)?, save_docx(&doc)?] {
         let xml = doc_xml(&saved)?;

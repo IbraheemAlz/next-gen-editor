@@ -1,6 +1,7 @@
 /* Issue #98 - what a crash would take: counted by the worker, kept by the page. */
 import { describe, expect, it } from 'vitest';
 import type { RecoveryLog } from './event-log';
+import { recordedAt } from './journal-safe';
 import { createRowLedger, LogTail, type SentCommand } from './log-tail';
 import { renderClock } from './render-clock';
 import type { Command } from './types';
@@ -189,6 +190,17 @@ describe('the tail the page keeps', () => {
         /* The engine refused this one's clock: it has one row. */
         tail.answered({ cmd: f9, clock }, 4);
         expect(tail.held.slice(3)).toEqual([{ seq: 4, cmd: f9 }]);
+    });
+
+    it('knows when a change was recorded, in the one row of its command (#831)', () => {
+        const at = '2026-12-24T09:00:00Z';
+        const tail = new LogTail();
+        tail.answered(sent('a'), 1, at);
+        tail.answered(sent('b'), 2);
+        expect(tail.held).toEqual([
+            { seq: 1, cmd: recordedAt(type('a'), at) },
+            { seq: 2, cmd: type('b') },
+        ]);
     });
 
     it('never holds a password, and drops what was typed into a lost document', () => {

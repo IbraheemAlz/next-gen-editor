@@ -61,7 +61,7 @@ pub trait TrackedProps: Clone + PartialEq {
         *out.change_mut() = None;
         out.leave_out(|name| {
             let is = |other: &&str| other.as_bytes() == name;
-            is(&Self::RECORD) || Self::OTHER_CHANGES.iter().any(|other| is(other))
+            is(&Self::RECORD) || Self::OTHER_CHANGES.iter().any(is)
         });
         out
     }

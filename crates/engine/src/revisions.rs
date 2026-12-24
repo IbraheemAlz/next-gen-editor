@@ -796,6 +796,14 @@ fn child(container: &[PathStep], i: u32) -> BlockPath {
     BlockPath { steps }
 }
 
+/// Whether a rejection leaves nothing of `p` but its mark: what stands in it
+/// is new.
+pub(crate) fn holds_only_new_text(p: &Paragraph) -> bool {
+    let mut left = p.clone();
+    resolve_text_revisions(&mut left, false, |_| true);
+    vanishes_whole(&left)
+}
+
 /// An empty paragraph with nothing positioned in it: merging it away
 /// leaves the next paragraph exactly as it was.
 fn vanishes_whole(p: &Paragraph) -> bool {
@@ -926,9 +934,10 @@ pub(crate) fn shift_overlays_after_removal(para: &mut Paragraph, from: u32, remo
         shift(&mut f.start);
         shift(&mut f.end);
     }
-    /* The ends of a field over many paragraphs are points, as in
-    `Paragraph::delete_text`. */
-    para.fields.retain(|f| f.start < f.end || !f.is_local());
+    /* Issue #984 - an end of a field over several paragraphs is a POINT, not
+    a range: it stays (as in `Paragraph::delete_text`), or a table of contents
+    loses its `end` mark and is never updated again. */
+    para.fields.retain(|f| !f.is_local() || f.start < f.end);
 }
 
 /// Issue #295 — an accepted formatting change keeps the new formatting

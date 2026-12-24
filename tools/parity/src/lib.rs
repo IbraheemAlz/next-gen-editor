@@ -283,6 +283,15 @@ pub enum LiteralUse {
     Other,
 }
 
+/// Whether `before` ends with a word an expression follows (`return /x/`): the
+/// `/` behind it opens a regex.
+fn ends_with_operator_word(before: &str) -> bool {
+    let before = before.trim_end();
+    let word = before.rsplit(|c: char| !(c.is_alphanumeric() || "_$.".contains(c)));
+    let word = word.into_iter().next().unwrap_or_default();
+    ["return", "typeof", "case", "await", "yield", "in", "of"].contains(&word)
+}
+
 /// Issue #693 - every string literal in a spec that looks like a wire name
 /// (`[A-Z0-9_]+`), each classified as [`LiteralUse`].
 ///
@@ -348,7 +357,10 @@ pub fn scan_e2e_literals(src: &str) -> Result<Vec<(String, LiteralUse)>, String>
                 }
                 i += 2;
             }
-            b'/' if prev == 0 || b"(,=:[!&|?{};+-*%<>~^".contains(&prev) => {
+            b'/' if prev == 0
+                || b"(,=:[!&|?{};+-*%<>~^".contains(&prev)
+                || ends_with_operator_word(&src[..i]) =>
+            {
                 /* A regex literal: skip to the closing `/` (a `/` inside a
                 class does not close it); a newline first means it was a
                 division after all. */
@@ -1451,6 +1463,7 @@ mod tests {
             const names = ['G_LIST'];
             const script = `window.__dispatch({ type: 'H_TEMPLATE' }); ${f('I_IN_EXPR')}`;
             const re = /['"]J_REGEX['"]/;
+            const target = (x: string) => { return /="([^"]*)"/.exec(x) ?? 'P_AFTER_RETURN'; };
             await page.locator('[data-nge-command="K_SELECTOR"]').click();
             expect(subtype).toBe('L_SUBTYPE');
             const o = { subtype: 'M_SUBTYPE_KEY', mytype: 'N_SUFFIX_KEY' };
@@ -1481,6 +1494,11 @@ mod tests {
         for absent in ["COMMENTED", "BLOCK", "H_TEMPLATE", "J_REGEX", "K_SELECTOR"] {
             assert_eq!(how(absent), None, "{absent} is not a standalone literal");
         }
+        assert_eq!(
+            how("P_AFTER_RETURN"),
+            Some(LiteralUse::Other),
+            "a regex may follow `return`"
+        );
         assert_eq!(how("L_SUBTYPE"), Some(LiteralUse::Other));
         assert_eq!(
             how("M_SUBTYPE_KEY"),
