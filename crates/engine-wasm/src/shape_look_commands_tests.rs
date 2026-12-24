@@ -15,6 +15,7 @@ use bridge::{
     TextBoxFit, ThemeColor, ThemeSlot,
 };
 use format_docx::test_fixtures;
+use render::scene::DisplayCmd;
 
 const RED: Color = Color {
     r: 255,
@@ -50,10 +51,11 @@ fn shown(e: &mut Engine, im: &ImageRect) -> ShapeLook {
 /// Whether anything on the page is filled with `c`.
 fn painted_with(e: &Engine, c: [u8; 4]) -> bool {
     scene(e).iter().any(|cmd| match cmd {
-        render::scene::DisplayCmd::DrawPath { item, .. } => {
+        DisplayCmd::DrawPath { item, .. } => {
             item.visible_fill().and_then(|f| f.as_solid()) == Some(c)
         }
-        other => format!("{other:?}").contains(&format!("{c:?}")),
+        DisplayCmd::FillRect { paint, .. } => paint.solid_rgba8() == Some(c),
+        _ => false,
     })
 }
 
