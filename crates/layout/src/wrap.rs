@@ -64,6 +64,20 @@ impl WrapCutout {
         self.y0 < y1 && self.y1 > y0
     }
 
+    /// Issue #1283 — a strip narrower than `room` between the object and an
+    /// edge of the column, which is `width` wide, stays empty.
+    fn close_strips(&mut self, width: f32, room: f32) {
+        if self.x1 <= 0.0 || self.x0 >= width {
+            return;
+        }
+        if self.x0 < room {
+            self.x0 = f32::NEG_INFINITY;
+        }
+        if width - self.x1 < room {
+            self.x1 = f32::INFINITY;
+        }
+    }
+
     fn approx_eq(&self, o: &WrapCutout) -> bool {
         approx(self.x0, o.x0)
             && approx(self.x1, o.x1)
@@ -80,9 +94,14 @@ fn approx(a: f32, b: f32) -> bool {
 }
 
 /// A segment narrower than this many nominal line heights is skipped by
-/// the composer (a sliver next to an image would otherwise hold one or
-/// two letters per line). Word applies a comparable minimum.
+/// the composer (a sliver next to a drop cap or behind an indent would
+/// otherwise hold one or two letters per line).
 pub const MIN_SEGMENT_LINE_HEIGHTS: f32 = 1.5;
+
+/// Issue #1283 — how much of a line has to be free beside a floating object,
+/// in points, for text to go there: Word's inch, as long documented (not
+/// measured). Counted from the edge of the column, or from the next object.
+pub const ROOM_BESIDE_PT: f32 = 72.0;
 
 /// The available horizontal ranges of the band `[y0, y1)` inside the
 /// content box `[x0, x1)`, after subtracting every cutout that touches the
@@ -167,14 +186,17 @@ const POLY_UNITS: f32 = 21600.0;
 /// the caller passes the tail's page top minus the head heights, so the
 /// result is in whole-paragraph space. `slab_h` is the band height used
 /// to slice a tight / through polygon (the paragraph's nominal line
-/// height). `polygon_fallback` is set when a tight / through object
-/// carried no usable polygon and the bounding box was used instead.
+/// height), `room` how much of a line text needs beside the object
+/// ([`ROOM_BESIDE_PT`] in the page's units). `polygon_fallback` is set when a
+/// tight / through object carried no usable polygon and the bounding box was
+/// used instead.
 pub fn cutouts_for_float(
     f: &FloatBox,
     para_x: f32,
     para_w: f32,
     para_top: f32,
     slab_h: f32,
+    room: f32,
     polygon_fallback: &mut bool,
 ) -> Vec<WrapCutout> {
     if f.hidden || !f.wrap.cuts_text() {
@@ -301,6 +323,32 @@ pub fn cutouts_for_float(
         }
         WrapSide::Both | WrapSide::Largest => {}
     }
+    for c in &mut out {
+        c.close_strips(para_w, room);
+    }
+    out
+}
+
+/// Issue #1283 — [`WrapCutout::close_strips`] between two objects: the strips
+/// narrower than `room` that two of `cuts` leave between them.
+fn strips_between(cuts: &[WrapCutout], room: f32) -> Vec<WrapCutout> {
+    let mut by_top: Vec<&WrapCutout> = cuts.iter().collect();
+    engine::sort::by(&mut by_top, |a, b| a.y0.total_cmp(&b.y0));
+    let mut out = Vec::new();
+    for (i, a) in by_top.iter().enumerate() {
+        let beside = by_top[i + 1..].iter().take_while(|b| b.y0 < a.y1);
+        for b in beside {
+            let (x0, x1) = (a.x1.min(b.x1), a.x0.max(b.x0));
+            if x1 > x0 && x1 - x0 < room {
+                out.push(WrapCutout {
+                    x0,
+                    x1,
+                    y0: b.y0,
+                    y1: a.y1.min(b.y1),
+                });
+            }
+        }
+    }
     out
 }
 
@@ -426,8 +474,9 @@ pub fn float_key(page: &PageBox, f: &FloatBox) -> Option<FloatKey> {
 }
 
 /// Read a finished page list and produce the plan the next pass should
-/// lay out against. Only top-level body paragraphs are wrapped (table
-/// cell text and the bands themselves are not cut — tracked as a gap);
+/// lay out against. Only top-level paragraphs of the pages' flow are wrapped
+/// (the text of a cell, a header or a text box flows around the objects of its
+/// own story, issue #138: [`crate::story_wrap`]);
 /// every float on a page — body, header or footer anchored — registers
 /// against every body paragraph of that page, in that paragraph's own
 /// (whole-paragraph) coordinate space. Floats in `frozen` register
@@ -506,6 +555,7 @@ pub fn derive_plan(
                     p.size.width,
                     para_y - offset,
                     slab_h,
+                    ROOM_BESIDE_PT * page.scale,
                     &mut fallback,
                 ) {
                     if j > 0 {
@@ -528,6 +578,8 @@ pub fn derive_plan(
             offset = frag_bottom;
         }
         if !cuts.is_empty() {
+            let scale = pages[frags[0].0].scale;
+            cuts.extend(strips_between(&cuts, ROOM_BESIDE_PT * scale));
             plan.insert(id, cuts);
         }
     }
@@ -794,6 +846,9 @@ mod tests {
         WrapCutout { x0, x1, y0, y1 }
     }
 
+    /// The tests of an object's outline let text into every strip.
+    const NO_ROOM: f32 = 0.0;
+
     #[test]
     fn band_without_cutouts_is_one_full_segment() {
         let s = segments_for_band(0.0, 400.0, &[], 0.0, 16.0);
@@ -882,9 +937,54 @@ mod tests {
     fn square_cutout_is_the_box_plus_distances_in_paragraph_space() {
         let f = float_at(150.0, 220.0, 100.0, 50.0, wrap(WrapKind::Square));
         let mut fb = false;
-        let c = cutouts_for_float(&f, 100.0, 400.0, 200.0, 16.0, &mut fb);
+        let c = cutouts_for_float(&f, 100.0, 400.0, 200.0, 16.0, NO_ROOM, &mut fb);
         assert_eq!(c, vec![cut(46.0, 155.0, 18.0, 73.0)]);
         assert!(!fb);
+    }
+
+    /// Issue #1283 — text goes beside an object where an inch is left for it:
+    /// a narrower strip belongs to the object, on either side, and an object
+    /// outside the column takes none of it.
+    #[test]
+    fn a_strip_narrower_than_an_inch_stays_empty() {
+        let mut w = wrap(WrapKind::Square);
+        (w.dist_left, w.dist_right) = (0.0, 0.0);
+        let sides = |x: f32| {
+            let f = float_at(x, 0.0, 100.0, 50.0, w.clone());
+            let c = cutouts_for_float(&f, 0.0, 400.0, 0.0, 16.0, 72.0, &mut false);
+            (c[0].x0, c[0].x1)
+        };
+        let (all_left, all_right) = (f32::NEG_INFINITY, f32::INFINITY);
+        assert_eq!(sides(150.0), (150.0, 250.0));
+        assert_eq!(sides(72.0), (72.0, 172.0));
+        assert_eq!(sides(71.0), (all_left, 171.0));
+        assert_eq!(sides(228.0), (228.0, 328.0));
+        assert_eq!(sides(229.0), (229.0, all_right));
+        assert_eq!(sides(-120.0), (-120.0, -20.0));
+        assert_eq!(sides(410.0), (410.0, 510.0));
+        /* No side has the room in a narrow column. */
+        let f = float_at(60.0, 0.0, 40.0, 50.0, w);
+        let c = cutouts_for_float(&f, 0.0, 150.0, 0.0, 16.0, 72.0, &mut false);
+        assert_eq!((c[0].x0, c[0].x1), (all_left, all_right));
+    }
+
+    #[test]
+    fn a_strip_between_two_objects_needs_the_inch_too() {
+        let two = |gap: f32| {
+            [
+                cut(80.0, 180.0, 0.0, 40.0),
+                cut(180.0 + gap, 300.0 + gap, 20.0, 90.0),
+            ]
+        };
+        assert_eq!(
+            strips_between(&two(30.0), 72.0),
+            vec![cut(180.0, 210.0, 20.0, 40.0)]
+        );
+        assert!(strips_between(&two(80.0), 72.0).is_empty());
+        assert!(strips_between(&two(-10.0), 72.0).is_empty());
+        /* One below the other. */
+        let apart = [cut(80.0, 180.0, 0.0, 40.0), cut(200.0, 300.0, 40.0, 90.0)];
+        assert!(strips_between(&apart, 72.0).is_empty());
     }
 
     /// Issue #191 — text wraps around what a turned picture covers: a
@@ -895,10 +995,10 @@ mod tests {
         let mut f = float_at(150.0, 220.0, 100.0, 50.0, wrap(WrapKind::Square));
         f.framing.rotation = 90 * 60_000;
         let mut fb = false;
-        let c = cutouts_for_float(&f, 100.0, 400.0, 200.0, 16.0, &mut fb);
+        let c = cutouts_for_float(&f, 100.0, 400.0, 200.0, 16.0, NO_ROOM, &mut fb);
         assert_eq!(c, vec![cut(71.0, 130.0, -7.0, 98.0)]);
         f.wrap.kind = WrapKind::TopAndBottom;
-        let c = cutouts_for_float(&f, 100.0, 400.0, 200.0, 16.0, &mut fb);
+        let c = cutouts_for_float(&f, 100.0, 400.0, 200.0, 16.0, NO_ROOM, &mut fb);
         assert_eq!((c[0].y0, c[0].y1), (-7.0, 98.0));
         assert!(!fb);
     }
@@ -923,7 +1023,7 @@ mod tests {
             let mut f = float_at(100.0, 0.0, 100.0, 100.0, w.clone());
             f.framing = framing;
             let mut fb = false;
-            let c = cutouts_for_float(&f, 0.0, 400.0, 0.0, 25.0, &mut fb);
+            let c = cutouts_for_float(&f, 0.0, 400.0, 0.0, 25.0, NO_ROOM, &mut fb);
             assert!(!fb);
             assert_eq!(c.len(), 4);
             c.iter()
@@ -964,12 +1064,12 @@ mod tests {
     fn none_hidden_and_top_and_bottom_kinds() {
         let mut fb = false;
         let none = float_at(0.0, 0.0, 10.0, 10.0, wrap(WrapKind::None));
-        assert!(cutouts_for_float(&none, 0.0, 400.0, 0.0, 16.0, &mut fb).is_empty());
+        assert!(cutouts_for_float(&none, 0.0, 400.0, 0.0, 16.0, NO_ROOM, &mut fb).is_empty());
         let mut hidden = float_at(0.0, 0.0, 10.0, 10.0, wrap(WrapKind::Square));
         hidden.hidden = true;
-        assert!(cutouts_for_float(&hidden, 0.0, 400.0, 0.0, 16.0, &mut fb).is_empty());
+        assert!(cutouts_for_float(&hidden, 0.0, 400.0, 0.0, 16.0, NO_ROOM, &mut fb).is_empty());
         let tb = float_at(150.0, 220.0, 100.0, 50.0, wrap(WrapKind::TopAndBottom));
-        let c = cutouts_for_float(&tb, 100.0, 400.0, 200.0, 16.0, &mut fb);
+        let c = cutouts_for_float(&tb, 100.0, 400.0, 200.0, 16.0, NO_ROOM, &mut fb);
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].x0, f32::NEG_INFINITY);
         assert_eq!(c[0].x1, f32::INFINITY);
@@ -982,17 +1082,17 @@ mod tests {
         let mut w = wrap(WrapKind::Square);
         w.side = WrapSide::Left;
         let f = float_at(150.0, 220.0, 100.0, 50.0, w.clone());
-        let c = cutouts_for_float(&f, 100.0, 400.0, 200.0, 16.0, &mut fb);
+        let c = cutouts_for_float(&f, 100.0, 400.0, 200.0, 16.0, NO_ROOM, &mut fb);
         assert_eq!((c[0].x0, c[0].x1), (46.0, f32::INFINITY));
         w.side = WrapSide::Right;
         let f = float_at(150.0, 220.0, 100.0, 50.0, w.clone());
-        let c = cutouts_for_float(&f, 100.0, 400.0, 200.0, 16.0, &mut fb);
+        let c = cutouts_for_float(&f, 100.0, 400.0, 200.0, 16.0, NO_ROOM, &mut fb);
         assert_eq!((c[0].x0, c[0].x1), (f32::NEG_INFINITY, 155.0));
         /* Largest: the object sits near the left edge → the right side
         is larger → the left sliver is blocked. */
         w.side = WrapSide::Largest;
         let f = float_at(150.0, 220.0, 100.0, 50.0, w);
-        let c = cutouts_for_float(&f, 100.0, 400.0, 200.0, 16.0, &mut fb);
+        let c = cutouts_for_float(&f, 100.0, 400.0, 200.0, 16.0, NO_ROOM, &mut fb);
         assert_eq!((c[0].x0, c[0].x1), (f32::NEG_INFINITY, 155.0));
     }
 
@@ -1000,7 +1100,7 @@ mod tests {
     fn tight_without_polygon_falls_back_to_square_and_reports() {
         let mut fb = false;
         let f = float_at(150.0, 220.0, 100.0, 50.0, wrap(WrapKind::Tight));
-        let c = cutouts_for_float(&f, 100.0, 400.0, 200.0, 16.0, &mut fb);
+        let c = cutouts_for_float(&f, 100.0, 400.0, 200.0, 16.0, NO_ROOM, &mut fb);
         assert!(fb, "missing polygon is reported");
         assert_eq!(c, vec![cut(46.0, 155.0, 18.0, 73.0)]);
     }
@@ -1024,7 +1124,7 @@ mod tests {
         ]);
         let f = float_at(100.0, 0.0, 100.0, 100.0, w);
         let mut fb = false;
-        let c = cutouts_for_float(&f, 0.0, 400.0, 0.0, 25.0, &mut fb);
+        let c = cutouts_for_float(&f, 0.0, 400.0, 0.0, 25.0, NO_ROOM, &mut fb);
         assert!(!fb);
         assert_eq!(c.len(), 4, "100 px object / 25 px slabs");
         let widths: Vec<f32> = c.iter().map(|k| k.x1 - k.x0).collect();
@@ -1107,9 +1207,9 @@ mod tests {
         w.dist_top = 0.0;
         w.dist_bottom = 0.0;
         /* Float anchored in paragraph 1 (block 1), page-relative
-        (100, 130) 80×40; paragraph 0 at content y 0 (page 50), paragraph
+        (200, 130) 80×40; paragraph 0 at content y 0 (page 50), paragraph
         1 at content y 64 (page 114). */
-        let mut f = float_at(100.0, 130.0, 80.0, 40.0, w);
+        let mut f = float_at(200.0, 130.0, 80.0, 40.0, w);
         f.anchor = FloatAnchorRef::Body {
             block: 1,
             cell: None,
@@ -1122,11 +1222,11 @@ mod tests {
         let plan = derive_plan(&pages, 16.0, &BTreeSet::new(), &mut notes);
         assert!(notes.is_empty());
         assert_eq!(plan.len(), 2, "both paragraphs see the float");
-        /* Paragraph 7: x from 100 − 50 = 50 to 130; y from 130 − 50 = 80
+        /* Paragraph 7: x from 200 − 50 = 150 to 230; y from 130 − 50 = 80
         to 120 (below its own 64 px — harmless, the composer ignores it). */
-        assert_eq!(plan[&7], vec![cut(50.0, 130.0, 80.0, 120.0)]);
+        assert_eq!(plan[&7], vec![cut(150.0, 230.0, 80.0, 120.0)]);
         /* Paragraph 9: y from 130 − 114 = 16 to 56. */
-        assert_eq!(plan[&9], vec![cut(50.0, 130.0, 16.0, 56.0)]);
+        assert_eq!(plan[&9], vec![cut(150.0, 230.0, 16.0, 56.0)]);
         /* Frozen float registers nothing. */
         let frozen: BTreeSet<FloatKey> = [(9u32, 1u32)].into_iter().collect();
         let plan = derive_plan(&pages, 16.0, &frozen, &mut notes);
@@ -1140,7 +1240,7 @@ mod tests {
     fn a_bordered_paragraphs_cutouts_are_relative_to_its_text() {
         let mut w = wrap(WrapKind::Square);
         (w.dist_left, w.dist_right, w.dist_top, w.dist_bottom) = (0.0, 0.0, 0.0, 0.0);
-        let mut f = float_at(100.0, 90.0, 80.0, 40.0, w);
+        let mut f = float_at(200.0, 90.0, 80.0, 40.0, w);
         f.anchor = FloatAnchorRef::Body {
             block: 0,
             cell: None,
@@ -1167,7 +1267,7 @@ mod tests {
             &mut notes,
         );
         /* Page y 90 - margin 50 - 10 of border = 30. */
-        assert_eq!(plan[&5], vec![cut(50.0, 130.0, 30.0, 70.0)]);
+        assert_eq!(plan[&5], vec![cut(150.0, 230.0, 30.0, 70.0)]);
     }
 
     #[test]
@@ -1182,12 +1282,12 @@ mod tests {
         page-relative y 60 (content y 10) cuts the tail: in
         whole-paragraph space that is 48 + 10 = 58. A float on page 0
         extending below the head's bottom is clipped to the head. */
-        let mut f1 = float_at(100.0, 60.0, 80.0, 40.0, w.clone());
+        let mut f1 = float_at(200.0, 60.0, 80.0, 40.0, w.clone());
         f1.anchor = FloatAnchorRef::Body {
             block: 0,
             cell: None,
         };
-        let f0 = float_at(100.0, 50.0 + 700.0 + 40.0, 80.0, 40.0, w);
+        let f0 = float_at(200.0, 50.0 + 700.0 + 40.0, 80.0, 40.0, w);
         let pages = vec![
             page(vec![para(3, 700.0, 48.0, 3)], vec![f0]),
             page(vec![para(3, 0.0, 32.0, 2)], vec![f1]),
@@ -1198,15 +1298,15 @@ mod tests {
         assert_eq!(cuts.len(), 2);
         /* Page-0 float: y 40..80 in head space, clipped at the head's
         bottom (48). */
-        assert_eq!(cuts[0], cut(50.0, 130.0, 40.0, 48.0));
+        assert_eq!(cuts[0], cut(150.0, 230.0, 40.0, 48.0));
         /* Page-1 float: 58..98 in whole-paragraph space, floor at the
         tail's top (48) — already above it. */
-        assert_eq!(cuts[1], cut(50.0, 130.0, 58.0, 98.0));
+        assert_eq!(cuts[1], cut(150.0, 230.0, 58.0, 98.0));
     }
 
     #[test]
     fn convergence_stops_when_the_plan_reproduces_itself() {
-        let mut f = float_at(100.0, 130.0, 80.0, 40.0, wrap(WrapKind::Square));
+        let mut f = float_at(200.0, 130.0, 80.0, 40.0, wrap(WrapKind::Square));
         f.anchor = FloatAnchorRef::Body {
             block: 0,
             cell: None,
@@ -1248,7 +1348,7 @@ mod tests {
     }
 
     fn page_with_float_at(y: f32) -> PageBox {
-        let mut f = float_at(100.0, y, 80.0, 40.0, wrap(WrapKind::Square));
+        let mut f = float_at(200.0, y, 80.0, 40.0, wrap(WrapKind::Square));
         f.frame_origin.y = y - 10.0;
         f.anchor = FloatAnchorRef::Body {
             block: 0,
@@ -1272,7 +1372,7 @@ mod tests {
             let f = &pages[0].floats[0];
             assert_eq!((f.origin.y, f.frame_origin.y), (130.0, 120.0));
             /* 130 - 50 (margin) - 2 .. + 40 + 3. */
-            assert_eq!(plan[&1], vec![cut(46.0, 135.0, 78.0, 123.0)]);
+            assert_eq!(plan[&1], vec![cut(146.0, 235.0, 78.0, 123.0)]);
             let reasons: Vec<_> = conv.take_notes().iter().map(|n| n.reason).collect();
             assert_eq!(reasons, [DegradeReason::WrapOscillation]);
         }
@@ -1304,7 +1404,7 @@ mod tests {
         let two = |y: f32| {
             let mut p = page_with_float_at(y);
             p.blocks.push(para(2, 300.0 + y, 64.0, 4));
-            let mut f = float_at(100.0, 300.0 + y, 80.0, 40.0, wrap(WrapKind::Square));
+            let mut f = float_at(200.0, 300.0 + y, 80.0, 40.0, wrap(WrapKind::Square));
             f.anchor = FloatAnchorRef::Body {
                 block: 1,
                 cell: None,
@@ -1361,7 +1461,7 @@ mod tests {
         let mut y = 300.0;
         let mut verdicts = Vec::new();
         for _ in 0..3 {
-            let mut f = float_at(100.0, y, 80.0, 40.0, wrap(WrapKind::Square));
+            let mut f = float_at(200.0, y, 80.0, 40.0, wrap(WrapKind::Square));
             f.anchor = FloatAnchorRef::Body {
                 block: 0,
                 cell: None,
