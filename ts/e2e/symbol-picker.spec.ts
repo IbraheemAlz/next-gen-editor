@@ -47,6 +47,10 @@ test('symbols go into Arabic text at the caret, are drawn, and the picker stays 
 
     await trigger(page).click();
     await expect(search(page)).toBeFocused();
+    /* The button is near the edge of the window; the box stays inside it. */
+    const box = (await picker(page).boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(page.viewportSize()!.width);
     await symbol(page, 'Rightwards arrow').click();
     const arrow = await ink(page);
     expect(arrow, 'the arrow is drawn, not a missing glyph').toBeGreaterThan(before + 20);

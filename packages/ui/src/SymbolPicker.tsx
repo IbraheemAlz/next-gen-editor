@@ -44,6 +44,18 @@ interface Section {
     readonly first: number;
 }
 
+/** The box keeps this far from the window's edges, CSS px. */
+const EDGE = 8;
+
+/** The button can stand near the window's edge: move the box back inside. */
+function keepInWindow(box: HTMLElement): void {
+    box.style.translate = '';
+    const { left, right } = box.getBoundingClientRect();
+    const over = right - (document.documentElement.clientWidth - EDGE);
+    const by = over > 0 ? Math.max(-over, EDGE - left) : Math.max(0, EDGE - left);
+    if (by !== 0) box.style.translate = `${by}px`;
+}
+
 export const SymbolPicker: Component = () => {
     const cmd = createEditorCommands();
     const state = createEditorState();
@@ -60,6 +72,7 @@ export const SymbolPicker: Component = () => {
     const [inserted, setInserted] = createSignal('');
     const listId = createUniqueId();
     let root: HTMLDivElement | undefined;
+    let box: HTMLDivElement | undefined;
     let search: HTMLInputElement | undefined;
     let list: HTMLDivElement | undefined;
 
@@ -99,13 +112,19 @@ export const SymbolPicker: Component = () => {
 
     createEffect(() => {
         if (!open()) return;
-        search?.focus();
+        const place = () => box && keepInWindow(box);
+        place();
+        search?.focus({ preventScroll: true });
         const onPointerDown = (e: PointerEvent) => {
             if (e.target instanceof Node && root?.contains(e.target)) return;
             close('leave');
         };
         document.addEventListener('pointerdown', onPointerDown, true);
-        onCleanup(() => document.removeEventListener('pointerdown', onPointerDown, true));
+        window.addEventListener('resize', place);
+        onCleanup(() => {
+            document.removeEventListener('pointerdown', onPointerDown, true);
+            window.removeEventListener('resize', place);
+        });
     });
 
     /* The document was closed, or became protected, under the open picker. */
@@ -173,6 +192,7 @@ export const SymbolPicker: Component = () => {
             </button>
             <Show when={open()}>
                 <div
+                    ref={box}
                     class="nge-symbols__box"
                     role="dialog"
                     aria-label="Insert symbol"
