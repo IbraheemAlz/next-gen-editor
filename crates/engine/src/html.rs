@@ -1469,7 +1469,7 @@ impl<'a> HtmlTarget<'a> {
                 None => skipped.push((why, 1)),
             }
         }
-        skipped.sort();
+        crate::sort::natural(&mut skipped);
         HtmlAdoption {
             media: self.media.added,
             charts: self.charts,

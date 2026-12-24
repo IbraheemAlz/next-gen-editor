@@ -2405,7 +2405,7 @@ fn revision_rows(doc: &DocumentTree) -> Vec<RevisionOut> {
     };
     let words = doc.change_words(&entries);
     let mut said: Vec<_> = entries.into_iter().zip(words).collect();
-    said.sort_by_key(|(_, words)| words.place);
+    engine::sort::by_key(&mut said, |(_, words)| words.place);
     said.into_iter()
         .filter_map(|(e, words)| {
             let block = match e.at.path.steps.first() {
@@ -3825,7 +3825,7 @@ fn nested_text_box_at(f: &layout::FloatBox, at: BridgePoint) -> Option<(EngineBl
                 && y <= nf.origin.y + nf.size.height
         })
         .collect();
-    hits.sort_by_key(|nf| (!nf.behind_doc, nf.z_order));
+    engine::sort::by_key(&mut hits, |nf| (!nf.behind_doc, nf.z_order));
     let nf = hits.last()?;
     /* The nested boxes resolved against the story's pseudo page, whose
     block `i` is story block `i`. */
@@ -6418,7 +6418,9 @@ fn tab_stops_to_layout_px(
     {
         *leads = true;
     }
-    out.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    engine::sort::by(&mut out, |a, b| {
+        a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)
+    });
     out
 }
 
@@ -8872,7 +8874,7 @@ fn char_start_under_x(line: &LineGeom, x: f32) -> Option<u32> {
     for run in &line.runs {
         let mut stops: Vec<(f32, u32)> = run.slots.iter().map(|s| (s.x, s.byte)).collect();
         /* An RTL run lists its logical-end stop last, at its left edge. */
-        stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+        engine::sort::by(&mut stops, |a, b| a.0.total_cmp(&b.0));
         for pair in stops.windows(2) {
             let ((x0, b0), (x1, b1)) = (pair[0], pair[1]);
             if x >= x0 && x < x1 && b0 != b1 {
@@ -10909,7 +10911,7 @@ fn a11y_inline_marks(
         }
     }
     marks.extend(cell_breaks::marks(&p.text));
-    marks.sort_by_key(|m| m.at);
+    engine::sort::by_key(&mut marks, |m| m.at);
     marks.dedup_by_key(|m| m.at);
     marks
 }
@@ -11113,7 +11115,7 @@ fn push_a11y_paragraph(
             .filter(|(_, a)| a.kind == engine::NoteKind::Footnote)
             .filter(|(at, _)| !in_ranges(&gone, *at))
             .collect();
-        refs.sort_by_key(|(at, _)| *at);
+        engine::sort::by_key(&mut refs, |(at, _)| *at);
         for (_, anchor) in refs {
             if notes.doc.note_story(anchor).is_none() || !notes.emitted.borrow_mut().insert(anchor)
             {
@@ -11152,7 +11154,7 @@ fn push_a11y_text_boxes(
         .filter(|io| !in_ranges(hidden, io.at))
         .flat_map(|io| io.stories().enumerate().map(move |(i, s)| (io, i, s)))
         .collect();
-    boxes.sort_by_key(|(io, i, _)| (io.at, *i));
+    engine::sort::by_key(&mut boxes, |(io, i, _)| (io.at, *i));
     for (io, i, story) in boxes {
         let label = io.text_box_label().or_else(|| io.image_label());
         let (name, description) = label.unwrap_or((None, None));
@@ -20541,7 +20543,7 @@ impl Engine {
                     && at.y <= f.origin.y + f.size.height
             })
             .collect();
-        hits.sort_by_key(|f| (!f.behind_doc, f.z_order));
+        engine::sort::by_key(&mut hits, |f| (!f.behind_doc, f.z_order));
         let f = hits.last()?;
         let host = float_host_path(paths, f)?;
         Some((host, f.at, nested_text_box_at(f, at)))

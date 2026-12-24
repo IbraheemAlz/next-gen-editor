@@ -108,7 +108,7 @@ impl<'a> Source<'a> {
                 address: row.target.clone(),
             });
         }
-        out.rows.sort_by(|a, b| a.id.cmp(&b.id));
+        engine::sort::by(&mut out.rows, |a, b| a.id.cmp(&b.id));
         out
     }
 

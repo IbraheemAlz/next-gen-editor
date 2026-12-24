@@ -292,13 +292,11 @@ fn with_stack_spent<R>(spend: usize, f: &mut dyn FnMut() -> R) -> R {
     let probe = 0u8;
     let top = std::hint::black_box(&probe) as *const u8 as usize;
     /* The stack sits below the data (`--stack-first`, rustc's wasm32
-    default): its top is under the 1 MiB `.cargo/config.toml` sets, and
-    running off its bottom traps instead of corrupting statics. */
-    assert!(
-        top <= 1 << 20,
-        "stack-first layout expected, stack top {top}"
-    );
-    burn(top.saturating_sub(spend), f)
+    default): an address on it is what is left, and running off its bottom
+    traps instead of corrupting statics. The payload bound was sized for a
+    stack of 1 MiB; `.cargo/config.toml` gives more since, spent here first. */
+    let of_the_mib = top.min(1 << 20);
+    burn(of_the_mib.saturating_sub(spend), f)
 }
 
 /// Issue #694 — the payload bound against the real stack, in the shipped
@@ -388,7 +386,7 @@ fn too_deep(depth: u32) -> SnapshotError {
 #[test]
 fn a_snapshot_nested_past_the_bound_is_refused_typed_and_changes_nothing() {
     /* The decode of a payload ~500 containers deep recurses per container
-    (rmp-serde, under `MAX_PAYLOAD_DEPTH`): about 4 MiB unoptimized. */
+    (`engine::msgpack`, under `MAX_PAYLOAD_DEPTH`): some MiB unoptimized. */
     on_big_stack(refused_snapshots);
 }
 
