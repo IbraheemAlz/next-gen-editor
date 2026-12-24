@@ -44,6 +44,7 @@ mod column_refill;
 mod flow_point;
 mod note_columns;
 mod page_valign;
+mod table_rest;
 use column_refill::Waiting;
 pub use flow_point::{FlowPoint, renumber_paragraphs};
 use note_columns::NoRoom;
@@ -534,6 +535,9 @@ pub struct Paginator<'r> {
     /// forced breaks are pieces of ONE block, and two heads of equal line
     /// count must not read as the same content re-placed (churn).
     fingerprint_base: u64,
+    /// Issue #796 — of the table in the flow: the rows behind those the page
+    /// can reach.
+    rest: table_rest::TableRest,
     /// Issue #87 — stage (c): hard cap on emitted pages.
     page_cap: usize,
     /// Set once the cap is hit; every later block is appended to the
@@ -617,6 +621,7 @@ impl<'r> Paginator<'r> {
             fields_frozen: false,
             watchdog: Watchdog::default(),
             fingerprint_base: 0,
+            rest: Default::default(),
             page_cap: DEFAULT_PAGE_CAP,
             capped: false,
             band_notes_seeded: false,
@@ -1508,12 +1513,13 @@ impl<'r> Paginator<'r> {
     /// own re-pushes count (issue #666).
     fn flow_block(
         &mut self,
-        block: LayoutBlock,
+        mut block: LayoutBlock,
         before: f32,
         after: f32,
         observe_first: bool,
         observe: bool,
     ) {
+        let rest_before = self.table_comes(&mut block);
         self.flow(vec![Waiting {
             repush: Repush {
                 block,
@@ -1523,6 +1529,7 @@ impl<'r> Paginator<'r> {
             count: observe_first,
             observe,
         }]);
+        self.table_done(rest_before);
     }
 
     /// Issue #1056 — a block `height` high is about to be cut at the cursor:
@@ -1578,6 +1585,7 @@ impl<'r> Paginator<'r> {
         /* Issue #87 stage (c) — past the page cap nothing breaks pages
         any more: append atomically and accept the state. */
         if self.capped {
+            let block = self.with_rest(block);
             self.place_atomic(block, after);
             return None;
         }
@@ -1588,6 +1596,7 @@ impl<'r> Paginator<'r> {
         let stage = if count {
             let mut fp = BlockFingerprint::of(&block, self.cur_blocks.is_empty());
             fp.units = fp.units.saturating_add(self.fingerprint_base);
+            fp.units = fp.units.saturating_add(self.rest.units());
             self.watchdog.observe(fp)
         } else {
             self.watchdog.stage()
@@ -1595,6 +1604,7 @@ impl<'r> Paginator<'r> {
         if stage >= DegradeStage::Freeze {
             let page = self.cur_page_index();
             self.watchdog.note(DegradeReason::FrozenPlacement, page);
+            let block = self.with_rest(block);
             self.place_atomic(block, after);
             return None;
         }
@@ -3450,21 +3460,8 @@ impl<'r> Paginator<'r> {
         if para.fields.is_empty() {
             return;
         }
-        let mut page_env = env.clone();
         for f in para.fields.iter_mut() {
-            /* Keyword dispatch lives on `engine::Field`; re-build a
-            synthetic Field just to evaluate — cheap, instructions are
-            short. */
-            let synthetic = engine::Field {
-                start: f.byte_range.start,
-                end: f.byte_range.end,
-                instruction: f.instruction.clone(),
-                span: None,
-                source: None,
-            };
-            /* Issue #782 — the names' language is the field's own. */
-            page_env.language = f.language;
-            if let Some(v) = synthetic.evaluate_in(&page_env) {
+            if let Some(v) = f.value(env) {
                 f.evaluated_text = Some(v);
             }
         }
@@ -3484,6 +3481,22 @@ impl<'r> Paginator<'r> {
                         for inner in cell.content.iter_mut() {
                             Self::for_each_paragraph_in_block(inner, f);
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    /// [`Self::for_each_paragraph_in_block`] for the paragraphs that hold a
+    /// field. The cells of a row without one stay shared (issue #1071).
+    fn for_each_field_paragraph(block: &mut LayoutBlock, f: &mut impl FnMut(&mut ParagraphBox)) {
+        match block {
+            LayoutBlock::Paragraph(p) if p.fields.is_empty() => {}
+            LayoutBlock::Paragraph(p) => f(p),
+            LayoutBlock::Table(t) => {
+                for row in t.rows.iter_mut().filter(|r| r.cells.facts().fields) {
+                    for inner in row.cells.iter_mut().flat_map(|c| &mut c.content) {
+                        Self::for_each_field_paragraph(inner, f);
                     }
                 }
             }
@@ -3610,12 +3623,13 @@ impl<'r> Paginator<'r> {
             .page_num
             .format
             .render(page_number, self.field_env.language);
+        let number = (!self.fields_frozen).then(|| shown.clone());
         let env = self.field_env.with_page(Some(shown), None);
         let mut evaluate = |p: &mut ParagraphBox| Self::evaluate_fields_on_paragraph(p, &env);
         /* Issue #77 — the field-code view freezes every field. */
         if !self.fields_frozen {
             for block in blocks.iter_mut() {
-                Self::for_each_paragraph_in_block(block, &mut evaluate);
+                Self::for_each_field_paragraph(block, &mut evaluate);
             }
             for hf in [header.as_mut(), footer.as_mut()].into_iter().flatten() {
                 hf.for_each_paragraph_mut(&mut evaluate);
@@ -3658,6 +3672,7 @@ impl<'r> Paginator<'r> {
             decor: PageDecor {
                 columns: column_regions,
                 exact_margins: self.geometry.exact,
+                number,
                 ..Default::default()
             },
         };
@@ -3809,7 +3824,7 @@ pub fn stamp_page_count(pages: &mut [PageBox], total: u32) {
     };
     for page in pages {
         for block in page.blocks.iter_mut() {
-            Paginator::for_each_paragraph_in_block(block, &mut stamp);
+            Paginator::for_each_field_paragraph(block, &mut stamp);
         }
         for hf in [page.header.as_mut(), page.footer.as_mut()]
             .into_iter()
@@ -4239,7 +4254,7 @@ fn anchors_on_line(line: &LineBox) -> Vec<(NoteAnchor, String)> {
 /// brings none: its notes stand on the page of the row itself.
 fn anchors_in_row(row: &TableRowBox) -> Vec<(NoteAnchor, String)> {
     let mut out = Vec::new();
-    if row.repeated {
+    if row.repeated || !row.cells.facts().notes {
         return out;
     }
     for cell in &row.cells {
@@ -4510,6 +4525,11 @@ mod note_columns_tests;
 #[cfg(test)]
 #[path = "row_note_tests.rs"]
 mod row_note_tests;
+
+/// Issue #796 — the rows of a long table wait outside the flow.
+#[cfg(test)]
+#[path = "table_rest_tests.rs"]
+mod table_rest_tests;
 
 #[cfg(test)]
 #[path = "column_refill_tests.rs"]
@@ -6128,7 +6148,8 @@ mod tests {
                     padding_right: 0.0,
                     padding_bottom: 0.0,
                     ..Default::default()
-                }],
+                }]
+                .into(),
                 header,
                 cant_split: false,
                 source_row: out_rows.len() as u32,
@@ -7714,7 +7735,7 @@ mod tests {
                 width: 200.0,
                 height: h,
             },
-            cells: vec![fake_cell(n_lines, line_h, h, engine::VMergeRole::None, 0.0)],
+            cells: vec![fake_cell(n_lines, line_h, h, engine::VMergeRole::None, 0.0)].into(),
             header,
             cant_split: false,
             source_row: 0,
@@ -8052,7 +8073,8 @@ mod tests {
             cells: vec![
                 fake_cell(1, h, h, v_merge, 0.0),
                 fake_cell(1, h, h, engine::VMergeRole::None, 100.0),
-            ],
+            ]
+            .into(),
             header: false,
             cant_split: false,
             source_row: 0,
@@ -8245,7 +8267,8 @@ mod tests {
             cells: vec![
                 fake_cell(lines0, 16.0, h, engine::VMergeRole::None, 0.0),
                 c1,
-            ],
+            ]
+            .into(),
             header: false,
             cant_split: false,
             source_row: 0,

@@ -49,9 +49,11 @@ import {
     type LogicalRange,
 } from '@nge/core';
 import { commentFocusFor } from './commentFocus';
+import { CommentText, createCommentEdit } from './CommentText';
 import { createDocumentRows, createRowsInFlight } from './documentRows';
 import { Icon } from './icons';
 import { protectionGate } from './protectionGate';
+import { reviewDate } from './reviewDate';
 import { reviewPaneFor } from './reviewPane';
 import { activeCommentId, comparePos } from './commentConnector';
 import './CommentsRail.css';
@@ -75,14 +77,7 @@ interface CommentThread {
 }
 
 function fmtDate(iso: string): string {
-    if (!iso) return '–';
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return iso;
-    return d.toLocaleDateString(undefined, {
-        month: 'short',
-        day: 'numeric',
-        year: 'numeric',
-    });
+    return reviewDate(iso, { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
 function authorInitials(author: string): string {
@@ -162,6 +157,7 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
     const resolveGate = protectionGate(editorState, 'resolveComment');
     const deleteGate = protectionGate(editorState, 'deleteComment');
     const { rows, error, refresh } = createDocumentRows(engine, 'commentsSnapshot');
+    const edit = createCommentEdit(editorState, refresh);
     /* Issue #27 — one reply draft open at a time, keyed by the
      * top-level comment id it replies to. */
     const [replyFor, setReplyFor] = createSignal<number | null>(null);
@@ -325,9 +321,7 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                         <time class="nge-cm__date">{fmtDate(t.root.date)}</time>
                                     </div>
                                 </div>
-                                <p class="nge-cm__text" dir="auto">
-                                    {t.root.text}
-                                </p>
+                                <CommentText comment={t.root} edit={edit} />
                                 <div class="nge-cm__loc">
                                     <button
                                         class="nge-cm__goto"
@@ -364,9 +358,7 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                                             </time>
                                                         </div>
                                                     </div>
-                                                    <p class="nge-cm__text" dir="auto">
-                                                        {r.text}
-                                                    </p>
+                                                    <CommentText comment={r} edit={edit} />
                                                 </li>
                                             )}
                                         </For>

@@ -26,7 +26,7 @@ use crate::envelope::{self, Enveloped};
 use crate::{
     Block, BlockPath, BodyFragment, BodyPassthrough, DocumentTree, LogicalPos, Paragraph,
     ParagraphRun, PathStep, RunRefusal, Table, TableError, TableRow, TableSeed, TextSeparator,
-    check_table_dims, mutate_cell_blocks_in_top, text_fields, text_input,
+    Vector, check_table_dims, mutate_cell_blocks_in_top, text_fields, text_input,
 };
 
 /// The bytes of one field of a paragraph.
@@ -191,7 +191,7 @@ fn take_out(item: &mut Paragraph, ids: &HashSet<u32>, around: &mut BodyPassthrou
 
 /// Whether a content control around rows holds some of rows `from ..= to` and
 /// others as well.
-fn control_crosses(rows: &[TableRow], from: usize, to: usize) -> bool {
+fn control_crosses(rows: &Vector<TableRow>, from: usize, to: usize) -> bool {
     let torn = |a: usize, b: usize| a <= to && b >= from && !(from <= a && b <= to);
     let mut open: Vec<(u32, usize)> = Vec::new();
     for (r, around) in rows.iter().map(TableRow::envelope).enumerate() {
@@ -228,7 +228,7 @@ struct Lines {
 impl Lines {
     fn of(
         doc: &DocumentTree,
-        rows: &[TableRow],
+        rows: &Vector<TableRow>,
         first_row: usize,
         separator: Option<char>,
     ) -> Result<Self, ConvertRefusal> {
@@ -331,7 +331,7 @@ impl DocumentTree {
         let at = run.path(run.from);
         let seed = TableSeed::at(self, paragraphs[0], 0, rtl);
         let (styled, mut table, behind) = self.fresh_table(&at, columns, &seed);
-        table.rows = vec![table.rows.remove(0); cells.rows as usize];
+        table.rows = vec![table.rows.remove(0); cells.rows as usize].into();
         for (n, (p, fields)) in paragraphs.iter().zip(&fields).enumerate() {
             let mut pieces = Vec::with_capacity(fields.len());
             cut(p, fields, 0, &self.char_styles, &mut pieces);
@@ -446,13 +446,13 @@ impl DocumentTree {
         let Some((PathStep::Block(at), container)) = path.steps.split_last() else {
             return Err(ConvertRefusal::NoTable);
         };
-        let last = table.rows.len().saturating_sub(1);
+        let last = table.rows.len().checked_sub(1);
+        let last = last.ok_or(ConvertRefusal::NoTable)?;
         let (from, to) = (from.min(to) as usize, (from.max(to) as usize).min(last));
-        let rows = table
-            .rows
-            .get(from..=to)
-            .filter(|rows| !rows.is_empty())
-            .ok_or(ConvertRefusal::NoTable)?;
+        if from > to {
+            return Err(ConvertRefusal::NoTable);
+        }
+        let rows = table.rows.part(from..to + 1);
         let tracked = |row: &TableRow| {
             let mut paragraphs = row.cells.iter().flat_map(|c| &c.blocks);
             !row.props.revisions.is_empty()
@@ -467,17 +467,17 @@ impl DocumentTree {
         if control_crosses(&table.rows, from, to) {
             return Err(ConvertRefusal::Control);
         }
-        let mut lines = Lines::of(self, rows, from, separator)?;
+        let mut lines = Lines::of(self, &rows, from, separator)?;
         if lines.blocks.is_empty() {
             /* Rows without a cell. */
             lines.blocks.push(Block::Paragraph(self.new_paragraph()));
         }
         let text = lines.blocks.len() as u32;
-        let part = |rows: &[TableRow]| {
+        let part = |rows: Vector<TableRow>| {
             let mut part = Table {
                 grid: table.grid.clone(),
                 props: table.props.clone(),
-                rows: rows.to_vec(),
+                rows,
                 dirty: true,
                 source_xml: None,
                 body_xml: None,
@@ -488,12 +488,12 @@ impl DocumentTree {
         };
         let mut blocks = Vec::with_capacity(lines.blocks.len() + 2);
         if from > 0 {
-            blocks.push(part(&table.rows[..from]));
+            blocks.push(part(table.rows.part(0..from)));
         }
         let begin = at + blocks.len() as u32;
         blocks.append(&mut lines.blocks);
         if to < last {
-            blocks.push(part(&table.rows[to + 1..]));
+            blocks.push(part(table.rows.part(to + 1..last + 1)));
         }
         envelope::wrap(&mut blocks, table.body_xml.as_deref());
 

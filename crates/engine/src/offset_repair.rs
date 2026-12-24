@@ -609,7 +609,8 @@ mod tests {
                         ..Default::default()
                     }],
                     ..Default::default()
-                }],
+                }]
+                .into(),
                 ..Default::default()
             });
         }

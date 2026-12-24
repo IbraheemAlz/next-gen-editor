@@ -38,9 +38,13 @@ export function deviceRatioFor(zoom: number, dpr: number): number {
 /** The scroll state of a viewport (an `HTMLElement` satisfies it). */
 export interface ScrollView {
     scrollTop: number;
+    /** 0 at the right end of a right-to-left view, and negative left of it. */
     scrollLeft: number;
     clientWidth: number;
     clientHeight: number;
+    /** The size of the content; without it the browser finds the far end. */
+    scrollWidth?: number;
+    scrollHeight?: number;
 }
 
 /** A box in the viewport's scroll-content coordinates (CSS px from the
@@ -59,26 +63,37 @@ export interface ViewBox {
  * The scroll offsets that bring `box` into view with `margin` of
  * breathing room, scrolling as little as possible on each axis (a box
  * already inside the margin-inset view does not move it), or `null` when
- * no scroll is needed. A box taller / wider than the inset view aligns
- * its top / leading edge. Offsets are clamped at 0; the browser clamps
- * the far end.
+ * no scroll is needed or possible. A box taller / wider than the inset view
+ * aligns its top / left edge. Offsets stay where the view can scroll to: a
+ * right-to-left one goes from its right end (0) to the left, and only there
+ * can a box stand at a negative place.
  */
 export function revealScroll(
     view: ScrollView,
     box: ViewBox,
     margin: number = CARET_REVEAL_MARGIN_PX,
 ): { top: number; left: number } | null {
-    const axis = (pos: number, size: number, scroll: number, client: number): number => {
+    const axis = (
+        pos: number,
+        size: number,
+        scroll: number,
+        client: number,
+        content = Infinity,
+    ): number => {
+        const far = Math.max(0, content - client);
+        const [least, most] = scroll < 0 || pos < 0 ? [-far, 0] : [0, far];
+        const reach = (to: number): number => Math.min(most, Math.max(least, to));
         const m = Math.max(0, Math.min(margin, (client - size) / 2));
-        if (pos - m < scroll) return Math.max(0, pos - m);
+        if (pos - m < scroll) return reach(pos - m);
         if (pos + size + m > scroll + client) {
-            return size + 2 * m > client ? Math.max(0, pos - m) : pos + size + m - client;
+            return reach(size + 2 * m > client ? pos - m : pos + size + m - client);
         }
         return scroll;
     };
     if (!(view.clientHeight > 0) || !(view.clientWidth > 0)) return null;
-    const top = axis(box.top, box.height, view.scrollTop, view.clientHeight);
-    const left = axis(box.left, box.width, view.scrollLeft, view.clientWidth);
+    const { scrollWidth, scrollHeight } = view;
+    const top = axis(box.top, box.height, view.scrollTop, view.clientHeight, scrollHeight);
+    const left = axis(box.left, box.width, view.scrollLeft, view.clientWidth, scrollWidth);
     if (Math.abs(top - view.scrollTop) < 0.5 && Math.abs(left - view.scrollLeft) < 0.5) {
         return null;
     }
@@ -118,14 +133,17 @@ export function pageTopScroll(
     return { top: kept?.top ?? top, left: kept?.left ?? view.scrollLeft };
 }
 
-/** The four numbers of a view: an `HTMLElement`'s live on its prototype,
- *  where a spread does not reach them. */
+/** The numbers of a view: an `HTMLElement`'s live on its prototype, where a
+ *  spread does not reach them. */
 function ofView(v: ScrollView): ScrollView {
+    const { scrollTop, scrollLeft, clientWidth, clientHeight, scrollWidth, scrollHeight } = v;
     return {
-        scrollTop: v.scrollTop,
-        scrollLeft: v.scrollLeft,
-        clientWidth: v.clientWidth,
-        clientHeight: v.clientHeight,
+        scrollTop,
+        scrollLeft,
+        clientWidth,
+        clientHeight,
+        ...(scrollWidth === undefined ? {} : { scrollWidth }),
+        ...(scrollHeight === undefined ? {} : { scrollHeight }),
     };
 }
 

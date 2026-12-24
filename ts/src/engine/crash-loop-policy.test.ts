@@ -84,6 +84,13 @@ describe('crashLoopBootPolicy (#240)', () => {
             expect(p.record).toEqual({ renderer: 'vello', count: 1, at: NOW, live: false });
         });
 
+        it('nobody can tell how it ended (#271): not counted, and not asked about again', () => {
+            const p = crashLoopBootPolicy(streak({ count: 1, live: true, token: 'g1' }), NOW, null);
+            expect(p.streak).toBe(1);
+            expect(p.downgrade).toBeUndefined();
+            expect(p.record).toEqual({ renderer: 'vello', count: 1, at: NOW, live: false });
+        });
+
         it('a clean-exit token for a DIFFERENT generation does not', () => {
             expect(
                 crashLoopBootPolicy(streak({ count: 1, live: true, token: 'g2' }), NOW, 'g1').streak,

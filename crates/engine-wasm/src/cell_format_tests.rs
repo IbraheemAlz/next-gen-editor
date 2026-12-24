@@ -877,7 +877,7 @@ fn paragraph_formatting_reaches_cell_paragraphs_singly_and_over_a_rectangle() {
     let edge = BridgeBorderStroke {
         style: BridgeBorderStyle::Single,
         size_eighth_pt: 8,
-        color: None,
+        ..Default::default()
     };
     ok(
         &mut e,
@@ -888,7 +888,9 @@ fn paragraph_formatting_reaches_cell_paragraphs_singly_and_over_a_rectangle() {
                 left: Some(edge.clone()),
                 bottom: Some(edge.clone()),
                 right: Some(edge),
+                ..Default::default()
             },
+            edges: None,
         },
     );
     ok(

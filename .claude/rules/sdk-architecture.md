@@ -103,7 +103,8 @@ discipline.
     mounts `createZoomAnchor({ viewport, caretBox, pages })` once (the
     shell's `ts/src/components/ZoomAnchor.tsx`; `caretBox` is the same
     mapping the caret reveal uses, `pages` the MEASURED page cards in
-    scroll-content px). The anchor is a document position - page card +
+    scroll-content px). `EditorSurface` mounts its own (#622,
+    `surfaceMap.ts`; `anchorZoom={false}` turns it off). The anchor is a document position - page card +
     distance below it at 100 % + viewport offset (`zoomAnchor.ts`, pure,
     unit-tested) - and is put back after the zoom's repaint, told by the
     page geometry on `PAINTED` (a zoom repaint keeps `PAINTED.version`), then

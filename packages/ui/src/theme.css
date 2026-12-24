@@ -219,23 +219,18 @@
  * each piece of text takes the direction of its own letters: a number in front
  * of it and a full stop behind stay in their places ("48 words", not
  * "words 48"). Lines begin at the host's side all the same. What names a
- * direction (`dir`: words of the document) keeps it. */
-:is(
-    .nge-shell__topbar,
-    .nge-shell__statusbar,
-    .nge-shell__rails,
-    .nge-navigation,
-    .nge-recovery-banner,
-    .nge-open-warnings,
-    .nge-toast,
-    .nge-tcm,
-    .nge-dialog,
-    .nge-trap
-):dir(rtl) {
+ * direction (`dir`: words of the document) keeps it. Beside the root stand the
+ * boxes that a `Portal` puts on the page's body. */
+:is(.nge-root, .nge-dialog, .nge-trap):dir(rtl) {
     --nge-text-start: right;
     text-align: right;
 
     & :not([dir], & [dir] *, input, select, textarea) {
         unicode-bidi: plaintext;
+    }
+
+    & ::placeholder {
+        unicode-bidi: plaintext;
+        text-align: right;
     }
 }

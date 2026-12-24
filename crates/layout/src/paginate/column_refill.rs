@@ -94,7 +94,14 @@ impl Paginator<'_> {
                 before,
                 after,
             } = repush;
-            let tail = self.place_step(block, before, after, count, observe);
+            let mut tail = self.place_step(block, before, after, count, observe);
+            if let Some(Repush {
+                block: LayoutBlock::Table(t),
+                ..
+            }) = &mut tail
+            {
+                self.next_rows(t);
+            }
             if tail.is_none()
                 && std::mem::take(&mut self.cut_goes_on)
                 && let Some(cut) = self.cur_cuts.last_mut()

@@ -1,0 +1,162 @@
+import { test, expect, type Locator, type Page } from '@playwright/test';
+import { boot, documentText, settle } from './helpers/editor';
+
+/* Issue #608 — who selects a whole paragraph has its mark (Word's "smart
+ * paragraph selection"), and a mark selected alone takes a size at once.
+ *
+ * The mark's face sizes the paragraph's last line, so each line's height tells
+ * whether the mark was reached. The canvas is not read: a line's height and
+ * place are those of its `.selection-rect` under Ctrl+A, an empty line's
+ * height is the caret's. */
+
+const SMALL = 8;
+const LARGE = 36;
+
+type Box = { x: number; y: number; width: number; height: number };
+
+const input = (page: Page): Locator => page.locator('textarea[data-nge-hidden-input]');
+const sizeBox = (page: Page): Locator => page.getByLabel('Font size (pt)');
+
+async function typeParagraphs(page: Page, texts: string[]): Promise<void> {
+    await input(page).focus();
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.press('Delete');
+    for (const [i, text] of texts.entries()) {
+        if (i > 0) await page.keyboard.press('Enter');
+        await page.keyboard.type(text);
+    }
+    await settle(page);
+}
+
+/** Ctrl+A, then the boxes of the `n` lines with text, top to bottom. */
+async function lines(page: Page, n: number): Promise<Box[]> {
+    await input(page).focus();
+    await page.keyboard.press('ControlOrMeta+a');
+    await settle(page);
+    const rects = page.locator('.editor-page[data-page-index="0"] .selection-rect');
+    const boxes = () =>
+        rects.evaluateAll((els) =>
+            els
+                .map((el) => el.getBoundingClientRect())
+                .filter((r) => r.width > 12)
+                .sort((a, b) => a.top - b.top)
+                .map(({ x, y, width, height }) => ({ x, y, width, height })),
+        );
+    await expect.poll(async () => (await boxes()).length).toBe(n);
+    return boxes();
+}
+
+const caretHeight = (page: Page): Promise<number> =>
+    page
+        .locator('.caret')
+        .first()
+        .evaluate((el) => el.getBoundingClientRect().height);
+
+async function setSize(page: Page, pt: number): Promise<void> {
+    const box = sizeBox(page);
+    await box.click();
+    await box.fill(String(pt));
+    await box.press('Enter');
+    await expect(input(page)).toBeFocused();
+    await settle(page);
+}
+
+/** Pull the mouse over `line`, from its first letter to `by` px behind the
+ *  end of its text. */
+async function dragOver(page: Page, line: Box, by: number): Promise<void> {
+    const y = line.y + line.height / 2;
+    await page.mouse.move(line.x + 1, y);
+    await page.mouse.down();
+    await page.mouse.move(line.x + line.width / 2, y, { steps: 4 });
+    await page.mouse.move(line.x + line.width + by, y, { steps: 4 });
+    await page.mouse.up();
+    await settle(page);
+}
+
+test('a drag past the end of a paragraph takes its mark, one to its last letter does not', async ({
+    page,
+}) => {
+    await boot(page);
+    await typeParagraphs(page, ['first paragraph', 'second paragraph']);
+    const before = await lines(page, 2);
+    const ratio = SMALL / Number(await sizeBox(page).inputValue());
+
+    await dragOver(page, before[0]!, 40);
+    await setSize(page, SMALL);
+    const first = await lines(page, 2);
+    expect(first[0]!.width).toBeLessThan(before[0]!.width * 0.9);
+    expect(first[0]!.height / before[0]!.height).toBeCloseTo(ratio, 1);
+    expect(first[1]!.height).toBeCloseTo(before[1]!.height, 0);
+
+    await dragOver(page, first[1]!, 0);
+    await setSize(page, SMALL);
+    const second = await lines(page, 2);
+    expect(second[1]!.width, 'the text is small').toBeLessThan(before[1]!.width * 0.9);
+    expect(second[1]!.height, 'its mark is not').toBeCloseTo(before[1]!.height, 0);
+
+    /* The mark alone is left: a drag past it makes the line as low. */
+    await dragOver(page, second[1]!, 40);
+    await setSize(page, SMALL);
+    const third = await lines(page, 2);
+    expect(third[1]!.height / before[1]!.height).toBeCloseTo(ratio, 1);
+});
+
+test('Home, Shift+End takes the mark of a paragraph of one line', async ({ page }) => {
+    await boot(page);
+    await typeParagraphs(page, ['first paragraph', 'second paragraph']);
+    const before = await lines(page, 2);
+    const ratio = SMALL / Number(await sizeBox(page).inputValue());
+    await page.keyboard.press('ControlOrMeta+End');
+    await page.keyboard.press('Home');
+    await page.keyboard.press('Shift+End');
+    await settle(page);
+    await setSize(page, SMALL);
+    const after = await lines(page, 2);
+    expect(after[1]!.height / before[1]!.height).toBeCloseTo(ratio, 1);
+    expect(after[0]!.height).toBeCloseTo(before[0]!.height, 0);
+});
+
+test('Ctrl+A in an empty document, then a size: the empty line has it at once', async ({
+    page,
+}) => {
+    await boot(page);
+    await typeParagraphs(page, ['']);
+    const before = await caretHeight(page);
+    const ratio = LARGE / Number(await sizeBox(page).inputValue());
+
+    /* A bare caret selects nothing: the size waits for the text. */
+    await setSize(page, LARGE);
+    await expect(sizeBox(page)).toHaveValue(String(LARGE));
+    expect(await caretHeight(page)).toBeCloseTo(before, 0);
+
+    await page.keyboard.press('ControlOrMeta+a');
+    await setSize(page, LARGE);
+    await expect.poll(() => caretHeight(page)).toBeGreaterThan(before * ratio * 0.9);
+    await expect(sizeBox(page)).toHaveValue(String(LARGE));
+
+    await page.keyboard.press('ControlOrMeta+z');
+    await settle(page);
+    await expect.poll(() => caretHeight(page)).toBeCloseTo(before, 0);
+    await page.keyboard.press('ControlOrMeta+y');
+    await page.keyboard.type('large');
+    await settle(page);
+    expect(await documentText(page)).toBe('large');
+    await expect(sizeBox(page)).toHaveValue(String(LARGE));
+});
+
+test('a triple-click on an empty line, then a size: the text below moves', async ({ page }) => {
+    await boot(page);
+    await typeParagraphs(page, ['above', '', 'below']);
+    const before = await lines(page, 2);
+    const ratio = LARGE / Number(await sizeBox(page).inputValue());
+    /* The room between the two lines is the empty one. */
+    const gap = before[1]!.y - (before[0]!.y + before[0]!.height);
+    const at = { x: before[0]!.x + 3, y: before[0]!.y + before[0]!.height + gap / 2 };
+    await page.mouse.click(at.x, at.y, { clickCount: 3 });
+    await settle(page);
+    await setSize(page, LARGE);
+    const after = await lines(page, 2);
+    expect(after[0]!.y).toBeCloseTo(before[0]!.y, 0);
+    expect(after[1]!.y - before[1]!.y).toBeCloseTo(gap * (ratio - 1), 0);
+    expect(after[1]!.height).toBeCloseTo(before[1]!.height, 0);
+});

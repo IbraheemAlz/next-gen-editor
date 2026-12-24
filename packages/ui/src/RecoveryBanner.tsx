@@ -16,6 +16,10 @@
  * included — the Dev HUD shows those). A newer recovery replaces a
  * dismissed banner's content and shows it again.
  *
+ * Issue #331 - and a page that started on the compatibility renderer because
+ * the chosen one had failed again and again. Both notices about it (`data-kind=
+ * "renderer-downgrade"`) have the button that tries it again.
+ *
  * Issue #485 - the same banner carries the writer's save report: a save
  * that replaced characters (or clamped markup) says so, one line per note
  * kind (`data-kind="save-notes"`), until dismissed or the next save.
@@ -28,21 +32,37 @@
  *
  * Issue #861 - and text in a script no font here has (`data-kind=
  * "missing-font"`): it is drawn as boxes, the notice says it is safe. Until
- * dismissed, another script appears, or another document opens.
+ * dismissed, another script appears, or another document opens. Issue #1135 -
+ * and a font of the start that did not come (`awaited-font`), until it does.
  *
  * Issue #190 - and a PDF export or a print that left something out (pictures
  * a PDF cannot carry, characters no font draws): one line per kind
  * (`data-kind="export-notes"`), until dismissed or the next export.
+ *
+ * Issue #1058 - and a file that another tab has open too (`data-kind=
+ * "open-elsewhere"`), while it has.
  */
-import { createEffect, createMemo, createSignal, For, Show, type Component } from 'solid-js';
 import {
+    createEffect,
+    createMemo,
+    createSignal,
+    createUniqueId,
+    For,
+    Show,
+    type Component,
+} from 'solid-js';
+import {
+    awaitedFontNotice,
     checkpointNotices,
+    createEditorCommands,
     createEditorState,
     missingFontNotice,
     exportNotices,
+    openElsewhereNotice,
     pasteNotices,
     previousSessionNotice,
     recoveryNotices,
+    rendererNotice,
     saveNotices,
     useEngine,
     useFontRegistry,
@@ -51,8 +71,11 @@ import {
     type RecoveryNotice,
     type RecoveryNoticeOptions,
     type RecoveryReport,
+    type RendererChoice,
     type SaveNote,
 } from '@nge/core';
+import { KeptDocument } from './KeptDocument';
+import { openFilesFor } from './openFiles';
 import './RecoveryBanner.css';
 
 function localTime(ms: number): string {
@@ -67,12 +90,15 @@ export interface RecoveryBannerProps {
 
 export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
     const state = createEditorState();
+    const cmd = createEditorCommands();
     const engine = useEngine();
     /* Issue #388 - "Recover previous document?" is dismissed per offer
        (the session stays archived: the next boot offers it again). Issue
        #1022 - a document set aside after that is a new offer. */
     const [previousDismissed, setPreviousDismissed] = createSignal(0);
-    const newestPrevious = () => state.previousSessions()[0]?.archivedAt ?? 0;
+    const newestPrevious = () =>
+        Math.max(0, ...state.previousSessions().map((entry) => entry.archivedAt));
+    const uid = createUniqueId();
     const [busy, setBusy] = createSignal(false);
     /* Issue #649 - a Recover / Discard that failed says why (Recover refuses
        when the current session's unsaved edits cannot be set aside). */
@@ -99,6 +125,7 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
     };
     /* The report the user dismissed; a newer report shows again. */
     const [dismissed, setDismissed] = createSignal<RecoveryReport | undefined>(undefined);
+    const [rendererDismissed, setRendererDismissed] = createSignal<RendererChoice>();
     /* Issue #333 - the checkpoint warning is dismissed per failure run:
        a recovery to "ok" and a later failure shows it again. */
     const [checkpointDismissed, setCheckpointDismissed] = createSignal(false);
@@ -115,20 +142,30 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
     );
     /* Issue #861 - one notice per set of scripts, not per character typed. */
     const fonts = useFontRegistry();
-    const missingFont = createMemo<RecoveryNotice | undefined>(
-        () => missingFontNotice(fonts.unavailable()),
-        undefined,
-        { equals: (a, b) => a?.title === b?.title },
-    );
-    const [missingFontDismissed, setMissingFontDismissed] = createSignal<string | undefined>();
-    createEffect(() => {
-        if (missingFont() === undefined) setMissingFontDismissed(undefined);
-    });
+    const perTitle = (word: () => RecoveryNotice | undefined) => {
+        const notice = createMemo(word, undefined, { equals: (a, b) => a?.title === b?.title });
+        const [dismissedTitle, setDismissedTitle] = createSignal<string | undefined>();
+        createEffect(() => {
+            if (notice() === undefined) setDismissedTitle(undefined);
+        });
+        return {
+            shown: () => [notice()].flatMap((n) => (n && n.title !== dismissedTitle() ? n : [])),
+            dismiss: () => setDismissedTitle(notice()?.title),
+        };
+    };
+    const missingFont = perTitle(() => missingFontNotice(fonts.unavailable()));
+    const awaitedFont = perTitle(() => awaitedFontNotice(fonts.awaited()));
     /* Issue #190 - dismissed per export: the next incomplete one shows
        again. */
     const [exportDismissed, setExportDismissed] = createSignal<ExportNote[] | undefined>(
         undefined,
     );
+    /* Issue #1058 - dismissed until the other tab lets go of the file. */
+    const { elsewhere } = openFilesFor(engine);
+    const [elsewhereDismissed, setElsewhereDismissed] = createSignal(false);
+    createEffect(() => {
+        if (elsewhere() === undefined) setElsewhereDismissed(false);
+    });
     const notices = createMemo(() => {
         const options: RecoveryNoticeOptions = {};
         if (props.formatTime) options.formatTime = props.formatTime;
@@ -136,6 +173,10 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
             dismissed() === state.lastRecovery() && state.lastRecovery() !== undefined
                 ? []
                 : recoveryNotices(state.lastRecovery(), options);
+        const renderer =
+            rendererDismissed() === state.rendererChoice()
+                ? []
+                : rendererNotice(state.rendererChoice(), state.rendererDowngrade());
         /* Issue #390 - the typed `CheckpointState`: a failed checkpoint, or
            (worse) a failed command journal. */
         const health = state.checkpointState();
@@ -150,8 +191,6 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
             saveDismissed() === state.lastSaveNotes() ? [] : saveNotices(state.lastSaveNotes());
         const pasted =
             pasteDismissed() === state.lastPasteNotes() ? [] : pasteNotices(state.lastPasteNotes());
-        const font = missingFont();
-        const missing = font && font.title !== missingFontDismissed() ? [font] : [];
         const exported =
             exportDismissed() === state.lastExportNotes()
                 ? []
@@ -159,11 +198,14 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
         return [
             ...previous,
             ...recovery,
+            ...renderer,
             ...checkpoint,
+            ...(elsewhereDismissed() ? [] : openElsewhereNotice(elsewhere())),
             ...saved,
             ...exported,
             ...pasted,
-            ...missing,
+            ...awaitedFont.shown(),
+            ...missingFont.shown(),
         ];
     });
     const visible = createMemo(() => notices().length > 0);
@@ -203,20 +245,43 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
                                         <p class="nge-recovery-banner__action">{action()}</p>
                                     )}
                                 </Show>
+                                <Show
+                                    when={
+                                        notice.kind === 'renderer-downgrade' &&
+                                        cmd.canRetryGpuRenderer
+                                    }
+                                >
+                                    <div class="nge-recovery-banner__choices">
+                                        <button
+                                            class="nge-btn nge-recovery-banner__retry"
+                                            type="button"
+                                            onClick={() => void cmd.retryGpuRenderer()}
+                                        >
+                                            Retry
+                                        </button>
+                                    </div>
+                                </Show>
                                 <Show when={notice.kind === 'previous-session'}>
                                     <For each={state.previousSessions()}>
                                         {(entry) => (
                                             <div
                                                 class="nge-recovery-banner__choices"
+                                                role="group"
+                                                aria-labelledby={`${uid}-${entry.id}`}
                                                 data-session-id={entry.id}
                                             >
-                                                <Show when={state.previousSessions().length > 1}>
-                                                    <span class="nge-recovery-banner__session">
-                                                        {`Last edit ${(props.formatTime ?? localTime)(
-                                                            entry.lastEditAt ?? entry.archivedAt,
-                                                        )} \u00b7 ${entry.commandCount} edits`}
-                                                    </span>
-                                                </Show>
+                                                <KeptDocument
+                                                    id={`${uid}-${entry.id}`}
+                                                    entry={entry}
+                                                    lastEdit={
+                                                        state.previousSessions().length > 1
+                                                            ? (props.formatTime ?? localTime)(
+                                                                  entry.lastEditAt ??
+                                                                      entry.archivedAt,
+                                                              )
+                                                            : undefined
+                                                    }
+                                                />
                                                 <button
                                                     class="nge-btn nge-recovery-banner__recover"
                                                     type="button"
@@ -254,11 +319,14 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
                     aria-label="Dismiss recovery notice"
                     onClick={() => {
                         setDismissed(() => state.lastRecovery());
+                        setRendererDismissed(() => state.rendererChoice());
                         setCheckpointDismissed(true);
                         setSaveDismissed(() => state.lastSaveNotes());
                         setPasteDismissed(() => state.lastPasteNotes());
-                        setMissingFontDismissed(missingFont()?.title);
+                        awaitedFont.dismiss();
+                        missingFont.dismiss();
                         setExportDismissed(() => state.lastExportNotes());
+                        setElsewhereDismissed(true);
                         setPreviousDismissed(newestPrevious());
                         void engine.dismissPreviousSessions?.();
                     }}

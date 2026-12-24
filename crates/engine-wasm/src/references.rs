@@ -81,8 +81,8 @@ impl Engine {
         let env = ReferenceEnv {
             notes: self.painted_note_markers(&doc),
             pages: match wire {
-                Content::Page => self.first_pages(&doc).unwrap_or_default(),
-                _ => HashMap::new(),
+                Content::Page => self.page_labels(&doc).unwrap_or_default(),
+                _ => Default::default(),
             },
         };
 
@@ -154,7 +154,7 @@ impl Engine {
         let (doc, toc) = self.regenerate_tocs_converged(next.as_ref().unwrap_or(current));
         let changed = toc || next.is_some();
         if doc.has_references(|keyword| keyword == "PAGEREF")
-            && let Some(pages) = self.first_pages(&doc)
+            && let Some(pages) = self.page_labels(&doc)
         {
             env.pages = pages;
             if let Some(paged) = doc.updated_references(&env) {

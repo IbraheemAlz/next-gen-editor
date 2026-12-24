@@ -121,7 +121,8 @@ pub(super) fn one_cell_table(text: &str) -> engine::Block {
                 ..Default::default()
             }],
             ..Default::default()
-        }],
+        }]
+        .into(),
         ..Default::default()
     })
 }

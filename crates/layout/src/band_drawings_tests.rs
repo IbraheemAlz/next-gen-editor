@@ -243,5 +243,6 @@ fn drawing(fill: Option<[u8; 4]>) -> Arc<DrawingBox> {
         },
         items: vec![DrawingItem::Path(Arc::new(path))],
         key: 1,
+        live: None,
     })
 }
