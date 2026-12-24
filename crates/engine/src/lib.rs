@@ -403,7 +403,7 @@ pub use nesting::{
     fit_fragment_at, flatten_tables_beyond, for_each_paragraph_nested, max_cell_depth,
     path_cell_depth,
 };
-pub use para_change::{FormatReview, ParaPropsChange};
+pub use para_change::ParaPropsChange;
 pub use recorded::ReviewStamp;
 pub use section_change::SectionChange;
 use text_remap::join_at_seam;

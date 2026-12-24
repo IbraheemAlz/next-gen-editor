@@ -1316,7 +1316,8 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   text box (`Engine::settle_story_after_resolution`, `review_story.rs`).
   `trackedChanges` protection admits text edits and run formatting there
   (`ProtectionClass::admitted_in_story_by`). Harness: `tools/roundtrip`
-  step 85. Open: paragraph-property changes in a story.
+  step 85. Paragraph formatting there records its `<w:pPrChange>` like the
+  body's (issue #867).
 - **A story edit carries what the stories share, both ways.** The ONE list is
   `DocumentTree::take_shared` (styles, table styles, link styles, lists, theme,
   settings; exhaustive over the document's fields): `story_tree` takes it out

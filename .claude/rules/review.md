@@ -1,0 +1,39 @@
+---
+description: Review mode — the four markup views, going from change to change, what is recorded.
+paths:
+  - "crates/engine/src/{review_view,change_steps,changed_places,recorded,section_change,para_change,revision*}*.rs"
+  - "crates/engine-wasm/src/{review_*,change_bar*}.rs"
+  - "crates/layout/src/change_bars.rs"
+  - "packages/ui/src/{Markup,Change,TrackChanges,Review}*"
+  - "ts/e2e/{markup-views,change-steps,tracked-*}.spec.ts"
+---
+
+# Review mode (issues #47 / #67 / #830 / #967 / #867)
+
+- **A view is another document.** No Markup and Simple Markup lay out the
+  document with everything accepted, Original with everything rejected: the ONE
+  resolver makes that tree and a position map (`Engine::in_view`), layout is
+  told nothing. The page shows the resolved tree; the wire, the session, the
+  save, the snapshot and the undo stack are the STORED one.
+- A command that reads the page (`CommandMeta::reads_page`: clicks, arrows,
+  find, copy) runs whole inside the view; an edit runs on the stored document
+  (`decide_on_page`). Caches ask `Engine::page_revision()`, never
+  `mutation_seq` alone.
+- A view is no edit: no undo step, never in a `.docx`; PDF, print, HTML and text
+  exports follow it. Original is read-only (`ErrorKind::OriginalView`);
+  deciding, undo and comments work there.
+- **Previous / Next go over `Change`s, not over records** (`change_steps.rs`):
+  what one decision takes with it is one change, in document order, stories
+  after the body, wrapping round, always in All Markup.
+- **A change nobody recorded must not exist, in any story.** Text goes through
+  the tracked recorders, a paragraph's properties through
+  `settle_paragraph_changes`, a section's through `Engine::commit_page_setup`:
+  one record, of how it was at first, gone when it is like that again. What
+  cannot be recorded is refused (`refuse_untracked`) and its control closed
+  (`untrackedReason`): a drop cap, a page number's line in a header. Table, row
+  and cell properties are neither yet (#660).
+- **What Word does not record, we do not either:** a picture's size, place and
+  wrap, which header a section shows, mirrored margins, odd and even headers.
+- **One harness checks every recorded command**, `review_record_tests::check`:
+  Reject All = the package before, byte for byte; Accept All = the command
+  without review mode; the same after a reopen; one undo step.

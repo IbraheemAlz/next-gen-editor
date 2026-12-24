@@ -102,7 +102,9 @@ function spell(n: number, format: string): string {
 
 /** The markers Word shows for the body paragraphs of a saved package. */
 export function packageMarkers(zip: Uint8Array): ListLine[] {
-    const body = readZipEntry(zip, 'word/document.xml');
+    /* What a tracked change says a paragraph WAS is no list it is in. */
+    const recorded = /<w:pPrChange[\s\S]*?<\/w:pPrChange>/g;
+    const body = readZipEntry(zip, 'word/document.xml').replace(recorded, '');
     const part = body.includes('<w:numId ') ? readZipEntry(zip, 'word/numbering.xml') : '';
     const abstracts = new Map<string, Levels>();
     for (const xml of elements(part, 'abstractNum')) {
