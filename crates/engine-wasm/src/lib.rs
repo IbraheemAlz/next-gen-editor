@@ -23351,7 +23351,8 @@ impl Engine {
         let rows = self.row_delete_for_key(doc, start, &end, true);
         if self.tracking_changes {
             let t = self.tracked_delete_rows(cmd, doc, start, &end, rows)?;
-            return Ok((ready(&t.doc, &t.start), to_bridge_pos(t.start)));
+            let at = content_controls::place_beside_struck(&t.doc, t.start, t.end);
+            return Ok((ready(&t.doc, &at), to_bridge_pos(at)));
         }
         /* Issue #862 — text over the edge of a content control goes in on
         the side the range starts on. */
@@ -23677,9 +23678,16 @@ impl Engine {
         let history = self.story_history();
         let story = self.live_story();
         let body = engine::StoryRef::default();
+        let (decided, prompts) = self.with_prompts_back(self.undo.current(), &new_doc, &map);
+        let decided = match prompts.is_empty() {
+            true => decided,
+            false => decided.with_run_marks(&new_doc, None),
+        };
         let moved = |sel: Option<SelectionState>, at: &engine::StoryRef| {
-            let to =
-                |p: BridgeLogicalPos| to_bridge_pos(map.after(&new_doc, at, &to_engine_pos(p)).pos);
+            let to = |p: BridgeLogicalPos| {
+                let p = map.after(&new_doc, at, &to_engine_pos(p)).pos;
+                to_bridge_pos(content_controls::PromptBack::shift(&prompts, at, p))
+            };
             sel.map(|sel| SelectionState {
                 anchor: to(sel.anchor),
                 caret: to(sel.caret),
@@ -23688,7 +23696,7 @@ impl Engine {
         };
         self.selection = moved(self.selection.take(), &story);
         self.stashed_body_selection = moved(self.stashed_body_selection.take(), &body);
-        self.undo.push(new_doc);
+        self.undo.push(decided);
         self.settle_story_after_resolution(&before, history.as_ref());
         self.reclamp_selection();
         self.layout_cache.get_mut().clear();
@@ -39193,6 +39201,9 @@ mod taken_away_tests;
 /* Issue #1110 — how a line looks that is typed or parted over struck text. */
 #[cfg(test)]
 mod review_look_tests;
+/* Issue #1121 — a form filled in with review mode on. */
+#[cfg(test)]
+mod review_control_tests;
 
 /// Issue #922 — random documents for the equality tests of the shortcuts.
 #[cfg(test)]
