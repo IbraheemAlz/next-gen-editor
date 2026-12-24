@@ -19,6 +19,7 @@ import {
 } from './helpers/combo';
 import { readZipEntry } from './helpers/docx';
 import { boot, documentText } from './helpers/editor';
+import { shownMarkers } from './helpers/lists';
 import { decideAll, setTracking } from './helpers/review';
 
 /* Combinations that are known to go wrong, each in the fewest steps that show
@@ -51,6 +52,28 @@ test.fixme('a word pasted at the start of a heading, an item or a right-to-left 
         expect(after).not.toEqual(before);
         expect(look(after.document![0])).toBe(look(before.document![0]));
     }
+});
+
+test.fixme('an item cut from one list and pasted into another one counts on there (#1244)', async ({
+    page,
+}) => {
+    await boot(page);
+    await openBody(page, ['A', 'a one', 'a two', 'B', 'b one', 'b two'].map((t) => para(t)).join(''));
+    /* Two lists, both made here. */
+    await keys('ArrowDown', 'Shift+ArrowDown', 'Shift+End', 'Control+/')(page);
+    await keys('ArrowDown', 'ArrowDown', 'Home', 'Shift+ArrowDown', 'Shift+End', 'Control+/')(page);
+    await keys('Control+Home', 'ArrowDown', 'Shift+ArrowDown', 'Control+x')(page);
+    await expect.poll(() => documentText(page)).toBe('A\na two\nB\nb one\nb two');
+    await keys('ArrowDown', 'ArrowDown', 'ArrowDown', 'Home', 'Control+v')(page);
+    await expect.poll(() => documentText(page)).toBe('A\na two\nB\nb one\na one\nb two');
+    expect((await shownMarkers(page)).map(({ marker, text }) => `${marker ?? ''}${text}`)).toEqual([
+        'A',
+        '1.a two',
+        'B',
+        '1.b one',
+        '2.a one',
+        '3.b two',
+    ]);
 });
 
 test.fixme('Reject All after a paste gives a heading, an item or a right-to-left line its look back (#1107)', async ({
