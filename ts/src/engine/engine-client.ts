@@ -58,6 +58,7 @@ import {
     type Sweeper,
     type TabSession,
 } from './tab-session';
+import { ANSWER_MS, SESSION_MS, within } from './time-limit';
 import { whileWriting } from './copy-store';
 import { namedPictures } from './large-copy';
 import { devHooksEnabled } from '../dev-hooks';
@@ -744,8 +745,8 @@ export class EngineClient {
            streak. */
         const cleanExit = takeCleanExitToken();
         const [streak, chosen] = await Promise.all([
-            loadRendererStreak().catch(() => undefined),
-            loadRendererPref().catch(() => undefined),
+            within(ANSWER_MS, 'the last crashes', loadRendererStreak()).catch(() => undefined),
+            within(ANSWER_MS, 'the renderer', loadRendererPref()).catch(() => undefined),
         ]);
         const policy = crashLoopBootPolicy(streak, Date.now(), cleanExit);
         this.setChoice({
@@ -771,14 +772,17 @@ export class EngineClient {
            log actually holds something; an empty one is a normal boot. */
         const carried = takeCarryOver(this.documentId);
         if (carried) {
-            const log = await loadRecoveryLog().catch(() => undefined);
+            const log = await within(SESSION_MS, 'the log', loadRecoveryLog()).catch(
+                () => undefined,
+            );
             if (
                 log &&
                 (carried.session ?? log.session) === log.session &&
                 (log.commands.length > 0 || log.candidates.some((c) => c.snapshot.length > 0))
             ) {
                 /* Issue #388 - the carried log keeps its own marker. */
-                this.mark = { clean: (await loadCleanMarker().catch(() => undefined)) !== false };
+                const clean = within(ANSWER_MS, 'the mark', loadCleanMarker());
+                this.mark = { clean: (await clean.catch(() => undefined)) !== false };
                 await this.publishArchive();
                 this.worker.terminate();
                 this.pendingCause = 'page-reload';
@@ -864,7 +868,7 @@ export class EngineClient {
      *  it. Issue #1128 - a log that cannot even be inspected is the worker's
      *  to set aside, once it can be opened. */
     private async stashPreviousSession(): Promise<boolean> {
-        const status = await inspectActiveLog().catch((e: unknown) => {
+        const status = await within(ANSWER_MS, 'the log', inspectActiveLog()).catch((e: unknown) => {
             console.warn('[recovery] the previous session could not be inspected', e);
             return undefined;
         });
@@ -875,7 +879,7 @@ export class EngineClient {
                 await makeRoom().catch((e: unknown) =>
                     console.warn('[recovery] an older offer gives way to this session', e),
                 );
-                await archiveLog();
+                await within(SESSION_MS, 'the copy of the log', archiveLog());
             } catch (e: unknown) {
                 console.error(
                     '[recovery] the previous unsaved session could not be set aside; reopening it',
@@ -891,7 +895,9 @@ export class EngineClient {
     /** Offer what the archive holds, and say how many more wait for a place in
      *  it (issue #443). Where it cannot be read: `otherwise`. */
     private async publishArchive(otherwise: PreviousSession[] = []): Promise<void> {
-        const list = await listArchive().catch((e: unknown) => {
+        /* Whole sessions, where the log has just said that it can be read. */
+        const limit = this.logUnread ? ANSWER_MS : SESSION_MS;
+        const list = await within(limit, 'the archive', listArchive()).catch((e: unknown) => {
             console.warn('[recovery] the archived sessions could not be listed', e);
             return otherwise;
         });
@@ -982,10 +988,8 @@ export class EngineClient {
         /* Issue #1022 - this document gives way to another one, too. */
         if (unsaved || this.onlyDownloaded) {
             try {
-                setAside = await archiveLog(undefined, {
-                    leaving: target.id,
-                    replaced: !unsaved,
-                });
+                const copy = archiveLog(undefined, { leaving: target.id, replaced: !unsaved });
+                setAside = await within(SESSION_MS, 'the copy of the log', copy);
             } catch (e: unknown) {
                 console.error('[recovery] the current session could not be set aside', e);
                 if (unsaved) {
@@ -1019,11 +1023,14 @@ export class EngineClient {
     /** Issue #98 - write what the worker could not, once it is gone. */
     private async storeTail(): Promise<void> {
         if (this.tail.held.length === 0) return;
-        try {
+        const write = async (): Promise<void> => {
             /* The rows of another session count from 1 as well (#1128). */
             if (!this.isOurs(await loadLogSession())) return;
             for (const { seq, cmd } of this.tail.held) await appendCommand(seq, cmd);
             if (!this.mark.clean) await writeCleanMarker(false);
+        };
+        try {
+            await within(SESSION_MS, 'the newest changes', write());
         } catch (e: unknown) {
             console.warn('[recovery] the newest changes could not be stored', e);
         }
@@ -1035,7 +1042,9 @@ export class EngineClient {
      *  folded). An unreadable log counts as unsaved; an empty one cannot
      *  hold anything to lose. */
     private async activeLogUnsaved(): Promise<boolean> {
-        const status = await inspectActiveLog().catch(() => undefined);
+        const status = await within(ANSWER_MS, 'the log', inspectActiveLog()).catch(
+            () => undefined,
+        );
         if (status === undefined) return true;
         return status.hasContent && (!this.mark.clean || status.clean !== true);
     }
@@ -1614,7 +1623,8 @@ export class EngineClient {
         const turn = ++this.recoveryTurn;
         /* An event-log read failure (IndexedDB rejection / corruption) must
            not strand a dead client — respawn with an empty log instead. */
-        const found = await loadRecoveryLog().catch((e: unknown) => {
+        const limit = this.tail.holdsAll ? ANSWER_MS : SESSION_MS;
+        const found = await within(limit, 'the log', loadRecoveryLog()).catch((e: unknown) => {
             console.error('event log unreadable; recovering without it', e);
             this.logUnread = true;
             return undefined;

@@ -198,9 +198,15 @@ export const Ribbon: ParentComponent<RibbonProps> = (props) => {
             chosen(),
         ),
     );
-    /* The table was left: its tab is not to open by itself in the next one. */
+    /* The table was left: its tab is not to open by itself in the next one, and
+     * who deleted it with the keys, from a menu of that tab, stands in the
+     * document again (issue #1155). */
     createEffect(() => {
-        if (chosen() !== undefined && chosen() !== open()) setChosen(undefined);
+        if (chosen() === undefined || chosen() === open()) return;
+        setChosen(undefined);
+        const had = document.activeElement;
+        const gone = had === null || had === document.body || had.getClientRects().length === 0;
+        if (gone) focusEditorInput();
     });
 
     const [stripFit, setStripFit] = createSignal<StripFit>(

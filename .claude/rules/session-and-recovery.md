@@ -31,6 +31,10 @@ paths:
   look at. The log names its `session`: neither a recovery nor the page's own rows (`storeTail`) mix with another's. A
   crash meanwhile costs no more than any other: the page has every row, and copies a document that is opened then to the
   worker instead of handing it over (`EngineClient.keeps`).
+- **Storage that says nothing is no storage (#1128).** What the start, or the next command, waits for goes through `within`
+  (`time-limit.ts`): 5 s for an answer, 30 s for what reads or copies whole sessions, 11 s for the lock of the tabs. A
+  database that opens later is taken then (`getDb`). A sweep may outlive its lock: it stops at its next step, and before it
+  deletes a log it asks again whether the tab is still gone.
 - **A decision holds from the moment of the click.** IndexedDB deletes in its own time, and a page that goes away takes the deletion with it. Discard (and Dismiss on a download, #1022) therefore notes the entry in `localStorage` in the task of the click (`discardArchive`); `listArchive` leaves it out from then on and the next start deletes it. Recover: in the primary database the entry goes in the transaction that swaps the logs; in another tab's database the log says which entry it came from (`restored-from`), so setting it aside again replaces that entry.
 - **A closed tab is offered where the user is.** Every start looks for logs whose tab is gone, and so does the tab somebody looks at (`keepSweeping`: 5 s after it came into view, then once a minute). A tab that held its Web Lock (`Beat.lock`) and holds it no more is gone at once, whatever its beat says: a crashed tab, loaded again, finds its text.
 - **An offer nobody has decided on is never dropped without a word.** The ring offers the three latest closed; an older one waits in a database of its own (`planSweep`, `moveOldestOut`) until one of them is decided on, and the banner says how many wait. Beyond `TAB_DBS_MAX` databases the longest closed goes, counted in `gaveWay`. `makeRoom` takes the claim lock, which is not reentrant: never call it from a sweep.

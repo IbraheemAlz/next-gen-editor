@@ -47,6 +47,7 @@ import {
 import { namesPictures, type NamedPicture } from './large-copy';
 import { pasteNamedPictures, picturesOf, type LargePasteIo } from './large-paste';
 import { latestMark, openedOnce } from './session-log';
+import { ANSWER_MS, SESSION_MS, within } from './time-limit';
 import type { LoggedCommand, LogStart, RecoveryCandidate } from './event-log';
 /* Fonts are imported as Vite `?url` assets, NOT fetched from absolute
    `/fonts/...` paths. Absolute paths break under a deploy subpath (e.g.
@@ -314,7 +315,7 @@ const snapshotRetry = createSnapshotRetry({
 });
 const journal = createJournalRetry<Command>({
     timers: realTimers,
-    open: () => logIsOurs(),
+    open: () => within(ANSWER_MS, 'the event log', logIsOurs()),
     write: storeRow,
     recordGap: inLog(writeJournalGap),
     clearGap: inLog(clearJournalGap),
@@ -341,7 +342,7 @@ async function openLog(documentId: string, start: LogStart): Promise<boolean> {
         writeMarks();
     });
     try {
-        await logIsOurs();
+        await within(ANSWER_MS, 'the event log', logIsOurs());
         return true;
     } catch (e: unknown) {
         console.warn('[worker] the event log could not be opened', e);
@@ -1778,7 +1779,10 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
         const logOpen = msg.log === undefined || (await openLog(msg.documentId, msg.log));
         /* Issue #388 - the recovered log keeps its own marker. */
         cleanMark = {
-            clean: !logOpen || (await loadCleanMarker().catch(() => undefined)) !== false,
+            clean:
+                !logOpen ||
+                (await within(ANSWER_MS, 'the mark', loadCleanMarker()).catch(() => undefined)) !==
+                    false,
         };
         /* Issue #85 — base snapshot + replayed tail, inside the engine.
            Issue #241 — the candidates are tried newest first: a snapshot
@@ -1969,7 +1973,9 @@ function largePasteIo(running: Engine, log: Command[]): LargePasteIo {
         selectionAgain: () => resolve({ type: 'GO_TO_PAGE', page: 0 }, false),
         kept: async (copy) => {
             await writtenCopy(copy);
-            return keptPictures(copy, Date.now());
+            /* Everything typed behind the paste waits for it. */
+            const pictures = keptPictures(copy, Date.now());
+            return within(2 * ANSWER_MS, 'the pictures of the copy', pictures);
         },
     };
 }
@@ -2741,11 +2747,12 @@ self.onmessage = (ev: MessageEvent<Msg>): void => {
     if (msg.type === 'SET_ASIDE') {
         void enqueue(async () => {
             try {
+                await within(ANSWER_MS, 'the event log', logIsOurs());
                 /* As for a retirement: what is still on its way to the log. */
-                await pendingLogWrites;
+                await within(SESSION_MS, 'the event log', pendingLogWrites);
                 if (journal.size > 0) await journal.drain();
-                await logIsOurs();
-                const aside = await archiveLog(undefined, { replaced: true });
+                const copy = archiveLog(undefined, { replaced: true });
+                const aside = await within(SESSION_MS, 'the copy of the session', copy);
                 self.postMessage({ id: msg.id, ok: true, aside });
             } catch (e: unknown) {
                 replyError(msg.id, e);
