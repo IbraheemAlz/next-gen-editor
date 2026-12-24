@@ -2284,6 +2284,17 @@ pub enum Command {
         #[tsify(optional)]
         measured: Vec<i32>,
     },
+    /// Issue #1175 — the rows or columns `from` to `to` of the table at
+    /// `table_path`, picked beside it with the pointer, are the selection:
+    /// whole cells, whatever is merged into them included. Either end may be
+    /// the greater one, and one past the table's last is the last. All rows
+    /// are the whole table. Replies [`crate::Event::SelectionChanged`].
+    SelectTableLines {
+        table_path: BlockPath,
+        axis: crate::TableAxis,
+        from: u32,
+        to: u32,
+    },
 }
 
 /// Issue #1050 — where in a header or footer the page number stands.

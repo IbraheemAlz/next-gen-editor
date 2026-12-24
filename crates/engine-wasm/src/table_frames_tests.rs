@@ -4,7 +4,7 @@
 use crate::page_decor_tests::decor_engine;
 use crate::table_commands_tests::{engine, in_cell, path, run, select, table};
 use crate::*;
-use bridge::{TableFrame, TableLine};
+use bridge::{TableAxis, TableFrame, TableLine};
 use format_docx::test_fixtures::*;
 
 const FIXED: &str = "<w:tblLayout w:type=\"fixed\"/>";
@@ -119,7 +119,10 @@ fn merged_cells_have_no_line_between_them() {
             "",
             &[cell("<w:vMerge w:val=\"restart\"/>"), cell(""), cell("")],
         ),
-        look_row("", &[cell("<w:vMerge/>"), cell("<w:gridSpan w:val=\"2\"/>")]),
+        look_row(
+            "",
+            &[cell("<w:vMerge/>"), cell("<w:gridSpan w:val=\"2\"/>")],
+        ),
         look_row("", &[cell(""), cell(""), cell("")]),
     ];
     let mut e = open(&look_table(FIXED, &[2000, 2000, 2000], &rows));
@@ -396,4 +399,141 @@ fn a_header_shows_its_own_tables_while_it_is_open() {
     assert!(close(now.right, was.right + 20.0), "{now:?} {was:?}");
     run(&mut e, Command::ExitHeaderFooter);
     assert_eq!(frames(&mut e, 0).len(), 1);
+}
+
+fn pick(e: &mut Engine, axis: TableAxis, from: u32, to: u32) -> SelectionKind {
+    let table_path = path();
+    let evt = run(
+        e,
+        Command::SelectTableLines {
+            table_path,
+            axis,
+            from,
+            to,
+        },
+    );
+    assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
+    e.selection.as_ref().unwrap().kind.clone()
+}
+
+/// The rows, then the columns of the cells that are selected.
+fn cells((from_row, to_row): (u32, u32), (from_col, to_col): (u32, u32)) -> SelectionKind {
+    SelectionKind::TableCells {
+        table_path: path(),
+        from_row,
+        from_col,
+        to_row,
+        to_col,
+    }
+}
+
+#[test]
+fn rows_and_columns_are_picked_whole_with_what_is_merged_into_them() {
+    use TableAxis::{Columns, Rows};
+    let cell = |pr: &str| look_cell(pr, "x");
+    let rows = [
+        look_row(
+            "",
+            &[cell("<w:vMerge w:val=\"restart\"/>"), cell(""), cell("")],
+        ),
+        look_row(
+            "",
+            &[cell("<w:vMerge/>"), cell("<w:gridSpan w:val=\"2\"/>")],
+        ),
+        look_row("", &[cell(""), cell(""), cell("")]),
+    ];
+    let mut e = open(&look_table(FIXED, &[2000, 2000, 2000], &rows));
+    assert_eq!(pick(&mut e, Columns, 0, 0), cells((0, 2), (0, 0)));
+    assert_eq!(pick(&mut e, Columns, 1, 1), cells((0, 2), (1, 2)));
+    assert_eq!(pick(&mut e, Rows, 2, 2), cells((2, 2), (0, 2)));
+    assert_eq!(pick(&mut e, Rows, 1, 1), cells((0, 1), (0, 2)));
+    assert_eq!(pick(&mut e, Rows, 0, 9), cells((0, 2), (0, 2)));
+    /* The caret goes with the pointer. */
+    assert_eq!(pick(&mut e, Rows, 2, 2), cells((2, 2), (0, 2)));
+    assert_eq!(e.selection.as_ref().unwrap().caret, in_cell(2, 2, 1));
+    assert_eq!(pick(&mut e, Columns, 2, 0), cells((0, 2), (0, 2)));
+    assert_eq!(e.selection.as_ref().unwrap().caret, in_cell(0, 0, 0));
+    /* All of it, and Backspace takes the table. */
+    pick(&mut e, Rows, 0, u32::MAX);
+    run(
+        &mut e,
+        Command::DeleteAtCaret {
+            forward: false,
+            by_word: false,
+        },
+    );
+    assert!(e.undo.current().blocks[0].as_table().is_none());
+}
+
+/// A row that skips columns has a hand in the ones it has.
+#[test]
+fn a_table_whose_rows_begin_and_end_elsewhere_is_picked_whole() {
+    let rows = [
+        look_row(
+            "<w:gridBefore w:val=\"1\"/>",
+            &[look_cell("", "b"), look_cell("", "c")],
+        ),
+        look_row(
+            "<w:gridAfter w:val=\"1\"/>",
+            &[look_cell("", "d"), look_cell("", "e")],
+        ),
+    ];
+    let mut e = open(&look_table(FIXED, &[2000, 2000, 2000], &rows));
+    assert_eq!(pick(&mut e, TableAxis::Rows, 0, 1), cells((0, 1), (0, 2)));
+    assert_eq!(
+        pick(&mut e, TableAxis::Columns, 0, 0),
+        SelectionKind::Linear,
+        "the first column is one cell"
+    );
+    assert_eq!(e.selection.as_ref().unwrap().caret, in_cell(1, 0, 1));
+}
+
+#[test]
+fn a_cell_with_a_table_in_front_of_its_text_is_picked_itself() {
+    let inner = look_table(FIXED, &[1000, 1000], &[row(["i", "j"])]);
+    let host = format!("<w:tc><w:tcPr/>{inner}{}</w:tc>", look_para("under"));
+    let rows = [
+        look_row("", &[host, look_cell("", "b")]),
+        look_row("", &[look_cell("", "c"), look_cell("", "d")]),
+    ];
+    let mut e = open(&look_table(FIXED, &[4000, 2000], &rows));
+    let first = pick(&mut e, TableAxis::Columns, 0, 0);
+    assert_eq!(first, cells((0, 1), (0, 0)));
+    /* The table in it, by its own address: its one row. */
+    let table_path = frames(&mut e, 0)[1].table_path.clone();
+    run(
+        &mut e,
+        Command::SelectTableLines {
+            table_path: table_path.clone(),
+            axis: TableAxis::Rows,
+            from: 0,
+            to: 0,
+        },
+    );
+    let SelectionKind::TableCells {
+        table_path: picked,
+        to_col,
+        ..
+    } = &e.selection.as_ref().unwrap().kind
+    else {
+        panic!("cells")
+    };
+    assert_eq!((picked, *to_col), (&table_path, 1));
+}
+
+#[test]
+fn lines_of_no_table_are_refused() {
+    let mut e = engine(["a", "b", "c"]);
+    let was = e.selection.clone().map(|s| (s.anchor, s.caret));
+    let nowhere = Command::SelectTableLines {
+        table_path: BridgeBlockPath {
+            steps: vec![BridgePathStep::Block { idx: 1 }],
+        },
+        axis: TableAxis::Rows,
+        from: 0,
+        to: 0,
+    };
+    let evt = crate::table_commands_tests::block_on(e.apply(nowhere));
+    assert!(matches!(evt, Event::Error { kind: Some(_), .. }), "{evt:?}");
+    assert_eq!(e.selection.clone().map(|s| (s.anchor, s.caret)), was);
 }

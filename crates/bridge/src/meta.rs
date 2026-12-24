@@ -900,6 +900,7 @@ command_meta! {
     UpdateStyle { .. } => M::FORMAT.reach(R::Paragraphs) ; (style_id: T::Line),
     GetTableFrames { .. } => M::QUERY ; (),
     MoveTableLine { .. } => M::FORMAT.journal_resolved().reach(R::Table) ; (),
+    SelectTableLines { .. } => M::SELECT.no_reveal().stored() ; (),
 }
 
 impl CommandKind {
@@ -1224,7 +1225,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 198;
+    const EXPECTED_VARIANT_COUNT: usize = 199;
 
     #[test]
     fn command_meta_is_exhaustive() {
@@ -1277,6 +1278,8 @@ mod tests {
             K::SelectUnitsInPage,
             K::SelectCellAt,
             K::SelectObject,
+            K::SelectTableLines,
+            K::MoveTableLine,
             K::ExitHeaderFooter,
             K::SelectAll,
             K::SetZoom,

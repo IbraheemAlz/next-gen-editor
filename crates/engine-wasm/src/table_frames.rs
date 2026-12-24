@@ -7,8 +7,8 @@
 //! costs its own rows.
 
 use super::*;
-use bridge::{TableFrame, TableFrameCell, TableFrameRow, TableLine};
-use engine::VMergeRole;
+use bridge::{TableAxis, TableFrame, TableFrameCell, TableFrameRow, TableLine};
+use engine::{GridRect, VMergeRole};
 
 /// The boxes of a table on a page, and those it goes on with in the next
 /// column or on the next page.
@@ -190,6 +190,31 @@ impl Engine {
         })
     }
 
+    /// `Command::SelectTableLines`.
+    pub(crate) fn do_select_table_lines(
+        &mut self,
+        path: bridge::BlockPath,
+        axis: TableAxis,
+        from: u32,
+        to: u32,
+    ) -> Event {
+        if let Err(e) = self.validate_table_cmd("SelectTableLines", &path, None, None, |_| Ok(())) {
+            return *e;
+        }
+        let picked = self.with_selection_doc(|d| table_lines(d, &path, axis, from, to));
+        if let Some((anchor, caret, cells)) = picked {
+            self.pending_format = None;
+            self.store_selection(anchor, caret, None);
+            /* Rows that do not begin or end with the table: its two corners
+            alone would say less than was picked. */
+            if let (Some(kind), Some(sel)) = (cells, self.selection.as_mut()) {
+                sel.kind = kind;
+            }
+            self.note_selection_includes_its_mark();
+        }
+        self.selection_changed()
+    }
+
     /// Issue #708 — the journalled form: how far the line really went, and
     /// the sizes it started from, which a replay cannot measure.
     pub(crate) fn dragged_line_entry(&self, cmd: &Command) -> Option<Command> {
@@ -207,6 +232,89 @@ impl Engine {
             measured,
         })
     }
+}
+
+/// The selection of the rows or columns `from` to `to` of the table at `path`:
+/// its ends, and the cells between them unless it is one cell.
+fn table_lines(
+    doc: &DocumentTree,
+    path: &BridgeBlockPath,
+    axis: TableAxis,
+    from: u32,
+    to: u32,
+) -> Option<(BridgeLogicalPos, BridgeLogicalPos, Option<SelectionKind>)> {
+    let table = doc.table_at_path(&bridge_to_engine_path(path.clone()))?;
+    let last = |n: usize| u32::try_from(n.checked_sub(1)?).ok();
+    let (bottom, right) = (last(table.rows.len())?, last(table.grid_width())?);
+    let end = if axis == TableAxis::Rows {
+        bottom
+    } else {
+        right
+    };
+    let (a, b) = (from.min(to).min(end), from.max(to).min(end));
+    let rect = table.enclose_merged_regions(match axis {
+        TableAxis::Rows => GridRect {
+            top: a,
+            left: 0,
+            bottom: b,
+            right,
+        },
+        TableAxis::Columns => GridRect {
+            top: 0,
+            left: a,
+            bottom,
+            right: b,
+        },
+    });
+    /* A row may skip columns. */
+    let (rows, cols) = (rect.top..=rect.bottom, rect.left..=rect.right);
+    let first = rows
+        .clone()
+        .find_map(|r| cols.clone().find_map(|c| table.owner_at_grid(r, c)))?;
+    let last = rows
+        .rev()
+        .find_map(|r| cols.clone().rev().find_map(|c| table.owner_at_grid(r, c)))?;
+    let cell_path = |(row, col): (u32, usize)| {
+        let mut path = path.clone();
+        path.steps.push(BridgePathStep::Cell {
+            row,
+            col: col as u32,
+        });
+        path
+    };
+    if first == last {
+        let (start, end) = cell_span(doc, &cell_path(first))?;
+        return Some((start, end, None));
+    }
+    /* In a paragraph of the cell itself: a table in it is not what is
+    selected. */
+    let place = |cell: (u32, usize), at_end: bool| {
+        let blocks = &table.rows.get(cell.0 as usize)?.cells.get(cell.1)?.blocks;
+        let mut own = blocks.iter().enumerate().filter_map(|(i, b)| match b {
+            engine::Block::Paragraph(p) => Some((i as u32, p.text.len() as u32)),
+            engine::Block::Table(_) => None,
+        });
+        let (idx, len) = if at_end { own.next_back() } else { own.next() }?;
+        let mut path = cell_path(cell);
+        path.steps.push(BridgePathStep::Block { idx });
+        let offset = if at_end { len } else { 0 };
+        Some(BridgeLogicalPos { path, offset })
+    };
+    let (start, end) = (place(first, false)?, place(last, true)?);
+    let kind = SelectionKind::TableCells {
+        table_path: path.clone(),
+        from_row: rect.top,
+        from_col: rect.left,
+        to_row: rect.bottom,
+        to_col: rect.right,
+    };
+    /* The caret is where the pointer went. */
+    let (anchor, caret) = if from <= to {
+        (start, end)
+    } else {
+        (end, start)
+    };
+    Some((anchor, caret, Some(kind)))
 }
 
 /// The table `part` with its upper left corner at `(x, y)` of the page, and
@@ -256,9 +364,7 @@ fn collect(
                 right: to,
                 joined: under.is_some_and(|u| {
                     let mut cells = u.cells.iter();
-                    cells.any(|b| {
-                        b.grid_col == cell.grid_col && b.v_merge == VMergeRole::Continue
-                    })
+                    cells.any(|b| b.grid_col == cell.grid_col && b.v_merge == VMergeRole::Continue)
                 }),
             });
             let content = cell

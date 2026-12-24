@@ -39,6 +39,8 @@ export class TableFrames {
     /** The tables on `page`, as far as they are known. Out of date, they are
      *  asked for again, and `answered` gets the answer. */
     on(page: number, answered?: (frames: Frames) => void): Frames {
+        /* Nothing stands anywhere before the first paint. */
+        if (this.layout === 0) return [];
         const known = this.pages.get(page);
         if (known?.layout !== this.layout && !this.asking.has(page)) {
             const { layout, state } = this;

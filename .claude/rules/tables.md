@@ -37,6 +37,20 @@ paths:
 - **Saving.** A child of `tblPr` / `trPr` / `tcPr` that becomes modelled is added to `ct_tbl::*_child_is_modeled` AND written through `PrChildren`; a set the user changed keeps the source bytes of its other lines (`adopt_container`).
 - **On the clipboard** (`engine/src/html_table.rs`) what a table says itself and what its style gave it travel apart (`data-nge-…` keys, `style-…` ones): a paste that knows the style states only the first. The columns a row skips are Word's placeholder cells.
 
+- **The pointer at a table (#1175).** Where its lines are says the engine, `GET_TABLE_FRAMES { page }`
+  (`engine-wasm/src/table_frames.rs`): the boxes of that page alone, a table in a cell behind its host, only of the text
+  being edited. The shell asks once per page and layout, when the pointer moves there (`ts/src/state/table-frames.ts`),
+  never per move and never behind a key. What is under the pointer is decided in `table-lines.ts` beside it (pure).
+  - A press ON a line decides nothing (`ts/src/input/table-pointer.ts` keeps it): across the line it drags, along it it
+    marks text from where it came down, let go it is the press it would have been. One command when the button comes up.
+  - A line between two columns gives one what it takes from the other, the last one changes the table's width, both as in
+    Word for the web (`engine/src/table_lines.rs`). Then every cell states its width; AutoFit stays as it was, so a
+    column that fits its contents stops at its longest word, which a trial layout says (`column_drag`). A row is never
+    lower than its text. The sizes come off the page: journalled resolved.
+  - A heading shown again and the rest of a cut row name the real row; where the page cuts a row is no line to drag.
+  - `SELECT_TABLE_LINES` is about the stored document, rows a review view hides included; `to` past the end is the end. It
+    states the rectangle itself: where rows skip columns, the two corners would say less.
+
 ## Rules that stood in CLAUDE.md until 2026-12-24
 
 - **Insert Table goes where the ENGINE's caret is (issues #600 / #754 / #771 / #779 / #759, oracle epic #733).** The toolbar sends `Command::InsertTableAtCaret { rows, cols }` (no position: the shell's mirror lagged a click); `InsertTable { at }` stays the explicit block-position form. `DocumentTree::insert_table_at_caret` (`engine/src/table_insert.rs`): a caret inside a paragraph's text splits it around the table, at a paragraph's start the table goes above it, at its end (an empty paragraph included — Google Docs keeps it, owner rule) below it; a section-ending paragraph keeps the table in its section. Every new table's grid divides `text_area_at` (the section column, or the cell a nested table lands in — never the old 6 765-twip constant), its paragraphs take a `TableSeed` (the insertion point's typing formatting on their marks; a right-to-left insertion paragraph by the layout's resolved direction → `<w:bidiVisual/>` + `<w:bidi/>` cells), and a cell minted into an existing table (Tab row, Insert Row / Column, split) takes the seed of its donor cell's end (`TableSeed::like_cell_end`, inside `cell_formatted_like`). Enter at the very start of the first cell of a table with no paragraph in front of it in its container inserts an empty paragraph above the table (`paragraph_above_leading_table`, hooked in `do_split_paragraph`). Native: `table_insert_tests.rs`, `insert_table_at_caret_tests.rs`; e2e: `insert-table-at-caret.spec.ts` (`burst` `{ click }` pins the click-then-toolbar race).

@@ -109,16 +109,36 @@
 .editor-canvas--row-line {
     cursor: row-resize;
 }
-/* The line on its way. */
-.table-guide {
+/* Beside a table a press picks a column, a row or all of it. */
+.editor-canvas--pick {
+    cursor: pointer;
+}
+.table-marks > * {
     position: absolute;
     z-index: 3;
     pointer-events: none;
+}
+/* The line on its way. */
+.table-guide {
     border-left: 1px dashed var(--nge-color-primary);
 }
 .table-guide--level {
     border-left: 0;
     border-top: 1px dashed var(--nge-color-primary);
+}
+.table-bar {
+    border-radius: 2px;
+    background: var(--nge-color-primary);
+    opacity: 0.45;
+}
+.table-handle {
+    fill: none;
+    stroke: var(--nge-color-text-muted);
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+.table-handle rect {
+    fill: var(--nge-color-surface);
 }
 
 /* Issue #847 — the Format Painter is armed: a brush beside the text cursor

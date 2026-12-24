@@ -1,7 +1,17 @@
-/* Issue #1175 — which line of a table the pointer is at, and how far it goes. */
+/* Issue #1175 — which line of a table the pointer is at and how far it goes,
+ * and what is picked beside the table. */
 import { describe, expect, it } from 'vitest';
 import type { TableFrame, TableFrameCell, TableFrameRow } from '@nge/core';
-import { dragTwips, lineRange, tableLineAt } from './table-lines';
+import {
+    dragTwips,
+    handleBox,
+    lineRange,
+    pickBar,
+    pickOnTo,
+    tableLineAt,
+    tableNear,
+    tablePickAt,
+} from './table-lines';
 
 const cell = (from: number, left: number, right: number, more = {}): TableFrameCell => ({
     from,
@@ -121,5 +131,88 @@ describe('a drag', () => {
         expect(dragTwips(hit(plain, 150, 110), 180, 1.5)).toBe(400);
         expect(dragTwips(hit(turned, 250, 110), 280, 1.5)).toBe(-400);
         expect(dragTwips(hit(plain, 100, 120), 135, 1.5)).toBe(200);
+    });
+});
+
+describe('beside a table', () => {
+    const at = (f: TableFrame | TableFrame[], x: number, y: number, ratio = 1) => {
+        const pick = tablePickAt([f].flat(), { x, y }, ratio);
+        return pick && [pick.axis, pick.from, pick.to];
+    };
+    const all = 0xffff_ffff;
+
+    it('a press picks the column under it, the row beside it, or all', () => {
+        expect(at(plain, 100, 97)).toEqual(['Columns', 0, 0]);
+        expect(at(plain, 349, 96)).toEqual(['Columns', 2, 2]);
+        expect(at(plain, 40, 130)).toEqual(['Rows', 1, 1]);
+        expect(at(plain, 42, 92)).toEqual(['Rows', 0, all]);
+        /* In the text above, in the table, behind it, below it. */
+        for (const [x, y] of [[100, 94], [100, 101], [352, 130], [40, 161], [30, 130]] as const) {
+            expect(at(plain, x, y)).toBeUndefined();
+        }
+        expect(at(plain, 100, 92, 2)).toEqual(['Columns', 0, 0]);
+    });
+
+    it('its start is on the right in a right-to-left table', () => {
+        expect(at(turned, 360, 110)).toEqual(['Rows', 0, 0]);
+        expect(at(turned, 360, 90)).toEqual(['Rows', 0, all]);
+        expect(at(turned, 300, 97)).toEqual(['Columns', 0, 0]);
+        expect(at(turned, 40, 110)).toBeUndefined();
+    });
+
+    it('in a cell there is less room for it', () => {
+        const steps = [1, 2, 3].map((idx) => ({ kind: 'BLOCK' as const, idx }));
+        const inner = frame([row(0, [cell(0, 160, 200)])], { table_path: { steps }, left: 160 });
+        expect(at([plain, inner], 156, 110)).toEqual(['Rows', 0, 0]);
+        expect(tablePickAt([plain, inner], { x: 156, y: 110 }, 1)?.frame).toBe(inner);
+        expect(at([plain, inner], 150, 110)).toBeUndefined();
+        expect(tableNear([plain, inner], { x: 170, y: 110 }, 1)).toBe(inner);
+        expect(tableNear([plain, inner], { x: 120, y: 110 }, 1)).toBe(plain);
+        expect(tableNear([plain, inner], { x: 120, y: 190 }, 1)).toBeUndefined();
+    });
+
+    it('a drag goes on over more, back and forth', () => {
+        const on = (from: [number, number], ...to: Array<[number, number]>) => {
+            const start = tablePickAt([plain], { x: from[0], y: from[1] }, 1)!;
+            return to.map(([x, y]) => {
+                const pick = pickOnTo(start, [plain], { x, y });
+                return pick && [pick.from, pick.to];
+            });
+        };
+        const columns = on([200, 97], [340, 200], [900, 97], [160, 97], [60, 97], [0, 97]);
+        expect(columns).toEqual([[1, 2], [1, 2], [1, 1], [1, 0], [1, 0]]);
+        expect(on([40, 130], [40, 150], [40, 900], [40, 105], [40, 0])).toEqual([
+            [1, 2],
+            [1, 2],
+            [1, 0],
+            [1, 0],
+        ]);
+        /* All of it is all of it. */
+        expect(on([42, 92], [340, 150])).toEqual([undefined]);
+    });
+
+    it('a drag goes on over the next page, past the heading shown again', () => {
+        const next = frame([
+            row(0, three(), { repeated: true }),
+            row(1, three(), { row: 5 }),
+            row(2, three(), { row: 6 }),
+        ]);
+        const start = tablePickAt([plain], { x: 40, y: 150 }, 1)!;
+        expect(pickOnTo(start, [next], { x: 40, y: 105 })).toMatchObject({ from: 2, to: 5 });
+        expect(pickOnTo(start, [next], { x: 40, y: 150 })).toMatchObject({ from: 2, to: 6 });
+        expect(pickOnTo(start, [], { x: 40, y: 150 })).toBeUndefined();
+        const other = frame(next.rows, { table_path: { steps: [] } });
+        expect(pickOnTo(start, [other], { x: 40, y: 150 })).toBeUndefined();
+    });
+
+    it('a bar shows what a press picks, as far as the page has it', () => {
+        const bar = (axis: 'Rows' | 'Columns', from: number, to: number, f = plain) =>
+            pickBar({ frame: f, axis, from, to }, 1);
+        expect(bar('Columns', 1, 1)).toEqual({ left: 150, top: 95, width: 100, height: 4 });
+        expect(bar('Columns', 2, 1)).toEqual({ left: 150, top: 95, width: 200, height: 4 });
+        expect(bar('Rows', 1, all)).toEqual({ left: 45, top: 120, width: 4, height: 40 });
+        expect(bar('Rows', 0, 0, turned)).toEqual({ left: 351, top: 100, width: 4, height: 20 });
+        expect(bar('Rows', 7, 9)).toBeUndefined();
+        expect(handleBox(turned, 1)).toEqual({ left: 350, top: 84, width: 16, height: 16 });
     });
 });

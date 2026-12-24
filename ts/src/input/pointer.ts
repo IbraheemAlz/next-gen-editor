@@ -260,8 +260,10 @@ export function attachPointer(
         const g = toGlobal(e);
         return imageAtPoint(g.x / dpr, g.y / dpr, activeStoryForKeys());
     };
-    /* Issue #1175 — the lines of the tables on this page. */
-    const tables = createTablePointer(canvas, client, pageIdx, toLocal, CLICK_SLOP_PX);
+    /* Issue #1175 — the lines of the tables on this page, their rows and
+       columns. */
+    const places = { toLocal, dragPlace };
+    const tables = createTablePointer(canvas, client, pageIdx, places, CLICK_SLOP_PX);
     /* The pointer says what a press takes hold of instead of going into the
        text: a text box by its border (issue #167), a line of a table. */
     const showHold = (e: PointerEvent): void => {
@@ -536,7 +538,7 @@ export function attachPointer(
     };
 
     const onDblClick = (e: MouseEvent): void => {
-        if (tables.dragged()) return;
+        if (tables.took()) return;
         /* Bump past the two single-clicks' in-flight hit-tests so their
            SET_SELECTIONs are dropped and the word selection survives. */
         gesture += 1;
@@ -604,7 +606,7 @@ export function attachPointer(
        resolves the click's owning cell engine-side and falls back to
        `SELECT_ALL` when the hit lands outside any cell. */
     const onClick = (e: MouseEvent): void => {
-        if (tables.dragged()) return;
+        if (tables.took()) return;
         /* Issue #1137 - a tap: the finger scrolled nothing and was not held. */
         if (byFinger) {
             if (finger.held()) return;
@@ -645,7 +647,7 @@ export function attachPointer(
         canvas.removeEventListener('pointerup', onPointerUp);
         canvas.removeEventListener('pointercancel', onPointerLost);
         canvas.removeEventListener('pointerleave', tables.leave);
-        tables.cancel();
+        tables.detach();
         canvas.removeEventListener('lostpointercapture', onPointerLost);
         canvas.removeEventListener('touchend', onTouchEnd);
         canvas.removeEventListener('contextmenu', onContextMenu);

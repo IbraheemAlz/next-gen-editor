@@ -274,6 +274,9 @@ export const COMMAND_META: { readonly [K in CommandType]: CommandMeta } = {
     INSERT_SHAPE: { variant: 'InsertShape', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reach: 'insertion', reads_clock: false },
     NEW_STYLE: { variant: 'NewStyle', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reach: 'paragraphs', reads_clock: false },
     UPDATE_STYLE: { variant: 'UpdateStyle', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reach: 'paragraphs', reads_clock: false },
+    GET_TABLE_FRAMES: { variant: 'GetTableFrames', mutates_doc: false, moves_selection: false, logged: false, journal: 'as_sent', read_only: true, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reach: 'outside', reads_clock: false },
+    MOVE_TABLE_LINE: { variant: 'MoveTableLine', mutates_doc: true, moves_selection: false, logged: true, journal: 'resolved', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reach: 'table', reads_clock: false },
+    SELECT_TABLE_LINES: { variant: 'SelectTableLines', mutates_doc: false, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reach: 'outside', reads_clock: false },
 };
 
 /** Issue #345 — the protection classes each enforced mode admits

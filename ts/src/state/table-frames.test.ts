@@ -13,6 +13,12 @@ const table = (left: number): TableFrame => ({
 const painted = { type: 'PAINTED' } as Event;
 const selection = (more: object = {}): Event =>
     ({ type: 'SELECTION_CHANGED', zoom: 1, document_revision: 1, ...more }) as Event;
+/** On a page that was painted. */
+const framesOf = (ask: (page: number) => Promise<readonly TableFrame[]>): TableFrames => {
+    const frames = new TableFrames(ask);
+    frames.event(painted);
+    return frames;
+};
 const settled = async (): Promise<void> => {
     for (let i = 0; i < 5; i += 1) await Promise.resolve();
 };
@@ -20,7 +26,7 @@ const settled = async (): Promise<void> => {
 describe('the tables of a page', () => {
     it('are asked for when the pointer is there, once per layout', async () => {
         const ask = vi.fn(async () => [table(10)]);
-        const frames = new TableFrames(ask);
+        const frames = framesOf(ask);
         const answered = vi.fn();
         expect(frames.on(0, answered)).toEqual([]);
         frames.on(0);
@@ -39,9 +45,15 @@ describe('the tables of a page', () => {
         expect(ask).toHaveBeenLastCalledWith(1);
     });
 
+    it('are not asked for before there is a page', () => {
+        const ask = vi.fn(async () => [table(10)]);
+        expect(new TableFrames(ask).on(0)).toEqual([]);
+        expect(ask).not.toHaveBeenCalled();
+    });
+
     it('that were asked for in front of a paint are asked for again', async () => {
         const ask = vi.fn(async () => [table(10)]);
-        const frames = new TableFrames(ask);
+        const frames = framesOf(ask);
         frames.on(0);
         frames.event(painted);
         await settled();
@@ -51,7 +63,7 @@ describe('the tables of a page', () => {
 
     it('of another text or size are forgotten, a moved caret changes nothing', async () => {
         const ask = vi.fn(async () => [table(10)]);
-        const frames = new TableFrames(ask);
+        const frames = framesOf(ask);
         frames.event(selection());
         frames.on(0);
         await settled();
@@ -67,7 +79,7 @@ describe('the tables of a page', () => {
 
     it('that an edit changed are named in no command', async () => {
         const answered = vi.fn();
-        const frames = new TableFrames(async () => [table(10)]);
+        const frames = framesOf(async () => [table(10)]);
         frames.event(selection());
         frames.on(0, answered);
         /* The answer is one about the document before this edit. */
@@ -87,7 +99,7 @@ describe('the tables of a page', () => {
     it('are asked for again after a refusal', async () => {
         const quiet = vi.spyOn(console, 'error').mockImplementation(() => undefined);
         const ask = vi.fn().mockRejectedValueOnce(new Error('gone')).mockResolvedValue([table(3)]);
-        const frames = new TableFrames(ask);
+        const frames = framesOf(ask);
         frames.on(0);
         await settled();
         frames.on(0);
