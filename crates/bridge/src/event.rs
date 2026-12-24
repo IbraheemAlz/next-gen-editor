@@ -1405,9 +1405,9 @@ error_kinds! {
     /// its `<w:maxLength>` allows.
     FormFieldFull,
     /// Issue #865 — review mode is on and the engine cannot record this
-    /// change as a tracked one yet (a section's page borders or line
-    /// numbers, a drop cap). Nothing was changed: an edit the reviewer
-    /// cannot see is worse than none.
+    /// change as a tracked one yet (a drop cap, a page number's line in a
+    /// header or footer). Nothing was changed: an edit the reviewer cannot
+    /// see is worse than none.
     CannotTrackChange,
     /// Issue #47 — the page shows the Original
     /// ([`crate::MarkupView::Original`]), where an edit would not show.

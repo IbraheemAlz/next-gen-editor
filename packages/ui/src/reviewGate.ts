@@ -1,9 +1,9 @@
 /**
  * untrackedReason — why a control is closed while Track Changes is on: its
- * change is one the engine cannot record yet (a section's page borders or
- * line numbers, issue #865), so the engine refuses it (`CannotTrackChange`)
- * rather than let an edit slip past the reviewer. The control says so before
- * the click. Reactive: call it in JSX.
+ * change is one the engine cannot record yet (a drop cap, a page number's
+ * line in a header, issue #967), so the engine refuses it
+ * (`CannotTrackChange`) rather than let an edit slip past the reviewer. The
+ * control says so before the click. Reactive: call it in JSX.
  */
 import type { EditorState } from '@nge/core';
 

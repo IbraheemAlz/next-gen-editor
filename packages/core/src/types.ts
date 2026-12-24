@@ -447,6 +447,11 @@ export interface RevisionSnapshot {
      *  kind `format`) over the whole paragraph (`start` 0, `end` its
      *  length); address it by `revision_id`. */
     para_props?: boolean;
+    /** Issue #967 — what was formatted when it is neither text nor a
+     *  paragraph: a SECTION (`<w:sectPrChange>`, kind `format`: its margins,
+     *  columns, page borders ...). `start == end` is the section's end;
+     *  address it by `revision_id`. */
+    formatted?: 'section';
     /** Issue #304 — the revision's stable id: unique per row, unchanged
      *  by edits elsewhere (two wrappers over one range are two ids).
      *  Pass it to `acceptRevision` / `rejectRevision`. Optional so

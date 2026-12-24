@@ -1,7 +1,7 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import { documentXml, readZipEntry, storedDocx, stylesXml } from './helpers/docx';
-import { boot, documentText, scrollViewportTo, settle } from './helpers/editor';
-import { reviewRows, saveThroughFileMenu, setTracking } from './helpers/review';
+import { boot, documentText, openTab, scrollViewportTo, settle } from './helpers/editor';
+import { decide, reviewRows, saveThroughFileMenu, setTracking } from './helpers/review';
 import { block, caretRectAt, inCell, openDocx, p, tbl } from './helpers/tables';
 
 /* Issue #865 - Layout > Page Borders and Layout > Line Numbers, as Word for
@@ -469,28 +469,48 @@ test('A right-to-left section: numbers on the right, "Left border" stays the lef
     expect(await framed(page, 0)).toEqual(['left']);
 });
 
-test('Track Changes closes what cannot be recorded and records the paragraph (#865)', async ({
-    page,
-}) => {
+test('Track Changes records the borders, the numbers and the paragraph (#967)', async ({ page }) => {
+    test.setTimeout(60_000);
     await openLetter(page, letter('<w:lnNumType w:countBy="1"/>'));
+    const before = await savedXml(page);
     await setTracking(page, true);
-    await expect(bordersButton(page)).toBeDisabled();
-    await expect(bordersButton(page)).toHaveAttribute('title', /turn off Track Changes/);
-    await expect(dropCapButton(page)).toBeDisabled();
-    await expect(dropCapButton(page)).toHaveAttribute('title', /turn off Track Changes/);
-    await numbersButton(page).click();
-    for (const name of ['None', 'Continuous', 'Line Numbering Options...']) {
-        await expect(item(page, name)).toBeDisabled();
-        await expect(item(page, name)).toHaveAttribute('title', /turn off Track Changes/);
-    }
-    await item(page, 'Suppress for Current Paragraph').click();
-    await settle(page);
+    await openTab(page, 'Layout');
+    await choose(page, bordersButton(page), 'Box');
+    await choose(page, numbersButton(page), 'None');
+    expect(await framed(page, 0)).toEqual(SIDES);
     expect(await numberAt(page, 0, 0)).toBeUndefined();
+    /* A section has one record, whatever was done to it. */
     await expect(reviewRows(page)).toHaveCount(1);
-    await reviewRows(page).getByRole('button', { name: 'Reject revision' }).click();
+    await expect(reviewRows(page)).toContainText('Section formatted');
+    const [, was] = (await savedXml(page)).split('<w:sectPrChange ');
+    expect(was).toContain('<w:lnNumType w:countBy="1"/>');
+    expect(was).not.toContain('pgBorders');
+    /* Made one by one, taken back one by one. */
+    await undo(page);
+    expect(await digits(page, 0, 0)).toBe(1);
+    expect(await framed(page, 0)).toEqual(SIDES);
+
+    await decide(reviewRows(page).first(), 'Reject');
+    await expect(reviewRows(page)).toHaveCount(0);
+    expect(await framed(page, 0)).toEqual([]);
+    expect(await digits(page, 0, 0)).toBe(1);
+    expect(await savedXml(page)).toBe(before);
+
+    /* What a paragraph is kept out of is the paragraph's. */
+    await openTab(page, 'Layout');
+    await choose(page, numbersButton(page), 'Suppress for Current Paragraph');
+    expect(await numberAt(page, 0, 0)).toBeUndefined();
+    await expect(reviewRows(page)).toContainText('Paragraph formatted');
+    await decide(reviewRows(page).first(), 'Reject');
     await expect(reviewRows(page)).toHaveCount(0);
     expect(await digits(page, 0, 0)).toBe(1);
+
+    /* What cannot be recorded says so. */
+    const closed = 'This change cannot be tracked yet: turn off Track Changes first';
+    await expect(dropCapButton(page)).toBeDisabled();
+    await expect(dropCapButton(page)).toHaveAttribute('title', closed);
     await setTracking(page, false);
+    await openTab(page, 'Layout');
     await expect(bordersButton(page)).toBeEnabled();
 });
 

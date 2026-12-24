@@ -635,6 +635,16 @@ mod tests {
         };
         assert!(!section_unprotected(&on));
         assert!(!section_unprotected(&SectionProps::default()));
+        /* What the section was before a tracked change is not what it is. */
+        let was_off = SectionProps {
+            source_xml: Some(
+                b"<w:sectPr><w:bidi/><w:sectPrChange w:id=\"1\" w:author=\"A\"><w:sectPr>\
+<w:formProt w:val=\"false\"/></w:sectPr></w:sectPrChange></w:sectPr>"
+                    .to_vec(),
+            ),
+            ..Default::default()
+        };
+        assert!(!section_unprotected(&was_off));
     }
 
     /// A text form field takes typing at either boundary and keeps its

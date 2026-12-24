@@ -65,4 +65,10 @@ describe('kindLabel', () => {
             'Paragraph formatted',
         );
     });
+
+    it('reads a section-property change as a formatted section (issue #967)', () => {
+        const section = rev({ kind: 'format', formatted: 'section', start: 9, end: 9 });
+        expect(kindLabel(section)).toBe('Section formatted');
+        expect(locationLabel(section)).toBe('up to block 2');
+    });
 });

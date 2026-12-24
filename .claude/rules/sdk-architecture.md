@@ -206,9 +206,10 @@ discipline.
 - **Disabled states** must not visually disappear — `disabled` + reduced
   opacity + accessible `title` tooltip explaining why.
 - **Review mode (issue #865).** A control whose change the engine refuses to
-  make unrecorded (`CannotTrackChange`, #967) is closed while Track Changes is
-  on, with `untrackedReason(state)` (`packages/ui/src/reviewGate.ts`) as its
-  `title`, beside the `protectionGate`.
+  make unrecorded (`CannotTrackChange`: a drop cap, a page number's line,
+  #967) is closed while Track Changes is on, with `untrackedReason(state)`
+  (`packages/ui/src/reviewGate.ts`) as its `title`, beside the
+  `protectionGate`.
 - **Document protection (issue #449).** A control that dispatches a command
   the open document's enforced `w:documentProtection` would refuse renders
   `disabled` with the reason as its `title`, never a live button that only
