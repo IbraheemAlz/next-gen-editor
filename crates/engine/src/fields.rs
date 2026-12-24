@@ -1318,6 +1318,8 @@ pub enum FieldStory<'a> {
     Footer(&'a str),
     /// A text box, wherever it is anchored.
     TextBox(&'a StoryRef),
+    /// A footnote or an endnote.
+    Note(&'a StoryRef),
 }
 
 impl FieldStory<'_> {
@@ -1326,7 +1328,7 @@ impl FieldStory<'_> {
         use crate::StoryRoot;
         match self {
             Self::Header(_) | Self::Footer(_) => true,
-            Self::Body => false,
+            Self::Body | Self::Note(_) => false,
             Self::TextBox(at) => matches!(at.root, StoryRoot::Header(_) | StoryRoot::Footer(_)),
         }
     }
@@ -1337,7 +1339,7 @@ impl FieldStory<'_> {
         match self {
             Self::Header(rid) => !doc.hf_dirty.headers.contains(*rid),
             Self::Footer(rid) => !doc.hf_dirty.footers.contains(*rid),
-            Self::Body | Self::TextBox(_) => false,
+            Self::Body | Self::TextBox(_) | Self::Note(_) => false,
         }
     }
 }
@@ -1367,12 +1369,16 @@ pub struct FieldSite<'a> {
 
 impl DocumentTree {
     /// `true` when any paragraph [`Self::restamp_fields`] visits (body,
-    /// cells, referenced or unreferenced parts, text boxes) carries a field
-    /// overlay.
+    /// cells, referenced or unreferenced parts, notes, text boxes) carries a
+    /// field overlay.
     pub fn has_any_fields(&self) -> bool {
         let mut found = false;
         for_each_paragraph_deep(&self.blocks, &mut |_, p| found |= holds_fields(p));
-        for blocks in self.headers.values().chain(self.footers.values()) {
+        let notes = self.footnote_stories.values();
+        let notes = notes.chain(self.endnote_stories.values());
+        let notes = notes.map(|story| &story.body);
+        let parts = self.headers.values().chain(self.footers.values());
+        for blocks in parts.chain(notes) {
             for_each_paragraph_deep_slice(blocks, &mut |_, p| found |= holds_fields(p));
         }
         found
@@ -1482,8 +1488,9 @@ impl DocumentTree {
     }
 
     /// The positional update pass. Visits every field site in document
-    /// order (the text boxes, then the body, then header parts, then footer
-    /// parts — parts in rid order) and asks `resolve` for a new result; a `Some`
+    /// order (the text boxes and the notes, then the body, then header parts,
+    /// then footer parts — parts in rid order) and asks `resolve` for a new
+    /// result; a `Some`
     /// that differs from the cached result is spliced between the
     /// sentinels (the paragraph is dirtied, the part marked for
     /// re-emission). Paragraphs whose every field resolves to its
@@ -1493,13 +1500,16 @@ impl DocumentTree {
         resolve: &mut impl FnMut(FieldSite<'_>) -> Option<String>,
     ) -> DocumentTree {
         /* Issue #1006 — the text boxes first: a result in one moves nothing
-        outside it, one in the paragraph it hangs on moves its anchor. */
+        outside it, one in the paragraph it hangs on moves its anchor. Issue
+        #1151 — and the notes, stories of their own like them. */
         let boxes = self.with_field_results(NewResult::Unasked, |site| {
-            if site.story.boxes.is_empty() {
-                return None;
-            }
+            let story = match (&site.story.root, site.story.boxes.is_empty()) {
+                (_, false) => FieldStory::TextBox(site.story),
+                (crate::StoryRoot::Note(..), true) => FieldStory::Note(site.story),
+                _ => return None,
+            };
             resolve(FieldSite {
-                story: FieldStory::TextBox(site.story),
+                story,
                 path: site.path,
                 index: site.index,
                 field: site.field,

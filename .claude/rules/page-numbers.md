@@ -43,6 +43,9 @@ paths:
   `field_layout::LiveStory` puts the values into its text first. The page's
   number is `PageDecor::number`, `None` in the code view. The other texts of a
   drawing (`DrawingBox::live`) are laid out again only where a value differs.
+- **A note shows the page it stands on** (#1151): `reshape_note_fields` for both
+  bands. A value that needs another line is `Wanted` with its `NoteAnchor`, and
+  `LiveDoc` lays the note out again. F9 stores it, a save does not.
 - **F9 stores what a text box shows, a save never does**: it must leave the
   bytes of a box nobody touched. A box in a header or footer stores the first
   page that shows it; the other texts of a drawing are only shown. The open box
@@ -62,7 +65,7 @@ paths:
   stays behind the text it stood behind (`pos_after_update`).
 - Behaviour: UX_BEHAVIOR_SPEC §X.4a. Specs: `page_numbers_tests.rs`,
   `page_number_commands_tests.rs`, `field_cell_tests.rs`,
-  `live_field_tests.rs`, `box_field_tests.rs`, `open_band_number_tests.rs`,
+  `live_field_tests.rs`, `box_field_tests.rs`, `open_band_number_tests.rs`, `note_field_tests.rs`,
   roundtrip step 317,
   `page-numbers.spec.ts`, `page-number-places.spec.ts`.
 

@@ -5332,29 +5332,35 @@ fn build_note_bodies(
         let body = note_body_of(doc, r.anchor, content_width, fonts, cfg, scale, sctx, cache);
         bodies.extend(body.map(|body| (r.anchor, body)));
     }
-    let notice = doc
-        .special_note(
-            engine::NoteKind::Footnote,
-            engine::NoteType::ContinuationNotice,
+    let notice = continuation_notice(doc);
+    let notice = (!notice.is_empty()).then(|| {
+        layout_note_blocks(
+            notice,
+            content_width,
+            fonts,
+            cfg,
+            scale,
+            sctx.with_self_mark(""),
+            cache,
         )
-        .filter(|n| {
-            n.body.iter().any(|b| match b {
-                engine::Block::Paragraph(p) => !p.text.is_empty(),
-                engine::Block::Table(_) => true,
-            })
-        })
-        .map(|n| {
-            layout_note_blocks(
-                &n.body,
-                content_width,
-                fonts,
-                cfg,
-                scale,
-                sctx.with_self_mark(""),
-                cache,
-            )
-        });
+    });
     (bodies, notice)
+}
+
+/// What stands below a note on a page it goes on from; nothing unless the
+/// document says something there.
+fn continuation_notice(doc: &DocumentTree) -> &[engine::Block] {
+    let says_something = |b: &engine::Block| match b {
+        engine::Block::Paragraph(p) => !p.text.is_empty(),
+        engine::Block::Table(_) => true,
+    };
+    doc.special_note(
+        engine::NoteKind::Footnote,
+        engine::NoteType::ContinuationNotice,
+    )
+    .map(|n| n.body.as_slice())
+    .filter(|body| body.iter().any(says_something))
+    .unwrap_or_default()
 }
 
 /// Issue #130 — one note table: the referenced note bodies laid out at
@@ -10726,7 +10732,7 @@ fn story_key(story: &engine::FieldStory<'_>) -> engine::StoryRef {
         engine::FieldStory::Body => engine::StoryRef::body(),
         engine::FieldStory::Header(rid) => part(engine::StoryRoot::Header((*rid).to_string())),
         engine::FieldStory::Footer(rid) => part(engine::StoryRoot::Footer((*rid).to_string())),
-        engine::FieldStory::TextBox(story) => (*story).clone(),
+        engine::FieldStory::TextBox(story) | engine::FieldStory::Note(story) => (*story).clone(),
     }
 }
 
@@ -16043,6 +16049,7 @@ impl Engine {
             scale,
             cache: &mut cache,
             live,
+            note: None,
             wanted: Vec::new(),
         };
         for page in fresh {
@@ -16058,6 +16065,7 @@ impl Engine {
                 reshape_band_fields(emitted, sctx, &mut relay);
             }
             reshape_body_fields(emitted, paths, sctx, &mut relay);
+            field_layout::reshape_note_fields(emitted, sctx, &mut relay);
             let said = drain_layout_notes().into_iter();
             notes.pages.extend(said.map(|note| (page, note)));
         }
@@ -16578,12 +16586,7 @@ impl Engine {
                 aside(&story.body, &mut semantics.paragraphs);
             }
         }
-        let notice_body: &[engine::Block] = doc
-            .special_note(
-                engine::NoteKind::Footnote,
-                engine::NoteType::ContinuationNotice,
-            )
-            .map_or(&[], |n| &n.body);
+        let notice_body = continuation_notice(doc);
         for page in pages.iter_mut() {
             for band in [&mut page.footnotes, &mut page.endnotes] {
                 for entry in band.entries.iter_mut() {
@@ -17601,9 +17604,10 @@ impl Engine {
         let mut page_values = None;
         let mut changed = toc_changed;
         let new_doc = doc.restamp_fields(&mut |site| {
-            /* Issue #1006 — a save leaves a text box as the file has it: Word
-            writes its numbers when it lays it out. */
-            if !regenerate_tocs && matches!(site.story, engine::FieldStory::TextBox(_)) {
+            /* Issues #1006 / #1151 — a save leaves a text box and a note as the
+            file has them: Word writes their numbers when it lays them out. */
+            use engine::FieldStory::{Note, TextBox};
+            if !regenerate_tocs && matches!(site.story, Note(_) | TextBox(_)) {
                 return None;
             }
             /* Issues #1131 / #1132 — a result somebody corrected is saved as
@@ -17738,6 +17742,7 @@ impl Engine {
                     push(&body, p, sp, pb);
                 });
             }
+            field_layout::for_each_note_field(page, doc, &mut push);
             for (is_header, band) in [(true, page.header.as_ref()), (false, page.footer.as_ref())] {
                 let Some(band) = band else { continue };
                 let Some(rid) = band.source_rid.as_deref() else {
@@ -37856,6 +37861,10 @@ mod band_page_setup_tests;
 /// Issues #1055 / #140 — live values that change the lines around them.
 #[cfg(test)]
 mod live_field_tests;
+
+/// Issue #1151 — page numbers in footnotes and endnotes.
+#[cfg(test)]
+mod note_field_tests;
 
 /// Issues #154 / #147 — the page a table of contents names for a heading.
 #[cfg(test)]
