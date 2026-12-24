@@ -23534,27 +23534,19 @@ impl Engine {
         }
         /* Issue #914 — what the copy leaves out, for the paste of a cut. */
         let whole = doc.slice_with_hidden(&targets, &block_slice);
-        self.clipboard_payload(
-            source,
-            plain,
-            block_slice,
-            whole,
-            range,
-            include_docx,
-            cuts_mark,
-        )
+        let blocks = (block_slice, whole);
+        self.clipboard_payload(source, plain, blocks, range, include_docx, cuts_mark)
     }
 
-    /// The flavours of a copy: `blocks` of the story being edited, `whole`
-    /// with the hidden text that stays behind, `source` the document they are
-    /// of. `cuts_mark`: a cut of them takes the last paragraph's mark along
+    /// The flavours of a copy: `blocks` of the story being edited, and with
+    /// the hidden text that stays behind, `source` the document they are of.
+    /// `cuts_mark`: a cut of them takes the last paragraph's mark along
     /// (issue #1195).
     fn clipboard_payload(
         &self,
         source: &DocumentTree,
         plain: String,
-        block_slice: Vec<engine::Block>,
-        whole: Option<Vec<engine::Block>>,
+        (block_slice, whole): (Vec<engine::Block>, Option<Vec<engine::Block>>),
         range: Option<BridgeLogicalRange>,
         include_docx: bool,
         cuts_mark: bool,

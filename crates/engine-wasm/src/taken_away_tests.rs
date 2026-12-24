@@ -93,6 +93,9 @@ fn view(e: &mut Engine, view: MarkupView) {
 fn check(source: &[u8], go: &dyn Fn(&mut Engine)) -> Copy {
     let take = |shown: Option<MarkupView>, decide: Option<Command>| {
         let mut e = open(source);
+        /* A copy made before is not taken for the next one. */
+        done(apply(&mut e, Command::SelectAll));
+        copied(&mut e);
         if let Some(decide) = decide {
             done(apply(&mut e, decide));
             assert!(!e.has_changes(), "nothing is left to decide");

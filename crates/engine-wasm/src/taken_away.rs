@@ -34,9 +34,14 @@ pub(crate) struct Taken {
 }
 
 impl Engine {
+    /// Nothing is struck in the document in front.
+    fn is_as_taken(&self) -> bool {
+        self.viewing() || !self.has_changes()
+    }
+
     /// `doc` with every change accepted. `None`: it is like that already.
     fn accepted(&self, doc: &DocumentTree) -> Option<Arc<ReviewLens>> {
-        if self.viewing() || !self.has_changes() {
+        if self.is_as_taken() {
             return None;
         }
         ReviewLens::new(doc, ReviewView::NoMarkup).map(Arc::new)
@@ -44,6 +49,9 @@ impl Engine {
 
     /// [`Self::accepted`] of the document in front, or of its story `story`.
     fn taken_along(&self, doc: &DocumentTree, story: Option<StoryRef>) -> Option<Arc<ReviewLens>> {
+        if self.is_as_taken() {
+            return None;
+        }
         let of = (self.state_key(), story);
         let mut last = self.review.taken.borrow_mut();
         if let Some((known, lens)) = &*last
