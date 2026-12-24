@@ -160,7 +160,7 @@ async function savedWith(page: Page, i: number, deg: number, xml: string): Promi
 test('a picture with a border keeps its crop when it is turned, and both when it is cropped again', async ({
     page,
 }) => {
-    test.setTimeout(60_000);
+    test.slow();
     const before = (await opened(page, DOCUMENT))[IN_LINE]!;
     await shows(page, IN_LINE, HALVES);
 
@@ -188,7 +188,7 @@ test('a picture with a border keeps its crop when it is turned, and both when it
 });
 
 test('so does one that floats, tilted and mirrored', async ({ page }) => {
-    test.setTimeout(60_000);
+    test.slow();
     await opened(page, DOCUMENT);
     expect(await turn(page, FLOATING)).toBe(30);
     await shows(page, FLOATING, mirrored(HALVES));
@@ -203,7 +203,7 @@ test('so does one that floats, tilted and mirrored', async ({ page }) => {
 });
 
 test('and one in text that runs up, which turns it as well', async ({ page }) => {
-    test.setTimeout(60_000);
+    test.slow();
     await opened(page, IN_TURNED_TEXT);
     expect(await turn(page, IN_LINE), 'as it is seen').toBe(270);
     await shows(page, IN_LINE, HALVES);
