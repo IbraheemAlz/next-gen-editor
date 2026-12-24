@@ -842,6 +842,8 @@ fn read_docx_scoped(
         document.settings.no_html_auto_spacing = settings.no_html_auto_spacing;
         /* Issue #610 — where a section's gutter goes (read-only). */
         document.settings.gutter_at_top = settings.gutter_at_top;
+        /* Issue #879 — the Word version whose layout is asked for. */
+        document.settings.compatibility_mode = settings.compatibility_mode;
         /* Issue #326 — hyphenation (read-only: the part passes through). */
         document.settings.auto_hyphenation = settings.auto_hyphenation;
         document.settings.hyphenation_zone = settings.hyphenation_zone;

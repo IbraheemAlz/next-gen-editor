@@ -1459,9 +1459,29 @@ pub struct DocumentSettings {
     /// [`Self::mirror_margins`]; [`Self::gutter_on_top`] is the rule.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub gutter_at_top: bool,
+    /// Issue #879 — `<w:compatSetting w:name="compatibilityMode">`
+    /// ([MS-DOCX] 2.4.1): the Word version whose layout the document asks
+    /// for (15 = Word 2013 and later). `None` = the element is absent. Read
+    /// it through [`Self::compatibility_mode`]. Read-only ingest; absent
+    /// from snapshots while unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compatibility_mode: Option<u32>,
 }
 
 impl DocumentSettings {
+    /// Issue #879 — the compatibility mode Word opens the document in; 12
+    /// (Word 2007) when it names none.
+    pub fn compatibility_mode(&self) -> u32 {
+        self.compatibility_mode.unwrap_or(12)
+    }
+
+    /// Issue #879 — a `<w:pageBreakBefore/>` paragraph keeps its
+    /// space-before on top of the page it opens, as Word laid it out before
+    /// its 2013 mode (measured in the modes 15, 14 and 12).
+    pub fn page_break_before_keeps_space(&self) -> bool {
+        self.compatibility_mode() < 15
+    }
+
     /// Issue #610 — the document's gutters widen the TOP margin. A mirrored
     /// document is bound on its inside edge, so `<w:gutterAtTop/>` says
     /// nothing there (Word greys "Gutter position" out under "Mirror
@@ -1516,6 +1536,7 @@ impl Default for DocumentSettings {
             no_html_auto_spacing: false,
             default_tab_stop: None,
             gutter_at_top: false,
+            compatibility_mode: None,
         }
     }
 }

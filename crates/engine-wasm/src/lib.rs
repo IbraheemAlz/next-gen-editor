@@ -3779,6 +3779,13 @@ impl<'a> StyleContext<'a> {
         }
     }
 
+    /// Issues #95 / #179 — whether a page break may leave one line of `para`
+    /// alone (`false`) or keeps two together.
+    fn widow_control(&self, para: &engine::Paragraph) -> bool {
+        let default_on = self.settings.is_none_or(|s| s.widow_control_default);
+        para.props.widow_control_on(default_on)
+    }
+
     /// `<w:doNotUseHTMLParagraphAutoSpacing/>`
     /// ([`engine::DocumentSettings::no_html_auto_spacing`]).
     fn no_html_auto_spacing(&self) -> bool {
@@ -7354,6 +7361,7 @@ fn layout_cell_blocks(
         paragraph_decor::stamp_paragraph_decor(&mut pb, &p, tl.scale);
         /* Issue #126 — a cell's fields resolve per page like the body's. */
         pb.fields = field_layout::layout_fields(&p, sctx);
+        pb.flow.widow_control = sctx.widow_control(&p);
         (
             LayoutBlock::Paragraph(pb),
             paragraph_gap::gaps_px(&p, place, tl.scale, sctx),
@@ -7363,7 +7371,7 @@ fn layout_cell_blocks(
     for (i, b) in blocks.iter().enumerate() {
         match b {
             engine::Block::Paragraph(p) => {
-                let (lb, spacing) = cell_paragraph(tl, p, Place::in_flow(&at, i), layer);
+                let (lb, spacing) = cell_paragraph(tl, p, Place::in_cell(&at, i), layer);
                 stack(lb, spacing, &mut out);
             }
             engine::Block::Table(t) if depth >= MAX_TABLE_LAYOUT_DEPTH => {
@@ -13765,6 +13773,7 @@ impl Engine {
                 outside margins under `<w:mirrorMargins/>`. */
                 .with_mirror_margins(doc.settings.mirror_margins)
                 .with_gap_rule(sctx.gap_rule())
+                .with_page_break_before_gap(doc.settings.page_break_before_keeps_space())
                 /* Issue #647 — the pages carry the layout scale: border
                 widths and separator rules follow the zoom / DPR. */
                 .with_scale(scale)
@@ -14094,9 +14103,7 @@ impl Engine {
                         Word's own default is ON). */
                         para_box.keep_next = para.props.keep_next_on();
                         para_box.flow.keep_lines = para.props.keep_lines_on();
-                        para_box.flow.widow_control = para
-                            .props
-                            .widow_control_on(doc.settings.widow_control_default);
+                        para_box.flow.widow_control = sctx.widow_control(para);
                         after_keep_next = para.props.keep_next_on();
                         /* Issue #75 — `<w:pageBreakBefore/>` (resolved
                         through the style cascade like keepNext). Only

@@ -343,3 +343,54 @@ fn a_page_break_in_the_body_still_opens_a_page() {
     let e = open(settings_docx(&body, &sect_pr(), "", ""));
     assert_eq!(build(&e).len(), 2);
 }
+
+/// Issue #879 — `w:compatSetting compatibilityMode` decides whether a
+/// `<w:pageBreakBefore/>` paragraph keeps its space-before on top of the page:
+/// Word's own page has it in the modes 14 and 12 (the mode of a document that
+/// names none) and not in 15. The settings part is saved as it was read.
+#[test]
+fn an_older_documents_page_break_before_keeps_its_space() {
+    let body = "<w:p><w:r><w:t>one</w:t></w:r></w:p>\
+         <w:p><w:pPr><w:pageBreakBefore/><w:spacing w:before=\"600\"/></w:pPr>\
+         <w:r><w:t>two</w:t></w:r></w:p>";
+    let mode_15 = settings_docx(body, &sect_pr(), "", "");
+    let setting = |val: &str| {
+        format!(
+            "<w:compatSetting w:name=\"compatibilityMode\" \
+             w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"{val}\"/>"
+        )
+    };
+    let with_mode = |new: &str| {
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, bytes) in parts(&mode_15) {
+            let bytes = if name == "word/settings.xml" {
+                let xml = String::from_utf8(bytes).expect("UTF-8");
+                assert!(xml.contains(&setting("15")));
+                xml.replace(&setting("15"), new).into_bytes()
+            } else {
+                bytes
+            };
+            let options = zip::write::SimpleFileOptions::default();
+            zip.start_file(name, options).expect("entry");
+            zip.write_all(&bytes).expect("write");
+        }
+        zip.finish().expect("zip").into_inner()
+    };
+    for (source, top) in [
+        (mode_15.clone(), 0.0),
+        (with_mode(&setting("14")), 30.0),
+        (with_mode(""), 30.0),
+    ] {
+        let mut e = open(source.clone());
+        let (pages, _, _, _) = e.build_pages(1.0, false, None).expect("layout");
+        assert_eq!(pages.len(), 2);
+        assert_eq!(pages[1].blocks[0].origin().y, top);
+        let Event::DocumentSaved { bytes, .. } = apply(&mut e, Command::SaveDocx) else {
+            panic!("saved");
+        };
+        let (was, is) = (parts(&source), parts(&bytes));
+        assert_eq!(is["word/settings.xml"], was["word/settings.xml"]);
+        assert_eq!(is["word/document.xml"], was["word/document.xml"]);
+    }
+}

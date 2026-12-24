@@ -545,8 +545,8 @@ hard failure so CI catches a new loop instead of a silent recovery.
   each styled cell's paragraphs AS LAID OUT under the layer. Never paint
   a cell from `CellProperties::{shading, borders}` directly.
 - **The gap between two paragraphs has ONE rule, in every flow (issues
-  #826 / #623 / #816 / #818 / #821 / #842).** Word leaves the LARGER of the space after
-  the first and the space before the second (measured in Word for the web):
+  #826 / #623 / #816 / #818 / #821 / #842 / #879).** Word leaves the LARGER of
+  the space after the first and the space before the second (measured in Word for the web):
   `layout::GapRule`, asked by the paginator (`Paginator::with_gap_rule`:
   body, column balance, keep chains, a cut note's slices) and by
   `layout::StackCursor`, the stacker of everything that does not paginate
@@ -559,12 +559,13 @@ hard failure so CI catches a new loop instead of a silent recovery.
   `paragraph_gap::gaps_px`: its cascaded `<w:spacing>`, an automatic gap as
   14 pt, and `<w:contextualSpacing/>` dropping the paragraph's OWN gap
   towards a neighbour of the same applied style (`StyleCascade::same_style`;
-  a drop-cap frame is stepped over). An automatic gap stands between two
-  paragraphs only (measured on the page Word prints): none at the top and
-  bottom of a cell, note, text box or band, none between two items of one
-  list (same `numId`, any level), none where the paragraph opens a page or a
-  column (`ParaFlow::auto_before`, the paginator's part) - and under the
-  setting there are none at all, the numbers beside the switches count.
+  a drop-cap frame is stepped over). An automatic gap needs something above
+  it (measured on the page Word prints): none on top of a cell, note, text box
+  or band, none between two items of one list (same `numId`, any level), none
+  where the paragraph opens a page or a column (`ParaFlow::auto_before`, the
+  paginator's part). Under the LAST paragraph of a flow it counts, but for a
+  table cell's (`Place::in_cell`). Under the setting there are none at all, the
+  numbers beside the switches count.
   A cell passes the paragraph AS IT LAYS OUT
   (`StyleContext::cell_paragraph`: "Table Grid"'s after = 0 decides).
   The boxes carry each paragraph's own gaps (`ParaFlow::space_before /
@@ -575,14 +576,23 @@ hard failure so CI catches a new loop instead of a silent recovery.
   cell's / band's top, the last one's space-after above a cell's bottom
   padding and in a band's height (`layout::stacked_height`, never a sum of
   block heights). A block that MOVED to a fresh page or column opens it
-  without its space-before. A table row cut BETWEEN two paragraphs shares
-  their gap instead (Word's page: 10 after, 20 before): the space-after stays
-  above the break (`RowSplit::keep_space_after`, as far as the page has room:
-  the text alone decides where the row is cut and which notes come along) and
-  the continued cell opens with the rest, `GapRule::added_before`. A row whose
-  text fits and whose last space-after does not moves whole. #879 lists the
-  edges Word has not been measured at. The #379 table key hashes the resolved
-  gaps and the rule, and the verified hit checks them.
+  without its space-before, and so does one a page break puts there: behind a
+  page break character always (`Paginator::cur_follows_break`), behind
+  `<w:pageBreakBefore/>` since compatibility mode 15
+  (`DocumentSettings::page_break_before_keeps_space`; a document that names no
+  mode is one of the older ones). The first paragraph of the document or of a
+  section keeps it, and where a continuous section starts in the middle of a
+  page the two gaps ADD (`set_section_cursor`).
+  A table row cut BETWEEN two paragraphs shares their gap instead (Word's
+  page: 10 after, 20 before): the space-after stays above the break and the
+  continued cell opens with the rest, `GapRule::added_before`. So a paragraph
+  ends above the break only where its space-after has room too: when it has
+  not, the last line goes on together with the space, two lines under widow
+  control (`table_split::lines_above_without_space`; in the body the line stays
+  and the space is cut at the page's end). On a page of the row's own the space
+  gives way, or the cut would never land. The #379 table key hashes the
+  resolved gaps, the rule and the widow switch, and the verified hit checks
+  them.
 - **A list marker never prints over its text (issue #819).** A list item
   with no room in front of it (`<w:ind w:left="0" w:firstLine="0"/>`) starts
   its first line behind the marker (`paragraph::with_marker_room`: a first-line
