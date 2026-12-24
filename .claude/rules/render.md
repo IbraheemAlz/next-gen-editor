@@ -92,7 +92,7 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   (#761): the word starts where its letters do — before `seg_from` when an
   earlier line hyphenated it — and only points past `seg_from` qualify.
 - **Tab stops have ONE model, `layout::tabs` (issues #639 / #807 / #808 /
-  #881 / #884).**
+  #881 / #882 / #884).**
   The filler resolves each tab WHILE it fills the line (`TabRules::reach`,
   from the line's own frame `LineWidths::frame(i)`) and records it
   (`PlacedTab`); the tab pass (`apply_placed_tabs`) only turns the records
@@ -114,13 +114,21 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   `integer_end`): the sign is `DocumentSettings::decimal_sign`
   (`<w:decimalSymbol>`, else the default text language's), asked through
   `StyleContext::decimal_sign` and carried by `TabKind::Decimal`; never
-  compare with a literal `.` or `,`. ECMA-376 defines (1);
-  the rest is Word's print rendering, pinned by `word_tabs_docx` in
-  `tab_layout_tests` and `word_tab_wraps_docx` in `tab_detail_tests`. The
-  grid is `DocumentSettings::default_tab_stop_twips`
-  (720 when absent, 1..=31 680), scaled by `StyleContext::default_tab_px`
-  into `ParagraphConfig::default_tab_px` at every place that builds one, and
-  hashed by `paragraph_layout_key` (the table key reaches it through that).
+  compare with a literal `.` or `,`. (7) In a table cell a decimal stop that
+  is the paragraph's ONLY custom stop takes its lines without a tab
+  character, wrapped and empty ones too (#882): `StyleContext::in_cell` says
+  "cell", `tab_stops_to_layout_px` marks the stop (`leads`), and
+  `TabRules::leading` opens each line with it; the line carries that room
+  itself (`ComposedLine::lead`, no glyph has it), so alignment, justification
+  and the caret of an empty line go through `text_origin_x` / `blank_lead`.
+  ECMA-376 defines (1); the rest is Word's print rendering, pinned by
+  `word_tabs_docx` in `tab_layout_tests` and by `word_tab_wraps_docx` /
+  `word_number_cells_docx` in `tab_detail_tests`. The grid is
+  `DocumentSettings::default_tab_stop_twips` (720 when absent, 1..=31 680),
+  scaled by `StyleContext::default_tab_px` into
+  `ParagraphConfig::default_tab_px` at every place that builds one, and
+  hashed by `paragraph_layout_key` (the table key reaches it through that),
+  which hashes the stops as LOWERED (`tab_stops_to_layout_px`), not as stored.
   `bar` and `clear` are no stops; the bar's line is not drawn yet (#880).
 - **Paragraph direction has ONE resolution (issues #195 / #552 / #731).**
   `paragraph_base_direction(p, styles, base)`: the paragraph's own

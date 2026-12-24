@@ -3740,6 +3740,9 @@ struct StyleContext<'a> {
     /// Issue #356 — the document's `<w:pPrDefault>`: the base of a cell
     /// paragraph's layered properties (`StyleCascade::cell_props`).
     para_defaults: &'a engine::ParaProperties,
+    /// Issue #882 — the paragraphs are those of a table cell
+    /// ([`Self::in_cell`]).
+    table_cell: bool,
 }
 
 impl<'a> StyleContext<'a> {
@@ -3749,6 +3752,7 @@ impl<'a> StyleContext<'a> {
             settings: Some(&doc.settings),
             table_styles: &doc.table_styles,
             para_defaults: &doc.style_defaults,
+            table_cell: false,
             cascade: doc.style_cascade(),
             run_defaults: &doc.style_run_defaults,
             note_markers: None,
@@ -3857,7 +3861,9 @@ impl<'a> StyleContext<'a> {
     /// Issue #356 — this context for the paragraphs of a table cell whose
     /// table style gives them `layer` (`engine::TableFormat::layer`): the
     /// cascade carries it, so `run_base` (span materialization, the
-    /// paragraph mark, hyphenation, the layout key) folds it in.
+    /// paragraph mark, hyphenation, the layout key) folds it in. Every
+    /// cell's paragraphs are laid out through it, layer or none: a decimal
+    /// tab stop does more in a cell (issue #882).
     fn in_cell<'b>(self, layer: Option<&'b engine::TableCellLayer>) -> StyleContext<'b>
     where
         'a: 'b,
@@ -3865,6 +3871,7 @@ impl<'a> StyleContext<'a> {
         let base: StyleContext<'b> = self;
         StyleContext {
             cascade: base.cascade.in_table_cell(layer),
+            table_cell: true,
             ..base
         }
     }
@@ -5788,8 +5795,9 @@ fn effective_layout_indents(para: &engine::Paragraph, scale: f32) -> (f32, f32, 
 /// pairs the layout pass consumes. `Clear` and `Bar` kinds drop here:
 /// neither is a stop (clear-of-inherited only matters for the cascade
 /// resolver; a bar is a rule a tab passes, issue #808). A decimal stop
-/// takes the document's sign along (issue #881). Sorted ascending by
-/// position.
+/// takes the document's sign along (issue #881), and one that is the only
+/// stop of a table cell's paragraph leads its lines (issue #882). Sorted
+/// ascending by position. The paragraph cache key hashes the answer.
 fn tab_stops_to_layout_px(
     stops: &[engine::TabStop],
     scale: f32,
@@ -5798,17 +5806,23 @@ fn tab_stops_to_layout_px(
     let mut out: Vec<layout::paragraph::TabStopPx> = stops
         .iter()
         .filter_map(|s| {
-            let kind = match s.kind {
+            let engine::TabStop {
+                position_pt,
+                kind,
+                leader,
+            } = s;
+            let kind = match kind {
                 engine::TabKind::Left => layout::paragraph::TabKind::Left,
                 engine::TabKind::Center => layout::paragraph::TabKind::Center,
                 engine::TabKind::Right => layout::paragraph::TabKind::Right,
                 engine::TabKind::Decimal => layout::paragraph::TabKind::Decimal {
                     sign: sctx.decimal_sign(),
+                    leads: false,
                 },
                 engine::TabKind::Clear | engine::TabKind::Bar => return None,
             };
             /* Issue #81 — the stop's leader rides to the renderer. */
-            let leader = match s.leader {
+            let leader = match leader {
                 engine::TabLeader::None => None,
                 engine::TabLeader::Dot => Some(layout::TabLeaderKind::Dot),
                 engine::TabLeader::Hyphen => Some(layout::TabLeaderKind::Hyphen),
@@ -5816,9 +5830,14 @@ fn tab_stops_to_layout_px(
                 engine::TabLeader::Heavy => Some(layout::TabLeaderKind::Heavy),
                 engine::TabLeader::MiddleDot => Some(layout::TabLeaderKind::MiddleDot),
             };
-            Some((s.position_pt * scale, kind, leader))
+            Some((position_pt * scale, kind, leader))
         })
         .collect();
+    if sctx.table_cell
+        && let [(_, layout::paragraph::TabKind::Decimal { leads, .. }, _)] = out.as_mut_slice()
+    {
+        *leads = true;
+    }
     out.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
     out
 }
@@ -26095,6 +26114,7 @@ mod tests {
             settings: None,
             table_styles: Box::leak(Box::default()),
             para_defaults: Box::leak(Box::default()),
+            table_cell: false,
         }
     }
 
@@ -26132,6 +26152,7 @@ mod tests {
             settings: None,
             table_styles: Box::leak(Box::default()),
             para_defaults: Box::leak(Box::default()),
+            table_cell: false,
         };
         let mut para = engine::Paragraph {
             text: "hello world".into(),
@@ -26200,6 +26221,7 @@ mod tests {
             settings: None,
             table_styles: Box::leak(Box::default()),
             para_defaults: Box::leak(Box::default()),
+            table_cell: false,
         };
         let theme: &'static engine::DocumentTheme = Box::leak(Box::new(theme));
         let mut para = engine::Paragraph {

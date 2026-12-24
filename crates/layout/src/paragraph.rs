@@ -14,7 +14,7 @@ use crate::boxes::{
     LineBox, LineSegment, MarkerBox, ParagraphBox, Point, PositionedGlyph, Size, SpanFace,
     StyleSpan, TextAttrs, VisualRun,
 };
-use crate::line_fill::{ComposedLine, LineFiller, LineFit};
+use crate::line_fill::{ComposedLine, LineFiller, LineFit, blank_lead};
 use crate::tabs::{LineFrame, PlacedTab};
 use crate::watchdog::DegradeReason;
 use std::borrow::Cow;
@@ -400,7 +400,7 @@ fn layout_paragraph_in(
             }
             justify_line(
                 &mut line.line,
-                line.width,
+                line.width - line.lead,
                 cfg.text,
                 cfg.fonts,
                 line.last_tab,
@@ -435,6 +435,7 @@ fn layout_paragraph_in(
             width: avail,
             to_margin,
             last_tab: _,
+            lead,
         } = composed;
         let (ascent, descent) = line_extents(
             &line,
@@ -455,8 +456,7 @@ fn layout_paragraph_in(
         /* Issue #702 — the white space a wrapped line ends with hangs past
         the trailing margin: only the ink is aligned. */
         let hang = hanging_advance(&line, cfg.text, broke, avail);
-        let inner_origin =
-            alignment_origin_x(line.width, hang, avail, line.alignment, cfg.base_direction);
+        let inner_origin = text_origin_x(&line, lead, hang, avail, cfg.base_direction);
         /* The first-line indent insets the LEADING edge. For LTR that edge is
         the physical LEFT, so the line origin shifts right by `first_line_extra`.
         For RTL the leading edge is the physical RIGHT: the shrunken width above
@@ -496,13 +496,6 @@ fn layout_paragraph_in(
         /* Issue #760 — the placeholder is the paragraph's first line: it sits
         where typed text would start, at the first-line (hanging) indent,
         exactly like a text line (`first_line_origin_shift` above). */
-        let inner_origin = alignment_origin_x(
-            0.0,
-            0.0,
-            widths.avail(first_line_index),
-            cfg.alignment,
-            cfg.base_direction,
-        );
         let first_line_origin_shift = if rtl {
             0.0
         } else {
@@ -516,10 +509,7 @@ fn layout_paragraph_in(
             cfg.line_height_exact,
         );
         let mut line = LineBox {
-            origin: Point {
-                x: leading_off + first_line_origin_shift + inner_origin,
-                y: 0.0,
-            },
+            origin: Point::default(),
             baseline,
             height,
             width: 0.0,
@@ -541,6 +531,11 @@ fn layout_paragraph_in(
             line.baseline = a;
             line.height = a + d;
         }
+        let frame = widths.frame(first_line_index);
+        let lead = blank_lead(&cfg, frame);
+        line.origin.x = leading_off
+            + first_line_origin_shift
+            + text_origin_x(&line, lead, 0.0, frame.width, cfg.base_direction);
         y = line.height;
         lines.push(line);
     }
@@ -880,10 +875,11 @@ fn compose_band(
             width,
             to_margin,
             last_tab,
+            lead,
         } = composed;
         let paragraph_last = ended_paragraph && k == last_in_band;
         if cfg.alignment == Alignment::Justify && broke && !paragraph_last {
-            justify_line(&mut line, width, cfg.text, cfg.fonts, last_tab);
+            justify_line(&mut line, width - lead, cfg.text, cfg.fonts, last_tab);
         }
         let (a, d) = line_extents(
             &line,
@@ -897,7 +893,7 @@ fn compose_band(
         descent = descent.max(d);
         /* Issue #702 / #808 — see `layout_paragraph`. */
         let hang = hanging_advance(&line, cfg.text, broke, width);
-        let inner = alignment_origin_x(line.width, hang, width, line.alignment, cfg.base_direction);
+        let inner = text_origin_x(&line, lead, hang, width, cfg.base_direction);
         let left = if rtl && to_margin { 0.0 } else { seg.x0 };
         line.origin = Point { x: left + inner, y };
         /* A band no cutout touched keeps the pre-#82 shape (no segment
@@ -2629,6 +2625,23 @@ fn alignment_origin_x(
                 0.0
             }
         }
+    }
+}
+
+/// Issue #882 — where the text of a line that leads in by `lead` starts: the
+/// line is aligned lead and text together, the lead on the leading side.
+fn text_origin_x(
+    line: &LineBox,
+    lead: f32,
+    hang: f32,
+    content_width: f32,
+    base: ShapingDirection,
+) -> f32 {
+    let width = line.width + lead;
+    let origin = alignment_origin_x(width, hang, content_width, line.alignment, base);
+    match base {
+        ShapingDirection::Ltr => origin + lead,
+        ShapingDirection::Rtl => origin,
     }
 }
 

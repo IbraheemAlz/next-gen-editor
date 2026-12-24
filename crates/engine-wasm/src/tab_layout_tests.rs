@@ -23,7 +23,7 @@ fn block_on<F: std::future::Future>(fut: F) -> F::Output {
     }
 }
 
-fn apply(e: &mut Engine, cmd: Command) -> Event {
+pub(super) fn apply(e: &mut Engine, cmd: Command) -> Event {
     let evt = block_on(e.apply(cmd));
     assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
     evt

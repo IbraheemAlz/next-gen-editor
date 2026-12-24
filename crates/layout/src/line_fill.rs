@@ -15,7 +15,8 @@
 //! * a tab takes its REAL advance while the line is filled (#808), from the
 //!   one tab rule ([`crate::tabs`]): a line breaks in front of a tab whose
 //!   stop is out of reach, and never between a tab and the word behind it
-//!   (#884): the two move on together, or the word is cut there.
+//!   (#884): the two move on together, or the word is cut there;
+//! * a line of a column of numbers leads in with a tab of its own (#882).
 //!
 //! Cost: every segment is measured once and its width added to the line's,
 //! so a paragraph costs O(breaks) measurements, not the O(breaks²) of
@@ -38,7 +39,7 @@ use crate::tabs::{
     LineFrame, PlacedTab, Reach, TabAt, TabRules, apply_placed_tabs, pen_at, tabs_of,
 };
 use std::cell::Cell;
-use text_pipeline::{ParagraphBidi, break_opportunities};
+use text_pipeline::{Alignment, ParagraphBidi, break_opportunities};
 
 /// One composed line before it is positioned: the shaped box, and how it
 /// was filled — what justification and alignment go by.
@@ -57,6 +58,9 @@ pub(crate) struct ComposedLine {
     /// The last tab on the line: justification only stretches the text
     /// behind it.
     pub last_tab: Option<PlacedTab>,
+    /// Issue #882 — the room the line leaves in front of its text, along the
+    /// reading direction: the tab of its own it leads in with.
+    pub lead: f32,
 }
 
 /// What [`LineFiller::fill`] settled on for one line.
@@ -171,7 +175,8 @@ impl<'c, 'a> LineFiller<'c, 'a> {
             tabs: Vec::new(),
             frame,
         };
-        let mut width = frame.width;
+        f.tabs.extend(self.rules.leading(start, frame));
+        let mut width = f.width();
         let mut tabs = self.tabs[self.tabs.partition_point(|t| t.at < start)..]
             .iter()
             .copied()
@@ -255,6 +260,7 @@ impl<'c, 'a> LineFiller<'c, 'a> {
         }
         if let Some(tab) = f.tabs.last().copied()
             && f.last_fit == tab.end
+            && !tab.is_leading()
         {
             return self.wrap_behind_tab(f, tab, to, width, whole);
         }
@@ -348,19 +354,31 @@ impl<'c, 'a> LineFiller<'c, 'a> {
         if !fit.hyphen.is_none() {
             append_break_hyphen(&mut line, self.cfg.fonts, fit.end, fit.hyphen);
         }
-        apply_placed_tabs(
+        let mut lead = apply_placed_tabs(
             &mut line,
             self.cfg.text,
             &fit.tabs,
             wrapped,
             self.cfg.base_direction,
         );
+        let last_tab = fit.tabs.last().copied();
+        /* Issue #882 — like every aligned tab in front of text that wrapped
+        and is justified, the lead gives its room to the text's spaces. */
+        if wrapped
+            && self.cfg.alignment == Alignment::Justify
+            && last_tab.is_some_and(|tab| tab.is_leading())
+            && self.cfg.text[start..ink_end(self.cfg.text, start, fit.end)]
+                .contains(char::is_whitespace)
+        {
+            lead = 0.0;
+        }
         ComposedLine {
             line,
             broke: wrapped,
             width: fit.width,
             to_margin: fit.to_margin,
-            last_tab: fit.tabs.last().copied(),
+            last_tab,
+            lead,
         }
     }
 
@@ -374,6 +392,14 @@ impl<'c, 'a> LineFiller<'c, 'a> {
             width: frame.width,
             to_margin: false,
             last_tab: None,
+            lead: blank_lead(self.cfg, frame),
         }
     }
+}
+
+/// Issue #882 — how far a line without text leads in: the caret stands where
+/// the number will.
+pub(crate) fn blank_lead(cfg: &ParagraphConfig<'_>, frame: LineFrame) -> f32 {
+    let tab = TabRules::of(cfg).leading(0, frame);
+    tab.map_or(0.0, |tab| tab.alone().min(frame.width))
 }

@@ -1,7 +1,8 @@
-//! Issues #884 / #881 — the details of tab stops Word was measured at, one
-//! page per group: what a tab takes along to the next line, and where a word
-//! longer than a line is cut behind it ([`word_tab_wraps_docx`]); numbers with
-//! grouped thousands behind a decimal stop ([`decimal_tabs_docx`]). The engine
+//! Issues #884 / #881 / #882 — the details of tab stops Word was measured at,
+//! one page per group: what a tab takes along to the next line, and where a
+//! word longer than a line is cut behind it ([`word_tab_wraps_docx`]); numbers
+//! with grouped thousands behind a decimal stop ([`decimal_tabs_docx`]);
+//! columns of numbers in table cells ([`word_number_cells_docx`]). The engine
 //! tests (`tab_detail_tests`) carry the positions read off Word's print
 //! rendering (Word for the web, Reading View, 2026-12-24).
 //!
@@ -88,4 +89,68 @@ pub fn decimal_tabs_docx(sign: char) -> Vec<u8> {
         &format!("<w:decimalSymbol w:val=\"{sign}\"/>"),
     );
     package_with_settings(&body, A4_SECT_PR, &settings)
+}
+
+/// Issue #882 — the rows of [`word_number_cells_docx`]: the same text in
+/// every cell of a row.
+pub const NUMBER_CELL_TEXTS: [&str; 6] = ["1,234.50", "12.5", "7", "abc", "-3.25", "5 kg"];
+
+/// The width of its cells, twips: they have no padding.
+pub const NUMBER_CELL_TWIPS: u32 = 1600;
+
+/// Its columns: the tab stops `(kind, twips)` of the column's paragraphs, the
+/// properties behind them, and what stands in front of their text. The last
+/// two are the columns of a table of their own.
+pub const NUMBER_CELL_COLUMNS: [(&[(&str, u32)], &str, &str); 8] = [
+    (&[("decimal", 1000)], "", ""),
+    (&[("left", 400), ("decimal", 1000)], "", ""),
+    (&[("decimal", 600), ("decimal", 1200)], "", ""),
+    (&[("decimal", 1000)], "<w:jc w:val=\"center\"/>", ""),
+    (&[("decimal", 1000)], "", "\t"),
+    (&[("decimal", 300)], "", ""),
+    (&[("decimal", 1000)], "<w:bidi/>", ""),
+    (&[("decimal", 1000)], "<w:jc w:val=\"right\"/>", ""),
+];
+
+/// Issue #882 — [`NUMBER_CELL_TEXTS`] in cells whose paragraphs hold a decimal
+/// tab stop, and no tab but where the column says so.
+pub fn word_number_cells_docx() -> Vec<u8> {
+    let table = |columns: &[(&[(&str, u32)], &str, &str)]| {
+        let width = NUMBER_CELL_TWIPS as usize * columns.len();
+        let grid = format!("<w:gridCol w:w=\"{NUMBER_CELL_TWIPS}\"/>").repeat(columns.len());
+        let rows: String = NUMBER_CELL_TEXTS
+            .iter()
+            .map(|text| {
+                let cells: String = columns
+                    .iter()
+                    .map(|(stops, behind, before)| {
+                        let stops: String = stops
+                            .iter()
+                            .map(|(kind, at)| format!("<w:tab w:val=\"{kind}\" w:pos=\"{at}\"/>"))
+                            .collect();
+                        let ppr = format!("<w:tabs>{stops}</w:tabs>{behind}");
+                        let p = tabbed_para(&ppr, ARIAL_10, &format!("{before}{text}"));
+                        format!(
+                            "<w:tc><w:tcPr><w:tcW w:w=\"{NUMBER_CELL_TWIPS}\" w:type=\"dxa\"/>\
+                             </w:tcPr>{p}</w:tc>"
+                        )
+                    })
+                    .collect();
+                format!("<w:tr>{cells}</w:tr>")
+            })
+            .collect();
+        format!(
+            "<w:tbl><w:tblPr><w:tblW w:w=\"{width}\" w:type=\"dxa\"/>\
+             <w:tblLayout w:type=\"fixed\"/><w:tblCellMar>\
+             <w:left w:w=\"0\" w:type=\"dxa\"/><w:right w:w=\"0\" w:type=\"dxa\"/>\
+             </w:tblCellMar></w:tblPr><w:tblGrid>{grid}</w:tblGrid>{rows}</w:tbl>"
+        )
+    };
+    let (first, second) = NUMBER_CELL_COLUMNS.split_at(6);
+    let between = tabbed_para("", ARIAL_10, "");
+    let body = format!("{}{between}{}{between}", table(first), table(second));
+    let sect_pr = "<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/>\
+                   <w:pgMar w:top=\"1000\" w:right=\"1000\" w:bottom=\"1000\" w:left=\"1000\" \
+                   w:header=\"500\" w:footer=\"500\" w:gutter=\"0\"/></w:sectPr>";
+    package_with_settings(&body, sect_pr, &word_settings("", "", 720))
 }

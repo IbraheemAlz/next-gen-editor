@@ -43,11 +43,15 @@
 //!    there: at the document's decimal sign, else behind the last digit; a
 //!    text without a digit ends there. Numbers run left to right in every
 //!    script, so "end" is their right end in a right-to-left line too.
+//! 7. **A column of numbers.** In a table cell a decimal stop that is the
+//!    paragraph's only stop takes every line of it, as if each started with
+//!    a tab nobody typed ([`TabRules::leading`]). It takes part in the
+//!    line's alignment like a typed one, and a typed one goes on from it.
 //!
 //! The standard defines (1) and, for a positional tab (`<w:ptab>`,
 //! §17.3.3.23), that a location behind the tab is taken on the next line;
 //! it says nothing about a plain tab past the last stop or a word that does
-//! not fit behind one. (2) to (6) are what Word was measured to do
+//! not fit behind one. (2) to (7) are what Word was measured to do
 //! (compatibility mode 15); two pages of it, printed by Word, are the
 //! fixtures `format_docx::test_fixtures::word_tabs_docx` and
 //! `word_tab_wraps_docx`, compared with ours in engine-wasm's
@@ -64,7 +68,7 @@ use text_pipeline::ShapingDirection;
 /// engine-wasm adapter strips them before reaching the layout pass). Kept
 /// local to the layout crate so `engine` does not leak into
 /// `ParagraphConfig`'s public API.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum TabKind {
     /// Tab cursor jumps to the stop; the following text lands flush
     /// against its left edge. Word's default and the only kind honoured
@@ -81,12 +85,17 @@ pub enum TabKind {
         /// Issue #881 — the document's decimal sign (`1,234.50` or
         /// `1.234,50`). U+066B is one in every document.
         sign: char,
+        /// Issue #882 — the stop leads the paragraph's lines (rule 7).
+        leads: bool,
     },
 }
 
 impl TabKind {
     /// A decimal stop of a document that writes `3.14`.
-    pub const DECIMAL_POINT: TabKind = TabKind::Decimal { sign: '.' };
+    pub const DECIMAL_POINT: TabKind = TabKind::Decimal {
+        sign: '.',
+        leads: false,
+    };
 }
 
 /// One custom tab stop at the layout boundary: position (layout px from the
@@ -162,7 +171,8 @@ pub(crate) struct LineFrame {
 }
 
 /// A tab as the filler put it on a line. Distances are the line's own: `0`
-/// is its leading edge ([`LineFrame::base`]).
+/// is its leading edge ([`LineFrame::base`]). The tab a line leads in with
+/// (rule 7) has no bytes: `at == end`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct PlacedTab {
     /// The tab's bytes in the paragraph.
@@ -269,20 +279,32 @@ impl<'a> TabRules<'a> {
                 beyond(None)
             };
         };
-        let stop = stop - line.base;
-        let to_margin = line.to_margin.max(width);
-        if stop <= to_margin + EDGE_SLACK_PX {
-            let limit = if stop > width + EDGE_SLACK_PX {
-                to_margin
-            } else {
-                width
-            };
-            Reach::Stop(place(stop, kind, leader, limit))
-        } else if kind == TabKind::Left || pen >= width - ON_STOP_PX {
-            beyond(leader)
-        } else {
-            Reach::Stop(place(width, TabKind::Right, leader, width))
+        match on_line(stop - line.base, kind, pen, line, width) {
+            Some((stop, kind, limit)) => Reach::Stop(place(stop, kind, leader, limit)),
+            None => beyond(leader),
         }
+    }
+
+    /// Rule 7 — the tab the line `line` leads in with at byte `at`, where its
+    /// text starts. `None` when the paragraph is no column of numbers, or
+    /// the line starts behind the stop.
+    pub(crate) fn leading(&self, at: usize, line: LineFrame) -> Option<PlacedTab> {
+        let leads = |kind: &TabKind| matches!(kind, TabKind::Decimal { leads: true, .. });
+        let &(stop, kind, _) = self.custom.iter().find(|(_, kind, _)| leads(kind))?;
+        let stop = stop - line.base;
+        if stop.is_nan() || stop <= ON_STOP_PX {
+            return None;
+        }
+        let (stop, kind, limit) = on_line(stop, kind, 0.0, line, line.width)?;
+        Some(PlacedTab {
+            at,
+            end: at,
+            pen: 0.0,
+            stop,
+            kind,
+            leader: None,
+            limit,
+        })
     }
 
     /// The nearest custom stop past `from`, the hanging indent's included.
@@ -342,7 +364,39 @@ impl<'a> TabRules<'a> {
     }
 }
 
+/// Rule 2 for a custom stop of kind `kind`, `stop` from the leading edge of
+/// the line `line` that ends at `width` so far: where a tab from `pen` finds
+/// it, how the text lies there and where the line then ends; `None` out of
+/// reach.
+fn on_line(
+    stop: f32,
+    kind: TabKind,
+    pen: f32,
+    line: LineFrame,
+    width: f32,
+) -> Option<(f32, TabKind, f32)> {
+    let to_margin = line.to_margin.max(width);
+    if stop <= width + EDGE_SLACK_PX {
+        Some((stop, kind, width))
+    } else if stop <= to_margin + EDGE_SLACK_PX {
+        Some((stop, kind, to_margin))
+    } else {
+        let gives_way = kind != TabKind::Left && pen < width - ON_STOP_PX;
+        gives_way.then_some((width, TabKind::Right, width))
+    }
+}
+
 impl PlacedTab {
+    /// `true` for the tab a line leads in with (rule 7): no text holds it.
+    pub(crate) fn is_leading(&self) -> bool {
+        self.at == self.end
+    }
+
+    /// The advance of a tab with nothing behind it.
+    pub(crate) fn alone(&self) -> f32 {
+        self.advance(self.pen, TabText::default())
+    }
+
     /// `true` for a center / right / decimal stop: the text behind it is
     /// moved against the stop, so the tab's advance depends on it.
     pub(crate) fn is_aligned(&self) -> bool {
@@ -496,7 +550,7 @@ fn tab_text(
         TabKind::Left => 0.0,
         TabKind::Center => width / 2.0,
         TabKind::Right => width,
-        TabKind::Decimal { sign } => {
+        TabKind::Decimal { sign, .. } => {
             let visual = |g: &GlyphAt| (g.run, g.glyph);
             let left_of = |on: &dyn Fn(&GlyphAt) -> bool| {
                 let left = aligned.iter().filter(|&g| on(g));
@@ -554,15 +608,19 @@ pub(crate) fn pen_at(
 /// hangs (#702). The renderer lays the glyphs out in visual order; because
 /// every advance was computed along the reading direction, the text behind a
 /// tab starts (ends, is centred) at its stop in both directions.
+///
+/// Answers how far the line leads in: the advance of its leading tab
+/// (rule 7), which no glyph carries.
 pub(crate) fn apply_placed_tabs(
     line: &mut LineBox,
     text: &str,
     tabs: &[PlacedTab],
     wrapped: bool,
     base: ShapingDirection,
-) {
+) -> f32 {
+    let mut lead = 0.0_f32;
     if tabs.is_empty() {
-        return;
+        return lead;
     }
     let order = reading_order(line);
     let start = line.source_start as usize;
@@ -595,6 +653,11 @@ pub(crate) fn apply_placed_tabs(
             base,
         );
         let advance = tab.advance(pen, following);
+        if tab.is_leading() {
+            lead = advance;
+            pen += advance;
+            continue;
+        }
         /* A tab shapes as one space; a mark typed right behind it shares
         its cluster and keeps its own (zero) advance. */
         let glyph = order[own..behind]
@@ -612,6 +675,7 @@ pub(crate) fn apply_placed_tabs(
         next = behind;
     }
     line.width = line_advance(&line.runs);
+    lead
 }
 
 /// Give the room of the aligned tab `tab` back to the line: on a justified
