@@ -6,6 +6,7 @@ use crate::coverage::needs_glyph;
 use crate::named_face::{Letters, serves_its_name};
 use crate::owned_face::OwnedFace;
 use crate::script::{Script, script_of};
+use crate::shape::ShapePlans;
 use crate::substitution::{
     ScriptClass, Substitution, family_key, published_family, published_line_metrics,
     substitution_for,
@@ -279,6 +280,8 @@ pub struct LoadedFont {
     color: bool,
     /// Issue #858 — a face for formulas ([`Self::has_math_table`]).
     math: bool,
+    /// Issue #1287 — made for the texts shaped so far.
+    plans: ShapePlans,
 }
 
 /// Issue #329 — identifies the face (id, units per em, family names);
@@ -337,6 +340,7 @@ impl LoadedFont {
             color,
             math,
             file,
+            plans: ShapePlans::default(),
         };
         font.letters = named_only.then(|| Letters::of(&font));
         Ok(font)
@@ -465,6 +469,10 @@ impl LoadedFont {
     /// The cached rustybuzz face — parsed and table-indexed once at load.
     pub fn face_rustybuzz(&self) -> &rustybuzz::Face<'_> {
         self.file.face()
+    }
+
+    pub(crate) fn shape_plans(&self) -> &ShapePlans {
+        &self.plans
     }
 
     /// Per-glyph horizontal advance widths in 1000-em units — the PDF font
