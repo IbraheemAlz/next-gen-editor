@@ -186,6 +186,18 @@ impl CellMargins {
         }
     }
 
+    /// The sides on which `self` says something else than `base`.
+    #[must_use]
+    pub(crate) fn without(self, base: Self) -> Self {
+        let other = |side: Option<i32>, base: Option<i32>| side.filter(|_| side != base);
+        Self {
+            top_twips: other(self.top_twips, base.top_twips),
+            left_twips: other(self.left_twips, base.left_twips),
+            bottom_twips: other(self.bottom_twips, base.bottom_twips),
+            right_twips: other(self.right_twips, base.right_twips),
+        }
+    }
+
     /// The margins these come to. Issue #925 — an edge nobody named is 0:
     /// measured in Word (ECMA-376 §17.4.42 names 115 twips).
     pub fn resolved(self) -> ResolvedCellMargins {

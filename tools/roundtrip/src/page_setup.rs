@@ -1,15 +1,16 @@
-//! Steps 100 – 102 and 251 — page setup that a saved file must keep: the
+//! Steps 100 – 102, 251 and 324 — page setup that a saved file must keep: the
 //! binding gutter (issue #610, `format_docx::test_fixtures::gutter_docx`,
 //! committed as `gutter_mirrored.docx`), columns of their own widths with the
 //! line between and the section direction set from the editor (issue #705), a
-//! column count no Word document can hold (issue #729), and everything Page
-//! Setup changes in one visit (issue #874).
+//! column count no Word document can hold (issue #729), everything Page
+//! Setup changes in one visit (issue #874), and a page's vertical alignment
+//! (issue #1080).
 
 use super::{assert_document_xml_well_formed, entry_bytes, extract_doc_xml, read_docx};
 use anyhow::{Context, Result, anyhow, bail};
 use engine::{
     BlockPath, ColumnDef, ColumnSpec, DocumentTree, LogicalPos, PageMargins, PageSetupChange,
-    PaperSize,
+    PageVAlign, PaperSize,
 };
 use format_docx::test_fixtures::{
     GUTTER_TEXTS, gutter_docx, package_with_sect_extra, page_margins_docx,
@@ -229,6 +230,7 @@ pub(super) fn run_page_setup_roundtrip() -> Result<()> {
         }),
         rtl: Some(true),
         margins: PageMargins::all(36.0, 54.0, 36.0, 90.0),
+        v_align: None,
         mirror_margins: Some(true),
     };
     let set_up = |doc: &DocumentTree| {
@@ -255,6 +257,60 @@ pub(super) fn run_page_setup_roundtrip() -> Result<()> {
         bail!("the saved page setup is not the one that was made");
     }
     println!("[roundtrip] step 251 OK — one page setup: one <w:sectPr> and one setting");
+    Ok(())
+}
+
+/// Step 324 — issue #1080: the vertical alignment is read, a change of it is
+/// that one element, and back at the top the element is gone.
+pub(super) fn run_vertical_alignment_roundtrip() -> Result<()> {
+    let with = |extra: &str| {
+        let sect = format!("<w:cols w:space=\"720\"/>{extra}<w:docGrid w:linePitch=\"360\"/>");
+        package_with_sect_extra("<w:p><w:r><w:t>cover</w:t></w:r></w:p>", &sect)
+    };
+    let element = |v: PageVAlign| format!("<w:vAlign w:val=\"{}\"/>", v.token());
+    let section = |docx: &[u8]| -> Result<String> {
+        let xml = doc_xml(docx)?;
+        Ok(cut_sect_pr(&xml)?.1.to_string())
+    };
+    for from in PageVAlign::ALL {
+        let fixture = with(&element(from));
+        let archive = read_docx(&fixture).context("step 324: read")?;
+        let doc = &archive.document;
+        if doc.body_section.v_align != from {
+            bail!("step 324: {from:?} read as {:?}", doc.body_section.v_align);
+        }
+        let source = doc_xml(&fixture)?;
+        if doc_xml(&write_docx(&archive, doc)?)? != source {
+            bail!("step 324: an untouched save drifted ({from:?})");
+        }
+        for to in PageVAlign::ALL {
+            let change = PageSetupChange {
+                v_align: Some(to),
+                ..PageSetupChange::default()
+            };
+            let edited = doc
+                .try_set_page_setup_at(start(), &change)
+                .map_err(|refused| anyhow!("{refused}"))?;
+            let Some(edited) = edited else {
+                if from != to {
+                    bail!("step 324: {from:?} to {to:?} is no change");
+                }
+                continue;
+            };
+            let what = format!("step 324: {from:?} to {to:?}");
+            let want = if to.is_top() {
+                String::new()
+            } else {
+                element(to)
+            };
+            let saved = write_docx(&archive, &edited).with_context(|| what.clone())?;
+            only_the_section_changed(&source, &saved, &section(&with(&want))?, &what)?;
+            if read_docx(&saved)?.document.body_section.v_align != to {
+                bail!("{what}: lost on the way");
+            }
+        }
+    }
+    println!("[roundtrip] step 324 OK — a vertical alignment changes one element of its section");
     Ok(())
 }
 

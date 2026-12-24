@@ -104,7 +104,7 @@ impl List {
 }
 
 /// The `(key, value)` pairs of a list attribute.
-fn entries(list: &str) -> impl Iterator<Item = (&str, &str)> {
+pub(crate) fn entries(list: &str) -> impl Iterator<Item = (&str, &str)> {
     list.split(';')
         .filter_map(|e| e.split_once(':'))
         .map(|(k, v)| (k.trim(), v.trim()))
@@ -206,7 +206,7 @@ pub(crate) fn line_named(name: &str) -> Option<BorderStyle> {
 
 /// A stroke as the value of a CSS border, `word`: with Word's name for its
 /// line where it has one. Read back by [`parse_border`].
-fn border_css(stroke: &BorderStroke, word: bool) -> String {
+pub(crate) fn border_css(stroke: &BorderStroke, word: bool) -> String {
     let own = word.then(|| word_line(&stroke.style)).flatten();
     let line = own.as_deref().unwrap_or(css_line(&stroke.style));
     if line == "none" {
@@ -225,7 +225,7 @@ fn border_css(stroke: &BorderStroke, word: bool) -> String {
 /// the table run from the right. The lines across a cell (issue #988) are
 /// the page's in both, and have no CSS: Word and Excel write and read their
 /// two names.
-fn push_lines_css(b: &CellBorders, rtl: bool, css: &mut String) {
+pub(crate) fn push_lines_css(b: &CellBorders, rtl: bool, css: &mut String) {
     let (start, end) = if rtl {
         ("right", "left")
     } else {
@@ -378,6 +378,8 @@ pub struct TableHtml<'d> {
 /// What stands in a cell.
 pub struct CellContent<'t> {
     pub blocks: &'t [Block],
+    /// Its row and its cell in the table.
+    pub at: (usize, usize),
     /// What the table's style gives its text (issue #836).
     pub text: Option<CellText>,
     /// The columns run from the right.
@@ -465,6 +467,7 @@ pub fn push_table(
             out.push('>');
             let inside = CellContent {
                 blocks: &cell.blocks,
+                at: (r, c),
                 text: CellText::new(painted.as_ref().and_then(|p| p.painted.layer(r, c)), t),
                 rtl,
                 shading: shown.shading.filter(|&[_, _, _, alpha]| alpha != 0),
@@ -485,7 +488,7 @@ pub fn push_table(
 /// that inherits it again leaves it alone, any other states it.
 const STYLED: &str = "style-";
 
-fn align_token(a: Alignment) -> &'static str {
+pub(crate) fn align_token(a: Alignment) -> &'static str {
     match a {
         Alignment::Start => "start",
         Alignment::End => "end",
@@ -494,7 +497,7 @@ fn align_token(a: Alignment) -> &'static str {
     }
 }
 
-fn read_align(v: &str) -> Option<Alignment> {
+pub(crate) fn read_align(v: &str) -> Option<Alignment> {
     match v {
         "start" => Some(Alignment::Start),
         "end" => Some(Alignment::End),

@@ -252,11 +252,12 @@ impl Shade {
 impl ParaProperties {
     /// What stands behind the paragraph, `None` for nothing.
     pub fn shade(&self, theme: Option<&DocumentTheme>) -> Option<Shade> {
-        Shade::painted(Shade::of(
-            self.shading,
-            self.shading_pattern.as_ref(),
-            theme,
-        ))
+        Shade::painted(self.own_shade(theme))
+    }
+
+    /// What this `<w:shd>` says, "no fill" included.
+    pub(crate) fn own_shade(&self, theme: Option<&DocumentTheme>) -> Option<Shade> {
+        Shade::of(self.shading, self.shading_pattern.as_ref(), theme)
     }
 }
 

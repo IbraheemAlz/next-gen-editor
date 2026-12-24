@@ -16,6 +16,7 @@ use engine::SectionProps;
 use crate::budget::Budget;
 use crate::error::{DocError, malformed};
 use crate::le::{slice, u16_at, u32_at};
+use crate::revisions::Authors;
 use crate::sepx::Sep;
 use crate::sprm::{SGC_SECTION, prls};
 
@@ -33,11 +34,13 @@ pub(crate) struct Section {
 }
 
 /// Parse the `PlcfSed` at `table[fc .. fc + lcb]` and each section's
-/// `Sepx` from the `WordDocument` stream. An absent table is no sections.
+/// `Sepx` from the `WordDocument` stream; a tracked change of one names its
+/// author among `authors`. An absent table is no sections.
 pub(crate) fn parse(
     word: &[u8],
     table: &[u8],
     (fc, lcb): (u32, u32),
+    authors: &Authors,
     budget: &mut Budget,
 ) -> Result<Vec<Section>, DocError> {
     if lcb == 0 {
@@ -87,7 +90,7 @@ pub(crate) fn parse(
         }
         out.push(Section {
             end_cp,
-            props: sep.finish(),
+            props: sep.finish(authors),
         });
     }
     Ok(out)

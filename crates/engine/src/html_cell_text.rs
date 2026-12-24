@@ -1,13 +1,14 @@
-//! Issue #836 — the look a table's style gives the TEXT in its cells (a bold
-//! white header row), both directions of a copy.
+//! The look a style gives the TEXT it does not belong to by itself, both
+//! directions of a copy: a table's style (issue #836: a bold white header
+//! row) and a paragraph's (issue #1085: a grey quotation).
 //!
-//! What stands in a paragraph of a cell is written inside one `<span>` that
-//! says in CSS what the table's style makes of it: every application shows
-//! it, and a document without the style keeps it as direct formatting. The
-//! paragraph's own style and the text's own formatting win over it, as in the
-//! document (ECMA-376 §17.7.2). `data-nge-given="table"` marks it for our own
-//! paste: a table that gets the same from its style there drops it again, so
-//! nothing inherited turns into direct formatting.
+//! What stands in the paragraph is written inside one `<span>` per style that
+//! says in CSS what the style makes of it: every application shows it, and a
+//! document without the style keeps it as direct formatting. The text's own
+//! formatting wins over the paragraph's style, and that over the table's, as
+//! in the document (ECMA-376 §17.7.2). `data-nge-given="table"` / `"style"`
+//! marks it for our own paste: what gets the same from its style there drops
+//! it again, so nothing inherited turns into direct formatting.
 
 use std::rc::Rc;
 
@@ -18,8 +19,8 @@ use crate::{DocumentTree, Paragraph, SpanStyle, Table, TableCellLayer, format_pa
 
 const GIVEN: &str = "data-nge-given";
 
-/// What the style of a table gives the text in one of its cells: one pointer,
-/// for tables in tables hold one per level.
+/// What the style of a table gives one of its cells: one pointer, for tables
+/// in tables hold one per level.
 #[derive(Clone, Debug)]
 pub struct CellText(Rc<Given>);
 
@@ -32,17 +33,18 @@ struct Given {
 }
 
 impl CellText {
-    /// `layer` in a cell of `t`; `None` when it says nothing about text.
+    /// `layer` in a cell of `t`; `None` when it says nothing.
     pub(crate) fn new(layer: Option<&TableCellLayer>, t: &Table) -> Option<Self> {
-        let run = layer.map(|l| &l.run)?;
-        (*run != SpanStyle::default()).then(|| {
-            let layer = TableCellLayer {
-                run: run.clone(),
-                ..TableCellLayer::default()
-            };
-            let named = t.props.table_style_id.is_some();
-            CellText(Rc::new(Given { layer, named }))
+        layer.filter(|l| !l.is_empty()).map(|layer| {
+            CellText(Rc::new(Given {
+                layer: layer.clone(),
+                named: t.props.table_style_id.is_some(),
+            }))
         })
+    }
+
+    pub(crate) fn layer(&self) -> &TableCellLayer {
+        &self.0.layer
     }
 
     /// What it changes in the look of the text of `p`, a paragraph of `doc`.
@@ -81,8 +83,59 @@ pub fn push_in_cell(
     out.push_str("</span>");
 }
 
-/// Whether the `<span>` with the tag `body` only repeats what the style of
-/// the table around it says.
-pub(crate) fn is_given(body: &str) -> bool {
-    raw_attr(body, GIVEN) == Some("table")
+/// Issue #1085 — [`push_in_cell`] for what the paragraph's own style gives its
+/// text and a paragraph of the default style has not. `heading`: it stands in
+/// an element every program shows in bold.
+pub(crate) fn push_in_style(
+    cell: Option<&CellText>,
+    p: &Paragraph,
+    doc: Option<&DocumentTree>,
+    heading: bool,
+    out: &mut String,
+    inside: impl FnOnce(&mut String),
+) {
+    let css = doc.map(|doc| {
+        let cascade = doc.style_cascade();
+        let plain = cascade.run(&doc.style_run_defaults, None);
+        let shown = cascade
+            .in_table_cell(cell.map(CellText::layer))
+            .run(&doc.style_run_defaults, p.style_id.as_deref());
+        let bold = shown.bold == Some(true);
+        let mut css = String::new();
+        if p.style_id.is_some() && p.style_id.as_deref() != cascade.default_style().map(|s| &*s.id)
+        {
+            let look = format_painter::beyond(shown, &plain);
+            css = css_look(&look, &p.text, doc.theme.as_deref());
+        }
+        if heading && !bold && !css.contains("font-weight") {
+            css.push_str("font-weight:normal;");
+        }
+        css
+    });
+    let Some(css) = css.filter(|css| !css.is_empty()) else {
+        return inside(out);
+    };
+    out.push_str("<span");
+    push_attr(out, GIVEN, "style");
+    push_attr(out, "style", &css);
+    out.push('>');
+    inside(out);
+    out.push_str("</span>");
+}
+
+/// The style whose look the `<span>` with the tag `body` repeats.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GivenBy {
+    /// Of the table around it.
+    Table,
+    /// Of the paragraph it is in.
+    Style,
+}
+
+pub(crate) fn given_by(body: &str) -> Option<GivenBy> {
+    match raw_attr(body, GIVEN)? {
+        "table" => Some(GivenBy::Table),
+        "style" => Some(GivenBy::Style),
+        _ => None,
+    }
 }

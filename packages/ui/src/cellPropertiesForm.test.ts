@@ -1,6 +1,6 @@
 /* Issues #978 / #955 / #1067 - what Cell Properties and the Borders menu send. */
 import { describe, expect, it } from 'vitest';
-import type { BridgeBorderStroke, TablePropertiesReport } from '@nge/core';
+import type { BridgeBorderStroke, CellFill, TablePropertiesReport } from '@nge/core';
 import {
     cellPatch,
     choicePatch,
@@ -12,8 +12,8 @@ import {
 
 const line: BridgeBorderStroke = { style: 'Single', size_eighth_pt: 4, color: undefined };
 const thick: BridgeBorderStroke = { style: 'Double', size_eighth_pt: 12, color: undefined };
-const YELLOW = { r: 255, g: 255, b: 0, a: 255 };
-const NO_COLOR = { r: 0, g: 0, b: 0, a: 0 };
+const YELLOW: CellFill = { kind: 'COLOR', color: { r: 255, g: 255, b: 0, a: 255 } };
+const NO_COLOR: CellFill = { kind: 'NONE' };
 const CELLS = { from_row: 0, from_col: 1, to_row: 2, to_col: 1 };
 
 type Over = { [field in keyof TablePropertiesReport]?: TablePropertiesReport[field] | undefined };
@@ -23,7 +23,7 @@ function report(over: Over = {}): TablePropertiesReport {
     return {
         ...CELLS,
         bidi_visual: false,
-        shading: NO_COLOR,
+        fill: NO_COLOR,
         borders,
         ...over,
     } as TablePropertiesReport;
@@ -39,10 +39,10 @@ function sent(t: TablePropertiesReport, change: (form: CellPropertiesForm) => Ce
 describe('Cell Properties', () => {
     it('sends nothing when nothing changed', () => {
         expect(sent(report(), (f) => f)).toBeUndefined();
-        const yellow = report({ shading: YELLOW });
+        const yellow = report({ fill: YELLOW });
         expect(openCellForm(yellow).shading).toBe('#ffff00');
         expect(sent(yellow, (f) => ({ ...f, shading: 'FFFF00' }))).toBeUndefined();
-        expect(sent(report({ shading: undefined }), (f) => f)).toBeUndefined();
+        expect(sent(report({ fill: undefined }), (f) => f)).toBeUndefined();
     });
 
     it('sends a fill and lines together, only the changed ones', () => {
@@ -52,15 +52,15 @@ describe('Cell Properties', () => {
         }));
         expect(patch).toEqual({
             ...CELLS,
-            shading: YELLOW,
+            fill: YELLOW,
             borders: { bottom: thick, left: NO_LINE, tl2br: line },
         });
     });
 
     it('says "No Color" for a cell with a fill and for cells with different ones', () => {
-        for (const shading of [YELLOW, undefined]) {
-            const patch = sent(report({ shading }), (f) => ({ ...f, shading: '' }));
-            expect(patch).toEqual({ ...CELLS, shading: NO_COLOR });
+        for (const fill of [YELLOW, undefined]) {
+            const patch = sent(report({ fill }), (f) => ({ ...f, shading: '' }));
+            expect(patch).toEqual({ ...CELLS, fill: NO_COLOR });
         }
         expect(sent(report(), (f) => ({ ...f, shading: '' }))).toBeUndefined();
     });

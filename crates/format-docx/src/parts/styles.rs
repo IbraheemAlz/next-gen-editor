@@ -37,6 +37,7 @@ use crate::schema::ct_pbdr::{PbdrLogical, apply_pbdr_edge};
 use crate::schema::ct_ppr::apply_ppr;
 use crate::schema::ct_rpr::{apply_rpr, attr_val, toggle_on};
 use crate::schema::ct_shd::read_shd;
+use crate::schema::ct_tabs::TabsReader;
 use crate::schema::ct_tbl;
 use engine::{
     CellBorders, CellMargins, ParaProperties, SpanStyle, StyledTableProps, TableRegion,
@@ -227,6 +228,18 @@ pub fn parse_styles_xml(xml: &[u8]) -> Result<StyleTable, DocxError> {
             [.., parent, last] if last.as_slice() == b"w:pBdr" && parent.as_slice() == b"w:pPr"
         )
     };
+    /* Issue #1073 — `<w:pPr>/<w:tabs>`, never those a tracked change of the
+    style recorded: tab stops add up. */
+    let mut tab_list = TabsReader::default();
+    let in_tabs = |stack: &[Vec<u8>]| -> bool {
+        matches!(
+            stack,
+            [before @ .., parent, last]
+                if last.as_slice() == b"w:tabs"
+                    && parent.as_slice() == b"w:pPr"
+                    && before.iter().all(|n| n.as_slice() != b"w:pPrChange")
+        )
+    };
     /* Audit gap A.M17 — `<w:style>/<w:pPr>/<w:numPr>`. */
     let in_numpr = |stack: &[Vec<u8>]| -> bool {
         stack
@@ -290,6 +303,12 @@ pub fn parse_styles_xml(xml: &[u8]) -> Result<StyleTable, DocxError> {
                             in_doc_defaults,
                         );
                     }
+                    b"w:tab" if in_tabs(&stack) => {
+                        if let Some(para) = ppr_target(&mut table, &mut cur_style, in_doc_defaults)
+                        {
+                            tab_list.tab(&e, &mut para.tab_stops);
+                        }
+                    }
                     n if in_pbdr(&stack) => apply_to_pbdr(
                         n,
                         &e,
@@ -348,6 +367,12 @@ pub fn parse_styles_xml(xml: &[u8]) -> Result<StyleTable, DocxError> {
                             in_doc_defaults,
                         );
                     }
+                    b"w:tab" if in_tabs(&stack) => {
+                        if let Some(para) = ppr_target(&mut table, &mut cur_style, in_doc_defaults)
+                        {
+                            tab_list.tab(&e, &mut para.tab_stops);
+                        }
+                    }
                     n if in_pbdr(&stack) => apply_to_pbdr(
                         n,
                         &e,
@@ -365,6 +390,7 @@ pub fn parse_styles_xml(xml: &[u8]) -> Result<StyleTable, DocxError> {
             Event::End(e) => {
                 let name = e.name().as_ref().to_owned();
                 match name.as_slice() {
+                    b"w:tabs" => tab_list.end(),
                     b"w:docDefaults" => {
                         in_doc_defaults = false;
                         std::mem::take(&mut defaults_pbdr).fold_into(&mut table.defaults.para);
@@ -754,10 +780,21 @@ fn apply_to_ppr(
     cur_style: &mut Option<StyleScratch>,
     in_doc_defaults: bool,
 ) {
-    if in_doc_defaults && cur_style.is_none() {
-        apply_ppr(name, e, &mut table.defaults.para);
-    } else if let Some((para, _)) = cur_style.as_mut().and_then(StyleScratch::para_target) {
+    if let Some(para) = ppr_target(table, cur_style, in_doc_defaults) {
         apply_ppr(name, e, para);
+    }
+}
+
+/// The paragraph properties a child of the open `<w:pPr>` lands in: the
+/// document defaults', the open style's or its conditional part's.
+fn ppr_target<'t>(
+    table: &'t mut StyleTable,
+    cur_style: &'t mut Option<StyleScratch>,
+    in_doc_defaults: bool,
+) -> Option<&'t mut ParaProperties> {
+    match cur_style.as_mut() {
+        Some(style) => style.para_target().map(|(para, _)| para),
+        None => in_doc_defaults.then_some(&mut table.defaults.para),
     }
 }
 

@@ -369,6 +369,7 @@ pub fn layout_document(
             false,
             false,
         );
+        pag.set_vertical_alignment(section.v_align);
         let content_w = page.content_width();
         let start = section.start_block as usize;
         let end = (section.end_block as usize).max(start);

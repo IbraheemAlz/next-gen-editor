@@ -10,6 +10,7 @@
 //! | command | field | accepted |
 //! | --- | --- | --- |
 //! | `SetCellBorders` / `SetParagraphBorders` | `borders.{top,left,bottom,right}.size_eighth_pt` | `2 ..= 96` for a drawn line, `0 ..= 96` for style `None` |
+//! | `SetTableProperties` (issue #1023) | `patch.cells.borders.….size_eighth_pt` | the same |
 //! | `SetPageBorders` (issue #865) | `borders.size_eighth_pt` | the same, by `borders.style` |
 //!
 //! A value outside is refused with `Event::Error { kind: OutOfRange }`
@@ -63,10 +64,10 @@ fn first_refused(cmd: &Command) -> Option<Refused> {
     match cmd {
         Command::SetCellBorders { borders: b, .. }
         | Command::SetParagraphBorders { borders: b, .. } => borders("borders", b),
-        Command::SetTableProperties { patch, .. } => {
-            let cells = patch.cells.as_ref()?;
-            borders("patch.cells.borders", cells.borders.as_ref()?)
-        }
+        Command::SetTableProperties { patch, .. } => borders(
+            "patch.cells.borders",
+            patch.cells.as_ref()?.borders.as_ref()?,
+        ),
         Command::SetPageBorders { borders: b, .. } => b.size_eighth_pt.and_then(|size| {
             let drawn = BridgeBorderStyle::Single;
             width("borders", b.style.as_ref().unwrap_or(&drawn), size)

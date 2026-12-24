@@ -261,20 +261,16 @@ test('a 2 x 2 cell rectangle pastes as a 2 x 2 table', async ({ page }) => {
     await pasteTo(page, [...whole, SQUARE, '']);
     await undoTo(page, [...whole, '']);
 
-    /* Into a cell: a nested table, the cell's own text kept. */
-    const c3 = await pointAt(page, 1, 2, [2, 2]);
-    await page.mouse.click(c3.x, c3.y);
+    /* Into a cell (issue #833): it and its neighbours are overwritten. */
+    const b2 = await pointAt(page, 1, 2, [1, 1]);
+    await page.mouse.click(b2.x, b2.y);
     await settle(page);
-    await page.keyboard.press('End');
-    /* The mirror skips a nested table (#198) but shows the paragraph the
-       paste leaves behind it; the text is read back below. */
-    await pasteTo(page, ['Before', [...grid(LATIN).slice(0, 2), ['c1', 'c2', 'c3|']], 'After', '']);
-    const plain = await page.evaluate(async () => {
-        const d = (c: unknown): Promise<any> => (window as any).__dispatch(c);
-        await d({ type: 'SELECT_ALL' });
-        return (await d({ type: 'GET_SELECTION_AS_CLIPBOARD', include_docx: false })).plain;
-    });
-    expect(plain).toContain('c1\tc2\tc3 a2\ta3\nb2\tb3');
+    const over = [
+        ['a1', 'a2', 'a3'],
+        ['b1', 'a2', 'a3'],
+        ['c1', 'b2', 'b3'],
+    ];
+    await pasteTo(page, ['Before', over, 'After', '']);
     await undoTo(page, [...whole, '']);
 });
 

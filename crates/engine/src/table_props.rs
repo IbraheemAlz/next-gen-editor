@@ -22,10 +22,11 @@
 
 use crate::cell_look;
 use crate::table_style::{cell_style_v_align, row_style};
+use crate::text_ground::NO_COLOR;
 use crate::{
-    Alignment, BlockPath, CellBorders, CellWidth, DocumentTree, GridRect, MAX_POINT_FIELD_TWIPS,
-    RowFormat, RowHeight, RowProperties, StyledRowProps, Table, TableFormat, TableLayout,
-    TableLook, TableRow, VMergeRole, VerticalAlign, row_extents,
+    Alignment, BlockPath, CellBorders, CellMargins, CellWidth, DocumentTree, GridRect,
+    MAX_POINT_FIELD_TWIPS, RowFormat, RowHeight, RowProperties, StyledRowProps, Table, TableFormat,
+    TableLayout, TableLook, TableRow, VMergeRole, VerticalAlign, row_extents,
 };
 
 /// One change of a table's properties; `None` leaves a property alone.
@@ -44,6 +45,8 @@ pub struct TablePropsEdit {
     pub rows: Option<RowPropsEdit>,
     pub columns: Option<ColumnPropsEdit>,
     pub cells: Option<CellPropsEdit>,
+    /// `<w:tblCellMar>`: the sides given are the table's from now on.
+    pub cell_margins: Option<CellMargins>,
 }
 
 /// The rows `rows.0 ..= rows.1`.
@@ -70,12 +73,16 @@ pub struct ColumnPropsEdit {
 pub struct CellPropsEdit {
     pub rect: GridRect,
     pub v_align: Option<VerticalAlign>,
-    /// [`crate::NO_COLOR`] = "No Color".
-    pub fill: Option<[u8; 4]>,
+    /// `<w:shd>`; `Some(None)` is "No Color": the cells show none, whatever
+    /// their table style paints (issue #955).
+    pub fill: Option<Option<[u8; 4]>>,
     /// A line that is `None` stays as it is, one of style
     /// `BorderStyle::None` is taken away; the cells around the rectangle
     /// follow on their facing side (issue #954).
-    pub lines: Option<CellBorders>,
+    pub borders: Option<CellBorders>,
+    /// `<w:tcMar>`: the sides given become the cells' own; `Some(None)`
+    /// leaves the cells none of their own.
+    pub margins: Option<Option<CellMargins>>,
 }
 
 /// What the rows, columns and cells of a rectangle have in common; `None`
@@ -89,6 +96,10 @@ pub struct SharedTableProps {
     /// [`CellWidth::Auto`] for columns that state none.
     pub column_width: Option<CellWidth>,
     pub v_align: Option<VerticalAlign>,
+    /// Side by side.
+    pub margins: CellMargins,
+    /// Whether they have margins of their own.
+    pub own_margins: Option<bool>,
 }
 
 /// The narrowest a column gets when a percent-wide table shares what an
@@ -399,6 +410,9 @@ impl Table {
             let last = self.rows.len().min(rect.bottom as usize + 1);
             (rect.top as usize..last).map(|r| format.row(r))
         };
+        let owners = self.owners_in_rect(rect);
+        let cells = || owners.iter().filter_map(|&(r, i)| format.cell(r, i));
+        let own = |&(r, i): &(usize, usize)| self.rows[r].cells[i].props.cell_margins;
         SharedTableProps {
             header: agree(rows().map(|p| p.header)),
             cant_split: agree(rows().map(|p| p.cant_split)),
@@ -407,11 +421,17 @@ impl Table {
                 (rect.left as usize..self.grid_width().min(rect.right as usize + 1))
                     .map(|c| self.stated_column_width(c)),
             ),
-            v_align: agree(
-                self.owners_in_rect(rect)
-                    .into_iter()
-                    .filter_map(|(r, i)| format.cell(r, i))
-                    .map(|c| c.v_align),
+            v_align: agree(cells().map(|c| c.v_align)),
+            margins: CellMargins {
+                top_twips: agree(cells().map(|c| c.margins.top_twips)),
+                left_twips: agree(cells().map(|c| c.margins.left_twips)),
+                bottom_twips: agree(cells().map(|c| c.margins.bottom_twips)),
+                right_twips: agree(cells().map(|c| c.margins.right_twips)),
+            },
+            own_margins: agree(
+                owners
+                    .iter()
+                    .map(|at| own(at).is_some_and(|m| m != CellMargins::default())),
             ),
         }
     }
@@ -483,6 +503,11 @@ impl DocumentTree {
             if let Some(look) = edit.look {
                 changed |= props.set_look(look);
             }
+            if let Some(margins) = edit.cell_margins {
+                let has = CellMargins::from(shown.props.cell_margins.resolved());
+                let next = margins.without(has).over(props.cell_margins);
+                set(&mut props.cell_margins, next, &mut changed);
+            }
             if let Some(width) = edit.width {
                 t.set_preferred_width(width, room, &mut changed);
             }
@@ -498,29 +523,51 @@ impl DocumentTree {
             }
             if let Some(cells) = &edit.cells {
                 let owners = t.owners_in_rect(cells.rect);
-                if let Some(color) = cells.fill {
+                if let Some(fill) = cells.fill {
+                    let color = fill.unwrap_or(NO_COLOR);
                     let edits = cell_look::fill_edits(self, t, &owners, color);
                     changed |= t.set_fills(edits);
                 }
-                if let Some(lines) = &cells.lines {
-                    let edits = cell_look::line_edits(self, t, &owners, lines);
+                if let Some(borders) = &cells.borders {
+                    let edits = cell_look::line_edits(self, t, &owners, borders);
                     changed |= t.set_lines(edits);
                 }
-                for (r, i) in owners {
-                    if let Some(v_align) = cells.v_align
-                        && shown.cell(r, i).is_none_or(|c| c.v_align != v_align)
-                    {
-                        let styled = cell_style_v_align(t, r, i, &self.table_styles);
-                        let props = &mut t.rows[r].cells[i].props;
-                        set(&mut props.v_align, v_align, &mut changed);
-                        props.v_align_top =
-                            v_align == VerticalAlign::Top && styled.is_some_and(|s| s != v_align);
-                        changed = true;
-                    }
+                for at in owners {
+                    changed |= self.edit_cell_of(t, at, cells, &shown);
                 }
             }
             changed
         })
+    }
+
+    /// What `edit` changes on cell `rows[r].cells[i]` of `t` beside its look,
+    /// when it shows `shown`; `true` when that changed anything.
+    fn edit_cell_of(
+        &self,
+        t: &mut Table,
+        (r, i): (usize, usize),
+        edit: &CellPropsEdit,
+        shown: &TableFormat,
+    ) -> bool {
+        let mut changed = false;
+        if let Some(v_align) = edit.v_align
+            && shown.cell(r, i).is_none_or(|c| c.v_align != v_align)
+        {
+            let styled = cell_style_v_align(t, r, i, &self.table_styles);
+            let props = &mut t.rows[r].cells[i].props;
+            set(&mut props.v_align, v_align, &mut changed);
+            props.v_align_top =
+                v_align == VerticalAlign::Top && styled.is_some_and(|s| s != v_align);
+            changed = true;
+        }
+        if let Some(margins) = edit.margins {
+            let props = &mut t.rows[r].cells[i].props;
+            let own = margins
+                .map(|m| m.over(props.cell_margins.unwrap_or_default()))
+                .filter(|m| *m != CellMargins::default());
+            set(&mut props.cell_margins, own, &mut changed);
+        }
+        changed
     }
 
     /// `<w:bidiVisual>` of `t`: `true` when that changed how the table

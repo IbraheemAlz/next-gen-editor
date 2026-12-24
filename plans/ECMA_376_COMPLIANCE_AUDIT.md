@@ -446,10 +446,11 @@ Decorative page-edge border. Not parsed.
 ### C.10 — `<w:sectPr><w:vAlign>` (vertical alignment of page content)
 | | |
 |---|---|
-| **Status** | `[HIDDEN GAP - UNHANDLED]` |
+| **Status** | `[100% COMPLIANT]` (how Word shares out the room of `both` is not measured) |
 | **Severity** | Low |
 
-`top` / `center` / `both` / `bottom` for the body content of the page.
+`top` / `center` / `both` / `bottom` for the body content of the page. Read, laid out,
+set in Page Setup and written since issue #1080.
 Always renders top.
 
 ### C.11 — `<w:sectPr><w:pgMar w:gutter>` / `w:mirrorMargins`

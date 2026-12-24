@@ -61,9 +61,9 @@ function turned(lines: CellLines, t: TablePropertiesReport): CellLines {
 }
 
 export function openCellForm(t: TablePropertiesReport): CellPropertiesForm {
-    const fill = t.shading;
+    const { fill } = t;
     return {
-        shading: fill && (fill.a === 0 ? '' : toHex(fill)),
+        shading: fill && (fill.kind === 'NONE' ? '' : toHex(fill.color)),
         borders: turned(t.borders, t),
     };
 }
@@ -98,10 +98,12 @@ export function cellPatch(
 ): { patch: TablePropertiesPatch | undefined } | { error: string } {
     const cells = selected(t);
     const hex = form.shading?.trim();
-    if (hex !== undefined && hex !== opened.shading) {
-        const color = hex === '' ? { r: 0, g: 0, b: 0, a: 0 } : fromHex(hex);
+    if (hex === '' && opened.shading !== '') {
+        cells.fill = { kind: 'NONE' };
+    } else if (hex) {
+        const color = fromHex(hex);
         if (!color) return { error: `Invalid shading hex: "${hex}". Use #RRGGBB or RRGGBB.` };
-        if (hex === '' || toHex(color) !== opened.shading) cells.shading = color;
+        if (toHex(color) !== opened.shading) cells.fill = { kind: 'COLOR', color };
     }
     const changed: CellLines = {};
     for (const line of LINES) {
@@ -109,7 +111,7 @@ export function cellPatch(
     }
     const { borders } = linesPatch(changed, t).cells ?? {};
     if (borders && Object.keys(borders).length > 0) cells.borders = borders;
-    return { patch: cells.shading || cells.borders ? { cells } : undefined };
+    return { patch: cells.fill || cells.borders ? { cells } : undefined };
 }
 
 /** The entries of the Borders menu. */

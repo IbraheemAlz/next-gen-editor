@@ -346,6 +346,18 @@ fn section_of(sepx: Vec<u8>) -> engine::SectionProps {
     doc.body_section
 }
 
+/// Issue #1080 — a cover page stands in the middle of its page.
+#[test]
+fn a_section_brings_its_vertical_alignment() {
+    use engine::PageVAlign::{Both, Bottom, Center, Top};
+    let expected = [(0, Top), (1, Center), (2, Both), (3, Bottom), (9, Top)];
+    for (vjc, v_align) in expected {
+        let s = section_of(sprm::vertical_alignment(vjc));
+        assert_eq!(s.v_align, v_align, "{vjc}");
+    }
+    assert_eq!(section_of(Vec::new()).v_align, Top);
+}
+
 /// Issue #729 — the text columns of a section, its direction and its
 /// gutter. A Word 97-2003 document in two columns opened as one, silently.
 #[test]
@@ -1083,6 +1095,8 @@ fn mutated_images_never_panic_and_stay_in_bounds() {
             Para::plain("after"),
         ])),
         build(&crate::test_builder::styled_sample()),
+        /* Issue #1081 — tracked changes of every kind. */
+        build(&crate::test_builder::changes::reviewed_sample()),
     ];
     let mut state = 0x9E37_79B9_7F4A_7C15u64;
     let mut next = || {
@@ -1102,6 +1116,7 @@ fn mutated_images_never_panic_and_stay_in_bounds() {
                 let doc = out.document;
                 assert_eq!(engine::first_point_field_beyond_bound(&doc), None);
                 assert_eq!(engine::first_font_size_beyond_bound(&doc), None);
+                assert_eq!(engine::check_text_offsets(&doc), Ok(()));
                 engine::for_each_paragraph_nested(doc.blocks.iter(), &mut |_, p| {
                     assert!(
                         p.text

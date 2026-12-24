@@ -348,6 +348,8 @@ fn repair_section(s: &mut SectionProps) -> u32 {
         endnote_props: _,
         page_borders,
         line_numbering,
+        /* Issue #1080 — one of four. */
+        v_align: _,
         change,
         source_xml: _,
     } = s;

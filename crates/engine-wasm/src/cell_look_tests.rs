@@ -3,7 +3,7 @@
 
 use super::table_commands_tests::{block_on, engine, in_cell, path, report, run, select, table};
 use super::*;
-use bridge::{BridgeCellBorders, TableCellsPatch, TablePropertiesPatch};
+use bridge::{BridgeCellBorders, CellFill, TableCellsPatch, TablePropertiesPatch};
 
 const RED: Color = Color {
     r: 255,
@@ -49,12 +49,12 @@ fn cells(from: (u32, u32), to: (u32, u32), patch: TableCellsPatch) -> Command {
 fn the_look_of_cells_is_one_step_and_reads_back() {
     let mut e = engine(["a", "b", "c"]);
     let opened = report(&mut e);
-    assert_eq!(opened.shading.map(|c| c.a), Some(0), "no fill");
+    assert_eq!(opened.fill, Some(CellFill::None));
     assert!(opened.borders.top.is_some(), "Table Grid's line");
     assert_eq!(opened.borders.tl2br, no_line());
     let steps = e.undo.depth();
     let look = TableCellsPatch {
-        shading: Some(RED),
+        fill: Some(CellFill::Color { color: RED }),
         borders: Some(BridgeCellBorders {
             right: no_line(),
             tl2br: stroke(),
@@ -66,7 +66,7 @@ fn the_look_of_cells_is_one_step_and_reads_back() {
     assert_eq!(e.undo.depth(), steps + 1);
     select(&mut e, in_cell(0, 0, 0), in_cell(0, 0, 0));
     let now = report(&mut e);
-    assert_eq!(now.shading, Some(RED));
+    assert_eq!(now.fill, look.fill);
     assert_eq!(now.borders.tl2br, stroke());
     assert_eq!(now.borders.right, no_line());
     assert_eq!(now.borders.top, opened.borders.top);

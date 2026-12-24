@@ -4,7 +4,10 @@
 
 use std::fmt::{Debug, Write};
 
-use engine::{Block, DocumentTree, InlineKind, NoteType, Paragraph, SectionProps, Table};
+use engine::{
+    Block, DocumentTree, InlineKind, NoteType, Paragraph, Revision, SectionProps, SpanStyle,
+    StyleRun, Table,
+};
 
 /// A document imported, saved as a `.docx` and read again says the same.
 #[track_caller]
@@ -141,11 +144,67 @@ fn line(out: &mut String, depth: usize, what: &str, value: &impl Debug) {
     let _ = writeln!(out, "{}{what} {said}", "  ".repeat(depth));
 }
 
-/// `p` without the XML it carries along.
+/// `p` without the XML it carries along, and without its tracked change,
+/// which has a line of its own.
 fn bare(p: &engine::ParaProperties) -> engine::ParaProperties {
     let mut p = p.clone();
-    p.grab_bag = None;
+    (p.grab_bag, p.change) = (None, None);
     p
+}
+
+/// `style` without the `<w:rPrChange>` it was read with: its record says it.
+fn unrecorded(style: &SpanStyle) -> SpanStyle {
+    let mut style = style.clone();
+    if let Some(bag) = &mut style.grab_bag {
+        bag.fragments.retain(|f| !f.starts_with(b"<w:rPrChange"));
+        if bag.fragments.is_empty() {
+            style.grab_bag = None;
+        }
+    }
+    style
+}
+
+/// The formatting of `spans`; a record in the XML of one no longer cuts it.
+fn runs(spans: &[StyleRun]) -> Vec<StyleRun> {
+    let mut out: Vec<StyleRun> = Vec::new();
+    for s in spans {
+        let style = unrecorded(&s.style);
+        match out.last_mut() {
+            Some(last) if last.end == s.start && last.style == style => last.end = s.end,
+            _ if style == SpanStyle::default() => {}
+            _ => out.push(StyleRun { style, ..s.clone() }),
+        }
+    }
+    out
+}
+
+/// Tracked changes: a line for each, without the number a file gives it. Those
+/// of one kind that touch are one, however many elements spell it.
+fn changes(out: &mut String, depth: usize, what: &str, revisions: &[Revision]) {
+    let mut all: Vec<Revision> = Vec::new();
+    let mut sorted = revisions.to_vec();
+    sorted.sort_by_key(|r| (format!("{:?}", r.kind), r.start));
+    for mut r in sorted {
+        r.id = None;
+        r.prev_attrs = r
+            .prev_attrs
+            .map(|style| unrecorded(&style))
+            .filter(|style| *style != SpanStyle::default());
+        match all.last_mut() {
+            Some(last)
+                if last.end == r.start
+                    && r.start < r.end
+                    && (last.kind, &last.author, &last.date) == (r.kind, &r.author, &r.date)
+                    && last.prev_attrs == r.prev_attrs =>
+            {
+                last.end = r.end;
+            }
+            _ => all.push(r),
+        }
+    }
+    for r in all {
+        line(out, depth, what, &r);
+    }
 }
 
 fn section(out: &mut String, depth: usize, s: &SectionProps) {
@@ -157,7 +216,12 @@ fn section(out: &mut String, depth: usize, s: &SectionProps) {
             *slot = slot.take().map(|_| "a story of its own".into());
         }
     }
+    let change = s.change.take();
     line(out, depth, "section", &s);
+    if let Some(change) = change {
+        changes(out, depth + 1, "section changed", &[change.revision]);
+        section(out, depth + 1, &change.before);
+    }
 }
 
 fn blocks(out: &mut String, depth: usize, blocks: &[Block]) {
@@ -176,7 +240,9 @@ fn table(out: &mut String, depth: usize, t: &Table) {
     for row in &t.rows {
         let mut props = row.props.clone();
         props.grab_bag = None;
+        let revisions = std::mem::take(&mut props.revisions);
         line(out, depth + 1, "row", &props);
+        changes(out, depth + 2, "row changed", &revisions);
         for cell in &row.cells {
             let mut props = cell.props.clone();
             props.grab_bag = None;
@@ -196,12 +262,25 @@ fn paragraph(out: &mut String, depth: usize, p: &Paragraph) {
         line(out, depth, "item", &(&p.list_item, &p.resolved_marker));
         line(out, depth, "item indent", &p.resolved_list_indent);
     }
-    for s in &p.spans {
-        line(out, depth, "run", s);
+    if let Some(change) = p.props_change() {
+        changes(
+            out,
+            depth,
+            "paragraph changed",
+            std::slice::from_ref(&change.revision),
+        );
+        let was = (&change.style_id, &change.list_item, bare(&change.props));
+        line(out, depth, "it was", &was);
     }
-    if let Some(mark) = &p.mark_style {
-        line(out, depth, "mark", mark);
+    for s in runs(&p.spans) {
+        line(out, depth, "run", &s);
     }
+    let mark = p.mark_style.as_deref().map(unrecorded);
+    if let Some(mark) = mark.filter(|mark| *mark != SpanStyle::default()) {
+        line(out, depth, "mark", &mark);
+    }
+    changes(out, depth, "changed", &p.revisions);
+    changes(out, depth, "mark changed", &p.mark_revisions);
     for o in &p.inline_objects {
         match &o.kind {
             InlineKind::TextBox {

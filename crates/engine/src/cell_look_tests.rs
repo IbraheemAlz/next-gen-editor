@@ -72,7 +72,7 @@ fn set(doc: &DocumentTree, rect: [u32; 4], lines: CellBorders) -> Option<Documen
             bottom,
             right,
         },
-        lines: Some(lines),
+        borders: Some(lines),
         ..CellPropsEdit::default()
     };
     let edit = TablePropsEdit {
@@ -259,9 +259,9 @@ fn the_fill_of_a_selection_is_set_in_one_step() {
         };
         doc.try_edit_table_props(&BlockPath::top(0), &edit)
     };
-    let made = fill(&doc, RED).expect("a change");
+    let made = fill(&doc, Some(RED)).expect("a change");
     assert_eq!(look(&made, [0, 0, 0, 1]).fill, Some(RED));
-    let bare = fill(&made, NO_COLOR).expect("a change");
+    let bare = fill(&made, None).expect("a change");
     assert_eq!(look(&bare, [0, 0, 0, 1]).fill, Some(NO_COLOR));
-    assert!(fill(&bare, NO_COLOR).is_none());
+    assert!(fill(&bare, None).is_none());
 }

@@ -454,8 +454,7 @@ pub(super) fn splice_rpr(
 /// Issue #102 — a `<w:sectPr>` (`source`, as the file spells it) of a
 /// section whose page setup, type, headers or footers changed: every child
 /// that says what it said keeps its bytes, and so does what the model does
-/// not know (the line grid, the paper tray, a cover page's vertical
-/// alignment, a tracked section change). `None` for an element without
+/// not know (the line grid, the paper tray). `None` for an element without
 /// children (there is nothing to keep) or one that cannot be split.
 pub(super) fn splice_sect_pr(
     source: &str,

@@ -47,11 +47,16 @@ export { SuperSubButtons } from './SuperSubButtons';
 export { InsertImageButton } from './InsertImageButton';
 export type { InsertImageButtonProps } from './InsertImageButton';
 
-export { ImageWrapPicker } from './ImageWrapPicker';
-export type { ImageWrapPickerProps, ImageWrapTarget } from './ImageWrapPicker';
-export { PictureSizeBoxes, WrapTextMenu } from './PictureTabTools';
-export type { PictureTarget, PictureToolProps } from './PictureTabTools';
-export { PictureTools } from './PictureTools';
+export {
+    AltTextButton,
+    CropButton,
+    LayoutOptionsButton,
+    PictureSizeBoxes,
+    PictureSizeButton,
+    ResetPictureButton,
+    RotateMenu,
+    WrapTextMenu,
+} from './PictureTabTools';
 export { AltTextDialog } from './AltTextDialog';
 export type { AltTextDialogProps } from './AltTextDialog';
 export { PictureSizeDialog } from './PictureSizeDialog';
@@ -60,7 +65,7 @@ export { pictureToolsFor } from './pictureToolsState';
 export type {
     PictureChange,
     PictureHost,
-    PictureTools as PictureToolsState,
+    PictureTools,
     ToolPicture,
 } from './pictureToolsState';
 
@@ -210,8 +215,9 @@ export { CellBordersButton } from './CellBordersButton';
 export { TableCellButtons, TableLayoutButton } from './TableLayoutButton';
 export { TablePropertiesDialog } from './TablePropertiesDialog';
 export type { TablePropertiesDialogProps } from './TablePropertiesDialog';
-export { SortTableDialog } from './SortTableDialog';
-export type { SortTableDialogProps } from './SortTableDialog';
+export { SortButton } from './SortButton';
+export { SortDialog } from './SortDialog';
+export type { SortDialogProps } from './SortDialog';
 export {
     CloseHeaderFooterButton,
     editedBand,

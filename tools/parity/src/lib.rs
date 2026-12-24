@@ -1310,8 +1310,8 @@ mod tests {
     }
 
     /// The scanner really sees the shell: the facade map is fully parsed,
-    /// the File menu / history / image-wrap attributes and the #137 badge
-    /// are found, and the fuzz list is read.
+    /// the File menu / history / image-wrap attributes are found, and the
+    /// fuzz list is read.
     #[test]
     fn sources_are_actually_read() {
         let m = repo_matrix();
@@ -1321,8 +1321,9 @@ mod tests {
         let row = |w: &str| m.rows.iter().find(|r| r.wire == w).unwrap();
         assert!(row("OPEN_DOCUMENT").ui_controls >= 1);
         assert!(row("UNDO").ui_controls >= 1);
-        /* On the picture in the page, and on the ribbon's Picture tab. */
-        assert_eq!(row("SET_IMAGE_WRAP").ui_badges, vec![137, 137]);
+        /* The rows of the one Wrap Text menu; issue #137 took the badge. */
+        assert!(row("SET_IMAGE_WRAP").ui_controls >= 1);
+        assert_eq!(row("SET_IMAGE_WRAP").ui_badges, Vec::<u32>::new());
         assert!(row("INSERT_TEXT").e2e);
         assert!(row("INSERT_TEXT").fuzz_curated);
     }
@@ -1370,7 +1371,7 @@ mod tests {
         sources.ui.push(UiElement {
             file: "synthetic.tsx".into(),
             line: 3,
-            commands: vec!["SET_IMAGE_WRAP".into()],
+            commands: vec!["MERGE_PARAGRAPH".into()],
             pending_issue: Some(999),
             badge_text: true,
         });
@@ -1387,7 +1388,7 @@ mod tests {
             "{v}"
         );
         assert!(
-            v.contains("badge cites #999 for SET_IMAGE_WRAP, meta cites #137"),
+            v.contains("badge cites #999 for MERGE_PARAGRAPH, meta cites #396"),
             "{v}"
         );
         assert!(

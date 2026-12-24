@@ -17,6 +17,12 @@
 //! a forward step before the hidden text, a backward one after it — so a
 //! selection made with the arrows holds hidden text only when visible text
 //! on both sides of it is selected.
+//!
+//! Issue #987 — the character that holds the place of a FLOATING object (a
+//! picture, a text box, a watermark) is stepped over the same way
+//! ([`CaretWalk::steps`]): the object is drawn beside the text and nothing
+//! shows at its place. Backspace and Delete take the letter and leave the
+//! object; it goes when it is selected itself, or with its paragraph.
 
 use super::*;
 use engine::{HiddenText, VisibleText};
@@ -47,9 +53,45 @@ impl<'d> CaretWalk<'d> {
         Some(self.hidden.visible_at(self.doc, path, p))
     }
 
+    /// The text a step of the caret goes over (issue #987): what a reader
+    /// sees of the paragraph at `path`, without the characters that hold the
+    /// places of its floating objects.
+    pub(super) fn steps(&self, path: &EngineBlockPath) -> Option<VisibleText<'d>> {
+        let p = self.doc.paragraph_at_path(path)?;
+        let seen = self.hidden.visible_at(self.doc, path, p);
+        let mut gaps: Vec<(u32, u32)> = floating_places(p).collect();
+        if gaps.is_empty() {
+            return Some(seen);
+        }
+        gaps.extend(seen.hidden());
+        gaps.sort_unstable();
+        let mut joined: Vec<(u32, u32)> = Vec::with_capacity(gaps.len());
+        for (lo, hi) in gaps {
+            match joined.last_mut() {
+                Some(last) if last.1 >= lo => last.1 = last.1.max(hi),
+                _ => joined.push((lo, hi)),
+            }
+        }
+        Some(VisibleText::new(&p.text, joined))
+    }
+
+    /// `pos`, in front of the floating objects whose places end there: the
+    /// caret is drawn at one place on both sides of them, and this is the
+    /// one it rests at, whichever key brought it.
+    pub(super) fn before_floats(&self, mut pos: BridgeLogicalPos) -> BridgeLogicalPos {
+        let path = bridge_to_engine_path(pos.path.clone());
+        if let Some(p) = self.doc.paragraph_at_path(&path) {
+            let places: Vec<(u32, u32)> = floating_places(p).collect();
+            while let Some((lo, _)) = places.iter().find(|(_, hi)| *hi == pos.offset) {
+                pos.offset = *lo;
+            }
+        }
+        pos
+    }
+
     /// Whether `pos` is the start of its paragraph for a reader.
     pub(super) fn at_start(&self, pos: &BridgeLogicalPos) -> bool {
-        self.text(&bridge_to_engine_path(pos.path.clone()))
+        self.steps(&bridge_to_engine_path(pos.path.clone()))
             .map_or(pos.offset == 0, |t| t.at_start(pos.offset))
     }
 
@@ -123,7 +165,9 @@ impl<'d> CaretWalk<'d> {
 
     /// The ends of a selection the user drew, moved off the hidden text at
     /// either end of it: hidden text is selected only between visible text
-    /// that is. `anchor` / `caret` keep their order.
+    /// that is. `anchor` / `caret` keep their order. The same for a floating
+    /// object at either end of a selection inside ONE paragraph (issue #987):
+    /// one that takes a paragraph's mark with it takes its objects too.
     pub(super) fn trimmed(
         &self,
         anchor: BridgeLogicalPos,
@@ -132,9 +176,14 @@ impl<'d> CaretWalk<'d> {
         if anchor == caret {
             return (anchor, caret);
         }
+        let one_paragraph = anchor.path == caret.path;
         let on = |pos: BridgeLogicalPos, side: SeamSide| {
-            let offset = self
-                .text(&bridge_to_engine_path(pos.path.clone()))
+            let path = bridge_to_engine_path(pos.path.clone());
+            let text = match one_paragraph {
+                true => self.steps(&path),
+                false => self.text(&path),
+            };
+            let offset = text
                 .filter(|t| !t.is_whole())
                 .map_or(pos.offset, |t| t.to_stored(t.to_visible(pos.offset), side));
             BridgeLogicalPos {
@@ -168,8 +217,8 @@ impl<'d> CaretWalk<'d> {
 
     /// The stored ranges a step from `start` to `end` removes, in document
     /// order: inside one paragraph the visible text between them, across
-    /// paragraphs the marks between them — the hidden text on the way stays,
-    /// in the joined paragraph.
+    /// paragraphs the marks between them — the hidden text and the floating
+    /// objects on the way stay, in the joined paragraph.
     pub(super) fn pieces(
         &self,
         start: &BridgeLogicalPos,
@@ -181,7 +230,7 @@ impl<'d> CaretWalk<'d> {
         };
         let from = bridge_to_engine_path(start.path.clone());
         if start.path == end.path {
-            let Some(t) = self.text(&from).filter(|t| !t.is_whole()) else {
+            let Some(t) = self.steps(&from).filter(|t| !t.is_whole()) else {
                 return vec![(start.clone(), end.clone())];
             };
             return engine::visible_pieces(t.hidden(), start.offset, end.offset)
@@ -201,6 +250,14 @@ impl<'d> CaretWalk<'d> {
             })
             .collect()
     }
+}
+
+/// The bytes that hold the places of `p`'s floating objects.
+fn floating_places(p: &engine::Paragraph) -> impl Iterator<Item = (u32, u32)> + '_ {
+    p.inline_objects
+        .iter()
+        .filter(|o| o.is_floating())
+        .map(|o| (o.at, o.at + OBJECT_LEN as u32))
 }
 
 /// Text the user has just put at `at` (`len` bytes) shows, also where the

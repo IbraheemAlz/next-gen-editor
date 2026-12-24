@@ -26,6 +26,7 @@ const asToolPicture = (im: ImageRectCss): ToolPicture => {
         hasFile: im.mediaKey !== '',
         line: im.line,
         floating: im.floating,
+        canFloat: im.canFloat,
         wrap: im.wrap,
         framing: im.framing,
         size: { width_emu: im.widthEmu, height_emu: im.heightEmu },
@@ -41,9 +42,9 @@ const asToolPicture = (im: ImageRectCss): ToolPicture => {
 /** Keys that are only on the way to a chord. */
 const MODIFIERS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'AltGraph', 'CapsLock']);
 
-/** The tools' own buttons end a crop themselves, before they do their work. */
-const TOOLS = '.nge-picture-tools';
+/** The handles on the page, and the button that switches them off itself. */
 const CROP = '.image-crop';
+const CROP_BUTTON = '[data-nge-crop]';
 
 /** A press on the page's scroll bar: the user looks at another part of the
  *  picture. */
@@ -99,14 +100,15 @@ export function createPictureDesk(store: EngineStore, client: EngineClient): Cro
 
     const onPointerDown = (e: PointerEvent): void => {
         if (!cropping() || !(e.target instanceof Element)) return;
-        if (e.target.closest(`${CROP}, ${TOOLS}`) || onScrollBar(e.target, e)) return;
+        if (e.target.closest(`${CROP}, ${CROP_BUTTON}`) || onScrollBar(e.target, e)) return;
         crop.finish();
     };
     const onKeyDown = (e: KeyboardEvent): void => {
         if (!cropping() || e.isComposing || MODIFIERS.has(e.key)) return;
         const ends = e.key === 'Escape' || e.key === 'Enter';
         /* Enter and Space press the button that has the focus. */
-        if (e.key !== 'Escape' && e.target instanceof Element && e.target.closest(TOOLS)) return;
+        const onButton = e.target instanceof Element && e.target.closest(CROP_BUTTON);
+        if (e.key !== 'Escape' && onButton) return;
         crop.finish();
         if (ends) {
             e.preventDefault();

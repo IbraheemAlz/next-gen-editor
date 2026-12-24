@@ -14,7 +14,7 @@
 use serde::{Deserialize, Serialize};
 use tsify_next::Tsify;
 
-use crate::BridgeCellBorders;
+use crate::command::BridgeCellBorders;
 use crate::common::{Alignment, BlockPath, Color};
 
 /// `<w:tblPr><w:jc>` — where a table stands between the margins, in reading
@@ -71,6 +71,52 @@ pub enum CellVerticalAlignment {
     Top,
     Center,
     Bottom,
+}
+
+/// What fills a cell. `None` is "No Color": nothing, whatever the table style
+/// paints there (issue #955).
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum CellFill {
+    #[default]
+    None,
+    Color {
+        color: Color,
+    },
+}
+
+/// Issue #919 — the room between a cell's lines and its text. `start` and
+/// `end` follow the table's direction: `start` is the right side of a
+/// right-to-left table.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(default)]
+pub struct CellMarginSides {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub top: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub start: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub bottom: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub end: Option<f32>,
+}
+
+/// Issue #919 — where cells take their margins from.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum CellMarginsPatch {
+    /// "Same as the whole table": the cells lose their `<w:tcMar>`.
+    #[default]
+    Table,
+    /// The sides given become the cells' own.
+    Own { margins: CellMarginSides },
 }
 
 /// `<w:tblLook>` — the six "Table Style Options" of Word: which parts of
@@ -178,6 +224,48 @@ pub struct TableSortKey {
     pub descending: bool,
 }
 
+/// Issues #920 / #921 — what stands between the fields of a line of text.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum TextSeparator {
+    /// Nothing: every paragraph is one field.
+    #[default]
+    Paragraph,
+    Tab,
+    Comma,
+    /// One character.
+    Other {
+        character: char,
+    },
+}
+
+/// [`TableSortKey`] for paragraphs.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(default)]
+pub struct ParagraphSortKey {
+    /// Counted from 0; absent = the whole paragraph.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub field: Option<u32>,
+    pub kind: TableSortKind,
+    pub descending: bool,
+}
+
+/// The paragraphs the selection reaches, as [`crate::Command::GetTextFields`]
+/// reads them: with each separator, the most fields one of them has.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TextFieldsReport {
+    pub paragraphs: u32,
+    pub tabs: u32,
+    pub commas: u32,
+    /// With the character asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub other: Option<u32>,
+}
+
 /// The Row part of a Table Properties change: rows `from ..= to`.
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
@@ -228,15 +316,19 @@ pub struct TableCellsPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub horizontal: Option<Alignment>,
-    /// The fill of each cell; transparent (`a` = 0) is "No Color".
+    /// As [`crate::Command::SetCellShading`].
     #[serde(skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
-    pub shading: Option<Color>,
-    /// The lines of each cell. A cell beside the rectangle follows on the
-    /// side it shares (issue #954).
+    pub fill: Option<CellFill>,
+    /// The lines of each cell: an absent one stays as it is, a stroke of style
+    /// `None` takes it away. A cell beside the rectangle follows on the side
+    /// it shares (issue #954).
     #[serde(skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub borders: Option<BridgeCellBorders>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub margins: Option<CellMarginsPatch>,
 }
 
 /// Issue #864 — the table the selection is in, as the Table Properties
@@ -276,6 +368,12 @@ pub struct TablePropertiesReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub width_shown_pt: Option<f32>,
+    /// The table's style draws the first row as a heading.
+    #[serde(default)]
+    pub draws_heading_row: bool,
+    /// The table's margins for its cells, all four.
+    #[serde(default)]
+    pub default_margins: CellMarginSides,
 
     /// The selected rows repeat at the top of each page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -308,11 +406,18 @@ pub struct TablePropertiesReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub horizontal: Option<Alignment>,
-    /// The fill the selected cells show; transparent: none of them has one.
+    /// What fills the selected cells, whoever gives it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
-    pub shading: Option<Color>,
+    pub fill: Option<CellFill>,
     /// The lines one sees around and across the selected cells, whichever of
     /// two cells a line comes from.
     pub borders: BridgeCellBorders,
+    /// The margins the selected cells have, whoever gives them.
+    #[serde(default)]
+    pub margins: CellMarginSides,
+    /// The selected cells have margins of their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub own_margins: Option<bool>,
 }

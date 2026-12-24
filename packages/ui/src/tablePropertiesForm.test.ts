@@ -3,7 +3,15 @@
 import { describe, expect, it } from 'vitest';
 import type { TablePropertiesReport } from '@nge/core';
 import { distributed, headerRowsPatch } from './createTableTools';
-import { canRepeat, openForm, patchFrom, suggestedMeasure } from './tablePropertiesForm';
+import {
+    canRepeat,
+    marginSides,
+    openForm,
+    patchFrom,
+    suggestedMeasure,
+    withSameMargins,
+    withTableMargin,
+} from './tablePropertiesForm';
 
 const report = (over: Partial<TablePropertiesReport> = {}): TablePropertiesReport => ({
     table_path: { steps: [{ kind: 'BLOCK', idx: 0 }] },
@@ -33,6 +41,10 @@ const report = (over: Partial<TablePropertiesReport> = {}): TablePropertiesRepor
     row_height: { kind: 'AUTO' },
     column_width: { kind: 'POINTS', points: 150.45 },
     vertical: 'Top',
+    borders: { top: undefined, right: undefined, bottom: undefined, left: undefined },
+    default_margins: { top: 0, start: 5.4, bottom: 0, end: 5.4 },
+    margins: { top: 0, start: 5.4, bottom: 0, end: 5.4 },
+    own_margins: false,
     ...over,
 });
 
@@ -129,5 +141,56 @@ describe('table tools', () => {
         expect(headerRowsPatch(report())).toEqual({ from: 0, to: 2, header: true });
         const on = report({ header: true, header_rows: 4 });
         expect(headerRowsPatch(on)).toEqual({ from: 0, to: 3, header: false });
+    });
+});
+
+describe('cell margins (issue #919)', () => {
+    const cells = { from_row: 1, from_col: 0, to_row: 2, to_col: 0 };
+
+    it('sends the side of the table that was edited, and the cells follow it', () => {
+        const t = report();
+        const form = openForm(t);
+        const edited = { ...form, ...withTableMargin(form, 'start', '0.5 in') };
+        expect(edited.cellMargins.start).toBe('0.5 in');
+        expect(patchFrom(form, edited, t)).toEqual({ patch: { cell_margins: { start: 36 } } });
+    });
+
+    it('gives the cells all four when they get margins of their own', () => {
+        const t = report();
+        const form = openForm(t);
+        const own = { ...form, ...withSameMargins(form, 'no') };
+        const margins = { top: 0, start: 5.4, bottom: 0, end: 5.4 };
+        expect(patchFrom(form, own, t)).toEqual({
+            patch: { cells: { ...cells, margins: { kind: 'OWN', margins } } },
+        });
+        const back = { ...own, ...withSameMargins(own, 'yes') };
+        expect(patchFrom(form, back, t)).toEqual({ patch: undefined });
+    });
+
+    it('leaves the sides alone on which the cells differ', () => {
+        const { own_margins: _o, ...rest } = report({ margins: { top: 3, bottom: 0, end: 5.4 } });
+        const t = rest as TablePropertiesReport;
+        const form = openForm(t);
+        expect([form.sameMargins, form.cellMargins.start]).toEqual(['', '']);
+        expect(patchFrom(form, { ...form }, t)).toEqual({ patch: undefined });
+        const edited = { ...form, cellMargins: { ...form.cellMargins, top: '4' } };
+        expect(patchFrom(form, edited, t)).toEqual({
+            patch: { cells: { ...cells, margins: { kind: 'OWN', margins: { top: 4 } } } },
+        });
+        const same = { ...form, ...withSameMargins(form, 'yes') };
+        expect(patchFrom(form, same, t)).toEqual({
+            patch: { cells: { ...cells, margins: { kind: 'TABLE' } } },
+        });
+    });
+
+    it('names a side by where it is on the page', () => {
+        const t = report({ bidi_visual: true });
+        const form = openForm(t);
+        expect(marginSides(true).find(([, name]) => name === 'Right')![0]).toBe('start');
+        expect(marginSides(true)).toBe(marginSides(true));
+        const wrong = { ...form, ...withTableMargin(form, 'start', '-1') };
+        expect(patchFrom(form, wrong, t)).toEqual({
+            error: 'Default cell margin, right: type a number from 0 to 1584 pt.',
+        });
     });
 });

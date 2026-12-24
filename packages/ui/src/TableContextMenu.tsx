@@ -39,7 +39,9 @@ import {
 import { CellPropertiesDialog } from './CellPropertiesDialog';
 import { createTableTools } from './createTableTools';
 import { protectionGate } from './protectionGate';
-import { SortTableDialog } from './SortTableDialog';
+import { untrackedReason } from './reviewGate';
+import { SortDialog } from './SortDialog';
+import type { SortTarget } from './sortForm';
 import { TablePropertiesDialog } from './TablePropertiesDialog';
 import './TableContextMenu.css';
 
@@ -60,7 +62,7 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
     const tools = createTableTools(cmd, state);
     const [cellProps, setCellProps] = createSignal<TablePropertiesReport>();
     const [tableProps, setTableProps] = createSignal<TablePropertiesReport>();
-    const [sorting, setSorting] = createSignal<TablePropertiesReport>();
+    const [sorting, setSorting] = createSignal<SortTarget>();
     let menuEl: HTMLUListElement | undefined;
 
     const ctx = tools.cells;
@@ -72,8 +74,7 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
         state,
         'insertRow',
         'insertColumn',
-        'deleteRow',
-        'deleteColumn',
+        'deleteTableSelection',
         'mergeCells',
         'splitCell',
         'setTableBidiVisual',
@@ -193,7 +194,14 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
                     </button>
                 </li>
                 <li role="none">
-                    <button class="nge-tcm__item nge-tcm__item--danger" type="button" role="menuitem" disabled={gate.locked()} title={gate.refusal()?.title} onClick={() => run(tools.deleteColumn)}>
+                    <button
+                        class="nge-tcm__item nge-tcm__item--danger"
+                        type="button"
+                        role="menuitem"
+                        disabled={gate.locked() || untrackedReason(state) !== undefined}
+                        title={gate.refusal()?.title ?? untrackedReason(state)}
+                        onClick={() => run(tools.deleteColumn)}
+                    >
                         Delete column
                     </button>
                 </li>
@@ -270,14 +278,20 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
                         class="nge-tcm__item"
                         type="button"
                         role="menuitem"
-                        disabled={gate.locked() || table()?.sortable === false}
+                        disabled={
+                            gate.locked() ||
+                            table()?.sortable === false ||
+                            untrackedReason(state) !== undefined
+                        }
                         title={
                             gate.refusal()?.title ??
                             (table()?.sortable === false
                                 ? 'A table with cells merged across rows cannot be sorted'
-                                : undefined)
+                                : untrackedReason(state))
                         }
-                        onClick={() => void openWith(setSorting)}
+                        onClick={() =>
+                            void openWith((t) => setSorting(t && { of: 'rows', table: t }))
+                        }
                     >
                         Sort…
                     </button>
@@ -315,7 +329,7 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
             menu's immediate close-on-click. */}
         <CellPropertiesDialog table={cellProps()} onClose={() => setCellProps(undefined)} />
         <TablePropertiesDialog table={tableProps()} onClose={() => setTableProps(undefined)} />
-        <SortTableDialog table={sorting()} onClose={() => setSorting(undefined)} />
+        <SortDialog target={sorting()} onClose={() => setSorting(undefined)} />
         </>
     );
 };

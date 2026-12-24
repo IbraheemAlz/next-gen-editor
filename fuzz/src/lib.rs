@@ -730,6 +730,7 @@ fn keeps_tables_square(cmd: &bridge::Command) -> bool {
             | C::InsertTable { .. }
             | C::InsertTableAtCaret { .. }
             | C::DeleteTable { .. }
+            | C::DeleteTableSelection { .. }
             | C::SetCellShading { .. }
             | C::SetCellBorders { .. }
             | C::SetTableProperties { .. }
