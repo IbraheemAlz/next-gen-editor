@@ -19,6 +19,7 @@ import {
 import { ColumnsDialog } from './ColumnsDialog';
 import { createMenu } from './createMenu';
 import { Chevron } from './icons';
+import { t } from './language';
 import { ColumnsIcon } from './layoutIcons';
 import { differ, sectionWords } from './pageSetupModel';
 import { protectionGate } from './protectionGate';
@@ -36,13 +37,9 @@ export const ColumnsMenu: Component<ColumnsMenuProps> = (props) => {
     const [dialogOpen, setDialogOpen] = createSignal(false);
     const gate = protectionGate(state, 'setColumnsAtCaret');
 
-    /* A section command needs a caret, and is refused while a header, a
-       note or a text box is edited. */
     const columns = createMemo(() => {
-        const geometry = state.sectionGeometry();
-        return state.editingStory() === undefined && geometry
-            ? sectionColumns(geometry)
-            : undefined;
+        const geometry = gate.closed() ? undefined : state.sectionGeometry();
+        return geometry && sectionColumns(geometry);
     });
     const rtl = () => state.sectionGeometry()?.direction === 'Rtl';
     const current = createMemo(() => {
@@ -66,12 +63,16 @@ export const ColumnsMenu: Component<ColumnsMenuProps> = (props) => {
             <button
                 class="nge-btn"
                 type="button"
-                title={gate.title(`Lay ${sectionWords(state.sectionGeometry())} out in columns`)}
+                title={gate.title(
+                    t('Lay {sections} out in columns', {
+                        sections: sectionWords(state.sectionGeometry()),
+                    }),
+                )}
                 disabled={columns() === undefined || gate.locked()}
                 {...menu.trigger}
             >
                 <ColumnsIcon columns={current() ?? 'more'} size={20} />
-                <span class="nge-btn__word">Columns</span>
+                <span class="nge-btn__word">{t('Columns')}</span>
                 <Chevron />
             </button>
             <Show when={menu.open() ? columns() : undefined}>
@@ -91,12 +92,15 @@ export const ColumnsMenu: Component<ColumnsMenuProps> = (props) => {
                                             title={
                                                 fits()
                                                     ? undefined
-                                                    : `The text area is too narrow for ${p.count} columns`
+                                                    : t(
+                                                          'The text area is too narrow for {n} columns',
+                                                          { n: p.count },
+                                                      )
                                             }
                                             onClick={() => void choose(p.id)}
                                         >
                                             <ColumnsIcon columns={p.id} />
-                                            <span>{p.label}</span>
+                                            <span>{t(p.label)}</span>
                                         </button>
                                     </li>
                                 );
@@ -114,7 +118,7 @@ export const ColumnsMenu: Component<ColumnsMenuProps> = (props) => {
                                 }}
                             >
                                 <ColumnsIcon columns="more" />
-                                <span>More Columns</span>
+                                <span>{t('More Columns')}</span>
                             </button>
                         </li>
                     </ul>

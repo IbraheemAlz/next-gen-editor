@@ -13,7 +13,7 @@ import {
     choicePatch,
     DIAGONALS,
     isChosen,
-    LINE_NAMES,
+    BORDER_NAMES,
     SIDES,
     type CellLine,
     type LineChoice,
@@ -22,16 +22,17 @@ import { CellPropertiesDialog } from './CellPropertiesDialog';
 import { createMenu } from './createMenu';
 import { createTableTools } from './createTableTools';
 import { Chevron, Icon } from './icons';
+import { t } from './language';
 import { LineSketch } from './LineSketch';
 import { protectionGate } from './protectionGate';
 import './CellBordersButton.css';
 
-const line = (choice: CellLine) => ({ choice, label: LINE_NAMES[choice], lines: [choice] });
+const line = (choice: CellLine) => ({ choice, label: BORDER_NAMES[choice], lines: [choice] });
 const GROUPS: { choice: LineChoice; label: string; lines: readonly CellLine[] }[][] = [
     [line('bottom'), line('top'), line('left'), line('right')],
     [
-        { choice: 'none', label: 'No', lines: [] },
-        { choice: 'all', label: 'All', lines: SIDES },
+        { choice: 'none', label: 'No border', lines: [] },
+        { choice: 'all', label: 'All borders', lines: SIDES },
     ],
     DIAGONALS.map(line),
 ];
@@ -52,16 +53,16 @@ export const CellBordersButton: Component = () => {
     });
     const pick = async (choice: LineChoice) => {
         menu.close();
-        const t = await tools.read();
-        if (t) await cmd.setTableProperties(t.table_path, choicePatch(choice, t));
+        const table = await tools.read();
+        if (table) await cmd.setTableProperties(table.table_path, choicePatch(choice, table));
     };
     const openDialog = async () => {
         menu.close();
         setDialog(await tools.read());
     };
     const isOn = (choice: LineChoice) => {
-        const t = state.tableProperties();
-        return t !== undefined && isChosen(choice, t);
+        const table = state.tableProperties();
+        return table !== undefined && isChosen(choice, table);
     };
 
     return (
@@ -69,17 +70,19 @@ export const CellBordersButton: Component = () => {
             <button
                 class="nge-btn"
                 type="button"
-                aria-label="Cell borders"
+                aria-label={t('Cell borders')}
                 disabled={!tools.inTable() || gate.locked()}
                 title={gate.title(
-                    tools.inTable()
-                        ? 'Lines and fill of the selected cells'
-                        : 'Cell borders: place the cursor in a table first',
+                    t(
+                        tools.inTable()
+                            ? 'Lines and fill of the selected cells'
+                            : 'Cell borders: place the cursor in a table first',
+                    ),
                 )}
                 {...menu.trigger}
             >
                 <Icon name="borders" />
-                <span class="nge-btn__word">Borders</span>
+                <span class="nge-btn__word">{t('Borders')}</span>
                 <Chevron />
             </button>
             <Show when={menu.open()}>
@@ -103,7 +106,7 @@ export const CellBordersButton: Component = () => {
                                                         entry.lines.map((l) => [l, DRAWN]),
                                                     )}
                                                 />
-                                                {`${entry.label} border${entry.lines.length === 4 ? 's' : ''}`}
+                                                {t(entry.label)}
                                             </button>
                                         </li>
                                     )}
@@ -119,7 +122,7 @@ export const CellBordersButton: Component = () => {
                             role="menuitem"
                             onClick={() => void openDialog()}
                         >
-                            Borders and Shading…
+                            {t('Borders and Shading…')}
                         </button>
                     </li>
                 </ul>

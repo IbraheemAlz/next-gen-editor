@@ -17,6 +17,7 @@ import {
 } from 'solid-js';
 import { Dialog } from './Dialog';
 import { passwordText, type PasswordBox, type PasswordFlow } from './filePassword';
+import { t } from './language';
 import './OptionsForm.css';
 
 export interface FilePasswordDialogProps {
@@ -51,14 +52,14 @@ export const FilePasswordDialog: Component<FilePasswordDialogProps> = (props) =>
 
     const box = (
         name: string,
-        label: string,
+        label: () => string,
         value: () => string,
         set: (text: string) => void,
         autofocus: boolean,
     ) => (
         <div class="nge-form__row">
             <label class="nge-form__label" for={`${id}-${name}`}>
-                {label}
+                {label()}
             </label>
             <input
                 ref={(el) => {
@@ -83,12 +84,12 @@ export const FilePasswordDialog: Component<FilePasswordDialogProps> = (props) =>
     return (
         <Dialog
             open={isOpen()}
-            title={saving() ? 'Password needed' : 'Encrypt Document'}
+            title={t(saving() ? 'Password needed' : 'Encrypt Document')}
             onClose={() => props.flow.cancel()}
             footer={
                 <>
                     <button class="nge-btn" type="button" onClick={() => props.flow.cancel()}>
-                        Cancel
+                        {t('Cancel')}
                     </button>
                     <Show when={props.protectedNow}>
                         <button
@@ -97,7 +98,7 @@ export const FilePasswordDialog: Component<FilePasswordDialogProps> = (props) =>
                             data-nge-command="SET_DOCUMENT_PASSWORD"
                             onClick={() => void props.flow.remove()}
                         >
-                            {saving() ? 'Save without a password' : 'Remove password'}
+                            {t(saving() ? 'Save without a password' : 'Remove password')}
                         </button>
                     </Show>
                     <button
@@ -107,7 +108,7 @@ export const FilePasswordDialog: Component<FilePasswordDialogProps> = (props) =>
                         data-nge-command="SET_DOCUMENT_PASSWORD"
                         disabled={password() === ''}
                     >
-                        {saving() ? 'Save' : 'OK'}
+                        {t(saving() ? 'Save' : 'OK')}
                     </button>
                 </>
             }
@@ -129,12 +130,13 @@ export const FilePasswordDialog: Component<FilePasswordDialogProps> = (props) =>
                         props.documentName,
                     )}
                 </p>
-                {box('password', 'Password', password, setPassword, true)}
-                {box('again', 'Reenter password', again, setAgain, false)}
+                {box('password', () => t('Password'), password, setPassword, true)}
+                {box('again', () => t('Reenter password'), again, setAgain, false)}
                 <span class="nge-form__hint" id={`${id}-hint`}>
-                    If you lose or forget the password, it cannot be recovered. Capital and small
-                    letters are different.
-                    <Show when={!saving()}> It takes effect when you save.</Show>
+                    {t(
+                        'If you lose or forget the password, it cannot be recovered. Capital and small letters are different.',
+                    )}
+                    <Show when={!saving()}> {t('It takes effect when you save.')}</Show>
                 </span>
                 <p class="nge-form__message" role="alert">
                     {props.box?.error}

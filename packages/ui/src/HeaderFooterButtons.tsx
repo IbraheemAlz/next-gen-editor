@@ -25,6 +25,7 @@ import {
     type HeaderFooterArea,
 } from '@nge/core';
 import { Icon } from './icons';
+import { t } from './language';
 import { protectionGate } from './protectionGate';
 import './HeaderFooterButtons.css';
 
@@ -48,24 +49,26 @@ export const HeaderFooterButtons: Component = () => {
             <button
                 class="nge-btn"
                 type="button"
-                aria-label="Edit header"
-                title="Edit the header of the caret's section (or double-click the top margin)"
+                aria-label={t('Edit header')}
+                title={t("Edit the header of the caret's section (or double-click the top margin)")}
                 disabled={disabled()}
                 onClick={() => enter('Header')}
             >
                 <Icon name="header" />
-                <span class="nge-btn__word">Header</span>
+                <span class="nge-btn__word">{t('Header')}</span>
             </button>
             <button
                 class="nge-btn"
                 type="button"
-                aria-label="Edit footer"
-                title="Edit the footer of the caret's section (or double-click the bottom margin)"
+                aria-label={t('Edit footer')}
+                title={t(
+                    "Edit the footer of the caret's section (or double-click the bottom margin)",
+                )}
                 disabled={disabled()}
                 onClick={() => enter('Footer')}
             >
                 <Icon name="footer" />
-                <span class="nge-btn__word">Footer</span>
+                <span class="nge-btn__word">{t('Footer')}</span>
             </button>
         </>
     );
@@ -88,25 +91,27 @@ export const HeaderFooterTools: Component = () => {
             <button
                 class="nge-btn"
                 type="button"
-                aria-label="Link to previous section"
+                aria-label={t('Link to previous section')}
                 aria-pressed={linked()}
                 data-active={linked()}
                 title={linkGate.title(
-                    firstSection()
+                    t(firstSection()
                         ? 'The first section has no previous section to link to'
                         : linked()
                           ? 'The same as in the previous section: click to give this section its own'
-                          : 'This section has its own: click to use the previous section’s',
+                          : 'This section has its own: click to use the previous section’s'),
                 )}
                 disabled={!band() || (firstSection() && !linked()) || linkGate.locked()}
                 onClick={() => void cmd.setHeaderFooterLink(!linked())}
             >
                 <Icon name="link" />
-                <span class="nge-btn__word">Link to Previous</span>
+                <span class="nge-btn__word">{t('Link to Previous')}</span>
             </button>
             <label
                 class="nge-hf__check"
-                title={titlePgGate.title('The first page of this section has its own header and footer')}
+                title={titlePgGate.title(
+                    t('The first page of this section has its own header and footer'),
+                )}
             >
                 <input
                     type="checkbox"
@@ -114,12 +119,12 @@ export const HeaderFooterTools: Component = () => {
                     disabled={titlePgGate.locked()}
                     onChange={(e) => void cmd.setTitlePage(e.currentTarget.checked)}
                 />
-                Different first page
+                {t('Different first page')}
             </label>
             <label
                 class="nge-hf__check"
                 title={evenOddGate.title(
-                    'Odd and even pages have headers and footers of their own (whole document)',
+                    t('Odd and even pages have headers and footers of their own (whole document)'),
                 )}
             >
                 <input
@@ -128,7 +133,7 @@ export const HeaderFooterTools: Component = () => {
                     disabled={evenOddGate.locked()}
                     onChange={(e) => void cmd.setEvenOddHeaders(e.currentTarget.checked)}
                 />
-                Different odd &amp; even
+                {t('Different odd & even')}
             </label>
         </>
     );
@@ -141,14 +146,14 @@ export const CloseHeaderFooterButton: Component = () => {
         <button
             class="nge-btn"
             type="button"
-            aria-label="Close header/footer editing"
-            title="Return to the document (Esc)"
+            aria-label={t('Close header/footer editing')}
+            title={t('Return to the document (Esc)')}
             disabled={!editedBand(state)}
             onClick={() => void cmd.exitHeaderFooter()}
         >
             <Icon name="close" />
             <span class="nge-btn__word">
-                Close {editedBand(state)?.area === 'Footer' ? 'Footer' : 'Header'}
+                {t(editedBand(state)?.area === 'Footer' ? 'Close Footer' : 'Close Header')}
             </span>
         </button>
     );

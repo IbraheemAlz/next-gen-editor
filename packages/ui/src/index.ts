@@ -15,6 +15,7 @@ export { Ribbon, RibbonGroup, RibbonTab } from './Ribbon';
 export type { RibbonGroupProps, RibbonProps, RibbonTabProps } from './Ribbon';
 export { Chevron, Icon, ICON_NAMES, Tick } from './icons';
 export type { IconName, IconProps } from './icons';
+export { chooseLanguage, startLanguage } from './language';
 export { chooseTheme, startTheme, themeChoice } from './theme';
 export type { ThemeChoice } from './theme';
 export { createPopover } from './createPopover';
@@ -35,7 +36,14 @@ export { DevHud } from './DevHud';
 export type { DevHudProps } from './DevHud';
 
 export { FullSizeButton, ZoomControls, ZoomMenu } from './ZoomControls';
-export { RulerButton, rulerShown, startRuler, ThemeMenu } from './ViewControls';
+export {
+    FormattingMarksButton,
+    RulerButton,
+    rulerShown,
+    startRuler,
+    ThemeMenu,
+} from './ViewControls';
+export { breakNames, formattingMarksShown, startFormattingMarks } from './formattingMarks';
 export { WordCountButton } from './WordCountButton';
 export { ClipboardButton } from './ClipboardButton';
 
@@ -90,8 +98,8 @@ export { ReviewColumn } from './ReviewColumn';
 export { reviewPaneFor } from './reviewPane';
 export type { ReviewPane } from './reviewPane';
 
-export { TableContextMenu } from './TableContextMenu';
-export type { TableContextMenuProps } from './TableContextMenu';
+export { PageMenu } from './PageMenu';
+export type { PageMenuProps } from './PageMenu';
 
 export {
     BreaksMenu,
@@ -127,6 +135,10 @@ export type { MarginsMenuProps } from './MarginsMenu';
 
 export { FileMenu } from './FileMenu';
 export type { FileMenuProps } from './FileMenu';
+/* Issue #1186 - what the document is called; a host may put it in its title. */
+export { DocumentName } from './DocumentName';
+export { documentNameFor, tabTitle } from './documentName';
+export type { DocumentNameState } from './documentName';
 export { UnsavedChangesDialog } from './UnsavedChangesDialog';
 export type { UnsavedChangesDialogProps } from './UnsavedChangesDialog';
 export { mustAskBeforeLeaving } from './leaveDocument';
@@ -152,6 +164,7 @@ export type { SizeMenuProps } from './SizeMenu';
 
 export { StylesDropdown } from './StylesDropdown';
 export { ListButtons, RemoveListButton } from './ListButtons';
+export { HeadingNumbersMenu } from './HeadingNumbersMenu';
 export {
     IndentBoxes,
     IndentButtons,
@@ -164,6 +177,7 @@ export {
     CommentTools,
     EditingModeMenu,
     NewCommentButton,
+    NewCommentKey,
     ReviewIdentity,
     ShowCommentsButton,
     TrackChangesButton,

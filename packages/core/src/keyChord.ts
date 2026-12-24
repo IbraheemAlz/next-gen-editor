@@ -44,12 +44,15 @@ const AZERTY_DIGIT_ROW = 'à&é"\'(-è_ç';
 
 const LATIN_LETTER = /^[a-z]$/i;
 
+const ARABIC_LETTER = /^\p{Script=Arabic}$/u;
+
 /** Whether `key` is what the physical key `code` types without AltGr. A
  *  Latin letter always is, wherever the layout has it (AltGr adds other
- *  characters). Keys other than letters and digits carry no name to compare
- *  with, so their character counts as their own. */
+ *  characters), and so is an Arabic one (issue #1280): the Arabic layouts have
+ *  their letters on the keys themselves. Keys other than letters and digits
+ *  carry no name to compare with, so their character counts as their own. */
 function isOwnCharacter(code: string | undefined, key: string): boolean {
-    if (LATIN_LETTER.test(key)) return true;
+    if (LATIN_LETTER.test(key) || ARABIC_LETTER.test(key)) return true;
     if (/^Key[A-Z]$/.test(code ?? '')) return false;
     const digit = /^Digit(\d)$/.exec(code ?? '')?.[1];
     if (digit !== undefined) return key === digit || key === AZERTY_DIGIT_ROW[Number(digit)];

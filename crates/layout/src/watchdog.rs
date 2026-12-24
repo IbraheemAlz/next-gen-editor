@@ -163,6 +163,10 @@ pub enum DegradeReason {
     /// thousands of rows): the rest of them were drawn as solid lines. The
     /// painter's note, not the paginator's.
     BorderPatternCapped,
+    /// Issue #1159 — a justified line asks for more Kashida strokes than a
+    /// line may hold (Arabic text at a character scale of a few percent):
+    /// the room they were to fill stays white.
+    KashidaCapped,
 }
 
 impl DegradeReason {
@@ -192,6 +196,7 @@ impl DegradeReason {
             DegradeReason::FloatWrapCapped => "FLOAT_WRAP_CAPPED",
             DegradeReason::ColumnBalanceFallback => "COLUMN_BALANCE_FALLBACK",
             DegradeReason::BorderPatternCapped => "BORDER_PATTERN_CAPPED",
+            DegradeReason::KashidaCapped => "KASHIDA_CAPPED",
         }
     }
 }
@@ -1115,6 +1120,7 @@ mod tests {
             keep_next: false,
             flow: crate::boxes::ParaFlow::default(),
             review_mark: None,
+            source: None,
         })
     }
 

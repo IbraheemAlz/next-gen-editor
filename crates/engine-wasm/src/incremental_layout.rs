@@ -58,7 +58,6 @@ struct Inputs {
     scale: u32,
     fonts: u64,
     fields: engine::FieldEnv,
-    story_band: Option<(u32, bool)>,
     active_empty_part: Option<(String, bool)>,
     /// The body block that shows a live composition.
     composed: Option<u32>,
@@ -321,18 +320,6 @@ fn shift_path(path: &mut EngineBlockPath, by: i64) {
     }
 }
 
-/// How many blocks two bodies share at their front and at their back, each
-/// counted on its own: in two equal bodies all of them, twice.
-pub(super) fn common_ends(
-    a: &engine::Vector<engine::Block>,
-    b: &engine::Vector<engine::Block>,
-) -> (usize, usize) {
-    let same = |(x, y): &(&Arc<engine::Block>, &Arc<engine::Block>)| Arc::ptr_eq(x, y);
-    let front = a.iter_shared().zip(b.iter_shared()).take_while(same);
-    let back = a.iter_shared().rev().zip(b.iter_shared().rev());
-    (front.count(), back.take_while(same).count())
-}
-
 /// Whether two documents lay the same blocks out alike: everything the layout
 /// reads beside the blocks and the sections. Exhaustive, so a new field of the
 /// tree is classified here.
@@ -392,11 +379,23 @@ pub(super) fn same_rules(a: &DocumentTree, b: &DocumentTree) -> bool {
         && same_part(charts, &b.charts)
         && *footnote_props == b.footnote_props
         && *endnote_props == b.endnote_props
-        && *settings == b.settings
+        && same_settings(settings, &b.settings)
         && *style_defaults == b.style_defaults
         && *style_run_defaults == b.style_run_defaults
         && *line_number_style == b.line_number_style
         && *default_char_style == b.default_char_style
+}
+
+/// Whether two documents' settings lay a page out alike: all but the data
+/// behind the content controls, which changes with every letter typed into a
+/// bound one (issue #1190).
+fn same_settings(a: &engine::DocumentSettings, b: &engine::DocumentSettings) -> bool {
+    if a.bound.same(&b.bound) {
+        return a == b;
+    }
+    let mut b = b.clone();
+    b.bound = a.bound.clone();
+    *a == b
 }
 
 /// Whether two sections, wherever they stand, lay a page out alike.
@@ -423,7 +422,6 @@ impl Inputs {
             scale,
             fonts,
             fields,
-            story_band,
             active_empty_part,
             composed: _,
             /* A field in a block or in one of the parts compared below. */
@@ -433,7 +431,6 @@ impl Inputs {
             && *fonts == other.fonts
             && *cfg == other.cfg
             && *fields == other.fields
-            && *story_band == other.story_band
             && *active_empty_part == other.active_empty_part
             && *markers == other.markers
             && *notes_once == other.notes_once
@@ -459,7 +456,7 @@ impl Inputs {
     fn change_from(&self, old: &Self) -> Change {
         let (a, b) = (&old.doc.blocks, &self.doc.blocks);
         let (len_a, len_b) = (a.len(), b.len());
-        let (mut first, back) = common_ends(a, b);
+        let (mut first, back) = a.common_ends(b);
         for composed in [old.composed, self.composed].into_iter().flatten() {
             first = first.min(composed as usize);
         }
@@ -1259,7 +1256,6 @@ impl Engine {
             scale: scale.to_bits(),
             fonts: self.font_stack(&cfg.font_id).fingerprint(),
             fields: self.field_env(),
-            story_band: self.story_band_skip(),
             active_empty_part: self.active_empty_part(),
             doc,
             live,

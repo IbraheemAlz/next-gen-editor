@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Event, FileSave } from '@nge/core';
+import type { Event, FileSave, SaveNote } from '@nge/core';
 import type { FileConflict } from './fileConflict';
 import { versionOfBytes } from './fileVersion';
 import { createSaveFlow, SLOW_SAVE_MS, type DiskFile, type SaveOutcome } from './saveFlow';
@@ -96,7 +96,7 @@ function rig(over: { pickers?: boolean; place?: () => Promise<DiskFile> } = {}) 
     const held: (string | undefined)[] = [];
     const questions: FileConflict[] = [];
     let conflict: FileConflict | undefined;
-    const forFile = vi.fn(async (): Promise<FileSave> => {
+    const forFile = vi.fn(async (_name: string): Promise<FileSave> => {
         const saved = doc.text;
         const evt =
             refuse ??
@@ -185,6 +185,17 @@ describe('Save into the file the document came from', () => {
         expect((await r.flow.save()).kind).toBe('saved');
         expect(file.disk.content).toBe('one');
         expect(r.doc.unsaved, 'the second word is in no file').toBe(true);
+    });
+
+    it('is a repair only when the file is not quite the document (#485, #1197)', async () => {
+        const r = rig();
+        r.flow.replaced(fakeFile('Contract.docx'));
+        const saved = (...notes: SaveNote[]) =>
+            ({ type: 'DOCUMENT_SAVED', bytes: new Uint8Array(4), notes }) as Event;
+        r.engineRefuses(saved({ type: 'SIGNATURE_REMOVED' }, { type: 'MACROS_LEFT_OUT' }));
+        expect(await r.flow.save()).toMatchObject({ kind: 'saved', repaired: false });
+        r.engineRefuses(saved({ type: 'FORBIDDEN_CHARACTERS_REPLACED', count: 1 }));
+        expect(await r.flow.save()).toMatchObject({ kind: 'saved', repaired: true });
     });
 
     it('keeps the file: the next Save asks nothing', async () => {
@@ -287,6 +298,15 @@ describe('Save as', () => {
         ]);
         r.flow.replaced();
         expect(r.held.at(-1)).toBeUndefined();
+    });
+
+    it('of a template: the engine is asked for what the file is (#1193)', async () => {
+        const r = rig({ place: async () => fakeFile('Letter.docx') });
+        r.flow.replaced(fakeFile('Letter.dotx'));
+        await r.flow.save();
+        await r.flow.saveAs();
+        await r.flow.save();
+        expect(r.forFile.mock.calls).toEqual([['Letter.dotx'], ['Letter.docx'], ['Letter.docx']]);
     });
 
     it('that does not work leaves the document with its own file', async () => {

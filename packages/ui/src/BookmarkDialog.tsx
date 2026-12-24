@@ -22,6 +22,7 @@ import {
 import { Dialog } from './Dialog';
 import { refusalText } from './ErrorToast';
 import { focusEditorInput } from './focus';
+import { t } from './language';
 import { protectionGate } from './protectionGate';
 import './References.css';
 
@@ -97,7 +98,7 @@ export const BookmarkDialog: Component<BookmarkDialogProps> = (props) => {
     return (
         <Dialog
             open={props.open}
-            title="Bookmark"
+            title={t('Bookmark')}
             onClose={close}
             size="sm"
             footer={
@@ -106,19 +107,19 @@ export const BookmarkDialog: Component<BookmarkDialogProps> = (props) => {
                         class="nge-btn"
                         type="button"
                         disabled={!chosen() || deleteGate.locked()}
-                        title={deleteGate.title('Delete this bookmark; its text stays')}
+                        title={deleteGate.title(t('Delete this bookmark; its text stays'))}
                         onClick={() => void remove()}
                     >
-                        Delete
+                        {t('Delete')}
                     </button>
                     <button
                         class="nge-btn"
                         type="button"
                         disabled={!chosen()}
-                        title="Select what this bookmark marks"
+                        title={t('Select what this bookmark marks')}
                         onClick={() => void goTo()}
                     >
-                        Go to
+                        {t('Go to')}
                     </button>
                     <button
                         class="nge-btn nge-btn--primary"
@@ -126,10 +127,10 @@ export const BookmarkDialog: Component<BookmarkDialogProps> = (props) => {
                         form={`${id}-form`}
                         disabled={addGate.locked()}
                         title={addGate.title(
-                            'Mark the selection; a bookmark that has this name moves here',
+                            t('Mark the selection; a bookmark that has this name moves here'),
                         )}
                     >
-                        Add
+                        {t('Add')}
                     </button>
                 </>
             }
@@ -144,7 +145,7 @@ export const BookmarkDialog: Component<BookmarkDialogProps> = (props) => {
                 }}
             >
                 <label class="nge-refs__field">
-                    <span class="nge-form__label">Name</span>
+                    <span class="nge-form__label">{t('Name')}</span>
                     <input
                         class="nge-form__input"
                         type="text"
@@ -161,7 +162,7 @@ export const BookmarkDialog: Component<BookmarkDialogProps> = (props) => {
                     />
                 </label>
                 <label class="nge-refs__field">
-                    <span class="nge-form__label">Bookmarks in this document</span>
+                    <span class="nge-form__label">{t('Bookmarks in this document')}</span>
                     <select
                         class="nge-refs__list"
                         size={8}
@@ -181,7 +182,7 @@ export const BookmarkDialog: Component<BookmarkDialogProps> = (props) => {
                     </select>
                 </label>
                 <div class="nge-refs__line">
-                    <span id={`${id}-sort`}>Sort by</span>
+                    <span id={`${id}-sort`}>{t('Sort by')}</span>
                     <span class="nge-refs__choices" role="radiogroup" aria-labelledby={`${id}-sort`}>
                         <For each={['name', 'location'] as const}>
                             {(by) => (
@@ -192,7 +193,7 @@ export const BookmarkDialog: Component<BookmarkDialogProps> = (props) => {
                                         checked={sort() === by}
                                         onChange={() => setSort(by)}
                                     />
-                                    {by === 'name' ? 'Name' : 'Location'}
+                                    {t(by === 'name' ? 'Name' : 'Location')}
                                 </label>
                             )}
                         </For>
@@ -204,7 +205,7 @@ export const BookmarkDialog: Component<BookmarkDialogProps> = (props) => {
                         checked={hidden()}
                         onChange={(e) => setHidden(e.currentTarget.checked)}
                     />
-                    Hidden bookmarks
+                    {t('Hidden bookmarks')}
                 </label>
                 <p class="nge-form__message" id={`${id}-message`} role="alert">
                     {message()}

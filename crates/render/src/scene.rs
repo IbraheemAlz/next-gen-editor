@@ -11,7 +11,7 @@ use crate::text_lines::{THROUGH_EM, TextLines, UNDER_EM};
 use kurbo::{Affine, Point, Rect};
 use layout::{
     BorderUnits, CheckBoxShape, DrawingBox, DrawingItem, FloatLayer, InlinePicture, LayoutBlock,
-    NoteBand, PageBox, ParagraphBox, PathItem, PatternBudget, TableBox,
+    Mark, MarkSheet, NoteBand, PageBox, ParagraphBox, PathItem, PatternBudget, TableBox,
 };
 use peniko::{Brush, Color};
 use std::sync::Arc;
@@ -196,6 +196,16 @@ pub const PAGE_GAP_PT: f32 = 48.0;
 /// single `DisplayList`. Pages stack vertically with `gap` pt of empty
 /// space between them; absolute Y inside a page = `page_top + content_y`.
 pub fn build_document_scene(pages: &[PageBox], gap: f32) -> DisplayList {
+    build_marked_scene(pages, gap, &[])
+}
+
+/// Issue #1261 — [`build_document_scene`] with the formatting marks of each
+/// page (`marks[i]` for `pages[i]`; a page without a sheet shows none).
+pub fn build_marked_scene<'a>(
+    pages: &'a [PageBox],
+    gap: f32,
+    marks: &'a [MarkSheet<'a>],
+) -> DisplayList {
     let mut cmds: Vec<DisplayCmd> = Vec::new();
     let mut degraded = Vec::new();
     let mut top = 0.0_f32;
@@ -225,7 +235,9 @@ pub fn build_document_scene(pages: &[PageBox], gap: f32) -> DisplayList {
         /* Issue #647 — border widths scale with the page (zoom × device
         pixel ratio), like the text beside them. */
         let patterns = PatternBudget::page();
-        let units = BorderUnits::screen(page.scale).within(&patterns);
+        let units = BorderUnits::screen(page.scale)
+            .within(&patterns)
+            .with_marks(marks.get(index));
         let paint_floats = |layer: FloatLayer, cmds: &mut Vec<DisplayCmd>| {
             paint_layer(&page.floats, layer, (0.0, top), units, cmds);
         };
@@ -466,7 +478,8 @@ fn paint_drawing(
                 });
             }
             DrawingItem::Text(t) => {
-                let units = units_under(t.transform, units);
+                /* The words of a picture: no caret goes there. */
+                let units = units_under(t.transform, units).with_marks(None);
                 under_transform(t.transform, x, y, cmds, |dx, dy, cmds| {
                     paint_blocks(&t.blocks, dx, dy, Host::default(), units, cmds);
                 });
@@ -1090,6 +1103,16 @@ fn paint_paragraph(
         let rtl = matches!(para.direction, text_pipeline::ShapingDirection::Rtl);
         let ends = (line_x, line_x + width as f64);
         push_pilcrow(cmds, ends, baseline, line.height as f64, rtl, color, units);
+    }
+    /* Issue #1261 — the formatting marks, over the letters. */
+    if let Some(marks) = units.marks {
+        marks.paint(para, (base_x, base_y), &mut |mark| match mark {
+            Mark::Path(item) => cmds.push(DisplayCmd::DrawPath {
+                item: Arc::new(item),
+                at: Point::ORIGIN,
+            }),
+            Mark::Name(line, at) => paint_line(&line, at, units, cmds),
+        });
     }
 }
 

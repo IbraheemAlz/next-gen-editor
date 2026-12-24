@@ -13,6 +13,7 @@
  * `onReject` so the dialog can say what it takes.
  */
 import type { Component } from 'solid-js';
+import { t } from './language';
 import { MEASURE_STEP, measureText, readMeasure, type FieldUnit } from './measure';
 
 export interface MeasureFieldProps {
@@ -51,7 +52,7 @@ export const MeasureField: Component<MeasureFieldProps> = (props) => {
             max={measureText(props.max, props.unit)}
             step={MEASURE_STEP[props.unit]}
             value={text()}
-            placeholder={props.mixed ? 'Mixed' : undefined}
+            placeholder={props.mixed ? t('Mixed') : undefined}
             disabled={
                 props.disabled === true || (props.value === undefined && props.mixed !== true)
             }
