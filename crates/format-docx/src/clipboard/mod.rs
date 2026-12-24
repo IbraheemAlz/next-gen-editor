@@ -23,6 +23,7 @@ mod tests;
 
 pub use paste::ObjectPaster;
 
+use crate::chart_edit::saved_file;
 use crate::media_plan::{
     CHART_CONTENT_TYPE, CHART_REL_TYPE, IMAGE_REL_TYPE, StoryPart, media_extension_and_type,
 };
@@ -233,10 +234,13 @@ impl<'a> ObjectCopier<'a> {
             }
             Some(name) => (self.source.type_leading_to(name)?, name),
         };
+        /* A chart whose numbers were changed is another one than the
+        package's (issue #1396). */
+        let edited = saved_file(self.doc, entry);
         Some(PartBehind {
             entry: entry.to_string(),
             rel_type,
-            bytes: self.source.package.part(entry)?,
+            bytes: edited.or_else(|| self.source.package.part(entry))?,
             content_type: self.source.content_type(entry),
         })
     }
