@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { copied } from './helpers/clipboard';
 import { boot, settle } from './helpers/editor';
 import { documentXml, readZipEntry, storedDocx } from './helpers/docx';
+import { toldSelection, watchSelection } from './helpers/selection';
 
 /* Issue #551 — Tab / Shift+Tab into a table cell that STARTS (or ends) with
  * a nested table selects the cell's content (memo §7: "Tab / Shift+Tab move
@@ -88,12 +89,8 @@ async function openFixture(page: Page): Promise<void> {
             name: 'nested-cells.docx',
         });
         if (loaded.type === 'ERROR') throw new Error(loaded.message);
-        const log: any[] = [];
-        (window as any).__selLog = log;
-        (window as any).__engineClient.subscribe((e: any) => {
-            if (e.type === 'SELECTION_CHANGED') log.push(e);
-        });
     }, bytes);
+    await watchSelection(page);
     await settle(page);
 }
 
@@ -101,11 +98,8 @@ async function openFixture(page: Page): Promise<void> {
  *  event carries them. */
 async function lastSelection(page: Page): Promise<{ start: Pos; end: Pos; kind: unknown }> {
     await settle(page);
-    return page.evaluate(() => {
-        const log = (window as any).__selLog as any[];
-        const e = log[log.length - 1];
-        return { start: e.range.start, end: e.range.end, kind: e.kind };
-    });
+    const { range, kind } = await toldSelection(page);
+    return { start: range.start, end: range.end, kind };
 }
 
 /** Every paragraph's text, in document order, read from a real save. */
