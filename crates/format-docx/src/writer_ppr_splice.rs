@@ -18,7 +18,10 @@
 //! - a changed child is re-emitted from the live model; an empty one keeps
 //!   the source twin's attributes the model does not own (theme bindings
 //!   dropped — a stale one would override the new value), `<w:pBdr>` and
-//!   `<w:tabs>` splice edge by edge / stop by stop the same way; a child
+//!   `<w:tabs>` splice edge by edge / stop by stop the same way, and
+//!   `<w:spacing>` / `<w:ind>` attribute by attribute (issues #819 / #815:
+//!   their attributes cascade one by one, so a value that only came from
+//!   the cascade is not baked in beside the one that changed); a child
 //!   the live model no longer has is removed, a new one inserted at its
 //!   schema rank;
 //! - the section marker (`<w:sectPr>`) is always the live one;
@@ -29,29 +32,29 @@ use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
 
 /// One child the writer generates: schema rank, identity key, bytes.
-struct Gen {
-    rank: i64,
-    key: Vec<u8>,
-    xml: String,
+pub(super) struct Gen {
+    pub rank: i64,
+    pub key: Vec<u8>,
+    pub xml: String,
 }
 
 /// One child of a source property element, with the whitespace before it.
-struct SrcChild<'a> {
+pub(super) struct SrcChild<'a> {
     ws: &'a str,
-    xml: &'a str,
-    qname: Vec<u8>,
-    key: Vec<u8>,
+    pub xml: &'a str,
+    pub qname: Vec<u8>,
+    pub key: Vec<u8>,
 }
 
 /// A source property element, split.
-struct SrcElement<'a> {
+pub(super) struct SrcElement<'a> {
     /// Bytes before the start tag (the pretty-print whitespace a recorded
     /// `<w:pPr>` carries).
     lead: &'a str,
     /// The start tag as written (`<w:pPr/>` when self-closing).
     open: &'a str,
     self_closing: bool,
-    children: Vec<SrcChild<'a>>,
+    pub children: Vec<SrcChild<'a>>,
     /// Whitespace before the end tag, and the end tag.
     tail: &'a str,
     close: &'a str,
@@ -59,9 +62,9 @@ struct SrcElement<'a> {
 
 /// How a child is identified: by element name, or (a tab stop) by name +
 /// position.
-type KeyFn = fn(&[u8], &BytesStart) -> Vec<u8>;
+pub(super) type KeyFn = fn(&[u8], &BytesStart) -> Vec<u8>;
 
-fn by_name(qname: &[u8], _: &BytesStart) -> Vec<u8> {
+pub(super) fn by_name(qname: &[u8], _: &BytesStart) -> Vec<u8> {
     qname.to_vec()
 }
 
@@ -77,7 +80,7 @@ fn by_name_and_pos(qname: &[u8], e: &BytesStart) -> Vec<u8> {
 /// Split `xml` (optional leading whitespace + one element) into its
 /// children. `None` for anything else: text or a comment between children,
 /// trailing bytes, a malformed part.
-fn parse_element(xml: &str, key: KeyFn) -> Option<SrcElement<'_>> {
+pub(super) fn parse_element(xml: &str, key: KeyFn) -> Option<SrcElement<'_>> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(false);
     let mut depth = 0usize;
@@ -195,7 +198,7 @@ fn qname_of(xml: &str) -> Vec<u8> {
 /// Splice one level: the source children in source order, each kept or
 /// replaced, removed children dropped, new children inserted before the
 /// first source child of a higher rank.
-fn splice_children(
+pub(super) fn splice_children(
     out: &mut String,
     src: &[SrcChild<'_>],
     rec: &[Gen],
@@ -217,7 +220,7 @@ fn splice_children(
     for c in src {
         let rank = src_rank(c);
         while next_new < new.len() && new[next_new].rank < rank {
-            out.push_str(&new[next_new].xml);
+            out.push_str(&new_child(rec, new[next_new]));
             next_new += 1;
         }
         /* A repeated source child (which the schema does not allow) is
@@ -257,29 +260,91 @@ fn splice_children(
         }
     }
     for g in &new[next_new..] {
-        out.push_str(&g.xml);
+        out.push_str(&new_child(rec, g));
     }
+}
+
+/// A child the source did not have, as it is written: whole, except that a
+/// `<w:spacing>` / `<w:ind>` spells only what differs from the recorded
+/// state (the rest came from the cascade, and still does).
+fn new_child(rec: &[Gen], live: &Gen) -> String {
+    let whole = || live.xml.clone();
+    let Some(rec) = rec.iter().find(|g| g.key == live.key) else {
+        return whole();
+    };
+    let Some((name, mut attrs)) = empty_element(&live.xml) else {
+        return whole();
+    };
+    leave_to_cascade(&name, &mut attrs, &Vec::new(), &rec.xml);
+    write_empty_element(&name, &attrs).unwrap_or_else(whole)
+}
+
+/// The attributes of one element that cascade one by one, as the groups
+/// that travel together.
+fn cascading_groups(elem: &[u8]) -> &'static [&'static [&'static [u8]]] {
+    match elem {
+        b"w:spacing" => &[
+            &[b"w:before"],
+            &[b"w:beforeAutospacing"],
+            &[b"w:after"],
+            &[b"w:afterAutospacing"],
+            &[b"w:line", b"w:lineRule"],
+        ],
+        b"w:ind" => &[
+            &[b"w:start", b"w:left"],
+            &[b"w:end", b"w:right"],
+            &[b"w:firstLine", b"w:hanging"],
+        ],
+        _ => &[],
+    }
+}
+
+/// Issues #819 / #815 — drop from `live` (the attributes of a changed
+/// `elem`) every group that is as recorded (`rec`, the generated element of
+/// the recorded state) and that the source element (`src`) does not spell:
+/// its value came from the cascade.
+fn leave_to_cascade(elem: &[u8], live: &mut Attrs, src: &Attrs, rec: &str) {
+    let Some((_, rec)) = empty_element(rec) else {
+        return;
+    };
+    let of = |list: &Attrs, group: &[&[u8]]| -> Attrs {
+        list.iter()
+            .filter(|(k, _)| group.contains(&k.as_slice()))
+            .cloned()
+            .collect()
+    };
+    for group in cascading_groups(elem) {
+        if of(src, group).is_empty() && of(live, group) == of(&rec, group) {
+            live.retain(|(k, _)| !group.contains(&k.as_slice()));
+        }
+    }
+}
+
+/// `<name attrs/>`; `None` when it is not UTF-8.
+fn write_empty_element(name: &[u8], attrs: &Attrs) -> Option<String> {
+    let mut out = String::from("<");
+    out.push_str(std::str::from_utf8(name).ok()?);
+    for (k, v) in attrs {
+        out.push(' ');
+        out.push_str(std::str::from_utf8(k).ok()?);
+        out.push_str("=\"");
+        out.push_str(&String::from_utf8_lossy(v).replace('"', "&quot;"));
+        out.push('"');
+    }
+    out.push_str("/>");
+    Some(out)
 }
 
 /// Wrap spliced children back into `el`'s start / end tags (a
 /// self-closing source element opens when it gains children).
-fn rewrap(el: &SrcElement<'_>, children: &str, out: &mut String) {
+pub(super) fn rewrap(el: &SrcElement<'_>, children: &str, out: &mut String) {
     out.push_str(el.lead);
     if el.self_closing {
         if children.is_empty() {
             out.push_str(el.open);
             return;
         }
-        let open = el.open.trim_end_matches("/>").trim_end();
-        let name_end = open
-            .find(|c: char| c.is_ascii_whitespace())
-            .unwrap_or(open.len());
-        out.push_str(open);
-        out.push('>');
-        out.push_str(children);
-        out.push_str("</");
-        out.push_str(&open[1..name_end]);
-        out.push('>');
+        out.push_str(&super::part_edit::open_up(el.open, children));
         return;
     }
     out.push_str(el.open);
@@ -398,7 +463,7 @@ fn changed_child(c: &SrcChild<'_>, r: Option<&Gen>, l: &Gen) -> String {
     {
         return spliced;
     }
-    carry_attrs(c, &l.xml).unwrap_or_else(|| l.xml.clone())
+    carry_attrs(c, r, &l.xml).unwrap_or_else(|| l.xml.clone())
 }
 
 /// CT_PBdr sequence rank of an edge.
@@ -456,7 +521,7 @@ fn splice_container(
         &rec,
         &live,
         &|c| rank(c),
-        &|c, _, l| carry_attrs(c, &l.xml).unwrap_or_else(|| l.xml.clone()),
+        &|c, r, l| carry_attrs(c, r, &l.xml).unwrap_or_else(|| l.xml.clone()),
     );
     if children.is_empty() {
         return Some(l.xml.clone());
@@ -486,15 +551,20 @@ fn empty_element(xml: &str) -> Option<(Vec<u8>, Attrs)> {
 
 /// A changed empty child `live`, keeping the source twin's attributes the
 /// model does not own (see [`carried`]); `w:ind` keeps the source's
-/// `w:left` / `w:right` spelling. `None` when either is not one empty
-/// element of the same name.
-fn carry_attrs(c: &SrcChild<'_>, live: &str) -> Option<String> {
+/// `w:left` / `w:right` spelling. What the source did not spell and did not
+/// change either (`rec`: the recorded state's child) stays with the cascade
+/// ([`leave_to_cascade`]). `None` when either is not one empty element of
+/// the same name.
+fn carry_attrs(c: &SrcChild<'_>, rec: Option<&Gen>, live: &str) -> Option<String> {
     let (name, mut attrs) = empty_element(live)?;
     let (src_name, src_attrs) = empty_element(c.xml)?;
     if name != src_name {
         return None;
     }
     let has = |list: &Attrs, k: &[u8]| list.iter().any(|(n, _)| n == k);
+    if let Some(rec) = rec {
+        leave_to_cascade(&name, &mut attrs, &src_attrs, &rec.xml);
+    }
     if name == b"w:ind" {
         for (logical, physical) in [(&b"w:start"[..], &b"w:left"[..]), (b"w:end", b"w:right")] {
             if has(&src_attrs, physical) && !has(&src_attrs, logical) {
@@ -510,26 +580,17 @@ fn carry_attrs(c: &SrcChild<'_>, live: &str) -> Option<String> {
             attrs.push((k.clone(), v.clone()));
         }
     }
-    let mut out = String::from("<");
-    out.push_str(std::str::from_utf8(&name).ok()?);
-    for (k, v) in &attrs {
-        out.push(' ');
-        out.push_str(std::str::from_utf8(k).ok()?);
-        out.push_str("=\"");
-        out.push_str(&String::from_utf8_lossy(v).replace('"', "&quot;"));
-        out.push('"');
-    }
-    out.push_str("/>");
-    Some(out)
+    write_empty_element(&name, &attrs)
 }
 
 /// Whether the source attribute `k` of a changed `elem` survives: a theme
 /// binding never does (it would override the new value); `<w:shd>` and a
 /// border edge keep everything the model does not own; `<w:spacing>`
-/// keeps `w:beforeLines` / `w:beforeAutospacing` only while `w:before`
-/// is unchanged (likewise after); `<w:ind>` keeps a `*Chars` value only
-/// while its twips twin is unchanged; every other element keeps nothing
-/// (its attributes are all owned).
+/// keeps `w:beforeLines` only while `w:before` is unchanged (likewise
+/// after; the automatic gaps are modeled, issue #818); `<w:ind>` keeps a
+/// `*Chars` value only while its twips twin is unchanged, and an explicit
+/// zero where the live value is zero too (it holds an inherited indent off,
+/// #819); every other element keeps nothing (its attributes are all owned).
 fn carried(elem: &[u8], k: &[u8], src: &Attrs, live: &Attrs) -> bool {
     if k.starts_with(b"w:theme") {
         return false;
@@ -541,8 +602,8 @@ fn carried(elem: &[u8], k: &[u8], src: &Attrs, live: &Attrs) -> bool {
         b"w:top" | b"w:left" | b"w:start" | b"w:bottom" | b"w:right" | b"w:end" | b"w:between"
         | b"w:bar" => true,
         b"w:spacing" => match k {
-            b"w:beforeLines" | b"w:beforeAutospacing" => same(b"w:before"),
-            b"w:afterLines" | b"w:afterAutospacing" => same(b"w:after"),
+            b"w:beforeLines" => same(b"w:before"),
+            b"w:afterLines" => same(b"w:after"),
             _ => false,
         },
         b"w:ind" => match k {
@@ -552,7 +613,7 @@ fn carried(elem: &[u8], k: &[u8], src: &Attrs, live: &Attrs) -> bool {
             b"w:endChars" => same(b"w:end") && same(b"w:right"),
             b"w:firstLineChars" => same(b"w:firstLine"),
             b"w:hangingChars" => same(b"w:hanging"),
-            _ => false,
+            _ => get(src, k).is_some_and(|v| v == b"0"),
         },
         _ => false,
     }

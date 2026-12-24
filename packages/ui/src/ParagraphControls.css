@@ -26,6 +26,7 @@
 
 .nge-pcontrols__label {
     color: var(--nge-color-text-muted);
+    font-family: var(--nge-font-ui);
     font-size: 13px;
 }
 
@@ -47,6 +48,28 @@
 }
 
 .nge-pcontrols__select[disabled] {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.nge-pcontrols__number {
+    box-sizing: border-box;
+    width: 58px;
+    height: 26px;
+    padding: 0 var(--nge-space-1);
+    border: 1px solid var(--nge-color-border);
+    border-radius: var(--nge-radius-sm);
+    background: var(--nge-color-bg);
+    color: var(--nge-color-text);
+    font: 500 var(--nge-font-size-sm)/1 var(--nge-font-ui);
+}
+
+.nge-pcontrols__number:focus-visible {
+    outline: 2px solid var(--nge-color-primary);
+    outline-offset: 1px;
+}
+
+.nge-pcontrols__number[disabled] {
     opacity: 0.5;
     cursor: not-allowed;
 }

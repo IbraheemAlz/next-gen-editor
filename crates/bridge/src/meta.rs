@@ -614,6 +614,7 @@ command_meta! {
     SetListNumbering { .. } => M::FORMAT ; (),
     SetParagraphIndent { .. } => M::FORMAT ; (),
     SetLineSpacing { .. } => M::FORMAT ; (),
+    SetParagraphSpacing { .. } => M::FORMAT ; (),
     SetParagraphShading { .. } => M::FORMAT ; (),
     // Issue #368 - review mode covers every story: a header, footer, note
     // or text box records like the body, and a decision reaches any story
@@ -652,6 +653,15 @@ command_meta! {
     InsertTableAtCaret { .. } => M::EDIT ; (),
     // Issue #801 - run formatting, like ApplyFormatting.
     ApplyCharacterStyle { .. } => M::FORMAT.protection(P::Formatting) ; (style_id: T::Line),
+    // Issue #847 - the engine refines the class of these two: what touches
+    // characters only is `Formatting` (`protection_gate`).
+    ClearFormatting { .. } => M::FORMAT ; (),
+    // Session state a later command reads: logged, no document change.
+    CopyFormatting => M::VIEW ; (),
+    PasteFormatting => M::FORMAT ; (),
+    ChangeCase { .. } => M::FORMAT.protection(P::Text) ; (),
+    // Issue #848 - a font-size step is `Formatting`, refined like the above.
+    FormatSelection { .. } => M::FORMAT ; (),
 }
 
 impl CommandKind {
@@ -930,7 +940,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 117;
+    const EXPECTED_VARIANT_COUNT: usize = 123;
 
     #[test]
     fn command_meta_is_exhaustive() {

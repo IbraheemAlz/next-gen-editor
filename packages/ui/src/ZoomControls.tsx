@@ -26,7 +26,7 @@
  * meaningful: the Fit button enters a sticky mode that computes the zoom
  * from the editor viewport's content width ÷ the page's 100 % width and
  * re-fits whenever the viewport resizes. Any other zoom (a preset, a
- * step, Ctrl+0, a raw `SET_ZOOM`) leaves the mode. The mode is shared by
+ * step, a raw `SET_ZOOM`) leaves the mode. The mode is shared by
  * every widget on the same engine, like the zoom itself.
  *
  * Issue #737 — the fit never believes the DOM. It used to take the page's
@@ -48,10 +48,9 @@
  * is on screen instead of the view jumping with the resized pages. The
  * widget itself does nothing for it.
  *
- * Shortcuts:
- *   Ctrl+0 → 100%
- *   Ctrl+= → step up
- *   Ctrl+- → step down
+ * No shortcuts (issue #848): in Word for the web Ctrl+Plus / Ctrl+Minus /
+ * Ctrl+0 are the browser's own zoom, and Ctrl+= / Ctrl+Shift+= are Word's
+ * subscript / superscript (`@nge/core` `formatShortcuts.ts`).
  */
 import {
     createEffect,
@@ -67,7 +66,6 @@ import {
 import {
     createEditorCommands,
     createEditorState,
-    shortcutChord,
     useEngine,
     type EngineHandle,
 } from '@nge/core';
@@ -75,11 +73,6 @@ import { clampZoom, fitZoomFor, FitRequestLedger } from './fitWidth';
 import './ZoomControls.css';
 
 const PRESETS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0] as const;
-
-export interface ZoomControlsProps {
-    /** Whether to bind the Ctrl+0/+/- shortcuts. Default true. */
-    bindShortcuts?: boolean;
-}
 
 /** Two-decimal step arithmetic, so `1.0 + 0.1` lands on `1.1`, not
  *  `1.1000000000000001`. */
@@ -178,7 +171,7 @@ function fitStateFor(
     return state;
 }
 
-export const ZoomControls: Component<ZoomControlsProps> = (props) => {
+export const ZoomControls: Component = () => {
     const cmd = createEditorCommands();
     const state = createEditorState();
     const scale = state.zoom;
@@ -205,34 +198,6 @@ export const ZoomControls: Component<ZoomControlsProps> = (props) => {
     const stepDown = () => void apply(step(scale(), -0.1));
     const reset = () => void apply(1.0);
 
-    /* Keyboard shortcuts. */
-    createEffect(() => {
-        if (props.bindShortcuts === false) return;
-        const handler = (e: KeyboardEvent) => {
-            /* Issue #678 - AltGr types these characters on some layouts
-               (French BÉPO: AltGr+Space is `_`): that is text, not a zoom. */
-            if (shortcutChord(e) !== 'ctrl') return;
-            switch (e.key) {
-                case '0':
-                    e.preventDefault();
-                    reset();
-                    break;
-                case '+':
-                case '=':
-                    e.preventDefault();
-                    stepUp();
-                    break;
-                case '-':
-                case '_':
-                    e.preventDefault();
-                    stepDown();
-                    break;
-            }
-        };
-        window.addEventListener('keydown', handler);
-        onCleanup(() => window.removeEventListener('keydown', handler));
-    });
-
     /* The options (incl. the off-preset one) must exist before the value
        is assigned, or the <select> silently falls back to its first
        option — so the value is pushed from an effect, after render. */
@@ -247,7 +212,7 @@ export const ZoomControls: Component<ZoomControlsProps> = (props) => {
                 class="nge-btn nge-btn--icon"
                 type="button"
                 aria-label="Zoom out"
-                title="Zoom out (Ctrl+-)"
+                title="Zoom out"
                 onClick={stepDown}
             >
                 −
@@ -277,7 +242,7 @@ export const ZoomControls: Component<ZoomControlsProps> = (props) => {
                 class="nge-btn nge-btn--icon"
                 type="button"
                 aria-label="Zoom in"
-                title="Zoom in (Ctrl++)"
+                title="Zoom in"
                 onClick={stepUp}
             >
                 +
@@ -286,7 +251,7 @@ export const ZoomControls: Component<ZoomControlsProps> = (props) => {
                 class="nge-btn"
                 type="button"
                 aria-label="Reset zoom to 100%"
-                title="Reset zoom (Ctrl+0)"
+                title="Reset zoom"
                 onClick={reset}
             >
                 100%

@@ -222,6 +222,40 @@ test('editing a character style restyles the text in it', async ({ page }) => {
     expect(code.slice(0, code.indexOf('</w:style>'))).toMatch(/<w:b\/>.*<w:i\/>.*C00000/s);
 });
 
+test('clearing the formatting takes the style too; the Format Painter carries it', async ({
+    page,
+}) => {
+    test.setTimeout(60_000);
+    await open(page);
+    const inCode = async (): Promise<string[]> =>
+        (await save(page)).runs.filter(([id]) => id === 'Code').map(([, text]) => text);
+
+    /* From the word in `Code` onto the first word: by name, nothing direct. */
+    await press(page, 'Control+End', 'Control+Shift+ArrowLeft', 'Control+Alt+c');
+    await press(page, 'Control+Home', 'Control+Shift+ArrowRight', 'Control+Alt+v');
+    await expect(trigger(page)).toHaveAccessibleName('Character style: Code');
+    expect((await save(page)).runs[0]).toEqual(['Code', 'Read ', '']);
+
+    await press(page, 'Control+Space');
+    await expect(trigger(page)).toHaveAccessibleName('Paragraph style: Normal');
+    expect(await inCode()).toEqual(['main']);
+
+    /* At a caret inside the styled word: only what is typed next. */
+    await press(page, 'Control+End', 'ArrowLeft', 'ArrowLeft');
+    await expect(trigger(page)).toHaveAccessibleName('Character style: Code');
+    await press(page, 'Control+Space');
+    await expect(trigger(page)).toHaveAccessibleName('Paragraph style: Normal');
+    await burst(page, ['-']);
+    expect(await inCode()).toEqual(['ma', 'in']);
+
+    /* The toolbar's button at a caret: the whole paragraph. The style itself
+       stays in the document. */
+    await page.locator('button[aria-label="Clear all formatting"]').click();
+    await settle(page);
+    expect(await inCode()).toEqual([]);
+    expect((await save(page)).styles).toContain('w:styleId="Code"');
+});
+
 test('a copy keeps its character style, in another document too when that knows it', async ({
     page,
     context,

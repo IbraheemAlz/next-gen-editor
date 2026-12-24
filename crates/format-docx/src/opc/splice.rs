@@ -13,9 +13,8 @@
 //! to plain defaults, exactly the bug #213 tracks.
 //!
 //! This module is pure OPC-layer surgery: whole-part byte copies plus
-//! `[Content_Types].xml` / `word/_rels/document.xml.rels` splices (issue
-//! #801: a document whose styles were edited since it was opened sends its
-//! `styles.xml` patched, as a save writes it). It never touches `word/document.xml` or any paragraph serialization —
+//! `[Content_Types].xml` / `word/_rels/document.xml.rels` splices. It
+//! never touches `word/document.xml` or any paragraph serialization —
 //! [`writer::build_minimal_docx`](crate::writer::build_minimal_docx) has
 //! already produced the fragment's document part before this runs.
 
@@ -25,13 +24,11 @@ use crate::opc::relationships::parse_relationships;
 use crate::opc::rows::{
     CONTENT_TYPES_PART, NewRel, NewType, RelIds, add_content_types, add_relationships,
 };
-use crate::writer::fragment_styles_xml;
-use engine::{DocumentTree, SourcePackage};
+use engine::SourcePackage;
 use std::io::{Cursor, Write};
 use zip::ZipArchive;
 use zip::write::{SimpleFileOptions, ZipWriter};
 
-const STYLES_PART: &str = "word/styles.xml";
 pub(crate) const STYLES_CONTENT_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml";
 pub(crate) const STYLES_REL_TYPE: &str =
@@ -67,7 +64,7 @@ struct ExtraPart<'a> {
 fn extra_parts(package: &SourcePackage) -> Vec<ExtraPart<'_>> {
     let mut out = Vec::new();
     for (name, content_type, rel_type) in [
-        (STYLES_PART, STYLES_CONTENT_TYPE, STYLES_REL_TYPE),
+        ("word/styles.xml", STYLES_CONTENT_TYPE, STYLES_REL_TYPE),
         (
             "word/numbering.xml",
             NUMBERING_CONTENT_TYPE,
@@ -106,15 +103,9 @@ fn extra_parts(package: &SourcePackage) -> Vec<ExtraPart<'_>> {
 /// Types].xml` overrides, new `word/_rels/document.xml.rels` rows, and
 /// the whole part bytes appended verbatim. Every existing entry —
 /// `word/document.xml` included — is copied through byte-identical, and a
-/// part `docx` already has keeps its own bytes, but for `styles.xml`: the one
-/// built from the fragment `doc` holds only the styles the model mirrors, so
-/// the source's stands in for it (issue #801). A package carrying none of the
-/// known part names is a no-op that returns `docx` unchanged.
-pub fn add_style_parts(
-    docx: &[u8],
-    package: &SourcePackage,
-    doc: &DocumentTree,
-) -> Result<Vec<u8>, DocxError> {
+/// part `docx` already has keeps its own bytes. A package carrying none of
+/// the known part names is a no-op that returns `docx` unchanged.
+pub fn add_style_parts(docx: &[u8], package: &SourcePackage) -> Result<Vec<u8>, DocxError> {
     let mut extras = extra_parts(package);
     if extras.is_empty() {
         return Ok(docx.to_vec());
@@ -132,14 +123,8 @@ pub fn add_style_parts(
         let buf = crate::opc::limits::read_entry_bounded(file, &name, &limits, &mut total)?;
         entries.push((name, buf));
     }
-    if let Some(source) = package.entry(STYLES_PART)
-        && let Some((_, own)) = entries.iter_mut().find(|(n, _)| n == STYLES_PART)
-        && let Some(styles) = fragment_styles_xml(source, doc)
-    {
-        *own = styles.into_owned();
-    }
     /* A part the fragment already wrote from the live model (a list the
-    user added) is newer than the source package's. */
+    user added, a restyled document) is newer than the source package's. */
     extras.retain(|part| !entries.iter().any(|(n, _)| n == part.name));
 
     /* Issue #636 — the rows go through the ONE helper (`opc::rows`): ids
@@ -257,7 +242,7 @@ mod tests {
     fn no_extra_parts_is_a_byte_identical_no_op() {
         let minimal = build_minimal_docx(&styled_doc()).expect("build");
         let empty = SourcePackage::default();
-        let out = add_style_parts(&minimal, &empty, &styled_doc()).expect("splice");
+        let out = add_style_parts(&minimal, &empty).expect("splice");
         assert_eq!(out, minimal);
     }
 
@@ -270,7 +255,7 @@ mod tests {
             ("word/theme/theme1.xml", THEME_XML),
             ("word/fontTable.xml", FONT_TABLE_XML),
         ]);
-        let out = add_style_parts(&minimal, &package, &styled_doc()).expect("splice");
+        let out = add_style_parts(&minimal, &package).expect("splice");
         let entries = zip_entries(&out);
 
         assert_eq!(entry(&entries, "word/styles.xml"), STYLES_XML);
@@ -359,8 +344,7 @@ mod tests {
             }],
             ..Default::default()
         }));
-        let opened = add_style_parts(&build_minimal_docx(&doc).expect("build"), &package, &doc)
-            .expect("splice");
+        let opened = crate::build_clipboard_fragment_docx(&doc, Some(&package)).expect("build");
         let doc = crate::read_docx(&opened).expect("read").document;
         let styles_of = |doc: &DocumentTree| {
             let fragment = doc.clipboard_fragment(doc.blocks.iter().cloned().collect());
@@ -381,7 +365,7 @@ mod tests {
         /* A package that only carries styles.xml (no numbering / theme /
         fontTable) splices exactly that one part. */
         let package = package_with(&[("word/styles.xml", STYLES_XML)]);
-        let out = add_style_parts(&minimal, &package, &styled_doc()).expect("splice");
+        let out = add_style_parts(&minimal, &package).expect("splice");
         let entries = zip_entries(&out);
         assert!(entries.iter().any(|(n, _)| n == "word/styles.xml"));
         assert!(!entries.iter().any(|(n, _)| n == "word/numbering.xml"));

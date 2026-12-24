@@ -538,3 +538,73 @@ fn a_copy_takes_its_style_along() {
     ok(&mut other, Command::Undo);
     assert!(other.undo.current().char_styles.is_empty());
 }
+
+/// Issue #847 beside #801 — Clear Formatting and Ctrl+Space take the character
+/// style along (Word), over a selection and for the text a caret types next;
+/// the Format Painter carries it by name.
+#[test]
+fn clearing_and_painting_know_the_style() {
+    use bridge::ClearFormattingScope as Clear;
+    let clear = |e: &mut Engine, scope| ok(e, Command::ClearFormatting { scope });
+    let mut e = engine_with(doc(&["one two", "three"]));
+    select_text(&mut e, 0, 0, 3);
+    style(&mut e, Some("Strong"));
+    ok(&mut e, red());
+
+    /* The painter: from a caret in the styled text onto another word. */
+    select_text(&mut e, 0, 1, 1);
+    ok(&mut e, Command::CopyFormatting);
+    select_text(&mut e, 1, 0, 5);
+    let steps = e.undo.depth();
+    let reply = ok(&mut e, Command::PasteFormatting);
+    let red_strong = (Some("Strong"), true, false, [RED[0], RED[1], RED[2]]);
+    assert_eq!(shown(&reply), red_strong);
+    assert_eq!(e.undo.depth(), steps + 1);
+    assert_eq!(paragraph(&e, 1).style_at(0), paragraph(&e, 0).style_at(0));
+
+    /* Ctrl+Space at a caret inside it: the text typed next is plain, the
+    text around it stays. */
+    select_text(&mut e, 0, 2, 2);
+    let steps = e.undo.depth();
+    let plain = (None, false, false, [0, 0, 0]);
+    assert_eq!(shown(&clear(&mut e, Clear::Character)), plain);
+    assert_eq!(e.undo.depth(), steps, "a caret only arms");
+    assert_eq!(
+        shown(&clear(&mut e, Clear::Character)),
+        plain,
+        "again: the same"
+    );
+    type_text(&mut e, "-");
+    assert_eq!(
+        runs(&paragraph(&e, 0)),
+        in_styles(&[
+            ("on", Some("Strong")),
+            ("-", None),
+            ("e", Some("Strong")),
+            (" two", None)
+        ])
+    );
+    /* Out of the style by name: only the text's own colour is taken back. */
+    assert_eq!(
+        paragraph(&e, 0).style_at(2),
+        SpanStyle {
+            color: Some([0, 0, 0, 255]),
+            ..SpanStyle::default()
+        }
+    );
+
+    /* Over a selection: every run of it, one step; the definition stays. */
+    for scope in [Clear::Character, Clear::All] {
+        select_text(&mut e, 0, 0, 8);
+        let before = e.undo.current_step();
+        assert_eq!(shown(&clear(&mut e, scope)), plain, "{scope:?}");
+        let cleared = e.undo.current_step();
+        assert_eq!(runs(&paragraph(&e, 0)), in_styles(&[("on-e two", None)]));
+        assert!(e.undo.current().char_styles.contains_key("Strong"));
+        assert_eq!(shown(&clear(&mut e, scope)), plain, "{scope:?} again");
+        assert_eq!(e.undo.current_step(), cleared, "nothing left to clear");
+        ok(&mut e, Command::Undo);
+        assert_eq!(e.undo.current_step(), before, "{scope:?}: one step");
+        assert_eq!(runs(&paragraph(&e, 0)).len(), 4, "{scope:?} undone");
+    }
+}

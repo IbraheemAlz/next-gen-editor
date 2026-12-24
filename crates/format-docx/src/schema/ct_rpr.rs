@@ -282,10 +282,12 @@ fn half_points(e: &BytesStart) -> Option<f32> {
 
 /// An OOXML toggle property: bare `<w:b/>` is on; `<w:b w:val="false"/>` off.
 pub fn toggle_on(e: &BytesStart) -> bool {
-    match attr_val(e, b"w:val") {
-        Some(v) => !matches!(v.to_ascii_lowercase().as_str(), "false" | "0" | "off"),
-        None => true,
-    }
+    attr_val(e, b"w:val").is_none_or(|v| on_off(&v))
+}
+
+/// The ST_OnOff reading of an attribute that is there.
+pub fn on_off(v: &str) -> bool {
+    !matches!(v.to_ascii_lowercase().as_str(), "false" | "0" | "off")
 }
 
 /// Fold one `<w:rPr>` child element into the run's accumulating style.

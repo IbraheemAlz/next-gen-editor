@@ -13,6 +13,7 @@
 //! the well-formed HTML Google Docs / Word place on the clipboard.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::html_char_style::{self, CharStyleSpan};
 use crate::html_table;
@@ -20,6 +21,7 @@ use crate::media::{
     DataUriRefusal, MAX_CLIPBOARD_MEDIA_BYTES, check_image_data_uri, embeddable_image_type,
     media_fingerprint, mint_media_key,
 };
+use crate::numbering::NumberingDefinitions;
 use crate::{
     Alignment, Block, BorderStroke, BorderStyle, CellBorders, CellProperties, FontFamily,
     Hyperlink, ImageBlob, InlineKind, InlineObject, ListItem, ParaProperties, Paragraph, SpanStyle,
@@ -1898,7 +1900,7 @@ pub struct HtmlTarget<'a> {
     /// The document adopted into: its styles cascade the parsed paragraphs.
     doc: Option<&'a crate::DocumentTree>,
     /// The target's numbering, as list adoption grows it; `None`: no lists.
-    numbering: Option<crate::numbering::NumberingDefinitions>,
+    numbering: Option<Arc<NumberingDefinitions>>,
     /// `(fragment list, ordered) -> target numId`, one per fragment list.
     lists: Vec<((FragmentList, bool), u32)>,
     /// A list adoption added a definition to `numbering`.
@@ -1962,7 +1964,7 @@ pub struct HtmlAdoption {
     pub media: Vec<(String, ImageBlob)>,
     /// The target's numbering with the lists the fragment needed — `None`
     /// when it needed none the target lacked.
-    pub numbering: Option<crate::numbering::NumberingDefinitions>,
+    pub numbering: Option<Arc<NumberingDefinitions>>,
     /// Issue #801 — the target with the character styles the fragment needed
     /// ([`crate::DocumentTree::adopt_styles_of`]); `None` when it lacked none.
     pub styled: Option<crate::DocumentTree>,
@@ -2057,7 +2059,7 @@ impl<'a> HtmlTarget<'a> {
                     Some(id) => id,
                     None => {
                         let before = numbering.num_instances.len();
-                        let id = numbering.start_new_list(if ordered {
+                        let id = Arc::make_mut(numbering).start_new_list(if ordered {
                             crate::numbering::ListSynthesisKind::Number
                         } else {
                             crate::numbering::ListSynthesisKind::Bullet
@@ -3166,7 +3168,7 @@ pub struct HtmlDocument {
     /// Issue #714 — the list definitions the file's `<ul>` / `<ol>` items
     /// name (minted for an empty numbering): the opened document's
     /// [`crate::DocumentTree::numbering`].
-    pub numbering: crate::numbering::NumberingDefinitions,
+    pub numbering: Arc<NumberingDefinitions>,
     /// Issue #801 — the character styles its text is in, when there are any
     /// (the opened document takes them: [`crate::DocumentTree::adopt_styles_of`]).
     pub styled: Option<crate::DocumentTree>,
@@ -4498,10 +4500,10 @@ mod tests {
     fn the_clipboard_writes_what_a_paragraph_is() {
         let mut source = crate::DocumentTree::from_blocks(Vec::new());
         let bullets = source
-            .numbering
+            .numbering_mut()
             .start_new_list(crate::numbering::ListSynthesisKind::Bullet);
         let numbers = source
-            .numbering
+            .numbering_mut()
             .start_new_list(crate::numbering::ListSynthesisKind::Number);
         let mut heading = plain_para("Title");
         heading.style_id = Some("Heading2".into());
@@ -4569,7 +4571,7 @@ mod tests {
     fn a_pasted_fragment_keeps_what_its_paragraphs_are() {
         let mut source = crate::DocumentTree::from_blocks(Vec::new());
         let bullets = source
-            .numbering
+            .numbering_mut()
             .start_new_list(crate::numbering::ListSynthesisKind::Bullet);
         let mut one = plain_para("one");
         one.list_item = Some(ListItem {
@@ -4664,7 +4666,7 @@ mod tests {
     fn a_pasted_paragraph_is_a_list_item_only_when_the_markup_says_so() {
         let mut target = crate::DocumentTree::from_blocks(Vec::new());
         let numbered = target
-            .numbering
+            .numbering_mut()
             .start_new_list(crate::numbering::ListSynthesisKind::Number);
         target.styles.insert(
             "ListNumber".into(),

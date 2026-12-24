@@ -18,7 +18,6 @@
 
 pub mod error;
 mod media_plan;
-pub mod numbering_resolver;
 pub mod opc;
 pub mod parts;
 /// Issue #191 — crop, rotation and flips through read, save, resize, drag.
@@ -69,9 +68,12 @@ pub fn build_clipboard_fragment_docx(
     doc: &engine::DocumentTree,
     source_package: Option<&engine::SourcePackage>,
 ) -> Result<Vec<u8>, DocxError> {
-    let minimal = writer::build_minimal_docx(doc)?;
-    match source_package {
-        Some(package) => opc::splice::add_style_parts(&minimal, package, doc),
-        None => Ok(minimal),
-    }
+    let Some(package) = source_package else {
+        return writer::build_minimal_docx(doc);
+    };
+    /* Issues #765 / #801 — the fragment's lists and styles come with
+    everything the source parts say of them: patched there when the editor
+    changed one, else the parts themselves. */
+    let fragment = writer::build_fragment_docx(doc, Some(package))?;
+    opc::splice::add_style_parts(&fragment, package)
 }

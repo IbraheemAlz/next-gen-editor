@@ -347,6 +347,31 @@ impl DocumentTree {
                     .find_map(|n| blocks_nesting_excess(n.body.iter()))
             })
     }
+
+    /// Every paragraph the document holds, in no particular order: body,
+    /// headers, footers and notes, each with its table cells and the text
+    /// boxes it anchors, at any depth. Iterative, like the checks above.
+    pub fn for_each_paragraph_anywhere<'a>(&'a self, f: &mut impl FnMut(&'a Paragraph)) {
+        let parts = self.headers.values().chain(self.footers.values()).flatten();
+        let notes = self
+            .footnote_stories
+            .values()
+            .chain(self.endnote_stories.values())
+            .flat_map(|n| &n.body);
+        let mut work: Vec<&'a Block> = self.blocks.iter().chain(parts).chain(notes).collect();
+        while let Some(block) = work.pop() {
+            match block {
+                Block::Paragraph(p) => {
+                    f(p);
+                    work.extend(text_box_stories(p).flatten());
+                }
+                Block::Table(t) => {
+                    let cells = t.rows.iter().flat_map(|r| &r.cells);
+                    work.extend(cells.flat_map(|c| &c.blocks));
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

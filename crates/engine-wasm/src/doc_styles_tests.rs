@@ -164,8 +164,8 @@ fn the_styles_lay_the_document_out() {
     );
     let gap = |i: usize| boxes[i + 1].origin.y - (boxes[i].origin.y + boxes[i].size.height);
     assert!(
-        (gap(0) - 20.0).abs() < 0.01,
-        "8 after + 12 before: {}",
+        (gap(0) - 12.0).abs() < 0.01,
+        "the larger of 8 after and 12 before (#826): {}",
         gap(0)
     );
     assert!((gap(1) - 8.0).abs() < 0.01, "Normal's 8 after: {}", gap(1));
@@ -178,8 +178,10 @@ fn the_styles_lay_the_document_out() {
 /// The styled sample under its styles (issue #575). Issue #623 — Heading 1
 /// names only its space-before, so it keeps Normal's 8 pt after (each gap
 /// cascades on its own): the paragraph under it moved down by 8 pt; was
-/// `0xf5ed85d24d40ec56`.
-const PINNED_FINGERPRINT: &str = "0x1b02ba57a5e432a4";
+/// `0xf5ed85d24d40ec56`. Issue #826 — the heading's 12 pt before swallows
+/// the 8 pt after above it (they used to add up to 20); was
+/// `0x1b02ba57a5e432a4`.
+const PINNED_FINGERPRINT: &str = "0xa92941c0869ba901";
 
 /// The caret in a Normal paragraph reads back Normal's Arial — served by
 /// its metric clone (the test engine's Liberation Sans), exactly as a

@@ -161,6 +161,8 @@ fn repair_indent(i: &mut Indent) -> u32 {
         end_twips,
         first_line_twips,
         hanging_twips,
+        /* Issue #819 — flags beside a value; any combination is valid. */
+        zero: _,
     } = i;
     clamp_i32(start_twips, -MAX_TWIPS, MAX_TWIPS)
         + clamp_i32(end_twips, -MAX_TWIPS, MAX_TWIPS)
@@ -179,6 +181,9 @@ fn repair_para_props(p: &mut ParaProperties) -> u32 {
         },
         /* Issue #623 — flags beside a value; any combination is valid. */
         spacing_zero: _,
+        /* Issue #818 — switches, not measures. */
+        auto_spacing: _,
+        contextual_spacing: _,
         direction: _,
         line_height,
         keep_next: _,
@@ -777,7 +782,7 @@ impl DocumentTree {
         }
         /* Issue #679 — a list level's `<w:ind>` is what the marker
         resolver stamps on its paragraphs (`resolved_list_indent`). */
-        for level in self.numbering.levels_mut() {
+        for level in self.numbering_mut().levels_mut() {
             n += repair_indent(&mut level.indent);
         }
         /* Issue #356 — table styles: every part's paragraph / run
@@ -1058,7 +1063,7 @@ mod tests {
         });
         let mut level = crate::numbering::LvlDef::default();
         level.indent.end_twips = i32::MAX;
-        doc.numbering.abstract_nums.insert(
+        doc.numbering_mut().abstract_nums.insert(
             1,
             crate::numbering::AbstractNum {
                 id: 1,

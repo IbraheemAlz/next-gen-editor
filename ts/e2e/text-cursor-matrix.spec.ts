@@ -235,10 +235,10 @@ test('row 03: a click picks the nearest line and clamps outside the ink to its l
 }) => {
     const LTR = 'Hello world';
     const RTL = 'مرحبا بالعالم';
-    /* 24 pt after the LTR paragraph and 24 pt before the RTL one: a 48 pt
-       gap whose upper half belongs to the LTR paragraph, its lower half to
-       the RTL one (the nearest line, and the paragraph whose spacing it
-       is). */
+    /* 24 pt after the LTR paragraph and 48 pt before the RTL one: a 48 pt
+       gap (the larger of the two, issue #826) whose upper half belongs to
+       the LTR paragraph, its lower half to the RTL one (the nearest line,
+       and the paragraph whose spacing it is). */
     const para = (ppr: string, run: string): string => `<w:p><w:pPr>${ppr}</w:pPr>${run}</w:p>`;
     await openDocx(
         page,
@@ -249,7 +249,7 @@ test('row 03: a click picks the nearest line and clamps outside the ink to its l
                     `<w:r><w:t xml:space="preserve">${LTR}</w:t></w:r>`,
                 ) +
                 para(
-                    '<w:bidi/><w:spacing w:before="480" w:after="0"/>',
+                    '<w:bidi/><w:spacing w:before="960" w:after="0"/>',
                     `<w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space="preserve">${RTL}</w:t></w:r>`,
                 ) +
                 para('<w:spacing w:before="0" w:after="0"/>', '<w:r><w:t>third line</w:t></w:r>') +

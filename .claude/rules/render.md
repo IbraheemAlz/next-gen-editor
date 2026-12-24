@@ -166,8 +166,8 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   typed rule.
 - **List indents are logical (issue #778).** A numbering level's `w:ind`
   start / end land in the layout START / END slots in both directions
-  (`effective_indent_twips`, no RTL swap): `layout_paragraph` ends an RTL
-  line `indent_start_px` from the right edge, and `build_marker` measures
+  (`Paragraph::shown_indent`, no RTL swap): `layout_paragraph` ends an RTL
+  line `indent_start_px` from the right edge, and `place_marker` measures
   the marker gutter from `indent_start_px` too, so an RTL item is indented
   from the right with its marker in the right-hand hanging gutter. Never
   re-introduce a per-direction slot swap for list indents.
@@ -297,7 +297,7 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   `VisualRun::reads_as` (set by `shape_symbol` for a `<w:sym>` and for a
   symbol piece; `format-pdf` `text_map::run_clusters` makes it the cluster's
   exact text, issue #764). A mapped character no loaded face draws
-  paints the visible stand-in U+25A1 (`symbol_face`, and `build_marker` for
+  paints the visible stand-in U+25A1 (`symbol_face`, and `shape_marker` for
   markers), never nothing — the shipped faces draw • ▪ ● ■ □ but no Dingbats
   (#763). A symbol face that IS loaded shapes the text as stored.
 - **Line pitch has ONE model (issue #475).** Every document — read from
@@ -500,6 +500,12 @@ hard failure so CI catches a new loop instead of a silent recovery.
   the leader is geometry-neutral, so the test compares the glyph field).
   A stale entry after undo is a field missing from a key, never a reason
   for a blanket `clear` in `do_undo`.
+- **Field overlays have ONE builder (issues #126 / #782).**
+  `engine-wasm/src/field_layout.rs` `layout_fields` is the only place that
+  turns a paragraph's fields into the overlays the paginator evaluates;
+  every layout path (body, cells, bands, notes, text boxes) calls it, and a
+  paragraph laid out again for a field keeps the MODEL's offsets (carets and
+  hit tests address the stored text). Never build a field overlay beside it.
 - **Table-style formatting has ONE resolver (issue #356).**
   `engine::resolve_table_format` (`engine/src/table_style.rs`) turns a
   table's `<w:tblStyle>` (folded `basedOn` chain; the default table style
@@ -525,21 +531,54 @@ hard failure so CI catches a new loop instead of a silent recovery.
   #379 table key hashes the folded style, the look, the band sizes and
   each styled cell's paragraphs AS LAID OUT under the layer. Never paint
   a cell from `CellProperties::{shading, borders}` directly.
-- **Paragraph spacing inside a cell is the body's (issue #623).** Two
-  neighbours sit `after + before` apart, the first paragraph keeps its
-  space-before under the cell's top padding and the last its space-after
-  above the bottom padding. ONE read (`paragraph_spacing_px`: body loop,
-  note / text-box stories, cells — a cell passes the paragraph AS IT LAYS
-  OUT, `StyleContext::cell_paragraph`, so "Table Grid"'s after = 0 decides)
-  and ONE stacker (`LayoutBlock::stack_at`, which also stamps
-  `ParaFlow::space_before / space_after` for the hit bands and the row
-  cut). A cell's content height is `layout::stacked_height`, never a sum
-  of block heights (rows, `vAlign`). A row cut at a page boundary swallows
-  the gap it lands in: the upper part ends at its last text line, the
-  continuation opens without a space-before (the page-top rule of
-  `advance_with_keep_chain`), the last space-after counts in the last
-  part. The #379 table key hashes the spacing and the verified hit checks
-  it. Header / footer bands do not apply spacing yet (#816).
+- **The gap between two paragraphs has ONE rule, in every flow (issues
+  #826 / #623 / #816 / #818 / #821 / #842).** Word leaves the LARGER of the space after
+  the first and the space before the second (measured in Word for the web):
+  `layout::GapRule`, asked by the paginator (`Paginator::with_gap_rule`:
+  body, column balance, keep chains, a cut note's slices) and by
+  `layout::StackCursor`, the stacker of everything that does not paginate
+  (table cells, note / text-box stories, header / footer bands). Never add
+  `after + before` anywhere. `GapRule::Sum` is the compatibility setting
+  `<w:doNotUseHTMLParagraphAutoSpacing/>`
+  (`DocumentSettings::no_html_auto_spacing`; Word's page with it on: 10 + 16
+  = 26 pt), taken from `StyleContext::gap_rule`.
+  What each paragraph asks for has ONE read too, engine-wasm
+  `paragraph_gap::gaps_px`: its cascaded `<w:spacing>`, an automatic gap as
+  14 pt, and `<w:contextualSpacing/>` dropping the paragraph's OWN gap
+  towards a neighbour of the same applied style (`StyleCascade::same_style`;
+  a drop-cap frame is stepped over). An automatic gap stands between two
+  paragraphs only (measured on the page Word prints): none at the top and
+  bottom of a cell, note, text box or band, none between two items of one
+  list (same `numId`, any level), none where the paragraph opens a page or a
+  column (`ParaFlow::auto_before`, the paginator's part) - and under the
+  setting there are none at all, the numbers beside the switches count.
+  A cell passes the paragraph AS IT LAYS OUT
+  (`StyleContext::cell_paragraph`: "Table Grid"'s after = 0 decides).
+  The boxes carry each paragraph's own gaps (`ParaFlow::space_before /
+  space_after`), not the resolved distance: whoever re-stacks them asks the
+  rule again, and the hit bands (`block_hit_claims`) give the upper one its
+  part first.
+  The outer gaps stay: the first paragraph's space-before under a page's /
+  cell's / band's top, the last one's space-after above a cell's bottom
+  padding and in a band's height (`layout::stacked_height`, never a sum of
+  block heights). A block that MOVED to a fresh page or column opens it
+  without its space-before. A table row cut BETWEEN two paragraphs shares
+  their gap instead (Word's page: 10 after, 20 before): the space-after stays
+  above the break (`RowSplit::keep_space_after`, as far as the page has room:
+  the text alone decides where the row is cut and which notes come along) and
+  the continued cell opens with the rest, `GapRule::added_before`. A row whose
+  text fits and whose last space-after does not moves whole. #879 lists the
+  edges Word has not been measured at. The #379 table key hashes the resolved
+  gaps and the rule, and the verified hit checks them.
+- **A list marker never prints over its text (issue #819).** A list item
+  with no room in front of it (`<w:ind w:left="0" w:firstLine="0"/>`) starts
+  its first line behind the marker (`paragraph::with_marker_room`: a first-line
+  indent, so the line is broken in the width left). Where the
+  indent comes from is ONE resolution, `Paragraph::shown_indent` (layout, the
+  ruler's read-back, Backspace out of a list): the paragraph's own
+  `<w:ind>` part by part, then the numbering level (when the paragraph names
+  the list itself; a list its STYLE binds ranks below the style's indent),
+  then the style.
 - **A nested table stays inside its host cell (issue #607).** A
   `<w:tblGrid>` width is a preference, never content (`GridRole`): a cell
   is at least as wide as its longest word and its nested tables' words
@@ -649,10 +688,11 @@ hard failure so CI catches a new loop instead of a silent recovery.
   the zoom; a line the painter clamps to 1 px grows OUTWARD.
 - **Identical neighbours are one box.** Same strokes, same indents, stacked
   directly in one column / cell: no border between them, or the `w:between`
-  rule (`CellBorders::inside_h`) with its space on both sides; paragraph
-  spacing lies inside. Whoever stacks blocks joins them:
-  `LayoutBlock::stack_at` (cells, notes, text boxes) and the band loop /
-  `restack_blocks` through `layout::join_stacked`; the paginator at its
+  rule (`CellBorders::inside_h`) with its space on both sides; the gap
+  between them (`GapRule`, #826) lies inside: the rule decides it first,
+  then the shared line gives its room back. Whoever stacks blocks joins
+  them: `layout::StackCursor` (cells, notes and their page cuts, text
+  boxes, bands) through `layout::join_stacked`; the paginator at its
   cursor (`join_border_box`, taken back by `undo_join` when the block moves
   on; `place_atomic` is its only placement step); the column balance in
   `plan_balance`, which measures CLOSED boxes and joins the pairs it stacks.
