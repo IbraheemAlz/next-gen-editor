@@ -182,8 +182,8 @@ use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use font_program::{FontProgram, GlyphCodes, Outlines};
 use layout::{
-    DrawingBox, InlinePicture, LayoutBlock, PageBox, ParagraphBox, TabLeaderKind, TableBox,
-    VisualRun,
+    BorderUnits, DrawingBox, InlinePicture, LayoutBlock, PageBox, ParagraphBox, TabLeaderKind,
+    TableBox, VisualRun,
 };
 use pdf_writer::types::{
     CidFontType, OutputIntentSubtype, PageMode, SystemInfo, TabOrder, TextRenderingMode,
@@ -522,6 +522,9 @@ struct Res<'a> {
     notes: &'a RefCell<TextNotes>,
     /// Issue #856 — the graphics states and gradients the drawings use.
     drawings: &'a RefCell<drawing::DrawingResources>,
+    /// Points, with what the page being written has left for the patterns of
+    /// its borders (issue #1020).
+    units: BorderUnits<'a>,
 }
 
 /// Issue #681 — shaped text the content emitters could not show, counted
@@ -987,6 +990,7 @@ pub fn export_pdf_document(
             para_texts,
             notes: &notes,
             drawings: &drawings,
+            units: BorderUnits::PDF,
         };
         let contents: Vec<Vec<u8>> = pages
             .iter()
@@ -1601,6 +1605,7 @@ fn build_content_noted(
             para_texts: &[],
             notes: &notes,
             drawings: &RefCell::new(drawing::DrawingResources::new(false)),
+            units: BorderUnits::PDF,
         },
     );
     (content, notes.into_inner())
@@ -1608,6 +1613,9 @@ fn build_content_noted(
 
 fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
     let page_h = page.size.height;
+    let patterns = layout::PatternBudget::page();
+    let units = BorderUnits::PDF.within(&patterns);
+    let res = &Res { units, ..*res };
     let content_x = page.margins.left;
     let content_y = page.margins.top;
     let mut content = Content::new();
@@ -1630,7 +1638,9 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
     res.drawings.borrow_mut().begin_text();
     /* Issue #328 — a `w:zOrder="back"` page border under everything. */
     if let Some(b) = page.decor.borders.as_ref().filter(|b| b.behind) {
-        decoration_pass(&mut content, res, |c| emit_page_borders(c, page_h, b));
+        decoration_pass(&mut content, res, |c| {
+            emit_page_borders(c, page_h, b, units)
+        });
     }
 
     /* Issue #71 — header band BEFORE body (mirrors
@@ -1655,7 +1665,15 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
     /* Pass 1 — cell + paragraph shading. */
     decoration_pass(&mut content, res, |c| {
         for i in 0..page.blocks.len() {
-            emit_block_shading(c, page_h, content_x, content_y, &page.blocks, i, None);
+            emit_block_shading(
+                c,
+                page_h,
+                [content_x, content_y],
+                &page.blocks,
+                i,
+                None,
+                units,
+            );
         }
     });
 
@@ -1675,7 +1693,15 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
     /* Pass 3 — cell + table-outer + paragraph borders. */
     decoration_pass(&mut content, res, |c| {
         for i in 0..page.blocks.len() {
-            emit_block_borders(c, page_h, content_x, content_y, &page.blocks, i, None);
+            emit_block_borders(
+                c,
+                page_h,
+                [content_x, content_y],
+                &page.blocks,
+                i,
+                None,
+                units,
+            );
         }
     });
 
@@ -1685,15 +1711,7 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
         artifact_begin(&mut content, res, ArtifactKind::Layout);
         content.begin_text();
         for n in &page.decor.line_numbers {
-            show_run(
-                &mut content,
-                page_h,
-                &n.run,
-                &RunSource::marker(n),
-                n.origin.x,
-                n.origin.y + n.baseline,
-                res,
-            );
+            show_marker(&mut content, page_h, n, [0.0, 0.0], res);
         }
         content.end_text();
         artifact_end(&mut content, res);
@@ -1743,30 +1761,50 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
     }
 
     /* Issue #80 — note bands at the paginator's `NoteBand::y` (the
-    SAME placement scene.rs paints): separator rule (30 % of the content
-    width, full width for a continuation) + every entry's blocks. */
+    SAME placement scene.rs paints): the separator's line (issue #928) +
+    every entry's blocks. */
     for band in [&page.endnotes, &page.footnotes] {
-        let Some((rule_x, rule_y, rule_w, rule_h)) = band.separator_rule(page) else {
-            continue;
-        };
         let band_top = band.y;
-        artifact_begin(&mut content, res, ArtifactKind::Layout);
-        content.save_state();
-        content.set_fill_rgb(
-            0x55 as f32 / 255.0,
-            0x55 as f32 / 255.0,
-            0x55 as f32 / 255.0,
-        );
-        content.rect(rule_x, page_h - (rule_y + rule_h), rule_w, rule_h);
-        content.fill_nonzero();
-        content.restore_state();
-        artifact_end(&mut content, res);
+        if let Some((rule_x, rule_y, rule_w, rule_h)) = band.separator_rule(page) {
+            artifact_begin(&mut content, res, ArtifactKind::Layout);
+            content.save_state();
+            content.set_fill_rgb(
+                0x55 as f32 / 255.0,
+                0x55 as f32 / 255.0,
+                0x55 as f32 / 255.0,
+            );
+            content.rect(rule_x, page_h - (rule_y + rule_h), rule_w, rule_h);
+            content.fill_nonzero();
+            content.restore_state();
+            artifact_end(&mut content, res);
+        }
+        /* Issue #722 — the lines between columns of notes. */
+        let rules = band.column_rules(page);
+        if !rules.is_empty() {
+            artifact_begin(&mut content, res, ArtifactKind::Layout);
+            content.save_state();
+            content.set_fill_rgb(0.0, 0.0, 0.0);
+            for (x, y, w, h) in rules {
+                content.rect(x, page_h - (y + h), w, h);
+            }
+            content.fill_nonzero();
+            content.restore_state();
+            artifact_end(&mut content, res);
+        }
         for entry in &band.entries {
             let entry_x = content_x + entry.origin.x;
             let entry_top = band_top + entry.origin.y;
             decoration_pass(&mut content, res, |c| {
                 for i in 0..entry.blocks.len() {
-                    emit_block_shading(c, page_h, entry_x, entry_top, &entry.blocks, i, None);
+                    emit_block_shading(
+                        c,
+                        page_h,
+                        [entry_x, entry_top],
+                        &entry.blocks,
+                        i,
+                        None,
+                        units,
+                    );
                 }
             });
             for block in &entry.blocks {
@@ -1781,7 +1819,15 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
             }
             decoration_pass(&mut content, res, |c| {
                 for i in 0..entry.blocks.len() {
-                    emit_block_borders(c, page_h, entry_x, entry_top, &entry.blocks, i, None);
+                    emit_block_borders(
+                        c,
+                        page_h,
+                        [entry_x, entry_top],
+                        &entry.blocks,
+                        i,
+                        None,
+                        units,
+                    );
                 }
             });
         }
@@ -1807,7 +1853,9 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
     emit_floats(&mut content, page, false, res);
     /* Issue #328 — the default (`front`) page border, over the text. */
     if let Some(b) = page.decor.borders.as_ref().filter(|b| !b.behind) {
-        decoration_pass(&mut content, res, |c| emit_page_borders(c, page_h, b));
+        decoration_pass(&mut content, res, |c| {
+            emit_page_borders(c, page_h, b, units)
+        });
     }
 
     content.finish().to_vec()
@@ -1815,10 +1863,13 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
 
 /// Issue #328 — the `<w:pgBorders>` box through the table / paragraph
 /// border stroker (the scene's `paint_page_borders` twin).
-fn emit_page_borders(content: &mut Content, page_h: f32, b: &layout::PageBorderBox) {
-    stroke_borders(content, page_h, |emit| {
-        b.pieces(0.0, layout::BorderUnits::PDF, emit);
-    });
+fn emit_page_borders(
+    content: &mut Content,
+    page_h: f32,
+    b: &layout::PageBorderBox,
+    units: BorderUnits<'_>,
+) {
+    stroke_borders(content, page_h, |emit| b.pieces(0.0, units, emit));
 }
 
 /// Issue #83 / #121 / #165 — one z-order group of the page's floating
@@ -2149,7 +2200,7 @@ fn emit_text_box(
         emit_float_group(content, page_h, &tb.floats, &tb.blocks, cx, cy, true, res);
         decoration_pass(content, res, |c| {
             for i in 0..tb.blocks.len() {
-                emit_block_shading(c, page_h, cx, cy, &tb.blocks, i, None);
+                emit_block_shading(c, page_h, [cx, cy], &tb.blocks, i, None, res.units);
             }
         });
         for block in &tb.blocks {
@@ -2164,7 +2215,7 @@ fn emit_text_box(
         }
         decoration_pass(content, res, |c| {
             for i in 0..tb.blocks.len() {
-                emit_block_borders(c, page_h, cx, cy, &tb.blocks, i, None);
+                emit_block_borders(c, page_h, [cx, cy], &tb.blocks, i, None, res.units);
             }
         });
         emit_float_group(content, page_h, &tb.floats, &tb.blocks, cx, cy, false, res);
@@ -2199,7 +2250,15 @@ fn emit_band_blocks(
     res: &Res<'_>,
 ) {
     for i in 0..blocks.len() {
-        emit_block_shading(content, page_h, band_x, band_y, blocks, i, None);
+        emit_block_shading(
+            content,
+            page_h,
+            [band_x, band_y],
+            blocks,
+            i,
+            None,
+            res.units,
+        );
     }
     for block in blocks {
         match block {
@@ -2212,7 +2271,15 @@ fn emit_band_blocks(
         }
     }
     for i in 0..blocks.len() {
-        emit_block_borders(content, page_h, band_x, band_y, blocks, i, None);
+        emit_block_borders(
+            content,
+            page_h,
+            [band_x, band_y],
+            blocks,
+            i,
+            None,
+            res.units,
+        );
     }
 }
 
@@ -2222,18 +2289,18 @@ fn emit_band_blocks(
 fn emit_block_shading(
     content: &mut Content,
     page_h: f32,
-    origin_x: f32,
-    origin_y: f32,
+    [origin_x, origin_y]: [f32; 2],
     blocks: &[LayoutBlock],
     i: usize,
     clip: Option<(f32, f32)>,
+    units: BorderUnits<'_>,
 ) {
     if let LayoutBlock::Table(t) = &blocks[i] {
-        return emit_table_shading(content, page_h, origin_x, origin_y, t);
+        return emit_table_shading(content, page_h, [origin_x, origin_y], t, units);
     }
     /* `<w:pPr><w:shd>` — the rects `render/scene.rs` fills, borders and
     glyphs drawn on top in the later passes. */
-    let decor = layout::paragraph_decor(blocks, i, layout::BorderUnits::PDF, clip);
+    let decor = layout::paragraph_decor(blocks, i, units, clip);
     for ([x0, y0, x1, y1], [r, g, b, _]) in decor.fills {
         content.set_fill_rgb(
             f32::from(r) / 255.0,
@@ -2247,7 +2314,7 @@ fn emit_block_shading(
     runs over them. */
     stroke_borders(content, page_h, |emit| {
         for e in &decor.bars {
-            e.pieces([origin_x, origin_y], layout::BorderUnits::PDF, emit);
+            e.pieces([origin_x, origin_y], units, emit);
         }
     });
 }
@@ -2259,19 +2326,19 @@ fn emit_block_shading(
 fn emit_block_borders(
     content: &mut Content,
     page_h: f32,
-    origin_x: f32,
-    origin_y: f32,
+    [origin_x, origin_y]: [f32; 2],
     blocks: &[LayoutBlock],
     i: usize,
     clip: Option<(f32, f32)>,
+    units: BorderUnits<'_>,
 ) {
     if let LayoutBlock::Table(t) = &blocks[i] {
-        return emit_table_borders(content, page_h, origin_x, origin_y, t);
+        return emit_table_borders(content, page_h, [origin_x, origin_y], t, units);
     }
-    let edges = layout::paragraph_decor(blocks, i, layout::BorderUnits::PDF, clip).edges;
+    let edges = layout::paragraph_decor(blocks, i, units, clip).edges;
     stroke_borders(content, page_h, |emit| {
         for e in &edges {
-            e.pieces([origin_x, origin_y], layout::BorderUnits::PDF, emit);
+            e.pieces([origin_x, origin_y], units, emit);
         }
     });
 }
@@ -2282,8 +2349,9 @@ fn emit_block_borders(
 /// glyph's y inverts via `page_h - layout_y`.
 ///
 /// Three sub-passes mirror `render/scene.rs::paint_paragraph` layering:
-/// run highlight rects first (behind the glyphs), then the marker + line
-/// glyphs in one `BT`/`ET` block, then underline / strike fills on top.
+/// run highlight rects first (behind the glyphs), then the glyphs of the
+/// number and the lines in one `BT`/`ET` block, then underline / strike fills
+/// on top.
 fn emit_paragraph_text(
     content: &mut Content,
     page_h: f32,
@@ -2302,7 +2370,7 @@ fn emit_paragraph_text(
     decoration passes are artifacts; the marker and line glyphs are the
     paragraph's (or its links') marked content. */
     let tagging = res.sem.is_some_and(|s| s.tagging());
-    let runs = || para.lines.iter().flat_map(|l| l.runs.iter());
+    let runs = || para.painted_lines().flat_map(|l| l.runs.iter());
 
     /* Background highlights — a run's `bg_color` fills the line's full
     height across the run's advance so adjacent highlights tile. */
@@ -2310,7 +2378,7 @@ fn emit_paragraph_text(
     if highlights {
         artifact_begin(content, res, ArtifactKind::Decoration);
     }
-    for line in &para.lines {
+    for line in para.painted_lines() {
         let line_x = para_x + line.origin.x;
         let line_top = para_y + line.origin.y;
         let mut pen = 0.0_f32;
@@ -2384,14 +2452,9 @@ fn emit_paragraph_text(
     }
 
     content.begin_text();
-    /* List marker — its own gutter run, baseline-aligned with the first
-    line (mirrors `render/scene.rs::paint_paragraph`). */
     if let Some(marker) = &para.marker {
-        let m_x = para_x + marker.origin.x;
-        let m_baseline = para_y + marker.origin.y + marker.baseline;
         let labeled = res.sem.is_some_and(|s| s.label_begin(content, id));
-        let src = RunSource::marker(marker);
-        show_run(content, page_h, &marker.run, &src, m_x, m_baseline, res);
+        show_marker(content, page_h, marker, [para_x, para_y], res);
         if labeled && let Some(sem) = res.sem {
             sem.label_end(content);
         }
@@ -2507,7 +2570,7 @@ fn emit_paragraph_text(
     if decorations {
         artifact_begin(content, res, ArtifactKind::Decoration);
     }
-    for line in &para.lines {
+    for line in para.painted_lines() {
         let line_x = para_x + line.origin.x;
         let baseline = para_y + line.origin.y + line.baseline;
         let mut pen = 0.0_f32;
@@ -2548,6 +2611,24 @@ fn emit_paragraph_text(
     }
     if decorations {
         artifact_end(content, res);
+    }
+}
+
+/// The letters of a list item's number or a line's, whose place is relative to
+/// `at`, inside an open text object.
+fn show_marker(
+    content: &mut Content,
+    page_h: f32,
+    marker: &layout::MarkerBox,
+    at: [f32; 2],
+    res: &Res<'_>,
+) {
+    let line = &marker.line;
+    let mut x = at[0] + line.origin.x;
+    let baseline = at[1] + line.origin.y + line.baseline;
+    for run in &line.runs {
+        let src = RunSource::marker(marker, run);
+        x += show_run(content, page_h, run, &src, x, baseline, res);
     }
 }
 
@@ -3014,9 +3095,9 @@ fn emit_underline_pattern(
 fn emit_table_shading(
     content: &mut Content,
     page_h: f32,
-    origin_x: f32,
-    origin_y: f32,
+    [origin_x, origin_y]: [f32; 2],
     t: &TableBox,
+    units: BorderUnits<'_>,
 ) {
     let tx = origin_x + t.origin.x;
     let ty = origin_y + t.origin.y;
@@ -3030,19 +3111,12 @@ fn emit_table_shading(
             let Some([r, g, b, _]) = cell.shading else {
                 continue;
             };
-            let cell_x = row_x + cell.origin.x;
-            let cell_y = row_y + cell.origin.y;
-            /* Layout-top-left → PDF-bottom-left: the rect's PDF y is
-            the bottom of the cell band in PDF space, i.e.
-            `page_h - (cell_y + cell.size.height)`. The rect grows
-            upward by `cell.size.height`. */
-            let pdf_y = page_h - (cell_y + cell.size.height);
             content.set_fill_rgb(
                 f32::from(r) / 255.0,
                 f32::from(g) / 255.0,
                 f32::from(b) / 255.0,
             );
-            content.rect(cell_x, pdf_y, cell.size.width, cell.size.height);
+            cell_rect(content, page_h, cell, row_x, row_y);
             content.fill_nonzero();
         }
     }
@@ -3063,25 +3137,17 @@ fn emit_table_shading(
             render/scene.rs paint_table. */
             let content_x = cell_x + cell.padding_left;
             let content_y = cell_y + cell.padding_top;
-            with_cell_clip(
-                content,
-                page_h,
-                row,
-                cell,
-                cell_x,
-                cell_y,
-                |content, i, _| {
-                    emit_block_shading(
-                        content,
-                        page_h,
-                        content_x,
-                        content_y,
-                        &cell.content,
-                        i,
-                        cell.decor_clip(),
-                    );
-                },
-            );
+            with_cell_clip(content, page_h, row, cell, row_x, row_y, |content, i, _| {
+                emit_block_shading(
+                    content,
+                    page_h,
+                    [content_x, content_y],
+                    &cell.content,
+                    i,
+                    cell.decor_clip(),
+                    units,
+                );
+            });
         }
     }
 }
@@ -3122,8 +3188,8 @@ fn emit_table_text(
                 page_h,
                 row,
                 cell,
-                cell_x,
-                cell_y,
+                row_x,
+                row_y,
                 |content, _, inner| match inner {
                     LayoutBlock::Paragraph(p) => {
                         emit_paragraph_text(content, page_h, content_x, content_y, p, res);
@@ -3157,37 +3223,33 @@ fn repeats_a_row(row: &layout::TableRowBox, sem: &semantic::SemCtx<'_>) -> bool 
 }
 
 /// Issue #169 — emit one cell's content blocks, clipped to the cell rect
-/// when its row is `<w:trHeight w:hRule="exact">` (the row does not grow,
-/// so content overflows it). Lines starting at or past the cell bottom
+/// when an exact height keeps it from growing with them
+/// (`TableRowBox::clips`). Lines starting at or past the cell bottom
 /// are dropped (`LayoutBlock::clip_lines_at`, the same cut the renderer
 /// makes) and the straddling line is cut by the clip path. Rows that grow
 /// to fit pass straight through, byte-identical to the unclipped path.
-/// `emit` also gets the block's index in `cell.content`.
+/// `emit` also gets the block's index in `cell.content`; the row stands at
+/// `(row_x, row_y)`.
 fn with_cell_clip(
     content: &mut Content,
     page_h: f32,
     row: &layout::TableRowBox,
     cell: &layout::TableCellBox,
-    cell_x: f32,
-    cell_y: f32,
+    row_x: f32,
+    row_y: f32,
     mut emit: impl FnMut(&mut Content, usize, &LayoutBlock),
 ) {
-    if !row.exact_height {
+    if !row.clips(cell) {
         for (i, inner) in cell.content.iter().enumerate() {
             emit(content, i, inner);
         }
         return;
     }
     content.save_state();
-    content.rect(
-        cell_x,
-        page_h - (cell_y + cell.size.height),
-        cell.size.width,
-        cell.size.height,
-    );
+    cell_rect(content, page_h, cell, row_x, row_y);
     content.clip_nonzero();
     content.end_path();
-    let limit = cell.size.height - cell.padding_top;
+    let limit = cell.content_limit();
     for (i, inner) in cell.content.iter().enumerate() {
         match inner.clip_lines_at(limit) {
             Some(clipped) => emit(content, i, &clipped),
@@ -3198,15 +3260,30 @@ fn with_cell_clip(
     content.restore_state();
 }
 
+/// The path of a cell's own box, what its fill and its clip cover
+/// (`TableCellBox::frame`): y-down in the layout, its lower left corner first
+/// in the PDF.
+fn cell_rect(
+    content: &mut Content,
+    page_h: f32,
+    cell: &layout::TableCellBox,
+    row_x: f32,
+    row_y: f32,
+) {
+    let (at, size) = cell.frame();
+    let y = page_h - (row_y + at.y + size.height);
+    content.rect(row_x + at.x, y, size.width, size.height);
+}
+
 /// Pass 3 — every cell edge + the outer-table perimeter as PDF strokes.
 /// Uses the same "right + bottom win" convention as `paint_table` so the
 /// PDF doesn't double-stroke shared edges.
 fn emit_table_borders(
     content: &mut Content,
     page_h: f32,
-    origin_x: f32,
-    origin_y: f32,
+    [origin_x, origin_y]: [f32; 2],
     t: &TableBox,
+    units: BorderUnits<'_>,
 ) {
     let tx = origin_x + t.origin.x;
     let ty = origin_y + t.origin.y;
@@ -3223,31 +3300,46 @@ fn emit_table_borders(
             borders. Same padded content origins as `emit_table_text`. */
             let content_x = cell_x + cell.padding_left;
             let content_y = cell_y + cell.padding_top;
-            with_cell_clip(
-                content,
-                page_h,
-                row,
-                cell,
-                cell_x,
-                cell_y,
-                |content, i, _| {
-                    emit_block_borders(
-                        content,
-                        page_h,
-                        content_x,
-                        content_y,
-                        &cell.content,
-                        i,
-                        cell.decor_clip(),
-                    );
-                },
-            );
+            with_cell_clip(content, page_h, row, cell, row_x, row_y, |content, i, _| {
+                emit_block_borders(
+                    content,
+                    page_h,
+                    [content_x, content_y],
+                    &cell.content,
+                    i,
+                    cell.decor_clip(),
+                    units,
+                );
+            });
+            for line in cell.diagonals([row_x, row_y]) {
+                stroke_diagonal(content, page_h, cell, [row_x, row_y], &line, units);
+            }
         }
     }
     /* The table's own lines over what its cells hold, as the scene does. */
     stroke_borders(content, page_h, |emit| {
-        layout::table_border_pieces(t, [tx, ty], layout::BorderUnits::PDF, emit);
+        layout::table_border_pieces(t, [tx, ty], units, emit);
     });
+}
+
+/// Issue #988 — a line across `cell`, whose row begins at `row`: the pieces
+/// the scene draws, in the same turned system, cut at the cell's frame.
+fn stroke_diagonal(
+    content: &mut Content,
+    page_h: f32,
+    cell: &layout::TableCellBox,
+    row: [f32; 2],
+    line: &layout::CellDiagonal<'_>,
+    units: BorderUnits<'_>,
+) {
+    content.save_state();
+    cell_rect(content, page_h, cell, row[0], row[1]);
+    content.clip_nonzero();
+    content.end_path();
+    let ([c, s], [x, y]) = (line.axis, line.origin);
+    content.transform([c, -s, s, c, x, page_h - y]);
+    stroke_borders(content, 0.0, |emit| line.pieces(units, emit));
+    content.restore_state();
 }
 
 /// Issue #487 — stroke what `pieces` emits: border pieces of THE border
@@ -3517,8 +3609,8 @@ mod pattern_bound_tests {
 mod tests {
     use super::*;
     use layout::{
-        Margins, MarkerBox, ParagraphConfig, Point, PositionedGlyph, Size, StyleSpan, TextAttrs,
-        layout_paragraph,
+        LineBox, Margins, MarkerBox, ParagraphConfig, Point, PositionedGlyph, Size, StyleSpan,
+        TextAttrs, layout_paragraph,
     };
     use std::collections::HashSet;
     use std::sync::Arc;
@@ -3564,7 +3656,7 @@ mod tests {
             indent_end_px: 0.0,
             first_line_indent_px: 0.0,
             hanging_indent_px: 0.0,
-            marker_text: marker.map(str::to_string),
+            marker_text: marker.map(Into::into),
             px_size_for_marker: 18.0,
             inline_objects: &[],
             tab_stops_px: &[],
@@ -3722,7 +3814,7 @@ mod tests {
             padding_top: 0.0,
             padding_right: 0.0,
             padding_bottom: 0.0,
-            content_offset: 0,
+            ..Default::default()
         };
         let row = layout::TableRowBox {
             origin: layout::Point { x: 0.0, y: 0.0 },
@@ -3737,8 +3829,7 @@ mod tests {
             exact_height: false,
             border_above: 0.0,
             border_below: 0.0,
-            closed: false,
-            changed: false,
+            ..Default::default()
         };
         let table = TableBox {
             origin: layout::Point { x: 0.0, y: 100.0 },
@@ -3842,7 +3933,7 @@ mod tests {
                 padding_top: pad_top,
                 padding_right: 0.0,
                 padding_bottom: 0.0,
-                content_offset: 0,
+                ..Default::default()
             };
             let row = layout::TableRowBox {
                 origin: layout::Point { x: 0.0, y: 0.0 },
@@ -3857,8 +3948,7 @@ mod tests {
                 exact_height: false,
                 border_above: 0.0,
                 border_below: 0.0,
-                closed: false,
-                changed: false,
+                ..Default::default()
             };
             let table = TableBox {
                 origin: layout::Point { x: 0.0, y: 100.0 },
@@ -3951,7 +4041,7 @@ mod tests {
                 padding_top: 0.0,
                 padding_right: 0.0,
                 padding_bottom: 0.0,
-                content_offset: 0,
+                ..Default::default()
             };
             let row = layout::TableRowBox {
                 origin: layout::Point { x: 0.0, y: 0.0 },
@@ -3966,8 +4056,7 @@ mod tests {
                 exact_height: exact,
                 border_above: 0.0,
                 border_below: 0.0,
-                closed: false,
-                changed: false,
+                ..Default::default()
             };
             let table = TableBox {
                 origin: layout::Point { x: 0.0, y: 100.0 },
@@ -4075,7 +4164,7 @@ mod tests {
                     padding_top: 0.0,
                     padding_right: 6.0,
                     padding_bottom: 0.0,
-                    content_offset: 0,
+                    ..Default::default()
                 }
             };
             let row = layout::TableRowBox {
@@ -4091,8 +4180,7 @@ mod tests {
                 exact_height: false,
                 border_above: 0.0,
                 border_below: 0.0,
-                closed: false,
-                changed: false,
+                ..Default::default()
             };
             let mut table = TableBox {
                 origin: layout::Point { x: 0.0, y: 100.0 },
@@ -5312,10 +5400,18 @@ mod tests {
             lines: vec![],
             direction: ShapingDirection::Ltr,
             marker: Some(MarkerBox {
-                origin: Point { x: -20.0, y: 0.0 },
-                baseline: 14.0,
-                run,
-                width: 10.0,
+                line: LineBox {
+                    origin: Point { x: -20.0, y: 0.0 },
+                    baseline: 14.0,
+                    height: 26.0,
+                    width: 10.0,
+                    runs: vec![run].into(),
+                    alignment: Alignment::Start,
+                    source_start: 0,
+                    segments: Vec::new(),
+                    segment: 0,
+                    hyphen: Default::default(),
+                },
                 text: "1.".to_string(),
             }),
             source_paragraph_id: ParagraphBox::NO_SOURCE_ID,
@@ -5584,13 +5680,14 @@ mod tests {
                 kind: engine::NoteKind::Footnote,
                 marker: "1".into(),
                 origin: layout::Point { x: 0.0, y: 0.0 },
+                width: page.size.width - page.margins.left - page.margins.right,
                 blocks: vec![LayoutBlock::Paragraph(note_para)],
                 first_block_index: 0,
                 continued_from_previous: false,
                 continues_on_next: false,
             }],
             y: page.size.height - page.margins.bottom - 20.0,
-            continuation: false,
+            ..Default::default()
         };
         let mut with_notes = Vec::new();
         export_pdf(
@@ -5681,7 +5778,7 @@ mod tests {
                     padding_top: 0.0,
                     padding_right: 0.0,
                     padding_bottom: 0.0,
-                    content_offset: 0,
+                    ..Default::default()
                 }],
                 header: i == 0,
                 cant_split: false,
@@ -5689,8 +5786,7 @@ mod tests {
                 exact_height: false,
                 border_above: 0.0,
                 border_below: 0.0,
-                closed: false,
-                changed: false,
+                ..Default::default()
             })
             .collect();
         let table = TableBox {
@@ -5809,7 +5905,7 @@ mod tests {
                     padding_top: 0.0,
                     padding_right: 0.0,
                     padding_bottom: 0.0,
-                    content_offset: 0,
+                    ..Default::default()
                 }],
                 header: false,
                 cant_split: false,
@@ -5817,8 +5913,7 @@ mod tests {
                 exact_height: false,
                 border_above: 0.0,
                 border_below: 0.0,
-                closed: false,
-                changed: false,
+                ..Default::default()
             }
         };
         /* 698 pt body: a 650 pt first row leaves 48 pt — two of the

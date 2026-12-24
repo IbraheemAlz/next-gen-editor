@@ -4,7 +4,7 @@
  * insert-table-at-caret.spec.ts.
  */
 import { expect, test, type Page } from '@playwright/test';
-import { boot, settle } from './helpers/editor';
+import { boot, openTab, settle } from './helpers/editor';
 
 const INPUT = 'textarea[data-nge-hidden-input]';
 
@@ -26,6 +26,7 @@ const tables = (page: Page) =>
 
 test.beforeEach(async ({ page }) => {
     await boot(page);
+    await openTab(page, 'Insert');
     await page.locator(INPUT).focus();
 });
 

@@ -789,7 +789,7 @@ impl Engine {
             Some(at) => self.settle_live_story(replaced.doc, at),
             None => (replaced.doc, None),
         };
-        self.undo.push(doc);
+        self.push_edit(doc);
         if let Some((anchor, caret)) = prompt.or_else(|| caret.map(|c| (c.clone(), c))) {
             self.put_selection(anchor, caret);
         }
@@ -981,15 +981,13 @@ fn painted_fields(
         )),
         LayoutBlock::Paragraph(_) => {}
         LayoutBlock::Table(t) => {
-            for row in &t.rows {
-                for (col, cell) in row.cells.iter().enumerate() {
+            for tr in &t.rows {
+                for (i, cell) in tr.cells.iter().enumerate() {
+                    let (row, col) = tr.source_cell(i);
                     for (b, inner) in (cell.content_offset..).zip(&cell.content) {
                         let inner_path = path
                             .clone()
-                            .push(EnginePathStep::Cell {
-                                row: row.source_row,
-                                col: col as u32,
-                            })
+                            .push(EnginePathStep::Cell { row, col })
                             .push(EnginePathStep::Block(b));
                         painted_fields(inner, inner_path, out);
                     }

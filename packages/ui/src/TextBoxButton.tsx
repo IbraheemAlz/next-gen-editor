@@ -17,8 +17,8 @@
 import { Show, createMemo, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
 import { focusEditorInput } from './focus';
+import { Icon } from './icons';
 import { protectionGate } from './protectionGate';
-import './TextBoxButton.css';
 
 export const TextBoxButton: Component = () => {
     const cmd = createEditorCommands();
@@ -54,36 +54,32 @@ export const TextBoxButton: Component = () => {
     };
 
     return (
-        <div class="nge-text-box" role="group" aria-label="Text box">
-            <Show
-                when={inTextBox()}
-                fallback={
-                    <button
-                        class="nge-btn nge-text-box__btn"
-                        type="button"
-                        aria-label="Insert text box"
-                        title={why() ?? 'Insert a text box at the caret'}
-                        disabled={!canInsert()}
-                        onClick={() => void insert()}
-                    >
-                        <span class="nge-text-box__icon" aria-hidden="true">
-                            ▭
-                        </span>
-                        <span>Text Box</span>
-                    </button>
-                }
-            >
+        <Show
+            when={inTextBox()}
+            fallback={
                 <button
-                    class="nge-btn nge-text-box__btn nge-text-box__btn--close"
+                    class="nge-btn"
                     type="button"
-                    aria-label="Close text box editing"
-                    title="Return to the document body (Esc)"
-                    onClick={() => void close()}
+                    aria-label="Insert text box"
+                    title={why() ?? 'Insert a text box at the caret'}
+                    disabled={!canInsert()}
+                    onClick={() => void insert()}
                 >
-                    <span aria-hidden="true">✕</span>
-                    <span>Close Text Box</span>
+                    <Icon name="text-box" />
+                    <span class="nge-btn__word">Text Box</span>
                 </button>
-            </Show>
-        </div>
+            }
+        >
+            <button
+                class="nge-btn"
+                type="button"
+                aria-label="Close text box editing"
+                title="Return to the document body (Esc)"
+                onClick={() => void close()}
+            >
+                <Icon name="close" />
+                <span class="nge-btn__word">Close Text Box</span>
+            </button>
+        </Show>
     );
 };

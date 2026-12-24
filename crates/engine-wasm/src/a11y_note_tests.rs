@@ -163,7 +163,7 @@ fn endnotes_collect_at_the_end_of_the_tree_in_reference_order() {
     let first = note_of(&nodes[3]);
     let second = note_of(&nodes[4]);
     assert_eq!((first.note_id, second.note_id), (2, 1));
-    assert_eq!((first.marker.as_str(), second.marker.as_str()), ("1", "2"));
+    assert_eq!((first.marker.as_str(), second.marker.as_str()), ("i", "ii"));
     assert!(run_texts(&first.nodes[0]).concat().contains("earlier note"));
 
     /* Endnote references link to the endnote region ids. */

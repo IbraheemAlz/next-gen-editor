@@ -33,7 +33,7 @@ fn red_vertical_strokes(scene: &render::scene::DisplayList) -> Vec<(i32, i32, i3
 fn rtl_start_border_paints_on_the_right_and_end_on_the_left() {
     let bytes = format_docx::test_fixtures::paragraph_start_end_borders_docx();
     let doc = format_docx::read_docx(&bytes).expect("read").document;
-    let engine = crate::tests::test_engine_with_doc(doc);
+    let engine = crate::tests::test_engine_with_doc(crate::tests::with_config_look(doc));
     let (pages, _, _, info) = engine.build_pages(1.0, false, None).expect("layout");
     assert!(info.degradations.is_empty(), "{:?}", info.degradations);
     let scene = render::scene::build_document_scene(&pages, 0.0);
@@ -70,5 +70,6 @@ const GOLDEN_X: [i32; 3] = [67, 529, 67];
 /// Issue #329 — one line of the test face (Liberation Sans, 16 px) under
 /// Word's font-derived pitch: 18.4 px (was the configured 26 px). Issue
 /// #648 — a side line without a top or bottom one covers exactly its text;
-/// the last one covers two paragraphs.
-const GOLDEN_Y: [(i32, i32); 3] = [(72, 18), (90, 18), (109, 37)];
+/// the last one covers two paragraphs. Issue #989 — whole pixels: the lines
+/// of two paragraphs meet.
+const GOLDEN_Y: [(i32, i32); 3] = [(72, 18), (90, 19), (109, 37)];

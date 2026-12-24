@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { ribbonTool } from './helpers/editor';
 import { replyTo } from './helpers/replies';
 
 /* Issue #262 — the toolbar's "Accept all" / "Reject all" are ONE engine
@@ -57,7 +58,7 @@ test('Reject all is one engine command: one undo step, tracked text gone', async
     await boot(page);
     const before = await seedTrackedEdit(page, 'alpha', ' beta');
     expect((await state(page)).plain).toBe('alpha beta');
-    await page.getByRole('button', { name: 'Reject all revisions' }).click();
+    await (await ribbonTool(page, 'Review', 'Reject all revisions')).click();
     await expect.poll(async () => (await state(page)).plain).toBe('alpha');
     expect((await state(page)).depth).toBe(before + 1);
 });
@@ -65,7 +66,7 @@ test('Reject all is one engine command: one undo step, tracked text gone', async
 test('Accept all is one engine command: one undo step, tracked text kept', async ({ page }) => {
     await boot(page);
     const before = await seedTrackedEdit(page, 'alpha', ' beta');
-    await page.getByRole('button', { name: 'Accept all revisions' }).click();
+    await (await ribbonTool(page, 'Review', 'Accept all revisions')).click();
     await expect.poll(async () => (await state(page)).depth).toBe(before + 1);
     expect((await state(page)).plain).toBe('alpha beta');
     /* Nothing left to resolve: a second click pushes no undo step. */
@@ -73,7 +74,8 @@ test('Accept all is one engine command: one undo step, tracked text kept', async
         ['Accept all revisions', 'ACCEPT_ALL_REVISIONS'],
         ['Reject all revisions', 'REJECT_ALL_REVISIONS'],
     ] as const) {
-        await replyTo(page, [command], () => page.getByRole('button', { name }).click());
+        const button = await ribbonTool(page, 'Review', name);
+        await replyTo(page, [command], () => button.click());
     }
     const after = await state(page);
     expect(after.depth).toBe(before + 1);

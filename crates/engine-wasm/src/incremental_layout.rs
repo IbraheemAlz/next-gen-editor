@@ -23,6 +23,7 @@
 //! layout made in full (`incremental_layout_tests`).
 
 use super::*;
+use block_paths::BlockPaths;
 use layout::FlowPoint;
 use page_facts::PageFacts;
 use std::collections::HashSet;
@@ -103,9 +104,9 @@ struct Point {
     next_para_id: u32,
     note_width: f32,
     endnotes_placed: Rc<HashSet<engine::NoteAnchor>>,
-    /// Of the page being filled: the paths of its blocks, and which may be
+    /// Of the page being filled: where its blocks come from, and which may be
     /// laid out anew in a column of another width.
-    paths: Vec<EngineBlockPath>,
+    paths: BlockPaths,
     reflow: Vec<(u32, u32)>,
     number_in_front: u32,
     blank_sheets: usize,
@@ -119,9 +120,10 @@ struct Point {
 /// The variables of [`Engine::build_pages_pass`] a point holds.
 pub(super) struct Flow<'a, 'r> {
     pub(super) paginator: &'a mut Option<Paginator<'r>>,
-    pub(super) page_paths: &'a mut Vec<Vec<EngineBlockPath>>,
-    pub(super) para_paths: &'a mut HashMap<u32, EngineBlockPath>,
+    pub(super) block_paths: &'a mut BlockPaths,
     pub(super) emitted_pages: &'a mut Vec<PageBox>,
+    /// Of the pages in front; those just laid out join them at the end
+    /// ([`BlockPaths::follow`]).
     pub(super) emitted_paths: &'a mut Vec<Vec<EngineBlockPath>>,
     pub(super) number_in_front: &'a mut u32,
     pub(super) blank_sheets: &'a mut Vec<usize>,
@@ -307,10 +309,22 @@ fn shift_path(path: &mut EngineBlockPath, by: i64) {
     }
 }
 
+/// How many blocks two bodies share at their front and at their back, each
+/// counted on its own: in two equal bodies all of them, twice.
+pub(super) fn common_ends(
+    a: &engine::Vector<engine::Block>,
+    b: &engine::Vector<engine::Block>,
+) -> (usize, usize) {
+    let same = |(x, y): &(&Arc<engine::Block>, &Arc<engine::Block>)| Arc::ptr_eq(x, y);
+    let front = a.iter_shared().zip(b.iter_shared()).take_while(same);
+    let back = a.iter_shared().rev().zip(b.iter_shared().rev());
+    (front.count(), back.take_while(same).count())
+}
+
 /// Whether two documents lay the same blocks out alike: everything the layout
 /// reads beside the blocks and the sections. Exhaustive, so a new field of the
 /// tree is classified here.
-fn same_rules(a: &DocumentTree, b: &DocumentTree) -> bool {
+pub(super) fn same_rules(a: &DocumentTree, b: &DocumentTree) -> bool {
     fn same_part<T>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
         match (a, b) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -429,23 +443,11 @@ impl Inputs {
     fn change_from(&self, old: &Self) -> Change {
         let (a, b) = (&old.doc.blocks, &self.doc.blocks);
         let (len_a, len_b) = (a.len(), b.len());
-        let same = |(x, y): &(&Arc<engine::Block>, &Arc<engine::Block>)| Arc::ptr_eq(x, y);
-        let mut first = a
-            .iter_shared()
-            .zip(b.iter_shared())
-            .take_while(same)
-            .count();
+        let (mut first, back) = common_ends(a, b);
         for composed in [old.composed, self.composed].into_iter().flatten() {
             first = first.min(composed as usize);
         }
-        let mut tail = a
-            .iter_shared()
-            .rev()
-            .zip(b.iter_shared().rev())
-            .take_while(same)
-            .count()
-            .min(len_a - first)
-            .min(len_b - first);
+        let mut tail = back.min(len_a - first).min(len_b - first);
         for (composed, len) in [(old.composed, len_a), (self.composed, len_b)] {
             if let Some(c) = composed {
                 tail = tail.min(len.saturating_sub(c as usize + 1));
@@ -495,9 +497,7 @@ impl Point {
         self.processed = shift(self.processed, blocks);
         self.placed = self.placed.map(|p| shift(p, blocks));
         self.flow.renumber(ids);
-        for path in &mut self.paths {
-            shift_path(path, blocks);
-        }
+        self.paths.move_by(blocks, ids);
         for (id, block) in &mut self.reflow {
             *id = shift(*id, ids);
             *block = shift(*block, blocks);
@@ -670,24 +670,16 @@ impl Reuse {
         let own = pages.split_off(p.emitted);
         let mut paths = std::mem::take(&mut old.paths);
         old.paths = paths.split_off(kept);
-        let mut own_paths = paths.split_off(p.emitted);
-        own_paths.push(p.paths.clone());
         if old.facts.len() == run.old_total {
             run.kept_facts = std::mem::take(&mut old.facts);
             old.facts = run.kept_facts.split_off(kept);
         }
 
-        flow.para_paths.clear();
-        for (block, path) in p.flow.blocks().iter().zip(&p.paths) {
-            if let LayoutBlock::Paragraph(b) = block {
-                flow.para_paths.insert(b.source_paragraph_id, path.clone());
-            }
-        }
         for &(id, block) in &p.reflow {
             flow.reflow.register(id, block);
         }
         *flow.paginator = Some(Paginator::resumed(&p.flow, own, Some(flow.reflow)));
-        *flow.page_paths = own_paths;
+        *flow.block_paths = p.paths;
         *flow.emitted_pages = pages;
         *flow.emitted_paths = paths;
         *flow.number_in_front = p.number_in_front;
@@ -750,7 +742,6 @@ impl Reuse {
             });
             ids.filter_map(|id| Some((id, *known.get(&id)?))).collect()
         };
-        let paths = flow.page_paths.get(state.finished()).cloned();
         let now = Point {
             section,
             block,
@@ -759,7 +750,7 @@ impl Reuse {
             next_para_id: *flow.next_para_id,
             note_width: *flow.note_width,
             endnotes_placed: Rc::clone(&run.endnotes),
-            paths: paths.unwrap_or_default(),
+            paths: flow.block_paths.of_blocks(state.blocks()),
             reflow,
             number_in_front: *flow.number_in_front,
             blank_sheets: flow.blank_sheets.len(),
@@ -846,10 +837,9 @@ impl Reuse {
         };
         let ids = i64::from(*flow.next_para_id) - i64::from(id);
 
-        let mut paths = std::mem::take(flow.page_paths);
-        paths.resize_with(pages.len(), Vec::new);
         flow.emitted_pages.append(&mut pages);
-        flow.emitted_paths.append(&mut paths);
+        flow.block_paths
+            .follow(flow.emitted_pages, flow.emitted_paths);
         let mut tail = old.pages.split_off(at - run.kept);
         let mut tail_paths = old.paths.split_off(at - run.kept);
         if ids != 0 {

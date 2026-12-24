@@ -1,10 +1,9 @@
 // Modified from WordCraft (https://github.com/storytold/wordcraft) at commit
-// 3a4770ef8ce037d2650c93e2d5764536549357c7, files crates/docbin/src/fmt.rs
-// (character / paragraph sprms) and crates/docbin/src/sections.rs (section
-// sprms). Copyright (c) 2026 ArtCraft Team and the WordCraft contributors.
-// Licensed under the MIT License or the Apache License, Version 2.0, at your
-// option. Changes: re-expressed onto this engine's model (`SpanStyle`,
-// `ParaProperties`, `PageGeometry` in twips / points); adds the right-to-left
+// 3a4770ef8ce037d2650c93e2d5764536549357c7, file crates/docbin/src/fmt.rs
+// (character / paragraph sprms). Copyright (c) 2026 ArtCraft Team and the
+// WordCraft contributors. Licensed under the MIT License or the Apache
+// License, Version 2.0, at your option. Changes: re-expressed onto this
+// engine's model (`SpanStyle`, `ParaProperties`); adds the right-to-left
 // sprms (sprmCFBiDi, sprmPFBiDi) and the complex-script twins (sprmCFBoldBi,
 // sprmCFItalicBi, sprmCHpsBi); physical (sprmPJc80) vs logical (sprmPJc)
 // justification resolved against the paragraph's CASCADED direction;
@@ -12,15 +11,13 @@
 // the run's paragraph and character styles are known (issue #575); font
 // slots kept as `ftc` indices into the font table; every measure is
 // clamped to the engine's Word bounds (`engine::point_bounds`,
-// `engine::MIN/MAX_FONT_SIZE_PT`); the text columns (their own widths, the
-// line between), the section direction and the gutter are read into the
-// `.docx` model (issue #729); borders, shading, tabs, hidden and raised
-// text are not applied yet (issue #626). See THIRD-PARTY-NOTICES.md at the
+// `engine::MIN/MAX_FONT_SIZE_PT`); borders, shading, tab stops, automatic
+// and contextual spacing (issues #626, #843) and what a special character
+// stands for (issue #577) are read too. See THIRD-PARTY-NOTICES.md at the
 // repository root.
 
 //! Single property modifiers onto the engine model ([MS-DOC] 2.6.1
-//! Character Properties, 2.6.2 Paragraph Properties, 2.6.4 Section
-//! Properties).
+//! Character Properties, 2.6.2 Paragraph Properties).
 //!
 //! The same appliers read DIRECT formatting (the FKPs' `Chpx` /
 //! `PapxInFkp`, a piece's `Prm`) and a style's own formatting (its
@@ -28,13 +25,16 @@
 //! sprms only and the engine's one cascade (`engine::StyleCascade`) folds
 //! the chain, exactly like a `.docx` style's `<w:pPr>` / `<w:rPr>`.
 
+use engine::numbering::NumberingDefinitions;
 use engine::{
-    Alignment, ColumnDef, ColumnSpec, GrabBag, LineHeight, MAX_COLUMNS, MAX_POINT_FIELD_TWIPS,
-    PageGeometry, ParaProperties, SectionType, SpanStyle, TextDirection, UnderlineStyle, VertAlign,
-    clamp_column_count, fit_margins_to_text_area,
+    Alignment, BorderStroke, CellBorders, GrabBag, LineHeight, MAX_POINT_FIELD_TWIPS,
+    MAX_TAB_STOPS, NumPr, ParaProperties, SpanStyle, TabKind, TabLeader, TabStop, TextDirection,
+    UnderlineStyle, VertAlign,
 };
 
+use crate::borders::{brc, brc80, shd, shd80};
 use crate::ffn::FontTable;
+use crate::le::u16_at;
 use crate::sprm::Prl;
 
 // Character sprms (2.6.1).
@@ -62,6 +62,13 @@ const C_HPS_BI: u16 = 0x4A61;
 const C_DXA_SPACE: u16 = 0x8840;
 const C_HPS_POS: u16 = 0x4845;
 const C_CHAR_SCALE: u16 = 0x4852;
+const C_PLAIN: u16 = 0x2A33;
+const C_F_SPEC: u16 = 0x0855;
+const C_F_DATA: u16 = 0x0806;
+const C_PIC_LOCATION: u16 = 0x6A03;
+const C_SYMBOL: u16 = 0x6A09;
+const C_SHD80: u16 = 0x4866;
+const C_SHD: u16 = 0xCA71;
 
 // Paragraph sprms (2.6.2).
 const P_ISTD: u16 = 0x4600;
@@ -82,28 +89,32 @@ const P_DYA_BEFORE: u16 = 0xA413;
 const P_DYA_AFTER: u16 = 0xA414;
 const P_DYA_LINE: u16 = 0x6412;
 const P_F_BIDI: u16 = 0x2441;
-/// List membership — read only to report what is not imported.
-pub(crate) const P_ILFO: u16 = 0x460B;
+const P_ILVL: u16 = 0x260A;
+const P_ILFO: u16 = 0x460B;
+const P_F_NO_LINE_NUMB: u16 = 0x240C;
+const P_F_NO_AUTO_HYPH: u16 = 0x242A;
+const P_CHG_TABS_PAPX: u16 = 0xC60D;
+const P_CHG_TABS: u16 = 0xC615;
+/// The top, leading, bottom, trailing and between borders ([`Edge`]), as
+/// Word 97 wrote them and as later versions do.
+const P_BRC_TOP80: u16 = 0x6424;
+const P_BRC_BETWEEN80: u16 = 0x6428;
+const P_BRC_TOP: u16 = 0xC64E;
+const P_BRC_BETWEEN: u16 = 0xC652;
+const P_SHD80: u16 = 0x442D;
+const P_SHD: u16 = 0xC64D;
+const P_F_DYA_BEFORE_AUTO: u16 = 0x245B;
+const P_F_DYA_AFTER_AUTO: u16 = 0x245C;
+const P_F_CONTEXTUAL_SPACING: u16 = 0x246D;
 
-// Section sprms (2.6.4).
-const S_BKC: u16 = 0x3009;
-const S_DYA_HDR_TOP: u16 = 0xB017;
-const S_DYA_HDR_BOTTOM: u16 = 0xB018;
-const S_XA_PAGE: u16 = 0xB01F;
-const S_YA_PAGE: u16 = 0xB020;
-const S_DXA_LEFT: u16 = 0xB021;
-const S_DXA_RIGHT: u16 = 0xB022;
-const S_DYA_TOP: u16 = 0x9023;
-const S_DYA_BOTTOM: u16 = 0x9024;
-const S_DZA_GUTTER: u16 = 0xB025;
-const S_F_RTL_GUTTER: u16 = 0x322A;
-const S_C_COLUMNS: u16 = 0x500B;
-const S_DXA_COLUMNS: u16 = 0x900C;
-const S_F_EVENLY_SPACED: u16 = 0x3005;
-const S_DXA_COL_WIDTH: u16 = 0xF203;
-const S_DXA_COL_SPACING: u16 = 0xF204;
-const S_L_BETWEEN: u16 = 0x3019;
-const S_F_BIDI: u16 = 0x3228;
+/// `sprmPIlfo`: "no list", as Word 97 converted it from older files.
+const ILFO_NONE: i16 = -2047;
+/// `sprmPIlvl`: the list skips the paragraph.
+const ILVL_SKIPPED: u8 = 0x0C;
+/// The deepest list level.
+const MAX_ILVL: u8 = 8;
+/// A tab stop is taken away by a position at most this far from it.
+const TAB_REACH: i32 = 25;
 
 /// Word's 16-colour `Ico` palette (2.9.119 Ico); index 0 is "automatic".
 const ICO: [[u8; 3]; 17] = [
@@ -135,16 +146,16 @@ pub(crate) fn ico_rgb(i: u8) -> Option<[u8; 4]> {
     }
 }
 
-fn i16_of(p: &Prl) -> Option<i16> {
+pub(crate) fn i16_of(p: &Prl) -> Option<i16> {
     crate::le::u16_at(p.operand, 0).map(|v| v as i16)
 }
 
-fn u16_of(p: &Prl) -> Option<u16> {
+pub(crate) fn u16_of(p: &Prl) -> Option<u16> {
     crate::le::u16_at(p.operand, 0)
 }
 
 /// A `Bool8` operand: any nonzero byte is on.
-fn bool8(p: &Prl) -> Option<bool> {
+pub(crate) fn bool8(p: &Prl) -> Option<bool> {
     p.operand.first().map(|&v| v != 0)
 }
 
@@ -193,7 +204,8 @@ const T_ITALIC_CS: usize = 4;
 const T_CAPS: usize = 5;
 const T_SMALL_CAPS: usize = 6;
 const T_VANISH: usize = 7;
-const TOGGLED: usize = 8;
+const T_RTL: usize = 8;
+const TOGGLED: usize = 9;
 
 /// The engine slot of toggled property `i`.
 fn toggled(s: &mut SpanStyle, i: usize) -> &mut Option<bool> {
@@ -205,6 +217,7 @@ fn toggled(s: &mut SpanStyle, i: usize) -> &mut Option<bool> {
         T_ITALIC_CS => &mut s.italic_cs,
         T_CAPS => &mut s.caps,
         T_VANISH => &mut s.vanish,
+        T_RTL => &mut s.rtl,
         _ => &mut s.small_caps,
     }
 }
@@ -212,6 +225,21 @@ fn toggled(s: &mut SpanStyle, i: usize) -> &mut Option<bool> {
 /// Half-points → points, held to Word's character size bounds.
 fn half_points(hps: u16) -> f32 {
     (f32::from(hps) / 2.0).clamp(engine::MIN_FONT_SIZE_PT, engine::MAX_FONT_SIZE_PT)
+}
+
+/// What a character stands for when it is no text (`sprmCFSpec` and the
+/// sprms that go with it, 2.6.1).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Special {
+    /// `sprmCFSpec`: the character has a meaning of its own.
+    pub(crate) on: bool,
+    /// `sprmCFData`: a picture character (0x01) holds other data (a form
+    /// field's, a link's).
+    pub(crate) data: bool,
+    /// `sprmCPicLocation`: where in the Data stream the picture is.
+    pub(crate) picture: Option<u32>,
+    /// `sprmCSymbol`: the font (an `ftc`) and the character in it.
+    pub(crate) symbol: Option<(u16, u16)>,
 }
 
 /// The character formatting of one level (a run's direct `Chpx` and its
@@ -223,9 +251,6 @@ pub(crate) struct CharProps {
     style: SpanStyle,
     /// The last ToggleOperand of each toggled property ([`toggled`]).
     toggles: [Option<Toggle>; TOGGLED],
-    /// `sprmCFBiDi`: kept as the `<w:rtl/>` grab-bag fragment the model
-    /// knows (`SpanStyle::forces_complex_script`).
-    rtl: Option<Toggle>,
     /// `sprmCIstd`: the character style (an `istd` into the STSH).
     pub(crate) istd: Option<u16>,
     /// `sprmCRgFtc0` (ASCII) / `sprmCRgFtc2` (other, high-ANSI) /
@@ -234,9 +259,18 @@ pub(crate) struct CharProps {
     ftc_ascii: Option<u16>,
     ftc_other: Option<u16>,
     ftc_bi: Option<u16>,
+    /// `sprmCShd80` / `sprmCShd`: the colour behind the text where no
+    /// highlight is.
+    shading: Option<[u8; 4]>,
+    pub(crate) special: Special,
 }
 
 impl CharProps {
+    /// The font of a list marker: the ASCII one, else another it names.
+    pub(crate) fn font(&self) -> Option<u16> {
+        self.ftc_ascii.or(self.ftc_other).or(self.ftc_bi)
+    }
+
     /// Apply one character sprm (any other sprm is ignored).
     pub(crate) fn apply(&mut self, p: &Prl) {
         let toggle = Toggle::of(p);
@@ -250,7 +284,7 @@ impl CharProps {
             C_F_CAPS => self.toggles[T_CAPS] = toggle,
             C_F_SMALL_CAPS => self.toggles[T_SMALL_CAPS] = toggle,
             C_F_VANISH => self.toggles[T_VANISH] = toggle,
-            C_F_BIDI => self.rtl = toggle,
+            C_F_BIDI => self.toggles[T_RTL] = toggle,
             /* Kul (2.9.135), mapped by meaning onto the variants the
             renderer draws — the same folding the .docx reader applies to
             `w:u/@w:val`. */
@@ -271,9 +305,13 @@ impl CharProps {
                     s.color = (*auto != 0xFF).then_some([*r, *g, *b, 255]);
                 }
             }
-            /* sprmCHighlight: an Ico, 0 = no highlight (the `.docx`
-            reader's `<w:highlight>` lands on `bg_color` too). */
-            C_HIGHLIGHT => s.bg_color = ico_rgb(p.operand.first().copied().unwrap_or(0)),
+            /* sprmCHighlight: an Ico, 0 = no highlight. */
+            C_HIGHLIGHT => {
+                s.highlight = match p.operand.first().copied().unwrap_or(0) {
+                    0 => Some(engine::text_ground::NO_COLOR),
+                    ico => ico_rgb(ico),
+                }
+            }
             /* sprmCIss: 0 normal, 1 superscript, 2 subscript. */
             C_ISS => {
                 s.vert_align = Some(match p.operand.first().copied() {
@@ -312,10 +350,39 @@ impl CharProps {
                     s.advanced = s.advanced.clamped();
                 }
             }
+            C_SHD80 => self.shading = shd80(p.operand).flatten(),
+            /* No fill is "none" over what a style gives; nil says nothing
+            (as `<w:shd>`, issue #1026). */
+            C_SHD => {
+                let said = after_size(p).and_then(shd).flatten();
+                self.shading = said.map(|fill| fill.unwrap_or(engine::text_ground::NO_COLOR));
+            }
             C_ISTD => self.istd = u16_of(p),
             C_RG_FTC0 => self.ftc_ascii = u16_of(p),
             C_RG_FTC2 => self.ftc_other = u16_of(p),
             C_FTC_BI => self.ftc_bi = u16_of(p),
+            C_F_SPEC => self.special.on = toggle.is_some_and(|t| t != Toggle::Off),
+            C_F_DATA => self.special.data = bool8(p).unwrap_or(false),
+            C_PIC_LOCATION => self.special.picture = crate::le::u32_at(p.operand, 0),
+            /* CSymbolOperand (2.9.47): ftc, xchar. */
+            C_SYMBOL => {
+                self.special.symbol = u16_of(p).zip(crate::le::u16_at(p.operand, 2));
+            }
+            /* Back to the paragraph style, but for what the character is
+            and the two properties the specification keeps with it. */
+            C_PLAIN => {
+                let mut toggles = [None; TOGGLED];
+                toggles[T_RTL] = self.toggles[T_RTL];
+                *self = CharProps {
+                    style: SpanStyle {
+                        highlight: self.style.highlight,
+                        ..SpanStyle::default()
+                    },
+                    toggles,
+                    special: self.special,
+                    ..CharProps::default()
+                };
+            }
             _ => {}
         }
     }
@@ -334,6 +401,7 @@ impl CharProps {
         fonts: &FontTable,
     ) -> SpanStyle {
         let mut own = self.style.clone();
+        own.bg_color = self.shading;
         let (mut base_view, mut shown_view) = (base.clone(), shown.clone());
         for (i, t) in self.toggles.iter().enumerate() {
             if let Some(t) = t {
@@ -353,11 +421,6 @@ impl CharProps {
         }
         if let Some(fam) = self.ftc_bi.and_then(|f| fonts.family(f)) {
             own.font_family_cs = Some(fam);
-        }
-        /* The flag rides a grab-bag fragment, and bags never cascade: a
-        style's value is "off" here. */
-        if self.rtl.and_then(|t| t.resolve(None, false)) == Some(true) {
-            GrabBag::push_into(&mut own.grab_bag, b"<w:rtl/>".to_vec());
         }
         base.clone().merged_with(own)
     }
@@ -379,13 +442,133 @@ pub(crate) struct ParaProps {
     /// Table membership: the paragraph's table depth and whether its
     /// mark ends a cell or a row ([`crate::table`]).
     pub(crate) table: crate::table::Membership,
-    /// `sprmPIlfo`: `Some(true)` a list paragraph (list numbering is not
-    /// imported: reported instead), `Some(false)` an explicit "no list" (it
-    /// cancels a style's list), `None` unset.
-    pub(crate) list: Option<bool>,
+    /// `sprmPIlfo` and `sprmPIlvl`, which [`Self::finish`] reads.
+    ilfo: Option<i16>,
+    ilvl: Option<u8>,
+    /// The borders by [`P_BRC_TOP80`]'s order.
+    edges: [Option<BorderStroke>; 5],
+    /// What the level does to the tab stops under it.
+    tabs: Vec<TabChange>,
+}
+
+/// One step of `sprmPChgTabs` / `sprmPChgTabsPapx` (2.9.182, 2.9.183).
+#[derive(Debug, Clone, Copy)]
+enum TabChange {
+    /// Take away the stops within `reach` of `at`, in twips.
+    Clear {
+        at: i32,
+        reach: i32,
+    },
+    Set(TabStop),
+}
+
+/// The bytes behind the size byte of an operand of variable size.
+fn after_size<'b>(p: &Prl<'b>) -> Option<&'b [u8]> {
+    p.operand.get(1..)
+}
+
+/// The steps in a `PChgTabsDel` (2.9.180; `PChgTabsDelClose`, 2.9.181, when
+/// `reaches`) and the `PChgTabsAdd` (2.9.179) behind it. An operand cut short
+/// ends where its bytes do.
+fn tab_changes(b: &[u8], reaches: bool, out: &mut Vec<TabChange>) -> Option<()> {
+    let twips = |b: &[u8], i: usize| u16_at(b, 2 * i).map(|v| i32::from(v as i16));
+    let n = usize::from(*b.first()?);
+    let gone = b.get(1..1 + 2 * n)?;
+    let mut rest = b.get(1 + 2 * n..)?;
+    let reach = match reaches {
+        true => {
+            let reach = rest.get(..2 * n)?;
+            rest = &rest[2 * n..];
+            reach
+        }
+        false => &[],
+    };
+    for i in 0..n {
+        out.push(TabChange::Clear {
+            at: twips(gone, i)?,
+            reach: twips(reach, i).unwrap_or(0).max(TAB_REACH),
+        });
+    }
+    let n = usize::from(*rest.first()?);
+    let kinds = rest.get(1 + 2 * n..1 + 3 * n)?;
+    for (i, tbd) in kinds.iter().enumerate() {
+        let at = twips(&rest[1..], i)?.clamp(-MAX_POINT_FIELD_TWIPS, MAX_POINT_FIELD_TWIPS);
+        /* TBD (2.9.310): jc (2.9.300) in three bits, tlc (2.9.301) in the
+        next three. */
+        let kind = match tbd & 7 {
+            1 => TabKind::Center,
+            2 => TabKind::Right,
+            3 => TabKind::Decimal,
+            4 => TabKind::Bar,
+            _ => TabKind::Left,
+        };
+        let leader = match (tbd >> 3) & 7 {
+            _ if kind == TabKind::Bar => TabLeader::None,
+            1 => TabLeader::Dot,
+            2 => TabLeader::Hyphen,
+            3 => TabLeader::Underscore,
+            4 => TabLeader::Heavy,
+            5 => TabLeader::MiddleDot,
+            _ => TabLeader::None,
+        };
+        out.push(TabChange::Set(TabStop {
+            position_pt: at as f32 / 20.0,
+            kind,
+            leader,
+        }));
+    }
+    Some(())
+}
+
+/// The tab stops of a level that changes those `under` it. As in a `.docx`,
+/// a level that names any names all: its own, the inherited ones it leaves,
+/// and each one it takes away as a cleared one.
+fn tab_stops(under: &[TabStop], changes: &[TabChange]) -> Vec<TabStop> {
+    if changes.is_empty() {
+        return Vec::new();
+    }
+    let twips = |s: &TabStop| (s.position_pt * 20.0).round() as i32;
+    let set = |s: &&TabStop| s.kind != TabKind::Clear;
+    let mut stops: Vec<TabStop> = under.iter().filter(set).copied().collect();
+    for change in changes {
+        match *change {
+            TabChange::Clear { at, reach } => stops.retain(|s| (twips(s) - at).abs() > reach),
+            TabChange::Set(stop) => {
+                stops.retain(|s| twips(s) != twips(&stop));
+                if stops.len() < MAX_TAB_STOPS {
+                    stops.push(stop);
+                }
+            }
+        }
+    }
+    for s in under.iter().filter(set) {
+        if !stops.iter().any(|t| twips(t) == twips(s)) {
+            stops.push(TabStop {
+                kind: TabKind::Clear,
+                leader: TabLeader::None,
+                ..*s
+            });
+        }
+    }
+    stops.sort_by(|a, b| a.position_pt.total_cmp(&b.position_pt));
+    stops.truncate(MAX_TAB_STOPS);
+    stops
 }
 
 impl ParaProps {
+    /// The tab stops this level sets by itself.
+    pub(crate) fn own_tab_stops(&self) -> Vec<TabStop> {
+        tab_stops(&[], &self.tabs)
+    }
+
+    /// Nothing but the paragraph style `istd`.
+    pub(crate) fn of_style(istd: Option<u16>) -> ParaProps {
+        ParaProps {
+            istd,
+            ..ParaProps::default()
+        }
+    }
+
     /// Apply one paragraph sprm (any other sprm is ignored).
     pub(crate) fn apply(&mut self, p: &Prl) {
         let props = &mut self.props;
@@ -466,26 +649,68 @@ impl ParaProps {
                     Some(_) => TextDirection::Rtl,
                 });
             }
-            P_ILFO => self.list = i16_of(p).map(|v| v != 0 && v != -2047),
+            P_ILFO => self.ilfo = i16_of(p),
+            P_ILVL => self.ilvl = p.operand.first().copied(),
+            /* The number beside an automatic gap does not count. */
+            P_F_DYA_BEFORE_AUTO => props.auto_spacing.before = bool8(p),
+            P_F_DYA_AFTER_AUTO => props.auto_spacing.after = bool8(p),
+            P_F_CONTEXTUAL_SPACING => props.contextual_spacing = bool8(p),
+            P_F_NO_LINE_NUMB => props.suppress_line_numbers = bool8(p),
+            P_F_NO_AUTO_HYPH => props.suppress_auto_hyphens = bool8(p),
+            P_SHD80 => props.shading = shd80(p.operand).flatten(),
+            P_SHD => props.shading = after_size(p).and_then(shd).flatten().flatten(),
+            P_BRC_TOP80..=P_BRC_BETWEEN80 => {
+                self.edges[usize::from(p.op - P_BRC_TOP80)] = brc80(p.operand, true);
+            }
+            P_BRC_TOP..=P_BRC_BETWEEN => {
+                let stroke = after_size(p).and_then(|b| brc(b, true));
+                self.edges[usize::from(p.op - P_BRC_TOP)] = stroke;
+            }
+            P_CHG_TABS_PAPX | P_CHG_TABS => {
+                if let Some(b) = after_size(p) {
+                    tab_changes(b, p.op == P_CHG_TABS, &mut self.tabs);
+                }
+            }
             _ => {
                 self.table.apply(p);
             }
         }
     }
 
-    /// The final properties of this level. `inherited_rtl` is the
-    /// direction the styles under it give the paragraph when the level
-    /// sets none itself. Jc (2.9.130): 0 left, 1 center, 2 right, 3 both,
-    /// 4 distributed, 5 / 7 / 8 the Kashida justifications, 9 Thai
-    /// distributed. A logical value (sprmPJc) is relative to the reading
-    /// order, like the engine's `Start` / `End`; a physical one
-    /// (sprmPJc80) is turned around for a right-to-left paragraph.
-    pub(crate) fn finish(mut self, inherited_rtl: bool) -> ParaProps {
+    /// The final properties of this level over `under`, what the styles
+    /// under it give, in a document with these `lists`. Jc (2.9.130): 0 left,
+    /// 1 center, 2 right, 3 both, 4 distributed, 5 / 7 / 8 the Kashida
+    /// justifications, 9 Thai distributed. A logical value (sprmPJc) is
+    /// relative to the reading order, like the engine's `Start` / `End`; a
+    /// physical one (sprmPJc80) is turned around for a right-to-left
+    /// paragraph.
+    pub(crate) fn finish(
+        mut self,
+        under: &ParaProperties,
+        lists: &NumberingDefinitions,
+    ) -> ParaProps {
+        let direction = self.props.direction.or(under.direction);
+        let rtl = direction == Some(TextDirection::Rtl);
+        self.props.list_item = self.list(lists);
+        self.props.tab_stops = tab_stops(&under.tab_stops, &self.tabs);
+        if self.edges.iter().any(Option::is_some) {
+            /* The leading edge is the right one of a right-to-left
+            paragraph. */
+            let [top, leading, bottom, trailing, between] = std::mem::take(&mut self.edges);
+            let (left, right) = match rtl {
+                true => (trailing, leading),
+                false => (leading, trailing),
+            };
+            self.props.borders = Some(CellBorders {
+                top,
+                left,
+                bottom,
+                right,
+                inside_h: between,
+                ..CellBorders::default()
+            });
+        }
         if let Some((jc, physical)) = self.jc {
-            let rtl = self
-                .props
-                .direction
-                .map_or(inherited_rtl, |d| d == TextDirection::Rtl);
             let flip = physical && rtl;
             self.props.alignment = Some(match jc {
                 1 => Alignment::Center,
@@ -498,135 +723,52 @@ impl ParaProps {
         }
         self
     }
-}
 
-/// The section properties of one `Sepx` (2.9.253) over the default SEP.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct SectionGeometry {
-    pub(crate) geometry: PageGeometry,
-    pub(crate) section_type: SectionType,
-    /// Issue #729 — the text columns, at most [`MAX_COLUMNS`]. While the
-    /// sprms are read, `cols` holds the widths by column index; `finish`
-    /// settles which of them the section uses.
-    pub(crate) columns: ColumnSpec,
-    /// `sprmSFBiDi`: the columns are filled from right to left.
-    pub(crate) bidi: bool,
-}
-
-impl Default for SectionGeometry {
-    /// The SEP defaults a `Sepx` modifies (2.6.4: a section property a
-    /// Sepx does not set keeps its default): US Letter, 1.25 in left and
-    /// right margins, 1 in top and bottom, header / footer 0.5 in, no
-    /// gutter, a new page, one left-to-right column (evenly spaced ones are
-    /// half an inch apart, the English default of `sprmSDxaColumns`).
-    fn default() -> Self {
-        SectionGeometry {
-            geometry: PageGeometry::from_twips(12240, 15840, 1440, 1800, 1440, 1800, 720, 720),
-            section_type: SectionType::NextPage,
-            columns: ColumnSpec::single(),
-            bidi: false,
+    /// The list this level puts the paragraph in, or takes it out of. A
+    /// negative index is one whose level leaves the paragraph's own indents
+    /// alone, which own indents always are here.
+    fn list(&self, lists: &NumberingDefinitions) -> Option<NumPr> {
+        if self.ilvl == Some(ILVL_SKIPPED) || matches!(self.ilfo, Some(0 | ILFO_NONE)) {
+            return Some(NumPr::NO_LIST);
         }
-    }
-}
-
-impl SectionGeometry {
-    /// Apply one section sprm (any other sprm is ignored). Measures are
-    /// twips; held to Word's page bounds (`engine::point_bounds`).
-    pub(crate) fn apply(&mut self, p: &Prl) {
-        let g = &mut self.geometry;
-        let side = |p: &Prl| {
-            u16_of(p).map(|v| f32::from(v.clamp(144, MAX_POINT_FIELD_TWIPS as u16)) / 20.0)
+        let num_id = self.ilfo.map(|v| u32::from(v.unsigned_abs()));
+        let list = NumPr {
+            num_id: num_id.filter(|id| lists.num_instances.contains_key(id)),
+            ilvl: self.ilvl.filter(|&l| l <= MAX_ILVL),
         };
-        /* Margins are held to 0..=22 in. A negative top / bottom one is
-        exact (the body does not move for the header) and keeps its sign, as
-        in a `.docx` (issue #872). */
-        let signed = |p: &Prl| {
-            i16_of(p).map(|v| {
-                i32::from(v).clamp(-MAX_POINT_FIELD_TWIPS, MAX_POINT_FIELD_TWIPS) as f32 / 20.0
-            })
-        };
-        let margin = |p: &Prl| signed(p).map(f32::abs);
-        /* An unsigned measure (XAS_nonNeg, the gutter): 0..=22 in. */
-        let extent = |twips: u16| f32::from(twips.min(MAX_POINT_FIELD_TWIPS as u16)) / 20.0;
-        match p.op {
-            S_XA_PAGE => g.width = side(p).unwrap_or(g.width),
-            S_YA_PAGE => g.height = side(p).unwrap_or(g.height),
-            S_DXA_LEFT => g.margin_left = margin(p).unwrap_or(g.margin_left),
-            S_DXA_RIGHT => g.margin_right = margin(p).unwrap_or(g.margin_right),
-            S_DYA_TOP => g.margin_top = signed(p).unwrap_or(g.margin_top),
-            S_DYA_BOTTOM => g.margin_bottom = signed(p).unwrap_or(g.margin_bottom),
-            S_DYA_HDR_TOP => g.header_offset = margin(p).unwrap_or(g.header_offset),
-            S_DYA_HDR_BOTTOM => g.footer_offset = margin(p).unwrap_or(g.footer_offset),
-            S_DZA_GUTTER => g.gutter = u16_of(p).map_or(g.gutter, extent),
-            S_F_RTL_GUTTER => g.rtl_gutter = bool8(p).unwrap_or(g.rtl_gutter),
-            S_F_BIDI => self.bidi = bool8(p).unwrap_or(self.bidi),
-            /* The operand is one less than the number of columns (at most
-            43); whatever it says is held to the model's limit. */
-            S_C_COLUMNS => {
-                if let Some(v) = u16_of(p) {
-                    self.columns.count = clamp_column_count(u64::from(v) + 1);
-                }
-            }
-            S_DXA_COLUMNS => {
-                self.columns.gutter_pt = u16_of(p).map_or(self.columns.gutter_pt, extent);
-            }
-            S_F_EVENLY_SPACED => {
-                self.columns.equal_width = bool8(p).unwrap_or(self.columns.equal_width);
-            }
-            S_L_BETWEEN => self.columns.separator = bool8(p).unwrap_or(self.columns.separator),
-            /* SDxaColWidthOperand / SDxaColSpacingOperand: the column's
-            index (u8), then its width / the space after it (twips). */
-            S_DXA_COL_WIDTH | S_DXA_COL_SPACING => {
-                let index = p.operand.first().copied().map(usize::from);
-                if let (Some(i), Some(v)) = (index, crate::le::u16_at(p.operand, 1))
-                    && i < MAX_COLUMNS
-                {
-                    let cols = &mut self.columns.cols;
-                    if cols.len() <= i {
-                        cols.resize(i + 1, ColumnDef::default());
-                    }
-                    if p.op == S_DXA_COL_WIDTH {
-                        cols[i].width_pt = extent(v);
-                    } else {
-                        cols[i].space_pt = extent(v);
-                    }
-                }
-            }
-            /* SBkcOperand (2.6.4 sprmSBkc): 0 continuous, 1 new column,
-            2 new page, 3 even page, 4 odd page. A column break has no
-            model equivalent: it starts a new page. */
-            S_BKC => {
-                self.section_type = match p.operand.first().copied() {
-                    Some(0) => SectionType::Continuous,
-                    Some(3) => SectionType::EvenPage,
-                    Some(4) => SectionType::OddPage,
-                    _ => SectionType::NextPage,
-                };
-            }
-            _ => {}
-        }
+        (list != NumPr::default()).then_some(list)
     }
 
-    /// Margins that leave no text area are scaled back, the same repair
-    /// the `.docx` reader applies (`fit_margins_to_text_area`), and the
-    /// columns become the model's: explicit widths only while the columns
-    /// are not evenly spaced and every one of them has its width (the format
-    /// requires it; with one missing the columns are equal).
-    pub(crate) fn finish(mut self) -> SectionGeometry {
-        fit_margins_to_text_area(&mut self.geometry);
-        let read = std::mem::take(&mut self.columns);
-        let explicit = read
-            .cols
-            .get(..usize::from(read.count))
-            .filter(|cols| !read.equal_width && cols.iter().all(|c| c.width_pt > 0.0));
-        let settled = match explicit {
-            Some(cols) => ColumnSpec::uneven(cols.to_vec(), read.gutter_pt),
-            None => ColumnSpec::equal(read.count, read.gutter_pt),
+    /// `true` for a paragraph in a list the document does not define.
+    pub(crate) fn has_lost_list(&self, lists: &NumberingDefinitions) -> bool {
+        self.ilfo.is_some_and(|v| {
+            v != 0 && v != ILFO_NONE && !lists.num_instances.contains_key(&v.unsigned_abs().into())
+        })
+    }
+
+    /// The properties as a paragraph's own. Those a `.docx` paragraph keeps
+    /// as the bytes it was read from
+    /// (`format_docx::schema::ct_ppr::ppr_child_is_read_only`) get theirs, or
+    /// a save would lose them.
+    pub(crate) fn direct(self) -> ParaProperties {
+        let mut props = self.props;
+        let bag = &mut props.grab_bag;
+        let mut on_off = |name: &str, value: Option<bool>| {
+            let off = match value {
+                None => return,
+                Some(true) => "",
+                Some(false) => " w:val=\"0\"",
+            };
+            GrabBag::push_into(bag, format!("<w:{name}{off}/>").into_bytes());
         };
-        self.columns = ColumnSpec {
-            separator: read.separator,
-            ..settled
-        };
-        self
+        on_off("widowControl", props.widow_control);
+        on_off("suppressLineNumbers", props.suppress_line_numbers);
+        on_off("suppressAutoHyphens", props.suppress_auto_hyphens);
+        on_off("contextualSpacing", props.contextual_spacing);
+        if let Some(level) = props.outline_level {
+            let xml = format!("<w:outlineLvl w:val=\"{level}\"/>");
+            GrabBag::push_into(bag, xml.into_bytes());
+        }
+        props
     }
 }

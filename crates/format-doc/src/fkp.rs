@@ -2,12 +2,12 @@
 // 3a4770ef8ce037d2650c93e2d5764536549357c7, file crates/docbin/src/fkp.rs.
 // Copyright (c) 2026 ArtCraft Team and the WordCraft contributors.
 // Licensed under the MIT License or the Apache License, Version 2.0, at your
-// option. Changes: a lookup also returns the end of the FC run it found (the
-// reader caches one run's formatting instead of re-searching per
-// character) and a PAPX entry's paragraph style (`istd`, issue #575); a
-// bin table that is not 4 + 8n bytes is a typed error; the `crun` caps are
-// the spec's (0x65 / 0x1D). See THIRD-PARTY-NOTICES.md at the repository
-// root.
+// option. Changes: a lookup also returns the byte range its answer holds
+// for, a run or a stretch without one (the reader caches the formatting
+// instead of searching per character, issue #655), and a PAPX entry's
+// paragraph style (`istd`, issue #575); a bin table that is not 4 + 8n bytes
+// is a typed error; the `crun` caps are the spec's (0x65 / 0x1D). See
+// THIRD-PARTY-NOTICES.md at the repository root.
 
 //! Direct formatting lookup ([MS-DOC] 2.4.6.1 Direct Character Formatting,
 //! 2.4.6.2 Direct Paragraph Formatting): a bin table in the table stream
@@ -50,15 +50,15 @@ pub(crate) struct Bins {
 }
 
 /// The formatting a lookup found: the grpprl (empty = no direct
-/// formatting), the paragraph style of a `PapxInFkp` and the byte range
-/// of the run it applies to.
+/// formatting), the paragraph style of a `PapxInFkp` and the bytes the
+/// answer holds for.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Run<'w> {
     pub(crate) grpprl: &'w [u8],
     /// `GrpPrlAndIstd.istd` (2.9.112): the paragraph style (`None` for a
     /// CHPX run, and for a PAPX entry with no properties at all).
     pub(crate) istd: Option<u16>,
-    /// The run covers bytes `[fc_start, fc_end)`.
+    /// Every byte of `[fc_start, fc_end)` has this formatting.
     pub(crate) fc_start: u32,
     pub(crate) fc_end: u32,
 }
@@ -79,8 +79,7 @@ impl Bins {
         kind: BinKind,
         part: &'static str,
         table: &[u8],
-        fc: u32,
-        lcb: u32,
+        (fc, lcb): (u32, u32),
     ) -> Result<Bins, DocError> {
         if lcb == 0 {
             return Ok(Bins::empty(kind));
@@ -101,22 +100,41 @@ impl Bins {
             });
         }
         let at = |i: usize| u32_at(plc, 4 * i).unwrap_or(0);
-        let fcs = (0..=n).map(at).collect();
+        /* The positions ascend; one that goes back (a damaged table) is
+        read as the one before it, so a search always finds its page. */
+        let mut reached = 0;
+        let fcs = (0..=n)
+            .map(|i| {
+                reached = at(i).max(reached);
+                reached
+            })
+            .collect();
         /* PnFkpChpx / PnFkpPapx (2.9.198 / 2.9.199): the page number is the
         low 22 bits; the rest is unused. */
         let pns = (0..n).map(|i| at(n + 1 + i) & 0x003F_FFFF).collect();
         Ok(Bins { kind, fcs, pns })
     }
 
-    /// The direct formatting of the byte at `fc`, `None` when no page
-    /// covers it (the text has no direct formatting of this kind).
-    pub(crate) fn lookup<'w>(&self, word: &'w [u8], fc: u32) -> Option<Run<'w>> {
-        let i = self.fcs.partition_point(|&f| f <= fc).checked_sub(1)?;
-        if fc >= *self.fcs.get(i + 1)? {
-            return None;
-        }
-        let at = (*self.pns.get(i)? as usize).checked_mul(PAGE)?;
-        let page = word.get(at..at.checked_add(PAGE)?)?;
+    /// The direct formatting of the byte at `fc`: an empty property list
+    /// where no page covers it.
+    pub(crate) fn lookup<'w>(&self, word: &'w [u8], fc: u32) -> Run<'w> {
+        let after = self.fcs.partition_point(|&f| f <= fc);
+        let bin = after.checked_sub(1);
+        let bin_end = self.fcs.get(after).copied().unwrap_or(u32::MAX);
+        let none = Run {
+            grpprl: &[],
+            istd: None,
+            fc_start: bin.map_or(0, |i| self.fcs[i]),
+            fc_end: bin_end,
+        };
+        /* The last position only ends the last page. */
+        let page = bin.and_then(|i| {
+            let at = (*self.pns.get(i)? as usize).checked_mul(PAGE)?;
+            word.get(at..at.checked_add(PAGE)?)
+        });
+        let Some(page) = page else {
+            return none;
+        };
         let crun = usize::from(page[PAGE - 1]);
         let (crun, entry) = match self.kind {
             BinKind::Chpx => (crun.min(MAX_CHPX_RUNS), 1),
@@ -124,58 +142,120 @@ impl Bins {
         };
         /* rgfc[crun + 1] (u32) opens the page; the per-run entries
         (rgb / rgbx) follow it. */
-        let rgfc = |j: usize| u32_at(page, 4 * j);
-        let j = (0..crun)
+        let rgfc = |j: usize| u32_at(page, 4 * j).unwrap_or(0);
+        let found = (0..crun)
             .rev()
-            .find(|&j| rgfc(j).is_some_and(|f| f <= fc))?;
-        let fc_start = rgfc(j)?;
-        let fc_end = rgfc(j + 1)?;
-        if fc >= fc_end {
-            return None;
-        }
-        let entry_at = 4 * (crun + 1) + j * entry;
+            .find(|&j| rgfc(j) <= fc)
+            .filter(|&j| fc < rgfc(j + 1));
+        let Some(j) = found else {
+            let next = (0..=crun).map(rgfc).filter(|&f| f > fc).min();
+            return Run {
+                fc_start: fc,
+                fc_end: next.map_or(bin_end, |f| f.min(bin_end)),
+                ..none
+            };
+        };
+        let run = Run {
+            fc_start: rgfc(j).max(none.fc_start),
+            fc_end: rgfc(j + 1).min(bin_end),
+            ..none
+        };
+        self.entry(page, 4 * (crun + 1) + j * entry)
+            .map_or(run, |(grpprl, istd)| Run {
+                grpprl,
+                istd,
+                ..run
+            })
+    }
+
+    /// The property list (and paragraph style) of the run whose entry is at
+    /// `at` in `page`; `None` when it has no properties.
+    fn entry<'w>(&self, page: &'w [u8], at: usize) -> Option<(&'w [u8], Option<u16>)> {
         /* The first byte of an entry is a word offset into the page; 0
         means "no properties". */
-        let off = usize::from(*page.get(entry_at)?) * 2;
-        let empty = Run {
-            grpprl: &[],
-            istd: None,
-            fc_start,
-            fc_end,
-        };
+        let off = usize::from(*page.get(at)?) * 2;
         if off == 0 {
-            return Some(empty);
+            return None;
         }
-        let run = match self.kind {
-            BinKind::Chpx => {
-                /* Chpx (2.9.32): cb (1 byte) then a grpprl of cb bytes. */
-                let cb = usize::from(*page.get(off)?);
-                let grpprl = page.get(off + 1..off + 1 + cb).unwrap_or(&[]);
-                Run { grpprl, ..empty }
-            }
+        let cb = usize::from(*page.get(off)?);
+        match self.kind {
+            /* Chpx (2.9.32): cb (1 byte) then a grpprl of cb bytes. */
+            BinKind::Chpx => Some((page.get(off + 1..off + 1 + cb)?, None)),
             BinKind::Papx => {
                 /* PapxInFkp (2.9.179): cb; when nonzero the GrpPrlAndIstd is
                 2 × cb − 1 bytes, when zero the next byte cb' gives 2 × cb'
                 bytes. GrpPrlAndIstd (2.9.112): istd (u16, the paragraph
                 style) + grpprl. */
-                let cb = usize::from(*page.get(off)?);
                 let (data_at, len) = if cb != 0 {
                     (off + 1, 2 * cb - 1)
                 } else {
                     (off + 2, 2 * usize::from(*page.get(off + 1)?))
                 };
                 if len < 2 {
-                    return Some(empty);
+                    return None;
                 }
                 let istd = crate::le::u16_at(page, data_at);
                 let grpprl = page.get(data_at + 2..data_at + len).unwrap_or(&[]);
-                Run {
-                    grpprl,
-                    istd,
-                    ..empty
-                }
+                Some((grpprl, istd))
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two pages for the bytes 100..300 and 300..400; the first holds one
+    /// run, 120..200.
+    fn bins() -> (Vec<u8>, Bins) {
+        let mut word = vec![0u8; 3 * PAGE];
+        let page = &mut word[PAGE..2 * PAGE];
+        page[0..4].copy_from_slice(&120u32.to_le_bytes());
+        page[4..8].copy_from_slice(&200u32.to_le_bytes());
+        page[8] = 100;
+        page[200..204].copy_from_slice(&[3, 0x35, 0x08, 1]);
+        page[PAGE - 1] = 1;
+        let table: Vec<u8> = [100u32, 300, 400, 1, 2]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let bins = Bins::parse(BinKind::Chpx, "t", &table, (0, 20)).expect("a bin table");
+        (word, bins)
+    }
+
+    /// Issue #655 — a stretch without formatting is one answer, not one per
+    /// character.
+    #[test]
+    fn a_lookup_says_how_far_its_answer_holds() {
+        let (word, bins) = bins();
+        let at = |fc| {
+            let r = bins.lookup(&word, fc);
+            (r.grpprl.len(), r.fc_start, r.fc_end)
         };
-        Some(run)
+        assert_eq!(at(0), (0, 0, 100), "before the first page");
+        assert_eq!(at(100), (0, 100, 120), "before the page's run");
+        assert_eq!(at(150), (3, 120, 200), "the run");
+        assert_eq!(at(210), (0, 210, 300), "behind it, up to the next page");
+        assert_eq!(at(300), (0, 300, 400), "a page without runs");
+        assert_eq!(at(400), (0, 400, u32::MAX), "past the last page");
+        let none = Bins::empty(BinKind::Papx).lookup(&word, 7);
+        assert_eq!((none.fc_start, none.fc_end), (0, u32::MAX));
+    }
+
+    #[test]
+    fn a_bin_table_that_goes_back_still_finds_a_page_for_every_byte() {
+        let table: Vec<u8> = [100u32, 50, 400, 0, 0]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let bins = Bins::parse(BinKind::Chpx, "t", &table, (0, 20)).expect("read");
+        assert_eq!(bins.fcs, vec![100, 100, 400]);
+        let r = bins.lookup(&[], 300);
+        assert_eq!(
+            (r.fc_start, r.fc_end),
+            (100, 400),
+            "a page that is not there"
+        );
     }
 }

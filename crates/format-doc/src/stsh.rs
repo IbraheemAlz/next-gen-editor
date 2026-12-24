@@ -59,7 +59,20 @@ pub(crate) struct Std {
     pub(crate) papx: Vec<u8>,
     /// `UpxChpx.grpprlChpx` (paragraph and character styles).
     pub(crate) chpx: Vec<u8>,
+    /// `StdfBase.grfstd` (2.9.112): the `GRFSTD_*` bits.
+    pub(crate) flags: u16,
+    /// `StdfPost2000` (2.9.261): the style of the other kind this one is a
+    /// half of (0: none), and its place in a list of styles.
+    pub(crate) istd_link: u16,
+    pub(crate) priority: u16,
 }
+
+pub(crate) const GRFSTD_HIDDEN: u16 = 1 << 1;
+pub(crate) const GRFSTD_SEMI_HIDDEN: u16 = 1 << 8;
+pub(crate) const GRFSTD_UNHIDE_WHEN_USED: u16 = 1 << 11;
+pub(crate) const GRFSTD_Q_FORMAT: u16 = 1 << 12;
+/// The size of `StdfBase` with the `StdfPost2000` behind it.
+const STDF_WITH_POST_2000: usize = 18;
 
 /// The parsed style sheet.
 #[derive(Debug, Clone, Default)]
@@ -73,6 +86,9 @@ pub(crate) struct Stsh {
     /// The styles by `istd`; `None` where none is defined.
     pub(crate) styles: Vec<Option<Std>>,
 }
+
+/// The largest `StdfPost2000.iPriority`.
+const MAX_PRIORITY: u16 = 99;
 
 /// `LPUpx*` at `at` in `std`: its bytes and the offset just past it (and
 /// its pad byte).
@@ -134,7 +150,14 @@ fn parse_std(std: &[u8], cb_base: usize) -> Option<Std> {
         }
         _ => {}
     }
+    let post_2000 = |at: usize| {
+        let field = (cb_base >= STDF_WITH_POST_2000).then(|| u16_at(std, at));
+        field.flatten().unwrap_or(0)
+    };
     Some(Std {
+        flags: u16_at(std, 8).unwrap_or(0),
+        istd_link: post_2000(10) & 0x0FFF,
+        priority: (post_2000(16) >> 4).min(MAX_PRIORITY),
         sti,
         stk,
         istd_base,
@@ -149,7 +172,7 @@ impl Stsh {
     /// Parse the `STSH` at `table[fc .. fc + lcb]`. `lcb` 0 is "no style
     /// sheet" (`None`). The flag is `true` when the sheet lies outside the
     /// stream or a record runs past its end: what was read stays usable.
-    pub(crate) fn parse(table: &[u8], fc: u32, lcb: u32) -> (Option<Stsh>, bool) {
+    pub(crate) fn parse(table: &[u8], (fc, lcb): (u32, u32)) -> (Option<Stsh>, bool) {
         if lcb == 0 {
             return (None, false);
         }

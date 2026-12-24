@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, burst, settle } from './helpers/editor';
+import { boot, burst, ribbonTool, settle } from './helpers/editor';
 
 /* Oracle epic #733 — paragraph styles and character formatting, read off
  * Word for the web, driven through the REAL shell: keys through the hidden
@@ -79,7 +79,7 @@ const sizeBox = (page: Page) => page.locator('.nge-font__size');
 test('#777 — Enter after superscript text types plain, and the leak stops', async ({ page }) => {
     await boot(page);
     await seed(page, ['small mc']);
-    const sup = page.locator('.nge-vscript__btn[aria-label="Superscript"]');
+    const sup = await ribbonTool(page, 'Home', 'Superscript');
     await sup.click();
     await page.locator('textarea[data-nge-hidden-input]').focus();
     await page.keyboard.type('2z');
@@ -99,7 +99,7 @@ test('#777 — Enter after superscript text types plain, and the leak stops', as
 test('#777 — without End: the armed superscript does not ride the Enter', async ({ page }) => {
     await boot(page);
     await seed(page, ['small mc']);
-    await page.locator('.nge-vscript__btn[aria-label="Superscript"]').click();
+    await (await ribbonTool(page, 'Home', 'Superscript')).click();
     await page.locator('textarea[data-nge-hidden-input]').focus();
     await page.keyboard.type('2z');
     await page.keyboard.press('Enter');

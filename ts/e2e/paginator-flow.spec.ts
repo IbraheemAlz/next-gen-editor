@@ -1,5 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { boot, documentText, settle } from './helpers/editor';
+import { boot, documentText, ribbonTool, settle, sizeDocument } from './helpers/editor';
 import { openFile } from './helpers/files';
 
 /* Paginator audit fixes (#665, #666, #669), each seen the way a user sees
@@ -130,8 +130,8 @@ test('#666: one paragraph with a page break after every line gets every page', a
     expect(top).toBeGreaterThanOrEqual(MARGIN_PT - 1);
 });
 
-/** A paragraph of about 17 column lines (the `.txt` default text runs
- *  about 15 of these characters to a 207 pt column line, 28 pt apart): two
+/** A paragraph of about 17 column lines (24 pt text runs about 15 of these
+ *  characters to a 207 pt column line, 28 pt apart): two
  *  of them overrun one column (25 lines) but the section fits one page. */
 function longParagraph(): string {
     const words: string[] = [];
@@ -159,13 +159,14 @@ test('#669: a balanced two-column section never runs a column past the page', as
         ].join('\n'),
     );
     await expect.poll(() => documentText(page), { timeout: 20_000 }).toContain('After the columns');
+    await sizeDocument(page, 24);
     await input(page).focus();
 
     /* A continuous section break before the last paragraph... */
     await page.keyboard.press('ControlOrMeta+End');
     await page.keyboard.press('Home');
     await settle(page);
-    await page.getByRole('button', { name: 'Insert break' }).click();
+    await (await ribbonTool(page, 'Layout', 'Insert break')).click();
     await page.getByRole('menuitem', { name: 'Section Break (Continuous)' }).click();
     await settle(page);
     /* ...and two columns for the section above it. */

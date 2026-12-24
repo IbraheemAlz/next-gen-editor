@@ -498,10 +498,7 @@ fn a_field_keeps_its_result_and_hides_its_instruction() {
         texts(&out.document),
         vec!["See the site and .", "broken ", "still visible"]
     );
-    assert!(out.not_imported.contains(&NotImported {
-        content: LegacyContent::Fields,
-        count: 3
-    }));
+    assert_eq!(out.not_imported, vec![]);
 }
 
 /* ---- Tables (issue #576, [MS-DOC] 2.4.3 / 2.6.3) ---- */
@@ -581,7 +578,7 @@ fn a_2x2_table_imports_with_its_grid_widths_borders_and_rows() {
     let t = table_at(doc, 1);
     assert_eq!(grid_texts(t), vec![vec!["A1", "B1"], vec!["A2", "B2"]]);
     assert_eq!(t.grid, vec![2880, 2880]);
-    assert_eq!(t.props.indent_twips, -108);
+    assert_eq!(t.props.indent_twips, 0);
     assert_eq!(t.props.layout, TableLayout::Fixed);
     assert!(!t.props.bidi_visual);
     let borders = t.props.borders.as_ref().expect("table borders");
@@ -670,6 +667,39 @@ fn merged_cells_span_grid_columns_both_ways() {
     assert_eq!(t.rows[0].cells[2].props.v_merge, VMergeRole::Restart);
     assert_eq!(t.rows[1].cells[1].props.v_merge, VMergeRole::Continue);
     assert_eq!(t.rows[1].cells[0].props.width, Some(CellWidth::Dxa(2000)));
+    assert_eq!(out.document.ragged_table_rows(), 0);
+}
+
+/// Issue #624 — a row that starts further in, or ends earlier, than the
+/// table leaves the columns there free.
+#[test]
+fn a_row_that_starts_further_in_skips_the_columns_in_front() {
+    let row = |texts: &[&str], edges: &[i16]| {
+        let mut paras: Vec<Para> = texts.iter().map(|t| Para::cell(t, Vec::new())).collect();
+        paras.push(Para::row_end(sprm::def_table(edges, &[])));
+        paras
+    };
+    let out = import(&DocSpec::new(
+        [
+            row(&["a", "b", "c"], &[0, 1000, 2500, 4500]),
+            row(&["further in", "c"], &[1000, 2500, 4500]),
+            row(&["a", "ends early"], &[0, 1000, 2500]),
+        ]
+        .concat(),
+    ));
+    let t = table_at(&out.document, 0);
+    assert_eq!(t.grid, vec![1000, 1500, 2000]);
+    let shape = |r: usize| {
+        let row = &t.rows[r];
+        let spans: Vec<u8> = row.cells.iter().map(|c| c.props.grid_span).collect();
+        (row.props.grid_before, spans, row.props.grid_after)
+    };
+    assert_eq!(shape(0), (0, vec![1, 1, 1], 0));
+    assert_eq!(shape(1), (1, vec![1, 1], 0));
+    assert_eq!(shape(2), (0, vec![1, 1], 1));
+    assert_eq!(t.rows[1].props.width_before, Some(CellWidth::Dxa(1000)));
+    assert_eq!(t.rows[2].props.width_after, Some(CellWidth::Dxa(2000)));
+    assert_eq!(t.rows[1].cells[0].props.width, Some(CellWidth::Dxa(1500)));
     assert_eq!(out.document.ragged_table_rows(), 0);
 }
 
@@ -789,6 +819,36 @@ fn cell_shading_alignment_and_borders_come_from_the_row_mark() {
     assert_eq!(x.shading, None);
     assert_eq!(y.shading, Some([0xFF, 0xEB, 0x78, 255]));
     assert!(y.borders.is_none());
+}
+
+/// Issue #988 — `bordersToApply` 0x10 and 0x20 are the lines across a cell.
+#[test]
+fn lines_across_a_cell_come_from_the_row_mark() {
+    let spec = DocSpec::new(vec![
+        Para::cell("x", Vec::new()),
+        Para::cell("y", Vec::new()),
+        Para::row_end(cat(&[
+            sprm::def_table(&[0, 1000, 2000], &[Tc::default(), Tc::default()]),
+            sprm::set_brc(0, 1, 0x10, 12, [0xFF, 0, 0]),
+            sprm::set_brc(1, 2, 0x20 | 0x01, 4, [0, 0, 0xFF]),
+        ])),
+    ]);
+    let doc = import(&spec).document;
+    let cells = &table_at(&doc, 0).rows[0].cells;
+    let look =
+        |b: &Option<engine::BorderStroke>| b.as_ref().map(|s| (s.size_eighth_pt, s.color.unwrap()));
+    let x = cells[0].props.borders.as_ref().expect("a line");
+    let y = cells[1].props.borders.as_ref().expect("two lines");
+    let red = Some((12, [0xFF, 0, 0, 255]));
+    let blue = Some((4, [0, 0, 0xFF, 255]));
+    assert_eq!(
+        [look(&x.tl2br), look(&x.tr2bl), look(&x.top)],
+        [red, None, None]
+    );
+    assert_eq!(
+        [look(&y.tl2br), look(&y.tr2bl), look(&y.top)],
+        [None, blue, blue]
+    );
 }
 
 /// A row mark whose table sprms do not fit its FKP page keeps them in the
@@ -1303,7 +1363,7 @@ fn fonts_marks_and_the_remaining_character_sprms() {
     assert_eq!((caps.caps, caps.small_caps), (Some(true), Some(true)));
     assert_eq!(at("sup").vert_align, Some(VertAlign::Superscript));
     assert_eq!(at("sub").vert_align, Some(VertAlign::Subscript));
-    assert_eq!(at("lit").bg_color, Some([255, 255, 0, 255]));
+    assert_eq!(at("lit").highlight, Some([255, 255, 0, 255]));
     let mark = ps[1].mark_style.as_deref().expect("the mark's formatting");
     assert_eq!((mark.bold, mark.font_size), (Some(true), Some(20.0)));
     assert!(ps[0].mark_style.is_none());
@@ -1360,36 +1420,16 @@ fn a_physical_justification_reads_against_the_style_direction() {
     assert_eq!(ps[1].props.alignment, Some(Alignment::End));
 }
 
-/// A paragraph whose style is a list style is a list paragraph for the
-/// import report; an `istd` naming no style formats it with Normal.
+/// An `istd` naming no style formats the paragraph with Normal.
 #[test]
-fn style_lists_are_reported_and_an_unknown_istd_is_normal() {
+fn an_unknown_istd_is_normal() {
     let mut spec = styled_sample();
-    let sheet = spec.styles.as_mut().expect("sheet");
-    sheet.styles[2] = Some(StyleSpec::paragraph(
-        48,
-        "List Bullet",
-        0,
-        sprm::list(1),
-        Vec::new(),
-    ));
     spec.paragraphs = vec![
-        Para::plain("bullet").styled(2),
-        Para::new(vec![run("not a bullet", Vec::new())], sprm::list(0)).styled(2),
         Para::plain("unknown").styled(9),
         Para::plain("far").styled(700),
     ];
     let out = import(&spec);
-    assert_eq!(
-        out.not_imported,
-        vec![NotImported {
-            content: LegacyContent::Lists,
-            count: 1
-        }]
-    );
-    let ps = paragraphs(&out.document);
-    assert_eq!(ps[0].style_id.as_deref(), Some("ListBullet"));
-    for p in &ps[2..] {
+    for p in paragraphs(&out.document) {
         assert_eq!(p.style_id, None);
         assert_eq!(p.props.direction, Some(TextDirection::Rtl), "Normal");
     }
@@ -1478,7 +1518,7 @@ fn a_hostile_style_sheet_terminates_and_keeps_what_it_can() {
 fn a_damaged_style_sheet_or_font_table_is_reported_not_fatal() {
     let (mut word, mut table) = streams(&styled_sample());
     let fib = crate::fib::Fib::parse(&word).expect("fib");
-    let (stsh_fc, stsh_lcb) = fib.pair(crate::fib::pair::STSHF).expect("stsh");
+    let (stsh_fc, stsh_lcb) = fib.pair(crate::fib::pair::STSHF);
     /* Shrink the STSH's declared size: the sheet ends inside a style. */
     let lcb_at = 0x9A + 8 * crate::fib::pair::STSHF + 4;
     word[lcb_at..lcb_at + 4].copy_from_slice(&(stsh_lcb - 7).to_le_bytes());
@@ -1506,14 +1546,16 @@ fn a_damaged_style_sheet_or_font_table_is_reported_not_fatal() {
             .any(|n| n.content == LegacyContent::Styles)
     );
     assert!(out.document.styles.is_empty());
-    assert_eq!(out.document.style_run_defaults, SpanStyle::default());
+    let mut unsaid = SpanStyle::default();
+    engine::word_defaults::complete_run_defaults(&mut unsaid);
+    assert_eq!(out.document.style_run_defaults, unsaid);
 }
 
 #[test]
 fn the_builder_font_table_reads_back() {
     let names = ["Arial".to_string(), "Traditional Arabic".to_string()];
     let t = font_table(&names);
-    let (fonts, damaged) = crate::ffn::FontTable::parse(&t, 0, t.len() as u32);
+    let (fonts, damaged) = crate::ffn::FontTable::parse(&t, (0, t.len() as u32));
     assert!(!damaged);
     assert_eq!(fonts.name(1), Some("Traditional Arabic"));
 }
@@ -1527,8 +1569,8 @@ fn the_builder_font_table_reads_back() {
 fn mutated_style_sheets_and_font_tables_import_and_save_clean() {
     let (word, table) = streams(&styled_sample());
     let fib = crate::fib::Fib::parse(&word).expect("fib");
-    let (stsh_fc, _) = fib.pair(crate::fib::pair::STSHF).expect("stsh");
-    let (ffn_fc, ffn_lcb) = fib.pair(crate::fib::pair::STTBF_FFN).expect("ffn");
+    let (stsh_fc, _) = fib.pair(crate::fib::pair::STSHF);
+    let (ffn_fc, ffn_lcb) = fib.pair(crate::fib::pair::STTBF_FFN);
     let region = stsh_fc as usize..(ffn_fc + ffn_lcb) as usize;
     let mut state = 0x2545_F491_4F6C_DD1Du64;
     let mut next = || {

@@ -9,6 +9,11 @@ describe('isShownByItsControl', () => {
         expect(isShownByItsControl({ message: 'SetColumns: x' })).toBe(false);
     });
 
+    /* Issue #1024 - its handles are gone, which says it. */
+    it('says nothing about a click on a picture that is no longer there', () => {
+        expect(isShownByItsControl({ message: 'x', command: 'SELECT_OBJECT' })).toBe(true);
+    });
+
     /* Issue #1041 - Word for the web does nothing at all. */
     it('says nothing about a break in a table cell, and only there', () => {
         const refusal = { message: 'x', command: 'INSERT_PAGE_BREAK' };

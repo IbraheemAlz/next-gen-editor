@@ -40,6 +40,7 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
         underline,
         strike,
         bg_color,
+        highlight,
         font_family,
         font_family_cs,
         // A name: what the style gives the text is hashed resolved, where
@@ -50,16 +51,18 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
         vert_align,
         vanish,
         advanced,
+        rtl,
         raw_font_family,
         font_theme,
         // The only layout read of the grab bag is `forces_complex_script()`
-        // (the `<w:rtl/>` / `<w:cs/>` routing flag), hashed below.
+        // (`<w:cs/>`), hashed below.
         grab_bag: _,
         font_bindings,
         color_theme,
-        // Only decides hyphenation, which the key mixes in through the
-        // resolved hyphenatable ranges (and the hyphenator identity).
-        lang: _,
+        // `w:val` only decides hyphenation, which the key mixes in through
+        // the resolved hyphenatable ranges (and the hyphenator identity);
+        // `w:bidi` the order of the numbers in right-to-left text too.
+        lang,
     } = style;
     font_size.map(f32::to_bits).hash(h);
     font_size_cs.map(f32::to_bits).hash(h);
@@ -71,6 +74,7 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
     underline.hash(h);
     strike.hash(h);
     bg_color.hash(h);
+    highlight.hash(h);
     font_family.hash(h);
     font_family_cs.hash(h);
     caps.hash(h);
@@ -78,6 +82,8 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
     vert_align.as_ref().map(std::mem::discriminant).hash(h);
     vanish.hash(h);
     advanced.hash(h);
+    rtl.hash(h);
+    lang.as_deref().and_then(|l| l.bidi.as_deref()).hash(h);
     raw_font_family.hash(h);
     font_theme.hash(h);
     font_bindings.hash(h);
@@ -295,9 +301,11 @@ pub(crate) fn paragraph_layout_key(
         spans,
         props,
         // The numbering resolver turns it into `resolved_marker` /
-        // `resolved_list_indent` (hashed); layout reads only those.
+        // `resolved_list_indent`; what its level says besides (issue #885)
+        // is hashed with the number.
         list_item: _,
-        resolved_marker,
+        // Hashed as a reader sees it (issue #916).
+        resolved_marker: _,
         resolved_list_indent,
         // Writer passthrough flags / source bytes.
         dirty: _,
@@ -348,9 +356,12 @@ pub(crate) fn paragraph_layout_key(
         // lines that do not depend on it.
         borders: _,
         border_spelling: _,
-        tab_stops,
+        // Hashed together with the list level's, as the layout gets them.
+        tab_stops: _,
         // See `Paragraph::list_item` above.
         list_item: _,
+        // … but for the colour text without one takes on it
+        // (`StyleContext::automatic_color`, below).
         shading: _,
         shading_pattern: _,
         grab_bag: _,
@@ -401,7 +412,7 @@ pub(crate) fn paragraph_layout_key(
     the same position must not collide). Hashed as the layout gets them: a
     decimal stop with the document's sign (#881) and whether it leads the
     lines of a cell (#882); a bar is a decoration (#880). */
-    let stops = tab_stops_to_layout_px(tab_stops, scale, sctx);
+    let stops = tab_stops_to_layout_px(para, scale, sctx);
     (stops.len() as u64).hash(&mut h);
     for (position, kind, leader) in stops {
         position.to_bits().hash(&mut h);
@@ -409,9 +420,8 @@ pub(crate) fn paragraph_layout_key(
         leader.hash(&mut h);
     }
 
-    /* Issue #50 — the marker text and the numbering level's indent are
-    layout inputs (`marker_text` + `effective_layout_indents`). */
-    resolved_marker.hash(&mut h);
+    /* Issue #50 — the numbering level's indent
+    (`effective_layout_indents`). */
     match resolved_list_indent {
         None => 0u8.hash(&mut h),
         Some(li) => {
@@ -426,6 +436,17 @@ pub(crate) fn paragraph_layout_key(
     key. `style_id` itself is covered by what it resolves to. */
     let run_base = sctx.run_base(style_id.as_deref());
     hash_span_style(&run_base, &mut h);
+    /* Issues #885 / #886 / #916 — the number in front of the text
+    (`list_marker::list_marker`): what shows of it, its look (its colour
+    too: the shaped number is in the box) and how its level sets it. Mixed
+    in only where one shows. */
+    if let Some(marker) = sctx.hidden.marker(para) {
+        0x885_u16.hash(&mut h);
+        marker.hash(&mut h);
+        hash_span_style(&sctx.marker_look(para, &run_base), &mut h);
+        let level = sctx.list_level(para);
+        level.map(|l| (l.suffix, l.align)).hash(&mut h);
+    }
     /* Issue #558 — the default character style sits between that base
     and every run naming no character style: what such text starts from.
     Mixed in only when there is one, so every other document keeps its
@@ -443,6 +464,9 @@ pub(crate) fn paragraph_layout_key(
         // Issue #857 — what the paragraph hides follows from its spans,
         // its mark and the run base hashed above.
         hidden: _,
+        // Issue #885 — a level is hashed with the number and the tab
+        // stops above.
+        lists: _,
         run_defaults: _,
         note_markers: _,
         theme: _,
@@ -461,11 +485,15 @@ pub(crate) fn paragraph_layout_key(
         // paragraph's `props`.
         table_styles: _,
         para_defaults: _,
+        // Issue #1019 — with the paragraph's shading: hashed below as the
+        // colour of its automatic text.
+        ground: _,
         charts,
         // Part of `StyleContext::break_rules`, hashed below.
         measuring: _,
     } = sctx;
     theme_key.hash(&mut h);
+    sctx.automatic_color(para).hash(&mut h);
     /* Issue #639 — the document's automatic tab grid (`scale` is hashed
     below). */
     sctx.default_tab_twips().hash(&mut h);

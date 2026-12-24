@@ -1,76 +1,16 @@
-.nge-settings {
-    position: relative;
-    display: inline-flex;
-}
-
+/* Opens upwards, from the bottom of the window. */
 .nge-settings__menu {
-    position: absolute;
-    bottom: calc(100% + var(--nge-space-1));
-    inset-inline-end: 0;
-    z-index: var(--nge-z-popover);
-    min-width: 280px;
-    padding: var(--nge-space-3);
-    background: var(--nge-color-bg);
-    border: 1px solid var(--nge-color-border);
-    border-radius: var(--nge-radius-md);
-    box-shadow: var(--nge-shadow-md);
-    color: var(--nge-color-text);
-    font: 500 var(--nge-font-size-sm)/1.4 var(--nge-font-ui);
+    inset-block: auto calc(100% + var(--nge-space-1));
+    inset-inline: auto 0;
+    width: 320px;
 }
 
-.nge-settings__section {
-    display: flex;
-    flex-direction: column;
-    gap: var(--nge-space-2);
+.nge-settings__menu .nge-menu__item {
+    white-space: normal;
 }
 
-.nge-settings__heading {
-    font-size: var(--nge-font-size-xs);
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    color: var(--nge-color-text-muted);
-}
-
-.nge-settings__row {
-    display: flex;
-    gap: var(--nge-space-2);
-    flex-wrap: wrap;
-}
-
-.nge-settings__current {
-    color: var(--nge-color-text);
-}
-
-.nge-settings__action {
-    flex: 1 1 auto;
-}
-
-.nge-settings__hint {
-    color: var(--nge-color-text-muted);
-    font-size: var(--nge-font-size-xs);
-    line-height: 1.4;
-}
-
-.nge-settings__separator {
-    height: 1px;
-    margin: var(--nge-space-3) 0;
-    background: var(--nge-color-border);
-}
-
-/* Issue #682 - the telemetry opt-in is a `menuitemcheckbox` button (a form
-   field inside a role="menu" is not operable like its siblings). */
-.nge-settings__check {
-    justify-content: flex-start;
-    height: auto;
-    min-height: 28px;
-    padding-block: var(--nge-space-1);
-    text-align: start;
-    line-height: 1.3;
-}
-
-.nge-settings__box {
-    flex: none;
-    font-size: 14px;
-    line-height: 1;
+/* Under the names of the rows, behind the place of their tick. */
+.nge-settings__note {
+    padding-block-end: var(--nge-space-1);
+    padding-inline: calc(16px + 2 * var(--nge-space-2)) var(--nge-space-2);
 }

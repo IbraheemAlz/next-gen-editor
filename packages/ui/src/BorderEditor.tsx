@@ -166,6 +166,7 @@ export const BorderEditor: Component<BorderEditorProps> = (props) => {
                             id={`${props.idPrefix}-border-color`}
                             class="nge-form__input"
                             type="text"
+                            dir="ltr"
                             value={penColorHex()}
                             onInput={(e) => setPenColorHex(e.currentTarget.value)}
                         />

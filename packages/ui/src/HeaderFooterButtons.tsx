@@ -1,182 +1,152 @@
 /**
- * HeaderFooterButtons — toolbar entry points for header/footer editing
- * (Phase 3 #39, reworked for issues #70/#74). The discoverable sibling
- * of the double-click-in-margin gesture:
+ * Header and footer (Phase 3 #39, issues #70 / #74 / #863).
  *
- *   - Body mode: "Header" / "Footer" buttons dispatch
- *     `Command::EnterHeaderFooter` for the CARET's page (derived from
- *     the caret rect against the engine-reported page tops — exact
- *     under mixed-geometry sections once a paginated paint has landed;
- *     page 0 fallback before that).
- *   - Story mode: the Header & Footer cluster —
- *       · "Link to previous" toggle (issue #70): reflects
- *         `editingStory().linked` (Word's "Same as Previous");
- *         unlinking forks a private part, relinking clears the slot.
- *         Disabled on the first section (nothing precedes it).
- *       · "Different first page" checkbox (issue #74): the covering
- *         section's `<w:titlePg/>`; toggling may re-anchor the story
- *         to the First-role slot.
- *       · "Different odd & even" checkbox (issue #74): the
- *         document-wide `<w:evenAndOddHeaders/>` setting.
- *       · "Close" — `Command::ExitHeaderFooter` (Esc and
- *         double-clicking the dimmed body do the same).
+ * `HeaderFooterButtons` — Insert > Header, Footer: the discoverable sibling of
+ * the double-click in the margin, for the caret's page
+ * (`Command::EnterHeaderFooter`; page 1 before the first paginated paint).
+ * Entering resolves the band through §17.10.3 inheritance and edits the
+ * resolved part in place; a part is only made when the whole chain is empty.
  *
- * Entering resolves the band through §17.10.3 inheritance and edits
- * the resolved part in place (linked editing); a part is only
- * materialized when the whole chain is empty.
+ * `HeaderFooterTools` — the Header & Footer tab, while a band is edited:
+ *   - "Link to previous" (`editingStory().linked`, Word's "Same as Previous"):
+ *     unlinking forks a private part, relinking clears the slot. The first
+ *     section has nothing in front of it;
+ *   - "Different first page": the section's `<w:titlePg/>`; it may move the
+ *     story to the first page's own part;
+ *   - "Different odd & even": the document's `<w:evenAndOddHeaders/>`;
+ *   - "Close" (Esc and a double-click in the dimmed body do the same).
  */
-import { Show, createMemo, type Component } from 'solid-js';
+import { type Component } from 'solid-js';
 import {
     createEditorCommands,
     createEditorState,
+    type EditorState,
     type HeaderFooterArea,
 } from '@nge/core';
+import { Icon } from './icons';
 import { protectionGate } from './protectionGate';
 import './HeaderFooterButtons.css';
+
+/** The band being edited; a note and a text box are stories too (issue #80). */
+export function editedBand(state: Pick<EditorState, 'editingStory'>) {
+    const story = state.editingStory();
+    return story?.area === 'Header' || story?.area === 'Footer' ? story : undefined;
+}
 
 export const HeaderFooterButtons: Component = () => {
     const cmd = createEditorCommands();
     const state = createEditorState();
+    const disabled = () => state.selection() === undefined;
+    const enter = (area: HeaderFooterArea) =>
+        void cmd.enterHeaderFooter((state.caretPage() ?? 1) - 1, area);
 
-    const ready = createMemo(() => state.selection() !== undefined);
-    /* Issue #449 - opening a band to LOOK at it (ENTER / EXIT) is exempt
-       from protection, but the band's own settings are refused by every
-       mode. */
+    return (
+        <>
+            <button
+                class="nge-btn"
+                type="button"
+                aria-label="Edit header"
+                title="Edit the header of the caret's section (or double-click the top margin)"
+                disabled={disabled()}
+                onClick={() => enter('Header')}
+            >
+                <Icon name="header" />
+                <span class="nge-btn__word">Header</span>
+            </button>
+            <button
+                class="nge-btn"
+                type="button"
+                aria-label="Edit footer"
+                title="Edit the footer of the caret's section (or double-click the bottom margin)"
+                disabled={disabled()}
+                onClick={() => enter('Footer')}
+            >
+                <Icon name="footer" />
+                <span class="nge-btn__word">Footer</span>
+            </button>
+        </>
+    );
+};
+
+export const HeaderFooterTools: Component = () => {
+    const cmd = createEditorCommands();
+    const state = createEditorState();
+    /* Issue #449 - opening a band to LOOK at it is exempt from protection, but
+       its settings are refused by every mode. */
     const linkGate = protectionGate(state, 'setHeaderFooterLink');
     const titlePgGate = protectionGate(state, 'setTitlePage');
     const evenOddGate = protectionGate(state, 'setEvenOddHeaders');
-    /* Issue #80 — `editingStory()` also names footnote / endnote
-       stories; this cluster only manages the margin bands (a note's
-       Close lives in NoteButtons). */
-    const story = () => {
-        const s = state.editingStory();
-        return s && (s.area === 'Header' || s.area === 'Footer') ? s : undefined;
-    };
-
-    /** 0-based page the caret sits on — engine-exact page tops when a
-     *  paginated paint has reported them, else page 0. */
-    const caretPage = (): number => {
-        const caret = state.caret();
-        const geo = state.pageGeometry();
-        if (!caret || geo.tops.length === 0) return 0;
-        let page = 0;
-        for (let i = 0; i < geo.tops.length; i += 1) {
-            const top = geo.tops[i];
-            if (top !== undefined && caret.y >= top) page = i;
-        }
-        return page;
-    };
-
-    const enter = async (area: HeaderFooterArea) => {
-        if (!ready()) return;
-        await cmd.enterHeaderFooter(caretPage(), area);
-    };
-
-    /* Issue #70 — the toggle mirrors storage on every SelectionChanged:
-       linked = the story's section has NO own slot (inherits). The
-       first section can never link (engine rejects with an Error the
-       FileMenu toast would surface; disable instead — Honest UX). */
-    const linked = () => story()?.linked === true;
-    const firstSection = () => story()?.section_index === 0;
-    const titlePg = () => state.sectionGeometry()?.title_pg === true;
-    const evenOdd = () => state.sectionGeometry()?.even_odd_headers === true;
+    const band = () => editedBand(state);
+    const linked = () => band()?.linked === true;
+    const firstSection = () => band()?.section_index === 0;
 
     return (
-        <div class="nge-hf" role="group" aria-label="Header and footer">
-            <Show
-                when={!story()}
-                fallback={
-                    <>
-                        <button
-                            class="nge-btn nge-hf__btn nge-hf__btn--link"
-                            type="button"
-                            aria-label="Link to previous section"
-                            aria-pressed={linked()}
-                            data-active={linked()}
-                            title={
-                                linkGate.refusal()?.title ??
-                                (firstSection()
-                                    ? 'The first section has no previous section to link to'
-                                    : linked()
-                                      ? 'Same as previous section — click to make this section’s band independent'
-                                      : 'Independent — click to link back to the previous section’s band')
-                            }
-                            disabled={(firstSection() && linked() === false) || linkGate.locked()}
-                            onClick={() => void cmd.setHeaderFooterLink(!linked())}
-                        >
-                            <span aria-hidden="true">🔗</span>
-                            <span>Link to previous</span>
-                        </button>
-                        <label
-                            class="nge-hf__check"
-                            title={titlePgGate.title(
-                                'First page of this section shows its own header/footer',
-                            )}
-                        >
-                            <input
-                                type="checkbox"
-                                checked={titlePg()}
-                                disabled={titlePgGate.locked()}
-                                onChange={(e) =>
-                                    void cmd.setTitlePage(e.currentTarget.checked)
-                                }
-                            />
-                            <span>Different first page</span>
-                        </label>
-                        <label
-                            class="nge-hf__check"
-                            title={evenOddGate.title(
-                                'Odd and even pages show different headers/footers (whole document)',
-                            )}
-                        >
-                            <input
-                                type="checkbox"
-                                checked={evenOdd()}
-                                disabled={evenOddGate.locked()}
-                                onChange={(e) =>
-                                    void cmd.setEvenOddHeaders(e.currentTarget.checked)
-                                }
-                            />
-                            <span>Different odd &amp; even</span>
-                        </label>
-                        <button
-                            class="nge-btn nge-hf__btn nge-hf__btn--close"
-                            type="button"
-                            aria-label="Close header/footer editing"
-                            title="Close header/footer editing (Esc)"
-                            onClick={() => void cmd.exitHeaderFooter()}
-                        >
-                            <span aria-hidden="true">✕</span>
-                            <span>
-                                Close {story()?.area === 'Footer' ? 'Footer' : 'Header'}
-                            </span>
-                        </button>
-                    </>
-                }
+        <>
+            <button
+                class="nge-btn"
+                type="button"
+                aria-label="Link to previous section"
+                aria-pressed={linked()}
+                data-active={linked()}
+                title={linkGate.title(
+                    firstSection()
+                        ? 'The first section has no previous section to link to'
+                        : linked()
+                          ? 'The same as in the previous section: click to give this section its own'
+                          : 'This section has its own: click to use the previous section’s',
+                )}
+                disabled={!band() || (firstSection() && !linked()) || linkGate.locked()}
+                onClick={() => void cmd.setHeaderFooterLink(!linked())}
             >
-                <button
-                    class="nge-btn nge-hf__btn"
-                    type="button"
-                    aria-label="Edit header"
-                    title="Edit the header of the caret's section (or double-click the top margin)"
-                    disabled={!ready()}
-                    onClick={() => void enter('Header')}
-                >
-                    <span class="nge-hf__icon" aria-hidden="true">▔</span>
-                    <span>Header</span>
-                </button>
-                <button
-                    class="nge-btn nge-hf__btn"
-                    type="button"
-                    aria-label="Edit footer"
-                    title="Edit the footer of the caret's section (or double-click the bottom margin)"
-                    disabled={!ready()}
-                    onClick={() => void enter('Footer')}
-                >
-                    <span class="nge-hf__icon" aria-hidden="true">▁</span>
-                    <span>Footer</span>
-                </button>
-            </Show>
-        </div>
+                <Icon name="link" />
+                <span class="nge-btn__word">Link to Previous</span>
+            </button>
+            <label
+                class="nge-hf__check"
+                title={titlePgGate.title('The first page of this section has its own header and footer')}
+            >
+                <input
+                    type="checkbox"
+                    checked={state.sectionGeometry()?.title_pg === true}
+                    disabled={titlePgGate.locked()}
+                    onChange={(e) => void cmd.setTitlePage(e.currentTarget.checked)}
+                />
+                Different first page
+            </label>
+            <label
+                class="nge-hf__check"
+                title={evenOddGate.title(
+                    'Odd and even pages have headers and footers of their own (whole document)',
+                )}
+            >
+                <input
+                    type="checkbox"
+                    checked={state.sectionGeometry()?.even_odd_headers === true}
+                    disabled={evenOddGate.locked()}
+                    onChange={(e) => void cmd.setEvenOddHeaders(e.currentTarget.checked)}
+                />
+                Different odd &amp; even
+            </label>
+        </>
+    );
+};
+
+export const CloseHeaderFooterButton: Component = () => {
+    const cmd = createEditorCommands();
+    const state = createEditorState();
+    return (
+        <button
+            class="nge-btn"
+            type="button"
+            aria-label="Close header/footer editing"
+            title="Return to the document (Esc)"
+            disabled={!editedBand(state)}
+            onClick={() => void cmd.exitHeaderFooter()}
+        >
+            <Icon name="close" />
+            <span class="nge-btn__word">
+                Close {editedBand(state)?.area === 'Footer' ? 'Footer' : 'Header'}
+            </span>
+        </button>
     );
 };

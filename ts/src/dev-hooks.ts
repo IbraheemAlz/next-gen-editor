@@ -34,6 +34,14 @@ export function devHooksEnabled(): boolean {
     }
 }
 
+/** Whether the program starts on the demo line of the browser tests ("Hello
+ *  world مرحبا بالعالم", 24 pt) instead of an empty page in Word's look
+ *  (issue #932). A build constant of the test server (`playwright.config.ts`,
+ *  `tools/lib/dev-server.mjs`): no user ever sees that page. */
+export function demoStartPage(): boolean {
+    return import.meta.env.VITE_NGE_DEMO_PAGE === '1';
+}
+
 /** Install `window[name] = value` only when the dev hooks are enabled. */
 export function installDevHook<K extends keyof Window>(name: K, value: Window[K]): void {
     if (!devHooksEnabled()) return;

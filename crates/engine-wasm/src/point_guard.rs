@@ -288,9 +288,13 @@ fn first_refused(cmd: &Command) -> Option<Refused> {
             end_pt,
             first_line_pt,
             ..
-        } => indent("start_pt", *start_pt)
-            .or_else(|| indent("end_pt", *end_pt))
-            .or_else(|| indent("first_line_pt", *first_line_pt)),
+        } => [
+            ("start_pt", *start_pt),
+            ("end_pt", *end_pt),
+            ("first_line_pt", *first_line_pt),
+        ]
+        .into_iter()
+        .find_map(|(side, pt)| indent(side, pt?)),
         Command::SetLineSpacing { multiplier, .. } => multiple("multiplier", *multiplier),
         Command::SetParagraphSpacing {
             before_pt,

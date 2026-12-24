@@ -235,7 +235,7 @@ fn clear_all_treats_a_partly_selected_paragraph_as_characters() {
 
 #[test]
 fn highlight_language_script_and_direction_stay() {
-    let kept: [&[u8]; 4] = [LANG, b"<w:noProof/>", b"<w:rtl/>", b"<w:cs/>"];
+    let kept: [&[u8]; 3] = [LANG, b"<w:noProof/>", b"<w:cs/>"];
     let d = edit(&doc(&["Hello"]), 0, |p| {
         let mut style = bold_big();
         style.bg_color = Some([255, 255, 0, 255]);
@@ -243,11 +243,11 @@ fn highlight_language_script_and_direction_stay() {
             val: Some("en-GB".into()),
             bidi: None,
         }));
+        style.rtl = Some(true);
         style.grab_bag = bag(&[
             LANG,
             SPACING,
             b"<w:noProof/>",
-            b"<w:rtl/>",
             b"<w:cs/>",
             b"<w:vanish/>",
             b"<w14:glow w14:rad=\"1\"><w14:srgbClr w14:val=\"FF0000\"/></w14:glow>",
@@ -265,6 +265,7 @@ fn highlight_language_script_and_direction_stay() {
         SpanStyle {
             bg_color: Some([255, 255, 0, 255]),
             lang: s.lang.clone(),
+            rtl: Some(true),
             grab_bag: bag(&kept),
             ..Default::default()
         }

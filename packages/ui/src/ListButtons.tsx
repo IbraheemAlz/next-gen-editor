@@ -1,138 +1,145 @@
 /**
- * ListButtons — Bullet + Numbered list toggle group.
+ * ListButtons — bullets, numbering and its options, and leaving the list.
  *
- * Sprint 13 (#12) — wired through the real engine path. Each
- * Bullet / Number / Remove dispatch goes to `Command::ToggleList`;
- * the engine continues an adjacent list of the same kind or starts a
- * new one over the stock definition (issue #689, Word's rule), and a
- * toggle that changes nothing takes no undo step (#690). Markers are
- * recomputed document-wide after every toggle so visible bullets /
- * numbers refresh immediately.
+ * A list button is a switch, as in Word: it posts what its key posts
+ * (`FormatSelection`, issue #848), so the engine starts or joins a list by its
+ * one rule (#689) and takes the list away where every paragraph of its live
+ * selection is in one of that kind already.
  *
- * Issue #744 — the ▾ beside Number opens "Numbering options" (the shared
- * menu primitive, #682): Word's "Restart at 1" and "Continue numbering"
- * on the caret's list item (`Command::SetListNumbering`), enabled only
- * while the caret is in a list.
+ * Issue #744 — the arrow beside the numbers opens "Numbering options": Word's
+ * "Restart at 1" and "Continue numbering" on the caret's item.
  */
-import { Show, type Component } from 'solid-js';
+import { For, Show, type Component } from 'solid-js';
 import {
     createEditorCommands,
     createEditorState,
     withShortcut,
+    type FormatShortcutId,
+    type ListKind,
     type ListNumbering,
+    type SelectionFormat,
 } from '@nge/core';
 import { createMenu } from './createMenu';
+import { Chevron, Icon, type IconName } from './icons';
 import { protectionGate } from './protectionGate';
-import './ListButtons.css';
+
+const ListButton: Component<{
+    label: string;
+    icon: IconName;
+    kind: ListKind;
+    op: SelectionFormat;
+    shortcut: FormatShortcutId;
+}> = (props) => {
+    const cmd = createEditorCommands();
+    const state = createEditorState();
+    /* Issue #449 - lists are refused by every protection mode. */
+    const gate = protectionGate(state, 'formatSelection');
+    const on = () => state.listKind() === props.kind;
+    return (
+        <button
+            class="nge-btn nge-btn--icon"
+            type="button"
+            aria-label={props.label}
+            aria-pressed={on()}
+            data-active={on()}
+            title={gate.title(withShortcut(props.label, props.shortcut))}
+            disabled={state.selection() === undefined || gate.locked()}
+            onClick={() => void cmd.formatSelection(props.op)}
+        >
+            <Icon name={props.icon} />
+        </button>
+    );
+};
+
+const NUMBERING: readonly { mode: ListNumbering; label: string; title: string }[] = [
+    { mode: 'Restart', label: 'Restart at 1', title: 'Start this list again at 1' },
+    {
+        mode: 'Continue',
+        label: 'Continue numbering',
+        title: 'Continue the numbering of the previous list',
+    },
+];
 
 export const ListButtons: Component = () => {
     const cmd = createEditorCommands();
     const state = createEditorState();
-
-    const ready = () => state.selection() !== undefined;
-    /* Issue #449 - TOGGLE_LIST is refused by every protection mode. */
-    const gate = protectionGate(state, 'toggleList');
-
-    const removeList = async () => {
-        await cmd.toggleList('Off');
-    };
-
-    const bulletOn = async () => {
-        await cmd.toggleList('Bullet');
-    };
-
-    const numberOn = async () => {
-        await cmd.toggleList('Number');
-    };
-
-    /* Issue #744 - Restart at 1 / Continue numbering. */
     const menu = createMenu();
-    const numberingGate = protectionGate(state, 'setListNumbering');
+    const gate = protectionGate(state, 'setListNumbering');
     const inList = () => state.listIlvl() !== undefined;
-    const numbering = async (mode: ListNumbering) => {
-        menu.close();
-        await cmd.setListNumbering(mode);
-    };
 
     return (
-        <div class="nge-lists" role="group" aria-label="List">
-            <button
-                class="nge-btn nge-lists__btn"
-                type="button"
-                aria-label="Bulleted list"
-                title={gate.title(withShortcut('Bulleted list', 'bullet-list'))}
-                disabled={!ready() || gate.locked()}
-                onClick={() => void bulletOn()}
-            >
-                <span class="nge-lists__icon" aria-hidden="true">•≡</span>
-                <span>Bullet</span>
-            </button>
-            <button
-                class="nge-btn nge-lists__btn"
-                type="button"
-                aria-label="Numbered list"
-                title={gate.title(withShortcut('Numbered list', 'numbered-list'))}
-                disabled={!ready() || gate.locked()}
-                onClick={() => void numberOn()}
-            >
-                <span class="nge-lists__icon" aria-hidden="true">1≡</span>
-                <span>Number</span>
-            </button>
-            <div class="nge-lists__numbering">
+        <>
+            <ListButton
+                label="Bulleted list"
+                icon="bullets"
+                kind="Bullet"
+                op="BulletList"
+                shortcut="bullet-list"
+            />
+            <div class="nge-split">
+                <ListButton
+                    label="Numbered list"
+                    icon="numbering"
+                    kind="Number"
+                    op="NumberedList"
+                    shortcut="numbered-list"
+                />
                 <button
-                    class="nge-btn nge-lists__chevron"
+                    class="nge-btn nge-split__arrow"
                     type="button"
                     aria-label="Numbering options"
-                    title={numberingGate.title('Numbering options')}
-                    disabled={!ready() || numberingGate.locked()}
+                    title={gate.title('Numbering options')}
+                    disabled={state.selection() === undefined || gate.locked()}
                     {...menu.trigger}
                 >
-                    ▾
+                    <Chevron />
                 </button>
                 <Show when={menu.open()}>
-                    <ul class="nge-lists__menu" {...menu.list}>
-                        <li role="none">
-                            <button
-                                role="menuitem"
-                                class="nge-lists__item"
-                                type="button"
-                                disabled={!inList()}
-                                title={inList() ? 'Start this list again at 1' : 'Place the caret in a list item'}
-                                onClick={() => void numbering('Restart')}
-                            >
-                                Restart at 1
-                            </button>
-                        </li>
-                        <li role="none">
-                            <button
-                                role="menuitem"
-                                class="nge-lists__item"
-                                type="button"
-                                disabled={!inList()}
-                                title={
-                                    inList()
-                                        ? 'Continue the numbering of the previous list'
-                                        : 'Place the caret in a list item'
-                                }
-                                onClick={() => void numbering('Continue')}
-                            >
-                                Continue numbering
-                            </button>
-                        </li>
+                    <ul class="nge-menu" {...menu.list}>
+                        <For each={NUMBERING}>
+                            {(choice) => (
+                                <li role="none">
+                                    <button
+                                        class="nge-menu__item"
+                                        type="button"
+                                        role="menuitem"
+                                        disabled={!inList()}
+                                        title={
+                                            inList() ? choice.title : 'Place the caret in a list item'
+                                        }
+                                        onClick={() => {
+                                            menu.close();
+                                            void cmd.setListNumbering(choice.mode);
+                                        }}
+                                    >
+                                        {choice.label}
+                                    </button>
+                                </li>
+                            )}
+                        </For>
                     </ul>
                 </Show>
             </div>
-            <button
-                class="nge-btn nge-lists__btn"
-                type="button"
-                aria-label="Remove list"
-                title={gate.title('Remove list membership from selected paragraphs')}
-                disabled={!ready() || gate.locked()}
-                onClick={() => void removeList()}
-            >
-                <span class="nge-lists__icon" aria-hidden="true">⌫≡</span>
-                <span>Remove</span>
-            </button>
-        </div>
+        </>
+    );
+};
+
+/** Leave the list, whatever kind it is. */
+export const RemoveListButton: Component = () => {
+    const cmd = createEditorCommands();
+    const state = createEditorState();
+    const gate = protectionGate(state, 'toggleList');
+    return (
+        <button
+            class="nge-btn"
+            type="button"
+            aria-label="Remove list"
+            title={gate.title('Remove the bullet or number from the selected paragraphs')}
+            disabled={state.selection() === undefined || gate.locked()}
+            onClick={() => void cmd.toggleList('Off')}
+        >
+            <Icon name="list-remove" />
+            <span class="nge-btn__word">Remove list</span>
+        </button>
     );
 };

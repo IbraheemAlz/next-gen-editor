@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, burst, settle } from './helpers/editor';
+import { boot, burst, ribbonTool, settle } from './helpers/editor';
 import { readZipEntry } from './helpers/docx';
 import { pixels } from './helpers/images';
 import { pickTableSize } from './helpers/tables';
@@ -255,17 +255,18 @@ test('the toolbar table spans the text column (#754)', async ({ page }) => {
     };
     const g = sel.section_geometry;
     const columnPt = g.width_pt - g.margin_left_pt - g.margin_right_pt;
-    /* The grid: three equal columns that add up to the column. It used to
-       add up to 6 765 twips (338 pt, three quarters of the column) - what the
-       saved `<w:tblGrid>` told Word, and what a picture in a cell was fitted
-       to (#720). */
+    /* The grid: three equal columns that add up to the column without the
+       outer halves of the 0.5 pt lines (#939: 10 twips, as Word writes it).
+       It used to add up to 6 765 twips (338 pt, three quarters of the column)
+       - what the saved `<w:tblGrid>` told Word, and what a picture in a cell
+       was fitted to (#720). */
     const cols = [...(await savedXml(page)).matchAll(/<w:gridCol w:w="(\d+)"/g)].map((m) =>
         Number(m[1]),
     );
     expect(cols).toHaveLength(3);
     const total = cols.reduce((a, b) => a + b, 0);
-    expect(total).toBeGreaterThan(columnPt * 20 - 4);
-    expect(total).toBeLessThanOrEqual(Math.round(columnPt * 20));
+    expect(total).toBeGreaterThan(columnPt * 20 - 14);
+    expect(total).toBeLessThanOrEqual(Math.round(columnPt * 20) - 10);
 
     /* Painted: the table's right border sits on the right margin (a scan
        across the first row's middle finds its last vertical line there).
@@ -334,7 +335,7 @@ test('new cells, a Tab-added row and a nested table type in the insertion point\
 test('a table inserted from a right-to-left paragraph is right-to-left (#779)', async ({ page }) => {
     await emptyDocument(page);
     await page.keyboard.type('abc');
-    await page.getByRole('button', { name: 'Right to left' }).click();
+    await (await ribbonTool(page, 'Home', 'Right to left')).click();
     await page.locator(INPUT).focus();
     await press(page, 'End');
 

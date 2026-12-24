@@ -66,12 +66,15 @@ fn open(bytes: Vec<u8>) -> Engine {
     e
 }
 
-/// Every paragraph's resolved properties, in document order (cells at
-/// every depth included).
-fn all_props(doc: &DocumentTree) -> Vec<(String, engine::ParaProperties)> {
+/// Every paragraph's resolved properties and its mark's formatting, in
+/// document order (cells at every depth included). Without the grab bag: the
+/// reader keeps the source of the mark's `<w:rPr>` in it.
+fn all_props(doc: &DocumentTree) -> Vec<(String, engine::ParaProperties, Option<SpanStyle>)> {
     let mut out = Vec::new();
     engine::for_each_paragraph_nested(doc.blocks.iter(), &mut |_, p| {
-        out.push((p.text.clone(), p.props.clone()));
+        let mut props = p.props.clone();
+        props.grab_bag = None;
+        out.push((p.text.clone(), props, p.mark_style.as_deref().cloned()));
     });
     out
 }

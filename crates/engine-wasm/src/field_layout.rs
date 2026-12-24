@@ -18,7 +18,7 @@
 //! * [`for_each_field_paragraph`] / [`splice_block_fields`] /
 //!   [`reshape_table_fields`] — the walks over a laid-out block and the
 //!   model block it renders, any table depth. A split table's fragments map
-//!   back through `source_row` / `content_offset` (issue #91).
+//!   back through `TableRowBox::source_cell` / `content_offset` (issue #91).
 //!
 //! A box painted with live values addresses the MODEL's text like every other
 //! ([`to_source_offsets`]); what its glyphs read is `VisualRun::reads_as`
@@ -109,6 +109,13 @@ fn has_resolved(block: &LayoutBlock) -> bool {
     }
 }
 
+/// The cell of `table` that a laid-out one shows ([`TableRowBox::source_cell`]).
+///
+/// [`TableRowBox::source_cell`]: layout::TableRowBox::source_cell
+fn model_cell(table: &engine::Table, row: u32, col: u32) -> Option<&engine::TableCell> {
+    table.rows.get(row as usize)?.cells.get(col as usize)
+}
+
 /// Visit every paragraph box inside `block` that carries fields, with the
 /// model paragraph it renders and that paragraph's path (`path` is
 /// `source`'s own). Recursion follows the box tree, which the layout caps
@@ -126,23 +133,19 @@ pub(crate) fn for_each_field_paragraph(
             f(path, sp, pb);
         }
         (LayoutBlock::Table(tb), engine::Block::Table(t)) => {
-            for row in &tb.rows {
-                let Some(source_row) = t.rows.get(row.source_row as usize) else {
-                    continue;
-                };
-                for (col, (cell, source_cell)) in
-                    row.cells.iter().zip(&source_row.cells).enumerate()
-                {
+            for tr in &tb.rows {
+                for (i, cell) in tr.cells.iter().enumerate() {
+                    let (row, col) = tr.source_cell(i);
+                    let Some(source_cell) = model_cell(t, row, col) else {
+                        continue;
+                    };
                     for (bi, inner) in (cell.content_offset..).zip(&cell.content) {
                         let Some(source_block) = source_cell.blocks.get(bi as usize) else {
                             continue;
                         };
                         let inner_path = path
                             .clone()
-                            .push(EnginePathStep::Cell {
-                                row: row.source_row,
-                                col: col as u32,
-                            })
+                            .push(EnginePathStep::Cell { row, col })
                             .push(EnginePathStep::Block(bi));
                         for_each_field_paragraph(inner, source_block, &inner_path, f);
                     }
@@ -161,6 +164,7 @@ pub(crate) fn first_page_labels(
     pages: &[PageBox],
     page_paths: &[Vec<EngineBlockPath>],
 ) -> HashMap<EngineBlockPath, String> {
+    let language = doc.text_language();
     let mut first: HashMap<EngineBlockPath, usize> = HashMap::new();
     for (pi, (page, paths)) in pages.iter().zip(page_paths).enumerate() {
         for (block, path) in page.blocks.iter().zip(paths) {
@@ -182,7 +186,10 @@ pub(crate) fn first_page_labels(
                 return None;
             };
             let section = doc.section_for_block(*b);
-            let label = section.page_num.format.render(pages[pi].page_number);
+            let label = section
+                .page_num
+                .format
+                .render(pages[pi].page_number, language);
             Some((path, label))
         })
         .collect()
@@ -205,11 +212,13 @@ pub(crate) fn splice_block_fields(source: &mut engine::Block, block: &LayoutBloc
         }
         (LayoutBlock::Table(tb), engine::Block::Table(t)) => {
             let mut changed = false;
-            for row in &tb.rows {
-                let Some(source_row) = t.rows.get_mut(row.source_row as usize) else {
-                    continue;
-                };
-                for (cell, source_cell) in row.cells.iter().zip(&mut source_row.cells) {
+            for tr in &tb.rows {
+                for (i, cell) in tr.cells.iter().enumerate() {
+                    let (row, col) = tr.source_cell(i);
+                    let row = t.rows.get_mut(row as usize);
+                    let Some(source_cell) = row.and_then(|r| r.cells.get_mut(col as usize)) else {
+                        continue;
+                    };
                     for (inner, source_block) in cell.content.iter().zip(
                         source_cell
                             .blocks
@@ -288,13 +297,17 @@ pub(crate) fn reshape_table_fields(
     table style formats it, exactly as `layout_cell_blocks` did. */
     let layers = (!sctx.table_styles.is_empty())
         .then(|| engine::resolve_table_layers(source, sctx.table_styles));
-    for row in &mut placed.rows {
-        let ri = row.source_row as usize;
-        let Some(source_row) = source.rows.get(ri) else {
-            continue;
-        };
-        for (ci, (cell, source_cell)) in row.cells.iter_mut().zip(&source_row.cells).enumerate() {
-            let layer = layers.as_ref().and_then(|l| l.layer(ri, ci));
+    for tr in &mut placed.rows {
+        for i in 0..tr.cells.len() {
+            let (ri, ci) = tr.source_cell(i);
+            let Some(source_cell) = model_cell(source, ri, ci) else {
+                continue;
+            };
+            let layer = layers
+                .as_ref()
+                .and_then(|l| l.layer(ri as usize, ci as usize));
+            let cell = &mut tr.cells[i];
+            let sctx = sctx.on(cell.shading);
             let first = cell.content_offset as usize;
             for (inner, source_block) in cell
                 .content

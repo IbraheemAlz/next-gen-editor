@@ -5,12 +5,15 @@
 // option. Changes: re-expressed against this crate's error type; the
 // encryption check runs on the cleartext FibBase before anything else is
 // read; only the FibRgFcLcb97 pairs this importer reads are named; a short
-// RgFcLcb blob is read as far as the stream holds it. See
-// THIRD-PARTY-NOTICES.md at the repository root.
+// RgFcLcb blob is read as far as the stream holds it; the document parts are
+// ranges of character positions. See THIRD-PARTY-NOTICES.md at the
+// repository root.
 
 //! The File Information Block at the start of the `WordDocument` stream
 //! ([MS-DOC] 2.5.1 Fib): `FibBase` (2.5.2), `FibRgW97` (2.5.3),
 //! `FibRgLw97` (2.5.4) and the `FibRgFcLcb` blob (2.5.5 / 2.5.6).
+
+use std::ops::Range;
 
 use crate::error::{DocError, malformed};
 use crate::le::{u16_at, u32_at};
@@ -41,33 +44,118 @@ const F_ENCRYPTED: u16 = 0x0100;
 const F_WHICH_TBL_STM: u16 = 0x0200;
 
 /// Indices of the `(fc, lcb)` pairs of `FibRgFcLcb97` (2.5.6) this
-/// importer reads.
+/// importer reads; [`pair::ATRD_EXTRA`] is one of `FibRgFcLcb2002` (2.5.8).
 pub(crate) mod pair {
     /// `fcStshf` / `lcbStshf` — the style sheet (2.9.271 STSH).
     pub(crate) const STSHF: usize = 1;
+    /// `fcPlcffndRef` / `fcPlcffndTxt` — the footnotes: where each is
+    /// referenced, where its text is.
+    pub(crate) const PLCF_FND_REF: usize = 2;
+    pub(crate) const PLCF_FND_TXT: usize = 3;
+    /// `fcPlcfandRef` / `fcPlcfandTxt` — the comments.
+    pub(crate) const PLCF_AND_REF: usize = 4;
+    pub(crate) const PLCF_AND_TXT: usize = 5;
     /// `fcPlcfSed` — the section descriptors.
     pub(crate) const PLCF_SED: usize = 6;
+    /// `fcPlcfHdd` — the header and footer stories.
+    pub(crate) const PLCF_HDD: usize = 11;
     /// `fcPlcfBteChpx` — the character-formatting bin table.
     pub(crate) const PLCF_BTE_CHPX: usize = 12;
     /// `fcPlcfBtePapx` — the paragraph-formatting bin table.
     pub(crate) const PLCF_BTE_PAPX: usize = 13;
     /// `fcSttbfFfn` — the font table (2.9.293 SttbfFfn).
     pub(crate) const STTBF_FFN: usize = 15;
+    /// `fcSttbfBkmk`, `fcPlcfBkf`, `fcPlcfBkl` — the bookmarks: names,
+    /// starts, ends.
+    pub(crate) const STTBF_BKMK: usize = 21;
+    pub(crate) const PLCF_BKF: usize = 22;
+    pub(crate) const PLCF_BKL: usize = 23;
+    /// `fcDop` — the document properties.
+    pub(crate) const DOP: usize = 31;
     /// `fcClx` — the piece table.
     pub(crate) const CLX: usize = 33;
+    /// `fcGrpXstAtnOwners` — the names of the comments' authors.
+    pub(crate) const GRP_XST_ATN_OWNERS: usize = 36;
+    /// `fcSttbfAtnBkmk`, `fcPlcfAtnBkf`, `fcPlcfAtnBkl` — the ranges the
+    /// comments are about, as bookmarks of their own.
+    pub(crate) const STTBF_ATN_BKMK: usize = 37;
+    pub(crate) const PLCF_ATN_BKF: usize = 42;
+    pub(crate) const PLCF_ATN_BKL: usize = 43;
+    /// `fcPlcfendRef` / `fcPlcfendTxt` — the endnotes.
+    pub(crate) const PLCF_END_REF: usize = 46;
+    pub(crate) const PLCF_END_TXT: usize = 47;
+    /// `fcPlcSpaMom`, `fcPlcSpaHdr` — where the shapes of the text and of the
+    /// headers stand.
+    pub(crate) const PLC_SPA_MOM: usize = 40;
+    pub(crate) const PLC_SPA_HDR: usize = 41;
+    /// `fcDggInfo` — the drawings, and the pictures in them.
+    pub(crate) const DGG_INFO: usize = 50;
+    /// `fcPlcftxbxTxt`, `fcPlcfHdrtxbxTxt` — whose text a text box's is.
+    pub(crate) const PLCF_TXBX_TXT: usize = 56;
+    pub(crate) const PLCF_HDR_TXBX_TXT: usize = 58;
+    /// `fcPlfLst`, `fcPlfLfo` — the lists, and what paragraphs name them by.
+    pub(crate) const PLF_LST: usize = 73;
+    pub(crate) const PLF_LFO: usize = 74;
+    /// `fcAtrdExtra` — when each comment was made and what it answers.
+    pub(crate) const ATRD_EXTRA: usize = 112;
 }
 
-/// Character counts of the subdocuments (`FibRgLw97`, 2.5.4). The main
-/// document is CPs `[0, text)`; the others follow it in the CP space.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Ccp {
-    pub(crate) text: u32,
-    pub(crate) ftn: u32,
-    pub(crate) hdd: u32,
-    pub(crate) atn: u32,
-    pub(crate) edn: u32,
-    pub(crate) txbx: u32,
-    pub(crate) hdr_txbx: u32,
+/// The document's parts (2.3), each a range of character positions: the main
+/// document first, then the parts its `FibRgLw97` (2.5.4) counts, in this
+/// order. The structures that say where the stories of a part are count from
+/// the part's first character.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Parts {
+    pub(crate) main: Range<u32>,
+    pub(crate) footnotes: Range<u32>,
+    pub(crate) headers: Range<u32>,
+    pub(crate) comments: Range<u32>,
+    pub(crate) endnotes: Range<u32>,
+    pub(crate) text_boxes: Range<u32>,
+    pub(crate) header_text_boxes: Range<u32>,
+}
+
+impl Parts {
+    /// The parts of the character counts `ccp`, in the order above.
+    fn of(ccp: [u32; 7]) -> Parts {
+        let mut at = 0u32;
+        let mut next = |ccp: u32| {
+            let start = at;
+            at = at.saturating_add(ccp);
+            start..at
+        };
+        let [
+            main,
+            footnotes,
+            headers,
+            comments,
+            endnotes,
+            text_boxes,
+            header_text_boxes,
+        ] = ccp.map(&mut next);
+        Parts {
+            main,
+            footnotes,
+            headers,
+            comments,
+            endnotes,
+            text_boxes,
+            header_text_boxes,
+        }
+    }
+
+    /// The parts in the order of their characters.
+    pub(crate) fn all(&self) -> [&Range<u32>; 7] {
+        [
+            &self.main,
+            &self.footnotes,
+            &self.headers,
+            &self.comments,
+            &self.endnotes,
+            &self.text_boxes,
+            &self.header_text_boxes,
+        ]
+    }
 }
 
 /// The parsed FIB.
@@ -78,16 +166,22 @@ pub(crate) struct Fib {
     /// fast-saved document is just a piece table with more pieces, which
     /// the reader handles the same way.)
     pub(crate) which_tbl_stm: bool,
-    pub(crate) ccp: Ccp,
+    /// The version of the format: `nFibNew` (2.5.15 `FibRgCswNew`) in a file
+    /// that has one, else `nFib`.
+    pub(crate) version: u16,
+    pub(crate) parts: Parts,
     /// The `FibRgFcLcb` blob as `fc0, lcb0, fc1, lcb1, …`.
     pairs: Vec<u32>,
 }
 
 impl Fib {
-    /// The `(fc, lcb)` pair at `FibRgFcLcb97` index `i`, `None` when the
-    /// blob is shorter.
-    pub(crate) fn pair(&self, i: usize) -> Option<(u32, u32)> {
-        Some((*self.pairs.get(2 * i)?, *self.pairs.get(2 * i + 1)?))
+    /// The `(fc, lcb)` pair at `FibRgFcLcb97` index `i`: `(0, 0)`, nothing
+    /// there, when the blob is shorter.
+    pub(crate) fn pair(&self, i: usize) -> (u32, u32) {
+        match self.pairs.get(2 * i..2 * i + 2) {
+            Some(p) => (p[0], p[1]),
+            None => (0, 0),
+        }
     }
 
     /// Parse the FIB at the head of the `WordDocument` stream.
@@ -141,15 +235,7 @@ impl Fib {
             let v = u32_at(word, OFF_RG_LW + 4 * i).unwrap_or(0) as i32;
             v.max(0) as u32
         };
-        let ccp = Ccp {
-            text: ccp_at(3),
-            ftn: ccp_at(4),
-            hdd: ccp_at(5),
-            atn: ccp_at(7),
-            edn: ccp_at(8),
-            txbx: ccp_at(9),
-            hdr_txbx: ccp_at(10),
-        };
+        let parts = Parts::of([3, 4, 5, 7, 8, 9, 10].map(ccp_at));
         /* The blob: `cbRgFcLcb` 8-byte pairs. A writer newer than Word 97
         writes more pairs (fine, the first 93 keep their meaning); a blob
         cut short by the stream end is read as far as it goes, and a
@@ -161,9 +247,16 @@ impl Fib {
         for i in 0..2 * n {
             pairs.push(u32_at(word, OFF_RG_FC_LCB + 4 * i).unwrap_or(0));
         }
+        /* Behind the blob: cswNew, and the newer version when it is not 0. */
+        let new = OFF_RG_FC_LCB + 8 * cb;
+        let version = u16_at(word, new)
+            .filter(|&csw_new| csw_new > 0)
+            .and_then(|_| u16_at(word, new + 2))
+            .unwrap_or(n_fib);
         Ok(Fib {
             which_tbl_stm: flags & F_WHICH_TBL_STM != 0,
-            ccp,
+            version,
+            parts,
             pairs,
         })
     }

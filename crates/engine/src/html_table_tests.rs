@@ -35,6 +35,7 @@ fn one_sided(bidi_visual: bool) -> Table {
         grid: vec![3000],
         props: TableProperties {
             bidi_visual,
+            cell_margins: CellMargins::STOCK,
             ..Default::default()
         },
         rows: vec![TableRow {

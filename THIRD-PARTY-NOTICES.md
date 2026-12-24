@@ -32,18 +32,18 @@ Microsoft Open Specifications) is the reference each structure cites.
 
 | File in this repository | Modified from (WordCraft) | Main changes |
 |---|---|---|
-| `crates/format-doc/src/fib.rs` | `crates/docbin/src/fib.rs` | Encryption checked on the cleartext `FibBase` first; only the pairs read are named; a short `RgFcLcb` blob is read as far as it goes. |
+| `crates/format-doc/src/fib.rs` | `crates/docbin/src/fib.rs` | Encryption checked on the cleartext `FibBase` first; only the pairs read are named; a short `RgFcLcb` blob is read as far as it goes; the document's parts as ranges of characters, the version of the later Words (issue #578). |
 | `crates/format-doc/src/piece.rs` | `crates/docbin/src/piece.rs` | Pieces exposed whole and walked in CP order; true byte offsets; a non-ascending CP table is a typed error. |
-| `crates/format-doc/src/fkp.rs` | `crates/docbin/src/fkp.rs` | A lookup returns its FC run (the reader caches one run's formatting) and a PAPX entry's `istd` (issue #575); spec `crun` caps; typed errors. |
-| `crates/format-doc/src/sprm.rs` | `crates/docbin/src/sprm.rs` | Prm0 table limited to the applied sprms, `isprm` 0x05 mapped to `sprmPJc80`. |
-| `crates/format-doc/src/props.rs` | `crates/docbin/src/fmt.rs`, `crates/docbin/src/sections.rs` | Onto this engine's model; RTL sprms and complex-script twins added; physical vs logical justification against the cascaded direction; toggle operands resolved against the style chain and fonts kept as font-table indices (issue #575); text columns, section direction and gutter read into the `.docx` model (issue #729); every measure clamped to Word's bounds. |
-| `crates/format-doc/src/sections.rs` | `crates/docbin/src/sections.rs` | Section table only (no header / footer stories); typed errors. |
-| `crates/format-doc/src/reader.rs` | `crates/docbin/src/lib.rs` (the main-document walk) | Piece-order walk; paragraph `Prm` applied; fields kept as their result; special characters mapped through `engine::text_input`; unmodelled content counted for the import report; character budget and paragraph cap; paragraphs formatted through the engine's one style cascade (issue #575). |
+| `crates/format-doc/src/fkp.rs` | `crates/docbin/src/fkp.rs` | A lookup answers with the bytes it holds for, also where the page says nothing (the reader asks once per run, issue #655), and with a PAPX entry's `istd` (issue #575); spec `crun` caps; typed errors. |
+| `crates/format-doc/src/sprm.rs` | `crates/docbin/src/sprm.rs` | Prm0 table limited to the sprms this importer reads, `isprm` 0x05 mapped to `sprmPJc80`. |
+| `crates/format-doc/src/props.rs` | `crates/docbin/src/fmt.rs` | Onto this engine's model; RTL sprms and complex-script twins added; physical vs logical justification against the cascaded direction; toggle operands resolved against the style chain and fonts kept as font-table indices (issue #575); what a special character stands for (issue #578); every measure clamped to Word's bounds. |
+| `crates/format-doc/src/sepx.rs` | `crates/docbin/src/sections.rs` | The section sprms onto the `.docx` model: text columns, direction and gutter (issue #729), page numbering, title page, line numbers, page borders, note numbering (issues #578, #873), every measure clamped. |
+| `crates/format-doc/src/sections.rs` | `crates/docbin/src/sections.rs` | Section table only; typed errors. |
+| `crates/format-doc/src/reader.rs` | `crates/docbin/src/lib.rs` (the main-document walk) | Piece-order walk of any story; paragraph `Prm` applied; fields, notes, bookmarks and comment ranges onto this engine's model (issues #577, #578); special characters mapped through `engine::text_input`; unmodelled content counted for the import report; bounded work; paragraphs formatted through the engine's one style cascade (issue #575). |
 
 Not borrowed: WordCraft's `crypt.rs`, drawing, list, table, note, media,
-metadata and style-sheet modules (this project's style sheet and font table
-readers, `stsh.rs`, `styles.rs` and `ffn.rs`, issue #575, are written from
-[MS-DOC]); its fonts, icons and other assets; and its
+metadata and style-sheet modules (every other file of this importer is
+written from [MS-DOC] and [MS-ODRAW]); its fonts, icons and other assets; and its
 `cfb` crate dependency — the OLE compound-file container is read with this
 project's own bounded reader (`crates/format-docx/src/opc/cfb.rs`), so the
 importer adds no third-party crate.
@@ -99,16 +99,40 @@ no font file is copied.
 The ten Wingdings bullets Word's gallery offers (`WINGDINGS_BULLETS`) are
 this project's own choice of a widely drawn character with the same shape.
 
-## Unicode CLDR: Arabic month and weekday names
+## Unicode emoji names
 
-The Arabic month names, weekday names and AM / PM designators in
-`crates/engine/src/date_language.rs` (issue #782: DATE / TIME fields) are
-copied from the Unicode Common Locale Data Repository, release 48, as
+The names in `packages/ui/src/emoji.json` (issue #863: what Insert > Emoji
+offers and what its search finds) are those of the Unicode Consortium's
+`emoji-test.txt` (UTS #51 data files,
+<https://unicode.org/Public/emoji/latest/emoji-test.txt>), under the Unicode
+License V3 printed in the next section. Which emoji are offered, their groups
+and the further search words are this project's own.
+
+## Unicode CLDR: month and weekday names, numbers in words
+
+Copied from the Unicode Common Locale Data Repository, release 48, as
 published in <https://github.com/unicode-org/cldr-json> (tag `48.0.0`):
-`cldr-json/cldr-dates-full/main/<locale>/ca-gregorian.json`, the `format` /
-`wide` month and day names and the `abbreviated` day periods of `ar`,
-`ar-SY`, `ar-JO`, `ar-LB`, `ar-PS`, `ar-IQ`, `ar-DZ`, `ar-TN`, `ar-MA` and
-`ar-MR` (every other `ar-*` locale of that release has the `ar` names).
+
+- the month names, weekday names and AM / PM designators of 26 more languages
+  and their names of the Hijri months in `crates/engine/src/date_names.txt`
+  (issue #828: DATE / TIME fields and date controls), from
+  `cldr-json/cldr-dates-full/main/<language>/ca-gregorian.json` and
+  `cldr-json/cldr-cal-islamic-full/main/<language>/ca-islamic.json`;
+- the Arabic names of the Hijri months in `crates/engine/src/date_language.rs`
+  and the English and Hindi names of the Saka months in
+  `crates/engine/src/date_calendar.rs` (issue #827), from `ca-islamic.json` of
+  `ar` and `cldr-json/cldr-cal-indian-full/main/<language>/ca-indian.json`;
+- the Arabic month names, weekday names and AM / PM designators in
+  `crates/engine/src/date_language.rs` (issue #782: DATE / TIME fields), from
+  `cldr-json/cldr-dates-full/main/<locale>/ca-gregorian.json`: the `format` /
+  `wide` month and day names and the `abbreviated` day periods of `ar`,
+  `ar-SY`, `ar-JO`, `ar-LB`, `ar-PS`, `ar-IQ`, `ar-DZ`, `ar-TN`, `ar-MA` and
+  `ar-MR` (every other `ar-*` locale of that release has the `ar` names);
+- the spelling rules in `crates/engine/src/number_words.txt` (issue #889:
+  lists and pages numbered in words), from
+  `cldr-json/cldr-rbnf/rbnf/<language>.json` of `de`, `es`, `fa`, `fr`, `hi`,
+  `id`, `it`, `pt`, `th`, `tr` and `vi`: cut to the cardinal and the masculine
+  ordinal below a million, some corrected (the file says which).
 
 ```
 UNICODE LICENSE V3
@@ -152,6 +176,42 @@ dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 
 SPDX-License-Identifier: Unicode-3.0
+```
+
+## .NET runtime: the Umm al-Qura calendar
+
+`UMM_AL_QURA` in `crates/engine/src/date_calendar.rs`, and
+`packages/ui/src/ummAlQura.generated.ts` made from it (issue #827: the civil
+calendar of Saudi Arabia in DATE fields and date controls), hold the lengths
+of the months of the years 1318 to 1500 AH as the .NET runtime has them, from
+<https://github.com/dotnet/runtime>,
+`src/libraries/System.Private.CoreLib/src/System/Globalization/UmAlQuraCalendar.cs`.
+Only the table is taken, no code.
+
+```
+The MIT License (MIT)
+
+Copyright (c) .NET Foundation and Contributors
+
+All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ```
 
 ## Symbols fonts

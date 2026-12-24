@@ -87,9 +87,9 @@ fn command(rng: &mut Rng) -> Command {
         },
         11 => Command::SetParagraphIndent {
             range: None,
-            start_pt: *rng.pick(&[0.0, 18.0, 36.0]),
-            end_pt: 0.0,
-            first_line_pt: 0.0,
+            start_pt: Some(*rng.pick(&[0.0, 18.0, 36.0])),
+            end_pt: Some(0.0),
+            first_line_pt: Some(0.0),
         },
         12 => Command::ToggleList {
             range: None,

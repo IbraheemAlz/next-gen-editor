@@ -2,7 +2,14 @@ import { test, expect, type Locator, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { documentXml, readZipEntry, storedDocx, stylesXml } from './helpers/docx';
-import { boot, documentText, scrollViewportTo, settle } from './helpers/editor';
+import {
+    boot,
+    documentText,
+    openTab,
+    ribbonTool,
+    scrollViewportTo,
+    settle,
+} from './helpers/editor';
 import { eventLog } from './helpers/event-log';
 import { saveFile } from './helpers/files';
 import { pixels } from './helpers/images';
@@ -52,6 +59,7 @@ const letter = (inner = ''): string =>
 /** Boot, open `body` in `sectPr`'s section and put the caret at its start. */
 async function openLetter(page: Page, sectPr = letter(), body = BODY): Promise<void> {
     await boot(page);
+    await openTab(page, 'Layout');
     await openDocx(page, 'columns.docx', storedDocx(documentXml(body + sectPr), STYLES));
     await expect.poll(() => documentText(page), { timeout: 15_000 }).toContain('H17.');
     await toStart(page);
@@ -525,7 +533,7 @@ test('OK, Apply and the checked menu items change nothing: no Undo step, no bann
     await marginsButton(page).click();
     await page.getByRole('menuitemradio', { name: /^Normal/ }).click();
 
-    await page.getByRole('button', { name: 'Page setup' }).click();
+    await (await ribbonTool(page, 'Layout', 'Page setup')).click();
     await pageSetup(page).getByRole('button', { name: 'Apply' }).click();
     await expect(pageSetup(page)).toHaveCount(0);
     await settle(page);
@@ -551,6 +559,7 @@ test('OK, Apply and the checked menu items change nothing: no Undo step, no bann
     await expect(page.locator(BANNER)).toHaveCount(0);
 
     /* The same controls, with a change: both are back. */
+    await openTab(page, 'Layout');
     await page.locator('.editor-page').first().click({ position: { x: 120, y: 110 } });
     await chooseColumns(page, 'Two');
     await expect.poll(() => hasUnsaved(page)).toBe(true);
@@ -611,7 +620,7 @@ test('Margins: Word\'s presets move the text, Custom Margins opens Page Setup on
     expect(await checkedIn(page, marginsButton(page)), 'no preset has a 1.5 in top').toEqual([]);
 
     /* Margins that leave no room are said so, and nothing is applied. */
-    await page.getByRole('button', { name: 'Page setup' }).click();
+    await (await ribbonTool(page, 'Layout', 'Page setup')).click();
     await dialog.getByLabel('Left').fill('5');
     await dialog.getByLabel('Right').fill('5');
     await dialog.getByRole('button', { name: 'Apply' }).click();
@@ -623,7 +632,7 @@ test('Margins: Word\'s presets move the text, Custom Margins opens Page Setup on
 
 test('in a right-to-left host the inch mark stays behind its number (#685)', async ({ page }) => {
     await openLetter(page);
-    await page.locator('.nge-layout').evaluate((el) => el.setAttribute('dir', 'rtl'));
+    await page.locator('.nge-ribbon').evaluate((el) => el.setAttribute('dir', 'rtl'));
     await marginsButton(page).click();
     /* `1"` as it is drawn: the mark to the right of the digit. */
     const [digit, mark] = await page
@@ -652,7 +661,7 @@ test('Page Setup: the section direction runs the columns from the right (#705)',
     await toStart(page);
     expectAt((await caretOn(page)).x, 1, 'left to right: the document starts on the left');
 
-    await page.getByRole('button', { name: 'Page setup' }).click();
+    await (await ribbonTool(page, 'Layout', 'Page setup')).click();
     const dialog = pageSetup(page);
     const direction = dialog.getByRole('radiogroup', { name: 'Section direction' });
     await expect(direction.getByRole('radio', { name: 'Left-to-right' })).toHaveAttribute(
@@ -686,7 +695,7 @@ test('Page Setup: a right-to-left section numbers its lines on the right (#487)'
     expect(await inLeftMargin(), 'left to right: the 1 ends 0.25 in before the text').toBeGreaterThan(60);
     expect(await inRightMargin()).toBeUndefined();
 
-    await page.getByRole('button', { name: 'Page setup' }).click();
+    await (await ribbonTool(page, 'Layout', 'Page setup')).click();
     const dialog = pageSetup(page);
     await dialog.getByRole('radio', { name: 'Right-to-left' }).click();
     await dialog.getByRole('button', { name: 'Apply' }).click();
@@ -704,6 +713,7 @@ test('a Word document with a gutter: the binding side of a mirrored page (#610)'
        set in from the left on page 1 and from the right on page 2. */
     test.setTimeout(60_000);
     await boot(page);
+    await openTab(page, 'Layout');
     await openDocx(page, 'gutter.docx', fixture('gutter_mirrored.docx'));
     await expect.poll(() => documentText(page), { timeout: 15_000 }).toContain('Three:');
 
@@ -720,7 +730,7 @@ test('a Word document with a gutter: the binding side of a mirrored page (#610)'
 
     /* The gutter is not a margin: Page Setup shows the file's own inch, and
        an Apply that changes nothing leaves the document alone. */
-    await page.getByRole('button', { name: 'Page setup' }).click();
+    await (await ribbonTool(page, 'Layout', 'Page setup')).click();
     await expect(pageSetup(page).getByLabel('Inside')).toHaveValue('1');
     await pageSetup(page).getByRole('button', { name: 'Apply' }).click();
     await settle(page);
@@ -744,7 +754,7 @@ test('Page Setup: a turned page and a new margin in one visit are one Undo step 
     };
     await expectPage(8.5, 11, 1, 'as opened');
 
-    await page.getByRole('button', { name: 'Page setup' }).click();
+    await (await ribbonTool(page, 'Layout', 'Page setup')).click();
     const dialog = pageSetup(page);
     await dialog.getByRole('radio', { name: 'Landscape' }).click();
     await dialog.getByLabel('Left').fill('2');
@@ -772,6 +782,7 @@ test('Page Setup: Mirror margins turns the even pages around, and the file says 
     /* Three A4 pages, one line each: 2 in inside, 0.5 in outside. */
     test.setTimeout(90_000);
     await boot(page);
+    await openTab(page, 'Layout');
     const source = fixture('mirror_margins.docx');
     await openDocx(page, 'mirror_margins.docx', source);
     await expect.poll(() => documentText(page), { timeout: 15_000 }).toContain('Page three');
@@ -801,7 +812,7 @@ test('Page Setup: Mirror margins turns the even pages around, and the file says 
             .getByRole('group', { name: 'Margins' })
             .locator('label')
             .evaluateAll((els) => els.map((el) => el.textContent!.trim()));
-    await page.getByRole('button', { name: 'Page setup' }).click();
+    await (await ribbonTool(page, 'Layout', 'Page setup')).click();
     await expect(multiple).toHaveValue('mirror');
     expect(await labels()).toEqual(['Top', 'Bottom', 'Inside', 'Outside']);
     await expect(dialog.getByLabel('Inside')).toHaveValue('2');
@@ -820,7 +831,7 @@ test('Page Setup: Mirror margins turns the even pages around, and the file says 
     await page.keyboard.press('Escape');
 
     /* Back on, with a new inside margin in the same visit: one step. */
-    await page.getByRole('button', { name: 'Page setup' }).click();
+    await (await ribbonTool(page, 'Layout', 'Page setup')).click();
     await expect(multiple).toHaveValue('normal');
     await multiple.selectOption({ label: 'Mirror margins' });
     await dialog.getByLabel('Inside').fill('1.5');

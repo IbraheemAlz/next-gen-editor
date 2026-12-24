@@ -18,8 +18,6 @@ describe('the browser specs look for what the product writes', () => {
         .flatMap((dir) => sources(dir, /\.(tsx?|css)$/))
         .concat(join(ROOT, 'ts/index.html'));
     const written = writtenNames(product.map((f) => readFileSync(f, 'utf8')).join('\n'));
-    /* `openTab` works in a shell without a ribbon too. */
-    const notYet = new Set(['nge-ribbon']);
 
     it('names no class or attribute that is written nowhere', () => {
         const specs = sources('ts/e2e', /\.ts$/);
@@ -31,7 +29,7 @@ describe('the browser specs look for what the product writes', () => {
             const own = writtenNames(withoutSelectors(text));
             for (const n of selectorNames(text)) {
                 seen += 1;
-                if (notYet.has(n.name) || isWritten(n, written) || isWritten(n, own)) continue;
+                if (isWritten(n, written) || isWritten(n, own)) continue;
                 const line = text.slice(0, n.at).split('\n').length;
                 dead.push(`${file.slice(ROOT.length + 1)}:${line} ${n.kind} ${n.name}`);
             }

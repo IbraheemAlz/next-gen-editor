@@ -1,26 +1,21 @@
 /**
- * StatusBar — pinned bottom strip with document stats + lifecycle
- * affordances. Sprint 8 (UI Edition) consolidates several pieces
- * that previously lived in disparate toolbar slots:
+ * StatusBar — the strip under the document: where one is in it, how long it
+ * is, its language, the zoom (Word's status bar, issue #863). What only
+ * somebody working on the editor asks (the renderer, the paint times) is in
+ * the Dev HUD.
  *
  *   - Issue #850 — "Page 3 of 12", and the box behind it that goes to a
  *     page (`PageCounter`).
- *   - Live paragraph / word / character counts from `state.stats()`.
- *     Issue #788 — while text is selected the words read `3 of 104 words`
- *     (Word for the web), the first number from `state.selectionWords()`.
- *   - BCP-47 language tag picker (`en-US`, `ar-EG`, …) dispatching
- *     `Command::ApplyFormatting { patch.language }` against the
- *     current selection.
- *   - Zoom controls relocated from Sprint 1's toolbar to where they
- *     conventionally live in a word processor.
+ *   - "Section 2 of 3", in a document that has more than one.
+ *   - Issue #788 — the words: `104 words`, and while text is selected
+ *     `3 of 104 words` (Word for the web), the first number from
+ *     `state.selectionWords()`. Characters and paragraphs: Review > Word
+ *     Count.
  *   - Issue #345 — the document's enforced editing restriction
  *     (`ProtectionBadge`), when it has one.
- *   - Active renderer indicator (`Canvas2D` / `Vello`) — read-only
- *     status; the `SettingsMenu` below offers the reload-to-switch
- *     affordance.
- *
- * Component is purely visual; mutations all go through the SDK
- * commands or the embedded `ZoomControls` / `SettingsMenu`.
+ *   - BCP-47 language of the selected text, `Command::ApplyFormatting
+ *     { patch.language }`.
+ *   - The settings menu, and at the very end the one zoom control.
  */
 import {
     createEffect,
@@ -28,12 +23,14 @@ import {
     createSignal,
     on,
     onCleanup,
+    Show,
     type Accessor,
     type Component,
 } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
 import { PageCounter } from './PageCounter';
 import { ZoomControls } from './ZoomControls';
+import { Icon } from './icons';
 import { SettingsMenu } from './SettingsMenu';
 import { ProtectionBadge } from './ProtectionBadge';
 import { protectionGate } from './protectionGate';
@@ -113,41 +110,32 @@ export const StatusBar: Component<StatusBarProps> = (props) => {
         <div class="nge-statusbar" role="status">
             <div class="nge-statusbar__group">
                 <PageCounter pageInView={props.pageInView} />
-                {/* Phase 3 (#40) — 1-based "Sec i/n" from the caret's
-                    SelectionChanged.section_geometry read-back. */}
-                <span class="nge-statusbar__stat" title="Section (caret) / total sections">
-                    Sec {(state.sectionGeometry()?.section_index ?? 0) + 1}/
-                    {state.sectionGeometry()?.section_count ?? 1}
-                </span>
-                <span class="nge-statusbar__sep" aria-hidden="true">·</span>
-                <span class="nge-statusbar__stat" title="Paragraphs">
-                    ¶ {state.stats()?.paragraph_count ?? '–'}
-                </span>
-                <span class="nge-statusbar__sep" aria-hidden="true">·</span>
+                <Show when={(state.sectionGeometry()?.section_count ?? 1) > 1}>
+                    <span class="nge-statusbar__stat" title="The section the caret is in">
+                        Section {(state.sectionGeometry()?.section_index ?? 0) + 1} of{' '}
+                        {state.sectionGeometry()?.section_count}
+                    </span>
+                </Show>
+                {/* Off: it changes with every word that is typed. */}
                 <span
                     class="nge-statusbar__stat"
+                    aria-live="off"
                     title="Words, without headers, footers, text boxes and tracked deletions"
                 >
                     {words()}
-                </span>
-                <span class="nge-statusbar__sep" aria-hidden="true">·</span>
-                <span class="nge-statusbar__stat" title="Characters (with spaces)">
-                    {state.stats()?.character_count ?? '–'} chars
                 </span>
                 {/* Issue #345 — the enforced editing restriction, if any. */}
                 <ProtectionBadge />
             </div>
 
-            <div class="nge-statusbar__spacer" />
-
-            <div class="nge-statusbar__group">
+            <div class="nge-statusbar__group nge-statusbar__group--end">
                 <label class="nge-statusbar__field">
-                    <span class="nge-statusbar__sublabel" aria-hidden="true">🌐</span>
+                    <Icon name="language" size={16} />
                     <select
-                        class="nge-statusbar__select"
+                        class="nge-select nge-statusbar__select"
                         aria-label="Language"
                         disabled={languageGate.locked()}
-                        title={languageGate.title('Language')}
+                        title={languageGate.title('Language of the selected text')}
                         value={lang()}
                         onChange={(e) => void applyLanguage(e.currentTarget.value)}
                     >
@@ -156,14 +144,8 @@ export const StatusBar: Component<StatusBarProps> = (props) => {
                         ))}
                     </select>
                 </label>
-
-                <span class="nge-statusbar__renderer" title="Active renderer">
-                    {state.renderer() === 'vello' ? '⚡ Vello' : '🎨 Canvas2D'}
-                </span>
-
-                <ZoomControls />
-
                 <SettingsMenu />
+                <ZoomControls />
             </div>
         </div>
     );

@@ -68,7 +68,7 @@
 
 .nge-tcm__item--danger:hover,
 .nge-tcm__item--danger:focus-visible {
-    background: rgba(220, 38, 38, 0.08);
+    background: var(--nge-color-danger-tint);
 }
 
 /* Issue #79 — checkable item (Right-to-left table). The check column

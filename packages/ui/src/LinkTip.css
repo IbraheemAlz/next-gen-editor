@@ -1,0 +1,30 @@
+/* LinkTip — sibling stylesheet (issue #891). */
+
+.nge-linktip {
+    position: absolute;
+    z-index: var(--nge-z-overlay);
+    display: flex;
+    flex-direction: column;
+    gap: var(--nge-space-1);
+    width: max-content;
+    max-width: 420px;
+    padding: var(--nge-space-1) var(--nge-space-2);
+    border: 1px solid var(--nge-color-border);
+    border-radius: var(--nge-radius-md);
+    background: var(--nge-color-bg);
+    box-shadow: var(--nge-shadow-md);
+    color: var(--nge-color-text);
+    font: 400 var(--nge-font-size-sm)/1.4 var(--nge-font-ui);
+    /* The text under it stays the pointer's. */
+    pointer-events: none;
+}
+
+/* There to be checked: it may wrap, it is never cut. */
+.nge-linktip__goal {
+    overflow-wrap: anywhere;
+}
+
+.nge-linktip__how {
+    color: var(--nge-color-text-muted);
+    font-size: var(--nge-font-size-xs);
+}

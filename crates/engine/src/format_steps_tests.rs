@@ -235,7 +235,8 @@ fn an_indent_step_in_a_list_is_a_level() {
         .try_step_indent(pos(1, 1), pos(1, 1), true)
         .expect("demoted");
     assert_eq!(para(&demoted, 1).list_item.map(|i| i.ilvl), Some(1));
-    assert_eq!(para(&demoted, 1).props.indent, Indent::default());
+    /* The indent is the level's; List Paragraph's own ranks below it. */
+    assert_eq!(para(&demoted, 1).direct_overrides.indent, Indent::default());
 
     let before = para(&d, 0)
         .resolved_list_indent

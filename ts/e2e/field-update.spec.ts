@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, documentText, setClock, settle } from './helpers/editor';
+import { boot, documentText, openTab, ribbonTool, setClock, settle } from './helpers/editor';
 import { documentXml, readZipEntry, storedDocx } from './helpers/docx';
 
 /* Field updates through the REAL UI (the Field menu, the field chip's "Edit
@@ -73,13 +73,14 @@ const textOf = (xml: string): string =>
 
 /** Insert a field of the Field menu at the caret. */
 async function insertField(page: Page, name: string): Promise<void> {
-    await page.getByRole('button', { name: /^Field$/ }).click();
+    await (await ribbonTool(page, 'Insert', 'Field')).click();
     await page.getByRole('menuitem', { name, exact: true }).click();
     await settle(page);
 }
 
 /** Replace the code of the field at the caret through the chip's editor. */
 async function editCode(page: Page, code: string): Promise<void> {
+    await openTab(page, 'References');
     await page
         .locator('.nge-fields__chip')
         .getByRole('button', { name: 'Edit code' })
@@ -127,7 +128,7 @@ test('a DATE picture in an Arabic paragraph writes Arabic names (#782)', async (
     await openText(page, label);
     await caretAt(page, top(0, new TextEncoder().encode(label).length));
 
-    await insertField(page, 'Date');
+    await insertField(page, 'Date, Gregorian');
     await editCode(page, 'DATE \\@ "dddd d MMMM yyyy h:mm am/pm"');
     await pressF9(page);
     const want = `${label}الأربعاء 23 ديسمبر 2026 9:05 م`;

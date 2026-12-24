@@ -45,7 +45,7 @@ fn border_strokes(scene: &render::scene::DisplayList) -> Vec<(char, char, i32, i
 fn style_borders_paint_per_edge_by_the_paragraph_direction() {
     let bytes = format_docx::test_fixtures::styled_paragraph_borders_docx();
     let doc = format_docx::read_docx(&bytes).expect("read").document;
-    let engine = crate::tests::test_engine_with_doc(doc);
+    let engine = crate::tests::test_engine_with_doc(crate::tests::with_config_look(doc));
     let (pages, _, _, info) = engine.build_pages(1.0, false, None).expect("layout");
     assert!(info.degradations.is_empty(), "{:?}", info.degradations);
     let scene = render::scene::build_document_scene(&pages, 0.0);
@@ -68,7 +68,7 @@ fn only_the_titles_character_spacing_moved_the_pinned_geometry() {
     let title = doc.styles.get_mut("Title").expect("Title");
     assert_eq!(title.run.advanced.spacing_twips, Some(5));
     title.run.advanced = Default::default();
-    let engine = crate::tests::test_engine_with_doc(doc);
+    let engine = crate::tests::test_engine_with_doc(crate::tests::with_config_look(doc));
     let (pages, _, _, _) = engine.build_pages(1.0, false, None).expect("layout");
     assert_eq!(
         format!("{:#018x}", layout::geometry_fingerprint(&pages)),
@@ -95,7 +95,7 @@ const GOLDEN: [(char, char, i32, i32, i32); 9] = [
     ('R', 'H', 65, 122, 458),
     ('R', 'V', 65, 122, 32),
     ('R', 'H', 65, 151, 458),
-    ('R', 'V', 65, 154, 25),
+    ('R', 'V', 65, 154, 26),
     ('R', 'H', 65, 177, 458),
     ('B', 'V', 65, 180, 18),
     ('B', 'V', 527, 198, 37),

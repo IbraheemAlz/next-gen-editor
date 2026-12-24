@@ -80,6 +80,16 @@ export interface FontDescriptor {
     scripts?: string[];
 }
 
+/** Issue #932 — a font a document names and a face of the same widths draws:
+ *  offered by its own name, never called replaced. */
+export interface DocumentFont {
+    /** The engine's id of the font (`arial`). */
+    id: string;
+    label: string;
+    /** The id of the face in {@link FontManifest.fonts}. */
+    drawn_with: string;
+}
+
 /** The parsed `fonts.json`. */
 export interface FontManifest {
     /** Font ids loaded at boot (kept minimal — one Latin + one Arabic). */
@@ -97,6 +107,10 @@ export interface FontManifest {
      *  table), loaded when a document holds one. Optional: without it they
      *  are set in the text faces. */
     math?: FontDescriptor;
+    /** Issue #932 — the font a new document names (the engine's
+     *  `NEW_DOCUMENT_FONT`). Optional: without it that font is shown like any
+     *  other the editor does not ship. */
+    document_font?: DocumentFont;
     /** Every declared font. */
     fonts: FontDescriptor[];
     /** Issue #763 — faces fetched only for a document that needs them; not
@@ -128,8 +142,11 @@ export interface FontRegistryConfig {
 }
 
 export interface FontRegistry {
-    /** Reactive declared-font list (empty until the manifest resolves). */
+    /** Reactive list of the fonts to offer (empty until the manifest
+     *  resolves): the document font first, then every declared one. */
     fonts: Accessor<FontDescriptor[]>;
+    /** Issue #932 — reactive `document_font` of the manifest. */
+    documentFont: Accessor<DocumentFont | undefined>;
     /** Reactive boot-default ids. */
     defaults: Accessor<string[]>;
     /** Issue #329 — reactive substitute-face ids (`substitutes`). */
@@ -207,6 +224,7 @@ export function createFontRegistry(
     const manifestUrl = config.manifestUrl ?? resolveUrl('fonts.json');
 
     const [fonts, setFonts] = createSignal<FontDescriptor[]>([]);
+    const [documentFont, setDocumentFont] = createSignal<DocumentFont | undefined>(undefined);
     const [defaults, setDefaults] = createSignal<string[]>([]);
     const [substitutes, setSubstitutes] = createSignal<string[]>([]);
     const [scriptDefaults, setScriptDefaults] = createSignal<Record<string, string[]>>({});
@@ -239,7 +257,13 @@ export function createFontRegistry(
                     return r.json() as Promise<FontManifest>;
                 })
                 .then((m) => {
-                    setFonts(m.fonts ?? []);
+                    const font = m.document_font;
+                    const face = m.fonts?.find((f) => f.id === font?.drawn_with);
+                    setDocumentFont(face && font);
+                    setFonts([
+                        ...(face && font ? [{ ...face, id: font.id, label: font.label }] : []),
+                        ...(m.fonts ?? []),
+                    ]);
                     setDefaults(m.defaults ?? []);
                     setSubstitutes(m.substitutes ?? []);
                     setScriptDefaults(normalizeScriptDefaults(m.defaults_by_script));
@@ -254,6 +278,10 @@ export function createFontRegistry(
     /* Eager kick-off; ignore rejection here — callers that await surface it. */
     void loadManifest().catch(() => undefined);
 
+    /* The face that draws the font `id`: another one for the document font. */
+    const faceOf = (id: string): string =>
+        documentFont()?.id === id ? documentFont()!.drawn_with : id;
+
     const ensureFont = (id: string): Promise<void> => {
         if (states[id] === 'loaded') return Promise.resolve();
         const existing = inflight.get(id);
@@ -262,6 +290,11 @@ export function createFontRegistry(
         const mine = epoch;
         const p = (async () => {
             const manifest = await loadManifest();
+            const face = faceOf(id);
+            if (face !== id) {
+                inflight.delete(id);
+                return ensureFont(face);
+            }
             const desc = [
                 ...manifest.fonts,
                 ...(manifest.on_demand ?? []),
@@ -497,8 +530,9 @@ export function createFontRegistry(
         defaults,
         substitutes,
         manifestReady,
-        stateOf: (id) => states[id] ?? 'idle',
-        isLoaded: (id) => states[id] === 'loaded',
+        documentFont,
+        stateOf: (id) => states[faceOf(id)] ?? 'idle',
+        isLoaded: (id) => states[faceOf(id)] === 'loaded',
         scriptDefaults,
         loadManifest,
         ensureFont,

@@ -274,12 +274,8 @@ fn a_decimal_stop_takes_the_numbers_of_its_cells_as_in_word() {
                     /* The tab typed there: the next test. */
                     4 => continue,
                     5 => (300.0 - front).max(0.0),
-                    /* The end of the text is its leading edge here, and `5 kg`
-                    has its number there. */
-                    6 if text == "5 kg" => 1000.0,
-                    /* A minus sign reads before the number there: to the
-                    right of its fraction. */
-                    6 if text == "-3.25" => 1000.0 - behind - arial_width("-"),
+                    /* The end of the text is its leading edge here: a run
+                    that is not marked right-to-left keeps its order (#959). */
                     6 => 1000.0 - behind,
                     _ => cell_width - whole,
                 };
@@ -471,9 +467,11 @@ fn spaced_band(p: &ParagraphBox, base_y: f32) -> (f32, f32) {
     )
 }
 
+/// `got` covers whole pixels (issue #989), none further from `want`.
 #[track_caller]
 fn same_rect(got: [f32; 4], want: [f32; 4], what: &str) {
-    let near = got.iter().zip(want).all(|(a, b)| (a - b).abs() < 0.02);
+    let on = |(a, b): (&f32, f32)| a.fract() == 0.0 && (a - b).abs() < 1.0;
+    let near = got.iter().zip(want).all(on);
     assert!(near, "{what}: {got:?}, not {want:?}");
 }
 
@@ -508,7 +506,7 @@ fn a_bar_is_a_line_over_its_paragraph_and_the_spacing() {
         }
         /* The first paragraph's space-before is on the page, and the three
         lines meet. */
-        assert!((lines[0].1[1] - top).abs() < 0.02, "at {scale}: {lines:?}");
+        assert!((lines[0].1[1] - top).abs() < 1.0, "at {scale}: {lines:?}");
         for i in 0..2 {
             assert!(lines[i].1[3] >= lines[i + 1].1[1] - 0.02, "{lines:?}");
         }

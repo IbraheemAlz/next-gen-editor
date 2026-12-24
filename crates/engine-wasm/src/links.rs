@@ -151,7 +151,7 @@ impl Engine {
         let (tree, scope, look) = match prompt {
             Some((tree, at, look)) => {
                 let scope = tree.link_scope(Some(&at), &[]);
-                (tree, scope, look)
+                (tree, scope, look.map(TypingFormat::from))
             }
             None => {
                 let scope = self.link_scope(&tree);
@@ -207,7 +207,9 @@ impl Engine {
                 edited = edited.mark_follows_text(&bridge_to_engine_path(at.path.clone()));
             }
         }
-        self.commit_link_edit(&base, edited, Some(caret))
+        /* Issue #903 — a picture stays selected. */
+        let kept = text.is_none() && review.is_none() && self.object_is_selected();
+        self.commit_link_edit(&base, edited, (!kept).then_some(caret))
     }
 
     /// `Command::RemoveLink`.
@@ -228,7 +230,7 @@ impl Engine {
     /// one undo step; in a story it goes back into its part of `base`
     /// ([`write_story`]). `caret` collapses the selection there; `None` keeps
     /// it (no text moved).
-    fn commit_link_edit(
+    pub(crate) fn commit_link_edit(
         &mut self,
         base: &DocumentTree,
         edited: DocumentTree,
@@ -243,7 +245,7 @@ impl Engine {
             Some(at) => self.settle_live_story(doc, &to_bridge_pos(at.clone())).0,
             None => doc,
         };
-        self.undo.push(doc);
+        self.push_edit(doc);
         if let Some(at) = caret {
             let at = self.with_selection_doc(|d| clamp_pos(d, to_bridge_pos(at)));
             self.caret_affinity = CaretAffinity::default();

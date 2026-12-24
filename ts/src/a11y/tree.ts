@@ -50,19 +50,23 @@
  *
  * The reconciler owns `root`'s children outright — Solid renders `root` as a
  * bare `ref` host and never touches what is inside it. Patches are positional:
- * the engine's prefix/suffix diff emits Updates first, then either Inserts
- * (ascending index) or Removes, then the Relabels (a list marker's text alone,
- * by final index), so applying them in array order is correct. */
+ * the engine sends a Shift first (issue #829: the block numbers of what stands
+ * behind an Enter, in place, so a table keeps its element and the reader its
+ * cell), then the Updates, then either Inserts (ascending index) or Removes,
+ * then the Relabels (a list marker's text alone, by final index), so applying
+ * them in array order is correct. */
 import type {
     A11yCell,
     A11yNode,
     A11yNoteKind,
+    A11yLink,
     A11yObjectRef,
     A11yParagraph,
     A11yPatch,
     A11yRun,
 } from '../engine/types';
 
+import { shownAddress } from '@nge/core';
 import { planLists, type NodeShape } from './lists';
 
 /** Inline CSS for a run, so a screen reader can announce its formatting. */
@@ -162,6 +166,29 @@ function buildRun(run: A11yRun): HTMLElement {
     return el;
 }
 
+/** Issue #892 — the element around the text of a link. `role="link"` is said
+ *  aloud, the address is the element's own (`href`, or in words for a place in
+ *  the document); following it is `AccessibilityTree`'s, never the browser's: a
+ *  followed `<a>` would take the page away from under the document. Out of the
+ *  tab order like every link here: the hidden textarea owns the focus. */
+function buildLink(link: A11yLink): HTMLElement {
+    const a = document.createElement('a');
+    a.setAttribute('role', 'link');
+    a.tabIndex = -1;
+    if (link.type === 'URL') {
+        a.href = link.url;
+    } else if (link.type === 'PLACE') {
+        a.dataset.ngePlace = link.name;
+        const named = link.name !== '' && !link.name.startsWith('_');
+        const where = named ? `the place ${link.name}` : 'a place';
+        a.setAttribute('aria-description', `Leads to ${where} in this document`);
+    } else {
+        a.setAttribute('aria-disabled', 'true');
+        a.setAttribute('aria-description', `Cannot be opened: ${shownAddress(link.address)}`);
+    }
+    return a;
+}
+
 /** Issue #758 — a list marker as the text a screen reader speaks before the
  *  item ("1. "). */
 function buildMarker(marker: string): HTMLElement {
@@ -213,22 +240,38 @@ function buildParagraph(p: A11yParagraph): HTMLParagraphElement {
        mirrored as text. */
     const stack: HTMLElement[] = [el];
     const top = (): HTMLElement => stack[stack.length - 1] ?? el;
+    /* Issue #892 — the runs of one link stand in one element. */
+    let open: { key: string; host: HTMLElement; el: HTMLElement } | undefined;
+    const put = (run: A11yRun): void => {
+        const host = top();
+        if (run.link === undefined || run.note_ref !== undefined) {
+            open = undefined;
+            host.appendChild(buildRun(run));
+            return;
+        }
+        const key = JSON.stringify(run.link);
+        if (open?.key !== key || open.host !== host) {
+            open = { key, host, el: buildLink(run.link) };
+            host.appendChild(open.el);
+        }
+        open.el.appendChild(buildRun(run));
+    };
     for (const run of p.runs) {
         if (run.object !== undefined || run.note_ref !== undefined || !BIDI_CONTROL.test(run.text)) {
-            top().appendChild(buildRun(run));
+            put(run);
             continue;
         }
         let piece = '';
         const flush = (): void => {
-            if (piece) top().appendChild(buildRun({ ...run, text: piece }));
+            if (piece) put({ ...run, text: piece });
             piece = '';
         };
         for (const ch of run.text) {
-            const open = BIDI_OPENERS[ch];
-            if (open !== undefined) {
+            const opener = BIDI_OPENERS[ch];
+            if (opener !== undefined) {
                 flush();
-                const wrapper = document.createElement(open.override ? 'bdo' : 'span');
-                wrapper.dir = open.dir;
+                const wrapper = document.createElement(opener.override ? 'bdo' : 'span');
+                wrapper.dir = opener.dir;
                 top().appendChild(wrapper);
                 stack.push(wrapper);
             } else if (ch === BIDI_POP) {
@@ -351,6 +394,44 @@ interface Slot {
     marker: HTMLElement | null;
     /** The paragraph inside a list item's `<li>`; `null` for the rest. */
     para: HTMLElement | null;
+    /** Issue #829 — it names body blocks by number: a table, a text box, the
+     *  paragraph one is anchored in. */
+    numbered: boolean;
+}
+
+/** Issue #829 — whether `node` may name a body block by its number. */
+function isNumbered(node: A11yNode): boolean {
+    if (node.kind === 'PARAGRAPH') return node.runs.some((r) => r.object?.kind === 'TEXT_BOX');
+    return node.kind === 'TABLE' || node.kind === 'TEXT_BOX';
+}
+
+/** A text box's address with its body block moved by `by`; unchanged when the
+ *  address begins with a note or a header part. */
+function movedAddress(id: string, by: number): string {
+    return id.replace(/^\d+/, (block) => String(Number(block) + by));
+}
+
+/** Issue #829 — move every block number `slot` names, in place. */
+function shiftSlot(slot: Slot, by: number): void {
+    /* An item's own paragraph: its regions and nested lists are other slots. */
+    const el = slot.para ?? slot.el;
+    if (el.dataset.blockIndex !== undefined) {
+        el.dataset.blockIndex = String(Number(el.dataset.blockIndex) + by);
+    }
+    const inside = el.querySelectorAll<HTMLElement>('[data-story-id], [data-object-ref]');
+    for (const named of [el, ...inside]) {
+        const { storyId, objectRef } = named.dataset;
+        if (storyId !== undefined && named.dataset.noteKind === undefined) {
+            const id = movedAddress(storyId, by);
+            named.dataset.storyId = id;
+            named.id = textBoxDomId(id);
+        }
+        if (objectRef !== undefined) {
+            const id = movedAddress(objectRef, by);
+            named.dataset.objectRef = id;
+            named.setAttribute('href', `#${textBoxDomId(id)}`);
+        }
+    }
 }
 
 /** Issue #758 — what `node` is to the list structure around it. */
@@ -383,10 +464,11 @@ function setAttr(el: HTMLElement, name: string, value: string | null): void {
 function buildSlot(node: A11yNode, reuse?: Slot): Slot {
     const shape = shapeOf(node);
     const built = buildNode(node);
+    const numbered = isNumbered(node);
     if (shape.kind !== 'item') {
-        const numbered = shape.kind === 'other' && shape.list !== undefined;
-        const marker = numbered ? built.querySelector<HTMLElement>(':scope > .a11y-marker') : null;
-        return { el: built, shape, marker, para: null };
+        const counted = shape.kind === 'other' && shape.list !== undefined;
+        const marker = counted ? built.querySelector<HTMLElement>(':scope > .a11y-marker') : null;
+        return { el: built, shape, marker, para: null, numbered };
     }
     const { list } = shape;
     let el: HTMLElement;
@@ -403,7 +485,7 @@ function buildSlot(node: A11yNode, reuse?: Slot): Slot {
     }
     setAttr(el, 'dir', built.dir);
     setAttr(el, 'aria-level', String(list.level));
-    return { el, shape, marker, para: built };
+    return { el, shape, marker, para: built, numbered };
 }
 
 /** Put every slot where the document order and the list structure want it,
@@ -560,6 +642,12 @@ export function createA11yReconciler(root: HTMLElement): A11yReconciler {
                     lists = new Set();
                     slots = patch.tree.nodes.map((n) => buildSlot(n));
                     moved = true;
+                    break;
+                }
+                case 'SHIFT': {
+                    for (const slot of slots.slice(patch.index, patch.index + patch.count)) {
+                        if (slot.numbered) shiftSlot(slot, patch.by);
+                    }
                     break;
                 }
                 case 'UPDATE': {

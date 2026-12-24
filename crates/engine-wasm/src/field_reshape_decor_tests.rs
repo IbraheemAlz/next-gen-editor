@@ -134,11 +134,15 @@ fn fills_of(scene: &DisplayList, rgba: [u8; 4]) -> Vec<(f32, f32, f32, f32)> {
         .collect()
 }
 
+/// `a` as painted, on whole pixels (issue #989): its place and its width are
+/// rounded, each by half a pixel at the most.
 fn near(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> bool {
-    (a.0 - b.0).abs() < 0.01
-        && (a.1 - b.1).abs() < 0.01
-        && (a.2 - b.2).abs() < 0.01
-        && (a.3 - b.3).abs() < 0.01
+    let whole = [a.0, a.1, a.2, a.3].iter().all(|v| v.fract() == 0.0);
+    whole
+        && (a.0 - b.0).abs() < 1.02
+        && (a.1 - b.1).abs() < 1.02
+        && (a.2 - b.2).abs() < 1.02
+        && (a.3 - b.3).abs() < 1.02
 }
 
 /// Issue #504 — a page break inserted before a bordered, shaded,

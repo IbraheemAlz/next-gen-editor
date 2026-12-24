@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { ribbonTool } from './helpers/editor';
 
 /* Issue #165 — text-box stories in the screen-reader mirror, end to end
  * through the REAL worker + WASM engine + a11y delta stream:
@@ -52,7 +53,7 @@ test('text box story is mirrored as a live group region', async ({ page }) => {
     await expect(region).toHaveCount(0);
 
     /* Insert through the real toolbar button (enters the box's story). */
-    await page.getByRole('button', { name: 'Insert text box' }).click();
+    await (await ribbonTool(page, 'Insert', 'Insert text box')).click();
     await expect(page.getByRole('button', { name: 'Close text box editing' })).toBeVisible();
 
     await expect(region).toHaveCount(1);

@@ -1,7 +1,8 @@
 //! Generates the synthetic `.docx` load files the memory-profile harness
 //! (D5.2) and the performance harness (D5.3) run against —
 //! `tests/perf/{50,100,250,500}p.docx`, plus (issue #379) the table-heavy
-//! `tests/perf/tables-30p.docx`.
+//! `tests/perf/tables-30p.docx` and (issue #922) one table of 5,000 rows,
+//! `tests/perf/table-5000r.docx`.
 //!
 //! Each `Np.docx` holds `pages * PARAS_PER_PAGE` filler paragraphs. The
 //! table fixture is ~30 pages of 3-deep nested autofit tables. The
@@ -25,7 +26,7 @@
 //! `cargo run -p perf-fixtures --release`. The output is deterministic, so
 //! a no-op run leaves the working tree clean.
 
-use engine::{Block, DocumentTree, Paragraph, Table, TableCell, TableRow};
+use engine::{Block, DocumentTree, FontFamily, Paragraph, SpanStyle, Table, TableCell, TableRow};
 use format_docx::read_docx;
 use format_docx::writer::build_minimal_docx;
 use std::fs;
@@ -53,6 +54,9 @@ const TABLE_TOWERS: usize = 30;
 /// Nesting depth of every tower.
 const TOWER_DEPTH: usize = 3;
 
+/// Issue #922 — the rows of the one long table (three columns).
+const LONG_TABLE_ROWS: usize = 5000;
+
 fn main() {
     let out_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/perf");
     fs::create_dir_all(&out_dir).expect("create tests/perf");
@@ -70,14 +74,29 @@ fn main() {
     }
 
     write_table_fixture(&out_dir);
+    write_long_table(&out_dir);
     write_engine_anchor();
+}
+
+/// `doc` saying the look [`PARAS_PER_PAGE`] was calibrated with (24 pt, the
+/// editor's own default faces). Issue #932 - a file that names no size is
+/// laid out at Word's, not at the layout config's.
+fn as_calibrated(mut doc: DocumentTree) -> DocumentTree {
+    doc.style_run_defaults = SpanStyle {
+        font_size: Some(24.0),
+        font_size_cs: Some(24.0),
+        font_family: Some(FontFamily::LiberationSans),
+        font_family_cs: Some(FontFamily::Amiri),
+        ..SpanStyle::default()
+    };
+    doc
 }
 
 /// `count` filler paragraphs as a minimal `.docx`. Sanity: the file must
 /// parse back, or the harness's `LOAD_DOCX` fails.
 fn filler_docx(count: usize, label: &str) -> Vec<u8> {
     let texts = (0..count).map(|i| format!("Paragraph {i:05}. {FILLER}"));
-    let doc = DocumentTree::from_paragraphs(texts);
+    let doc = as_calibrated(DocumentTree::from_paragraphs(texts));
     let bytes = build_minimal_docx(&doc).expect("build .docx");
     let parsed = read_docx(&bytes).expect("re-read generated .docx");
     assert_eq!(
@@ -98,8 +117,8 @@ const ENGINE_ANCHOR_PARAGRAPHS: usize = 1000;
 /// of the widow-control and bridge tests). Those tests used to read
 /// `tests/perf/50p.docx`, which made every re-calibration of the perf
 /// fixture a re-pin of unrelated layout anchors. The anchor has its own
-/// file now, byte-identical to the pre-#476 `50p.docx` (same text, same
-/// writer), so no pin moved. Regenerating it must leave the file unchanged.
+/// file now with the text of the pre-#476 `50p.docx`, so no pin moved.
+/// Regenerating it must leave the file unchanged.
 fn write_engine_anchor() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../crates/engine-wasm/tests/fixtures/long_single_section.docx");
@@ -189,7 +208,7 @@ fn write_table_fixture(out_dir: &Path) {
         doc.blocks
             .push_back(para(format!("Between towers {tag:03}. {FILLER}")));
     }
-    let bytes = build_minimal_docx(&doc).expect("build tables .docx");
+    let bytes = build_minimal_docx(&as_calibrated(doc)).expect("build tables .docx");
 
     let parsed = read_docx(&bytes).expect("re-read generated tables .docx");
     let blocks: Vec<Block> = parsed.document.blocks.iter().cloned().collect();
@@ -208,6 +227,43 @@ fn write_table_fixture(out_dir: &Path) {
     fs::write(&path, &bytes).expect("write tables .docx");
     println!(
         "[perf-fixtures] tables-30p -> {TABLE_TOWERS} towers x {TOWER_DEPTH} levels, {} bytes",
+        bytes.len()
+    );
+}
+
+/// Issue #922 — `table-5000r.docx`: a paragraph, a table of
+/// `LONG_TABLE_ROWS` rows with three short cells each, a paragraph. A table
+/// is one block: whatever is made anew for an edit in one cell is made anew
+/// for all of them.
+fn write_long_table(out_dir: &Path) {
+    let row = |n: usize| TableRow {
+        cells: vec![
+            cell(vec![para(format!("{:05}", n + 1))]),
+            cell(vec![para(CELL_TEXT.to_string())]),
+            cell(vec![para(format!("{}", (n * 7919) % 10_000))]),
+        ],
+        ..Default::default()
+    };
+    let mut doc = DocumentTree::from_paragraphs(["A long table.".to_string()]);
+    doc.blocks.push_back(Block::Table(Table {
+        rows: (0..LONG_TABLE_ROWS).map(row).collect(),
+        dirty: true,
+        ..Default::default()
+    }));
+    doc.blocks.push_back(para("After the table.".to_string()));
+    let bytes = build_minimal_docx(&doc).expect("build the long table .docx");
+
+    let parsed = read_docx(&bytes).expect("re-read the long table .docx");
+    let rows = parsed.document.blocks.iter().find_map(|b| match b {
+        Block::Table(t) => Some(t.rows.len()),
+        Block::Paragraph(_) => None,
+    });
+    assert_eq!(rows, Some(LONG_TABLE_ROWS), "round-trip row count mismatch");
+
+    let path = out_dir.join("table-5000r.docx");
+    fs::write(&path, &bytes).expect("write the long table .docx");
+    println!(
+        "[perf-fixtures] table-5000r -> {LONG_TABLE_ROWS} rows, {} bytes",
         bytes.len()
     );
 }

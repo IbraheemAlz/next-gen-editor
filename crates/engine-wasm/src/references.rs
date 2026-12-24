@@ -122,7 +122,7 @@ impl Engine {
         let caret = to_bridge_pos(caret);
         /* Issue #862 — as after typing in a content control. */
         let (doc, _) = self.settle_live_story(doc, &caret);
-        self.undo.push(doc);
+        self.push_edit(doc);
         let caret = self.with_selection_doc(|d| clamp_pos(d, caret));
         self.caret_affinity = CaretAffinity::default();
         self.selection = Some(SelectionState {

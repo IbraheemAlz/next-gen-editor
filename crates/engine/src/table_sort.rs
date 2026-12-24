@@ -419,7 +419,7 @@ impl DocumentTree {
             return Err(SortRefusal::VerticalMerge);
         }
         let last = (from.max(to) as usize).min(t.rows.len().saturating_sub(1));
-        let repeated = t.header_row_count();
+        let repeated = self.table_format(t).header_rows();
         let first = from.min(to) as usize;
         let first = first.max(repeated).max(first + usize::from(header));
         if first >= last {

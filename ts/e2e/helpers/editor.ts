@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 
 /* Shared e2e helpers (issue #310).
  *
@@ -60,12 +60,61 @@ export type RibbonTab =
     | 'Header & Footer'
     | 'Equation';
 
+/** The ribbon fits its tabs and groups into the window in the frame after a
+ *  resize or a change of tab: only then is what is visible in its place. */
+const ribbonFits = (page: Page): Promise<void> =>
+    page.evaluate(
+        () =>
+            new Promise<void>((done) =>
+                requestAnimationFrame(() => requestAnimationFrame(() => done())),
+            ),
+    );
+
 /** Opens the ribbon tab a toolbar control lives on, before a spec clicks the
- *  control. Does nothing in a shell without tabs, or when the tab is open. */
+ *  control. A tab that comes with a selection ("Table") is waited for. */
 export async function openTab(page: Page, name: RibbonTab): Promise<void> {
-    const tab = page.locator('.nge-ribbon').getByRole('tab', { name, exact: true });
-    if ((await tab.count()) === 0) return;
-    if ((await tab.getAttribute('aria-selected')) !== 'true') await tab.click();
+    const tab = page
+        .locator('.nge-ribbon')
+        .getByRole('tab', { name, exact: true, includeHidden: true });
+    if ((await tab.getAttribute('aria-selected')) === 'true') return;
+    await ribbonFits(page);
+    if (await tab.isVisible()) {
+        await tab.click();
+    } else {
+        /* A narrow window: the tabs that do not fit are in a menu. */
+        await page.getByRole('button', { name: 'More tabs' }).click();
+        await page.getByRole('menuitem', { name, exact: true }).click();
+    }
+}
+
+/** A control of the ribbon, within reach: its tab is open, and so is what
+ *  holds it where the window has no room for it (the "…" of its group, or the
+ *  one button the group became). `name` is the whole accessible name, or a
+ *  pattern. The answer still names the control when another tab is open. */
+export async function ribbonTool(
+    page: Page,
+    tab: RibbonTab,
+    name: string | RegExp,
+    role: 'button' | 'combobox' | 'spinbutton' | 'textbox' = 'button',
+): Promise<Locator> {
+    await openTab(page, tab);
+    await ribbonFits(page);
+    /* A folded group may be called like a control in it. */
+    const control = page
+        .getByRole(role, { name, exact: true, includeHidden: true })
+        .and(page.locator(':not(.nge-ribbon__dots, .nge-ribbon__fold)'));
+    const groups = page
+        .getByRole('tabpanel', { name: tab, exact: true, includeHidden: true })
+        .locator('.nge-ribbon__group');
+    const tool = groups.locator(control).first();
+    if (!(await tool.isVisible())) {
+        await groups
+            .filter({ has: control })
+            .locator('.nge-ribbon__dots, .nge-ribbon__fold')
+            .filter({ visible: true })
+            .click();
+    }
+    return tool;
 }
 
 /** Read `.editor-viewport`'s scroll metrics without touching them. */
@@ -129,9 +178,9 @@ export async function viewAtRest(page: Page): Promise<void> {
  *  event into an `EXPAND_LAYOUT`), and reads it back. A document that is
  *  still too short is waited for - the next attempt re-raises the scroll
  *  event that drives the expansion. Resolves with the achieved metrics
- *  (`scrollTop >= target`); on timeout throws with the achieved
- *  `scrollHeight` / `clientHeight`, which tells a still-growing layout from
- *  a document that is too short for `target`. */
+ *  (`scrollTop` is `target`, scrolling up as well as down); on timeout throws
+ *  with the achieved `scrollHeight` / `clientHeight`, which tells a
+ *  still-growing layout from a document that is too short for `target`. */
 export async function scrollViewportTo(
     page: Page,
     target: number,
@@ -153,7 +202,7 @@ export async function scrollViewportTo(
                 clientHeight: v.clientHeight,
             };
         }, target);
-        if (got.scrollTop >= target - 1) return got;
+        if (Math.abs(got.scrollTop - Math.max(0, target)) <= 1) return got;
         if (Date.now() >= deadline) {
             throw new Error(
                 `could not scroll .editor-viewport to ${target}px: reached ${got.scrollTop}px ` +
@@ -197,6 +246,24 @@ export async function settle(page: Page): Promise<void> {
     });
 }
 
+/** Setup: the whole document in `pt` points, the caret at its start. A text
+ *  file opens in 12 pt, 50 lines to a page: at 24 pt it is 25. */
+export async function sizeDocument(page: Page, pt: number): Promise<void> {
+    await page.evaluate(async (font_size) => {
+        const at = { path: { steps: [{ kind: 'BLOCK', idx: 0 }] }, offset: 0 };
+        const replies = await Promise.all(
+            [
+                { type: 'SELECT_ALL' },
+                { type: 'APPLY_FORMATTING', range: undefined, attrs: { font_size } },
+                { type: 'SET_SELECTION', range: { start: at, end: at }, caret: at },
+            ].map((command) => (window as any).__dispatch(command)),
+        );
+        const refused = replies.find((reply) => reply.type === 'ERROR');
+        if (refused) throw new Error(refused.message);
+    }, pt);
+    await settle(page);
+}
+
 /** Every command posted so far is answered, its events included: enough for
  *  what the engine says. What the page draws comes a frame later, that is
  *  {@link settle}; a walk of 400 keys has no need to wait 800 frames. */
@@ -224,7 +291,8 @@ export async function answered(page: Page): Promise<void> {
  *    state (issue #678) and the physical `code` (`'Digit1'` — issue #748's
  *    Ctrl+Alt+1) — the shell's real key handler. With `types`, the
  *    `beforeinput` that inserts that text follows unless a handler cancelled
- *    the keydown - the browser's own order
+ *    the keydown - the browser's own order; so does the one that deletes, for
+ *    Backspace and Delete
  *  - `{ wheel }`: a user wheel flick over `.editor-viewport` (issue #486):
  *    the real `wheel` event, then the scroll it would have performed
  *    (`scrollTop += dy`) - a synthetic wheel event has no default action
@@ -373,11 +441,12 @@ export async function burst(page: Page, steps: BurstStep[]): Promise<void> {
                             cancelable: true,
                         }),
                     );
-                    if (typed && s.types !== undefined) {
+                    const deletes = { Backspace: 'Backward', Delete: 'Forward' }[s.key];
+                    if (typed && (s.types !== undefined || deletes)) {
                         ta.dispatchEvent(
                             new InputEvent('beforeinput', {
-                                inputType: 'insertText',
-                                data: s.types,
+                                inputType: deletes ? `deleteContent${deletes}` : 'insertText',
+                                data: s.types ?? null,
                                 bubbles: true,
                                 cancelable: true,
                             }),

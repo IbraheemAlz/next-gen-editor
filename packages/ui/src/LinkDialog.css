@@ -88,7 +88,7 @@
 
 .nge-link__place[aria-pressed="true"] {
     background: var(--nge-color-primary);
-    color: #ffffff;
+    color: var(--nge-color-on-primary);
 }
 
 .nge-link__none {

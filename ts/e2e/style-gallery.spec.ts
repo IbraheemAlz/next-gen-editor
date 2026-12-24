@@ -94,12 +94,15 @@ test('the style menu lists the document styles Word-like and applies a custom Qu
         .poll(() => listedIds(page))
         .toEqual([
             'Normal',
+            'NoSpacing',
             'Heading1',
             'Heading2',
             'Heading3',
             'Title',
             'Subtitle',
             'Quote',
+            'IntenseQuote',
+            'ListParagraph',
             ...DEEP_HEADINGS,
             'FancyCustom',
         ]);
@@ -166,6 +169,8 @@ test('keyboard: the rows are style, edit button, next style; a "More styles" ent
     await expect(page.getByRole('menuitemradio', { name: 'Normal' })).toBeFocused();
     await page.keyboard.press('ArrowDown');
     await expect(page.getByRole('menuitem', { name: 'Edit style Normal' })).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(page.getByRole('menuitemradio', { name: 'No Spacing' })).toBeFocused();
     await page.keyboard.press('ArrowDown');
     await expect(page.getByRole('menuitemradio', { name: 'Heading 1' })).toBeFocused();
     await page.keyboard.press('ArrowDown');

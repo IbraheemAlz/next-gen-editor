@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, settle } from './helpers/editor';
-import { RED, dispatch, insertPng, waitForImages } from './helpers/images';
+import { dispatch, insertPng, originalSize, RED, waitForImages } from './helpers/images';
 
 /* Issue #720 — a picture inserted through the toolbar's REAL file input
  * lands the way Word puts it: at its NATURAL size (pixels at 96 dpi, or the
@@ -90,7 +90,7 @@ test.describe('inserted picture size (#720)', () => {
     });
 
     test('"Original size" keeps a wide picture at its natural size', async ({ page }) => {
-        await page.locator('select[aria-label="Image fit mode"]').selectOption('Original');
+        await originalSize(page);
         await insertPng(page, RED, { width: 2000, height: 1000 });
         const [img] = await waitForImages(page, 1);
         expect(img!.width_emu).toBe(2000 * PX);

@@ -373,7 +373,11 @@ export const ContentControls: Component<ContentControlsProps> = (props) => {
                         label={openerName()}
                         day={date()?.day}
                         look={{
-                            hijri: date()?.hijri ?? false,
+                            calendar: !date()?.hijri
+                                ? 'gregorian'
+                                : date()?.umm_al_qura
+                                  ? 'umm-al-qura'
+                                  : 'hijri',
                             language: date()?.language ?? '',
                         }}
                         rtl={rtl()}

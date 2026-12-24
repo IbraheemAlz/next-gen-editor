@@ -1,12 +1,26 @@
 /**
- * Issue #848 — a key that opens a dialog. The dialog belongs to a toolbar
- * component (`@nge/ui`), the key to the host's hidden input: the host asks
- * here, the mounted component answers. A request nobody handles (no such
- * component, or its control is disabled) does nothing.
+ * Issues #848 / #863 — a key or a button asks for something another component
+ * owns: a dialog is mounted once and has several doors, the clipboard belongs
+ * to the host's hidden input. The one asks here, the mounted owner answers. A
+ * request nobody handles (no such component, or its control is disabled) does
+ * nothing.
  */
 import type { EngineHandle } from './EngineProvider';
 
-export type UiRequest = 'font-dialog';
+export type UiRequest =
+    | 'font-dialog'
+    /* The card of the link at the caret (issue #891). */
+    | 'link-card'
+    | 'page-setup'
+    | 'caption'
+    | 'cross-reference'
+    | 'table-of-figures'
+    | 'bookmark'
+    /* Answered by the host's text input. */
+    | 'cut'
+    | 'copy'
+    | 'paste'
+    | 'paste-text';
 
 const handlers = new WeakMap<EngineHandle, Map<UiRequest, () => void>>();
 

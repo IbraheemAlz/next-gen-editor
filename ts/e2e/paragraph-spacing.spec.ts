@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { boot, documentText, settle } from './helpers/editor';
-import { NS, REL, XML, docxPackage, sectPr } from './helpers/picture-docx';
+import { boot, documentText, openTab, settle } from './helpers/editor';
+import { docxPackage, NS, REL, type Rel, sectPr, XML } from './helpers/picture-docx';
 import { block, caretRectAt, client, drag, openDocx, selectionBoxes } from './helpers/tables';
 
 /* Paragraph spacing and indents by Word's rules, through the REAL UI.
@@ -25,6 +25,12 @@ import { block, caretRectAt, client, drag, openDocx, selectionBoxes } from './he
 const FIXTURE = readFileSync(
     new URL('../../crates/format-docx/tests/fixtures/paragraph_spacing.docx', import.meta.url),
 );
+
+/** A styles part that says nothing: no gap where a paragraph names none. */
+const SILENT_STYLES = {
+    rel: ['rId9', `${REL}styles`, 'styles.xml'] as Rel,
+    xml: `${XML}<w:styles ${NS}/>`,
+};
 
 test.use({ viewport: { width: 1280, height: 1000 } });
 
@@ -128,7 +134,9 @@ function automaticDocx(off: boolean): Uint8Array {
         docRels: [
             ['rId1', `${REL}numbering`, 'numbering.xml'],
             ['rId2', `${REL}settings`, 'settings.xml'],
+            SILENT_STYLES.rel,
         ],
+        styles: SILENT_STYLES.xml,
         numbering:
             `${XML}<w:numbering ${NS}><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0">` +
             '<w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:lvlJc w:val="left"/>' +
@@ -182,6 +190,8 @@ test('a row cut between two paragraphs opens the next page with the rest of thei
         Array.from({ length: n }, (_, i) => `<w:t>${name} ${i + 1}</w:t>`).join('<w:br/>') +
         '</w:r></w:p>';
     const docx = docxPackage({
+        docRels: [SILENT_STYLES.rel],
+        styles: SILENT_STYLES.xml,
         body:
             lines(5, 'line') +
             '<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="dxa"/></w:tblPr>' +
@@ -224,6 +234,7 @@ test('a row cut between two paragraphs opens the next page with the rest of thei
 test('the Before / After boxes read and set the selected paragraphs', async ({ page }) => {
     test.setTimeout(60_000);
     await boot(page);
+    await openTab(page, 'Layout');
     await openDocx(page, 'paragraph_spacing.docx', FIXTURE);
     await expect.poll(() => documentText(page), { timeout: 15_000 }).toContain('Web cell');
     const ptPx = await pxPerPt(page);
@@ -318,6 +329,7 @@ async function engineGaps(page: Page, i: number): Promise<{ before: number; afte
 
 async function openedAt(page: Page, paragraph: number): Promise<void> {
     await boot(page);
+    await openTab(page, 'Layout');
     await openDocx(page, 'paragraph_spacing.docx', FIXTURE);
     await expect.poll(() => documentText(page), { timeout: 15_000 }).toContain('Web cell');
     await clickParagraph(page, paragraph);

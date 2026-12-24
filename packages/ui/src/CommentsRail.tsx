@@ -50,7 +50,9 @@ import {
 } from '@nge/core';
 import { commentFocusFor } from './commentFocus';
 import { createDocumentRows, createRowsInFlight } from './documentRows';
+import { Icon } from './icons';
 import { protectionGate } from './protectionGate';
+import { reviewPaneFor } from './reviewPane';
 import { activeCommentId, comparePos } from './commentConnector';
 import './CommentsRail.css';
 
@@ -171,16 +173,14 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
     const setActiveId = focus.setActiveId;
     let listEl: HTMLUListElement | undefined;
     const threads = createMemo(() => groupThreads(rows() ?? []));
+    const places = createMemo(() =>
+        threads().map((t) => ({ id: t.root.id, range: anchorOf(t.root) })),
+    );
     /* Issue #465 - the caret drives the active card: the thread whose
        range holds the selection start (innermost wins). The shared focus
        follows it, so the card, the on-canvas highlight and the connector
        agree, and leaving the range clears all three. */
-    const caretThreadId = createMemo(() =>
-        activeCommentId(
-            editorState.selection(),
-            threads().map((t) => ({ id: t.root.id, range: anchorOf(t.root) })),
-        ),
-    );
+    const caretThreadId = createMemo(() => activeCommentId(editorState.selection(), places()));
     createEffect(() => {
         setActiveId(caretThreadId());
     });
@@ -214,6 +214,19 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
         setActiveId(c.id);
         props.onNavigate?.(c);
     };
+    /* Issue #863 — the buttons of the Review tab act on this list. */
+    const pane = reviewPaneFor(engine);
+    createEffect(() => pane.report('comments', rows()?.length ?? 0));
+    focus.setList({
+        threads: places,
+        goTo: (id) => {
+            const comment = rows()?.find((c) => c.id === id);
+            if (comment) void goTo(comment);
+        },
+        remove: (id) => void remove(id),
+    });
+    onCleanup(() => focus.setList(undefined));
+
     const toggleReplyDraft = (id: number) => {
         setReplyText('');
         setReplyFor((cur) => (cur === id ? null : id));
@@ -312,7 +325,9 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                         <time class="nge-cm__date">{fmtDate(t.root.date)}</time>
                                     </div>
                                 </div>
-                                <p class="nge-cm__text">{t.root.text}</p>
+                                <p class="nge-cm__text" dir="auto">
+                                    {t.root.text}
+                                </p>
                                 <div class="nge-cm__loc">
                                     <button
                                         class="nge-cm__goto"
@@ -321,9 +336,7 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                         title="Select the commented text"
                                         onClick={() => void goTo(t.root)}
                                     >
-                                        {describePos(anchorOf(t.root).start)}
-                                        {' → '}
-                                        {describePos(anchorOf(t.root).end)}
+                                        Show in the document
                                     </button>
                                 </div>
                                 <Show when={t.replies.length > 0}>
@@ -351,7 +364,9 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                                             </time>
                                                         </div>
                                                     </div>
-                                                    <p class="nge-cm__text">{r.text}</p>
+                                                    <p class="nge-cm__text" dir="auto">
+                                                        {r.text}
+                                                    </p>
                                                 </li>
                                             )}
                                         </For>
@@ -367,7 +382,7 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                         title={replyGate.title('Reply')}
                                         onClick={() => toggleReplyDraft(t.root.id)}
                                     >
-                                        ↩ Reply
+                                        Reply
                                     </button>
                                     <button
                                         class="nge-btn nge-cm__action"
@@ -377,7 +392,7 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                         title={resolveGate.title(t.root.resolved ? 'Reopen' : 'Resolve')}
                                         onClick={() => void toggleResolved(t.root)}
                                     >
-                                        {t.root.resolved ? '↺ Reopen' : '✓ Resolve'}
+                                        {t.root.resolved ? 'Reopen' : 'Resolve'}
                                     </button>
                                     <button
                                         class="nge-btn nge-cm__action nge-cm__action--danger"
@@ -387,7 +402,8 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                         title={deleteGate.title('Delete comment (removes its replies too)')}
                                         onClick={() => void remove(t.root.id)}
                                     >
-                                        🗑 Delete
+                                        <Icon name="comment-delete" size={16} />
+                                        Delete
                                     </button>
                                 </div>
                                 <Show when={replyFor() === t.root.id}>
@@ -399,6 +415,7 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                         <textarea
                                             ref={(el) => (replyTextareaEl = el)}
                                             class="nge-cm__reply-textarea"
+                                            dir={replyText() === '' ? undefined : 'auto'}
                                             placeholder="Reply…"
                                             rows={2}
                                             value={replyText()}

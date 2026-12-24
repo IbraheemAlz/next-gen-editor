@@ -253,18 +253,23 @@ impl DocumentTree {
     /// Issue #848 — does every paragraph of `targets` already show a list
     /// marker of `kind` (a list key then takes the list away)?
     pub fn shows_list(&self, targets: &[RangeTarget], kind: ListSynthesisKind) -> bool {
+        self.shown_list_kind(targets) == Some(kind)
+    }
+
+    /// Issue #863 — the kind of list every paragraph of `targets` shows a
+    /// marker of; `None` when one shows none, or another.
+    pub fn shown_list_kind(&self, targets: &[RangeTarget]) -> Option<ListSynthesisKind> {
         let targets = self.paragraph_targets(targets);
-        !targets.is_empty()
-            && targets.iter().all(|t| {
-                self.paragraph_at_path(&t.path)
-                    .and_then(|p| p.list_item)
-                    .and_then(|i| self.numbering.level_for(i.num_id, i.ilvl))
-                    .is_some_and(|level| match level.num_fmt {
-                        NumFmt::Bullet => kind == ListSynthesisKind::Bullet,
-                        NumFmt::None => false,
-                        _ => kind == ListSynthesisKind::Number,
-                    })
-            })
+        let mut kinds = targets.iter().map(|t| {
+            let item = self.paragraph_at_path(&t.path)?.list_item?;
+            match self.numbering.level_for(item.num_id, item.ilvl)?.num_fmt {
+                NumFmt::Bullet => Some(ListSynthesisKind::Bullet),
+                NumFmt::None => None,
+                _ => Some(ListSynthesisKind::Number),
+            }
+        });
+        let first = kinds.next()??;
+        kinds.all(|kind| kind == Some(first)).then_some(first)
     }
 
     /// Issue #848 — one font-size step for the characters (and covered

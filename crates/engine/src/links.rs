@@ -155,7 +155,21 @@ fn field_link(field: &Field) -> Option<(String, Option<String>)> {
     if !field.is_local() || field.keyword() != "HYPERLINK" {
         return None;
     }
-    let code = FieldInstruction::parse(&field.instruction);
+    code_link(&field.instruction)
+}
+
+/// Issue #968 — whether the field `code` is a link that may be followed: to
+/// an address [`openable_url`] admits, or to a place in the document.
+pub fn is_safe_link_code(code: &str) -> bool {
+    let keyword = code.split_ascii_whitespace().next().unwrap_or_default();
+    keyword.eq_ignore_ascii_case("HYPERLINK")
+        && code_link(code).is_some_and(|(address, _)| {
+            address.starts_with('#') || openable_url(&address).is_some()
+        })
+}
+
+fn code_link(code: &str) -> Option<(String, Option<String>)> {
+    let code = FieldInstruction::parse(code);
     let file = code.args.first().map_or("", String::as_str);
     let address = match (file, code.switch_arg("l").unwrap_or_default()) {
         ("", "") => return None,
@@ -163,6 +177,20 @@ fn field_link(field: &Field) -> Option<(String, Option<String>)> {
         (file, place) => format!("{file}#{place}"),
     };
     Some((address, code.switch_arg("o").map(str::to_owned)))
+}
+
+impl Field {
+    /// The link a `HYPERLINK` field with an address is, over the field's
+    /// result: what Word saves for one, and what the `.doc` importer reads
+    /// (a `.doc` has no other spelling of a link).
+    pub fn as_hyperlink(&self) -> Option<Hyperlink> {
+        let (address, tooltip) = field_link(self)?;
+        Some(Hyperlink {
+            start: self.start,
+            end: self.end,
+            ..Hyperlink::with_tip(&address, tooltip.as_deref())
+        })
+    }
 }
 
 impl Paragraph {
@@ -428,7 +456,13 @@ impl DocumentTree {
     }
 
     /// Whether some of `[lo, hi)` of the paragraph `para` at `path` is hidden.
-    fn hides_some_of(&self, path: &BlockPath, para: &Paragraph, lo: u32, hi: u32) -> bool {
+    pub(crate) fn hides_some_of(
+        &self,
+        path: &BlockPath,
+        para: &Paragraph,
+        lo: u32,
+        hi: u32,
+    ) -> bool {
         let seen = self.hidden_text().visible_at(self, path, para);
         seen.hidden().iter().any(|&(a, b)| a < hi && lo < b)
     }

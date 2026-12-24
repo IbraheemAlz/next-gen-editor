@@ -32,6 +32,7 @@
 mod char_effects;
 mod char_styles;
 mod charts;
+mod clipboard;
 mod comments;
 mod complex_script;
 mod content_controls;
@@ -41,6 +42,7 @@ mod field_updates;
 mod formulas;
 mod inline_spans;
 mod links;
+mod list_numbers;
 mod list_style;
 mod malformed;
 mod note_containers;
@@ -69,10 +71,12 @@ mod sections_and_notes;
 mod settings_toggles;
 mod shapes;
 mod styles_patch;
+mod table_look;
 mod table_markup;
 mod table_merge;
 mod table_toggles;
 mod table_tools;
+mod text_model;
 mod theme;
 mod tracked_coverage;
 mod tracked_format;
@@ -502,6 +506,10 @@ fn run_default() -> Result<()> {
     numbering_part::run_numbering_patch_roundtrip()?;
     numbering_part::run_unused_nums_roundtrip()?;
     numbering_part::run_counter_formats_roundtrip()?;
+    /* Step 260 — issues #885 / #886: the look and the place of a number. */
+    list_numbers::run_list_look_roundtrip()?;
+    list_numbers::run_list_style_link_roundtrip()?;
+    list_numbers::run_list_formats_roundtrip()?;
     /* Step 115 — issues #846 / #285 / #164: links in every kind of story. */
     links::run_story_links_roundtrip()?;
     /* Steps 145 / 146 — issues #857 / #855: hidden text and character
@@ -517,6 +525,12 @@ fn run_default() -> Result<()> {
     page_decor::run_drop_cap_roundtrip()?;
     /* Issue #864 — the table tools (step 185). */
     table_tools::run_table_tools_roundtrip()?;
+    /* Steps 280 - 284 — how a table looks. */
+    table_look::run_skipped_columns_roundtrip()?;
+    table_look::run_cell_spacing_roundtrip()?;
+    table_look::run_table_place_roundtrip()?;
+    table_look::run_styled_table_roundtrip()?;
+    table_look::run_crossed_cells_roundtrip()?;
     /* Step 165 — issue #856: shapes, groups and VML are written from their
     bytes; typing in one changes its text only. */
     shapes::run_shapes_roundtrip()?;
@@ -545,6 +559,14 @@ fn run_default() -> Result<()> {
     /* Steps 247 - 249 — issue #801: a run names its character style,
     `styles.xml` changes only where one is first used or edited. */
     char_styles::run_character_styles_roundtrip()?;
+    /* Steps 255 - 259 — text as Word writes and reads it. 255, issue #852: the
+    direction of a run; 256, issue #932: a look the file does not say; 257 and
+    258, issues #1019 and #1026: the colours of text and behind it; 259, issue
+    #913: styles that toggle each other. */
+    text_model::run_typed_direction_roundtrip()?;
+    text_model::run_silent_look_roundtrip()?;
+    text_model::run_text_ground_roundtrip()?;
+    text_model::run_toggle_levels_roundtrip()?;
     /* Steps 270 - 279 — breaks, columns, sections and notes. */
     sections_and_notes::run_breaks_roundtrip()?;
     sections_and_notes::run_page_setup_over_sections()?;
@@ -552,6 +574,9 @@ fn run_default() -> Result<()> {
     /* Steps 285 / 286 — issue #967: a tracked change of a section. */
     section_changes::run_section_change_roundtrip()?;
     section_changes::run_foreign_section_change_roundtrip()?;
+
+    /* Steps 297 - 299 — what crosses the clipboard, and typed links. */
+    clipboard::run_clipboard_roundtrip()?;
 
     /* Step 317 — issues #1050 / #1051: page numbers. */
     page_numbers::run_page_numbers_roundtrip()?;
@@ -5568,6 +5593,13 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
                     .map(|t| t.to_string())
                     .collect(),
             ),
+        },
+        /* Issue #988 and the others of `.claude/rules/tables.md` — the page of
+        the visual-diff `table-lines` golden. Zero-edit drift 0. */
+        PrebuiltFixture {
+            name: "table_lines.docx",
+            bytes: format_docx::test_fixtures::table_lines_docx(),
+            entry: page_decor_fixture_entry(vec![String::new(); 7]),
         },
         /* Issue #556 — `Normal` (the default paragraph style) carries
         `<w:bidi/>`, spacing and a run font: every unstyled paragraph —

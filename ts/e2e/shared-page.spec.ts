@@ -93,7 +93,7 @@ test('both columns start below the title', async ({ page }) => {
     const left = await caret(page);
     expect(left.y).toBeGreaterThan(title.y + 10);
     /* A click into the second column, level with the first one's first line. */
-    await clickAt(page, 4.5 * INCH + 2, left.y + 8);
+    await clickAt(page, 4.5 * INCH + 1, left.y + 8);
     const right = await caret(page);
     expect(right.x).toBeCloseTo(4.5 * INCH, 0);
     expect(right.y).toBeCloseTo(left.y, 0);

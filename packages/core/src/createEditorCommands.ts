@@ -223,6 +223,7 @@ function pageSetupCommand(setup: PageSetupPatch, at?: LogicalPos): Command {
                 ...(margins.left !== undefined && { left_pt: margins.left }),
             },
         }),
+        ...(paper && { paper: { width_pt: paper.width, height_pt: paper.height } }),
         ...(mirrorMargins !== undefined && { mirror_margins: mirrorMargins }),
     };
 }
@@ -250,7 +251,7 @@ export interface CaptionOptions {
     number?: CaptionNumber;
     above?: boolean;
     withoutLabel?: boolean;
-    /** The selected picture's place: a picture is selected in the host. */
+    /** Caption the picture at this place instead of what is selected. */
     picture?: LogicalPos | undefined;
 }
 
@@ -671,7 +672,7 @@ export interface EditorCommands {
     deleteBookmark(name: string): Promise<Event>;
     /** Issue #866 — what a caption made now would stand beside, and the
      *  number each label in use takes there; replies `CAPTION_CONTEXT`.
-     *  `picture` is the selected picture's place. */
+     *  `picture`: beside that picture instead of what is selected. */
     getCaptionContext(picture?: LogicalPos): Promise<Event>;
     /** Issue #866 — Word's Insert Caption: a `Caption` paragraph with the
      *  label, its next number (a `SEQ` field) and the text. */
@@ -726,10 +727,10 @@ export interface EditorCommands {
     setListNumbering(mode: ListNumbering, at?: LogicalPos): Promise<Event>;
 
     /* Paragraph formatting (Sprint 6 UI Edition). Units are points. */
+    /** The indents of the selected paragraphs; a side left out stays what each
+     *  of them has (issue #863). A negative first line is a hanging indent. */
     setParagraphIndent(
-        startPt: number,
-        endPt: number,
-        firstLinePt: number,
+        sides: { startPt?: number; endPt?: number; firstLinePt?: number },
         range?: LogicalRange,
     ): Promise<Event>;
     /** `formatSelection('IndentMore')` / `('IndentLess')`: each paragraph
@@ -1349,13 +1350,13 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 mode,
             }),
 
-        setParagraphIndent: (start_pt, end_pt, first_line_pt, range) =>
+        setParagraphIndent: ({ startPt, endPt, firstLinePt }, range) =>
             dispatch({
                 type: 'SET_PARAGRAPH_INDENT',
                 ...over(range),
-                start_pt,
-                end_pt,
-                first_line_pt,
+                start_pt: startPt,
+                end_pt: endPt,
+                first_line_pt: firstLinePt,
             }),
         increaseIndent: () => dispatch({ type: 'FORMAT_SELECTION', op: 'IndentMore' }),
         decreaseIndent: () => dispatch({ type: 'FORMAT_SELECTION', op: 'IndentLess' }),

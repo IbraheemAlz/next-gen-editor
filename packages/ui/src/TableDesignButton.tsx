@@ -7,15 +7,7 @@
  * current style has. The popover stays open while the user tries styles; it
  * is a dialog, not a menu, because it holds check boxes beside the tiles.
  */
-import {
-    createEffect,
-    createSignal,
-    For,
-    Index,
-    onCleanup,
-    Show,
-    type Component,
-} from 'solid-js';
+import { createSignal, For, Index, Show, type Component } from 'solid-js';
 import {
     createEditorCommands,
     createEditorState,
@@ -23,8 +15,9 @@ import {
     type TableStyleSection,
     type TableStyleTile,
 } from '@nge/core';
+import { createPopover } from './createPopover';
 import { createTableTools } from './createTableTools';
-import { focusEditorInput } from './focus';
+import { Chevron, Icon } from './icons';
 import { protectionGate } from './protectionGate';
 import { TableStylePreview } from './TableStylePreview';
 import './TableDesignButton.css';
@@ -54,10 +47,17 @@ export const TableDesignButton: Component = () => {
     const cmd = createEditorCommands();
     const state = createEditorState();
     const tools = createTableTools(cmd, state);
-    const [open, setOpen] = createSignal(false);
-    let root: HTMLDivElement | undefined;
-    let trigger: HTMLButtonElement | undefined;
-    let panel: HTMLDivElement | undefined;
+    let panel: HTMLElement | undefined;
+    /** The one tile in the tab sequence: the table's style, else the first. */
+    const focusTile = () =>
+        panel?.querySelector<HTMLElement>('.nge-tdesign__tile[tabindex="0"]')?.focus();
+    const popover = createPopover({
+        onOpen: (box) => {
+            panel = box;
+            focusTile();
+        },
+        escapeTo: 'trigger',
+    });
 
     /* Issue #449 — the protection modes refuse every table edit. */
     const gate = protectionGate(state, 'applyTableStyle', 'setTableProperties');
@@ -75,33 +75,8 @@ export const TableDesignButton: Component = () => {
 
     const show = async () => {
         await refresh();
-        if (!table()) return;
-        setOpen(true);
-        const box = panel?.getBoundingClientRect();
-        if (panel && box) {
-            const over = Math.max(0, box.right - window.innerWidth) + Math.min(0, box.left);
-            panel.style.translate = `${-over}px`;
-        }
-        focusTile();
+        if (table()) popover.show();
     };
-    /** The one tile in the tab sequence: the table's style, else the first. */
-    const focusTile = () =>
-        panel?.querySelector<HTMLElement>('.nge-tdesign__tile[tabindex="0"]')?.focus();
-    const close = (focusTrigger: boolean) => {
-        setOpen(false);
-        if (focusTrigger) trigger?.focus();
-        else focusEditorInput();
-    };
-
-    /* A press outside closes and decides where the focus goes. */
-    createEffect(() => {
-        if (!open()) return;
-        const away = (e: PointerEvent) => {
-            if (!root?.contains(e.target as Node)) setOpen(false);
-        };
-        window.addEventListener('pointerdown', away, true);
-        onCleanup(() => window.removeEventListener('pointerdown', away, true));
-    });
 
     const apply = async (styleId: string | undefined) => {
         const t = table();
@@ -167,34 +142,29 @@ export const TableDesignButton: Component = () => {
     };
 
     return (
-        <div class="nge-tdesign" ref={root}>
+        <div class="nge-menu-button">
             <button
-                ref={trigger}
                 class="nge-btn"
                 type="button"
-                aria-haspopup="dialog"
-                aria-expanded={open()}
+                aria-label="Table design"
                 disabled={disabled()}
                 title={gate.title(
                     tools.inTable()
                         ? 'Table styles and style options'
                         : 'Table design: place the cursor in a table first',
                 )}
-                onClick={() => (open() ? close(true) : void show())}
+                {...popover.trigger}
+                onClick={() => (popover.open() ? popover.close('trigger') : void show())}
             >
-                Table design
+                <Icon name="table-design" />
+                <span class="nge-btn__word">Table Design</span>
+                <Chevron />
             </button>
-            <Show when={open()}>
+            <Show when={popover.open()}>
                 <div
-                    ref={panel}
-                    class="nge-tdesign__panel"
-                    role="dialog"
+                    class="nge-popover nge-tdesign__panel"
                     aria-label="Table design"
-                    onKeyDown={(e) => {
-                        if (e.key !== 'Escape') return;
-                        e.preventDefault();
-                        close(true);
-                    }}
+                    {...popover.box}
                 >
                     <div class="nge-tdesign__side">
                         <fieldset class="nge-tdesign__group">

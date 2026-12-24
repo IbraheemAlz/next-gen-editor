@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, documentText, setClock, settle } from './helpers/editor';
+import { boot, documentText, openTab, ribbonTool, setClock, settle } from './helpers/editor';
 import { documentXml, storedDocx } from './helpers/docx';
 
 /* Issue #697 — field-audit fixes that show in the editor, through the REAL
@@ -27,6 +27,7 @@ const pos = (block: number, offset: number) => ({
 
 async function editCode(page: Page, code: string): Promise<void> {
     const chip = page.locator('.nge-fields__chip');
+    await openTab(page, 'References');
     await chip.getByRole('button', { name: 'Edit code' }).click();
     await page.getByRole('dialog', { name: 'Field code' }).getByRole('textbox').fill(code);
     await page.getByRole('button', { name: 'Apply', exact: true }).click();
@@ -47,7 +48,7 @@ test('the field-code editor unwraps { CODE } and refuses turning a page field in
     const at = pos(0, 5);
     await dispatch(page, { type: 'SET_SELECTION', range: { start: at, end: at }, caret: at });
     await settle(page);
-    await page.getByRole('button', { name: /^Field$/ }).click();
+    await (await ribbonTool(page, 'Insert', 'Field')).click();
     await page.getByRole('menuitem', { name: 'Page Number', exact: true }).click();
     const chip = page.locator('.nge-fields__chip');
     await expect(chip).toHaveAttribute('title', 'PAGE');

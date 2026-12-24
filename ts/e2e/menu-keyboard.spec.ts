@@ -1,5 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { boot } from './helpers/editor';
+import { boot, ribbonTool } from './helpers/editor';
 
 /* Issue #682 - the shelf's menus declare `role="menu"` / `menuitem`, so a
    screen-reader or keyboard user expects the menu keyboard model. They had
@@ -187,11 +187,13 @@ test('#682 Styles menu: keyboard-only, active item first, Enter applies, Escape 
     await expect(normal).toHaveAttribute('aria-checked', 'true');
 
     /* Issue #658 — the seeded document defines no style: the menu offers
-       Word's latent built-ins (Normal, Heading 1-3, Title, Subtitle, then
-       Heading 4-9 under "More styles"), which carry no edit button until
-       applying one materializes it (#785), so ArrowDown goes style to
-       style (the style / edit-button order of a document's own styles is
-       covered by style-gallery.spec.ts). */
+       Word's latent built-ins (Normal, No Spacing, Heading 1-3, Title,
+       Subtitle, the quotes, List Paragraph, then Heading 4-9 under "More
+       styles"), which carry no edit button until applying one materializes
+       it (#785), so ArrowDown goes style to style (the style / edit-button
+       order of a document's own styles is covered by style-gallery.spec.ts). */
+    await page.keyboard.press('ArrowDown');
+    await expect(page.getByRole('menuitemradio', { name: 'No Spacing' })).toBeFocused();
     await page.keyboard.press('ArrowDown');
     const h1 = page.getByRole('menuitemradio', { name: 'Heading 1' });
     await expect(h1).toBeFocused();
@@ -254,48 +256,54 @@ test('#682 the Underline-style, Field, Columns, Breaks and Margins menus share t
     await boot(page);
     const cases = [
         {
-            trigger: page.getByRole('button', { name: 'Underline style' }),
+            tab: 'Home',
+            name: 'Underline style',
             menu: page.locator('.nge-underline__menu'),
             first: page.getByRole('menuitemradio', { name: /^Single/ }),
             second: page.getByRole('menuitemradio', { name: /^Double/ }),
             last: page.getByRole('menuitem', { name: 'Clear underline' }),
         },
         {
-            trigger: page.getByRole('button', { name: 'Field', exact: true }),
-            menu: page.locator('.nge-fields__menu'),
+            tab: 'Insert',
+            name: 'Field',
+            menu: page.getByRole('menu', { name: 'Field' }),
             first: page.getByRole('menuitem', { name: /^Page Number/ }),
             second: page.getByRole('menuitem', { name: /^Page Count/ }),
             last: page.getByRole('menuitemcheckbox', { name: /field codes/ }),
         },
         {
-            trigger: page.getByRole('button', { name: 'Columns', exact: true }),
-            menu: page.locator('.nge-layout-menu__list'),
+            tab: 'Layout',
+            name: 'Columns',
+            menu: page.getByRole('menu', { name: 'Columns' }),
             first: page.getByRole('menuitemradio', { name: 'One' }),
             second: page.getByRole('menuitemradio', { name: 'Two' }),
             last: page.getByRole('menuitem', { name: 'More Columns' }),
         },
         {
-            trigger: page.getByRole('button', { name: 'Margins', exact: true }),
-            menu: page.locator('.nge-layout-menu__list'),
+            tab: 'Layout',
+            name: 'Margins',
+            menu: page.getByRole('menu', { name: 'Margins' }),
             first: page.getByRole('menuitemradio', { name: /^Normal/ }),
             second: page.getByRole('menuitemradio', { name: /^Narrow/ }),
             last: page.getByRole('menuitem', { name: /^Custom Margins/ }),
         },
         {
-            trigger: page.getByRole('button', { name: 'Insert break' }),
-            menu: page.locator('.nge-layout-menu__list'),
+            tab: 'Layout',
+            name: 'Insert break',
+            menu: page.getByRole('menu', { name: 'Insert break' }),
             first: page.getByRole('menuitem', { name: /^Page Break/ }),
             second: page.getByRole('menuitem', { name: /^Column Break/ }),
             last: page.getByRole('menuitem', { name: /Section Break \(Odd Page\)/ }),
         },
-    ];
+    ] as const;
     for (const c of cases) {
-        await expect(c.trigger).toBeEnabled();
-        await expect(c.trigger).toHaveAttribute('aria-haspopup', 'menu');
-        await c.trigger.focus();
+        const trigger = await ribbonTool(page, c.tab, c.name);
+        await expect(trigger).toBeEnabled();
+        await expect(trigger).toHaveAttribute('aria-haspopup', 'menu');
+        await trigger.focus();
         await page.keyboard.press('Enter');
         await expect(c.menu).toBeVisible();
-        await expect(c.trigger).toHaveAttribute('aria-expanded', 'true');
+        await expect(trigger).toHaveAttribute('aria-expanded', 'true');
         await expect(c.first, await focusedName(page)).toBeFocused();
         await page.keyboard.press('ArrowDown');
         await expect(c.second).toBeFocused();
@@ -305,8 +313,8 @@ test('#682 the Underline-style, Field, Columns, Breaks and Margins menus share t
         await expect(c.first).toBeFocused();
         await page.keyboard.press('Escape');
         await expect(c.menu).toHaveCount(0);
-        await expect(c.trigger).toBeFocused();
-        await expect(c.trigger).toHaveAttribute('aria-expanded', 'false');
+        await expect(trigger).toBeFocused();
+        await expect(trigger).toHaveAttribute('aria-expanded', 'false');
     }
 });
 

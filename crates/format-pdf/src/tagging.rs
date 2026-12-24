@@ -803,6 +803,7 @@ impl Builder<'_, '_> {
             let mut j = 0;
             while j < row_ids.len() {
                 let cell = self.cells(row_ids[j])[depth];
+                self.skipped_columns(cell.skipped_before, tr);
                 let m = row_ids[j..]
                     .iter()
                     .take_while(|&&x| self.cells(x)[depth].cell == cell.cell)
@@ -833,9 +834,22 @@ impl Builder<'_, '_> {
                 } else {
                     self.seq(cell_ids, depth + 1, td);
                 }
+                self.skipped_columns(cell.skipped_after, tr);
                 j += m;
             }
             i += n;
+        }
+    }
+
+    /// The empty `TD` for grid columns a row skips (issue #986).
+    fn skipped_columns(&mut self, col_span: u32, tr: usize) {
+        if col_span > 0 {
+            let attr = Attr::Cell {
+                header: false,
+                row_span: 1,
+                col_span,
+            };
+            self.add(Role::TD, tr, attr);
         }
     }
 

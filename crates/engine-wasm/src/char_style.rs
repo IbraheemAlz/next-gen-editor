@@ -95,9 +95,9 @@ impl Engine {
     /// applied to part of one paragraph's text: it formats just that text,
     /// through its character half. In a paragraph that already is in the style
     /// the text needs no half of it — it goes back to the paragraph's look.
-    /// `None`: `[start, end)` is a caret, a whole paragraph's text or more than
-    /// one paragraph, or the style has no character half — the paragraphs take
-    /// the style.
+    /// `None`: `[start, end)` is a caret, a picture alone (issue #903), a whole
+    /// paragraph's text or more than one paragraph, or the style has no
+    /// character half — the paragraphs take the style.
     pub(crate) fn apply_linked_half(
         &mut self,
         start: &BridgeLogicalPos,
@@ -111,7 +111,8 @@ impl Engine {
         let half = self.with_selection_doc(|doc| {
             let p = doc.paragraph_at_path(&bridge_to_engine_path(start.path.clone()))?;
             let (lo, hi) = (p.snap_offset(start.offset), p.snap_offset(end.offset));
-            if lo >= hi || (lo == 0 && hi as usize == p.text.len()) {
+            let whole = lo == 0 && hi as usize == p.text.len();
+            if lo >= hi || whole || object_selection::is_one_object(doc, start, end) {
                 return None;
             }
             let (defined, half) = doc.with_character_half(style_id)?;

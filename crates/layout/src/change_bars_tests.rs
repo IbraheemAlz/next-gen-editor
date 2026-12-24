@@ -3,7 +3,7 @@
 use super::*;
 use crate::boxes::{
     ColumnRegion, LineBox, LineHyphen, MarkerBox, Point, ReviewMarks, Size, TableCellBox,
-    TableRowBox, TextAttrs, VisualRun,
+    TableRowBox,
 };
 use crate::page::Margins;
 use crate::paginate::{HeaderRole, split_paragraph_owned};
@@ -15,22 +15,30 @@ const STYLE: ChangeBarStyle = ChangeBarStyle {
     right: false,
 };
 
-/// A paragraph of `lines` lines, 10 high and ten bytes long each, at `y`.
-fn para(y: f32, lines: u32, changed: &[(u32, u32)]) -> ParagraphBox {
-    let line = |i: u32| LineBox {
-        origin: Point {
-            x: 0.0,
-            y: i as f32 * 10.0,
-        },
+/// A line without ink, 10 high.
+fn blank_line(origin: Point, width: f32, source_start: u32) -> LineBox {
+    LineBox {
+        origin,
         baseline: 8.0,
         height: 10.0,
-        width: 100.0,
+        width,
         runs: Vec::new().into(),
         alignment: text_pipeline::Alignment::Start,
-        source_start: i * 10,
+        source_start,
         segments: Vec::new(),
         segment: 0,
         hyphen: LineHyphen::None,
+    }
+}
+
+/// A paragraph of `lines` lines, 10 high and ten bytes long each, at `y`.
+fn para(y: f32, lines: u32, changed: &[(u32, u32)]) -> ParagraphBox {
+    let line = |i: u32| {
+        let origin = Point {
+            x: 0.0,
+            y: i as f32 * 10.0,
+        };
+        blank_line(origin, 100.0, i * 10)
     };
     ParagraphBox {
         origin: Point { x: 0.0, y },
@@ -136,7 +144,7 @@ fn row(y: f32, cells: Vec<ParagraphBox>) -> TableRowBox {
         padding_top: 4.0,
         padding_right: 5.0,
         padding_bottom: 4.0,
-        content_offset: 0,
+        ..TableCellBox::default()
     };
     TableRowBox {
         origin: Point { x: 0.0, y },
@@ -151,8 +159,7 @@ fn row(y: f32, cells: Vec<ParagraphBox>) -> TableRowBox {
         exact_height: false,
         border_above: 0.0,
         border_below: 0.0,
-        closed: false,
-        changed: false,
+        ..TableRowBox::default()
     }
 }
 
@@ -230,29 +237,6 @@ fn a_bar_stands_beside_its_column_and_on_the_side_asked_for() {
     assert_eq!(at(&mut page, true), [300.0, 574.0]);
 }
 
-fn blank_run() -> VisualRun {
-    VisualRun {
-        glyphs: Vec::new(),
-        font: "none".into(),
-        direction: text_pipeline::ShapingDirection::Ltr,
-        source_range: 0..0,
-        attrs: TextAttrs {
-            px_size: 10.0,
-            color: [0, 0, 0, 255],
-            bg_color: None,
-            underline: engine::UnderlineStyle::None,
-            strike: false,
-            faux_bold: false,
-            faux_italic: false,
-            baseline_shift_px: 0.0,
-            fx: Default::default(),
-        },
-        metrics_font: None,
-        reads_as: None,
-        math: None,
-    }
-}
-
 #[test]
 fn a_bar_stands_outside_of_line_numbers() {
     /* A number whose outer edge is `reach` from the text, which runs from 50
@@ -266,10 +250,7 @@ fn a_bar_stands_outside_of_line_numbers() {
             50.0 - reach
         };
         page.decor.line_numbers = vec![MarkerBox {
-            origin: Point { x, y: 50.0 },
-            baseline: 8.0,
-            run: blank_run(),
-            width,
+            line: blank_line(Point { x, y: 50.0 }, width, 0),
             text: "10".into(),
         }];
         mark_changed_lines(&mut page, ChangeBarStyle { right, ..STYLE });
@@ -279,4 +260,46 @@ fn a_bar_stands_outside_of_line_numbers() {
     assert_eq!(bar_at(30.0, false), 14.0);
     assert_eq!(bar_at(30.0, true), 586.0);
     assert_eq!(bar_at(48.0, false), 1.0, "still on the page");
+}
+
+/// Issue #722 — a note in a column has its bar beside that column, also where
+/// the text of the page stands in one.
+#[test]
+fn a_note_in_a_column_has_its_bar_there() {
+    let layout =
+        engine::ColumnLayout::resolve(&engine::ColumnSpec::equal(2, 20.0), 500.0, 1.0, false);
+    let entry = |id: u32, column: usize| crate::FootnoteEntry {
+        id,
+        kind: engine::NoteKind::Footnote,
+        marker: String::new(),
+        origin: Point {
+            x: layout.column(column).x,
+            y: 0.0,
+        },
+        width: layout.column(column).width,
+        blocks: vec![LayoutBlock::Paragraph(para(0.0, 1, &[(0, 10)]))],
+        first_block_index: 0,
+        continued_from_previous: false,
+        continues_on_next: false,
+    };
+    let mut page = page(vec![LayoutBlock::Paragraph(para(0.0, 1, &[(0, 10)]))]);
+    page.footnotes.y = 700.0;
+    page.footnotes.entries = vec![entry(1, 0), entry(2, 1)];
+    page.footnotes.columns = vec![ColumnRegion {
+        first_block: 0,
+        last_column: 1,
+        top: 0.0,
+        bottom: 10.0,
+        layout: layout.clone(),
+    }];
+    mark_changed_lines(&mut page, STYLE);
+    let at: Vec<(f32, f32)> = page
+        .decor
+        .change_bars
+        .bars
+        .iter()
+        .map(|b| (b.0, b.1))
+        .collect();
+    /* 24 from the text; in the middle of the gap of 20. */
+    assert_eq!(at, [(25.0, 50.0), (25.0, 700.0), (299.0, 700.0)]);
 }

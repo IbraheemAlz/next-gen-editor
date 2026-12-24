@@ -8,10 +8,10 @@
 import { createMemo, For, Show, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
 import { createMenu } from './createMenu';
-import { PageIcon } from './layoutIcons';
+import { Chevron, Icon } from './icons';
 import { marginsFit, sectionMargins } from './marginPresets';
 import { differ, sectionWords } from './pageSetupModel';
-import { laid, LETTER, PAGE_SIZES, pageSizeOf, paperLabel, type Paper } from './pageSizes';
+import { laid, PAGE_SIZES, pageSizeOf, paperLabel, type Paper } from './pageSizes';
 import { protectionGate } from './protectionGate';
 import './LayoutMenu.css';
 
@@ -29,13 +29,11 @@ export const SizeMenu: Component<SizeMenuProps> = (props) => {
     const section = createMemo(() =>
         state.editingStory() === undefined ? state.sectionGeometry() : undefined,
     );
-    const page = (): Paper | undefined => {
-        const g = section();
-        return g && { width: g.width_pt, height: g.height_pt };
-    };
     const current = () => {
-        const p = differ(section(), 'PaperSize') ? undefined : page();
-        return p && pageSizeOf(p);
+        const g = section();
+        return g && !differ(g, 'PaperSize')
+            ? pageSizeOf({ width: g.width_pt, height: g.height_pt })
+            : undefined;
     };
 
     const choose = async (paper: Paper) => {
@@ -44,21 +42,21 @@ export const SizeMenu: Component<SizeMenuProps> = (props) => {
     };
 
     return (
-        <div class="nge-layout-menu">
+        <div class="nge-menu-button">
             <button
-                class="nge-btn nge-layout__btn"
+                class="nge-btn"
                 type="button"
                 title={gate.title(`Choose the paper size of ${sectionWords(section())}`)}
                 disabled={section() === undefined || gate.locked()}
                 {...menu.trigger}
             >
-                <PageIcon page={page() ?? LETTER} size={16} />
-                <span class="nge-layout__label">Size</span>
-                <span aria-hidden="true">▾</span>
+                <Icon name="page-size" />
+                <span class="nge-btn__word">Size</span>
+                <Chevron />
             </button>
             <Show when={menu.open() ? section() : undefined}>
                 {(g) => (
-                    <ul class="nge-layout-menu__list" {...menu.list}>
+                    <ul class="nge-menu" {...menu.list}>
                         <For each={PAGE_SIZES}>
                             {({ id, label, paper }) => {
                                 const fits = () =>
@@ -72,7 +70,7 @@ export const SizeMenu: Component<SizeMenuProps> = (props) => {
                                         <button
                                             role="menuitemradio"
                                             aria-checked={current() === id}
-                                            class="nge-layout-menu__item nge-layout-menu__item--icon"
+                                            class="nge-menu__item"
                                             type="button"
                                             disabled={!fits()}
                                             title={
@@ -82,30 +80,27 @@ export const SizeMenu: Component<SizeMenuProps> = (props) => {
                                             }
                                             onClick={() => void choose(paper)}
                                         >
-                                            <PageIcon page={laid(paper, g().orientation)} />
-                                            <span class="nge-layout-menu__stack">
-                                                <span class="nge-layout-menu__name">{label}</span>
-                                                <span class="nge-layout-menu__aside">
-                                                    <bdi>{paperLabel(paper)}</bdi>
-                                                </span>
-                                            </span>
+                                            <span class="nge-layout-menu__name">{label}</span>
+                                            {/* <bdi>: the inch marks stay behind their
+                                                numbers in a right-to-left host. */}
+                                            <bdi class="nge-menu__aside">{paperLabel(paper)}</bdi>
                                         </button>
                                     </li>
                                 );
                             }}
                         </For>
-                        <li role="separator" class="nge-layout-menu__sep" />
+                        <li role="separator" class="nge-menu__separator" />
                         <li role="none">
                             <button
                                 role="menuitem"
-                                class="nge-layout-menu__item"
+                                class="nge-menu__item"
                                 type="button"
                                 onClick={() => {
                                     menu.close();
                                     props.onCustom();
                                 }}
                             >
-                                <span>More Paper Sizes...</span>
+                                More Paper Sizes...
                             </button>
                         </li>
                     </ul>

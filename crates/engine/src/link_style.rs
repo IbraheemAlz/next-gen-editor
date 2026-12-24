@@ -88,6 +88,7 @@ impl LinkLook {
             underline: _,
             strike: _,
             bg_color: _,
+            highlight: _,
             font_family: _,
             font_family_cs: _,
             char_style: _,
@@ -102,6 +103,8 @@ impl LinkLook {
             lang: _,
             vanish: _,
             advanced,
+            /* No character style says it (issue #852). */
+            rtl: _,
         } = &self.run;
         out.advanced = out.advanced.beyond(*advanced);
         drop_given!(
@@ -114,6 +117,7 @@ impl LinkLook {
             underline,
             strike,
             bg_color,
+            highlight,
             font_family,
             font_family_cs,
             caps,

@@ -164,6 +164,20 @@ export function packageMarkers(zip: Uint8Array): ListLine[] {
     });
 }
 
+/** What the editor shows, read off the accessibility tree: every paragraph's
+ *  text and list marker. */
+export async function shownMarkers(page: Page): Promise<ListLine[]> {
+    return page.evaluate(() =>
+        [...document.querySelectorAll('.a11y-mirror p')].map((p) => ({
+            text: p.textContent ?? '',
+            marker:
+                p.parentElement?.getAttribute('role') === 'listitem'
+                    ? (p.parentElement.querySelector(':scope > .a11y-marker')?.textContent ?? '?').trim()
+                    : null,
+        })),
+    );
+}
+
 /** Read-back: save the document and count its lists as Word does. */
 export async function savedMarkers(page: Page): Promise<ListLine[]> {
     await settle(page);

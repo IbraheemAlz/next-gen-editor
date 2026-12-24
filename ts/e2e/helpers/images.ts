@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test';
-import { documentText, settle } from './editor';
+import { documentText, ribbonTool, settle } from './editor';
 
 /* Shared helpers for the picture specs (issues #506 / #554):
  * `image-insert-keys.spec.ts` and `image-selection-flows.spec.ts`.
@@ -80,8 +80,8 @@ export interface PngOptions {
 /** Feed a PNG filled with `color` through the toolbar's real file input: a
  *  `File` built from a canvas `toBlob`, put on the input with a
  *  `DataTransfer`, then the `change` event `InsertImageButton` listens for.
- *  The button sends the caret the shell last heard of (#964), so the engine
- *  answers what came before first; nobody picks a file faster than that. */
+ *  What came before is answered first: nobody picks a file faster than
+ *  that. */
 export async function insertPng(
     page: Page,
     color: string,
@@ -192,10 +192,14 @@ export async function clientPoint(
 
 /** A real click on the centre of a picture's rect. The shell finds the picture
  *  in its own list, asked for after each paint: that answer has to be in. */
-export async function clickRect(page: Page, r: Img['rect']): Promise<void> {
+export async function clickRect(
+    page: Page,
+    r: Img['rect'],
+    options: { button?: 'right'; clickCount?: number } = {},
+): Promise<void> {
     await settle(page);
     const p = await clientPoint(page, r.x + r.w / 2, r.y + r.h / 2);
-    await page.mouse.click(p.x, p.y);
+    await page.mouse.click(p.x, p.y, options);
 }
 
 /** The caret overlay's box in page-0 CSS px (`null` when it is not drawn). */
@@ -210,4 +214,13 @@ export async function caretBox(page: Page): Promise<{ x: number; y: number; h: n
             h: parseFloat(el.style.height),
         };
     });
+}
+
+/** Insert > Picture > "Original size": it asks for the file at once, and the
+ *  pictures of `insertPng` come in at their own size from here on. */
+export async function originalSize(page: Page): Promise<void> {
+    await (await ribbonTool(page, 'Insert', 'Picture size')).click();
+    const chooser = page.waitForEvent('filechooser');
+    await page.getByRole('menuitemradio', { name: /^Original size/ }).click();
+    await chooser;
 }

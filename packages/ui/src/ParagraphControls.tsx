@@ -1,263 +1,265 @@
 /**
- * ParagraphControls — toolbar shelf for paragraph-level formatting.
- *
- * Four controls:
- *   1. Indent +/− buttons → `Command::FormatSelection` `IndentMore` /
- *      `IndentLess`, what Ctrl+M / Ctrl+Shift+M post (issue #848): the
- *      engine steps each paragraph of its live selection by 0.5 inch from
- *      the indent it shows; a list item changes its level.
- *   2. Line spacing dropdown → `Command::SetLineSpacing` with a
- *      multiplier (1.0 / 1.15 / 1.5 / 2.0).
- *   3. Space before / after boxes (issue #815, Word's Layout ribbon) →
- *      `Command::SetParagraphSpacing`, one side per commit. They show what
- *      the selection reads back, blank when its paragraphs differ.
- *   4. Paragraph shading swatch → `Command::SetParagraphShading`.
- *      Hex picker + text input; blank clears.
- *
- * Disabled until a SELECTION_CHANGED arrives (engine command paths
- * throw without a caret).
+ * ParagraphControls — the paragraph's own numbers (issue #863 split the old
+ * strip into the places Word has them in): on Home the indent steps, the line
+ * spacing and the shading; on Layout the boxes for the indents and the spacing
+ * (issue #815). Every one of them acts on all paragraphs of the selection and
+ * shows what they have in common; a box is blank where they differ.
  */
-import { createEffect, createSignal, createMemo, type Component } from 'solid-js';
+import { createSignal, For, Show, type Component } from 'solid-js';
 import {
     createEditorCommands,
     createEditorState,
     formatShortcutLabel,
     withShortcut,
-    type Color,
+    type FormatShortcutId,
 } from '@nge/core';
-import { createDraftInput } from './createDraftInput';
-import { focusEditorInput } from './focus';
-import { leaveOnPress } from './leaveOnPress';
+import { ColorButton, TEXT_SWATCHES } from './ColorPickers';
+import { createMenu } from './createMenu';
+import { Chevron, Icon } from './icons';
+import { PT_PER_INCH } from './measure';
 import { protectionGate } from './protectionGate';
-import { MAX_SPACING_PT, SPACING_STEP_PT, formatSpacingPt, parseSpacingPt } from './spacingPt';
-import './ParagraphControls.css';
+import { MAX_SPACING_PT, SPACING_STEP_PT } from './spacingPt';
+import { ToolbarNumber } from './ToolbarNumber';
 
-const SPACINGS: { label: string; value: number }[] = [
-    { label: 'Single', value: 1.0 },
-    { label: '1.15', value: 1.15 },
-    { label: '1.5', value: 1.5 },
-    { label: 'Double', value: 2.0 },
-];
-
-const SPACING_TITLE = `Line spacing (${(
-    [
-        ['spacing-single', 'single'],
-        ['spacing-one-and-half', '1.5'],
-        ['spacing-double', 'double'],
-    ] as const
-)
-    .map(([id, name]) => `${formatShortcutLabel(id)} ${name}`)
-    .join(', ')})`;
-
-function hexToColor(hex: string): Color | undefined {
-    const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
-    if (!m) return undefined;
-    const v = parseInt(m[1]!, 16);
-    return { r: (v >> 16) & 0xff, g: (v >> 8) & 0xff, b: v & 0xff, a: 255 };
-}
-
-/**
- * One spacing box. The text is the user's while they edit it
- * (`createDraftInput`, issue #838): there is no `value={…}` binding, and the
- * engine's value is written only while nobody is typing, so a reply that
- * lands between two keystrokes cannot take the first one away.
- *
- * As in Word: Enter applies the text and returns to the document; leaving the
- * box, or a step of its arrows, applies it too; Escape puts the old value
- * back and returns. A blank box means the selected paragraphs differ, and
- * applying a blank one changes nothing.
- */
-const SpacingBox: Component<{
-    label: string;
-    side: string;
-    value: number | undefined;
-    disabled: boolean;
-    title: string;
-    onCommit: (pt: number) => Promise<unknown>;
-}> = (props) => {
-    let el: HTMLInputElement | undefined;
-    const draft = createDraftInput((raw) => {
-        const pt = parseSpacingPt(raw);
-        return pt === undefined ? undefined : props.onCommit(pt);
-    });
-    createEffect(() => {
-        const engine = formatSpacingPt(props.value);
-        if (!draft.editing() && el) el.value = engine;
-    });
-    leaveOnPress(() => el, draft.editing);
-    /* Enter and Escape give the focus back themselves: the `change` their
-       blur() fires must not apply the text again (Enter) or at all (Escape). */
-    let handingBack = false;
-    const handBack = () => {
-        handingBack = true;
-        el?.blur();
-        handingBack = false;
-        focusEditorInput();
-    };
+/** One step of the indent for each paragraph, from the indent it shows; a list
+ *  item changes its level (issue #848: what Ctrl+M / Ctrl+Shift+M post). */
+export const IndentButtons: Component = () => {
+    const cmd = createEditorCommands();
+    const state = createEditorState();
+    const gate = protectionGate(state, 'formatSelection');
+    const disabled = () => state.selection() === undefined || gate.locked();
     return (
-        <label class="nge-pcontrols__field">
-            <span class="nge-pcontrols__label" aria-hidden="true">
-                {props.label}
-            </span>
-            <input
-                ref={el}
-                class="nge-pcontrols__number"
-                type="number"
-                min={0}
-                max={MAX_SPACING_PT}
-                step={SPACING_STEP_PT}
-                aria-label={`Spacing ${props.side} (pt)`}
-                title={props.title}
-                disabled={props.disabled}
-                data-nge-command="SET_PARAGRAPH_SPACING"
-                onInput={() => draft.typed()}
-                onChange={(e) => {
-                    if (!handingBack) void draft.commit(e.currentTarget.value);
-                }}
-                onBlur={() => draft.left()}
-                onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                        e.preventDefault();
-                        void draft.commit(e.currentTarget.value);
-                        handBack();
-                    } else if (e.key === 'Escape') {
-                        e.preventDefault();
-                        draft.drop();
-                        handBack();
-                    }
-                }}
-            />
-        </label>
+        <>
+            <button
+                class="nge-btn nge-btn--icon"
+                type="button"
+                aria-label="Decrease indent"
+                title={gate.title(withShortcut('Decrease indent', 'indent-less'))}
+                disabled={disabled()}
+                data-nge-again
+                onClick={() => void cmd.formatSelection('IndentLess')}
+            >
+                <Icon name="outdent" />
+            </button>
+            <button
+                class="nge-btn nge-btn--icon"
+                type="button"
+                aria-label="Increase indent"
+                title={gate.title(withShortcut('Increase indent', 'indent-more'))}
+                disabled={disabled()}
+                data-nge-again
+                onClick={() => void cmd.formatSelection('IndentMore')}
+            >
+                <Icon name="indent" />
+            </button>
+        </>
     );
 };
 
-export const ParagraphControls: Component = () => {
+const LINE_SPACINGS: readonly { lines: number; key?: FormatShortcutId }[] = [
+    { lines: 1, key: 'spacing-single' },
+    { lines: 1.15 },
+    { lines: 1.5, key: 'spacing-one-and-half' },
+    { lines: 2, key: 'spacing-double' },
+    { lines: 2.5 },
+    { lines: 3 },
+];
+
+/** What Word's "Add Space Before / After Paragraph" adds. */
+const ADDED_SPACE_PT = 12;
+
+export const LineSpacingMenu: Component = () => {
     const cmd = createEditorCommands();
     const state = createEditorState();
-    const [spacing, setSpacing] = createSignal(1.0);
-    const [shadingHex, setShadingHex] = createSignal('');
-
-    const ready = createMemo(() => state.selection() !== undefined);
-    /* Issue #449 - indent / spacing / shading are refused by every
-       protection mode (no tracked-change record for paragraph props). */
-    const indentGate = protectionGate(state, 'formatSelection');
-    const spacingGate = protectionGate(state, 'setLineSpacing');
-    const gapGate = protectionGate(state, 'setParagraphSpacing');
-    const shadingGate = protectionGate(state, 'setParagraphShading');
-    /* Story editing v2 (#72) lifted the engine's story-mode gate for
-     * every `Command::SetParagraph*` variant this shelf dispatches. */
-
-    const inc = async () => {
-        if (!ready()) return;
-        await cmd.formatSelection('IndentMore');
+    const menu = createMenu();
+    const gate = protectionGate(state, 'setLineSpacing', 'setParagraphSpacing');
+    const isLine = (lines: number) => {
+        const now = state.paragraphSpacing().line;
+        return now !== undefined && Math.abs(now - lines) < 0.005;
     };
-    const dec = async () => {
-        if (!ready()) return;
-        await cmd.formatSelection('IndentLess');
+    const Space: Component<{ side: 'before' | 'after' }> = (props) => {
+        const has = () => {
+            const { before_pt, after_pt } = state.paragraphSpacing();
+            return ((props.side === 'before' ? before_pt : after_pt) ?? 0) > 0;
+        };
+        return (
+            <li role="none">
+                <button
+                    class="nge-menu__item"
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                        const pt = has() ? 0 : ADDED_SPACE_PT;
+                        menu.close();
+                        void cmd.setParagraphSpacing(
+                            props.side === 'before' ? { beforePt: pt } : { afterPt: pt },
+                        );
+                    }}
+                >
+                    {has() ? 'Remove' : 'Add'} space {props.side} paragraph
+                </button>
+            </li>
+        );
     };
-    const applySpacing = async (v: number) => {
-        if (!ready()) return;
-        setSpacing(v);
-        await cmd.setLineSpacing(v);
-    };
-    const applyShading = async (hex: string) => {
-        if (!ready()) return;
-        setShadingHex(hex);
-        const color = hex.trim() === '' ? undefined : hexToColor(hex);
-        await cmd.setParagraphShading(color);
-    };
-    const clearShading = async () => {
-        if (!ready()) return;
-        setShadingHex('');
-        await cmd.setParagraphShading(undefined);
-    };
-
     return (
-        <div class="nge-pcontrols" role="group" aria-label="Paragraph">
-            <div class="nge-pcontrols__group" role="group" aria-label="Indent">
-                <button
-                    class="nge-btn nge-btn--icon nge-pcontrols__icon"
-                    type="button"
-                    aria-label="Decrease indent"
-                    title={indentGate.title(withShortcut('Decrease indent', 'indent-less'))}
-                    disabled={!ready() || indentGate.locked()}
-                    onClick={() => void dec()}
-                >
-                    ⇤
-                </button>
-                <button
-                    class="nge-btn nge-btn--icon nge-pcontrols__icon"
-                    type="button"
-                    aria-label="Increase indent"
-                    title={indentGate.title(withShortcut('Increase indent', 'indent-more'))}
-                    disabled={!ready() || indentGate.locked()}
-                    onClick={() => void inc()}
-                >
-                    ⇥
-                </button>
-            </div>
-
-            <label class="nge-pcontrols__field">
-                <span class="nge-pcontrols__label" aria-hidden="true">↕</span>
-                <select
-                    class="nge-pcontrols__select"
-                    aria-label="Line spacing"
-                    title={spacingGate.title(SPACING_TITLE)}
-                    disabled={!ready() || spacingGate.locked()}
-                    value={spacing().toString()}
-                    onChange={(e) =>
-                        void applySpacing(parseFloat(e.currentTarget.value))
-                    }
-                >
-                    {SPACINGS.map((s) => (
-                        <option value={s.value.toString()}>{s.label}</option>
-                    ))}
-                </select>
-            </label>
-
-            <SpacingBox
-                label="Before"
-                side="before"
-                value={state.paragraphSpacing().before_pt}
-                disabled={!ready() || gapGate.locked()}
-                title={gapGate.title('Spacing before the paragraph, in points')}
-                onCommit={(pt) => cmd.setParagraphSpacing({ beforePt: pt })}
-            />
-            <SpacingBox
-                label="After"
-                side="after"
-                value={state.paragraphSpacing().after_pt}
-                disabled={!ready() || gapGate.locked()}
-                title={gapGate.title('Spacing after the paragraph, in points')}
-                onCommit={(pt) => cmd.setParagraphSpacing({ afterPt: pt })}
-            />
-
-            <div class="nge-pcontrols__group" role="group" aria-label="Paragraph shading">
-                <input
-                    class="nge-pcontrols__color"
-                    type="color"
-                    aria-label="Paragraph shading colour"
-                    title={shadingGate.title('Paragraph shading colour')}
-                    disabled={!ready() || shadingGate.locked()}
-                    value={shadingHex() || '#ffffff'}
-                    /* `onChange` fires once on commit; `onInput` would
-                     * dispatch a SetParagraphShading on every cursor
-                     * tick of the continuous picker and flood the
-                     * bridge (the same anti-pattern the text/highlight
-                     * pickers replaced with a discrete swatch grid). */
-                    onChange={(e) => void applyShading(e.currentTarget.value)}
-                />
-                <button
-                    class="nge-btn nge-btn--icon nge-pcontrols__icon"
-                    type="button"
-                    aria-label="Clear paragraph shading"
-                    title={shadingGate.title('Clear paragraph shading')}
-                    disabled={!ready() || shadingGate.locked() || shadingHex() === ''}
-                    onClick={() => void clearShading()}
-                >
-                    ⌫
-                </button>
-            </div>
+        <div class="nge-menu-button">
+            <button
+                class="nge-btn"
+                type="button"
+                aria-label="Line spacing"
+                title={gate.title('Line and paragraph spacing')}
+                disabled={state.selection() === undefined || gate.locked()}
+                {...menu.trigger}
+            >
+                <Icon name="line-spacing" />
+                <Chevron />
+            </button>
+            <Show when={menu.open()}>
+                <ul class="nge-menu" {...menu.list}>
+                    <For each={LINE_SPACINGS}>
+                        {({ lines, key }) => (
+                            <li role="none">
+                                <button
+                                    class="nge-menu__item"
+                                    type="button"
+                                    role="menuitemradio"
+                                    aria-checked={isLine(lines)}
+                                    onClick={() => {
+                                        menu.close();
+                                        void cmd.setLineSpacing(lines);
+                                    }}
+                                >
+                                    {Number.isInteger(lines) ? lines.toFixed(1) : lines}
+                                    <Show when={key}>
+                                        {(id) => (
+                                            <span class="nge-menu__aside">
+                                                {formatShortcutLabel(id())}
+                                            </span>
+                                        )}
+                                    </Show>
+                                </button>
+                            </li>
+                        )}
+                    </For>
+                    <li role="separator" class="nge-menu__separator" />
+                    <Space side="before" />
+                    <Space side="after" />
+                </ul>
+            </Show>
         </div>
+    );
+};
+
+export const ParagraphShadingButton: Component = () => {
+    const cmd = createEditorCommands();
+    const state = createEditorState();
+    const gate = protectionGate(state, 'setParagraphShading');
+    const [last, setLast] = createSignal<string | undefined>(undefined);
+    return (
+        <ColorButton
+            label="Paragraph shading colour"
+            icon="shading"
+            swatches={TEXT_SWATCHES}
+            color={last()}
+            clearLabel="No colour"
+            gate={gate}
+            onPick={([r, g, b], hex) => {
+                setLast(hex);
+                void cmd.setParagraphShading({ r, g, b, a: 255 });
+            }}
+            onClear={() => {
+                setLast(undefined);
+                void cmd.setParagraphShading(undefined);
+            }}
+        />
+    );
+};
+
+/** Word's limit for an indent, on either side of the margin. */
+const MAX_INDENT_PT = 22 * PT_PER_INCH;
+
+/** The indents from the left and the right margin. The document counts them
+ *  from the side its text starts on; the boxes are named after the page. */
+export const IndentBoxes: Component = () => {
+    const cmd = createEditorCommands();
+    const state = createEditorState();
+    const gate = protectionGate(state, 'setParagraphIndent');
+    const Box: Component<{ side: 'left' | 'right' }> = (props) => {
+        const leading = () =>
+            (props.side === 'left') === (state.paragraphDirection() !== 'Rtl');
+        return (
+            <ToolbarNumber
+                face={
+                    <>
+                        <Icon name={props.side === 'left' ? 'indent-left' : 'indent-right'} />
+                        <span class="nge-btn__word">
+                            {props.side === 'left' ? 'Left' : 'Right'}
+                        </span>
+                    </>
+                }
+                label={`Indent ${props.side} (in)`}
+                title={gate.title(`Indent from the ${props.side} margin, in inches`)}
+                value={
+                    leading() ? state.paragraphSpacing().start_pt : state.paragraphSpacing().end_pt
+                }
+                unit="in"
+                step={0.1}
+                min={-MAX_INDENT_PT}
+                max={MAX_INDENT_PT}
+                disabled={state.selection() === undefined || gate.locked()}
+                data-nge-command="SET_PARAGRAPH_INDENT"
+                onCommit={(pt) =>
+                    cmd.setParagraphIndent(leading() ? { startPt: pt } : { endPt: pt })
+                }
+            />
+        );
+    };
+    return (
+        <>
+            <Box side="left" />
+            <Box side="right" />
+        </>
+    );
+};
+
+export const SpacingBoxes: Component = () => {
+    const cmd = createEditorCommands();
+    const state = createEditorState();
+    const gate = protectionGate(state, 'setParagraphSpacing');
+    const Box: Component<{ side: 'before' | 'after' }> = (props) => (
+        <ToolbarNumber
+            face={
+                <>
+                    <Icon name={props.side === 'before' ? 'space-before' : 'space-after'} />
+                    <span class="nge-btn__word">
+                        {props.side === 'before' ? 'Before' : 'After'}
+                    </span>
+                </>
+            }
+            label={`Spacing ${props.side} (pt)`}
+            title={gate.title(`Spacing ${props.side} the paragraph, in points`)}
+            value={
+                props.side === 'before'
+                    ? state.paragraphSpacing().before_pt
+                    : state.paragraphSpacing().after_pt
+            }
+            unit="pt"
+            step={SPACING_STEP_PT}
+            min={0}
+            max={MAX_SPACING_PT}
+            disabled={state.selection() === undefined || gate.locked()}
+            data-nge-command="SET_PARAGRAPH_SPACING"
+            onCommit={(pt) =>
+                cmd.setParagraphSpacing(
+                    props.side === 'before' ? { beforePt: pt } : { afterPt: pt },
+                )
+            }
+        />
+    );
+    return (
+        <>
+            <Box side="before" />
+            <Box side="after" />
+        </>
     );
 };

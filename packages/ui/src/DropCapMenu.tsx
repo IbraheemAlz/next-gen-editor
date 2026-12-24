@@ -15,6 +15,7 @@ import {
     type DropCapKind,
 } from '@nge/core';
 import { createMenu } from './createMenu';
+import { Chevron } from './icons';
 import { DropCapDialog } from './DropCapDialog';
 import { DROP_CAP_KINDS } from './dropCapModel';
 import { DropCapIcon } from './layoutIcons';
@@ -40,9 +41,9 @@ export const DropCapMenu: Component = () => {
     };
 
     return (
-        <div class="nge-layout-menu">
+        <div class="nge-menu-button">
             <button
-                class="nge-btn nge-layout__btn"
+                class="nge-btn"
                 type="button"
                 title={gate.title(
                     closed() ?? 'Drop Cap: make the first letter of the paragraph a large one',
@@ -50,20 +51,20 @@ export const DropCapMenu: Component = () => {
                 disabled={closed() !== undefined || gate.locked()}
                 {...menu.trigger}
             >
-                <DropCapIcon size={16} />
-                <span class="nge-layout__label">Drop Cap</span>
-                <span aria-hidden="true">▾</span>
+                <DropCapIcon size={20} />
+                <span class="nge-btn__word">Drop Cap</span>
+                <Chevron />
             </button>
             <Show when={menu.open() ? state.dropCap() : undefined}>
                 {(now) => (
-                    <ul class="nge-layout-menu__list" {...menu.list}>
+                    <ul class="nge-menu" {...menu.list}>
                         <For each={DROP_CAP_KINDS}>
                             {(k) => (
                                 <li role="none">
                                     <button
                                         role="menuitemradio"
                                         aria-checked={now().kind === k.id}
-                                        class="nge-layout-menu__item"
+                                        class="nge-menu__item"
                                         type="button"
                                         onClick={() => void choose(now(), k.id)}
                                     >
@@ -72,11 +73,11 @@ export const DropCapMenu: Component = () => {
                                 </li>
                             )}
                         </For>
-                        <li role="separator" class="nge-layout-menu__sep" />
+                        <li role="separator" class="nge-menu__separator" />
                         <li role="none">
                             <button
                                 role="menuitem"
-                                class="nge-layout-menu__item"
+                                class="nge-menu__item"
                                 type="button"
                                 onClick={() => {
                                     menu.close();

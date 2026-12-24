@@ -80,8 +80,13 @@ const isCollapsed = (a: LogicalPos, b: LogicalPos): boolean => posKey(a) === pos
 
 /** Selection identity: the range plus the story it is expressed in
  *  (story-mode ranges are story-relative, so the same numbers can name
- *  different text in the body and in a header). */
-function selectionKey(ev: Extract<Event, { type: 'SELECTION_CHANGED' }>): string {
+ *  different text in the body and in a header). `null`: nothing to keep warm.
+ *  That goes for a selected picture too (issue #1024): its copy carries the
+ *  picture itself, which the synchronous write cannot. */
+function selectionKey(ev: Extract<Event, { type: 'SELECTION_CHANGED' }>): string | null {
+    if (isCollapsed(ev.range.start, ev.range.end) || ev.selection_kind?.kind === 'OBJECT') {
+        return null;
+    }
     const story = ev.editing_story ? JSON.stringify(ev.editing_story) : 'body';
     return `${story}|${posKey(ev.range.start)}|${posKey(ev.range.end)}`;
 }
@@ -176,7 +181,7 @@ export function createClipboardPrefetch(
         /* The revision fields are additive (`#[serde(default)]` → optional
            on the wire); a producer that omits one leaves it unchanged. */
         if (ev.type === 'SELECTION_CHANGED') {
-            const key = isCollapsed(ev.range.start, ev.range.end) ? null : selectionKey(ev);
+            const key = selectionKey(ev);
             const page = ev.page_revision ?? ev.document_revision ?? pageRevision;
             if (key !== liveKey || page !== pageRevision) {
                 liveKey = key;

@@ -323,7 +323,7 @@ pub(crate) fn table_content_key(
     table: &engine::Table,
     depth: u32,
 ) -> (u64, bool) {
-    let memo = (node_addr(table), depth);
+    let memo = (node_addr(table), depth, tl.sctx.ground);
     if let Some(&hit) = tl.content_keys.get(&memo) {
         return hit;
     }
@@ -348,6 +348,10 @@ pub(crate) fn table_content_key(
     document's (`<w:doNotUseHTMLParagraphAutoSpacing/>`), and this cache
     outlives a document. */
     (tl.sctx.gap_rule() as u8).hash(&mut h);
+    /* Issue #1019 — what shows through a cell without shading. */
+    automatic_text_color(tl.sctx.ground).hash(&mut h);
+    /* Issue #183 — so is what its tables stand by. */
+    table_rooms::stands_by_text(&tl.sctx).hash(&mut h);
     font_id.hash(&mut h);
     matches!(base_direction, ShapingDirection::Rtl).hash(&mut h);
     px_size.to_bits().hash(&mut h);
@@ -377,16 +381,19 @@ pub(crate) fn table_content_key(
         width,
         alignment,
         indent_twips,
+        indent_stated,
         borders,
         cell_margins,
         table_style_id,
         layout,
+        autofit_stated,
         bidi_visual,
         bidi_visual_off,
         grab_bag: _,
         look,
         row_band_size,
         col_band_size,
+        cell_spacing,
     } = props;
     /* Issue #356 — the style the id resolves to (folded `basedOn`
     chain, the default table style when it names none): a change to the
@@ -406,12 +413,14 @@ pub(crate) fn table_content_key(
     hash_debug(width, &mut h);
     row_band_size.hash(&mut h);
     col_band_size.hash(&mut h);
+    hash_debug(cell_spacing, &mut h);
     grid.hash(&mut h);
     matches!(layout, engine::TableLayout::Fixed).hash(&mut h);
+    autofit_stated.hash(&mut h);
     hash_debug(cell_margins, &mut h);
     hash_debug(borders, &mut h);
-    engine_align_disc(*alignment).hash(&mut h);
-    indent_twips.hash(&mut h);
+    hash_debug(alignment, &mut h);
+    (indent_twips, indent_stated).hash(&mut h);
     /* Issue #786 — with the folded style above: the effective direction. */
     bidi_visual.hash(&mut h);
     bidi_visual_off.hash(&mut h);
@@ -422,20 +431,31 @@ pub(crate) fn table_content_key(
                 engine::RowProperties {
                     height,
                     cant_split,
+                    cant_split_off,
                     header,
+                    header_off,
                     grab_bag: _,
                     revisions,
+                    grid_before,
+                    grid_after,
+                    width_before,
+                    width_after,
+                    cell_spacing,
                 },
             cells,
             source_markup: _,
         } = row;
         hash_debug(height, &mut h);
+        (grid_before, grid_after).hash(&mut h);
+        hash_debug(width_before, &mut h);
+        hash_debug(width_after, &mut h);
+        hash_debug(cell_spacing, &mut h);
         /* Tracked row insertions / deletions (#365) draw nothing today;
         hashed anyway (almost always empty) so a future tracked-row
         rendering cannot be served a stale box. */
         hash_debug(revisions, &mut h);
-        header.hash(&mut h);
-        cant_split.hash(&mut h);
+        (header, header_off).hash(&mut h);
+        (cant_split, cant_split_off).hash(&mut h);
         cells.len().hash(&mut h);
         for (ci, cell) in cells.iter().enumerate() {
             let engine::TableCell {
@@ -447,6 +467,7 @@ pub(crate) fn table_content_key(
                         borders,
                         shading,
                         v_align,
+                        v_align_top,
                         cell_margins,
                         grab_bag: _,
                     },
@@ -459,29 +480,40 @@ pub(crate) fn table_content_key(
             hash_debug(borders, &mut h);
             shading.hash(&mut h);
             hash_debug(v_align, &mut h);
+            v_align_top.hash(&mut h);
             hash_debug(cell_margins, &mut h);
             let (key, inner_capped) = cell_blocks_key(tl, blocks, depth + 1);
             key.hash(&mut h);
             capped |= inner_capped;
-            /* Issue #356 — a styled cell's own paragraphs, laid out under
-            its layer (`layout_cell_blocks`; a nested table resolves its
-            own style, a flattened one none). */
             if let Some(layer) = styled.as_ref().and_then(|f| f.layer(ri, ci)) {
-                let sctx = tl.sctx.in_cell(Some(layer));
-                let at = |i: usize| blocks.get(i);
-                for (i, b) in blocks.iter().enumerate() {
-                    if let engine::Block::Paragraph(p) = b {
-                        let laid = sctx.cell_paragraph(p);
-                        let place = Place::in_cell(&at, i);
-                        layered_paragraph_key(tl.cfg, tl.scale, sctx, &laid, place).hash(&mut h);
-                    }
-                }
+                layer_key(tl, blocks, layer).hash(&mut h);
             }
         }
     }
     let out = (h.finish(), capped);
     tl.content_keys.insert(memo, out);
     out
+}
+
+/// Issue #356 — the key of a styled cell's own paragraphs as they lay out
+/// under its `layer` (`layout_cell_blocks`; a nested table resolves its own
+/// style, a flattened one none).
+fn layer_key(
+    tl: &TableLayout<'_, '_>,
+    blocks: &[engine::Block],
+    layer: &engine::TableCellLayer,
+) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let sctx = tl.sctx.in_cell(Some(layer));
+    let at = |i: usize| blocks.get(i);
+    for (i, b) in blocks.iter().enumerate() {
+        if let engine::Block::Paragraph(p) = b {
+            let laid = sctx.cell_paragraph(p);
+            let place = Place::in_cell(&at, i);
+            layered_paragraph_key(tl.cfg, tl.scale, sctx, &laid, place).hash(&mut h);
+        }
+    }
+    h.finish()
 }
 
 /// Issue #379 — content fingerprint of one cell's `blocks`, where a
@@ -493,7 +525,12 @@ pub(crate) fn cell_blocks_key(
     blocks: &[engine::Block],
     depth: u32,
 ) -> (u64, bool) {
-    let memo = (blocks.as_ptr() as usize, blocks.len(), depth);
+    let memo = (
+        blocks.as_ptr() as usize,
+        blocks.len(),
+        depth,
+        tl.sctx.ground,
+    );
     if let Some(&hit) = tl.cell_keys.get(&memo) {
         return hit;
     }
@@ -539,12 +576,14 @@ fn box_key(content: u64, available_width_px: f32, depth: u32) -> u64 {
     h.finish()
 }
 
-/// Intrinsic-cache key: a cell's blocks at a depth (width-independent).
-fn intrinsic_key(content: u64, depth: u32) -> u64 {
+/// Intrinsic-cache key: a cell's blocks at a depth, and the key of its
+/// table-style layer (width-independent).
+fn intrinsic_key(content: u64, depth: u32, layer: Option<u64>) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     b"cell-intrinsic".hash(&mut h);
     content.hash(&mut h);
     depth.hash(&mut h);
+    layer.hash(&mut h);
     h.finish()
 }
 
@@ -631,18 +670,20 @@ pub(crate) fn layout_table_box_persistent(
 
 /// Issue #379 — a cell's `(min_content, max_content)` through the
 /// content-keyed cache (width-independent; `depth` is the level a table
-/// among `blocks` sits at). A hit must be a finite, ordered pair.
+/// among `blocks` sits at, `layer` what the cell's table style adds). A hit
+/// must be a finite, ordered pair.
 pub(crate) fn measure_unbreakable_width_persistent(
     tl: &mut TableLayout<'_, '_>,
     blocks: &[engine::Block],
     depth: u32,
+    layer: Option<&engine::TableCellLayer>,
 ) -> (f32, f32) {
     #[cfg(test)]
     if TABLE_CACHE_BYPASS.with(std::cell::Cell::get) {
-        return measure_unbreakable_width_uncached(tl, blocks, depth);
+        return measure_unbreakable_width_uncached(tl, blocks, depth, layer);
     }
     let (content, capped) = cell_blocks_key(tl, blocks, depth);
-    let key = intrinsic_key(content, depth);
+    let key = intrinsic_key(content, depth, layer.map(|l| layer_key(tl, blocks, l)));
     if let Some(hit) = tl.cache.tables.intrinsic.get(&key).cloned() {
         let (lo, hi) = hit.widths;
         if lo.is_finite() && hi.is_finite() && lo >= 0.0 && hi >= 0.0 {
@@ -656,7 +697,7 @@ pub(crate) fn measure_unbreakable_width_persistent(
         note_layout_degradation(LayoutDegradeReason::TableCacheMismatch);
     }
     let (widths, notes) =
-        with_captured_notes(|| measure_unbreakable_width_uncached(tl, blocks, depth));
+        with_captured_notes(|| measure_unbreakable_width_uncached(tl, blocks, depth, layer));
     tl.cache
         .tables
         .intrinsic
@@ -687,34 +728,30 @@ pub(crate) fn cached_table_tree_is_consistent(
     }
     /* Issue #356 — the cells' paragraphs were laid out (and stamped)
     with their table-style layer: checked against the same view. */
-    let styled = table_rooms::StyledTable::new(table, sctx.table_styles, scale);
+    let styled = StyledTable::new(table, &sctx, depth, scale);
     let rtl = table.props.is_bidi_visual(sctx.table_styles);
-    let want_columns = match table.props.layout {
-        engine::TableLayout::Autofit => autofit_column_count(table, table.grid.len()),
-        engine::TableLayout::Fixed => table.grid.len(),
-    };
-    if cached.columns.len() != want_columns
+    if cached.columns.len() != table.laid_out_columns()
         || cached.size.width.to_bits()
             != table_width_of(&cached.columns, styled.rooms.inside(available_width_px)).to_bits()
     {
         return false;
     }
     for (ri, (row_box, row)) in cached.rows.iter().zip(&table.rows).enumerate() {
-        let exact =
-            matches!(row.props.height, Some(engine::RowHeight::Exact { twips }) if twips > 0);
-        let cant_split = row.props.cant_split
-            || matches!(row.props.height, Some(engine::RowHeight::Exact { .. }));
-        if row_box.header != row.props.header
-            || row_box.cant_split != cant_split
+        let props = styled.format.row(ri);
+        let exact = matches!(props.height, Some(engine::RowHeight::Exact { twips }) if twips > 0);
+        if row_box.header != props.header
+            || row_box.cant_split != stays_whole(&props)
             || row_box.exact_height != exact
             || row_box.border_below.to_bits() != styled.rooms.below(ri).to_bits()
+            || [row_box.border_opening, row_box.border_closing] != styled.rooms.part(ri)
+            || row_box.spaced != styled.format.is_spaced()
         {
             return false;
         }
         for (ci, (cell_box, cell)) in row_box.cells.iter().zip(&row.cells).enumerate() {
             /* Issue #875 — margins and the borders' room; a cell that ends
             the table has the bottom border's on top. */
-            let pad = styled.rooms.padding(table, (ri, ci), scale);
+            let pad = styled.rooms.padding(&styled.format, (ri, ci), scale);
             let (visual_left, visual_right) = if rtl {
                 (pad.end, pad.start)
             } else {

@@ -112,9 +112,9 @@ fn poisoned(bad: f32) -> Vec<(Command, &'static str)> {
         (
             Command::SetParagraphIndent {
                 range: Some(range(0, 0)),
-                start_pt: 0.0,
-                end_pt: bad,
-                first_line_pt: 0.0,
+                start_pt: Some(0.0),
+                end_pt: Some(bad),
+                first_line_pt: Some(0.0),
             },
             "SetParagraphIndent: end_pt is ",
         ),

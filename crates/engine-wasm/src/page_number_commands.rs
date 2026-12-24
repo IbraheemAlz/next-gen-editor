@@ -103,7 +103,7 @@ impl Engine {
         if let Some(refused) = self.refuse_untracked("Page numbers: a header or footer line") {
             return refused;
         }
-        self.undo.push(doc);
+        self.push_edit(doc);
         if let Some(open) = open
             && let Some(sel) = self.selection.as_mut()
             && let Ok([anchor, caret]) = <[EnginePos; 2]>::try_from(open.carets)

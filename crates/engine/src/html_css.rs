@@ -3,7 +3,8 @@
 //!
 //! Word, Outlook, Excel, LibreOffice and most pages write their look into a
 //! `<style>` sheet. [`Sheet`] reads its simple selectors (`p`, `.x`, `p.x` and
-//! lists of them) and nothing else: no combinators, pseudo classes or
+//! lists of them) and what a page draws in front of its list items
+//! ([`DRAWN_MARKER`]), nothing else: no combinators, pseudo classes or
 //! `@media`. [`Sheet::declared`] is the one answer to "what is declared for
 //! this element": a declaration list in cascade order, so whoever reads it
 //! lets the last one win. A reader sees the properties it knows; there is no
@@ -26,6 +27,12 @@ const MAX_PROPERTIES: usize = 48;
 const MAX_VALUE: usize = 256;
 /// Class names looked at per element.
 const MAX_CLASSES: usize = 16;
+
+/// A property of our own, for a list or one of its items: the `content` that
+/// stands in front of the items by a rule like `.x > li:before { content:
+/// counter(n) ". " }`. A web page exported by Google Docs has all its numbers
+/// there, under a `list-style-type: none`.
+pub(crate) const DRAWN_MARKER: &str = "-nge-drawn-marker";
 
 /// The pieces of `css` between the `stop`s that stand in no quotes and no
 /// brackets.
@@ -226,7 +233,19 @@ impl Sheet {
                 });
             }
         }
-        for (element, class) in split_css(selectors, b',').filter_map(simple_selector) {
+        let drawn = declared.iter().rfind(|d| &*d.name == "content");
+        let drawn = drawn.map(|d| Kept {
+            name: DRAWN_MARKER.into(),
+            ..d.clone()
+        });
+        for selector in split_css(selectors, b',') {
+            let (named, declared) = match simple_selector(selector) {
+                Some(named) => (Some(named), declared.as_slice()),
+                None => (marker_selector(selector), drawn.as_slice()),
+            };
+            let Some((element, class)) = named.filter(|_| !declared.is_empty()) else {
+                continue;
+            };
             if self.kept >= MAX_DECLARATIONS {
                 return;
             }
@@ -237,7 +256,7 @@ impl Sheet {
                 .entry(element.to_ascii_lowercase())
                 .or_default();
             self.kept += 1;
-            for d in &declared {
+            for d in declared {
                 self.kept += rule.keep(d);
             }
         }
@@ -359,6 +378,23 @@ fn simple_selector(selector: &str) -> Option<(&str, &str)> {
     let is_class = selector.len() > element.len();
     (named(element) && named(class) && is_class != class.is_empty() && !selector.is_empty())
         .then_some((element, class))
+}
+
+/// `(element, class)` of the list, or of the items, that `selector` puts
+/// something in front of: `.x > li:before`, `ol li::before`, `li.x:before`.
+fn marker_selector(selector: &str) -> Option<(&str, &str)> {
+    let item = selector.trim().strip_suffix("before")?;
+    let item = item.strip_suffix("::").or(item.strip_suffix(':'))?;
+    let is_step = |c: char| c == '>' || c.is_whitespace();
+    let (list, last) = match item.rfind(is_step) {
+        Some(at) => (item[..at].trim_end_matches(is_step), &item[at + 1..]),
+        None => ("", item),
+    };
+    let named = simple_selector(last).filter(|(element, _)| element.eq_ignore_ascii_case("li"))?;
+    match list {
+        "" => Some(named),
+        _ => simple_selector(list),
+    }
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { copied } from './helpers/clipboard';
-import { boot, settle } from './helpers/editor';
+import { boot, ribbonTool, settle } from './helpers/editor';
 import { pickTableSize } from './helpers/tables';
 
 /* Issue #757 (oracle row C9) — `Before`, a 3 x 3 table, `After`; the mouse
@@ -178,7 +178,7 @@ test('Cut over a table selected whole copies its cells and removes it', async ({
 test('review mode marks the table deleted: reject keeps it, accept removes it', async ({ page }) => {
     test.setTimeout(120_000);
     const at = await oracleDoc(page);
-    const track = page.getByRole('button', { name: 'Track changes', exact: true });
+    const track = await ribbonTool(page, 'Review', 'Track changes');
     await track.click();
     await expect(track).toHaveAttribute('aria-pressed', 'true');
     for (const [resolve, left] of [
@@ -189,7 +189,7 @@ test('review mode marks the table deleted: reject keeps it, accept removes it', 
         await page.keyboard.press('Backspace');
         /* Struck, not removed. */
         expect(await body(page)).toEqual(['Before', ORIGINAL, 'After']);
-        await page.getByRole('button', { name: resolve }).click();
+        await (await ribbonTool(page, 'Review', resolve)).click();
         expect(await body(page), resolve).toEqual(left);
     }
 });

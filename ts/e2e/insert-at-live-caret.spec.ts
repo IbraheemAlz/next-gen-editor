@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, burst, openTab, settle, type BurstStep, type RibbonTab } from './helpers/editor';
 import { dispatch } from './helpers/images';
+import { INSERTS, labelled, menuItem } from './helpers/inserts';
 import { outline, paragraphProps, savedXml } from './helpers/outline';
 
 /* Issue #964 — a toolbar command goes where the ENGINE's caret is when its
@@ -42,25 +43,6 @@ async function pressIntoFirst(page: Page, last = 1): Promise<BurstStep[]> {
     ];
 }
 
-const labelled = (label: string) => `button[aria-label="${label}"]`;
-const FIELD = '.nge-fields__trigger';
-const fieldItem = (n: number) => `.nge-fields__menu > li:nth-child(${n}) button`;
-const menuItem = (n: number) => `.nge-layout-menu__list > li:nth-child(${n}) button`;
-
-/** Every insert: its tab, the clicks that make it, and the document after. */
-const INSERTS: ReadonlyArray<[string, RibbonTab, string[], string[]]> = [
-    ['a page break', 'Layout', [labelled('Insert break'), menuItem(1)], ['fixy', '[page break]', 'rst']],
-    ['a section break', 'Layout', [labelled('Insert break'), menuItem(4)], ['[section]fixy', 'rst']],
-    ['a page number', 'Insert', [FIELD, fieldItem(1)], ['fixy[field]1rst']],
-    ['a table of contents', 'References', [FIELD, fieldItem(8)], ['fixy', '[field]No table of contents entries found.', 'rst']],
-    ['a footnote', 'References', [labelled('Insert footnote')], ['fixy[footnote]rst']],
-    ['an endnote', 'References', [labelled('Insert endnote')], ['fixy[endnote]rst']],
-    ['a text box', 'Insert', [labelled('Insert text box')], ['fixy[text box]rst']],
-    ['a table', 'Insert', [labelled('Insert table'), labelled('3 × 3 table')], ['fixy', '[table]', 'rst']],
-    ['a horizontal line', 'Insert', [labelled('Horizontal line')], ['fixy[line]rst']],
-    ['a symbol', 'Insert', [labelled('Insert symbol'), '.nge-symbols [aria-label="Em dash"]'], ['fixy\u2014rst']],
-];
-
 test.describe('a click, two letters and the control in one task', () => {
     for (const [what, tab, clicks, after] of INSERTS) {
         test(`${what} goes to the clicked place, behind the letters`, async ({ page }) => {
@@ -73,7 +55,7 @@ test.describe('a click, two letters and the control in one task', () => {
                 ...clicks.map((click) => ({ click })),
             ]);
             await settle(page);
-            expect(outline(await savedXml(page))).toEqual([...after, 'second line']);
+            expect(outline(await savedXml(page))).toEqual([...after('fixy', 'rst'), 'second line']);
         });
     }
 
@@ -139,6 +121,23 @@ test.describe('a click and a paragraph control in one task', () => {
             expect(paragraphProps(xml, 0)).toMatch(made);
             expect(paragraphProps(xml, xml.split('<w:p>').length - 2)).toBe(paragraphProps(before, 1));
         });
+    }
+});
+
+/* Issue #1048 - a new selection counts as well as a new caret. */
+test('Ctrl+A and paragraph controls in one task change every paragraph', async ({ page }) => {
+    await start(page);
+    await openTab(page, 'Home');
+    await burst(page, [
+        { key: 'a', code: 'KeyA', ctrl: true },
+        { click: labelled('Numbered list') },
+        { click: labelled('Align center') },
+    ]);
+    await settle(page);
+    const xml = await savedXml(page);
+    for (const n of [0, 1]) {
+        expect(paragraphProps(xml, n)).toMatch(/<w:numPr>/);
+        expect(paragraphProps(xml, n)).toMatch(/<w:jc w:val="center"\/>/);
     }
 });
 

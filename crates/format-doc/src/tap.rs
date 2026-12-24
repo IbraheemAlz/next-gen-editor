@@ -24,12 +24,11 @@
 //! row, 2.4.3), revision marks.
 
 use engine::{
-    Alignment, BorderStroke, BorderStyle, CellBorders, CellMargins, CellWidth,
-    MAX_POINT_FIELD_TWIPS, RowHeight, clamp_border_eighth_pt,
+    Alignment, BorderStroke, CellBorders, CellMargins, CellWidth, MAX_POINT_FIELD_TWIPS, RowHeight,
 };
 
-use crate::le::{u16_at, u32_at};
-use crate::props::ico_rgb;
+use crate::borders::{brc, brc80, shd, shd80};
+use crate::le::u16_at;
 use crate::sprm::Prl;
 
 // Table sprms (2.6.3), by the name the specification gives them.
@@ -95,9 +94,10 @@ pub(crate) struct CellDef {
     /// width, which `sprmTCellWidth` may replace.
     pub(crate) fts_width: u8,
     pub(crate) w_width: u16,
-    /// Top, logical left, bottom, logical right. `None` = not set (the
+    /// Top, logical left, bottom, logical right, then the lines across the
+    /// cell from its top left and its top right corner. `None` = not set (the
     /// table borders show); a set `BorderStyle::None` stroke removes one.
-    pub(crate) borders: [Option<BorderStroke>; 4],
+    pub(crate) borders: [Option<BorderStroke>; 6],
     /// `None` = not set; `Some(None)` = explicitly not shaded.
     pub(crate) shading: Option<Option<[u8; 4]>>,
     /// `sprmTCellPadding`: per-cell margins.
@@ -174,165 +174,6 @@ fn i16_at(b: &[u8], at: usize) -> Option<i16> {
 /// A Bool8 / Bool16 operand: any nonzero first byte is true.
 fn flag(p: &Prl) -> bool {
     p.operand.first().is_some_and(|&v| v != 0)
-}
-
-/// The `ST_Border` token of a BrcType (2.9.18) that the model keeps as
-/// [`BorderStyle::Other`] — the names the `.docx` reader keeps for the
-/// same line styles.
-fn other_style(t: u8) -> Option<&'static str> {
-    Some(match t {
-        0x08 => "dotDash",
-        0x09 => "dotDotDash",
-        0x0A => "triple",
-        0x0B => "thinThickSmallGap",
-        0x0C => "thickThinSmallGap",
-        0x0D => "thinThickThinSmallGap",
-        0x0E => "thinThickMediumGap",
-        0x0F => "thickThinMediumGap",
-        0x10 => "thinThickThinMediumGap",
-        0x11 => "thinThickLargeGap",
-        0x12 => "thickThinLargeGap",
-        0x13 => "thinThickThinLargeGap",
-        0x14 => "wave",
-        0x15 => "doubleWave",
-        0x16 => "dashSmallGap",
-        0x17 => "dashDotStroked",
-        0x18 => "threeDEmboss",
-        0x19 => "threeDEngrave",
-        0x1A => "outset",
-        0x1B => "inset",
-        _ => return None,
-    })
-}
-
-/// A border stroke from the fields both `Brc80` (2.9.17) and `Brc`
-/// (2.9.16) carry. `brc_type` 0 is "no border": a set `None` stroke when
-/// `explicit`, else not set. 0xFF "MUST be ignored": not set.
-fn stroke(
-    brc_type: u8,
-    width_eighths: u8,
-    color: Option<[u8; 4]>,
-    flags: u8,
-    explicit: bool,
-) -> Option<BorderStroke> {
-    let style = match brc_type {
-        0x00 if explicit => BorderStyle::None,
-        0x00 | 0xFF => return None,
-        0x03 => BorderStyle::Double,
-        0x06 => BorderStyle::Dotted,
-        0x07 => BorderStyle::Dashed,
-        t => match other_style(t) {
-            Some(token) => BorderStyle::Other(token.to_string()),
-            /* 0x01 single, 0x05 thin single, and the values the table
-            does not list: a single line. */
-            None => BorderStyle::Single,
-        },
-    };
-    /* dptLineWidth: eighths of a point, "values of less than 2 are
-    considered to be equivalent to 2"; held to Word's 1/4 .. 6 pt. */
-    let size_eighth_pt = clamp_border_eighth_pt(&style, u16::from(width_eighths.max(2)));
-    let space = u16::from(flags & 0x1F);
-    Some(BorderStroke {
-        size_eighth_pt: if matches!(style, BorderStyle::None) {
-            0
-        } else {
-            size_eighth_pt
-        },
-        style,
-        color,
-        space_pt: (space > 0).then_some(space),
-        shadow: flags & 0x20 != 0,
-        frame: flags & 0x40 != 0,
-    })
-}
-
-/// A `Brc80MayBeNil` (2.9.18): `0xFFFFFFFF` is nil — "no border", a set
-/// `None` stroke when `explicit`, else not set.
-fn brc80(b: &[u8], explicit: bool) -> Option<BorderStroke> {
-    let [width, brc_type, ico, flags]: [u8; 4] = b.get(..4)?.try_into().ok()?;
-    if u32_at(b, 0) == Some(u32::MAX) {
-        return stroke(0, 0, None, 0, explicit);
-    }
-    stroke(brc_type, width, ico_rgb(ico), flags, explicit)
-}
-
-/// A `COLORREF` (2.9.43): red, green, blue, `fAuto` (0xFF = automatic).
-fn colorref(b: &[u8]) -> Option<Option<[u8; 3]>> {
-    let [r, g, bl, auto]: [u8; 4] = b.get(..4)?.try_into().ok()?;
-    Some((auto != 0xFF).then_some([r, g, bl]))
-}
-
-/// A `Brc` (2.9.16): `cv`, `dptLineWidth`, `brcType`, then `dptSpace` /
-/// `fShadow` / `fFrame` in the low bits of the last two bytes.
-fn brc(b: &[u8], explicit: bool) -> Option<BorderStroke> {
-    let color = colorref(b)?.map(|[r, g, bl]| [r, g, bl, 255]);
-    let width = *b.get(4)?;
-    let brc_type = *b.get(5)?;
-    let flags = *b.get(6)?;
-    stroke(brc_type, width, color, flags, explicit)
-}
-
-/// The coverage of a shading pattern (`Ipat`, 2.9.124) in thousandths:
-/// the share of the foreground colour in the cell's visible fill. Clear
-/// is 0, solid 1000, the percentage patterns their percentage; the stripe
-/// and cross patterns are approximated by their ink coverage (dark ones
-/// about half, thin ones about a quarter). `None` for nil / unknown.
-fn ipat_coverage(ipat: u16) -> Option<u32> {
-    const PCT: [u32; 12] = [50, 100, 200, 250, 300, 400, 500, 600, 700, 750, 800, 900];
-    const PCT_NEW: [u32; 27] = [
-        25, 75, 125, 150, 175, 225, 275, 325, 350, 375, 425, 450, 475, 525, 550, 575, 625, 650,
-        675, 725, 775, 825, 850, 875, 925, 950, 975,
-    ];
-    Some(match ipat {
-        0x0000 => 0,
-        0x0001 => 1000,
-        0x0002..=0x000D => PCT[usize::from(ipat - 2)],
-        0x000E..=0x0013 => 500,
-        0x0014..=0x0019 => 250,
-        0x0023..=0x003D => PCT_NEW[usize::from(ipat - 0x23)],
-        _ => return None,
-    })
-}
-
-/// The visible fill of a shading: the pattern's foreground (automatic =
-/// black) laid over its background (automatic = white) at the pattern's
-/// coverage. Clear with an automatic background is no fill; nil or an
-/// unknown pattern is no fill.
-fn shade(fore: Option<[u8; 3]>, back: Option<[u8; 3]>, ipat: u16) -> Option<[u8; 4]> {
-    let coverage = ipat_coverage(ipat)?;
-    if coverage == 0 {
-        return back.map(|[r, g, b]| [r, g, b, 255]);
-    }
-    let f = fore.unwrap_or([0, 0, 0]);
-    let b = back.unwrap_or([255, 255, 255]);
-    let mix = |fc: u8, bc: u8| {
-        ((u32::from(fc) * coverage + u32::from(bc) * (1000 - coverage) + 500) / 1000) as u8
-    };
-    Some([mix(f[0], b[0]), mix(f[1], b[1]), mix(f[2], b[2]), 255])
-}
-
-/// What a 10-byte `Shd` (2.9.248) says: `None` for `ShdNil` (all-ones
-/// colours with ipatAuto, or the nil pattern) — the caller decides what
-/// nil means — else the fill (`Some(None)` = no fill, `ShdAuto` among
-/// them).
-fn shd(b: &[u8]) -> Option<Option<Option<[u8; 4]>>> {
-    let fore = colorref(b)?;
-    let back = colorref(b.get(4..)?)?;
-    let ipat = u16_at(b, 8)?;
-    let nil = ipat == 0xFFFF || (b.get(..8) == Some(&[0xFF; 8][..]) && ipat == 0);
-    Some((!nil).then(|| shade(fore, back, ipat)))
-}
-
-/// A 2-byte `Shd80` (2.9.249): icoFore, icoBack (5 bits each), ipat (6
-/// bits). `Shd80Nil` (all bits of the three set) is no shading.
-fn shd80(b: &[u8]) -> Option<Option<[u8; 4]>> {
-    let v = u16_at(b, 0)?;
-    let (fore, back, ipat) = (v & 0x1F, (v >> 5) & 0x1F, v >> 10);
-    if fore == 0x1F && back == 0x1F && ipat == 0x3F {
-        return Some(None);
-    }
-    let rgb = |i: u16| ico_rgb(i as u8).map(|[r, g, b, _]| [r, g, b]);
-    Some(shade(rgb(fore), rgb(back), ipat))
 }
 
 impl Tap {
@@ -415,8 +256,9 @@ impl Tap {
             }
             /* TableBrc80Operand / TableBrcOperand: cb, ItcFirstLim,
             bordersToApply (0x01 top, 0x02 logical left, 0x04 bottom, 0x08
-            logical right), the border. Nil here is "no border": a set
-            none stroke over the table's. */
+            logical right, 0x10 top left to bottom right, 0x20 top right to
+            bottom left), the border. Nil here is "no border": a set none
+            stroke over the table's. */
             T_SET_BRC80 | T_SET_BRC => {
                 let (Some(&first), Some(&lim), Some(&sides)) = (op.get(1), op.get(2), op.get(3))
                 else {
@@ -611,6 +453,7 @@ fn six_edges(e: impl Fn(usize) -> Option<BorderStroke>) -> CellBorders {
         right: e(3),
         inside_h: e(4),
         inside_v: e(5),
+        ..CellBorders::default()
     }
 }
 
@@ -627,7 +470,7 @@ fn tc80(tc: &[u8]) -> CellDef {
         v_align: ((grf >> 7) & 3) as u8,
         fts_width: ((grf >> 9) & 7) as u8,
         w_width: u16_at(tc, 2).unwrap_or(0),
-        borders: [border(0), border(1), border(2), border(3)],
+        borders: [border(0), border(1), border(2), border(3), None, None],
         shading: None,
         margins: None,
     }
@@ -644,56 +487,6 @@ mod tests {
             tap.apply(&p);
         }
         tap
-    }
-
-    #[test]
-    fn shading_blends_the_pattern_over_its_background() {
-        assert_eq!(shade(None, None, 0), None, "clear, automatic: no fill");
-        assert_eq!(shade(None, Some([1, 2, 3]), 0), Some([1, 2, 3, 255]));
-        assert_eq!(
-            shade(None, None, 1),
-            Some([0, 0, 0, 255]),
-            "solid auto = black"
-        );
-        assert_eq!(
-            shade(None, None, 5),
-            Some([191, 191, 191, 255]),
-            "Gray-25%: black at 25 % over white"
-        );
-        assert_eq!(shade(Some([255, 0, 0]), None, 0xFFFF), None, "nil");
-        /* Shd80 Nil, and an ico 7 (yellow) background under clear. */
-        assert_eq!(shd80(&[0xFF, 0xFF]), Some(None));
-        assert_eq!(
-            shd80(&(7u16 << 5).to_le_bytes()),
-            Some(Some([255, 255, 0, 255]))
-        );
-    }
-
-    #[test]
-    fn borders_map_brc_types_and_clamp_widths() {
-        /* Brc80: 1 pt single in red (ico 6), 2 pt of space. */
-        let b = brc80(&[8, 0x01, 6, 2], false).unwrap();
-        assert_eq!(b.style, BorderStyle::Single);
-        assert_eq!(b.size_eighth_pt, 8);
-        assert_eq!(b.color, Some([255, 0, 0, 255]));
-        assert_eq!(b.space_pt, Some(2));
-        /* A width past 6 pt is held to it; a thin one to 1/4 pt. */
-        assert_eq!(brc80(&[200, 0x03, 0, 0], false).unwrap().size_eighth_pt, 48);
-        assert_eq!(brc80(&[0, 0x01, 0, 0], false).unwrap().size_eighth_pt, 2);
-        assert_eq!(
-            brc80(&[4, 0x14, 0, 0], false).unwrap().style,
-            BorderStyle::Other("wave".into())
-        );
-        /* None and nil: not set in a TC80, a set none stroke in TSetBrc. */
-        assert_eq!(brc80(&[0, 0, 0, 0], false), None);
-        assert_eq!(brc80(&[0xFF; 4], false), None);
-        assert_eq!(brc80(&[0xFF; 4], true).unwrap().style, BorderStyle::None);
-        /* Brc: a COLORREF, then width and type. */
-        let b = brc(&[0x12, 0x34, 0x56, 0, 12, 0x07, 0x20, 0], false).unwrap();
-        assert_eq!(
-            (b.style, b.size_eighth_pt, b.color, b.shadow),
-            (BorderStyle::Dashed, 12, Some([0x12, 0x34, 0x56, 255]), true)
-        );
     }
 
     #[test]

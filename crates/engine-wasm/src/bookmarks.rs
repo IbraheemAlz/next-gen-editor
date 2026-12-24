@@ -36,7 +36,7 @@ impl Engine {
         let Some(doc) = changed else {
             return self.selection_changed();
         };
-        self.undo.push(doc);
+        self.push_edit(doc);
         self.announce(AnnouncementPriority::Polite, what());
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {

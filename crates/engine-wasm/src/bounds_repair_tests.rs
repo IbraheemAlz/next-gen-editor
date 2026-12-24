@@ -213,7 +213,7 @@ fn restore_clamps_border_widths_and_cuts_the_tab_list() {
     let cell = TableCell {
         props: CellProperties {
             borders: Some(CellBorders {
-                left: stroke(BorderStyle::Dashed, 49),
+                left: stroke(BorderStyle::Dashed, 97),
                 ..Default::default()
             }),
             ..Default::default()
@@ -235,7 +235,7 @@ fn restore_clamps_border_widths_and_cuts_the_tab_list() {
         ..Default::default()
     }));
     doc.body_section.page_borders = Some(PageBorders {
-        left: stroke(BorderStyle::Single, 96),
+        left: stroke(BorderStyle::Single, 192),
         ..Default::default()
     });
     assert!(engine::first_point_field_beyond_bound(&doc).is_some());
@@ -272,7 +272,7 @@ fn restore_clamps_border_widths_and_cuts_the_tab_list() {
     let doc = e.undo.current();
     let p = doc.blocks[0].as_paragraph().expect("paragraph");
     let b = p.props.borders.as_ref().expect("borders");
-    assert_eq!(b.top.as_ref().map(|s| s.size_eighth_pt), Some(48));
+    assert_eq!(b.top.as_ref().map(|s| s.size_eighth_pt), Some(96));
     assert_eq!(b.bottom.as_ref().map(|s| s.size_eighth_pt), Some(2));
     assert_eq!(p.props.tab_stops.len(), 64);
     assert_eq!(p.props.tab_stops[63].position_pt, 63.0);

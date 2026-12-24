@@ -159,6 +159,11 @@ pub enum DegradeReason {
     /// page (a block taller than the page's room, already clipped by the
     /// flow): the flow's own (unbalanced) placement was kept.
     ColumnBalanceFallback,
+    /// Issue #1020 — the dashed, wavy and striped borders of a page need
+    /// more pieces than [`crate::PatternBudget::PAGE`] (a crafted table with
+    /// thousands of rows): the rest of them were drawn as solid lines. The
+    /// painter's note, not the paginator's.
+    BorderPatternCapped,
 }
 
 impl DegradeReason {
@@ -187,6 +192,7 @@ impl DegradeReason {
             DegradeReason::TableCacheMismatch => "TABLE_CACHE_MISMATCH",
             DegradeReason::FloatWrapCapped => "FLOAT_WRAP_CAPPED",
             DegradeReason::ColumnBalanceFallback => "COLUMN_BALANCE_FALLBACK",
+            DegradeReason::BorderPatternCapped => "BORDER_PATTERN_CAPPED",
         }
     }
 }
@@ -743,10 +749,10 @@ pub fn geometry_fingerprint(pages: &[PageBox]) -> u64 {
             (page.decor.line_numbers.len() as u64).hash(&mut h);
             for n in &page.decor.line_numbers {
                 n.text.hash(&mut h);
-                hash_f32(&mut h, n.origin.x);
-                hash_f32(&mut h, n.origin.y);
-                hash_f32(&mut h, n.baseline);
-                hash_f32(&mut h, n.width);
+                hash_f32(&mut h, n.line.origin.x);
+                hash_f32(&mut h, n.line.origin.y);
+                hash_f32(&mut h, n.line.baseline);
+                hash_f32(&mut h, n.line.width);
             }
         }
         /* Issue #460 — the column geometry is already in the blocks'
@@ -778,6 +784,16 @@ fn hash_note_band(h: &mut impl Hasher, band: &NoteBand) {
     band.continuation.hash(h);
     for f in &band.entries {
         hash_note_entry(h, f);
+    }
+    /* Issue #722 — nothing for a band as wide as its text. */
+    for region in &band.columns {
+        0x722_u64.hash(h);
+        region.first_block.hash(h);
+        for (x, y0, y1) in region.separator_rules() {
+            hash_f32(h, x);
+            hash_f32(h, y0);
+            hash_f32(h, y1);
+        }
     }
 }
 
@@ -821,9 +837,9 @@ fn hash_paragraph(h: &mut impl Hasher, p: &ParagraphBox) {
     p.source_paragraph_id.hash(h);
     p.marker.is_some().hash(h);
     if let Some(m) = &p.marker {
-        hash_f32(h, m.origin.x);
-        hash_f32(h, m.origin.y);
-        hash_f32(h, m.width);
+        hash_f32(h, m.line.origin.x);
+        hash_f32(h, m.line.origin.y);
+        hash_f32(h, m.line.width);
     }
     (p.lines.len() as u64).hash(h);
     for l in &p.lines {

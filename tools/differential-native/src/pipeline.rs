@@ -21,13 +21,13 @@
 //! (this repo's own code) already calls.
 
 use engine::{
-    Alignment as EngineAlignment, Block, CellMargins, DocumentTree, Indent, ParaProperties,
-    Paragraph, SpanStyle, Table, TextDirection,
+    Alignment as EngineAlignment, Block, DocumentTree, Indent, ParaProperties, Paragraph,
+    SpanStyle, Table, TextDirection,
 };
 use layout::{
-    ComplexScriptAttrs, FontLinePitch, LayoutBlock, Margins, PageBox,
-    PaginatePageGeometry as LayoutPageGeometry, Paginator, ParagraphBox, ParagraphConfig, Point,
-    Size, StyleSpan, TableBox, TableCellBox, TableRowBox, layout_paragraph,
+    FontLinePitch, LayoutBlock, Margins, PageBox, PaginatePageGeometry as LayoutPageGeometry,
+    Paginator, ParagraphBox, ParagraphConfig, Point, Size, StyleSpan, TableBox, TableCellBox,
+    TableRowBox, layout_paragraph,
 };
 use text_pipeline::{Alignment as TpAlignment, FontStack, Script, ShapingDirection};
 
@@ -103,15 +103,17 @@ pub fn build_pages(doc: &mut DocumentTree, fonts: &FontStack) -> BuiltDoc {
 
 fn resolve_list_markers(doc: &mut DocumentTree) {
     // Clone first — `doc.blocks.iter_mut()` below needs an exclusive borrow
-    // of `doc`, which would otherwise conflict with an immutable borrow of
-    // `doc.numbering` held across the call.
-    let numbering = doc.numbering.clone();
+    // of `doc`, which would otherwise conflict with the immutable borrows the
+    // call holds.
+    let read = doc.clone();
     let mut refs: Vec<&mut Paragraph> = doc
         .blocks
         .iter_mut()
         .filter_map(Block::as_paragraph_mut)
         .collect();
-    engine::numbering::resolve_markers_in_place(&mut refs, &numbering);
+    engine::numbering::resolve_markers_in_place(&mut refs, &read.numbering, |p| {
+        read.marker_language(p)
+    });
 }
 
 fn to_layout_geometry(g: &engine::PageGeometry) -> LayoutPageGeometry {
@@ -268,14 +270,16 @@ fn span_from_style(
     text: &str,
     theme: Option<&engine::DocumentTheme>,
 ) -> StyleSpan {
+    /* Issues #359 / #852 — a run shows ONE of its two sets, picked by its
+    mark, exactly as engine-wasm's `StyleContext::run_face` does. */
     let run_text = text.get(start as usize..end as usize).unwrap_or("");
-    let latin_family = style
-        .resolve_font(theme, engine::FontClass::latin_for(run_text), None)
-        .map(|r| r.family.id().to_string());
-    let cs_family = style
-        .resolve_font(theme, engine::FontClass::ComplexScript, Some("Arab"))
-        .map(|r| r.family.id().to_string());
-    let span = StyleSpan {
+    let font_family = match style.forces_complex_script() {
+        true => style.resolve_font(theme, engine::FontClass::ComplexScript, Some("Arab")),
+        false => style.resolve_font(theme, engine::FontClass::latin_for(run_text), None),
+    }
+    .map(|r| r.family.id().to_string());
+    let style = style.clone().shown_set();
+    StyleSpan {
         start,
         end,
         px_size: style.font_size.unwrap_or(DEFAULT_FONT_SIZE_PT),
@@ -284,25 +288,16 @@ fn span_from_style(
         italic: style.italic.unwrap_or(false),
         underline: style.underline.unwrap_or(engine::UnderlineStyle::None),
         strike: style.strike.unwrap_or(false),
-        bg_color: style.bg_color,
-        font_family: latin_family,
+        bg_color: style.shading(),
+        font_family,
         caps_transform: style.caps.unwrap_or(false),
         baseline_shift_px: 0.0,
         cs: None,
-        fx: Default::default(),
-    };
-    /* Issues #359 / #104 / #249 — complex-script text lays out with the
-    run's complex-script twins, exactly as engine-wasm's
-    `build_style_spans` resolves them. */
-    let cs = ComplexScriptAttrs {
-        px_size: style.font_size_cs.unwrap_or(DEFAULT_FONT_SIZE_PT),
-        baseline_shift_px: 0.0,
-        bold: style.bold_cs.unwrap_or(false),
-        italic: style.italic_cs.unwrap_or(false),
-        font_family: cs_family,
-        whole_span: style.forces_complex_script(),
-    };
-    span.with_cs(cs)
+        fx: layout::SpanFx {
+            order: Some(style.run_order()),
+            ..Default::default()
+        },
+    }
 }
 
 /// Fold `style_run_defaults → pStyle-chain <w:rPr> → direct span formatting`
@@ -402,7 +397,7 @@ fn build_paragraph_box(
         indent_end_px: twips_to_pt(indent.end_twips),
         first_line_indent_px: twips_to_pt(indent.first_line_twips),
         hanging_indent_px: twips_to_pt(indent.hanging_twips),
-        marker_text: p.resolved_marker.clone(),
+        marker_text: p.resolved_marker.clone().map(Into::into),
         px_size_for_marker: marker_px,
         tab_stops_px: &[],
         default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
@@ -510,12 +505,7 @@ fn compute_col_count(t: &Table) -> usize {
     }
     t.rows
         .iter()
-        .map(|r| {
-            r.cells
-                .iter()
-                .map(|c| c.props.grid_span.max(1) as usize)
-                .sum::<usize>()
-        })
+        .map(engine::TableRow::grid_columns)
         .max()
         .unwrap_or(1)
 }
@@ -556,6 +546,7 @@ fn build_table_box(
     para_texts: &mut Vec<String>,
     next_id: &mut u32,
 ) -> TableBox {
+    let format = doc.table_format(t);
     let col_count = compute_col_count(t);
     let col_widths = compute_col_widths_pt(t, col_count, avail_width);
     let col_x = prefix_sums(&col_widths);
@@ -563,19 +554,15 @@ fn build_table_box(
 
     let mut rows_out: Vec<TableRowBox> = Vec::with_capacity(t.rows.len());
     let mut y = 0.0f32;
-    for row in &t.rows {
-        let mut col_idx: usize = 0;
+    for (r, row) in t.rows.iter().enumerate() {
+        let props = format.row(r);
         let mut cells_out: Vec<TableCellBox> = Vec::with_capacity(row.cells.len());
         let mut row_height = 0.0f32;
 
-        for cell in &row.cells {
-            let span = (cell.props.grid_span.max(1) as usize)
-                .min(col_widths.len().saturating_sub(col_idx).max(1));
-            let width_pt: f32 = col_widths[col_idx..(col_idx + span).min(col_widths.len())]
-                .iter()
-                .sum();
-            let margins =
-                CellMargins::resolve_edges(cell.props.cell_margins.as_ref(), &t.props.cell_margins);
+        for (i, col_idx, span) in row.grid_extents() {
+            let cell = &row.cells[i];
+            let width_pt: f32 = col_widths.iter().skip(col_idx).take(span).sum();
+            let margins = format.cell(r, i).map(|c| c.margins).unwrap_or_default();
             let pad_l = twips_to_pt(margins.left_twips);
             let pad_r = twips_to_pt(margins.right_twips);
             let pad_t = twips_to_pt(margins.top_twips);
@@ -616,7 +603,8 @@ fn build_table_box(
                     width: width_pt,
                     height: 0.0, // patched below once `row_height` is final
                 },
-                grid_span: span as u8,
+                grid_col: col_idx as u32,
+                grid_span: cell.props.grid_span.max(1),
                 v_merge: cell.props.v_merge,
                 borders: cell.props.borders.clone().unwrap_or_default(),
                 shading: cell.props.shading,
@@ -625,16 +613,15 @@ fn build_table_box(
                 padding_top: pad_t,
                 padding_right: pad_r,
                 padding_bottom: pad_b,
-                content_offset: 0,
+                ..TableCellBox::default()
             });
-            col_idx += span;
         }
 
         /* Mirrors engine-wasm's `<w:trHeight>`: `atLeast` floors the
         content height; `exact` (issue #169) IS the row height and the
         overflow is clipped at paint time. */
         let mut exact_height = false;
-        match row.props.height {
+        match props.height {
             Some(engine::RowHeight::AtLeast { twips }) => {
                 row_height = row_height.max(twips_to_pt(twips));
             }
@@ -655,17 +642,14 @@ fn build_table_box(
                 height: row_height,
             },
             cells: cells_out,
-            header: row.props.header,
+            header: props.header,
             /* Mirrors engine-wasm (issue #155): an exact-height row
             never breaks across pages. */
-            cant_split: row.props.cant_split
-                || matches!(row.props.height, Some(engine::RowHeight::Exact { .. })),
+            cant_split: props.cant_split
+                || matches!(props.height, Some(engine::RowHeight::Exact { .. })),
             source_row: rows_out.len() as u32,
             exact_height,
-            border_above: 0.0,
-            border_below: 0.0,
-            closed: false,
-            changed: false,
+            ..TableRowBox::default()
         });
         y += row_height;
     }
@@ -686,18 +670,25 @@ fn build_table_box(
     if t.props.bidi_visual {
         layout::mirror_bidi_visual(&mut table_box);
     }
+    /* Issue #183 — before Word 2013 a table reaches past the text by its
+    cell margins. This mirror gives table borders no room (issue #875 is
+    engine-wasm's `TableRooms`). */
+    let centred = format.props.alignment == Some(EngineAlignment::Center);
+    let outside = if doc.settings.tables_stand_by_text() && !centred {
+        format.text_reach().map(|twips| -twips_to_pt(twips))
+    } else {
+        [0.0; 2]
+    };
     /* Issue #173 — `<w:jc>` + `<w:tblInd>`: the same placement the
     production layout resolves (the paginator adds it to the column x,
     the cell-content stacking above keeps it). */
     layout::place_table(
         &mut table_box,
-        t.props.alignment,
-        twips_to_pt(t.props.indent_twips),
+        format.props.alignment,
+        twips_to_pt(format.props.indent_twips.unwrap_or(0)),
         t.props.bidi_visual,
         avail_width,
-        /* This mirror gives table borders no room (issue #875 is
-        engine-wasm's `TableRooms`). */
-        [0.0; 2],
+        outside,
     );
     table_box
 }

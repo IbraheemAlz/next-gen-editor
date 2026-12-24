@@ -132,6 +132,13 @@ pub struct LogicalRange {
 /// holds every merged cell it touches whole, so it can be passed to
 /// `MergeCells` as is. `table_path` is the innermost table holding both
 /// endpoints (issue #175: at any depth).
+///
+/// `Object` (issues #1024 / #903) is one picture, shape or line of
+/// [`ImageRect`] selected as an object: the range covers exactly its
+/// character, no caret and no highlight (`rects`) is shown, what is typed or
+/// put in goes behind it and formatting is its paragraph's. `inserted`: it is
+/// selected because it was just put in, not by the user, so a paste goes
+/// behind it too instead of replacing it (issue #789).
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE")]
@@ -144,6 +151,10 @@ pub enum SelectionKind {
         from_col: u32,
         to_row: u32,
         to_col: u32,
+    },
+    Object {
+        #[serde(default)]
+        inserted: bool,
     },
 }
 
@@ -602,8 +613,13 @@ pub enum ControlKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         day: Option<ControlDay>,
-        /// Shown in the Hijri calendar.
+        /// Shown in a Hijri calendar.
         hijri: bool,
+        /// Issue #827 — in the Umm al-Qura one, the civil calendar of Saudi
+        /// Arabia.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[tsify(optional)]
+        umm_al_qura: bool,
         /// `w:lid` (`ar-SA`); empty when the control names none.
         language: String,
     },

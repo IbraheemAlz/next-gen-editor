@@ -907,7 +907,7 @@ fn gen_cols(u: &mut Unstructured) -> String {
 }
 
 /// Issue #503 (residue) - a package whose body is nothing but measures at
-/// Word's edges: paragraph borders (`w:sz` around 2..=48 eighths of a point
+/// Word's edges: paragraph borders (`w:sz` around 2..=96 eighths of a point
 /// and hostile ones, every edge style incl. `nil`), tab-stop lists around
 /// Word's 64, a table with `tblBorders` / `tcBorders`, and a `pgBorders` box
 /// plus margins, a gutter (issue #610) and text columns (issues #460 /

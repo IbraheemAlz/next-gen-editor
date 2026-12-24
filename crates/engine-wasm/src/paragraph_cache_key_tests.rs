@@ -14,6 +14,7 @@ fn sctx() -> StyleContext<'static> {
             Box::leak(Box::default()),
             Box::leak(Box::default()),
         ),
+        lists: None,
         run_defaults: Box::leak(Box::default()),
         note_markers: None,
         note_self_mark: None,
@@ -24,6 +25,7 @@ fn sctx() -> StyleContext<'static> {
         para_defaults: Box::leak(Box::default()),
         charts: None,
         table_cell: false,
+        ground: None,
         measuring: false,
     }
 }
@@ -188,6 +190,13 @@ fn every_hashed_paragraph_field_changes_the_key() {
             span_style_mut(p).underline = Some(engine::UnderlineStyle::Single)
         }),
         ("style.strike", |p| span_style_mut(p).strike = Some(true)),
+        /* Issue #1019 — its text turns white. */
+        ("a dark props.shading", |p| {
+            p.props.shading = Some([1, 2, 3, 255])
+        }),
+        ("style.highlight", |p| {
+            span_style_mut(p).highlight = Some([9, 9, 9, 255])
+        }),
         ("style.bg_color", |p| {
             span_style_mut(p).bg_color = Some([9, 9, 9, 255])
         }),
@@ -216,8 +225,15 @@ fn every_hashed_paragraph_field_changes_the_key() {
         ("style.color_theme", |p| {
             span_style_mut(p).color_theme = Some(Box::default())
         }),
+        ("style.rtl", |p| span_style_mut(p).rtl = Some(true)),
+        ("style.lang.bidi", |p| {
+            span_style_mut(p).lang = Some(Box::new(engine::Lang {
+                bidi: Some("he-IL".into()),
+                ..Default::default()
+            }))
+        }),
         ("style.forces_complex_script", |p| {
-            engine::GrabBag::push_into(&mut span_style_mut(p).grab_bag, b"<w:rtl/>".to_vec())
+            engine::GrabBag::push_into(&mut span_style_mut(p).grab_bag, b"<w:cs/>".to_vec())
         }),
         ("inline_objects.len", |p| {
             p.inline_objects.push(p.inline_objects[0].clone())
@@ -334,7 +350,9 @@ fn layout_irrelevant_fields_do_not_change_the_key() {
         ("props.borders", |p| {
             p.props.borders = Some(engine::CellBorders::default())
         }),
-        ("props.shading", |p| p.props.shading = Some([1, 2, 3, 255])),
+        ("a light props.shading", |p| {
+            p.props.shading = Some([201, 202, 203, 255])
+        }),
         ("props.outline_level", |p| p.props.outline_level = Some(1)),
         ("props.widow_control", |p| {
             p.props.widow_control = Some(false)

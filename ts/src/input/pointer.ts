@@ -24,7 +24,6 @@ import {
     imageAtPoint,
     noteStoryEntry,
     selectImage,
-    selectImageByPoint,
     selectionViewForPointer,
 } from '../state/engine-store';
 import { storyMatches, storyOfImage } from './image-keys';
@@ -143,6 +142,8 @@ export function attachPointer(
        tick it). It names the box, so whatever was typed in between cannot
        send it astray. */
     let press: { reply: Promise<EngineEvent | undefined>; x: number; y: number } | undefined;
+    /* The last press was on a picture: its second click selects no word. */
+    let pressedPicture = false;
     const tickPressedBox = (e: MouseEvent): void => {
         const p = press;
         press = undefined;
@@ -182,9 +183,56 @@ export function attachPointer(
             });
     };
 
+    /* Issue #44 — a press on a picture selects it (showing resize handles)
+       instead of placing a caret or starting a text drag. Presses on the
+       handles themselves never reach the canvas — the overlay divs sit above
+       it and consume the event. Issue #1024 — a press that misses every
+       picture needs nothing here: the caret it places ends the selection of
+       one. Coordinates are document-absolute CSS px, matching the stored
+       image rects.
+       Issue #206 — while a text box is being edited, a press on a
+       picture INSIDE a text box still selects it (the engine accepts
+       picture edits in text-box mode).
+       Issue #506 — a picture is only selected IN its own story
+       (clean-room memo §2: drawings are hit-tested in the active
+       story's layer; §9: leaving the object selection activates the
+       story that owns it): a picture of another story — a text-box
+       picture from the body or another box, a body picture from inside
+       a box (#220) — is entered and selected by the same click. The
+       press then goes to PLACE_CARET_AT_POINT first, which routes a press
+       inside a box into that box's story (innermost box first) and a
+       press outside every box back to the body (#83), so the picture can
+       be addressed (positions are story-rooted). Posted synchronously, so a
+       key fired right after the click is queued behind the entry;
+       `noteStoryEntry` lets the key path count the entry as done
+       meanwhile. */
+    const pressPicture = (e: PointerEvent): boolean => {
+        const dpr = deviceRatio();
+        const gCss = toGlobal(e);
+        const active = activeStoryForKeys();
+        const hit = imageAtPoint(gCss.x / dpr, gCss.y / dpr, active);
+        if (!hit) return false;
+        gesture += 1;
+        pressedPicture = true;
+        if (!storyMatches(hit, active)) {
+            const entering = client.dispatch({
+                type: 'PLACE_CARET_AT_POINT',
+                page: pageIdx,
+                at: toLocal(e),
+            });
+            noteStoryEntry(storyOfImage(hit), entering);
+            entering.catch((err: unknown) => {
+                console.error('enter the picture\'s story failed', err);
+            });
+        }
+        selectImage(client, hit);
+        return true;
+    };
+
     const onPointerDown = (e: PointerEvent): void => {
         unitGesture = undefined;
         press = undefined;
+        pressedPicture = false;
         /* Non-primary buttons never start a drag (issue #36) — treating a
            right-click like a left-click collapsed the active TABLE_CELLS
            selection before TableContextMenu could read it, leaving "Merge
@@ -193,10 +241,10 @@ export function attachPointer(
            a TABLE_CELLS selection is live — its rects cover only the text
            runs, so point-in-rect underreports cell coverage) preserves
            the selection for the context menu; a press OUTSIDE a linear
-           selection moves the caret so menu actions never target a stale
-           far-away position. Middle clicks are ignored entirely. Touch
-           and pen contacts report button 0, so both still place the
-           caret. */
+           selection moves the caret, or selects the picture under it, so menu
+           actions never target a stale far-away position. Middle clicks are
+           ignored entirely. Touch and pen contacts report button 0, so both
+           still place the caret. */
         if (e.button !== 0) {
             if (e.button === 2) {
                 const sel = selectionViewForPointer();
@@ -212,7 +260,8 @@ export function attachPointer(
                             cy >= r.y &&
                             cy <= r.y + r.h,
                     );
-                    if (!inside) {
+                    const story = editingStoryForPointer()?.area;
+                    if (!inside && !(picturesSelectableIn(story) && pressPicture(e))) {
                         gesture += 1;
                         void placeCaret(toLocal(e));
                     }
@@ -231,16 +280,7 @@ export function attachPointer(
            to the gate below. */
         {
             const story = editingStoryForPointer();
-            if (story && !isNoteArea(story.area)) {
-                const dpr = deviceRatio();
-                const gCss = toGlobal(e);
-                const hit = imageAtPoint(gCss.x / dpr, gCss.y / dpr, activeStoryForKeys());
-                if (hit) {
-                    gesture += 1;
-                    selectImage(hit);
-                    return;
-                }
-            }
+            if (story && !isNoteArea(story.area) && pressPicture(e)) return;
         }
         /* Phase 3 (#39) — header/footer zone gate, BEFORE any caret
            placement (mirrors the image-hit early-return below). Rules:
@@ -293,54 +333,8 @@ export function attachPointer(
                 }
             }
         }
-        /* Issue #44 — a primary press on an inline image body selects
-           the image (showing resize handles) instead of placing a caret
-           or starting a text drag. Presses on the handles themselves
-           never reach the canvas — the overlay divs sit above it and
-           consume the event. `selectImageByPoint` also CLEARS a prior
-           image selection when the click misses every image, so a normal
-           text click deselects. Coordinates are document-absolute CSS
-           px, matching the stored image rects. Skipped in note story mode.
-           Issue #573 — in header / footer mode a hit was taken above;
-           here the press missed every picture of the part, so this only
-           drops the object selection before the caret is placed.
-           Issue #206 — while a text box is being edited, a press on a
-           picture INSIDE a text box still selects it (the engine accepts
-           picture edits in text-box mode).
-           Issue #506 — a picture is only selected IN its own story
-           (clean-room memo §2: drawings are hit-tested in the active
-           story's layer; §9: leaving the object selection activates the
-           story that owns it): a picture of another story — a text-box
-           picture from the body or another box, a body picture from inside
-           a box (#220) — is entered and selected by the same click. The
-           press also goes to PLACE_CARET_AT_POINT, which routes a press
-           inside a box into that box's story (innermost box first) and a
-           press outside every box back to the body (#83), so the picture's
-           keys can address it (positions are story-rooted). Posted
-           synchronously, so a key fired right after the click is queued
-           behind the entry; `noteStoryEntry` lets the key path count the
-           entry as done meanwhile. */
         const imageStory = editingStoryForPointer();
-        if (picturesSelectableIn(imageStory?.area)) {
-            const dpr = deviceRatio();
-            const gCss = toGlobal(e);
-            const hit = selectImageByPoint(gCss.x / dpr, gCss.y / dpr);
-            if (hit) {
-                gesture += 1;
-                if (!storyMatches(hit, activeStoryForKeys())) {
-                    const entering = client.dispatch({
-                        type: 'PLACE_CARET_AT_POINT',
-                        page: pageIdx,
-                        at: toLocal(e),
-                    });
-                    noteStoryEntry(storyOfImage(hit), entering);
-                    entering.catch((err: unknown) => {
-                        console.error('enter the picture\'s story failed', err);
-                    });
-                }
-                return;
-            }
-        }
+        if (picturesSelectableIn(imageStory?.area) && pressPicture(e)) return;
         canvas.setPointerCapture(e.pointerId);
         dragging = true;
         entersBand =
@@ -464,8 +458,8 @@ export function attachPointer(
                 console.error('placeCaret failed', err);
             });
             if (bodyPicture) {
-                selectImage(bodyPicture);
                 noteStoryEntry(undefined, placing);
+                selectImage(client, bodyPicture);
             }
             return;
         }
@@ -473,7 +467,7 @@ export function attachPointer(
            drag may have grown it); re-selecting here would undo the drag.
            Without one (a synthetic dblclick, a touch double-tap) the
            dblclick selects the word itself, the same word. */
-        if (unitGesture?.unit === 'Word') return;
+        if (unitGesture?.unit === 'Word' || pressedPicture) return;
         void client.dispatch({ type: 'SELECT_WORD_AT', at: toGlobal(e) });
     };
 
@@ -487,6 +481,7 @@ export function attachPointer(
        `SELECT_ALL` when the hit lands outside any cell. */
     const onClick = (e: MouseEvent): void => {
         tickPressedBox(e);
+        if (pressedPicture) return;
         if (e.detail === 3) {
             gesture += 1;
             /* Issue #598 — the triple press already selected (and its drag

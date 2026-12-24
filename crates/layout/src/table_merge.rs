@@ -1,0 +1,333 @@
+//! Vertically merged cells (`<w:vMerge>`): a `Restart` cell and the
+//! `Continue` cells below it at the same grid column are one cell, whose
+//! content, fill and lines the first of them has.
+//!
+//! - [`fit_merged_cells`] / [`recompute_vmerge_spans`] / [`align_cells`] —
+//!   the rows make room for a merged cell's content, the cell is as tall as
+//!   the rows it covers, and its content stands at its place in all of them.
+//! - [`row_units`] — the rows such cells tie together: a page break goes
+//!   between two groups, inside one only when no page holds it.
+//! - [`part_rows`] / [`part_merged_cells`] — then the cells merged across the
+//!   break go on below it: the same fill and lines, and the content that has
+//!   no room above (issues #91 / #1053).
+//!
+//! Every function is a bounded pass over its input, like those of
+//! [`crate::table_split`].
+
+use core::ops::Range;
+use std::borrow::Cow;
+
+use engine::VMergeRole;
+
+use crate::boxes::{GapRule, Point, TableCellBox, TableRowBox, stacked_height};
+use crate::table_border::grow_below;
+use crate::table_split::{
+    RowSplit, SplitRule, raised, restack_rows, split_cell_blocks, split_row_in_cells, top_aligned,
+};
+
+/// Rounding between a height that was made to hold a content and the sum of
+/// the rows it became (layout units).
+const ROUNDING: f32 = 0.01;
+
+/// Whether `row` continues the vertical merge that starts at grid column
+/// `col` (a cell spanning over `col` from the left does not start there).
+fn continues_merge(row: &TableRowBox, col: u32) -> bool {
+    row.cells
+        .binary_search_by_key(&col, |c| c.grid_col)
+        .is_ok_and(|i| row.cells[i].v_merge == VMergeRole::Continue)
+}
+
+/// The rows below row `r` that continue the merge its cell at grid column
+/// `col` starts, as an exclusive end.
+fn merge_end(rows: &[TableRowBox], r: usize, col: u32) -> usize {
+    let below = rows[r + 1..].iter();
+    r + 1 + below.take_while(|row| continues_merge(row, col)).count()
+}
+
+/// Which cell (row, cell index) of the rows `above` starts the vertical
+/// merge that goes on below them at `grid_col`.
+pub(crate) fn merge_start(above: &[TableRowBox], grid_col: u32) -> Option<(usize, usize)> {
+    above.iter().enumerate().rev().find_map(|(r, row)| {
+        let i = row.cells.iter().position(|a| a.grid_col == grid_col)?;
+        (row.cells[i].v_merge != VMergeRole::Continue).then_some((r, i))
+    })
+}
+
+fn height_of(rows: &[TableRowBox]) -> f32 {
+    rows.iter().fold(0.0, |h, r| h + r.size.height)
+}
+
+/// The table's indivisible row groups as `[start, end)` ranges, in
+/// order, covering every row exactly once. A row is its own unit unless
+/// a vertical merge ties it to its neighbours; overlapping / chained
+/// merges fold into one unit.
+pub(crate) fn row_units(rows: &[TableRowBox]) -> Vec<(usize, usize)> {
+    let span_end = |r: usize| {
+        let starts = rows[r].cells.iter();
+        starts
+            .filter(|c| c.v_merge == VMergeRole::Restart)
+            .map(|c| merge_end(rows, r, c.grid_col))
+            .fold(r + 1, usize::max)
+    };
+    let mut out = Vec::new();
+    let mut s = 0usize;
+    while s < rows.len() {
+        let mut e = s + 1;
+        let mut r = s;
+        while r < e {
+            e = e.max(span_end(r));
+            r += 1;
+        }
+        out.push((s, e));
+        s = e;
+    }
+    out
+}
+
+/// Issue #1053 — the rows a merged cell covers are as high as their own
+/// cells ask; what its content needs beyond them makes the LAST of them
+/// higher. An exact height stays what it is, and the content is cut where the
+/// cell ends ([`TableRowBox::clips`]). The rows are stacked again.
+pub fn fit_merged_cells(rows: &mut [TableRowBox]) {
+    let mut merges: Vec<(usize, usize, usize)> = Vec::new();
+    for (r, row) in rows.iter().enumerate() {
+        for (i, c) in row.cells.iter().enumerate() {
+            if c.v_merge == VMergeRole::Restart {
+                merges.push((merge_end(rows, r, c.grid_col), r, i));
+            }
+        }
+    }
+    /* By their last row: the rows above it are final when it is asked. */
+    merges.sort_unstable();
+    for (end, r, i) in merges {
+        let cell = &rows[r].cells[i];
+        let needs = stacked_height(&cell.content) + cell.padding_top + cell.padding_bottom;
+        let more = needs - height_of(&rows[r..end - 1]);
+        let last = &mut rows[end - 1];
+        if more > last.size.height && !last.exact_height {
+            last.size.height = more;
+            for c in &mut last.cells {
+                c.size.height = more;
+            }
+        }
+    }
+    restack_rows(rows);
+}
+
+/// Derive every `Restart` cell's height from the rows it spans inside this
+/// row list, a laid-out table's or a page fragment's: its own row plus the
+/// consecutive `Continue` cells below it at the same grid column. The merged
+/// cell owns the whole region: its content, its fill and its borders.
+pub fn recompute_vmerge_spans(rows: &mut [TableRowBox]) {
+    for r in 0..rows.len() {
+        for i in 0..rows[r].cells.len() {
+            let cell = &rows[r].cells[i];
+            if cell.v_merge == VMergeRole::Restart {
+                let end = merge_end(rows, r, cell.grid_col);
+                let height = rows[r..end].iter().map(|row| row.size.height).sum();
+                rows[r].cells[i].size.height = height;
+            }
+        }
+    }
+}
+
+/// Move the content of every cell to its vertical place (`<w:vAlign>`, by
+/// row and cell index): a merged cell's within all the rows it covers, so
+/// once their heights are known ([`recompute_vmerge_spans`]). Content that
+/// fills its cell stays at the top.
+pub fn align_cells(
+    rows: &mut [TableRowBox],
+    v_align: impl Fn(usize, usize) -> engine::VerticalAlign,
+) {
+    for (r, row) in rows.iter_mut().enumerate() {
+        for (c, cell) in row.cells.iter_mut().enumerate() {
+            let part = match v_align(r, c) {
+                engine::VerticalAlign::Top => continue,
+                engine::VerticalAlign::Center => 0.5,
+                engine::VerticalAlign::Bottom => 1.0,
+            };
+            let room = cell.size.height - cell.padding_top - cell.padding_bottom;
+            let shift = (room - stacked_height(&cell.content)) * part;
+            if shift <= 0.0 || cell.v_merge == VMergeRole::Continue {
+                continue;
+            }
+            for block in &mut cell.content {
+                let Point { x, y } = block.origin();
+                block.set_origin(Point { x, y: y + shift });
+            }
+        }
+    }
+}
+
+/// Issues #91 / #1053 — a page break between the rows `cut - 1` and `cut`
+/// parts the cells merged across it. Each goes on below it as a cell that
+/// looks like the one it began with and holds the content that has no room
+/// above, cut at a line boundary ([`TableCellBox::content_of`] says whose it
+/// is). The content stands at the top of both parts (issue #158).
+pub(crate) fn part_merged_cells(rows: &mut [TableRowBox], cut: usize, gap: GapRule) {
+    if cut == 0 || cut >= rows.len() {
+        return;
+    }
+    for i in 0..rows[cut].cells.len() {
+        let cell = &rows[cut].cells[i];
+        if cell.v_merge != VMergeRole::Continue {
+            continue;
+        }
+        let Some((r, s)) = merge_start(&rows[..cut], cell.grid_col) else {
+            continue;
+        };
+        let end = merge_end(rows, r, cell.grid_col);
+        /* The line that closes the table is below the last part only. */
+        let closing = rows[end - 1].closing();
+        let region = height_of(&rows[r..cut]);
+        let (above, below) = rows.split_at_mut(cut);
+        let (from, to) = (&mut above[r], &mut below[0]);
+        let (spaced, lower) = (from.spaced, to.border_above - from.border_above);
+        let source = from.source_cell(s);
+        let start = &mut from.cells[s];
+        let mut content = std::mem::take(&mut start.content);
+        let mut rest = start.clone();
+        grow_below(start, -closing, spaced);
+        let room = region - start.padding_top - start.padding_bottom;
+        let mut first = 0;
+        if let Cow::Owned(raised) = top_aligned(&content) {
+            content = raised;
+        }
+        start.content = content;
+        if stacked_height(&start.content) > room + ROUNDING {
+            (start.content, rest.content, first) =
+                split_cell_blocks(&start.content, room + ROUNDING, gap, false);
+        }
+        rest.padding_top += lower;
+        if spaced {
+            rest.gap.top += lower;
+        }
+        let cell = &mut to.cells[i];
+        *cell = TableCellBox {
+            origin: cell.origin,
+            size: cell.size,
+            grid_col: cell.grid_col,
+            grid_span: cell.grid_span,
+            v_merge: VMergeRole::Restart,
+            content_offset: start.content_offset + first as u32,
+            content_of: Some(source),
+            ..rest
+        };
+    }
+    fit_merged_cells(&mut rows[cut..]);
+}
+
+/// [`split_row_in_cells`] for row `k` of `rows`, a group that vertical merges
+/// tie together: a merged cell that ends in the row counts with the text that
+/// reaches into it, one that goes on below asks for nothing. Neither part of
+/// the row holds a merged cell's text: [`part_merged_cells`] gives it to
+/// them.
+///
+/// `<w:cantSplit/>` keeps the row's own text together; it does not bind a
+/// merged cell that merely ends in the row.
+fn split_tied_row(
+    rows: &[TableRowBox],
+    k: usize,
+    avail: f32,
+    rule: SplitRule,
+    gap: GapRule,
+) -> Option<RowSplit> {
+    let row = &rows[k];
+    if row.exact_height {
+        return None;
+    }
+    let goes_on = |c: &TableCellBox| {
+        let below = rows.get(k + 1);
+        below.is_some_and(|next| continues_merge(next, c.grid_col))
+    };
+    let mut probe = row.clone();
+    for c in &mut probe.cells {
+        if goes_on(c) {
+            c.v_merge = VMergeRole::Continue;
+            c.content.clear();
+        } else if c.v_merge == VMergeRole::Continue
+            && let Some((r, i)) = merge_start(&rows[..k], c.grid_col)
+        {
+            let start = &rows[r].cells[i];
+            let above = height_of(&rows[r..k]) + c.padding_top - start.padding_top;
+            c.v_merge = VMergeRole::None;
+            c.content = raised(&top_aligned(&start.content), above).into_owned();
+            c.padding_bottom = start.padding_bottom;
+        }
+    }
+    let mut split = split_row_in_cells(&probe, avail, rule, gap)?;
+    if k > 0 {
+        /* The row could begin the next page instead: something of it stays
+        here and something goes on. */
+        split.tail.as_ref()?;
+        let stays = |c: &TableCellBox| {
+            c.v_merge != VMergeRole::Continue && stacked_height(&c.content) > 0.0
+        };
+        if !split.head.cells.iter().any(stays) {
+            return None;
+        }
+    }
+    if row.cant_split {
+        let mut rest = split.tail.as_ref()?.cells.iter().zip(&row.cells);
+        let own = |c: &TableCellBox| c.v_merge != VMergeRole::Continue && c.content_of.is_none();
+        if rest.any(|(rest, c)| own(c) && !goes_on(c) && !rest.content.is_empty()) {
+            return None;
+        }
+    }
+    for (i, c) in row.cells.iter().enumerate() {
+        if c.v_merge != VMergeRole::Continue && !goes_on(c) {
+            continue;
+        }
+        let head = &mut split.head.cells[i];
+        head.v_merge = c.v_merge;
+        head.content.clone_from(&c.content);
+        if let Some(tail) = &mut split.tail {
+            tail.cells[i].v_merge = VMergeRole::Continue;
+            tail.cells[i].content.clear();
+        }
+    }
+    Some(split)
+}
+
+/// Issues #91 / #1053 — cut the rows `group` of a table (one row, or those
+/// that vertical merges tie together), which no page holds, for a page of
+/// their own with `avail` left: whole rows as long as they fit, then the
+/// next one inside its cells. `rows` is changed in place (a row that goes on
+/// is two rows then); the answer is the first row of the next page. `None`:
+/// not one line of the first row has room.
+pub(crate) fn part_rows(
+    rows: &mut Vec<TableRowBox>,
+    group: Range<usize>,
+    avail: f32,
+    gap: GapRule,
+) -> Option<usize> {
+    let mut used = 0.0_f32;
+    let mut cut = group.start;
+    for r in &rows[group.clone()] {
+        if used + r.size.height + r.closing_room() > avail {
+            break;
+        }
+        used += r.size.height;
+        cut += 1;
+    }
+    let k = cut - group.start;
+    let rule = if k == 0 {
+        SplitRule::AnyCell
+    } else {
+        SplitRule::EveryCell
+    };
+    if cut < group.end
+        && let Some(split) = split_tied_row(&rows[group.clone()], k, avail - used, rule, gap)
+    {
+        rows[cut] = split.head;
+        cut += 1;
+        if let Some(tail) = split.tail {
+            rows.insert(cut, tail);
+        }
+    }
+    if cut == group.start {
+        return None;
+    }
+    part_merged_cells(rows, cut, gap);
+    Some(cut)
+}

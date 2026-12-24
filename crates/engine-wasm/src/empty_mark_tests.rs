@@ -207,21 +207,25 @@ fn auto_multiples_scale_the_marks_line() {
     assert!((height - 2.0 * NOMINAL / 4.0).abs() < 0.01, "{height}");
 }
 
+/// Issue #852 — a paragraph mark is formatted like any character: by its
+/// complex-script size when it is marked right-to-left, whatever the
+/// direction of its paragraph.
 #[test]
-fn an_rtl_paragraphs_mark_uses_its_complex_script_size() {
-    let mark = SpanStyle {
-        font_size_cs: Some(4.0),
-        ..Default::default()
-    };
-    let mut rtl = empty_with(Some(mark.clone()));
-    rtl.props.direction = Some(engine::TextDirection::Rtl);
-    let (_, height) = line(&middle_box(rtl));
-    assert!((height - NOMINAL / 4.0).abs() < 0.01, "{height}");
-    /* The same mark in an LTR paragraph: its Latin size is the default. */
-    assert_close(
-        line(&middle_box(empty_with(Some(mark)))),
-        (NOMINAL_BASELINE, NOMINAL),
-    );
+fn a_mark_marked_right_to_left_uses_its_complex_script_size() {
+    for direction in [None, Some(engine::TextDirection::Rtl)] {
+        let empty = |rtl: Option<bool>| {
+            let mut p = empty_with(Some(SpanStyle {
+                font_size_cs: Some(4.0),
+                rtl,
+                ..Default::default()
+            }));
+            p.props.direction = direction;
+            line(&middle_box(p))
+        };
+        let (_, height) = empty(Some(true));
+        assert!((height - NOMINAL / 4.0).abs() < 0.01, "{height}");
+        assert_close(empty(None), (NOMINAL_BASELINE, NOMINAL));
+    }
 }
 
 #[test]

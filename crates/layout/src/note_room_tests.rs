@@ -185,3 +185,38 @@ fn a_hidden_paragraph_ends_no_note() {
     };
     assert_eq!(at(&shown), at(&hidden));
 }
+
+/// Issue #817 — a note of several paragraphs that is cut keeps the space
+/// between them on both pages. The part on the next page opens without the
+/// space before its first paragraph, as a page does.
+#[test]
+fn a_cut_note_keeps_the_space_between_its_paragraphs() {
+    let mut body: NoteBody = Vec::new();
+    let mut at = StackCursor::default();
+    for _ in 0..7 {
+        let mut block = LayoutBlock::Paragraph(fake_paragraph(10, NOTE_LINE));
+        at.place(body.last_mut(), &mut block, 20.0, 12.0);
+        body.push(block);
+    }
+    let pages = page(&[body], GapRule::Larger, 2);
+    let parts: Vec<&FootnoteEntry> = pages[..2].iter().map(|p| &p.footnotes.entries[0]).collect();
+    let paragraphs: Vec<usize> = parts.iter().map(|e| e.blocks.len()).collect();
+    assert!(paragraphs.iter().all(|n| *n > 1), "{paragraphs:?}");
+    for entry in &parts {
+        for pair in entry.blocks.windows(2) {
+            let end = pair[0].origin().y + pair[0].size().height;
+            assert_near(pair[1].origin().y - end, 20.0, "between two of them");
+        }
+    }
+    assert_near(parts[0].blocks[0].origin().y, 20.0, "on top of the note");
+    assert_near(parts[1].blocks[0].origin().y, 0.0, "on top of the rest");
+    /* The room counts the spaces: neither part leaves its page. */
+    for (page, entry) in pages.iter().zip(&parts) {
+        let band = &page.footnotes;
+        let bottom = band.y + entry.origin.y + blocks_height(&entry.blocks);
+        assert!(bottom <= foot() + 0.01, "{bottom}");
+    }
+    let lines = parts.iter().flat_map(|e| &e.blocks);
+    let lines = lines.filter_map(LayoutBlock::as_paragraph);
+    assert_eq!(lines.map(|p| p.lines.len()).sum::<usize>(), 70);
+}

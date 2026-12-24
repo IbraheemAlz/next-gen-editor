@@ -192,6 +192,10 @@ impl Engine {
             true => "Change accepted",
             false => "Change rejected",
         };
+        let resolved = (
+            resolved.0.with_run_marks(self.undo.current(), None),
+            resolved.1,
+        );
         let reply = self.commit_resolved_revisions(resolved, said);
         self.take_in_hand(Vec::new());
         reply

@@ -1,7 +1,7 @@
 //! Issue #503 (residue) - border stroke widths and the tab-stop list length
 //! read from a `.docx` stay inside Word's limits.
 //!
-//! Word draws a line 1/4 pt ..= 6 pt (`w:sz` 2..=48 eighths of a point; a
+//! Word draws a line 1/4 pt ..= 12 pt (`w:sz` 2..=96 eighths of a point; a
 //! `none` / `nil` edge paints nothing at any size) and keeps 64 tab stops
 //! per paragraph. The reader CLAMPS what a file spells (a file is not the
 //! user's to re-type) and reports it as `DocxWarning::MeasureClamped`; the
@@ -48,7 +48,7 @@ fn size(s: &Option<BorderStroke>) -> u16 {
 fn body() -> String {
     let para = format!(
         "<w:p><w:pPr><w:pBdr>{}{}{}{}{}</w:pBdr></w:pPr><w:r><w:t>p</w:t></w:r></w:p>",
-        edge("top", "single", "96"),
+        edge("top", "single", "192"),
         edge("left", "single", "0"),
         edge("bottom", "dotted", "70000"),
         edge("right", "nil", "300"),
@@ -61,8 +61,8 @@ fn body() -> String {
          <w:p><w:r><w:t>c</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p/>",
         edge("top", "single", "200"),
         edge("insideH", "double", "0"),
-        edge("insideV", "single", "48"),
-        edge("left", "single", "49"),
+        edge("insideV", "single", "96"),
+        edge("left", "single", "97"),
         edge("right", "single", "2"),
     );
     let tabs: String = (0..70)
@@ -78,7 +78,7 @@ fn fixture() -> Vec<u8> {
         &body(),
         &format!(
             r#"<w:pgBorders w:offsetFrom="page">{}{}</w:pgBorders>"#,
-            edge("top", "single", "96"),
+            edge("top", "single", "192"),
             edge("left", "single", "1"),
         ),
     )
@@ -95,7 +95,7 @@ fn table_of(doc: &DocumentTree) -> &engine::Table {
 }
 
 #[test]
-fn paragraph_borders_clamp_into_two_to_forty_eight() {
+fn paragraph_borders_clamp_into_two_to_ninety_six() {
     let archive = read_docx(&fixture()).expect("read");
     let b = archive
         .document
@@ -105,19 +105,19 @@ fn paragraph_borders_clamp_into_two_to_forty_eight() {
         .borders
         .clone()
         .expect("borders");
-    assert_eq!(size(&b.top), 48, "96 -> 6 pt");
+    assert_eq!(size(&b.top), 96, "192 -> 12 pt");
     assert_eq!(size(&b.left), 2, "a drawn 0 -> 1/4 pt");
-    assert_eq!(size(&b.bottom), 48, "70000 (past u16 / 4) -> 6 pt");
+    assert_eq!(size(&b.bottom), 96, "70000 (past u16 / 4) -> 12 pt");
     assert_eq!(b.right.as_ref().unwrap().style, BorderStyle::None);
-    assert_eq!(size(&b.right), 48, "a none edge keeps a width <= 48 too");
+    assert_eq!(size(&b.right), 96, "a none edge keeps a width <= 96 too");
     assert_eq!(
         size(&b.inside_h),
-        48,
+        96,
         "`between`: a digit string past u64 clamps, not defaults"
     );
 
     let w = clamped(&archive.warnings, "w:top/@w:sz");
-    assert!(w.contains(&("96".into(), 120)), "{w:?}");
+    assert!(w.contains(&("192".into(), 240)), "{w:?}");
     let z = clamped(&archive.warnings, "w:left/@w:sz");
     assert!(z.contains(&("0".into(), 5)), "{z:?}");
 }
@@ -127,18 +127,18 @@ fn table_and_cell_borders_clamp_too() {
     let archive = read_docx(&fixture()).expect("read");
     let t = table_of(&archive.document);
     let tb = t.props.borders.as_ref().expect("table borders");
-    assert_eq!(size(&tb.top), 48);
+    assert_eq!(size(&tb.top), 96);
     assert_eq!(size(&tb.inside_h), 2, "a drawn 0 -> 2");
-    assert_eq!(size(&tb.inside_v), 48, "48 itself is untouched");
+    assert_eq!(size(&tb.inside_v), 96, "96 itself is untouched");
     let cb = t.rows[0].cells[0]
         .props
         .borders
         .as_ref()
         .expect("cell borders");
-    assert_eq!(size(&cb.left), 48, "49 -> 48");
+    assert_eq!(size(&cb.left), 96, "97 -> 96");
     assert_eq!(size(&cb.right), 2, "2 itself is untouched");
     /* Exactly the out-of-range widths are reported: top 200, insideH 0,
-    left 49 (the two in-range ones are not). */
+    left 97 (the two in-range ones are not). */
     let table_warnings: Vec<String> = archive
         .warnings
         .iter()
@@ -149,14 +149,14 @@ fn table_and_cell_borders_clamp_too() {
             _ => None,
         })
         .collect();
-    for want in ["w:top/@w:sz=200", "w:insideH/@w:sz=0", "w:left/@w:sz=49"] {
+    for want in ["w:top/@w:sz=200", "w:insideH/@w:sz=0", "w:left/@w:sz=97"] {
         assert!(
             table_warnings.iter().any(|w| w == want),
             "{table_warnings:?}"
         );
     }
     assert!(
-        !table_warnings.iter().any(|w| w == "w:insideV/@w:sz=48"),
+        !table_warnings.iter().any(|w| w == "w:insideV/@w:sz=96"),
         "{table_warnings:?}"
     );
 }
@@ -170,7 +170,7 @@ fn page_borders_clamp_too() {
         .page_borders
         .as_ref()
         .expect("page borders");
-    assert_eq!(pb.top.as_ref().expect("top").size_eighth_pt, 48);
+    assert_eq!(pb.top.as_ref().expect("top").size_eighth_pt, 96);
     assert_eq!(pb.left.as_ref().expect("left").size_eighth_pt, 2);
 }
 

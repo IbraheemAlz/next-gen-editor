@@ -8,6 +8,7 @@ use crate::error::WriteNote;
 #[cfg(test)]
 use crate::opc::archive::{DOC_XML, RELS_XML};
 use crate::opc::archive::{DocxArchive, root_attributes};
+use crate::opc::brought::Brought;
 use crate::opc::rows::{
     CONTENT_TYPES_PART, EMPTY_RELS_XML, NewRel, NewType, RelIds, add_content_types,
     add_relationships,
@@ -32,11 +33,11 @@ use crate::schema::drawing::scan_drawing;
 use crate::schema::drawing_patch::patch_drawing;
 use crate::schema::grab_bag::fragment_qname;
 use crate::schema::source_markup::{
-    adopt_source_children, adopt_source_rpr_children, attrs_xml, explicit_off_twin,
-    text_needs_preserve,
+    adopt_source_children, adopt_source_rpr_children, attrs_xml, text_needs_preserve, unread_twin,
 };
 use crate::schema::wp_anchor::{emit_anchor_open, emit_effect_extent};
 use engine::char_styles::{CharacterStyle, DEFAULT_CHARACTER_STYLE, builtin_character_style};
+use engine::text_ground::highlight_name;
 use engine::{
     Alignment, Block, BorderStroke, CellBorders, CellWidth, DocumentTree, Field, FontFamily,
     Hyperlink, InlineKind, InlineObject, LineHeight, ParaProperties, Paragraph, PathStep, Revision,
@@ -80,6 +81,9 @@ mod part_edit;
 #[path = "writer_numbering.rs"]
 mod numbering;
 
+/// Issues #578 / #581 — a drawing without source bytes, written from its model.
+#[path = "writer_drawing.rs"]
+mod drawing;
 /// Issues #60 / #242 / #285 — the relationships of the links a save writes.
 #[path = "writer_links.rs"]
 mod links;
@@ -292,9 +296,8 @@ impl PrChildren {
 }
 
 /// Emit a `<w:rPr>` block for `style`, or nothing when it is the default.
-/// Children follow the CT_RPr schema order (rFonts, b, i, strike, color, u,
-/// shd). A background colour is written as `<w:shd w:fill>` — that carries
-/// arbitrary hex, where `<w:highlight>` is limited to a named palette.
+/// Children follow the CT_RPr schema order (rFonts, b, i, strike, color,
+/// highlight, u, shd).
 /// Issue #84 — grab-bag fragments (`<w:lang>`, `<w:fitText>`, …)
 /// interleave at their own schema rank.
 fn emit_rpr(style: &SpanStyle, out: &mut String) {
@@ -411,6 +414,7 @@ fn rpr_children(style: &SpanStyle) -> PrChildren {
         ("w:smallCaps", style.small_caps),
         ("w:strike", style.strike),
         ("w:vanish", style.vanish),
+        ("w:rtl", style.rtl),
     ] {
         match value {
             Some(true) => ch.push(rank(name.as_bytes()), format!("<{name}/>")),
@@ -470,6 +474,14 @@ fn rpr_children(style: &SpanStyle) -> PrChildren {
     measure("w:spacing", advanced.spacing_twips.map(i64::from));
     measure("w:w", advanced.scale_pct.map(i64::from));
     measure("w:position", advanced.position_half_pt.map(i64::from));
+    /* Issue #1026 — by its name; "none" for a colour that has none. */
+    if let Some(highlight) = style.highlight {
+        let name = highlight_name(highlight).unwrap_or("none");
+        ch.push(
+            rank(b"w:highlight"),
+            format!("<w:highlight w:val=\"{name}\"/>"),
+        );
+    }
     /* `<w:u w:val="…"/>` — emit only when the variant is visible. The
     explicit `none` round-trips when the engine carries it (overrides an
     inherited underline); a sticky `Some(None)` is rare but legal. */
@@ -485,8 +497,8 @@ fn rpr_children(style: &SpanStyle) -> PrChildren {
         ch.push(rank(b"w:u"), format!("<w:u w:val=\"{v}\"/>"));
     }
     if style.bg_color.is_some() {
-        /* "No highlight" is `auto`: a file has no transparent black. */
-        let fill = style.shading().map_or("auto".to_owned(), |[r, g, b, _]| {
+        /* "None" is `auto`: a file has no transparent black. */
+        let fill = style.fill().map_or("auto".to_owned(), |[r, g, b, _]| {
             format!("{r:02X}{g:02X}{b:02X}")
         });
         ch.push(
@@ -782,10 +794,11 @@ fn emit_builtin_table_styles(
             push_escaped_attr(base, &mut x);
             x + "\"/>"
         };
-        if let Some(base) = doc.table_styles[id].based_on.as_deref()
-            && base != TABLE_NORMAL
-        {
-            xml = xml.replacen(&based_on(TABLE_NORMAL), &based_on(base), 1);
+        match doc.table_styles[id].based_on.as_deref() {
+            Some(TABLE_NORMAL) => {}
+            Some(base) => xml = xml.replacen(&based_on(TABLE_NORMAL), &based_on(base), 1),
+            /* Issue #925 — the document has no such style. */
+            None => xml = xml.replacen(&based_on(TABLE_NORMAL), "", 1),
         }
         /* The document's own default table style keeps its claim. */
         let xml = if doc.table_styles[id].is_default {
@@ -1473,13 +1486,12 @@ impl Drop for InheritedPropsScope {
     }
 }
 
-/// Publish `doc`'s style cascades for this write. Only when the written
-/// file carries `styles.xml` (`styles_travel`): without the style table
-/// an inherited value exists nowhere else in the file, so the resolved
-/// value stays baked on the paragraph (an engine-authored
-/// `build_minimal_docx` package without a dirty style table).
-fn publish_inherited_props(doc: &DocumentTree, styles_travel: bool) -> InheritedPropsScope {
-    let table = styles_travel.then(|| {
+/// Publish `doc`'s style cascades for this write. Only when a reader of the
+/// written file finds them (`defaults_read_back`: in its `styles.xml`, or in
+/// the look a reader gives a file without one, issue #932): otherwise the
+/// resolved value stays baked on the paragraph.
+fn publish_inherited_props(doc: &DocumentTree, defaults_read_back: bool) -> InheritedPropsScope {
+    let table = defaults_read_back.then(|| {
         /* Issue #556 — a paragraph naming no style (or one the table
         lacks) is formatted with the default paragraph style. */
         let cascade = doc.style_cascade();
@@ -3163,13 +3175,25 @@ fn emit_inline_object(
                 emit_blocks(blocks, o, hyperlink_rel_map);
             };
             open_source_run(style, src, out);
-            out.push_str(&crate::parts::textbox::container_xml(
-                *width_emu,
-                *height_emu,
-                obj.anchor.as_deref(),
-                story,
-                &emit_story,
-            ));
+            /* Issue #578 — a box an importer made that is more than a plain
+            rectangle: its shape, or the group it stands in. */
+            let drawn = obj
+                .drawing
+                .as_deref()
+                .filter(|_| story.source_xml.is_none())
+                .and_then(|d| {
+                    let size = (*width_emu, *height_emu);
+                    drawing::drawing_xml(d, size, obj.anchor.as_deref(), Some(story), &emit_story)
+                });
+            out.push_str(&drawn.unwrap_or_else(|| {
+                crate::parts::textbox::container_xml(
+                    *width_emu,
+                    *height_emu,
+                    obj.anchor.as_deref(),
+                    story,
+                    &emit_story,
+                )
+            }));
             out.push_str("</w:r>");
         }
         InlineKind::Image {
@@ -3214,12 +3238,23 @@ fn emit_inline_object(
             }
             if rel_id.is_empty() {
                 /* A shape changed in a way the patch cannot express (a wrap,
-                VML: issue #941) keeps its old bytes. No picture and no bytes (a
-                pre-#119 snapshot, or a fragment the part root could not
-                bind): nothing to write. */
-                if let Some(bytes) = obj.source_xml.as_deref() {
+                VML: issue #941) keeps its old bytes. One that never had any
+                (issue #581, an importer's) is written from its model. No
+                picture, no bytes and no drawing (a pre-#119 snapshot, or a
+                fragment the part root could not bind): nothing to write. */
+                let emit_story = |blocks: &[Block], o: &mut String| {
+                    emit_blocks(blocks, o, hyperlink_rel_map);
+                };
+                let xml = match obj.source_xml.as_deref() {
+                    Some(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
+                    None => obj.drawing.as_deref().and_then(|d| {
+                        let size = (*width_emu, *height_emu);
+                        drawing::drawing_xml(d, size, obj.anchor.as_deref(), None, &emit_story)
+                    }),
+                };
+                if let Some(xml) = xml {
                     open_source_run(style, src, out);
-                    out.push_str(&String::from_utf8_lossy(bytes));
+                    out.push_str(&xml);
                     out.push_str("</w:r>");
                 }
                 return;
@@ -3314,6 +3349,41 @@ fn emit_inline_object(
     }
 }
 
+/// Issue #968 — `object` as a save of `doc` writes it, in the runs it stands
+/// in, and the addresses of the links in it by the ids they get here. `None`
+/// for a form field without its runs.
+pub(crate) fn object_runs(
+    doc: &DocumentTree,
+    object: &InlineObject,
+) -> Option<(String, Vec<(String, String)>)> {
+    if matches!(object.kind, InlineKind::FormField { .. }) {
+        return form_field_xml(object, false).map(|runs| (runs, Vec::new()));
+    }
+    let _family = FamilyScope::enter(doc_family(doc));
+    let _source = AgainstSourceScope::enter(true);
+    let _inherited = publish_inherited_props(doc, true);
+    let host = Block::Paragraph(Paragraph {
+        text: "\u{FFFC}".into(),
+        inline_objects: vec![object.clone()],
+        ..Default::default()
+    });
+    let mut minted = 0;
+    let (ids, rows) = links::link_ids(
+        &links::regenerated_links([&host], None),
+        &Default::default(),
+        || {
+            minted += 1;
+            format!("nge_link_{minted}")
+        },
+    );
+    let mut out = String::new();
+    emit_inline_object(object, &SpanStyle::default(), None, &mut out, &ids);
+    let addresses = rows
+        .into_iter()
+        .map(|r| (r.id.into_owned(), r.target.into_owned()));
+    Some((out, addresses.collect()))
+}
+
 /// Issue #275 — the runs of a legacy form field, `begin` to `end`, as they
 /// came. Only the element of its code follows the place: `<w:delInstrText>`
 /// in a tracked deletion, `<w:instrText>` anywhere else (§17.16.13).
@@ -3366,22 +3436,21 @@ fn object_leaf_xml(obj: &InlineObject) -> Option<String> {
     Some(out)
 }
 
-/// `<w:r …>` + `<w:rPr>` of a note reference / self-mark run: the source
-/// run's attributes and — while verified — its own `<w:rPr>` (Word's
-/// `FootnoteReference` character style); otherwise the explicit
-/// superscript that keeps the mark raised in readers without that style.
+/// `<w:r …>` + `<w:rPr>` of a note reference / self-mark run: written like
+/// any other run (issue #578: its own formatting, Word's `FootnoteReference`
+/// character style included). Where neither the run nor a character style says
+/// how high the mark stands, an explicit superscript raises it, in a reader
+/// that knows nothing of notes too.
 fn open_note_mark_run(style: &SpanStyle, src: Option<RunSource<'_>>, out: &mut String) {
-    match src {
-        Some(s) if s.run.style == *style && source_bytes_trusted() => {
-            open_source_run(style, src, out)
-        }
-        Some(s) => {
-            out.push_str("<w:r");
-            attrs_xml(&s.run.attrs, out);
-            out.push_str("><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr>");
-        }
-        None => out.push_str("<w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr>"),
+    let verified = src.is_some_and(|s| s.run.style == *style) && source_bytes_trusted();
+    if verified || style.vert_align.is_some() || style.char_style.is_some() {
+        return open_source_run(style, src, out);
     }
+    let raised = SpanStyle {
+        vert_align: Some(engine::VertAlign::Superscript),
+        ..style.clone()
+    };
+    open_source_run(&raised, src, out);
 }
 
 /// Emit the DrawingML inline-picture run for an image. Element order
@@ -3982,18 +4051,24 @@ fn emit_source_element<T: PartialEq>(
 }
 
 fn emit_tbl_pr(props: &engine::TableProperties, source: Option<&[u8]>, out: &mut String) {
+    let fold = |xml: &[u8]| crate::parts::table::fold_property_child(b"w:tblPr", xml);
     let has_margins = props.cell_margins != engine::CellMargins::default();
-    let has_layout_override = matches!(props.layout, engine::TableLayout::Fixed);
+    let indent = props.own_indent();
+    let unread_indent = source
+        .filter(|_| indent.is_none())
+        .and_then(|src| unread_twin(src, b"w:tblInd", fold));
     let has_content = props.width.is_some()
         || props.alignment.is_some()
-        || props.indent_twips != 0
+        || indent.is_some()
+        || unread_indent.is_some()
         || props.borders.is_some()
         || props.table_style_id.is_some()
         || props.grab_bag.is_some()
         || props.bidi_visual
         || props.bidi_visual_off
         || has_margins
-        || has_layout_override;
+        || props.own_layout().is_some()
+        || props.cell_spacing.is_some();
     if !has_content {
         return;
     }
@@ -4012,39 +4087,43 @@ fn emit_tbl_pr(props: &engine::TableProperties, source: Option<&[u8]>, out: &mut
         s.push_str("\"/>");
         ch.push(rank(b"w:tblStyle"), s);
     }
-    /* Issue #79 — the RTL-table flag. Issue #786 — an explicit OFF (the
-    override of a table style that turns it on) keeps the source's spelling
-    ([`explicit_off_twin`], the #735 rule), or is written `w:val="0"` when
-    the editor made it; a table that says neither writes nothing. */
-    if props.bidi_visual {
-        ch.push(rank(b"w:bidiVisual"), "<w:bidiVisual/>".into());
-    } else if props.bidi_visual_off {
-        let off = source
-            .and_then(|src| explicit_off_twin(src, b"w:bidiVisual"))
-            .unwrap_or_else(|| "<w:bidiVisual w:val=\"0\"/>".into());
-        ch.push(rank(b"w:bidiVisual"), off);
-    }
+    /* Issue #79 — the RTL-table flag. */
+    push_toggle(
+        &mut ch,
+        rank,
+        "w:bidiVisual",
+        props.bidi_visual,
+        props.bidi_visual_off,
+    );
     if let Some(w) = props.width {
         let mut s = String::new();
         emit_w_width("w:tblW", w, &mut s);
         ch.push(rank(b"w:tblW"), s);
     }
-    if props.indent_twips != 0 {
+    if let Some(w) = props.cell_spacing {
+        let mut s = String::new();
+        emit_w_width("w:tblCellSpacing", w, &mut s);
+        ch.push(rank(b"w:tblCellSpacing"), s);
+    }
+    if let Some(twips) = indent {
         ch.push(
             rank(b"w:tblInd"),
-            format!("<w:tblInd w:w=\"{}\" w:type=\"dxa\"/>", props.indent_twips),
+            format!("<w:tblInd w:w=\"{twips}\" w:type=\"dxa\"/>"),
         );
+    } else if let Some(xml) = unread_indent {
+        ch.push(rank(b"w:tblInd"), xml);
     }
     if let Some(a) = props.alignment {
         ch.push(rank(b"w:jc"), format!("<w:jc w:val=\"{}\"/>", jc_val(a)));
     }
-    /* Audit gap A.M8 — emit `<w:tblLayout>` only for the non-default
-    `Fixed` form so existing Autofit tables stay byte-identical on
-    roundtrip. */
-    if has_layout_override {
+    if let Some(layout) = props.own_layout() {
+        let kind = match layout {
+            engine::TableLayout::Fixed => "fixed",
+            engine::TableLayout::Autofit => "autofit",
+        };
         ch.push(
             rank(b"w:tblLayout"),
-            "<w:tblLayout w:type=\"fixed\"/>".into(),
+            format!("<w:tblLayout w:type=\"{kind}\"/>"),
         );
     }
     if let Some(b) = &props.borders {
@@ -4058,10 +4137,21 @@ fn emit_tbl_pr(props: &engine::TableProperties, source: Option<&[u8]>, out: &mut
         ch.push(rank(b"w:tblCellMar"), s);
     }
     ch.push_bag(&props.grab_bag, tbl_pr_child_rank);
-    ch.adopt(source, |xml| {
-        crate::parts::table::fold_property_child(b"w:tblPr", xml)
-    });
+    ch.adopt(source, fold);
     ch.finish("w:tblPr", out);
+}
+
+/// A toggle a table style can turn on: `<tag/>`, or issue #735 — for one the
+/// table or row switches OFF itself, over its style — `<tag w:val="0"/>`,
+/// which [`PrChildren::adopt`] gives the source's spelling back. One nobody
+/// states writes nothing.
+fn push_toggle(ch: &mut PrChildren, rank: fn(&[u8]) -> u16, tag: &str, on: bool, off: bool) {
+    let val = match (on, off) {
+        (true, _) => "",
+        (false, true) => " w:val=\"0\"",
+        (false, false) => return,
+    };
+    ch.push(rank(tag.as_bytes()), format!("<{tag}{val}/>"));
 }
 
 fn emit_table_row(row: &TableRow, out: &mut String, hyperlink_rel_map: &LinkIds) {
@@ -4102,32 +4192,46 @@ fn emit_table_row(row: &TableRow, out: &mut String, hyperlink_rel_map: &LinkIds)
 }
 
 fn emit_tr_pr(props: &engine::RowProperties, source: Option<&[u8]>, out: &mut String) {
-    /* Issue #735 — an off flag the source spelled OFF (`w:val="0"`, the
-    override of a table style's value) keeps that spelling; one the source
-    never spelled (or the model turned on) writes nothing / bare. */
-    let off_twin = |on: bool, name: &[u8]| {
-        source
-            .filter(|_| !on)
-            .and_then(|src| explicit_off_twin(src, name))
-    };
-    let cant_split_off = off_twin(props.cant_split, b"w:cantSplit");
-    let header_off = off_twin(props.header, b"w:tblHeader");
-    let has = props.height.is_some()
-        || props.cant_split
-        || props.header
-        || cant_split_off.is_some()
-        || header_off.is_some()
+    let has = props.own_styled() != engine::StyledRowProps::default()
         || props.grab_bag.is_some()
-        || !props.revisions.is_empty();
+        || !props.revisions.is_empty()
+        || props.grid_before > 0
+        || props.grid_after > 0
+        || props.width_before.is_some()
+        || props.width_after.is_some()
+        || props.cell_spacing.is_some();
     if !has {
         return;
     }
     /* Issue #84 — EG_TrPrBase is a choice (any order validates); the
     sink still emits the listed order — cantSplit, trHeight, tblHeader —
     which is what Word writes, with grab-bag fragments (`<w:cnfStyle>`,
-    `<w:jc>`, `<w:gridBefore>`, …) at their own rank. */
+    `<w:jc>`, …) at their own rank. */
     let rank = tr_pr_child_rank;
     let mut ch = PrChildren::new();
+    /* Issue #986 — the columns the row skips at its ends. */
+    for (tag, columns) in [
+        ("w:gridBefore", props.grid_before),
+        ("w:gridAfter", props.grid_after),
+    ] {
+        if columns > 0 {
+            ch.push(
+                rank(tag.as_bytes()),
+                format!("<{tag} w:val=\"{columns}\"/>"),
+            );
+        }
+    }
+    for (tag, width) in [
+        ("w:wBefore", props.width_before),
+        ("w:wAfter", props.width_after),
+        ("w:tblCellSpacing", props.cell_spacing),
+    ] {
+        if let Some(width) = width {
+            let mut child = String::new();
+            emit_w_width(tag, width, &mut child);
+            ch.push(rank(tag.as_bytes()), child);
+        }
+    }
     if let Some(h) = props.height {
         let (twips, rule) = match h {
             RowHeight::Auto => (0, "auto"),
@@ -4139,16 +4243,14 @@ fn emit_tr_pr(props: &engine::RowProperties, source: Option<&[u8]>, out: &mut St
             format!("<w:trHeight w:val=\"{twips}\" w:hRule=\"{rule}\"/>"),
         );
     }
-    if props.cant_split {
-        ch.push(rank(b"w:cantSplit"), "<w:cantSplit/>".into());
-    } else if let Some(off) = cant_split_off {
-        ch.push(rank(b"w:cantSplit"), off);
-    }
-    if props.header {
-        ch.push(rank(b"w:tblHeader"), "<w:tblHeader/>".into());
-    } else if let Some(off) = header_off {
-        ch.push(rank(b"w:tblHeader"), off);
-    }
+    push_toggle(
+        &mut ch,
+        rank,
+        "w:cantSplit",
+        props.cant_split,
+        props.cant_split_off,
+    );
+    push_toggle(&mut ch, rank, "w:tblHeader", props.header, props.header_off);
     /* Issue #365 — the tracked row insertion / deletion (`CT_TrPr`'s
     `ins` / `del` tail, before `trPrChange`); the id is a #295 token. */
     for rev in &props.revisions {
@@ -4220,7 +4322,7 @@ fn emit_tc_pr(props: &engine::CellProperties, source: Option<&[u8]>, out: &mut S
         || props.width.is_some()
         || props.borders.is_some()
         || props.shading.is_some()
-        || !matches!(props.v_align, engine::VerticalAlign::Top)
+        || props.own_v_align().is_some()
         || props.cell_margins.is_some()
         || props.grab_bag.is_some();
     if !has {
@@ -4260,14 +4362,13 @@ fn emit_tc_pr(props: &engine::CellProperties, source: Option<&[u8]>, out: &mut S
             format!("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{r:02X}{g:02X}{b:02X}\"/>"),
         );
     }
-    match props.v_align {
-        engine::VerticalAlign::Center => {
-            ch.push(rank(b"w:vAlign"), "<w:vAlign w:val=\"center\"/>".into())
-        }
-        engine::VerticalAlign::Bottom => {
-            ch.push(rank(b"w:vAlign"), "<w:vAlign w:val=\"bottom\"/>".into())
-        }
-        engine::VerticalAlign::Top => {}
+    if let Some(place) = props.own_v_align() {
+        let val = match place {
+            engine::VerticalAlign::Top => "top",
+            engine::VerticalAlign::Center => "center",
+            engine::VerticalAlign::Bottom => "bottom",
+        };
+        ch.push(rank(b"w:vAlign"), format!("<w:vAlign w:val=\"{val}\"/>"));
     }
     if let Some(m) = &props.cell_margins {
         let mut s = String::new();
@@ -4322,6 +4423,8 @@ fn emit_cell_borders(elem: &str, b: &CellBorders, out: &mut String) {
     emit_border_edge("w:right", &b.right, out);
     emit_border_edge("w:insideH", &b.inside_h, out);
     emit_border_edge("w:insideV", &b.inside_v, out);
+    emit_border_edge("w:tl2br", &b.tl2br, out);
+    emit_border_edge("w:tr2bl", &b.tr2bl, out);
     out.push_str(&format!("</{elem}>"));
 }
 
@@ -4753,7 +4856,7 @@ impl Drop for FamilyScope {
 /// The family a tree was read in: the `w` URI of its captured root tag,
 /// else of its recorded root attributes; Transitional for an
 /// engine-authored tree.
-fn doc_family(doc: &DocumentTree) -> NsFamily {
+pub(crate) fn doc_family(doc: &DocumentTree) -> NsFamily {
     if doc.document_envelope.is_captured() {
         return crate::schema::family::family_of_root_tag(&doc.document_envelope.root_tag);
     }
@@ -5130,13 +5233,8 @@ fn write_docx_raw(
     package relationship ids and content-type defaults, and write from a
     copy of the tree whose image references carry the package ids. */
     let media_plan = crate::media_plan::plan_new_media(&archive.other_entries, doc, names);
-    let renamed_doc;
-    let doc: &DocumentTree = if media_plan.renames.is_empty() {
-        doc
-    } else {
-        renamed_doc = crate::media_plan::rename_image_rel_ids(doc, &media_plan.renames);
-        &renamed_doc
-    };
+    let renamed_doc = media_plan.applied_to(doc);
+    let doc: &DocumentTree = &renamed_doc;
     let mut buf: Vec<u8> = Vec::with_capacity(8192);
     {
         let mut zip = ZipWriter::new(Cursor::new(&mut buf));
@@ -5288,17 +5386,23 @@ fn write_docx_raw(
         the part only when there is none (or it cannot be followed).
         Issue #627 — a package made from the tree alone (a `.doc` import,
         a document typed here) defines the styles its paragraphs and runs
-        name, edited or not. */
+        name, edited or not. Issue #932 — and says its look: a reader gives
+        a package without the part Word's own
+        ([`engine::word_defaults::without_a_styles_part`]). */
         let source = archive
             .other_entries
             .iter()
             .find(|(n, _)| n == names.styles.as_str())
             .map(|(_, b)| b.as_slice())
             .or_else(|| of_source(crate::opc::archive::STYLES_XML));
+        let look_without_part = engine::word_defaults::without_a_styles_part();
         let new_package_names_styles = || {
             source.is_none()
                 && !source_bytes_trusted()
-                && (!doc.styles.is_empty() || !character_styles_to_write(doc).is_empty())
+                && (!doc.styles.is_empty()
+                    || !character_styles_to_write(doc).is_empty()
+                    || doc.style_defaults != look_without_part.0
+                    || doc.style_run_defaults != look_without_part.1)
         };
         let styles_bytes: Option<Vec<u8>> = if doc.styles_dirty || new_package_names_styles() {
             Some(
@@ -5315,8 +5419,12 @@ fn write_docx_raw(
             .any(|(n, _)| n == names.styles.as_str());
         /* Issue #202 — paragraphs only inheriting their direction keep it
         on styles.xml, not as a direct `<w:bidi/>`. */
-        let _inherited_props =
-            publish_inherited_props(doc, styles_already_present || styles_bytes.is_some());
+        let _inherited_props = publish_inherited_props(
+            doc,
+            styles_already_present
+                || styles_bytes.is_some()
+                || doc.style_defaults == look_without_part.0,
+        );
         /* Issues #74 / #354 — the settings toggles the engine owns
         (`evenAndOddHeaders`, `trackRevisions`, `mirrorMargins`) are
         patched into `word/settings.xml` IN PLACE, and only those whose
@@ -5332,8 +5440,11 @@ fn write_docx_raw(
         let settings_already_present = existing_settings.is_some();
         let settings_bytes: Option<Vec<u8>> = match existing_settings {
             Some((_, xml)) => settings_patch::patch_settings_xml(xml, &doc.settings),
-            None => settings_patch::build_settings_xml(&doc.settings)
-                .map(|xml| fam(&xml).into_owned().into_bytes()),
+            None => settings_patch::build_settings_xml(
+                &doc.settings,
+                [&doc.footnote_props, &doc.endnote_props],
+            )
+            .map(|xml| fam(&xml).into_owned().into_bytes()),
         };
         let synth_settings = !settings_already_present && settings_bytes.is_some();
         /* Issue #80 — regenerate a note part when the engine touched a
@@ -5421,7 +5532,7 @@ fn write_docx_raw(
                 .items
                 .iter()
                 .map(|r| r.id.clone())
-                .chain(media_plan.new_media.iter().map(|m| m.rel_id.clone())),
+                .chain(media_plan.minted_ids()),
         );
         /* Issue #636 — the parts this save creates that the main part
         reaches by relationship TYPE (nothing in the content names their
@@ -5606,42 +5717,42 @@ fn write_docx_raw(
                 }
             }
         }
-        /* Issue #135 — one image `<Relationship>` row per (new picture,
-        referencing part), keyed by the part's rels entry name, plus one
-        `<Default Extension>` per extension the package does not type. */
+        /* Issue #135 — the `<Relationship>` rows of what each story part
+        shows, keyed by the part's rels entry name. */
         let mut media_rels_rows: BTreeMap<String, Vec<NewRel<'_>>> = BTreeMap::new();
-        for m in &media_plan.new_media {
-            for part in &m.parts {
-                use crate::media_plan::StoryPart;
-                let rels_name = match part {
-                    StoryPart::Body => Some(names.main_rels.to_string()),
-                    StoryPart::Header(rid) | StoryPart::Footer(rid) => hf_new_parts
-                        .iter()
-                        .find(|(r, ..)| r == rid)
-                        .map(|(_, part_name, ..)| part_name.clone())
-                        .or_else(|| {
-                            existing_rels.by_id(rid).map(|rel| {
-                                crate::opc::archive::resolve_in_package(
-                                    &archive.other_entries,
-                                    names.main.as_str(),
-                                    &rel.target,
-                                )
-                            })
+        for (part, rows) in &media_plan.rows {
+            use crate::media_plan::StoryPart;
+            let part_name = match part {
+                StoryPart::Body => Some(names.main.clone()),
+                StoryPart::Header(rid) | StoryPart::Footer(rid) => hf_new_parts
+                    .iter()
+                    .find(|(r, ..)| r == rid)
+                    .map(|(_, part_name, ..)| part_name.clone())
+                    .or_else(|| {
+                        existing_rels.by_id(rid).map(|rel| {
+                            crate::opc::archive::resolve_in_package(
+                                &archive.other_entries,
+                                names.main.as_str(),
+                                &rel.target,
+                            )
                         })
-                        .map(|part_name| hf_part_rels_name(&part_name)),
-                    StoryPart::Footnotes => Some(hf_part_rels_name(names.footnotes.as_str())),
-                    StoryPart::Endnotes => Some(hf_part_rels_name(names.endnotes.as_str())),
-                };
-                if let Some(rels_name) = rels_name {
-                    media_rels_rows.entry(rels_name).or_default().push(NewRel {
-                        id: m.rel_id.as_str().into(),
-                        rel_type: fam(crate::media_plan::IMAGE_REL_TYPE),
-                        target: m.target.as_str().into(),
-                        external: false,
-                        named: true,
-                    });
-                }
-            }
+                    }),
+                StoryPart::Footnotes => Some(names.footnotes.clone()),
+                StoryPart::Endnotes => Some(names.endnotes.clone()),
+            };
+            let Some(part_name) = part_name else {
+                continue;
+            };
+            media_rels_rows
+                .entry(hf_part_rels_name(&part_name))
+                .or_default()
+                .extend(rows.iter().map(|row| NewRel {
+                    id: row.id.as_str().into(),
+                    rel_type: fam(&row.rel_type),
+                    target: crate::media_plan::target_from(&part_name, &row.entry).into(),
+                    external: false,
+                    named: true,
+                }));
         }
 
         let mut media_rels_written: Vec<String> = Vec::new();
@@ -5725,13 +5836,8 @@ fn write_docx_raw(
             &main_rows,
         )?;
         let mut type_rows: Vec<NewType<'_>> = Vec::new();
-        /* Issue #135 — one `<Default>` per new picture's extension. */
-        for m in &media_plan.new_media {
-            type_rows.push(NewType::Default {
-                extension: m.extension,
-                content_type: m.default_content_type,
-            });
-        }
+        /* Issue #135 — what the new pictures and charts are. */
+        type_rows.extend(media_plan.parts.iter().map(|p| p.type_row()));
         let new_parts = implicit_parts
             .iter()
             .map(|&(_, part, _, content_type)| (part, content_type))
@@ -5880,9 +5986,9 @@ fn write_docx_raw(
             zip.write_all(&add_relationships(name, EMPTY_RELS_XML.as_bytes(), rows)?)?;
         }
         /* Issue #135 — the new media parts themselves. */
-        for m in &media_plan.new_media {
-            zip.start_file(&m.entry_name, opts)?;
-            zip.write_all(&m.data)?;
+        for part in &media_plan.parts {
+            zip.start_file(&part.entry_name, opts)?;
+            zip.write_all(&part.data)?;
         }
         /* Issue #74 — synthesized settings.xml on a document that never
         had one. */
@@ -5958,14 +6064,16 @@ pub fn build_minimal_docx(doc: &DocumentTree) -> Result<Vec<u8>, DocxError> {
 }
 
 /// [`build_minimal_docx`] for a fragment of a document: `cut_from` is the
-/// package that document was read from. The lists and the styles the editor
-/// added or changed go into a copy of its `numbering.xml` / `styles.xml`, like
-/// on a save; with nothing to add the fragment gets no such part of its own.
+/// package that document was read from, and what the fragment takes along from
+/// it. The lists and the styles the editor added or changed go into a copy of
+/// its `numbering.xml` / `styles.xml`, like on a save; with nothing to add the
+/// fragment gets no such part of its own.
 pub(crate) fn build_fragment_docx(
     doc: &DocumentTree,
-    cut_from: Option<&engine::SourcePackage>,
+    cut_from: Option<(&engine::SourcePackage, &Brought)>,
 ) -> Result<Vec<u8>, DocxError> {
-    let view = minimal_media_view(doc);
+    let along = cut_from.map(|(_, along)| along);
+    let view = minimal_media_view(doc, along);
     let doc = view.as_ref().unwrap_or(doc);
     let extensions = media_extensions(doc);
     let content_types = build_content_types(&extensions);
@@ -5983,10 +6091,13 @@ pub(crate) fn build_fragment_docx(
     `media_extensions` / `build_doc_rels`. */
     let mut rel_ids: Vec<&String> = doc.media.keys().collect();
     rel_ids.sort_unstable();
-    for rel_id in rel_ids {
+    for rel_id in rel_ids.into_iter().filter(|k| !k.contains('/')) {
         let blob = &doc.media[rel_id];
         let filename = media_filename(rel_id, &blob.content_type);
         other_entries.push((format!("word/media/{filename}"), blob.data.clone()));
+    }
+    if let Some(along) = along {
+        along.put_into(&mut other_entries, "word/_rels/document.xml.rels")?;
     }
     let archive = DocxArchive {
         other_entries,
@@ -6006,7 +6117,7 @@ pub(crate) fn build_fragment_docx(
     package, so recorded source `<w:pPr>` / `<w:rPr>` bytes (a bare
     `<w:pStyle>`) would lose their meaning: regenerate them. */
     let _source_scope = AgainstSourceScope::enter(false);
-    write_docx_inner(&archive, doc, cut_from)
+    write_docx_inner(&archive, doc, cut_from.map(|(package, _)| package))
 }
 
 /// Issue #188 — [`build_minimal_docx`] declares every picture in the ONE
@@ -6017,10 +6128,13 @@ pub(crate) fn build_fragment_docx(
 /// it is re-keyed first on a copy: every distinct media key gets ONE
 /// relationship id — the first referencing picture's `rel_id` while that
 /// is free, else a minted `nge_media_N` — and every picture is rewritten
-/// to it. Unreferenced path-keyed blobs are dropped (nothing embeds them).
-/// `None` when the tree has no path-keyed media (engine-authored trees,
-/// pre-#188 snapshots): the output stays byte-identical.
-fn minimal_media_view(doc: &DocumentTree) -> Option<DocumentTree> {
+/// to it. Unreferenced path-keyed blobs are dropped (nothing embeds them); one
+/// the bytes of an object name keeps its name, and is a part the save plans
+/// (`media_plan`) like for any package, and a picture whose id leads to its
+/// part in what comes `along` keeps the id. `None` when the tree has no
+/// path-keyed media (engine-authored trees, pre-#188 snapshots): the output
+/// stays byte-identical.
+fn minimal_media_view(doc: &DocumentTree, along: Option<&Brought>) -> Option<DocumentTree> {
     let path_keyed = |k: &str| k.contains('/');
     let mut out = doc.clone();
     let mut assign: HashMap<String, String> = HashMap::new();
@@ -6029,6 +6143,11 @@ fn minimal_media_view(doc: &DocumentTree) -> Option<DocumentTree> {
         .keys()
         .filter(|k| !path_keyed(k))
         .cloned()
+        .chain(
+            along
+                .into_iter()
+                .flat_map(|a| a.rows.iter().map(|r| r.id.clone())),
+        )
         .collect();
     let mut changed = doc.media.keys().any(|k| path_keyed(k));
     let mut minted = 0u32;
@@ -6041,7 +6160,10 @@ fn minimal_media_view(doc: &DocumentTree) -> Option<DocumentTree> {
         if let InlineKind::Image {
             rel_id, media_key, ..
         } = kind
-            && let Some(key) = media_key.take()
+            && let Some(key) = media_key.take_if(|key| {
+                /* It means what it means there. */
+                !along.is_some_and(|a| a.leads(rel_id, key))
+            })
         {
             changed = true;
             let rid = assign.entry(key).or_insert_with(|| {
@@ -6089,15 +6211,19 @@ fn minimal_media_view(doc: &DocumentTree) -> Option<DocumentTree> {
         return None;
     }
     out.blocks = body.into_iter().collect();
-    out.media = doc
-        .media
-        .iter()
-        .filter_map(|(k, blob)| match assign.get(k) {
-            Some(rid) => Some((rid.clone(), blob.clone())),
-            None if path_keyed(k) => None,
-            None => Some((k.clone(), blob.clone())),
-        })
-        .collect();
+    let named = crate::media_plan::parts_named_in(doc);
+    let mut media = HashMap::with_capacity(doc.media.len());
+    for (k, blob) in doc.media.iter() {
+        if let Some(rid) = assign.get(k) {
+            media.insert(rid.clone(), blob.clone());
+        } else if !path_keyed(k) {
+            media.insert(k.clone(), blob.clone());
+        }
+        if named.contains(k) {
+            media.insert(k.clone(), blob.clone());
+        }
+    }
+    out.media = media.into();
     Some(out)
 }
 
@@ -6138,7 +6264,7 @@ fn media_extensions(doc: &DocumentTree) -> Vec<(&'static str, &'static str)> {
     let mut rel_ids: Vec<&String> = doc.media.keys().collect();
     rel_ids.sort_unstable();
     let mut out: Vec<(&'static str, &'static str)> = Vec::new();
-    for rel_id in rel_ids {
+    for rel_id in rel_ids.into_iter().filter(|k| !k.contains('/')) {
         let blob = &doc.media[rel_id];
         let ext = media_extension(&blob.content_type);
         let mime: &'static str = match ext {
@@ -6159,7 +6285,7 @@ fn media_extensions(doc: &DocumentTree) -> Vec<(&'static str, &'static str)> {
     out
 }
 
-fn build_content_types(extra_defaults: &[(&'static str, &'static str)]) -> String {
+pub(crate) fn build_content_types(extra_defaults: &[(&'static str, &'static str)]) -> String {
     let mut out = String::with_capacity(512);
     out.push_str(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
@@ -6189,7 +6315,7 @@ fn build_doc_rels(doc: &DocumentTree) -> String {
     runs (see `media_extensions`'s doc comment). */
     let mut rel_ids: Vec<&String> = doc.media.keys().collect();
     rel_ids.sort_unstable();
-    for rel_id in rel_ids {
+    for rel_id in rel_ids.into_iter().filter(|k| !k.contains('/')) {
         let blob = &doc.media[rel_id];
         let filename = media_filename(rel_id, &blob.content_type);
         out.push_str(&format!(
@@ -6202,7 +6328,7 @@ fn build_doc_rels(doc: &DocumentTree) -> String {
     out
 }
 
-const DOT_RELS_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+pub(crate) const DOT_RELS_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
 <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
 </Relationships>"#;
@@ -6259,6 +6385,18 @@ fn hf_part_rels_name(part_entry: &str) -> String {
     }
 }
 
+/// `xmlns:wps` on a part's root, when a text box of `blocks` is written from
+/// its model (`parts::textbox::synthesize` relies on the root for it).
+fn push_wps_binding<'a>(blocks: impl IntoIterator<Item = &'a Block>, root: &mut String) {
+    use crate::parts::textbox::{NS_WPS, blocks_need_wps};
+    if blocks
+        .into_iter()
+        .any(|b| blocks_need_wps(std::slice::from_ref(b)))
+    {
+        root.push_str(&format!(" xmlns:wps=\"{NS_WPS}\""));
+    }
+}
+
 /// Phase 3 (#39) — serialize one header/footer story into a complete
 /// `word/headerN.xml` / `word/footerN.xml` part. The root element picks
 /// its OWN xmlns variant by scanning the part's paragraphs — a header
@@ -6270,7 +6408,10 @@ fn build_hf_xml(
     hyperlink_rel_map: &LinkIds,
     root_attrs: &[(String, String)],
 ) -> Vec<u8> {
-    let has_image = any_paragraph(blocks, &paragraph_has_image);
+    /* Issue #83 — a text box is DrawingML too, and one without source bytes
+    needs `wps` (as in the main part). */
+    let has_image = any_paragraph(blocks, &paragraph_has_image)
+        || crate::parts::textbox::blocks_have_text_box(blocks);
     let has_link = any_paragraph(blocks, &has_external_link);
     let tag = if header { "w:hdr" } else { "w:ftr" };
     let mut out = String::with_capacity(512);
@@ -6289,6 +6430,7 @@ fn build_hf_xml(
              \u{20}xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"\
              \u{20}xmlns:wp14=\"http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing\"",
         ));
+        push_wps_binding(blocks, &mut out);
     } else if has_link {
         out.push_str(&fam(
             " xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"",
@@ -6340,7 +6482,10 @@ fn build_notes_xml(
     };
     let stories = doc.note_stories(kind);
     let bodies = || written.iter().flat_map(|(_, s)| &s.body);
-    let has_image = any_paragraph(bodies(), &paragraph_has_image);
+    let has_text_box = written
+        .iter()
+        .any(|(_, s)| crate::parts::textbox::blocks_have_text_box(&s.body));
+    let has_image = has_text_box || any_paragraph(bodies(), &paragraph_has_image);
     let has_link = any_paragraph(bodies(), &has_external_link);
     let mut out = String::with_capacity(1024);
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n");
@@ -6356,6 +6501,7 @@ fn build_notes_xml(
              \u{20}xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"\
              \u{20}xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"",
         ));
+        push_wps_binding(bodies(), &mut out);
     } else if has_link {
         out.push_str(&fam(
             " xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"",
@@ -6641,7 +6787,8 @@ mod tests {
             changed: Vec::new(),
             mark_style: None,
         };
-        let doc = DocumentTree::from_rich_paragraphs([para]);
+        let mut doc = DocumentTree::from_rich_paragraphs([para]);
+        engine::word_defaults::complete_run_defaults(&mut doc.style_run_defaults);
         let bytes = build_minimal_docx(&doc).expect("build");
         let parsed = read_docx(&bytes).expect("read");
         // Resolves to the Custom face — not parked in `raw_font_family`.
@@ -6704,7 +6851,8 @@ mod tests {
             changed: Vec::new(),
             mark_style: None,
         };
-        let doc = DocumentTree::from_rich_paragraphs([para]);
+        let mut doc = DocumentTree::from_rich_paragraphs([para]);
+        engine::word_defaults::complete_run_defaults(&mut doc.style_run_defaults);
         let bytes = build_minimal_docx(&doc).expect("build");
         let parsed = read_docx(&bytes).expect("read");
         // The reader reconstructs the same Custom face, trailing space intact.
@@ -8391,7 +8539,7 @@ mod tests {
         assert_eq!(cm.bottom_twips, None);
         /* Resolver — top/bottom inherit from the table default, left/
         right pick the cell override. */
-        let resolved = engine::CellMargins::resolve_edges(Some(cm), &table.props.cell_margins);
+        let resolved = parsed.document.cell_margins_of(table, 0, 1);
         assert_eq!(resolved.left_twips, 500);
         assert_eq!(resolved.right_twips, 500);
         assert_eq!(resolved.top_twips, 200);
@@ -11711,15 +11859,23 @@ mod tests {
         assert_eq!(out, xml.replacen(" underlined<", " underlinedZZ<", 1));
     }
 
-    /// Issues #199 / #106 — a minimal package ships no `styles.xml`, so the
-    /// recorded source pPr / rPr bytes are not reused there: the resolved
-    /// properties are baked instead (the docDefaults spacing appears).
+    /// Issues #199 / #106 — a minimal package does not have the source's
+    /// style part, so the recorded pPr / rPr bytes are not reused there.
     #[test]
     fn minimal_package_regenerates_instead_of_reusing_source_ppr() {
         let (_, archive) = markup_archive();
         let edited = archive.document.insert_text(at(0, 0), "Z");
-        let out = document_xml_of(&build_minimal_docx(&edited).expect("minimal"));
-        assert!(out.contains("<w:spacing"), "{out}");
+        let bytes = build_minimal_docx(&edited).expect("minimal");
+        let out = document_xml_of(&bytes);
+        /* Issue #932 — the package says the document's defaults itself:
+        nothing of them is baked onto the paragraph. */
+        assert!(!out.contains("<w:spacing"), "{out}");
+        let back = read_docx(&bytes).expect("re-read").document;
+        assert_eq!(back.style_defaults, edited.style_defaults);
+        assert_eq!(
+            back.nth_paragraph(0).unwrap().props.spacing.after_twips,
+            200
+        );
         /* The attributes still ride (no styles involved). */
         assert!(out.contains(r#"w:rsidR="00A1B2C3""#), "{out}");
     }
@@ -12157,6 +12313,11 @@ mod gutter_tests;
 #[cfg(test)]
 #[path = "writer_row_revision_tests.rs"]
 mod row_revision_tests;
+
+/// How a table looks (`.claude/rules/tables.md`).
+#[cfg(test)]
+#[path = "writer_table_look_tests.rs"]
+mod table_look_tests;
 
 /// Issues #735 / #736 — `<w:cantSplit>` / `<w:tblHeader>` on-off values and
 /// escaping of regenerated table property attributes.

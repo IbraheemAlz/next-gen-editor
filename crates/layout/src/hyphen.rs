@@ -11,6 +11,7 @@
 use crate::boxes::{LineBox, LineHyphen, PositionedGlyph};
 use crate::line_fill::ComposedLine;
 use crate::paragraph::ParagraphConfig;
+use crate::probe::Probe;
 use std::ops::Range;
 use text_pipeline::{
     FontStack, Hyphenator, LoadedFont, ShapingDirection, is_complex_script, segment_by_script_class,
@@ -39,7 +40,7 @@ pub struct AutoHyphenation<'a> {
 }
 
 /// Issue #326 — where to hyphenate the word overflowing the line
-/// `[line_start, …)` at the segment `[seg_from, seg_end)` (the text after
+/// `[line_start, …)` at `segment`, `[seg_from, seg_end)` (the text after
 /// the last break opportunity that fit, `line_width` wide so far), or
 /// `None` to leave it to the ordinary greedy break.
 ///
@@ -63,17 +64,17 @@ pub struct AutoHyphenation<'a> {
 ///
 /// `max_width` is the width of the line being filled (issue #760: the
 /// first line of a first-line-indented paragraph is narrower).
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn auto_hyphen_point(
-    cfg: &ParagraphConfig<'_>,
+    probe: &Probe<'_, '_>,
     hy: &AutoHyphenation<'_>,
     previous: &[ComposedLine],
     line_start: usize,
-    seg_from: usize,
-    seg_end: usize,
+    segment: Range<usize>,
     line_width: f32,
     max_width: f32,
 ) -> Option<usize> {
+    let cfg = probe.cfg;
+    let (seg_from, seg_end) = (segment.start, segment.end);
     if hy.consecutive_limit > 0 {
         let run = previous
             .iter()
@@ -137,14 +138,7 @@ pub(crate) fn auto_hyphen_point(
         if at <= seg_from {
             break;
         }
-        let prefix = crate::paragraph::measure_text(
-            cfg.fonts,
-            &cfg.text[seg_from..at],
-            seg_from as u32,
-            cfg.spans,
-            cfg.base_direction,
-            cfg.inline_objects,
-        );
+        let prefix = probe.advance(line_start, seg_from..at);
         let hyphen = break_hyphen_advance(cfg, line_start, at);
         if line_width + prefix + hyphen <= max_width {
             return Some(at);

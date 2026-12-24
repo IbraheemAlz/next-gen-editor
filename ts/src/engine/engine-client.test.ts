@@ -227,6 +227,39 @@ describe('command-reply observers (#506)', () => {
     });
 });
 
+/* Issue #1024 - the page shows a selection before the engine has answered. */
+describe('observeCommands', () => {
+    const watch = () => {
+        const seen: string[] = [];
+        const off = client.observeCommands({
+            posted: (cmd) => seen.push(`> ${cmd.type}`),
+            answered: (cmd, e) => seen.push(`< ${cmd.type} ${e?.type}`),
+        });
+        client.subscribe((e) => seen.push(`  ${e.type}`));
+        return { seen, off };
+    };
+
+    it('tells of a command in the task of its dispatch, and of its answer before the subscribers', async () => {
+        const { seen, off } = watch();
+        const done = client.dispatch(insert);
+        expect(seen).toEqual(['> INSERT_TEXT']);
+        worker().reply(worker().last.id, painted);
+        await done;
+        expect(seen).toEqual(['> INSERT_TEXT', '< INSERT_TEXT PAINTED', '  PAINTED']);
+        off();
+        void client.dispatch(insert);
+        expect(seen).toHaveLength(3);
+    });
+
+    it('answers a command that could not be run, too', async () => {
+        const { seen } = watch();
+        const failed = client.dispatch(insert);
+        worker().fail(worker().last.id, 'nope');
+        await expect(failed).rejects.toThrow();
+        expect(seen).toEqual(['> INSERT_TEXT', '< INSERT_TEXT undefined']);
+    });
+});
+
 describe('write epoch and writes in flight (#260 / #57)', () => {
     it('a write bumps the epoch when its reply lands, BEFORE subscribers see it', async () => {
         const epochs: number[] = [];

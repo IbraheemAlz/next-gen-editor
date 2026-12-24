@@ -1,6 +1,6 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import { bandBox, pageCard } from './helpers/bands';
-import { boot, settle } from './helpers/editor';
+import { boot, ribbonTool, settle } from './helpers/editor';
 import { pickTableSize } from './helpers/tables';
 
 /* Issue #776 (oracle row J4) — Backspace right after a letter and its
@@ -150,11 +150,11 @@ test('review mode records the haraka alone as deleted', async ({ page }) => {
     const body = await empty(page);
     await page.keyboard.type(KATABA);
     await expectText(page, body, KATABA);
-    const track = page.getByRole('button', { name: 'Track changes', exact: true });
+    const track = await ribbonTool(page, 'Review', 'Track changes');
     await track.click();
     await expect(track).toHaveAttribute('aria-pressed', 'true');
     const input = page.locator('textarea[data-nge-hidden-input]');
-    const acceptAll = page.getByRole('button', { name: 'Accept all revisions' });
+    const acceptAll = await ribbonTool(page, 'Review', 'Accept all revisions');
 
     /* One press: nothing is removed yet; accepting removes the fatha alone. */
     await input.focus();

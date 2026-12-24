@@ -37,7 +37,7 @@ use std::hash::{Hash, Hasher};
 pub(crate) fn stamp_paragraph_decor(pb: &mut ParagraphBox, para: &engine::Paragraph, scale: f32) {
     pb.set_borders(borders_of(para, pb.direction, scale));
     pb.bars = bars_of(para, scale);
-    stamp_fill_and_mark(pb, para, scale);
+    stamp_fill_and_marks(pb, para, scale);
 }
 
 /// The `<w:shd>` fill of `para`, from indent to indent (issue #822).
@@ -65,6 +65,24 @@ fn borders_of(
     layout::ParagraphBorders::around_indents(strokes, direction, indents, scale)
 }
 
+/// Issue #923 — `below`, the next block the reader sees in the flow, goes on
+/// with the border box of the laid-out paragraph `pb`: the paginator then
+/// keeps no room to close it under `pb`.
+pub(crate) fn note_follower(
+    pb: &mut ParagraphBox,
+    below: Option<&engine::Block>,
+    direction: impl Fn(&engine::Paragraph) -> ShapingDirection,
+    scale: f32,
+) {
+    if let Some(borders) = &mut pb.borders
+        && let Some(next) = below.and_then(engine::Block::as_paragraph)
+        && next.props.borders.is_some()
+    {
+        borders.goes_on = borders_of(next, direction(next), scale)
+            .is_some_and(|next| borders.one_box_with(&next));
+    }
+}
+
 /// Issue #880 — where the bar tab stops of `para` stand, from its leading
 /// margin like every stop.
 fn bars_of(para: &engine::Paragraph, scale: f32) -> Vec<f32> {
@@ -76,7 +94,7 @@ fn bars_of(para: &engine::Paragraph, scale: f32) -> Vec<f32> {
 }
 
 /// The paint-only half of [`stamp_paragraph_decor`].
-pub(crate) fn stamp_fill_and_mark(pb: &mut ParagraphBox, para: &engine::Paragraph, scale: f32) {
+pub(crate) fn stamp_fill_and_marks(pb: &mut ParagraphBox, para: &engine::Paragraph, scale: f32) {
     /* Sprint 6 (UI Edition) — `<w:shd>` paragraph shading. */
     pb.shading = fill_of(para, pb.direction, scale);
     pb.review_mark = marks_of(para);

@@ -431,7 +431,8 @@ pub fn docx_with_body(body: &str) -> Vec<u8> {
 
 /// Issue #359 — paragraph 0 of [`complex_script_size_docx`]: ONE run
 /// (`w:sz="22" w:szCs="28"`) mixing Latin and Arabic words, long enough to
-/// wrap, so the line breaks depend on BOTH sizes.
+/// wrap. It is not marked right-to-left, so Word lays all of it out at the
+/// `w:sz` (issue #852).
 pub const CS_SIZE_MIXED_TEXT: &str = "Latin words stay at eleven points while \
 النص العربي يكبر إلى أربعة عشر نقطة inside the very same run, and every line \
 break follows both sizes at once كما يفعل وورد تماما when the run mixes scripts.";
@@ -440,9 +441,8 @@ break follows both sizes at once كما يفعل وورد تماما when the ru
 /// digits and the Latin word included, takes `w:szCs`.
 pub const CS_SIZE_RTL_TEXT: &str = "صدر الإصدار 2026 باسم Engine للمرة الأولى";
 
-/// Issue #359 — paragraph 2: only `<w:sz w:val="22"/>`; the Arabic takes
-/// the `w:szCs` the docDefaults cascade (16 pt), never the run's Latin
-/// size.
+/// Issue #359 — paragraph 2: only `<w:sz w:val="22"/>` on an unmarked run;
+/// the `w:szCs` the docDefaults cascade (16 pt) waits for marked text.
 pub const CS_SIZE_CASCADE_TEXT: &str = "Only w:sz here: العربية تأخذ حجم القالب";
 
 /// Issue #359 — the mixed-size complex-script fixture: docDefaults
@@ -746,6 +746,8 @@ pub fn theme_fonts_docx(theme_xml: &str) -> Vec<u8> {
             ..Default::default()
         },
     ];
+    /* Issue #852 — the Arabic runs are marked, as Word marks them. */
+    let paras = paras.map(engine::Paragraph::with_typed_marks);
     let mut doc = engine::DocumentTree::from_rich_paragraphs(paras);
     /* Issues #359 / #104 — every size / bold below names both script
     slots (`w:sz` + `w:szCs`, `w:b` + `w:bCs`), as Word's template does. */
@@ -848,6 +850,8 @@ pub fn substitution_fonts_docx() -> Vec<u8> {
             ..Default::default()
         },
     ];
+    /* Issue #852 — the Arabic runs are marked, as Word marks them. */
+    let paras = paras.map(engine::Paragraph::with_typed_marks);
     let mut doc = engine::DocumentTree::from_rich_paragraphs(paras);
     doc.style_run_defaults = SpanStyle {
         font_family: FontFamily::from_display_name("Calibri"),
@@ -1579,6 +1583,11 @@ pub use page_margins::*;
 mod table_style;
 pub use table_style::*;
 
+/* How tables look and measure, in packages whose numbers are easy to read. */
+#[path = "test_fixtures_table_look.rs"]
+mod table_look;
+pub use table_look::*;
+
 /// Issue #382 — a paragraph centred by a tracked change whose
 /// `<w:pPrChange>` (`w:id="7"`, by Ann) records it right-aligned, then a
 /// plain paragraph. No styles part.
@@ -1604,6 +1613,20 @@ pub use list_style::*;
 #[path = "test_fixtures_numbering.rs"]
 mod numbering;
 pub use numbering::*;
+
+/* Issues #885 / #886 / #916 — where a list's number stands, how it looks
+and when it is hidden, measured in Word. */
+#[path = "test_fixtures_list_numbers.rs"]
+mod list_numbers;
+pub use list_numbers::*;
+
+/* Issue #887 — lists made with a Word list style. */
+#[path = "test_fixtures_list_style_link.rs"]
+mod list_style_link;
+pub use list_style_link::*;
+#[path = "test_fixtures_list_formats.rs"]
+mod list_formats;
+pub use list_formats::*;
 
 #[path = "test_fixtures_paragraph_spacing.rs"]
 mod paragraph_spacing;
@@ -1648,3 +1671,8 @@ pub use page_marks::*;
 #[path = "test_fixtures_chart.rs"]
 mod chart;
 pub use chart::*;
+
+/* Issues #928 / #722 — packages with footnotes and endnotes. */
+#[path = "test_fixtures_notes.rs"]
+mod notes;
+pub use notes::*;

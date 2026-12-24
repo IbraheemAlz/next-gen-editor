@@ -17,6 +17,8 @@
 //! under the same loop condition), so every nominal span — every golden —
 //! paints byte-identically; the cap only bounds the iteration count.
 
+use std::cell::Cell;
+
 /// The most fills one patterned span may tile. A 22-inch page (the widest
 /// Word accepts) at 4.5× zoom on a 3× display is ≈ 21 400 device px; at
 /// the narrowest pitch any painter uses (2 px) that is 10 700 tiles.
@@ -41,6 +43,63 @@ pub fn pattern_tile_bound(lo: f64, hi: f64, pitch: f64) -> Option<usize> {
         return None;
     }
     Some(tiles as usize + 2)
+}
+
+/// Issue #1020 — how many pieces the patterned borders (dashes, waves,
+/// stripes) of ONE page may be cut into, all together. [`MAX_PATTERN_TILES`]
+/// bounds one line, and a crafted page holds ten thousand of them: rows one
+/// twip high, each with a wavy border of a thousand pieces. A line that
+/// finds too little left is drawn solid, like one that is too long for its
+/// pattern, and the painter reports it
+/// ([`crate::DegradeReason::BorderPatternCapped`]).
+///
+/// A page full of dotted hairlines (a hundred rows, ten columns) at 400 %
+/// zoom takes about 150 000.
+#[derive(Debug, PartialEq)]
+pub struct PatternBudget {
+    left: Cell<usize>,
+    short: Cell<bool>,
+}
+
+impl PatternBudget {
+    pub const PAGE: usize = 200_000;
+
+    /// The budget of a fresh page.
+    pub fn page() -> PatternBudget {
+        PatternBudget {
+            left: Cell::new(Self::PAGE),
+            short: Cell::new(false),
+        }
+    }
+
+    /// Take `pieces` when there are that many left.
+    fn take(&self, pieces: usize) -> bool {
+        let left = self.left.get().checked_sub(pieces);
+        match left {
+            Some(left) => self.left.set(left),
+            None => self.short.set(true),
+        }
+        left.is_some()
+    }
+
+    /// Was a line drawn solid because of it?
+    pub fn ran_out(&self) -> bool {
+        self.short.get()
+    }
+}
+
+/// [`pattern_tile_bound`] for a border whose pattern takes `each` pieces per
+/// `pitch`, out of the page's `budget` when the painter has one.
+pub(crate) fn border_tile_bound(
+    lo: f64,
+    hi: f64,
+    pitch: f64,
+    each: usize,
+    budget: Option<&PatternBudget>,
+) -> Option<usize> {
+    let tiles = pattern_tile_bound(lo, hi, pitch)?;
+    let fits = budget.is_none_or(|b| b.take(tiles.saturating_mul(each)));
+    fits.then_some(tiles)
 }
 
 #[cfg(test)]

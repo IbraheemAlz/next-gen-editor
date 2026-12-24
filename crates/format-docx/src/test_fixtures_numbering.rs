@@ -112,10 +112,11 @@ pub const RICH_LIST_PARAGRAPHS: [(Option<(u32, u8)>, &str); 8] = [
     (None, "Plain end"),
 ];
 
-/// The part's levels hold everything the engine's model does not: number
-/// alignment, suffix, linked style, a tab stop of the number, a picture
-/// bullet, the marker's own bold / colour / size, template ids, tentative
-/// levels, a definition's `nsid` / `tmpl` / name.
+/// The part's levels say all a level can: number alignment, suffix, a tab stop
+/// of the number and its own bold / colour / size, which the engine's model
+/// holds (issues #885 / #886), and a linked style, a picture bullet, template
+/// ids, tentative levels, a definition's `nsid` / `tmpl` / name, which it does
+/// not.
 ///
 /// - `numId` 1 (abstract 5): "Article I.", "Section 1.01", "(a)";
 /// - `numId` 2 (abstract 2): Word's bullets, the second level tentative;

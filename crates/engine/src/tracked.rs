@@ -1476,30 +1476,29 @@ fn mark_deleted(para: &mut Paragraph, a: u32, b: u32, author: &str, date: &str) 
 /// Merge `author`'s deletions that became adjacent once their own
 /// insertion between them was removed (at least one side engine-minted,
 /// so two source revisions keep their ids).
-fn coalesce_deletions(para: &mut Paragraph, author: &str, date: &str) {
-    loop {
-        let revs = &para.revisions;
-        let pair = (0..revs.len()).find_map(|i| {
-            (0..revs.len()).find_map(|j| {
-                let (l, r) = (&revs[i], &revs[j]);
-                (i != j
-                    && l.kind == RevisionKind::Delete
-                    && r.kind == RevisionKind::Delete
-                    && l.author == author
-                    && r.author == author
-                    && l.end == r.start
-                    && (l.id.is_none() || r.id.is_none()))
-                .then_some((i, j))
-            })
-        });
-        let Some((i, j)) = pair else {
-            return;
-        };
-        let right = para.revisions[j].clone();
-        let left = &mut para.revisions[i];
-        left.end = right.end;
-        left.id = left.id.or(right.id);
-        left.date = date.to_owned();
-        para.revisions.remove(j);
+pub(crate) fn coalesce_deletions(para: &mut Paragraph, author: &str, date: &str) {
+    let revs = &mut para.revisions;
+    let mut mine: Vec<usize> = (0..revs.len())
+        .filter(|&i| revs[i].kind == RevisionKind::Delete && revs[i].author == author)
+        .collect();
+    mine.sort_by_key(|&i| revs[i].start);
+    let mut joined = Vec::new();
+    let mut left: Option<usize> = None;
+    for right in mine {
+        match left {
+            Some(l)
+                if revs[l].end == revs[right].start
+                    && (revs[l].id.is_none() || revs[right].id.is_none()) =>
+            {
+                revs[l].end = revs[right].end;
+                revs[l].id = revs[l].id.or(revs[right].id);
+                revs[l].date = date.to_owned();
+                joined.push(right);
+            }
+            _ => left = Some(right),
+        }
     }
+    joined.sort_unstable();
+    let mut at = 0..;
+    revs.retain(|_| at.next().is_some_and(|i| joined.binary_search(&i).is_err()));
 }

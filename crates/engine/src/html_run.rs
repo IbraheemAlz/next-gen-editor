@@ -13,6 +13,7 @@ use crate::html::{
 };
 use crate::html_css::declarations;
 use crate::html_text::push_text;
+use crate::text_ground::{highlight_color, highlight_name};
 use crate::{FontFamily, SpanStyle, UnderlineStyle, VertAlign, html_char_style};
 
 /* ---- writing ----------------------------------------------------------- */
@@ -24,6 +25,9 @@ use crate::{FontFamily, SpanStyle, UnderlineStyle, VertAlign, html_char_style};
 pub struct WrittenRun<'a> {
     pub look: &'a SpanStyle,
     pub own: Option<&'a SpanStyle>,
+    /// The colour of its text where `look` names none (issue #1019), when a
+    /// reader would not find it by itself.
+    pub ink: Option<[u8; 4]>,
 }
 
 /// A declaration list being written.
@@ -117,7 +121,8 @@ fn push_flag<'t>(
 }
 
 /// The CSS and the elements of a run whose text is `text`.
-fn markup(s: &SpanStyle, text: &str) -> (String, Vec<(&'static str, String)>) {
+fn markup(run: WrittenRun<'_>, text: &str) -> (String, Vec<(&'static str, String)>) {
+    let s = run.look;
     let mut css = Css::default();
     let mut tags = Vec::new();
     let differs = s.font_size != s.font_size_cs
@@ -125,11 +130,16 @@ fn markup(s: &SpanStyle, text: &str) -> (String, Vec<(&'static str, String)>) {
         || s.italic != s.italic_cs
         || s.font_family != s.font_family_cs;
     let complex = differs && is_complex(text);
-    if let Some(c) = s.color {
+    if let Some(c) = s.color.or(run.ink) {
         css.push("color", &color_to_hex(c));
     }
     if let Some(c) = s.shading() {
         css.push("background-color", &color_to_hex(c));
+        /* Issue #1026 — Word's word for a highlight: a background without it
+        is shading. */
+        if s.highlight == Some(c) {
+            css.push("mso-highlight", &color_to_hex(c));
+        }
     }
     let latin = s.font_family.clone().or_else(|| {
         s.raw_font_family
@@ -235,9 +245,38 @@ fn underline_words(line: UnderlineStyle) -> Option<(&'static str, &'static str)>
     })
 }
 
+/// All of `s` as declarations, for text like `text`: [`markup`] where no
+/// element can stand.
+pub(crate) fn css_look(s: &SpanStyle, text: &str) -> String {
+    let run = WrittenRun {
+        look: s,
+        ink: None,
+        own: None,
+    };
+    let (css, tags) = markup(run, text);
+    let mut css = Css(css);
+    let has = |name| tags.iter().any(|(tag, _)| *tag == name);
+    let (under, through) = (has("u"), has("s"));
+    for (tag, own) in &tags {
+        match *tag {
+            "b" => css.push("font-weight", weight(true)),
+            "i" => css.push("font-style", slant(true)),
+            /* One declaration: a second one would replace the first. */
+            "u" if through => css.push("text-decoration", "underline line-through"),
+            "u" => css.push("text-decoration", "underline"),
+            "s" if !under => css.push("text-decoration", "line-through"),
+            "sup" => css.push("vertical-align", "super"),
+            "sub" => css.push("vertical-align", "sub"),
+            _ => {}
+        }
+        css.0.push_str(own);
+    }
+    css.0
+}
+
 /// What stands in front of and behind the text of a run.
 fn wrap(run: WrittenRun<'_>, text: &str, out: &mut String, inside: impl FnOnce(&mut String)) {
-    let (css, tags) = markup(run.look, text);
+    let (css, tags) = markup(run, text);
     let span = !css.is_empty() || run.own.is_some();
     if span {
         out.push_str("<span");
@@ -308,6 +347,7 @@ impl RunLook {
     pub(crate) fn enter(&mut self, name: &str, body: &str, css: &str, block: bool) {
         let outer = (self.style.underline, self.style.strike);
         let outer_size = (self.style.font_size, self.style.font_size_cs);
+        let outer_fill = self.style.bg_color;
         self.element(name, body);
         let raised = declarations(css).any(|(k, v)| k == "vertical-align" && script(v).is_some())
             || matches!(name, "sup" | "sub");
@@ -333,6 +373,16 @@ impl RunLook {
                         && !(page && c == [255; 4])
                     {
                         s.bg_color = Some(c);
+                        s.highlight = None;
+                    }
+                }
+                /* Issue #1026 — the background beside it is the same colour,
+                for a reader that knows no highlights. */
+                "mso-highlight" if !block => {
+                    let color = highlight_color(v).or_else(|| css_background_color(v));
+                    if let Some(c) = color.filter(|&c| highlight_name(c).is_some()) {
+                        s.highlight = Some(c);
+                        s.bg_color = outer_fill;
                     }
                 }
                 "font-family" => {

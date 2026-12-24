@@ -299,7 +299,7 @@ impl Engine {
         without a layout. */
         let header = matches!(self.active_story, StoryTarget::Header { .. });
         let before = header.then(|| self.story_doc()).flatten();
-        self.undo.push(doc);
+        self.push_edit(doc);
         if let (Some(before), Some(after)) = (before, self.story_doc())
             && let Some(sel) = self.selection.as_mut()
         {
@@ -311,7 +311,7 @@ impl Engine {
     }
 
     fn push_page_marks(&mut self, doc: DocumentTree) -> Event {
-        self.undo.push(doc);
+        self.push_edit(doc);
         self.page_marks_changed()
     }
 

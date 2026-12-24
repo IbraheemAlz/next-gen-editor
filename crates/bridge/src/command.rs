@@ -1172,14 +1172,15 @@ pub enum Command {
     /// paragraph the range spans. All values in points. Negative
     /// `first_line_pt` populates `<w:hanging>`; non-negative
     /// populates `<w:firstLine>` (Word's mutually-exclusive
-    /// semantics — engine handles the swap).
+    /// semantics — engine handles the swap). Issue #863 — an absent side
+    /// stays what each paragraph has.
     SetParagraphIndent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         range: Option<LogicalRange>,
-        start_pt: f32,
-        end_pt: f32,
-        first_line_pt: f32,
+        start_pt: Option<f32>,
+        end_pt: Option<f32>,
+        first_line_pt: Option<f32>,
     },
     /// Sprint 6 (UI Edition) — set line spacing as a multiplier of
     /// single-line height (1.0 = single, 1.5 = one-and-a-half,
@@ -1588,8 +1589,7 @@ pub enum Command {
     /// in use with the number each takes there. A pure read; replies
     /// [`crate::Event::CaptionContext`].
     GetCaptionContext {
-        /// The selected picture's place in the text: a picture is selected
-        /// in the shell.
+        /// Beside the picture at this place instead of what is selected.
         #[serde(default)]
         picture: Option<LogicalPos>,
     },
@@ -1779,6 +1779,21 @@ pub enum Command {
     /// Issue #860 — Word's horizontal line (full width, 1.5 pt, grey) at
     /// the caret, in place of the selection. The caret stands after it.
     InsertHorizontalLine,
+    /// Issues #1024 / #903 — select the picture, shape or line a
+    /// [`crate::ImageRect`] lists, as an object
+    /// ([`crate::SelectionKind::Object`]); the four fields are the rect's own.
+    /// `NoSuchTarget`, and nothing changes, when no such object stands there
+    /// or another story is being edited.
+    SelectObject {
+        path: BlockPath,
+        at: u32,
+        /// The story `path` is rooted in; absent for the body.
+        #[serde(default)]
+        #[tsify(optional)]
+        story_area: Option<HeaderFooterArea>,
+        #[serde(default)]
+        story_rid: String,
+    },
     /// Issues #47 / #67 — how the page shows tracked changes. A view: the
     /// document, its history and its file stay as they are, and every
     /// position on the wire keeps addressing the document, not the page.
@@ -2130,7 +2145,7 @@ pub struct PageBordersPatch {
     /// `None` (the style) = no page border.
     #[tsify(optional)]
     pub style: Option<BridgeBorderStyle>,
-    /// `w:sz`, `2 ..= 48` eighths of a point.
+    /// `w:sz`, `2 ..= 96` eighths of a point.
     #[tsify(optional)]
     pub size_eighth_pt: Option<u16>,
     #[tsify(optional)]
@@ -2330,7 +2345,8 @@ pub enum HeaderFooterArea {
 /// date (`M/d/yyyy`, Word's en default). Issue #77 — `Time` the
 /// shell-injected clock (`h:mm am/pm`), `FileName` the document name
 /// the shell opened / will save (`OpenDocument.name`), `Author` the
-/// `docProps/core.xml` creator.
+/// `docProps/core.xml` creator. Issue #827 — `LongDate` today's date with the
+/// month's name, `HijriDate` the same in the Umm al-Qura calendar.
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub enum FieldKind {
@@ -2341,6 +2357,8 @@ pub enum FieldKind {
     Time,
     FileName,
     Author,
+    LongDate,
+    HijriDate,
 }
 
 /// Issue #81 — the `TOC` field switches [`Command::InsertToc`] authors.

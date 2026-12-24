@@ -334,7 +334,7 @@ paths:
   `point_guard::first_refused`; `rpc_command` checks
   `check_point_fields_for_fuzzing` after every command that can set one.
 - **Border stroke widths and the tab-stop list (issue #503, residue).** Word
-  draws a line 1/4 pt ..= 6 pt (`w:sz` 2..=48 eighths of a point; a
+  draws a line 1/4 pt ..= 12 pt (`w:sz` 2..=96 eighths of a point, #926; a
   `none` / `nil` edge paints nothing, so it may also be 0) and keeps 64 tab
   stops per paragraph: `engine::border_bounds` (`MAX_BORDER_EIGHTH_PT` /
   `MIN_BORDER_EIGHTH_PT`, `border_size_in_bound`, `clamp_border_eighth_pt`,
@@ -581,8 +581,9 @@ paths:
 - **One spelling of a counter (issue #825).** `engine::counter_format::spell`
   writes a number in an `ST_NumberFormat` for list markers (`NumFmt::spell`),
   page numbers and note marks (`PageNumFormat::render`): letters repeat past z
-  (`aa`, `bb`), Roman 0 is empty and 4000 is `MMMM`, as Word draws them; a
-  format with no table is decimal. `PageNumFormat` holds every token, so a
+  (`aa`, `bb`), Roman 0 is empty and 4000 is `MMMM`, as Word draws them;
+  every `ST_NumberFormat` has its table or its words (#889,
+  `lists-and-dates.md`). `PageNumFormat` holds every token, so a
   regenerated `<w:pgNumType>` / note `<w:numFmt>` keeps its own. Never a
   second letter / Roman function.
 - **The default paragraph style (issue #556).** `<w:style w:type=
@@ -1404,8 +1405,8 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   `'quoted'` literals); month / day / am-pm names are in the result run's
   language (`engine::DateLanguage`, resolved only by
   `StyleCascade::field_language`: `w:bidi` for Arabic text, else `w:val`,
-  else the document default; digits stay ASCII, a calendar switch keeps the
-  stored result, #782 / #827); a picture whose input is
+  else the document default; digits stay ASCII, `\h` / `\u` / `\s` go
+  through `DateCalendar`, #782 / #827); a picture whose input is
   absent evaluates to `None` — the cached result stands, never a
   half-rendered one. A result splice takes `fields::field_splice_order`
   (disjoint ranges, a nested result goes with the outer one), and the
@@ -1571,10 +1572,9 @@ model's flags (CT_Style order) for a style it builds from the table.
 ## `numbering.xml` is patched, not regenerated (issue #765)
 
 A list edit (`NumberingDefinitions::dirty`) no longer rebuilds the part from
-the model, which holds a level's `start` / `numFmt` / `lvlRestart` / `isLgl` /
-`lvlText` / indents / marker face and nothing else: it dropped `w:lvlJc`,
-`w:suff`, `w:pStyle`, a marker's bold / colour / size, `w:nsid` / `w:tmpl` /
-durable ids, picture bullets. `writer_numbering.rs` `saved_part` re-reads the
+the model, which does not hold everything a level says: it dropped `w:pStyle`,
+`w:nsid` / `w:tmpl` / durable ids, picture bullets. `writer_numbering.rs`
+`saved_part` re-reads the
 SOURCE part and compares: nothing differs → the source bytes; else
 `patched_part`:
 
@@ -1637,16 +1637,13 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
 - **Row flags are `CT_OnOff` (issue #735).** `<w:cantSplit>` / `<w:tblHeader>`
   read through `ct_rpr::toggle_on` — the ONE ST_OnOff parser (bare element,
   `true` / `1` / `on` = ON; `false` / `0` / `off` = OFF), like `<w:bidiVisual>`
-  and every run toggle; the model stays a `bool` (`RowProperties::cant_split`
-  / `header`). An absent flag and an explicit OFF read the same, so a
-  regenerated `<w:trPr>` writes an off flag only when its SOURCE spelled an
-  explicit OFF (`schema::source_markup::explicit_off_twin`: the last such
-  top-level child of the source `<w:trPr>`, replayed at its rank) — the
-  override of a table style's value is the document's statement, but a row
-  that never said anything gets nothing. Turning a flag ON writes it bare.
+  and every run toggle. An explicit OFF is the override of a table style's
+  value (`RowProperties::cant_split_off` / `header_off`, issue #726): written
+  `w:val="0"`, or as the source spelled it (`PrChildren::adopt`); a row that
+  never said anything gets nothing. Turning a flag ON writes it bare.
 - **`<w:bidiVisual>` has three states (issue #786).** ON is
   `TableProperties::bidi_visual`, an explicit OFF `bidi_visual_off` (written
-  back in the source's spelling, `explicit_off_twin`; `w:val="0"` when the
+  back in the source's spelling; `w:val="0"` when the
   editor made it), absent = the table style's (`TableStyle::bidi_visual`,
   folded over `basedOn`). Ask `TableProperties::is_bidi_visual(styles)` /
   `DocumentTree::table_is_bidi_visual` whether a table IS right to left —
@@ -1680,9 +1677,10 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   `font_theme_cs` (`w:cstheme`). Read apart, cascaded independently (an
   unset twin takes the cascade's twin, never the Latin value — Word's
   rule), written from their own slot. Never fold one into the other.
-- Layout picks the set per piece by script class
-  (`text_pipeline::is_complex_script`; a grab-bag `<w:rtl/>` / `<w:cs/>`
-  forces the twins for the whole run — `SpanStyle::forces_complex_script`).
+- Layout picks the set per RUN, by its mark alone (issue #852, measured in
+  Word): `<w:rtl/>` (`SpanStyle::rtl`) or a grab-bag `<w:cs/>` shows all its
+  text in the twins, any other run in the Latin set, whatever script its
+  letters are in (`SpanStyle::forces_complex_script`; `text-model.md`).
 - Engine-authored formatting sets both (`SpanStyle::with_cs_twins`:
   `ApplyFormatting` with no `font_slot`, ModifyStyle, HTML paste);
   `TextAttrsPatch.font_slot` = `Latin` / `ComplexScript` (the `cs_only`
@@ -1699,7 +1697,7 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   (`schema::source_markup::adopt_source_rpr_children`): a child whose
   source twin folds to the same model value keeps the source bytes
   (`<w:b w:val="false" />`, `<w:rFonts w:ascii="X" />` without the
-  regenerated `w:hAnsi`, `<w:highlight>` for a regenerated `<w:shd>`); a
+  regenerated `w:hAnsi`); a
   changed `<w:rFonts>` / `<w:u>` keeps its unowned attributes
   (`w:eastAsia`, `w:hint`, `w:color`); a source child the model reads as
   nothing (`<w:rFonts w:hint="cs"/>`, `<w:color w:val="auto"/>`) is
@@ -1762,8 +1760,7 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
 
 - `<w:vanish>` is `SpanStyle::vanish` (`None` unset, `Some(false)` an
   explicit off, written as `w:val="0"`), folded like bold (a character style
-  toggles the paragraph level, #801; a table style's layer does not toggle
-  yet, #913); `<w:spacing>` (twips), `<w:w>`
+  toggles the paragraph level, #801, and that one a table style's, #913); `<w:spacing>` (twips), `<w:w>`
   (percent, read with or without `%`) and `<w:position>` (half-points) of a
   run are `SpanStyle::advanced` (`engine::CharAdvanced`, clamped to Word's
   ranges on read; an explicit `0` / `100` is kept, it overrides a style). A
@@ -1798,81 +1795,7 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
 
 ## Legacy `.doc` import (issue #567)
 
-- **One dispatch, by bytes.** `Engine::load_docx_bytes_with_limits` sends an OLE
-  compound file that is not an MS-OFFCRYPTO encrypted OOXML package
-  (`format_doc::is_legacy_compound_file`, over `format_docx::
-  sniff_compound_file`) to `crates/format-doc`; everything else goes to
-  the `.docx` reader. The file name never decides the format (`@nge/core`
-  `docFormatForFileName` maps `.doc` / `.dot` to `docx`). The import is
-  read-only: no source package, so a save writes a fresh `.docx` and the
-  document name `x.doc` becomes `x.docx` (`docx_name_for_legacy`).
-- **Refusals have ONE table**, the second one in `open_error.rs`
-  (`doc_open_error_event`): `Encrypted` -> `EncryptedDocument`,
-  `Container` / `Malformed` -> `DocumentUnreadable` (`<stream>:
-  <structure>: <fixed phrase + numbers>`, never document bytes),
-  `TooLarge` -> `PackageTooLarge`, a non-Word OLE file or a Word 6/95 FIB
-  -> `InvalidDocument`. A new `DocError` variant does not compile there
-  until classified.
-- **Honest UX.** What the importer does not model (list markers,
-  pictures, fields kept as their result, subdocuments, tables nested deeper
-  than the model nests, a damaged style sheet / font table) is COUNTED
-  during the walk and rides `DocumentLoaded.warnings` as
-  `ReadWarningKind::LegacyContentNotImported` (one entry per class); a newly
-  modelled class drops its counter, a newly skipped one adds one — never
-  drop content silently.
-- **Tables (issue #576, [MS-DOC] 2.4.3 / 2.6.3).** Every paragraph mark
-  records its table depth (`sprmPFInTable` / `sprmPItap` / `sprmPDtap`) and
-  what it ends (`table::Membership::mark`: 0x07 = a cell mark, + `sprmPFTtp`
-  the row mark; deeper, a 0x0D with `sprmPFInnerTableCell` /
-  `sprmPFInnerTtp`); a row mark carries its row's table sprms (`tap::Tap`,
-  read through `sprmPHugePapx` from the Data stream when they did not fit the
-  FKP page). `table::assemble` builds `engine::Table`s in ONE pass with an
-  explicit stack (no recursion), depth bounded by `format_docx`'s
-  `MAX_TABLE_NESTING_DEPTH` (deeper paragraphs stay plain paragraphs of the
-  deepest cell, counted as `LegacyContent::Tables`). Rows of different
-  direction / table style are different tables. The grid is the UNION of
-  every row's `rgdxaCenter` edges (cells span the columns between their
-  edges — Word 2000+ horizontal merges; the Word 97 `horzMerge` flags /
-  `sprmTMerge` fold merged cells into their first one; vertical merges from
-  `TCGRF.vertMerge` / `sprmTVertMerge`), at most 255 columns (`grid_span` is a
-  `u8`, else one even column per cell + autofit); the indent is the leading
-  edge, `fAutofit` off = `TableLayout::Fixed`. A body or cell that would end
-  in a table gets an empty paragraph after it. Tests build tables with
-  `test_builder::{Para::cell, Para::row_end, sprm::def_table, Tc}`.
-- **Styles and fonts (issue #575) go through the ONE cascade.** The STSH
-  (`stsh.rs`) and the `SttbfFfn` (`ffn.rs`) land in the structures the
-  `.docx` reader fills (`styles.rs`): paragraph styles become
-  `DocumentTree::styles` entries holding their OWN `UpxPapx` / `UpxChpx`
-  (`based_on` / `next` by id; Normal, `istd` 0, is `is_default`); the
-  default CHP (10 pt, `Stshif.ftcAsci` / `STSHI.ftcBi`) is
-  `style_run_defaults`; a paragraph — body or table cell alike, and the
-  empty paragraphs table assembly adds (`StyleSheet::empty_paragraph`) —
-  keeps `style_id` (`None` for Normal, as Word writes a `.docx`) and its
-  direct PAPX as `direct_overrides`, and its `props` come from
-  `StyleCascade::recompute` — never a second fold in the importer. A run's
-  span is its direct CHPX and the NAME of its character style (`sprmCIstd` ->
-  `char_style`), whose definition is an entry of `DocumentTree::char_styles`
-  (#801); both styles are folded at layout like `.docx`. Toggle
-  operands 0x80 / 0x81 resolve against the chain under the level that
-  carries them (`CharProps::resolve`); a physical `sprmPJc80` against the
-  style's direction. Font slots keep the font table's NAME
-  (`family_from_docx`), so layout substitutes it like a `<w:rFonts>` name.
-  Ids: built-in `sti` -> Word's id (`Heading1`; always for Normal and the
-  headings), others from the name, unique. TABLE styles (`stk` 3, a row's
-  `sprmTIstd`) are not imported into the engine's table-style model
-  (#356), so a table takes only its direct TAP. A damaged sheet / table never refuses the
-  document: what it holds is used and `LegacyContent::Styles` reports the
-  damage.
-- **Borrowed code.** Parts of `format-doc` are modified from WordCraft
-  (MIT OR Apache-2.0): every such file carries the "Modified from
-  WordCraft ... at commit ..." header and a row in `THIRD-PARTY-NOTICES.md`.
-  A further borrow adds both; the container stays our bounded
-  `format_docx::opc::cfb` reader (no `cfb` crate).
-- **Fixtures are built in code.** Unit tests, the fuzz-native open tests
-  and the e2e (`ts/e2e/helpers/doc.ts`) build their `.doc` images in
-  memory (`format_doc::test_builder`); the only committed `.doc` bytes are
-  the fuzz seeds, written by `fuzz/examples/regen-seeds` and pinned by a
-  fuzz-crate test.
+Moved to `.claude/rules/doc-import.md`.
 
 ## Bookmarks, captions, references and tables of figures (issue #866)
 

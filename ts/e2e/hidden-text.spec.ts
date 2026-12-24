@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { documentXml, readZipEntry, storedDocx } from './helpers/docx';
-import { boot, documentText, settle } from './helpers/editor';
+import { boot, documentText, ribbonTool, settle } from './helpers/editor';
 import { openDocx, type Rect } from './helpers/tables';
 
 /* Issues #857 / #855 through the real UI: hidden text is not there for the
@@ -64,7 +64,7 @@ async function fontDialog(
     page: Page,
     edit: (field: (name: string) => ReturnType<Page['locator']>) => Promise<void>,
 ): Promise<void> {
-    await page.locator('button.nge-font__more').click();
+    await (await ribbonTool(page, 'Home', /^Font dialog/)).click();
     const dialog = page.locator('.nge-font-dialog');
     await expect(dialog).toBeVisible();
     await edit((name) => dialog.locator(`[data-nge-field="${name}"]`));

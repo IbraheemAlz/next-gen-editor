@@ -138,6 +138,7 @@ export const CellPropertiesDialog: Component<CellPropertiesDialogProps> = (props
                             id="nge-cell-shading"
                             class="nge-form__input"
                             type="text"
+                            dir="ltr"
                             placeholder="#RRGGBB or blank to clear"
                             value={form.shading()}
                             onInput={(e) => form.setShading(e.currentTarget.value)}

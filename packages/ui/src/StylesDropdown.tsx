@@ -64,6 +64,7 @@ import {
     type StyleGalleryEntry,
 } from '@nge/core';
 import { createMenu } from './createMenu';
+import { Chevron, Icon } from './icons';
 import { protectionGate } from './protectionGate';
 import { StyleEditDialog } from './StyleEditDialog';
 import { previewCss, styleMenuModel } from './styleMenuModel';
@@ -180,7 +181,7 @@ export const StylesDropdown: Component = () => {
                 setEditTarget({ entry: props.entry, character: props.character });
             }}
         >
-            <span aria-hidden="true">✎</span>
+            <Icon name="edit" size={16} />
         </button>
     );
     const builtInTitle = (entry: StyleGalleryEntry) =>
@@ -247,7 +248,7 @@ export const StylesDropdown: Component = () => {
     return (
         <div class="nge-styles">
             <button
-                class="nge-btn nge-styles__trigger"
+                class="nge-btn nge-btn--box nge-styles__trigger"
                 type="button"
                 aria-label={label()}
                 disabled={!ready() || locked()}
@@ -255,15 +256,15 @@ export const StylesDropdown: Component = () => {
                 {...menu.trigger}
             >
                 <span class="nge-styles__label">{model().activeLabel}</span>
-                <span class="nge-styles__chevron" aria-hidden="true">▾</span>
+                <Chevron />
             </button>
             <Show when={menu.open()}>
-                <ul class="nge-styles__menu" {...menu.list}>
+                <ul class="nge-menu nge-styles__menu" {...menu.list}>
                     <Index each={model().quick}>{(entry) => <Row entry={entry} />}</Index>
                     <Show when={model().character.length > 0}>
-                        <li role="separator" class="nge-styles__separator" />
+                        <li role="separator" class="nge-menu__separator" />
                         <li role="none" class="nge-styles__section">
-                            <span id={characterLabelId} class="nge-styles__heading">
+                            <span id={characterLabelId} class="nge-menu__heading nge-styles__heading">
                                 Character styles
                             </span>
                             <ul
@@ -278,9 +279,9 @@ export const StylesDropdown: Component = () => {
                         </li>
                     </Show>
                     <Show when={model().more.length > 0}>
-                        <li role="separator" class="nge-styles__separator" />
+                        <li role="separator" class="nge-menu__separator" />
                         <li role="none" class="nge-styles__section">
-                            <span id={moreLabelId} class="nge-styles__heading">
+                            <span id={moreLabelId} class="nge-menu__heading nge-styles__heading">
                                 More styles
                             </span>
                             <ul role="group" class="nge-styles__group" aria-labelledby={moreLabelId}>
@@ -291,9 +292,7 @@ export const StylesDropdown: Component = () => {
                         </li>
                     </Show>
                     <li role="none" class="nge-styles__note">
-                        A character style formats the selected text
-                        (<code>&lt;w:rStyle&gt;</code>), the others its paragraphs
-                        (<code>&lt;w:pStyle&gt;</code>).
+                        A character style formats the selected text, the others whole paragraphs.
                     </li>
                 </ul>
             </Show>

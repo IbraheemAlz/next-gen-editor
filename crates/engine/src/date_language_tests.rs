@@ -1,7 +1,7 @@
 //! Issue #782 — DATE / TIME names in the language of the field result.
 
 use super::*;
-use crate::{Block, DocumentTheme, DocumentTree, FieldEnv, GrabBag, Lang, StyleRun};
+use crate::{Block, DateCalendar, DocumentTheme, DocumentTree, FieldEnv, Lang, StyleRun};
 
 const DATE: &str = "DATE \\@ \"dddd d MMMM yyyy\"";
 
@@ -56,10 +56,12 @@ fn restamped(d: &DocumentTree) -> String {
     out.nth_paragraph(0).expect("paragraph").text.clone()
 }
 
-/// `<w:rtl/>` in the run's grab bag, as the reader leaves it.
-fn rtl(mut style: SpanStyle) -> SpanStyle {
-    GrabBag::push_into(&mut style.grab_bag, b"<w:rtl/>".to_vec());
-    style
+/// `style` with `<w:rtl/>`.
+fn rtl(style: SpanStyle) -> SpanStyle {
+    SpanStyle {
+        rtl: Some(true),
+        ..style
+    }
 }
 
 /// The acceptance row: an `ar-SA` run writes Arabic names and ASCII digits;
@@ -103,8 +105,8 @@ fn names_and_designators_by_locale() {
         ("AR_sy", "MMMM", "كانون الأول"),
         ("ar-Arab-SY", "MMMM", "كانون الأول"),
         ("en-GB", "ddd d MMM h am/pm", "Wed 23 Dec 9 pm"),
-        /* No table yet (issue #828): the names stay English. */
-        ("fr-FR", "MMMM", "December"),
+        /* No table: the names stay English. */
+        ("sw-KE", "MMMM", "December"),
         /* Not Arabic: only the first subtag names the language. */
         ("arc-SY", "MMMM", "December"),
         ("", "MMMM", "December"),
@@ -112,6 +114,7 @@ fn names_and_designators_by_locale() {
     for (tag, picture, want) in rows {
         let got = crate::render_date_time_picture(
             picture,
+            DateCalendar::Gregorian,
             &env().with_language(DateLanguage::for_tag(tag)),
         );
         assert_eq!(got.as_deref(), Some(*want), "{tag} {picture:?}");
@@ -130,7 +133,8 @@ fn names_and_designators_by_locale() {
     ] {
         let e = morning.with_language(DateLanguage::for_tag(tag));
         assert_eq!(
-            crate::render_date_time_picture("dddd MMMM am/pm", &e).as_deref(),
+            crate::render_date_time_picture("dddd MMMM am/pm", DateCalendar::Gregorian, &e)
+                .as_deref(),
             Some(want),
             "{tag}"
         );
@@ -151,8 +155,9 @@ fn name_tables_are_complete() {
         DateLanguage::Arabic(A::Mauritania),
     ];
     for l in languages {
-        let months: std::collections::HashSet<_> =
-            (1..=12).map(|m| l.month_name(m, false).unwrap()).collect();
+        let months: std::collections::HashSet<_> = (1..=12)
+            .map(|m| l.month_name(m, MonthForm::WithDay).unwrap())
+            .collect();
         assert_eq!(months.len(), 12, "{l:?}");
         let days: std::collections::HashSet<_> =
             (0..7).map(|d| l.weekday_name(d, false).unwrap()).collect();
@@ -164,7 +169,7 @@ fn name_tables_are_complete() {
                 .all(|n| !n.is_empty() && n.trim() == *n)
         );
         for m in [0, 13, u32::MAX] {
-            assert_eq!(l.month_name(m, true), None);
+            assert_eq!(l.month_name(m, MonthForm::Short), None);
         }
         assert_eq!(l.weekday_name(7, false), None);
     }
@@ -234,8 +239,13 @@ fn the_script_of_an_unflagged_result() {
     assert_eq!(of(para("abc عربي ", "1/1/2020", " xyz", DATE, plain())), sa);
     assert_eq!(of(para("", "1/1/2020", " هو التاريخ", DATE, plain())), sa);
     assert_eq!(of(para("", "1/1/2020", " is the date", DATE, plain())), en);
-    /* Hebrew is complex-script but not Arabic. */
-    assert_eq!(of(para("היום ", "1/1/2020", "", DATE, plain())), en);
+    /* The letters of the other complex scripts are not Arabic's. */
+    for (text, tag) in [("היום ", "he"), ("दिनांक ", "hi"), ("วันที่ ", "th")]
+    {
+        let named = DateLanguage::for_tag(tag);
+        assert_eq!(named.tag(), tag);
+        assert_eq!(of(para(text, "1/1/2020", "", DATE, plain())), named);
+    }
     /* No letter at all: the paragraph's direction. */
     let mut alone = para("", "1/1/2020", "", DATE, plain());
     assert_eq!(of(alone.clone()), en);
@@ -273,21 +283,25 @@ fn an_arabic_result_is_stable() {
     );
 }
 
-/// Issue #827 — a field on another calendar keeps its cached result: the
-/// Gregorian date is not what `\h` / `\u` / `\s` ask for.
+/// Issue #827 — F9 and a save write the date of the calendar the switch asks
+/// for; a time of day has none, so its stored result stands.
 #[test]
-fn another_calendar_keeps_the_cached_result() {
-    for switch in ["\\h", "\\u", "\\s"] {
+fn a_calendar_switch_is_written_by_the_restamp() {
+    for (switch, want) in [
+        ("\\h", "14 رجب 1448"),
+        ("\\u", "14 رجب 1448"),
+        ("\\s", "2 Pausa 1948"),
+    ] {
         for code in [
             format!("DATE \\@ \"d MMMM yyyy\" {switch}"),
             format!("DATE {switch} \\@ \"d MMMM yyyy\""),
-            format!("TIME {switch}"),
         ] {
-            let cached = "13 رجب 1448";
-            let p = para("التاريخ: ", cached, "", &code, SpanStyle::default());
-            assert_eq!(p.fields[0].evaluate_in(&env()), None, "{code}");
-            assert_eq!(restamped(&doc(p)), format!("التاريخ: {cached}"), "{code}");
+            let p = para("التاريخ: ", "1/1/2020", "", &code, SpanStyle::default());
+            assert_eq!(restamped(&doc(p)), format!("التاريخ: {want}"), "{code}");
         }
+        let time = format!("TIME {switch}");
+        let p = para("الساعة ", "9:00", "", &time, SpanStyle::default());
+        assert_eq!(restamped(&doc(p)), "الساعة 9:00", "{time}");
     }
     /* `\l` (the last format used) changes no calendar. */
     let p = para("On ", "1/1/2020", "", "DATE \\l", SpanStyle::default());

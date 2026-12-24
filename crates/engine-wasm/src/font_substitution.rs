@@ -6,9 +6,9 @@
 //! shell — `Event::DocumentLoaded.substituted` / `Event::FontLoaded.
 //! substituted`, the Dev HUD's list and the telemetry count — by walking
 //! the document's style spans exactly the way layout resolves them: every
-//! shaped piece (script class × span) asks the stack for the span's family
-//! in that piece's script slot, and a `FamilyMatch::Substituted` answer is
-//! one (family, slot) entry.
+//! shaped piece (script class × span, over text that reads one way) asks the
+//! stack for the span's family in that piece's script slot, and a
+//! `FamilyMatch::Substituted` answer is one (family, slot) entry.
 
 use super::*;
 use std::collections::BTreeMap;
@@ -42,27 +42,39 @@ pub(crate) fn document_font_substitutions(
     the cell's table-style layer, as layout shapes them. */
     let mut visit = |para: &engine::Paragraph, layer: Option<&engine::TableCellLayer>| {
         let sctx = sctx.in_cell(layer);
-        for span in build_style_spans(para, sctx, 11.0, [0, 0, 0, 255], 1.0) {
-            let text = para
-                .text
-                .get(span.start as usize..span.end as usize)
-                .unwrap_or("");
-            for (_, script, complex) in segment_by_script_class(text) {
-                let face = span.face_for(complex);
-                let Some(family) = face.font_family else {
-                    continue;
-                };
-                let Some(r) = stack.resolve_family(family, script, face.bold, face.italic) else {
-                    continue;
-                };
-                let FamilyMatch::Substituted(row) = r.matched else {
-                    continue;
-                };
-                let slot_order = matches!(row.class, ScriptClass::ComplexScript) as u8;
-                found
-                    .entry((slot_order, row.family.to_string()))
-                    .or_insert_with(|| substitution_entry(row, r.id, r.face));
-            }
+        let spans = build_style_spans(para, sctx, 11.0, 1.0);
+        let pieces = spans
+            .chunk_by(|a, b| a.fx.order == b.fx.order)
+            .flat_map(|run| {
+                let from = run[0].start as usize;
+                let text = para.text.get(from..run[run.len() - 1].end as usize);
+                let classes = segment_by_script_class(text.unwrap_or(""));
+                classes
+                    .into_iter()
+                    .flat_map(move |(range, script, complex)| {
+                        let within = move |s: &&StyleSpan| {
+                            from + range.start < s.end as usize
+                                && (s.start as usize) < from + range.end
+                        };
+                        run.iter()
+                            .filter(within)
+                            .map(move |s| (script, s.face_for(complex)))
+                    })
+            });
+        for (script, face) in pieces {
+            let Some(family) = face.font_family else {
+                continue;
+            };
+            let Some(r) = stack.resolve_family(family, script, face.bold, face.italic) else {
+                continue;
+            };
+            let FamilyMatch::Substituted(row) = r.matched else {
+                continue;
+            };
+            let slot_order = matches!(row.class, ScriptClass::ComplexScript) as u8;
+            found
+                .entry((slot_order, row.family.to_string()))
+                .or_insert_with(|| substitution_entry(row, r.id, r.face));
         }
     };
     visit_document(doc, &mut visit);

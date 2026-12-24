@@ -10,6 +10,7 @@
 import { createMemo, createSignal, For, Show, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState, type LineNumberRestart } from '@nge/core';
 import { createMenu } from './createMenu';
+import { Chevron } from './icons';
 import { LineNumbersIcon } from './layoutIcons';
 import { LineNumbersDialog } from './LineNumbersDialog';
 import { LINE_NUMBER_RESTARTS } from './lineNumbersModel';
@@ -44,25 +45,25 @@ export const LineNumbersMenu: Component = () => {
     };
 
     return (
-        <div class="nge-layout-menu">
+        <div class="nge-menu-button">
             <button
-                class="nge-btn nge-layout__btn"
+                class="nge-btn"
                 type="button"
                 title={gate.title('Line Numbers: number the lines in the margin')}
                 disabled={section() === undefined || gate.locked()}
                 {...menu.trigger}
             >
-                <LineNumbersIcon size={16} />
-                <span class="nge-layout__label">Line Numbers</span>
-                <span aria-hidden="true">▾</span>
+                <LineNumbersIcon size={20} />
+                <span class="nge-btn__word">Line Numbers</span>
+                <Chevron />
             </button>
             <Show when={menu.open() && section()}>
-                <ul class="nge-layout-menu__list" {...menu.list}>
+                <ul class="nge-menu" {...menu.list}>
                     <li role="none">
                         <button
                             role="menuitemradio"
                             aria-checked={current() === null}
-                            class="nge-layout-menu__item"
+                            class="nge-menu__item"
                             type="button"
                             onClick={() => void choose(undefined)}
                         >
@@ -75,7 +76,7 @@ export const LineNumbersMenu: Component = () => {
                                 <button
                                     role="menuitemradio"
                                     aria-checked={current() === r.id}
-                                    class="nge-layout-menu__item"
+                                    class="nge-menu__item"
                                     type="button"
                                     onClick={() => void choose(r.id)}
                                 >
@@ -88,18 +89,18 @@ export const LineNumbersMenu: Component = () => {
                         <button
                             role="menuitemcheckbox"
                             aria-checked={state.lineNumbersSuppressed()}
-                            class="nge-layout-menu__item"
+                            class="nge-menu__item"
                             type="button"
                             onClick={() => void suppress(!state.lineNumbersSuppressed())}
                         >
                             <span>Suppress for Current Paragraph</span>
                         </button>
                     </li>
-                    <li role="separator" class="nge-layout-menu__sep" />
+                    <li role="separator" class="nge-menu__separator" />
                     <li role="none">
                         <button
                             role="menuitem"
-                            class="nge-layout-menu__item"
+                            class="nge-menu__item"
                             type="button"
                             onClick={() => {
                                 menu.close();

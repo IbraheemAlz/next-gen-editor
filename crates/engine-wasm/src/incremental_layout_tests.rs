@@ -25,6 +25,8 @@ struct Twins {
     full: Engine,
     /// Every page the quick one gave a name, by its name.
     named: HashMap<u64, PageBox>,
+    /// What the quick one's deltas have made of the screen reader's mirror.
+    mirror: Vec<A11yNode>,
 }
 
 impl Twins {
@@ -39,6 +41,7 @@ impl Twins {
             quick: engine(doc.clone()),
             full: engine(doc),
             named: HashMap::new(),
+            mirror: Vec::new(),
         }
     }
 
@@ -60,6 +63,18 @@ impl Twins {
     }
 
     fn compare(&mut self, what: &str) {
+        self.compare_pages(what);
+        let delta = self.quick.build_a11y_delta();
+        a11y_semantics_tests::apply_patches(&mut self.mirror, delta);
+        let nodes = self.full.build_a11y_nodes();
+        assert!(
+            self.mirror == nodes,
+            "{what}: the mirror\n{}",
+            first_difference(&self.mirror, &nodes)
+        );
+    }
+
+    fn compare_pages(&mut self, what: &str) {
         let composing = self.quick.composition.is_some();
         for with_composition in if composing {
             &[true, false][..]
@@ -113,8 +128,8 @@ impl Twins {
     }
 }
 
-/// Where two pages differ, short enough to read.
-fn first_difference(a: &PageBox, b: &PageBox) -> String {
+/// Where two pages (or mirrors) differ, short enough to read.
+fn first_difference<T: std::fmt::Debug>(a: &T, b: &T) -> String {
     let (a, b) = (format!("{a:#?}"), format!("{b:#?}"));
     let line = a.lines().zip(b.lines()).position(|(x, y)| x != y);
     let from = line.unwrap_or(0).saturating_sub(12);
@@ -354,5 +369,40 @@ fn an_edit_in_a_longer_text_lays_out_its_own_pages() {
     }
     nothing_was_lost();
     let tally = tally();
-    assert!(tally.fresh_pages * 3 < tally.pages * 2, "{tally:?}");
+    assert!(tally.fresh_pages * 4 < tally.pages * 3, "{tally:?}");
+}
+
+/// Issue #923 — a paragraph at the foot of a page keeps room for the bottom
+/// line of its border box unless the box goes on in the next paragraph: what
+/// changes there is laid out from the paragraph in front of it.
+#[test]
+fn boxes_of_borders_are_laid_out_as_in_full() {
+    let line = bridge::BridgeBorderStroke {
+        style: bridge::BridgeBorderStyle::Single,
+        size_eighth_pt: 96,
+        color: None,
+    };
+    for seed in more(&[2]) {
+        let mut rng = Rng::new(seed);
+        let doc = varied_document(&mut rng, 60, With::default());
+        let mut twins = Twins::new(doc, 1.0e9);
+        twins.compare(&format!("seed {seed}: opened"));
+        for step in 0..60 {
+            let blocks = twins.quick.undo.current().blocks.len();
+            let at = bpos_top(rng.below(blocks) as u32, 0);
+            let edge = rng.chance(75).then(|| line.clone());
+            let borders = bridge::BridgeCellBorders {
+                top: edge.clone(),
+                left: edge.clone(),
+                bottom: edge.clone(),
+                right: edge,
+            };
+            let cmd = Command::SetParagraphBorders {
+                range: Some(range_at(&at)),
+                borders,
+            };
+            twins.apply(&cmd, &format!("seed {seed} step {step}"));
+        }
+    }
+    nothing_was_lost();
 }

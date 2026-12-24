@@ -137,8 +137,8 @@ pub enum BorderJoin {
     /// The next member of a group: the `w:between` rule (if any) separates
     /// the two.
     Member,
-    /// The next lines of the SAME paragraph (two fragments a column balance
-    /// stacked again): nothing separates them.
+    /// The next lines of the SAME paragraph (two pieces of it in one of the
+    /// balanced columns): nothing separates them.
     Fragment,
 }
 
@@ -164,6 +164,10 @@ pub struct ParagraphBorders {
     /// right above / right below this paragraph: it stays open there.
     /// `None`: it starts / ends here.
     pub cut: [BorderJoin; 2],
+    /// Issue #923 — the next paragraph of the flow is the next member of
+    /// the box. Under this one or behind a break, the box does not close
+    /// here: the paginator keeps no room for that when it fits the last line.
+    pub goes_on: bool,
 }
 
 /// Does this edge draw anything?
@@ -198,6 +202,7 @@ impl ParagraphBorders {
             below: 0.0,
             join: BorderJoin::None,
             cut: [BorderJoin::None; 2],
+            goes_on: false,
         });
         b.above = b.top_room();
         b.below = b.bottom_room();
@@ -215,6 +220,13 @@ impl ParagraphBorders {
         let mut b = Self::new(strokes, text_inset(direction, indents), scale)?;
         b.lines = line_insets(direction, indents);
         Some(b)
+    }
+
+    /// Whether two adjoining paragraphs with these borders are one box: the
+    /// same strokes around the same text area.
+    pub fn one_box_with(&self, next: &ParagraphBorders) -> bool {
+        let near = |i: usize| (self.inset[i] - next.inset[i]).abs() < 0.01;
+        self.strokes == next.strokes && near(0) && near(1)
     }
 
     fn space(&self, s: &BorderStroke) -> f32 {
@@ -271,10 +283,17 @@ impl ParagraphBox {
         self.size.height - self.borders.as_ref().map_or(0.0, |b| b.above + b.below)
     }
 
-    /// The room this paragraph's box has under its last line. A cut above
-    /// that line needs none (issue #823).
+    /// The room this paragraph's box needs under its last line. A cut above
+    /// that line needs none (issue #823), nor does a box that goes on below
+    /// but for its `w:between` rule's space.
     pub(crate) fn closing_room(&self) -> f32 {
-        self.borders.as_ref().map_or(0.0, |b| b.below)
+        self.borders.as_ref().map_or(0.0, |b| {
+            if b.goes_on {
+                b.below.min(b.joined_room(BorderJoin::Member).0)
+            } else {
+                b.below
+            }
+        })
     }
 
     /// Issue #823 — cut this box off at its top (`side` 0) or bottom (1):
@@ -310,7 +329,7 @@ impl ParagraphBox {
                 l.origin.y += dy;
             }
             if let Some(m) = &mut self.marker {
-                m.origin.y += dy;
+                m.line.origin.y += dy;
             }
         }
         self.size.height += dy + (below - had_below);
@@ -352,11 +371,7 @@ pub(crate) fn border_join(prev: &LayoutBlock, next: &LayoutBlock) -> BorderJoin 
     let (Some(a), Some(b)) = (&p.borders, &n.borders) else {
         return BorderJoin::None;
     };
-    let near = |x: f32, y: f32| (x - y).abs() < 0.01;
-    let same_box = a.strokes == b.strokes
-        && near(a.inset[0], b.inset[0])
-        && near(a.inset[1], b.inset[1])
-        && near(p.size.width, n.size.width);
+    let same_box = a.one_box_with(b) && (p.size.width - n.size.width).abs() < 0.01;
     if !same_box {
         BorderJoin::None
     } else if p.source_paragraph_id == n.source_paragraph_id
@@ -422,7 +437,8 @@ pub(crate) fn cut_apart(prev: Option<&mut LayoutBlock>, next: &mut LayoutBlock) 
     }
 }
 
-/// How a block's box is joined and cut, to put it back later.
+/// How a block's box is joined to the one above it, and cut at its top and
+/// its bottom.
 pub(crate) type BoxState = (BorderJoin, [BorderJoin; 2]);
 
 pub(crate) fn state_of(block: &LayoutBlock) -> BoxState {
@@ -431,21 +447,6 @@ pub(crate) fn state_of(block: &LayoutBlock) -> BoxState {
         LayoutBlock::Table(_) => None,
     }
     .unwrap_or_default()
-}
-
-/// Put the boxes of `blocks`, detached since, back into `states`.
-pub(crate) fn restore(blocks: &mut [LayoutBlock], states: &[BoxState]) {
-    for (j, &(join, cut)) in states.iter().enumerate().take(blocks.len()) {
-        let (above, rest) = blocks.split_at_mut(j);
-        if let LayoutBlock::Paragraph(p) = &mut rest[0] {
-            p.set_cut(0, cut[0]);
-            p.set_cut(1, cut[1]);
-        }
-        join_above(&mut rest[0], join);
-        if let Some(prev) = above.last_mut() {
-            join_below(prev, join);
-        }
-    }
 }
 
 /// How `block` continues the box above it.
@@ -492,18 +493,6 @@ pub(crate) fn reclaimed_room(prev: &LayoutBlock, join: BorderJoin) -> f32 {
             .borders
             .as_ref()
             .map_or(0.0, |b| b.below - b.joined_room(join).0),
-        _ => 0.0,
-    }
-}
-
-/// How much shorter `next`, opened above, gets when it continues a box with
-/// `join`.
-pub(crate) fn joined_saving(next: &LayoutBlock, join: BorderJoin) -> f32 {
-    match next {
-        LayoutBlock::Paragraph(p) if join != BorderJoin::None => p
-            .borders
-            .as_ref()
-            .map_or(0.0, |b| b.above - b.joined_room(join).1),
         _ => 0.0,
     }
 }
@@ -665,7 +654,7 @@ fn box_decor(
     let ink = |p: &ParagraphBox| {
         p.marker
             .as_ref()
-            .map(|m| (m.origin.x, m.origin.x + m.width))
+            .map(|m| (m.line.origin.x, m.line.origin.x + m.line.width))
     };
     let text_l = members
         .iter()

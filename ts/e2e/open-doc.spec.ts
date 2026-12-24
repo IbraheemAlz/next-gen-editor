@@ -78,15 +78,15 @@ test('a .doc opens through File -> Open with its text, bold run, RTL paragraph a
     /* No refusal banner: the file opened. */
     await expectNoMessage(page.locator('.nge-fm__error'));
 
-    /* Honest UX: the list marker that was not imported is reported; the
-     * table was imported, so it is not. */
+    /* Honest UX: the paragraph names a list the file does not define, which
+     * is reported; the table was imported, so it is not. */
     const warnings = page.locator('.nge-open-warnings');
     await expect(warnings).toBeVisible();
     await expect(warnings).toHaveAttribute('data-kinds', 'LegacyContentNotImported');
     await expect(warnings).toContainText('Word 97-2003 (.doc)');
     const items = warnings.locator('.nge-open-warnings__item');
     await expect(items).toHaveCount(1);
-    await expect(items).toContainText('list numbering');
+    await expect(items).toContainText('lists, which are damaged');
     await expect(items).not.toContainText('tables');
 
     /* A save writes .docx, named after the opened file. */

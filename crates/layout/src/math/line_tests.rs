@@ -74,7 +74,7 @@ fn lines(
         indent_end_px: 0.0,
         first_line_indent_px: 0.0,
         hanging_indent_px: 0.0,
-        marker_text: marker.map(str::to_owned),
+        marker_text: marker.map(Into::into),
         px_size_for_marker: PX,
         tab_stops_px: &[],
         default_tab_px: crate::tabs::DEFAULT_TAB_GRID_PT,

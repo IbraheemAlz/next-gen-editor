@@ -228,14 +228,14 @@ fn line_numbers_count_body_lines_and_skip_suppressed_paragraphs_and_tables() {
     each line's baseline. */
     let column_left = page.margins.left;
     for (n, (p, l)) in page.decor.line_numbers.iter().zip(&counted) {
-        let right = n.origin.x + n.width;
+        let right = n.line.origin.x + n.line.width;
         assert!((right - (column_left - 18.0)).abs() < 0.01, "{right}");
         let line_baseline = page.margins.top + p.origin.y + l.origin.y + l.baseline;
-        assert!((n.origin.y + n.baseline - line_baseline).abs() < 0.01);
+        assert!((n.line.origin.y + n.line.baseline - line_baseline).abs() < 0.01);
         /* Issue #487 — the `LineNumber` character style (10 pt, grey),
         not docDefaults' 11 pt black. */
-        assert_eq!(n.run.attrs.px_size, 10.0);
-        assert_eq!(n.run.attrs.color, [0x7F, 0x7F, 0x7F, 255]);
+        assert_eq!(n.line.runs[0].attrs.px_size, 10.0);
+        assert_eq!(n.line.runs[0].attrs.color, [0x7F, 0x7F, 0x7F, 255]);
     }
     assert_eq!(
         format!("{:#018x}", layout::geometry_fingerprint(&pages)),
@@ -247,8 +247,9 @@ fn line_numbers_count_body_lines_and_skip_suppressed_paragraphs_and_tables() {
 /// a word that fits only without its trailing space no longer wraps; was
 /// `0x526587202909f420`. Issue #864 — the fixture's one-column table is as
 /// wide as its cell's `<w:tcW>` (200 pt), not stretched to the margins; was
-/// `0xf865d0cd18ea417a`.
-const LINE_NUMBERS_FINGERPRINT: &str = "0x41597f5816d56947";
+/// `0xf865d0cd18ea417a`. Issue #925 — no style of the fixture names a cell
+/// margin, so the cell's text stands at its edge; was `0x41597f5816d56947`.
+const LINE_NUMBERS_FINGERPRINT: &str = "0xcf34d58ebc7cedf0";
 
 /// Issue #487 — a right-to-left section numbers its lines in the RIGHT
 /// margin: each number starts `w:distance` past the text column's right edge
@@ -262,7 +263,7 @@ fn a_right_to_left_section_numbers_its_lines_on_the_right() {
         .decor
         .line_numbers
         .iter()
-        .map(|n| (n.text.clone(), n.origin.y))
+        .map(|n| (n.text.clone(), n.line.origin.y))
         .collect();
     let mut doc = engine.undo.current().clone();
     doc.body_section.bidi = true;
@@ -274,15 +275,15 @@ fn a_right_to_left_section_numbers_its_lines_on_the_right() {
         .decor
         .line_numbers
         .iter()
-        .map(|n| (n.text.clone(), n.origin.y))
+        .map(|n| (n.text.clone(), n.line.origin.y))
         .collect();
     assert_eq!(got, ltr, "the same lines, the same count");
     for n in &page.decor.line_numbers {
         assert!(
-            (n.origin.x - (text_right + 18.0)).abs() < 0.01,
+            (n.line.origin.x - (text_right + 18.0)).abs() < 0.01,
             "{} at {}, the text ends at {text_right}",
             n.text,
-            n.origin.x
+            n.line.origin.x
         );
     }
 
@@ -298,7 +299,7 @@ fn a_right_to_left_section_numbers_its_lines_on_the_right() {
     let page = &pages[0];
     let mut edges: Vec<f32> = Vec::new();
     for n in &page.decor.line_numbers {
-        let edge = n.origin.x - 18.0 - page.margins.left;
+        let edge = n.line.origin.x - 18.0 - page.margins.left;
         if !edges.iter().any(|e| (e - edge).abs() < 0.01) {
             edges.push(edge);
         }
@@ -365,7 +366,7 @@ fn style_suppress_line_numbers_cascades_and_a_direct_off_overrides_it() {
     let second = pages[0].blocks[1].as_paragraph().expect("paragraph");
     let (n, line) = (&pages[0].decor.line_numbers[0], &second.lines[0]);
     let line_baseline = pages[0].margins.top + second.origin.y + line.origin.y + line.baseline;
-    assert!((n.origin.y + n.baseline - line_baseline).abs() < 0.01);
+    assert!((n.line.origin.y + n.line.baseline - line_baseline).abs() < 0.01);
 }
 
 /// The numbers' run attributes of the first page of a one-paragraph
@@ -377,7 +378,7 @@ fn number_attrs(extra_styles: &str) -> layout::TextAttrs {
         extra_styles,
     );
     let pages = pages_of(&decor_engine(&docx));
-    pages[0].decor.line_numbers[0].run.attrs
+    pages[0].decor.line_numbers[0].line.runs[0].attrs
 }
 
 /// Issue #487 — the numbers paint in the `LineNumber` character style
@@ -798,12 +799,13 @@ fn styled_borders_reach_the_display_list_as_their_pattern() {
     let b = page.decor.borders.as_ref().expect("border box");
     assert_eq!((b.origin.x, b.origin.y), (45.75, 45.75));
     /* The double page border: two lines per edge, each as wide as the
-    gap between them (sz 12 = 1.5 px at scale 1), the outer one passing the
-    inner one at the corners — two concentric rectangles. */
+    gap between them (sz 12 = 1.5 px at scale 1, drawn as two whole ones),
+    the outer one passing the inner one at the corners — two concentric
+    rectangles. */
     let page_rects = fill_rects(&scene, PAGE_BORDER_RGBA);
     assert_eq!(page_rects.len(), 8, "{page_rects:?}");
     let ([ox0, oy0, ox1, oy1], [ix0, iy0, ix1, _]) = (page_rects[0], page_rects[1]);
-    let w = 1.5;
+    let w = 2.0;
     assert!((oy1 - oy0 - w).abs() < 1e-4, "line width");
     assert!((iy0 - oy1 - w).abs() < 1e-3, "gap = width");
     assert!(ox0 < ix0 && ox1 > ix1, "the outer line passes the corners");
@@ -964,20 +966,20 @@ fn a_double_table_border_paints_two_lines_per_edge() {
             .inspect(|s| assert_eq!(s.style.line(), engine::BorderLine::Double))
             .count()
     };
-    let edges = painted(&table.outer_borders)
-        + table
-            .rows
-            .iter()
-            .flat_map(|r| r.cells.iter())
-            .map(|c| painted(&c.borders))
-            .sum::<usize>();
-    assert_eq!(table.outer_borders, engine::CellBorders::default());
+    let edges = table
+        .rows
+        .iter()
+        .flat_map(|r| r.cells.iter())
+        .map(|c| painted(&c.borders))
+        .sum::<usize>();
     assert_eq!(edges, 4, "the box's four edges, each painted once");
     let cell = &table.rows[0].cells[0];
     let text: f32 = cell.content.iter().map(|b| b.size().height).sum();
     let margins = 2.0 * (cell.padding_top - 3.0);
     assert_eq!(cell.padding_top, cell.padding_bottom);
-    assert!((table.size.height - (text + margins + 6.0)).abs() < 0.01);
+    /* Issue #932 — the file has no styles part: Word's 8 pt after its one
+    paragraph. */
+    assert!((table.size.height - (text + 8.0 + margins + 6.0)).abs() < 0.01);
     let scene = render::scene::build_document_scene(&pages[..1], 0.0);
     assert_eq!(fill_rects(&scene, [0, 0, 0, 255]).len(), 2 * edges);
     let plain = streams(&pdf(&engine, format_pdf::PdfProfile::Plain));

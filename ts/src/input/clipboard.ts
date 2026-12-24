@@ -34,7 +34,7 @@
  * Issue #914 — hidden text is on no flavour; the paste of a cut brings it
  * back in the same page (`own-copy.ts`). */
 import type { EngineClient, SentWrites } from '../engine/engine-client';
-import { topBlockPath, type ClipboardMedia, type LogicalPos, type LogicalRange } from '../engine/types';
+import type { ClipboardMedia, Event, LogicalRange } from '../engine/types';
 import { keepBack, wholeCopy } from './own-copy';
 import { planPaste, type PasteFlavours } from './paste-plan';
 
@@ -288,13 +288,9 @@ export interface PasteOptions {
      *  drops) and the picture files a screenshot puts there. `null` /
      *  absent (or empty): the async `navigator.clipboard` read. */
     data?: DataTransfer | null;
-    /** The engine caret a pasted picture is inserted at (the shell's
-     *  mirror; an insert aimed at the live selection replaces it). */
-    caret?: () => LogicalPos | null | undefined;
-    /** Issue #789 — called right before the command that inserts is posted
-     *  (never when there is nothing to paste): the caller selects what the
-     *  paste replaces and answers where that starts. */
-    replacing?: () => LogicalPos | undefined;
+    /** Issue #789 — called right before a picture file is inserted, in the
+     *  same task: `INSERT_IMAGE` replaces selected text, not a picture. */
+    beforePicture?: () => void;
 }
 
 /** The flavours of a `paste` event's `DataTransfer`, read synchronously
@@ -353,19 +349,22 @@ async function pictureSize(blob: Blob): Promise<{ width: number; height: number 
  *  insert-image path (`INSERT_IMAGE`, natural size shrunk to the text
  *  column: `FitWidth`, the toolbar's default). One that does not decode is
  *  reported, never inserted as a placeholder. */
-async function pastePicture(client: PasteClient, blob: Blob, opts: PasteOptions): Promise<void> {
+async function pastePicture(
+    client: PasteClient,
+    blob: Blob,
+    opts: PasteOptions,
+): Promise<Event | undefined> {
     const size = await pictureSize(blob);
     if (!size || size.width <= 0 || size.height <= 0) {
         client.reportPasteNotes?.([{ reason: 'UNSUPPORTED_FORMAT', count: 1 }]);
-        return;
+        return undefined;
     }
     const bytes = new Uint8Array(await blob.arrayBuffer());
     const mime = blob.type.toLowerCase() === 'image/jpg' ? 'image/jpeg' : blob.type.toLowerCase();
-    const at = opts.replacing?.() ?? opts.caret?.() ?? { path: topBlockPath(0), offset: 0 };
-    await client.dispatch(
+    opts.beforePicture?.();
+    return client.dispatch(
         {
             type: 'INSERT_IMAGE',
-            at,
             image: { bytes, mime, width: size.width, height: size.height },
             fit: 'FitWidth',
         },
@@ -378,8 +377,12 @@ async function pastePicture(client: PasteClient, blob: Blob, opts: PasteOptions)
  *  (`planPaste`). When `forcePlain` is true (Ctrl/Cmd+Shift+V,
  *  UX_BEHAVIOR_SPEC §V.2), the HTML path is bypassed entirely so the
  *  engine never sees any rich markup — Word's "Paste Special →
- *  Unformatted Text". */
-export async function paste(client: PasteClient, opts: PasteOptions = {}): Promise<void> {
+ *  Unformatted Text". Answers the reply to the command that inserted,
+ *  `undefined` when none did. */
+export async function paste(
+    client: PasteClient,
+    opts: PasteOptions = {},
+): Promise<Event | undefined> {
     /* The `paste` event's own data first (synchronous, every flavour);
        else the typed async `read()`, which exposes every MIME too but is
        unavailable or permission-blocked in some browsers — fall back to
@@ -390,33 +393,24 @@ export async function paste(client: PasteClient, opts: PasteOptions = {}): Promi
             flavours = await readAsyncFlavours();
         } catch {
             const text = await navigator.clipboard.readText();
-            if (text) {
-                opts.replacing?.();
-                await client.dispatch({ type: 'PASTE_PLAIN', text });
-            }
-            return;
+            return text ? client.dispatch({ type: 'PASTE_PLAIN', text }) : undefined;
         }
     }
     const plan = planPaste(flavours, opts.forcePlain === true);
     switch (plan.kind) {
         case 'html':
-            opts.replacing?.();
-            await client.dispatch({ type: 'PASTE_HTML', html: wholeCopy(plan.html) });
-            return;
+            return client.dispatch({ type: 'PASTE_HTML', html: wholeCopy(plan.html) });
         case 'plain':
-            opts.replacing?.();
-            await client.dispatch({ type: 'PASTE_PLAIN', text: plan.text });
-            return;
+            return client.dispatch({ type: 'PASTE_PLAIN', text: plan.text });
         case 'image': {
             const blob = flavours.files[plan.index];
-            if (blob) await pastePicture(client, blob, opts);
-            return;
+            return blob ? pastePicture(client, blob, opts) : undefined;
         }
         case 'refuse-image':
             /* Issue #616 — said, never silently nothing. */
             client.reportPasteNotes?.([{ reason: plan.reason, count: 1 }]);
-            return;
+            return undefined;
         case 'none':
-            return;
+            return undefined;
     }
 }

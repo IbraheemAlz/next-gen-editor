@@ -116,9 +116,9 @@ fn a_headers_paragraphs_are_recorded() {
         },
         Command::SetParagraphIndent {
             range: None,
-            start_pt: 36.0,
-            end_pt: 0.0,
-            first_line_pt: 0.0,
+            start_pt: Some(36.0),
+            end_pt: Some(0.0),
+            first_line_pt: Some(0.0),
         },
         Command::ToggleList {
             range: None,

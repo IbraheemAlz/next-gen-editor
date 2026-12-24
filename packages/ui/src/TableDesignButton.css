@@ -1,23 +1,8 @@
 /* Issue #864 — the "Table design" popover. */
-.nge-tdesign {
-    position: relative;
-    display: inline-flex;
-}
-
 .nge-tdesign__panel {
-    position: absolute;
-    top: calc(100% + var(--nge-space-1));
-    inset-inline-end: 0;
-    z-index: var(--nge-z-popover);
     display: grid;
     gap: var(--nge-space-3);
     width: 484px;
-    max-width: calc(100vw - 2 * var(--nge-space-3));
-    padding: var(--nge-space-3);
-    background: var(--nge-color-bg);
-    border: 1px solid var(--nge-color-border);
-    border-radius: var(--nge-radius-md);
-    box-shadow: var(--nge-shadow-md);
 }
 
 .nge-tdesign__side {

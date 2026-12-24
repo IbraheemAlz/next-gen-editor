@@ -71,22 +71,30 @@ fn the_built_in_definition_is_materialized_once() {
 }
 
 /// Every built-in Word continues with Normal does so here: headings 1–9,
-/// the title and the subtitle; their outline levels are 0–8.
+/// the title, the subtitle and the quotes; the headings' outline levels are
+/// 0–8. Issue #1016 — No Spacing and List Paragraph continue with
+/// themselves, and No Spacing is based on nothing.
 #[test]
-fn every_built_in_heading_title_and_subtitle_is_followed_by_normal() {
+fn every_built_in_is_followed_by_what_word_follows_it_with() {
     for id in BUILTIN_PARAGRAPH_STYLES
         .into_iter()
         .filter(|id| *id != "Normal")
     {
         let def = builtin_paragraph_style(id, "Normal").expect(id);
-        assert_eq!(def.next.as_deref(), Some("Normal"), "{id}");
-        assert_eq!(def.based_on.as_deref(), Some("Normal"), "{id}");
+        let stays = matches!(id, "NoSpacing" | "ListParagraph");
+        assert_eq!(def.next.as_deref(), (!stays).then_some("Normal"), "{id}");
+        let alone = id == "NoSpacing";
+        assert_eq!(
+            def.based_on.as_deref(),
+            (!alone).then_some("Normal"),
+            "{id}"
+        );
         let d =
             DocumentTree::from_text("x").set_paragraph_style(pos(0, 0), pos(0, 0), Some(id.into()));
         let split = d.split_paragraph(pos(0, 1));
         assert_eq!(
             split.nth_paragraph(1).unwrap().style_id.as_deref(),
-            Some("Normal"),
+            Some(if stays { id } else { "Normal" }),
             "Enter after {id}"
         );
     }

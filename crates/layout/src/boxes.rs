@@ -10,6 +10,7 @@
 //! pipeline. §5's `Script`, `ParagraphStyleId`, `JustifyInfo`, and
 //! `HeaderFooterBox` wait for the styling / script / header-footer subsystems.
 
+use crate::note_separator::NoteSeparator;
 use crate::page::Margins;
 use std::ops::Range;
 use text_pipeline::{Alignment, ShapingDirection};
@@ -159,14 +160,12 @@ pub struct StyleSpan {
     /// and the line doesn't grow visibly when a single superscript
     /// gets inserted into a body run.
     pub baseline_shift_px: f32,
-    /// Issues #359 / #104 / #249 — the complex-script twins of the
-    /// size / weight / slant / family above (`<w:szCs>`, `<w:bCs>`,
-    /// `<w:iCs>`, `<w:rFonts w:cs>`), used for every piece of the span
-    /// whose characters are complex script (`text_pipeline::
-    /// is_complex_script`) — or for the whole span when
-    /// [`ComplexScriptAttrs::whole_span`]. `None` ⇒ complex-script text
-    /// formats exactly like the rest of the span (the engine leaves it
-    /// `None` whenever the twins equal the Latin attributes).
+    /// Another set for the pieces whose characters are complex script
+    /// (`text_pipeline::is_complex_script`): what DrawingML text has, a
+    /// chart's labels (`<a:cs>`). `None` — all of a document's own text —
+    /// when they format like the rest of the span: a run of WordprocessingML
+    /// takes ONE of its two sets for all its characters, and which one is the
+    /// run's mark (issue #852, `engine::SpanStyle::forces_complex_script`).
     pub cs: Option<ComplexScriptAttrs>,
     /// Issue #857 — what the run does to its text besides its face and
     /// colour. `Default` is an ordinary run.
@@ -190,6 +189,13 @@ pub struct SpanFx {
     /// `<w:position>`: how far the run stands above the baseline; its line
     /// grows by it.
     pub raise_px: f32,
+    /// Issues #852 / #959 — how the run says its text is ordered (`<w:rtl/>`,
+    /// [`text_pipeline::ParagraphBidi::of_runs`]). `None`: the span comes from
+    /// no run (a chart's label), and UAX #9 orders its text.
+    pub order: Option<text_pipeline::RunOrder>,
+    /// Issue #1019 — the run names no colour: [`StyleSpan::color`] is the one
+    /// that shows on what it stands on, and an overlay's colour goes over it.
+    pub automatic: bool,
 }
 
 impl SpanFx {
@@ -211,6 +217,8 @@ impl Default for SpanFx {
             spacing_px: 0.0,
             x_scale: 1.0,
             raise_px: 0.0,
+            order: None,
+            automatic: false,
         }
     }
 }
@@ -224,14 +232,8 @@ pub struct ComplexScriptAttrs {
     pub baseline_shift_px: f32,
     pub bold: bool,
     pub italic: bool,
-    /// Resolved font id of the complex-script slot (`<w:rFonts w:cs>`,
-    /// or its `w:cstheme` binding through the document theme — issue
-    /// #355); `None` keeps the per-script default face. A theme can name
-    /// different body faces for Latin and Arabic text in one run.
+    /// Resolved font id; `None` keeps the per-script default face.
     pub font_family: Option<String>,
-    /// The run is flagged `<w:rtl/>` / `<w:cs/>`: every character —
-    /// Latin digits and punctuation included — uses this set.
-    pub whole_span: bool,
 }
 
 /// The attributes one shaped piece of a [`StyleSpan`] uses — the Latin set
@@ -260,13 +262,12 @@ impl StyleSpan {
         self
     }
 
-    /// Issues #359 / #104 / #249 — the attribute set a piece of this span
-    /// shapes with: the complex-script twins when the piece's characters
-    /// are complex script (`complex`) or the span forces them
-    /// ([`ComplexScriptAttrs::whole_span`]), the Latin set otherwise.
+    /// The attribute set a piece of this span shapes with: [`Self::cs`] when
+    /// the span has one and the piece's characters are complex script
+    /// (`complex`).
     pub fn face_for(&self, complex: bool) -> SpanFace<'_> {
         match &self.cs {
-            Some(cs) if complex || cs.whole_span => SpanFace {
+            Some(cs) if complex => SpanFace {
                 px_size: cs.px_size,
                 baseline_shift_px: cs.baseline_shift_px,
                 bold: cs.bold,
@@ -449,6 +450,8 @@ pub struct TextBoxGlyph {
     pub note_anchors: Vec<(engine::NoteAnchor, String)>,
     /// Issue #856 — the colour the shape's style gives text that names none.
     pub text_color: Option<[u8; 4]>,
+    /// Issue #1019 — the colour the shape is filled with, whoever paints it.
+    pub ground: Option<[u8; 4]>,
 }
 
 impl PartialEq for TextBoxGlyph {
@@ -461,6 +464,7 @@ impl PartialEq for TextBoxGlyph {
             && self.inline == other.inline
             && self.note_anchors == other.note_anchors
             && self.text_color == other.text_color
+            && self.ground == other.ground
     }
 }
 
@@ -825,10 +829,9 @@ pub struct ParagraphBox {
     pub size: Size,
     pub lines: Vec<LineBox>,
     pub direction: ShapingDirection,
-    /// Phase 4 list marker (`"1."`, `"a)"`, `"•"`). `origin` is relative to
-    /// this `ParagraphBox`. Positioned in the leading-edge gutter — left
-    /// of the first line for LTR, right for RTL. `None` for non-list
-    /// paragraphs.
+    /// The number or bullet of a list item, standing on the first line
+    /// ([`crate::marker`]). `None` for every other paragraph, and for an item
+    /// whose number shows nothing.
     pub marker: Option<MarkerBox>,
     /// Phase 6 — flat index into the per-document source-paragraph text
     /// table the PDF `/ToUnicode` builder consumes. Engine-wasm fills it at
@@ -1000,26 +1003,59 @@ impl ParagraphBox {
     pub fn is_collapsed(&self) -> bool {
         self.lines.is_empty() && self.size.height == 0.0
     }
+
+    /// Every line of letters the paragraph paints: its number's, then its
+    /// text's.
+    pub fn painted_lines(&self) -> impl Iterator<Item = &LineBox> {
+        let number = self.marker.iter().map(|m| &m.line);
+        number.chain(&self.lines)
+    }
+
+    /// Issue #885 — the lines that hold the text: all of them but the one a
+    /// list number has to itself where its text has no room behind it. No
+    /// caret stands on that one.
+    pub fn text_lines(&self) -> &[LineBox] {
+        match self.lines.as_slice() {
+            [number, text @ ..]
+                if number.runs.is_empty()
+                    && text
+                        .first()
+                        .is_some_and(|l| l.source_start == number.source_start) =>
+            {
+                text
+            }
+            lines => lines,
+        }
+    }
+
+    /// Issue #885 — from the leading edge of the number to where the text of
+    /// the first line starts: the number and what follows it. 0 without a
+    /// number.
+    pub fn number_advance(&self) -> f32 {
+        let (Some(number), Some(first)) = (&self.marker, self.lines.first()) else {
+            return 0.0;
+        };
+        let number = &number.line;
+        match self.direction {
+            ShapingDirection::Ltr => first.origin.x - number.origin.x,
+            ShapingDirection::Rtl => {
+                (number.origin.x + number.width) - (first.origin.x + first.width)
+            }
+        }
+    }
 }
 
-/// A shaped list marker living in the paragraph's leading-edge gutter.
-/// Holds its own `VisualRun` so the renderer can paint it without
-/// special-casing — it's drawn after the line runs in the same scene
-/// pass — but it does not participate in line layout, BiDi reordering,
-/// or justification.
+/// Text a page shows beside its paragraphs' own: the number of a list item
+/// ([`ParagraphBox::marker`]) or of a line ([`PageDecor::line_numbers`]). A
+/// line like any other for whoever paints it, but no byte of the paragraph is
+/// in it: the caret, the selection and hit-testing pass it by.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MarkerBox {
-    /// Relative to the parent [`ParagraphBox`] origin. `origin.y` lands at
-    /// the first line's `origin.y`; `origin.x` is the marker's leading edge.
-    pub origin: Point,
-    pub baseline: f32,
-    pub run: VisualRun,
-    /// Total advance of `run.glyphs` — pre-computed so the renderer doesn't
-    /// have to re-sum.
-    pub width: f32,
-    /// The marker text `run` was shaped from (`"1."`, `"•"`): the run's
-    /// glyph clusters index it (`run.source_range` is empty — a marker has
-    /// no source-paragraph bytes). The PDF exporter's `/ToUnicode` source.
+    /// Placed like a line of the paragraph (a line number: of the page), on
+    /// the baseline of the line it belongs to and as high as that one. The
+    /// `source_range`s of its runs count bytes of [`Self::text`].
+    pub line: LineBox,
+    /// What it reads (`"1."`, `"•"`).
     pub text: String,
 }
 
@@ -1253,7 +1289,7 @@ pub fn stacked_height(blocks: &[LayoutBlock]) -> f32 {
 /// A laid-out table block (Phase 5 PR 2). `origin` is relative to the
 /// parent `PageBox` content area (or, for a nested table, to its
 /// containing `TableCellBox` origin).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct TableBox {
     pub origin: Point,
     pub size: Size,
@@ -1262,9 +1298,11 @@ pub struct TableBox {
     /// multiple entries.
     pub columns: Vec<f32>,
     pub rows: Vec<TableRowBox>,
-    /// Outer table border strokes — painted by the renderer over the
-    /// entire table rectangle. `None` per-edge ⇒ no stroke (Word's default
-    /// table has no borders unless `<w:tblBorders>` says so).
+    /// The table's own four outer borders (`<w:tblBorders>`). The cells at
+    /// its sides have them as their edges, so no painter reads them here,
+    /// except for the frame of a table whose cells stand apart
+    /// ([`TableRowBox::spaced`]); a page break closes the part above it and
+    /// opens the one below it with them (issue #923).
     pub outer_borders: engine::CellBorders,
     /// Issue #173 — signed offset of the table's left edge from the left
     /// edge of the band it was laid out for (the column, a cell's content
@@ -1276,7 +1314,7 @@ pub struct TableBox {
     pub placement_dx: f32,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct TableRowBox {
     /// Relative to parent [`TableBox`] origin.
     pub origin: Point,
@@ -1315,25 +1353,50 @@ pub struct TableRowBox {
     /// row above it ON THE PAGE. A page break puts another row there, or
     /// none (`stand_under` in [`crate::table_border`]).
     pub border_above: f32,
-    /// Issue #875 — the thickness of the row's bottom border: the room it
-    /// takes where nothing follows the row. Everywhere else the line is the
-    /// next row's top border, whose room that row's cells have in their
-    /// `padding_top`.
+    /// Issue #875 — the thickness of the row's bottom border where another
+    /// row follows: the line is that row's top border, whose room its cells
+    /// have in their `padding_top`.
     pub border_below: f32,
-    /// That room is part of `size.height` (and of the cells' heights and
-    /// `padding_bottom`): the row ends its table, or the part of it above a
-    /// page break ([`crate::close_last_row`]).
+    /// Issue #923 — the room above the row where it opens a part of the
+    /// table (nothing stands above it on its page), and below it where it
+    /// closes one: the table's own outer border stands there, unless the
+    /// cells have one of their own.
+    pub border_opening: f32,
+    pub border_closing: f32,
+    /// [`Self::border_closing`] is part of `size.height` (and of the cells'
+    /// heights and `padding_bottom`): the row ends its table, or the part of
+    /// it above a page break ([`crate::close_last_row`]).
     pub closed: bool,
+    /// Issue #877 — `<w:tblCellSpacing>`: the table's cells stand apart.
+    /// Each has a box of its own inside its place in the grid
+    /// ([`TableCellBox::gap`]) with four lines of its own, and the table's
+    /// outer borders go around them all; opening and closing a part is the
+    /// room of that frame and of the space beside it.
+    pub spaced: bool,
     /// Issue #47 — the row itself is a tracked change (inserted, deleted), so
     /// all of its lines count as changed ([`crate::change_bars`]).
     pub changed: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+/// Issue #877 — the space around a cell's own box, inside its place in the
+/// grid. Nothing where the cells of a table share their lines.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct CellGap {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct TableCellBox {
     /// Relative to parent [`TableRowBox`] origin.
     pub origin: Point,
     pub size: Size,
+    /// The first grid column the cell stands on
+    /// (`engine::TableRow::grid_extents`): a row may skip columns in front
+    /// of its first cell (issue #986), so no sum over the cells says it.
+    pub grid_col: u32,
     pub grid_span: u8,
     pub v_merge: engine::VMergeRole,
     pub borders: engine::CellBorders,
@@ -1358,15 +1421,72 @@ pub struct TableCellBox {
     /// cells starts mid-cell (a paragraph cut at a line boundary keeps
     /// its own index, like a body paragraph split across pages).
     pub content_offset: u32,
+    /// Issue #1053 — the model cell (row, cell index) `content` comes from
+    /// where that is not the one the box stands for: a cell merged over rows
+    /// that a page break parts goes on with its text beside the later ones.
+    pub content_of: Option<(u32, u32)>,
+    /// Issue #877 — part of the paddings above.
+    pub gap: CellGap,
+    /// Issue #923 — whether the cell's top / its bottom edge is the table's
+    /// line rather than a border of the cell or of its style region: at a
+    /// page break such an edge is the table's outer border.
+    pub table_lines: [bool; 2],
+}
+
+impl TableRowBox {
+    /// The model cell (row, cell index) whose content the box of the row's
+    /// cell `index` shows.
+    pub fn source_cell(&self, index: usize) -> (u32, u32) {
+        let own = (self.source_row, index as u32);
+        self.cells
+            .get(index)
+            .and_then(|c| c.content_of)
+            .unwrap_or(own)
+    }
+
+    /// Whether the content of `cell`, one of the row's, is cut at its box
+    /// ([`TableCellBox::content_limit`]): a row of an exact height does not
+    /// grow with it, nor does a merged cell whose last row has one (issue
+    /// #1053).
+    pub fn clips(&self, cell: &TableCellBox) -> bool {
+        let merged = cell.v_merge == engine::VMergeRole::Restart;
+        self.exact_height || merged && stacked_height(&cell.content) > cell.content_limit() + 0.5
+    }
 }
 
 impl TableCellBox {
+    /// The box the cell's fill and lines belong to, in the space of its row:
+    /// its place in the grid, or inside it where the cells stand apart
+    /// (issue #877).
+    pub fn frame(&self) -> (Point, Size) {
+        let g = self.gap;
+        (
+            Point {
+                x: self.origin.x + g.left,
+                y: self.origin.y + g.top,
+            },
+            Size {
+                width: (self.size.width - g.left - g.right).max(0.0),
+                height: (self.size.height - g.top - g.bottom).max(0.0),
+            },
+        )
+    }
+
     /// Issue #648 — the horizontal extent the cell's paragraph borders may
     /// paint in, in the space its content origins live in: the cell's own
     /// box. A paragraph border stands in the cell padding; one that would
     /// reach past the cell edge is not drawn (Word clips it to the cell).
     pub fn decor_clip(&self) -> Option<(f32, f32)> {
-        Some((-self.padding_left, self.size.width - self.padding_left))
+        Some((
+            self.gap.left - self.padding_left,
+            self.size.width - self.gap.right - self.padding_left,
+        ))
+    }
+
+    /// Where the cell's box ends, below its content's origin: what an
+    /// `exact` row cuts its content at.
+    pub fn content_limit(&self) -> f32 {
+        self.size.height - self.gap.bottom - self.padding_top
     }
 }
 
@@ -1458,8 +1578,7 @@ pub struct PageDecor {
     /// everything on it. `None`: white paper.
     pub background: Option<[u8; 3]>,
     pub borders: Option<PageBorderBox>,
-    /// One shaped number per numbered line, page-relative (`origin` is
-    /// the number's left edge at the line's top; `baseline` below it).
+    /// One shaped number per numbered line, page-relative.
     pub line_numbers: Vec<MarkerBox>,
     /// Issue #460 — the page's column regions, stamped by the paginator at
     /// flush: which blocks flow in which column layout (a continuous section
@@ -1636,44 +1755,44 @@ pub struct NoteBand {
     /// Page-relative Y of `entries[0]`'s top. `0.0` when empty.
     pub y: f32,
     /// `true` when the band opens with a note continued from the
-    /// previous page: the separator paints as the full-width
-    /// continuation rule instead of the short one.
+    /// previous page: its separator's line is as wide as the text.
     pub continuation: bool,
+    /// Issue #928 — the separator over it.
+    pub separator: NoteSeparator,
+    /// Issue #722 — the columns notes stand in, none for notes as wide as the
+    /// text: `first_block` is the first entry in them, `top` and `bottom` count
+    /// from the band's top.
+    pub columns: Vec<ColumnRegion>,
 }
-
-/// Issue #647 — how far above a note band's first entry its separator
-/// rule sits, and how thick the rule is: points, scaled by
-/// [`PageBox::scale`] like the room the paginator reserves for it
-/// (`FOOTNOTE_SEPARATOR_HEIGHT_PT`).
-const NOTE_RULE_RISE_PT: f32 = 6.0;
-const NOTE_RULE_WIDTH_PT: f32 = 0.75;
 
 impl NoteBand {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
-    /// The band's separator rule as a page-relative `(x, top, width,
-    /// height)` rect: 30 % of `page`'s content width for a fresh band, the
-    /// full width when the band continues a note cut on the previous page
-    /// (Word's continuation separator). `None` for an empty band. Paint and
-    /// PDF share it.
+    /// The band's separator line as a page-relative `(x, top, width,
+    /// height)` rect. `None` for an empty band and for a separator without a
+    /// line. Paint and PDF share it. It stands over the first note, so over
+    /// the first column of notes in columns (measured, issue #722).
     pub fn separator_rule(&self, page: &PageBox) -> Option<(f32, f32, f32, f32)> {
-        if self.is_empty() {
-            return None;
-        }
-        let content_w = page.size.width - page.margins.left - page.margins.right;
-        let width = if self.continuation {
-            content_w
-        } else {
-            content_w * 0.3
-        };
-        Some((
-            page.margins.left,
-            self.y - NOTE_RULE_RISE_PT * page.scale,
-            width,
-            NOTE_RULE_WIDTH_PT * page.scale,
-        ))
+        let first = self.entries.first()?;
+        let (x, top, width, height) =
+            self.separator
+                .rule(first.width, self.y, self.continuation, page.scale)?;
+        Some((page.margins.left + first.origin.x + x, top, width, height))
+    }
+
+    /// Issue #722 — the lines between columns of notes, as page-relative
+    /// `(x, top, width, height)` rects. Paint and PDF share them.
+    pub fn column_rules(&self, page: &PageBox) -> Vec<(f32, f32, f32, f32)> {
+        let width = COLUMN_RULE_WIDTH * page.scale;
+        let rules = self.columns.iter().flat_map(ColumnRegion::separator_rules);
+        rules
+            .map(|(x, top, bottom)| {
+                let x = page.margins.left + x - width / 2.0;
+                (x, self.y + top, width, bottom - top)
+            })
+            .collect()
     }
 
     /// Total laid-out height of the band's entries (no separator gap).
@@ -1700,7 +1819,7 @@ impl NoteBand {
 }
 
 /// Phase 8a / issue #80 — one laid-out note inside a [`NoteBand`]: the
-/// note's block model laid out at the content width, with the self-mark
+/// note's block model laid out at [`Self::width`], with the self-mark
 /// shaped into the first paragraph. `origin` is band-relative; block
 /// origins are entry-relative.
 #[derive(Debug, Clone, PartialEq)]
@@ -1712,6 +1831,9 @@ pub struct FootnoteEntry {
     /// glyphs already carry it.
     pub marker: String,
     pub origin: Point,
+    /// How wide the column is the note stands in: its section's text area, or
+    /// one of its columns (issue #722). `origin.x` is its left edge.
+    pub width: f32,
     pub blocks: Vec<LayoutBlock>,
     /// Story-block index of `blocks[0]` inside the note body — `0` for a
     /// whole note or a head; a continuation resumes at the block the
@@ -1720,7 +1842,8 @@ pub struct FootnoteEntry {
     /// Note hit-testing maps entry block `j` to story block
     /// `first_block_index + j`.
     pub first_block_index: u32,
-    /// This entry continues a note whose head sat on the previous page.
+    /// This entry continues a note whose head sat on the previous page, or in
+    /// the column before.
     pub continued_from_previous: bool,
     /// This entry is the head of a note that continues on the next page
     /// (its blocks may end with the continuation-notice story).

@@ -97,10 +97,11 @@ fn without_the_default_claim_the_empty_paragraph_is_ltr() {
 }
 
 /// `Normal`'s spacing (6 pt before / 12 pt after, 1.5 lines) and run size
-/// (14 pt) lay the unstyled paragraphs out; the geometry is pinned.
+/// (14 pt) lay the unstyled paragraphs out; the geometry is pinned (with the
+/// Arabic marked as Word marks it, issue #852).
 #[test]
 fn normal_formats_the_layout_of_unstyled_paragraphs() {
-    let engine = crate::tests::test_engine_with_doc(fixture());
+    let engine = crate::tests::test_engine_with_doc(run_marks::as_typed(fixture()));
     let (pages, _, _, info) = engine.build_pages(1.0, false, None).expect("layout");
     assert!(info.degradations.is_empty(), "{:?}", info.degradations);
     assert_eq!(

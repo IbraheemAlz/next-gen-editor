@@ -32,6 +32,7 @@ export const READ_WARNING_LABELS: Record<ReadWarningKind, string> = {
     MalformedPart:
         'A part of the file is not well-formed XML; what could be repaired was repaired, and a repaired part will be rewritten on save.',
     LegacyContentNotImported: 'Not imported from this Word 97-2003 (.doc) file',
+    PictureNotLoaded: 'A picture was not loaded',
 };
 
 /** Issue #567 — a class of `.doc` content the importer does not model:
@@ -56,6 +57,13 @@ export function openWarningSummary(warnings: readonly ReadWarning[]): string {
         return (
             'This document was imported from the Word 97-2003 (.doc) format. ' +
             'Content that is not supported yet is listed below; saving writes a .docx file.'
+        );
+    }
+    if (warnings.length > 0 && warnings.every((w) => w.kind === 'PictureNotLoaded')) {
+        const n = openWarningCount(warnings);
+        return (
+            `${n} ${n === 1 ? 'picture was' : 'pictures were'} not loaded; the text is complete. ` +
+            'Add a missing picture with Insert \u2192 Image.'
         );
     }
     return 'Some values in this file could not be read as written and were corrected or ignored.';

@@ -60,7 +60,10 @@ const HOOKS = [
 test('a production build exposes no engine hooks on window (#340)', async ({ page }) => {
     test.setTimeout(240_000);
     const outDir = mkdtempSync(join(tmpdir(), 'nge-prod-build-'));
-    const server = await buildAndServe(outDir, envWithout('VITE_NGE_DEV_HOOKS'));
+    const server = await buildAndServe(
+        outDir,
+        envWithout('VITE_NGE_DEV_HOOKS', 'VITE_NGE_DEMO_PAGE'),
+    );
     try {
         const requests: string[] = [];
         page.on('request', (r) => requests.push(r.url()));
@@ -91,6 +94,18 @@ test('a production build exposes no engine hooks on window (#340)', async ({ pag
         expect(requests.filter((u) => u.startsWith('http://127.0.0.1:9'))).toEqual([]);
         /* The app itself works: the shell mounted. */
         await expect(page.locator('.nge-shell')).toBeVisible();
+        /* Issue #932 - a user starts on an EMPTY page in Word's look for a new
+           document, ready to type on, and no font is called replaced. */
+        const mirror = page.locator('.a11y-mirror p');
+        await expect(mirror).toHaveCount(1);
+        await expect(mirror).toHaveText('');
+        await expect(page.locator('.nge-styles__trigger')).toHaveText(/Normal/);
+        await expect(page.locator('.nge-font__family option:checked')).toHaveText('Arial');
+        await expect(page.locator('.nge-font__size')).toHaveValue('12');
+        await expect(page.locator('.nge-font__source')).toHaveCount(0);
+        await expect(page.locator('textarea[data-nge-hidden-input]')).toBeFocused();
+        await page.keyboard.type('Typed');
+        await expect(mirror).toHaveText('Typed');
         /* Issue #389 - no fixed #stats debug box, and the URL parameter
            cannot switch the clipboard prefetch off. */
         await expect(page.locator('#stats')).toHaveCount(0);
@@ -98,12 +113,15 @@ test('a production build exposes no engine hooks on window (#340)', async ({ pag
             'data-clipboard-prefetch',
             'on',
         );
-        /* Issue #428 - the Settings renderer switch is a real in-place
-           switch now (not a URL toggle), so production offers it too; it
-           must not be a link/reload. */
+        /* Issue #863 - the renderer is a matter for who builds the editor,
+           not for who writes in it: the menu of a release has the user's own
+           settings alone. */
         await page.getByRole('button', { name: 'Settings' }).click();
         await expect(page.locator('.nge-settings__menu')).toBeVisible();
-        await expect(page.getByRole('menuitem', { name: /Switch to Vello/ })).toBeVisible();
+        await expect(page.locator('.nge-settings__menu').getByRole('menuitem')).toHaveCount(0);
+        await expect(
+            page.getByRole('menuitemcheckbox', { name: /telemetry/ }),
+        ).toBeVisible();
         /* Issue #428 - `?mockBackend=` is gated like the other debug URL
            parameters: the production INIT message never carries it. */
         const init = await page.evaluate(() => (window as any).__initMsgs as Array<Record<string, unknown>>);

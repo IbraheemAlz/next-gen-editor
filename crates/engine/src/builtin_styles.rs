@@ -14,7 +14,10 @@
 //! read Heading 1 at 20 pt, issue #747), headings in the accent colour
 //! `#0F4761` (6–7 `#595959`, 8–9 `#272727`; 4, 6 and 8 italic), each kept
 //! with the next paragraph and on one page, with its outline level;
-//! `Title` 28 pt, condensed by 0.5 pt; `Subtitle` 14 pt `#595959`. The theme fonts and the
+//! `Title` 28 pt, condensed by 0.5 pt; `Subtitle` 14 pt `#595959`; and, read
+//! off a file it saved (issue #1016, 2026-12-24), `No Spacing`, `List
+//! Paragraph`, `Quote` and `Intense Quote` (the desktop program's template
+//! gives the last one two rules and `No Spacing` single lines). The theme fonts and the
 //! theme-colour bindings of Word's definitions are not reproduced (an
 //! engine-authored document has no theme): the headings take the body
 //! font. A style the table already defines is never touched. Each comes
@@ -22,22 +25,41 @@
 //! [`crate::char_styles`]).
 
 use crate::{
-    DocumentTree, LineHeight, ParaProperties, ParagraphStyle, SpanStyle, StyleCascade, TabKind,
-    TabLeader, TabStop,
+    Alignment, DocumentTree, Indent, LineHeight, ParaProperties, ParagraphStyle, SpanStyle,
+    StyleCascade, TabKind, TabLeader, TabStop,
 };
 
 /// Word's built-in paragraph-style ids a style menu offers before a
 /// document defines them. [`builtin_paragraph_style`] also knows the ones
 /// only a command of their own brings in (`Caption`, `TableofFigures`,
 /// `Header`, `Footer`).
-pub const BUILTIN_PARAGRAPH_STYLES: [&str; 12] = [
-    "Normal", "Title", "Subtitle", "Heading1", "Heading2", "Heading3", "Heading4", "Heading5",
-    "Heading6", "Heading7", "Heading8", "Heading9",
+pub const BUILTIN_PARAGRAPH_STYLES: [&str; 16] = [
+    "Normal",
+    "NoSpacing",
+    "Title",
+    "Subtitle",
+    "Heading1",
+    "Heading2",
+    "Heading3",
+    "Heading4",
+    "Heading5",
+    "Heading6",
+    "Heading7",
+    "Heading8",
+    "Heading9",
+    "Quote",
+    "IntenseQuote",
+    LIST_PARAGRAPH,
 ];
+
+/// The style Word puts a `Normal` paragraph in when it becomes a list item
+/// ([`DocumentTree::toggle_list_on_range_joining`]).
+pub const LIST_PARAGRAPH: &str = "ListParagraph";
 
 const ACCENT: [u8; 4] = [0x0F, 0x47, 0x61, 0xFF];
 const GREY_MID: [u8; 4] = [0x59, 0x59, 0x59, 0xFF];
 const GREY_DARK: [u8; 4] = [0x27, 0x27, 0x27, 0xFF];
+const GREY_QUOTE: [u8; 4] = [0x40, 0x40, 0x40, 0xFF];
 const TEXT_2: [u8; 4] = [0x0E, 0x28, 0x41, 0xFF];
 
 fn run(size_pt: Option<f32>, color: Option<[u8; 4]>, italic: bool) -> SpanStyle {
@@ -63,10 +85,26 @@ fn spaced(before_twips: i32, after_twips: i32) -> ParaProperties {
     p
 }
 
+/// `Quote` and `Intense Quote`: centred between two gaps.
+fn quoted(before_twips: i32, after_twips: Option<i32>, side_twips: i32) -> ParaProperties {
+    let mut p = ParaProperties {
+        alignment: Some(Alignment::Center),
+        ..Default::default()
+    };
+    p.set_space_before(before_twips);
+    if let Some(after) = after_twips {
+        p.set_space_after(after);
+    }
+    p.indent.start_twips = side_twips;
+    p.indent.end_twips = side_twips;
+    p
+}
+
 /// Word's built-in definition of the paragraph style `id`, based on and
 /// followed by the default paragraph style `normal` (`None` for an id
 /// Word has no built-in for). `Normal` itself formats nothing (the
-/// document defaults do).
+/// document defaults do); `No Spacing` stands on its own, and neither it
+/// nor `List Paragraph` names a next style: Enter stays in them.
 pub fn builtin_paragraph_style(id: &str, normal: &str) -> Option<ParagraphStyle> {
     let heading = |level: u8| {
         let (before, after, size, color, italic) = match level {
@@ -100,9 +138,36 @@ pub fn builtin_paragraph_style(id: &str, normal: &str) -> Option<ParagraphStyle>
                 ..Default::default()
             });
         }
+        "NoSpacing" => ("No Spacing".to_owned(), spaced(0, 0), SpanStyle::default()),
+        LIST_PARAGRAPH => (
+            "List Paragraph".to_owned(),
+            ParaProperties {
+                contextual_spacing: Some(true),
+                indent: Indent {
+                    start_twips: 720,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            SpanStyle::default(),
+        ),
+        "Quote" => (
+            "Quote".to_owned(),
+            quoted(160, None, 0),
+            run(None, Some(GREY_QUOTE), true),
+        ),
+        "IntenseQuote" => (
+            "Intense Quote".to_owned(),
+            quoted(360, Some(360), 864),
+            run(None, Some(ACCENT), true),
+        ),
         "Title" => (
             "Title".to_owned(),
-            spaced(0, 80),
+            ParaProperties {
+                line_height: Some(LineHeight::Auto { twips: 240 }),
+                contextual_spacing: Some(true),
+                ..spaced(0, 80)
+            },
             SpanStyle {
                 /* Issue #855 — condensed by half a point, as Word's. */
                 advanced: crate::CharAdvanced {
@@ -157,13 +222,15 @@ pub fn builtin_paragraph_style(id: &str, normal: &str) -> Option<ParagraphStyle>
             heading(level)
         }
     };
+    let alone = id == "NoSpacing";
+    let stays = alone || matches!(id, LIST_PARAGRAPH | "Header" | "Footer");
     Some(ParagraphStyle {
         id: id.into(),
-        based_on: Some(normal.into()),
+        based_on: (!alone).then(|| normal.into()),
         para,
         run,
         /* Enter in a header goes on in it. */
-        next: (!matches!(id, "Header" | "Footer")).then(|| normal.into()),
+        next: (!stays).then(|| normal.into()),
         is_default: false,
         /* Issue #658 — Word's own definition carries its gallery
         metadata (uiPriority, qFormat): the style stays in the gallery
@@ -232,10 +299,12 @@ impl DocumentTree {
         }
         if id != normal {
             out.styles.insert(id.into(), def);
-            /* Issue #801 — Word defines a heading, the title and the
-            subtitle as LINKED styles: applied to a few words they act
-            through this half. */
-            out.add_character_half(id);
+            /* Issue #801 — Word defines a heading, the title, the subtitle
+            and the quotes as LINKED styles: applied to a few words they act
+            through this half. A style that formats no text has none. */
+            if out.styles[id].run != SpanStyle::default() {
+                out.add_character_half(id);
+            }
         }
         out.styles_dirty = true;
         (out, id.to_owned())

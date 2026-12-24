@@ -13,6 +13,7 @@
 //! occurrence order kept.
 
 use bridge::{ReadWarning, ReadWarningKind};
+use engine::html::PictureSkip;
 use format_docx::DocxWarning;
 
 /// The bridge class of one reader warning.
@@ -80,6 +81,26 @@ pub(crate) fn legacy_not_imported_warnings(report: &[format_doc::NotImported]) -
         .collect()
 }
 
+/// Issue #805 — what a `.html` file shows and the document does not: an entry
+/// per reason.
+pub(crate) fn pictures_not_loaded_warnings(skipped: &[(PictureSkip, u32)]) -> Vec<ReadWarning> {
+    let warning = |&(why, count): &(PictureSkip, u32)| ReadWarning {
+        kind: ReadWarningKind::PictureNotLoaded,
+        part: None,
+        detail: match why {
+            PictureSkip::TooLarge => "larger than 16 MiB",
+            PictureSkip::UnsupportedFormat => "in a format other than PNG, JPEG, GIF and WebP",
+            PictureSkip::WebAddress => "only linked to a web address",
+            PictureSkip::LinkedFile => "only linked to another file",
+            PictureSkip::NoData => "without picture data",
+            PictureSkip::Drawing => "a drawing that is not in the file",
+        }
+        .to_string(),
+        count,
+    };
+    skipped.iter().map(warning).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,7 +125,7 @@ mod tests {
         );
         assert_eq!(out[0].count, 4);
         assert!(out[0].detail.starts_with("tables"), "{}", out[0].detail);
-        assert_eq!(out[1].detail, "headers and footers");
+        assert_eq!(out[1].detail, "headers and footers, which are damaged");
     }
 
     #[test]

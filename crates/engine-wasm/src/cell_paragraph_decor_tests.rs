@@ -17,7 +17,7 @@ const NAVY_BOX: [u8; 4] = [0x1F, 0x38, 0x64, 0xFF];
 
 fn fixture_doc() -> DocumentTree {
     let bytes = format_docx::test_fixtures::cell_paragraph_decor_docx();
-    format_docx::read_docx(&bytes).expect("read").document
+    tests::with_config_look(format_docx::read_docx(&bytes).expect("read").document)
 }
 
 fn layout_of(engine: &Engine) -> Vec<PageBox> {
@@ -174,17 +174,17 @@ fn the_decorations_paint_in_the_cell_and_only_borders_take_room() {
     let scene = render::scene::build_document_scene(&pages, 0.0);
 
     /* The yellow fill is the cell paragraph's rect down to the centre of
-    its bottom rule, the box's last 1.5 px. */
+    its bottom rule, the box's last 1.5 px, on whole pixels (issue #989). */
     let (x0, y0, x1, y1) = abs_rect(&pages, 0, 0, 0);
     let rule_px = 1.5;
     let yellow = fills_of(&scene, YELLOW);
     assert_eq!(yellow.len(), 1, "{yellow:?}");
     let got = yellow[0];
     assert!(
-        (got.0 - x0).abs() < 0.01
-            && (got.1 - y0).abs() < 0.01
-            && (got.2 - x1).abs() < 0.01
-            && (got.3 - (y1 - rule_px / 2.0)).abs() < 0.01,
+        (got.0 - x0).abs() < 1.0
+            && (got.1 - y0).abs() < 1.0
+            && (got.2 - x1).abs() < 1.0
+            && (got.3 - (y1 - rule_px / 2.0)).abs() < 1.0,
         "fill {got:?} vs paragraph rect {:?}",
         (x0, y0, x1, y1)
     );
@@ -194,9 +194,10 @@ fn the_decorations_paint_in_the_cell_and_only_borders_take_room() {
     let rule = fills_of(&scene, RED_RULE);
     assert_eq!(rule.len(), 1, "{rule:?}");
     let r = rule[0];
-    assert!((r.0 - x0).abs() < 0.01 && (r.2 - x1).abs() < 0.01, "{r:?}");
+    assert!((r.0 - x0).abs() < 1.0 && (r.2 - x1).abs() < 1.0, "{r:?}");
+    assert!((r.1..=r.3).contains(&got.3), "the fill ends under the rule");
     assert!(
-        (r.1 - (y1 - rule_px)).abs() < 0.01 && (r.3 - y1).abs() < 0.01,
+        (r.1 - (y1 - rule_px)).abs() < 1.0 && r.3 - r.1 == 2.0,
         "the last 1.5 px of the box ending at {y1}: {r:?}"
     );
 
@@ -208,10 +209,10 @@ fn the_decorations_paint_in_the_cell_and_only_borders_take_room() {
     let want = (bx0 - 1.5, by0 + 0.5, bx1 + 1.5, by1 - 0.5);
     let p = pale[0];
     assert!(
-        (p.0 - want.0).abs() < 0.01
-            && (p.1 - want.1).abs() < 0.01
-            && (p.2 - want.2).abs() < 0.01
-            && (p.3 - want.3).abs() < 0.01,
+        (p.0 - want.0).abs() < 1.0
+            && (p.1 - want.1).abs() < 1.0
+            && (p.2 - want.2).abs() < 1.0
+            && (p.3 - want.3).abs() < 1.0,
         "{p:?} vs {want:?}"
     );
     let navy = fills_of(&scene, NAVY_BOX);
@@ -221,8 +222,8 @@ fn the_decorations_paint_in_the_cell_and_only_borders_take_room() {
         .fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |o, r| {
             (o.0.min(r.0), o.1.min(r.1), o.2.max(r.2), o.3.max(r.3))
         });
-    assert!((outer.0 - (bx0 - 2.0)).abs() < 0.01 && (outer.1 - by0).abs() < 0.01);
-    assert!((outer.2 - (bx1 + 2.0)).abs() < 0.01 && (outer.3 - by1).abs() < 0.01);
+    assert!((outer.0 - (bx0 - 2.0)).abs() < 1.0 && (outer.1 - by0).abs() < 1.0);
+    assert!((outer.2 - (bx1 + 2.0)).abs() < 1.0 && (outer.3 - by1).abs() < 1.0);
 
     /* Each tracked mark adds its 4-rect pilcrow, nothing else. */
     let mut marks_off = fixture_doc();
@@ -472,5 +473,7 @@ fn a_decoration_edit_in_a_cell_is_never_served_stale() {
 /// paragraphs' border room (2.5 / 4 px); was `0x811551f768142d47`. Issue
 /// #875 — every row grew by its top border's half point, the last one by
 /// the table's bottom border too, and the table stands with its outer
-/// edges on the margins; was `0x19574f8defb38e68`.
-const PINNED_FINGERPRINT: &str = "0xf041551c61aa49e9";
+/// edges on the margins; was `0x19574f8defb38e68`. Issue #183 — the fixture
+/// names no compatibility mode and no indent, so its first grid line stands
+/// at the margin; was `0xf041551c61aa49e9`.
+const PINNED_FINGERPRINT: &str = "0x8b8559da3c11ed07";

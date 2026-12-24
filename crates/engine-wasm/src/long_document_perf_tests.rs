@@ -83,6 +83,67 @@ fn arrow(direction: MoveDirection) -> Command {
     }
 }
 
+/// Letter, arrow, Enter, Backspace, undo where the caret is: the median of
+/// each, as (command + broadcasts).
+fn rows_of(e: &mut Engine, rounds: usize) -> String {
+    let mut rows: [Vec<(f64, f64)>; 5] = Default::default();
+    for _ in 0..rounds {
+        rows[0].push(keystroke(e, insert("x")));
+        rows[1].push(keystroke(e, arrow(MoveDirection::Right)));
+        rows[2].push(keystroke(e, Command::SplitParagraph { at: None }));
+        rows[3].push(keystroke(
+            e,
+            Command::DeleteAtCaret {
+                forward: false,
+                by_word: false,
+            },
+        ));
+        rows[4].push(keystroke(e, Command::Undo));
+    }
+    let cells = rows.iter().map(|r| {
+        let cmd = median(r.iter().map(|x| x.0).collect());
+        let after = median(r.iter().map(|x| x.1).collect());
+        format!("{:>18}", format!("{cmd:>8.2} + {after:>6.2}"))
+    });
+    cells.collect::<Vec<_>>().join(" ")
+}
+
+/// A table of 5,000 rows: the caret in front of it, and in its middle.
+#[test]
+#[ignore = "manual timing harness, not a correctness gate"]
+fn profile_long_table() {
+    for whole in [false, true] {
+        for row in [None, Some(20), Some(2500)] {
+            let mut e = shell_engine("table-5000r");
+            if whole {
+                e.lazy_layout.min_target_y = 1.0e9;
+            }
+            block_on(e.apply(arrow(MoveDirection::Right)));
+            e.build_a11y_delta();
+            let caret = match row {
+                None => bpos_top(0, 3),
+                Some(r) => BridgeLogicalPos {
+                    path: BridgeBlockPath {
+                        steps: vec![
+                            bridge::PathStep::Block { idx: 1 },
+                            bridge::PathStep::Cell { row: r, col: 1 },
+                            bridge::PathStep::Block { idx: 0 },
+                        ],
+                    },
+                    offset: 2,
+                },
+            };
+            place_caret(&mut e, 0, 0);
+            if let Some(s) = e.selection.as_mut() {
+                (s.anchor, s.caret) = (caret.clone(), caret);
+            }
+            let cells = rows_of(&mut e, 5);
+            let pages = e.layout_snapshot.borrow().as_ref().map(|s| s.pages.len());
+            eprintln!("whole={whole:<5} row={row:?} pages={pages:?}  {cells}");
+        }
+    }
+}
+
 /// The rows of the report table: letter, arrow, Enter, Backspace, undo, at
 /// the middle of what is laid out, with the first pages only and with every
 /// page laid out.
@@ -113,36 +174,11 @@ fn profile_long_document() {
                 (s.pages.len(), top)
             };
             place_caret(&mut e, at, 5);
-            let mut rows: [Vec<(f64, f64)>; 5] = Default::default();
-            for _ in 0..ROUNDS {
-                rows[0].push(keystroke(&mut e, insert("x")));
-                rows[1].push(keystroke(&mut e, arrow(MoveDirection::Right)));
-                rows[2].push(keystroke(&mut e, Command::SplitParagraph { at: None }));
-                rows[3].push(keystroke(
-                    &mut e,
-                    Command::DeleteAtCaret {
-                        forward: false,
-                        by_word: false,
-                    },
-                ));
-                rows[4].push(keystroke(&mut e, Command::Undo));
-            }
-            let cells: Vec<String> = rows
-                .iter()
-                .map(|r| {
-                    let cmd = median(r.iter().map(|x| x.0).collect());
-                    let after = median(r.iter().map(|x| x.1).collect());
-                    format!("{cmd:>8.2} + {after:>6.2}")
-                })
-                .collect();
+            let cells = rows_of(&mut e, ROUNDS);
             eprintln!(
                 "{label:<8} {:<12} {pages:>6}  {}",
                 if whole { "all pages" } else { "first pages" },
                 cells
-                    .iter()
-                    .map(|c| format!("{c:>18}"))
-                    .collect::<Vec<_>>()
-                    .join(" ")
             );
         }
     }

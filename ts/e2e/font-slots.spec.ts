@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { boot, burst, settle } from './helpers/editor';
+import { boot, burst, ribbonTool, settle } from './helpers/editor';
 import { readZipEntry } from './zip-append';
 
 /* Issues #423 / #420 — complex-script font slots end to end through the
@@ -155,7 +155,7 @@ test('#420: an Arabic-only size + bold from the Font dialog — typed Latin and 
 
     /* Open the dialog from the toolbar; it seeds both sections from the
      * caret run's resolved values. */
-    await page.locator('button.nge-font__more').click();
+    await (await ribbonTool(page, 'Home', /^Font dialog/)).click();
     const dialog = page.locator('.nge-font-dialog');
     await expect(dialog).toBeVisible();
     const field = (slot: string, name: string) =>

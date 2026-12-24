@@ -31,13 +31,19 @@ import { onDocumentSwap } from './state/document-swap';
 import {
     createEngineStore,
     SCREEN_DPI_SCALE,
-    selectedPictureRange,
+    selectedObject,
     type EngineStore,
 } from './state/engine-store';
+import { createMountedPages } from './state/mounted-pages';
 import { createPageInView } from './state/page-in-view';
 import { startTelemetry } from './state/telemetry';
 import { attachUnloadGuard } from './state/unload-guard';
-import { devHooksEnabled, installDevHook, resolveTelemetryEndpoint } from './dev-hooks';
+import {
+    demoStartPage,
+    devHooksEnabled,
+    installDevHook,
+    resolveTelemetryEndpoint,
+} from './dev-hooks';
 import {
     createFontRegistry,
     createTelemetryConfig,
@@ -104,8 +110,9 @@ async function setupEngine(client: EngineClient, fonts: FontRegistry): Promise<v
         'amiri';
     const seed: Extract<Command, { type: 'RENDER_PAGE' }> = {
         type: 'RENDER_PAGE',
-        /* Seed mixed Arabic/English so the pointer + selection overlays have
-           BiDi text to hit-test against. */
+        /* The demo page of the test server (`demoStartPage`): mixed Arabic /
+           English, so the pointer and selection overlays have BiDi text to
+           hit-test against. */
         text: 'Hello world مرحبا بالعالم',
         font_id: seedFont,
         /* Issue #552 — an LTR document, Word's default: the direction a
@@ -138,27 +145,30 @@ async function setupEngine(client: EngineClient, fonts: FontRegistry): Promise<v
        that replaces the document is still in flight: an open dispatched
        later is handled after it. */
     while (client.openingDocument) await client.openingDocument;
-    const { text: _startPage, type: _type, ...layout } = seed;
-    const [firstPaint] = await Promise.all(
-        client.holdsDocument
-            ? [client.dispatch({ type: 'SET_LAYOUT_CONFIG', ...layout })]
-            : [
-                  client.dispatch(seed),
-                  /* Seed a collapsed caret at the document start so the hidden
-                     input has a position to insert at before the first
-                     pointer click. */
-                  client.dispatch({
-                      type: 'SET_SELECTION',
-                      range: { start: topPos(0, 0), end: topPos(0, 0) },
-                      caret: topPos(0, 0),
-                  }),
-              ],
-    );
+    const { text: _demoLine, type: _type, ...layout } = seed;
+    const paint: Command = { type: 'SET_LAYOUT_CONFIG', ...layout };
+    const start: Command[] = client.holdsDocument
+        ? [paint]
+        : [
+              /* Issue #932 — the program starts on what File > New gives: an
+                 empty page in Word's look. The layout config is what the
+                 pages are painted with (the look is the document's own). */
+              ...(demoStartPage() ? [seed] : [{ type: 'CLOSE_DOCUMENT' } as const, paint]),
+              /* A collapsed caret at the document start, so the hidden input
+                 has a position to insert at before the first pointer click. */
+              {
+                  type: 'SET_SELECTION',
+                  range: { start: topPos(0, 0), end: topPos(0, 0) },
+                  caret: topPos(0, 0),
+              },
+          ];
+    const replies = await Promise.all(start.map((cmd) => client.dispatch(cmd)));
+    const failed = replies.find((evt) => evt.type === 'ERROR');
     /* Issue #54 — the boot paint's result event was previously
        discarded unchecked, so a failed first frame (`vello paint: …`)
        left a blank canvas with zero console evidence. */
-    if (firstPaint?.type === 'ERROR') {
-        console.error('[boot] first paint failed:', firstPaint.message);
+    if (failed?.type === 'ERROR') {
+        console.error('[boot] first paint failed:', failed.message);
     }
 }
 
@@ -269,6 +279,8 @@ export function App() {
 
     /* Issue #850 — the status bar's page counter follows the view. */
     const pageInView = createPageInView(store, () => viewportEl);
+    /* Issue #922 — a canvas and overlays only for the pages around the view. */
+    const pageMounted = createMountedPages(store, () => viewportEl);
 
     /* Issue #254 — the comments rail selected a comment's text: bring the
        caret into view. The caret overlay is mounted on the page holding
@@ -401,7 +413,7 @@ export function App() {
                 telemetryEndpoint={telemetryEndpoint}
                 engineReady={() => !booting()}
                 onRevealCaret={revealCaret}
-                selectedPicture={selectedPictureRange}
+                selectedObject={selectedObject}
                 pageInView={pageInView}
             >
                 <div
@@ -497,7 +509,12 @@ export function App() {
                         <Show when={!booting()}>
                             <For each={Array.from({ length: Math.max(0, store.pageCount() - 1) }, (_, i) => i + 1)}>
                                 {(idx) => (
-                                    <ExtraPageCanvas client={client} store={store} pageIdx={idx} />
+                                    <ExtraPageCanvas
+                                        client={client}
+                                        store={store}
+                                        pageIdx={idx}
+                                        mounted={pageMounted(idx)}
+                                    />
                                 )}
                             </For>
                         </Show>

@@ -26,6 +26,7 @@ export type EditShortcut =
     | 'redo'
     | 'paste-plain'
     | 'link'
+    | 'follow-link'
     | FormatShortcutAction;
 
 /** The shortcut this keydown is, or `undefined` (type it / leave it to the
@@ -41,6 +42,10 @@ export function editShortcut(e: EditKeyEvent): EditShortcut | undefined {
         if (code === 'KeyZ') return e.shiftKey ? 'redo' : 'undo';
         if (code === 'KeyA' && !e.shiftKey) return 'select-all';
         if (code === 'KeyK' && !e.shiftKey) return 'link';
+    }
+    /* Issue #891 — Google Docs' key; Word for the web's is not measured. */
+    if (e.key === 'Enter' && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        return 'follow-link';
     }
     return formatShortcut(e);
 }
