@@ -37044,6 +37044,10 @@ mod paste_notice_tests;
 /// (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod paste_paragraph_look_tests;
+/// Issue #904 — paragraph commands on the cells selected in a story
+/// (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod story_cells_tests;
 
 /// Issue #599 - `&nbsp;` in pasted / opened HTML is U+00A0 through the real
 /// doors (paste, `.html` open, `.docx` save + reopen) (`fuzz-native`).

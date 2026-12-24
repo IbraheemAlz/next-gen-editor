@@ -69,7 +69,8 @@ paths:
   `Engine::format_targets_in` (character formatting, `attrs_mixed_over`, the
   `ToggleFormatting` state `range_flags`: all on -> clear, else set) and
   `format_pieces` / `fold_pieces` (a paragraph-level command folded over one range
-  per selected cell); a range that is not the live selection's stays linear.
+  per selected cell, in every story: `format_story_paragraphs`, #904); a range that is not the live selection's
+  stays linear.
   **A covered paragraph MARK takes character formatting too (issue #489,
   `RangeTarget::mark`).** A mark is covered when the range runs PAST its paragraph's
   end (every paragraph but the last of a linear range), and for every paragraph of
