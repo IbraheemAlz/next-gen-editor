@@ -2138,8 +2138,10 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
     updated result (issue #1095: the old one deleted, the new one inserted)
     stands between the field's own characters, which no decision about it
     takes. What was opened last closes first: the number beside each entry
-    of the two stacks. */
-    let mut sorted_fields: Vec<&Field> = para.fields.iter().filter(|f| f.is_local()).collect();
+    of the two stacks. Of two fields over the same text the reader names the
+    inner one first, the one that ended first. */
+    let local = para.fields.iter().filter(|f| f.is_local());
+    let mut sorted_fields: Vec<&Field> = local.rev().collect();
     sorted_fields.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
     /* Issue #81 — multi-paragraph field ends are POINT events, not a
     wrapper: a Head emits begin + instrText + separate at `start`, a

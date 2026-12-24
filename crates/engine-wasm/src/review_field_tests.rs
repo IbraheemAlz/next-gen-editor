@@ -518,3 +518,118 @@ fn a_deleted_table_of_contents_goes_whole() {
         }
     }
 }
+
+/// The code of the only field is `code` now.
+fn recode(e: &mut Engine, at: BridgeLogicalPos, code: &str) -> Event {
+    apply(
+        e,
+        Command::SetFieldInstruction {
+            at: Some(at),
+            instruction: code.into(),
+        },
+    )
+}
+
+/// A field whose code changed is the old field, deleted, and the new one.
+#[test]
+fn a_changed_field_code_is_recorded() {
+    let see = field("REF _Ref1 \\h", "Figure 1");
+    let two_runs = see.replace(
+        "Figure 1</w:t></w:r>",
+        "Figure</w:t></w:r><w:r><w:t> 1</w:t></w:r>",
+    );
+    let marks = |id: &str, inner: &str| {
+        format!(
+            "<w:bookmarkStart w:id=\"{id}\" w:name=\"m{id}\"/>{inner}<w:bookmarkEnd w:id=\"{id}\"/>"
+        )
+    };
+    let link = format!(
+        "<w:hyperlink w:anchor=\"_Ref1\">{}{see}</w:hyperlink>",
+        text("a link to ")
+    );
+    let shown = "<w:r w:rsidR=\"00D1\"><w:rPr><w:noProof/></w:rPr><w:t>OUTER</w:t></w:r>";
+    let quoted = |inner: &str| field("QUOTE x", "OUTER").replace(shown, inner);
+    let outer = quoted(&see);
+    let around = quoted(&format!("{}{see}{}", text("say "), text("!")));
+    assert!(outer.contains("REF") && around.contains("REF"));
+    for (content, offset) in [
+        (format!("{}{see}{}", text("See "), text(" for more.")), 12),
+        (see.clone(), 8),
+        (see.clone(), 0),
+        (format!("{}{two_runs}", text("See ")), 12),
+        (format!("{}{}", text("See "), marks("7", &see)), 12),
+        (
+            format!("{}{}", marks("7", &(text("See ") + &see)), text(" there")),
+            12,
+        ),
+        (format!("{see}{see}"), 8),
+        (link, 18),
+        (outer, 8),
+        (around, 12),
+    ] {
+        println!("{content}");
+        let body = format!("{}<w:p>{content}</w:p>{A4}", caption(1, "1", ": Boats"));
+        let source = fixtures::settings_docx(&body, "", "", "");
+        check(&source, &|e| {
+            let evt = recode(e, bpos_top(1, offset), "PAGEREF _Ref1");
+            assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
+        });
+    }
+}
+
+/// The reviewer's own field is edited, and with its first code it is the
+/// first field again.
+#[test]
+fn a_field_code_that_changes_twice_has_one_record() {
+    let see = field("REF _Ref1 \\h", "Figure 1");
+    let body = format!(
+        "{}<w:p>{}{see}{}</w:p>{A4}",
+        caption(1, "1", ": Boats"),
+        text("See "),
+        text(" for more.")
+    );
+    let source = fixtures::settings_docx(&body, "", "", "");
+    let mut e = open(&source);
+    track(&mut e, true);
+    let before = save(&mut e);
+    let field_there = |evt: Event| match evt {
+        Event::SelectionChanged {
+            field_at_caret,
+            range,
+            ..
+        } => (field_at_caret.expect("the field"), range.end.offset),
+        other => panic!("{other:?}"),
+    };
+    apply(
+        &mut e,
+        Command::SetSelection {
+            range: BridgeLogicalRange {
+                start: bpos_top(1, 12),
+                end: bpos_top(1, 12),
+            },
+            caret: bpos_top(1, 12),
+        },
+    );
+    for (code, records) in [
+        ("PAGEREF _Ref1", 2),
+        ("NOTEREF _Ref1", 2),
+        ("REF _Ref1 \\h", 0),
+    ] {
+        let evt = e.selection_changed();
+        let (field, _) = field_there(evt);
+        let (now, caret) = field_there(recode(&mut e, field.end, code));
+        assert_eq!(now.instruction, code);
+        assert_eq!(
+            caret, now.end.offset,
+            "{code}: the caret stays behind the field"
+        );
+        assert_eq!(e.undo.stored().revision_entries().len(), records, "{code}");
+    }
+    assert_eq!(parts(&save(&mut e)), parts(&before));
+
+    /* The code it has already is no edit. */
+    let steps = e.undo.current_step();
+    let (field, _) = field_there(e.selection_changed());
+    recode(&mut e, field.end, "REF _Ref1 \\h");
+    assert_eq!(e.undo.current_step(), steps);
+}

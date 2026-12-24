@@ -16800,7 +16800,9 @@ impl Engine {
     /// `Command::SetFieldInstruction` (issue #77) — replace the code of
     /// the field the caret at `at` addresses. The cached result stays
     /// (Word keeps the stale result until the next update); the
-    /// selection is preserved. Body or story.
+    /// selection is preserved. Body or story. The code it has already is no
+    /// edit; in review mode the change is recorded (issue #1095), and what
+    /// was selected of the field is selected of the one in its place.
     fn do_set_field_instruction(&mut self, at: BridgeLogicalPos, instruction: String) -> Event {
         if instruction.trim().is_empty() {
             return Event::error_kind(
@@ -16835,30 +16837,38 @@ impl Engine {
                 return Event::error_kind(kind, format!("SetFieldInstruction: {refusal}"));
             }
         };
-        if self.story_active() {
-            let Some(temp) = self.story_doc() else {
-                return self.story_vanished();
-            };
-            let Some(mutated) = temp.set_field_instruction_at(&epath, index, &instruction) else {
-                return Event::error_kind(
-                    bridge::ErrorKind::NoFieldAtCaret,
-                    "SetFieldInstruction: no field at the caret",
-                );
-            };
-            self.announce(AnnouncementPriority::Polite, "Field code updated");
-            return self.story_mutate(|_| mutated, at, true);
+        if instruction == field.instruction {
+            return self.selection_changed();
         }
-        let Some(new_doc) =
-            self.undo
-                .current()
+        let date = self.tracking_changes.then(|| self.current_review_date());
+        let changed = self.with_selection_doc(|d| match self.review_stamp(date.as_deref()) {
+            Some(review) => d.tracked_set_field_instruction(&epath, index, &instruction, review),
+            None => d
                 .set_field_instruction_at(&epath, index, &instruction)
-        else {
-            return Event::error_kind(
-                bridge::ErrorKind::NoFieldAtCaret,
-                "SetFieldInstruction: no field at the caret",
-            );
+                .map(|d| (d, field.start)),
+        });
+        let Some((changed, starts)) = changed else {
+            return self
+                .refuse_untracked("a change of this field's code")
+                .unwrap_or_else(|| {
+                    Event::error_kind(
+                        bridge::ErrorKind::NoFieldAtCaret,
+                        "SetFieldInstruction: no field at the caret",
+                    )
+                });
         };
-        self.push_edit(new_doc);
+        if let Some(sel) = &mut self.selection {
+            for end in [&mut sel.anchor, &mut sel.caret] {
+                if end.path == at.path && end.offset >= field.start {
+                    end.offset = end.offset - field.start + starts;
+                }
+            }
+        }
+        if self.story_active() {
+            self.announce(AnnouncementPriority::Polite, "Field code updated");
+            return self.story_mutate(|_| changed, at, true);
+        }
+        self.push_edit(changed);
         if let Some(sel) = self.selection.clone() {
             let doc = self.undo.current();
             self.selection = Some(SelectionState {

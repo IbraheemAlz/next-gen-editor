@@ -916,21 +916,20 @@ impl Paragraph {
 
     /// Index of the field a caret at `off` addresses: strictly inside
     /// wins, then the field ending exactly at `off` (caret just after
-    /// it), then the field starting at `off`.
+    /// it), then the field starting at `off`. One that is deleted in review
+    /// mode is no field any more (issue #1095).
     pub fn field_index_at(&self, off: u32) -> Option<usize> {
-        self.fields
-            .iter()
-            .position(|f| f.is_local() && f.start < off && off < f.end)
-            .or_else(|| {
-                self.fields
-                    .iter()
-                    .position(|f| f.is_local() && f.end == off && f.start < f.end)
+        let at = |is_there: &dyn Fn(&Field) -> bool| {
+            self.fields.iter().position(|f| {
+                f.is_local()
+                    && f.start < f.end
+                    && is_there(f)
+                    && !self.live_ranges(f.start, f.end).is_empty()
             })
-            .or_else(|| {
-                self.fields
-                    .iter()
-                    .position(|f| f.is_local() && f.start == off && f.start < f.end)
-            })
+        };
+        at(&|f| f.start < off && off < f.end)
+            .or_else(|| at(&|f| f.end == off))
+            .or_else(|| at(&|f| f.start == off))
             /* Issue #81 — a caret anywhere in a TOC's first paragraph
             addresses the TOC (Update TOC / edit switches). */
             .or_else(|| {

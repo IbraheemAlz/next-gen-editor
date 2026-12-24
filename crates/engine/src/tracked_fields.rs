@@ -7,12 +7,20 @@
 //! was at first, and none once the field shows that one again. What a save
 //! brings up to date by itself (a date, a page number) changes no document
 //! and is not recorded.
+//!
+//! A file has no mark for a code that changed. The field with the old code is
+//! deleted whole, and behind it stands the field again, with the new code and
+//! what the old one showed ([`DocumentTree::tracked_set_field_instruction`]).
 
 use std::borrow::Cow;
 
 use crate::revisions::remove_text;
-use crate::tracked::{insert_behind, split_revisions, tracked_delete_span, union};
-use crate::{Field, Paragraph, ReviewStamp, Revision, RevisionKind, SourceMarkup, TextEdit};
+use crate::tracked::{insert_behind, mark_change, split_revisions, tracked_delete_span, union};
+use crate::tracked_sort::exists_once;
+use crate::{
+    Block, BlockPath, DocumentTree, Field, MarkerRole, Paragraph, ReviewStamp, Revision,
+    RevisionKind, RevisionPick, SourceMarker, SourceMarkup, TextEdit,
+};
 
 /// How a new result takes the place of the old one.
 #[derive(Clone, Copy)]
@@ -71,12 +79,14 @@ impl<'a> NewResult<'a> {
     }
 }
 
+/// Whether `r` changes the text of a part of `[s, e)` or of all of it.
+fn cuts_into(r: &Revision, s: u32, e: u32) -> bool {
+    r.kind != RevisionKind::FormatChange && r.start < e && s < r.end
+}
+
 /// Whether `r` changes the text of a part of `[s, e)` and not of all of it.
 fn cuts(r: &Revision, s: u32, e: u32) -> bool {
-    r.kind != RevisionKind::FormatChange
-        && r.start < e
-        && s < r.end
-        && !(r.start <= s && e <= r.end)
+    cuts_into(r, s, e) && !(r.start <= s && e <= r.end)
 }
 
 /// The parts of `r` in front of `s` and behind `e`.
@@ -124,23 +134,11 @@ fn record(
     }
     /* What it showed at first: the reviewer's own deletion of it is taken
     back, when nobody else changed it. */
-    let touching = p
-        .revisions
-        .iter()
-        .filter(|r| r.kind != RevisionKind::FormatChange && r.start < e && s < r.end);
+    let mut touching = p.revisions.iter().filter(|r| cuts_into(r, s, e));
     let at_first = p.text.get(s as usize..e as usize) == Some(value)
-        && touching.clone().all(|r| own(&r, RevisionKind::Delete));
+        && touching.all(|r| own(&r, RevisionKind::Delete));
     if at_first {
-        p.revisions = std::mem::take(&mut p.revisions)
-            .into_iter()
-            .flat_map(
-                |r| match r.kind == RevisionKind::Delete && r.start < e && s < r.end {
-                    true => outside(r, s, e),
-                    false => vec![r],
-                },
-            )
-            .collect();
-        p.dirty = true;
+        take_back_deletion(p, s, e);
         return edits;
     }
     edits.extend(tracked_delete_span(p, s, e, review.author, review.date));
@@ -158,6 +156,203 @@ fn record(
         }
     }
     edits
+}
+
+/// `[s, e)` of `p` is deleted no more.
+fn take_back_deletion(p: &mut Paragraph, s: u32, e: u32) {
+    p.revisions = std::mem::take(&mut p.revisions)
+        .into_iter()
+        .flat_map(
+            |r| match r.kind == RevisionKind::Delete && r.start < e && s < r.end {
+                true => outside(r, s, e),
+                false => vec![r],
+            },
+        )
+        .collect();
+    p.dirty = true;
+}
+
+impl DocumentTree {
+    /// [`Self::set_field_instruction_at`] with review mode on (module docs).
+    /// A field the reviewer inserted is edited; when it is again what the one
+    /// it replaced was, that one is back and nothing is recorded. Answers
+    /// where the field with the new code starts, `None` when the change
+    /// cannot be recorded: a field over several paragraphs, a deleted one, one
+    /// whose result holds something a document has once.
+    pub fn tracked_set_field_instruction(
+        &self,
+        path: &BlockPath,
+        index: usize,
+        instruction: &str,
+        review: ReviewStamp<'_>,
+    ) -> Option<(Self, u32)> {
+        let p = self.paragraph_at_path(path)?;
+        let f = p.fields.get(index).filter(|f| f.is_local())?;
+        let code = f.normalized_code(instruction).ok()?;
+        let (s, e) = (f.start, f.end);
+        let again = self.field_again(p, index, &code)?;
+        let mut changed = p.clone();
+        let (starts, edits) = if !inserted_by(p, s, e, review.author) {
+            if again.inline_objects.iter().any(|o| exists_once(o, 0)) {
+                return None;
+            }
+            let mut edits = vec![put_behind(&mut changed, index, again, review)];
+            edits.extend(tracked_delete_span(
+                &mut changed,
+                s,
+                e,
+                review.author,
+                review.date,
+            ));
+            let gone: u32 = edits[1..].iter().map(|e| e.removed).sum();
+            (e - gone, edits)
+        } else if let Some(was) = self.field_it_replaced(p, s, &again, review.author) {
+            let edit = remove_text(&mut changed, s, e);
+            take_back_deletion(&mut changed, was, s);
+            (was, vec![edit])
+        } else {
+            return Some((self.set_field_instruction_at(path, index, &code)?, s));
+        };
+        let mut next = self.clone();
+        crate::mutate_paragraph_in_top(&mut next.blocks, path, |p| *p = changed)?;
+        for edit in edits {
+            next.remap_text_edit_record(path, edit);
+        }
+        Some((next, starts))
+    }
+
+    /// Field `index` of `p` with `code`, as a paragraph of its own that shows
+    /// what the field shows (without what somebody deleted in it), and without
+    /// the bookmarks and other markup there can only be one of. `None` when
+    /// all of it is deleted.
+    fn field_again(&self, p: &Paragraph, index: usize, code: &str) -> Option<Paragraph> {
+        let (s, e) = (p.fields[index].start, p.fields[index].end);
+        let inside = fields_in(p, index);
+        let mut alone = p.with_field_instruction(index, code);
+        let mut kept = inside.iter();
+        alone.fields.retain(|_| kept.next() == Some(&true));
+        let (field, _) = alone.split_at(s).1.split_at(e - s);
+        let mut doc = self.with_blocks([Block::Paragraph(field)].into_iter().collect());
+        doc.comment_ranges.clear();
+        let main = inside[..index].iter().filter(|inside| **inside).count();
+        let doc = doc.with_field_code_spelled(&BlockPath::top(0), main);
+        let (doc, _) = doc.resolve_own_revisions(true, &RevisionPick::All);
+        let mut field = doc.blocks.get(0)?.as_paragraph()?.clone();
+        field.bookmarks.clear();
+        field.body_xml = None;
+        if let Some(markup) = field.source_markup.as_deref_mut() {
+            markup.markers.retain(|m| m.role == MarkerRole::Break);
+        }
+        (!field.text.is_empty()).then_some(field)
+    }
+
+    /// Where the field starts that `author` replaced by the one at `s`, when
+    /// `again` is that very field.
+    fn field_it_replaced(
+        &self,
+        p: &Paragraph,
+        s: u32,
+        again: &Paragraph,
+        author: &str,
+    ) -> Option<u32> {
+        let whole = |f: &&Field| f.start == 0 && f.end as usize == again.text.len();
+        let code = &again.fields.iter().find(whole)?.instruction;
+        let mut fields = p.fields.iter();
+        let index = fields.position(|f| f.is_local() && f.end == s && f.instruction == *code)?;
+        let from = p.fields[index].start;
+        let mut deleted = 0;
+        for r in p.revisions.iter().filter(|r| cuts_into(r, from, s)) {
+            if r.kind != RevisionKind::Delete || r.author != author {
+                return None;
+            }
+            deleted += r.end.min(s) - r.start.max(from);
+        }
+        let mut was = p.clone();
+        was.revisions
+            .retain(|r| r.kind == RevisionKind::FormatChange);
+        let was = self.field_again(&was, index, code)?;
+        let codes = |p: &Paragraph| -> Vec<(u32, u32, String)> {
+            let field = |f: &Field| (f.start, f.end, f.instruction.clone());
+            p.fields.iter().map(field).collect()
+        };
+        let same = deleted == s - from
+            && was.text == again.text
+            && was.spans == again.spans
+            && was.hyperlinks == again.hyperlinks
+            && was.inline_objects == again.inline_objects
+            && codes(&was) == codes(again);
+        same.then_some(from)
+    }
+}
+
+/// Per field of `p`: whether it is field `index` or stands in its result. Of
+/// two fields over the same text the first is the inner one, as the reader
+/// names them.
+fn fields_in(p: &Paragraph, index: usize) -> Vec<bool> {
+    let (s, e) = (p.fields[index].start, p.fields[index].end);
+    let inside = |(i, f): (usize, &Field)| {
+        f.is_local() && s <= f.start && f.end <= e && (i <= index || (f.start, f.end) != (s, e))
+    };
+    p.fields.iter().enumerate().map(inside).collect()
+}
+
+/// Put `again` ([`DocumentTree::field_again`]) behind field `index` of `p` as
+/// `review`'s insertion. What stands around that field (a link, another field,
+/// a comment) or at its end (the end of a bookmark) stands around and at the
+/// end of the new one too. Answers the edit for the comments.
+fn put_behind(
+    p: &mut Paragraph,
+    index: usize,
+    mut again: Paragraph,
+    review: ReviewStamp<'_>,
+) -> TextEdit {
+    let (at, len) = (p.fields[index].end, again.text.len() as u32);
+    let before = &p.text[..at as usize];
+    let last = before.char_indices().next_back().map_or(0, |(i, _)| i) as u32;
+    let inside = fields_in(p, index);
+    let next = inside.iter().rposition(|i| *i).map_or(0, |i| i + 1);
+    let mut fields = std::mem::take(&mut p.fields);
+    for (f, inside) in fields.iter_mut().zip(inside) {
+        if !inside && f.start >= at {
+            f.start += len;
+        }
+        if !inside && f.end >= at {
+            f.end += len;
+        }
+    }
+    let new = std::mem::take(&mut again.fields).into_iter();
+    let new = new.map(|f| Field {
+        start: f.start + at,
+        end: f.end + at,
+        ..f
+    });
+    fields.splice(next..next, new);
+    let (mut front, back) = p.split_at(at);
+    if let Some(markup) = front.source_markup.as_deref_mut() {
+        let stays = |m: &SourceMarker| m.at < at || m.role == MarkerRole::Break;
+        let ends = markup.markers.iter().filter(|m| !stays(m)).cloned();
+        let ends: Vec<SourceMarker> = ends.map(|m| SourceMarker { at: len, ..m }).collect();
+        markup.markers.retain(stays);
+        let markup = again.source_markup.get_or_insert_with(|| {
+            Box::new(SourceMarkup {
+                text_len: len,
+                ..SourceMarkup::default()
+            })
+        });
+        markup.markers.extend(ends);
+    }
+    *p = front.concat(&again).concat(&back);
+    p.fields = fields;
+    p.revisions.push(Revision {
+        start: at,
+        end: at + len,
+        ..mark_change(RevisionKind::Insert, review.author, review.date)
+    });
+    TextEdit {
+        at: last,
+        removed: at - last,
+        inserted: at - last + len,
+    }
 }
 
 impl Paragraph {

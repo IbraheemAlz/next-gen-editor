@@ -17,9 +17,9 @@
 use crate::table_sort::{SortedRows, shared_envelopes};
 use crate::tracked::stamp_inserted;
 use crate::{
-    Block, BlockPath, BodyFragment, BodyPassthrough, DocumentTree, InlineKind, MAX_TABLE_NESTING,
-    MarkerRole, Paragraph, PathStep, ReviewStamp, RevisionKind, RevisionPick, SortKey, SortRefusal,
-    SourceMarker, SourceMarkup, Table, TableRow, mutate_block_in_top,
+    Block, BlockPath, BodyFragment, BodyPassthrough, DocumentTree, InlineKind, InlineObject,
+    MAX_TABLE_NESTING, MarkerRole, Paragraph, PathStep, ReviewStamp, RevisionKind, RevisionPick,
+    SortKey, SortRefusal, SourceMarker, SourceMarkup, Table, TableRow, mutate_block_in_top,
 };
 
 /// Where a row of the sorted table comes from, by its index before the sort.
@@ -288,16 +288,21 @@ fn paragraph_holds_it(p: &Paragraph, depth: u32) -> bool {
         || p.fields.iter().any(|f| !f.is_local())
         || around.is_some_and(|b| b.before.iter().chain(&b.after).any(|f| !is_copyable(f)))
         || markers.unwrap_or_default().iter().any(|m| !m.is_copyable())
-        || p.inline_objects.iter().any(|o| match &o.kind {
-            InlineKind::FootnoteRef { .. }
-            | InlineKind::EndnoteRef { .. }
-            | InlineKind::NoteSelfRef { .. }
-            | InlineKind::FormField { .. } => true,
-            InlineKind::TextBox { story, .. } => {
-                depth >= MAX_TABLE_NESTING || blocks_hold_it(&story.body, depth + 1)
-            }
-            _ => false,
-        })
+        || p.inline_objects.iter().any(|o| exists_once(o, depth))
+}
+
+/// `o` cannot stand in a document twice (module docs).
+pub(crate) fn exists_once(o: &InlineObject, depth: u32) -> bool {
+    match &o.kind {
+        InlineKind::FootnoteRef { .. }
+        | InlineKind::EndnoteRef { .. }
+        | InlineKind::NoteSelfRef { .. }
+        | InlineKind::FormField { .. } => true,
+        InlineKind::TextBox { story, .. } => {
+            depth >= MAX_TABLE_NESTING || blocks_hold_it(&story.body, depth + 1)
+        }
+        _ => false,
+    }
 }
 
 /// Markup that names nothing: white space, a proofing mark.
