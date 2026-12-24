@@ -90,6 +90,11 @@ const SAMPLES: &[(At, &str)] = &[
     (INTRO, r#""INSERT_HORIZONTAL_LINE""#),
     (
         INTRO,
+        r#""INSERT_CHART","data":{"kind":"line","labels":false,"categories":["A","B"],
+           "series":[{"name":"Sales","values":[1.0,2.5]}]}"#,
+    ),
+    (
+        INTRO,
         r#""INSERT_TOC","switches":{"outline_min":1,"outline_max":3,"hyperlinks":true,
            "hide_in_web":true,"use_outline_levels":true,"page_numbers":true}"#,
     ),

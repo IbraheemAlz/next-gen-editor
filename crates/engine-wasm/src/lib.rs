@@ -12928,6 +12928,7 @@ impl Engine {
                 data,
                 story,
             } => self.do_set_chart(path, at, data, &story),
+            Command::InsertChart { data } => self.do_insert_chart(data),
             Command::InsertHorizontalLine => self.do_insert_horizontal_line(),
             Command::SelectObject {
                 path,
@@ -39700,6 +39701,8 @@ mod photo_upright_tests;
 mod alt_text_tests;
 #[cfg(test)]
 mod chart_commands_tests;
+#[cfg(test)]
+mod insert_chart_tests;
 
 /// Issue #901 — a selection that ends at the very start of a paragraph
 /// formats the one above it only.

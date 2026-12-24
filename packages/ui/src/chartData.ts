@@ -3,7 +3,7 @@
  * "Edit Chart Data" show, what is typed into them, what goes back. Pure, no
  * DOM (`ChartDataDialog` draws it).
  */
-import type { ChartData, ChartSeriesData } from '@nge/core';
+import type { ChartData, ChartKind, ChartSeriesData } from '@nge/core';
 
 /** One series: a column of the sheet. */
 export interface SheetSeries {
@@ -50,6 +50,31 @@ export function cellNumber(text: string): number | null | undefined {
     /* 0.07 and not 0.07000000000000001. */
     const exact = percent ? Number(value.toPrecision(15)) : value;
     return Number.isFinite(exact) ? exact : undefined;
+}
+
+/** Word's example numbers of a new chart: a column per series. */
+const EXAMPLE = [
+    [4.3, 2.5, 3.5, 4.5],
+    [2.4, 4.4, 1.8, 2.8],
+    [2, 2, 3, 5],
+];
+/** Those of a chart of slices, which shows one series. */
+const EXAMPLE_ROUND = [[8.2, 3.2, 1.4, 1.2]];
+
+/** What a new chart of the kind `kind` shows until somebody types. */
+export function exampleSheet(
+    kind: ChartKind,
+    seriesName: (n: number) => string,
+    categoryName: (n: number) => string,
+): Sheet {
+    const columns = kind === 'pie' || kind === 'doughnut' ? EXAMPLE_ROUND : EXAMPLE;
+    return {
+        categories: columns[0]!.map((_, i) => categoryName(i + 1)),
+        series: columns.map((values, i) => ({
+            name: seriesName(i + 1),
+            cells: values.map(String),
+        })),
+    };
 }
 
 export const toSheet = (data: ChartData): Sheet => ({

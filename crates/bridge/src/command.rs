@@ -2367,6 +2367,15 @@ pub enum Command {
         #[tsify(optional)]
         passed: bool,
     },
+    /// Issue #947 — Insert > Chart: a new chart that shows `data`, in the line
+    /// of the engine's caret, in place of what is selected, with a workbook in
+    /// the document that says the same. A column chart where `data` names no
+    /// kind. In every story a picture goes into; one undo step; recorded in
+    /// review mode. It is selected then: `SetChart`, `ResizeImage` … take
+    /// over. Refused with `OutOfRange` for more than a chart holds.
+    InsertChart {
+        data: ChartData,
+    },
 }
 
 /// Issue #1339 — how the footnotes or the endnotes are numbered: what

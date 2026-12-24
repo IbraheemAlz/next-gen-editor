@@ -11,17 +11,16 @@
 
 use super::filter::{Markup, Place, filtered};
 use super::{CONTROL_END, LISTS, MAIN, is_chart, is_picture, note_of, package, shown_picture};
+use crate::chart_edit::rels_to_workbook;
 use crate::media_plan::{
-    CHART_CONTENT_TYPE, CHART_REL_TYPE, IMAGE_REL_TYPE, Package, RELS_CONTENT_TYPE, StoryPart,
+    CHART_CONTENT_TYPE, CHART_REL_TYPE, IMAGE_REL_TYPE, Package, StoryPart,
     media_extension_and_type,
 };
 use crate::opc::archive::read_docx_with_limits;
 use crate::opc::brought::{Brought, Row, Source, parts_shown};
 use crate::opc::limits::{PackageLimits, read_package_entries};
-use crate::opc::part_names::rels_entry_name;
 use crate::opc::relationships::Relationship;
-use crate::opc::rows::{EMPTY_RELS_XML, NewRel, add_relationships};
-use crate::schema::family::{NsFamily, to_family};
+use crate::schema::family::NsFamily;
 use crate::writer::doc_family;
 use engine::html_object::{ObjectReader, PastedObject, travels_whole};
 use engine::media::{MAX_CLIPBOARD_MEDIA_BYTES, sniff_image_type};
@@ -31,8 +30,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 const THEME_REL_TYPE: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme";
-const PACKAGE_REL_TYPE: &str =
-    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/package";
 
 /// What an object from the clipboard may be. The package read in the end has
 /// parts of the target beside it: a diagram's, the theme.
@@ -328,22 +325,8 @@ impl Arriving<'_, '_> {
             .find(|name| !(self.taken)(name) && self.paster.part(name).is_none())?;
         self.add_new(&name, CHART_CONTENT_TYPE, clean);
         if let Some((id, workbook)) = data.workbook {
-            let rels = rels_entry_name(&name);
-            let row = NewRel {
-                id: id.into(),
-                rel_type: to_family(PACKAGE_REL_TYPE, self.paster.family),
-                target: format!("/{workbook}").into(),
-                external: false,
-                named: true,
-            };
-            let xml = add_relationships(&rels, EMPTY_RELS_XML.as_bytes(), &[row]).ok()?;
-            self.new.push((
-                rels,
-                ImageBlob {
-                    content_type: RELS_CONTENT_TYPE.into(),
-                    data: xml.into_owned().into(),
-                },
-            ));
+            let rels = rels_to_workbook(&name, &id, &workbook, self.paster.family)?;
+            self.new.push(rels);
         }
         Some(name)
     }

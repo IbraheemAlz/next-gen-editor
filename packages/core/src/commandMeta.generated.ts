@@ -282,6 +282,7 @@ export const COMMAND_META: { readonly [K in CommandType]: CommandMeta } = {
     SET_CHART: { variant: 'SetChart', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reach: 'object', reads_clock: false },
     SET_NOTE_NUMBERING: { variant: 'SetNoteNumbering', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'recorded', reach: 'outside', reads_clock: false },
     SET_CARET_READING: { variant: 'SetCaretReading', mutates_doc: false, moves_selection: false, logged: false, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reach: 'outside', reads_clock: false },
+    INSERT_CHART: { variant: 'InsertChart', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'recorded', reach: 'insertion', reads_clock: false },
 };
 
 /** Issue #345 — the protection classes each enforced mode admits
