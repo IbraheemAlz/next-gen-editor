@@ -122,7 +122,7 @@ mod picture_edit;
 markup says about it. */
 mod object_props;
 pub use object_props::AltText;
-pub use picture_edit::PictureFrameChange;
+pub use picture_edit::{PictureFrameChange, PictureWrap};
 /// Issue #825 — how a counter is spelled (letters, Roman numerals, words), once.
 mod counter_format;
 pub use counter_format::{MAX_LETTER_COUNTER, PageNumFormat};
@@ -134,6 +134,9 @@ pub use columns::{
     ColumnBand, ColumnDef, ColumnLayout, ColumnSpec, DEFAULT_COLUMN_SPACE_PT, MAX_COLUMNS,
     clamp_column_count, column_count_in_bound,
 };
+/* Issues #920 / #921 — paragraphs as records with fields. */
+mod paragraph_run;
+pub use paragraph_run::{ParagraphRun, RunRefusal, TextSeparator, text_fields};
 /// Issue #815 — setting / reading a paragraph's space before / after.
 mod paragraph_spacing;
 pub use paragraph_spacing::ParagraphMeasures;
@@ -190,6 +193,10 @@ pub use format_steps::{AlignTo, FONT_SIZE_LIST, FontSizeStep};
 mod change_steps;
 #[cfg(test)]
 mod change_steps_tests;
+mod change_words;
+#[cfg(test)]
+mod change_words_tests;
+pub use change_words::{ChangeWords, HELD, LOOKS};
 mod changed_places;
 #[cfg(test)]
 mod changed_places_tests;
@@ -241,6 +248,10 @@ mod html_field_tests;
 mod html_look_tests;
 /// Issues #781 / #749 — other word processors' clipboard HTML.
 #[cfg(test)]
+mod html_note_tests;
+#[cfg(test)]
+mod html_para_look_tests;
+#[cfg(test)]
 mod html_paste_tests;
 #[cfg(test)]
 mod html_sources_tests;
@@ -277,6 +288,10 @@ mod page_setup;
 #[cfg(test)]
 mod page_setup_tests;
 pub use page_setup::{NoTextArea, PageMargins, PageSetupChange, PaperSize, same_page_length};
+mod page_valign;
+#[cfg(test)]
+mod page_valign_tests;
+pub use page_valign::PageVAlign;
 #[cfg(test)]
 mod indent_sides_tests;
 #[cfg(test)]
@@ -290,6 +305,8 @@ mod para_change_tests;
 mod paragraph_mark_tests;
 #[cfg(test)]
 mod paragraph_merge_tests;
+#[cfg(test)]
+mod paragraph_sort_tests;
 /// Issue #561 — a range deleted / copied across containers; issue #615 —
 /// snapped to whole rows of a table it enters, cleared or removed.
 mod range_delete;
@@ -369,8 +386,15 @@ mod outline;
 #[cfg(test)]
 mod outline_tests;
 pub use outline::{OutlineHeading, is_hidden_bookmark};
+mod table_delete;
+pub(crate) use table_delete::RowGone;
+pub use table_delete::TableLines;
+#[cfg(test)]
+mod table_delete_tests;
 mod table_insert;
 pub use table_insert::TableSeed;
+mod table_paste;
+pub use table_paste::copied_cells;
 /// Issue #924 — what the cells say about the widths of the grid columns.
 mod table_columns;
 /// Issue #986 — the grid columns a row skips.
@@ -379,6 +403,8 @@ mod table_gaps;
 mod table_gaps_tests;
 #[cfg(test)]
 mod table_insert_tests;
+#[cfg(test)]
+mod table_paste_tests;
 pub use table_columns::AskedWidth;
 #[cfg(test)]
 mod table_columns_tests;
@@ -391,7 +417,7 @@ pub use table_props::{
 mod table_props_tests;
 /// Issue #864 — rows sorted by the text, numbers or dates of columns.
 mod table_sort;
-pub use table_sort::{SortKey, SortKind, SortRefusal};
+pub use table_sort::{ParagraphSortKey, SortKey, SortKind, SortRefusal};
 #[cfg(test)]
 mod table_look_tests;
 #[cfg(test)]
@@ -410,6 +436,8 @@ pub use table_style::{
     TableStyle, TableStylePart, applied_table_style, fold_table_style, resolve_cell_borders,
     resolve_cell_layer, resolve_cell_shading, resolve_table_format, resolve_table_layers,
 };
+/// Issue #1073 — how the tab stops of the styles and the paragraph add up.
+pub mod tab_stops;
 mod text_remap;
 mod tracked;
 mod tracked_format;
@@ -494,8 +522,10 @@ pub use html_list::definition as list_mark;
 mod html_list_read;
 /// Issue #858 — a formula across the HTML clipboard.
 pub mod html_math;
+mod html_note;
 pub mod html_object;
 mod html_para;
+mod html_para_look;
 /// The one reader of pasted HTML and `.html` files.
 mod html_reader;
 mod html_run;
@@ -511,8 +541,10 @@ mod math_linear;
 /// Issue #579 — picture blobs across the clipboard boundary (key minting,
 /// the size bound, the content fingerprint, the `data:` URI gate).
 pub mod media;
+/* The snapshot's MessagePack reader and writer, small in the engine file. */
 #[cfg(test)]
 mod media_sharing_tests;
+mod msgpack;
 pub mod numbering;
 pub mod package;
 mod page_breaks;
@@ -530,6 +562,7 @@ pub use page_decor::{
 pub mod protection;
 pub mod run_content;
 pub mod snapshot;
+pub mod sort;
 /// Issues #1019 / #1026 — the colours behind text, and that of text without one.
 pub mod text_ground;
 /// Issue #467 — the input boundary's text normalisation (one table for
@@ -1350,6 +1383,9 @@ pub struct Section {
     /// Issue #328 — `<w:lnNumType>`; `None` = no line numbering.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line_numbering: Option<LineNumbering>,
+    /// Issue #1080 — `<w:vAlign>`.
+    #[serde(skip_serializing_if = "PageVAlign::is_top")]
+    pub v_align: PageVAlign,
     /// Issue #967 — see [`SectionProps::change`].
     #[serde(
         skip_serializing_if = "Option::is_none",
@@ -1518,6 +1554,10 @@ pub struct SectionProps {
     /// Issue #328 — `<w:lnNumType>`; `None` = no line numbering.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line_numbering: Option<LineNumbering>,
+    /// Issue #1080 — `<w:vAlign>`: where the text stands between the top and
+    /// the bottom margin of the section's pages.
+    #[serde(skip_serializing_if = "PageVAlign::is_top")]
+    pub v_align: PageVAlign,
     /// Issue #967 — `<w:sectPrChange>`: what these properties were before a
     /// reviewer changed them ([`section_change`]). One level deep, like
     /// [`ParaProperties::change`].
@@ -1556,6 +1596,7 @@ impl SectionProps {
             endnote_props: self.endnote_props,
             page_borders: self.page_borders,
             line_numbering: self.line_numbering,
+            v_align: self.v_align,
             change: self.change,
             source_xml: self.source_xml,
             gutter_at_top: false,
@@ -1588,6 +1629,7 @@ impl From<&Section> for SectionProps {
             endnote_props: s.endnote_props,
             page_borders: s.page_borders.clone(),
             line_numbering: s.line_numbering,
+            v_align: s.v_align,
             change: s.change.clone(),
             source_xml: s.source_xml.clone(),
         }
@@ -1984,6 +2026,11 @@ pub struct NoteAnchor {
     pub kind: NoteKind,
     pub id: u32,
 }
+
+/// What the references to the notes show: the numbers of document order
+/// ([`DocumentTree::note_markers`]) or the ones on the pages (issue #238). A
+/// walk over the document, so asked only once a reference is written.
+pub type NoteLabels<'a> = &'a dyn Fn() -> std::collections::HashMap<NoteAnchor, String>;
 
 /// Issue #278 — the story container a note reference sits in. The
 /// numbering walk visits every container that paints; consumers that
@@ -3850,7 +3897,7 @@ impl Default for TextBoxStory {
 /// snapshot codec sorts maps, so equal states are byte-identical).
 impl PartialEq for TextBoxStory {
     fn eq(&self, other: &Self) -> bool {
-        match (rmp_serde::to_vec(self), rmp_serde::to_vec(other)) {
+        match (msgpack::positional(self), msgpack::positional(other)) {
             (Ok(a), Ok(b)) => a == b,
             _ => false,
         }
@@ -3865,7 +3912,7 @@ impl TextBoxStory {
     pub fn content_hash(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        rmp_serde::to_vec(self).unwrap_or_default().hash(&mut h);
+        msgpack::positional(self).unwrap_or_default().hash(&mut h);
         h.finish()
     }
 }
@@ -4771,9 +4818,7 @@ impl TabLeader {
 /// stop's existing leader" — the Ruler (and any other caller) that
 /// does not itself track leaders must not silently clear one every
 /// time it writes a position; `Some(TabLeader::None)` is the explicit
-/// clear. Resolution is positional: patch entry `i` inherits from the
-/// paragraph's *current* `tab_stops[i]` when present, else `TabLeader::
-/// None` (a brand-new stop has nothing to inherit).
+/// clear. Which stop is "this" one: `tab_stops::with_leaders`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TabStopPatch {
     pub position_pt: f32,
@@ -4851,7 +4896,9 @@ pub struct ParaProperties {
     /// Audit gap A.M3 — `<w:pPr><w:tabs>` custom tab stops in
     /// document order. Empty list ⇒ fall back to the 0.5-inch default
     /// grid the line builder uses. Position is layout pt at scale=1
-    /// (1 twip = 1/20 pt; reader converts at parse time).
+    /// (1 twip = 1/20 pt; reader converts at parse time). On a level what
+    /// it says itself, on a resolved `props` the sum of them, `Clear`
+    /// entries included either way ([`tab_stops`], issue #1073).
     pub tab_stops: Vec<TabStop>,
     /// Audit gap A.M17 — `<w:pPr><w:numPr>` numbering binding. On a style
     /// definition / the docDefaults: the binding that level spells. On a
@@ -5085,15 +5132,9 @@ impl ParaProperties {
             the logical spelling travels with the edge it describes. */
             border_spelling,
             borders: merged_borders(self.borders, patch.borders),
-            /* Audit gap A.M3 — `<w:tabs>` overlay: patch's stops
-            REPLACE the parent's (Word's documented behaviour — child
-            `<w:tabs>` is not additive, it shadows the cascade).
-            Empty patch inherits. */
-            tab_stops: if patch.tab_stops.is_empty() {
-                self.tab_stops
-            } else {
-                patch.tab_stops
-            },
+            /* Issue #1073 — `<w:tabs>` ADDS, position by position; a `clear`
+            entry takes the stop below it away. */
+            tab_stops: tab_stops::over(self.tab_stops, patch.tab_stops),
             /* Audit gap A.M17 / issue #651 — the two halves of
             `<w:numPr>` cascade apart: a level alone (`<w:ilvl>`) moves
             within the inherited list. */
@@ -6130,7 +6171,7 @@ impl Paragraph {
         if edits.is_empty() {
             return objects.without_orphans(self.displayed_slice(lo, hi));
         }
-        edits.sort_by_key(|(at, _)| *at);
+        crate::sort::by_key(&mut edits, |(at, _)| *at);
         let mut out = String::with_capacity(hi.saturating_sub(lo));
         let mut cursor = lo;
         for (at, replacement) in edits {
@@ -8115,7 +8156,7 @@ impl Table {
 
 /// Issue #484 - an inclusive rectangle of a table's logical grid: rows
 /// `top..=bottom` by grid columns `left..=right` (0-based).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct GridRect {
     pub top: u32,
     pub left: u32,
@@ -8327,6 +8368,88 @@ fn merge_plan(t: &Table, r0: u32, r1: u32, g0: u32, g1: u32) -> Vec<(u32, usize,
         }
     }
     plan
+}
+
+impl Table {
+    /// Issue #263 - physically restructure the table AND carry every
+    /// merged-away cell's blocks into the owner, row-major (owner row's
+    /// horizontal partners, left to right, then each continuation row's
+    /// own cell followed by ITS horizontal partners) -
+    /// [`DocumentTree::merge_cells`]'s `absorbed` list mirrors this exact
+    /// order so a comment anchor lands on the same paragraph its text moved
+    /// to. Issue #471 - rows are addressed through [`merge_plan`] (grid
+    /// columns), and a survivor's span is the sum of the spans it absorbed.
+    /// `false`, nothing changed, when there is nothing to merge.
+    pub(crate) fn merge_rect(
+        &mut self,
+        r0: u32,
+        r1: u32,
+        g0: u32,
+        g1: u32,
+        placeholder: &Paragraph,
+    ) -> bool {
+        let plan = merge_plan(self, r0, r1, g0, g1);
+        let Some(&(first_row, owner_col, _)) = plan.first() else {
+            return false;
+        };
+        if first_row != r0 {
+            return false;
+        }
+        /* Issue #642 — one cell that already is the whole rectangle
+        (a one-row merge leaves it unmerged vertically). */
+        if let [(_, lo, hi)] = plan[..]
+            && lo == hi
+            && r0 == r1
+            && self.rows[r0 as usize].cells[lo].props.v_merge == VMergeRole::None
+        {
+            return false;
+        }
+        let mut appended: Vec<Block> = Vec::new();
+        for &(r, lo, hi) in &plan {
+            let row = &mut self.rows[r as usize];
+            let span: usize = row.cells[lo..=hi].iter().map(cell_span).sum();
+            let span = u8::try_from(span).unwrap_or(u8::MAX);
+            if r != r0 {
+                /* The continuation row's own cell stays as the
+                `vMerge` placeholder; its content moves to the owner. */
+                let free = is_content_free_placeholder(&row.cells[lo]);
+                let own = std::mem::replace(
+                    &mut row.cells[lo].blocks,
+                    vec![Block::Paragraph(placeholder.clone())],
+                );
+                if !free {
+                    appended.extend(own);
+                }
+            }
+            for _ in lo..hi {
+                let gone = row.cells.remove(lo + 1);
+                if !is_content_free_placeholder(&gone) {
+                    appended.extend(gone.blocks);
+                }
+            }
+            let survivor = &mut row.cells[lo];
+            survivor.props.grid_span = span;
+            /* Issue #986 — skipped columns inside the rectangle become
+            the merged cell's: it is one cell in every row. */
+            row.absorb_gaps(lo, g0 as usize, g1 as usize);
+            let survivor = &mut row.cells[lo];
+            let states_width = matches!(survivor.props.width, Some(CellWidth::Dxa(_)));
+            survivor.props.v_merge = if r != r0 {
+                VMergeRole::Continue
+            } else if r0 == r1 {
+                VMergeRole::None
+            } else {
+                VMergeRole::Restart
+            };
+            if states_width {
+                table_props::restate_cell_width(&self.grid, row, lo);
+            }
+        }
+        self.rows[r0 as usize].cells[owner_col]
+            .blocks
+            .extend(appended);
+        true
+    }
 }
 
 /// Issue #471 - a `vMerge` continue cell holding nothing but one empty
@@ -9132,8 +9255,13 @@ impl DocumentTree {
     /// Section markers are stripped: a note body is not the body.
     pub fn with_updated_note_story(&self, kind: NoteKind, id: i32, body: Vec<Block>) -> Self {
         let mut next = self.clone();
+        next.set_note_story(kind, id, body);
+        next
+    }
+
+    pub(crate) fn set_note_story(&mut self, kind: NoteKind, id: i32, body: Vec<Block>) {
         let body = strip_section_markers(body);
-        let map = next.note_stories_mut(kind);
+        let map = self.note_stories_mut(kind);
         match map.get_mut(&id) {
             Some(story) => {
                 story.body = body;
@@ -9154,8 +9282,7 @@ impl DocumentTree {
                 );
             }
         }
-        next.notes_dirty.mark(kind);
-        next
+        self.notes_dirty.mark(kind);
     }
 
     /// Smallest positive id not used by any story of `kind` — Word's own
@@ -9177,7 +9304,7 @@ impl DocumentTree {
     /// is spliced into the paragraph at `pos` and a fresh story — one
     /// paragraph opening with the self-mark and a space, Word's empty-note
     /// shape — is created. Returns the new tree and the minted id. `pos`
-    /// must address a paragraph (the caller gates table cells).
+    /// must address a paragraph, in a table cell too.
     pub fn insert_note_at(&self, pos: LogicalPos, kind: NoteKind) -> (Self, u32) {
         let id = self.fresh_note_id(kind);
         let mut blocks = self.blocks.clone();
@@ -9206,23 +9333,18 @@ impl DocumentTree {
         if let Some(e) = edit {
             next.remap_text_edit_record(&target, e);
         }
-        /* Word styles note bodies `FootnoteText` / `EndnoteText`; adopt
-        the style when the document defines it so the body picks up the
-        smaller size the template intends. Issue #560 — through the
-        cascade: the body lays out with the style's paragraph properties
-        now, not only after save + reopen. */
+        /* Word styles note bodies `FootnoteText` / `EndnoteText`. Issue
+        #560 — through the cascade: the body lays out with the style's
+        paragraph properties now, not only after save + reopen. */
         let style_id = match kind {
             NoteKind::Footnote => "FootnoteText",
             NoteKind::Endnote => "EndnoteText",
         };
+        let (next, empty) = next.with_paragraph_styled(style_id);
         let mut body_para = Paragraph {
             text: format!("{}{}", '\u{FFFC}', ' '),
             dirty: true,
-            ..self.new_paragraph_in_style(
-                self.styles
-                    .contains_key(style_id)
-                    .then(|| style_id.to_string()),
-            )
+            ..empty
         };
         body_para.inline_objects.push(InlineObject {
             at: 0,
@@ -10139,7 +10261,7 @@ impl DocumentTree {
                 span: None,
                 source: None,
             });
-            para.fields.sort_by_key(|f| f.start);
+            crate::sort::by_key(&mut para.fields, |f| f.start);
         });
         if ok.is_none() {
             return doc;
@@ -11059,34 +11181,22 @@ impl DocumentTree {
         Some(next.with_styles_applied())
     }
 
-    /// Every paragraph of the body, the headers and the footers resolved
-    /// again against the style table and the document defaults (the run half
-    /// folds at span-materialize time, so it re-cascades for free).
-    /// Recomputing unstyled paragraphs too is a harmless idempotent fold —
-    /// cheaper than chain-membership bookkeeping and immune to basedOn
-    /// re-parenting edge cases.
+    /// Every paragraph of every story (issue #1073: the notes and the text
+    /// boxes too) resolved again against the style table and the document
+    /// defaults (the run half folds at span-materialize time, so it
+    /// re-cascades for free). Recomputing unstyled paragraphs too is a
+    /// harmless idempotent fold — cheaper than chain-membership bookkeeping
+    /// and immune to basedOn re-parenting edge cases. A block nothing changed
+    /// in stays the one it was, shared with the other states of the document.
     pub(crate) fn with_styles_applied(mut self) -> Self {
-        fn recompute_block(b: &mut Block, cascade: &StyleCascade<'_>, defaults: &ParaProperties) {
-            match b {
-                Block::Paragraph(p) => cascade.recompute(p, defaults),
-                Block::Table(t) => {
-                    for row in &mut t.rows {
-                        for cell in &mut row.cells {
-                            for cb in &mut cell.blocks {
-                                recompute_block(cb, cascade, defaults);
-                            }
-                        }
-                    }
-                }
-            }
-        }
         /* Issue #556 — the default paragraph style looked up once for
         the whole sweep (unstyled paragraphs re-cascade through it). */
         let cascade = StyleCascade::new(&self.styles);
         for i in 0..self.blocks.len() {
             let mut b = self.blocks[i].clone();
-            recompute_block(&mut b, &cascade, &self.style_defaults);
-            self.blocks.set(i, b);
+            if cascade.recompute_block(&mut b, &self.style_defaults) {
+                self.blocks.set(i, b);
+            }
         }
         /* Design review B5 — header/footer paragraphs carry the SAME
         baked cascade; skipping them left band paragraphs styled with
@@ -11096,66 +11206,19 @@ impl DocumentTree {
         `pStyle` stays; the writer re-resolves at emission). */
         for part in self.headers.values_mut().chain(self.footers.values_mut()) {
             for b in part.iter_mut() {
-                recompute_block(b, &cascade, &self.style_defaults);
+                cascade.recompute_block(b, &self.style_defaults);
+            }
+        }
+        for notes in [&mut self.footnote_stories, &mut self.endnote_stories] {
+            if !notes.is_empty() {
+                for b in notes.values_mut().flat_map(|note| &mut note.body) {
+                    cascade.recompute_block(b, &self.style_defaults);
+                }
             }
         }
         /* Issue #630 — a re-cascade can bind / unbind lists (a style's
         `<w:numPr>`): re-stamp the markers. */
         self.with_list_markers_refreshed()
-    }
-
-    /// Sprint 11 (#13) — replace `<w:pPr><w:tabs>` on every paragraph
-    /// the range spans with `stops`. Empty `stops` clears the
-    /// paragraph's custom tab grid (it falls back to the default
-    /// 0.5-inch grid the line builder ships). One commit per call,
-    /// so the Ruler's drag-end dispatch produces exactly one undo
-    /// entry per tab-stop edit (matches Word's "release commits"
-    /// behaviour).
-    ///
-    /// Issue #145 — each `stops[i]` is a [`TabStopPatch`]: a `None`
-    /// leader inherits the paragraph's *own current* `tab_stops[i]`
-    /// leader (resolved per paragraph, since a multi-paragraph range
-    /// can carry different existing leaders); an explicit `Some` sets
-    /// or clears it. Without this, replacing the whole `<w:tabs>` list
-    /// on every write silently dropped a TOC entry's dot leader the
-    /// first time its stop was dragged.
-    pub fn set_tab_stops(
-        &self,
-        start: LogicalPos,
-        end: LogicalPos,
-        stops: Vec<TabStopPatch>,
-    ) -> Self {
-        self.try_set_tab_stops(start, end, stops)
-            .unwrap_or_else(|| self.clone())
-    }
-
-    /// Issue #783 — [`Self::set_tab_stops`], `None` when every paragraph
-    /// of the range already has exactly these direct stops.
-    pub fn try_set_tab_stops(
-        &self,
-        start: LogicalPos,
-        end: LogicalPos,
-        stops: Vec<TabStopPatch>,
-    ) -> Option<Self> {
-        self.try_format_range_paragraphs(start, end, |para| {
-            let resolved: Vec<TabStop> = stops
-                .iter()
-                .enumerate()
-                .map(|(i, patch)| TabStop {
-                    position_pt: patch.position_pt,
-                    kind: patch.kind,
-                    leader: patch.leader.unwrap_or_else(|| {
-                        para.props
-                            .tab_stops
-                            .get(i)
-                            .map_or(TabLeader::None, |s| s.leader)
-                    }),
-                })
-                .collect();
-            para.props.tab_stops = resolved.clone();
-            /* Sprint 12 (#11) — shadow into direct_overrides. */
-            para.direct_overrides.tab_stops = resolved;
-        })
     }
 
     /// Sprint 6 (UI Edition) — set `<w:pPr><w:spacing w:line>` as an
@@ -11896,28 +11959,15 @@ impl DocumentTree {
         wrap: WrapKind,
         behind_doc: bool,
     ) -> Self {
-        self.try_set_floating_image_wrap_at(path, at, wrap, behind_doc)
+        let floats = self.paragraph_at_path(path).is_some_and(|p| {
+            let mut objects = p.inline_objects.iter();
+            objects.any(|io| io.at == at && io.is_floating())
+        });
+        let wrap = PictureWrap::Floating { wrap, behind_doc };
+        floats
+            .then(|| self.try_set_picture_wrap_at(path, at, wrap, (0, 0)))
+            .flatten()
             .unwrap_or_else(|| self.clone())
-    }
-
-    /// Issue #812 — [`Self::set_floating_image_wrap_at`], `None` when the
-    /// picture already wraps that way.
-    pub fn try_set_floating_image_wrap_at(
-        &self,
-        path: &BlockPath,
-        at: u32,
-        wrap: WrapKind,
-        behind_doc: bool,
-    ) -> Option<Self> {
-        self.try_edit_picture_at(path, at, |io| {
-            edit_anchor(io, |anchor| {
-                if anchor.wrap != wrap {
-                    anchor.wrap = wrap;
-                    anchor.wrap_xml = None;
-                }
-                anchor.behind_doc = matches!(wrap, WrapKind::None) && behind_doc;
-            })
-        })
     }
 
     /// Issue #83 — the text box anchored at byte `at` of the paragraph
@@ -13069,7 +13119,7 @@ impl DocumentTree {
         {
             return String::new();
         }
-        self.targets_text(&self.range_targets(&start, &end), true)
+        self.targets_text(&self.range_targets(&start, &end), None)
     }
 
     /* ============================================================
@@ -13409,16 +13459,25 @@ impl DocumentTree {
     /// receives a single resolved insert position in `usize` and
     /// performs no signed arithmetic of its own.
     pub fn insert_row(&self, table_path: BlockPath, at: usize) -> Self {
-        /* Issue #253 — rows at/after the insert point move down one. */
+        self.insert_rows(table_path, at, 1)
+    }
+
+    /// `count` rows like the one [`Self::insert_row`] puts in, in one copy
+    /// of the table.
+    pub(crate) fn insert_rows(&self, table_path: BlockPath, at: usize, count: u32) -> Self {
+        /* Issue #253 — rows at/after the insert point move down. */
         let remap = self.mutated_table_shape(&table_path).map(|(tp, t)| {
             let insert_at = at.min(t.rows.len()) as u32;
             (tp, insert_at)
         });
-        let mut out = self.insert_row_unmapped(table_path, at);
+        let mut out = self.insert_rows_unmapped(table_path, at, count);
         if let Some((tp, insert_at)) = remap {
             out.remap_table_cells(&tp, |row, col| {
                 if row >= insert_at {
-                    CellMove::To { row: row + 1, col }
+                    CellMove::To {
+                        row: row + count,
+                        col,
+                    }
                 } else {
                     CellMove::Keep
                 }
@@ -13427,7 +13486,7 @@ impl DocumentTree {
         out
     }
 
-    fn insert_row_unmapped(&self, table_path: BlockPath, at: usize) -> Self {
+    fn insert_rows_unmapped(&self, table_path: BlockPath, at: usize, count: u32) -> Self {
         /* Issue #560 — the new cells take the document's cascade. */
         let fresh_cell = self.new_table_cell();
         let placeholder = self.new_paragraph();
@@ -13441,102 +13500,54 @@ impl DocumentTree {
                     table_props::restate_cell_width(&t.grid, &mut new_row, i);
                 }
             }
-            t.rows.insert(insert_at, new_row);
+            let rows = std::iter::repeat_n(new_row, count as usize);
+            t.rows.splice(insert_at..insert_at, rows);
             true
         })
         .with_minted_list_markers(Self::minted_in_cell(&fresh_cell))
     }
 
-    /// Delete row `row` of the table at `table_path`. Issue #634 — a
-    /// vertical merge that starts in the row is handed down to the next
-    /// row with its content ([`Table::remove_row_keeping_merges`]), never
-    /// left as orphaned continuations. Issue #635 — the table's only row:
-    /// the whole table goes ([`Self::delete_table`]; Word never leaves a
-    /// table without rows).
+    /// Delete row `row` of the table at `table_path`
+    /// ([`Self::delete_rows`]).
     pub fn delete_row(&self, table_path: BlockPath, row: u32) -> Self {
-        if self
+        self.delete_rows(table_path, (row, row))
+    }
+
+    /// Delete rows `from ..= to` of the table at `table_path` at once (issue
+    /// #1064). Issue #634 — a vertical merge that starts in them and runs on
+    /// below is handed down to the next row with its content
+    /// ([`Table::remove_row_keeping_merges`]), never left as orphaned
+    /// continuations. Issue #635 — every row of the table: the whole table
+    /// goes ([`Self::delete_table`]; Word never leaves a table without rows).
+    /// Rows past the table's end are ignored.
+    pub fn delete_rows(&self, table_path: BlockPath, (from, to): (u32, u32)) -> Self {
+        let Some(rows) = self
             .table_at_path(&table_path)
-            .is_some_and(|t| t.rows.len() == 1 && row == 0)
-        {
+            .map(|t| t.rows.len() as u32)
+            .filter(|&n| from.min(to) < n)
+        else {
+            return self.clone();
+        };
+        let (from, to) = (from.min(to), from.max(to).min(rows - 1));
+        if from == 0 && to + 1 == rows {
             return self.delete_table(table_path);
         }
-        /* Issue #253 — anchors in the deleted row move to the start of the
-        neighbouring row's first cell (the row below, else the one above);
-        rows below shift up. Issue #634 — a merged cell handed down keeps
-        its anchors: the merged content leads the continuation's cell, the
-        continuation's own content follows it. */
-        let remap = self
-            .mutated_table_shape(&table_path)
-            .filter(|(_, t)| (row as usize) < t.rows.len())
-            .map(|(tp, t)| {
-                let r = row as usize;
-                /* (cell in `row`, its continuation in `row + 1`, blocks
-                in front of the continuation's own, continuation content
-                kept). */
-                let handed: Vec<(u32, u32, u32, bool)> = t
-                    .merges_starting_in_row(r)
-                    .into_iter()
-                    .map(|(i, j)| {
-                        let merged = t.rows[r].cells[i].blocks.len() as u32;
-                        let kept = !is_content_free_placeholder(&t.rows[r + 1].cells[j]);
-                        (i as u32, j as u32, merged, kept)
-                    })
-                    .collect();
-                (tp, t.rows.len() as u32, handed)
-            });
-        let out = self.mutate_table(table_path, |t| {
-            let i = row as usize;
-            if i >= t.rows.len() {
-                return false;
+        /* From the last to the first, so what a row hands down lands in a
+        row that stays. The table is cloned once, whatever the count. */
+        let mut gone: Vec<RowGone> = Vec::new();
+        let mut out = self.mutate_table(table_path.clone(), |t| {
+            for r in (from..=to).rev() {
+                gone.push(RowGone::of(t, r));
+                t.remove_row_keeping_merges(r as usize);
             }
-            t.remove_row_keeping_merges(i);
             true
         });
-        /* Issue #741 — list items in the row (or after it, through cells)
+        /* Issue #253 — anchors follow, row by row. */
+        for row in &gone {
+            out.remap_table_cells(&table_path, |r, col| row.moves(r, col));
+        }
+        /* Issue #741 — list items in the rows (or after them, through cells)
         renumber at once. */
-        let Some((tp, rows_before, handed)) = remap else {
-            return out.with_list_markers_refreshed();
-        };
-        let mut out = out;
-        out.remap_table_cells(&tp, |r, col| {
-            if r < row {
-                CellMove::Keep
-            } else if r == row + 1
-                && let Some(&(_, j, merged, kept)) = handed.iter().find(|h| h.1 == col)
-            {
-                if kept {
-                    CellMove::Absorbed {
-                        row,
-                        col: j,
-                        block_offset: merged,
-                    }
-                } else {
-                    CellMove::Collapse {
-                        row,
-                        col: j,
-                        at_end: true,
-                    }
-                }
-            } else if r > row {
-                CellMove::To { row: r - 1, col }
-            } else if let Some(&(_, j, ..)) = handed.iter().find(|h| h.0 == col) {
-                CellMove::To { row, col: j }
-            } else if row + 1 < rows_before {
-                CellMove::Collapse {
-                    row,
-                    col: 0,
-                    at_end: false,
-                }
-            } else {
-                /* The last row went: the row above (`row - 1`); with no
-                row left at all the collapse falls back past the table. */
-                CellMove::Collapse {
-                    row: row.saturating_sub(1),
-                    col: 0,
-                    at_end: row == 0,
-                }
-            }
-        });
         out.with_list_markers_refreshed()
     }
 
@@ -13716,6 +13727,34 @@ impl DocumentTree {
             out = out.delete_row(table_path.clone(), r);
         }
         out
+    }
+
+    /// Issue #1064 — delete GRID columns `from ..= to` of the table at
+    /// `table_path`, each by the rule of [`Self::delete_column`]; with no
+    /// cell left outside them the whole table goes. Columns past the grid
+    /// are ignored.
+    pub fn delete_columns(&self, table_path: BlockPath, (from, to): (u32, u32)) -> Self {
+        let Some(t) = self.table_at_path(&table_path) else {
+            return self.clone();
+        };
+        let (from, to) = (from.min(to) as usize, from.max(to) as usize);
+        let width = t.grid_width();
+        if from >= width {
+            return self.clone();
+        }
+        let stays = t
+            .rows
+            .iter()
+            .flat_map(row_extents)
+            .any(|(_, start, span)| start < from || start + span > to + 1);
+        if !stays {
+            return self.delete_table(table_path);
+        }
+        (from..=to.min(width - 1))
+            .rev()
+            .fold(self.clone(), |doc, col| {
+                doc.delete_column(table_path.clone(), col as u32)
+            })
     }
 
     /// [`Self::delete_column`]'s per-row cell removal, anchors following.
@@ -13925,14 +13964,7 @@ impl DocumentTree {
         Some(out.with_list_markers_refreshed())
     }
 
-    /// Issue #263 - physically restructure the table AND carry every
-    /// merged-away cell's blocks into the owner, row-major (owner row's
-    /// horizontal partners, left to right, then each continuation row's
-    /// own cell followed by ITS horizontal partners) - [`Self::merge_cells`]'s
-    /// `absorbed` list mirrors this exact order so a comment anchor lands
-    /// on the same paragraph its text moved to. Issue #471 - rows are
-    /// addressed through [`merge_plan`] (grid columns), and a survivor's
-    /// span is the sum of the spans it absorbed.
+    /// [`Table::merge_rect`] on the table at `table_path`.
     fn merge_cells_unmapped(
         &self,
         table_path: BlockPath,
@@ -13944,67 +13976,7 @@ impl DocumentTree {
         /* Issue #560 — a continuation placeholder's paragraph takes the
         document's cascade, as it reads back. */
         let placeholder = self.new_paragraph();
-        self.try_mutate_table(table_path, |t| {
-            let plan = merge_plan(t, r0, r1, g0, g1);
-            let Some(&(first_row, owner_col, _)) = plan.first() else {
-                return false;
-            };
-            if first_row != r0 {
-                return false;
-            }
-            /* Issue #642 — one cell that already is the whole rectangle
-            (a one-row merge leaves it unmerged vertically). */
-            if let [(_, lo, hi)] = plan[..]
-                && lo == hi
-                && r0 == r1
-                && t.rows[r0 as usize].cells[lo].props.v_merge == VMergeRole::None
-            {
-                return false;
-            }
-            let mut appended: Vec<Block> = Vec::new();
-            for &(r, lo, hi) in &plan {
-                let row = &mut t.rows[r as usize];
-                let span: usize = row.cells[lo..=hi].iter().map(cell_span).sum();
-                let span = u8::try_from(span).unwrap_or(u8::MAX);
-                if r != r0 {
-                    /* The continuation row's own cell stays as the
-                    `vMerge` placeholder; its content moves to the owner. */
-                    let free = is_content_free_placeholder(&row.cells[lo]);
-                    let own = std::mem::replace(
-                        &mut row.cells[lo].blocks,
-                        vec![Block::Paragraph(placeholder.clone())],
-                    );
-                    if !free {
-                        appended.extend(own);
-                    }
-                }
-                for _ in lo..hi {
-                    let gone = row.cells.remove(lo + 1);
-                    if !is_content_free_placeholder(&gone) {
-                        appended.extend(gone.blocks);
-                    }
-                }
-                let survivor = &mut row.cells[lo];
-                survivor.props.grid_span = span;
-                /* Issue #986 — skipped columns inside the rectangle become
-                the merged cell's: it is one cell in every row. */
-                row.absorb_gaps(lo, g0 as usize, g1 as usize);
-                let survivor = &mut row.cells[lo];
-                let states_width = matches!(survivor.props.width, Some(CellWidth::Dxa(_)));
-                survivor.props.v_merge = if r != r0 {
-                    VMergeRole::Continue
-                } else if r0 == r1 {
-                    VMergeRole::None
-                } else {
-                    VMergeRole::Restart
-                };
-                if states_width {
-                    table_props::restate_cell_width(&t.grid, row, lo);
-                }
-            }
-            t.rows[r0 as usize].cells[owner_col].blocks.extend(appended);
-            true
-        })
+        self.try_mutate_table(table_path, |t| t.merge_rect(r0, r1, g0, g1, &placeholder))
     }
 
     /// Inverse of [`merge_cells`]: reset the owner's spans and physically
@@ -14148,7 +14120,7 @@ impl DocumentTree {
         col: u32,
         color: Option<[u8; 4]>,
     ) -> Option<Self> {
-        self.try_mutate_owner_cell(table_path, row, col, |cell| cell.props.shading = color)
+        self.try_edit_cell(&table_path, (row, col), |edit| edit.fill = Some(color))
     }
 
     /// Set the per-edge borders of the cell that visually owns GRID
@@ -14175,46 +14147,31 @@ impl DocumentTree {
         col: u32,
         borders: CellBorders,
     ) -> Option<Self> {
-        let table = self.table_at_path(&table_path)?;
-        let (r, i) = table.owner_at_grid(row, col)?;
-        let (shown, inherited) =
-            table_style::resolve_cell_borders(table, r as usize, i, &self.table_styles)?;
-        self.try_mutate_owner_cell(table_path, row, col, |cell| {
-            cell.props.borders = direct_borders::cell_borders_showing(
-                &borders,
-                cell.props.borders.as_ref(),
-                &shown,
-                &inherited,
-            );
-        })
+        self.try_edit_cell(&table_path, (row, col), |edit| edit.borders = Some(borders))
     }
 
-    /// Issue #484 — run `f` on the cell that visually owns GRID position
-    /// `(row, col)` of the table at `table_path` (any depth). Issue #642 —
-    /// `None` when no cell covers the position or `f` left the cell's
-    /// properties as they were (the table is then not dirtied).
-    fn try_mutate_owner_cell(
+    /// One change of the cell that visually owns GRID position `(row, col)`.
+    fn try_edit_cell(
         &self,
-        table_path: BlockPath,
-        row: u32,
-        col: u32,
-        f: impl FnOnce(&mut TableCell),
+        table_path: &BlockPath,
+        (row, col): (u32, u32),
+        change: impl FnOnce(&mut CellPropsEdit),
     ) -> Option<Self> {
-        let (row, cell) = self
-            .table_at_path(&table_path)
-            .and_then(|t| t.owner_at_grid(row, col))?;
-        self.try_mutate_table(table_path, |t| {
-            let Some(c) = t
-                .rows
-                .get_mut(row as usize)
-                .and_then(|r| r.cells.get_mut(cell))
-            else {
-                return false;
-            };
-            let before = c.props.clone();
-            f(c);
-            c.props != before
-        })
+        let mut cells = CellPropsEdit {
+            rect: GridRect {
+                top: row,
+                left: col,
+                bottom: row,
+                right: col,
+            },
+            ..CellPropsEdit::default()
+        };
+        change(&mut cells);
+        let edit = TablePropsEdit {
+            cells: Some(cells),
+            ..TablePropsEdit::default()
+        };
+        self.try_edit_table_props(table_path, &edit)
     }
 
     /// Issue #79 — set the table's `<w:bidiVisual>` flag (visual
@@ -14786,6 +14743,37 @@ impl<'a> StyleCascade<'a> {
         }
     }
 
+    /// [`Self::recompute`] over a block: a table's cells at any depth, and the
+    /// text boxes a paragraph anchors. Whether anything changed.
+    fn recompute_block(&self, block: &mut Block, style_defaults: &ParaProperties) -> bool {
+        let mut changed = false;
+        match block {
+            Block::Paragraph(p) => {
+                let recorded = |p: &Paragraph| {
+                    let source = p.source_markup.as_deref().and_then(|m| m.ppr.as_ref());
+                    source.map(|source| source.props.clone())
+                };
+                let before = (p.props.clone(), p.list_item, recorded(p));
+                self.recompute(p, style_defaults);
+                changed = before != (p.props.clone(), p.list_item, recorded(p));
+                let objects = p.inline_objects.iter_mut();
+                for story in objects.flat_map(InlineObject::stories_mut) {
+                    for b in &mut story.body {
+                        changed |= self.recompute_block(b, style_defaults);
+                    }
+                }
+            }
+            Block::Table(t) => {
+                for cell in t.rows.iter_mut().flat_map(|row| &mut row.cells) {
+                    for b in &mut cell.blocks {
+                        changed |= self.recompute_block(b, style_defaults);
+                    }
+                }
+            }
+        }
+        changed
+    }
+
     /// Issue #630 — put `para` in the list `want` (`None`: in no list)
     /// through its DIRECT formatting, the way Word's list buttons do: the
     /// binding becomes the paragraph's own `<w:numPr>`
@@ -15161,7 +15149,7 @@ fn splice_inline_object(para: &mut Paragraph, offset: u32, kind: InlineKind) -> 
         source_xml: None,
         drawing: None,
     });
-    para.inline_objects.sort_by_key(|i| i.at);
+    crate::sort::by_key(&mut para.inline_objects, |i| i.at);
     para.dirty = true;
     edit
 }
@@ -15243,7 +15231,7 @@ fn walk_block_note_refs(
                 .iter()
                 .filter(|o| !gone.iter().any(|&(lo, hi)| (lo..hi).contains(&o.at)))
                 .collect();
-            objs.sort_by_key(|o| o.at);
+            crate::sort::by_key(&mut objs, |o| o.at);
             for obj in objs {
                 let (anchor, custom_mark) = match &obj.kind {
                     InlineKind::FootnoteRef {

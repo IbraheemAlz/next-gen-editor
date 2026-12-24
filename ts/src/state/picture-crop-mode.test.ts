@@ -15,6 +15,7 @@ const picture = (part: Partial<ToolPicture> = {}, framing: Partial<Framing> = {}
     hasFile: true,
     line: false,
     floating: false,
+    canFloat: true,
     wrap: undefined,
     framing: { ...UNFRAMED, ...framing },
     size: { width_emu: 1_828_800, height_emu: 914_400 },

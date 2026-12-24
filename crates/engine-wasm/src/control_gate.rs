@@ -8,7 +8,7 @@
 use super::*;
 use bridge::{ClearFormattingScope, ProtectionClass, Reach, SelectionFormat, TableAxis};
 use engine::content_control::{ControlKind, ControlRefusal};
-use engine::{GridRect, RangeTarget, StoryRef, TableTouch, Touch};
+use engine::{GridRect, RangeTarget, StoryRef, TableLines, TableTouch, Touch};
 
 /// A text-box anchor: the paragraph it stands in and its byte there.
 type Anchor = (EngineBlockPath, u32);
@@ -58,11 +58,11 @@ fn table_touches(cmd: &Command) -> Option<(&BridgeBlockPath, Vec<TableTouch>)> {
             let behind = u32::from(matches!(side, bridge::InsertSide::After));
             (table_path, T::RowInserted(row.saturating_add(behind)))
         }
-        C::DeleteRow { table_path, row } => (table_path, T::RowGone(*row)),
+        C::DeleteRow { table_path, row } => (table_path, T::RowsGone(*row, *row)),
         C::InsertColumn {
             table_path, col, ..
         } => (table_path, T::ColumnInserted(*col)),
-        C::DeleteColumn { table_path, col } => (table_path, T::ColumnGone(*col)),
+        C::DeleteColumn { table_path, col } => (table_path, T::ColumnsGone(*col, *col)),
         C::MergeCells {
             table_path,
             from_row,
@@ -319,7 +319,7 @@ impl Engine {
                 parts.push(part(site.block, site.letter));
                 /* The letter has a paragraph of its own, in front of the text. */
                 parts.extend(site.current.is_some().then(|| part(site.block + 1, 0)));
-                parts.sort_by(|a, b| a.path.cmp_doc_order(&b.path));
+                engine::sort::by(&mut parts, |a, b| a.path.cmp_doc_order(&b.path));
                 parts
             }
             /* Nothing is selected: the look of what is typed next. */
@@ -340,6 +340,14 @@ impl Engine {
 
     /// The lock in the way of a table command.
     fn table_refusal(&self, cmd: &Command) -> Option<ControlRefusal> {
+        if let Command::DeleteTableSelection { axis } = cmd {
+            let (table, lines, _) = self.selected_lines(*axis)?;
+            let gone = match lines {
+                TableLines::Rows(a, b) => TableTouch::RowsGone(a, b),
+                TableLines::Columns(a, b) => TableTouch::ColumnsGone(a, b),
+            };
+            return self.with_selection_doc(|d| d.lock_refusal(Touch::Table(&table, gone)));
+        }
         let (path, touches) = table_touches(cmd)?;
         let table = bridge_to_engine_path(path.clone());
         self.with_selection_doc(|d| {

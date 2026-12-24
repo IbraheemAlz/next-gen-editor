@@ -75,3 +75,16 @@ paths:
   (`direct_borders::cell_borders_showing`, the #432 rule).
   Table property changes are not tracked in review mode yet (#660). e2e:
   `table-tools.spec.ts`.
+- **Selected cells are highlighted whole (#1130):** `CellBoxes` gives each cell's box once per page, in whole device
+  pixels, for a cell rectangle and for a table the selection crosses alike. Never a union of its lines.
+- **Rows and columns go by the selection (#1064):** `DeleteTableSelection` takes
+  every row or column the live selection touches, in one step; the shell passes
+  no index. **Cells pasted over cells take their places** (#833,
+  `engine/src/table_paste.rs`, asked by `Engine::paste_over_cells` before the
+  ordinary paste): only a fragment that is one table and nothing beside it.
+  **Cell Properties is one `TableCellsPatch`**, margins included (#1023, #919).
+- **Sort of paragraphs and of rows share `table_sort.rs` (#921);**
+  `paragraph_run.rs` says which paragraphs a selection reaches and what their
+  fields are. Whether a table has a heading row is asked of what its style draws
+  (`draws_heading_row`), never of the style's name. In review mode both sorts and
+  a change of the columns are refused: nothing could record them (#1095, #488).

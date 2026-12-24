@@ -122,19 +122,14 @@ for (const story of STORIES) {
         expect(await storyText(page)).toBe(`${story.opens}Acme Corp Ltd\nline two`);
 
         const rows = reviewRows(page);
-        await expect(rows).toHaveCount(4);
-        await expect(rows.locator('.nge-tc__kind')).toHaveText([
-            'Inserted',
-            'Deleted',
-            'Paragraph split',
-            'Inserted',
-        ]);
-        await expect(rows.locator('.nge-tc__story')).toHaveText(Array(4).fill(story.badge));
+        await expect(rows.locator('.nge-tc__kind')).toHaveText(['Deleted', 'Inserted']);
+        await expect(rows.locator('.nge-tc__words')).toHaveText(['Acme', 'Ltd line two']);
+        await expect(rows.locator('.nge-tc__story')).toHaveText(Array(2).fill(story.badge));
         await expect(rows.first()).toHaveAttribute('data-story', story.area);
 
         /* One change, from inside the story: the caret stays in it. */
-        await decide(rows.nth(1), 'Accept');
-        await expect(rows).toHaveCount(3);
+        await decide(rows.first(), 'Accept');
+        await expect(rows).toHaveCount(1);
         expect(await storyText(page)).toBe(`${story.opens} Corp Ltd\nline two`);
 
         /* Saved in the story's part, and listed again when reopened. */
@@ -143,14 +138,14 @@ for (const story of STORIES) {
         expect(xml).toMatch(/<w:ins [^>]*><w:r>(<w:rPr>.*?<\/w:rPr>)?<w:t[^>]*> Ltd<\/w:t>/);
         expect(xml).toMatch(/<w:pPr>.*?<w:rPr><w:ins [^>]*\/>/);
         await openThroughFileMenu(page, saved);
-        await expect(rows).toHaveCount(3);
-        await expect(rows.locator('.nge-tc__story')).toHaveText(Array(3).fill(story.badge));
+        await expect(rows).toHaveCount(1);
+        await expect(rows.locator('.nge-tc__story')).toHaveText(story.badge);
 
         /* All of them, from the body. */
         await decideAll(page, 'Reject');
         await page.locator('textarea[data-nge-hidden-input]').focus();
         await press(page, 'Control+z');
-        await expect(rows).toHaveCount(3);
+        await expect(rows).toHaveCount(1);
         await decideAll(page, 'Accept');
         const accepted = partXml(await saveThroughFileMenu(page), story.part);
         expect(accepted).not.toMatch(/<w:(ins|del) /);

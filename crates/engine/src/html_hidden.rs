@@ -73,7 +73,7 @@ fn implies_end(name: &str, tag: &Tag<'_>) -> bool {
 /// Where the element `name` whose start tag ends at `from` is over: behind
 /// its end tag, or in front of the tag that ends it without one. `None`:
 /// nothing closes it.
-fn element_end(html: &str, from: usize, name: &str) -> Option<usize> {
+pub(crate) fn element_end(html: &str, from: usize, name: &str) -> Option<usize> {
     /* What may stand inside it and hold tags of the same kind. */
     let (nests, may_stay_open): (&[&str], bool) = match name {
         "p" => (&[], true),

@@ -61,6 +61,9 @@
 //!   model (`SectionProps::change`). An older snapshot keeps it in the bytes
 //!   of the section alone, and the writer would take it for one accepted
 //!   since: the same function reads it back from them.
+//! * **v5** (issue #1080) — so did the vertical alignment of a section
+//!   (`SectionProps::v_align`), in the same way and for the same reason: an
+//!   older snapshot without it means "as the section's bytes say".
 //!
 //! ## Untrusted input — declared lengths are checked first (issue #422)
 //!
@@ -81,8 +84,8 @@
 //!
 //! ## Untrusted input — the decoder's recursion is bounded first (issue #694)
 //!
-//! `rmp_serde` decodes by recursion, one serde frame chain per container,
-//! and the wasm stack is 1 MiB (`.cargo/config.toml`). The same iterative
+//! The decoder ([`crate::msgpack`]) recurses, one serde frame chain per
+//! container, and the wasm stack is bounded (`.cargo/config.toml`). The same iterative
 //! walk therefore bounds the nesting the decoder will recurse through
 //! BEFORE it runs: [`MAX_PAYLOAD_DEPTH`] is sized from the stack the
 //! shipped build measurably spends per container (its docs), not from the
@@ -93,7 +96,7 @@
 //! `HashMap` iteration order — the recovery e2e gate compares the pre-trap
 //! and post-recovery snapshots byte for byte.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::fmt;
 
 use serde::de::DeserializeOwned;
@@ -104,7 +107,7 @@ use serde::{Serialize, Serializer};
 /// MessagePack decoder as if it were a document.
 pub const MAGIC: [u8; 4] = *b"NGES";
 /// Format version this build writes.
-pub const FORMAT_VERSION: u8 = 4;
+pub const FORMAT_VERSION: u8 = 5;
 /// Oldest format version this build can still read.
 pub const MIN_SUPPORTED_VERSION: u8 = 1;
 /// Bytes preceding the payload: `MAGIC` + the version byte.
@@ -113,18 +116,17 @@ pub const HEADER_LEN: usize = MAGIC.len() + 1;
 /// declare. [`validate_payload`] refuses a deeper one before the decoder
 /// runs, and the decoder itself stops at the same depth.
 ///
-/// The bound is the decoder's STACK, measured in the shipped build
-/// (`wasm32`, release profile — `nesting_door_tests`'
-/// `decode_at_the_payload_depth_fits_the_wasm_stack` re-checks it on every
-/// release-profile `wasm-pack test`): `rmp_serde` recurses once per
-/// container, and each one costs about 1.05 KiB of the 1 MiB wasm stack
-/// along a table tower (7 containers a table level) and 1.34 KiB along a
-/// text-box tower (8 a level), plus about 65 KiB for the snapshot's own
-/// envelope. The old bound, rmp-serde's default of 1 024, let a hostile
-/// snapshot (a table tower ~145 levels deep, a text-box tower ~127) run
-/// the worker off its stack before the model's nesting check
-/// (`SnapshotError::NestingTooDeep`, issue #378) could refuse it. At 512
-/// the worst shape needs about 0.75 MiB.
+/// The bound is the decoder's STACK: it recurses once per container.
+/// Measured in the shipped module (2026-12-24): the deepest table tower the
+/// bound admits (7 containers a level) takes 574 KiB of the 4 MiB
+/// (`.cargo/config.toml`), the deepest text-box tower (8 a level) 521 KiB,
+/// a small document 58 KiB; `rmp_serde` took 768, 691 and 70. A build that
+/// inlines more needs about twice that, which `nesting_door_tests`'
+/// `decode_at_the_payload_depth_fits_the_wasm_stack` leaves room for on
+/// every release-profile `wasm-pack test`. The old bound, rmp-serde's
+/// default of 1 024, let a hostile snapshot run the worker off the 1 MiB it
+/// then had before the model's nesting check
+/// (`SnapshotError::NestingTooDeep`, issue #378) could refuse it.
 ///
 /// What legitimate documents need: the deepest one any door admits —
 /// tables nested [`crate::MAX_TABLE_NESTING`] cells deep inside a text box
@@ -227,12 +229,10 @@ pub fn encode<T: Serialize + ?Sized>(payload: &T) -> Result<Vec<u8>, SnapshotErr
     let mut out = Vec::with_capacity(4096);
     out.extend_from_slice(&MAGIC);
     out.push(FORMAT_VERSION);
-    /* `with_struct_map` = named fields. Positional (array) structs would be
-    ~30 % smaller but only tolerate APPENDED fields; named maps tolerate
-    any addition, which is the whole point of `#[serde(default)]`. */
-    let mut ser = rmp_serde::Serializer::new(&mut out).with_struct_map();
-    payload
-        .serialize(&mut ser)
+    /* Named fields. Positional (array) structs would be ~30 % smaller but
+    only tolerate APPENDED fields; named maps tolerate any addition, which is
+    the whole point of `#[serde(default)]`. */
+    crate::msgpack::encode_named(payload, &mut out)
         .map_err(|e| SnapshotError::Encode(e.to_string()))?;
     Ok(out)
 }
@@ -269,14 +269,11 @@ pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<Decoded<T>, SnapshotE
 /// The recursive decode of a payload [`validate_payload`] accepted. Issue
 /// #694 — the decoder's own depth limit is set to [`MAX_PAYLOAD_DEPTH`]
 /// too, so it cannot recurse deeper than the walk allowed even if the two
-/// ever disagreed. rmp-serde counts every array / map it enters, empty ones
-/// included, and refuses when its counter reaches zero; the walk counts
-/// the non-empty ones. `MAX_PAYLOAD_DEPTH` non-empty containers around an
-/// empty one are `MAX_PAYLOAD_DEPTH + 1` levels to rmp-serde, which a
-/// counter starting at `MAX_PAYLOAD_DEPTH + 2` admits.
+/// ever disagreed. The decoder counts every array / map it enters, empty ones
+/// included; the walk counts the non-empty ones, so `MAX_PAYLOAD_DEPTH` of
+/// them around an empty one are one level more to the decoder.
 fn decode_validated<T: DeserializeOwned>(payload: &[u8]) -> Result<T, SnapshotError> {
-    let mut de = rmp_serde::Deserializer::from_read_ref(payload);
-    de.set_max_depth(MAX_PAYLOAD_DEPTH + 2);
+    let mut de = crate::msgpack::Decoder::new(payload, MAX_PAYLOAD_DEPTH + 1);
     <T as serde::Deserialize>::deserialize(&mut de)
         .map_err(|e| SnapshotError::Decode(e.to_string()))
 }
@@ -287,7 +284,7 @@ fn decode_validated<T: DeserializeOwned>(payload: &[u8]) -> Result<T, SnapshotEr
 /// binary / extension needs its bytes, an array its `n` values and a map
 /// its `2n` (each value is at least one byte). Containers may nest at most
 /// [`MAX_PAYLOAD_DEPTH`] deep. Returns the length of the value; bytes after
-/// it are ignored, exactly as `rmp_serde::from_slice` ignores them.
+/// it are ignored, exactly as the decoder ignores them.
 ///
 /// Iterative (one `u64` per open container), so a hostile nesting depth
 /// costs neither stack nor more than `8 × MAX_PAYLOAD_DEPTH` bytes of heap.
@@ -422,8 +419,9 @@ where
     V: Serialize,
     S: Serializer,
 {
-    let sorted: BTreeMap<&K, &V> = map.iter().collect();
-    sorted.serialize(serializer)
+    let mut sorted: Vec<(&K, &V)> = map.iter().collect();
+    crate::sort::by(&mut sorted, |a, b| a.0.cmp(b.0));
+    serializer.collect_map(sorted)
 }
 
 /// Issue #422 — the most bytes [`de_bounded_vector`] reserves up front

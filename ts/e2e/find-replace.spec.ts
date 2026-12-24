@@ -240,7 +240,7 @@ test('review mode records what is replaced', async ({ page }) => {
     await page.getByRole('textbox', { name: 'Replace with' }).fill('zdog');
     await page.getByRole('button', { name: 'Replace All' }).click();
     await expect(page.locator('.nge-navigation__done')).toContainText('in 3 places.');
-    await expect(reviewRows(page), 'an insertion and a deletion each').toHaveCount(6);
+    await expect(reviewRows(page), 'one card for each replacement').toHaveCount(3);
     await decideAll(page, 'Reject');
     expect(await documentText(page)).toBe('zcat one\nzcat two\nzcat three');
 });

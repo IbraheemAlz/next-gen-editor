@@ -24,7 +24,7 @@ use crate::schema::family::NsFamily;
 use crate::writer::{self, push_escaped_attr};
 use engine::html_object::ObjectWriter;
 use engine::media::MAX_CLIPBOARD_MEDIA_BYTES;
-use engine::{DocumentTree, Field, InlineKind, InlineObject};
+use engine::{DocumentTree, Field, InlineKind, InlineObject, NoteKind};
 use filter::{Markup, Place, filtered};
 use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap};
@@ -225,6 +225,18 @@ impl ObjectWriter for ObjectCopier<'_> {
         let close = std::str::from_utf8(&field.source.as_deref()?.close).ok()?;
         let runs = [&open, "<w:r><w:t>x</w:t></w:r>", close].concat();
         Some(self.leaving(&runs, Vec::new())?.0)
+    }
+
+    fn in_notes(&self, kind: NoteKind) -> Box<dyn ObjectWriter + '_> {
+        let part = match kind {
+            NoteKind::Footnote => StoryPart::Footnotes,
+            NoteKind::Endnote => StoryPart::Endnotes,
+        };
+        let hidden = self.hidden;
+        Box::new(ObjectCopier {
+            hidden,
+            ..ObjectCopier::new(self.doc, &part)
+        })
     }
 }
 

@@ -65,6 +65,19 @@ describe('pictureNotPastedCount / pasteNotices (#616)', () => {
     });
 });
 
+describe('a text box where none can stand (#1084)', () => {
+    it('is a text box, and says where it can go', () => {
+        const [one] = pasteNotices([note('TEXT_BOX', 1)]);
+        expect(one?.title).toBe('1 text box was not pasted');
+        expect(one?.lines).toEqual([
+            '1 text box cannot stand in a footnote, an endnote or another text box; only the text was pasted.',
+        ]);
+        expect(one?.action).toContain('a header or a footer');
+        const [all] = pasteNotices([note('TEXT_BOX', 2), note('DRAWING', 1), note('NO_DATA', 1)]);
+        expect(all?.title).toBe('4 pictures, drawings and text boxes were not pasted');
+    });
+});
+
 /* ---- createEditorState().lastPasteNotes() ------------------------------ */
 
 const listeners: Array<(e: Event) => void> = [];

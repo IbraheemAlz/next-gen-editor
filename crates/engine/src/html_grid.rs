@@ -327,9 +327,14 @@ impl TableBuild {
             return;
         }
         /* Merges reaching past the row's last cell: fill the gap with
-        plain cells, then cover them. */
+        plain cells, then cover them. Where no cell may be added any more
+        the merges end, or this would find the same one for ever (#1145). */
         while let Some(next) = (row.at..self.spans.len()).find(|&c| self.spans[c].is_some()) {
-            while row.at < next && self.fill.take() {
+            while row.at < next {
+                if !self.fill.take() {
+                    self.spans.clear();
+                    break;
+                }
                 row.push(covered_cell(CellProperties::default()), 1);
             }
             self.cover(&mut row);
@@ -665,7 +670,7 @@ fn cell_margins([top, right, bottom, left]: [Option<i32>; 4]) -> CellMargins {
 
 /// The values of a CSS shorthand for the four sides: top, right, bottom,
 /// left.
-fn four(v: &str) -> [Option<&str>; 4] {
+pub(crate) fn four(v: &str) -> [Option<&str>; 4] {
     let mut words = crate::html::css_tokens(v);
     let top = words.next();
     let right = words.next().or(top);
@@ -869,6 +874,17 @@ impl Edge {
             ..BorderStroke::default()
         })
     }
+}
+
+/// Issue #1085 — the lines the declarations `css` draw around a paragraph, on
+/// the sides of the page; `None`: they say nothing about any.
+pub(crate) fn declared_borders(css: &str) -> Option<CellBorders> {
+    let edges = Edges {
+        across: [None, None],
+        ..Edges::read(css)
+    };
+    let says = edges.said || edges.word.iter().any(Option::is_some);
+    says.then(|| edges.strokes().unwrap_or_default())
 }
 
 /// A CSS `border` value as a stroke; `None`: it draws no line.

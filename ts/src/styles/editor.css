@@ -194,30 +194,18 @@
     z-index: 2;
 }
 
-/* Issue #191 — the box the toolbar hangs from: the selected picture's
-   bounding box, upright however the picture is turned. */
-.image-toolbar-anchor {
+/* Issue #853 — the angle stands above the turned picture's bounding box. */
+.image-angle-anchor {
     position: absolute;
     pointer-events: none;
     z-index: 3;
 }
 
-/* Issue #82 — the image toolbar (picture tools, wrap picker) floats just
-   above the selected picture; unlike the outline it takes the pointer. */
-.image-toolbar {
+/* Word's "Layout options" beside the selected picture. */
+.image-options {
     position: absolute;
-    bottom: calc(100% + 8px);
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 4px;
     pointer-events: auto;
-    z-index: 3;
-}
-
-.image-toolbar[data-below='true'] {
-    top: calc(100% + 8px);
-    bottom: auto;
+    z-index: 4;
 }
 
 .image-handle {

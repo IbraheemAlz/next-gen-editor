@@ -147,9 +147,9 @@ fn changes() -> [(&'static str, TableTouch); 14] {
         ("sort", C::RowsMoved(0, 2)),
         ("insert above b", C::RowInserted(1)),
         ("insert below b", C::RowInserted(2)),
-        ("delete b", C::RowGone(1)),
+        ("delete b", C::RowsGone(1, 1)),
         ("insert at 2", C::ColumnInserted(1)),
-        ("delete 2", C::ColumnGone(1)),
+        ("delete 2", C::ColumnsGone(1, 1)),
         ("cell a1", C::Cells(rect(0, 0, 0, 0))),
         ("cell b2", C::Cells(rect(1, 1, 1, 1))),
         ("merge b2 b3", C::CellsMerged(rect(1, 2, 1, 1))),
@@ -206,7 +206,7 @@ fn a_control_around_the_table_holds_all_of_it() {
         let d = around(CONTENT, more);
         assert_eq!(names(&d, ControlRefusal::ContentLocked), all, "{more}");
         assert_eq!(
-            touch(&d, TableTouch::RowGone(9)),
+            touch(&d, TableTouch::RowsGone(9, 9)),
             LOCKED,
             "a row that is not there is no way in"
         );
@@ -255,7 +255,7 @@ fn a_control_around_rows_holds_them_and_what_is_between_them() {
     row_control(&mut t, 0, 1, CONTROL);
     let d = doc(t);
     assert_eq!(
-        touch(&d, TableTouch::RowGone(1)),
+        touch(&d, TableTouch::RowsGone(1, 1)),
         None,
         "the other row keeps it"
     );
@@ -304,7 +304,7 @@ fn a_control_in_a_cell_goes_with_the_cell_unless_it_must_stay() {
     one_row.rows.truncate(1);
     one_row.rows[0].cells[0].blocks = vec![Block::Paragraph(inline("a word", 2, 6, CONTROL))];
     assert_eq!(
-        touch(&doc(one_row), TableTouch::RowGone(0)),
+        touch(&doc(one_row), TableTouch::RowsGone(0, 0)),
         STAYS,
         "a table that loses its last row is gone"
     );

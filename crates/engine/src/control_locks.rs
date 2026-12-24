@@ -51,10 +51,10 @@ pub enum TableTouch {
     RowsMoved(u32, u32),
     /// A row comes in front of this one.
     RowInserted(u32),
-    RowGone(u32),
+    RowsGone(u32, u32),
     /// A column comes in beside this one and takes half its width.
     ColumnInserted(u32),
-    ColumnGone(u32),
+    ColumnsGone(u32, u32),
     /// The properties of these cells.
     Cells(GridRect),
     /// These cells become one.
@@ -146,11 +146,16 @@ impl Site<'_> {
         })
     }
 
-    /// The change with a table that loses its only row or column gone.
+    /// The change with a table that loses all its rows or columns gone.
     fn settled(&self, change: TableTouch) -> TableTouch {
+        let all = |(from, to): (u32, u32), count: usize| {
+            count <= 1 || (from == 0 && to as usize + 1 >= count)
+        };
         match change {
-            TableTouch::RowGone(_) if self.table.rows.len() <= 1 => TableTouch::Gone,
-            TableTouch::ColumnGone(_) if self.table.grid_width() <= 1 => TableTouch::Gone,
+            TableTouch::RowsGone(a, b) if all((a, b), self.table.rows.len()) => TableTouch::Gone,
+            TableTouch::ColumnsGone(a, b) if all((a, b), self.table.grid_width()) => {
+                TableTouch::Gone
+            }
             c => c,
         }
     }
@@ -162,11 +167,11 @@ impl Site<'_> {
             Place::Around { .. } => true,
             Place::Rows(a, b) => match change {
                 C::Properties | C::Gone => false,
-                C::Widths | C::ColumnInserted(_) | C::ColumnGone(_) => true,
+                C::Widths | C::ColumnInserted(_) | C::ColumnsGone(..) => true,
                 C::Rows(x, y) => overlap((a, b), (x.min(y), x.max(y))),
                 C::RowsMoved(x, y) => a < b && overlap((a, b), (x.min(y), x.max(y))),
                 C::RowInserted(at) => a < at && at <= b,
-                C::RowGone(r) => a <= r && r <= b,
+                C::RowsGone(x, y) => overlap((a, b), (x, y)),
                 C::Cells(r) | C::CellsMerged(r) => {
                     let r = r.normalized();
                     overlap((a, b), (r.top, r.bottom))
@@ -176,7 +181,8 @@ impl Site<'_> {
                 let cols = grid_cols(self.table.rows.get(row as usize), from, to);
                 match change {
                     C::Widths => true,
-                    C::ColumnInserted(c) | C::ColumnGone(c) => overlap(cols, (c, c)),
+                    C::ColumnInserted(c) => overlap(cols, (c, c)),
+                    C::ColumnsGone(x, y) => overlap(cols, (x, y)),
                     C::Cells(r) | C::CellsMerged(r) => {
                         let r = r.normalized();
                         r.top <= row && row <= r.bottom && overlap(cols, (r.left, r.right))
@@ -185,12 +191,23 @@ impl Site<'_> {
                     | C::Rows(..)
                     | C::RowsMoved(..)
                     | C::RowInserted(_)
-                    | C::RowGone(_)
+                    | C::RowsGone(..)
                     | C::Gone => false,
                 }
             }
             Place::In { .. } => false,
         }
+    }
+
+    /// Whether the cell merges downwards past row `last`: what it holds goes to
+    /// the rows below when those above go.
+    fn is_handed_down(&self, (row, cell): (u32, u32), last: u32) -> bool {
+        let r = self.table.rows.get(row as usize);
+        let column = r.and_then(|r| row_extents(r).nth(cell as usize));
+        column.is_some_and(|(_, start, _)| {
+            let (top, bottom) = self.table.vmerge_run_rows(row as usize, start);
+            top == row as usize && bottom > last as usize
+        })
     }
 
     /// Whether a control at `place` goes with what `change` takes.
@@ -200,19 +217,19 @@ impl Site<'_> {
             (Place::Around { alone }, C::Gone) => alone,
             (Place::Around { .. }, _) => false,
             (_, C::Gone) => true,
-            (Place::Rows(a, b), C::RowGone(r)) => a == b && a == r,
-            (Place::Cells { row, .. }, C::RowGone(r)) => row == r,
-            (Place::In { row, cell }, C::RowGone(r)) => {
-                /* A cell merged downwards hands its content to the next row. */
-                let handed = self.table.merges_starting_in_row(row as usize);
-                row == r && !handed.iter().any(|(i, _)| *i == cell as usize)
+            (Place::Rows(a, b), C::RowsGone(x, y)) => within((a, b), (x, y)),
+            (Place::Cells { row, .. }, C::RowsGone(x, y)) => x <= row && row <= y,
+            (Place::In { row, cell }, C::RowsGone(x, y)) => {
+                x <= row && row <= y && !self.is_handed_down((row, cell), y)
             }
-            (Place::Cells { row, from, to }, C::ColumnGone(c)) => {
-                grid_cols(self.table.rows.get(row as usize), from, to) == (c, c)
-            }
-            (Place::In { row, cell }, C::ColumnGone(c)) => {
-                grid_cols(self.table.rows.get(row as usize), cell, cell) == (c, c)
-            }
+            (Place::Cells { row, from, to }, C::ColumnsGone(x, y)) => within(
+                grid_cols(self.table.rows.get(row as usize), from, to),
+                (x, y),
+            ),
+            (Place::In { row, cell }, C::ColumnsGone(x, y)) => within(
+                grid_cols(self.table.rows.get(row as usize), cell, cell),
+                (x, y),
+            ),
             (Place::Cells { .. }, C::CellsMerged(_)) => self.changes(place, change),
             _ => false,
         }
@@ -226,7 +243,7 @@ impl Site<'_> {
             Place::Rows(a, b) => match change {
                 C::Rows(x, y) | C::RowsMoved(x, y) => within((x.min(y), x.max(y)), (a, b)),
                 C::RowInserted(at) => a < at && at <= b,
-                C::RowGone(r) => a <= r && r <= b,
+                C::RowsGone(x, y) => within((x, y), (a, b)),
                 C::Cells(r) | C::CellsMerged(r) => {
                     let r = r.normalized();
                     within((r.top, r.bottom), (a, b))

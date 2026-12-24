@@ -32,11 +32,17 @@ impl<'a> InOrder<'a> {
         written: impl Fn(&Hyperlink) -> bool,
     ) -> Self {
         let mut links: Vec<_> = para.hyperlinks.iter().filter(|h| written(h)).collect();
-        links.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
+        engine::sort::by(&mut links, |a, b| {
+            a.start.cmp(&b.start).then(b.end.cmp(&a.end))
+        });
         let mut revisions: Vec<_> = revisions.iter().rev().collect();
-        revisions.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
+        engine::sort::by(&mut revisions, |a, b| {
+            a.start.cmp(&b.start).then(b.end.cmp(&a.end))
+        });
         let mut fields: Vec<_> = para.fields.iter().filter(|f| f.is_local()).collect();
-        fields.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
+        engine::sort::by(&mut fields, |a, b| {
+            a.start.cmp(&b.start).then(b.end.cmp(&a.end))
+        });
         Self {
             links,
             revisions,
@@ -159,7 +165,7 @@ impl Nesting {
             }
         }
         let mut by_end = Vec::from_iter(0..wrappers.len());
-        by_end.sort_by_key(|&i| (wrappers[i].end, wrappers[i].end_turn));
+        engine::sort::by_key(&mut by_end, |&i| (wrappers[i].end, wrappers[i].end_turn));
         Self {
             wrappers,
             by_end,

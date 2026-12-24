@@ -13,6 +13,7 @@
 //!   (the shell's resize handles never send one), like `InsertTextBox`;
 //! - a fixed offset (`offset_h_emu`, `offset_v_emu`) must lie in
 //!   `-MAX_DRAWING_EMU..=MAX_DRAWING_EMU` (`ST_Coordinate`, signed);
+//!   so must the place `SetImageWrap` is given (issue #137);
 //! - a crop (`SetImageFraming`, issue #853) must hold the model's own rule
 //!   ([`engine::ImageFraming::beyond_bound`]) and leave something of the
 //!   picture to see.
@@ -78,6 +79,8 @@ fn first_refused(cmd: &Command) -> Option<Refused> {
             .or_else(|| offset("offset.h_emu", to.h_emu.unwrap_or(0)))
             .or_else(|| offset("offset.v_emu", to.v_emu.unwrap_or(0)))
         }
+        Command::SetImageWrap { place: Some(p), .. } => offset("place.h_emu", p.h_emu.unwrap_or(0))
+            .or_else(|| offset("place.v_emu", p.v_emu.unwrap_or(0))),
         _ => None,
     }
 }
@@ -166,6 +169,29 @@ mod tests {
     fn the_bound_is_words_22_inches() {
         assert_eq!(MAX_DRAWING_EMU, 22 * 914_400);
         assert_eq!(MAX_DRAWING_EMU, 20_116_800);
+    }
+
+    /// Issue #137 - a journal says where a picture stood that now floats.
+    #[test]
+    fn a_place_must_lie_in_the_signed_bound() {
+        let place = |h_emu, v_emu| Command::SetImageWrap {
+            path: BlockPath::top(0),
+            at: 0,
+            wrap: bridge::ImageWrapMode::Square,
+            story: Vec::new(),
+            place: Some(bridge::PictureOffset { h_emu, v_emu }),
+        };
+        let bound = MAX_DRAWING_EMU;
+        assert!(check_command(&place(Some(-bound), Some(bound))).is_ok());
+        assert!(check_command(&place(None, None)).is_ok());
+        for (h, v, field) in [
+            (Some(bound + 1), None, "place.h_emu"),
+            (Some(0), Some(i64::MIN), "place.v_emu"),
+        ] {
+            let (kind, message) = refusal(&place(h, v));
+            assert_eq!(kind, Some(ErrorKind::OutOfRange));
+            assert!(message.contains(field), "{message}");
+        }
     }
 
     #[test]

@@ -1,11 +1,32 @@
-//! Page setup by command: margins, paper, orientation, section direction and
-//! mirrored margins (`Command::SetPageSetup` and the commands that set one of
-//! them alone), columns, and which sections they all are for (issue #998).
+//! Page setup by command: margins, paper, orientation, section direction,
+//! vertical alignment and mirrored margins (`Command::SetPageSetup` and the
+//! commands that set one of them alone), columns, and which sections they all
+//! are for (issue #998).
 
 use crate::{Engine, ordered, to_engine_pos};
-use bridge::{BridgeColumn, ErrorKind, Event, LogicalPos, SectionPart};
-use engine::{Section, SectionScope, same_page_length as same};
+use bridge::{
+    BridgeColumn, ErrorKind, Event, LogicalPos, PageVerticalAlignment as Vertical, SectionPart,
+};
+use engine::{PageVAlign, Section, SectionScope, same_page_length as same};
 use std::ops::RangeInclusive;
+
+/// Issue #1080 — what Word's dialog calls each value.
+const VERTICAL: [(Vertical, PageVAlign); 4] = [
+    (Vertical::Top, PageVAlign::Top),
+    (Vertical::Center, PageVAlign::Center),
+    (Vertical::Justified, PageVAlign::Both),
+    (Vertical::Bottom, PageVAlign::Bottom),
+];
+
+pub(crate) fn vertical_to_engine(v: Vertical) -> PageVAlign {
+    let same = VERTICAL.iter().find(|(name, _)| *name == v);
+    same.map_or_else(Default::default, |(_, v)| *v)
+}
+
+pub(crate) fn vertical_to_bridge(v: PageVAlign) -> Vertical {
+    let same = VERTICAL.iter().find(|(_, value)| *value == v);
+    same.map_or_else(Default::default, |(name, _)| *name)
+}
 
 impl Engine {
     /// The sections a page setup command changes: with `at` the one
@@ -129,7 +150,7 @@ impl Engine {
 /// What `sections` do not agree on (`BridgeSectionGeometry.mixed`).
 pub(crate) fn mixed_parts(sections: &[Section]) -> Vec<SectionPart> {
     type Agree = fn(&Section, &Section) -> bool;
-    const PARTS: [(SectionPart, Agree); 10] = [
+    const PARTS: [(SectionPart, Agree); 11] = [
         (SectionPart::PaperSize, |a, b| {
             let sides = |s: &Section| {
                 let (w, h) = (s.geometry.width, s.geometry.height);
@@ -175,6 +196,9 @@ pub(crate) fn mixed_parts(sections: &[Section]) -> Vec<SectionPart> {
         }),
         (SectionPart::PageBorders, |a, b| {
             a.page_borders == b.page_borders
+        }),
+        (SectionPart::VerticalAlignment, |a, b| {
+            a.v_align == b.v_align
         }),
     ];
     let Some((first, rest)) = sections.split_first() else {

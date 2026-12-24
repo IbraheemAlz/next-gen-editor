@@ -90,6 +90,7 @@ mod live_place;
 /// fingerprints, so a re-minted key is decoded again).
 mod media_registry;
 mod missing_glyphs;
+mod note_nav;
 mod note_separators;
 /// Issues #1024 / #903 — a picture, shape or line selected as an object.
 mod object_selection;
@@ -131,6 +132,8 @@ pub(crate) use paragraph_cache_key::paragraph_layout_key;
 /// Issue #503 (residue) - the command-boundary border stroke width guard
 /// (`2..=96` eighths of a point, Word's 1/4 pt ..= 12 pt).
 mod border_guard;
+/// Issue #833 — copied cells take the places of a table's cells.
+mod cell_paste;
 /// Issue #865 — drop caps by command.
 mod drop_cap_commands;
 /// Issue #459 — the command-boundary EMU range guard (picture extents and
@@ -162,6 +165,8 @@ mod table_widths;
 /// Issue #467 — the command-boundary text guard (control characters,
 /// noncharacters) every text-bearing command passes through.
 mod text_input_guard;
+/// Issue #921 — paragraphs as records with fields: Sort.
+mod text_table_commands;
 /// Issue #893 — a typed address becomes a link.
 mod typed_links;
 /// Issue #774 — a typing / deleting burst is ONE undo step.
@@ -1310,6 +1315,17 @@ impl StoryTarget {
         }
     }
 
+    /// Issue #1084 — what a paste into this story may bring.
+    fn paste_place(&self) -> engine::html::PastePlace {
+        use engine::html::PastePlace;
+        match self {
+            StoryTarget::Body => PastePlace::Body,
+            StoryTarget::Header { .. } | StoryTarget::Footer { .. } => PastePlace::HeaderFooter,
+            StoryTarget::Note { .. } => PastePlace::Note,
+            StoryTarget::TextBox { .. } => PastePlace::TextBox,
+        }
+    }
+
     /// The story this target edits (`None` for the body), as the engine
     /// addresses it — what a story transaction reads and writes back
     /// (`DocumentTree::story_blocks` / `with_story_blocks`). Two targets
@@ -2350,6 +2366,18 @@ struct RevisionOut {
     /// `path` are rooted in it); absent for the body.
     #[serde(skip_serializing_if = "Option::is_none")]
     story: Option<review_story::RevisionStoryOut>,
+    /// The first `revision_id` of the change (`engine::Change`) this record is
+    /// part of: the records of one card of the review pane share it.
+    change: u32,
+    /// The text it covers, on one line (`engine::ChangeWords`).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    text: String,
+    /// What else it covers (`engine::HELD`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    holds: Vec<&'static str>,
+    /// Which formatting it changed (`engine::LOOKS`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    look: Vec<&'static str>,
 }
 
 fn is_zero_u32(v: &u32) -> bool {
@@ -2358,9 +2386,10 @@ fn is_zero_u32(v: &u32) -> bool {
 
 /// The `revisions_snapshot()` rows: every tracked change the resolver
 /// reaches — the body's, then every other story's (issue #368), each row
-/// naming its `story`. Within a story, in document order: per paragraph its
-/// text revisions, then its mark's changes (issue #262: the empty range at
-/// the paragraph end; issue #303: one row per change, in order) — and, issue
+/// naming its `story`. Within a story, change by change in the order Next
+/// goes to them ([`engine::ChangeWords::place`]): the text revisions, the
+/// marks' changes (issue #262: the empty range at the paragraph end; issue
+/// #303: one row per change, in order) — and, issue
 /// #365, every row change of a table — each with its issue #304
 /// `revision_id` (the range alone addresses only a mark's FIRST change, and
 /// no row change; the id addresses each). Issue #440 — table cells at every
@@ -2376,9 +2405,11 @@ fn revision_rows(doc: &DocumentTree) -> Vec<RevisionOut> {
     } else {
         HashMap::new()
     };
-    entries
-        .into_iter()
-        .filter_map(|e| {
+    let words = doc.change_words(&entries);
+    let mut said: Vec<_> = entries.into_iter().zip(words).collect();
+    engine::sort::by_key(&mut said, |(_, words)| words.place);
+    said.into_iter()
+        .filter_map(|(e, words)| {
             let block = match e.at.path.steps.first() {
                 Some(EnginePathStep::Block(b)) => *b,
                 _ => return None,
@@ -2429,6 +2460,10 @@ fn revision_rows(doc: &DocumentTree) -> Vec<RevisionOut> {
                 path: engine_to_bridge_path(e.at.path.clone()),
                 depth,
                 story: review_story::revision_story(&e.at.story, &markers),
+                change: words.change,
+                text: words.text,
+                holds: words.holds,
+                look: words.look,
             })
         })
         .collect()
@@ -2875,11 +2910,11 @@ fn row_inserted(
     }
 }
 
-/// Build cell-rectangular highlight rects for `TableCells` selection
-/// — one rect per spanned cell, the union of every line band that
-/// belongs to a paragraph inside that cell. Issue #484 — the rectangle is
-/// in GRID columns: a cell is in it when its row is and its grid columns
-/// (`table`, the selected table) reach into the rectangle's.
+/// The highlight of a `TableCells` selection: every cell of the rectangle
+/// whole, as Word shows it, so a selected cell without text shows too.
+/// Issue #484 — the rectangle is in GRID columns: a cell is in it when its
+/// row is and its grid columns (`table`, the selected table) reach into the
+/// rectangle's.
 fn table_cell_rects(
     geom: &[LineGeom],
     table: &engine::Table,
@@ -2889,8 +2924,10 @@ fn table_cell_rects(
     to_row: u32,
     to_col: u32,
 ) -> Vec<BridgeRect> {
-    use std::collections::HashMap;
-    let mut by_cell: HashMap<(u32, u32), BridgeRect> = HashMap::new();
+    let is_cell = |step: &&BridgePathStep| matches!(step, BridgePathStep::Cell { .. });
+    let depth = table_path.steps.iter().filter(is_cell).count();
+    let mut cells = CellBoxes::default();
+    let mut rects = Vec::new();
     for line in geom {
         let Some((r, c)) = cell_of(&line.path, table_path) else {
             continue;
@@ -2901,35 +2938,32 @@ fn table_cell_rects(
         if r < from_row || r > to_row || region.right < from_col || region.left > to_col {
             continue;
         }
-        let line_rect = BridgeRect {
-            x: line.start_x,
-            y: line.y_top,
-            w: line
-                .runs
-                .iter()
-                .map(|run_g| {
-                    run_g.slots.iter().map(|s| s.x).fold(line.start_x, f32::max) - line.start_x
-                })
-                .fold(0.0_f32, f32::max),
-            h: line.height,
-        };
-        by_cell
-            .entry((r, c))
-            .and_modify(|r| {
-                let x0 = r.x.min(line_rect.x);
-                let y0 = r.y.min(line_rect.y);
-                let x1 = (r.x + r.w).max(line_rect.x + line_rect.w);
-                let y1 = (r.y + r.h).max(line_rect.y + line_rect.h);
-                *r = BridgeRect {
-                    x: x0,
-                    y: y0,
-                    w: x1 - x0,
-                    h: y1 - y0,
-                };
-            })
-            .or_insert(line_rect);
+        rects.extend(cells.first_of(line, depth));
     }
-    by_cell.into_values().collect()
+    rects
+}
+
+/// The boxes of cells for a highlight, each once: every line of a cell names
+/// the cell's box, and a cell cut by a page has one on each page.
+#[derive(Default)]
+struct CellBoxes(std::collections::HashSet<[i32; 4]>);
+
+impl CellBoxes {
+    /// The box of the cell `line` stands in, `depth` tables deep, unless an
+    /// earlier line gave it. Whole pixels, or the edge two selected cells
+    /// share would show as a line.
+    fn first_of(&mut self, line: &LineGeom, depth: usize) -> Option<BridgeRect> {
+        let cell = line.cells.get(depth)?;
+        let [x0, y0, x1, y1] = [cell.x0, cell.y0, cell.x1, cell.y1].map(f32::round);
+        self.0
+            .insert([x0, y0, x1, y1].map(|v| v as i32))
+            .then_some(BridgeRect {
+                x: x0,
+                y: y0,
+                w: x1 - x0,
+                h: y1 - y0,
+            })
+    }
 }
 
 /// Issue #615 — a selection's `(anchor, caret)` snapped to whole rows of
@@ -3792,7 +3826,7 @@ fn nested_text_box_at(f: &layout::FloatBox, at: BridgePoint) -> Option<(EngineBl
                 && y <= nf.origin.y + nf.size.height
         })
         .collect();
-    hits.sort_by_key(|nf| (!nf.behind_doc, nf.z_order));
+    engine::sort::by_key(&mut hits, |nf| (!nf.behind_doc, nf.z_order));
     let nf = hits.last()?;
     /* The nested boxes resolved against the story's pseudo page, whose
     block `i` is story block `i`. */
@@ -3811,18 +3845,29 @@ fn float_host_path(paths: &[EngineBlockPath], f: &layout::FloatBox) -> Option<En
             let bp = paths.get(block)?;
             match cell {
                 None => Some(bp.clone()),
-                Some(c) => Some(
-                    EngineBlockPath::top(bp.last_block_index()?)
-                        .push(EnginePathStep::Cell {
-                            row: c.row as u32,
-                            col: c.col as u32,
-                        })
-                        .push(EnginePathStep::Block(c.inner as u32)),
-                ),
+                Some(c) => Some(cell_host_path(bp.last_block_index()?, c)),
             }
         }
         layout::FloatAnchorRef::Header { .. } | layout::FloatAnchorRef::Footer { .. } => None,
     }
+}
+
+/// The paragraph a float of a header or footer band is anchored in, rooted in
+/// that part (issue #573; in a cell since issue #137).
+fn band_host_path(f: &layout::FloatBox) -> EngineBlockPath {
+    match f.anchor.place() {
+        (block, None) => EngineBlockPath::top(block as u32),
+        (block, Some(c)) => cell_host_path(block as u32, c),
+    }
+}
+
+/// The document's address of a paragraph in a cell of the table `table`: the
+/// laid-out table may be a part of a split one.
+fn cell_host_path(table: u32, c: layout::CellAnchorRef) -> EngineBlockPath {
+    let (row, col, block) = c.source;
+    EngineBlockPath::top(table)
+        .push(EnginePathStep::Cell { row, col })
+        .push(EnginePathStep::Block(block))
 }
 
 /// Issue #83 — content key of a text box: the story (through its
@@ -4413,7 +4458,7 @@ impl<'a> StyleContext<'a> {
         para: &'p engine::Paragraph,
     ) -> std::borrow::Cow<'p, engine::Paragraph> {
         let props = self.cascade.cell_props(para, self.para_defaults);
-        let text = cell_breaks::laid_out(&para.text);
+        let text = cell_breaks::laid_out(&para.text, cell_breaks::Place::Cell);
         if props.is_none() && text.is_none() {
             return std::borrow::Cow::Borrowed(para);
         }
@@ -5023,6 +5068,7 @@ fn layout_story_blocks_cut(
     for (block_idx, block) in blocks.iter().enumerate() {
         let mut lb = match block {
             engine::Block::Paragraph(para) => {
+                let para = &*cell_breaks::in_story(para);
                 /* Issue #80 — inline IME preview inside the note being
                 edited. The composition's `at` path is STORY-rooted
                 (`Block(i)` = the note body's i-th block); the caller
@@ -5840,6 +5886,7 @@ fn lay_out_header_footer_box(
     for (block_idx, block) in blocks.iter().enumerate() {
         let mut lb = match block {
             engine::Block::Paragraph(para) => {
+                let para = &*cell_breaks::in_story(para);
                 /* Issue #72 — inline IME preview inside a band. The
                 composition's `at` path is STORY-rooted (`Block(i)` =
                 the part's i-th block); splice exactly like the body
@@ -6374,7 +6421,9 @@ fn tab_stops_to_layout_px(
     {
         *leads = true;
     }
-    out.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    engine::sort::by(&mut out, |a, b| {
+        a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)
+    });
     out
 }
 
@@ -6843,6 +6892,7 @@ fn layout_table_box_uncached(
             closed: false,
             spaced: format.is_spaced(),
             changed: !row.props.revisions.is_empty(),
+            repeated: false,
         });
     }
 
@@ -8452,16 +8502,20 @@ fn collect_table_line_geom_at(
 /// and its width is the reserved glyph advance — issue #191: of a turned
 /// picture that is the bounding box, and the rect is the frame centred in it.
 /// Coordinates are absolute device px, matching `LineGeom` /
-/// `SelectionChanged.rects`.
+/// `SelectionChanged.rects`. `column_x` is the left edge of the column the
+/// paragraph flows in: with the paragraph's top the corner a picture is
+/// measured from once it floats (issue #137; `layout::floats`, the frames
+/// `column` and `paragraph`).
 fn collect_paragraph_image_rects(
     para_box: &ParagraphBox,
-    parent_origin_x: f32,
+    (parent_origin_x, column_x): (f32, f32),
     parent_origin_y: f32,
     path: &BridgeBlockPath,
     out: &mut Vec<bridge::ImageRect>,
 ) {
     let para_x = parent_origin_x + para_box.origin.x;
     let para_y = parent_origin_y + para_box.origin.y;
+    let para_top = para_y + para_box.text_top();
     for line in &para_box.lines {
         let line_x = para_x + line.origin.x;
         let baseline = para_y + line.origin.y + line.baseline;
@@ -8493,8 +8547,9 @@ fn collect_paragraph_image_rects(
                         width_emu: 0,
                         height_emu: 0,
                         floating: false,
-                        frame_x: 0.0,
-                        frame_y: 0.0,
+                        frame_x: column_x,
+                        frame_y: para_top,
+                        can_float: true,
                         aligned_h: false,
                         aligned_v: false,
                         wrap: None,
@@ -8544,6 +8599,7 @@ fn float_image_rect(
         floating: true,
         frame_x: base.0 + f.frame_origin.x,
         frame_y: base.1 + f.frame_origin.y,
+        can_float: true,
         aligned_h: false,
         aligned_v: false,
         wrap: None,
@@ -8588,7 +8644,7 @@ fn collect_band_image_rects(
             LayoutBlock::Paragraph(p) => {
                 collect_paragraph_image_rects(
                     p,
-                    content_x,
+                    (content_x, content_x),
                     band_top,
                     &BridgeBlockPath::top(i as u32),
                     out,
@@ -8606,19 +8662,16 @@ fn collect_band_image_rects(
         }
     }
     for f in &page.floats {
-        let block = match (f.anchor, header) {
-            (layout::FloatAnchorRef::Header { block }, true)
-            | (layout::FloatAnchorRef::Footer { block }, false) => block,
-            _ => continue,
+        let here = match f.anchor {
+            layout::FloatAnchorRef::Header { .. } => header,
+            layout::FloatAnchorRef::Footer { .. } => !header,
+            layout::FloatAnchorRef::Body { .. } => false,
         };
-        if f.text_box.is_some() {
+        if !here || f.text_box.is_some() {
             continue;
         }
-        out.push(float_image_rect(
-            f,
-            BridgeBlockPath::top(block as u32),
-            (0.0, page_top),
-        ));
+        let path = engine_to_bridge_path(band_host_path(f));
+        out.push(float_image_rect(f, path, (0.0, page_top)));
     }
     let area = if header {
         bridge::HeaderFooterArea::Header
@@ -8655,7 +8708,8 @@ fn collect_text_box_image_rects(
     for (i, block) in tb.blocks.iter().enumerate() {
         match block {
             LayoutBlock::Paragraph(p) => {
-                collect_paragraph_image_rects(p, cx, cy, &BridgeBlockPath::top(i as u32), out);
+                let path = BridgeBlockPath::top(i as u32);
+                collect_paragraph_image_rects(p, (cx, cx), cy, &path, out);
             }
             LayoutBlock::Table(t) => {
                 collect_table_image_rects(t, i as u32, cx + t.origin.x, cy + t.origin.y, out);
@@ -8843,7 +8897,7 @@ fn char_start_under_x(line: &LineGeom, x: f32) -> Option<u32> {
     for run in &line.runs {
         let mut stops: Vec<(f32, u32)> = run.slots.iter().map(|s| (s.x, s.byte)).collect();
         /* An RTL run lists its logical-end stop last, at its left edge. */
-        stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+        engine::sort::by(&mut stops, |a, b| a.0.total_cmp(&b.0));
         for pair in stops.windows(2) {
             let ((x0, b0), (x1, b1)) = (pair[0], pair[1]);
             if x >= x0 && x < x1 && b0 != b1 {
@@ -9239,7 +9293,7 @@ fn step_left(doc: &DocumentTree, pos: BridgeLogicalPos) -> BridgeLogicalPos {
     use unicode_segmentation::UnicodeSegmentation;
     let walk = CaretWalk::of(doc);
     let engine_path = bridge_to_engine_path(pos.path.clone());
-    if let Some(seen) = walk.text(&engine_path) {
+    if let Some(seen) = walk.steps(&engine_path) {
         let off = seen.to_visible(pos.offset) as usize;
         if off > 0 {
             let target = seen
@@ -9344,7 +9398,7 @@ fn line_end(engine: &Engine, caret: &BridgeLogicalPos, extend: bool) -> Option<B
 fn step_paragraph(doc: &DocumentTree, pos: BridgeLogicalPos, forward: bool) -> BridgeLogicalPos {
     let walk = CaretWalk::of(doc);
     let engine_path = bridge_to_engine_path(pos.path.clone());
-    let Some(seen) = walk.text(&engine_path) else {
+    let Some(seen) = walk.steps(&engine_path) else {
         return pos;
     };
     if forward {
@@ -9369,7 +9423,7 @@ fn step_paragraph(doc: &DocumentTree, pos: BridgeLogicalPos, forward: bool) -> B
 fn step_word_left(doc: &DocumentTree, pos: BridgeLogicalPos) -> BridgeLogicalPos {
     let walk = CaretWalk::of(doc);
     let engine_path = bridge_to_engine_path(pos.path.clone());
-    let Some(seen) = walk.text(&engine_path) else {
+    let Some(seen) = walk.steps(&engine_path) else {
         return pos;
     };
     let off = (seen.to_visible(pos.offset) as usize).min(seen.text.len());
@@ -9394,7 +9448,7 @@ fn step_word_left(doc: &DocumentTree, pos: BridgeLogicalPos) -> BridgeLogicalPos
 fn step_word_right(doc: &DocumentTree, pos: BridgeLogicalPos) -> BridgeLogicalPos {
     let walk = CaretWalk::of(doc);
     let engine_path = bridge_to_engine_path(pos.path.clone());
-    let Some(seen) = walk.text(&engine_path) else {
+    let Some(seen) = walk.steps(&engine_path) else {
         return pos;
     };
     let off = (seen.to_visible(pos.offset) as usize).min(seen.text.len());
@@ -9418,7 +9472,7 @@ fn step_right(doc: &DocumentTree, pos: BridgeLogicalPos) -> BridgeLogicalPos {
     use unicode_segmentation::UnicodeSegmentation;
     let walk = CaretWalk::of(doc);
     let engine_path = bridge_to_engine_path(pos.path.clone());
-    if let Some(seen) = walk.text(&engine_path) {
+    if let Some(seen) = walk.steps(&engine_path) {
         let off = seen.to_visible(pos.offset) as usize;
         if off < seen.text.len() {
             let target = seen
@@ -10021,26 +10075,27 @@ fn selection_rects_geom(
     /* Cross-container selection (Backlog table-trap bug; issue #615). A
     linear range that brackets a table (body text before it to body text
     after it), or ENTERS one from outside (the selection snaps to its
-    whole rows, `snap_selection_ends`), shades the cells it covers whole —
-    not just the text-spans inside each cell, which would otherwise look
-    like fragmented strips with white gutters (and nothing at all for an
-    empty cell). A line inside a cell of a table that does not hold BOTH
-    ends of the range, and that the range covers from its start to its
-    end, paints a cell-full-width rect (`hit_left .. hit_left +
-    hit_width`); every other line clips against its text-spans (a range
-    inside one cell, or across the cells of one table, is unchanged).
-    Each line still emits its own rect, so the highlight tracks line
-    wraps and spans pages. */
-    let in_crossed_table = |path: &BridgeBlockPath| {
-        path.steps.iter().enumerate().any(|(p, step)| {
-            matches!(step, BridgePathStep::Cell { .. }) && {
+    whole rows, `snap_selection_ends`), shades the cells it covers whole,
+    their boxes and not the text in them: the outermost cell of a table
+    that does not hold BOTH ends of the range, for a line that the range
+    covers from its start to its end. Every other line clips against its
+    text-spans (a range inside one cell, or across the cells of one table,
+    is unchanged). */
+    let crossed_cell = |path: &BridgeBlockPath| {
+        let is_cell =
+            |(_, step): &(usize, &BridgePathStep)| matches!(step, BridgePathStep::Cell { .. });
+        path.steps
+            .iter()
+            .enumerate()
+            .filter(is_cell)
+            .position(|(p, _)| {
                 let table = BridgeBlockPath {
                     steps: path.steps[..p].to_vec(),
                 };
                 !(table.is_ancestor_of(&start.path) && table.is_ancestor_of(&end.path))
-            }
-        })
+            })
     };
+    let mut cells = CellBoxes::default();
     let mut rects: Vec<BridgeRect> = Vec::new();
     for line in geom {
         /* Skip lines whose paragraph sits before start or after end in
@@ -10052,13 +10107,8 @@ fn selection_rects_geom(
         }
         let whole_line = (cmp_start == Ordering::Greater || start.offset <= line.start_byte)
             && (cmp_end == Ordering::Less || end.offset >= line.end_byte);
-        if whole_line && in_crossed_table(&line.path) {
-            rects.push(BridgeRect {
-                x: line.hit_left,
-                y: line.y_top,
-                w: line.hit_width,
-                h: line.height,
-            });
+        if whole_line && let Some(depth) = crossed_cell(&line.path) {
+            rects.extend(cells.first_of(line, depth));
             continue;
         }
         let lo = if cmp_start == Ordering::Equal {
@@ -10880,7 +10930,7 @@ fn a11y_inline_marks(
         }
     }
     marks.extend(cell_breaks::marks(&p.text));
-    marks.sort_by_key(|m| m.at);
+    engine::sort::by_key(&mut marks, |m| m.at);
     marks.dedup_by_key(|m| m.at);
     marks
 }
@@ -11016,6 +11066,7 @@ fn build_a11y_nodes_of<'b>(
     for (i, b) in blocks.into_iter().enumerate() {
         push_a11y_block(&mut out, i, b, dirs, scope);
     }
+    cell_breaks::read_nodes(&mut out, cell_breaks::Place::Story);
     out
 }
 
@@ -11084,7 +11135,7 @@ fn push_a11y_paragraph(
             .filter(|(_, a)| a.kind == engine::NoteKind::Footnote)
             .filter(|(at, _)| !in_ranges(&gone, *at))
             .collect();
-        refs.sort_by_key(|(at, _)| *at);
+        engine::sort::by_key(&mut refs, |(at, _)| *at);
         for (_, anchor) in refs {
             if notes.doc.note_story(anchor).is_none() || !notes.emitted.borrow_mut().insert(anchor)
             {
@@ -11123,7 +11174,7 @@ fn push_a11y_text_boxes(
         .filter(|io| !in_ranges(hidden, io.at))
         .flat_map(|io| io.stories().enumerate().map(move |(i, s)| (io, i, s)))
         .collect();
-    boxes.sort_by_key(|(io, i, _)| (io.at, *i));
+    engine::sort::by_key(&mut boxes, |(io, i, _)| (io.at, *i));
     for (io, i, story) in boxes {
         let label = io.text_box_label().or_else(|| io.image_label());
         let (name, description) = label.unwrap_or((None, None));
@@ -11211,7 +11262,7 @@ fn build_a11y_table(
                     push_a11y_paragraph(&mut nodes, p, cell_dirs, cell_scope, &cell_path);
                 }
             }
-            cell_breaks::read_nodes(&mut nodes);
+            cell_breaks::read_nodes(&mut nodes, cell_breaks::Place::Cell);
             out_cells.push(A11yCell {
                 row: r as u32,
                 col: region.map_or(c as u32, |g| g.left),
@@ -11967,7 +12018,7 @@ impl Engine {
                             if let Some(styled) = &parsed.styled {
                                 doc.adopt_styles_of(styled);
                             }
-                            doc
+                            doc.with_pasted_notes(&parsed.notes, None)
                         };
                         doc.with_new_document_look(true)
                     } else {
@@ -12039,7 +12090,8 @@ impl Engine {
                 at,
                 wrap,
                 story,
-            } => self.do_set_image_wrap(path, at, wrap, story),
+                place,
+            } => self.do_set_image_wrap(path, at, wrap, story, place),
             Command::SetImageFraming {
                 path,
                 at,
@@ -12245,6 +12297,13 @@ impl Engine {
                 side,
             } => self.do_insert_column(table_path, col, side),
             Command::DeleteColumn { table_path, col } => self.do_delete_column(table_path, col),
+            Command::DeleteTableSelection { axis } => self.do_delete_table_selection(axis),
+            Command::SortParagraphs {
+                keys,
+                separator,
+                header,
+            } => self.do_sort_paragraphs(keys, separator, header),
+            Command::GetTextFields { other } => self.do_get_text_fields(other),
             Command::MergeCells {
                 table_path,
                 from_row,
@@ -12312,6 +12371,7 @@ impl Engine {
             Command::InsertColumnBreak => self.do_insert_column_break(),
             Command::SetMarkupView { view } => self.do_set_markup_view(view),
             Command::GoToChange { to } => self.do_go_to_change(to),
+            Command::GoToNote => self.do_go_to_note(),
             Command::ResolveSelectedChanges { accept, changes } => {
                 self.do_resolve_selected_changes(accept, changes)
             }
@@ -12388,6 +12448,7 @@ impl Engine {
                 direction,
                 margins,
                 mirror_margins,
+                vertical_alignment,
             } => {
                 let margins = margins.unwrap_or_default();
                 self.do_set_page_setup(
@@ -12409,6 +12470,7 @@ impl Engine {
                             bottom: margins.bottom_pt,
                             left: margins.left_pt,
                         },
+                        v_align: vertical_alignment.map(page_setup_commands::vertical_to_engine),
                         mirror_margins,
                     },
                 )
@@ -14916,6 +14978,7 @@ impl Engine {
                 which starts below the deepest of them. */
                 pag.balance_current_section_columns();
                 pag.set_section_cursor(geom);
+                pag.set_vertical_alignment(section.v_align);
                 pag.set_section_bands(headers, footers, section.title_pg);
                 /* Re-install the new section's column descriptor.
                 `set_columns` already resets `cur_column_index = 0`
@@ -14999,6 +15062,7 @@ impl Engine {
                 /* Issue #460 — a fragment entering a column of another
                 width is re-laid at that width. */
                 .with_reflow(&column_reflow);
+                pag.set_vertical_alignment(section.v_align);
                 if section.columns.is_multi() {
                     pag.set_section_columns(&section.columns, scale, section.bidi);
                 }
@@ -15094,7 +15158,10 @@ impl Engine {
                                 doc.blocks.get(next as usize),
                             )
                         });
-                        if balance_pending || notes_pending || border_pending {
+                        /* Issue #1080 — text that stands in the middle or
+                        at the foot of its page moves up as more joins it. */
+                        let text_moves = paginator.as_ref().is_some_and(Paginator::text_can_move);
+                        if balance_pending || notes_pending || border_pending || text_moves {
                             /* Issue #823 — right behind a page break that
                             box ends the page before: its follower opens it
                             there. */
@@ -17431,9 +17498,10 @@ impl Engine {
                 };
                 match layout_block {
                     LayoutBlock::Paragraph(para_box) => {
+                        let column_x = content_x + page.column_band_of(i).x;
                         collect_paragraph_image_rects(
                             para_box,
-                            content_x,
+                            (content_x, column_x),
                             content_y,
                             &engine_to_bridge_path(path.clone()),
                             &mut out,
@@ -17463,33 +17531,14 @@ impl Engine {
                 if f.text_box.is_some() {
                     continue;
                 }
-                let path = match f.anchor {
-                    layout::FloatAnchorRef::Body { block, cell } => {
-                        let Some(bp) = paths.get(block) else {
-                            continue;
-                        };
-                        match cell {
-                            None => engine_to_bridge_path(bp.clone()),
-                            Some(c) => BridgeBlockPath {
-                                steps: vec![
-                                    BridgePathStep::Block {
-                                        idx: bp.last_block_index().unwrap_or(0),
-                                    },
-                                    BridgePathStep::Cell {
-                                        row: c.row as u32,
-                                        col: c.col as u32,
-                                    },
-                                    BridgePathStep::Block {
-                                        idx: c.inner as u32,
-                                    },
-                                ],
-                            },
-                        }
-                    }
-                    layout::FloatAnchorRef::Header { .. }
-                    | layout::FloatAnchorRef::Footer { .. } => continue,
+                let Some(host) = float_host_path(paths, f) else {
+                    continue;
                 };
-                out.push(float_image_rect(f, path, (0.0, page_top)));
+                out.push(float_image_rect(
+                    f,
+                    engine_to_bridge_path(host),
+                    (0.0, page_top),
+                ));
             }
             /* Issue #206 — pictures inside text-box stories (and inside a
             box nested in one): the box frames were laid out with the
@@ -17592,6 +17641,7 @@ impl Engine {
                 /* Issue #860 — the object is as wide as its text line; what
                 is selected and resized is the bar in it. */
                 im.line = true;
+                im.can_float = false;
                 let scale = self.scale();
                 let (x, width) = l.bar(im.rect.w, scale);
                 im.rect.x += x;
@@ -17962,6 +18012,9 @@ impl Engine {
             Ok(g) => g,
             Err(e) => return *e,
         };
+        if let Some(evt) = self.follow_note_mark(&geom, at) {
+            return evt;
+        }
         let (lo, hi) = self.unit_range_at(&geom, at, SelectionUnit::Word);
         self.select_unit_range(lo, hi, SelectionUnit::Word)
     }
@@ -18768,10 +18821,11 @@ impl Engine {
         })
     }
 
-    /// Sprint 11 (#13) — extract the paragraph-under-caret's
-    /// `<w:tabs>` stops as a wire-shaped `Vec<BridgeTabStop>`. Empty
-    /// when the caret is not inside a paragraph or when the paragraph
-    /// has no custom tabs (Ruler renders the default grid).
+    /// Sprint 11 (#13) — the tab stops the paragraph under the caret shows,
+    /// its styles' among them (issue #1073), as a wire-shaped
+    /// `Vec<BridgeTabStop>`. Empty when the caret is not inside a paragraph
+    /// or when the paragraph has no custom tabs (Ruler renders the default
+    /// grid).
     ///
     /// Issue #145 — `leader` always rides back as a concrete `Some` (the
     /// read-back is not a patch): the Ruler needs the real leader to
@@ -18783,9 +18837,7 @@ impl Engine {
             let Some(para) = d.paragraph_at_path(&engine_path) else {
                 return Vec::new();
             };
-            para.props
-                .tab_stops
-                .iter()
+            engine::tab_stops::shown(&para.props.tab_stops)
                 .map(|s| bridge::BridgeTabStop {
                     position_pt: s.position_pt,
                     kind: match s.kind {
@@ -18938,6 +18990,7 @@ impl Engine {
             page_number_format: section.page_num.format.token().to_owned(),
             page_number_start: section.page_num.start,
             mirror_margins: self.undo.current().settings.mirror_margins,
+            vertical_alignment: page_setup_commands::vertical_to_bridge(section.v_align),
             selected_sections,
             mixed,
         })
@@ -19208,13 +19261,12 @@ impl Engine {
             if let Some(line) = line {
                 let current_x = slot_x_for_byte(line, caret.offset);
                 if let Some(byte) = neighbor_slot_byte_by_x(&line.slots, current_x, going_right) {
-                    return (
-                        BridgeLogicalPos {
-                            path: caret.path.clone(),
-                            offset: byte,
-                        },
-                        affinity,
-                    );
+                    let stop = BridgeLogicalPos {
+                        path: caret.path.clone(),
+                        offset: byte,
+                    };
+                    let stop = self.with_selection_doc(|d| CaretWalk::of(d).before_floats(stop));
+                    return (stop, affinity);
                 }
             }
         }
@@ -20323,8 +20375,9 @@ impl Engine {
     /// `Command::InsertFootnote` / `Command::InsertEndnote` (issue #80)
     /// — splice a reference at `at`, mint the story, then enter it so
     /// typing lands in the note. One undo step (the insert); entering
-    /// is caret state. Body paragraphs only — the story gate rejects a
-    /// story caret, table cells are a follow-up (notes inside tables).
+    /// is caret state. The body's text, a table cell's at any depth too
+    /// (issue #131); the story gate rejects a story caret, as Word greys the
+    /// tool in a header, a note and a text box.
     fn do_insert_note(&mut self, at: BridgeLogicalPos, kind: engine::NoteKind) -> Event {
         let what = match kind {
             engine::NoteKind::Footnote => "footnote",
@@ -20334,12 +20387,6 @@ impl Engine {
             return Event::error_kind(
                 bridge::ErrorKind::InStory,
                 format!("Insert {what}: notes can only be inserted from the document body"),
-            );
-        }
-        if at.path.steps.len() != 1 {
-            return Event::error_kind(
-                bridge::ErrorKind::InTableCell,
-                format!("Insert {what}: notes inside table cells aren't supported yet"),
             );
         }
         /* Issue #512 - the position is validated AND snapped by the shared
@@ -20518,7 +20565,7 @@ impl Engine {
                     && at.y <= f.origin.y + f.size.height
             })
             .collect();
-        hits.sort_by_key(|f| (!f.behind_doc, f.z_order));
+        engine::sort::by_key(&mut hits, |f| (!f.behind_doc, f.z_order));
         let f = hits.last()?;
         let host = float_host_path(paths, f)?;
         Some((host, f.at, nested_text_box_at(f, at)))
@@ -20997,7 +21044,8 @@ impl Engine {
     ) -> String {
         let doc = self.undo.current();
         let new_rid = doc.fresh_hf_rid();
-        let seed = vec![engine::Block::Paragraph(doc.new_paragraph())];
+        let (doc, empty) = doc.with_paragraph_styled(if is_header { "Header" } else { "Footer" });
+        let seed = vec![engine::Block::Paragraph(empty)];
         let with_part = if is_header {
             doc.with_updated_header_part(&new_rid, seed)
         } else {
@@ -22312,15 +22360,17 @@ impl Engine {
         if !forward {
             let path = bridge_to_engine_path(caret.path.clone());
             /* Issue #857 — its visible start: text hidden in front of the
-            caret does not make it another place. */
+            caret does not make it another place, nor does a floating object
+            anchored there (issue #987). */
             let at_start = walk
-                .text(&path)
+                .steps(&path)
                 .is_some_and(|t| t.to_visible(caret.offset) == 0);
             if at_start && doc.backspace_outdents_at(&path) {
                 return CollapsedDelete::Outdent(path);
             }
         }
-        if let Some(site) = doc.drop_cap_joined_at(&to_engine_pos(caret.clone()), forward) {
+        let place = to_engine_pos(walk.before_floats(caret.clone()));
+        if let Some(site) = doc.drop_cap_joined_at(&place, forward) {
             return CollapsedDelete::PutLetterBack(Box::new(site));
         }
         let (start, end) = match Self::delete_target_in(doc, code_view, caret, forward, by_word) {
@@ -22393,10 +22443,10 @@ impl Engine {
         let engine_path = bridge_to_engine_path(caret.path.clone());
         let stored = doc.paragraph_at_path(&engine_path)?;
         /* Issue #857 — a step reads the text a reader sees, and its range
-        starts and ends beside what it takes: hidden text at the caret is
-        no part of it ([`hidden_view::CaretWalk::pieces`] leaves out what
-        lies inside). */
-        let seen = CaretWalk::of(doc).text(&engine_path)?;
+        starts and ends beside what it takes: hidden text at the caret, or
+        a floating object anchored there (issue #987), is no part of it
+        ([`hidden_view::CaretWalk::pieces`] leaves out what lies inside). */
+        let seen = CaretWalk::of(doc).steps(&engine_path)?;
         let para = seen.paragraph(stored);
         let at = seen.to_visible(caret.offset);
         let on = |offset: u32, side: SeamSide| BridgeLogicalPos {
@@ -22913,7 +22963,10 @@ impl Engine {
         picture has no plain-text form: `plain` leaves its U+FFFC sentinel
         out (it travels in `html`). */
         let targets = self.format_targets_in(&doc, &start, &end);
-        let plain = doc.targets_plain_text(&targets);
+        let source = self.undo.current();
+        /* Issue #238 — a reference copies as the number the page shows. */
+        let labels = || self.painted_note_markers(source);
+        let plain = doc.targets_plain_text_with(&targets, &labels);
         /* Issue #617 — both rich flavours are written from ONE slice, over
         the very targets the plain text reads: the covered paragraphs, a
         table by the rows (or the rectangle) the selection covers, nested
@@ -22927,17 +22980,22 @@ impl Engine {
         paragraphs are headings (numbering and styles are document-level
         too). */
         let block_slice = doc.slice_targets(&targets);
-        let source = self.undo.current();
         /* Issue #968 — a shape, a chart, a text box, a form field as the
         `.docx` markup of the story they stand in. */
         let from = self.active_story.package_part();
         let objects = format_docx::ObjectCopier::new(source, &from);
+        /* Issue #1086 — the notes it refers to. */
+        let notes = source.copied_notes(&block_slice, false);
         let engine::html::ClipboardHtml { html, media } =
-            engine::html::to_clipboard_html_with(&block_slice, source, &objects);
+            engine::html::to_clipboard_html_with(&block_slice, source, &objects, &notes, &labels);
         /* Issue #914 — what the copy leaves out, for the paste of a cut. */
-        let own_html = doc.slice_with_hidden(&targets, &block_slice).map(|whole| {
+        let whole = doc.slice_with_hidden(&targets, &block_slice);
+        let all = whole.as_deref().unwrap_or(&block_slice);
+        let all_notes = source.copied_notes(all, true);
+        let hides = whole.is_some() || engine::html::CopiedNote::say_more(&all_notes, &notes);
+        let own_html = hides.then(|| {
             let objects = objects.with_hidden_text();
-            engine::html::to_clipboard_html_with(&whole, source, &objects).html
+            engine::html::to_clipboard_html_with(all, source, &objects, &all_notes, &labels).html
         });
         let media = media
             .into_iter()
@@ -22961,7 +23019,7 @@ impl Engine {
             (`w14:paraId`, …): the fragment's synthesized root re-declares
             the source root's bindings (the #100 rule, as on the save
             path), or the save-side gate refuses the fragment. */
-            let fragment_doc = self.with_shown_look(source.clipboard_fragment(block_slice));
+            let fragment_doc = self.with_shown_look(source.clipboard_fragment(block_slice, notes));
             let package = source.source_package.as_deref();
             format_docx::build_clipboard_fragment_docx(&fragment_doc, package, &from)
                 .unwrap_or_default()
@@ -23097,7 +23155,8 @@ impl Engine {
     }
 
     /// `Command::PasteHtml` (Backlog #12) — parse HTML into styled paragraphs
-    /// and splice them in at the caret, replacing any non-empty selection.
+    /// and splice them in at the caret, replacing any non-empty selection, in
+    /// the body or in the story being edited (issue #1084).
     /// The rich counterpart of `do_paste_plain`.
     fn do_paste_html(&mut self, html: String) -> Event {
         /* Issue #579 — a `data:` picture is registered under a key minted
@@ -23112,12 +23171,19 @@ impl Engine {
             .selection
             .as_ref()
             .map_or_else(|| bpos_top(0, 0), |s| s.caret.clone());
+        /* Issue #1084 — the story being edited, on its page. */
+        let place = self.active_story.paste_place();
+        if self.story_active() && self.story_blocks().is_none() {
+            return self.story_vanished();
+        }
+        let into = self.with_selection_page(DocumentTree::clone);
         let (blocks_in, mut adopted) = {
             let doc = self.undo.current();
-            let room = doc.text_area_at(&to_engine_pos(at.clone()).path);
-            let objects = format_docx::ObjectPaster::new(doc);
+            let room = into.text_area_at(&to_engine_pos(at.clone()).path);
+            let objects = format_docx::ObjectPaster::new(doc).in_line(place.in_line());
             let mut target = engine::html::HtmlTarget::new(doc)
                 .with_text_width(room.width_twips())
+                .landing_in(place)
                 .with_formula_reader(format_docx::pasted_formula)
                 .with_object_reader(&objects);
             let blocks = engine::html::from_html_blocks_into(&html, &mut target);
@@ -23131,6 +23197,10 @@ impl Engine {
             /* No parseable content — leave the document untouched. */
             return with_pictures_not_pasted(self.selection_changed(), skipped);
         }
+        /* Issue #833 — cells over a table's cells take their places. */
+        if let Some(reply) = self.paste_over_cells(&blocks_in, &mut adopted) {
+            return with_pictures_not_pasted(reply, skipped);
+        }
         let sel = self.selection.clone().unwrap_or(SelectionState {
             anchor: at.clone(),
             caret: at,
@@ -23140,13 +23210,8 @@ impl Engine {
         let (start, end) = ordered(sel.anchor, sel.caret);
         /* Issue #605 — as typing: the separators a double-click selects
         after a word stay before the next one. */
-        let end = typing_replace_end(
-            self.undo.current(),
-            &start,
-            end,
-            pasted_blocks_tail(&blocks_in),
-        );
-        let (mut base, start) = match self.paste_base("PasteHtml", &start, end) {
+        let end = typing_replace_end(&into, &start, end, pasted_blocks_tail(&blocks_in));
+        let (mut base, start) = match self.replace_base("PasteHtml", &into, &start, end) {
             Ok(d) => d,
             Err(e) => return *e,
         };
@@ -23154,19 +23219,7 @@ impl Engine {
         the replaced selection never drops a blob (#299), so they are
         still free in `base`. The numbering is the current tree's plus
         the lists the fragment needed (a deletion changes no definition). */
-        base.media.extend(adopted.media);
-        if !adopted.charts.is_empty() {
-            let mut charts = base.charts.as_deref().cloned().unwrap_or_default();
-            charts.extend(adopted.charts);
-            base.charts = Some(std::sync::Arc::new(charts));
-        }
-        if let Some(numbering) = adopted.numbering {
-            base.numbering = numbering;
-        }
-        /* Issue #801 — likewise the character styles its text is in. */
-        if let Some(styled) = &adopted.styled {
-            base.adopt_styles_of(styled);
-        }
+        let notes = cell_paste::adopt_fragment(&mut base, adopted);
         /* Issue #731 — the first pasted paragraph's text lands in the
         paragraph at the caret: the typing rule decides that paragraph's
         direction (the pasted paragraphs after it keep their own). */
@@ -23186,10 +23239,17 @@ impl Engine {
             }
             None => base.insert_rich_blocks(to_engine_pos(start), &blocks_in),
         };
+        /* Issue #1086 — the notes of the references among it. */
+        let new_doc = new_doc.with_pasted_notes(&notes, review);
         let new_doc = hidden_view::shown_paste(new_doc, &from, &caret);
         /* Issue #662 — with review mode on the stamp is recorded. */
         let new_doc = with_typed_direction(new_doc, &landing, &landing, typed, review);
-        let reply = self.commit_edit(new_doc, to_bridge_pos(caret));
+        let caret = to_bridge_pos(caret);
+        let reply = if self.story_active() {
+            self.commit_story_edit(&new_doc, caret)
+        } else {
+            self.commit_edit(new_doc, caret)
+        };
         with_pictures_not_pasted(reply, skipped)
     }
 
@@ -23570,16 +23630,16 @@ impl Engine {
     }
 
     /// Sprint 11 (#13) — `Command::SetTabStops`. The Ruler dispatches
-    /// once on drag-release; the entire stops vector replaces the
-    /// paragraph's `<w:pPr><w:tabs>` so one drag = one undo entry.
+    /// once on drag-release with every stop the paragraph is to show, so
+    /// one drag = one undo entry; what of them the paragraph has to say
+    /// itself is `DocumentTree::try_set_tab_stops`'s.
     ///
     /// Issue #145 — `s.leader: None` (the wire default for a caller
     /// that only edits position) is forwarded as `None` into
-    /// [`engine::TabStopPatch`], which `Engine::set_tab_stops` then
-    /// resolves per paragraph against that paragraph's *own current*
-    /// leader — never hard-defaulted to `TabLeader::None` here, which
-    /// is what used to erase a TOC entry's dot leader on the first
-    /// drag.
+    /// [`engine::TabStopPatch`], which the engine resolves per paragraph
+    /// against that paragraph's *own current* leader — never
+    /// hard-defaulted to `TabLeader::None` here, which is what used to
+    /// erase a TOC entry's dot leader on the first drag.
     fn do_set_tab_stops(
         &mut self,
         range: BridgeLogicalRange,
@@ -24693,47 +24753,6 @@ impl Engine {
         })
     }
 
-    /// `Command::SetImageWrap` (issue #82) — set the text-wrap mode of
-    /// the floating image at `(path, at)`
-    /// ([`engine::DocumentTree::set_floating_image_wrap_at`]). The wrap
-    /// contract rides the sentinel glyph, so the paragraph layout LRU is
-    /// cleared before the re-pagination (which runs the wrap loop). An
-    /// address that holds no floating image is an honest `Event::Error`.
-    /// Issue #206 — `story` addresses a picture inside a text-box story
-    /// (the box story's own wrap loop re-runs on the next layout).
-    fn do_set_image_wrap(
-        &mut self,
-        path: BridgeBlockPath,
-        at: u32,
-        wrap: bridge::ImageWrapMode,
-        story: Vec<bridge::TextBoxHop>,
-    ) -> Event {
-        use bridge::ImageWrapMode as M;
-        let epath = bridge_to_engine_path(path);
-        let hops = match self.resolve_story_image("SetImageWrap", &story, &epath, at) {
-            Ok((hops, Some(io))) if io.is_floating() => hops,
-            Ok(_) => {
-                return Event::error_kind(
-                    bridge::ErrorKind::NoSuchTarget,
-                    "SetImageWrap: no floating image at that address — an inline image \
-                              flows with the text and has no wrap mode (issue #82)",
-                );
-            }
-            Err(e) => return *e,
-        };
-        let (kind, behind) = match wrap {
-            M::Square => (engine::WrapKind::Square, false),
-            M::Tight => (engine::WrapKind::Tight, false),
-            M::Through => (engine::WrapKind::Through, false),
-            M::TopAndBottom => (engine::WrapKind::TopAndBottom, false),
-            M::BehindText => (engine::WrapKind::None, true),
-            M::InFrontOfText => (engine::WrapKind::None, false),
-        };
-        self.commit_image_edit(&hops, |d| {
-            d.try_set_floating_image_wrap_at(&epath, at, kind, behind)
-        })
-    }
-
     /// `Command::SetParagraphBorders` (Sprint 2 UI Edition) — set
     /// `<w:pPr><w:pBdr>` on every paragraph the range spans. Reuses
     /// [`bridge_to_engine_borders`] from the cell-border path; an
@@ -24950,6 +24969,24 @@ impl Engine {
     fn do_delete_table(&mut self, path: bridge::BlockPath) -> Event {
         if let Err(e) = self.validate_table_cmd("DeleteTable", &path, None, None, |_| Ok(())) {
             return *e;
+        }
+        /* Issue #1064 — review mode: every row is marked deleted, as when
+        Backspace deletes the selected table (#757). */
+        if self.tracking_changes {
+            let epath = bridge_to_engine_path(path);
+            let date = self.current_review_date();
+            let author = self.review_author.clone();
+            let Some(gone) =
+                self.with_selection_page(|d| d.tracked_delete_whole_table(&epath, &author, &date))
+            else {
+                return self.selection_changed();
+            };
+            self.announce(AnnouncementPriority::Polite, "Table deleted");
+            let caret = to_bridge_pos(gone.start);
+            if self.story_active() {
+                return self.commit_story_edit(&gone.doc, caret);
+            }
+            return self.push_table_edit(gone.doc, Some(caret));
         }
         if self.story_active() {
             let epath = bridge_to_engine_path(path);
@@ -29059,8 +29096,9 @@ mod tests {
 
     /// Recorded on this change via `--nocapture` (issue #130). Issue #702
     /// — a word that fits only without its trailing space no longer wraps;
-    /// was `0xfb3118be9b2a6c44`.
-    const PINNED_NOTE_SECTION_WIDTHS: u64 = 0xa3d1b562f5270883;
+    /// was `0xfb3118be9b2a6c44`. Issue #1069 — a new note is in Footnote
+    /// Text, 10 pt; was `0xa3d1b562f5270883`.
+    const PINNED_NOTE_SECTION_WIDTHS: u64 = 0x6fc7f6cb1c2b6742;
 
     /* ================================================================
     Issue #129 — `<w:numRestart w:val="eachPage"/>` footnote numbering.
@@ -29084,7 +29122,7 @@ mod tests {
 
     /// Two pages (a FORM FEED ends page 1), two footnotes per page, the
     /// document-level footnote props restarting `eachPage`.
-    fn each_page_restart_doc(restart: engine::NoteNumRestart) -> Engine {
+    pub(super) fn each_page_restart_doc(restart: engine::NoteNumRestart) -> Engine {
         let mut d = DocumentTree::from_text("Page one body text.\u{000C}");
         d.blocks.push_back(para_of(
             "Page two body text.",
@@ -29157,8 +29195,9 @@ mod tests {
         );
     }
 
-    /// Recorded on this change via `--nocapture` (issue #129).
-    const PINNED_NOTE_EACH_PAGE: u64 = 0xa21954d2c06ba3bc;
+    /// Recorded on this change via `--nocapture` (issue #129). Issue #1069
+    /// — a new note is in Footnote Text, 10 pt; was `0xa21954d2c06ba3bc`.
+    const PINNED_NOTE_EACH_PAGE: u64 = 0xb4635dba41a370a8;
 
     /// Continuous stays the default: the same document numbers 1–4, and
     /// no relabelling pass runs (the rule table is empty).
@@ -29402,7 +29441,7 @@ mod tests {
         flush onto multiple fresh pages past the body's single page. */
         let long_text =
             "Sphinx of black quartz, judge my vow; pack my box with five dozen liquor jugs. "
-                .repeat(120);
+                .repeat(240);
         let typed = engine.do_insert_text_interactive(caret, long_text);
         assert!(matches!(typed, Event::SelectionChanged { .. }), "{typed:?}");
         let exited = engine.do_exit_header_footer();
@@ -30959,6 +30998,7 @@ mod tests {
                 at: before.at,
                 wrap: bridge::ImageWrapMode::TopAndBottom,
                 story: story.clone(),
+                place: None,
             },
         );
         assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
@@ -31184,10 +31224,11 @@ mod tests {
     }
 
     /// `Command::SetImageWrap` switches the mode (one undo step), the
-    /// behind / in-front modes stop cutting text, the image rect reports
-    /// the new mode, and an inline image is an honest error.
+    /// behind / in-front modes stop cutting text, and the image rect reports
+    /// the new mode. (Out of the line of text and back:
+    /// `picture_wrap_tests`.)
     #[test]
-    fn set_image_wrap_dispatch_switches_modes_and_rejects_inline() {
+    fn set_image_wrap_dispatch_switches_modes() {
         let mut engine = test_engine_with_doc(wrapped_image_doc(
             engine::WrapKind::None,
             engine::VRelativeFrom::Paragraph,
@@ -31214,7 +31255,8 @@ mod tests {
             (bridge::ImageWrapMode::BehindText, false),
             (bridge::ImageWrapMode::InFrontOfText, false),
         ] {
-            let evt = engine.do_set_image_wrap(BridgeBlockPath::top(0), 0, mode, Vec::new());
+            let path = BridgeBlockPath::top(0);
+            let evt = engine.do_set_image_wrap(path, 0, mode, Vec::new(), None);
             assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
             assert_eq!(engine.image_geometry().expect("g")[0].wrap, Some(mode));
             /* Top-and-bottom skips whole bands: no segments, but the text
@@ -31232,14 +31274,6 @@ mod tests {
             Some(bridge::ImageWrapMode::BehindText),
             "undo is one step"
         );
-        let mut inline = test_engine_with_doc(inline_image_doc());
-        let evt = inline.do_set_image_wrap(
-            BridgeBlockPath::top(0),
-            0,
-            bridge::ImageWrapMode::Square,
-            Vec::new(),
-        );
-        assert!(matches!(evt, Event::Error { .. }), "{evt:?}");
     }
 
     /// Top-and-bottom wrap moves the text under the image down past it.
@@ -35345,20 +35379,12 @@ mod tests {
             }
         }
         let mut engine = test_engine_with_doc(five_heading_doc());
-        let cell = BridgeLogicalPos {
-            path: BridgeBlockPath {
-                steps: vec![
-                    bridge::PathStep::Block { idx: 0 },
-                    bridge::PathStep::Cell { row: 0, col: 0 },
-                    bridge::PathStep::Block { idx: 0 },
-                ],
-            },
-            offset: 0,
-        };
+        engine.do_insert_note(bpos_top(0, 0), engine::NoteKind::Footnote);
         assert_eq!(
-            kind_of(engine.do_insert_note(cell, engine::NoteKind::Footnote)),
-            Some(K::InTableCell)
+            kind_of(engine.do_insert_note(bpos_top(0, 0), engine::NoteKind::Footnote)),
+            Some(K::InStory)
         );
+        engine.do_exit_header_footer();
         assert_eq!(
             kind_of(engine.do_insert_toc(bpos_top(99, 0), bridge::TocSwitches::default())),
             Some(K::UnsupportedHere)
@@ -36980,6 +37006,7 @@ fn pictures_not_pasted(
                 PictureSkip::LinkedFile => bridge::PictureSkipReason::LinkedFile,
                 PictureSkip::NoData => bridge::PictureSkipReason::NoData,
                 PictureSkip::Drawing => bridge::PictureSkipReason::Drawing,
+                PictureSkip::TextBox => bridge::PictureSkipReason::TextBox,
             },
             count,
         })
@@ -37029,6 +37056,9 @@ mod clipboard_fragment_tests;
 /// headless engine, paste into another under a NEW key (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod clipboard_media_tests;
+/// Issue #1086 — notes on the clipboard (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod clipboard_note_tests;
 /// Issue #968 — shapes, charts, text boxes and form fields cross the
 /// clipboard whole (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
@@ -37036,10 +37066,21 @@ mod clipboard_object_tests;
 /// Issue #805 — the pictures an opened page only links to (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod open_html_tests;
+/// Issue #1084 — text with its look pasted into a story (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod paste_in_story_tests;
 /// Issues #616 / #614 / #613 - a paste that leaves pictures behind says
 /// why; a pasted picture replaces the selection (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod paste_notice_tests;
+/// Issue #1085 — the look of a copied paragraph, in every story
+/// (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod paste_paragraph_look_tests;
+/// Issue #904 — paragraph commands on the cells selected in a story
+/// (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod story_cells_tests;
 
 /// Issue #599 - `&nbsp;` in pasted / opened HTML is U+00A0 through the real
 /// doors (paste, `.html` open, `.docx` save + reopen) (`fuzz-native`).
@@ -37173,8 +37214,14 @@ mod page_setup_layout_tests;
 #[cfg(test)]
 mod paper_size_tests;
 /* Issues #998 / #974 - the sections a page setup command is for. */
+/// Issue #1090 — and in an exported HTML file.
+#[cfg(test)]
+mod export_link_tests;
 #[cfg(test)]
 mod page_setup_scope_tests;
+/* Issue #1080 - the text of a page in the middle, at the foot, spread. */
+#[cfg(all(test, feature = "fuzz-native"))]
+mod page_valign_tests;
 /// Issues #1017 / #1018 — links in every story of a PDF, and to a bookmark in
 /// front of a table, a row or a cell.
 #[cfg(test)]
@@ -37203,6 +37250,30 @@ mod a11y_object_tests;
 #[cfg(test)]
 mod note_container_tests;
 
+/// Issue #131 — notes referred to from table cells.
+#[cfg(test)]
+mod cell_note_tests;
+
+/// Issue #930 — page breaks in headers, footers, notes and text boxes.
+#[cfg(test)]
+mod story_break_tests;
+
+/// Issue #238 — a copy and an export number the notes as the page does.
+#[cfg(test)]
+mod note_label_tests;
+
+/// Issue #133 — between a reference and its note.
+#[cfg(test)]
+mod note_nav_tests;
+
+/// Issue #1069 — new headers, footers and notes have Word's styles.
+#[cfg(test)]
+mod story_style_tests;
+
+/// Issue #216 — the mirror's patches for notes and text boxes in cells.
+#[cfg(test)]
+mod a11y_region_tests;
+
 /// Issues #317 / #181 / #141 — the `#[ignore]`d whole-corpus note-band
 /// probe (one `.docx` per process, driven by `NGE_PROBE_FILE`).
 #[cfg(test)]
@@ -37222,6 +37293,10 @@ mod nested_table_tests;
 /// drags inside tables nested in table cells.
 #[cfg(test)]
 mod nested_table_hit_tests;
+
+/// Selected cells are highlighted whole.
+#[cfg(test)]
+mod cell_highlight_tests;
 
 /// Issue #776 — Backspace takes one combining mark at a time, in every
 /// story and in review mode.
@@ -37262,9 +37337,24 @@ mod insert_table_at_caret_tests;
 #[cfg(test)]
 mod link_tests;
 
+/// Issue #919 — cell margins.
+#[cfg(test)]
+mod cell_margin_tests;
+/// Issue #833 — cells pasted over a table's cells.
+#[cfg(test)]
+mod cell_paste_tests;
+/// Issue #1023 — Cell Properties over several cells.
+#[cfg(test)]
+mod cell_patch_tests;
 /// Issue #864 — the table tools through `Engine::apply`.
 #[cfg(test)]
 mod table_commands_tests;
+/// Issue #1064 — Delete Rows / Delete Columns over the selection.
+#[cfg(test)]
+mod table_delete_command_tests;
+/// Issue #921 — paragraphs sorted, and their fields counted.
+#[cfg(test)]
+mod text_table_command_tests;
 
 /// Issue #379 — the content-keyed table layout cache across repaints.
 #[cfg(test)]
@@ -37515,6 +37605,11 @@ mod open_unreadable_tests;
 /// refusals are typed and change nothing.
 #[cfg(all(test, feature = "fuzz-native"))]
 mod doc_open_tests;
+
+/// Issue #1081 — the tracked changes of a legacy `.doc`: listed, decided,
+/// saved as `.docx`.
+#[cfg(all(test, feature = "fuzz-native"))]
+mod doc_review_tests;
 
 /// Issue #345 — the document-protection firewall (`Engine::protection_gate`).
 mod protection_gate;
@@ -38750,6 +38845,11 @@ is cut behind it, against Word's print rendering. */
 #[cfg(test)]
 mod tab_detail_tests;
 
+/* Issue #1073 - the tab stops of the styles: where text stands, the ruler's
+read-back and its edits. */
+#[cfg(test)]
+mod style_tabs_tests;
+
 /* Issues #840 / #872 - a paragraph's own widow control and a section's exact
 top / bottom margins, from the file to the page. */
 #[cfg(test)]
@@ -38759,6 +38859,14 @@ mod page_margin_tests;
 every story. */
 #[cfg(test)]
 mod picture_command_tests;
+
+/* Issue #137 - Word's Wrap Text menu from both sides. */
+#[cfg(test)]
+mod picture_wrap_tests;
+
+/* Issue #987 - the keys step over a floating object. */
+#[cfg(test)]
+mod floating_steps_tests;
 
 #[cfg(test)]
 mod picture_insert_tests;

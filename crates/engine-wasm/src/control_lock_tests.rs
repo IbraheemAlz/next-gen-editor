@@ -356,6 +356,8 @@ fn on_paragraphs(at: Place) -> Vec<Value> {
         json!({"type": "FORMAT_SELECTION", "op": "IndentMore"}),
         json!({"type": "FORMAT_SELECTION", "op": "BulletList"}),
         json!({"type": "FORMAT_SELECTION", "op": "SpacingDouble"}),
+        json!({"type": "SORT_PARAGRAPHS", "keys": [{"kind": "Text", "descending": true}],
+               "separator": {"kind": "PARAGRAPH"}, "header": false}),
     ];
     if at.cell.is_none() {
         out.push(json!({"type": "SUPPRESS_LINE_NUMBERS", "suppress": true}));
@@ -434,7 +436,7 @@ fn put_in(at: Place) -> Vec<Value> {
 }
 
 /// Every command on the table at `block`, about its row `row` and its grid
-/// column `col`.
+/// column `col`; two of them ask the selection where they are.
 fn on_table(block: u32, row: u32, col: u32) -> Vec<Value> {
     let table = Place {
         block,
@@ -453,6 +455,8 @@ fn on_table(block: u32, row: u32, col: u32) -> Vec<Value> {
         json!({"type": "DELETE_TABLE", "path": t}),
         json!({"type": "DELETE_ROW", "table_path": t, "row": row}),
         json!({"type": "DELETE_COLUMN", "table_path": t, "col": col}),
+        json!({"type": "DELETE_TABLE_SELECTION", "axis": "Rows"}),
+        json!({"type": "DELETE_TABLE_SELECTION", "axis": "Columns"}),
         json!({"type": "MERGE_CELLS", "table_path": t, "from_row": row, "from_col": col,
                "to_row": row, "to_col": next_col}),
         json!({"type": "MERGE_CELLS", "table_path": t, "from_row": row, "from_col": col,
@@ -679,7 +683,13 @@ fn a_table_command_leaves_a_locked_control_alone_or_takes_it_whole() {
             lock(&mut e, ID, val);
             let before = saved(&mut e);
             let old = sdt_bytes(&before, ID);
-            for cmd in (0..9).flat_map(|i| on_table(1, i / 3, i % 3)) {
+            let all = (0..9).flat_map(|i| {
+                let (row, col) = (i / 3, i % 3);
+                let cmds = on_table(1, row, col).into_iter();
+                cmds.map(move |cmd| (at(1, Some((row, col)), 0, 0), cmd))
+            });
+            for (cell, cmd) in all {
+                select(&mut e, cell);
                 let (step, seq) = (e.undo.current_step(), e.mutation_seq);
                 let evt = send(&mut e, &cmd);
                 let what = format!("{val} around the {place}: {cmd}: {}", brief(&evt));

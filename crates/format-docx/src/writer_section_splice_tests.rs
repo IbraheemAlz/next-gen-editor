@@ -1,7 +1,7 @@
 //! Issue #102 — a section whose page setup, type or headers changed keeps
 //! everything else its source `<w:sectPr>` says: the line grid, the paper
-//! tray, the vertical alignment of a cover page, a tracked section change and
-//! whatever the model does not know.
+//! tray, the vertical alignment of a cover page (#1080), a tracked section
+//! change and whatever the model does not know.
 
 use super::ppr_splice::splice_sect_pr;
 use super::tests::{build_docx_with_styles, document_xml_of};
@@ -160,7 +160,7 @@ fn a_page_that_changed_says_its_size_and_its_margins() {
     let a4 = PageGeometry::a4();
     let tw = |pt: f32| (pt * 20.0).round() as i64;
     let want = format!(
-        r#"<w:sectPr w:rsidR="00B2"><w:pgSz w:w="{}" w:h="{}"/><w:pgMar w:top="720" w:right="{}" w:bottom="{}" w:left="{}" w:header="{}" w:footer="{}"/><w:docGrid w:linePitch="360"/></w:sectPr>"#,
+        r#"<w:sectPr w:rsidR="00B2"><w:pgSz w:w="{}" w:h="{}"/><w:pgMar w:top="720" w:right="{}" w:bottom="{}" w:left="{}" w:header="{}" w:footer="{}" w:gutter="0"/><w:docGrid w:linePitch="360"/></w:sectPr>"#,
         tw(a4.width),
         tw(a4.height),
         tw(a4.margin_right),

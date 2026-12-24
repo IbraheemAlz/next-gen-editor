@@ -1,7 +1,8 @@
 /**
  * PageSetupDialog — Word's Page Setup for the sections the selection touches
  * (issue #998; a caret: its own): paper and orientation (`<w:pgSz>`), the
- * section's direction (`<w:sectPr><w:bidi/>`, issue #705) and the four
+ * section's direction (`<w:sectPr><w:bidi/>`, issue #705), where the text of a
+ * page stands between its margins (`<w:vAlign>`, issue #1080) and the four
  * margins (`<w:pgMar>`); and, for the whole document, mirrored margins
  * (`<w:mirrorMargins/>`, issue #610: Word's "Multiple pages"), which name the
  * side margins Inside and Outside.
@@ -25,6 +26,7 @@ import {
     createEditorState,
     type BridgeSectionGeometry,
     type PageSetupScope,
+    type PageVerticalAlignment,
 } from '@nge/core';
 import { Dialog } from './Dialog';
 import { refusalText } from './ErrorToast';
@@ -67,6 +69,9 @@ const SIDES: readonly { side: Side; label: (mirrored: boolean) => string }[] = [
     { side: 'right', label: (mirrored) => sideLabel('right', mirrored) },
 ];
 
+/** Word's words, in Word's order. */
+const VERTICAL: readonly PageVerticalAlignment[] = ['Top', 'Center', 'Justified', 'Bottom'];
+
 export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
     const cmd = createEditorCommands();
     const state = createEditorState();
@@ -79,6 +84,7 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
         orientation: 'Portrait',
         direction: 'Ltr',
         margins: uniform(),
+        verticalAlignment: 'Top',
         mirrorMargins: false,
     });
     const [unit, setUnit] = createSignal<MeasureUnit>('in');
@@ -171,7 +177,7 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
         <Dialog
             open={props.open}
             title="Page Setup"
-            description={`Paper, orientation, direction and margins of ${
+            description={`Paper, orientation, direction, vertical alignment and margins of ${
                 selected() > 1
                     ? `the ${selected()} selected sections`
                     : 'the section containing the caret'
@@ -299,6 +305,30 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
                             <span>Right-to-left</span>
                         </button>
                     </div>
+                </div>
+
+                {/* Issue #1080 — Word has it on the Layout tab of this
+                    dialog. */}
+                <div class="nge-form__row">
+                    <label class="nge-form__label" for="nge-page-valign">
+                        Vertical alignment
+                    </label>
+                    <select
+                        id="nge-page-valign"
+                        class="nge-form__select"
+                        title="Where the text of a page stands between the top and the bottom margin. Justified: the paragraphs of a full page are spread over it"
+                        value={draft().verticalAlignment ?? 'mixed'}
+                        onChange={(e) => {
+                            const value = e.currentTarget.value;
+                            const verticalAlignment = VERTICAL.find((v) => v === value);
+                            if (verticalAlignment) edit({ ...draft(), verticalAlignment });
+                        }}
+                    >
+                        <Show when={draft().verticalAlignment === undefined}>
+                            <option value="mixed" disabled>Mixed</option>
+                        </Show>
+                        <For each={VERTICAL}>{(v) => <option value={v}>{v}</option>}</For>
+                    </select>
                 </div>
 
                 {/* Issue #610 — Word's "Multiple pages". */}

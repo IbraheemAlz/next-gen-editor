@@ -1,15 +1,18 @@
 //! Issue #853 - the commands of the picture tools: the crop mode, the turn
-//! handle, the Size and position dialog.
+//! handle, the Size and position dialog, the Wrap Text menu (issue #137).
 //!
 //! Addressing is `ResizeImage`'s (`Engine::resolve_story_image`), and so is
 //! the way an edit lands (`Engine::commit_image_edit`): one undo step, none
 //! when the picture already is as asked.
 
 use crate::{BridgeBlockPath, Engine, bridge_to_engine_path};
-use bridge::{Event, PictureDetails, PictureFraming, PictureOffset, PictureSize};
+use bridge::{
+    Command, Event, ImageWrapMode, PictureDetails, PictureFraming, PictureOffset, PictureSize,
+    TextBoxHop,
+};
 use engine::{
-    BlockPath as EngineBlockPath, FloatAnchor, FloatOffset, ImageCrop, ImageFraming, InlineKind,
-    InlineObject, PictureFrameChange, StoryRef, StoryRoot,
+    BlockPath as EngineBlockPath, EMU_PER_PT, FloatAnchor, FloatOffset, ImageCrop, ImageFraming,
+    InlineKind, InlineObject, PictureFrameChange, PictureWrap, StoryRef, StoryRoot, WrapKind,
 };
 
 /// The framing as the wire names it.
@@ -99,6 +102,197 @@ impl Engine {
             offset_v_emu: offset.v_emu,
         };
         self.commit_image_edit(&hops, |d| d.try_set_picture_frame_at(&path, at, change))
+    }
+
+    /// `Command::SetImageWrap` (issues #82 / #137) - how the text goes with a
+    /// picture. One that leaves the line of text stays where it stands: the
+    /// place is measured in the page as it is now (`place`: by the engine that
+    /// made this journal entry), its anchor is its place in the text.
+    pub(crate) fn do_set_image_wrap(
+        &mut self,
+        path: BridgeBlockPath,
+        at: u32,
+        wrap: ImageWrapMode,
+        story: Vec<TextBoxHop>,
+        place: Option<PictureOffset>,
+    ) -> Event {
+        const NAME: &str = "SetImageWrap";
+        let to = |wrap, behind_doc| PictureWrap::Floating { wrap, behind_doc };
+        let to = match wrap {
+            ImageWrapMode::Square => to(WrapKind::Square, false),
+            ImageWrapMode::Tight => to(WrapKind::Tight, false),
+            ImageWrapMode::Through => to(WrapKind::Through, false),
+            ImageWrapMode::TopAndBottom => to(WrapKind::TopAndBottom, false),
+            ImageWrapMode::BehindText => to(WrapKind::None, true),
+            ImageWrapMode::InFrontOfText => to(WrapKind::None, false),
+            ImageWrapMode::Inline => PictureWrap::InLine,
+        };
+        let epath = bridge_to_engine_path(path.clone());
+        let (hops, io) = match self.resolve_story_image(NAME, &story, &epath, at) {
+            Ok((hops, Some(io))) => (hops, io),
+            Ok(_) => return no_picture(NAME, "no picture at that address"),
+            Err(e) => return *e,
+        };
+        let here = |why: &str| {
+            let message = format!("{NAME}: {why}");
+            Event::error_kind(bridge::ErrorKind::UnsupportedHere, message)
+        };
+        if !matches!(io.kind, InlineKind::Image { .. }) {
+            return here("only a picture or a drawing leaves the line of text");
+        }
+        let lifted = !io.is_floating() && to != PictureWrap::InLine;
+        let mut stood = None;
+        let place = match place.filter(|_| lifted) {
+            Some(p) => (p.h_emu.unwrap_or(0), p.v_emu.unwrap_or(0)),
+            None if lifted => match self.place_on_page(&path, at, &story, 0.0) {
+                Ok(Some((im, _))) if !im.can_float => {
+                    return here("what stands here stays in the line of text");
+                }
+                Ok(Some((im, _))) => {
+                    stood = Some((im.rect.x, im.rect.y));
+                    let from = |at: f32, frame: f32| self.emu_of(at - frame);
+                    (from(im.rect.x, im.frame_x), from(im.rect.y, im.frame_y))
+                }
+                /* Hidden text: it stands nowhere. */
+                Ok(None) => return no_picture(NAME, "no page shows that picture"),
+                Err(e) => return *e,
+            },
+            None => (0, 0),
+        };
+        let evt =
+            self.commit_image_edit(&hops, |d| d.try_set_picture_wrap_at(&epath, at, to, place));
+        match stood.filter(|_| !matches!(evt, Event::Error { .. })) {
+            Some(stood) => self
+                .hold_picture_at(&path, at, &story, stood)
+                .unwrap_or(evt),
+            None => evt,
+        }
+    }
+
+    /// Device px as EMU.
+    fn emu_of(&self, px: f32) -> i64 {
+        (px * EMU_PER_PT as f32 / self.scale().max(f32::MIN_POSITIVE)).round() as i64
+    }
+
+    /// The floating picture at `(path, at)` of `story`, just given its place
+    /// by this command's undo step, stands at `want` on its page: where the
+    /// paragraph it is measured from moved with the edit (a footer's text goes
+    /// down when a picture leaves it, text gives way to it) its offsets follow,
+    /// in the same step. Not when the paragraph went to another page. Three
+    /// times at most: the text may give way each time.
+    fn hold_picture_at(
+        &mut self,
+        path: &BridgeBlockPath,
+        at: u32,
+        story: &[TextBoxHop],
+        want: (f32, f32),
+    ) -> Option<Event> {
+        let epath = bridge_to_engine_path(path.clone());
+        let mut last = None;
+        for _ in 0..3 {
+            let (im, same_page) = match self.place_on_page(path, at, story, want.1) {
+                Ok(im) => im?,
+                Err(e) => return Some(*e),
+            };
+            let off = (want.0 - im.rect.x, want.1 - im.rect.y);
+            let there = off.0.abs() < 0.25 && off.1.abs() < 0.25;
+            if there || !same_page {
+                break;
+            }
+            let h = self.emu_of(want.0 - im.frame_x);
+            let v = self.emu_of(want.1 - im.frame_y);
+            let (hops, _) = self
+                .resolve_story_image("MoveImage", story, &epath, at)
+                .ok()?;
+            self.undo.coalesce_next_push();
+            let evt =
+                self.commit_image_edit(&hops, |d| d.try_move_floating_image_at(&epath, at, h, v));
+            self.undo.end_coalesce();
+            last = Some(evt);
+        }
+        last
+    }
+
+    /// Where the page shows the picture at `(path, at)` of `story`, and
+    /// whether the depth `y` is on the same sheet; the pages are laid out as
+    /// far as that takes. The page is what the user sees: text that a review
+    /// view leaves out takes no room on it (issue #47).
+    fn place_on_page(
+        &mut self,
+        path: &BridgeBlockPath,
+        at: u32,
+        story: &[TextBoxHop],
+        y: f32,
+    ) -> Result<Option<(bridge::ImageRect, bool)>, Box<Event>> {
+        let body = story.first().map_or(path, |hop| &hop.path);
+        let block = match body.steps.first() {
+            Some(bridge::PathStep::Block { idx }) if !self.editing_picture_part() => Some(*idx),
+            _ => None,
+        };
+        let mut same_sheet = Vec::new();
+        let evt = self.in_view_event(|e| {
+            if let Some(idx) = block {
+                let idx = match e.way_in() {
+                    Some((lens, _)) => crate::review_view::shown_block(&lens, idx),
+                    None => idx,
+                };
+                if let Err(err) = e.lay_out_to_block(idx) {
+                    return *err;
+                }
+            }
+            match e.image_geometry() {
+                Ok(images) => {
+                    let sheet = e.page_index_at_y(y);
+                    let on = |im: &bridge::ImageRect| e.page_index_at_y(im.rect.y) == sheet;
+                    same_sheet = images.iter().map(on).collect();
+                    Event::ImageRects { images }
+                }
+                Err(err) => *err,
+            }
+        });
+        let Event::ImageRects { images } = evt else {
+            return Err(Box::new(evt));
+        };
+        Ok(images
+            .into_iter()
+            .zip(same_sheet)
+            .find(|(im, _)| im.at == at && im.path == *path && im.story == story))
+    }
+
+    /// The recovery journal's form of a `SetImageWrap` that has just been
+    /// applied: with the place the picture got, for a replay has no layout to
+    /// measure one in. `None` for every other command.
+    pub(crate) fn wrap_journal_entry(&self, cmd: &Command) -> Option<Command> {
+        let Command::SetImageWrap {
+            path,
+            at,
+            wrap,
+            story,
+            ..
+        } = cmd
+        else {
+            return None;
+        };
+        let epath = bridge_to_engine_path(path.clone());
+        let io = self.resolve_story_image("SetImageWrap", story, &epath, *at);
+        let emu = |o: FloatOffset| match o {
+            FloatOffset::Emu(v) => Some(v),
+            FloatOffset::Align(_) | FloatOffset::PercentMilli(_) => None,
+        };
+        let place = io
+            .ok()
+            .and_then(|(_, io)| io?.anchor)
+            .map(|a| PictureOffset {
+                h_emu: emu(a.position_h.offset),
+                v_emu: emu(a.position_v.offset),
+            });
+        Some(Command::SetImageWrap {
+            path: path.clone(),
+            at: *at,
+            wrap: *wrap,
+            story: story.clone(),
+            place,
+        })
     }
 
     /// `Command::SetImageAltText` (issue #896) - what an object says to

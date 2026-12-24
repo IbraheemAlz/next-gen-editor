@@ -94,7 +94,7 @@ pub(crate) fn part(
         .into_iter()
         .filter(|&(o, c)| place(o) < at && at < place(c))
         .collect();
-    in_two.sort_unstable();
+    crate::sort::natural(&mut in_two);
     let piece = |o: usize| match &markers[o].role {
         MarkerRole::Open { id, close_xml } => (piece_id(*id, &markers[o].xml), close_xml),
         _ => unreachable!("a pair begins with an opener"),

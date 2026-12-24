@@ -393,6 +393,7 @@ fn position_commands(from: BridgeLogicalPos, to: BridgeLogicalPos) -> Vec<Vec<Co
             direction: None,
             margins: None,
             mirror_margins: Some(true),
+            vertical_alignment: None,
         }),
         one(Command::SetPageBorders {
             at: Some(at()),

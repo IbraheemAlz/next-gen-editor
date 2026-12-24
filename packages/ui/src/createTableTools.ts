@@ -41,6 +41,7 @@ export interface TableTools {
     insertRow: (side: InsertSide) => Promise<void>;
     /** On the side the user SEES: a right-to-left table begins at the right. */
     insertColumn: (side: 'Left' | 'Right') => Promise<void>;
+    /** Every row / column the selection touches (issue #1064). */
     deleteRow: () => Promise<void>;
     deleteColumn: () => Promise<void>;
     deleteTable: () => Promise<void>;
@@ -134,12 +135,10 @@ export function createTableTools(cmd: EditorCommands, state: EditorState): Table
             );
         },
         async deleteRow() {
-            const c = cells();
-            if (c) await cmd.deleteRow(c.tablePath, c.top);
+            if (inTable()) await cmd.deleteTableSelection('Rows');
         },
         async deleteColumn() {
-            const c = cells();
-            if (c) await cmd.deleteColumn(c.tablePath, c.left);
+            if (inTable()) await cmd.deleteTableSelection('Columns');
         },
         async deleteTable() {
             const c = cells();

@@ -172,27 +172,28 @@ fn a_view_that_hides_the_changes_gives_way() {
 
 #[test]
 fn accept_and_go_on_decides_one_change_after_the_other() {
-    let d = paragraphs(&["aaaa bbbb cccc"]);
+    let d = paragraphs(&["aaaa bbbb cccc dddd"]);
+    let d = inserted(&d, at(0, 15), "3 ");
     let d = inserted(&d, at(0, 10), "2 ");
     let d = deleted(&d, at(0, 5), at(0, 10));
     let d = inserted(&d, at(0, 0), "0 ");
-    /* "[0 ]aaaa [-bbbb ][2 ]cccc" */
+    /* "[0 ]aaaa [-bbbb ][2 ]cccc [3 ]dddd" */
     let mut e = engine_with(d);
     go(&mut e, To::Next);
     assert_eq!(selected(&e).1, "0 ");
     decide(&mut e, true);
     go(&mut e, To::Next);
-    assert_eq!(selected(&e).1, "bbbb ", "the one behind it, not beside");
+    assert_eq!(selected(&e).1, "bbbb 2 ", "what was replaced, with what");
     decide(&mut e, false);
     go(&mut e, To::Next);
-    assert_eq!(selected(&e).1, "2 ");
+    assert_eq!(selected(&e).1, "3 ", "the one behind it");
     decide(&mut e, true);
-    assert_eq!(body_text(&e), "0 aaaa bbbb 2 cccc");
+    assert_eq!(body_text(&e), "0 aaaa bbbb cccc 3 dddd");
     assert!(!e.has_changes());
     for text in [
-        "0 aaaa bbbb 2 cccc",
-        "0 aaaa bbbb 2 cccc",
-        "0 aaaa bbbb 2 cccc",
+        "0 aaaa bbbb cccc 3 dddd",
+        "0 aaaa bbbb cccc 3 dddd",
+        "0 aaaa bbbb 2 cccc 3 dddd",
     ] {
         assert_eq!(body_text(&e), text);
         apply(&mut e, Command::Undo);
@@ -304,5 +305,5 @@ fn a_replayed_journal_decides_the_same_changes() {
         assert!(live.selection == replayed.selection);
         assert_eq!(live.markup_view(), replayed.markup_view());
     }
-    assert_eq!(body_text(&live), "aaaa bbbb 2 cccc");
+    assert_eq!(body_text(&live), "aaaa 2 cccc");
 }
