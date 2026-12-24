@@ -15,6 +15,9 @@ import {
 import { boot, burst, ribbonTool, settle, type BurstStep } from './helpers/editor';
 import { block, caretRectAt, drag } from './helpers/tables';
 
+/* Every test opens its document several times and saves it after each step. */
+test.describe.configure({ timeout: 120_000 });
+
 /* Formatting that crosses other features: the ribbon over a selection drawn
  * with the mouse through a heading, a list and a right-to-left line, and a list
  * with its levels, its bold words and a heading typed faster than the engine
@@ -27,7 +30,6 @@ const press = (name: string) => async (page: Page): Promise<void> => {
 };
 
 test('the ribbon formats a selection drawn from a right-to-left line up into the heading', async ({ page }) => {
-    test.setTimeout(60_000);
     await boot(page);
     const open = (p: Page): Promise<void> =>
         openBody(
@@ -105,7 +107,6 @@ const TYPED: BurstStep[] = [
 ];
 
 test('typed in one go or waiting after every key: the same list, levels and bold words', async ({ page }) => {
-    test.setTimeout(120_000);
     await boot(page);
     const places = [
         inBody('the body'),

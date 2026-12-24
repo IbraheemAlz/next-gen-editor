@@ -17,6 +17,9 @@ import {
 import { boot, ribbonTool, settle } from './helpers/editor';
 import { decideAll, setTracking, showMarkup, step } from './helpers/review';
 
+/* Every test opens its document several times and saves it after each step. */
+test.describe.configure({ timeout: 120_000 });
+
 /* Review mode over everything at once: a selection that runs from a heading
  * through a list, a right-to-left line and a table, changes in the body, the
  * header, a note and a cell one after the other, changes of every kind decided
@@ -90,7 +93,6 @@ const waiting = (lines: Record<string, string[]>): boolean =>
 
 for (const what of ['Accept', 'Reject'] as const) {
     test(`changes of every kind decided one by one: ${what} all`, async ({ page }) => {
-        test.setTimeout(120_000);
         await boot(page);
         await openReport(page);
         const before = await said(page);
@@ -138,7 +140,6 @@ for (const what of ['Accept', 'Reject'] as const) {
 test('changes in the body, the header, a note and a cell are undone in the order they were made', async ({
     page,
 }) => {
-    test.setTimeout(120_000);
     await boot(page);
     await openReport(page);
     const card = await pageCard(page, 0);
@@ -201,7 +202,6 @@ test('changes in the body, the header, a note and a cell are undone in the order
 });
 
 test('No Markup: the keys do what they do in the accepted document', async ({ page }) => {
-    test.setTimeout(120_000);
     await boot(page);
     const edits = async (): Promise<void> => {
         await setTracking(page, true);

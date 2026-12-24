@@ -13,6 +13,9 @@ import {
 } from './helpers/combo';
 import { boot } from './helpers/editor';
 
+/* Every test opens its document several times and saves it after each step. */
+test.describe.configure({ timeout: 120_000 });
+
 /* The edits everybody makes, one after the other, in every place a text can
  * stand: typing, bold, Enter, a numbered list, its levels, a heading, Replace
  * All, a line break, deleting a word, underline, centring, joining two lines.
@@ -119,7 +122,6 @@ const everywhere: Array<[Place, Words]> = [
 
 for (const [place, words] of everywhere) {
     test(`the everyday edits in ${place.name}`, async ({ page }) => {
-        test.setTimeout(120_000);
         await boot(page);
         const after = await everyWay(page, place.enter, edits(words));
         expect(place.lines(after)).toEqual(words.after);
