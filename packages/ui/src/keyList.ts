@@ -89,7 +89,7 @@ export function keyGroups(apple = onApple()): readonly KeyGroup[] {
             id === 'normal-style'
                 ? row(FORMAT[id][1], ['ctrl-alt', 'Digit0'])
                 : row(FORMAT[id][1], ...formatShortcutKeys(id, apple)),
-        );
+        ).filter((shown) => shown.keys.length > 0);
     const word = apple ? 'alt' : 'ctrl';
     return [
         {
