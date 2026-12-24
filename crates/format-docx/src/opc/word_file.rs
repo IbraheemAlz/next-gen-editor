@@ -8,7 +8,7 @@ use crate::opc::content_types::parse_content_types;
 use crate::opc::part_names::{rels_entry_name, target_candidates};
 use crate::opc::relationships::{TargetMode, parse_relationships};
 use crate::opc::row_edit::{Fate, edit_rows};
-use crate::opc::rows::CONTENT_TYPES_PART;
+use crate::opc::rows::{CONTENT_TYPES_PART, NewType, add_content_types};
 use std::collections::HashSet;
 
 /// What a Word file is.
@@ -66,13 +66,25 @@ fn entry<'e>(entries: &'e Entries, name: &str) -> Option<&'e [u8]> {
 /// none of Word's.
 pub(crate) fn kind_of(entries: &Entries, main: &str) -> Option<WordFile> {
     let types = parse_content_types(entry(entries, CONTENT_TYPES_PART)?).ok()?;
-    let row = types
+    let own = types
         .overrides
         .iter()
-        .find(|o| same_part(&o.part_name, main))?;
+        .find(|o| same_part(&o.part_name, main));
+    /* Issue #1437 - a part without a row of its own has the type of its ending
+    (ECMA-376 Part 2, 10.1.2.2): .NET's packaging writes the first part of a
+    file so. */
+    let content_type = match own {
+        Some(row) => &row.content_type,
+        None => {
+            let ending = main.rsplit('.').next()?;
+            let mut all = types.defaults.iter();
+            let of = all.find(|d| d.extension.eq_ignore_ascii_case(ending))?;
+            &of.content_type
+        }
+    };
     WordFile::ALL
         .into_iter()
-        .find(|k| row.content_type.eq_ignore_ascii_case(k.content_type()))
+        .find(|k| content_type.eq_ignore_ascii_case(k.content_type()))
 }
 
 /// Part names compare without case (ECMA-376 Part 2, 9.1.1); a row's starts
@@ -108,13 +120,25 @@ fn set_type(entries: &mut Entries, main: &str, content_type: &str) -> Result<(),
     let Some((name, types)) = entries.iter_mut().find(|(n, _)| n == CONTENT_TYPES_PART) else {
         return Ok(());
     };
-    *types = edit_rows(name, types, |row| match row.attr("PartName") {
+    let mut named = false;
+    let mut edited = edit_rows(name, types, |row| match row.attr("PartName") {
         Some(part) if row.is("Override") && same_part(&part, main) => {
+            named = true;
             Fate::Set("ContentType", content_type)
         }
         _ => Fate::Keep,
     })?
     .into_owned();
+    /* Issue #1437 - it had the type of its ending, which other parts may have
+    too: it gets a row of its own. */
+    if !named {
+        let row = NewType::Override {
+            part: main.into(),
+            content_type,
+        };
+        edited = add_content_types(&edited, &[row])?.into_owned();
+    }
+    *types = edited;
     Ok(())
 }
 

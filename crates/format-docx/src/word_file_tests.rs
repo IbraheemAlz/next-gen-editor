@@ -135,3 +135,33 @@ fn an_unknown_type_is_left_alone() {
         assert_eq!(part(&parts(&saved), types), part(&source, types));
     }
 }
+
+/// Issue #1437 - the main part may have the type of its ending instead of a
+/// row of its own: such a template, or a macro document, saved as another kind
+/// is that kind.
+#[test]
+fn a_main_part_typed_by_its_ending_is_known_and_gets_a_row() {
+    for (kind, macros) in kinds() {
+        let mut source = word_package(kind.content_type(), macros, "");
+        let main = kind.content_type();
+        let table = String::from_utf8(source[0].1.clone()).expect("utf-8");
+        let own = format!("<Override PartName=\"/word/document.xml\"  ContentType='{main}' />");
+        assert!(table.contains(&own), "{table}");
+        let ending = |of: &str| format!("<Default Extension=\"xml\" ContentType=\"{of}\"/>");
+        assert!(table.contains(&ending("application/xml")), "{table}");
+        let table = table
+            .replace(&own, "")
+            .replace(&ending("application/xml"), &ending(main));
+        source[0].1 = table.into_bytes();
+        assert_eq!(main_type(&source), main);
+
+        let doc = opened(&source);
+        for to in WordFile::ALL {
+            let (saved, _) = save_word_file_with_notes(&doc, to).expect("save");
+            let saved = parts(&saved);
+            assert_eq!(main_type(&saved), to.content_type(), "{kind:?} as {to:?}");
+            let project = part(&saved, "word/vbaProject.bin").is_some();
+            assert_eq!(project, macros && to.keeps_macros(), "{kind:?} as {to:?}");
+        }
+    }
+}
