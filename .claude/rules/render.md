@@ -114,7 +114,9 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
 - **Line composition (issues #702 / #703 / #706 / #760 / #761 / #767).**
   `layout::line_fill::LineFiller` is THE greedy filler: `compose_width_lines`
   and the float-wrap composer both fill their lines through it (never add a
-  second accumulation loop), so these rules hold for both.
+  second accumulation loop), so these rules hold for both. Where a line may
+  end says `layout::line_opportunities` alone (table columns ask it too):
+  UAX #14, but the number of a note stays with the word in front of it.
   (1) White space a line ends with HANGS (#702): a segment fits when its
   INK does (`segment_fits`), the alignment offset and the justify target
   use the ink (`hanging_advance` → `alignment_origin_x(.., hang, ..)`,

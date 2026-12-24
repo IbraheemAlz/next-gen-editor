@@ -4603,7 +4603,8 @@ fn materialize_span(
     let named = style.resolve_color(sctx.theme);
     let ground = sctx.on(style.fill()).ground;
     let family = face.family.as_deref();
-    let has_ligatures = family.is_none_or(text_pipeline::substitution::has_ligatures);
+    let joins =
+        style.typography.joins() && family.is_none_or(text_pipeline::substitution::has_ligatures);
     let span = StyleSpan {
         start,
         end,
@@ -4626,7 +4627,7 @@ fn materialize_span(
             order: Some(style.run_order()),
             automatic: named.is_none(),
             unkerned: !style.typography.kerns(size),
-            unjoined: !style.typography.joins() || !has_ligatures,
+            unjoined: !joins,
             ..Default::default()
         },
     };
