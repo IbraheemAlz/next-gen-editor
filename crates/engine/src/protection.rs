@@ -220,9 +220,14 @@ fn is_editable_sdt(open_xml: &[u8]) -> bool {
 /// `true` when a `<w:sectPr>`'s bytes turn forms protection off for the
 /// section (`<w:formProt w:val="false"/>`; an absent `w:val` means on).
 fn section_unprotected(props: &SectionProps) -> bool {
-    props.source_xml.as_deref().is_some_and(
-        |x| matches!(attr_of_first(x, b"<w:formProt", b"w:val"), Some(Some(v)) if is_off(v)),
-    )
+    let Some(xml) = props.source_xml.as_deref() else {
+        return false;
+    };
+    /* Behind it all stands what the section was before a tracked change. */
+    let change = b"<w:sectPrChange";
+    let own = xml.windows(change.len()).position(|w| w == change);
+    let own = &xml[..own.unwrap_or(xml.len())];
+    matches!(attr_of_first(own, b"<w:formProt", b"w:val"), Some(Some(v)) if is_off(v))
 }
 
 /// `true` when a legacy form field's source prologue disables it

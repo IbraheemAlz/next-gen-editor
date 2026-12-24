@@ -18,7 +18,6 @@ use crate::opc::splice::{
 use crate::parts::comments::{
     build_comments_extended_xml, build_comments_extended_xml_with_overrides, build_comments_xml,
 };
-use crate::parts::document::parse_sect_pr_fragment;
 use crate::parts::footnotes::emit_note_pr;
 use crate::parts::omml;
 use crate::schema::NsFamily;
@@ -82,7 +81,12 @@ mod numbering;
 /// Issues #60 / #242 / #285 — the relationships of the links a save writes.
 #[path = "writer_links.rs"]
 mod links;
+
+/// A section's `<w:sectPr>`, spliced into what the file said (issue #102).
+#[path = "writer_section.rs"]
+mod section;
 use links::{LinkIds, any_paragraph, has_external_link, open_hyperlink};
+use section::emit_sect_pr;
 
 /// Standard OOXML document namespace boilerplate (matches what Word emits).
 const DOC_XML_HEADER: &str = concat!(
@@ -4548,6 +4552,7 @@ fn emit_trailing_sect_pr(doc: &DocumentTree, captured: bool, out: &mut String) {
         || !trailing.endnote_props.is_empty()
         || trailing.page_borders.is_some()
         || trailing.line_numbering.is_some()
+        || trailing.change.is_some()
         || !geometry_is_stock_a4(&trailing.geometry);
     /* Issue #865 — a section the file spelled out stays spelled out: taking
     a page border off a stock A4 section used to write `<w:sectPr/>` and with
@@ -4569,137 +4574,6 @@ fn emit_trailing_sect_pr(doc: &DocumentTree, captured: bool, out: &mut String) {
 /// sequence), so the structure always survives.
 fn push_utf8(bytes: &[u8], out: &mut String) {
     out.push_str(&String::from_utf8_lossy(bytes));
-}
-
-/// Issue #112 — the section's source bytes, when a re-parse of them yields
-/// exactly its live properties: they stand in for a regenerated
-/// `<w:sectPr>`. Issue #102 — with the new references in them when only the
-/// section's headers and footers changed (its first header, a watermark).
-fn sect_pr_from_source(props: &engine::SectionProps) -> Option<Cow<'_, str>> {
-    /* The re-parse fills a `<w:sectPr>` that omits `<w:pgSz>` / `<w:pgMar>`
-    with the same fallback the reader used (issue #109's default page
-    size, stamped on the tree and published by `build_document_xml_with_root`
-    for this write), so an untouched section compares equal and an edited
-    one does not. */
-    let default_geometry = WRITE_DEFAULT_GEOMETRY.with(|g| g.get());
-    let src = std::str::from_utf8(props.source_xml.as_deref()?).ok()?;
-    let read = parse_sect_pr_fragment(src.as_bytes(), default_geometry);
-    if same_section_props(&read, props) {
-        return Some(Cow::Borrowed(src));
-    }
-    let read = engine::SectionProps {
-        header_refs: props.header_refs.clone(),
-        footer_refs: props.footer_refs.clone(),
-        ..read
-    };
-    if !same_section_props(&read, props) {
-        return None;
-    }
-    let mut references = String::new();
-    emit_hf_references("w:headerReference", &props.header_refs, &mut references);
-    emit_hf_references("w:footerReference", &props.footer_refs, &mut references);
-    crate::section_source::with_references(src, &references).map(Cow::Owned)
-}
-
-/// Issue #349 — verified-reuse equality of two sections' properties
-/// (`source_xml` ignored). Floats compare by their bits, never with `==`:
-/// a re-parse of the same bytes yields the same bits, and a `NaN` (which
-/// `==` never equals — it regenerated the section on every save) or a
-/// `-0.0` can neither defeat nor fool the check. Destructured so a new
-/// field cannot be silently left out.
-fn same_section_props(a: &engine::SectionProps, b: &engine::SectionProps) -> bool {
-    let engine::SectionProps {
-        geometry: ga,
-        header_refs,
-        footer_refs,
-        title_pg,
-        columns,
-        bidi,
-        page_num,
-        section_type,
-        footnote_props,
-        endnote_props,
-        page_borders,
-        line_numbering,
-        source_xml: _,
-    } = a;
-    let same = |x: f32, y: f32| x.to_bits() == y.to_bits();
-    let geometry_bits = |g: &engine::PageGeometry| {
-        let engine::PageGeometry {
-            width,
-            height,
-            margin_top,
-            margin_right,
-            margin_bottom,
-            margin_left,
-            header_offset,
-            footer_offset,
-            gutter,
-            rtl_gutter,
-        } = *g;
-        let measures = [
-            width,
-            height,
-            margin_top,
-            margin_right,
-            margin_bottom,
-            margin_left,
-            header_offset,
-            footer_offset,
-            gutter,
-        ]
-        .map(f32::to_bits);
-        (measures, rtl_gutter)
-    };
-    let engine::ColumnSpec {
-        count,
-        gutter_pt,
-        equal_width,
-        cols,
-        separator,
-    } = columns;
-    geometry_bits(ga) == geometry_bits(&b.geometry)
-        && *header_refs == b.header_refs
-        && *footer_refs == b.footer_refs
-        && *title_pg == b.title_pg
-        && *count == b.columns.count
-        /* Issue #705 — one column has no space beside it: the one it keeps
-        for the next columns is no reason to respell the section. */
-        && (!columns.is_multi() || same(*gutter_pt, b.columns.gutter_pt))
-        /* Issue #460 — explicit widths, the separator and the section's
-        direction decide the layout too: a change regenerates. */
-        && *equal_width == b.columns.equal_width
-        && cols.len() == b.columns.cols.len()
-        && cols
-            .iter()
-            .zip(&b.columns.cols)
-            .all(|(x, y)| same(x.width_pt, y.width_pt) && same(x.space_pt, y.space_pt))
-        && *separator == b.columns.separator
-        && *bidi == b.bidi
-        && *page_num == b.page_num
-        && *section_type == b.section_type
-        && *footnote_props == b.footnote_props
-        && *endnote_props == b.endnote_props
-        && *page_borders == b.page_borders
-        && same_line_numbering(line_numbering, &b.line_numbering)
-}
-
-/// Issue #328 — `<w:lnNumType>` equality with the distance compared by
-/// bits (the #349 rule: verified reuse never uses float `==`).
-fn same_line_numbering(
-    a: &Option<engine::LineNumbering>,
-    b: &Option<engine::LineNumbering>,
-) -> bool {
-    match (a, b) {
-        (None, None) => true,
-        (Some(x), Some(y)) => {
-            x.count_by == y.count_by
-                && x.start == y.start
-                && x.restart == y.restart
-                && x.distance_pt.map(f32::to_bits) == y.distance_pt.map(f32::to_bits)
-        }
-        _ => false,
-    }
 }
 
 /// Issue #328 — `<w:pgBorders>` (CT_PageBorders) from the typed model.
@@ -4957,86 +4831,6 @@ fn emit_hf_references(elem: &str, refs: &engine::HeaderFooterRefs, out: &mut Str
             out.push_str("\"/>");
         }
     }
-}
-
-/// Phase 3 (#40) — emit one complete `<w:sectPr>…</w:sectPr>` from a
-/// [`engine::SectionProps`], children in the TRUE CT_SectPr schema
-/// sequence (ECMA-376 §17.6.17): headerReference*/footerReference* →
-/// type → pgSz → pgMar → pgNumType → cols → titlePg → bidi → rtlGutter.
-/// `pgSz`/`pgMar` always emit (Word stamps them in every sectPr it
-/// writes — dropping them makes Word fall back to Letter on reopen); the
-/// remaining children skip their defaults. `w:orient="landscape"` rides pgSz when
-/// width exceeds height, closing audit gap C.5's metadata loss.
-fn emit_sect_pr(props: &engine::SectionProps, out: &mut String) {
-    /* Issue #112 — verified passthrough: the source `<w:sectPr>` bytes
-    stand in for the regenerated element while a re-parse of them still
-    yields these exact properties (so `<w:docGrid>`, `w:rsidSect` and
-    every other unmodeled child survive a resave), or while only the
-    header and footer references changed; a changed page setup or type
-    falls through to regeneration. */
-    if let Some(source) = sect_pr_from_source(props) {
-        out.push_str(&source);
-        return;
-    }
-    out.push_str("<w:sectPr>");
-    emit_hf_references("w:headerReference", &props.header_refs, out);
-    emit_hf_references("w:footerReference", &props.footer_refs, out);
-    /* Issue #80 — CT_SectPr order: footnotePr, endnotePr precede type. */
-    emit_note_pr("w:footnotePr", &props.footnote_props, out);
-    emit_note_pr("w:endnotePr", &props.endnote_props, out);
-    emit_sect_type(props.section_type, out);
-    let g = &props.geometry;
-    let tw = |pt: f32| (pt * 20.0).round() as i64;
-    out.push_str(&format!(
-        "<w:pgSz w:w=\"{}\" w:h=\"{}\"",
-        tw(g.width),
-        tw(g.height)
-    ));
-    if g.width > g.height {
-        out.push_str(" w:orient=\"landscape\"");
-    }
-    out.push_str("/>");
-    out.push_str(&format!(
-        "<w:pgMar w:top=\"{}\" w:right=\"{}\" w:bottom=\"{}\" w:left=\"{}\" w:header=\"{}\" w:footer=\"{}\"",
-        tw(g.margin_top),
-        tw(g.margin_right),
-        tw(g.margin_bottom),
-        tw(g.margin_left),
-        tw(g.header_offset),
-        tw(g.footer_offset)
-    ));
-    /* Issue #610 — the binding gutter, only when there is one (absent
-    reads as 0). */
-    if tw(g.gutter) != 0 {
-        out.push_str(&format!(" w:gutter=\"{}\"", tw(g.gutter)));
-    }
-    out.push_str("/>");
-    /* Issue #328 — CT_SectPr order: pgMar, paperSrc, pgBorders,
-    lnNumType, pgNumType. */
-    if let Some(b) = &props.page_borders {
-        emit_pg_borders(b, out);
-    }
-    if let Some(n) = &props.line_numbering {
-        emit_ln_num_type(n, out);
-    }
-    emit_pg_num_type(props.page_num, out);
-    /* Issue #705 — one column that keeps a "Line between" or a space of
-    its own says so: both come back with the second column, as in Word. */
-    if !props.columns.is_implicit() {
-        emit_cols(&props.columns, out);
-    }
-    if props.title_pg {
-        out.push_str("<w:titlePg/>");
-    }
-    /* Issue #460 — CT_SectPr order: titlePg, textDirection, bidi,
-    rtlGutter (#610). */
-    if props.bidi {
-        out.push_str("<w:bidi/>");
-    }
-    if g.rtl_gutter {
-        out.push_str("<w:rtlGutter/>");
-    }
-    out.push_str("</w:sectPr>");
 }
 
 /// Phase 3 (#40) — exact-compare against the stock A4 constructor. The
@@ -11394,10 +11188,10 @@ mod tests {
         assert!(!out.contains("alt text that must survive"), "{out}");
     }
 
-    /// Issue #112 — the trailing `<w:sectPr>` is the source's bytes until
-    /// page setup changes, then it regenerates.
+    /// Issues #112 / #102 — the trailing `<w:sectPr>` is the source's bytes;
+    /// a page setup change writes its own child anew and leaves the others.
     #[test]
-    fn section_source_is_verbatim_until_page_setup_changes() {
+    fn section_source_is_verbatim_but_for_what_page_setup_changes() {
         let xml = word_document(r#"<w:p><w:r><w:t>x</w:t></w:r></w:p>"#);
         let parsed = read_docx(&zip_minimal_docx(&xml, None)).expect("read");
         assert_eq!(
@@ -11410,14 +11204,10 @@ mod tests {
         let bytes = write_docx(&parsed, &landscape).expect("write");
         crate::check_document_xml_well_formed(&bytes).expect("well-formed");
         let out = String::from_utf8(document_xml_bytes(&bytes)).unwrap();
-        assert!(
-            out.contains(r#"<w:pgSz w:w="16840" w:h="11900" w:orient="landscape"/>"#),
-            "{out}"
-        );
-        assert!(
-            !out.contains("w:docGrid"),
-            "regenerated: unmodeled children gone"
-        );
+        let (head, rest) = WORD_SECT_PR.split_once("<w:pgSz").expect("a size");
+        let (_, rest) = rest.split_once("/>").expect("closed");
+        let turned = r#"<w:pgSz w:w="16840" w:h="11900" w:orient="landscape"/>"#;
+        assert!(out.contains(&format!("{head}{turned}{rest}")), "{out}");
         assert!(out.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n<w:document xmlns:wpc="));
         assert!(out.ends_with("</w:sectPr></w:body>\r\n</w:document>\r\n"));
     }

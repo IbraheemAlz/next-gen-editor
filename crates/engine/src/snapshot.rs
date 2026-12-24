@@ -57,6 +57,10 @@
 //!   source (`format_docx::complete_restored_settings`), else the next save
 //!   deletes the page colour. A setting NO command changes needs no version:
 //!   that function fills it in at every restore.
+//! * **v4** (issue #967) — a tracked change of a section became part of the
+//!   model (`SectionProps::change`). An older snapshot keeps it in the bytes
+//!   of the section alone, and the writer would take it for one accepted
+//!   since: the same function reads it back from them.
 //!
 //! ## Untrusted input — declared lengths are checked first (issue #422)
 //!
@@ -100,7 +104,7 @@ use serde::{Serialize, Serializer};
 /// MessagePack decoder as if it were a document.
 pub const MAGIC: [u8; 4] = *b"NGES";
 /// Format version this build writes.
-pub const FORMAT_VERSION: u8 = 3;
+pub const FORMAT_VERSION: u8 = 4;
 /// Oldest format version this build can still read.
 pub const MIN_SUPPORTED_VERSION: u8 = 1;
 /// Bytes preceding the payload: `MAGIC` + the version byte.

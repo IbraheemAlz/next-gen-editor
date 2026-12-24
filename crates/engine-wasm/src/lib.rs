@@ -2205,6 +2205,11 @@ struct RevisionOut {
     /// length); address it by `revision_id`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     para_props: bool,
+    /// What a `format` change is about when that is neither text nor a
+    /// paragraph: `section` (issue #967; `path` = its last block). Address it
+    /// by `revision_id`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    formatted: Option<&'static str>,
     /// Issue #304 — the revision's stable id
     /// (`DocumentTree::revision_entries`): what `AcceptRevision` /
     /// `RejectRevision` take as `revision_id`. Unique per row, unchanged
@@ -2271,7 +2276,13 @@ fn revision_rows(doc: &DocumentTree) -> Vec<RevisionOut> {
                 _ => None,
             };
             let para_props = matches!(e.at.slot, engine::RevisionSlot::Props);
-            let (start, end) = if mark {
+            let formatted = match e.at.slot {
+                engine::RevisionSlot::Section | engine::RevisionSlot::BodySection => {
+                    Some("section")
+                }
+                _ => None,
+            };
+            let (start, end) = if mark || formatted.is_some() {
                 let end = e.paragraph.map_or(0, |p| p.text.len() as u32);
                 (end, end)
             } else if para_props {
@@ -2292,6 +2303,7 @@ fn revision_rows(doc: &DocumentTree) -> Vec<RevisionOut> {
                 mark,
                 row,
                 para_props,
+                formatted,
                 revision_id: e.id,
                 path: engine_to_bridge_path(e.at.path.clone()),
                 depth,
@@ -21029,7 +21041,7 @@ impl Engine {
             .try_set_section_title_pg_at(pos, enabled);
         /* Issue #812 — already so: no step, and the open story stays as it
         is (no role can have flipped). */
-        if !self.undo.push_if_changed(doc) {
+        if !self.push_sections(doc) {
             return self.selection_changed();
         }
         self.invalidate_layout_snapshot();
@@ -24026,7 +24038,7 @@ impl Engine {
     /// caches are keyed by content and width: a new width misses, undo hits
     /// again).
     fn commit_page_setup(&mut self, new_doc: Option<DocumentTree>) -> Event {
-        if !self.undo.push_if_changed(new_doc) {
+        if !self.push_sections(new_doc) {
             return self.selection_changed();
         }
         self.dirty.invalidate(full_page_rect(self.scale()));
@@ -24034,6 +24046,16 @@ impl Engine {
             return *e;
         }
         self.selection_changed()
+    }
+
+    /// Make `new_doc` the document, if there is one: a command that changes
+    /// sections made it of the current one. Review mode records what each
+    /// section was (issue #967). Returns whether there was one.
+    fn push_sections(&mut self, new_doc: Option<DocumentTree>) -> bool {
+        let date = self.tracking_changes.then(|| self.current_review_date());
+        let review = self.review_stamp(date.as_deref());
+        let settled = new_doc.map(|d| d.settle_section_changes(self.undo.current(), review));
+        self.undo.push_if_changed(settled)
     }
 
     /// Issue #51 / #338 / #339 — install `doc` as a brand-new document:
@@ -38968,3 +38990,7 @@ mod page_margin_tests;
 /// What review mode records of a command, and what a decision makes of it.
 #[cfg(test)]
 mod review_record_tests;
+
+/// ... of a command that changes sections (issue #967).
+#[cfg(test)]
+mod review_section_tests;

@@ -111,9 +111,8 @@ fn a_zero_edit_save_keeps_the_section_bytes() {
     );
 }
 
-/// A page-setup change regenerates the section: the explicit widths, the
-/// separator and the direction are written in Word's spelling and read
-/// back unchanged. Issue #705 — the wider left margin narrows the text area
+/// A page-setup change writes the explicit widths and the separator in
+/// Word's spelling, and they read back unchanged. Issue #705 — the wider left margin narrows the text area
 /// from 9026 to 8666 twips, and the columns are written at the widths they
 /// are laid out at (2880 + 720 + 5426, each × 8666 / 9026), not at the ones
 /// of the old text area.
@@ -133,7 +132,8 @@ fn a_regenerated_section_writes_the_uneven_columns_back() {
         xml.contains(r#"<w:cols w:num="2" w:sep="1" w:space="720" w:equalWidth="0"><w:col w:w="2765" w:space="691"/><w:col w:w="5210"/></w:cols>"#),
         "{xml}"
     );
-    assert!(xml.contains("<w:bidi/></w:sectPr>"), "{xml}");
+    let rest = r#"<w:bidi/><w:docGrid w:linePitch="360"/></w:sectPr>"#;
+    assert!(xml.contains(rest), "{xml}");
     let reread = read_docx(&saved).expect("reread");
     let s = &reread.document.body_section;
     assert_eq!(s.columns, edited.body_section.columns);
@@ -215,7 +215,8 @@ fn an_overlong_column_list_is_reported_once() {
 
 /// Issue #705 — what a one-column section says about its next columns, the
 /// space between them and the line between, waits for them, in Word and
-/// here: it is read on a plain body and survives a regenerated `<w:sectPr>`.
+/// here: it is read on a plain body, a page-setup change leaves the element
+/// alone, and one written whole says it too.
 #[test]
 fn one_column_keeps_the_space_and_the_line_of_the_next_ones() {
     let line = r#"<w:cols w:sep="1" w:space="720"/>"#;
@@ -240,17 +241,20 @@ fn one_column_keeps_the_space_and_the_line_of_the_next_ones() {
         ));
         assert_eq!(archive.document.body_section.columns, want, "{cols}");
         let at = LogicalPos::new(BlockPath::top(0), 0);
-        let wider = archive
+        let mut wider = archive
             .document
             .set_section_margins_at(at, 36.0, 36.0, 36.0, 36.0);
-        let saved = write_docx(&archive, &wider).expect("write");
-        let xml = document_xml_of(&saved);
-        assert!(
-            xml.contains(&format!(r#"w:footer="720"/>{written}</w:sectPr>"#)),
-            "{cols}: {xml}"
-        );
-        let reread = read_docx(&saved).expect("reread");
-        assert_eq!(reread.document.body_section.columns, want, "{cols}");
+        for expected in [cols, written] {
+            let saved = write_docx(&archive, &wider).expect("write");
+            let xml = document_xml_of(&saved);
+            assert!(
+                xml.contains(&format!(r#"w:footer="720"/>{expected}</w:sectPr>"#)),
+                "{cols}: {xml}"
+            );
+            let reread = read_docx(&saved).expect("reread");
+            assert_eq!(reread.document.body_section.columns, want, "{cols}");
+            wider.body_section.source_xml = None;
+        }
     }
     /* A document built here says it too. */
     let mut fresh = engine::DocumentTree::from_text("fresh");

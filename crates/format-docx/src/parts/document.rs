@@ -12,6 +12,7 @@
 //!   optimisation; zero document.xml drift on untouched paragraphs).
 
 use crate::error::{DocxError, DocxWarning, warn};
+use crate::parts::format_change::section_change;
 use crate::parts::omml;
 use crate::parts::table::parse_table_bytes_with_events;
 use crate::parts::textbox;
@@ -96,6 +97,8 @@ struct SectPrAccum {
     in_pg_borders: bool,
     /// Issue #328 — `<w:lnNumType>`.
     line_numbering: Option<engine::LineNumbering>,
+    /// Issue #967 — `<w:sectPrChange>`.
+    change: Option<Box<engine::SectionChange>>,
     /// Issue #112 — the raw `<w:sectPr>…</w:sectPr>` bytes, for the
     /// writer's verified passthrough (`SectionProps::source_xml`).
     source_xml: Option<Vec<u8>>,
@@ -1397,7 +1400,7 @@ impl SectPrAccum {
     /// Materialize the range-stamped [`Section`] `[start_block, end_block)`
     /// the parser hands to `DocumentTree::from_blocks_with_sections`.
     fn into_section(
-        self,
+        mut self,
         start_block: u32,
         end_block: u32,
         default_geometry: PageGeometry,
@@ -1414,6 +1417,7 @@ impl SectPrAccum {
             endnote_props: self.endnote_props,
             page_borders: self.page_borders.clone(),
             line_numbering: self.line_numbering,
+            change: self.change.take(),
             source_xml: self.source_xml.clone(),
             start_block,
             end_block,
@@ -1428,13 +1432,29 @@ impl SectPrAccum {
 /// would lower it in place. The writer runs this over a section's
 /// `source_xml` and compares the result to the live properties: equal ⇒
 /// the bytes still describe the section and are written verbatim (a
-/// *verified* passthrough); different ⇒ page setup or the section type
-/// changed and the element regenerates (another header reference alone is put
-/// into the bytes, issue #102). `source_xml` is left `None` on the result so
-/// the comparison is purely on properties.
+/// *verified* passthrough); different ⇒ what changed is written into them
+/// (issue #102). `source_xml` is left `None` on the result so the comparison
+/// is purely on properties.
 pub(crate) fn parse_sect_pr_fragment(
     xml: &[u8],
     default_geometry: PageGeometry,
+) -> engine::SectionProps {
+    read_sect_pr(xml, default_geometry, true)
+}
+
+/// Issue #967 — the section a `<w:sectPrChange>`'s `<w:sectPr>` (`xml`)
+/// describes. It holds no record of its own: one inside it is not read.
+pub(crate) fn parse_recorded_sect_pr(
+    xml: &[u8],
+    default_geometry: PageGeometry,
+) -> engine::SectionProps {
+    read_sect_pr(xml, default_geometry, false)
+}
+
+fn read_sect_pr(
+    xml: &[u8],
+    default_geometry: PageGeometry,
+    with_change: bool,
 ) -> engine::SectionProps {
     let mut reader = Reader::from_reader(xml);
     reader.config_mut().trim_text(false);
@@ -1442,6 +1462,7 @@ pub(crate) fn parse_sect_pr_fragment(
     let mut accum = SectPrAccum::default();
     let mut seen_root = false;
     loop {
+        let start = reader.buffer_position() as usize;
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) if e.name().as_ref() == b"w:sectPrChange" => {
                 let end = e.to_end().into_owned();
@@ -1450,6 +1471,16 @@ pub(crate) fn parse_sect_pr_fragment(
                     .is_err()
                 {
                     break;
+                }
+                if with_change {
+                    let end = reader.buffer_position() as usize;
+                    let frag = xml.get(start..end).unwrap_or_default();
+                    accum.change = Some(section_change(&e, frag, default_geometry));
+                }
+            }
+            Ok(Event::Empty(e)) if seen_root && e.name().as_ref() == b"w:sectPrChange" => {
+                if with_change {
+                    accum.change = Some(section_change(&e, &[], default_geometry));
                 }
             }
             Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
@@ -2635,11 +2666,13 @@ pub(crate) fn parse_document_xml_with_events(
                     b"w:ilvl" if in_num_pr => {
                         list_ilvl = attr_val(&e, b"w:val").and_then(|v| v.parse().ok());
                     }
-                    /* Issue #865 — a tracked section change holds the page
-                    setup the section HAD, in a `<w:sectPr>` of its own; it
-                    rides the section's bytes. */
+                    /* Issues #865 / #967 — a tracked section change holds
+                    the page setup the section HAD, in a `<w:sectPr>` of its
+                    own. */
                     b"w:sectPrChange" if in_sect_pr => {
-                        capture_subtree(xml, prev_pos, &mut reader, &e)?;
+                        let frag = capture_subtree(xml, prev_pos, &mut reader, &e)?;
+                        let frag = frag.unwrap_or_default();
+                        cur_sect.change = Some(section_change(&e, &frag, default_page_geometry));
                     }
                     n if in_sect_pr => cur_sect.apply(n, &e),
                     n if in_run && in_rpr && !rpr_child_is_modeled(n) => {
@@ -3286,6 +3319,9 @@ pub(crate) fn parse_document_xml_with_events(
                             }
                             stash(&mut direct_ppr.grab_bag, frag, &ns);
                         }
+                    }
+                    b"w:sectPrChange" if in_sect_pr => {
+                        cur_sect.change = Some(section_change(&e, &[], default_page_geometry));
                     }
                     n if in_sect_pr => cur_sect.apply(n, &e),
                     n if in_run && in_rpr && !rpr_child_is_modeled(n) => {

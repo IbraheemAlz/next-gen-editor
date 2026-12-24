@@ -38,9 +38,9 @@
 //! before and after — which is what lets the layout post-pass compare page
 //! vectors across rounds.
 
+use crate::ReviewStamp;
 use crate::captions::caption_field;
 use crate::nesting::for_each_paragraph_nested;
-use crate::para_change::ReviewStamp;
 use crate::tracked::{mark_change, stamp_inserted};
 use crate::{
     Block, BlockPath, DocumentTree, Field, FieldSpan, HiddenText, Hyperlink, Indent, LogicalPos,

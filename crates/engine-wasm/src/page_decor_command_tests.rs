@@ -4,8 +4,8 @@
 
 use super::*;
 use bridge::{
-    BorderColor, ErrorKind, LineNumberRestart, LineNumberingPatch, PageBorderPages,
-    PageBorderSides, PageBordersPatch,
+    BorderColor, LineNumberRestart, LineNumberingPatch, PageBorderPages, PageBorderSides,
+    PageBordersPatch,
 };
 
 fn block_on<F: std::future::Future>(fut: F) -> F::Output {
@@ -369,39 +369,14 @@ fn a_saved_document_keeps_what_the_commands_put_on_its_section() {
     ));
 }
 
-/// A tracked section change is `<w:sectPrChange>`, which is not written yet:
-/// refused by name instead of slipping past the reviewer. The suppression is
-/// paragraph formatting and is recorded.
+/// Review mode records the section (`<w:sectPrChange>`, issue #967) and the
+/// paragraph alike.
 #[test]
-fn review_mode_refuses_the_section_and_records_the_paragraph() {
+fn review_mode_records_the_section_and_the_paragraph() {
     let mut e = engine();
     apply(&mut e, borders(0, a_box(), PageBorderPages::WholeDocument));
     e.tracking_changes = true;
     let before = (e.undo.depth(), e.mutation_seq);
-    for cmd in [
-        borders(
-            0,
-            PageBordersPatch {
-                size_eighth_pt: Some(48),
-                ..Default::default()
-            },
-            PageBorderPages::WholeDocument,
-        ),
-        number(0, restart(LineNumberRestart::Continuous)),
-    ] {
-        let evt = block_on(e.apply(cmd.clone()));
-        assert!(
-            matches!(
-                evt,
-                Event::Error {
-                    kind: Some(ErrorKind::CannotTrackChange),
-                    ..
-                }
-            ),
-            "{cmd:?}: {evt:?}"
-        );
-        assert_eq!((e.undo.depth(), e.mutation_seq), before);
-    }
     /* What changes nothing has nothing to record. */
     apply(&mut e, borders(0, a_box(), PageBorderPages::WholeDocument));
     apply(&mut e, number(0, None));
@@ -415,7 +390,25 @@ fn review_mode_refuses_the_section_and_records_the_paragraph() {
         p.direct_overrides.change.is_some(),
         "recorded as <w:pPrChange>"
     );
+    let as_it_was = |e: &Engine| {
+        let sections = e.undo.current().effective_sections();
+        sections
+            .into_iter()
+            .map(|s| (s.page_borders, s.line_numbering))
+            .collect::<Vec<_>>()
+    };
+    let was = as_it_was(&e);
+    let thick = PageBordersPatch {
+        size_eighth_pt: Some(48),
+        ..Default::default()
+    };
+    apply(&mut e, borders(0, thick, PageBorderPages::WholeDocument));
+    apply(&mut e, number(2, restart(LineNumberRestart::Continuous)));
+    let changed = e.undo.current().revision_entries().len();
+    assert_eq!(changed, 3, "the paragraph and both sections");
+    assert_ne!(as_it_was(&e), was);
     apply(&mut e, Command::RejectAllRevisions);
+    assert_eq!(as_it_was(&e), was);
     let p = e.undo.current().blocks[0]
         .as_paragraph()
         .expect("a paragraph");

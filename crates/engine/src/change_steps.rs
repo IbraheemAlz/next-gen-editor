@@ -46,19 +46,33 @@ struct ChangeKey {
     kind: RevisionKind,
     author: String,
     move_name: Option<String>,
-    /// Formatting: when it was made, and whether it is the paragraph's.
-    formatting: Option<(String, bool)>,
+    /// Formatting: when it was made, and what was formatted.
+    formatting: Option<(String, Formatted)>,
+}
+
+/// What a change of formatting is about, the narrowest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Formatted {
+    Text,
+    Paragraph,
+    Section,
 }
 
 impl ChangeKey {
     fn of(e: &RevisionEntry) -> Self {
         let r = e.revision;
-        let props = e.at.slot == RevisionSlot::Props;
+        let what = match e.at.slot {
+            RevisionSlot::Text(_) | RevisionSlot::Mark(_) | RevisionSlot::Row { .. } => {
+                Formatted::Text
+            }
+            RevisionSlot::Props => Formatted::Paragraph,
+            RevisionSlot::Section | RevisionSlot::BodySection => Formatted::Section,
+        };
         ChangeKey {
             kind: r.kind,
             author: r.author.clone(),
             move_name: r.move_name.clone(),
-            formatting: (r.kind == RevisionKind::FormatChange).then(|| (r.date.clone(), props)),
+            formatting: (r.kind == RevisionKind::FormatChange).then(|| (r.date.clone(), what)),
         }
     }
 }
@@ -75,12 +89,18 @@ enum Seam {
     Row(BlockPath, u32),
     /// A paragraph's formatting: where its paragraph starts.
     Props(BlockPath),
+    /// Where the section that ends in the block ends: nothing joins there.
+    Section(BlockPath),
 }
 
 impl Seam {
     fn block(&self) -> &BlockPath {
         match self {
-            Seam::Inside(p, _) | Seam::Block(p) | Seam::Row(p, _) | Seam::Props(p) => p,
+            Seam::Inside(p, _)
+            | Seam::Block(p)
+            | Seam::Row(p, _)
+            | Seam::Props(p)
+            | Seam::Section(p) => p,
         }
     }
 }
@@ -132,7 +152,8 @@ impl DocumentTree {
 
     /// The change a caret at `pos` of the story `at` is in, the innermost one:
     /// of the text around it, else of the text beside it, else its paragraph's
-    /// formatting, else its table row's.
+    /// formatting, else its table row's, else, where a section ends, the
+    /// section's.
     pub fn change_at(&self, at: &StoryRef, pos: &LogicalPos) -> Option<Change> {
         use core::cmp::Ordering;
         let cmp = |a: &LogicalPos, b: &LogicalPos| {
@@ -141,7 +162,7 @@ impl DocumentTree {
         };
         let mut best: Option<(u8, Change)> = None;
         for c in self.changes().into_iter().filter(|c| c.story == *at) {
-            let formatting = matches!(&c.key.formatting, Some((_, true)));
+            let formatted = c.key.formatting.as_ref().map(|(_, what)| *what);
             let rank = if let Some((table, first, last)) = &c.rows {
                 let row = pos.path.steps.get(table.steps.len());
                 let inside = pos.path.steps.starts_with(&table.steps)
@@ -153,7 +174,8 @@ impl DocumentTree {
             } else {
                 match (cmp(&c.start, pos), cmp(pos, &c.end)) {
                     (Ordering::Greater, _) | (_, Ordering::Greater) => continue,
-                    _ if formatting => 2,
+                    _ if formatted == Some(Formatted::Section) => 0,
+                    _ if formatted == Some(Formatted::Paragraph) => 2,
                     (Ordering::Less, Ordering::Less) => 4,
                     _ => 3,
                 }
@@ -203,6 +225,10 @@ impl DocumentTree {
                     t.mark || (len > 0 && t.lo == 0 && t.hi >= len)
                 }),
                 RevisionSlot::Row { row, .. } => row_reached(&story, &e.at.path, row, &reached),
+                RevisionSlot::Section | RevisionSlot::BodySection => {
+                    let end = story.section_ends_at(&e.at.path);
+                    end.is_some_and(|end| reached.get(&end.path).is_some_and(|t| t.mark))
+                }
             };
             if hit {
                 picked.insert(e.at.clone());
@@ -361,7 +387,10 @@ fn changes_of(story: &DocumentTree, mut entries: Vec<&RevisionEntry<'_>>, out: &
         let Some(chain) = chains.last_mut() else {
             continue;
         };
-        chain.open.retain(|(_, end)| end.block() == path);
+        /* The one that ends behind this block may go on there. */
+        chain
+            .open
+            .retain(|(_, end)| end.block().cmp_doc_order(path).is_ge());
         let n = chain
             .open
             .iter()
@@ -431,6 +460,18 @@ fn piece_of(story: &DocumentTree, e: &RevisionEntry<'_>) -> Option<Piece> {
             row: Some((path.clone(), row)),
         });
     }
+    if matches!(e.at.slot, RevisionSlot::Section | RevisionSlot::BodySection) {
+        let end = story.section_ends_at(path)?;
+        return Some(Piece {
+            from: Seam::Section(path.clone()),
+            to: Seam::Section(path.clone()),
+            start: end.clone(),
+            end: end.clone(),
+            to_mark: false,
+            row: None,
+            at: end,
+        });
+    }
     let len = e.paragraph?.text.len() as u32;
     let seam = |offset| match offset {
         0 => Seam::Block(path.clone()),
@@ -481,7 +522,11 @@ fn piece_of(story: &DocumentTree, e: &RevisionEntry<'_>) -> Option<Piece> {
 /// The first and the last paragraph of row `row` of the table at `table`; a
 /// row that shows no cell of its own (all merged with the one above) answers
 /// with the paragraphs of its cells all the same.
-fn row_bounds(story: &DocumentTree, table: &BlockPath, row: u32) -> Option<(BlockPath, BlockPath)> {
+pub(crate) fn row_bounds(
+    story: &DocumentTree,
+    table: &BlockPath,
+    row: u32,
+) -> Option<(BlockPath, BlockPath)> {
     let cells = &story.table_at_path(table)?.rows.get(row as usize)?.cells;
     let bounds = |col: usize| {
         let col = col as u32;

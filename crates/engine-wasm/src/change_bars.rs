@@ -10,7 +10,7 @@ use crate::{BridgeRect, Engine, EngineBlockPath};
 use bridge::Event;
 use engine::{DocumentTree, ReviewView, RevisionKind};
 use layout::PageBox;
-use layout::change_bars::{ChangeBarStyle, mark_changed_lines};
+use layout::change_bars::{ChangeBarStyle, mark_changed_lines, mark_end};
 
 /// Word's colours: grey where the changes themselves are marked, red where the
 /// bar alone tells of them.
@@ -46,6 +46,16 @@ impl Engine {
         };
         if !self.has_changes() {
             return;
+        }
+        if doc.body_section.change.is_some() {
+            /* Every other section ends in a paragraph that says so. */
+            let last = doc.blocks.len().checked_sub(1);
+            let last = last.map(|i| EngineBlockPath::top(i as u32));
+            let ends = |paths: &Vec<EngineBlockPath>| paths.last() == last.as_ref();
+            let page = page_paths.iter().rposition(ends);
+            if let Some(page) = page.and_then(|i| pages.get_mut(i)) {
+                mark_end(page);
+            }
         }
         let sections = doc.effective_sections();
         let mut section = sections.first();

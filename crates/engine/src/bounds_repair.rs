@@ -319,13 +319,24 @@ fn repair_section(s: &mut SectionProps) -> u32 {
         endnote_props: _,
         page_borders,
         line_numbering,
+        change,
         source_xml: _,
     } = s;
+    /* Issue #967 — a rejected change makes the recorded properties live
+    (one level: they hold no change of their own). */
+    let recorded = match change.as_deref_mut() {
+        Some(change) => {
+            change.before.change = None;
+            repair_section(&mut change.before)
+        }
+        None => 0,
+    };
     /* `page_num.start` is a counter seed the reader takes as any `u32`:
     `PageNumType::number` saturates and `PageNumFormat::render` caps its
     letters (issue #732). The note properties' `num_start` is seeded through
     `.max(1)` and counted with `saturating_add`. */
-    let mut n = border_bounds::repair_page_borders(page_borders)
+    let mut n = recorded
+        + border_bounds::repair_page_borders(page_borders)
         + repair_geometry(geometry)
         + clamp_f32(
             gutter_pt,

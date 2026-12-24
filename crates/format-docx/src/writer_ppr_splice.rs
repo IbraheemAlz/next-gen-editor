@@ -176,7 +176,11 @@ pub(super) fn parse_element(xml: &str, key: KeyFn) -> Option<SrcElement<'_>> {
 
 /// The children of one generated element (`<w:pBdr>…</w:pBdr>`) as
 /// [`Gen`]s ranked by `rank`.
-fn generated_children(xml: &str, key: KeyFn, rank: fn(&SrcChild) -> i64) -> Option<Vec<Gen>> {
+pub(super) fn generated_children(
+    xml: &str,
+    key: KeyFn,
+    rank: fn(&SrcChild) -> i64,
+) -> Option<Vec<Gen>> {
     let el = parse_element(xml, key)?;
     Some(
         el.children
@@ -555,7 +559,7 @@ fn empty_element(xml: &str) -> Option<(Vec<u8>, Attrs)> {
 /// change either (`rec`: the recorded state's child) stays with the cascade
 /// ([`leave_to_cascade`]). `None` when either is not one empty element of
 /// the same name.
-fn carry_attrs(c: &SrcChild<'_>, rec: Option<&Gen>, live: &str) -> Option<String> {
+pub(super) fn carry_attrs(c: &SrcChild<'_>, rec: Option<&Gen>, live: &str) -> Option<String> {
     let (name, mut attrs) = empty_element(live)?;
     let (src_name, src_attrs) = empty_element(c.xml)?;
     if name != src_name {
@@ -590,7 +594,8 @@ fn carry_attrs(c: &SrcChild<'_>, rec: Option<&Gen>, live: &str) -> Option<String
 /// after; the automatic gaps are modeled, issue #818); `<w:ind>` keeps a
 /// `*Chars` value only while its twips twin is unchanged, and an explicit
 /// zero where the live value is zero too (it holds an inherited indent off,
-/// #819); every other element keeps nothing (its attributes are all owned).
+/// #819); a section's `<w:pgSz>` keeps the printer's number of its paper;
+/// every other element keeps nothing (its attributes are all owned).
 fn carried(elem: &[u8], k: &[u8], src: &Attrs, live: &Attrs) -> bool {
     if k.starts_with(b"w:theme") {
         return false;
@@ -615,6 +620,15 @@ fn carried(elem: &[u8], k: &[u8], src: &Attrs, live: &Attrs) -> bool {
             b"w:hangingChars" => same(b"w:hanging"),
             _ => get(src, k).is_some_and(|v| v == b"0"),
         },
+        /* Which paper it is, while it is that one, upright or turned. */
+        b"w:pgSz" => {
+            let sides = |list: &Attrs| {
+                let mut sides = [get(list, b"w:w"), get(list, b"w:h")];
+                sides.sort();
+                sides
+            };
+            k == b"w:code" && sides(src) == sides(live)
+        }
         _ => false,
     }
 }

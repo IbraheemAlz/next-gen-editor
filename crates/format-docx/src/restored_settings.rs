@@ -11,14 +11,21 @@
 //!
 //! Both sources of those values come back with the snapshot: the source
 //! package, and the kept bytes in front of `<w:body>`.
+//!
+//! The same holds for a tracked change of a section (issue #967): the bytes of
+//! the section kept it, and a model without it means it was decided.
 
 use crate::opc::part_names::PartNames;
 use crate::page_background;
+use crate::parts::document::parse_sect_pr_fragment;
 use crate::parts::settings::{SettingsPart, parse_settings_xml};
 use engine::{DocumentSettings, DocumentTree};
 
 /// The first snapshot format that records the page colour.
 const RECORDS_PAGE_COLOR: u8 = 3;
+
+/// The first one that records tracked changes of sections.
+const RECORDS_SECTION_CHANGES: u8 = 4;
 
 /// Give every entry of a restored undo history, its source package attached,
 /// the settings its snapshot lacks. `format` is the version the snapshot was
@@ -41,6 +48,10 @@ pub fn complete_restored_settings(history: &mut [DocumentTree], format: u8) {
         if !knows_color && doc.settings.page_color.is_none() {
             doc.settings.page_color =
                 page_background::read_color(&doc.document_envelope.root_to_body);
+        }
+        if format < RECORDS_SECTION_CHANGES {
+            let page = doc.settings.default_page_size.geometry();
+            doc.read_section_changes(|xml| parse_sect_pr_fragment(xml, page).change);
         }
     }
 }

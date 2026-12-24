@@ -17,6 +17,10 @@
 //! [`para_props_change`] models it as `engine::ParaPropsChange` on the
 //! paragraph's direct properties (`ParaProperties::change`).
 //!
+//! Issue #967 — so is a section's (`<w:sectPrChange>`): [`section_change`],
+//! in `engine::SectionProps::change`; its element rides the section's source
+//! bytes.
+//!
 //! Issue #372 — a paragraph MARK's `<w:rPrChange>` (inside `<w:pPr><w:rPr>`)
 //! is lifted out of the mark's rPr fragment like its `<w:ins/>` /
 //! `<w:del/>` (`parts::document::split_mark_revisions`) and modeled by
@@ -46,6 +50,12 @@ pub(crate) fn format_change_revision(
     let (direct, r_style) = recorded_rpr(frag, ns);
     let mut prev = SpanStyle::default().merged_with(direct);
     prev.char_style = r_style;
+    record_of(e, Some(prev))
+}
+
+/// Who made the change the start tag `e` records, when, and its `w:id`;
+/// `prev_attrs` is the run formatting it was, for a change of that.
+fn record_of(e: &BytesStart<'_>, prev_attrs: Option<SpanStyle>) -> engine::Revision {
     engine::Revision {
         start: 0,
         end: 0,
@@ -53,7 +63,7 @@ pub(crate) fn format_change_revision(
         author: attr_val(e, b"w:author").unwrap_or_default(),
         date: attr_val(e, b"w:date").unwrap_or_default(),
         id: attr_val(e, b"w:id").and_then(|v| v.trim().parse().ok()),
-        prev_attrs: Some(prev),
+        prev_attrs,
         move_name: None,
     }
 }
@@ -155,24 +165,40 @@ pub(crate) fn para_props_change(
     let mut props = p.direct_overrides.clone();
     props.change = None;
     Some(engine::ParaPropsChange {
-        revision: engine::Revision {
-            start: 0,
-            end: 0,
-            kind: engine::RevisionKind::FormatChange,
-            author: attr_val(e, b"w:author").unwrap_or_default(),
-            date: attr_val(e, b"w:date").unwrap_or_default(),
-            id: attr_val(e, b"w:id").and_then(|v| v.trim().parse().ok()),
-            prev_attrs: None,
-            move_name: None,
-        },
+        revision: record_of(e, None),
         style_id: p.style_id.clone(),
         props,
         list_item: p.list_item,
     })
 }
 
-/// The `qname` child (`<w:pPr>` / `<w:rPr>`, self-closing or not) of the
-/// change element `frag`, as bytes.
+/// Issue #967 — the `<w:sectPrChange>` start tag `e` whose whole element is
+/// `frag`, as the change of the section it stands in: author / date / `w:id`
+/// and the section its `<w:sectPr>` describes, which keeps these bytes. One
+/// that holds none records a section nothing was said about.
+pub(crate) fn section_change(
+    e: &BytesStart<'_>,
+    frag: &[u8],
+    default_geometry: engine::PageGeometry,
+) -> Box<engine::SectionChange> {
+    let recorded = recorded_element(frag, b"w:sectPr");
+    let read = crate::parts::document::parse_recorded_sect_pr(
+        recorded.as_deref().unwrap_or_default(),
+        default_geometry,
+    );
+    Box::new(engine::SectionChange {
+        revision: record_of(e, None),
+        before: engine::SectionProps {
+            header_refs: engine::HeaderFooterRefs::default(),
+            footer_refs: engine::HeaderFooterRefs::default(),
+            source_xml: recorded,
+            ..read
+        },
+    })
+}
+
+/// The `qname` child (`<w:pPr>` / `<w:rPr>` / `<w:sectPr>`, self-closing or
+/// not) of the change element `frag`, as bytes.
 fn recorded_element(frag: &[u8], qname: &[u8]) -> Option<Vec<u8>> {
     let mut reader = Reader::from_reader(frag);
     reader.config_mut().trim_text(false);
@@ -217,14 +243,5 @@ pub(crate) fn mark_format_change(e: &BytesStart<'_>, frag: &[u8]) -> engine::Rev
             }
         })
         .unwrap_or_default();
-    engine::Revision {
-        start: 0,
-        end: 0,
-        kind: engine::RevisionKind::FormatChange,
-        author: attr_val(e, b"w:author").unwrap_or_default(),
-        date: attr_val(e, b"w:date").unwrap_or_default(),
-        id: attr_val(e, b"w:id").and_then(|v| v.trim().parse().ok()),
-        prev_attrs: Some(prev),
-        move_name: None,
-    }
+    record_of(e, Some(prev))
 }

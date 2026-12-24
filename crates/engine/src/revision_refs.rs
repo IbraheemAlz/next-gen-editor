@@ -47,6 +47,12 @@ pub enum RevisionSlot {
     /// Issue #382 — the paragraph's tracked property change
     /// (`<w:pPrChange>`, [`Paragraph::props_change`]).
     Props,
+    /// Issue #967 — the change of the section the paragraph's mark ends
+    /// (`<w:sectPrChange>`, [`Paragraph::section_change`]).
+    Section,
+    /// Issue #967 — the change of the body's last section, which ends with
+    /// the body and in no mark: `path` is the body's last block.
+    BodySection,
 }
 
 /// One tracked change: the story and the paragraph it lives in (the table,
@@ -123,6 +129,23 @@ impl RevisionPick {
         }
     }
 
+    /// Issue #967 — the change of the section that ends with the paragraph
+    /// at `path`.
+    pub(crate) fn section(&self, path: &BlockPath) -> bool {
+        match self {
+            Self::All => true,
+            Self::Only(set) => Self::has(set, path, RevisionSlot::Section),
+        }
+    }
+
+    /// Issue #967 — the change of the body's last section.
+    pub(crate) fn body_section(&self) -> bool {
+        match self {
+            Self::All => true,
+            Self::Only(set) => set.iter().any(|r| r.slot == RevisionSlot::BodySection),
+        }
+    }
+
     /// Issue #365 — revision `i` of row `row` of the table at `table`.
     pub(crate) fn row(&self, table: &BlockPath, row: usize, i: usize) -> bool {
         match self {
@@ -143,7 +166,8 @@ pub struct RevisionEntry<'a> {
     pub at: RevisionRef,
     pub revision: &'a Revision,
     /// The paragraph the revision lives in; `None` for a table-row
-    /// revision (issue #365 — [`RevisionSlot::Row`]).
+    /// revision (issue #365 — [`RevisionSlot::Row`]) and for the last
+    /// section of a body that ends with a table.
     pub paragraph: Option<&'a Paragraph>,
 }
 
@@ -153,7 +177,9 @@ impl DocumentTree {
     /// footers and the notes, [`Self::stories`]), table cells at every
     /// nesting depth included (issue #440), in document order — per
     /// paragraph its text revisions, then its mark's changes in order (one
-    /// entry each, issue #303), then its property change; issue #365 — per
+    /// entry each, issue #303), then its property change and the one of the
+    /// section it ends (issue #967: the last section's behind the whole
+    /// body); issue #365 — per
     /// row of a table its row changes, ahead of the row's cell contents —
     /// each with its stable `revision_id`. Ids are unique within the
     /// document, and the body's come first: a change in another story never
@@ -163,6 +189,7 @@ impl DocumentTree {
         let mut out = Vec::new();
         for (story, blocks) in self.stories() {
             let place = story_key(&story);
+            let last = (blocks.len() as u32).checked_sub(1);
             let mut push = |path: &BlockPath, slot, key: u32, revision, paragraph| {
                 let mut id = key;
                 while !used.insert(id) {
@@ -183,7 +210,8 @@ impl DocumentTree {
                 match item {
                     Item::Paragraph(path, p) => {
                         for (slot, r) in paragraph_slots(p) {
-                            push(&path, slot, content_key(&place, p, slot, r), r, Some(p));
+                            let key = content_key(&place, covered(p, slot, r), slot, r);
+                            push(&path, slot, key, r, Some(p));
                         }
                     }
                     Item::Row(table, row, tr) => {
@@ -196,6 +224,14 @@ impl DocumentTree {
                         }
                     }
                 }
+            }
+            if story.is_body()
+                && let (Some(change), Some(last)) = (&self.body_section.change, last)
+            {
+                let slot = RevisionSlot::BodySection;
+                let key = content_key(&place, "", slot, &change.revision);
+                let ends_in = self.blocks.last().and_then(Block::as_paragraph);
+                push(&BlockPath::top(last), slot, key, &change.revision, ends_in);
             }
         }
         out
@@ -295,7 +331,7 @@ impl DocumentTree {
 
 /// The tracked changes of one paragraph with their slots, in listing
 /// order: its text overlays, its mark's changes, then (issue #382) its
-/// property change.
+/// property change and (issue #967) the change of the section it ends.
 fn paragraph_slots(p: &Paragraph) -> impl Iterator<Item = (RevisionSlot, &Revision)> {
     let numbered = |slot: fn(u32) -> RevisionSlot| {
         move |(i, r): (usize, _)| -> (RevisionSlot, &Revision) { (slot(i as u32), r) }
@@ -311,6 +347,10 @@ fn paragraph_slots(p: &Paragraph) -> impl Iterator<Item = (RevisionSlot, &Revisi
                 .map(numbered(RevisionSlot::Mark)),
         )
         .chain(p.props_change().map(|c| (RevisionSlot::Props, &c.revision)))
+        .chain(
+            p.section_change()
+                .map(|c| (RevisionSlot::Section, &c.revision)),
+        )
 }
 
 /// One stop of [`items_deep`].
@@ -423,12 +463,9 @@ fn kind_code(kind: RevisionKind) -> u8 {
     }
 }
 
-/// The content half of a revision's id: FNV-1a over what the revision
-/// IS — never where it sits (`place`: [`story_key`]).
-fn content_key(place: &str, p: &Paragraph, slot: RevisionSlot, r: &Revision) -> u32 {
-    let mut h = Fnv1a::new_in(place);
-    let kind = kind_code(r.kind);
-    let covered = match slot {
+/// The text of `p` the change `r` in its slot `slot` is about.
+fn covered<'a>(p: &'a Paragraph, slot: RevisionSlot, r: &Revision) -> &'a str {
+    match slot {
         RevisionSlot::Text(_) => {
             let len = p.text.len() as u32;
             let s = p.snap_offset(r.start.min(len));
@@ -436,10 +473,20 @@ fn content_key(place: &str, p: &Paragraph, slot: RevisionSlot, r: &Revision) -> 
             p.text.get(s as usize..e as usize).unwrap_or("")
         }
         RevisionSlot::Mark(_) | RevisionSlot::Row { .. } | RevisionSlot::Props => p.text.as_str(),
-    };
+        /* A section is about a page, not about its last words. */
+        RevisionSlot::Section | RevisionSlot::BodySection => "",
+    }
+}
+
+/// The content half of a revision's id: FNV-1a over what the revision
+/// IS — never where it sits (`place`: [`story_key`]).
+fn content_key(place: &str, covered: &str, slot: RevisionSlot, r: &Revision) -> u32 {
+    let mut h = Fnv1a::new_in(place);
+    let kind = kind_code(r.kind);
     let slot_code = match slot {
         RevisionSlot::Mark(_) => 1,
         RevisionSlot::Props => 2,
+        RevisionSlot::Section | RevisionSlot::BodySection => 3,
         RevisionSlot::Text(_) | RevisionSlot::Row { .. } => 0,
     };
     h.write(&[kind, slot_code]);
