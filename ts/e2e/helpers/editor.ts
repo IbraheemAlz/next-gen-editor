@@ -60,6 +60,16 @@ export type RibbonTab =
     | 'Header & Footer'
     | 'Equation';
 
+/** The ribbon fits its tabs and groups into the window in the frame after a
+ *  resize or a change of tab: only then is what is visible in its place. */
+const ribbonFits = (page: Page): Promise<void> =>
+    page.evaluate(
+        () =>
+            new Promise<void>((done) =>
+                requestAnimationFrame(() => requestAnimationFrame(() => done())),
+            ),
+    );
+
 /** Opens the ribbon tab a toolbar control lives on, before a spec clicks the
  *  control. A tab that comes with a selection ("Table") is waited for. */
 export async function openTab(page: Page, name: RibbonTab): Promise<void> {
@@ -67,6 +77,7 @@ export async function openTab(page: Page, name: RibbonTab): Promise<void> {
         .locator('.nge-ribbon')
         .getByRole('tab', { name, exact: true, includeHidden: true });
     if ((await tab.getAttribute('aria-selected')) === 'true') return;
+    await ribbonFits(page);
     if (await tab.isVisible()) {
         await tab.click();
     } else {
@@ -87,6 +98,7 @@ export async function ribbonTool(
     role: 'button' | 'combobox' | 'spinbutton' | 'textbox' = 'button',
 ): Promise<Locator> {
     await openTab(page, tab);
+    await ribbonFits(page);
     /* A folded group may be called like a control in it. */
     const control = page
         .getByRole(role, { name, exact: true, includeHidden: true })
