@@ -116,18 +116,17 @@ pub const HEADER_LEN: usize = MAGIC.len() + 1;
 /// declare. [`validate_payload`] refuses a deeper one before the decoder
 /// runs, and the decoder itself stops at the same depth.
 ///
-/// The bound is the decoder's STACK, measured in the shipped build
-/// (`wasm32`, release profile — `nesting_door_tests`'
-/// `decode_at_the_payload_depth_fits_the_wasm_stack` re-checks it on every
-/// release-profile `wasm-pack test`): `rmp_serde` recurses once per
-/// container, and each one costs about 1.05 KiB of the 1 MiB wasm stack
-/// along a table tower (7 containers a table level) and 1.34 KiB along a
-/// text-box tower (8 a level), plus about 65 KiB for the snapshot's own
-/// envelope. The old bound, rmp-serde's default of 1 024, let a hostile
-/// snapshot (a table tower ~145 levels deep, a text-box tower ~127) run
-/// the worker off its stack before the model's nesting check
-/// (`SnapshotError::NestingTooDeep`, issue #378) could refuse it. At 512
-/// the worst shape needs about 0.75 MiB.
+/// The bound is the decoder's STACK: it recurses once per container.
+/// Measured in the shipped module (2026-12-24): the deepest table tower the
+/// bound admits (7 containers a level) takes 574 KiB of the 4 MiB
+/// (`.cargo/config.toml`), the deepest text-box tower (8 a level) 521 KiB,
+/// a small document 58 KiB; `rmp_serde` took 768, 691 and 70. A build that
+/// inlines more needs about twice that, which `nesting_door_tests`'
+/// `decode_at_the_payload_depth_fits_the_wasm_stack` leaves room for on
+/// every release-profile `wasm-pack test`. The old bound, rmp-serde's
+/// default of 1 024, let a hostile snapshot run the worker off the 1 MiB it
+/// then had before the model's nesting check
+/// (`SnapshotError::NestingTooDeep`, issue #378) could refuse it.
 ///
 /// What legitimate documents need: the deepest one any door admits —
 /// tables nested [`crate::MAX_TABLE_NESTING`] cells deep inside a text box

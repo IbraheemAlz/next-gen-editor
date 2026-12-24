@@ -17,8 +17,8 @@
 //! `engine::snapshot::MAX_PAYLOAD_DEPTH` bounds it before it runs: hostile
 //! towers are hand-built as BYTES here (no tree, no recursion) and refused
 //! on a small stack, the deepest documents the doors admit are pinned
-//! under the bound, and a release-profile `wasm-pack test` re-measures the
-//! decode at the bound against the real 1 MiB wasm stack.
+//! under the bound, and a release-profile `wasm-pack test` checks the decode
+//! at the bound against the real wasm stack.
 
 use super::*;
 use engine::snapshot::{HEADER_LEN, MAX_PAYLOAD_DEPTH, payload_depth};
@@ -293,32 +293,33 @@ fn with_stack_spent<R>(spend: usize, f: &mut dyn FnMut() -> R) -> R {
     let top = std::hint::black_box(&probe) as *const u8 as usize;
     /* The stack sits below the data (`--stack-first`, rustc's wasm32
     default): an address on it is what is left, and running off its bottom
-    traps instead of corrupting statics. The payload bound was sized for a
-    stack of 1 MiB; `.cargo/config.toml` gives more since, spent here first. */
-    let of_the_mib = top.min(1 << 20);
-    burn(of_the_mib.saturating_sub(spend), f)
+    traps instead of corrupting statics. */
+    assert!(top <= STACK, "stack-first layout expected, stack top {top}");
+    burn(top.saturating_sub(spend), f)
 }
 
-/// Issue #694 — the payload bound against the real stack, in the shipped
-/// profile (release `wasm32`; a dev build spends several times more stack
-/// per frame, so CI's dev-profile `wasm-pack test` does not build this —
-/// run `wasm-pack test --release --headless --chrome crates/engine-wasm`
-/// when the bound, the model or the toolchain moves): `Command::Recover`
-/// with the costliest payloads the bound admits — a table tower 72 levels
-/// deep and a text-box tower 63 deep (1.34 KiB a container, the dearer
-/// cycle) — decodes them and refuses them typed (`snapshot_restored:
-/// false`) with `STACK_SPENT_BY_CALLERS` of the 1 MiB stack already used.
-/// Measured 2026-12: the text-box tower still passes with 288 KiB spent
-/// (fails at 304), the table tower with 432; under the old bound (1 024)
-/// either tower needed more than the whole stack. The #382 change record
-/// is the model's third recursive type; a chain of them (decoded one
-/// typed level deep, the rest skipped untyped) restores under the same
-/// budget.
+/// The stack `.cargo/config.toml` gives the module.
+#[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
+const STACK: usize = 4 << 20;
+
+/// Issue #694 — the payload bound against the real stack, in the release
+/// profile (a dev build spends several times more stack per frame, so CI's
+/// dev-profile `wasm-pack test` does not build this — run `wasm-pack test
+/// --release --headless --chrome crates/engine-wasm` when the bound, the
+/// model or the toolchain moves): `Command::Recover` with the costliest
+/// payloads the bound admits — a table tower 72 levels deep and a text-box
+/// tower 63 deep — decodes them and refuses them typed (`snapshot_restored:
+/// false`) with half of the stack already used. What a level costs depends
+/// on what the compiler inlined: the frames of one text box add up to
+/// 15 KiB in this test's module and to 7.5 KiB in the shipped one, whose
+/// own numbers are at [`MAX_PAYLOAD_DEPTH`]. The #382 change record is the
+/// model's third recursive type; a chain of them (decoded one typed level
+/// deep, the rest skipped untyped) restores under the same budget.
 #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
 #[wasm_bindgen_test::wasm_bindgen_test]
 fn decode_at_the_payload_depth_fits_the_wasm_stack() {
-    /// What the worker's own frames above `Engine::dispatch` may use.
-    const STACK_SPENT_BY_CALLERS: usize = 160 << 10;
+    /// Far more than the frames above the decoder use.
+    const STACK_SPENT_BY_CALLERS: usize = STACK / 2;
     let tables = tower_snapshot_bytes(deepest_admitted_tower());
     let boxes = box_tower_snapshot_bytes(deepest_admitted(box_tower_snapshot_bytes, 8));
     let changes = change_chain_snapshot_bytes(deepest_admitted(change_chain_snapshot_bytes, 2));
