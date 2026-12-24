@@ -30,7 +30,8 @@ pub use crate::list_count::{
     ListCounter, compute_markers, marker_in_font, render_marker, resolve_markers_in_place,
     resolve_story_markers,
 };
-use crate::{DocumentTree, Indent, ParaProperties, counter_format};
+pub use crate::list_look::{LvlAlign, LvlSuffix};
+use crate::{DocumentTree, Indent, ParaProperties, SpanStyle, TabStop, counter_format};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -118,6 +119,23 @@ pub struct LvlDef {
     /// when the marker is stamped. Absent from snapshots while unset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub marker_font: Option<String>,
+    /// Issue #885 — `<w:suff>`: what stands between the number and the text.
+    /// This and the three below are absent from snapshots while default.
+    #[serde(skip_serializing_if = "LvlSuffix::is_default")]
+    pub suffix: LvlSuffix,
+    /// Issue #885 — `<w:lvlJc>`: which part of the number stands at the
+    /// first line's start.
+    #[serde(skip_serializing_if = "LvlAlign::is_default")]
+    pub align: LvlAlign,
+    /// Issue #885 — the level's own tab stops (`<w:pPr><w:tabs>`), which its
+    /// items have beside their own (`Paragraph::tab_stops_with`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tab_stops: Vec<TabStop>,
+    /// Issue #886 — the level's own `<w:rPr>`: what its numbers look like
+    /// over the paragraph mark (`StyleCascade::marker_style`). The modelled
+    /// properties only; anything else of it stays in the part.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub marker_style: Option<Box<SpanStyle>>,
 }
 
 impl Default for LvlDef {
@@ -131,6 +149,10 @@ impl Default for LvlDef {
             is_legal: false,
             indent: Indent::default(),
             marker_font: None,
+            suffix: LvlSuffix::default(),
+            align: LvlAlign::default(),
+            tab_stops: Vec::new(),
+            marker_style: None,
         }
     }
 }

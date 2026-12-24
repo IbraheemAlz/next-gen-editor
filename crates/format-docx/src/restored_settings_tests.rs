@@ -1,7 +1,8 @@
 use super::*;
 use crate::reader::read_docx;
-use crate::test_fixtures::{PAGE_COLOR, page_marks_docx, settings_docx};
+use crate::test_fixtures::{PAGE_COLOR, page_marks_docx, rich_numbering_docx, settings_docx};
 use crate::writer::save_docx;
+use engine::{BlockPath, LogicalPos};
 
 /// `docx` as opened, and as a snapshot of version `format` brings it back
 /// whose build did not know what `forget` clears.
@@ -76,6 +77,43 @@ fn what_the_user_took_away_does_not_come_back() {
     assert!(!s.display_background && !s.even_and_odd_headers);
 }
 
+/// Issues #885 / #886 — a session of a build that did not read where a
+/// number stands and how it looks: a list edit after the recovery used to
+/// save the levels without them.
+#[test]
+fn an_older_sessions_list_levels_come_from_the_file() {
+    let docx = rich_numbering_docx();
+    let read = read_docx(&docx).expect("read").document;
+    /* Num 1 moved by the older build: levels of its own, copied. */
+    let doc = read
+        .shift_list_indent_at(&BlockPath::top(0), 1)
+        .expect("a list");
+    let mut old = doc.clone();
+    for level in old.numbering_mut().levels_mut() {
+        level.suffix = Default::default();
+        level.align = Default::default();
+        level.tab_stops.clear();
+        level.marker_style = None;
+    }
+    assert_ne!(old.numbering, doc.numbering);
+    let mut history = vec![read.clone(), old.clone(), old];
+    complete_restored_settings(&mut history, 3);
+    assert_eq!(history[0].numbering, read.numbering);
+    assert_eq!(history[2].numbering, doc.numbering);
+    assert!(Arc::ptr_eq(&history[1].numbering, &history[2].numbering));
+    let at = LogicalPos::new(BlockPath::top(3), 0);
+    let edit = |d: &DocumentTree| {
+        d.toggle_list_on_range(
+            at.clone(),
+            at.clone(),
+            engine::numbering::ListSynthesisKind::Number,
+        )
+    };
+    let name = "word/numbering.xml";
+    let saved = |d: &DocumentTree| part(&save_docx(&edit(d)).expect("save"), name);
+    assert!(saved(&history[2]) == saved(&doc), "the same part");
+}
+
 #[test]
 fn the_settings_part_is_found_by_its_relationship() {
     let rels = |ty: &str, target: &str| {
@@ -92,6 +130,7 @@ fn the_settings_part_is_found_by_its_relationship() {
             rels("settings", "conf/my%20settings.xml"),
         ),
         ("doc/conf/my settings.xml", String::new()),
+        ("doc/numbering.xml", String::new()),
     ];
     let get = |name: &str| {
         entries
@@ -101,4 +140,5 @@ fn the_settings_part_is_found_by_its_relationship() {
     };
     assert_eq!(PartNames::settings_name(&get), "doc/conf/my settings.xml");
     assert_eq!(PartNames::settings_name(&|_| None), "word/settings.xml");
+    assert_eq!(PartNames::numbering_name(&get), "doc/numbering.xml");
 }

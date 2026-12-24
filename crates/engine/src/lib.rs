@@ -221,6 +221,9 @@ mod text_count;
 pub use list_edit::INDENT_STOP_TWIPS;
 #[cfg(test)]
 mod list_edit_tests;
+/// Issues #885 / #886 / #916 — how an item's number looks, where it stands
+/// and whether it shows.
+mod list_look;
 /// Issues #560 / #558 — engine-minted paragraphs take the style cascade;
 /// the default character style formats runs naming none.
 #[cfg(test)]

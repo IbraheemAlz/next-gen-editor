@@ -232,3 +232,67 @@ fn a_new_list_never_takes_an_id_the_document_names() {
     let edited = doc.toggle_list_on_range(at(), at(), kind);
     assert_eq!(markers(&edited), [None, None, Some("1.".to_owned())]);
 }
+
+/// Issues #885 / #886 — where the number stands and how it looks.
+#[test]
+fn a_level_s_place_and_look_are_read() {
+    use engine::numbering::{LvlAlign, LvlSuffix};
+    use engine::{TabKind, UnderlineStyle};
+
+    let plain = level("<w:lvlText w:val=\"%2.\"/><w:suff w:val=\"tab\"/><w:lvlJc w:val=\"left\"/>");
+    assert_eq!(
+        plain,
+        LvlDef {
+            ilvl: 1,
+            start: 0,
+            lvl_text: "%2.".into(),
+            ..LvlDef::default()
+        },
+        "the defaults spelled out are the defaults"
+    );
+    let l = level(
+        "<w:suff w:val=\"space\"/><w:lvlJc w:val=\"end\"/>\
+         <w:pPr><w:tabs><w:tab w:val=\"num\" w:pos=\"900\"/><w:tab w:val=\"right\" w:pos=\"2000\"/></w:tabs>\
+         <w:ind w:left=\"720\" w:hanging=\"360\"/><w:rPr><w:i/></w:rPr></w:pPr>\
+         <w:rPr><w:rStyle w:val=\"Strong\"/><w:rFonts w:ascii=\"Courier New\" w:hAnsi=\"Courier New\"/>\
+         <w:b/><w:vanish/><w:color w:val=\"C00000\"/><w:sz w:val=\"28\"/><w:u w:val=\"single\"/>\
+         <w:rPrChange w:id=\"1\"><w:rPr><w:strike/></w:rPr></w:rPrChange></w:rPr>",
+    );
+    assert_eq!((l.suffix, l.align), (LvlSuffix::Space, LvlAlign::End));
+    let stops: Vec<_> = l
+        .tab_stops
+        .iter()
+        .map(|t| (t.position_pt, t.kind))
+        .collect();
+    assert_eq!(stops, [(45.0, TabKind::Left), (100.0, TabKind::Right)]);
+    let look = l.marker_style.as_deref().expect("a look");
+    assert_eq!(look.char_style.as_deref(), Some("Strong"));
+    assert_eq!((look.bold, look.vanish), (Some(true), Some(true)));
+    assert_eq!(
+        look.italic, None,
+        "the paragraph's own rPr is not the number's"
+    );
+    assert_eq!(look.strike, None, "nor is what it looked like before");
+    assert_eq!(look.color, Some([0xC0, 0, 0, 255]));
+    assert_eq!(look.font_size, Some(14.0));
+    assert_eq!(look.underline, Some(UnderlineStyle::Single));
+    assert_eq!(
+        look.font_family.as_ref().map(|f| f.id()),
+        Some("courier-new")
+    );
+    assert_eq!(l.marker_font.as_deref(), Some("Courier New"));
+    assert_eq!(
+        level("<w:rPr><w:rFonts w:hint=\"default\"/></w:rPr>").marker_style,
+        None
+    );
+}
+
+/// The list of stops is held to Word's 64, whatever the part claims.
+#[test]
+fn a_level_s_tab_stops_are_bounded() {
+    let tabs: String = (1..200)
+        .map(|i| format!("<w:tab w:val=\"left\" w:pos=\"{i}\"/>"))
+        .collect();
+    let l = level(&format!("<w:pPr><w:tabs>{tabs}</w:tabs></w:pPr>"));
+    assert_eq!(l.tab_stops.len(), engine::MAX_TAB_STOPS);
+}

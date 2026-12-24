@@ -92,6 +92,14 @@ pub fn first_font_size_beyond_bound(doc: &crate::DocumentTree) -> Option<String>
             return Some(format!("table style {id}: {why}"));
         }
     }
+    /* Issue #886 - the numbers of the list levels. */
+    let levels = doc.numbering.levels();
+    if let Some(why) = levels
+        .filter_map(|l| l.marker_style.as_deref())
+        .find_map(scan_style)
+    {
+        return Some(format!("list level: {why}"));
+    }
     if let Some(why) = scan_blocks(doc.blocks.iter(), 0) {
         return Some(why);
     }

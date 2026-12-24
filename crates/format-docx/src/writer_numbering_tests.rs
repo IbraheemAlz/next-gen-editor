@@ -8,7 +8,7 @@ use crate::test_fixtures::{
 };
 use crate::{build_clipboard_fragment_docx, build_minimal_docx, read_docx, save_docx, write_docx};
 use engine::numbering::ListSynthesisKind::{self, Bullet, Number};
-use engine::numbering::NumFmt;
+use engine::numbering::{LvlAlign, LvlSuffix, NumFmt};
 use engine::{BlockPath, LogicalPos};
 
 fn at(paragraph: u32) -> LogicalPos {
@@ -248,6 +248,16 @@ fn a_moved_list_that_shares_its_definition_copies_the_levels() {
     assert_eq!(saved(&archive, &doc), want);
 }
 
+/// What the reader takes from this `<w:lvl w:ilvl="1">`.
+fn level_of(lvl: &str) -> LvlDef {
+    let part = format!(
+        "<w:numbering xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
+         <w:abstractNum w:abstractNumId=\"0\">{lvl}</w:abstractNum></w:numbering>"
+    );
+    let defs = parse_numbering_xml(part.as_bytes()).expect("parse");
+    defs.abstract_nums[&0].level(1).expect("level 1").clone()
+}
+
 /// Any change of a level the model can make re-writes that child of its
 /// `<w:lvl>`, or adds it at its schema position; the rest keeps its bytes.
 #[test]
@@ -258,16 +268,8 @@ fn a_changed_level_respells_what_changed() {
         "<w:pPr><w:tabs><w:tab w:val=\"num\" w:pos=\"900\"/></w:tabs><w:ind w:left=\"720\" w:hanging=\"360\"/></w:pPr>",
         "<w:rPr><w:rFonts w:hint=\"default\"/><w:b/></w:rPr></w:lvl>",
     );
-    let recorded = LvlDef {
-        ilvl: 1,
-        lvl_text: "%2.".into(),
-        indent: engine::Indent {
-            start_twips: 720,
-            hanging_twips: 360,
-            ..Default::default()
-        },
-        ..LvlDef::default()
-    };
+    let recorded = level_of(source);
+    assert_eq!((recorded.start, recorded.indent.start_twips), (1, 720));
     let respelled = |change: fn(&mut LvlDef)| {
         let mut live = recorded.clone();
         change(&mut live);
@@ -320,6 +322,32 @@ fn a_changed_level_respells_what_changed() {
             "<w:rFonts w:ascii=\"Symbol\" w:hAnsi=\"Symbol\" w:hint=\"default\"/>"
         )
     );
+    /* Issues #885 / #886 — the number's place and look. */
+    assert_eq!(
+        respelled(|l| l.suffix = LvlSuffix::Nothing),
+        replaced("<w:suff w:val=\"space\"/>", "<w:suff w:val=\"nothing\"/>")
+    );
+    assert_eq!(
+        respelled(|l| l.suffix = LvlSuffix::Tab),
+        replaced("<w:suff w:val=\"space\"/>", "")
+    );
+    assert_eq!(
+        respelled(|l| l.align = LvlAlign::Center),
+        replaced("<w:lvlJc w:val=\"right\"/>", "<w:lvlJc w:val=\"center\"/>")
+    );
+    assert_eq!(
+        respelled(|l| l.tab_stops.clear()),
+        replaced("<w:tabs><w:tab w:val=\"num\" w:pos=\"900\"/></w:tabs>", "")
+    );
+    assert_eq!(
+        respelled(|l| l.marker_style.as_mut().unwrap().color = Some([0xC0, 0, 0, 255])),
+        replaced("<w:b/>", "<w:b/><w:color w:val=\"C00000\"/>")
+    );
+    assert_eq!(
+        respelled(|l| l.marker_style = None),
+        replaced("<w:b/>", ""),
+        "what the model does not read stays"
+    );
 }
 
 /// A level copied to another num may not use a prefix only the definition
@@ -354,6 +382,10 @@ fn a_level_with_a_locally_bound_prefix_is_not_copied() {
     let from_the_model = own_override(&part(ns, ""));
     assert!(
         from_the_model.contains("<w:ind w:start=\"360\"/>") && !from_the_model.contains("x:glow"),
+        "{from_the_model}"
+    );
+    assert!(
+        from_the_model.contains("<w:lvlJc w:val=\"right\"/><w:pPr>"),
         "{from_the_model}"
     );
 }

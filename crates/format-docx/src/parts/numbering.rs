@@ -7,23 +7,27 @@
 //!
 //! - `<w:abstractNum w:abstractNumId>` — a list definition: one `<w:lvl>`
 //!   per level with its `<w:start>`, `<w:numFmt>`, `<w:lvlText>` (the marker
-//!   template with `%N` placeholders), `<w:lvlRestart>`, `<w:isLgl>`,
-//!   indents and formatting;
+//!   template with `%N` placeholders), `<w:lvlRestart>`, `<w:isLgl>`, the
+//!   place of the number (`<w:lvlJc>`, `<w:suff>`, issue #885), indents, tab
+//!   stops and the number's own formatting (`<w:rPr>`, issue #886);
 //! - `<w:num w:numId>` — what a paragraph's `<w:numPr>` names: one abstract
 //!   definition, plus the `<w:lvlOverride>`s that restart or replace some of
 //!   its levels.
 //!
-//! What a level says beyond the model (`<w:lvlJc>`, `<w:suff>`,
-//! `<w:pStyle>`, the marker's run formatting, …) stays in the part: a save
-//! splices the editor's own changes into the source bytes
-//! (`writer_numbering.rs`, issue #765).
+//! What a level says beyond the model (`<w:pStyle>`, a picture bullet, the
+//! run properties nothing shows, …) stays in the part: a save splices the
+//! editor's own changes into the source bytes (`writer_numbering.rs`, issue
+//! #765).
 
 use crate::error::DocxError;
+use crate::parts::document::parse_tab_stop;
 use crate::schema::ct_ppr::apply_ind;
-use crate::schema::ct_rpr::{attr_val, toggle_on};
+use crate::schema::ct_rpr::{apply_rpr, attr_val, toggle_on};
 use engine::numbering::{
-    AbstractNum, LvlDef, LvlOverride, NumFmt, NumInstance, NumberingDefinitions,
+    AbstractNum, LvlAlign, LvlDef, LvlOverride, LvlSuffix, NumFmt, NumInstance,
+    NumberingDefinitions,
 };
+use engine::{MAX_TAB_STOPS, SpanStyle};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
 
@@ -82,6 +86,24 @@ fn start(e: &BytesStart) -> Option<i32> {
     number(e, b"w:val").map(|n: i32| n.max(0))
 }
 
+/// One property of a level's `<w:rPr>` (issue #886). No grab bag: what the
+/// model does not hold stays in the part.
+fn marker_property(name: &[u8], e: &BytesStart, level: &mut LvlDef) {
+    /* The face a symbol font's code has its meaning by (issue #730). */
+    if name == b"w:rFonts" && level.marker_font.is_none() {
+        level.marker_font = [b"w:ascii".as_slice(), b"w:hAnsi", b"w:cs", b"w:eastAsia"]
+            .into_iter()
+            .filter_map(|slot| attr_val(e, slot))
+            .find(|face| !face.trim().is_empty());
+    }
+    let mut style = level.marker_style.take().unwrap_or_default();
+    match name {
+        b"w:rStyle" => style.char_style = attr_val(e, b"w:val").filter(|id| !id.is_empty()),
+        _ => apply_rpr(name, e, &mut style),
+    }
+    level.marker_style = (*style != SpanStyle::default()).then_some(style);
+}
+
 impl Walk {
     fn open(&mut self, e: &BytesStart) {
         let name = e.name();
@@ -98,15 +120,11 @@ impl Walk {
             b"w:pPr" => self.in_ppr = true,
             b"w:rPr" => self.in_rpr = !self.in_ppr,
             b"w:ind" if self.in_ppr => apply_ind(e, &mut level.indent),
-            /* Of the marker's formatting only its face matters to the text:
-            a symbol font gives the code its meaning (issue #730). */
-            b"w:rFonts" if self.in_rpr && level.marker_font.is_none() => {
-                level.marker_font = [b"w:ascii".as_slice(), b"w:hAnsi", b"w:cs", b"w:eastAsia"]
-                    .into_iter()
-                    .filter_map(|slot| attr_val(e, slot))
-                    .find(|face| !face.trim().is_empty());
+            b"w:tab" if self.in_ppr && level.tab_stops.len() < MAX_TAB_STOPS => {
+                level.tab_stops.extend(parse_tab_stop(e));
             }
-            _ if self.in_ppr || self.in_rpr => {}
+            _ if self.in_rpr => marker_property(name, e, level),
+            _ if self.in_ppr => {}
             b"w:start" => level.start = start(e).unwrap_or(level.start),
             /* The last one counts: Word writes a format of its own in an
             `mc:Choice` and the nearest standard one in the `mc:Fallback`
@@ -119,6 +137,14 @@ impl Walk {
             b"w:lvlText" => level.lvl_text = attr_val(e, b"w:val").unwrap_or_default(),
             b"w:lvlRestart" => level.lvl_restart = number(e, b"w:val"),
             b"w:isLgl" => level.is_legal = toggle_on(e),
+            b"w:suff" => {
+                let token = attr_val(e, b"w:val").unwrap_or_default();
+                level.suffix = LvlSuffix::from_token(&token);
+            }
+            b"w:lvlJc" => {
+                let token = attr_val(e, b"w:val").unwrap_or_default();
+                level.align = LvlAlign::from_token(&token);
+            }
             _ => {}
         }
     }

@@ -2,10 +2,9 @@
 //!
 //! One list command used to have the whole part built again from the
 //! engine's list definitions. Those hold what a list counts and shows by:
-//! every level of the opened document lost its alignment (`<w:lvlJc>`), its
-//! suffix (`<w:suff>`), its linked style, its picture bullet and the
-//! marker's own formatting, every definition its `<w:nsid>`, name and style
-//! links. Now the package's part is PATCHED, like `styles.xml` (#371) and
+//! every level of the opened document lost its linked style, its picture
+//! bullet and whatever else the model does not know, every definition its
+//! `<w:nsid>`, name and style links. Now the package's part is PATCHED, like `styles.xml` (#371) and
 //! `settings.xml` (#354):
 //!
 //! - what the editor added goes in at its schema position, new
@@ -27,7 +26,7 @@ use super::part_edit::{Child, Edit, PartLayout, open_up, scan};
 use super::ppr_splice::{
     Gen, SrcElement, by_name, parse_element, rewrap, splice_children, splice_ppr, splice_rpr,
 };
-use super::{emit_ppr, mint_root, ppr_children, push_escaped_attr};
+use super::{emit_ppr, mint_root, ppr_children, push_escaped_attr, rpr_children};
 use crate::parts::numbering::parse_numbering_xml;
 use crate::schema::ct_rpr::{attr_val, rpr_child_rank};
 use crate::schema::grab_bag::{NamespaceScope, bound_by_root};
@@ -314,10 +313,10 @@ fn level_xml(live: &LvlDef, source: Option<(&str, &LvlDef)>) -> String {
                 let spliced = match c.qname.as_slice() {
                     b"w:pPr" => splice_ppr(
                         c.xml.as_bytes(),
-                        &ppr_children(&indents(rec), None, None, None).items,
-                        &ppr_children(&indents(live), None, None, None).items,
+                        &ppr_children(&paragraph_props(rec), None, None, None).items,
+                        &ppr_children(&paragraph_props(live), None, None, None).items,
                     ),
-                    b"w:rPr" => splice_rpr(c.xml, &face(rec), &face(live)),
+                    b"w:rPr" => splice_rpr(c.xml, &look(rec), &look(live)),
                     _ => None,
                 };
                 spliced.unwrap_or_else(|| new.xml.clone())
@@ -348,40 +347,55 @@ fn level_children(l: &LvlDef) -> Vec<Gen> {
     if l.is_legal {
         out.push(child_of("w:isLgl".into(), "<w:isLgl/>".into()));
     }
+    if !l.suffix.is_default() {
+        out.push(child_of("w:suff".into(), val("w:suff", l.suffix.token())));
+    }
+    if !l.align.is_default() {
+        out.push(child_of("w:lvlJc".into(), val("w:lvlJc", l.align.token())));
+    }
     let mut ppr = String::new();
-    emit_ppr(&indents(l), None, None, None, None, &mut ppr);
+    emit_ppr(&paragraph_props(l), None, None, None, None, &mut ppr);
     out.push(child_of("w:pPr".into(), ppr));
-    let face: String = face(l).into_iter().map(|(_, xml)| xml).collect();
-    let rpr = match face.as_str() {
+    let look: String = look(l).into_iter().map(|(_, xml)| xml).collect();
+    let rpr = match look.as_str() {
         "" => String::new(),
-        face => open_up("<w:rPr/>", face),
+        look => open_up("<w:rPr/>", look),
     };
     out.push(child_of("w:rPr".into(), rpr));
     out.sort_by_key(|c| c.rank);
     out
 }
 
-/// The level's indents as paragraph properties, for the writer's one
-/// `<w:ind>`.
-fn indents(l: &LvlDef) -> ParaProperties {
+/// What the level gives its paragraphs (indents, tab stops), for the writer's
+/// one `<w:ind>` and one `<w:tabs>`.
+fn paragraph_props(l: &LvlDef) -> ParaProperties {
     ParaProperties {
         indent: l.indent,
+        tab_stops: l.tab_stops.clone(),
         ..ParaProperties::default()
     }
 }
 
-/// Issue #730 — the marker's face (a Word bullet's Symbol / Wingdings): the
-/// code in `<w:lvlText>` means nothing without it.
-fn face(l: &LvlDef) -> Vec<(u16, String)> {
-    let Some(face) = l.marker_font.as_deref() else {
-        return Vec::new();
-    };
-    let mut name = String::new();
-    push_escaped_attr(face, &mut name);
-    vec![(
-        rpr_child_rank(b"w:rFonts"),
-        format!("<w:rFonts w:ascii=\"{name}\" w:hAnsi=\"{name}\" w:hint=\"default\"/>"),
-    )]
+/// Issue #886 — the number's own formatting, as `<w:rPr>`'s children in
+/// schema order.
+fn look(l: &LvlDef) -> Vec<(u16, String)> {
+    let style = l.marker_style.as_deref();
+    let mut out = style.map_or_else(Vec::new, |style| rpr_children(style).items);
+    let rank = rpr_child_rank(b"w:rFonts");
+    /* Issue #730 — the marker's face (a Word bullet's Symbol / Wingdings):
+    the code in `<w:lvlText>` means nothing without it. */
+    if let Some(face) = l.marker_font.as_deref()
+        && out.iter().all(|(r, _)| *r != rank)
+    {
+        let mut name = String::new();
+        push_escaped_attr(face, &mut name);
+        out.push((
+            rank,
+            format!("<w:rFonts w:ascii=\"{name}\" w:hAnsi=\"{name}\" w:hint=\"default\"/>"),
+        ));
+    }
+    out.sort_by_key(|(rank, _)| *rank);
+    out
 }
 
 /// `<name w:val="value"/>`.
