@@ -354,10 +354,11 @@ paths:
   row heights: `TWIPS`; the indent: `SIGNED_TWIPS` — scanned by
   `first_point_field_beyond_bound`; the `.doc` importer clamps a grid column
   to 22 in too), the line-number distance and the list indents (numbering
-  levels + `Paragraph::resolved_list_indent`). Not bounded, by design:
-  `grid_span` (every consumer reads `.max(1)`), the equal-width column count
-  (every door takes 1..=255 — #729; #460 holds only the explicit `<w:col>`
-  list to `MAX_COLUMNS`, repaired + scanned with its widths / spaces), `pgNumType w:start` (#732: any `u32`; `PageNumType::number`, the ONE page-number rule, saturates and letters past `MAX_LETTER_COUNTER` are decimal), a drop cap (derived from
+  levels + `Paragraph::resolved_list_indent`). The
+  column count is held to Word's 1..=45 (`MAX_COLUMNS`, #729) at every door —
+  reader, `SetColumns`, `.doc` import, snapshot restore, this scan — like the
+  explicit `<w:col>` list (#460, with its widths / spaces). Not bounded, by
+  design: `grid_span` (every consumer reads `.max(1)`), `pgNumType w:start` (#732: any `u32`; `PageNumType::number`, the ONE page-number rule, saturates and letters past `MAX_LETTER_COUNTER` are decimal), a drop cap (derived from
   the grab bag, clamped there). `snapshot_decode` asserts the picture scan
   after a restore and `Engine::check_history_for_fuzzing` (every undo-window
   entry holds every scan) right after it.
@@ -1255,6 +1256,11 @@ stamps it back (`saved_track_revisions`: under `trackedChanges` protection
 the document's own value is kept). A new owned toggle is one `TOGGLES` row.
 Harness: `tools/roundtrip` step 65 (`track_revisions.docx`,
 `mirror_margins.docx`).
+`<w:defaultTabStop>` (#639) is no toggle: it is read into
+`DocumentSettings::default_tab_stop` and passes through with the part
+(`default_tab_stop.docx`); only a part minted for a package that has none
+writes it. A `<w:tab w:val="bar">` is `TabKind::Bar`: read, written back,
+never a stop.
 
 ## `styles.xml` is patched, not regenerated (issue #371)
 

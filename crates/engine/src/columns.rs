@@ -16,10 +16,30 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Word's column limit (the Columns dialog stops at 45). The reader keeps
-/// at most this many `<w:col>` children; a longer list cannot come from
-/// Word and would only make every column a sliver.
+/// Word's column limit (the Columns dialog stops at 45): THE bound of a
+/// section's column count, equal or explicit (issue #729). Every door that
+/// can set one holds it — the reader clamps `w:num` and keeps at most this
+/// many `<w:col>` children (`DocxWarning::MeasureClamped`), `SetColumns`
+/// and the `.doc` importer go through [`column_count_in_bound`] /
+/// [`clamp_column_count`], a restored snapshot is repaired
+/// (`bounds_repair`) and `first_point_field_beyond_bound` scans it. A
+/// larger count cannot come from Word and would only make every column a
+/// sliver.
 pub const MAX_COLUMNS: usize = 45;
+
+/// Issue #729 — a column count Word can hold: `1 ..= 45`.
+pub fn column_count_in_bound(count: usize) -> bool {
+    (1..=MAX_COLUMNS).contains(&count)
+}
+
+/// Issue #729 — `count` held to `1 ..= 45` (what the readers keep).
+pub fn clamp_column_count(count: u64) -> u8 {
+    count.clamp(1, MAX_COLUMNS as u64) as u8
+}
+
+/// The `<w:cols w:space>` of a section that does not say: 720 twips, half
+/// an inch (ECMA-376 §17.6.4) — also the space Word's column presets use.
+pub const DEFAULT_COLUMN_SPACE_PT: f32 = 36.0;
 
 /// One `<w:col>` child of `<w:cols w:equalWidth="0">`: the column's width
 /// and the space between it and the next column, in points.
@@ -37,7 +57,9 @@ pub struct ColumnDef {
 pub struct ColumnSpec {
     /// `w:num` (with explicit widths: the number of `<w:col>` children).
     pub count: u8,
-    /// `w:space` — the gap between equal columns, in points.
+    /// `w:space` — the gap between equal columns, in points. Kept while
+    /// there is no such gap (one column, columns with spaces of their own):
+    /// the next equal columns of the section take it.
     pub gutter_pt: f32,
     /// `w:equalWidth` — `true` (the OOXML default) ignores [`Self::cols`].
     #[serde(skip_serializing_if = "is_true")]
@@ -60,12 +82,12 @@ fn is_false(v: &bool) -> bool {
 }
 
 impl ColumnSpec {
-    /// Word's stock single-column body — `<w:cols>` absent or
-    /// `w:num="1"`; gutter is irrelevant when `count == 1`.
+    /// Word's stock single-column body: what a section without a
+    /// `<w:cols>` has.
     pub const fn single() -> Self {
         Self {
             count: 1,
-            gutter_pt: 0.0,
+            gutter_pt: DEFAULT_COLUMN_SPACE_PT,
             equal_width: true,
             cols: Vec::new(),
             separator: false,
@@ -77,20 +99,112 @@ impl ColumnSpec {
     /// parsed value through unchanged. `num == 0` collapses to single
     /// column — defensive against malformed files.
     pub fn from_twips(num: u8, space_twips: i32) -> Self {
+        Self::equal(num, (space_twips as f32) / 20.0)
+    }
+
+    /// Equal columns `gutter_pt` apart (the `SetColumns` command's shape
+    /// without a width list).
+    pub fn equal(count: u8, gutter_pt: f32) -> Self {
         Self {
-            count: num.max(1),
-            gutter_pt: (space_twips as f32) / 20.0,
+            count: clamp_column_count(u64::from(count)),
+            gutter_pt,
             ..Self::single()
         }
     }
 
-    /// Equal columns `gutter_pt` apart (the `SetColumns` command's shape).
-    pub fn equal(count: u8, gutter_pt: f32) -> Self {
-        Self {
-            count: count.max(1),
-            gutter_pt,
-            ..Self::single()
+    /// Issue #705 — columns of their own widths, each followed by its own
+    /// space (`SetColumns.cols`: Word's dialog with "Equal column width"
+    /// off). `gutter_pt` is what `w:space` keeps beside the list. The space
+    /// after the last column means nothing and is stored as 0, as the reader
+    /// reads it back; a single column is the plain body.
+    pub fn uneven(mut cols: Vec<ColumnDef>, gutter_pt: f32) -> Self {
+        cols.truncate(MAX_COLUMNS);
+        if cols.len() < 2 {
+            return Self::equal(1, gutter_pt);
         }
+        if let Some(last) = cols.last_mut() {
+            last.space_pt = 0.0;
+        }
+        Self {
+            count: cols.len() as u8,
+            gutter_pt,
+            equal_width: false,
+            cols,
+            separator: false,
+        }
+    }
+
+    /// Issue #705 — hold the explicit widths to a text area `text_width_pt`
+    /// wide: Word writes widths and spaces that add up to the text width, so
+    /// a section whose text area changed (margins, orientation) or whose
+    /// widths were set to another total stores them rescaled — every width
+    /// and space by ONE factor, the proportions [`ColumnLayout::resolve`]
+    /// lays out — and the saved `<w:col w:w>` list describes the columns the
+    /// editor shows, whatever application reads it.
+    ///
+    /// Every measure is stored as a whole twip (what the file can say), the
+    /// last column taking the rounding, so a saved and reopened section lays
+    /// out identically. A list that already fills the text area only snaps;
+    /// one with no usable width is left alone (it lays out as equal
+    /// columns), and so are equal columns, which have no widths to store.
+    pub fn fit_to(&mut self, text_width_pt: f32) {
+        if !self.has_explicit_widths() {
+            return;
+        }
+        let twips = |pt: f32| (f64::from(pt) * 20.0).round();
+        let last = self.cols.len() - 1;
+        let measures =
+            |i: usize, c: &ColumnDef| [c.width_pt, if i < last { c.space_pt } else { 0.0 }];
+        let total: f64 = self
+            .cols
+            .iter()
+            .enumerate()
+            .flat_map(|(i, c)| measures(i, c))
+            .map(f64::from)
+            .sum();
+        let room = f64::from(text_width_pt);
+        if !(total.is_finite() && total > 0.0 && room.is_finite() && room > 0.0) {
+            return;
+        }
+        /* Half a twip per stored measure is rounding, not another total. */
+        let rounding = 0.025 * (2 * self.cols.len()) as f64;
+        let k = if (total - room).abs() <= rounding {
+            1.0
+        } else {
+            room / total
+        };
+        let mut left = twips(text_width_pt);
+        for (i, c) in self.cols.iter_mut().enumerate() {
+            let snap = |pt: f32| (f64::from(pt) * k * 20.0).round();
+            if i < last {
+                let (w, s) = (snap(c.width_pt), snap(c.space_pt));
+                left -= w + s;
+                c.width_pt = (w / 20.0) as f32;
+                c.space_pt = (s / 20.0) as f32;
+            } else {
+                c.width_pt = (left.max(0.0) / 20.0) as f32;
+                c.space_pt = 0.0;
+            }
+        }
+    }
+
+    /// Issue #812 — `self` and `other` are the same columns in a text area
+    /// `text_width_pt` wide: as many, all equal or all of their own width,
+    /// with every resolved width and space within half a twip (a smaller
+    /// difference cannot be saved) and the same line between them. What a
+    /// dialog confirmed without a change sends back.
+    pub fn lays_out_like(&self, other: &Self, text_width_pt: f32) -> bool {
+        const HALF_TWIP_PT: f32 = 0.025;
+        let near = |a: f32, b: f32| (a - b).abs() <= HALF_TWIP_PT;
+        let resolve = |s: &Self| ColumnLayout::resolve(s, text_width_pt, 1.0, false);
+        let (a, b) = (resolve(self), resolve(other));
+        a.count() == b.count()
+            && (!a.is_multi() || self.has_explicit_widths() == other.has_explicit_widths())
+            && a.has_separator() == b.has_separator()
+            && a.defs()
+                .iter()
+                .zip(b.defs())
+                .all(|(x, y)| near(x.width_pt, y.width_pt) && near(x.space_pt, y.space_pt))
     }
 
     /// `true` when the explicit `<w:col>` widths are in force.
@@ -109,6 +223,14 @@ impl ColumnSpec {
 
     pub fn is_multi(&self) -> bool {
         self.column_count() > 1
+    }
+
+    /// Is this [`Self::single`], down to the twip a file can say? Such a
+    /// section needs no `<w:cols>`.
+    pub fn is_implicit(&self) -> bool {
+        !self.is_multi()
+            && !self.separator
+            && (self.gutter_pt - DEFAULT_COLUMN_SPACE_PT).abs() < 0.025
     }
 }
 
@@ -167,7 +289,7 @@ impl ColumnLayout {
     /// one unit). The arithmetic is the pre-#460 paginator's, operation
     /// for operation, so every pinned multi-column geometry holds.
     pub fn equal(count: u8, gutter: f32, content_width: f32, rtl: bool) -> Self {
-        let n = count.max(1);
+        let n = clamp_column_count(u64::from(count));
         let gutter = gutter.max(0.0);
         if n <= 1 {
             return Self {
@@ -299,6 +421,25 @@ impl ColumnLayout {
     /// Every column in logical order.
     pub fn bands(&self) -> &[ColumnBand] {
         &self.bands
+    }
+
+    /// Issue #705 — every column's width and the space after it, in logical
+    /// order (0 after the last one): what the Columns dialog lists. Resolved
+    /// at scale 1 the measures are points.
+    pub fn defs(&self) -> Vec<ColumnDef> {
+        let last = self.bands.len() - 1;
+        (0..self.bands.len())
+            .map(|i| ColumnDef {
+                width_pt: self.bands[i].width,
+                space_pt: if i == last {
+                    0.0
+                } else if self.rtl {
+                    self.bands[i].x - self.bands[i + 1].right()
+                } else {
+                    self.bands[i + 1].x - self.bands[i].right()
+                },
+            })
+            .collect()
     }
 
     /// The logical column a block placed at `origin_x` (its column's

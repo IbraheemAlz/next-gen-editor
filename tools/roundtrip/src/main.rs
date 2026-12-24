@@ -40,6 +40,7 @@ mod malformed;
 mod note_containers;
 mod package_families;
 mod package_rows;
+mod page_setup;
 mod paragraph_format;
 mod picture_framing;
 mod ppr_splice;
@@ -464,6 +465,12 @@ fn run_default() -> Result<()> {
     /* Step 95 — issue #191: cropped / padded / turned / mirrored pictures;
     a resize or a drag changes its own numbers only. */
     picture_framing::run_picture_framing_roundtrip()?;
+    /* Steps 100 – 102 — issues #610 / #705 / #729: the binding gutter,
+    uneven columns and the section direction set from the editor, a column
+    count past Word's limit. */
+    page_setup::run_gutter_roundtrip()?;
+    page_setup::run_section_columns_roundtrip()?;
+    page_setup::run_column_bound_roundtrip()?;
     /* Step 165 — issue #856: shapes, groups, VML and the horizontal line are
     written from their bytes; typing in one changes its text only. */
     shapes::run_shapes_roundtrip()?;
@@ -5636,6 +5643,42 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
                 format_docx::test_fixtures::MIRROR_MARGINS_TEXTS
                     .iter()
                     .map(|t| t.to_string())
+                    .collect(),
+            ),
+        },
+        /* Issue #639 — a quarter-inch `<w:defaultTabStop>` (the e2e
+        `tab-layout.spec.ts` opens it), and the page of tab stops of every
+        kind whose print rendering by Word the engine is compared with. */
+        PrebuiltFixture {
+            name: "default_tab_stop.docx",
+            bytes: format_docx::test_fixtures::default_tab_stop_docx(),
+            entry: page_decor_fixture_entry(
+                format_docx::test_fixtures::TAB_GRID_TEXTS
+                    .iter()
+                    .map(|t| t.to_string())
+                    .collect(),
+            ),
+        },
+        /* Issue #610 — a half-inch binding gutter (`w:gutter`) under
+        mirrored margins on Letter pages (the e2e `page-setup-menus.spec.ts`
+        opens it; step 100 edits it). Zero-edit drift 0. */
+        PrebuiltFixture {
+            name: "gutter_mirrored.docx",
+            bytes: format_docx::test_fixtures::gutter_docx(true, false),
+            entry: page_decor_fixture_entry(
+                format_docx::test_fixtures::GUTTER_TEXTS
+                    .iter()
+                    .map(|t| t.to_string())
+                    .collect(),
+            ),
+        },
+        PrebuiltFixture {
+            name: "word_tabs.docx",
+            bytes: format_docx::test_fixtures::word_tabs_docx(),
+            entry: page_decor_fixture_entry(
+                format_docx::test_fixtures::WORD_TABS
+                    .iter()
+                    .map(|(_, t)| t.to_string())
                     .collect(),
             ),
         },

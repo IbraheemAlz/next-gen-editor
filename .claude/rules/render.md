@@ -58,8 +58,9 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   `run_base.merged_with(span)` by hand. The paragraph cache key hashes the
   default character style.
 - **Line composition (issues #702 / #703 / #706 / #760 / #761 / #767).**
-  `compose_width_lines` / `fit_segment_line` are the greedy breakers; these
-  rules hold for both.
+  `layout::line_fill::LineFiller` is THE greedy filler: `compose_width_lines`
+  and the float-wrap composer both fill their lines through it (never add a
+  second accumulation loop), so these rules hold for both.
   (1) White space a line ends with HANGS (#702): a segment fits when its
   INK does (`segment_fits`), the alignment offset and the justify target
   use the ink (`hanging_advance` → `alignment_origin_x(.., hang, ..)`,
@@ -90,6 +91,29 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   space hangs). (6) Automatic hyphenation offers the WHOLE word's points
   (#761): the word starts where its letters do — before `seg_from` when an
   earlier line hyphenated it — and only points past `seg_from` qualify.
+- **Tab stops have ONE model, `layout::tabs` (issues #639 / #807 / #808).**
+  The filler resolves each tab WHILE it fills the line (`TabRules::reach`,
+  from the line's own frame `LineWidths::frame(i)`) and records it
+  (`PlacedTab`); the tab pass (`apply_placed_tabs`) only turns the records
+  into advances. Never resolve a stop a second time, and never measure a tab
+  as a glyph. Positions run from the leading MARGIN along the reading
+  direction (right-to-left mirrors). (1) The next stop is the nearest custom
+  stop past the pen — a hanging indent is one more left stop at the start
+  indent, not for a list item, whose hanging indent is the marker's gutter —
+  and only when none is ahead the next multiple of `<w:defaultTabStop>`.
+  (2) Automatic stops reach up to the trailing indent, custom ones up to the
+  trailing margin; an aligned stop past the margin is a right stop at the
+  indent. (3) With no stop in reach the tab starts the next line; already
+  first there, it takes the whole line. (4) A word that does not fit behind a
+  tab takes the tab along, unless the tab is first on its line. (5) An
+  aligned tab gives way to its text; only text behind the last tab is
+  justified. ECMA-376 defines (1); the rest is Word's print rendering, pinned
+  by `word_tabs.docx` in `tab_layout_tests` (two cases Word was not measured
+  for: #884). The grid is `DocumentSettings::default_tab_stop_twips`
+  (720 when absent, 1..=31 680), scaled by `StyleContext::default_tab_px`
+  into `ParagraphConfig::default_tab_px` at every place that builds one, and
+  hashed by `paragraph_layout_key` (the table key reaches it through that).
+  `bar` and `clear` are no stops; the bar's line is not drawn yet (#880).
 - **Paragraph direction has ONE resolution (issues #195 / #552 / #731).**
   `paragraph_base_direction(p, styles, base)`: the paragraph's own
   `props.direction` (the reader folds style chain + `<w:docDefaults>`

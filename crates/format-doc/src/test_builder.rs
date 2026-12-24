@@ -578,6 +578,42 @@ pub mod sprm {
         v.extend(prl(0x9024, &bottom.to_le_bytes()));
         v
     }
+    /// `sprmSDzaGutter` (twips) and `sprmSFRTLGutter`.
+    pub fn gutter(tw: u16, on_the_right: bool) -> Vec<u8> {
+        let mut v = prl(0xB025, &tw.to_le_bytes());
+        v.extend(prl(0x322A, &[u8::from(on_the_right)]));
+        v
+    }
+    /// `sprmSCcolumns` with its raw operand: ONE LESS than the columns.
+    pub fn columns(count_less_one: u16) -> Vec<u8> {
+        prl(0x500B, &count_less_one.to_le_bytes())
+    }
+    /// `sprmSDxaColumns`: the space between evenly spaced columns.
+    pub fn column_gap(tw: u16) -> Vec<u8> {
+        prl(0x900C, &tw.to_le_bytes())
+    }
+    /// `sprmSFEvenlySpaced`.
+    pub fn evenly_spaced(on: bool) -> Vec<u8> {
+        prl(0x3005, &[u8::from(on)])
+    }
+    /// `sprmSDxaColWidth`: column `i` (from 0) is `tw` wide.
+    pub fn column_width(i: u8, tw: u16) -> Vec<u8> {
+        let [a, b] = tw.to_le_bytes();
+        prl(0xF203, &[i, a, b])
+    }
+    /// `sprmSDxaColSpacing`: `tw` between column `i` and the next.
+    pub fn column_space(i: u8, tw: u16) -> Vec<u8> {
+        let [a, b] = tw.to_le_bytes();
+        prl(0xF204, &[i, a, b])
+    }
+    /// `sprmSLBetween`: the line between the columns.
+    pub fn line_between(on: bool) -> Vec<u8> {
+        prl(0x3019, &[u8::from(on)])
+    }
+    /// `sprmSFBiDi`: a right-to-left section.
+    pub fn rtl_section(on: bool) -> Vec<u8> {
+        prl(0x3228, &[u8::from(on)])
+    }
     /// `sprmSBkc`: 0 continuous, 2 new page, 3 even, 4 odd.
     pub fn section_start(bkc: u8) -> Vec<u8> {
         prl(0x3009, &[bkc])

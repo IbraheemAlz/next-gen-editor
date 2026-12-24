@@ -11,16 +11,17 @@
 //! opportunities. Acceptable for the PoC; Phase 3 will cache widths.
 
 use crate::boxes::{
-    LineBox, LineHyphen, LineSegment, MarkerBox, ParagraphBox, Point, PositionedGlyph, Size,
-    SpanFace, StyleSpan, TabLeaderKind, TextAttrs, VisualRun,
+    LineBox, LineSegment, MarkerBox, ParagraphBox, Point, PositionedGlyph, Size, SpanFace,
+    StyleSpan, TextAttrs, VisualRun,
 };
-use crate::hyphen::{append_break_hyphen, break_hyphen_advance, ends_at_soft_hyphen};
+use crate::line_fill::{ComposedLine, LineFiller, LineFit};
+use crate::tabs::{LineFrame, PlacedTab};
 use crate::watchdog::DegradeReason;
 use std::borrow::Cow;
 use std::mem::take;
 use text_pipeline::{
     Alignment, FontStack, JustifyMode, ParagraphBidi, Script, ShapingDirection, SymbolFont,
-    break_opportunities, grapheme_boundaries,
+    grapheme_boundaries,
     justify::is_arabic_codepoint,
     justify_kashida::{JoinRole, KashidaPriority, join_role, kashida_point},
     segment_by_script_class, shape_text,
@@ -92,8 +93,8 @@ pub enum InlineObjectInfoKind {
     /// else in the first loaded face that does. One caret stop.
     Symbol { text: String },
     /// Issue #357 — a `<w:ptab>`: the sentinel is a tab whose stop is
-    /// fixed by the margins / indents (`apply_tab_advances` resolves it),
-    /// never by the paragraph's tab stops.
+    /// fixed by the margins / indents (`crate::tabs` resolves it), never
+    /// by the paragraph's tab stops.
     PositionalTab {
         alignment: engine::run_content::PTabAlignment,
         relative_to: engine::run_content::PTabRelativeTo,
@@ -107,7 +108,7 @@ pub const NOTE_MARK_SCALE: f32 = 0.65;
 /// same superscript geometry `<w:vertAlign w:val="superscript"/>` uses).
 pub const NOTE_MARK_RAISE: f32 = 0.33;
 /// UTF-8 length of the U+FFFC anchor sentinel.
-const SENTINEL_LEN: u32 = 3;
+pub(crate) const SENTINEL_LEN: u32 = 3;
 
 /// `true` for the objects whose sentinel shapes as a piece of its own:
 /// note markers (issue #80), symbols and positional tabs (issue #357).
@@ -175,13 +176,6 @@ fn text_glyph_advance(object: Option<&InlineObjectInfo>, shaped: f32) -> f32 {
         Some(info) if is_floating(&info.kind) => 0.0,
         Some(info) => info.width_px,
     }
-}
-
-/// Issue #357 — the positional tab anchored exactly at paragraph byte `at`.
-fn positional_tab_at(objects: &[InlineObjectInfo], at: usize) -> Option<&InlineObjectInfo> {
-    objects.iter().find(|o| {
-        o.at as usize == at && matches!(o.kind, InlineObjectInfoKind::PositionalTab { .. })
-    })
 }
 
 /// Issue #357 — the face a symbol draws in (the span's own face when it
@@ -291,14 +285,17 @@ pub struct ParagraphConfig<'a> {
     /// Pixel size for shaping the marker. Matches the body font size by
     /// default at the engine-wasm boundary.
     pub px_size_for_marker: f32,
-    /// Audit gap A.M3 — `<w:pPr><w:tabs>` custom stops in
-    /// paragraph-content-relative layout px, paired with the stop's
-    /// geometric kind. Empty ⇒ the line builder falls back to the
-    /// default 0.5-inch grid (`DEFAULT_TAB_GRID_PT`). `Clear` entries
-    /// are filtered out by the engine-wasm adapter before reaching us.
-    /// L2.1 (#6) — non-`Left` kinds (Center/Right/Decimal) trigger the
-    /// shape-then-place pass in `apply_tab_advances`.
+    /// Audit gap A.M3 — `<w:pPr><w:tabs>` custom stops, layout px from the
+    /// leading MARGIN (before any indent, Word's ruler), paired with the
+    /// stop's geometric kind. `Clear` entries are filtered out by the
+    /// engine-wasm adapter before reaching us. The rule that picks a tab's
+    /// stop is [`crate::tabs`]'s.
     pub tab_stops_px: &'a [TabStopPx],
+    /// Issue #639 — the distance between automatic tab stops, layout px: the
+    /// document's `<w:defaultTabStop>`, scaled like every other measure. A
+    /// distance that is no usable grid (zero, negative, not finite) reads as
+    /// [`DEFAULT_TAB_GRID_PT`].
+    pub default_tab_px: f32,
     /// Issue #329 — Word's font-derived line pitch. `Some` makes every
     /// line as tall as its runs' faces say (`text_pipeline::LineMetrics`,
     /// Word's rule) times [`FontLinePitch::multiple`] instead of
@@ -338,39 +335,7 @@ pub struct FontLinePitch {
     pub empty: (f32, f32),
 }
 
-/// L2.1 (#6) — geometric kind of a single custom tab stop. Mirrors
-/// `engine::TabKind` minus `Clear` (which the engine-wasm adapter
-/// strips before reaching the layout pass). Kept local to the layout
-/// crate so `engine` does not leak into `ParagraphConfig`'s public API.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum TabKind {
-    /// Tab cursor jumps to the stop; the following text lands flush
-    /// against its left edge. Word's default and the only kind honoured
-    /// before L2.1.
-    #[default]
-    Left,
-    /// Following text's midpoint lands at the stop.
-    Center,
-    /// Following text's right edge lands at the stop.
-    Right,
-    /// Following text's decimal separator (`.` or `,`) lands at the
-    /// stop. Falls back to `Right` semantics when the segment contains
-    /// no separator.
-    Decimal,
-}
-
-/// One custom tab stop at the layout boundary: position (paragraph-
-/// content-relative layout px), geometric kind, and — issue #81 — the
-/// optional leader the renderer fills the tab's advance with.
-pub type TabStopPx = (f32, TabKind, Option<TabLeaderKind>);
-
-/// Audit gap A.M3 — default tab grid in layout pt at scale=1. Word's
-/// "default tab stops" knob (`<w:settings><w:defaultTabStop>`) defaults
-/// to 720 twips = 36 pt = ½ inch; the line builder steps in 36-pt
-/// increments whenever no custom stop in the paragraph's tab list
-/// fits. Grid stops are always `TabKind::Left` — Word does not allow
-/// kind overrides on default-grid stops.
-pub const DEFAULT_TAB_GRID_PT: f32 = 36.0;
+pub use crate::tabs::{DEFAULT_TAB_GRID_PT, TabKind, TabStopPx};
 
 /// Lay out `cfg.text` into a [`ParagraphBox`] with positioned lines.
 ///
@@ -420,63 +385,25 @@ fn layout_paragraph_in(
     (hanging) indent. */
     let widths = LineWidths::of(&cfg, content_width);
     let mut composed = match &fragment {
-        None => compose_lines_with_width(&cfg, widths),
-        Some(range) => compose_fragment_with_width(&cfg, widths, range.clone()),
+        None => compose_lines(&cfg, widths),
+        Some(range) => compose_fragment(&cfg, widths, range.clone()),
     };
-
-    /* Audit gap A.M3 / L2.1 (#6) — geometric tab stops. Pass runs
-    BEFORE justify so post-fix advances are baked into `line.width`
-    and justify sees a clean total. Each tab character (U+0009) in a
-    glyph's source cluster has its advance overridden so the next
-    glyph lands at the requested stop. Custom stops carry a
-    `TabKind` (`Left`/`Center`/`Right`/`Decimal`); the helper does
-    shape-then-place for the non-Left kinds. Falls back to the
-    default half-inch grid (`DEFAULT_TAB_GRID_PT`, always `Left`).
-    The pen starts at the line's leading-edge indent so it tracks
-    paragraph-content-relative coordinates — tab stops (also
-    paragraph-content-relative) compare directly without a transform. */
-    /* Tab stops resolve in the LOGICAL frame: the pen measures reading-order
-    distance from the content's LEADING edge, and `tab_stops_px` are stored
-    content-edge-relative (0 = the margin, before any indent — Word's ruler
-    convention). The first glyph sits at the `<w:start>` (leading) indent, so
-    the pen base is `indent_start_px` in BOTH directions.
-
-    This pairs with the per-direction `leading_off` chosen below
-    (`indent_start` for LTR, `indent_end` for RTL) by a cancellation that is
-    load-bearing — DO NOT "simplify" the pen base back to `indent_end` for
-    RTL. For RTL Start alignment a logical position `q` maps to
-    `box_x = leading_off + content_width + pen_base − q`, and
-    `indent_end + (max_width − indent_start − indent_end) + indent_start
-    == max_width`, so the stop at content-relative `p` lands at
-    `box_x = max_width − p` regardless of how the start/end indents split.
-    The pre-fix code used `indent_end_px` as the RTL base, which only agreed
-    with `leading_off` when the indents were symmetric. */
-    let pre_alignment_leading_off = cfg.indent_start_px;
-    for (line, _) in composed.iter_mut() {
-        apply_tab_advances_in(
-            line,
-            cfg.text,
-            cfg.tab_stops_px,
-            pre_alignment_leading_off,
-            cfg.base_direction,
-            PTabFrame::of(&cfg),
-        );
-    }
 
     /* Justify every line except the last and any hard-broken (overflow) line. */
     if cfg.alignment == Alignment::Justify {
         let last = composed.len().saturating_sub(1);
-        for (i, (line, broke)) in composed.iter_mut().enumerate() {
+        for (i, line) in composed.iter_mut().enumerate() {
             /* Issue #460 — a fragment's last line is the paragraph's last
             only when the fragment ends the paragraph. */
-            if (i == last && ends_paragraph) || !*broke {
+            if (i == last && ends_paragraph) || !line.broke {
                 continue;
             }
             justify_line(
-                line,
-                widths.avail(i + first_line_index),
+                &mut line.line,
+                line.width,
                 cfg.text,
                 cfg.fonts,
+                line.last_tab,
             );
         }
     }
@@ -501,7 +428,14 @@ fn layout_paragraph_in(
     let mut lines: Vec<LineBox> = Vec::with_capacity(composed.len());
     let mut y = 0.0_f32;
     let last_line = composed.len().saturating_sub(1);
-    for (i, (mut line, broke)) in composed.into_iter().enumerate() {
+    for (i, composed) in composed.into_iter().enumerate() {
+        let ComposedLine {
+            mut line,
+            broke,
+            width: avail,
+            to_margin,
+            last_tab: _,
+        } = composed;
         let (ascent, descent) = line_extents(
             &line,
             cfg.fonts,
@@ -515,10 +449,9 @@ fn layout_paragraph_in(
         Both already in layout px. Subsequent lines — soft-wrapped OR forced
         by a soft break (Shift+Enter) — hug `leading_off` (the Golden Rule;
         see `first_line_offset_px`). Issue #460 — a fragment that does not
-        start the paragraph has no first line. Issue #760 — the line was
-        broken in this same `avail`. */
+        start the paragraph has no first line. Issue #760 — `avail` is the
+        width the line was broken in. */
         let first_line_extra = widths.offset(i + first_line_index);
-        let avail = widths.avail(i + first_line_index);
         /* Issue #702 — the white space a wrapped line ends with hangs past
         the trailing margin: only the ink is aligned. */
         let hang = hanging_advance(&line, cfg.text, broke, avail);
@@ -535,8 +468,11 @@ fn layout_paragraph_in(
         (`first_line_extra < 0`) rides the same path — it grows the width,
         pushing the first line's leading edge OUT past the body indent. */
         let first_line_origin_shift = if rtl { 0.0 } else { first_line_extra };
+        /* Issue #808 — a line that a tab stop took past the trailing indent
+        ends at the margin: for RTL the box's own left edge. */
+        let left = if rtl && to_margin { 0.0 } else { leading_off };
         line.origin = Point {
-            x: leading_off + first_line_origin_shift + inner_origin,
+            x: left + first_line_origin_shift + inner_origin,
             y,
         };
         line.baseline = ascent;
@@ -742,9 +678,8 @@ pub fn layout_paragraph_wrapped_with_cap(
         12.0
     };
     let min_seg = MIN_SEGMENT_LINE_HEIGHTS * band_h;
-    let breaks = break_opportunities(cfg.text);
+    let filler = LineFiller::new(&cfg, content_width);
     let soft = soft_break_segments(cfg.text);
-    let bidi = paragraph_bidi(&cfg);
 
     let mut lines: Vec<LineBox> = Vec::new();
     let mut y = 0.0_f32;
@@ -774,9 +709,7 @@ pub fn layout_paragraph_wrapped_with_cap(
         attempts at most: bounded by construction. */
         let mut query_h = band_h;
         let mut band = compose_band(
-            &cfg,
-            &bidi,
-            &breaks,
+            &filler,
             &soft,
             soft_idx,
             start,
@@ -793,9 +726,7 @@ pub fn layout_paragraph_wrapped_with_cap(
             if taller != b.all {
                 query_h = b.height;
                 band = compose_band(
-                    &cfg,
-                    &bidi,
-                    &breaks,
+                    &filler,
                     &soft,
                     soft_idx,
                     start,
@@ -865,9 +796,7 @@ struct Band {
 /// the next cutout edge).
 #[allow(clippy::too_many_arguments)]
 fn compose_band(
-    cfg: &ParagraphConfig<'_>,
-    bidi: &ParagraphBidi,
-    breaks: &[usize],
+    filler: &LineFiller<'_, '_>,
     soft: &[(usize, usize)],
     mut soft_idx: usize,
     mut start: usize,
@@ -877,6 +806,7 @@ fn compose_band(
     query_h: f32,
     min_seg: f32,
 ) -> Option<Band> {
+    let cfg = filler.cfg;
     let (cx0, cx1) = content;
     let rtl = matches!(cfg.base_direction, ShapingDirection::Rtl);
     let all = crate::wrap::segments_for_band(cx0, cx1, cuts, y, y + query_h);
@@ -892,25 +822,37 @@ fn compose_band(
     if rtl {
         usable.reverse();
     }
-    let mut band: Vec<(LineBox, bool, usize, LineSegment)> = Vec::new();
+    let mut band: Vec<(ComposedLine, usize, LineSegment)> = Vec::new();
     let mut ended_paragraph = false;
     for &(si, seg) in &usable {
         let (_, hi) = soft[soft_idx];
-        let (end, broke, hyphen) = if start >= hi {
+        /* Issue #807 — where the segment lies along the reading direction,
+        from the leading margin. Only a line with the band to itself can run
+        past the trailing indent, to a tab stop up to the margin (#808). */
+        let base = if rtl { cfg.max_width - seg.x1 } else { seg.x0 };
+        let frame = LineFrame {
+            base,
+            width: seg.width(),
+            to_margin: if full {
+                cfg.max_width - base
+            } else {
+                seg.width()
+            },
+        };
+        let (end, line) = if start >= hi {
             /* An empty hard segment (doubled / edge soft break): one
             zero-width placeholder line for the caret. */
-            (hi, false, LineHyphen::None)
+            (hi, filler.blank_line(hi, frame))
         } else {
-            match fit_segment_line(cfg, bidi, breaks, start, hi, seg.width(), full) {
-                Some(fit) => fit,
+            match filler.fill(start, hi, frame, full, None) {
+                Some(fit) => {
+                    let end = fit.end;
+                    (end, filler.line(start, fit, end < hi))
+                }
                 None => continue,
             }
         };
-        let mut line = build_line(cfg, bidi, start, end);
-        if !hyphen.is_none() {
-            append_break_hyphen(&mut line, cfg.fonts, end, hyphen);
-        }
-        band.push((line, broke, si, seg));
+        band.push((line, si, seg));
         start = end;
         if start >= hi {
             /* The hard segment is exhausted: the next one (after a U+2028
@@ -931,18 +873,17 @@ fn compose_band(
     let mut ascent = 0.0_f32;
     let mut descent = 0.0_f32;
     let mut laid: Vec<LineBox> = Vec::with_capacity(band.len());
-    for (k, (mut line, broke, si, seg)) in band.into_iter().enumerate() {
-        apply_tab_advances_in(
-            &mut line,
-            cfg.text,
-            cfg.tab_stops_px,
-            cfg.indent_start_px,
-            cfg.base_direction,
-            PTabFrame::of(cfg),
-        );
+    for (k, (composed, si, seg)) in band.into_iter().enumerate() {
+        let ComposedLine {
+            mut line,
+            broke,
+            width,
+            to_margin,
+            last_tab,
+        } = composed;
         let paragraph_last = ended_paragraph && k == last_in_band;
         if cfg.alignment == Alignment::Justify && broke && !paragraph_last {
-            justify_line(&mut line, seg.width(), cfg.text, cfg.fonts);
+            justify_line(&mut line, width, cfg.text, cfg.fonts, last_tab);
         }
         let (a, d) = line_extents(
             &line,
@@ -954,19 +895,11 @@ fn compose_band(
         );
         ascent = ascent.max(a);
         descent = descent.max(d);
-        /* Issue #702 — see `layout_paragraph`. */
-        let hang = hanging_advance(&line, cfg.text, broke, seg.width());
-        let inner = alignment_origin_x(
-            line.width,
-            hang,
-            seg.width(),
-            line.alignment,
-            cfg.base_direction,
-        );
-        line.origin = Point {
-            x: seg.x0 + inner,
-            y,
-        };
+        /* Issue #702 / #808 — see `layout_paragraph`. */
+        let hang = hanging_advance(&line, cfg.text, broke, width);
+        let inner = alignment_origin_x(line.width, hang, width, line.alignment, cfg.base_direction);
+        let left = if rtl && to_margin { 0.0 } else { seg.x0 };
+        line.origin = Point { x: left + inner, y };
         /* A band no cutout touched keeps the pre-#82 shape (no segment
         list): only genuinely cut bands carry their ranges. */
         if !full {
@@ -986,93 +919,6 @@ fn compose_band(
         soft_idx,
         start,
     })
-}
-
-/// Issue #82 — greedy fit of ONE line starting at `start` into a segment
-/// `width` px wide, never past the hard-segment end `hi`. Returns the
-/// line end, whether it ended at a break opportunity (`true`, the
-/// justify-eligible case) rather than at `hi`, and the break hyphen the
-/// line draws (issue #335: a break right after a U+00AD). `None` when not
-/// even the first word fits and `force` is off (a cut band: the caller
-/// tries the next segment / band). With `force` (a full-width band) an
-/// overlong word is broken at a character boundary, like
-/// [`compose_width_lines`].
-fn fit_segment_line(
-    cfg: &ParagraphConfig<'_>,
-    bidi: &ParagraphBidi,
-    breaks: &[usize],
-    start: usize,
-    hi: usize,
-    width: f32,
-    force: bool,
-) -> Option<(usize, bool, LineHyphen)> {
-    let mut last_fit = start;
-    let mut seg_from = start;
-    let mut acc = 0.0_f32;
-    let mut overflow = false;
-    for &b in breaks {
-        if b <= start || b > hi {
-            continue;
-        }
-        let w = measure_text(
-            cfg.fonts,
-            &cfg.text[seg_from..b],
-            seg_from as u32,
-            cfg.spans,
-            cfg.base_direction,
-            cfg.inline_objects,
-        );
-        if segment_fits(cfg, width, acc, seg_from, b, w) {
-            acc += w;
-            seg_from = b;
-            /* Issue #335 — see `compose_width_lines`. */
-            if !ends_at_soft_hyphen(cfg.text, b)
-                || acc + break_hyphen_advance(cfg, start, b) <= width
-            {
-                last_fit = b;
-            }
-        } else {
-            overflow = true;
-            break;
-        }
-    }
-    if !overflow && last_fit < hi {
-        let w = measure_text(
-            cfg.fonts,
-            &cfg.text[seg_from..hi],
-            seg_from as u32,
-            cfg.spans,
-            cfg.base_direction,
-            cfg.inline_objects,
-        );
-        if segment_fits(cfg, width, acc, seg_from, hi, w) {
-            last_fit = hi;
-        }
-    }
-    if last_fit >= hi {
-        return Some((hi, false, LineHyphen::None));
-    }
-    if last_fit > start {
-        let hyphen = if ends_at_soft_hyphen(cfg.text, last_fit) {
-            LineHyphen::Soft
-        } else {
-            LineHyphen::None
-        };
-        return Some((last_fit, true, hyphen));
-    }
-    if force {
-        let next_break = breaks
-            .iter()
-            .copied()
-            .find(|&b| b > start && b <= hi)
-            .unwrap_or(hi);
-        return Some((
-            char_break_fit_width(cfg, bidi, start, next_break, width),
-            true,
-            LineHyphen::None,
-        ));
-    }
-    None
 }
 
 /// Issue #778 — the marker sits in the LEADING gutter, measured from the
@@ -1217,24 +1063,7 @@ fn build_marker(cfg: &ParagraphConfig<'_>, first_line: Option<&LineBox>) -> Opti
     })
 }
 
-/// Adapter that lets the indent-aware path call `compose_lines` with the
-/// paragraph's per-line widths (issue #760, [`LineWidths`]). The scoped
-/// config drops the indents and the marker: the composer reads every
-/// line's width from `widths`, never from the config.
-fn compose_lines_with_width(cfg: &ParagraphConfig<'_>, widths: LineWidths) -> Vec<(LineBox, bool)> {
-    let scoped = ParagraphConfig {
-        max_width: widths.content,
-        indent_start_px: 0.0,
-        indent_end_px: 0.0,
-        first_line_indent_px: 0.0,
-        hanging_indent_px: 0.0,
-        marker_text: None,
-        ..*cfg
-    };
-    compose_lines(&scoped, widths)
-}
-
-/// Issue #460 — [`compose_lines_with_width`] over the fragment `range`
+/// Issue #460 — [`compose_lines`] over the fragment `range`
 /// only (see [`layout_paragraph_fragment`]): every soft-break segment is
 /// clipped to the fragment; an empty segment (a blank soft-break line)
 /// belongs to it when its byte lies in `range.start ..= range.end`, a
@@ -1242,32 +1071,21 @@ fn compose_lines_with_width(cfg: &ParagraphConfig<'_>, widths: LineWidths) -> Ve
 /// a segment ended at a width break there, so its last line counts as
 /// broken (justified like any mid-paragraph line). Issue #760 — only a
 /// fragment that starts the paragraph has a first line.
-fn compose_fragment_with_width(
+fn compose_fragment(
     cfg: &ParagraphConfig<'_>,
     widths: LineWidths,
     range: std::ops::Range<usize>,
-) -> Vec<(LineBox, bool)> {
-    let scoped = ParagraphConfig {
-        max_width: widths.content,
-        indent_start_px: 0.0,
-        indent_end_px: 0.0,
-        first_line_indent_px: 0.0,
-        hanging_indent_px: 0.0,
-        marker_text: None,
-        ..*cfg
-    };
-    if scoped.text.is_empty() {
+) -> Vec<ComposedLine> {
+    if cfg.text.is_empty() {
         return vec![];
     }
-    let breaks = break_opportunities(scoped.text);
-    let segments = soft_break_segments(scoped.text);
-    /* Issue #706 — the WHOLE paragraph's levels; the fragment's lines are
-    reordered from them. */
-    let bidi = paragraph_bidi(&scoped);
+    let segments = soft_break_segments(cfg.text);
+    /* Issue #706 — the filler holds the WHOLE paragraph's levels; the
+    fragment's lines are reordered from them. */
+    let filler = LineFiller::new(cfg, widths.content);
     let first_line_index = usize::from(range.start != 0);
-    let last_seg = segments.len() - 1;
-    let mut lines: Vec<(LineBox, bool)> = vec![];
-    for (si, &(lo, hi)) in segments.iter().enumerate() {
+    let mut lines: Vec<ComposedLine> = vec![];
+    for (lo, hi) in segments {
         let (clo, chi) = if lo == hi {
             if lo < range.start || lo > range.end {
                 continue;
@@ -1281,359 +1099,16 @@ fn compose_fragment_with_width(
             (clo, chi)
         };
         let base = first_line_index + lines.len();
-        let mut seg_lines = compose_width_lines(&scoped, &bidi, &breaks, clo, chi, widths, base);
-        if seg_lines.is_empty() {
-            seg_lines.push((build_line(&scoped, &bidi, clo, chi), false));
-        }
-        if let Some(last_line) = seg_lines.last_mut() {
-            if chi < hi {
-                last_line.1 = true;
-            } else if si != last_seg {
-                last_line.1 = false;
-            }
-        }
-        lines.extend(seg_lines);
+        lines.extend(compose_width_lines(
+            &filler,
+            clo,
+            chi,
+            widths,
+            base,
+            chi < hi,
+        ));
     }
     lines
-}
-
-/// L2.1 (#6) — minimum advance assigned to a tab glyph after a
-/// non-Left shape-then-place computation lands beyond the next stop.
-///
-/// Prevents the tab from collapsing to 0 (which would visually overlap
-/// the preceding content); the segment then naturally overflows the
-/// stop instead. Chosen at 4 px to match Word's observable minimum tab
-/// width on a 12-pt body.
-const MIN_TAB_FILL_PX: f32 = 4.0;
-
-// Audit gap A.M3 / L2.1 (#6) / RTL fix (issue #20, Left-tab) — geometric
-// tab-stop advance.
-//
-// Tab stops are resolved in LOGICAL (reading) order, which is the only frame
-// in which a stop position is meaningful: a stop at `p` means "the content
-// that logically FOLLOWS the tab begins at distance `p` from the paragraph's
-// leading edge." For an LTR paragraph logical order equals visual
-// (physical-left-to-right) order, so a naive visual-order pen walk happened
-// to be correct. For an RTL paragraph the per-line BiDi reorder makes the
-// content sitting visually-BEFORE a tab the content that logically FOLLOWS
-// it; a visual-order pen therefore measured the wrong baseline and the Left
-// advance ballooned past the content width, ejecting the leading run off the
-// physical-left page edge (the "RTL tab explosion").
-//
-// This pass builds a logical-order index of every glyph (sorted by absolute
-// source cluster — clusters are paragraph-absolute and monotonic with
-// reading position, so the sort recovers logical order across BiDi runs) and
-// accumulates the pen in that order, starting at `leading_off_px` (the
-// leading `<w:start>` indent). When a glyph's source cluster points at a
-// U+0009 TAB the advance is rewritten per the matching stop's `TabKind`:
-//   * `Left`   — content after the tab starts at the stop.
-//   * `Center` — the following segment's midpoint lands at the stop.
-//   * `Right`  — the following segment's trailing edge lands at the stop.
-//   * `Decimal`— the following segment's first `.`/`,` lands at the stop
-//                (falls back to `Right` when the segment has no separator).
-// The "following segment" is measured by walking forward in LOGICAL order to
-// the next tab (or end of line). The renderer then lays the glyphs out in
-// visual order and the alignment offset is applied; because the advance was
-// computed against the logical pen, the logically-following run's leading
-// edge lands at the stop in BOTH directions (proof in the pen-base comment
-// of `layout_paragraph`).
-//
-// `line.width` is the post-adjustment extent (sum of every glyph advance,
-// which equals `pen − leading_off_px`) so downstream justify / alignment
-// math operates on visual width.
-//
-// Interior-anchor directional mirror (issue #20): the alignment anchor of a
-// Center / Right / Decimal tab is measured along the segment's READING axis
-// from its leading edge, then placed via the same telescoping identity the
-// Left tab uses. For a Decimal tab the separator is an INTERIOR point of the
-// following segment, so its offset is measured in VISUAL order and mirrored
-// for RTL (`compute_tab_advance`) — without that the `.` of an LTR number
-// embedded in RTL text landed ~1 glyph-width short of the stop. `base_dir`
-// is the paragraph base direction (threaded from `cfg.base_direction`).
-#[cfg(test)]
-fn apply_tab_advances(
-    line: &mut LineBox,
-    para_text: &str,
-    tab_stops_px: &[TabStopPx],
-    leading_off_px: f32,
-    base_dir: ShapingDirection,
-) {
-    let none = PTabFrame {
-        objects: &[],
-        margin_end: 0.0,
-        indent_start: 0.0,
-        indent_end: 0.0,
-    };
-    apply_tab_advances_in(
-        line,
-        para_text,
-        tab_stops_px,
-        leading_off_px,
-        base_dir,
-        none,
-    );
-}
-
-/// [`apply_tab_advances`] (the doc comment above) with the paragraph's
-/// positional tabs (issue #357) resolved against `ptab`.
-fn apply_tab_advances_in(
-    line: &mut LineBox,
-    para_text: &str,
-    tab_stops_px: &[TabStopPx],
-    leading_off_px: f32,
-    base_dir: ShapingDirection,
-    ptab: PTabFrame<'_>,
-) {
-    /* Issue #357 — the positional tabs of the paragraph, by anchor. */
-    let mut ptabs: Vec<usize> = ptab
-        .objects
-        .iter()
-        .filter(|o| matches!(o.kind, InlineObjectInfoKind::PositionalTab { .. }))
-        .map(|o| o.at as usize)
-        .collect();
-    if !para_text.contains('\u{0009}') && ptabs.is_empty() {
-        line.width = line_advance(&line.runs);
-        return;
-    }
-    ptabs.sort_unstable();
-    let bytes = para_text.as_bytes();
-    let is_tab = |abs_cluster: usize| bytes.get(abs_cluster).copied() == Some(b'\t');
-
-    /* Logical-order index of every glyph: `(run, glyph, absolute source
-    cluster byte)`, sorted ascending by the absolute cluster. The sort is
-    stable, so ligature glyphs that share a cluster keep their intra-run
-    (visual) order — only the cross-direction reordering is undone. */
-    let mut order: Vec<(usize, usize, usize)> = line
-        .runs
-        .iter()
-        .enumerate()
-        .flat_map(|(ri, run)| {
-            let base = run.source_range.start as usize;
-            run.glyphs
-                .iter()
-                .enumerate()
-                .map(move |(gi, g)| (ri, gi, base + g.cluster as usize))
-        })
-        .collect();
-    order.sort_by_key(|&(_, _, c)| c);
-
-    let ctx = TabCtx {
-        order: &order,
-        bytes,
-        base_dir,
-        ptabs: &ptabs,
-    };
-    let mut pen = leading_off_px;
-    for (k, &(ri, gi, abs)) in order.iter().enumerate() {
-        let positional = ptabs.binary_search(&abs).is_ok() && line.runs[ri].glyphs[gi].id == 0;
-        if is_tab(abs) {
-            let (stop_pos, stop_kind, leader) = next_tab_stop_after(pen, tab_stops_px);
-            let advance = compute_tab_advance(pen, stop_pos, stop_kind, line, k, &ctx);
-            line.runs[ri].glyphs[gi].x_advance = advance;
-            line.runs[ri].glyphs[gi].leader = leader;
-            pen += advance;
-        } else if positional && let Some((stop_pos, stop_kind, leader)) = ptab.stop(abs) {
-            /* Issue #357 — a positional tab: the stop is fixed by the
-            margins / indents, the alignment by the element. */
-            let advance = compute_tab_advance(pen, stop_pos, stop_kind, line, k, &ctx);
-            line.runs[ri].glyphs[gi].x_advance = advance;
-            line.runs[ri].glyphs[gi].leader = leader;
-            pen += advance;
-        } else {
-            pen += line.runs[ri].glyphs[gi].x_advance;
-        }
-    }
-    line.width = (pen - leading_off_px).max(0.0);
-}
-
-/// Issue #357 — what a positional tab (`<w:ptab>`) aligns against, in the
-/// tab pen's frame (0 = the leading margin, the pen starts at the leading
-/// indent): the paragraph's inline objects (the tabs themselves) and its
-/// edges.
-#[derive(Clone, Copy)]
-struct PTabFrame<'a> {
-    objects: &'a [InlineObjectInfo],
-    /// The trailing margin — the full width the paragraph is laid out in.
-    margin_end: f32,
-    indent_start: f32,
-    indent_end: f32,
-}
-
-impl<'a> PTabFrame<'a> {
-    fn of(cfg: &'a ParagraphConfig<'a>) -> Self {
-        PTabFrame {
-            objects: cfg.inline_objects,
-            margin_end: cfg.max_width,
-            indent_start: cfg.indent_start_px,
-            indent_end: cfg.indent_end_px,
-        }
-    }
-
-    /// The stop of the positional tab anchored at `abs`: `left` / `right`
-    /// are the leading / trailing edge (logical, so an RTL paragraph
-    /// mirrors them), `center` their midpoint; between the margins or the
-    /// indents (`w:relativeTo`).
-    fn stop(&self, abs: usize) -> Option<TabStopPx> {
-        use engine::run_content::{PTabAlignment, PTabLeader, PTabRelativeTo};
-        let info = positional_tab_at(self.objects, abs)?;
-        let InlineObjectInfoKind::PositionalTab {
-            alignment,
-            relative_to,
-            leader,
-        } = &info.kind
-        else {
-            return None;
-        };
-        let (lo, hi) = match relative_to {
-            PTabRelativeTo::Margin => (0.0, self.margin_end),
-            PTabRelativeTo::Indent => (self.indent_start, self.margin_end - self.indent_end),
-        };
-        let (pos, kind) = match alignment {
-            PTabAlignment::Left => (lo, TabKind::Left),
-            PTabAlignment::Center => ((lo + hi) / 2.0, TabKind::Center),
-            PTabAlignment::Right => (hi, TabKind::Right),
-        };
-        let leader = match leader {
-            PTabLeader::None => None,
-            PTabLeader::Dot => Some(TabLeaderKind::Dot),
-            PTabLeader::Hyphen => Some(TabLeaderKind::Hyphen),
-            PTabLeader::Underscore => Some(TabLeaderKind::Underscore),
-            PTabLeader::MiddleDot => Some(TabLeaderKind::MiddleDot),
-        };
-        Some((pos, kind, leader))
-    }
-}
-
-/// Read-only context threaded into [`compute_tab_advance`]: the logical-order
-/// glyph index, the paragraph byte buffer, and the base direction. Bundled so
-/// the helper stays within the argument-count lint while the (mutable) line
-/// is borrowed only per-call.
-struct TabCtx<'a> {
-    order: &'a [(usize, usize, usize)],
-    bytes: &'a [u8],
-    base_dir: ShapingDirection,
-    /// Issue #357 — positional-tab anchors (sorted): a tab segment ends
-    /// at the next one too.
-    ptabs: &'a [usize],
-}
-
-/// L2.1 (#6) / issue #20 — compute the `x_advance` for the tab glyph at
-/// logical index `tab_k` (into `ctx.order`) sitting at logical pen `pen`,
-/// targeting `stop_pos` with geometric kind `stop_kind`.
-///
-/// The non-`Left` kinds align an *anchor* of the logically-following segment
-/// (the content from `tab_k + 1` to the next tab, or end of line) to the
-/// stop:
-///
-/// * `Right` — the segment's reading-trailing edge.
-/// * `Center` — the segment's midpoint.
-/// * `Decimal` — the segment's first `.`/`,` separator (falls back to
-///   `Right` when absent).
-///
-/// **Directional mirror.** The segment's reading-LEADING edge (adjacent to
-/// the tab) lands at `box_x = pen + A` (LTR, physical-left) /
-/// `max_width − (pen + A)` (RTL, physical-right) — the telescoping identity
-/// the Left tab uses. So the advance only needs the anchor's offset *along
-/// the reading axis* from that leading edge: `A = stop − pen − anchor_off`.
-///
-/// `Right` (`segment_advance`) and `Center` (`segment_advance / 2`) offsets
-/// are direction-symmetric. The `Decimal` separator is an INTERIOR point, so
-/// its offset is measured in VISUAL order (`visual_pre` = advances of segment
-/// glyphs visually-left of the `.`) and mirrored for RTL: the reading-leading
-/// edge is the physical-RIGHT, so the offset is the complement
-/// `segment_advance − visual_pre`. The pre-fix code used the LOGICAL pre-`.`
-/// advance, which equals `visual_pre` only when the number runs in the base
-/// direction — an LTR number embedded in RTL drifted by the post-`.` span.
-///
-/// `ctx.order` is the `(run, glyph, absolute cluster)` reading-order index
-/// built by [`apply_tab_advances`]; `line.runs` is in VISUAL order, so a
-/// glyph's `(run, glyph)` locator compares lexicographically as its visual
-/// position.
-fn compute_tab_advance(
-    pen: f32,
-    stop_pos: f32,
-    stop_kind: TabKind,
-    line: &LineBox,
-    tab_k: usize,
-    ctx: &TabCtx<'_>,
-) -> f32 {
-    if matches!(stop_kind, TabKind::Left) {
-        return (stop_pos - pen).max(MIN_TAB_FILL_PX);
-    }
-
-    let want_decimal = matches!(stop_kind, TabKind::Decimal);
-    let mut segment_advance = 0.0_f32;
-    /* Visual locators + advances of the following segment's glyphs (only
-    collected when needed — Decimal — to find the `.`'s visual offset). */
-    let mut seg: Vec<(usize, usize, f32)> = Vec::new();
-    let mut dot: Option<(usize, usize)> = None;
-    /* Walk forward in LOGICAL order from the glyph after this tab, until the
-    next tab (exclusive) or end of line. Using `order` (not the raw run/glyph
-    nesting) is what makes multi-tab RTL / mixed-bidi lines measure the
-    correct logical segment — the visually-next tab is the logically-PREVIOUS
-    one in RTL. */
-    for &(ri, gi, abs) in &ctx.order[tab_k + 1..] {
-        if ctx.bytes.get(abs).copied() == Some(b'\t') || ctx.ptabs.binary_search(&abs).is_ok() {
-            break;
-        }
-        let adv = line.runs[ri].glyphs[gi].x_advance;
-        if want_decimal {
-            if dot.is_none() {
-                let ch = ctx.bytes.get(abs).copied();
-                if ch == Some(b'.') || ch == Some(b',') {
-                    dot = Some((ri, gi));
-                }
-            }
-            seg.push((ri, gi, adv));
-        }
-        segment_advance += adv;
-    }
-
-    let rtl = matches!(ctx.base_dir, ShapingDirection::Rtl);
-    /* Offset of the alignment anchor from the segment's reading-leading edge. */
-    let anchor_off = match stop_kind {
-        TabKind::Left => 0.0, // unreachable — early return above.
-        TabKind::Right => segment_advance,
-        TabKind::Center => segment_advance / 2.0,
-        TabKind::Decimal => match dot {
-            Some(dloc) => {
-                let visual_pre: f32 = seg
-                    .iter()
-                    .filter(|&&(ri, gi, _)| (ri, gi) < dloc)
-                    .map(|&(_, _, adv)| adv)
-                    .sum();
-                if rtl {
-                    segment_advance - visual_pre
-                } else {
-                    visual_pre
-                }
-            }
-            /* No separator → Word's documented fallback to Right semantics. */
-            None => segment_advance,
-        },
-    };
-
-    (stop_pos - pen - anchor_off).max(MIN_TAB_FILL_PX)
-}
-
-/// Audit gap A.M3 / L2.1 (#6) — choose the next tab stop strictly past
-/// `pen_x`. Custom stops win when one fits; otherwise the default
-/// half-inch grid (`DEFAULT_TAB_GRID_PT`) ceiling-rounded. Grid stops
-/// are always `Left` — Word does not allow kind overrides on default-
-/// grid stops.
-fn next_tab_stop_after(pen_x: f32, custom: &[TabStopPx]) -> TabStopPx {
-    let custom_next = custom
-        .iter()
-        .copied()
-        .filter(|&(p, _, _)| p > pen_x + 0.001)
-        .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    if let Some(stop) = custom_next {
-        return stop;
-    }
-    /* Grid fallback. `(pen / grid).floor() + 1` jumps to the next
-    multiple of the grid step regardless of how close pen is. */
-    let grid = DEFAULT_TAB_GRID_PT;
-    (((pen_x / grid).floor() + 1.0) * grid, TabKind::Left, None)
 }
 
 /// Compute one line's `(ascent, descent)` — the line box's height split at
@@ -1792,15 +1267,6 @@ fn font_line_extents(
     (line_ascent, total - line_ascent)
 }
 
-/// Greedy line breaking. Returns each line paired with whether it ended at a
-/// break opportunity (`true`) rather than the end of the paragraph (`false`) —
-/// only opportunity-broken non-final lines are justified.
-///
-/// Each inter-break segment is measured exactly once and its width accumulated
-/// into a running line total — so the greedy walk is O(breaks) per paragraph,
-/// not the O(breaks²) of re-measuring every growing prefix. Segment widths
-/// sum cleanly because break opportunities fall on spaces, where no ligature,
-/// kerning or cursive join crosses the boundary.
 /// Leading-edge offset applied to one line for `<w:ind w:firstLine>` /
 /// `<w:hanging>`.
 ///
@@ -1829,11 +1295,15 @@ fn first_line_offset_px(line_index: usize, first_line_px: f32, hanging_px: f32) 
 /// the first line, a `<w:hanging>` indent widens it, every later line has
 /// the whole content width. Before #760 the breaker filled every line to
 /// the content width, so an indented first line overflowed the trailing
-/// margin by the indent.
+/// margin by the indent. Issue #807 — and the tab rules' view of the same
+/// line ([`Self::frame`]): a tab starts from the line's own leading edge.
 #[derive(Debug, Clone, Copy)]
 struct LineWidths {
     /// The content width after the start / end indents.
     content: f32,
+    /// The start indent, and the full width up to the trailing margin.
+    start: f32,
+    margin: f32,
     first_line_px: f32,
     /// `<w:hanging>` as it applies to the TEXT lines: `0` for a list
     /// paragraph, whose hanging indent is the marker's gutter (issue #50).
@@ -1852,6 +1322,8 @@ impl LineWidths {
         let has_marker = cfg.marker_text.as_deref().is_some_and(|t| !t.is_empty());
         LineWidths {
             content,
+            start: cfg.indent_start_px,
+            margin: cfg.max_width,
             first_line_px: cfg.first_line_indent_px,
             hanging_px: if has_marker {
                 0.0
@@ -1870,50 +1342,40 @@ impl LineWidths {
     fn avail(&self, index: usize) -> f32 {
         (self.content - self.offset(index)).max(0.0)
     }
+
+    /// Issue #807 — line `index` as the tab rules see it ([`crate::tabs`]).
+    fn frame(&self, index: usize) -> LineFrame {
+        let base = self.start + self.offset(index);
+        LineFrame {
+            base,
+            width: self.avail(index),
+            to_margin: self.margin - base,
+        }
+    }
 }
 
-fn compose_lines(cfg: &ParagraphConfig<'_>, widths: LineWidths) -> Vec<(LineBox, bool)> {
+/// Compose the whole paragraph, every line in its own width.
+fn compose_lines(cfg: &ParagraphConfig<'_>, widths: LineWidths) -> Vec<ComposedLine> {
     if cfg.text.is_empty() {
         return vec![];
     }
-    let breaks = break_opportunities(cfg.text);
     let segments = soft_break_segments(cfg.text);
-    let bidi = paragraph_bidi(cfg);
-
-    /* Fast path — no soft break (the overwhelmingly common case). One hard
-    segment spanning the whole text; delegate straight to the width-breaker
-    so output stays byte-identical to the pre-soft-break composer and the
-    visual-diff goldens hold at 0.000 %. */
-    if segments.len() == 1 {
-        return compose_width_lines(cfg, &bidi, &breaks, 0, cfg.text.len(), widths, 0);
-    }
+    let filler = LineFiller::new(cfg, widths.content);
 
     /* Each U+2028 LINE SEPARATOR (inserted by Shift+Enter) forces a line
     break WITHOUT splitting the paragraph block. Width-break every hard
-    segment independently and concatenate. The separator is excluded from
+    segment independently and concatenate (no soft break, the overwhelmingly
+    common case: one segment, the whole text). The separator is excluded from
     every segment's byte range (see `soft_break_segments`), so it never
-    shapes to a glyph. The line that ends a non-final segment ended at an
-    explicit break, not a width fill — flag it `broke == false` so justify
-    leaves it ragged (same treatment as a paragraph's final line). The key
-    consequence for indentation: every line a soft break produces lands at
+    shapes to a glyph. The line that ends a segment did not wrap, so justify
+    leaves it ragged like the paragraph's final line. The key consequence
+    for indentation: every line a soft break produces lands at
     visual index `i > 0` in `layout_paragraph`, so `first_line_indent`
     applies to the paragraph's absolute first line only. */
-    let mut lines: Vec<(LineBox, bool)> = vec![];
-    let last_seg = segments.len() - 1;
-    for (si, &(lo, hi)) in segments.iter().enumerate() {
-        let mut seg_lines = compose_width_lines(cfg, &bidi, &breaks, lo, hi, widths, lines.len());
-        if seg_lines.is_empty() {
-            /* Empty hard segment (doubled separators, or a soft break at the
-            very start / end) — emit a zero-width placeholder line so the
-            caret can rest on the blank line. */
-            seg_lines.push((build_line(cfg, &bidi, lo, hi), false));
-        }
-        if si != last_seg {
-            if let Some(last_line) = seg_lines.last_mut() {
-                last_line.1 = false;
-            }
-        }
-        lines.extend(seg_lines);
+    let mut lines: Vec<ComposedLine> = vec![];
+    for (lo, hi) in segments {
+        let base = lines.len();
+        lines.extend(compose_width_lines(&filler, lo, hi, widths, base, false));
     }
     lines
 }
@@ -1960,133 +1422,44 @@ fn soft_break_segments(text: &str) -> Vec<(usize, usize)> {
     out
 }
 
-/// Greedy width-based line breaking over the byte range `[lo, hi)` of
-/// `cfg.text`, using the precomputed `breaks` (UAX #14 opportunities over
-/// the whole text, filtered to this range). Returns each line paired with
-/// whether it ended at a break opportunity (`true`) rather than the end of
-/// the range (`false`) — only opportunity-broken non-final lines are
-/// justified.
-///
-/// Each inter-break segment is measured and accumulated into a running
-/// line total — so the greedy walk is O(breaks) per range, not the
-/// O(breaks²) of re-measuring every growing prefix. Segment widths sum
-/// cleanly because break opportunities fall on spaces, where no ligature,
-/// kerning or cursive join crosses the boundary.
-///
-/// Issue #702 — the white space a segment ends with hangs: a segment fits
-/// when its INK does ([`segment_fits`]), so spaces never push a word onto
-/// the next line and are never force-broken.
+/// Greedy width-based line breaking over the byte range `[lo, hi)` of the
+/// paragraph: one [`LineFiller::fill`] after the other, each from where the
+/// line above ended. An empty range (doubled separators, or a soft break at
+/// the very start / end) is one zero-width placeholder line, so the caret
+/// can rest on it.
 ///
 /// Issue #703 — a line committed while a segment is being placed (an
 /// ordinary wrap, a hyphenation, a forced break inside an over-long word)
-/// never defers the rest of that segment to the next one: the rest is
-/// re-tested on the fresh line at once. Measured together with the next
+/// never defers the rest of that segment to the next one: the next line
+/// starts with it and tests it at once. Measured together with the next
 /// word, it used to overflow as ONE unbreakable piece and the next word
-/// was cut mid-word. The range's own end is the last candidate — a range
-/// cut by a soft break has no UAX #14 opportunity there (the break comes
-/// after the separator), and its last word must wrap at its space too.
+/// was cut mid-word.
 ///
-/// Issue #760 — every line is filled to ITS width, `widths.avail(base +
-/// k)` for the range's `k`-th line (`base` = the paragraph-absolute index
-/// of the range's first line): the first line of a first-line-indented
-/// paragraph is narrower, a hanging one's wider.
+/// Issue #760 — every line is filled to ITS width, line `base + k` of the
+/// paragraph for the range's `k`-th line: the first line of a first-line-
+/// indented paragraph is narrower, a hanging one's wider. `cut`: the range
+/// ends inside its hard segment (a fragment, #460), where a line wrapped.
 fn compose_width_lines(
-    cfg: &ParagraphConfig<'_>,
-    bidi: &ParagraphBidi,
-    breaks: &[usize],
+    filler: &LineFiller<'_, '_>,
     lo: usize,
     hi: usize,
     widths: LineWidths,
     base: usize,
-) -> Vec<(LineBox, bool)> {
+    cut: bool,
+) -> Vec<ComposedLine> {
     if lo >= hi {
-        return vec![];
+        return vec![filler.blank_line(lo, widths.frame(base))];
     }
-
-    let mut lines: Vec<(LineBox, bool)> = vec![];
-    /* The width of the line being filled: it changes only when a line is
-    committed. */
-    let avail = |lines: &Vec<(LineBox, bool)>| widths.avail(base + lines.len());
+    let mut lines: Vec<ComposedLine> = vec![];
     let mut start = lo;
-    let mut last_fit_end = start;
-    /* `line_width` is the accumulated width of `[start..seg_from]` — the run
-    of segments already accepted onto the current line. */
-    let mut seg_from = start;
-    let mut line_width = 0.0_f32;
-
-    /* Bound the opportunities to this hard segment: anything at or before
-    its start is behind us; anything past `hi` belongs to a later segment (a
-    soft break splits them). */
-    let candidates = breaks
-        .iter()
-        .copied()
-        .filter(|&b| b > lo && b < hi)
-        .chain(std::iter::once(hi));
-    for b in candidates {
-        while seg_from < b {
-            let width = avail(&lines);
-            let seg_width = measure_text(
-                cfg.fonts,
-                &cfg.text[seg_from..b],
-                seg_from as u32,
-                cfg.spans,
-                cfg.base_direction,
-                cfg.inline_objects,
-            );
-            if segment_fits(cfg, width, line_width, seg_from, b, seg_width) {
-                line_width += seg_width;
-                seg_from = b;
-                /* Issue #335 — a line may END right after a U+00AD only when
-                the hyphen it then draws fits too; the text still continues
-                past it at its natural (invisible) width. */
-                if !ends_at_soft_hyphen(cfg.text, b)
-                    || line_width + break_hyphen_advance(cfg, start, b) <= width
-                {
-                    last_fit_end = b;
-                }
-                break;
-            }
-            /* Issue #326 — the overflowing word may hyphenate: the line ends
-            inside it with a drawn hyphen and the rest of the word opens the
-            next line. */
-            if let Some(hy) = cfg.hyphenation
-                && let Some(at) = crate::hyphen::auto_hyphen_point(
-                    cfg, hy, &lines, start, seg_from, b, line_width, width,
-                )
-                && at > start
-            {
-                let mut line = build_line(cfg, bidi, start, at);
-                append_break_hyphen(&mut line, cfg.fonts, at, LineHyphen::Auto);
-                lines.push((line, true));
-                start = at;
-                seg_from = at;
-                last_fit_end = at;
-                line_width = 0.0;
-                continue;
-            }
-            if last_fit_end > start {
-                /* Overflow. Commit whatever fit so far. */
-                lines.push((broken_line(cfg, bidi, start, last_fit_end), true));
-                start = last_fit_end;
-                seg_from = start;
-                line_width = 0.0;
-                continue;
-            }
-            /* Not even the segment's first piece fits on a fresh line. Force
-            a break inside it so the word wraps instead of overflowing the
-            page (CSS `overflow-wrap: anywhere`). */
-            let force = char_break_fit_width(cfg, bidi, start, b, width);
-            lines.push((build_line(cfg, bidi, start, force), true));
-            start = force;
-            seg_from = force;
-            last_fit_end = force;
-            line_width = 0.0;
-        }
-    }
-
-    /* Everything up to `hi` is accepted onto the current line by now. */
-    if start < hi {
-        lines.push((build_line(cfg, bidi, start, hi), false));
+    while start < hi {
+        let frame = widths.frame(base + lines.len());
+        let fit = filler
+            .fill(start, hi, frame, true, Some(&lines))
+            .unwrap_or_else(|| LineFit::rest(hi, frame));
+        let end = fit.end;
+        lines.push(filler.line(start, fit, cut || end < hi));
+        start = end;
     }
     lines
 }
@@ -2103,7 +1476,7 @@ fn is_hanging_space(c: char) -> bool {
 
 /// Issue #702 — the end of the ink of `text[from..to]`: `to` minus the
 /// white space the range ends with.
-fn ink_end(text: &str, from: usize, to: usize) -> usize {
+pub(crate) fn ink_end(text: &str, from: usize, to: usize) -> usize {
     from + text[from..to].trim_end_matches(is_hanging_space).len()
 }
 
@@ -2112,7 +1485,7 @@ fn ink_end(text: &str, from: usize, to: usize) -> usize {
 /// the segment ends with would end the line, where it hangs past the
 /// margin: only the segment's INK has to fit. The common case — the whole
 /// segment fits — measures nothing more.
-fn segment_fits(
+pub(crate) fn segment_fits(
     cfg: &ParagraphConfig<'_>,
     max_width: f32,
     line_width: f32,
@@ -2190,29 +1563,13 @@ fn hanging_advance(line: &LineBox, text: &str, broke: bool, avail: f32) -> f32 {
 /// break, exactly like U+2028: it is classified as the white space U+2028
 /// is (same byte length, so every offset holds), not as the class-B
 /// paragraph separator that would end the embeddings and the W / N rules.
-fn paragraph_bidi(cfg: &ParagraphConfig<'_>) -> ParagraphBidi {
+pub(crate) fn paragraph_bidi(cfg: &ParagraphConfig<'_>) -> ParagraphBidi {
     const CR: char = engine::run_content::CARRIAGE_RETURN;
     if cfg.text.contains(CR) {
         ParagraphBidi::new(&cfg.text.replace(CR, " "), cfg.base_direction)
     } else {
         ParagraphBidi::new(cfg.text, cfg.base_direction)
     }
-}
-
-/// Issue #335 — [`build_line`] for a line that ended at a break
-/// opportunity: one ending right after a U+00AD SOFT HYPHEN draws the
-/// synthetic break hyphen ([`crate::hyphen::append_break_hyphen`]).
-fn broken_line(
-    cfg: &ParagraphConfig<'_>,
-    bidi: &ParagraphBidi,
-    start: usize,
-    end: usize,
-) -> LineBox {
-    let mut line = build_line(cfg, bidi, start, end);
-    if ends_at_soft_hyphen(cfg.text, end) {
-        append_break_hyphen(&mut line, cfg.fonts, end, LineHyphen::Soft);
-    }
-    line
 }
 
 /// Largest forced-break position in `[start..hard_end]` whose rendered
@@ -2234,7 +1591,7 @@ fn broken_line(
 /// glyph — followed only by white space) takes the whole segment: the
 /// white space hangs on the overflowing line (#702) instead of opening
 /// the next one.
-fn char_break_fit_width(
+pub(crate) fn char_break_fit_width(
     cfg: &ParagraphConfig<'_>,
     bidi: &ParagraphBidi,
     start: usize,
@@ -2641,7 +1998,7 @@ fn shape_group(
 /// [`shape_stretch`]: one [`VisualRun`] per formatting piece, in visual
 /// order. Geometry (`origin`/`baseline`/`height`) is left zeroed for
 /// [`layout_paragraph`] to fill.
-fn build_line(
+pub(crate) fn build_line(
     cfg: &ParagraphConfig<'_>,
     para_bidi: &ParagraphBidi,
     start: usize,
@@ -2751,7 +2108,7 @@ fn build_line(
             {
                 /* Issue #357 — a positional tab: one glyph that draws
                 nothing (id 0 is never painted) and takes its advance
-                (and leader) from `apply_tab_advances`. */
+                (and leader) from the tab pass (`crate::tabs`). */
                 runs.push(VisualRun {
                     glyphs: vec![PositionedGlyph {
                         id: 0,
@@ -3090,7 +2447,7 @@ fn measure_note_marker(face: &text_pipeline::LoadedFont, text: &str, px_size: f3
 }
 
 /// Sum of every glyph advance across a line's runs.
-fn line_advance(runs: &[VisualRun]) -> f32 {
+pub(crate) fn line_advance(runs: &[VisualRun]) -> f32 {
     runs.iter()
         .flat_map(|r| &r.glyphs)
         .map(|g| g.x_advance)
@@ -3296,19 +2653,37 @@ fn line_glyph_slots(line: &LineBox, source_text: &str) -> Vec<JustifySlot> {
 
 /// Pick a justify strategy for the line — Kashida for Arabic, spaces for Latin,
 /// a weighted split for mixed — and stretch the line to `target_width`.
-fn justify_line(line: &mut LineBox, target_width: f32, source_text: &str, fonts: &FontStack) {
+///
+/// Issue #808 — only the text behind the line's last tab stretches, as in
+/// Word: what stands in front of a tab keeps its place, and a tab is never
+/// a gap to widen. An ALIGNED last tab whose text wrapped gives its room
+/// back to that text's spaces.
+fn justify_line(
+    line: &mut LineBox,
+    target_width: f32,
+    source_text: &str,
+    fonts: &FontStack,
+    last_tab: Option<PlacedTab>,
+) {
     /* Issue #702 — the white space the line ends with hangs past the
     margin: it is neither part of the width to fill nor a stretch target. */
     let (ink_end, hang) = trailing_white_space(line, source_text);
+    let from = last_tab.map_or(0, |tab| tab.end);
+    let mut slots = line_glyph_slots(line, source_text);
+    slots.retain(|s| {
+        let run = &line.runs[s.run];
+        (from..ink_end).contains(&((run.source_range.start + run.glyphs[s.glyph].cluster) as usize))
+    });
+    if let Some(tab) = last_tab
+        && tab.is_aligned()
+        && slots.iter().any(|s| s.ch.is_whitespace())
+    {
+        crate::tabs::collapse(line, &tab);
+    }
     let extra = target_width - (line.width - hang);
     if extra <= 0.0 {
         return;
     }
-    let mut slots = line_glyph_slots(line, source_text);
-    slots.retain(|s| {
-        let run = &line.runs[s.run];
-        ((run.source_range.start + run.glyphs[s.glyph].cluster) as usize) < ink_end
-    });
     if slots.is_empty() {
         return;
     }
@@ -3325,7 +2700,9 @@ fn justify_line(line: &mut LineBox, target_width: f32, source_text: &str, fonts:
     match mode {
         JustifyMode::None => {}
         JustifyMode::Space => distribute_to_spaces(line, &slots, extra),
-        JustifyMode::Kashida => distribute_to_kashida_points(line, source_text, extra, fonts),
+        JustifyMode::Kashida => {
+            distribute_to_kashida_points(line, source_text, from, extra, fonts);
+        }
         JustifyMode::Mixed => {
             let space_count = slots
                 .iter()
@@ -3339,7 +2716,7 @@ fn justify_line(line: &mut LineBox, target_width: f32, source_text: &str, fonts:
             /* Spaces first: `distribute_to_kashida_points` inserts Tatweel
             glyphs, which would shift the space slots' glyph indices. */
             distribute_to_spaces(line, &slots, extra - arabic_share);
-            distribute_to_kashida_points(line, source_text, arabic_share, fonts);
+            distribute_to_kashida_points(line, source_text, from, arabic_share, fonts);
         }
     }
 
@@ -3484,10 +2861,13 @@ fn logically_contiguous(seq: &[&LineCluster]) -> bool {
 /// its marks) and never between a lam and its alef; mark-only clusters
 /// ride with the letter before them. Each candidate is scored into a
 /// Microsoft priority band, and one kashida per word — at the word's
-/// highest-priority stroke — receives an equal share of `extra`.
+/// highest-priority stroke — receives an equal share of `extra`. Only the
+/// text from byte `from` on takes part (#808: what is behind the line's
+/// last tab).
 fn distribute_to_kashida_points(
     line: &mut LineBox,
     source_text: &str,
+    from: usize,
     extra: f32,
     fonts: &FontStack,
 ) {
@@ -3503,7 +2883,12 @@ fn distribute_to_kashida_points(
     let mut prev_letter: Option<usize> = None;
     let mut since_prev: Vec<usize> = Vec::new();
     for (ci, c) in clusters.iter().enumerate() {
-        match c.join {
+        let join = if c.src.start < from {
+            ClusterJoin::Break
+        } else {
+            c.join
+        };
+        match join {
             ClusterJoin::Transparent => since_prev.push(ci),
             ClusterJoin::Break => {
                 if !word.is_empty() {
@@ -3760,6 +3145,9 @@ mod tests {
 
     /* ---------- L2.1 (#6) tab stops ---------- */
 
+    use crate::boxes::TabLeaderKind;
+    use crate::tabs::apply_tabs_unbounded;
+
     fn test_glyph(cluster: u32, x_advance: f32) -> PositionedGlyph {
         PositionedGlyph {
             id: 0,
@@ -3794,7 +3182,7 @@ mod tests {
     /// Build a one-run LineBox where each `(cluster_byte, x_advance)`
     /// pair describes one glyph in visual order. `source_range` spans
     /// the entire input text so the cluster lookup in
-    /// `apply_tab_advances` resolves against `text`.
+    /// `apply_tabs_unbounded` resolves against `text`.
     fn line_with_glyphs(text: &str, glyphs: &[(u32, f32)]) -> LineBox {
         let runs = vec![VisualRun {
             glyphs: glyphs
@@ -3839,7 +3227,7 @@ mod tests {
         position 100. */
         let mut line = line_with_glyphs("\tA", &[(0, 0.0), (1, 10.0)]);
         let stops = [(100.0_f32, TabKind::Left, None)];
-        apply_tab_advances(&mut line, "\tA", &stops, 20.0, ShapingDirection::Ltr);
+        apply_tabs_unbounded(&mut line, "\tA", &stops, 20.0, ShapingDirection::Ltr);
 
         let tab_adv = line.runs[0].glyphs[0].x_advance;
         assert_close(tab_adv, 80.0, "tab fills from 20 to 100");
@@ -3865,7 +3253,7 @@ mod tests {
             ],
         );
         let stops = [(100.0_f32, TabKind::Center, None)];
-        apply_tab_advances(&mut line, "X\tWORD", &stops, 0.0, ShapingDirection::Ltr);
+        apply_tabs_unbounded(&mut line, "X\tWORD", &stops, 0.0, ShapingDirection::Ltr);
 
         let tab_adv = line.runs[0].glyphs[1].x_advance;
         assert_close(tab_adv, 70.0, "Center: tab fills to stop - w/2");
@@ -3891,7 +3279,7 @@ mod tests {
             ],
         );
         let stops = [(100.0_f32, TabKind::Right, None)];
-        apply_tab_advances(&mut line, "X\tWORD", &stops, 0.0, ShapingDirection::Ltr);
+        apply_tabs_unbounded(&mut line, "X\tWORD", &stops, 0.0, ShapingDirection::Ltr);
 
         let tab_adv = line.runs[0].glyphs[1].x_advance;
         assert_close(tab_adv, 50.0, "Right: tab fills to stop - w");
@@ -3908,14 +3296,14 @@ mod tests {
         let glyphs = [(0, 10.0), (1, 0.0), (2, 10.0), (3, 10.0)];
         let mut plain = line_with_glyphs("X\t12", &glyphs);
         let mut dotted = line_with_glyphs("X\t12", &glyphs);
-        apply_tab_advances(
+        apply_tabs_unbounded(
             &mut plain,
             "X\t12",
             &[(100.0_f32, TabKind::Right, None)],
             0.0,
             ShapingDirection::Ltr,
         );
-        apply_tab_advances(
+        apply_tabs_unbounded(
             &mut dotted,
             "X\t12",
             &[(100.0_f32, TabKind::Right, Some(TabLeaderKind::Dot))],
@@ -3950,7 +3338,7 @@ mod tests {
             ],
         );
         let stops = [(100.0_f32, TabKind::Decimal, None)];
-        apply_tab_advances(&mut line, "X\t12.5", &stops, 0.0, ShapingDirection::Ltr);
+        apply_tabs_unbounded(&mut line, "X\t12.5", &stops, 0.0, ShapingDirection::Ltr);
 
         let tab_adv = line.runs[0].glyphs[1].x_advance;
         assert_close(tab_adv, 70.0, "Decimal: tab fills to stop - decimal_offset");
@@ -3976,7 +3364,7 @@ mod tests {
             ],
         );
         let stops = [(100.0_f32, TabKind::Decimal, None)];
-        apply_tab_advances(&mut line, "X\thello", &stops, 0.0, ShapingDirection::Ltr);
+        apply_tabs_unbounded(&mut line, "X\thello", &stops, 0.0, ShapingDirection::Ltr);
 
         let tab_adv = line.runs[0].glyphs[1].x_advance;
         assert_close(
@@ -3989,7 +3377,9 @@ mod tests {
     #[test]
     fn tab_clamp_when_segment_overflows_stop() {
         /* text = "X\tWORD"; stop = 15 (too close to fit). Center math
-        gives 15 - 10 - 20 = -15. Clamp to MIN_TAB_FILL_PX (4.0). */
+        gives 15 - 10 - 20 = -15: the tab gives way to its text and the
+        text follows "X" directly, as in Word (issue #808 — it used to keep
+        4 px, which pushed a right-aligned number past the margin). */
         let mut line = line_with_glyphs(
             "X\tWORD",
             &[
@@ -4002,10 +3392,10 @@ mod tests {
             ],
         );
         let stops = [(15.0_f32, TabKind::Center, None)];
-        apply_tab_advances(&mut line, "X\tWORD", &stops, 0.0, ShapingDirection::Ltr);
+        apply_tabs_unbounded(&mut line, "X\tWORD", &stops, 0.0, ShapingDirection::Ltr);
 
         let tab_adv = line.runs[0].glyphs[1].x_advance;
-        assert_close(tab_adv, MIN_TAB_FILL_PX, "overflow clamps to min fill");
+        assert_close(tab_adv, 0.0, "an aligned tab gives way to its text");
     }
 
     #[test]
@@ -4018,7 +3408,7 @@ mod tests {
         B's width and the Left advance ballooned — the RTL tab explosion. */
         let mut line = line_with_glyphs("A\tB", &[(2, 40.0), (1, 0.0), (0, 10.0)]);
         let stops = [(100.0_f32, TabKind::Left, None)];
-        apply_tab_advances(&mut line, "A\tB", &stops, 0.0, ShapingDirection::Rtl);
+        apply_tabs_unbounded(&mut line, "A\tB", &stops, 0.0, ShapingDirection::Rtl);
 
         /* Tab glyph is at visual index 1. Logical pen at the tab = width of
         A (10), so fill = 100 - 10 = 90 — NOT 100 - 40 = 60 (the old bug). */
@@ -4040,7 +3430,7 @@ mod tests {
         visually-following glyph A. fill = stop(100) - pen(10) - 40 = 50. */
         let mut line = line_with_glyphs("A\tBC", &[(3, 20.0), (2, 20.0), (1, 0.0), (0, 10.0)]);
         let stops = [(100.0_f32, TabKind::Right, None)];
-        apply_tab_advances(&mut line, "A\tBC", &stops, 0.0, ShapingDirection::Rtl);
+        apply_tabs_unbounded(&mut line, "A\tBC", &stops, 0.0, ShapingDirection::Rtl);
 
         /* Tab glyph is at visual index 2. */
         let tab_adv = line.runs[0].glyphs[2].x_advance;
@@ -4077,7 +3467,7 @@ mod tests {
             "س\t3.5",
             &[(3, 10.0), (4, 5.0), (5, 10.0), (2, 0.0), (0, 10.0)],
         );
-        apply_tab_advances(
+        apply_tabs_unbounded(
             &mut line,
             "س\t3.5",
             &[(stop, TabKind::Decimal, None)],
@@ -4113,7 +3503,7 @@ mod tests {
             "س\t3.5",
             &[(3, 10.0), (4, 5.0), (5, 10.0), (2, 0.0), (0, 10.0)],
         );
-        apply_tab_advances(
+        apply_tabs_unbounded(
             &mut line,
             "س\t3.5",
             &[(stop, TabKind::Center, None)],
@@ -4225,6 +3615,7 @@ mod tests {
             marker_text: None,
             px_size_for_marker: 10.0,
             tab_stops_px: &[],
+            default_tab_px: crate::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
         })
@@ -4328,6 +3719,7 @@ mod tests {
             marker_text: None,
             px_size_for_marker: 10.0,
             tab_stops_px: &[],
+            default_tab_px: crate::tabs::DEFAULT_TAB_GRID_PT,
             font_line: None,
             hyphenation: None,
         });
@@ -4418,6 +3810,7 @@ mod tests {
             marker_text: None,
             px_size_for_marker: 10.0,
             tab_stops_px: &[],
+            default_tab_px: crate::tabs::DEFAULT_TAB_GRID_PT,
             font_line,
             hyphenation: None,
         })

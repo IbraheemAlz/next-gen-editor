@@ -9,6 +9,7 @@
 //! PDF export maps it to the character it draws in `/ToUnicode`.
 
 use crate::boxes::{LineBox, LineHyphen, PositionedGlyph};
+use crate::line_fill::ComposedLine;
 use crate::paragraph::ParagraphConfig;
 use std::ops::Range;
 use text_pipeline::{
@@ -66,7 +67,7 @@ pub struct AutoHyphenation<'a> {
 pub(crate) fn auto_hyphen_point(
     cfg: &ParagraphConfig<'_>,
     hy: &AutoHyphenation<'_>,
-    previous: &[(LineBox, bool)],
+    previous: &[ComposedLine],
     line_start: usize,
     seg_from: usize,
     seg_end: usize,
@@ -77,7 +78,7 @@ pub(crate) fn auto_hyphen_point(
         let run = previous
             .iter()
             .rev()
-            .take_while(|(l, _)| !l.hyphen.is_none())
+            .take_while(|l| !l.line.hyphen.is_none())
             .count();
         if run >= hy.consecutive_limit as usize {
             return None;

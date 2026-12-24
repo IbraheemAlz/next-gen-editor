@@ -62,6 +62,7 @@ fn paragraph(
         px_size_for_marker: 20.0,
         inline_objects: objects,
         tab_stops_px: &[],
+        default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,
         font_line: None,
         hyphenation: None,
     })

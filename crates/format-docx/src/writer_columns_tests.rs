@@ -113,7 +113,10 @@ fn a_zero_edit_save_keeps_the_section_bytes() {
 
 /// A page-setup change regenerates the section: the explicit widths, the
 /// separator and the direction are written in Word's spelling and read
-/// back unchanged.
+/// back unchanged. Issue #705 — the wider left margin narrows the text area
+/// from 9026 to 8666 twips, and the columns are written at the widths they
+/// are laid out at (2880 + 720 + 5426, each × 8666 / 9026), not at the ones
+/// of the old text area.
 #[test]
 fn a_regenerated_section_writes_the_uneven_columns_back() {
     let archive = open(SECT_PR);
@@ -127,7 +130,7 @@ fn a_regenerated_section_writes_the_uneven_columns_back() {
     let saved = write_docx(&archive, &edited).expect("write");
     let xml = document_xml_of(&saved);
     assert!(
-        xml.contains(r#"<w:cols w:num="2" w:sep="1" w:space="720" w:equalWidth="0"><w:col w:w="2880" w:space="720"/><w:col w:w="5426"/></w:cols>"#),
+        xml.contains(r#"<w:cols w:num="2" w:sep="1" w:space="720" w:equalWidth="0"><w:col w:w="2765" w:space="691"/><w:col w:w="5210"/></w:cols>"#),
         "{xml}"
     );
     assert!(xml.contains("<w:bidi/></w:sectPr>"), "{xml}");
@@ -136,6 +139,148 @@ fn a_regenerated_section_writes_the_uneven_columns_back() {
     assert_eq!(s.columns, edited.body_section.columns);
     assert!(s.bidi);
     assert_eq!(s.geometry.margin_left, 90.0);
+}
+
+/// What the reader reported about the columns, as the user reads it.
+fn column_warnings(archive: &DocxArchive) -> Vec<String> {
+    archive
+        .warnings
+        .iter()
+        .map(crate::DocxWarning::detail)
+        .filter(|d| d.contains("w:cols"))
+        .collect()
+}
+
+/// Issue #729 — `w:num` is held to Word's 45 columns and says so; the old
+/// `u8` parse took 60 columns as they came and read 300 — or any longer
+/// digit string — as ONE. `0` is the plain body, no count at all is
+/// reported as unusable, and the source bytes are kept whatever they say.
+#[test]
+fn a_column_count_past_words_limit_is_held_and_reported() {
+    let huge = "9".repeat(40);
+    for (num, count, report) in [
+        ("45", 45, None),
+        ("46", 45, Some(r#"w:cols/@w:num = "46" → 45 columns"#)),
+        ("300", 45, Some(r#"w:cols/@w:num = "300" → 45 columns"#)),
+        (huge.as_str(), 45, Some("→ 45 columns")),
+        ("1", 1, None),
+        ("0", 1, None),
+        (" 2 ", 2, None),
+        ("-3", 1, Some(r#"w:cols/@w:num = "-3""#)),
+        ("two", 1, Some(r#"w:cols/@w:num = "two""#)),
+    ] {
+        let sect_pr = format!(r#"<w:sectPr><w:cols w:num="{num}" w:space="120"/></w:sectPr>"#);
+        let archive = open(&sect_pr);
+        let c = &archive.document.body_section.columns;
+        assert_eq!(c.column_count(), count, "{num}");
+        assert!(engine::column_count_in_bound(usize::from(c.count)), "{num}");
+        let reported = column_warnings(&archive);
+        match report {
+            Some(text) => {
+                assert_eq!(reported.len(), 1, "{num}: {reported:?}");
+                assert!(reported[0].contains(text), "{num}: {reported:?}");
+            }
+            None => assert!(reported.is_empty(), "{num}: {reported:?}"),
+        }
+        let saved = write_docx(&archive, &archive.document).expect("write");
+        assert_eq!(document_xml_of(&saved), document(&sect_pr), "{num}");
+    }
+}
+
+/// Issue #729 — a `<w:col>` list past the limit loses its tail and says so
+/// ONCE; with equal widths the list is not what the section lays out with,
+/// so there is nothing to report.
+#[test]
+fn an_overlong_column_list_is_reported_once() {
+    let list = r#"<w:col w:w="100" w:space="10"/>"#.repeat(60);
+    for (attrs, count, reports) in [
+        (r#"w:equalWidth="0""#, engine::MAX_COLUMNS, 1),
+        (r#"w:num="2" w:space="360""#, 2, 0),
+    ] {
+        let archive = open(&format!(
+            "<w:sectPr><w:cols {attrs}>{list}</w:cols></w:sectPr>"
+        ));
+        let c = &archive.document.body_section.columns;
+        assert_eq!(c.column_count(), count, "{attrs}");
+        let reported = column_warnings(&archive);
+        assert_eq!(reported.len(), reports, "{attrs}: {reported:?}");
+        assert!(
+            reported
+                .iter()
+                .all(|r| r == "w:cols holds more than 45 columns; the first 45 are kept"),
+            "{reported:?}"
+        );
+    }
+}
+
+/// Issue #705 — what a one-column section says about its next columns, the
+/// space between them and the line between, waits for them, in Word and
+/// here: it is read on a plain body and survives a regenerated `<w:sectPr>`.
+#[test]
+fn one_column_keeps_the_space_and_the_line_of_the_next_ones() {
+    let line = r#"<w:cols w:sep="1" w:space="720"/>"#;
+    let metric = r#"<w:cols w:space="708"/>"#;
+    let none = r#"<w:cols w:space="0"/>"#;
+    let listed = r#"<w:cols w:equalWidth="0"><w:col w:w="9360"/></w:cols>"#;
+    for (cols, separator, gutter_pt, written) in [
+        (line, true, 36.0, line),
+        (metric, false, 35.4, metric),
+        (none, false, 0.0, none),
+        /* The default space is not worth an element. */
+        ("", false, 36.0, ""),
+        (r#"<w:cols w:space="720"/>"#, false, 36.0, ""),
+        (listed, false, 36.0, ""),
+    ] {
+        let want = engine::ColumnSpec {
+            separator,
+            ..engine::ColumnSpec::equal(1, gutter_pt)
+        };
+        let archive = open(&format!(
+            r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>{cols}</w:sectPr>"#
+        ));
+        assert_eq!(archive.document.body_section.columns, want, "{cols}");
+        let at = LogicalPos::new(BlockPath::top(0), 0);
+        let wider = archive
+            .document
+            .set_section_margins_at(at, 36.0, 36.0, 36.0, 36.0);
+        let saved = write_docx(&archive, &wider).expect("write");
+        let xml = document_xml_of(&saved);
+        assert!(
+            xml.contains(&format!(r#"w:footer="720"/>{written}</w:sectPr>"#)),
+            "{cols}: {xml}"
+        );
+        let reread = read_docx(&saved).expect("reread");
+        assert_eq!(reread.document.body_section.columns, want, "{cols}");
+    }
+    /* A document built here says it too. */
+    let mut fresh = engine::DocumentTree::from_text("fresh");
+    fresh.body_section.columns.separator = true;
+    let saved = crate::writer::build_minimal_docx(&fresh).expect("build");
+    let reread = read_docx(&saved).expect("reread");
+    assert!(reread.document.body_section.columns.separator);
+}
+
+/// A section that is back at one column is the one the file describes: its
+/// bytes are written back (here with the `<w:docGrid>` no model holds),
+/// whatever space the columns in between had. The same for a recovery
+/// snapshot from before #705, which holds no space for one column.
+#[test]
+fn back_at_one_column_the_section_keeps_its_bytes() {
+    let sect_pr = r#"<w:sectPr w:rsidR="00A1"><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/><w:cols w:space="708"/><w:docGrid w:linePitch="360"/></w:sectPr>"#;
+    let archive = open(sect_pr);
+    let at = || LogicalPos::new(BlockPath::top(0), 0);
+    let two = archive.document.set_section_columns_at(at(), 2, 36.0);
+    let one = two.set_section_columns_at(at(), 1, 36.0);
+    assert_ne!(
+        one.body_section.columns,
+        archive.document.body_section.columns
+    );
+    let mut old = archive.document.clone();
+    old.body_section.columns.gutter_pt = 0.0;
+    for doc in [one, old] {
+        let xml = document_xml_of(&write_docx(&archive, &doc).expect("write"));
+        assert!(xml.contains(sect_pr), "{xml}");
+    }
 }
 
 /// An interior (paragraph-mark) section carries its own uneven columns,

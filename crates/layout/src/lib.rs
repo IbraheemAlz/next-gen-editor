@@ -17,6 +17,7 @@ mod fragment_layout_tests;
 pub mod hyphen;
 #[cfg(test)]
 mod line_compose_tests;
+mod line_fill;
 #[cfg(test)]
 mod line_width_tests;
 pub mod mark;
@@ -29,11 +30,14 @@ pub mod paragraph;
 pub mod pattern;
 pub mod shape;
 pub mod shape_geometry;
+#[cfg(test)]
+mod tab_tests;
 pub mod table_bidi;
 pub mod table_place;
 mod table_split;
 #[cfg(test)]
 mod table_split_tests;
+pub mod tabs;
 pub mod vector;
 pub mod watchdog;
 pub mod wrap;

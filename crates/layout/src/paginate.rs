@@ -951,9 +951,11 @@ impl<'r> Paginator<'r> {
                     .iter()
                     .map(|b| b.origin().y + b.size().height)
                     .fold(f32::NEG_INFINITY, f32::max);
-                (!span.is_empty()).then_some(ColumnRegion {
+                let last_column = span.iter().map(|b| b.column_in(&layout)).max()?;
+                Some(ColumnRegion {
                     first_block,
                     layout,
+                    last_column,
                     top,
                     bottom,
                 })

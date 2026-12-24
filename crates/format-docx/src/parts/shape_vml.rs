@@ -630,7 +630,7 @@ fn dash(v: &str) -> Vec<i64> {
                 .map_while(|p| p.parse::<f64>().ok())
                 .map(|n| (n.clamp(0.0, 1_000.0) * 1_000.0) as i64)
                 .collect();
-            return if lengths.len().is_multiple_of(2) && lengths.iter().any(|l| *l > 0) {
+            return if lengths.len() % 2 == 0 && lengths.iter().any(|l| *l > 0) {
                 lengths
             } else {
                 Vec::new()
