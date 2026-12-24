@@ -972,6 +972,7 @@ fn ppr_children(
                 engine::TabKind::Right => "right",
                 engine::TabKind::Decimal => "decimal",
                 engine::TabKind::Clear => "clear",
+                engine::TabKind::Bar => "bar",
             };
             let pos_twips = (stop.position_pt * 20.0).round() as i32;
             /* Issue #81 — `w:leader` sits between `w:val` and `w:pos`
@@ -4992,7 +4993,7 @@ fn write_docx_raw(archive: &DocxArchive, doc: &DocumentTree) -> Result<Vec<u8>, 
         regenerate would drop every unmodeled sibling — zoom, proofState,
         compat; an unchanged flag keeps the part byte-identical). A
         minimal part is synthesized only when the archive never had one
-        and a toggle is on. */
+        and a toggle is on or the document has a tab grid of its own. */
         let existing_settings = archive
             .other_entries
             .iter()

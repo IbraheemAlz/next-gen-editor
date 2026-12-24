@@ -1396,9 +1396,7 @@ pub struct BridgeTabStop {
     pub leader: Option<BridgeTabLeader>,
 }
 
-/// Sprint 11 (#13) — wire shape for `engine::TabKind`. `Decimal` is
-/// round-tripped but renders as `Left` today (proper measure-then-
-/// place pass deferred — see BACKLOG / out-of-scope §11).
+/// Sprint 11 (#13) — wire shape for `engine::TabKind`.
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub enum BridgeTabKind {
@@ -1410,6 +1408,9 @@ pub enum BridgeTabKind {
     /// `<w:clear>` — explicit "no tab at this position", used to
     /// defeat an inherited tab stop from the style cascade.
     Clear,
+    /// Issue #808 — a bar tab: a vertical rule, not a stop. Carried so an
+    /// edit of the paragraph's other stops keeps it.
+    Bar,
 }
 
 /// Issue #145 — wire shape for `engine::TabLeader` (`<w:tab w:leader>`
