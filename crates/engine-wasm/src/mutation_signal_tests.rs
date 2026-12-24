@@ -736,6 +736,7 @@ fn query_cases() -> Vec<Case> {
             vec![],
             Command::GetStyleGallery,
         ),
+        case("theme: colours", text_doc, vec![], Command::GetThemeColors),
         case(
             "table: properties",
             text_doc,

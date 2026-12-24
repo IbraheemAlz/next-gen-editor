@@ -53,6 +53,13 @@ paths:
 - **Two colours lie behind text (#1026):** `SpanStyle::highlight` (`<w:highlight>`) over `bg_color` (`<w:shd>`), each with a
   "none" (`NO_COLOR`) that switches off what a style gives. Painters, clipboard and exports read `shading()`; a tool sets
   both through `with_color_behind` (Word's 16 colours are a highlight, any other a shading).
+- **One palette, and the engine knows its colours (#938).** `GetThemeColors` gives the ten columns and six rows of the
+  DOCUMENT's theme (`engine/src/theme_palette.rs`: the shades are Word's tint / shade steps, picked by the colour's
+  lightness; Office's theme for a document without one). `@nge/ui` `ColorPalette` is the one component that shows them
+  (page, text, paragraph shading, border lines; only the highlight has colours of its own), `createThemeColors` asks once
+  per document. The shell sends the PLACE picked (`ThemeColor { slot, shade }`), never tint and shade: `SetTextThemeColor`
+  and `SetPageColor.theme` store the reference beside the RGB, so a file says `w:themeColor`; without a theme only the RGB
+  is stored. A new place for the palette either takes the reference or drops it, as shading and borders do so far (#1217).
 - **Toggle properties (#913, ECMA-376 §17.7.3):** bold, italic, strike, capitals, hidden and their complex-script twins said by a
   table style, a paragraph style and a character style toggle each other (`char_styles::over_level_below`); an explicit off in a
   style leaves the value below, one `basedOn` chain does not toggle itself, docDefaults' on stays, the run's own is absolute.

@@ -901,6 +901,13 @@ pub enum Event {
         tiles: Vec<crate::TableStyleTile>,
     },
 
+    /// Issue #938 — reply to [`crate::Command::GetThemeColors`]: the palette
+    /// row by row, ten colours in each, the theme's own first and five rows
+    /// of their shades. A document without a theme is offered Office's.
+    ThemeColors {
+        swatches: Vec<crate::ThemeSwatch>,
+    },
+
     /// Reply to `Command::GetSelectionAsClipboard` — the selection as
     /// clipboard MIME payloads (`html` / `docx_fragment` populated since
     /// Phase 5 sprint 7's rich-clipboard work).

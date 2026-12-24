@@ -7,7 +7,7 @@ use crate::common::{
     Alignment, BlockPath, BridgeColumn, BridgePageMargins, BridgeWatermark, Color, ControlValue,
     Direction, DocFormat, FontPriority, ImageWrapMode, LogicalPos, LogicalRange, PaperSize,
     PictureFraming, PictureOffset, PictureSize, Point, Rect, RendererDowngrade, TextBoxHop,
-    UnderlineStyle, VerticalScript,
+    ThemeColor, UnderlineStyle, VerticalScript,
 };
 use crate::review::{ChangeTarget, MarkupView};
 use crate::table::{
@@ -1782,6 +1782,11 @@ pub enum Command {
     /// Word. Replies `SelectionChanged` (`page_marks`).
     SetPageColor {
         color: Option<Color>,
+        /// Issue #938 — a colour of the document's theme instead: the engine
+        /// knows its value, and the file refers to the theme.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        theme: Option<ThemeColor>,
     },
     /// Issue #860 — the text watermark of every section, as Word writes it:
     /// a shape in each header the pages use (a section without one gets an
@@ -1925,6 +1930,15 @@ pub enum Command {
         /// The story `path` is rooted in (`ImageRect.story`).
         #[serde(default)]
         story: Vec<TextBoxHop>,
+    },
+    /// Issue #938 — the theme colours a palette offers for this document. A
+    /// pure read; replies `Event::ThemeColors`.
+    GetThemeColors,
+    /// Issue #938 — give the selected text (or, with only a caret, what is
+    /// typed next) a colour of the document's theme. What `ApplyFormatting`
+    /// does with a colour, but the file refers to the theme.
+    SetTextThemeColor {
+        color: ThemeColor,
     },
 }
 

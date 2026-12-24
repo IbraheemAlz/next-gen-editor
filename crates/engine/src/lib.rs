@@ -535,6 +535,8 @@ pub mod text_ground;
 /// every door text enters the model by).
 pub mod text_input;
 pub mod theme;
+/// Issue #938 — the theme colours a palette offers.
+pub mod theme_palette;
 
 pub mod toc;
 /// Issue #860 — the text watermark of the headers.
@@ -1741,6 +1743,11 @@ pub struct DocumentSettings {
     /// [`Self::shown_page_color`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page_color: Option<[u8; 3]>,
+    /// Issue #938 — the theme colour [`Self::page_color`] is the value of
+    /// (`w:themeColor` / `w:themeTint` / `w:themeShade` of the same
+    /// element). Absent from snapshots while unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_color_theme: Option<ThemeColorRef>,
     /// Issue #879 — `<w:compatSetting w:name="compatibilityMode">`
     /// ([MS-DOCX] 2.4.1): the Word version whose layout the document asks
     /// for (15 = Word 2013 and later). `None` = the element is absent. Read
@@ -1829,6 +1836,7 @@ impl Default for DocumentSettings {
             gutter_at_top: false,
             display_background: false,
             page_color: None,
+            page_color_theme: None,
             compatibility_mode: None,
         }
     }
@@ -10375,15 +10383,22 @@ impl DocumentTree {
 
     /// Issue #860 — set (or clear) the page colour. Word turns
     /// `<w:displayBackgroundShape/>` on with the colour, and white paper
-    /// needs neither. `None` when the pages already look like that.
-    pub fn try_set_page_color(&self, color: Option<[u8; 3]>) -> Option<Self> {
+    /// needs neither. Issue #938 — `theme` is the theme colour it is the
+    /// value of. `None` when the pages already look like that.
+    pub fn try_set_page_color(
+        &self,
+        color: Option<[u8; 3]>,
+        theme: Option<ThemeColorRef>,
+    ) -> Option<Self> {
         if self.settings.shown_page_color() == color
             && (color.is_some() || self.settings.page_color.is_none())
+            && (theme.is_none() || self.settings.page_color_theme == theme)
         {
             return None;
         }
         let mut next = self.clone();
         next.settings.page_color = color;
+        next.settings.page_color_theme = theme.filter(|_| color.is_some());
         next.settings.display_background = color.is_some();
         next.settings_dirty = true;
         Some(next)

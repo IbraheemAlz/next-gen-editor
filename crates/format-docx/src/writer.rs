@@ -431,19 +431,7 @@ fn rpr_children(style: &SpanStyle) -> PrChildren {
             None => String::from("<w:color w:val=\"auto\""),
         };
         if let Some(t) = style.color_theme.as_deref() {
-            for (attr, value) in [
-                ("w:themeColor", Some(&t.color)),
-                ("w:themeTint", t.tint.as_ref()),
-                ("w:themeShade", t.shade.as_ref()),
-            ] {
-                if let Some(v) = value {
-                    s.push(' ');
-                    s.push_str(attr);
-                    s.push_str("=\"");
-                    push_escaped_attr(v, &mut s);
-                    s.push('"');
-                }
-            }
+            push_theme_color(t, &mut s);
         }
         s.push_str("/>");
         ch.push(rank(b"w:color"), s);
@@ -615,6 +603,24 @@ fn push_text_element(text: &str, delete_kind: bool, src: Option<&SourceRun>, out
     out.push_str("</");
     out.push_str(tag);
     out.push('>');
+}
+
+/// The attributes that say a colour is the theme's, as read (issue #355) or as
+/// picked in a palette (issue #938).
+pub(crate) fn push_theme_color(theme: &engine::ThemeColorRef, out: &mut String) {
+    for (attr, value) in [
+        ("w:themeColor", Some(&theme.color)),
+        ("w:themeTint", theme.tint.as_ref()),
+        ("w:themeShade", theme.shade.as_ref()),
+    ] {
+        if let Some(v) = value {
+            out.push(' ');
+            out.push_str(attr);
+            out.push_str("=\"");
+            push_escaped_attr(v, out);
+            out.push('"');
+        }
+    }
 }
 
 /// Escape `&` `<` `>` `"` for an XML attribute value. Quotes matter here
@@ -4521,7 +4527,11 @@ fn build_document_xml_with_root(
             &bindings_used_by(&body, needs_wps),
         ));
         push_utf8(
-            &crate::page_background::patched(&envelope.root_to_body, doc.settings.page_color),
+            &crate::page_background::patched(
+                &envelope.root_to_body,
+                &doc.settings,
+                doc.theme.as_deref(),
+            ),
             &mut out,
         );
         push_utf8(&envelope.body_tag, &mut out);
@@ -4547,10 +4557,10 @@ fn build_document_xml_with_root(
             `<w:body>`; splice the carried declarations in there. */
             out.push_str(&header.replacen("><w:body>", &format!("{extra}><w:body>"), 1));
         }
-        if let Some(c) = doc.settings.page_color {
+        if doc.settings.page_color.is_some() {
             debug_assert!(out.ends_with("<w:body>"));
             out.truncate(out.len() - "<w:body>".len());
-            out.push_str(&crate::page_background::element(c));
+            out.push_str(&crate::page_background::element(&doc.settings));
             out.push_str("<w:body>");
         }
         out.push_str(&body);

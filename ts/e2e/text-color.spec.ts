@@ -93,10 +93,9 @@ test('"Automatic" shows text in a dark cell again, and takes off a style’s col
     /* Black is the colour the text has: the swatch says so, the row does not. */
     const row = colours(page).getByRole('button', { name: 'Automatic' });
     await expect(row).toHaveAttribute('aria-pressed', 'false');
-    await expect(colours(page).getByRole('gridcell', { name: '#000000' })).toHaveAttribute(
-        'data-active',
-        'true',
-    );
+    await expect(
+        colours(page).getByRole('radio', { name: 'Black, Text 1', exact: true }),
+    ).toBeChecked();
     await row.click();
     await settle(page);
     expect(await ink(page, CELL, 6)).toBe('white');

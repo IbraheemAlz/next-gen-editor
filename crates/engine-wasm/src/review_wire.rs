@@ -207,6 +207,7 @@ impl Engine {
             | Event::FindResults { .. }
             | Event::FindHighlights { .. }
             | Event::TableStyleGallery { .. }
+            | Event::ThemeColors { .. }
             | Event::Announcement { .. }
             | Event::CommentHighlights { .. }
             | Event::ChangeBars { .. }

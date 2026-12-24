@@ -244,8 +244,9 @@ paths:
   any other text path of a header is WordArt somebody placed
   (`Watermark::word_art`), and the watermark commands leave it alone. The page
   colour is two facts in two parts,
-  `<w:background w:color>` (`page_background.rs`) and the
-  `displayBackgroundShape` toggle; a `<v:background>` fill (picture, gradient)
+  `<w:background w:color>` (`page_background.rs`; a `w:themeColor` beside it is
+  `DocumentSettings::page_color_theme` and wins over the cached RGB, #938) and
+  the `displayBackgroundShape` toggle; a `<v:background>` fill (picture, gradient)
   is kept in the file and not drawn (#935). A floating VML picture
   (`v:imagedata` in an absolutely placed shape: Word's picture watermark) is a
   picture with an anchor (`page_vml::picture_anchor`), its washout

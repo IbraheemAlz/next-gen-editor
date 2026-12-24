@@ -164,6 +164,8 @@ export type {
     TableStyleSection,
     TableStyleTile,
     TableWidth,
+    ThemeColor,
+    ThemeSwatch,
     CellVerticalAlignment,
     StylePreview,
     CaptionLabel,

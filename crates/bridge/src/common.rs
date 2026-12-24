@@ -407,6 +407,40 @@ pub struct Color {
     pub a: u8,
 }
 
+/// Issue #938 — the ten colours of a document's theme, in the order of a
+/// palette's columns (`engine::theme_palette::PALETTE_SLOTS`).
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum ThemeSlot {
+    Background1,
+    Text1,
+    Background2,
+    Text2,
+    Accent1,
+    Accent2,
+    Accent3,
+    Accent4,
+    Accent5,
+    Accent6,
+}
+
+/// Issue #938 — a colour of the document's theme, or a shade of it.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct ThemeColor {
+    pub slot: ThemeSlot,
+    /// Percent lighter (above zero) or darker (below); 0 is the colour itself.
+    #[serde(default)]
+    pub shade: i8,
+}
+
+/// Issue #938 — one place of a palette and the colour it shows.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug)]
+pub struct ThemeSwatch {
+    pub theme: ThemeColor,
+    pub color: Color,
+}
+
 /// Issue #860 — a text watermark as Word's dialog describes it; the engine
 /// sizes it to the page.
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug)]

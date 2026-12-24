@@ -7,6 +7,7 @@ import { createSignal, For, type Component } from 'solid-js';
 import type { BridgeBorderStroke, BridgeBorderStyle } from '@nge/core';
 import { lineStyles } from './borderDraft';
 import { MAX_BORDER_EIGHTH_PT, MIN_BORDER_EIGHTH_PT, penWidth } from './borderPen';
+import { ColorButton } from './ColorPickers';
 import { NumberField } from './NumberField';
 import { fromHex, toHex } from './pagePalette';
 import './LinePen.css';
@@ -95,13 +96,14 @@ export const LinePen: Component<LinePenProps> = (props) => {
                     Colour
                 </label>
                 <div class="nge-form__inline">
-                    <input
-                        id={id('color-picker')}
-                        class="nge-form__input nge-form__input--color"
-                        type="color"
-                        value={colorText() || '#000000'}
-                        onInput={(e) => props.pen.setColor(fromHex(e.currentTarget.value))}
-                        aria-label="Border colour picker"
+                    <ColorButton
+                        label="Border colour"
+                        icon="borders"
+                        color={colorText() || undefined}
+                        clearLabel="Automatic"
+                        automatic={props.pen.color() === undefined}
+                        onPick={(color) => props.pen.setColor(color)}
+                        onClear={() => props.pen.setColor(undefined)}
                     />
                     {/* Empty is automatic; half a colour changes nothing. */}
                     <input
@@ -120,15 +122,6 @@ export const LinePen: Component<LinePenProps> = (props) => {
                             e.currentTarget.value = colorText();
                         }}
                     />
-                    <button
-                        class="nge-btn nge-btn--sm"
-                        type="button"
-                        aria-pressed={props.pen.color() === undefined}
-                        title="Automatic border colour"
-                        onClick={() => props.pen.setColor(undefined)}
-                    >
-                        Automatic
-                    </button>
                 </div>
             </div>
         </div>

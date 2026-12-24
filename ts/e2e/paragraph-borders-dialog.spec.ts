@@ -104,7 +104,10 @@ test('a line of a file is shown as it is, and an edge nobody touched stays', asy
     await expect(dialog.getByLabel('Top', { exact: true })).toHaveValue('');
     await dialog.getByLabel('Style').selectOption({ label: 'Double' });
     await dialog.locator('#nge-para-border-width').fill('6');
-    await dialog.getByRole('button', { name: 'Automatic' }).click();
+    await dialog.getByRole('button', { name: 'Border colour' }).click();
+    const palette = page.getByRole('dialog', { name: 'Border colour' });
+    await palette.getByRole('button', { name: 'Automatic' }).click();
+    await expect(palette).toHaveCount(0);
     await edge(dialog, 'Line between paragraphs').click();
     await apply(page, dialog);
     const rule = '<w:between w:val="double" w:sz="6" w:space="1"/>';

@@ -218,6 +218,9 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     SET_MARKUP_VIEW: 'setMarkupView',
     GO_TO_CHANGE: 'goToChange',
     RESOLVE_SELECTED_CHANGES: 'resolveSelectedChanges',
+    /* ---- Theme colours (#938) -------------------------------------------- */
+    GET_THEME_COLORS: 'getThemeColors',
+    SET_TEXT_THEME_COLOR: 'setTextThemeColor',
 };
 
 /** What a facade member dispatches: live command types, `'host'` (a host
@@ -259,6 +262,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         setFontSize: ['APPLY_FORMATTING'],
         setSlotFormat: ['APPLY_FORMATTING'],
         setColor: ['APPLY_FORMATTING'],
+        setTextThemeColor: ['SET_TEXT_THEME_COLOR'],
         setHighlight: ['APPLY_FORMATTING'],
         setCaps: ['APPLY_FORMATTING'],
         setSmallCaps: ['APPLY_FORMATTING'],
@@ -361,6 +365,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         applyCharacterStyle: ['APPLY_CHARACTER_STYLE'],
         modifyStyle: ['MODIFY_STYLE'],
         getStyleGallery: ['GET_STYLE_GALLERY'],
+        getThemeColors: ['GET_THEME_COLORS'],
         getTableProperties: ['GET_TABLE_PROPERTIES'],
         applyTableStyle: ['APPLY_TABLE_STYLE'],
         getTableStyleGallery: ['GET_TABLE_STYLE_GALLERY'],

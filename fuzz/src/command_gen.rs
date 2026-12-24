@@ -2465,6 +2465,8 @@ classify_variants! {
     ResolveSelectedChanges { .. } => false,
     SetImageFraming { .. } => true, // gen_image_command (#853)
     GetPictureDetails { .. } => false,
+    GetThemeColors => false,
+    SetTextThemeColor { .. } => false, // #938 - the blind draw reaches it
     SetImageAltText { .. } => true, // gen_image_command (#896)
 }
 

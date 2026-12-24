@@ -12094,6 +12094,8 @@ impl Engine {
             }
             Command::GetImageRects => self.do_get_image_rects(),
             Command::GetStyleGallery => self.do_get_style_gallery(),
+            Command::GetThemeColors => self.do_get_theme_colors(),
+            Command::SetTextThemeColor { color } => self.do_set_text_theme_color(color),
             Command::GetDocumentOutline => self.do_get_document_outline(),
             Command::GetFindSeed => self.do_get_find_seed(),
             Command::Find {
@@ -12274,7 +12276,7 @@ impl Engine {
             Command::SetHeaderFooterLink { linked } => self.do_set_header_footer_link(linked),
             Command::SetTitlePage { enabled } => self.do_set_title_page(enabled),
             Command::SetEvenOddHeaders { enabled } => self.do_set_even_odd_headers(enabled),
-            Command::SetPageColor { color } => self.do_set_page_color(color),
+            Command::SetPageColor { color, theme } => self.do_set_page_color(color, theme),
             Command::SetWatermark { watermark } => self.do_set_watermark(watermark),
             Command::InsertHorizontalLine => self.do_insert_horizontal_line(),
             Command::SelectObject {
@@ -37497,6 +37499,9 @@ mod style_gallery;
 /// Issue #658 — the gallery reply through `Engine::apply`.
 #[cfg(test)]
 mod style_gallery_tests;
+mod theme_colors;
+#[cfg(test)]
+mod theme_colors_tests;
 
 /// Issues #932 / #1016 — the look of a file that says none and of a new
 /// document, laid out and read back.

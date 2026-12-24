@@ -66,6 +66,7 @@ import type {
     TableAutoFit,
     TableAxis,
     TableSortKey,
+    ThemeColor,
     BridgeTabStop,
     InsertSide,
     PageOrientation,
@@ -355,6 +356,9 @@ export interface EditorCommands {
      */
     setSlotFormat(slot: FontSlot, format: SlotFormatPatch, range?: LogicalRange): Promise<Event>;
     setColor(r: number, g: number, b: number, a?: number, range?: LogicalRange): Promise<Event>;
+    /** Issue #938 — a colour of the document's theme for the selected text (or
+     *  for what is typed next): the file refers to the theme. */
+    setTextThemeColor(color: ThemeColor): Promise<Event>;
     setHighlight(r: number, g: number, b: number, a?: number, range?: LogicalRange): Promise<Event>;
     /** `<w:caps/>` — render every glyph uppercase. */
     setCaps(value: boolean, range?: LogicalRange): Promise<Event>;
@@ -534,8 +538,10 @@ export interface EditorCommands {
      *  right-to-left table (#779). No shell mirror is read, so a click
      *  followed at once by the toolbar inserts at the clicked caret. */
     insertTableAtCaret(rows: number, cols: number): Promise<Event>;
-    /** Issue #860 — the colour of every page; `undefined` takes it away. */
-    setPageColor(color: Color | undefined): Promise<Event>;
+    /** Issue #860 — the colour of every page; `undefined` takes it away.
+     *  Issue #938 — with `theme` it is that colour of the document's theme,
+     *  whatever `color` says. */
+    setPageColor(color: Color | undefined, theme?: ThemeColor): Promise<Event>;
     /** Issue #860 — the text watermark behind every page, in place of the
      *  one there is; `undefined` only takes that away. */
     setWatermark(watermark: BridgeWatermark | undefined): Promise<Event>;
@@ -892,6 +898,9 @@ export interface EditorCommands {
      *  Read-only; the reply also feeds `createEditorState().styleGallery()`
      *  and `.characterStyleGallery()`. */
     getStyleGallery(): Promise<Event>;
+    /** Issue #938 — the theme colours a palette offers for this document;
+     *  `createThemeColors()` holds them. Read-only. */
+    getThemeColors(): Promise<Event>;
 
     /* Page setup (Sprint 4 UI Edition). All margin units are points.
      *
@@ -1132,6 +1141,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
             return fmt(patch, range);
         },
         setColor: (r, g, b, a = 255, range) => fmt({ color: { r, g, b, a } }, range),
+        setTextThemeColor: (color) => dispatch({ type: 'SET_TEXT_THEME_COLOR', color }),
         setHighlight: (r, g, b, a = 255, range) =>
             fmt({ bg_color: { r, g, b, a } }, range),
         setCaps: (value, range) => fmt({ caps: value }, range),
@@ -1244,7 +1254,12 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
             dispatch({ type: 'INSERT_TABLE', at, rows, cols }),
         insertTableAtCaret: (rows, cols) =>
             dispatch({ type: 'INSERT_TABLE_AT_CARET', rows, cols }),
-        setPageColor: (color) => dispatch({ type: 'SET_PAGE_COLOR', color }),
+        setPageColor: (color, theme) =>
+            dispatch(
+                theme
+                    ? { type: 'SET_PAGE_COLOR', color, theme }
+                    : { type: 'SET_PAGE_COLOR', color },
+            ),
         setWatermark: (watermark) =>
             dispatch({ type: 'SET_WATERMARK', watermark }),
         insertHorizontalLine: () => dispatch({ type: 'INSERT_HORIZONTAL_LINE' }),
@@ -1514,6 +1529,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         modifyStyle: (styleId, properties) =>
             dispatch({ type: 'MODIFY_STYLE', style_id: styleId, properties }),
         getStyleGallery: () => dispatch({ type: 'GET_STYLE_GALLERY' }),
+        getThemeColors: () => dispatch({ type: 'GET_THEME_COLORS' }),
 
         setPageMargins: (at, top_pt, right_pt, bottom_pt, left_pt) =>
             dispatch({

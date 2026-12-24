@@ -1,7 +1,8 @@
 /**
  * ColorPickers — the highlight and the text colour. `ColorButton` is the one
- * button behind them and the paragraph's shading (issue #863): an icon over a
- * bar of the colour, and a palette with a hex box.
+ * button behind them, the paragraph's shading (issue #863) and the line of a
+ * border (issue #938): an icon over a bar of the colour, and the palette of the
+ * document's theme with a hex box. Only the highlight has colours of its own.
  *
  * Each click on a swatch and each Enter in the hex box is exactly one command
  * (an `<input type="color">` wheel sent one per mouse move and flooded the
@@ -10,40 +11,29 @@
  * "Automatic" (issue #1070): black or white by what the text stands on, over
  * whatever its style says.
  */
-import { createSignal, For, Show, type Component } from 'solid-js';
-import { createEditorCommands, createEditorState } from '@nge/core';
+import { createSignal, For, Show, untrack, type Component } from 'solid-js';
+import {
+    createEditorCommands,
+    createEditorState,
+    type Color,
+    type ThemeColor,
+} from '@nge/core';
+import { ColorPalette } from './ColorPalette';
 import { createPopover } from './createPopover';
 import { Chevron, Icon, type IconName } from './icons';
-import { AUTOMATIC_COLOR } from './pagePalette';
+import { AUTOMATIC_COLOR, fromHex, toHex } from './pagePalette';
 import { protectionGate, type ProtectionGate } from './protectionGate';
 import './ColorPickers.css';
-
-export const TEXT_SWATCHES: readonly string[] = [
-    '#000000', '#434343', '#666666', '#999999', '#b7b7b7', '#cccccc', '#d9d9d9', '#ffffff',
-    '#980000', '#ff0000', '#ff9900', '#ffff00', '#00ff00', '#00ffff', '#4a86e8', '#0000ff',
-    '#9900ff', '#ff00ff', '#e6b8af', '#f4cccc', '#fce5cd', '#fff2cc', '#d9ead3', '#d0e0e3',
-    '#cfe2f3', '#d9d2e9', '#ead1dc', '#dd7e6b', '#ea9999', '#f9cb9c', '#ffe599', '#b6d7a8',
-];
 
 const HIGHLIGHT_SWATCHES: readonly string[] = [
     '#ffff00', '#00ff00', '#00ffff', '#ff00ff', '#0000ff', '#ff0000', '#000080', '#008000',
     '#800080', '#800000', '#808000', '#008080', '#c0c0c0', '#808080', '#ffffff', '#000000',
 ];
 
-type Rgb = readonly [number, number, number];
-
-function hexToRgb(hex: string): Rgb | null {
-    const m = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(hex.trim());
-    if (!m) return null;
-    let h = m[1]!;
-    if (h.length === 3) h = h.split('').map((c) => c + c).join('');
-    const v = parseInt(h, 16);
-    return [(v >> 16) & 0xff, (v >> 8) & 0xff, v & 0xff];
-}
-
-function rgbToHex(c: { r: number; g: number; b: number }): string {
-    const h = (n: number) => n.toString(16).padStart(2, '0');
-    return `#${h(c.r)}${h(c.g)}${h(c.b)}`;
+/** As typed: `#rrggbb`, `rrggbb` or the short `#rgb`. */
+function typedColor(text: string): Color | undefined {
+    const short = /^#?([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(text.trim());
+    return fromHex(short ? short.slice(1).map((c) => c + c).join('') : text);
 }
 
 export interface ColorButtonProps {
@@ -51,7 +41,8 @@ export interface ColorButtonProps {
     label: string;
     title?: string;
     icon: IconName;
-    swatches: readonly string[];
+    /** Colours of its own instead of the palette. */
+    swatches?: readonly string[];
     /** `#rrggbb` on the bar and in the hex box; `undefined`: none. */
     color: string | undefined;
     /** The button that takes the colour away. */
@@ -60,23 +51,36 @@ export interface ColorButtonProps {
      *  the text has. */
     automatic?: boolean | undefined;
     disabled?: boolean;
-    gate: ProtectionGate;
-    onPick: (rgb: Rgb, hex: string) => void;
+    /** Absent in a dialog, which stands over the document: there the button
+     *  keeps the focus. */
+    gate?: ProtectionGate;
+    /** `theme`: the place of the document's theme that was picked. */
+    onPick: (color: Color, theme?: ThemeColor) => void;
     onClear: () => void;
 }
 
 export const ColorButton: Component<ColorButtonProps> = (props) => {
     const state = createEditorState();
-    const popover = createPopover();
+    const popover = createPopover({
+        /* Escape is the box's while the focus is in it, else the dialog's. */
+        onOpen: (box) => {
+            if (props.gate) return;
+            const start = box.querySelector<HTMLElement>('[aria-checked="true"], button');
+            start?.focus();
+        },
+        escapeTo: untrack(() => props.gate) ? 'document' : 'trigger',
+    });
+    const locked = () =>
+        props.gate !== undefined && (state.selection() === undefined || props.gate.locked());
+
+    const title = () => {
+        const name = props.title ?? props.label;
+        return props.gate?.title(name) ?? name;
+    };
 
     /* The document has the focus again before the command goes out: typing
        goes on there (issues #35 / #49). */
-    const pick = (hex: string) => {
-        const rgb = hexToRgb(hex);
-        if (!rgb) return;
-        popover.close();
-        props.onPick(rgb, hex);
-    };
+    const done = () => popover.close(props.gate ? 'document' : 'trigger');
 
     return (
         <div class="nge-color">
@@ -84,10 +88,8 @@ export const ColorButton: Component<ColorButtonProps> = (props) => {
                 class="nge-btn nge-color__trigger"
                 type="button"
                 aria-label={props.label}
-                title={props.gate.title(props.title ?? props.label)}
-                disabled={
-                    state.selection() === undefined || props.disabled || props.gate.locked()
-                }
+                title={title()}
+                disabled={props.disabled || locked()}
                 {...popover.trigger}
             >
                 <span class="nge-color__face">
@@ -104,9 +106,12 @@ export const ColorButton: Component<ColorButtonProps> = (props) => {
                 <Palette
                     {...props}
                     box={popover.box}
-                    onHex={pick}
+                    onPick={(color, theme) => {
+                        done();
+                        props.onPick(color, theme);
+                    }}
                     onClear={() => {
-                        popover.close();
+                        done();
                         props.onClear();
                     }}
                 />
@@ -116,13 +121,14 @@ export const ColorButton: Component<ColorButtonProps> = (props) => {
 };
 
 const Palette: Component<
-    ColorButtonProps & {
-        box: ReturnType<typeof createPopover>['box'];
-        onHex: (hex: string) => void;
-    }
+    ColorButtonProps & { box: ReturnType<typeof createPopover>['box'] }
 > = (props) => {
     const shown = () => (props.automatic ? undefined : props.color?.toLowerCase());
-    const [draft, setDraft] = createSignal(shown() ?? '');
+    const [draft, setDraft] = createSignal(untrack(shown) ?? '');
+    const pick = (text: string, theme?: ThemeColor) => {
+        const color = typedColor(text);
+        if (color) props.onPick(color, theme);
+    };
     return (
         <div class="nge-popover nge-color__popover" aria-label={props.label} {...props.box}>
             <Show when={props.automatic !== undefined}>
@@ -141,22 +147,31 @@ const Palette: Component<
                     {props.clearLabel}
                 </button>
             </Show>
-            <div class="nge-color__grid" role="grid">
-                <For each={props.swatches}>
-                    {(swatch) => (
-                        <button
-                            class="nge-color__cell"
-                            type="button"
-                            role="gridcell"
-                            aria-label={swatch}
-                            title={swatch}
-                            style={{ background: swatch }}
-                            data-active={swatch === shown()}
-                            onClick={() => props.onHex(swatch)}
-                        />
-                    )}
-                </For>
-            </div>
+            <Show
+                when={props.swatches}
+                fallback={
+                    <ColorPalette hex={shown()} onPick={(c) => pick(c.hex, c.theme)} />
+                }
+            >
+                {(own) => (
+                    <div class="nge-color__grid" role="grid">
+                        <For each={own()}>
+                            {(swatch) => (
+                                <button
+                                    class="nge-color__cell"
+                                    type="button"
+                                    role="gridcell"
+                                    aria-label={swatch}
+                                    title={swatch}
+                                    style={{ background: swatch }}
+                                    data-active={swatch === shown()}
+                                    onClick={() => pick(swatch)}
+                                />
+                            )}
+                        </For>
+                    </div>
+                )}
+            </Show>
             <div class="nge-color__hexrow">
                 <label class="nge-color__hexlabel">
                     Hex
@@ -171,7 +186,7 @@ const Palette: Component<
                         onKeyDown={(e) => {
                             if (e.key !== 'Enter') return;
                             e.preventDefault();
-                            props.onHex(draft());
+                            pick(draft());
                         }}
                     />
                 </label>
@@ -194,15 +209,15 @@ export const ColorPickers: Component = () => {
     const state = createEditorState();
     /* Issue #449 - colour is APPLY_FORMATTING: read-only / comments / forms
        protection refuse it, so the triggers lock instead of toasting. */
-    const gate = protectionGate(state, 'setColor', 'setHighlight');
+    const gate = protectionGate(state, 'setColor', 'setTextThemeColor', 'setHighlight');
     const [lastHighlight, setLastHighlight] = createSignal('#ffff00');
     const highlight = () => {
         const color = state.attrsAtCaret()?.bg_color;
-        return color ? rgbToHex(color) : lastHighlight();
+        return color ? toHex(color) : lastHighlight();
     };
     const text = () => {
         const color = state.attrsAtCaret()?.color;
-        return color ? rgbToHex(color) : '#000000';
+        return color ? toHex(color) : '#000000';
     };
     return (
         <>
@@ -213,21 +228,22 @@ export const ColorPickers: Component = () => {
                 color={highlight()}
                 clearLabel="Clear"
                 gate={gate}
-                onPick={([r, g, b], hex) => {
-                    setLastHighlight(hex);
-                    void cmd.setHighlight(r, g, b);
+                onPick={(color) => {
+                    setLastHighlight(toHex(color));
+                    void cmd.setHighlight(color.r, color.g, color.b);
                 }}
                 onClear={() => void cmd.setHighlight(0, 0, 0, 0)}
             />
             <ColorButton
                 label="Text colour"
                 icon="text-color"
-                swatches={TEXT_SWATCHES}
                 color={text()}
                 clearLabel="Automatic"
                 automatic={state.attrsAtCaret()?.color_automatic ?? false}
                 gate={gate}
-                onPick={([r, g, b]) => void cmd.setColor(r, g, b)}
+                onPick={({ r, g, b }, theme) =>
+                    void (theme ? cmd.setTextThemeColor(theme) : cmd.setColor(r, g, b))
+                }
                 onClear={() => {
                     const { r, g, b, a } = AUTOMATIC_COLOR;
                     void cmd.setColor(r, g, b, a);

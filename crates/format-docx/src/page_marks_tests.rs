@@ -130,9 +130,12 @@ fn the_page_colour_changes_two_elements() {
     let docx = page_marks_docx();
     let doc = open(&docx);
     let blue = doc
-        .try_set_page_color(Some([0xDD, 0xEB, 0xF7]))
+        .try_set_page_color(Some([0xDD, 0xEB, 0xF7]), None)
         .expect("a change");
-    assert!(blue.try_set_page_color(Some([0xDD, 0xEB, 0xF7])).is_none());
+    assert!(
+        blue.try_set_page_color(Some([0xDD, 0xEB, 0xF7]), None)
+            .is_none()
+    );
     let out = saved(&blue);
     assert_eq!(
         part(&out, "word/document.xml"),
@@ -142,7 +145,7 @@ fn the_page_colour_changes_two_elements() {
         part(&out, "word/settings.xml"),
         part(&docx, "word/settings.xml")
     );
-    let none = blue.try_set_page_color(None).expect("a change");
+    let none = blue.try_set_page_color(None, None).expect("a change");
     let out = saved(&none);
     assert_eq!(
         part(&out, "word/document.xml"),
@@ -153,7 +156,7 @@ fn the_page_colour_changes_two_elements() {
     /* A document that had neither. */
     let plain = open(&docx_with_body("<w:p><w:r><w:t>Text</w:t></w:r></w:p>"));
     let colored = plain
-        .try_set_page_color(Some([1, 2, 0xAB]))
+        .try_set_page_color(Some([1, 2, 0xAB]), None)
         .expect("change");
     let out = saved(&colored);
     let xml = part(&out, "word/document.xml");
