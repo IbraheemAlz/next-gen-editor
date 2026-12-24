@@ -14,7 +14,9 @@ struct Session {
 impl Session {
     /// `text` in review mode, the caret at its end.
     fn reviewing(text: &str) -> Self {
-        let e = tests::test_engine_with_doc(DocumentTree::from_text("before"));
+        let mut e = tests::test_engine_with_doc(DocumentTree::from_text("before"));
+        /* By the clock: the engine of the tests has a date set by hand. */
+        e.review_date.clear();
         let journal = Vec::new();
         let mut s = Self { e, journal };
         s.run(Command::OpenDocument {

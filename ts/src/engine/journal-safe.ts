@@ -83,16 +83,21 @@ export function journalEntry(
     }
 }
 
+/** A command in the journal, and when it recorded something. */
+type Row = Command & { recorded_at?: string };
+
 /** The row of `cmd`, which recorded something at `time` (`Engine.review_clock`;
  *  `undefined`: nothing). One command stays one row: both sides count them
  *  (`log-tail.ts`). */
 export function recordedAt(cmd: Command, time: string | undefined): Command {
-    return time === undefined ? cmd : { ...cmd, recorded_at: time };
+    if (time === undefined) return cmd;
+    const row: Row = { ...cmd, recorded_at: time };
+    return row;
 }
 
 /** What a replay runs for the row `cmd`. */
 export function replayOf(cmd: Command): Command[] {
-    const { recorded_at: date, ...own } = cmd as Command & { recorded_at?: string };
+    const { recorded_at: date, ...own } = cmd as Row;
     if (date === undefined) return [cmd];
     return [{ type: 'SET_REVIEW_IDENTITY', author: '', date, next_only: true }, own as Command];
 }
