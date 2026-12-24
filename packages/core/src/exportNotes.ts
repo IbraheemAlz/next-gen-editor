@@ -11,15 +11,16 @@
  * Headless and pure (no DOM, no engine): `@nge/ui`'s `RecoveryBanner`
  * renders the notice, a host with its own chrome can word it differently.
  */
-import { t, tn } from './i18n';
+import { t, tList, tn } from './i18n';
 import type { RecoveryNotice } from './recovery';
 import type { ExportNote, ExportNoteKind } from './types';
 
 
 /** What a kind is about: something missing from the pages (a picture, text,
- *  what a see-through shape covers), a complete file with an accessibility
- *  gap, or a file that shows everything (nothing to tell the user). */
-type NoteClass = 'picture' | 'text' | 'drawing' | 'accessibility' | 'complete';
+ *  what a see-through shape covers), text in another font, a complete file
+ *  with an accessibility gap, or a file that shows everything (nothing to tell
+ *  the user). */
+type NoteClass = 'picture' | 'text' | 'drawing' | 'font' | 'accessibility' | 'complete';
 
 interface NoteCopy {
     about: NoteClass;
@@ -132,6 +133,20 @@ const COPY: Record<ExportNoteKind, NoteCopy> = {
                 '{n} characters have no usable position on the page.',
             ),
     },
+    FontNotEmbeddable: {
+        about: 'font',
+        line: (n) => {
+            const names = tList((n.fonts ?? []).map((f) => `“${f}”`), 'en');
+            return tn(
+                n.count,
+                'Text in {names} is in another font: the font does not allow use in a file, or ' +
+                    'no PDF can hold it.',
+                'Text in {names} is in other fonts: these do not allow use in a file, or no PDF ' +
+                    'can hold them.',
+                { names },
+            );
+        },
+    },
     TransparencyFlattened: {
         about: 'drawing',
         line: (n) =>
@@ -188,6 +203,20 @@ export function exportNotices(notes: readonly ExportNote[]): RecoveryNotice[] {
     const told = notes.filter((n) => n.count > 0 && COPY[n.kind].about !== 'complete');
     if (told.length === 0) return [];
     const missing = told.filter(isMissingFromExport);
+    const fonts = told.filter((n) => COPY[n.kind].about === 'font');
+    if (missing.length === 0 && fonts.length > 0) {
+        return [
+            {
+                kind: 'export-notes',
+                title: t('The PDF shows some text in another font'),
+                detail: t('Nothing is missing, but lines may break elsewhere than on the screen:'),
+                lines: told.map(describeExportNote),
+                action: t(
+                    'Choose another font for that text to see the pages as the PDF has them.',
+                ),
+            },
+        ];
+    }
     if (missing.length === 0) {
         return [
             {

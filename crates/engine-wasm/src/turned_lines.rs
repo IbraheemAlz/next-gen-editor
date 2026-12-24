@@ -142,6 +142,8 @@ impl LineGeom {
 /// the cell's place among [`LineGeom::cells`].
 pub(crate) fn turn_lines(lines: &mut [LineGeom], inside: Transform, level: usize) {
     for line in lines {
+        /* No page step goes by the cells inside turned text. */
+        line.blanks.retain(|b| b.level <= level);
         for cell in line.cells.iter_mut().skip(level + 1) {
             let [x0, y0, x1, y1] = inside.map_rect([cell.x0, cell.y0, cell.x1, cell.y1]);
             *cell = HitRect { x0, y0, x1, y1 };

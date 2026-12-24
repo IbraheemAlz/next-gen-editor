@@ -27,6 +27,11 @@
     white-space: nowrap;
 }
 
+.nge-statusbar__working {
+    color: var(--nge-color-text);
+    white-space: nowrap;
+}
+
 .nge-statusbar__field {
     display: inline-flex;
     align-items: center;

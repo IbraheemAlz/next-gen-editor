@@ -77,6 +77,24 @@ describe('createPostOrder', () => {
         expect(order.waiting).toBe(false);
     });
 
+    it('a patient place is waited for however long it takes (#259)', () => {
+        void order.run(send('for the old document'));
+        const document = order.patientPlace();
+        const paste = order.place();
+        void order.run(send('x'));
+        vi.advanceTimersByTime(10 * LONGEST_WAIT_MS);
+        void paste.run(send('paste'));
+        expect(posted).toEqual(['for the old document']);
+        document.leave();
+        document.leave();
+        expect(posted, 'the paste was given up meanwhile').toEqual([
+            'for the old document',
+            'paste',
+            'x',
+        ]);
+        expect(order.waiting).toBe(false);
+    });
+
     it('without an engine everything waits, and goes in its order when there is one (#98)', async () => {
         const paste = order.place();
         order.hold();

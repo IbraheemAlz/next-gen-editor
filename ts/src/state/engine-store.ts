@@ -10,6 +10,7 @@ import type { CommandObserver, EngineClient } from '../engine/engine-client';
 import type {
     Alignment,
     AttrsMixed,
+    BandDrawing,
     BlockPath,
     BridgeStoryRef,
     Command,
@@ -18,16 +19,16 @@ import type {
     HeaderFooterArea,
     ImageWrapMode,
     TextBoxHop,
-    LogicalPos,
     LogicalRange,
+    Point,
     Rect,
     SelectionKind,
+    ShapeLook,
     TextAttrs,
 } from '../engine/types';
 import { topPos } from '../engine/types';
-import { bandOf, t, tEngine, tError, tn, type Band } from '@nge/core';
+import { bandOf, tEngine, tn, type Band } from '@nge/core';
 import { commandMeta } from '@nge/core/command-meta';
-import { isShownByItsControl } from '@nge/ui/error-owners';
 import { framingOf, type Framing } from '@nge/ui/picture-model';
 import {
     adjacentPicture,
@@ -174,6 +175,9 @@ let latestPageHeights: number[] | null = null;
  * edge, and the whole painted band must stay double-clickable — these
  * supersede the raw margins for the zone gate when present. */
 let latestContentExtents: PageEdges | null = null;
+/* Issue #602 — where a drawing of a header or footer reaches into the body and
+ * is what one sees there (page-local device px). */
+let latestBandDrawings: BandDrawing[] = [];
 
 const [editingStorySig, setEditingStorySig] = createSignal<
     BridgeStoryRef | undefined
@@ -196,18 +200,16 @@ export function fieldCodeViewForKeys(): boolean {
 }
 
 /**
- * Which margin band a PAGE-LOCAL device-px point is in on page `idx`,
- * or `null` for the content area / before the first paginated paint
- * (no gate — pre-paint clicks keep the legacy caret behaviour, the
- * same fallback-then-exact duality the selection overlays use).
+ * Which margin band a PAGE-LOCAL device-px point belongs to on page `idx`:
+ * the one it lies in, or the one whose drawing it is on (issue #602). `null`
+ * for the content area / before the first paginated paint (no gate — pre-paint
+ * clicks keep the legacy caret behaviour, the same fallback-then-exact duality
+ * the selection overlays use).
  * Issue #162 — a text box is where it is anchored, however far it reaches: a
  * point in one of the edited header is the header's, below its band too, and
  * one in a box of the text is the text's, also in the margin.
  */
-export function headerFooterZoneAt(
-    pageIdx: number,
-    { x, y: localDeviceY }: { x: number; y: number },
-): Band | null {
+export function headerFooterZoneAt(pageIdx: number, at: Point): Band | null {
     const pageTop = latestPageTops?.[pageIdx];
     if (pageTop !== undefined) {
         const dpr = deviceRatio();
@@ -216,7 +218,7 @@ export function headerFooterZoneAt(
             (im) =>
                 im.textBox &&
                 pictureHittable(im, active) &&
-                boxPart(im.rect, x / dpr, (pageTop + localDeviceY) / dpr) !== undefined,
+                boxPart(im.rect, at.x / dpr, (pageTop + at.y) / dpr) !== undefined,
         );
         if (inBox) return bandOf(active) ?? null;
     }
@@ -233,9 +235,17 @@ export function headerFooterZoneAt(
     const footerStartY =
         contentBottomY ?? (bottom !== undefined ? height - bottom : undefined);
     if (footerStartY === undefined) return null;
-    if (localDeviceY >= 0 && localDeviceY < top) return 'Header';
-    if (localDeviceY > footerStartY && localDeviceY <= height) return 'Footer';
-    return null;
+    if (at.y >= 0 && at.y < top) return 'Header';
+    if (at.y > footerStartY && at.y <= height) return 'Footer';
+    const drawing = latestBandDrawings.find(
+        ({ page, rect: r }) =>
+            page === pageIdx &&
+            at.x >= r.x &&
+            at.x < r.x + r.w &&
+            at.y >= r.y &&
+            at.y < r.y + r.h,
+    );
+    return drawing ? (drawing.area === 'Header' ? 'Header' : 'Footer') : null;
 }
 
 /* Issue #36 — same module-level-mirror pattern for the selection view:
@@ -323,6 +333,11 @@ export interface ImageRectCss {
     /** Issue #167 — a text box: its border takes hold of it, a press inside
      *  it is for its text. */
     textBox: boolean;
+    /** Issue #1304 — how a shape or text box is painted. */
+    look: ShapeLook | undefined;
+    /** Issue #123 — of an object behind the text: the lines of text over it,
+     *  CSS px, document-absolute. A press on one is the text's. */
+    textOver: Rect[];
 }
 export interface ImageAddr {
     path: BlockPath;
@@ -388,7 +403,8 @@ export const sameImageAddr = (a: ImageAddr, b: ImageAddr): boolean =>
  *  the active story's drawings when a header / footer is edited, never a
  *  header / footer picture otherwise), if any. No side effect. The list is in
  *  the order of painting, what stands in a box behind the box, so the last hit
- *  is on top. Issue #167 — a text box is hit by its border; its inside is its
+ *  is on top. Issue #123 — the letters over an object behind the text are the
+ *  text's. Issue #167 — a text box is hit by its border; its inside is its
  *  text's, whatever lies under it. `only` narrows the candidates further. */
 export function imageAtPoint(
     cssX: number,
@@ -399,6 +415,7 @@ export function imageAtPoint(
     let hit: ImageRectCss | undefined;
     for (const im of imageRectsSig()) {
         if (!pictureHittable(im, active) || !only(im)) continue;
+        if (im.textOver.some((line) => onFrame(line, 0, cssX, cssY))) continue;
         if (im.textBox) {
             const part = boxPart(im.rect, cssX, cssY);
             if (part) hit = part === 'border' ? im : undefined;
@@ -596,7 +613,9 @@ export function createEngineStore(client: EngineClient) {
        vertical `MOVE_CARET`; consumed by the very next subscriber call (the
        client runs the observers, then fans the same reply out). */
     let verticalMoveReply = false;
-    const [caretLogical, setCaretLogical] = createSignal<LogicalPos | null>(null);
+    /* The caret of the last selection: what an input method composes has carets
+       of its own, and this one is drawn again when none of it is left. */
+    let selectionCaret: Rect | null = null;
     const [selection, setSelection] = createSignal<SelectionView>({
         range: EMPTY_RANGE,
         rects: [],
@@ -741,6 +760,8 @@ export function createEngineStore(client: EngineClient) {
                 rtl: im.rtl ?? false,
                 line: im.line ?? false,
                 textBox: im.text_box ?? false,
+                look: im.look,
+                textOver: (im.text_over ?? []).map((line) => toCssRect(line, dpr)),
             }));
             batch(() => {
                 setImageRectsSig(rects);
@@ -804,6 +825,7 @@ export function createEngineStore(client: EngineClient) {
             const cssRects = ev.rects.map((r) => toCssRect(r, dpr));
             latestSelectionView = { rects: cssRects, kind: ev.selection_kind };
             const caretRect = toCssRect(ev.caret, dpr);
+            selectionCaret = caretRect;
             setCaret(caretRect);
             const previousStory = editingStorySig();
             const story = ev.editing_story;
@@ -820,7 +842,6 @@ export function createEngineStore(client: EngineClient) {
                 }),
             );
             verticalMoveReply = false;
-            setCaretLogical(ev.range.end);
             setSelection({
                 range: ev.range,
                 rects: cssRects,
@@ -839,26 +860,32 @@ export function createEngineStore(client: EngineClient) {
                while it is edited, and a click into a note paints nothing. */
             if (storyChanged) void refreshImageRects();
         } else if (ev.type === 'COMPOSITION_UPDATED') {
-            /* Issue #571 (clean-room cursor memo §10) — a composition over
-               a selection REPLACES it: the engine's preview no longer shows
-               the selected text, so its highlight goes and the caret sits
-               where the composition starts. The logical range stays (an
-               empty or cancelled commit restores the selection); the
-               SELECTION_CHANGED that ends the composition redraws both. */
-            if (ev.replaces && ev.caret) {
-                const css = toCssRect(ev.caret, deviceRatio());
-                latestSelectionView = { rects: [], kind: latestSelectionView.kind };
-                setCaret(css);
-                /* Issue #559 — the overlays draw through the ONE frame
-                   scheduler, like every other caret move. */
+            /* Issues #571, #132 and #633 — the page shows the composed text,
+               and no longer what it stands in for: that highlight goes. (The
+               logical range stays: a composition that is given up brings the
+               selection back.) The windows of the input method open in front
+               of the text, where the hidden input stands; the caret is drawn
+               behind it, where the next letter goes. Both come without a value
+               when nothing of it shows, or a click has moved the selection
+               away: then that one's caret is drawn. */
+            const css = (r: Rect | undefined): Rect | null =>
+                r ? toCssRect(r, deviceRatio()) : selectionCaret;
+            const front = css(ev.caret);
+            const behind = css(ev.caret_behind);
+            if (front) setCaret(front);
+            /* Issue #559 — the overlays draw through the ONE frame scheduler,
+               like every other caret move. */
+            if (behind)
                 caretFrame.push(
-                    css,
+                    behind,
                     applyCaretAtOnce({
                         vertical: false,
                         overlayHidden: caretHidden || selectedImageSig() !== null,
                         storyChanged: false,
                     }),
                 );
+            if (ev.replaces) {
+                latestSelectionView = { rects: [], kind: latestSelectionView.kind };
                 setSelection({ range: selection().range, rects: [] });
             }
         } else if (ev.type === 'ZOOM_PENDING') {
@@ -912,6 +939,7 @@ export function createEngineStore(client: EngineClient) {
                     bottoms: ev.page_content_bottoms,
                 };
                 setContentGeometry(latestContentExtents);
+                latestBandDrawings = ev.band_drawings ?? [];
             }
             /* Issue #44 — refresh inline-image geometry after a paint so
                the resize-handle overlay tracks images through edits,
@@ -950,17 +978,10 @@ export function createEngineStore(client: EngineClient) {
                 setAnnouncement('');
                 queueMicrotask(() => setAnnouncement(tEngine(ev.message)));
             }
-        } else if (ev.type === 'ERROR' && !isShownByItsControl(ev)) {
-            /* Sprint 10 — errors interrupt; the engine doesn't emit an
-               explicit Assertive announcement for these (Event::Error
-               is the primary reply, not a broadcast), so we synthesise
-               one client-side. A control that shows the refusal itself (the
-               page box, a print) announces it in its own words. */
-            setAssertiveAnnouncement('');
-            queueMicrotask(() =>
-                setAssertiveAnnouncement(t('Error: {message}', { message: tError(ev.message) })),
-            );
         }
+        /* An `ERROR` is not repeated here: whoever shows a refusal (the
+           toast, the File menu's banner, the dialog that asked) is a live
+           region of its own, and in the user's words. */
     };
     /* What one event says is drawn in one go. */
     client.subscribe((ev) => batch(() => onEvent(ev)));
@@ -970,7 +991,6 @@ export function createEngineStore(client: EngineClient) {
         /** Issue #559 - the caret rect the overlays draw (coalesced to one
          *  update per frame; vertical moves apply at once). */
         overlayCaret,
-        caretLogical,
         selection,
         attrsAtCaret,
         attrsMixed,

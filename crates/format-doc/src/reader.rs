@@ -35,22 +35,28 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
+use engine::drawing::Drawing;
 use engine::media::mint_media_key;
 use engine::numbering::NumberingDefinitions;
 use engine::text_input::{COLUMN_BREAK, LINE_BREAK, PAGE_BREAK, REPLACEMENT};
 use engine::{
-    Bookmark, FloatAnchor, ImageBlob, InlineKind, InlineObject, NoteKind, ParaProperties,
-    ParaPropsChange, Paragraph, Revision, RevisionKind, SourceMarker, SourceMarkup, SpanStyle,
-    StyleCascade, StyleRun,
+    Bookmark, FloatAnchor, ImageBlob, InlineKind, InlineObject, MarkerRole, NoteKind,
+    ParaProperties, ParaPropsChange, Paragraph, Revision, RevisionKind, SourceMarker, SourceMarkup,
+    SpanStyle, StyleCascade, StyleRun,
 };
 
+use format_docx::run_properties_xml;
+
 use crate::anchors::{Anchors, What};
-use crate::art::{Art, Inline, framing, text_box};
+use crate::art::{Art, Inline};
 use crate::budget::Budget;
 use crate::error::DocError;
 use crate::fields::{Closed, OpenFields, Overlays, overlays};
 use crate::fkp::{Bins, Run};
+use crate::forms::{self, Form};
+use crate::frames::Frame;
 use crate::le::{u16_at, u32_at};
 use crate::officeart::Blip;
 use crate::piece::{Piece, PieceTable, PrmRef, char_in_piece};
@@ -205,6 +211,7 @@ struct StyleView {
     para: ParaProperties,
     /// What its runs show: the document defaults and the style chain.
     run: SpanStyle,
+    frame: Frame,
 }
 
 /// Apply a piece's `Prm` sprms of group `sgc` through `f`.
@@ -239,6 +246,9 @@ fn shown(c: char) -> Option<char> {
         '\u{FFFE}' | '\u{FFFF}' => Some(REPLACEMENT),
         '\t' => Some('\t'),
         c if (c as u32) < 0x20 => None,
+        /* Issue #619 — in the model this one stands for an object, and none
+        is there (`special` reads those). */
+        OBJECT => None,
         c => Some(c),
     }
 }
@@ -253,10 +263,10 @@ fn in_instruction(c: char) -> Option<char> {
 
 /// Reads the stories of one document.
 pub(crate) struct Walk<'a> {
-    src: Source<'a>,
+    pub(crate) src: Source<'a>,
     /// The engine's cascade over the imported styles, built once.
     cascade: StyleCascade<'a>,
-    budget: Budget,
+    pub(crate) budget: Budget,
     cache: Option<CharCache>,
     views: HashMap<Option<u16>, Rc<StyleView>>,
     pub(crate) report: Report,
@@ -267,8 +277,10 @@ pub(crate) struct Walk<'a> {
     /// its bytes are.
     pub(crate) media: HashMap<String, ImageBlob>,
     media_keys: HashMap<(usize, usize), Option<String>>,
+    /// The pictures in the line, by where they stand in the Data stream.
+    inlines: HashMap<u32, Inline<'a>>,
     /// The shapes whose text is shown, by the first character of it.
-    boxes: HashSet<u32>,
+    pub(crate) boxes: HashSet<u32>,
 }
 
 impl<'a> Walk<'a> {
@@ -283,6 +295,7 @@ impl<'a> Walk<'a> {
             referred: Vec::new(),
             media: HashMap::new(),
             media_keys: HashMap::new(),
+            inlines: HashMap::new(),
             boxes: HashSet::new(),
         }
     }
@@ -413,6 +426,7 @@ impl<'a> Walk<'a> {
             Rc::new(StyleView {
                 para: cascade.para(&styles.para_defaults, id.as_deref()),
                 run: cascade.run(&styles.run_defaults, id.as_deref()),
+                frame: styles.frame(istd),
                 id,
             })
         });
@@ -462,13 +476,20 @@ impl<'a> Walk<'a> {
         Ok(record)
     }
 
+    /// What a paragraph formatted by `pp` in the style of `view` says itself.
+    /// The model's styles know no frame, so it says its style's too.
+    fn own(&self, mut pp: ParaProps, view: &StyleView) -> ParaProperties {
+        pp.frame = pp.frame.over(view.frame);
+        pp.finish(&view.para, self.src.lists).direct()
+    }
+
     /// The record that the paragraph was formatted as `was`.
     fn para_change(&mut self, was: ParaProps, by: By) -> Result<ParaPropsChange, DocError> {
         let revision = self.record(RevisionKind::FormatChange, by)?;
         let view = self.view(was.istd);
         let mut before = Paragraph {
             style_id: view.id.clone(),
-            direct_overrides: was.finish(&view.para, self.src.lists).direct(),
+            direct_overrides: self.own(was, &view),
             ..Paragraph::default()
         };
         /* Which list it was in may be its style's word. */
@@ -487,17 +508,17 @@ impl<'a> Walk<'a> {
     /// and `mark` (the paragraph mark's own, `Paragraph::mark_style`).
     fn paragraph(
         &mut self,
-        build: ParaBuild,
+        mut build: ParaBuild,
         pp: ParaProps,
         mark: &CharProps,
-        found: Overlays,
+        mut found: Overlays,
     ) -> Result<Paragraph, DocError> {
         let view = self.view(pp.istd);
         let change = match pp.change.made() {
             Some((was, by)) => Some(Box::new(self.para_change(was.clone(), by)?)),
             None => None,
         };
-        let mut direct_overrides = pp.finish(&view.para, self.src.lists).direct();
+        let mut direct_overrides = self.own(pp, &view);
         direct_overrides.change = change;
         let mut spans: Vec<StyleRun> = Vec::new();
         for (start, end, p) in &build.runs {
@@ -509,6 +530,26 @@ impl<'a> Walk<'a> {
             match spans.last_mut() {
                 Some(last) if last.end == start && last.style == style => last.end = end,
                 _ => spans.push(StyleRun { start, end, style }),
+            }
+        }
+        /* The runs a form field is kept as look like its text. */
+        let look = |at: u32| {
+            let span = spans.get(spans.partition_point(|s| s.end <= at));
+            let span = span.filter(|s| s.start <= at);
+            span.map_or(String::new(), |s| run_properties_xml(&s.style))
+        };
+        for object in &mut build.objects {
+            if let (InlineKind::FormField { .. }, Some(runs)) =
+                (&object.kind, &mut object.source_xml)
+            {
+                *runs = forms::formatted(runs, &look(object.at));
+            }
+        }
+        for field in &mut found.fields {
+            if let Some(source) = field.source.as_deref_mut().filter(|s| !s.open.is_empty()) {
+                let rpr = look(field.start);
+                source.open = forms::formatted(&source.open, &rpr);
+                source.close = forms::formatted(&source.close, &rpr);
             }
         }
         let mark_style = self.span(mark, &view.run);
@@ -564,7 +605,7 @@ impl<'a> Walk<'a> {
         kind: InlineKind,
         props: &Rc<CharProps>,
     ) -> Result<(), DocError> {
-        self.placed(build, kind, None, props)
+        self.placed(build, kind, None, None, props)
     }
 
     /// Add an object that stands at `anchor`, or in the line.
@@ -572,21 +613,23 @@ impl<'a> Walk<'a> {
         &mut self,
         build: &mut ParaBuild,
         kind: InlineKind,
+        drawing: Option<Drawing>,
         anchor: Option<FloatAnchor>,
         props: &Rc<CharProps>,
     ) -> Result<(), DocError> {
+        self.budget.object()?;
         build.objects.push(InlineObject {
             at: build.at(),
             kind,
             anchor: anchor.map(Box::new),
             source_xml: None,
-            drawing: None,
+            drawing: drawing.map(Arc::new),
         });
         self.put(build, OBJECT, props)
     }
 
     /// The key of `blip` among the document's pictures.
-    fn media_key(&mut self, blip: &Blip<'_>) -> Result<Option<String>, DocError> {
+    pub(crate) fn media_key(&mut self, blip: &Blip<'_>) -> Result<Option<String>, DocError> {
         let bytes = blip.bytes();
         let place = (bytes.as_ptr() as usize, bytes.len());
         if let Some(key) = self.media_keys.get(&place) {
@@ -607,10 +650,24 @@ impl<'a> Walk<'a> {
         Ok(key)
     }
 
+    /// The picture at `at` in the Data stream, read once.
+    fn inline(&mut self, at: u32) -> Result<Inline<'a>, DocError> {
+        if let Some(found) = self.inlines.get(&at) {
+            return Ok(found.clone());
+        }
+        let found = self.src.art.inline(at, &mut self.budget)?;
+        self.inlines.insert(at, found.clone());
+        Ok(found)
+    }
+
     /// The picture character with `props`, in the line of the text.
     fn picture(&mut self, build: &mut ParaBuild, props: &Rc<CharProps>) -> Result<(), DocError> {
         let at = props.special.picture.filter(|_| props.special.on);
-        match at.map_or(Inline::Unknown, |at| self.src.art.inline(at)) {
+        let found = match at {
+            Some(at) => self.inline(at)?,
+            None => Inline::Unknown,
+        };
+        match found {
             Inline::Picture {
                 blip,
                 size: (width_emu, height_emu),
@@ -636,39 +693,17 @@ impl<'a> Walk<'a> {
 
     /// The character at `cp` that anchors a shape: a picture or a text box.
     fn shape(&mut self, story: &mut Story, cp: u32, props: &Rc<CharProps>) -> Result<(), DocError> {
-        let Some(found) = self.src.art.floating(cp, story.part) else {
+        let art = self.src.art;
+        let found = art.floating(cp, story.part, &mut self.budget)?;
+        let object = match &found {
+            Some(found) => self.drawn_object(found, story.part)?,
+            None => None,
+        };
+        let (Some(found), Some((kind, drawing))) = (found, object) else {
             self.report.add(LegacyContent::Pictures, 1);
             return Ok(());
         };
-        let (width_emu, height_emu) = found.size;
-        /* Each text is shown once. The frame of a picture may have one too,
-        which nothing shows. */
-        let text = found.text.filter(|t| self.boxes.insert(t.start));
-        let kind = if let Some(blip) = found.picture {
-            self.media_key(&blip)?.map(|rel_id| InlineKind::Image {
-                rel_id,
-                width_emu,
-                height_emu,
-                media_key: None,
-                framing: framing(found.shape),
-            })
-        } else if let Some(cps) = text {
-            let body = self.box_blocks(cps)?;
-            Some(InlineKind::TextBox {
-                width_emu,
-                height_emu,
-                story: Box::new(text_box(found.shape, body)),
-            })
-        } else {
-            None
-        };
-        match kind {
-            Some(kind) => self.placed(&mut story.build, kind, Some(found.anchor), props),
-            None => {
-                self.report.add(LegacyContent::Pictures, 1);
-                Ok(())
-            }
-        }
+        self.placed(&mut story.build, kind, drawing, found.anchor, props)
     }
 
     /// The paragraph that the mark `c` at `at` ends: 0x0D ends a paragraph,
@@ -717,8 +752,12 @@ impl<'a> Walk<'a> {
             '\u{14}' => fields.separate(story.out.len(), build.at()),
             '\u{15}' => {
                 let locked = self.src.anchors.ends_locked_field(at.cp);
-                build.closed.extend(fields.end(build.at(), locked));
+                let end = (story.out.len(), build.at());
+                if let Some(closed) = fields.end(end, locked) {
+                    self.field(story, at, closed)?;
+                }
             }
+            '\u{1}' if fields.hides_text() => self.form(fields, at)?,
             _ if fields.hides_text() => {
                 if let Some(c) = in_instruction(c) {
                     fields.hidden_char(c);
@@ -732,6 +771,55 @@ impl<'a> Walk<'a> {
                     self.put(build, c, &props)?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// A character in an instruction (`sprmCFData`, 2.6.1) that names the data
+    /// of a form field.
+    fn form(&mut self, fields: &mut OpenFields, at: Place<'_>) -> Result<(), DocError> {
+        let props = self.char_props(at)?;
+        let there = props.special.picture;
+        let there = there.filter(|_| props.special.on && props.special.data);
+        if let Some((code, there)) = fields.code().zip(there)
+            && let Some(bytes) = forms::bytes(self.src.data, there, code)
+        {
+            self.budget.copied(bytes.len())?;
+            let form = Form::read(bytes, code);
+            self.budget.copied(form.as_ref().map_or(0, Form::len))?;
+            fields.is_form(form);
+        }
+        Ok(())
+    }
+
+    /// A field that has ended at `at`: a box to tick and a list are objects of
+    /// the text, any other lies around its result.
+    fn field(&mut self, story: &mut Story, at: Place<'_>, closed: Closed) -> Result<(), DocError> {
+        let empty = closed.is_empty(story.out.len());
+        let (build, code) = (&mut story.build, &closed.instruction);
+        match &closed.form {
+            Some(form) if empty && form.is_text() => {
+                let mut runs = form.source(code, closed.locked);
+                runs.open.extend(runs.close);
+                build.marker(&SourceMarker {
+                    xml: runs.open,
+                    role: MarkerRole::Content,
+                    ..SourceMarker::default()
+                });
+            }
+            Some(form) if empty => {
+                let props = self.char_props(at)?;
+                if let Some((field, runs)) = form.object(code, closed.locked) {
+                    self.object(build, InlineKind::FormField { field }, &props)?;
+                    if let Some(object) = build.objects.last_mut() {
+                        object.source_xml = Some(runs);
+                    }
+                }
+            }
+            None if empty && forms::needs_data(code) => {
+                self.report.add(LegacyContent::Forms, 1);
+            }
+            _ => build.closed.push(closed),
         }
         Ok(())
     }
@@ -759,8 +847,9 @@ impl<'a> Walk<'a> {
                 Some(i) => self.note(build, i, props)?,
                 None => self.report.add(LegacyContent::Notes, 1),
             },
-            /* A picture (or, with `sprmCFData`, what a field keeps there)
-            and a drawn object. */
+            /* A picture (or, with `sprmCFData`, what a field keeps: that of
+            a form field stands in the instruction, [`Self::form`]) and a
+            drawn object. */
             ('\u{1}', _) if props.special.data => {}
             ('\u{1}', _) => self.picture(build, props)?,
             ('\u{8}', _) => self.shape(story, at.cp, props)?,

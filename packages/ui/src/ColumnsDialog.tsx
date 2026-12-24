@@ -8,8 +8,8 @@
  * `columnsModel.ts`: the columns always fill the section's text area, so an
  * entry moves others the way it does in Word. Everything is a draft until
  * OK, which sends ONE `Command::SetColumns` (one undo step); a section that
- * already looks like the draft is left alone by the engine (issue #812), so
- * OK without an edit does not mark the document unsaved.
+ * already looks like the draft is left alone by the engine (issue #812). OK
+ * without an edit sends nothing.
  */
 import {
     createEffect,
@@ -40,6 +40,7 @@ import {
     type Limits,
 } from './columnsModel';
 import { Dialog } from './Dialog';
+import { restarted } from './dialogAnswer';
 import { refusalText } from './ErrorToast';
 import { t } from './language';
 import { ColumnsIcon } from './layoutIcons';
@@ -82,6 +83,9 @@ export const ColumnsDialog: Component<ColumnsDialogProps> = (props) => {
        user has not seen yet that the value went back. */
     let refused = false;
     const newPress = () => (refused = false);
+    /** What it opened with: selected sections that differ stay as they are
+     *  until the user changes something. */
+    let opened = NO_SECTION;
 
     /* The section under the caret as the dialog opens; later selection
        events must not take the user's draft away. */
@@ -91,7 +95,8 @@ export const ColumnsDialog: Component<ColumnsDialogProps> = (props) => {
             (open) => {
                 const geometry = state.sectionGeometry();
                 if (!open || !geometry) return;
-                setDraft(sectionColumns(geometry));
+                opened = sectionColumns(geometry);
+                setDraft(opened);
                 setMessage('');
                 newPress();
             },
@@ -149,14 +154,18 @@ export const ColumnsDialog: Component<ColumnsDialogProps> = (props) => {
 
     const apply = async () => {
         if (refused || busy()) return;
+        if (draft() === opened) {
+            props.onClose();
+            return;
+        }
         const { count: columns, gutterPt, options } = columnsCommand(draft());
         setBusy(true);
         try {
             const evt = await cmd.setColumnsAtCaret(columns, gutterPt, options);
             if (evt.type === 'ERROR') setMessage(refusalText(evt));
             else props.onClose();
-        } catch (e) {
-            setMessage(e instanceof Error ? e.message : String(e));
+        } catch {
+            setMessage(restarted());
         } finally {
             setBusy(false);
         }

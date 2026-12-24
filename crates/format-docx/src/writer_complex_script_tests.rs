@@ -347,7 +347,7 @@ fn regeneration_keeps_children_the_model_reads_as_nothing() {
 /// A CHANGED font keeps the `<w:rFonts>` attributes the model does not own
 /// (`w:eastAsia`, `w:hint`); an engine-authored OFF is written explicitly.
 #[test]
-fn changed_value_keeps_unowned_attributes_and_off_is_explicit() {
+fn changed_value_keeps_unowned_attributes_and_off_leaves_nothing() {
     let rpr = r#"<w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:eastAsia="SimSun" w:cs="Simplified Arabic" w:hint="eastAsia"/><w:b/><w:bCs/>"#;
     let (_, archive) = open_run(rpr, ARABIC);
     let xml = restyle(
@@ -362,12 +362,12 @@ fn changed_value_keeps_unowned_attributes_and_off_is_explicit() {
     );
     assert!(
         xml.contains(
-            r#"<w:rPr><w:rFonts w:ascii="Amiri" w:hAnsi="Amiri" w:cs="Amiri" w:eastAsia="SimSun" w:hint="eastAsia"/><w:b w:val="0"/><w:bCs w:val="0"/></w:rPr>"#
+            r#"<w:rPr><w:rFonts w:ascii="Amiri" w:hAnsi="Amiri" w:cs="Amiri" w:eastAsia="SimSun" w:hint="eastAsia"/></w:rPr>"#
         ),
         "{xml}"
     );
     let back = read_docx(&build_docx_with_styles(STYLES_XML, &xml)).unwrap();
     let s = back.document.nth_paragraph(0).unwrap().style_at(0);
-    assert_eq!((s.bold, s.bold_cs), (Some(false), Some(false)));
+    assert_eq!((s.bold, s.bold_cs), (None, None));
     assert_eq!(s.font_family_cs, Some(engine::FontFamily::Amiri));
 }

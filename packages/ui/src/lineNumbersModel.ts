@@ -49,14 +49,19 @@ export function lineNumbersDraft(
     };
 }
 
-/** The draft as `setLineNumbering` takes it. */
-export function lineNumbersPatch(d: LineNumbersDraft): LineNumberingPatch | undefined {
+/** What `setLineNumbering` is to change: only what the user did, so that
+ *  selected sections that differ keep the rest (one without numbers gets
+ *  Word's defaults, which the dialog shows then); `undefined`: no numbers. */
+export function lineNumbersPatch(
+    d: LineNumbersDraft,
+    opened: LineNumbersDraft,
+): LineNumberingPatch | undefined {
     if (!d.on) return undefined;
     return {
-        start_at: d.startAt,
-        distance_pt: d.fromText,
-        count_by: d.countBy,
-        restart: d.restart,
+        ...(d.startAt === opened.startAt ? {} : { start_at: d.startAt }),
+        ...(d.fromText === opened.fromText ? {} : { distance_pt: d.fromText }),
+        ...(d.countBy === opened.countBy ? {} : { count_by: d.countBy }),
+        ...(d.restart === opened.restart ? {} : { restart: d.restart }),
     };
 }
 

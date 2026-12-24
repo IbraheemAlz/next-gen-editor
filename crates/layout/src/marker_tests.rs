@@ -337,9 +337,11 @@ fn a_number_is_drawn_in_its_own_look() {
         assert_eq!(small, below);
         assert!(big > 2.0 * below, "{big} over {below}");
     }
-    /* The font's own pitch: the line of a 28 pt number is one of 28 pt text. */
-    let (a, d) = fonts.face("latin").unwrap().line_metrics().scaled(28.0);
-    near(height(pitch, 28.0).0, a + d, "28 pt");
+    /* The font's own pitch: a 28 pt number reaches up like 28 pt text, and
+    counts below the baseline for nothing (`line_pitch`). */
+    let metrics = fonts.face("latin").unwrap().line_metrics();
+    let (above, below) = (metrics.scaled(28.0).0, metrics.scaled(PX).1);
+    near(height(pitch, 28.0).0, above + below, "28 pt");
 }
 
 /// Digits read left to right in a right-to-left number too: `10.` shows its

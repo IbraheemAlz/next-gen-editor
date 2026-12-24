@@ -139,7 +139,14 @@ fn a_picture_leaves_the_line_and_stays_where_it_stands() {
             assert_eq!((after.floating, after.wrap), (true, Some(mode)), "{what}");
             assert!(after.can_float, "{what}");
             assert_eq!((&after.path, after.at), (&before.path, before.at), "{what}");
-            same_place(&after, &before, &what);
+            if (place.as_str(), mode) == ("Footer", Mode::TopAndBottom) {
+                /* Issue #138 - the words that stood beside it go below it, and
+                a footer keeps its bottom. */
+                let up = before.rect.y - after.rect.y;
+                assert!((20.0..50.0).contains(&up), "{what}: {up} px up");
+            } else {
+                same_place(&after, &before, &what);
+            }
             assert_eq!(undo_depth(&e), depth + 1, "{what}: one step");
             apply(&mut e, wrap(&after, mode));
             assert_eq!(undo_depth(&e), depth + 1, "{what}: no step for a no-op");

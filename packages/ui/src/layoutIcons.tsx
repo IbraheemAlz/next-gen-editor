@@ -4,7 +4,7 @@
  * They show the PAGE, so they do not mirror in a right-to-left host.
  * Decorative (`aria-hidden`): the label beside them names the choice.
  */
-import { For, type Component, type ParentComponent } from 'solid-js';
+import { For, Show, type Component, type ParentComponent } from 'solid-js';
 import type { PageBorderSides, PageNumberPlace } from '@nge/core';
 import type { ColumnPreset } from './columnsModel';
 import type { Margins } from './marginPresets';
@@ -94,9 +94,17 @@ const BORDER_LINES: Record<keyof PageBorderSides, string> = {
     right: 'M17 5V19',
 };
 
-/** A sheet with a line along each of `sides`; the others are dotted in. */
-export const PageBordersIcon: Component<{ sides: PageBorderSides; size?: number }> = (props) => (
+/** A sheet with a line along each of `sides`; the others are dotted in.
+ *  `shadow`: the box is thicker below and on the right (issue #1170). */
+export const PageBordersIcon: Component<{
+    sides: PageBorderSides;
+    shadow?: boolean;
+    size?: number;
+}> = (props) => (
     <Sheet size={props.size}>
+        <Show when={props.shadow}>
+            <path d="M8.75 19.75H17.75V6.75" stroke-width={2} stroke-linecap="square" />
+        </Show>
         <For each={Object.entries(BORDER_LINES) as [keyof PageBorderSides, string][]}>
             {([side, d]) => (
                 <path

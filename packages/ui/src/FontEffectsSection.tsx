@@ -84,7 +84,9 @@ export const CharacterSpacing: Component<{
                 min={MIN_SCALE_PCT}
                 max={MAX_SCALE_PCT}
                 step="1"
-                placeholder={props.unset}
+                /* The box is too narrow for the words. */
+                placeholder={props.unset && '—'}
+                title={props.unset}
                 value={props.draft.scale}
                 {...{ 'data-nge-command': props['data-nge-command'] }}
                 data-nge-field="scale"

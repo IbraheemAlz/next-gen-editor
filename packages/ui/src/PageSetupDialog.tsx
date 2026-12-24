@@ -18,7 +18,9 @@
  * Apply sends what the user changed and nothing else (`pageSetupModel.ts`),
  * in ONE command (`Command::SetPageSetup`): one visit is one undo step (issue
  * #874), and an Apply without a change leaves the document alone (issue
- * #812). "Apply to: Whole document" is offered once there are sections.
+ * #812). "Apply to" is what the change is for: those sections, the text from
+ * the caret on or the selected text (issue #1076: the engine puts in the
+ * section breaks they need), or the whole document.
  */
 import { createSignal, createEffect, For, on, Show, type Component } from 'solid-js';
 import {
@@ -29,6 +31,7 @@ import {
     type PageVerticalAlignment,
 } from '@nge/core';
 import { Dialog } from './Dialog';
+import { restarted } from './dialogAnswer';
 import { refusalText } from './ErrorToast';
 import { t, tn } from './language';
 import { PageIcon } from './layoutIcons';
@@ -37,12 +40,15 @@ import { measureLabel, PT_PER_INCH, type MeasureUnit } from './measure';
 import { MeasureField } from './MeasureField';
 import {
     allMargins,
+    applyChoices,
+    applyHint,
     changedParts,
     pageSetupPatch,
     sectionSetup,
     shownPage,
     withOrientation,
     withPage,
+    type ApplyPlace,
     type PageSetup,
     type Side,
 } from './pageSetupModel';
@@ -100,6 +106,12 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
     const [found, setFound] = createSignal<PageSetup>(fresh());
     const [draft, setDraft] = createSignal<PageSetup>(fresh());
     const [applyTo, setApplyTo] = createSignal<PageSetupScope>('Selection');
+    const [place, setPlace] = createSignal<ApplyPlace>({
+        sections: 1,
+        touched: 1,
+        selected: false,
+        inTable: false,
+    });
     const [error, setError] = createSignal('');
     const [busy, setBusy] = createSignal(false);
     /* An entry refused by the very key or press that also applies keeps the
@@ -117,6 +129,13 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
                 const g = state.sectionGeometry();
                 const setup = g ? sectionSetup(g) : fresh();
                 setSection(g);
+                const kind = state.selectionKind()?.kind ?? 'LINEAR';
+                setPlace({
+                    sections: g?.section_count ?? 1,
+                    touched: g?.selected_sections ?? 1,
+                    selected: kind !== 'LINEAR' || state.selectionWords() !== undefined,
+                    inTable: state.cellProperties() !== undefined,
+                });
                 setFound(setup);
                 setDraft(setup);
                 setApplyTo('Selection');
@@ -153,8 +172,10 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
         const page = shownPage(draft()) ?? (g && { width: g.width_pt, height: g.height_pt });
         if (page) edit(withPage(found(), draft(), { ...page, ...measure }));
     };
-    const sections = () => section()?.section_count ?? 1;
-    const selected = () => section()?.selected_sections ?? 1;
+    const hint = () => {
+        const changed = changedParts(found(), draft()) !== undefined;
+        return applyHint(applyTo(), place().sections, changed);
+    };
 
     const apply = async () => {
         if (refused || busy()) return;
@@ -179,8 +200,8 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
             const evt = await cmd.setPageSetupAtCaret(patch);
             if (evt.type === 'ERROR') setError(refusalText(evt));
             else props.onClose();
-        } catch (e) {
-            setError(String(e));
+        } catch {
+            setError(restarted());
         } finally {
             setBusy(false);
         }
@@ -194,7 +215,7 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
                 'Paper, orientation, direction, vertical alignment and margins of {sections}. Mirrored margins are for the whole document.',
                 {
                     sections: tn(
-                        selected(),
+                        place().touched,
                         'the section containing the caret',
                         'the {n} selected sections',
                     ),
@@ -447,36 +468,32 @@ export const PageSetupDialog: Component<PageSetupDialogProps> = (props) => {
                     </div>
                 </div>
 
-                <Show when={sections() > 1}>
-                    <div class="nge-form__row">
-                        <label class="nge-form__label" for="nge-page-apply-to">
-                            {t('Apply to')}
-                        </label>
-                        <select
-                            id="nge-page-apply-to"
-                            class="nge-form__select"
-                            value={applyTo()}
-                            onChange={(e) => {
-                                setApplyTo(e.currentTarget.value as PageSetupScope);
-                                setError('');
-                            }}
-                        >
-                            <option value="Selection">
-                                {t(selected() > 1 ? 'Selected sections' : 'This section')}
-                            </option>
-                            <option value="WholeDocument">{t('Whole document')}</option>
-                        </select>
-                    </div>
-                    <Show when={applyTo() === 'WholeDocument'}>
-                        <div class="nge-form__hint" role="status">
-                            {t(
-                                changedParts(found(), draft())
-                                    ? 'All {n} sections get what you changed here and keep the rest.'
-                                    : 'All {n} sections get the page setup shown here.',
-                                { n: sections() },
+                <div class="nge-form__row">
+                    <label class="nge-form__label" for="nge-page-apply-to">
+                        {t('Apply to')}
+                    </label>
+                    <select
+                        id="nge-page-apply-to"
+                        class="nge-form__select"
+                        value={applyTo()}
+                        onChange={(e) => {
+                            setApplyTo(e.currentTarget.value as PageSetupScope);
+                            setError('');
+                        }}
+                    >
+                        <For each={applyChoices(place())}>
+                            {(c) => (
+                                <option value={c.scope} disabled={c.disabled === true}>
+                                    {c.label}
+                                </option>
                             )}
-                        </div>
-                    </Show>
+                        </For>
+                    </select>
+                </div>
+                <Show when={hint()}>
+                    <div class="nge-form__hint" role="status">
+                        {hint()}
+                    </div>
                 </Show>
 
                 <p class="nge-form__message" role="alert">

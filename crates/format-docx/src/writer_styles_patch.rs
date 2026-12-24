@@ -80,6 +80,9 @@ fn scan(xml: &[u8]) -> Option<StylesLayout> {
                 }
                 depth += 1;
             }
+            Event::Empty(e) if depth == 1 && e.name().as_ref() == b"w:docDefaults" => {
+                doc_defaults = Some((bom + pos, bom + end));
+            }
             Event::Empty(e) if depth == 1 && e.name().as_ref() == b"w:style" => {
                 styles.push(StyleSlot {
                     id: attr(&e, b"w:styleId"),
@@ -213,9 +216,33 @@ fn rewritten(element: &str, rec: &StyleDef, id: &str, doc: &DocumentTree) -> Opt
         &rec.para,
         &rec.run,
     );
-    /* An element the splice cannot take apart (`<w:style …/>`) is written
-    from the model. */
-    Some(splice_style(element, &rec_parts, &live_parts).unwrap_or(whole))
+    /* The splice takes elements only: a comment among the children goes, not
+    the children this editor does not know (issue #659). */
+    let splice = |element: &str| splice_style(element, &rec_parts, &live_parts);
+    let spliced = splice(element).or_else(|| splice(&without_remarks(element)?));
+    Some(spliced.unwrap_or(whole))
+}
+
+/// `element` without what stands between its children and is no element.
+fn without_remarks(element: &str) -> Option<String> {
+    let mut reader = Reader::from_str(element);
+    let mut out = String::with_capacity(element.len());
+    let (mut depth, mut from) = (0, 0);
+    loop {
+        let event = reader.read_event().ok()?;
+        let to = reader.buffer_position() as usize;
+        let piece = &element[from..to];
+        from = to;
+        match event {
+            Event::Eof => return Some(out),
+            Event::Start(_) => depth += 1,
+            Event::End(_) => depth -= 1,
+            Event::Empty(_) => {}
+            _ if depth == 1 && !piece.trim().is_empty() => continue,
+            _ => {}
+        }
+        out.push_str(piece);
+    }
 }
 
 /// Issue #371 — `source` (the package's `styles.xml`) with only what

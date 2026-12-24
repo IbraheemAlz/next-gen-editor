@@ -1,5 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { boot, burst, ribbonTool, settle } from './helpers/editor';
+import { boot, burst, ribbonTool, settle, styleTool } from './helpers/editor';
 import { documentXml, readZipEntry, storedDocx, stylesXml } from './helpers/docx';
 import { openFile, saveFile } from './helpers/files';
 
@@ -102,8 +102,7 @@ test('the Font dialog shows what the selected words agree on and leaves the rest
 test('a style gets another size for the complex scripts alone', async ({ page }) => {
     test.setTimeout(60_000);
     await open(page);
-    await page.locator('.nge-styles__trigger').click();
-    await page.getByRole('menuitem', { name: 'Edit style Heading 1' }).click();
+    await (await styleTool(page, 'Heading 1', 'Edit style…')).click();
     await page.locator('#nge-style-edit-size').fill('22');
     await page.locator('#nge-style-edit-italic').click();
     await page.getByLabel('For text in').selectOption('Complex scripts (Arabic, Hebrew, …)');
@@ -119,8 +118,9 @@ test('every font of the list is the same entry after a save and reopen', async (
     test.setTimeout(120_000);
     await boot(page);
     const list = page.locator('select.nge-font__family');
+    /* The last row is no font: it opens the box for one's own (#1307). */
     const fonts = await list
-        .locator('option:not([disabled])')
+        .locator('option:not([disabled], [value="+"])')
         .evaluateAll((all) => all.map((el) => (el as HTMLOptionElement).value));
     expect(fonts.length).toBeGreaterThan(8);
 

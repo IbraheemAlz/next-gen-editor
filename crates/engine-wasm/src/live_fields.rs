@@ -118,16 +118,14 @@ impl LiveDoc {
 }
 
 impl LiveFields {
-    /// `doc` and what is laid out for it. The block `composed` shows a live
-    /// composition: it is laid out as it is stored, and says no values.
-    pub(crate) fn over(&self, doc: DocumentTree, composed: Option<u32>) -> LiveDoc {
+    /// `doc` and what is laid out for it.
+    pub(crate) fn over(&self, doc: DocumentTree) -> LiveDoc {
         let mut out = LiveDoc::as_stored(doc);
         if self.0.is_empty() {
             return out;
         }
         for (b, block) in (0u32..).zip(out.stored.blocks.iter_shared()) {
-            let live = self.0.get(&address(block));
-            if let Some(live) = live.filter(|_| composed != Some(b)) {
+            if let Some(live) = self.0.get(&address(block)) {
                 out.laid.blocks.share(b as usize, Arc::clone(&live.laid));
                 out.blocks.insert(b, Arc::clone(live));
             }

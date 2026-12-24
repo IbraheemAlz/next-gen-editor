@@ -33,12 +33,13 @@ export function recoveryRank(candidate: RecoveryCandidate, evt: RecoverAttempt):
 }
 
 /** Issue #268 - the best rank a candidate could reach, before trying it:
- *  a package the store no longer holds is predictably lost. */
+ *  a package the store no longer holds, or a picture, is predictably lost. */
 export function recoveryRankCeiling(candidate: RecoveryCandidate): number {
     const tailComplete = candidate.tailComplete !== false;
     if (candidate.snapshot.length === 0) return tailComplete ? 4 : 0;
     const packageMissing = candidate.packageHash !== undefined && !candidate.package;
-    return (tailComplete ? 3 : 1) + (packageMissing ? 0 : 1);
+    const complete = !packageMissing && !candidate.partsMissing;
+    return (tailComplete ? 3 : 1) + (complete ? 1 : 0);
 }
 
 export interface RecoveryChoice<E extends RecoverAttempt> {

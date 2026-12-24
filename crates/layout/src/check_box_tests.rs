@@ -8,9 +8,9 @@ use crate::check_box::CheckMark;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-const PX: f32 = 20.0;
+pub(super) const PX: f32 = 20.0;
 
-fn face(id: &str, bytes: &[u8]) -> (String, Arc<text_pipeline::LoadedFont>) {
+pub(super) fn face(id: &str, bytes: &[u8]) -> (String, Arc<text_pipeline::LoadedFont>) {
     let face = text_pipeline::LoadedFont::parse(id.into(), bytes.to_vec()).expect("font");
     (id.to_string(), Arc::new(face))
 }
@@ -38,7 +38,7 @@ fn fonts_with_symbols() -> FontStack {
     FontStack::from_faces(HashMap::from([latin(), symbols]), "latin")
 }
 
-fn span(len: usize) -> StyleSpan {
+pub(super) fn span(len: usize) -> StyleSpan {
     StyleSpan {
         start: 0,
         end: len as u32,
@@ -62,11 +62,21 @@ fn lay(text: &str, objects: &[InlineObjectInfo], rtl: bool) -> ParagraphBox {
 }
 
 fn lay_in(fonts: &FontStack, text: &str, objects: &[InlineObjectInfo], rtl: bool) -> ParagraphBox {
+    lay_with(fonts, text, objects, &[span(text.len())], rtl)
+}
+
+pub(super) fn lay_with(
+    fonts: &FontStack,
+    text: &str,
+    objects: &[InlineObjectInfo],
+    spans: &[StyleSpan],
+    rtl: bool,
+) -> ParagraphBox {
     layout_paragraph(ParagraphConfig {
         text,
         fonts,
         inline_objects: objects,
-        spans: &[span(text.len())],
+        spans,
         base_direction: if rtl {
             ShapingDirection::Rtl
         } else {
@@ -90,7 +100,7 @@ fn lay_in(fonts: &FontStack, text: &str, objects: &[InlineObjectInfo], rtl: bool
     })
 }
 
-fn object(at: u32, kind: InlineObjectInfoKind) -> InlineObjectInfo {
+pub(super) fn object(at: u32, kind: InlineObjectInfoKind) -> InlineObjectInfo {
     InlineObjectInfo {
         at,
         width_px: 0.0,

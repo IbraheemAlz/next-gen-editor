@@ -8,6 +8,12 @@
  * messages), would then say it two or three times. Those commands are listed
  * here, by wire name, and skipped by all three; the Dev HUD's last-error row
  * and telemetry still see every error.
+ *
+ * A dialog that stays open on a refusal and says why in its box takes that one
+ * refusal (`saysItself`, which `refusalText` does for it), whatever the command:
+ * the same command from a button is said by the toast as ever. The dialog hears
+ * the answer a moment later than the three, in the same task, so they speak in
+ * the next one (`unlessSaid`).
  */
 import { errorCommand, type ErrorEventLike, type ErrorKind } from '@nge/core';
 
@@ -35,6 +41,9 @@ const SHOWN_BY_THEIR_CONTROL: ReadonlySet<string> = new Set([
     'LOAD_FONT',
     /* Issue #657 - `ParagraphBordersDialog` says why in the box. */
     'SET_PARAGRAPH_BORDERS',
+    /* Issue #920 - `ConvertDialog` says why under its boxes. */
+    'CONVERT_TEXT_TO_TABLE',
+    'CONVERT_TABLE_TO_TEXT',
     /* Issue #1024 - a click on a picture that is gone by then: the page has
        taken it away, there is nothing to say. */
     'SELECT_OBJECT',
@@ -48,10 +57,28 @@ const QUIET_IN_A_CELL: ReadonlySet<string> = new Set([
     'INSERT_COLUMN_BREAK',
 ]);
 
+/** What dialogs have taken over, by the engine's message, until the three have
+ *  asked. */
+const saidInItsBox = new Set<string>();
+
+/** A dialog says this refusal in its box; to be called when the answer comes. */
+export function saysItself(error: { message: string }): void {
+    saidInItsBox.add(error.message);
+    setTimeout(() => saidInItsBox.delete(error.message));
+}
+
+type Refusal = ErrorEventLike & { kind?: ErrorKind | undefined };
+
+/** Says a refusal, unless the control that asked for it does. */
+export function unlessSaid(error: Refusal, say: () => void): void {
+    setTimeout(() => {
+        if (!isShownByItsControl(error)) say();
+    });
+}
+
 /** Whether the control that sent the refused command shows the refusal. */
-export function isShownByItsControl(
-    error: ErrorEventLike & { kind?: ErrorKind | undefined },
-): boolean {
+export function isShownByItsControl(error: Refusal): boolean {
+    if (saidInItsBox.has(error.message)) return true;
     const command = errorCommand(error);
     if (command === undefined) return false;
     return (

@@ -40,6 +40,7 @@
 
 use crate::Vector;
 use crate::captions::{NumberLook, sequence_name};
+use crate::content_control::Head;
 use crate::date_language::MonthForm;
 use crate::nesting::for_each_paragraph_nested;
 use crate::tc_fields::CONTENTS_LIST;
@@ -658,6 +659,71 @@ fn right_to_left_code(instruction: &str, locked: bool) -> crate::FieldSource {
     }
 }
 
+/// The runs `xml`, each of them saying `<w:rtl/>` (§17.3.2.30) or whatever
+/// else it says about its direction.
+fn marked_right_to_left(xml: &[u8]) -> Vec<u8> {
+    /* What stands behind it in a `<w:rPr>` (§17.3.2.28). */
+    const BEHIND: [&[u8]; 7] = [
+        b"cs",
+        b"em",
+        b"lang",
+        b"eastAsianLayout",
+        b"specVanish",
+        b"oMath",
+        b"rPrChange",
+    ];
+    const MARK: &str = "<w:rtl/>";
+    struct Run {
+        node: usize,
+        properties: Option<usize>,
+        says: bool,
+        next: Option<usize>,
+    }
+    let h = Head::of_field(xml);
+    let mut runs: Vec<Run> = Vec::new();
+    for (i, node) in h.nodes.iter().enumerate() {
+        match (h.name(i), runs.last_mut()) {
+            (b"r", _) if h.prefix(i) == b"w:" && !node.empty => runs.push(Run {
+                node: i,
+                properties: None,
+                says: false,
+                next: None,
+            }),
+            (b"rPr", Some(run)) if node.parent == Some(run.node) => run.properties = Some(i),
+            (name, Some(run)) if node.parent.is_some() && node.parent == run.properties => {
+                run.says |= name == b"rtl";
+                if BEHIND.contains(&name) {
+                    run.next.get_or_insert(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::with_capacity(xml.len() + 32 * runs.len());
+    let mut done = 0;
+    for run in runs.iter().filter(|run| !run.says) {
+        let whole = format!("<w:rPr>{MARK}</w:rPr>");
+        let (at, mark) = match run.properties.map(|i| &h.nodes[i]) {
+            None => {
+                let at = h.nodes[run.node].tag.end;
+                (at..at, whole)
+            }
+            Some(own) if own.empty => (own.tag.clone(), whole),
+            Some(own) => {
+                let end_tag = xml[..own.end].iter().rposition(|&b| b == b'<');
+                let at = run.next.map(|i| h.nodes[i].tag.start).or(end_tag);
+                let at = at.unwrap_or(own.end);
+                (at..at, MARK.to_owned())
+            }
+        };
+        out.extend_from_slice(&xml[done..at.start]);
+        out.extend_from_slice(mark.as_bytes());
+        done = at.end;
+    }
+    out.extend_from_slice(&xml[done..]);
+    out
+}
+
 /// Issue #697 — why [`Field::normalized_code`] refuses a field code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FieldCodeRefusal {
@@ -1261,23 +1327,31 @@ impl DocumentTree {
     /// Issue #827 — the code of a field made or changed here is saved as Word
     /// writes one: in right-to-left text its runs say `<w:rtl/>`. A result
     /// Word updates takes the formatting of the code, and that is what makes
-    /// the names of a date come from `w:lang w:bidi`.
+    /// the names of a date come from `w:lang w:bidi`. Issue #274 — a field with
+    /// a source keeps it, its runs marked: the writer puts the code into them.
     pub(crate) fn with_field_code_spelled(mut self, path: &BlockPath, index: usize) -> Self {
         let right_to_left = self.paragraph_at_path(path).is_some_and(|p| {
             p.fields.get(index).is_some_and(|f| {
+                let current = |s: &crate::FieldSource| s.is_current(&f.instruction);
                 f.span.is_none()
-                    && !f
-                        .source
-                        .as_ref()
-                        .is_some_and(|s| s.is_current(&f.instruction))
+                    && !f.source.as_deref().is_some_and(current)
                     && self.field_language(p, f).is_right_to_left()
             })
         });
         if right_to_left {
             crate::mutate_paragraph_in_top(&mut self.blocks, path, |p| {
                 if let Some(f) = p.fields.get_mut(index) {
-                    let code = right_to_left_code(&f.instruction, f.is_locked());
-                    f.source = Some(Box::new(code));
+                    let locked = f.is_locked();
+                    match f.source.as_deref_mut().filter(|s| !s.open.is_empty()) {
+                        Some(source) => {
+                            for runs in [&mut source.open, &mut source.close] {
+                                *runs = marked_right_to_left(runs);
+                            }
+                        }
+                        None => {
+                            f.source = Some(Box::new(right_to_left_code(&f.instruction, locked)))
+                        }
+                    }
                 }
             });
         }
@@ -1836,6 +1910,10 @@ fn map_block(block: &Block, f: &impl Fn(&Paragraph) -> Paragraph, depth: u32) ->
         Block::Table(t) => Block::Table(t.clone()),
     }
 }
+
+#[cfg(test)]
+#[path = "field_code_tests.rs"]
+mod field_code_tests;
 
 #[cfg(test)]
 mod tests {

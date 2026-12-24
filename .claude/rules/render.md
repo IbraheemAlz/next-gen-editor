@@ -82,8 +82,17 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   matrix), never the height. A raised / lowered run adds what it reaches
   past the line AFTER the line-spacing multiple (`char_fx::growth`) and
   shifts through `baseline_shift_px`. The paragraph cache key hashes all of
-  it (`hash_span_style`, exhaustive). `<w:em>` and the `<w:kern>` threshold
-  are transported, not laid out (#912).
+  it (`hash_span_style`, exhaustive). `<w:em>` is transported, not laid out
+  (#912).
+- **Pairs are kerned and letters joined where the document asks (#912,
+  measured in Word's PDF).** `engine::Typography`: `<w:kern>` (from which size
+  on), `<w14:ligatures>`; `SpanFx::{unkerned, unjoined}` hand it to the shaper,
+  for scripts outside the complex ones only (Arabic always joins and keeps lam
+  with alef). A FILE that says nothing means neither
+  (`Typography::OF_SILENCE`, laid under its styles by
+  `word_defaults::complete_run_defaults`); text no file speaks for has both.
+  Word's Arial, Times New Roman and Cambria have no ligatures: a face that
+  stands in for them must have none in `liga` either (tested).
 - **Kashida sites are cluster JUNCTIONS (issue #700).**
   `distribute_to_kashida_points` walks `line_clusters` (glyphs sharing a
   cluster value), reads each cluster's joining off ALL its characters
@@ -99,7 +108,7 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   `StyleContext::text_style` / `engine::StyleCascade::text_style`. The
   character level TOGGLES bold, italic, strike, caps and small caps (issue
   #801, `docx.md`): it is no plain `merged_with`. Span materialization, the paragraph
-  mark (an empty line's pitch, the mark on a last line), the IME preview,
+  mark (an empty line's pitch, the mark on a last line),
   hyphenation and the caret / toolbar read-back all go through it — never
   `run_base.merged_with(span)` by hand. The paragraph cache key hashes the
   default character style and the folded definition of every one the
@@ -107,7 +116,9 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
 - **Line composition (issues #702 / #703 / #706 / #760 / #761 / #767).**
   `layout::line_fill::LineFiller` is THE greedy filler: `compose_width_lines`
   and the float-wrap composer both fill their lines through it (never add a
-  second accumulation loop), so these rules hold for both.
+  second accumulation loop), so these rules hold for both. Where a line may
+  end says `layout::line_opportunities` alone (table columns ask it too):
+  UAX #14, but the number of a note stays with the word in front of it.
   (1) White space a line ends with HANGS (#702): a segment fits when its
   INK does (`segment_fits`), the alignment offset and the justify target
   use the ink (`hanging_advance` → `alignment_origin_x(.., hang, ..)`,
@@ -142,7 +153,11 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   Justification stretches U+0020 and nothing else (#603,
   `break_rules::is_justify_space`, the ONE predicate for the shares of a
   Latin and of a mixed line): a no-break, em or ideographic space keeps its
-  width, and a Latin line without a U+0020 is not stretched. A soft break
+  width, and a Latin line without a U+0020 is not stretched. The same spaces
+  are SQUEEZED when that takes one more word on the line (#1241, measured on
+  2,800 line ends; compatibility mode 15): each by at most a quarter, and by
+  less than half of what it would gain without the word
+  (`break_rules::takes_by_squeezing`, the last line too). A soft break
   (U+2028, `<w:cr/>`) stretches the line it ends like a wrapped one, at its
   spaces only (no Kashida), unless `<w:doNotExpandShiftReturn/>`
   (`DocumentSettings::do_not_expand_shift_return`); what a break character
@@ -227,8 +242,7 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   Phase-1 append; an IME commit and a one-line paste are `InsertText`s),
   the multi-line `PastePlain` line by line as if typed with Enter between
   (`multiline_typed_direction`), `PasteHtml`'s landing paragraph, the
-  `RenderPage` seed (`seeded_document`) and the IME preview
-  (`composition_base_direction`, so a commit never flips the line). The
+  `RenderPage` seed (`seeded_document`). The
   saved `.docx` carries `<w:bidi/>`, so it reopens — in Word too —
   identically. A paragraph that holds text or has a direction (read from
   a file, set on the toolbar, copied by Enter) is never flipped; Latin
@@ -282,6 +296,15 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   starts and ends is `PageBox::body_top()` / `body_bottom()` (the edges are
   stamped on `PageDecor::exact_margins`): the header / footer click zones
   read it too. Never add a band's height to `margins` on a call site.
+- **A drawing of a band that reaches into the body is clicked like its band
+  (#602, not measured): `layout::band_drawings`.** A place below the header
+  belongs to it only where its drawing is what stands there: in front of the
+  band's text (`FloatLayer::BandFront`, a watermark never), filled (an outline
+  is looked through), not around the whole text area, and only above and below
+  whatever of the body crosses it, which lies over it.
+  Read with the page's facts, sent as `Painted.band_drawings`, asked by
+  `headerFooterZoneAt(page, point)` behind the margins: the ONE zone question of
+  clicks, drags and dropped files.
 - **A section's columns have ONE resolution (issue #460).**
   `engine::ColumnLayout::resolve(spec, text_width, scale, rtl)` turns the
   `<w:cols>` model (`ColumnSpec`: `count` / `gutter_pt`, and with
@@ -321,12 +344,19 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   lowers it there with `w:position`, so that shift is part of the way, never on
   top of it (`into_frame`). A page break before either paragraph is before both
   (#992), and the paragraph's automatic gap is the frame's. Beside a text of
-  fewer lines the letter hangs from the first line's capitals and what follows
-  begins below it (`DropCapCarry::place`; Word sets the next lines beside it:
-  #983). A command makes the letter as large as reaches from the first line's
+  fewer lines the letter hangs from the first line's capitals
+  (`DropCapCarry::place`) and the lines behind the text run beside it (#983):
+  `layout::dropped_letter` knows how deep the letter reaches though its box has
+  no height, the wrap loop cuts what follows as a floating object does, a table,
+  another letter and the endnotes begin below it. A paragraph that would fit there
+  only uncut goes to the next column or page (`WrapCutout::MOVES_ON`), or it would
+  come and go with every pass. The letter stands whole on its page or goes to the
+  next one with its text (#1192, measured). A command makes the letter as large as reaches from the first line's
   capitals to the last baseline (`Engine::drop_cap_size`): the column's real
   lines, without the paragraph mark, which is in the taller Arabic face in a
-  right-to-left paragraph.
+  right-to-left paragraph. A letter without room for ALL the lines it stands
+  beside begins the next page or column, and its paragraph with it (#1192,
+  measured; `place_step` asks the letter's line, its box has no height).
 
 ## Font substitution and line pitch (issue #329)
 
@@ -545,24 +575,28 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   `paragraph_line_rule`): a line is the largest `ascent + line gap` plus
   the largest `descent` of its runs' faces under
   `LoadedFont::line_metrics` (Windows Word's rule: win extent + GDI
-  external leading, typo metrics when `USE_TYPO_METRICS`), × the `auto`
-  multiple / floored by `atLeast`, the extra space ABOVE the text; a
-  runless line takes the paragraph mark's face. A substituted run whose
-  row names `metrics_from` is as high as in the font the document names
-  (`VisualRun::metrics_font`): that font's clone, or its own published
-  numbers where no shipped face measures like it (Cambria, Georgia, Tahoma,
-  three Arabic families: `substitution::PUBLISHED`, #474, two sources each,
-  none measured in Word). Ask `FontStack::line_metrics(id)`, never the face
-  behind the id. Only `exact` is absolute. The configured
+  external leading, typo metrics when `USE_TYPO_METRICS`). What a spacing makes
+  of it is `line_pitch::LineRoom::of` alone (#1231 / #1232, measured): an
+  `auto` multiple puts its extra space BELOW the text (`LineBox::spare`: a
+  page may end in it, never the notes begin in it), one below 1 cuts both
+  sides, `atLeast` adds above, `exact` has its baseline at four fifths. The
+  paragraph mark and white space count only on a line without text, a list
+  number with its ascent alone; a picture alone takes a line of its run at
+  least. A run is as high as in the font the document names
+  (`VisualRun::metrics_font`): that font's clone (`metrics_from`), or its own
+  numbers where no shipped face measures like it (`substitution::PUBLISHED`,
+  #474 / #1288, read off Word's lines), which count without any stand-in too
+  (`published_family`: text in Aptos, Word's bullet in Symbol). Ask
+  `FontStack::line_metrics(id)`, never the face behind the id. Only `exact`
+  is absolute. The configured
   `RenderConfig::line_height` sets no line's pitch any more (it is the
   nominal fallback when no face can be measured), so a document typed
   here lays out identically after `SaveDocx` + reopen (pinned by the
   fuzz-native `a_typed_document_reopens_from_its_docx_with_identical_geometry`).
   Never re-introduce a per-document pitch switch.
 - The rule is the Windows one on purpose (Arabic documents are authored
-  there); Mac Word uses `hhea`. Whether Windows Word honours
-  `USE_TYPO_METRICS` is unverified (Amiri: 1.758 em typo vs 2.760 em win)
-  — `text_pipeline::fonts::word_line_metrics` is the one place to flip it.
+  there); Mac Word uses `hhea`. Word honours `USE_TYPO_METRICS` (measured on
+  Aptos); `text_pipeline::fonts::word_line_metrics` is the one place.
 
 ## Canvas2D backend
 
@@ -960,6 +994,12 @@ hard failure so CI catches a new loop instead of a silent recovery.
 - **Compound lines close with each other:** where two edges meet, the k-th
   line from outside ends at the other edge's k-th line (`BorderEdge::meets`;
   `None` = flush). So a `double` box is two closed rectangles.
+- **A shadow (`w:shadow`) and a 3-D line (`w:frame`) show below a box and
+  where its reading ends (#1170):** right, or left of a right-to-left
+  paragraph; `border_paint::box_edge_pieces`, for paragraphs and pages, never
+  for a table, so `DecorEdge::pieces` / `PageBorderBox::pieces` give both
+  painters the same. The band is as thick as the whole stroke, in its colour,
+  and takes no room: read from the standard, not measured in Word.
 - What a `w:val` means is `engine::BorderLine` (`engine/src/border_line.rs`,
   `BorderStyle::line()` / `from_token()` / `token()`): the readers store
   a line style in its canonical `ST_Border` spelling and an artwork name
@@ -1046,9 +1086,20 @@ hard failure so CI catches a new loop instead of a silent recovery.
   is dropped). Beside a float the outline and the fill follow the shortened
   lines, no side line there (`para_border::Steps`, #823). Never stroke a
   `ParagraphBox` rect.
-- **What text lands on is noticed by the back end** (`canvas2d_text::Painted`,
-  #900, above). `render::ground` (#936: `GlyphRun::{bg_color, composite}`) said
-  it from the scene before; no painter reads that any more, and it goes (#1248).
+- **In a cell it stands between the lines of the cell:** those are painted over
+  it on whole pixels, their room in the layout is exact. `layout::seen_in_cell`
+  says between which heights a line inside is seen, `seen_between` moves an edge
+  in by what was rounded.
+- **What belongs to a text stands on whole pixels too (#1213).** The canvas cuts
+  the place of a letter to a pixel row, so everything counts from that row,
+  `BorderUnits::row`: `render/src/text_lines.rs` (underline, strike, leaders; a
+  pattern goes on over runs of one look), the highlight, the rules of formulas,
+  check boxes, the lines between columns and above notes. `span` / `line` /
+  `thick` round (two that touch still do), nothing is a literal pixel. Turned
+  text has no rows: `units_under` hands it exact units, as the PDF's painter
+  has. `whole_pixel_tests` reads whole pages: a new kind of line joins it.
+- What text lands on is noticed by the back end (`canvas2d_text::Painted`, #900,
+  above); the scene says nothing about it.
 
 ## Drawn check boxes (issues #862 / #275)
 
@@ -1059,14 +1110,18 @@ hard failure so CI catches a new loop instead of a silent recovery.
   like) the run's OWN face lacks, in a full-width cell. Such a run holds one
   glyph of id 0 with an advance and says the character in `reads_as`;
   `VisualRun::check_box_at` gives the lines to the scene
-  (`push_check_box`) and to the PDF (`emit_check_box`, no missing glyph).
+  (`push_check_box`) and to the PDF (`format-pdf/src/check_boxes.rs`, list
+  bullets too), which has the character in its text layer as it has an
+  emoji's (`color_glyphs`: an invisible space with `/ActualText`, #1014).
   Another loaded face never draws it and none is fetched for it
   (`without_drawn_boxes`): one `✔` elsewhere must not restyle every check
   box. U+25A1 (the stand-in) and a box with U+FE0F (an emoji) are no drawn
   boxes.
-- A legacy list is its chosen entry shaped as ONE caret object
-  (`InlineObjectInfoKind::FormText`). `build_line` and `measure_text` size
-  both through the same helpers.
+- A legacy list is its chosen entry, set like any text (a face per script,
+  reading order, spacing: `paragraph::entry_runs`, asked by `build_line` and
+  the width probe; #1014) and ONE caret object
+  (`InlineObjectInfoKind::FormText`): all its runs stand for the anchor's
+  bytes, and `build_line_run_geom` makes one `RunGeom` with two stops of them.
 
 ## Picture frames (issue #191)
 
@@ -1094,14 +1149,37 @@ hard failure so CI catches a new loop instead of a silent recovery.
   Scene, PDF and the click sorts read `FloatBox::layer()`, never `behind_doc`.
   Word also pales the bands while the body is edited (#1243).
 - A fixed offset places the frame, an alignment keyword the painted box; a
-  wrap polygon turns with the picture. Neither is verified against Word yet
-  (#868).
+  wrap polygon turns with the picture (#868, measured).
 - The layout cache keys hash the framing (a crop moves no geometry). A test of
   that needs a page WITHOUT a wrapping float: one makes every paragraph of its
   page lay out again uncached, which hides a key that misses a field (#870).
 - The shell turns the selection overlay with ONE CSS rotation
   (`ImageRect.rotation_deg`), reads a drag along the frame's own axes and
   hit-tests the turned shape (`ts/src/input/picture-frame.ts`).
+
+## Text around objects (issues #82 / #138 / #1283)
+
+- **One loop, `layout::wrap`.** A finished page says what its objects cut out of each paragraph (`derive_plan`), the
+  text is laid out again, until the two agree (`WrapConvergence`). The body runs round every object of its page, those
+  of the header and footer too: it begins at its margin and the object stays (measured in Word's reading view).
+- **A header or footer, a table cell and a text box are pages of their own for that loop:** `layout::story_wrap` makes
+  the page, engine-wasm `story_wrap::settle` drives it, and the function that lays the story out anyway takes the
+  `WrapPlan`; never add a second one. In a band every object counts where it is painted, a logo placed from the page
+  too. In a cell only one placed from its column or its text does: placed from the page it is somewhere else for every
+  row.
+- **`Through` lets text into the openings of the wrap polygon, `Tight` stays outside its left and right extents** (#139,
+  ECMA-376; `layout::wrap_through`): an opening counts where it is free at every height of the line. The inch below
+  closes narrow ones too; a polygon of too many corners is wrapped by its extents.
+- **A cell is as high as its objects:** `cell_content_height` is the one measure for row heights, `vAlign` and page
+  cuts, and a row moves on whole before a cut goes through one. What a cell's text is cut by follows from the cell and
+  its width, so the table caches key it already; but such a paragraph never only moves to another width
+  (`ParaFlow::fits_from` is off).
+- **Text goes beside an object only where an inch is left** (`ROOM_BESIDE_PT`, #1283; Word's documented rule, not
+  measured), counted from the edge of the column or from the next object. The plan closes the narrow strips, the line
+  composer knows nothing of it; its own limit (1.5 line heights) is for dropped letters and indents.
+- Limits: a band is laid out once per kind of page, so in a section with mirrored margins an object placed from the
+  page cuts the header's text as on the first page; a merged cell cut by a page ignores its objects; a note shows no
+  floating picture.
 
 ## Formulas (issue #858)
 
@@ -1174,8 +1252,10 @@ hard failure so CI catches a new loop instead of a silent recovery.
   `DocumentSettings::shown_page_color()`: a colour AND
   `<w:displayBackgroundShape/>`) is the first thing scene, Vello and PDF paint,
   edge to edge. Whatever blends with "the paper" (glyph edges on Canvas2D, the
-  flattened alpha of PDF/A-1b and PDF/X-3) mixes with it, never with white. The
-  export has one switch, `PdfExportOptions::with_page_background`.
+  flattened alpha of PDF/A-1b and PDF/X-3) mixes with it, never with white. A
+  print goes without it: `Engine::export_pdf_on_white` lays the document out as
+  if it had none (#937), `PdfExportOptions::with_page_background` only skips the
+  fill.
 - **A watermark is ONE path** in a behind-text header float
   (`engine-wasm/src/page_marks.rs` `watermark_drawing`): the shaped line's
   advance fills the shape's width and its faces' `em_extents` the height, each
@@ -1331,6 +1411,23 @@ hard failure so CI catches a new loop instead of a silent recovery.
   character, or the text with a field's value of this page (#784,
   `field_layout::to_source_offsets`; a band's box addresses the part's own
   text too). Never add a second glyph → text path.
+- **A line is one line to a reader (issue #797).** Readers collect codes from
+  left to right, turn a right-to-left line round letter by letter, and PDFium
+  (Chrome, Edge) begins a new line where a code leaves the baseline. So (1) no
+  code stands for several right-to-left letters: a glyph they share (لله in Noto
+  Naskh) keeps its last letter, the others follow as invisible text, each behind
+  its own vowel signs (`letter_slots.rs`); (2) every code stands at the pen on the
+  baseline: what is drawn beside it (a vowel sign, a lifted letter, the alef of
+  لا) is a composite glyph with the way in it (`moved_glyphs.rs`, TrueType only),
+  with a thousandth of an em of room (pdf.js) and one point down among the letters
+  (PDFium in a heading); (3) an `/ActualText` is turned round with its line too, so
+  a letter and its signs must do without: the harvest gives signs to the glyphs
+  without room, and the order of the signs of one letter does not count
+  (`text_map::same_text`). (1) and (2) change the copy of the face that is subset,
+  `/W` and the program alike. Look at a change here with PDFium, pdf.js, poppler
+  and MuPDF.
+- Text below the frame of a box is not in the file (`shown_above`), as on the
+  canvas: a clip hides it from the eye only.
 - **Pictures are prepared, compressed and dropped one at a time (issue
   #710).** `encode_image` deflates a decoded image as soon as it is
   prepared (a JPEG is BORROWED from the media blob), and the export's
