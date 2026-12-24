@@ -341,14 +341,20 @@ fn something(rng: &mut Rng, doc: &DocumentTree) -> Vec<Command> {
     }
 }
 
-/// Layouts a test must have seen that kept pages in front, and as many that
-/// took pages from behind.
+/// Layouts a test must have seen that kept pages in front, and as many of the
+/// kind it is about ([`JOINED`], [`BANDS`]).
 const ENOUGH: usize = 6;
+
+/// Those that took pages from behind.
+const JOINED: fn(&Tally) -> usize = |tally| tally.joined;
+
+/// Those that put a header on the pages there were.
+const BANDS: fn(&Tally) -> usize = |tally| tally.bands;
 
 /// Random documents of `blocks` blocks, laid out `depth` points deep: `step`
 /// is done `steps` times to the twins on each, from the seed `first` on, until
-/// [`ENOUGH`] layouts were made from the one before. `SEEDS=200` takes that
-/// many documents, `SEED=7` this one.
+/// [`ENOUGH`] layouts were made from the one before, and so many of `kind`.
+/// `SEEDS=200` takes that many documents, `SEED=7` this one.
 ///
 /// Which document a seed makes changes with everything `varied_documents.rs`
 /// learns, and some are laid out whole at every edit: with line numbers, with
@@ -360,6 +366,7 @@ fn documents(
     (blocks, with): (usize, With),
     depth: f32,
     steps: usize,
+    kind: fn(&Tally) -> usize,
     mut step: impl FnMut(&mut Twins, &mut Rng, &str),
 ) {
     let number = |name| std::env::var(name).ok().and_then(|n| n.parse::<u64>().ok());
@@ -372,7 +379,7 @@ fn documents(
     kept_table::SHORTEST.with(|n| n.set(2));
     let before = tally();
     let enough =
-        |now: Tally| now.kept >= before.kept + ENOUGH && now.joined >= before.joined + ENOUGH;
+        |now: Tally| now.kept >= before.kept + ENOUGH && kind(&now) >= kind(&before) + ENOUGH;
     let reused = || tally().kept + tally().joined;
     for seed in seeds {
         let mut rng = Rng::new(seed);
@@ -399,19 +406,26 @@ fn documents(
 
 /// Something is done to the body, and now and then more of it is shown.
 fn run(first: u64, blocks: usize, steps: usize, with: With, depth: f32) {
-    documents(first, (blocks, with), depth, steps, |twins, rng, what| {
-        let doc = twins.quick.undo.current().clone();
-        let more_shown = depth < 1.0e6 && rng.chance(15);
-        for cmd in something(rng, &doc) {
-            twins.apply(&cmd, &format!("{what}: {}", short(&cmd)));
-        }
-        if more_shown {
-            for e in [&mut twins.quick, &mut twins.full] {
-                e.lazy_layout.min_target_y += 700.0;
+    documents(
+        first,
+        (blocks, with),
+        depth,
+        steps,
+        JOINED,
+        |twins, rng, what| {
+            let doc = twins.quick.undo.current().clone();
+            let more_shown = depth < 1.0e6 && rng.chance(15);
+            for cmd in something(rng, &doc) {
+                twins.apply(&cmd, &format!("{what}: {}", short(&cmd)));
             }
-            twins.compare(&format!("{what}: a longer band"));
-        }
-    });
+            if more_shown {
+                for e in [&mut twins.quick, &mut twins.full] {
+                    e.lazy_layout.min_target_y += 700.0;
+                }
+                twins.compare(&format!("{what}: a longer band"));
+            }
+        },
+    );
 }
 
 /// The first words of a command.
@@ -488,7 +502,7 @@ fn long_notes_are_laid_out_as_in_full() {
 fn a_review_view_made_from_the_last_one_is_the_one_made_in_full() {
     let mut steps = 0;
     let plain = (30, With::default());
-    documents(2, plain, 1.0e9, 24, |twins, rng, what| {
+    documents(2, plain, 1.0e9, 24, JOINED, |twins, rng, what| {
         if !twins.quick.tracking_changes {
             twins.apply(&Command::ToggleTrackChanges { enabled: true }, "recording");
         }
@@ -660,7 +674,7 @@ fn a_page_with_an_edited_note_is_laid_out_as_in_full() {
         }
     };
     for (first, depth) in [(10, 1.0e9), (30, 700.0)] {
-        documents(first, (30, With::EVERYTHING), depth, 8, &mut step);
+        documents(first, (30, With::EVERYTHING), depth, 8, JOINED, &mut step);
     }
     assert!(notes_written > 5, "{notes_written}");
 }
@@ -765,7 +779,11 @@ fn pages_with_an_edited_header_are_laid_out_as_in_full() {
                 5 => vec![
                     Command::InsertField {
                         at: None,
-                        kind: *rng.pick(&[bridge::FieldKind::Page, bridge::FieldKind::NumPages]),
+                        kind: *rng.pick(&[
+                            bridge::FieldKind::Page,
+                            bridge::FieldKind::NumPages,
+                            bridge::FieldKind::ChapterTitle,
+                        ]),
                     },
                     type_text("d"),
                 ],
@@ -785,10 +803,8 @@ fn pages_with_an_edited_header_are_laid_out_as_in_full() {
         }
     };
     for (first, depth) in [(10, 1.0e9), (30, 700.0)] {
-        documents(first, (30, With::EVERYTHING), depth, 12, &mut step);
+        documents(first, (30, With::EVERYTHING), depth, 12, BANDS, &mut step);
     }
-    let tally = tally();
-    assert!(tally.bands >= 2 * ENOUGH, "{tally:?}");
 }
 
 /// Issue #1337 — a letter in a header is put on the pages that show it, and
@@ -954,7 +970,7 @@ fn boxes_of_borders_are_laid_out_as_in_full() {
         ..Default::default()
     };
     let plain = (60, With::default());
-    documents(2, plain, 1.0e9, 60, |twins, rng, what| {
+    documents(2, plain, 1.0e9, 60, JOINED, |twins, rng, what| {
         let blocks = twins.quick.undo.current().blocks.len();
         let at = bpos_top(rng.below(blocks) as u32, 0);
         let edge = rng.chance(75).then(|| line.clone());

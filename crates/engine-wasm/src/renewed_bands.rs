@@ -188,7 +188,9 @@ impl NewBands<'_> {
         Some(())
     }
 
-    /// `band` on `page`, of `total`, with the values of its fields there.
+    /// `band` on `page`, of `total`, with the values of its fields there. What
+    /// it asks of the pages around for the first time is said behind the flow
+    /// ([`Reuse::retitle`]).
     fn show(
         &self,
         page: &mut PageBox,
@@ -198,8 +200,9 @@ impl NewBands<'_> {
     ) {
         let number = page.decor.number.clone().map(|s| (page.page_number, s));
         let env = self.engine.field_env();
+        let env = env.with_page(number, Some(total as u32));
         if let Some(band) = &mut band {
-            band.evaluate_fields(&env.with_page(number, Some(total as u32)));
+            band.evaluate_fields(&env.with_texts(page.decor.texts.clone()));
         }
         match header {
             true => page.header = band,
