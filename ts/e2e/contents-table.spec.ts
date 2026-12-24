@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, documentText, ribbonTool, settle } from './helpers/editor';
+import { mirrorRows } from './helpers/cells';
 import { documentXml, readZipEntry, storedDocx } from './helpers/docx';
 
 /* Issues #146 / #147 / #148 / #984 — the table of contents as in Word: from
@@ -130,17 +131,14 @@ test('one in a table cell: from the ribbon, and F9 keeps it up to date', async (
     await settle(page);
     await (await ribbonTool(page, 'References', 'Table of Contents')).click();
     await settle(page);
-    const listed = async (entry: string) =>
-        (await documentText(page)).split(entry).length - 1;
-    expect(await listed('One\t1')).toBe(1);
-    expect(await listed('Two\t1')).toBe(1);
+    expect(await mirrorRows(page)).toEqual([['Contents|One\t1|Two\t1', 'beside']]);
 
     /* A heading of the body becomes another one. */
     await caret(page, 2, 3);
     await page.keyboard.type(' and a half');
     await settle(page);
     await press(page, 'F9');
-    expect(await listed('Two and a half\t1')).toBe(1);
+    expect(await mirrorRows(page)).toEqual([['Contents|One\t1|Two and a half\t1', 'beside']]);
     const xml = await savedPart(page, 'word/document.xml');
     const inCell = xml.slice(xml.indexOf('<w:tc>'), xml.indexOf('</w:tc>'));
     expect(inCell).toContain('Contents');
@@ -148,6 +146,14 @@ test('one in a table cell: from the ribbon, and F9 keeps it up to date', async (
     expect(inCell.split('w:fldCharType="end"').length).toBe(
         inCell.split('w:fldCharType="begin"').length,
     );
+
+    /* The update, the letters, the list: each is taken back on its own. */
+    await press(page, 'Control+z');
+    expect(await mirrorRows(page)).toEqual([['Contents|One\t1|Two\t1', 'beside']]);
+    await press(page, 'Control+z');
+    expect((await lines(page)).slice(1)).toEqual(['One', 'Two']);
+    await press(page, 'Control+z');
+    expect(await mirrorRows(page)).toEqual([['Contents', 'beside']]);
 });
 
 test('it is still updated after tracked typing where it ends', async ({ page }) => {

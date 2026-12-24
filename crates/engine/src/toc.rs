@@ -1291,10 +1291,10 @@ impl DocumentTree {
     /// Issue #81 — insert an empty TOC stub (Head + Tail on one empty
     /// paragraph carrying `switches`' instruction) at `at`: before the
     /// caret's paragraph when the caret is at its start, after it at its
-    /// end, else (or where it ends a section) the paragraph is split and
-    /// the stub goes between. In the body or, issue #1147, in the table cell
-    /// `at` is in. Returns the tree and where the stub is; the caller
-    /// regenerates (with page numbers) afterwards.
+    /// end or when it is empty, else (or where it ends a section) the
+    /// paragraph is split and the stub goes between. In the body or, issue
+    /// #1147, in the table cell `at` is in. Returns the tree and where the
+    /// stub is; the caller regenerates (with page numbers) afterwards.
     pub fn insert_toc_at(
         &self,
         at: &LogicalPos,
