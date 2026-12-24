@@ -1,0 +1,67 @@
+/* A row of the style menu, and under it what else there is to do with the
+ * style (issues #21, #1299). */
+
+.nge-styles__row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: var(--nge-space-1);
+}
+
+.nge-styles__more {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    min-height: 28px;
+    padding: 0;
+    border: none;
+    border-radius: var(--nge-radius-sm);
+    background: transparent;
+    color: var(--nge-color-text-muted);
+    cursor: pointer;
+    opacity: 0;
+    transition:
+        opacity var(--nge-transition-fast),
+        background var(--nge-transition-fast);
+}
+
+/* Shown with the pointer on its row, the keyboard in it or its list open; a
+ * finger has no pointer to rest anywhere. */
+.nge-styles__row:hover .nge-styles__more,
+.nge-styles__row:focus-within .nge-styles__more,
+.nge-styles__more[aria-expanded='true'] {
+    opacity: 1;
+}
+
+@media (hover: none) {
+    .nge-styles__more {
+        opacity: 1;
+    }
+}
+
+.nge-styles__more:hover,
+.nge-styles__more:focus-visible,
+.nge-styles__more[aria-expanded='true'] {
+    background: var(--nge-color-surface-alt);
+    color: var(--nge-color-text);
+}
+
+.nge-styles__more:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 2px var(--nge-color-primary);
+}
+
+.nge-styles__actions {
+    grid-column: 1 / -1;
+    margin-block: 0 var(--nge-space-1);
+    margin-inline-start: var(--nge-space-3);
+    padding: 0;
+    border-inline-start: 2px solid var(--nge-color-border);
+    list-style: none;
+}
+
+.nge-styles__actions .nge-menu__item {
+    white-space: normal;
+    overflow-wrap: anywhere;
+}

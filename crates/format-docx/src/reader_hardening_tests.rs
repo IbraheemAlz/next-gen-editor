@@ -135,19 +135,21 @@ fn hostile_measures_read_finite_and_round_trip_byte_identical() {
     }
 }
 
-/// Issue #501 - `<w:sz>` / `<w:szCs>` land inside Word's 1..=1638 pt
-/// (`w:val` 2..=3276): a clamped value is reported as `MeasureClamped`
-/// (naming the attribute), an in-range one is not, and the zero-edit
-/// save stays byte-identical (the clamped model re-derives from the same
-/// bytes, so the verified `<w:rPr>` passthrough still holds).
+/// Issue #501 - `<w:sz>` / `<w:szCs>` land inside Word's 0.5..=1638 pt
+/// (`w:val` 1..=3276; issue #1039, measured in Word for the web: 0 is drawn
+/// like 1): a clamped value is reported as `MeasureClamped` (naming the
+/// attribute), an in-range one is not, and the zero-edit save stays
+/// byte-identical (the clamped model re-derives from the same bytes, so the
+/// verified `<w:rPr>` passthrough still holds).
 #[test]
 fn font_sizes_are_clamped_into_words_bound_and_reported() {
     for (val, want_pt, clamped) in [
         ("22", 11.0, false),
         ("2", 1.0, false),
         ("3276", 1638.0, false),
-        ("0", 1.0, true),
-        ("1", 1.0, true),
+        ("0", 0.5, true),
+        ("1", 0.5, false),
+        ("3", 1.5, false),
         ("3277", 1638.0, true),
         ("4294967295", 1638.0, true),
         ("99999999999", 1638.0, true),
@@ -1073,10 +1075,10 @@ fn deep_inline_content_controls_read_or_refuse_typed() {
 /// Issue #358 — the splice snippets: a NUL character reference (XML 1.0
 /// forbids it) is repaired up front into U+FFFD and reported (issue #434 —
 /// it used to refuse the whole part), and a literal U+FFFC — the engine's
-/// own inline-object placeholder — stays TEXT through read → save → read,
-/// never becoming an object.
+/// own inline-object placeholder — is left out of the text (issue #619, as
+/// at every other text door) and never becomes an object.
 #[test]
-fn nul_references_are_repaired_and_object_replacement_characters_stay_text() {
+fn nul_references_are_repaired_and_object_replacement_characters_are_left_out() {
     let nul = document(r#"<w:p><w:r><w:t>a&#0;b</w:t></w:r></w:p>"#, SECT);
     let a = assert_text_round_trips(&nul);
     assert_eq!(a.document.to_plain_text(), "a\u{FFFD}b");
@@ -1090,7 +1092,7 @@ fn nul_references_are_repaired_and_object_replacement_characters_stay_text() {
     for t in ["a\u{FFFC}b", "a&#xFFFC;b"] {
         let xml = document(&format!("<w:p><w:r><w:t>{t}</w:t></w:r></w:p>"), SECT);
         let a = assert_text_round_trips(&xml);
-        assert_eq!(a.document.to_plain_text(), "a\u{FFFC}b");
+        assert_eq!(a.document.to_plain_text(), "ab");
         let para = a.document.blocks[0].as_paragraph().expect("paragraph");
         assert!(para.inline_objects.is_empty(), "{:?}", para.inline_objects);
     }

@@ -70,6 +70,7 @@ fn note(kind: ExportNoteKind, count: u32, formats: &[&str]) -> ExportNote {
         count,
         formats: formats.iter().map(|f| (*f).to_string()).collect(),
         characters: vec![],
+        fonts: vec![],
     }
 }
 
@@ -120,6 +121,7 @@ fn blank_places_are_counted_per_kind() {
             note(ExportNoteKind::PictureDamaged, 1, &[]),
             ExportNote {
                 characters: vec!["\u{1F600}".into(), "\u{1F601}".into()],
+                fonts: vec![],
                 ..note(ExportNoteKind::TextNotDrawable, 2, &[])
             },
         ]

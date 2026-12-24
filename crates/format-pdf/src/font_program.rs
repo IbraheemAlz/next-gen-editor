@@ -63,6 +63,15 @@ impl Outlines {
     }
 }
 
+/// Issue #632 — whether a PDF can hold the font: it needs `glyf` or `CFF `
+/// outlines. A `CFF2` font has neither; labelled TrueType it made the file
+/// unreadable.
+pub fn can_embed(face_data: &[u8]) -> bool {
+    [*b"glyf", *b"CFF "]
+        .into_iter()
+        .any(|tag| sfnt_table(face_data, tag).is_some())
+}
+
 #[cfg(test)]
 thread_local! {
     /// Test hook: make [`subset_program`] reject every face on this thread,
@@ -76,6 +85,11 @@ thread_local! {
 pub(crate) enum GlyphCodes {
     /// Full embedding — the code is the shaped glyph id.
     Identity,
+    /// Issue #631 — full embedding of a CID-keyed `CFF ` program: a reader
+    /// looks a code up in the program's charset, so the code of glyph `g` is
+    /// the CID the charset gives it. A glyph without one gets CID 0
+    /// (`.notdef`), never the code of another glyph.
+    Cids(Vec<u16>),
     /// Subset embedding — glyphs renumbered in first-use order.
     Subset(GlyphRemapper),
 }
@@ -86,12 +100,31 @@ impl GlyphCodes {
         Self::Subset(GlyphRemapper::new())
     }
 
+    /// The codes of the whole program of `face_data`.
+    pub(crate) fn whole(face_data: &[u8]) -> Self {
+        use rustybuzz::ttf_parser::{GlyphId, cff};
+        let program = match Outlines::detect(face_data) {
+            Outlines::Cff => sfnt_table(face_data, *b"CFF ").and_then(cff::Table::parse),
+            Outlines::TrueType => None,
+        };
+        /* `glyph_cid` answers for a CID-keyed program alone. */
+        match program {
+            Some(p) if p.glyph_cid(GlyphId(0)).is_some() => Self::Cids(
+                (0..p.number_of_glyphs())
+                    .map(|g| p.glyph_cid(GlyphId(g)).unwrap_or(0))
+                    .collect(),
+            ),
+            _ => Self::Identity,
+        }
+    }
+
     /// The code for a glyph that is about to be SHOWN — for a subset this
     /// assigns the next new id on first use, which is how the used-glyph
     /// set is collected.
     pub(crate) fn code_for_show(&mut self, gid: u16) -> u16 {
         match self {
             Self::Identity => gid,
+            Self::Cids(cids) => cids.get(usize::from(gid)).copied().unwrap_or(0),
             Self::Subset(r) => r.remap(gid),
         }
     }
@@ -107,6 +140,11 @@ impl GlyphCodes {
         let map = map?;
         Some(match self {
             Self::Identity => map.clone(),
+            Self::Cids(cids) => map
+                .iter()
+                .filter_map(|(&gid, chars)| Some((*cids.get(usize::from(gid))?, chars.clone())))
+                .filter(|&(cid, _)| cid != 0)
+                .collect(),
             Self::Subset(r) => map
                 .iter()
                 .filter(|&(&gid, _)| gid != 0)
@@ -168,10 +206,9 @@ pub(crate) fn subset_program(
 
 /// The pre-#327 full embedding: the whole font file, byte-identical to the
 /// old output for a TrueType face. A CFF face embeds its bare `CFF `
-/// program; with the identity codes this mode emits that is exact for a
-/// name-keyed CFF (ISO 32000-1 §9.7.4.2: its CIDs are used as GIDs) — the
-/// `.otf` norm. A CID-keyed CFF (CJK `.otf`) would need its charset's CIDs
-/// as codes; only reachable when the subsetter rejects such a face.
+/// program, shown through [`GlyphCodes::whole`]: the glyph ids of a name-keyed
+/// CFF (ISO 32000-1 §9.7.4.2: its CIDs are used as GIDs), the charset's CIDs
+/// of a CID-keyed one.
 pub(crate) fn full_program(face_data: &[u8]) -> FontProgram {
     let outlines = Outlines::detect(face_data);
     let data = match outlines {

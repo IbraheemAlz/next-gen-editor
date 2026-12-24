@@ -166,6 +166,15 @@ pub enum SelectionKind {
     },
 }
 
+/// Issue #1298 — what a style formats: whole paragraphs, or the text it is put
+/// on.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum StyleKind {
+    Paragraph,
+    Character,
+}
+
 /// Issue #898 — a place in an equation. `path` leads to a row: the line, then
 /// for each object on the way its item in the row and the argument of it that
 /// is entered. `at` counts the items of the row in front of the place: a
@@ -354,6 +363,15 @@ pub struct ImageRect {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub look: Option<crate::ShapeLook>,
+    /// Issue #123 — of an object behind the text: the lines of text over it,
+    /// each from its first letter to its last, in the space of
+    /// [`Self::rect`]. A press on one is the text's, beside them the object is
+    /// taken. Empty for every other object.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub text_over: Vec<Rect>,
+    /// Issue #947 — a chart: `Command::GetChart` tells its numbers.
+    #[serde(default)]
+    pub chart: bool,
 }
 
 /// Issue #853 — how a picture sits in its frame (`<a:srcRect>`, `<a:xfrm rot
@@ -433,6 +451,69 @@ pub struct PictureDetails {
     /// Marked as decorative; absent where the object cannot be marked.
     #[tsify(optional)]
     pub decorative: Option<bool>,
+}
+
+/// Issue #947 — the kinds a chart can be made into.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(rename_all = "snake_case")]
+pub enum ChartKind {
+    Column,
+    Bar,
+    Line,
+    Area,
+    Pie,
+    Doughnut,
+}
+
+/// Issue #947 — the side of a chart its legend stands on.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(rename_all = "snake_case")]
+pub enum ChartLegendPlace {
+    Bottom,
+    Top,
+    Left,
+    Right,
+    TopRight,
+}
+
+/// Issue #947 — one series of a chart ([`ChartData`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct ChartSeriesData {
+    pub name: String,
+    /// One number per category; absent = an empty cell.
+    pub values: Vec<Option<f64>>,
+    /// Which series it was in what [`crate::Command::GetChart`] told, by its
+    /// place in that list: it keeps its colour and its workbook column. Absent
+    /// = a new one.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub source: Option<u32>,
+}
+
+/// Issue #947 — what "Edit data" shows of a chart, and gets back.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct ChartData {
+    /// Absent for a chart of several kinds, which keeps them.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub kind: Option<ChartKind>,
+    /// Absent = it has none.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub title: Option<String>,
+    /// Absent = it has none.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub legend: Option<ChartLegendPlace>,
+    /// Its points say their numbers.
+    #[serde(default)]
+    pub labels: bool,
+    pub categories: Vec<String>,
+    pub series: Vec<ChartSeriesData>,
 }
 
 /// Issue #206 — one step into a text-box story: the text box anchored at

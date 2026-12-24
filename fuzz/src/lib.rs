@@ -296,10 +296,45 @@ pub fn check_charts(bytes: &[u8]) -> String {
         }
         kind = spec.kind_label().to_string();
     }
+    check_chart_edits(doc);
     let mut engine = engine_wasm::Engine::new_headless(doc.clone());
     engine.ensure_layout_for_fuzzing().expect("lays out");
     assert!(engine.layout_page_count_for_fuzzing() <= 6);
     kind
+}
+
+/// Issue #947 - every chart whose numbers can be changed takes a row and other
+/// numbers, and the saved file says them.
+fn check_chart_edits(doc: &engine::DocumentTree) {
+    use format_docx::chart_edit::{chart_of, with_chart};
+    for name in doc.charts.iter().flat_map(|c| c.keys()) {
+        let Some(now) = chart_of(doc, name) else {
+            continue;
+        };
+        let mut wanted = now.data;
+        wanted.categories.push("More & <more>".into());
+        for (i, s) in wanted.series.iter_mut().enumerate() {
+            s.values[0] = Some(i as f64 - 0.5);
+            s.values.push(Some(1e-9));
+        }
+        wanted.labels = !wanted.labels;
+        let new = match with_chart(doc, name, &wanted) {
+            Ok(new) => new.expect("another chart"),
+            Err(_) => continue,
+        };
+        let saved = format_docx::save_docx(&new).expect("saves");
+        let read = format_docx::read_docx(&saved).expect("reads").document;
+        let part = read.charts.iter().flat_map(|c| c.keys()).next();
+        let after = part
+            .and_then(|part| chart_of(&read, part))
+            .expect("a chart");
+        assert_eq!(after.data.categories, wanted.categories);
+        let numbers = |s: &format_docx::chart_edit::SeriesData| s.values.clone();
+        let of = |d: &format_docx::chart_edit::ChartData| -> Vec<_> {
+            d.series.iter().map(numbers).collect()
+        };
+        assert_eq!(of(&after.data), of(&wanted));
+    }
 }
 
 /// Issue #191 - what [`docx_gen::build_picture_docx`] is for: the framing the
@@ -517,6 +552,7 @@ pub fn run_rpc_command(data: &[u8]) {
     /* Issue #107 - what a session makes from its own text is saved as a
     package Word takes. Of a file somebody else made the faults are kept. */
     let mut own = true;
+    let mut marks_held = engine.check_object_marks_for_fuzzing().is_ok();
     for (step, cmd) in commands.into_iter().enumerate() {
         own &= !brings_a_document(&cmd);
         if trace {
@@ -636,6 +672,18 @@ pub fn run_rpc_command(data: &[u8]) {
             "live selection escaped the document bounds after {}",
             variant_name(&keep)
         );
+        /* Issue #619 - every object mark in the text has its object, and the
+        other way round, whichever door the text came through. A restored
+        snapshot is not text from a door: it is taken as it is. */
+        let marks = engine.check_object_marks_for_fuzzing();
+        if matches!(keep, bridge::Command::Recover { .. }) {
+            marks_held = marks.is_ok();
+        } else if marks_held && let Err(why) = marks {
+            panic!(
+                "{} left an object mark without its object: {why}",
+                variant_name(&keep)
+            );
+        }
         /* Issue #459 - a command that authors or moves a picture never
         leaves one past Word's 22 in (model extent / offset and laid-out
         image rect). */
@@ -783,6 +831,7 @@ fn touches_images(cmd: &bridge::Command) -> bool {
             | C::SetImageAltText { .. }
             | C::SetShapeLook { .. }
             | C::InsertShape { .. }
+            | C::SetChart { .. }
             | C::PasteHtml { .. }
     )
 }

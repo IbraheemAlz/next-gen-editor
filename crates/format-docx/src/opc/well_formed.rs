@@ -247,7 +247,7 @@ pub(crate) fn is_xml_name(name: &[u8]) -> bool {
 
 /// Issue #468 — the first element or attribute name of start / empty tag
 /// `e` that is no XML `Name`, if any.
-fn first_invalid_name<'a>(e: &'a BytesStart<'_>) -> Option<Cow<'a, str>> {
+pub(crate) fn first_invalid_name<'a>(e: &'a BytesStart<'_>) -> Option<Cow<'a, str>> {
     let name = e.name().into_inner();
     if !is_xml_name(name) {
         return Some(lossy(name));
@@ -1035,10 +1035,7 @@ fn inspect(xml: &[u8]) -> Health<'_> {
     /* Issue #468 — a UTF-16 part is decoded to UTF-8 first (the BOM goes
     with the encoding), then judged like any other part. */
     let utf16 = utf16_order(xml);
-    let source: Cow<'_, [u8]> = match utf16 {
-        Some((little_endian, _)) => Cow::Owned(decode_utf16_part(xml, little_endian)),
-        None => Cow::Borrowed(split_bom(xml).1),
-    };
+    let source = readable_text(xml);
     let not_utf8 = std::str::from_utf8(&source).err().map(|e| e.valid_up_to());
     let body: Cow<'_, [u8]> = match not_utf8 {
         None => source,
@@ -1063,6 +1060,20 @@ fn inspect(xml: &[u8]) -> Health<'_> {
                 tally,
             }
         }
+    }
+}
+
+/// Issue #496 — `true` for a part [`repair_part`] leaves as it is.
+pub(crate) fn beyond_repair(xml: &[u8]) -> bool {
+    matches!(inspect(xml), Health::Unrepairable(_))
+}
+
+/// Issue #496 — a part's bytes as its tokenizer reads them: UTF-8, without a
+/// byte-order mark.
+pub(crate) fn readable_text(xml: &[u8]) -> Cow<'_, [u8]> {
+    match utf16_order(xml) {
+        Some((little_endian, _)) => Cow::Owned(decode_utf16_part(xml, little_endian)),
+        None => Cow::Borrowed(split_bom(xml).1),
     }
 }
 

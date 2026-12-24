@@ -19,6 +19,7 @@ export type UiRequest =
     | 'cross-reference'
     | 'table-of-figures'
     | 'bookmark'
+    | 'restrict-editing'
     /* Answered by the host's text input. */
     | 'cut'
     | 'copy'

@@ -228,6 +228,9 @@ mod tagging;
 mod text_map;
 #[cfg(test)]
 mod text_map_tests;
+#[cfg(test)]
+mod whole_font_tests;
+pub use font_program::can_embed;
 #[doc(hidden)]
 pub use image::test_images;
 /// Issue #227 — the `format_pdf_image_decode` fuzz target drives
@@ -839,8 +842,17 @@ pub fn export_pdf_document(
                     file: alloc(),
                     to_unicode: alloc(),
                     resource: format!("F{i}"),
-                    codes: RefCell::new(GlyphCodes::subset()),
-                    moved: RefCell::new(moved_glyphs::MovedGlyphs::of(fonts.face(id))),
+                    /* Issue #1306 — a font may forbid that a part of it is
+                    embedded: then it goes whole, and its glyphs stay as they
+                    are. */
+                    codes: RefCell::new(match fonts.face(id) {
+                        Some(face) if !face.rights().may_be_cut => GlyphCodes::whole(face.data()),
+                        _ => GlyphCodes::subset(),
+                    }),
+                    moved: RefCell::new(match fonts.face(id) {
+                        Some(face) if !face.rights().may_be_cut => moved_glyphs::MovedGlyphs::off(),
+                        face => moved_glyphs::MovedGlyphs::of(face),
+                    }),
                 },
             )
         })
@@ -1021,7 +1033,9 @@ pub fn export_pdf_document(
                 continue;
             };
             let program = match &*fo.codes.borrow() {
-                GlyphCodes::Identity => Some(font_program::full_program(&data)),
+                GlyphCodes::Identity | GlyphCodes::Cids(_) => {
+                    Some(font_program::full_program(&data))
+                }
                 GlyphCodes::Subset(r) => {
                     let name = fo.moved.borrow().subset_name(id);
                     font_program::subset_program(&name, &data, r).ok()
@@ -1030,7 +1044,7 @@ pub fn export_pdf_document(
             match program {
                 Some(p) => programs.push(p),
                 None => {
-                    *fo.codes.borrow_mut() = GlyphCodes::Identity;
+                    *fo.codes.borrow_mut() = GlyphCodes::whole(face.data());
                     *fo.moved.borrow_mut() = moved_glyphs::MovedGlyphs::off();
                     rejected = true;
                 }
@@ -2707,6 +2721,18 @@ fn emit_paragraph_text(
     if decorations {
         artifact_end(content, res);
     }
+    /* Issue #307 — the tracked mark of the paragraph, as on the page. */
+    if let Some((bars, color)) =
+        layout::review_pilcrow::pilcrow_bars(para, (para_x, para_y), BorderUnits::PDF)
+    {
+        decoration_pass(content, res, |c| {
+            let [r, g, b] = [0, 1, 2].map(|i| f32::from(color[i]) / 255.0);
+            c.set_fill_rgb(r, g, b);
+            for [x0, y0, x1, y1] in bars.map(|bar| bar.map(|v| v as f32)) {
+                fill_decoration_rect(c, page_h, x0, x1, y0, y1 - y0);
+            }
+        });
+    }
 }
 
 /// The letters of a list item's number or a line's, whose place is relative to
@@ -3536,9 +3562,10 @@ fn embed_font(
     slots: Option<&letter_slots::FaceSlots>,
     cid_set: Option<Ref>,
 ) {
+    let listed = listed_name(id, face);
     let name = match &program.subset_tag {
-        Some(tag) => format!("{tag}+{id}"),
-        None => id.to_string(),
+        Some(tag) => format!("{tag}+{listed}"),
+        None => listed,
     };
     let base = Name(name.as_bytes());
     let data = program.data.as_slice();
@@ -3578,6 +3605,15 @@ fn embed_font(
         match &*fo.codes.borrow() {
             GlyphCodes::Identity => {
                 cid.widths().consecutive(0, widths);
+            }
+            GlyphCodes::Cids(cids) => {
+                let last = cids.iter().max().map_or(0, |&c| usize::from(c));
+                let mut by_cid = vec![0.0; last + 1];
+                /* The first glyph of a CID is the one shown with it. */
+                for (&c, width) in cids.iter().zip(widths).rev() {
+                    by_cid[usize::from(c)] = width;
+                }
+                cid.widths().consecutive(0, by_cid);
             }
             GlyphCodes::Subset(r) => {
                 let width = |gid: u16| widths.get(usize::from(gid)).copied().unwrap_or(0.0);
@@ -3621,6 +3657,26 @@ fn embed_font(
         Outlines::TrueType => file.pair(Name(b"Length1"), data.len() as i32),
         Outlines::Cff => file.pair(Name(b"Subtype"), Name(b"CIDFontType0C")),
     };
+}
+
+/// What the file calls a font: the editor's by their id, one of the document's
+/// or of the user's by its own name, as a print shop looks for it. Cut to what
+/// PDF/A lets a name have (127 bytes, with the subset tag).
+fn listed_name(id: &str, face: &LoadedFont) -> String {
+    let own = text_pipeline::serves_its_name(id);
+    let Some(family) = face.family_name().filter(|_| own) else {
+        return id.to_string();
+    };
+    let mut name: String = family.chars().filter(|c| !c.is_whitespace()).collect();
+    while name.len() > 100 {
+        name.pop();
+    }
+    name + match (face.is_bold(), face.is_italic()) {
+        (false, false) => "",
+        (true, false) => "-Bold",
+        (false, true) => "-Italic",
+        (true, true) => "-BoldItalic",
+    }
 }
 
 /// zlib-compress `data` for a PDF `/FlateDecode` stream. Deterministic for a
@@ -5714,6 +5770,28 @@ mod tests {
             find(&content[et..], b"\nS").is_some(),
             "paragraph borders must stroke after the text"
         );
+    }
+
+    /// Issue #307 — the tracked mark of a paragraph is on the page of a PDF
+    /// too: four bars in its colour, behind the text.
+    #[test]
+    fn a_tracked_paragraph_mark_is_drawn() {
+        let stack = liberation_stack();
+        let mut page = page_with(&stack, "Hello world", &[plain_span(11)], None);
+        let plain = build_content(&page, &test_font_objs(&["liberation"]), &stack);
+        let LayoutBlock::Paragraph(para) = &mut page.blocks[0] else {
+            unreachable!("fixture emits one paragraph block");
+        };
+        para.review_mark = layout::ReviewMarks::new(Some([0xFF, 0x00, 0x00, 0xFF]), Vec::new());
+        let marked = build_content(&page, &test_font_objs(&["liberation"]), &stack);
+        let count = |content: &[u8], what: &[u8]| {
+            let at = |i: &usize| content[*i..].starts_with(what);
+            (0..content.len()).filter(at).count()
+        };
+        assert_eq!(count(&marked, b" re\n"), count(&plain, b" re\n") + 4);
+        let red = find(&marked, b"1 0 0 rg\n").expect("its colour");
+        assert!(find(&marked[red..], b"BT\n").is_none(), "behind the text");
+        assert!(find(&plain, b"1 0 0 rg\n").is_none());
     }
 
     /* ================================================================

@@ -45,6 +45,7 @@ impl<'r> Paginator<'r> {
             column_spec,
             column_scale,
             column_rtl,
+            note_spec,
             columns,
             cur_regions,
             reflow: _,
@@ -115,6 +116,7 @@ impl<'r> Paginator<'r> {
                 column_spec: column_spec.clone(),
                 column_scale: *column_scale,
                 column_rtl: *column_rtl,
+                note_spec: note_spec.clone(),
                 columns: columns.clone(),
                 cur_regions: cur_regions.clone(),
                 reflow: None,
@@ -211,6 +213,12 @@ impl FlowPoint {
         &self.state.cur_blocks
     }
 
+    /// The laid-out notes the flow takes from. Those on the page being filled
+    /// it has taken already.
+    pub fn note_bodies_mut(&mut self) -> &mut Arc<HashMap<NoteAnchor, NoteBody>> {
+        &mut self.state.note_bodies
+    }
+
     /// The point of the same flow in a document whose paragraphs from here on
     /// have ids that are larger by `by`.
     pub fn renumber(&mut self, by: i64) {
@@ -255,6 +263,7 @@ impl FlowPoint {
             column_spec,
             column_scale,
             column_rtl,
+            note_spec,
             columns,
             cur_regions,
             reflow: _,
@@ -331,6 +340,7 @@ impl FlowPoint {
             && *column_spec == b.column_spec
             && *column_scale == b.column_scale
             && *column_rtl == b.column_rtl
+            && *note_spec == b.note_spec
             && *columns == b.columns
             && *cur_regions == b.cur_regions
             && *gap_rule == b.gap_rule

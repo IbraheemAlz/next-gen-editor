@@ -8,12 +8,12 @@
  * `cellPropertiesForm.ts`. Its openers name the gated command
  * (`protectionGate`).
  */
-import { createComputed, createSignal, Show, type Component } from 'solid-js';
+import { createComputed, createSignal, createUniqueId, Show, type Component } from 'solid-js';
 import { createEditorCommands, type TablePropertiesReport } from '@nge/core';
 import { BorderEditor } from './BorderEditor';
 import { cellPatch, openCellForm, type CellPropertiesForm } from './cellPropertiesForm';
 import { Dialog } from './Dialog';
-import { refusalText } from './ErrorToast';
+import { createAnswer } from './dialogAnswer';
 import { t, tn } from './language';
 
 export interface CellPropertiesDialogProps {
@@ -34,7 +34,8 @@ function described(at: TablePropertiesReport): string {
 export const CellPropertiesDialog: Component<CellPropertiesDialogProps> = (props) => {
     const cmd = createEditorCommands();
     const [form, setForm] = createSignal<CellPropertiesForm>();
-    const [error, setError] = createSignal<string>();
+    const formId = createUniqueId();
+    const answer = createAnswer(() => props.onClose());
     let opened: CellPropertiesForm | undefined;
 
     /* Not an effect: the boxes have to be there when the dialog looks for
@@ -42,28 +43,24 @@ export const CellPropertiesDialog: Component<CellPropertiesDialogProps> = (props
     createComputed(() => {
         opened = props.table && openCellForm(props.table);
         setForm(opened);
-        setError(undefined);
+        answer.say('');
     });
 
-    const set = (change: Partial<CellPropertiesForm>) =>
+    const set = (change: Partial<CellPropertiesForm>) => {
         setForm((f) => (f ? { ...f, ...change } : f));
+        answer.say('');
+    };
 
-    const apply = async () => {
+    const apply = () => {
         const [table, f] = [props.table, form()];
         if (!table || !f || !opened) return;
-        const answer = cellPatch(opened, f, table);
-        if ('error' in answer) {
-            setError(answer.error);
+        const change = cellPatch(opened, f, table);
+        if ('error' in change) {
+            answer.say(change.error);
             return;
         }
-        if (answer.patch) {
-            const evt = await cmd.setTableProperties(table.table_path, answer.patch);
-            if (evt.type === 'ERROR') {
-                setError(refusalText(evt));
-                return;
-            }
-        }
-        props.onClose();
+        const { patch } = change;
+        void answer.send(() => patch && cmd.setTableProperties(table.table_path, patch));
     };
 
     return (
@@ -80,8 +77,11 @@ export const CellPropertiesDialog: Component<CellPropertiesDialogProps> = (props
                     </button>
                     <button
                         class="nge-btn nge-btn--primary"
-                        type="button"
-                        onClick={() => void apply()}
+                        type="submit"
+                        form={formId}
+                        disabled={answer.busy()}
+                        onPointerDown={answer.newPress}
+                        onKeyDown={answer.newPress}
                     >
                         {t('Apply')}
                     </button>
@@ -90,7 +90,16 @@ export const CellPropertiesDialog: Component<CellPropertiesDialogProps> = (props
         >
             <Show when={form()}>
                 {(f) => (
-                    <form class="nge-form" onSubmit={(e) => e.preventDefault()}>
+                    <form
+                        id={formId}
+                        class="nge-form"
+                        noValidate
+                        onKeyDown={answer.newPress}
+                        onSubmit={(e) => {
+                            e.preventDefault();
+                            apply();
+                        }}
+                    >
                         <div class="nge-form__row">
                             <label class="nge-form__label" for="nge-cell-shading">
                                 {t('Shading')}
@@ -133,16 +142,17 @@ export const CellPropertiesDialog: Component<CellPropertiesDialogProps> = (props
                                 value={f().borders}
                                 onChange={(borders) => set({ borders })}
                                 idPrefix="nge-cell"
+                                onRefused={answer.refuse}
                             />
                         </div>
 
-                        <Show when={error()}>
+                        <Show when={answer.problem()}>
                             <div
                                 class="nge-form__hint"
                                 role="alert"
                                 style={{ color: 'var(--nge-color-danger)' }}
                             >
-                                {error()}
+                                {answer.problem()}
                             </div>
                         </Show>
                     </form>

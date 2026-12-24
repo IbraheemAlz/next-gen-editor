@@ -32,12 +32,17 @@ export interface StyleMenuModel {
     /** The trigger's label: the active style's display name; an id the
      *  gallery does not list (a hidden style, a dangling id) as written. */
     readonly activeLabel: string;
+    /** The names of both styles the text is in (issue #1298): what a style
+     *  made from it is based on. */
+    readonly paragraphLabel: string;
+    readonly characterLabel: string;
     /** A style at the caret is in neither list: they are older than it. */
     readonly outdated: boolean;
 }
 
-/** The label shown before the first gallery reply arrives. */
+/** The labels shown before the first gallery reply arrives. */
 const FALLBACK_LABEL = 'Normal';
+const FALLBACK_CHARACTER_LABEL = 'Default Paragraph Font';
 
 export function styleMenuModel(
     gallery: readonly StyleGalleryEntry[] | undefined,
@@ -64,7 +69,11 @@ export function styleMenuModel(
     const inCharacter = characterStyleId !== undefined && linked === undefined
         ? { id: characterStyleId, row: character.find((e) => e.id === characterStyleId) }
         : undefined;
-    const paragraph = linked ?? named ?? (paragraphStyleId === undefined ? fallback : undefined);
+    const its = named ?? (paragraphStyleId === undefined ? fallback : undefined);
+    const paragraph = linked ?? its;
+    const characterLabel = inCharacter !== undefined
+        ? inCharacter.row?.name ?? inCharacter.id
+        : undefined;
     return {
         quick,
         more,
@@ -72,9 +81,12 @@ export function styleMenuModel(
         activeId: paragraph?.id,
         activeCharacterId: inCharacter?.row?.id,
         activeKind: inCharacter !== undefined ? 'character' : 'paragraph',
-        activeLabel: inCharacter !== undefined
-            ? inCharacter.row?.name ?? inCharacter.id
-            : paragraph?.name ?? paragraphStyleId ?? FALLBACK_LABEL,
+        activeLabel: characterLabel ?? paragraph?.name ?? paragraphStyleId ?? FALLBACK_LABEL,
+        paragraphLabel: its?.name ?? paragraphStyleId ?? FALLBACK_LABEL,
+        characterLabel: characterLabel
+            ?? linked?.name
+            ?? character.find((e) => e.is_default)?.name
+            ?? FALLBACK_CHARACTER_LABEL,
         outdated: gallery !== undefined
             && ((paragraphStyleId !== undefined && named === undefined)
                 || (inCharacter !== undefined && inCharacter.row === undefined)),

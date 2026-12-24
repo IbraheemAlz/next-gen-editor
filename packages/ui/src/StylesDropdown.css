@@ -4,7 +4,7 @@
 }
 
 .nge-btn.nge-styles__trigger {
-    width: 144px;
+    width: 140px;
     justify-content: space-between;
 }
 
@@ -26,6 +26,20 @@
 
 .nge-styles__heading {
     display: block;
+}
+
+/* Issue #1298 — in sight however long the list is; a row the keyboard goes to
+   stops above it. */
+.nge-styles__menu {
+    scroll-padding-block-end: 44px;
+}
+
+.nge-styles__create {
+    position: sticky;
+    inset-block-end: calc(-1 * var(--nge-space-1));
+    padding-block: var(--nge-space-1);
+    border-block-start: 1px solid var(--nge-color-border);
+    background: var(--nge-color-bg);
 }
 
 .nge-styles__group {

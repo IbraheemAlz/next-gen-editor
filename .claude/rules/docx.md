@@ -114,6 +114,24 @@ paths:
   Internal }` with no bytes and the document untouched. Cost on the 12.6 MB
   corpus part: ~ the scan itself (≈ 17 % of save time, half of it quick-xml
   tokenization) — item 6 of #468 (fold it into `check_xml_part`) is the fix.
+- **"Open what can be read" (issue #496): a repair on request, never by
+  itself.** `OpenDocument.limits.repair` (absent = refused as before) →
+  `read_docx_repaired`: `opc::salvage` makes a sound list of parts out of the
+  damaged bytes and hands it to the SAME reader; `opc::mend` closes a part's
+  markup. The main part is tried as it is, mended, then as its words alone.
+  What a lost part leaves behind is made good, or Word refuses the saved file: a
+  grey picture, an empty header or note, no relationship that leads nowhere.
+  The limits hold as in any open. Each kind of loss is ONE warning
+  (`DocxWarning::Damaged`, `DamagedPart`) that names the parts; a file without
+  any text left is refused. The shell opens the result under a new name
+  ("Report (repaired).docx") and forgets the file's handle, so Save never writes
+  over the damaged one (`@nge/ui` `repairOffer.ts`). e2e:
+  `open-repaired.spec.ts`.
+- **A U+FFFC among a file's letters is left out (issue #619)**, in `.docx` and
+  `.doc`, as at every text door: in the model it is the mark of an object.
+  `engine::check_object_marks` is the rule (one mark, one object), asserted
+  after every command by the `rpc_command` fuzz target. Harness for this and
+  the next odd shapes: `odd_files_tests.rs`.
 - **Block placement (issues #536 / #530).** The body walk
   (`parts::document`) takes a `<w:p>` (start or self-closing) or a
   `<w:tbl>` for a block ONLY at block level — directly in a block container
@@ -221,9 +239,7 @@ paths:
   `<a:xfrm rot flipH flipV>` (VML: `croptop` … and the style's `rotation` /
   `flip`) read into `InlineKind::Image::framing` (`engine::ImageFraming`,
   additive; absent = whole and upright). `width_emu` / `height_emu` are the
-  UNROTATED frame, what `<wp:extent>` says; a producer that wrote the turned
-  frame's bounding box there is recognised by the picture's own `<a:ext>`
-  (`DrawingScan::extent_is_bounds`) and keeps its spelling. Angles are 60 000ths
+  UNROTATED frame, what `<wp:extent>` says (#868, measured). Angles are 60 000ths
   of a degree, CLOCKWISE (`ST_Angle`), folded into one turn; the mirror comes
   before the turn. Crop edges are 1000ths of a percent (Strict `"12.5%"` too), a
   negative one is PADDING (an unpainted margin), held to -10 000 % ..= 100 %
@@ -294,10 +310,11 @@ paths:
     labelled frame (#944).
   - Fixture `tests/fixtures/shapes_document.xml` (Word for the web's rendering
     of its rows was the reference). Harness: `tools/roundtrip` step 165.
-- **Font sizes (issue #501).** Word holds a character at 1 pt .. 1638 pt
-  (`<w:sz w:val>` 2..=3276 half-points): `engine::MIN_FONT_SIZE_PT` /
-  `MAX_FONT_SIZE_PT` are the ONE pair. The reader's `<w:sz>` / `<w:szCs>`
-  (`ct_rpr::half_points` - also a digit string past `u32`) CLAMP into it with
+- **Font sizes (issue #501).** A person sets a character at 1 pt .. 1638 pt
+  (`engine::MIN_FONT_SIZE_PT` / `MAX_FONT_SIZE_PT`), a document holds one from
+  half a point (`MIN_STORED_FONT_SIZE_PT`, `<w:sz w:val>` 1..=3276; 0 is shown
+  like 1: measured, #1039). The reader's `<w:sz>` / `<w:szCs>`
+  (`ct_rpr::half_points` - also a digit string past `u32`) CLAMP into that with
   `DocxWarning::MeasureClamped` (`attr` `w:sz/@w:val` / `w:szCs/@w:val`, the
   value in twips; source bytes kept, so the verified `<w:rPr>` passthrough
   still holds), the HTML paste door clamps (a non-finite `font-size` is
@@ -368,7 +385,7 @@ paths:
   `Engine::restore_snapshot` runs `DocumentTree::repair_bounds`
   (`engine::bounds_repair`, beside `repair_text_offsets` #686, which
   superseded #283's `repair_revision_ranges`) over EVERY undo-window entry: every run / mark / tracked-format / style / document-
-  default font size into 1..=1638 pt (a NaN size becomes unset), every margin
+  default font size into 0.5..=1638 pt (a NaN size becomes unset), every margin
   / page side / header offset / gutter / indent / spacing / line height / tab
   stop into the `point_bounds` limits (a NaN resets to the A4 value; margins
   that swallow the page go through `fit_margins_to_text_area`), plus the
@@ -940,8 +957,14 @@ the writer replays:
   does not understand (`NamespaceScope::ignores_element`) is never walked
   for content — kept verbatim between blocks / between runs; re-rooted
   parses (cells, text-box stories) re-declare `mc:Ignorable`.
-- Known exception: a part with two `<w:body>` elements (POI's
-  `MultipleBodyBug.docx`) gets the synthesized header.
+- **Several `<w:body>` elements are read and saved as one (issue #200):** one
+  behind the other, the envelope is the first one's, the tail the last one's
+  (`document::join_bodies`); reported as a corrected part.
+- **The last paragraph may end a section with nothing behind it (issue #1278):**
+  `Paragraph::section_end` and `body_section` both stay, so the file's empty
+  last section is kept and makes no page. `emit_trailing_sect_pr` writes
+  `body_section`, never the last of `effective_sections()`. Comments and
+  processing instructions around `</w:body>` belong to the tail (#1315).
 
 ## Attribute-level grab bag + in-paragraph source markup (issues #199 / #106)
 
@@ -1367,8 +1390,14 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   it as `RevisionSlot::Props` (row `para_props`, "Paragraph formatted");
   `resolve_revisions` accepts (drop record + element) or rejects (restore
   style / direct properties / list binding, keep the mark `<w:rPr>`,
-  re-cascade). Table-level `*PrChange` / `tblGridChange` stay verbatim
-  and unresolved (#660). Harness: `tools/roundtrip` step 69.
+  re-cascade). Harness: `tools/roundtrip` step 69.
+- **How a table is set (issue #660).** `<w:tblPrChange>`, `<w:trPrChange>`,
+  `<w:tcPrChange>` are `PropsChange` inside the properties they are about
+  (`engine/src/table_change.rs`), read by the live readers and still riding the
+  grab bag; `<w:tblGridChange>` belongs to the `<w:tblPrChange>` beside it
+  (alone it stays verbatim, as `<w:tblPrExChange>` does). A rejection leaves the
+  marks of rows and cells and vertical merges alone. Harness: `tools/roundtrip`
+  steps 325 / 326.
 - **Paragraph commands made in review mode (issue #662).** Every
   paragraph-level command (alignment, indents, line spacing, direction,
   style, borders, shading, tab stops, list on / off / level) goes through
@@ -1454,8 +1483,8 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   envelopes and source markup are the story's own. While a story is edited
   Accept / Reject keep it open unless the decision removed it or moved the
   text box (`Engine::settle_story_after_resolution`, `review_story.rs`).
-  `trackedChanges` protection admits text edits and run formatting there
-  (`ProtectionClass::admitted_in_story_by`). Harness: `tools/roundtrip`
+  `trackedChanges` protection admits there what it admits in the body, but
+  for comments (`ProtectionClass::admitted_in_story_by`). Harness: `tools/roundtrip`
   step 85. Paragraph formatting there records its `<w:pPrChange>` like the
   body's (issue #867).
 - **A story edit carries what the stories share, both ways.** The ONE list is
@@ -1491,8 +1520,7 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   via `remap_table_cells`; a table left without rows goes via
   `remap_block_splice`). `revision_entries` lists row changes of
   top-level tables as `RevisionSlot::Row { row, index }` (path = the
-  table), `revisions_snapshot` rows carry `row`. `<w:tblPrChange>` /
-  `<w:trPrChange>` stay verbatim grab-bag bytes (not resolved).
+  table), `revisions_snapshot` rows carry `row`.
 - **Structural edits by command (issue #442).** With review mode on,
   `InsertRow` / `DeleteRow` / `InsertTable` / `InsertSectionBreak` go
   through `engine::tracked` recorders (`tracked_insert_row` /
@@ -1588,7 +1616,10 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   (`close_open_field_code`) — a stray `begin` can no longer hide every
   later paragraph — with the broken code kept as one content marker
   (`MarkupCapture::close_field_spans`). Result-part fields still span
-  paragraphs (TOC). Each case is a `DocxWarning`.
+  paragraphs (TOC). Each case is a `DocxWarning`. Written
+  from the model, `{ CODE }` in an instruction is a field again
+  (`writer_nested_code.rs`, #408); a picture or a note mark in field code is no
+  object.
 - Offsets are remapped by `delete_text`, `split_at`, `concat` and — for
   every in-place text change — `Paragraph::splice_text` (`engine::
   text_remap`, issues #250 / #252), which returns the `TextEdit` the
@@ -1649,7 +1680,10 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   - In-paragraph `<w:smartTag>` / `<w:customXml>` are opener / closer
     pairs like a run-level `<w:sdt>` (#272); `<w:delInstrText>` is read as
     the instruction of a field inside a deletion (a source prologue is
-    reused where its `del`-ness matches); `RunPad::inner` / the lead keep
+    respelled where it goes into or out of one, #1095); fields and tracked
+    ranges nest by their length, the shorter one inside; of two fields over
+    the same text the reader names the inner one first; `RunPad::inner` / the
+    lead keep
     whitespace between a run's children; an empty `<w:pict/>` run is kept
     verbatim; a source paragraph with no text mints no empty run and stays
     self-closing when nothing is inside.
@@ -1666,11 +1700,14 @@ live value with what that parse reads from the SOURCE part — not
 occurrence removed and the bare element inserted at its CT_Settings rank
 (after the last ranked child before it); off → removed. A package without
 the part gets one (content-type override + relationship) only when a
-toggle is on; a tree without a package (a `.doc`) also says its protection there,
-without a password (#1083). Review mode is engine state (`tracking_changes`, no undo
+toggle is on; a tree without a package (a `.doc`) also says its protection there
+(#1083). Review mode is engine state (`tracking_changes`, no undo
 step): `trackRevisions` seeds it on open and `Engine::save_docx_bytes`
 stamps it back (`saved_track_revisions`: under `trackedChanges` protection
 the document's own value is kept). A new owned toggle is one `TOGGLES` row.
+`<w:documentProtection>` (#447 / #1343) is compared and patched the same way,
+in Word's spelling (`w:cryptAlgorithmSid`, `w:hash`; a Strict part has only the
+newer one).
 Harness: `tools/roundtrip` step 65 (`track_revisions.docx`,
 `mirror_margins.docx`) and step 250 (mirrored margins switched in Page
 Setup, `Command::SetPageSetup`, #610).
@@ -1935,7 +1972,9 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   toggles the paragraph level, #801, and that one a table style's, #913); `<w:spacing>` (twips), `<w:w>`
   (percent, read with or without `%`) and `<w:position>` (half-points) of a
   run are `SpanStyle::advanced` (`engine::CharAdvanced`, clamped to Word's
-  ranges on read; an explicit `0` / `100` is kept, it overrides a style). A
+  ranges on read; an explicit spacing of `0` or width of `100` is kept, it
+  overrides a style). A width out of range, 0 or over 600 %, says nothing and
+  stays in the file (`engine::said_char_scale`, measured, #1039). A
   mark's (`mark_style`) and a style's go the same way.
 - `<w:webHidden/>`, `<w:specVanish/>`, `<w:kern>` and `<w:em>` ride the
   grab bag untouched. `<w:trPr><w:hidden/>` hides nothing (Word for the
@@ -1944,7 +1983,7 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   document another way (clipboard, HTML, PDF, plain text) omits it.
 - Harness: `tools/roundtrip` steps 145 / 146 (`char_effects.rs`).
 
-## Charts are read, never written (issue #859)
+## Charts are read, and written only where their numbers were changed (issues #859 / #947)
 
 - `parts::chart` reads `word/charts/*.xml` into `engine::chart::ChartSpec`, held
   to `MAX_CHARTS` / `MAX_CHART_SERIES` / `MAX_CHART_POINTS` /
@@ -1958,12 +1997,29 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   rels of the part it stands in (a header has its own); a relationship that
   leads nowhere reads as `chart:<rId>`, a chart with nothing behind it.
 - `read_plots` is the one place that says which kinds are read and which are
-  only named (`unread_kind`); two groups that share no pair of axes, or a second
-  pair, are a "Combination chart" that is not drawn. Colours and fonts are
-  resolved here (theme, `lumMod` …), layout never sees the theme.
-- Harness: `tools/roundtrip` steps 205-208 (`charts.docx`, built in code by
-  `test_fixtures::charts_docx`); fuzz: `docx_gen::build_chart_docx`, a generator
-  of its own because the committed seeds pin `build_docx`'s bytes.
+  only named (`unread_kind`); a third pair of axes, or groups whose axes do not
+  belong together, are a "Combination chart" that is not drawn. A label's words
+  written by hand come in pieces (`LabelPiece`): the text a file keeps for a
+  field in them is literally `[VALUE]`, so it is worked out, never shown. Colours
+  and fonts are resolved here (theme, `lumMod` …), layout never sees the theme.
+- **"Edit Data" patches, it never writes a chart** (`format-docx::chart_edit`,
+  `Command::GetChart` / `SetChart`): `markup.rs` knows where every element of the
+  part begins and ends, an edit replaces those ranges, so what this editor does
+  not know stays. New elements keep the schema's order: Word refuses a chart
+  that breaks it. `workbook.rs` writes the same numbers into the few cells the
+  formulas (`c:f`) name; it never writes over a cell that is not the chart's
+  (`ChartNow::locked` instead), and a table there keeps the size and the headings
+  of its cells, or Excel "repairs" the file.
+- **The package never changes.** An edited part or workbook is a file of the
+  DOCUMENT (`DocumentTree::media`, under its name in the package,
+  `chart_edit/files.rs`): undo and recovery hold it like a picture, a save puts
+  it in the place of the package's (`saved_file`). So every reader of a chart
+  file asks the media FIRST. Two charts over one workbook (a copy): the edited
+  one gets its own.
+- Harness: `tools/roundtrip` steps 205-209 (`charts.docx`, `report_charts.docx`,
+  built in code by `test_fixtures::charts_docx` / `report_charts_docx`); fuzz:
+  `docx_gen::build_chart_docx`, a generator of its own because the committed
+  seeds pin `build_docx`'s bytes.
 
 ## Legacy `.doc` import (issue #567)
 
@@ -2009,9 +2065,12 @@ Moved to `.claude/rules/doc-import.md`.
   `engine/src/whole_fields.rs`, asked by `push_edit` and by a decided revision,
   so no command looks for itself. What lost an end, or all between its ends,
   loses the rest of its marks; an end exactly at the edge of a deletion stays
-  (`beside_gap`, and `pieces_inside` for a decided one: they agree); what a file
-  brought half stays half. In a table cell such a field is runs of markup (its
-  code, `FieldBuilder::stays_code`, and its `end`), which the same rule reads.
+  (`beside_gap`, and `pieces_inside` for a decided one: they agree; the entries
+  of a list brought up to date under review are in the field, whatever goes in
+  front of it, `new_behind`); what a file brought half stays half, and an empty
+  list of contents that a rejected update leaves is one still. In a table cell
+  such a field is runs of markup (its code, `FieldBuilder::stays_code`, and its
+  `end`), which the same rule reads.
 - **Of two ends at one place the first in `Paragraph::fields` comes first**
   (#1171): a list may begin where another one ends, and an empty field has both
   its ends there. Read them with `field_ends`, sort with `sort_fields`, never by
@@ -2033,7 +2092,9 @@ Moved to `.claude/rules/doc-import.md`.
   target that is gone shows Word's error text. A paragraph number in context
   joins the levels above it unless its `lvlText` spells them (`%1.%2`).
 - F9 order, `Engine::updated_references_and_tocs`: `SEQ`, `REF` / `NOTEREF`,
-  the tables, then `PAGEREF`. A save updates none of them.
+  the tables, then `PAGEREF`. A save updates none of them. In review mode the
+  page numbers come from a twin of the document that is updated without records,
+  and only results that changed are recorded (`review.md`).
 - Not built: chapter numbers, captions in stories, bookmarks on the clipboard
   (#1035); citations (#1034).
 - Both tables inserted in review mode are recorded, and an update keeps the

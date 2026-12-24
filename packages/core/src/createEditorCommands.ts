@@ -52,6 +52,7 @@ import type {
     PictureSize,
     ShapeLookPatch,
     ShapePreset,
+    ChartData,
     MoveDirection,
     ControlValue,
     LogicalPos,
@@ -72,6 +73,7 @@ import type {
     ParagraphSetting,
     ParagraphSortKey,
     ParagraphValues,
+    ProtectionMode,
     TableSortKey,
     TextSeparator,
     ThemeColor,
@@ -89,6 +91,7 @@ import type {
     ListFormat,
     ListNumbering,
     BridgeStyleProperties,
+    StyleKind,
     BridgeColumn,
     PageBordersPatch,
     PageBorderPages,
@@ -506,6 +509,13 @@ export interface EditorCommands {
         heightEmu?: number,
         at?: LogicalPos,
     ): Promise<Event>;
+    /** Issue #947 — what a chart shows: kind, title, legend, categories and
+     *  numbers (a `CHART_DATA` reply; no `data` for a chart whose numbers
+     *  cannot be changed, `locked` where only its looks can). A pure read. */
+    getChart(chart: PictureAddress): Promise<Event>;
+    /** Issue #947 — that chart shows `data` now (`SET_CHART`), and so does the
+     *  workbook in the document. One undo step, none when it does already. */
+    setChart(chart: PictureAddress, data: ChartData): Promise<Event>;
     /** Issue #898 — an equation at the caret, what `linear` (Unicode's plain
      *  form of mathematics, `⬚` an empty place) says built up in it; without
      *  it an empty one, or one of the selected words. With the caret in an
@@ -730,6 +740,11 @@ export interface EditorCommands {
      *  on in the next column (`<w:br w:type="column"/>`). Rejected like
      *  `insertPageBreak`. */
     insertColumnBreak(): Promise<Event>;
+    /** Issue #1077 — Word's Breaks > Text Wrapping: the text behind the caret
+     *  goes on below the pictures and shapes beside its line
+     *  (`<w:br w:type="textWrapping" w:clear="all"/>`). Goes wherever
+     *  Shift+Enter goes, table cells and headers too. */
+    insertTextWrappingBreak(): Promise<Event>;
     /** Phase 3 (#40) — insert a REAL section break (splits the caret
      *  paragraph into two sections; the following section begins per
      *  `kind`). Distinct from `insertPageBreak`, which inserts a manual
@@ -1005,6 +1020,20 @@ export interface EditorCommands {
      *  and regenerates styles.xml on the next save. Issue #801 — a
      *  character style's too (it has no paragraph properties). */
     modifyStyle(styleId: ParagraphStyleId, properties: BridgeStyleProperties): Promise<Event>;
+    /** Issue #1298 — a style made from the formatting of the selection (a bare
+     *  caret: its paragraph, for a character style its word), which is put into
+     *  it. `basedOn` omitted = the style the text is in, `next` omitted = the
+     *  style itself. A name it cannot have is an `ERROR` of the kind
+     *  `StyleNameInvalid` or `StyleNameTaken`. */
+    newStyle(style: {
+        name: string;
+        kind: StyleKind;
+        basedOn?: string;
+        next?: string;
+    }): Promise<Event>;
+    /** Issue #1299 — the style takes the look of the selection; all text in it
+     *  follows, and the selection is put into it. */
+    updateStyle(styleId: string): Promise<Event>;
     /** Issue #658 — the styles a style menu lists, in order
      *  (`GET_STYLE_GALLERY` → `STYLE_GALLERY`): the document's own, quick
      *  styles first, hidden ones left out, plus the latent Word built-ins
@@ -1106,7 +1135,12 @@ export interface EditorCommands {
      *  `.doc`: without it such a file answers `ERROR { kind:
      *  'EncryptedDocument' }`, with a wrong one `kind: 'WrongPassword'`.
      *  `bytes` is TRANSFERRED to the worker — keep the source (`File`) to
-     *  retry with a password. A save writes the file with it again (#445). */
+     *  retry with a password. A save writes the file with it again (#445).
+     *
+     *  Issue #496 — `opts.repair` opens what can be read of a `.docx` that was
+     *  refused as damaged (`kind: 'DocumentUnreadable'`); `openWarnings()` then
+     *  says what is missing. Only when the user asked for it, and with another
+     *  `name`: what it saves is not the damaged file. */
     openDocument(
         bytes: Uint8Array,
         name?: string,
@@ -1115,6 +1149,7 @@ export interface EditorCommands {
             defaults?: DocumentDefaults;
             format?: DocFormat;
             password?: string;
+            repair?: boolean;
         },
     ): Promise<Event>;
     saveDocument(format: DocFormat): Promise<Event>;
@@ -1139,6 +1174,16 @@ export interface EditorCommands {
      *  `createEditorState().filePassword()`; an `ERROR` (`OutOfRange`: more
      *  than 255 characters) changed nothing. */
     setDocumentPassword(password?: string): Promise<Event>;
+    /** Issue #447 — Word's "Stop Protection": the document takes edits again,
+     *  and a save writes it without the restriction. Answers
+     *  `SELECTION_CHANGED`; an `ERROR` changed nothing (`WrongPassword`: it has
+     *  a password, and this is not it). */
+    stopProtection(password?: string): Promise<Event>;
+    /** Issue #1343 — Word's "Restrict Editing": from now on the document takes
+     *  only what `mode` allows, here and in the saved file. With a password it
+     *  takes the password to end that. The undo history ends here. Answers
+     *  `SELECTION_CHANGED`. */
+    protectDocument(mode: ProtectionMode, password?: string): Promise<Event>;
     /** Issue #338 — back to the seeded empty document: selection, undo
      *  history, comments, revisions, media, the retained `.docx` source
      *  package and the document name are cleared (fonts, zoom and the
@@ -1377,6 +1422,21 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 width_emu: widthEmu,
                 height_emu: heightEmu,
             }),
+        getChart: (chart) =>
+            dispatch({
+                type: 'GET_CHART',
+                path: chart.path,
+                at: chart.at,
+                story: chart.story ?? [],
+            }),
+        setChart: (chart, data) =>
+            dispatch({
+                type: 'SET_CHART',
+                path: chart.path,
+                at: chart.at,
+                data,
+                story: chart.story ?? [],
+            }),
         insertEquation: (linear = '', replace = false) =>
             dispatch({ type: 'INSERT_EQUATION', linear, replace }),
         setEquationLayout: (display, align = 'CenterGroup') =>
@@ -1515,6 +1575,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         insertPageBreak: (at) =>
             dispatch({ type: 'INSERT_PAGE_BREAK', ...placed(at) }),
         insertColumnBreak: () => dispatch({ type: 'INSERT_COLUMN_BREAK' }),
+        insertTextWrappingBreak: () => dispatch({ type: 'INSERT_TEXT_WRAPPING_BREAK' }),
         insertSectionBreak: (kind, at) =>
             dispatch({
                 type: 'INSERT_SECTION_BREAK',
@@ -1728,6 +1789,15 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
             dispatch({ type: 'APPLY_CHARACTER_STYLE', range, style_id: styleId }),
         modifyStyle: (styleId, properties) =>
             dispatch({ type: 'MODIFY_STYLE', style_id: styleId, properties }),
+        newStyle: ({ name, kind, basedOn, next }) =>
+            dispatch({
+                type: 'NEW_STYLE',
+                name,
+                kind,
+                ...(basedOn === undefined ? {} : { based_on: basedOn }),
+                ...(next === undefined ? {} : { next }),
+            }),
+        updateStyle: (styleId) => dispatch({ type: 'UPDATE_STYLE', style_id: styleId }),
         getStyleGallery: () => dispatch({ type: 'GET_STYLE_GALLERY' }),
         getThemeColors: () => dispatch({ type: 'GET_THEME_COLORS' }),
 
@@ -1822,6 +1892,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 ...(defaults !== undefined ? { defaults } : {}),
                 /* Issue #345 — omitted, never `undefined`, when absent. */
                 ...(opts?.password !== undefined ? { password: opts.password } : {}),
+                ...(opts?.repair === true ? { limits: { repair: true } } : {}),
             };
             return dispatch(open, [bytes.buffer as ArrayBuffer]);
         },
@@ -1843,6 +1914,17 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
             dispatch({
                 type: 'SET_DOCUMENT_PASSWORD',
                 ...(password === undefined ? {} : { password }),
+            }),
+        stopProtection: (password) =>
+            dispatch({
+                type: 'STOP_PROTECTION',
+                ...(password === undefined ? {} : { password }),
+            }),
+        protectDocument: (mode, password) =>
+            dispatch({
+                type: 'PROTECT_DOCUMENT',
+                mode,
+                ...(password === undefined || password === '' ? {} : { password }),
             }),
         closeDocument: async (opts) => {
             /* Issue #399 — the same precedence, and the same omitted key, as

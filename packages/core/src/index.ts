@@ -125,9 +125,13 @@ export { pageWidthAt100Css } from './pageWidth';
 
 export { createFontRegistry, normalizeScriptDefaults, SCRIPT_KEYS } from './createFontRegistry';
 export type { OnDemandFont } from './onDemandFonts';
+export type { FontChoice, FontGroup } from './fontChoices';
+export type { AddedFont, FontProblem, OwnFonts } from './ownFonts';
+export type { OwnFace } from './ownFontStore';
 export type {
     FontRegistry,
     DocumentFont,
+    DocumentFonts,
     FontDescriptor,
     FontManifest,
     FontLoadState,
@@ -252,7 +256,13 @@ export { isWordFormat, WORD_FILES, wordFormatOf, type WordFormat } from './wordF
 
 /* Issue #861 - text no font here has (`FontRegistry.unavailable()`), and
    #1135 - a font that did not come (`FontRegistry.awaited()`), worded. */
-export { awaitedFontNotice, describeMissingText, missingFontNotice } from './missingFontNotice';
+export {
+    awaitedFontNotice,
+    describeMissingText,
+    missingFontNotice,
+    refusedFontNotice,
+    replacedFontNotice,
+} from './missingFontNotice';
 
 /* Issue #500 - the engine's layout caches (`layoutCacheStats()`), worded. */
 export {
@@ -290,6 +300,8 @@ export type {
     SaveNoteKind,
     ExportNote,
     ExportNoteKind,
+    FontRefusal,
+    RefusedFont,
     PictureNotPasted,
     PictureSkipReason,
     ProtectionMode,
@@ -323,6 +335,10 @@ export type {
     ShapePaint,
     ShapePreset,
     TextBoxFit,
+    ChartData,
+    ChartKind,
+    ChartLegendPlace,
+    ChartSeriesData,
     SelectionModifier,
     SelectionUnit,
     MoveDirection,
@@ -426,6 +442,7 @@ export type {
     BridgeIndent,
     BridgeParagraphSpacing,
     BridgeStyleProperties,
+    StyleKind,
     BridgeSpanStylePatch,
     BridgeParaPropertiesPatch,
     RendererDowngrade,

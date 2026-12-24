@@ -7,6 +7,7 @@
  */
 import { t, tList, tn } from './i18n';
 import type { RecoveryNotice } from './recovery';
+import type { FontRefusal, RefusedFont } from './types';
 
 /** What people call the writing. The first match names a character. */
 const SCRIPTS: readonly (readonly [RegExp, string])[] = [
@@ -69,7 +70,86 @@ export function missingFontNotice(chars: string): RecoveryNotice | undefined {
             { what },
         ),
         action: t(
-            'Another application that has the font, such as Word, shows it in the saved file.',
+            'If you have a font file for it, add it with “Add a font…” at the end of the font list. ' +
+                'Another application that has the font, such as Word, shows it in the saved file.',
+        ),
+    };
+}
+
+const quoted = (names: readonly string[]): string => tList(names.map((name) => `“${name}”`), 'en');
+
+const REFUSALS: Record<FontRefusal, (n: number, names: string) => string> = {
+    Restricted: (n, names) =>
+        tn(
+            n,
+            '{names}: the font does not allow use inside a document.',
+            '{names}: the fonts do not allow use inside a document.',
+            { names },
+        ),
+    Unreadable: (n, names) =>
+        tn(
+            n,
+            '{names}: the font file is damaged or missing.',
+            '{names}: the font files are damaged or missing.',
+            { names },
+        ),
+};
+
+/** Issue #1306 - the fonts inside the open document that are not used; none
+ *  for none. */
+export function refusedFontNotice(refused: readonly RefusedFont[]): RecoveryNotice | undefined {
+    const n = refused.length;
+    if (n === 0) return undefined;
+    const lines = (Object.keys(REFUSALS) as FontRefusal[]).flatMap((reason) => {
+        const names = refused.filter((f) => f.reason === reason).map((f) => f.family);
+        return names.length > 0 ? [REFUSALS[reason](names.length, quoted(names))] : [];
+    });
+    return {
+        kind: 'document-fonts',
+        title: tn(
+            n,
+            'A font in this document cannot be used',
+            '{n} fonts in this document cannot be used',
+        ),
+        detail: tn(
+            n,
+            'Text in it is shown in another font, so lines and pages may break elsewhere. ' +
+                'The document itself is not changed.',
+            'Text in them is shown in another font, so lines and pages may break elsewhere. ' +
+                'The document itself is not changed.',
+        ),
+        lines,
+        action: tn(
+            n,
+            'If you have the font file, add it with “Add a font…” at the end of the font list.',
+            'If you have the font files, add them with “Add a font…” at the end of the font list.',
+        ),
+    };
+}
+
+/** How many fonts the notice names. */
+const NAMED = 3;
+/** A font the document's own font table does not list comes as the engine
+ *  spells it, `sakkal-majalla`. */
+const readable = (name: string): string =>
+    /[\p{Lu}\s]/u.test(name)
+        ? name
+        : name.replaceAll('-', ' ').replace(/(^| )\p{Ll}/gu, (start) => start.toUpperCase());
+
+/** Issue #907 - the fonts of the document that others stand in for
+ *  (`FontRegistry.replaced()`), said while a click can bring them; none for
+ *  none. */
+export function replacedFontNotice(names: readonly string[]): RecoveryNotice | undefined {
+    if (names.length === 0) return undefined;
+    const more = names.length - NAMED;
+    const shown = names.slice(0, NAMED).map((name) => `“${readable(name)}”`);
+    const list = tList(more > 0 ? [...shown, t('{n} more', { n: more })] : shown, 'en');
+    return {
+        kind: 'replaced-fonts',
+        title: t('This document uses {names}, shown with other fonts', { names: list }),
+        detail: t(
+            'Lines and pages may break elsewhere. If this computer has the fonts, the editor can ' +
+                'use them; the browser asks you once, and the fonts stay on this computer.',
         ),
     };
 }

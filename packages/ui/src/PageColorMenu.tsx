@@ -4,7 +4,7 @@
  * `SET_PAGE_COLOR` per choice, so one undo step. The colour in use is the
  * checked item. The keyboard model is `createMenu`'s.
  */
-import { createSignal, Show, type Component } from 'solid-js';
+import { createSignal, createUniqueId, Show, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
 import { ColorPalette } from './ColorPalette';
 import { createMenu } from './createMenu';
@@ -23,7 +23,10 @@ export const PageColorMenu: Component = () => {
     const gate = protectionGate(state, 'setPageColor');
     const ready = () => state.selection() !== undefined && !gate.locked();
     const [more, setMore] = createSignal(false);
-    const [draft, setDraft] = createSignal('#ffffff');
+    const form = createUniqueId();
+    /** The text of the box; the page's own colour, or nothing, as it opens. */
+    const [draft, setDraft] = createSignal('');
+    const [problem, setProblem] = createSignal('');
 
     const current = () => {
         const c = state.pageMarks()?.color;
@@ -37,6 +40,16 @@ export const PageColorMenu: Component = () => {
         setMore(false);
         await cmd.setPageColor(color, picked?.theme);
         focusEditorInput();
+    };
+
+    const edit = (hex: string) => {
+        setDraft(hex);
+        setProblem('');
+    };
+    const applyDialog = () => {
+        if (draft().trim() === (current() ?? '')) setMore(false);
+        else if (fromHex(draft())) void pick({ hex: draft() });
+        else setProblem(t('Enter a colour such as #1F4E79.'));
     };
 
     return (
@@ -71,7 +84,7 @@ export const PageColorMenu: Component = () => {
                         class="nge-menu__item"
                         type="button"
                         onClick={() => {
-                            setDraft(current() ?? '#ffffff');
+                            edit(current() ?? '');
                             menu.close({ restoreFocus: false });
                             setMore(true);
                         }}
@@ -93,16 +106,22 @@ export const PageColorMenu: Component = () => {
                         </button>
                         <button
                             class="nge-btn nge-btn--primary"
-                            type="button"
-                            disabled={fromHex(draft()) === undefined}
-                            onClick={() => void pick({ hex: draft() })}
+                            type="submit"
+                            form={form}
                         >
                             {t('OK')}
                         </button>
                     </>
                 }
             >
-                <div class="nge-page-marks__form">
+                <form
+                    id={form}
+                    class="nge-page-marks__form"
+                    onSubmit={(e) => {
+                        e.preventDefault();
+                        applyDialog();
+                    }}
+                >
                     <label class="nge-page-marks__field">
                         <span>{t('Hex')}</span>
                         <input
@@ -113,13 +132,9 @@ export const PageColorMenu: Component = () => {
                             autocomplete="off"
                             autofocus
                             value={draft()}
-                            aria-invalid={fromHex(draft()) === undefined}
-                            onInput={(e) => setDraft(e.currentTarget.value)}
-                            onKeyDown={(e) => {
-                                if (e.key !== 'Enter') return;
-                                e.preventDefault();
-                                void pick({ hex: draft() });
-                            }}
+                            placeholder="#RRGGBB"
+                            aria-invalid={problem() !== ''}
+                            onInput={(e) => edit(e.currentTarget.value)}
                         />
                     </label>
                     <label class="nge-page-marks__field">
@@ -128,10 +143,13 @@ export const PageColorMenu: Component = () => {
                             class="nge-page-marks__color"
                             type="color"
                             value={fromHex(draft()) === undefined ? '#ffffff' : draft()}
-                            onInput={(e) => setDraft(e.currentTarget.value)}
+                            onInput={(e) => edit(e.currentTarget.value)}
                         />
                     </label>
-                </div>
+                    <p class="nge-form__message" role="alert">
+                        {problem()}
+                    </p>
+                </form>
             </Dialog>
         </div>
     );

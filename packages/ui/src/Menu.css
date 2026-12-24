@@ -110,6 +110,14 @@
     inset-inline: auto calc(100% + var(--nge-space-1));
 }
 
+/* In a list that scrolls (`keepInWindow`): under its row, or the scroll box
+ * would cut it off. */
+.nge-menu[data-scrolls] .nge-menu--sub {
+    position: static;
+    margin-inline-start: var(--nge-space-3);
+    box-shadow: none;
+}
+
 .nge-menu__item {
     display: flex;
     box-sizing: border-box;

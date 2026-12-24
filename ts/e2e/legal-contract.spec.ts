@@ -79,8 +79,9 @@ test('legal contract: title page + even/odd + unlinked field footer survive a ro
         sectPr wholesale (Word-exact), so section 2 INHERITED
         titlePg — and page 1 is section 2's FIRST page, which
         outranks even/odd: the First role wins. Nothing in the chain
-        has a First footer → the engine materializes one on the
-        edited section (owned, not linked). Even-role selection on a
+        has a First footer → the engine makes one where the chain
+        begins, and section 2 shows it as "same as previous", as in
+        Word (issue #1220). Even-role selection on a
         non-first even page is pinned by the native test
         `even_odd_toggle_selects_the_even_role_on_page_two`. */
         const enterFooter = await dispatch({
@@ -105,7 +106,7 @@ test('legal contract: title page + even/odd + unlinked field footer survive a ro
             kind: 'NumPages',
         });
 
-        /* 7 — unlink is a no-op success on an owned slot. */
+        /* 7 — unlinked, section 2 has a footer of its own. */
         const unlink = await dispatch({ type: 'SET_HEADER_FOOTER_LINK', linked: false });
         const ownedStory = unlink.editing_story;
         await dispatch({ type: 'EXIT_HEADER_FOOTER' });
@@ -164,19 +165,19 @@ test('legal contract: title page + even/odd + unlinked field footer survive a ro
     expect(result.evenOddGeo?.even_odd_headers).toBe(true);
 
     /* Page 2 is section 2's first page with inherited titlePg → the
-    FIRST role outranks even/odd; nothing to inherit → materialized
-    on the edited section (owned). */
+    FIRST role outranks even/odd; the new footer is the first section's,
+    and this one is linked to it. */
     expect(result.footerStory?.area).toBe('Footer');
     expect(result.footerStory?.role).toBe('First');
-    expect(result.footerStory?.linked).toBe(false);
+    expect(result.footerStory?.linked).toBe(true);
     expect(result.footerStory?.section_index).toBe(1);
 
     /* Field authoring succeeded in the story. */
     expect(result.afterPageType).toBe('SELECTION_CHANGED');
     expect(result.afterNumType).toBe('SELECTION_CHANGED');
 
-    /* Unlink on an owned slot: no-op success, rid unchanged. */
-    expect(result.ownedStory?.rid).toBe(result.footerStory?.rid);
+    /* Unlinked: a part of its own, which holds what was typed. */
+    expect(result.ownedStory?.rid).not.toBe(result.footerStory?.rid);
     expect(result.ownedStory?.linked).toBe(false);
 
     /* Honest UX — a body-only command is refused in a story, not ignored. */
