@@ -43,9 +43,8 @@ pub(crate) fn bar_lines(
     }
     let width = border_thickness(&STROKE, units) as f32;
     let (left, right) = (p.origin.x, p.origin.x + p.size.width);
-    /* `border_pieces` runs a line half its width past each end. */
-    let y0 = p.origin.y - p.flow.space_before.min(room_above(blocks, i)) + width / 2.0;
-    let y1 = p.origin.y + p.size.height + p.flow.space_after - width / 2.0;
+    let y0 = p.origin.y - p.flow.space_before.min(room_above(blocks, i));
+    let y1 = p.origin.y + p.size.height + p.flow.space_after;
     if y1 <= y0 {
         return Vec::new();
     }
