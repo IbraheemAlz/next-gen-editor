@@ -58,7 +58,7 @@ import {
     type BridgeTabStop,
 } from '@nge/core';
 import { focusEditorInput } from './focus';
-import { t } from './language';
+import { interfaceLanguage, t } from './language';
 import { protectionGate } from './protectionGate';
 import './Ruler.css';
 
@@ -257,9 +257,12 @@ export const Ruler: Component<RulerProps> = (props) => {
      * the desk) without resizing the ruler or the viewport; re-measure on
      * the frame after the engine's zoom lands, once the card's new CSS
      * size has been laid out. The page-card ResizeObserver above covers
-     * the later geometry `PAINTED`; this covers the reply itself. */
+     * the later geometry `PAINTED`; this covers the reply itself.
+     * Issue #454 — a pane that changes sides with the language moves the page
+     * and resizes nothing. */
     createEffect(() => {
         void state.zoom();
+        void interfaceLanguage();
         const raf = requestAnimationFrame(measurePage);
         onCleanup(() => cancelAnimationFrame(raf));
     });
