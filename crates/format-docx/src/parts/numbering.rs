@@ -449,26 +449,8 @@ pub fn build_numbering_xml(defs: &engine::numbering::NumberingDefinitions) -> Ve
             if let Some(restart) = lvl.lvl_restart {
                 s.push_str(&format!("<w:lvlRestart w:val=\"{restart}\"/>"));
             }
-            let ind = &lvl.indent;
-            if ind.start_twips != 0
-                || ind.end_twips != 0
-                || ind.first_line_twips != 0
-                || ind.hanging_twips != 0
-            {
-                s.push_str("<w:pPr><w:ind");
-                if ind.start_twips != 0 {
-                    s.push_str(&format!(" w:start=\"{}\"", ind.start_twips));
-                }
-                if ind.end_twips != 0 {
-                    s.push_str(&format!(" w:end=\"{}\"", ind.end_twips));
-                }
-                if ind.first_line_twips != 0 {
-                    s.push_str(&format!(" w:firstLine=\"{}\"", ind.first_line_twips));
-                }
-                if ind.hanging_twips != 0 {
-                    s.push_str(&format!(" w:hanging=\"{}\"", ind.hanging_twips));
-                }
-                s.push_str("/></w:pPr>");
+            if let Some(ind) = crate::writer::ind_xml(&lvl.indent) {
+                s.push_str(&format!("<w:pPr>{ind}</w:pPr>"));
             }
             /* Issue #730 — the marker's face (a Word bullet's Symbol /
             Wingdings): a regenerated part must not drop it, the code in

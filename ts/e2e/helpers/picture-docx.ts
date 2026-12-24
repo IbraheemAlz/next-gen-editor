@@ -61,6 +61,8 @@ export function docxPackage(p: {
     /** Issue #730 — a `word/numbering.xml` part (the caller relates it in
      *  `docRels`); its content-type override is declared here. */
     numbering?: string;
+    /** A `word/settings.xml` part, on the same terms. */
+    settings?: string;
 }): Uint8Array {
     const rels = (rows: Rel[]): string =>
         `${XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
@@ -82,6 +84,9 @@ export function docxPackage(p: {
                     (p.numbering
                         ? '<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>'
                         : '') +
+                    (p.settings
+                        ? '<Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>'
+                        : '') +
                     '</Types>',
             ),
         ],
@@ -94,6 +99,7 @@ export function docxPackage(p: {
         entries.push(['word/_rels/header1.xml.rels', text(rels(p.header.rels))]);
     }
     if (p.numbering) entries.push(['word/numbering.xml', text(p.numbering)]);
+    if (p.settings) entries.push(['word/settings.xml', text(p.settings)]);
     for (const m of p.media ?? []) entries.push(m);
     const eocd = new Uint8Array(22);
     new DataView(eocd.buffer).setUint32(0, 0x06054b50, true);

@@ -4,6 +4,7 @@
 
 use crate::boxes::{LineBox, ParagraphBox, StyleSpan};
 use crate::paragraph::{ParagraphConfig, layout_paragraph, layout_paragraph_fragment};
+use crate::tabs::{DEFAULT_TAB_GRID_PT, TabKind};
 use crate::{BreakRules, WrapCutout, layout_paragraph_wrapped};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -50,6 +51,7 @@ fn cfg<'a>(
         marker_text: None,
         px_size_for_marker: PX,
         tab_stops_px: &[],
+        default_tab_px: DEFAULT_TAB_GRID_PT,
         hyphenation: None,
         breaks,
         font_line: None,
@@ -234,4 +236,39 @@ fn the_wrap_composer_and_a_fragment_fill_a_soft_broken_line_too() {
     );
     let part = layout_paragraph_fragment(c, from..text.len());
     close(part.lines[0].width, WIDTH, "the fragment's first line");
+}
+
+/// Shift+Enter behind a tab: the spaces behind a plain tab take the room,
+/// text at a right tab stays at its stop, and a line whose tab is the last
+/// thing on it keeps its words where they are (issue #808).
+#[test]
+fn a_soft_break_behind_a_tab_stretches_only_the_text_behind_it() {
+    let ltr = ShapingDirection::Ltr;
+    let lay = |text: &str, stops: &[(f32, TabKind)], breaks: BreakRules| {
+        let stops: Vec<_> = stops.iter().map(|&(at, kind)| (at, kind, None)).collect();
+        let (fonts, spans) = (stack(), spans(text));
+        let mut cfg = cfg(text, &fonts, &spans, ltr, breaks);
+        cfg.tab_stops_px = &stops;
+        layout_paragraph(cfg).lines[0].clone()
+    };
+    let on = BreakRules::default();
+
+    let text = "a b\tc d\u{2028}end";
+    let plain = [(100.0, TabKind::Left)];
+    let (before, after) = (lay(text, &plain, KEEP), lay(text, &plain, on));
+    close(after.width, WIDTH, "the line fills its width");
+    let (before, after) = (advances(&before, text, ' '), advances(&after, text, ' '));
+    assert_eq!(before[0], after[0], "in front of the tab");
+    assert!(after[1] > before[1] + 100.0, "{before:?} {after:?}");
+
+    let right = [(200.0, TabKind::Right)];
+    let same = |text: &str, stops: &[(f32, TabKind)]| {
+        assert_eq!(
+            shape(&lay(text, stops, KEEP)),
+            shape(&lay(text, stops, on)),
+            "{text:?}"
+        );
+    };
+    same(text, &right);
+    same("a b c\t\u{2028}end", &plain);
 }

@@ -86,11 +86,20 @@ fn hash_indent<H: Hasher>(indent: &engine::Indent, h: &mut H) {
         end_twips,
         first_line_twips,
         hanging_twips,
+        // Issue #819 — an explicit zero holds a list level's indent off
+        // (`Paragraph::shown_indent`).
+        zero:
+            engine::IndentZero {
+                start: zero_start,
+                end: zero_end,
+                first_line: zero_first_line,
+            },
     } = indent;
     start_twips.hash(h);
     end_twips.hash(h);
     first_line_twips.hash(h);
     hanging_twips.hash(h);
+    (zero_start, zero_end, zero_first_line).hash(h);
 }
 
 fn hash_float_anchor<H: Hasher>(anchor: &engine::FloatAnchor, h: &mut H) {
@@ -280,6 +289,8 @@ pub(crate) fn paragraph_layout_key(
         // Stacked around the box by `build_pages` / the cell stacker.
         spacing: _,
         spacing_zero: _,
+        auto_spacing: _,
+        contextual_spacing: _,
         direction,
         line_height,
         // Pagination (keep chains, page breaks, widow control).
@@ -388,6 +399,8 @@ pub(crate) fn paragraph_layout_key(
         theme: _,
         theme_key,
         note_self_mark,
+        // The two settings a paragraph lays out with, hashed below: the
+        // automatic tab grid (#639) and automatic hyphenation (#326).
         settings: _,
         // Issue #356 — read only by the table layout, which lays out a
         // cell paragraph with its layered properties
@@ -397,6 +410,9 @@ pub(crate) fn paragraph_layout_key(
         para_defaults: _,
     } = sctx;
     theme_key.hash(&mut h);
+    /* Issue #639 — the document's automatic tab grid (`scale` is hashed
+    below). */
+    sctx.default_tab_twips().hash(&mut h);
     /* Issue #370 — an EMPTY paragraph's line is sized by its mark (the
     pilcrow's size / face). Mixed in only for empty paragraphs, so every
     paragraph with text keeps its key. */

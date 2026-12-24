@@ -4,7 +4,7 @@
 //! `<w:bdo>` / `<w:dir>` control applies on every line it spans.
 
 use super::*;
-use crate::boxes::StyleSpan;
+use crate::boxes::{StyleSpan, TabLeaderKind};
 use engine::run_content::{
     CARRIAGE_RETURN, POP_DIRECTIONAL, PTabAlignment, PTabLeader, PTabRelativeTo, RLE, RLO,
 };
@@ -77,6 +77,7 @@ fn lay(
         marker_text: None,
         px_size_for_marker: PX,
         tab_stops_px: &[],
+        default_tab_px: crate::tabs::DEFAULT_TAB_GRID_PT,
         hyphenation: None,
         breaks: Default::default(),
         font_line: None,
@@ -275,6 +276,7 @@ fn a_marker_glyph_fallback_takes_the_declared_common_face() {
             marker_text: Some("\u{25E6}".to_string()),
             px_size_for_marker: PX,
             tab_stops_px: &[],
+            default_tab_px: crate::tabs::DEFAULT_TAB_GRID_PT,
             hyphenation: None,
             breaks: Default::default(),
             font_line: None,

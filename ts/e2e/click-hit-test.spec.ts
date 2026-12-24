@@ -278,10 +278,13 @@ test('#572: a click in paragraph spacing lands in the paragraph that owns it', a
        depths into the gap (pt below upper's line) with the paragraph each
        must land in. The issue's measured case is the first: all of the gap
        is upper's space-after, so even 90 % down it (nearer `lower`) stays
-       in `upper`. */
+       in `upper`. The gap is the LARGER of the two (issue #826, Word), and
+       upper's space-after is served first: lower owns what its space-before
+       adds beyond it. */
     const cases: { after: number; before: number; clicks: [number, 0 | 1][] }[] = [
         { after: 24, before: 0, clicks: [[6, 0], [12, 0], [18, 0], [21.6, 0]] },
-        { after: 24, before: 12, clicks: [[3, 0], [12, 0], [20, 0], [23, 0], [25, 1], [30, 1], [34, 1]] },
+        { after: 24, before: 12, clicks: [[3, 0], [12, 0], [20, 0], [23, 0]] },
+        { after: 12, before: 36, clicks: [[3, 0], [8, 0], [11, 0], [13, 1], [24, 1], [34, 1]] },
         { after: 0, before: 24, clicks: [[2, 1], [6, 1], [12, 1], [20, 1]] },
     ];
     for (const k of cases) {
@@ -291,9 +294,10 @@ test('#572: a click in paragraph spacing lands in the paragraph that owns it', a
         const low = await caretRect(page, top(1), 0);
         const gapTop = up.y + up.h; // the caret's bottom = the line box's (descent)
         const gap = low.y - gapTop;
+        const wanted = Math.max(k.after, k.before) * unit;
         /* The lower caret's top also skips its line's (small) line gap. */
-        expect(gap, `${k.after}/${k.before}: the gap`).toBeGreaterThan((k.after + k.before) * unit - 1);
-        expect(gap, `${k.after}/${k.before}: the gap`).toBeLessThan((k.after + k.before) * unit + 6 * unit);
+        expect(gap, `${k.after}/${k.before}: the gap`).toBeGreaterThan(wanted - 1);
+        expect(gap, `${k.after}/${k.before}: the gap`).toBeLessThan(wanted + 6 * unit);
         /* Right of both lines' ink: each paragraph's logical end. */
         const x = Math.max(up.x, (await caretRect(page, top(1), LOWER.length)).x) + 60 * unit;
         for (const [depthPt, want] of k.clicks) {
