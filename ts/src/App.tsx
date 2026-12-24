@@ -35,6 +35,7 @@ import {
     selectedPictureRange,
     type EngineStore,
 } from './state/engine-store';
+import { createMountedPages } from './state/mounted-pages';
 import { createPageInView } from './state/page-in-view';
 import { startTelemetry } from './state/telemetry';
 import { attachUnloadGuard } from './state/unload-guard';
@@ -279,6 +280,8 @@ export function App() {
 
     /* Issue #850 — the status bar's page counter follows the view. */
     const pageInView = createPageInView(store, () => viewportEl);
+    /* Issue #922 — a canvas and overlays only for the pages around the view. */
+    const pageMounted = createMountedPages(store, () => viewportEl);
 
     /* Issue #254 — the comments rail selected a comment's text: bring the
        caret into view. The caret overlay is mounted on the page holding
@@ -508,7 +511,12 @@ export function App() {
                         <Show when={!booting()}>
                             <For each={Array.from({ length: Math.max(0, store.pageCount() - 1) }, (_, i) => i + 1)}>
                                 {(idx) => (
-                                    <ExtraPageCanvas client={client} store={store} pageIdx={idx} />
+                                    <ExtraPageCanvas
+                                        client={client}
+                                        store={store}
+                                        pageIdx={idx}
+                                        mounted={pageMounted(idx)}
+                                    />
                                 )}
                             </For>
                         </Show>

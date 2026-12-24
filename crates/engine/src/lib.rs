@@ -8927,6 +8927,15 @@ impl DocumentTree {
         out
     }
 
+    /// The notes body block `block` refers to, as [`Self::note_references`]
+    /// lists them (`top_block` is 0).
+    pub fn note_references_in(&self, block: &Block) -> Vec<NoteReference> {
+        let mut out = Vec::new();
+        let hidden = Some(self.hidden_text());
+        walk_block_note_refs(block, 0, NoteContainer::Body, hidden, &mut out);
+        out
+    }
+
     /// Issues #278 / #845 — the header and footer parts some page shows,
     /// each ONCE, in the order the pages first show them: by section, within
     /// a section by role ([`painted_hf_roles`]), the header before the

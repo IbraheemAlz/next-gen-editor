@@ -159,6 +159,8 @@ type GetRevisionsMsg = { id: number; type: 'GET_REVISIONS' };
    registers the surface so subsequent paints fill that page's
    <canvas> in the DOM. */
 type RegisterPageCanvasMsg = { id: number; type: 'REGISTER_PAGE_CANVAS'; idx: number; canvas: OffscreenCanvas };
+/* Issue #922 — and its counterpart, when the canvas leaves the document. */
+type ReleasePageCanvasMsg = { id: number; type: 'RELEASE_PAGE_CANVAS'; idx: number };
 /* Issue #85 — fault injection (test hook). After `after_commands` more
    LOGGED commands have been applied and acknowledged, the worker flushes
    its in-flight event-log writes and traps the wasm instance on purpose
@@ -198,6 +200,7 @@ type Msg =
     | GetCommentsMsg
     | GetRevisionsMsg
     | RegisterPageCanvasMsg
+    | ReleasePageCanvasMsg
     | ArmTrapMsg
     | ProbePageInkMsg
     | ProbePagePixelsMsg
@@ -2456,6 +2459,23 @@ self.onmessage = (ev: MessageEvent<Msg>): void => {
                 return;
             }
             schedulePageCanvasRepaint();
+        });
+        return;
+    }
+
+    /* Issue #922 — queued behind the registration it takes back. A surface
+       without a size holds no pixels, whenever it is collected. */
+    if (msg.type === 'RELEASE_PAGE_CANVAS') {
+        void enqueue(async () => {
+            const surface = pageSurfaces.get(msg.idx);
+            canvasContext.unwatch(msg.idx);
+            pageSurfaces.delete(msg.idx);
+            engine?.release_page_canvas(msg.idx);
+            if (surface) {
+                surface.width = 0;
+                surface.height = 0;
+            }
+            self.postMessage({ id: msg.id, ok: true });
         });
         return;
     }

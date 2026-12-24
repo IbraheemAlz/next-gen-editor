@@ -309,10 +309,22 @@ fn shift_path(path: &mut EngineBlockPath, by: i64) {
     }
 }
 
+/// How many blocks two bodies share at their front and at their back, each
+/// counted on its own: in two equal bodies all of them, twice.
+pub(super) fn common_ends(
+    a: &engine::Vector<engine::Block>,
+    b: &engine::Vector<engine::Block>,
+) -> (usize, usize) {
+    let same = |(x, y): &(&Arc<engine::Block>, &Arc<engine::Block>)| Arc::ptr_eq(x, y);
+    let front = a.iter_shared().zip(b.iter_shared()).take_while(same);
+    let back = a.iter_shared().rev().zip(b.iter_shared().rev());
+    (front.count(), back.take_while(same).count())
+}
+
 /// Whether two documents lay the same blocks out alike: everything the layout
 /// reads beside the blocks and the sections. Exhaustive, so a new field of the
 /// tree is classified here.
-fn same_rules(a: &DocumentTree, b: &DocumentTree) -> bool {
+pub(super) fn same_rules(a: &DocumentTree, b: &DocumentTree) -> bool {
     fn same_part<T>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
         match (a, b) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -431,23 +443,11 @@ impl Inputs {
     fn change_from(&self, old: &Self) -> Change {
         let (a, b) = (&old.doc.blocks, &self.doc.blocks);
         let (len_a, len_b) = (a.len(), b.len());
-        let same = |(x, y): &(&Arc<engine::Block>, &Arc<engine::Block>)| Arc::ptr_eq(x, y);
-        let mut first = a
-            .iter_shared()
-            .zip(b.iter_shared())
-            .take_while(same)
-            .count();
+        let (mut first, back) = common_ends(a, b);
         for composed in [old.composed, self.composed].into_iter().flatten() {
             first = first.min(composed as usize);
         }
-        let mut tail = a
-            .iter_shared()
-            .rev()
-            .zip(b.iter_shared().rev())
-            .take_while(same)
-            .count()
-            .min(len_a - first)
-            .min(len_b - first);
+        let mut tail = back.min(len_a - first).min(len_b - first);
         for (composed, len) in [(old.composed, len_a), (self.composed, len_b)] {
             if let Some(c) = composed {
                 tail = tail.min(len.saturating_sub(c as usize + 1));

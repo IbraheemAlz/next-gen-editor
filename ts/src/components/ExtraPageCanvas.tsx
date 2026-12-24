@@ -6,12 +6,16 @@
  * transfers it to the worker via `EngineClient.registerPageCanvas`.
  * The engine paints page `idx` into THIS canvas at the next render.
  *
+ * Issue #922 — the card is always there; its canvas and overlays only while
+ * the page is `mounted` (`state/mounted-pages.ts`). Taking them out gives the
+ * surface back to the worker, which frees its pixels.
+ *
  * Page 0's canvas is the boot canvas (handled by `EditorCanvas` so the
  * one-time `client.init()` flow stays linear). Pages 1+ instantiate
  * this component. DevTools picks each one out as a distinct DOM
  * element — clicking a page in the inspector highlights only that
  * page, never the full document. */
-import { onCleanup, onMount } from 'solid-js';
+import { Show, createSignal, onCleanup, onMount } from 'solid-js';
 import type { EngineClient } from '../engine/engine-client';
 import { deviceRatio, type EngineStore } from '../state/engine-store';
 import { attachPointer } from '../input/pointer';
@@ -27,7 +31,40 @@ export interface ExtraPageCanvasProps {
     pageIdx: number;
 }
 
-export function ExtraPageCanvas(props: ExtraPageCanvasProps) {
+export function ExtraPageCanvas(props: ExtraPageCanvasProps & { mounted: boolean }) {
+    /* A press keeps its page: the pointer is captured by the canvas (or a
+       picture's handle) while the drag scrolls the page out of view. */
+    const [pressed, setPressed] = createSignal(false);
+    const press = (): void => {
+        const release = (): void => {
+            window.removeEventListener('pointerup', release);
+            window.removeEventListener('pointercancel', release);
+            setPressed(false);
+        };
+        window.addEventListener('pointerup', release);
+        window.addEventListener('pointercancel', release);
+        setPressed(true);
+    };
+    return (
+        <div
+            class="editor-page"
+            data-page-index={props.pageIdx}
+            ref={(card) => card.addEventListener('pointerdown', press, true)}
+            style={{
+                /* Issue #280 — sized from the engine's page geometry, so
+                   zoom (and a landscape section) resizes the card. */
+                width: `${props.store.pageCardCss(props.pageIdx).w}px`,
+                height: `${props.store.pageCardCss(props.pageIdx).h}px`,
+            }}
+        >
+            <Show when={props.mounted || pressed()}>
+                <PageContent client={props.client} store={props.store} pageIdx={props.pageIdx} />
+            </Show>
+        </div>
+    );
+}
+
+function PageContent(props: ExtraPageCanvasProps) {
     let canvasRef: HTMLCanvasElement | undefined;
     let detach: (() => void) | undefined;
 
@@ -54,19 +91,13 @@ export function ExtraPageCanvas(props: ExtraPageCanvasProps) {
         }
     });
 
-    onCleanup(() => detach?.());
+    onCleanup(() => {
+        detach?.();
+        props.client.releasePageCanvas(props.pageIdx);
+    });
 
     return (
-        <div
-            class="editor-page"
-            data-page-index={props.pageIdx}
-            style={{
-                /* Issue #280 — sized from the engine's page geometry, so
-                   zoom (and a landscape section) resizes the card. */
-                width: `${props.store.pageCardCss(props.pageIdx).w}px`,
-                height: `${props.store.pageCardCss(props.pageIdx).h}px`,
-            }}
-        >
+        <>
             <canvas ref={canvasRef} class="editor-canvas" />
             {/* Issue #387 — commented text, tinted. */}
             <CommentHighlights pageIdx={props.pageIdx} />
@@ -83,6 +114,6 @@ export function ExtraPageCanvas(props: ExtraPageCanvasProps) {
                 pageIdx={props.pageIdx}
             />
             <StoryModeOverlay store={props.store} pageIdx={props.pageIdx} />
-        </div>
+        </>
     );
 }

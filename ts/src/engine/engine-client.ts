@@ -1773,6 +1773,12 @@ export class EngineClient {
         if (!r.ok) throw new Error(r.error);
     }
 
+    /** Issue #922 — page `idx`'s canvas left the document (its card is far
+     *  from the view, or the page is gone): the worker drops its surface. */
+    releasePageCanvas(idx: number): void {
+        void this.send({ type: 'RELEASE_PAGE_CANVAS', idx });
+    }
+
     /**
      * Phase 8a — read-only snapshot of every `<w:comment>` + the
      * matching `<w:commentRangeStart>`/`<w:commentRangeEnd>` span. The

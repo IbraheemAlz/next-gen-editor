@@ -184,6 +184,22 @@ pub(crate) fn diff_a11y(prev: &[A11yNode], next: &[A11yNode]) -> Vec<A11yPatch> 
     patches
 }
 
+/// [`diff_a11y`] of what stands behind the first `at` nodes of the mirror.
+pub(crate) fn diff_a11y_behind(at: usize, prev: &[A11yNode], next: &[A11yNode]) -> Vec<A11yPatch> {
+    let mut patches = diff_a11y(prev, next);
+    for patch in &mut patches {
+        match patch {
+            A11yPatch::Replace { .. } => {}
+            A11yPatch::Shift { index, .. }
+            | A11yPatch::Update { index, .. }
+            | A11yPatch::Insert { index, .. }
+            | A11yPatch::Remove { index }
+            | A11yPatch::Relabel { index, .. } => *index += at as u32,
+        }
+    }
+    patches
+}
+
 /// How many of `region` pairs to take from the front, the rest from the
 /// back, so that the fewest differ; `differs(k)` says whether pair `k`
 /// differs `(from the front, from the back)`. The last minimum wins.
