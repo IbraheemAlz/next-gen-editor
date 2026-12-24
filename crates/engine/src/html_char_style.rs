@@ -11,7 +11,7 @@
 
 use crate::html::{HtmlTarget, extract_attr, push_attr};
 use crate::text_ground::NO_COLOR;
-use crate::{DocumentTheme, SpanStyle, UnderlineStyle};
+use crate::{DocumentTheme, SpanStyle, UnderlineStyle, VertAlign};
 
 const STYLE: &str = "data-nge-character-style";
 const OWN: &str = "data-nge-own";
@@ -22,29 +22,82 @@ pub(crate) fn push_attrs(own: &SpanStyle, theme: Option<&DocumentTheme>, out: &m
     let Some(id) = own.char_style.as_deref() else {
         return;
     };
+    push_attr(out, STYLE, id);
+    let words: Vec<&str> = own_words(own, theme).into_iter().flatten().collect();
+    if !words.is_empty() {
+        push_attr(out, OWN, &words.join(" "));
+    }
+}
+
+/// What of the look of the text is `own`, in the words of [`OWN`]: every value
+/// the markup can say has one (issue #1284), `-cs` for the half that Arabic and
+/// Hebrew letters show. [`CharStyleSpan::formatting`] reads them.
+fn own_words(own: &SpanStyle, theme: Option<&DocumentTheme>) -> [Option<&'static str>; 20] {
+    let SpanStyle {
+        char_style: _,
+        /* `says_color` and `shading` know how these go together. */
+        color: _,
+        color_theme: _,
+        bg_color,
+        bg_pattern: _,
+        highlight,
+        font_family,
+        font_family_cs,
+        raw_font_family,
+        font_size,
+        font_size_cs,
+        bold,
+        bold_cs,
+        italic,
+        italic_cs,
+        underline,
+        strike,
+        caps,
+        small_caps,
+        vanish,
+        vert_align,
+        advanced,
+        /* The markup has no word for the rest. */
+        typography: _,
+        rtl: _,
+        font_theme: _,
+        font_bindings: _,
+        grab_bag: _,
+        lang: _,
+    } = own;
     let flag = |value: Option<bool>, on, off| value.map(|v| if v { on } else { off });
     let behind = own.shading(theme);
-    let spelled = [
-        own.resolve_color(theme).map(|_| "color"),
+    let says_behind = (*highlight, *bg_color) != (None, None);
+    [
+        own.says_color().then_some("color"),
         behind.map(|_| "background"),
-        (behind.is_none() && (own.highlight, own.bg_color) != (None, None))
-            .then_some("no-background"),
-        own.font_family.as_ref().map(|_| "font"),
-        own.font_size.map(|_| "size"),
-        flag(own.bold, "bold", "no-bold"),
-        flag(own.italic, "italic", "no-italic"),
+        (behind.is_none() && says_behind).then_some("no-background"),
+        (font_family.is_some() || raw_font_family.is_some()).then_some("font"),
+        font_family_cs.as_ref().map(|_| "font-cs"),
+        font_size.map(|_| "size"),
+        font_size_cs.map(|_| "size-cs"),
+        flag(*bold, "bold", "no-bold"),
+        flag(*bold_cs, "bold-cs", "no-bold-cs"),
+        flag(*italic, "italic", "no-italic"),
+        flag(*italic_cs, "italic-cs", "no-italic-cs"),
         flag(
-            own.underline.map(UnderlineStyle::is_visible),
+            underline.map(UnderlineStyle::is_visible),
             "underline",
             "no-underline",
         ),
-        flag(own.strike, "strike", "no-strike"),
-    ];
-    push_attr(out, STYLE, id);
-    let own: Vec<&str> = spelled.into_iter().flatten().collect();
-    if !own.is_empty() {
-        push_attr(out, OWN, &own.join(" "));
-    }
+        flag(*strike, "strike", "no-strike"),
+        flag(*caps, "caps", "no-caps"),
+        flag(*small_caps, "small-caps", "no-small-caps"),
+        flag(*vanish, "hidden", "shown"),
+        vert_align.map(|to| match to {
+            VertAlign::Superscript => "superscript",
+            VertAlign::Subscript => "subscript",
+            VertAlign::Baseline => "baseline",
+        }),
+        advanced.spacing_twips.map(|_| "spacing"),
+        advanced.scale_pct.map(|_| "scale"),
+        advanced.position_half_pt.map(|_| "position"),
+    ]
 }
 
 /// A `<span>` that puts its text in a character style the target knows.
@@ -69,7 +122,9 @@ impl CharStyleSpan {
     pub(crate) fn over(id: String) -> Self {
         CharStyleSpan {
             id,
-            own: "color background font size bold italic underline strike".into(),
+            own: "color background font font-cs size size-cs bold bold-cs italic italic-cs \
+                  underline strike hidden"
+                .into(),
         }
     }
 
@@ -79,24 +134,45 @@ impl CharStyleSpan {
             char_style: Some(self.id.clone()),
             ..SpanStyle::default()
         };
-        for value in self.own.split_ascii_whitespace() {
-            match value {
+        for word in self.own.split_ascii_whitespace() {
+            match word {
                 "color" => s.color = look.color,
                 "background" => (s.highlight, s.bg_color) = (look.highlight, look.bg_color),
                 "no-background" => s = s.with_color_behind(Some(NO_COLOR)),
                 "font" => s.font_family.clone_from(&look.font_family),
+                "font-cs" => s.font_family_cs.clone_from(&look.font_family_cs),
                 "size" => s.font_size = look.font_size,
+                "size-cs" => s.font_size_cs = look.font_size_cs,
                 "bold" => s.bold = look.bold,
+                "bold-cs" => s.bold_cs = look.bold_cs,
                 "italic" => s.italic = look.italic,
+                "italic-cs" => s.italic_cs = look.italic_cs,
                 "underline" => s.underline = look.underline,
                 "strike" => s.strike = look.strike,
+                "caps" => s.caps = look.caps,
+                "small-caps" => s.small_caps = look.small_caps,
+                "hidden" => s.vanish = look.vanish,
+                "superscript" | "subscript" => s.vert_align = look.vert_align,
+                "spacing" => s.advanced.spacing_twips = look.advanced.spacing_twips,
+                "scale" => s.advanced.scale_pct = look.advanced.scale_pct,
+                "position" => s.advanced.position_half_pt = look.advanced.position_half_pt,
                 "no-bold" => s.bold = Some(false),
+                "no-bold-cs" => s.bold_cs = Some(false),
                 "no-italic" => s.italic = Some(false),
+                "no-italic-cs" => s.italic_cs = Some(false),
                 "no-underline" => s.underline = Some(UnderlineStyle::None),
                 "no-strike" => s.strike = Some(false),
+                "no-caps" => s.caps = Some(false),
+                "no-small-caps" => s.small_caps = Some(false),
+                "shown" => s.vanish = Some(false),
+                "baseline" => s.vert_align = Some(VertAlign::Baseline),
                 _ => {}
             }
         }
-        s.with_cs_twins()
+        s
     }
 }
+
+#[cfg(test)]
+#[path = "html_char_style_tests.rs"]
+mod tests;

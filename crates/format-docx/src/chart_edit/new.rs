@@ -83,6 +83,7 @@ pub fn new_chart(
             framing: Default::default(),
         },
         anchor: None,
+        look: None,
         source_xml: Some(to_family(&xml, family).into_owned().into_bytes()),
         drawing: Some(Arc::new(Drawing::unsupported(
             UnsupportedDrawing::Chart,

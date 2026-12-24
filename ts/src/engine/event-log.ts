@@ -184,11 +184,14 @@ export interface RowKeeping {
 
 /** Issue #1156 - `meta` row: the first words of the document in the log
  *  (`first-words.ts`), by which the recovery bar names it once it is set aside. */
-interface FirstWordsRow {
-    id: 'first-words';
+const FIRST_WORDS_ID = 'first-words';
+/** Issue #1258 - `meta` row: what the document in the log is called. */
+const DOCUMENT_NAME_ID = 'document-name';
+/** A row that says something of the document's own. */
+interface TextRow {
+    id: string;
     text: string | Sealed;
 }
-const FIRST_WORDS_ID = 'first-words';
 /** Issue #268 — options of `persistSnapshot`. */
 export interface PersistSnapshotOptions extends RowKeeping {
     /** Make this snapshot the document's pinned base (see the header). */
@@ -260,6 +263,8 @@ export interface RecoveryLog {
     /** Issue #1128 - the session that wrote it. A log that could not be opened
      *  for a new session still holds the one before. */
     session: string | undefined;
+    /** Issue #1258 - what its document is called. */
+    documentName?: string;
 }
 
 /** Nothing to recover from. */
@@ -372,6 +377,7 @@ export async function openEventLog(documentId: string, session: string = newId()
     tx.objectStore('meta').delete(PARTS_ID);
     tx.objectStore('meta').delete(JOURNAL_GAP_ID);
     tx.objectStore('meta').delete(FIRST_WORDS_ID);
+    tx.objectStore('meta').delete(DOCUMENT_NAME_ID);
     tx.objectStore('meta').delete(RESTORED_ID);
     /* Issue #388 - a freshly opened log describes a document that equals
        what is on screen (nothing to lose yet). */
@@ -459,6 +465,7 @@ const ARCHIVED_META_IDS = [
     CLEAN_ID,
     JOURNAL_GAP_ID,
     FIRST_WORDS_ID,
+    DOCUMENT_NAME_ID,
 ];
 
 /** Issue #443 - in a log brought back from the archive: the entry it came from,
@@ -536,6 +543,8 @@ export interface ArchiveInfo {
     /** Issue #1156 - the first words of the document; '' = it has no text.
      *  Absent on a session logged before they were noted. */
     firstWords?: string;
+    /** Issue #1258 - what the document is called, when it has a name. */
+    documentName?: string;
     /** Issue #653 - how many sessions with unsaved edits nobody had decided on
      *  the full ring gave up for this one. */
     gaveWay?: number;
@@ -552,17 +561,25 @@ export async function writeCleanMarker(clean: boolean): Promise<void> {
     await txDone(tx);
 }
 
-/** Issue #1156 - note the first words of the document in the log. */
-export async function writeFirstWords(
-    words: string,
-    { sealed }: Pick<RowKeeping, 'sealed'> = {},
-): Promise<void> {
-    const text = sealed ? await sealText(words) : words;
+type Secret = Pick<RowKeeping, 'sealed'>;
+
+async function writeText(id: string, value: string | undefined, by: Secret): Promise<void> {
+    const text = by.sealed && value !== undefined ? await sealText(value) : value;
     const db = await getDb();
     const tx = db.transaction('meta', 'readwrite');
-    tx.objectStore('meta').put({ id: FIRST_WORDS_ID, text } satisfies FirstWordsRow);
+    const meta = tx.objectStore('meta');
+    if (text === undefined) meta.delete(id);
+    else meta.put({ id, text } satisfies TextRow);
     await txDone(tx);
 }
+
+/** Issue #1156 - note the first words of the document in the log. */
+export const writeFirstWords = (words: string, by: Secret = {}): Promise<void> =>
+    writeText(FIRST_WORDS_ID, words, by);
+
+/** Issue #1258 - note what the document is called; `undefined`: nothing yet. */
+export const writeDocumentName = (name: string | undefined, by: Secret = {}): Promise<void> =>
+    writeText(DOCUMENT_NAME_ID, name, by);
 
 /** Issue #1128 - the session whose log this is. */
 export async function loadLogSession(): Promise<string | undefined> {
@@ -737,10 +754,20 @@ export async function archiveLog(
     return row.id;
 }
 
-async function firstWordsOf({ meta }: ArchiveRow): Promise<Pick<ArchiveInfo, 'firstWords'>> {
-    const row = meta.find((m) => m['id'] === FIRST_WORDS_ID) as FirstWordsRow | undefined;
-    const words = row && (await unsealText(row.text));
-    return words === undefined ? {} : { firstWords: words };
+const textOf = async (row: unknown): Promise<string | undefined> =>
+    row === undefined ? undefined : unsealText((row as TextRow).text);
+
+/** By what the user knows the document again. */
+async function namesOf({ meta }: ArchiveRow): Promise<Partial<ArchiveInfo>> {
+    const text = (id: string) => textOf(meta.find((m) => m['id'] === id));
+    const [firstWords, documentName] = await Promise.all([
+        text(FIRST_WORDS_ID),
+        text(DOCUMENT_NAME_ID),
+    ]);
+    return {
+        ...(firstWords === undefined ? {} : { firstWords }),
+        ...(documentName === undefined ? {} : { documentName }),
+    };
 }
 
 /** The archived previous sessions waiting for a decision, newest first, as far
@@ -763,7 +790,7 @@ export async function listArchive(): Promise<ArchiveInfo[]> {
             commandCount: row.commands.length,
             decision: row.decision ?? 'undecided',
             ...(row.replaced ? { replaced: true as const } : {}),
-            ...(await firstWordsOf(row)),
+            ...(await namesOf(row)),
             ...(row.gaveWay ? { gaveWay: row.gaveWay } : {}),
         })),
     );
@@ -1191,8 +1218,10 @@ export async function loadRecoveryLog(): Promise<RecoveryLog> {
     const partsReq = tx.objectStore('meta').get(PARTS_ID);
     const gapReq = tx.objectStore('meta').get(JOURNAL_GAP_ID);
     const documentReq = tx.objectStore('meta').get('document');
+    const nameReq = tx.objectStore('meta').get(DOCUMENT_NAME_ID);
     const pkgReq = tx.objectStore('packages').getAll();
     await txDone(tx);
+    const documentName = await textOf(nameReq.result);
     /* getAll() yields rows in ascending seq order. */
     const commandRows = cmdReq.result as CommandRow[];
     const snapshotRows = (snapReq.result as SnapshotRow[]).slice().sort((a, b) => b.seq - a.seq);
@@ -1257,6 +1286,7 @@ export async function loadRecoveryLog(): Promise<RecoveryLog> {
         logComplete: completeAfter === 0,
         journalGapSeqs: (gapReq.result as JournalGapRow | undefined)?.seqs ?? [],
         session: (documentReq.result as { session?: string } | undefined)?.session,
+        ...(documentName === undefined ? {} : { documentName }),
     };
 }
 

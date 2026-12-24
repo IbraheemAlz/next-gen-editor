@@ -426,6 +426,7 @@ fn notes_fixture_doc() -> DocumentTree {
         anchor: None,
         source_xml: None,
         drawing: None,
+        look: None,
     });
     let doc = doc.with_updated_note_story(
         engine::NoteKind::Footnote,
@@ -460,6 +461,7 @@ fn notes_fixture_doc() -> DocumentTree {
         anchor: None,
         source_xml: None,
         drawing: None,
+        look: None,
     });
     doc.with_updated_note_story(
         engine::NoteKind::Endnote,
@@ -487,7 +489,7 @@ fn generate_notes_pdf_validate_fixture() {
     continuationSeparator entries `footnotes.xml` / `endnotes.xml` always
     carry (`NoteType::Separator` / `ContinuationSeparator`) — count only
     our own `Normal` note, not the full round-tripped map. */
-    let normal_notes = |stories: &std::collections::HashMap<i32, engine::NoteStory>| {
+    let normal_notes = |stories: &engine::Parts<i32, engine::NoteStory>| {
         stories
             .values()
             .filter(|s| s.note_type == engine::NoteType::Normal)

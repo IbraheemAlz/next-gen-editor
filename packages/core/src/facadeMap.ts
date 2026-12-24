@@ -128,6 +128,9 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     SET_IMAGE_ALT_TEXT: 'setImageAltText',
     SET_SHAPE_LOOK: 'setShapeLook',
     INSERT_SHAPE: 'insertShape',
+    GET_TABLE_FRAMES: 'internal', // pointer pipeline
+    MOVE_TABLE_LINE: 'internal', // pointer pipeline
+    SELECT_TABLE_LINES: 'internal', // pointer pipeline
     INSERT_EQUATION: 'insertEquation',
     SET_EQUATION_LAYOUT: 'setEquationLayout',
     GO_TO_NOTE: 'goToNote',

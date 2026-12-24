@@ -198,6 +198,56 @@ fn are_pieces(first: &SourceMarker, second: &SourceMarker) -> bool {
     }
 }
 
+impl Paragraph {
+    /// The control `id`, which begins at byte `at`, begins with an empty piece
+    /// there: it takes in what is put in at `at`, and the rest of the control
+    /// takes that in ([`Self::join_pieces`]).
+    pub(crate) fn begin_with_a_piece(&mut self, id: u32, at: u32) {
+        let Some(m) = self.source_markup.as_deref_mut() else {
+            return;
+        };
+        let opens =
+            |mk: &SourceMarker| matches!(mk.role, MarkerRole::Open { id: i, .. } if i == id);
+        let mut found = pairs(&m.markers).into_iter();
+        let Some((o, c)) = found.find(|&(o, _)| opens(&m.markers[o])) else {
+            return;
+        };
+        if m.markers[o].at != at || m.markers[c].at == at {
+            return;
+        }
+        let piece = piece_id(id, &m.markers[o].xml);
+        for i in [o, c] {
+            if let MarkerRole::Open { id, .. } | MarkerRole::Close { id } = &mut m.markers[i].role {
+                *id = piece;
+            }
+        }
+        let opener = m.markers[o].clone();
+        let closer = SourceMarker {
+            at,
+            xml: m.markers[c].xml.clone(),
+            role: MarkerRole::Close { id: piece },
+            ..SourceMarker::default()
+        };
+        m.markers.splice(o..o, [opener, closer]);
+    }
+
+    /// Two pieces of a control that meet at byte `at` are one again.
+    pub(crate) fn join_pieces(&mut self, at: u32) {
+        let Some(m) = self.source_markup.as_deref_mut() else {
+            return;
+        };
+        let meet = |two: &[SourceMarker]| match (&two[0].role, &two[1].role) {
+            (MarkerRole::Close { id: a }, MarkerRole::Open { id: b, .. }) => {
+                a == b && a & PIECE != 0 && two.iter().all(|mk| mk.at == at)
+            }
+            _ => false,
+        };
+        if let Some(i) = m.markers.windows(2).position(meet) {
+            rejoin(&mut m.markers, i + 1, at);
+        }
+    }
+}
+
 /// Controls taken out of a line, to stand around its paragraphs: outer ones
 /// first.
 #[derive(Default)]

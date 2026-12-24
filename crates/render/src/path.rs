@@ -5,7 +5,7 @@
 //! the ONE place that says what its numbers mean to a painter, so Canvas2D
 //! and Vello cannot disagree about a gradient's end or a dash.
 
-use kurbo::{Affine, BezPath, Cap, Join, Point, Rect, Stroke};
+use kurbo::{Affine, BezPath, Cap, Join, Point, Rect, Shape, Stroke};
 use layout::{LineCap, LineJoin, PathItem, PathSeg, VectorPaint, VectorPath, VectorStroke};
 use peniko::{Brush, Color, ColorStop, Fill, Gradient};
 
@@ -28,6 +28,18 @@ pub fn painted_rect(item: &PathItem, at: Point) -> Option<Rect> {
     }
     let [x0, y0, x1, y1] = item.bounds()?.map(f64::from);
     Some(Rect::new(x0, y0, x1, y1) + at.to_vec2())
+}
+
+/// Issue #869 — the outline a clip follows, on the page, and its box. A path
+/// without one, or with a number no back end takes, cuts nothing off.
+pub fn clip_outline(item: &PathItem, at: Point) -> (BezPath, Rect) {
+    let bounds = item.path.bounds().filter(|_| item.is_finite());
+    let Some([x0, y0, x1, y1]) = bounds.map(|b| item.transform.map_rect(b)) else {
+        let everywhere = Rect::new(-1.0e6, -1.0e6, 1.0e6, 1.0e6);
+        return (everywhere.to_path(0.1), everywhere);
+    };
+    let rect = Rect::new(x0.into(), y0.into(), x1.into(), y1.into());
+    (placed(item, at) * bez_path(&item.path), rect + at.to_vec2())
 }
 
 pub fn bez_path(path: &VectorPath) -> BezPath {

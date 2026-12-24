@@ -9,8 +9,8 @@ use crate::*;
 use bridge::{
     CellFill, CellMarginSides, CellMarginsPatch, CellTextDirection, CellVerticalAlignment,
     ErrorKind, HeaderFooterArea, TableAlignment, TableAutoFit, TableAxis, TableCellsPatch,
-    TableColumnsPatch, TablePropertiesPatch, TableRowHeight, TableRowsPatch, TableStyleOptions,
-    TableWidth,
+    TableColumnsPatch, TableLine, TablePropertiesPatch, TableRowHeight, TableRowsPatch,
+    TableStyleOptions, TableWidth,
 };
 use format_docx::test_fixtures as fixtures;
 
@@ -157,6 +157,12 @@ fn commands(table: &[BridgePathStep]) -> Vec<(&'static str, Command)> {
         mode,
         measured: vec![2000, 3000, 4000],
     };
+    let dragged = |line, measured: &[i32]| Command::MoveTableLine {
+        table_path: at(table),
+        line,
+        by: 300,
+        measured: measured.to_vec(),
+    };
     vec![
         ("a colour", shading(table, 0, 2, Some(BLUE))),
         ("another colour", shading(table, 1, 1, Some(BLUE))),
@@ -289,6 +295,14 @@ fn commands(table: &[BridgePathStep]) -> Vec<(&'static str, Command)> {
         ("fitted to the content", autofit(TableAutoFit::Contents)),
         ("fitted to the page", autofit(TableAutoFit::Window)),
         ("fixed widths", autofit(TableAutoFit::Fixed)),
+        (
+            "a line between two columns",
+            dragged(TableLine::BehindColumn { col: 0 }, &[2000, 3000, 4000]),
+        ),
+        (
+            "the line under a row",
+            dragged(TableLine::UnderRow { row: 1 }, &[400]),
+        ),
     ]
 }
 

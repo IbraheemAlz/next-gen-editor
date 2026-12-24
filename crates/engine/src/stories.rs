@@ -163,7 +163,7 @@ impl DocumentTree {
     /// refs out of a section's `(header, footer)` pair.
     fn part_rids_in_order<'a>(
         &'a self,
-        parts: &'a std::collections::HashMap<String, Vec<Block>>,
+        parts: &'a crate::Parts<String, Vec<Block>>,
         pick: impl Fn(&'a HeaderFooterRefs, &'a HeaderFooterRefs) -> &'a HeaderFooterRefs,
     ) -> Vec<&'a str> {
         if parts.is_empty() {

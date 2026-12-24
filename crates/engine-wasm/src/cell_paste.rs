@@ -74,12 +74,17 @@ impl Engine {
         {
             return Some(refused);
         }
+        let commented = adopted.commented;
         let notes = adopt_fragment(&mut doc, std::mem::take(adopted));
         let date = self.tracking_changes.then(|| self.current_review_date());
         let review = self.review_stamp(date.as_deref());
         let pasted = doc.paste_cells(&table, at, &with_typed_directions(cells), review);
         let Some((doc, caret)) = pasted else {
             return Some(self.selection_changed());
+        };
+        let doc = match commented {
+            true => doc.with_pasted_comments(),
+            false => doc,
         };
         let doc = doc.with_pasted_notes(&notes, review);
         let caret = to_bridge_pos(caret);

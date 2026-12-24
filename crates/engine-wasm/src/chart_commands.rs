@@ -175,7 +175,6 @@ impl Engine {
             Err(why) => return refusal(NAME, why),
         };
         self.push_edit(doc);
-        self.layout_cache.get_mut().clear();
         self.invalidate_layout_snapshot();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {

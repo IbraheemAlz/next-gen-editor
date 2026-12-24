@@ -96,6 +96,7 @@ fn boxed(body: Vec<engine::Block>) -> engine::Block {
             anchor: None,
             source_xml: None,
             drawing: None,
+            look: None,
         }],
         ..Default::default()
     })

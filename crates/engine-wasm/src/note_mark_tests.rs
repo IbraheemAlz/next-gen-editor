@@ -369,6 +369,7 @@ fn the_text_of_a_note_begins_behind_its_number() {
         anchor: None,
         source_xml: None,
         drawing: None,
+        look: None,
     };
     for (text, at, start) in [
         ("\u{FFFC}the note", 0, 3),

@@ -1,13 +1,15 @@
 //! Issue #1241 — a justified line squeezes its spaces to take one more word:
 //! Word's own line ends (its PDF of `tools/layout-compare`, `make_probes.py`,
-//! `justify`), in points. And the number of a note stays with its word.
+//! `justify`), in points. The number of a note stays with its word, and spaces
+//! of different widths share the room of a line as Word shares it (#1363).
 
 use crate::boxes::{LineBox, ParagraphBox, StyleSpan};
-use crate::break_rules::takes_by_squeezing;
+use crate::break_rules::{SpaceShares, takes_by_squeezing};
 use crate::paragraph::{
-    InlineObjectInfo, InlineObjectInfoKind, ParagraphConfig, SUPERSCRIPT_RAISE, SUPERSCRIPT_SCALE,
-    layout_paragraph, layout_paragraph_fragment,
+    InlineObjectInfo, InlineObjectInfoKind, ParagraphConfig, SHAPED_GLYPHS, SUPERSCRIPT_RAISE,
+    SUPERSCRIPT_SCALE, layout_paragraph, layout_paragraph_fragment,
 };
+use crate::probe::Probe;
 use crate::tabs::{DEFAULT_TAB_GRID_PT, TabKind};
 use crate::{BreakRules, WrapCutout, layout_paragraph_wrapped};
 use std::collections::HashMap;
@@ -306,6 +308,39 @@ fn every_composer_squeezes() {
     );
 }
 
+/// Whether a line squeezes is asked with the widths the filler has: where no
+/// line does, asking shapes a single space, and over many widths a justified
+/// paragraph costs what it did.
+#[test]
+fn the_question_shapes_no_text_again() {
+    let text = format!("{FIVE} pounds and more of the same in the years that followed, ").repeat(2);
+    let (fonts, spans) = (stack(), spans(&text));
+    let shaped = |width: f32, squeeze_spaces| {
+        let mut cfg = cfg(&text, width, &fonts, &spans, LTR);
+        cfg.breaks.squeeze_spaces = squeeze_spaces;
+        SHAPED_GLYPHS.set(0);
+        let p = layout_paragraph(cfg);
+        let starts: Vec<u32> = p.lines.iter().map(|l| l.source_start).collect();
+        (SHAPED_GLYPHS.get(), starts)
+    };
+    let (mut declined, mut together, mut before) = (0, 0, 0);
+    for width in (60..400).step_by(11) {
+        let (squeezed, now) = shaped(width as f32, true);
+        let (stretched, then) = shaped(width as f32, false);
+        if now == then {
+            assert!(
+                squeezed <= stretched + 1,
+                "{width}: {squeezed}, {stretched}"
+            );
+            declined += 1;
+        }
+        together += squeezed;
+        before += stretched;
+    }
+    assert!((3..28).contains(&declined), "{declined}");
+    assert!(together <= before + before / 200, "{together}, {before}");
+}
+
 /// One span for the text of `text` and one for each of its object characters: the
 /// mark of a note, a superscript as Word's style of it says (issue #1115).
 fn spans_with_marks(text: &str) -> Vec<StyleSpan> {
@@ -355,6 +390,48 @@ fn lines_with_notes(text: &str, width: f32, mark: &str, alignment: Alignment) ->
     shown.iter().map(|l| l.replace('\u{FFFC}', "#")).collect()
 }
 
+/// Issue #912 — the number of a note is kerned like its text: Word sets the 11
+/// of a note at 4.0 pt a digit in 8 pt, in a document that says nothing of
+/// kerning. The line is measured as it is painted.
+#[test]
+fn the_number_of_a_note_is_kerned_like_its_text() {
+    let text = "aaaa bbbb\u{FFFC} cc";
+    let notes = [InlineObjectInfo {
+        at: text.find('\u{FFFC}').expect("the note") as u32,
+        width_px: 0.0,
+        height_px: 0.0,
+        kind: InlineObjectInfoKind::NoteMarker {
+            text: "11".to_owned(),
+            anchor: None,
+        },
+    }];
+    let fonts = stack();
+    let number = |unkerned: bool| {
+        let mut spans = spans_with_marks(text);
+        for span in &mut spans {
+            span.fx.unkerned = unkerned;
+        }
+        let cfg = ParagraphConfig {
+            inline_objects: &notes,
+            alignment: Alignment::Start,
+            ..cfg(text, 10_000.0, &fonts, &spans, LTR)
+        };
+        let measured = Probe::new(&cfg).advance(0, 0..text.len());
+        let line = &layout_paragraph(cfg).lines[0];
+        assert!((line.width - measured).abs() < 0.01, "{measured}");
+        let mark = |r: &&crate::VisualRun| r.source_range.start == notes[0].at;
+        let run = line.runs.iter().find(mark).expect("the number");
+        run.glyphs.iter().map(|g| g.x_advance).sum::<f32>()
+    };
+    let digit = 12.0 * SUPERSCRIPT_SCALE * 0.5;
+    assert!(
+        (number(true) - 2.0 * digit).abs() < 0.01,
+        "{}",
+        number(true)
+    );
+    assert!(number(false) < 2.0 * digit - 0.1, "{}", number(false));
+}
+
 /// The number of a note is a character of the word in front of it: both stand
 /// on one line. The first case is a line of Word's own page.
 #[test]
@@ -381,4 +458,114 @@ fn the_number_of_a_note_stays_with_its_word() {
         left("bbbb!\u{FFFC}", two / 3.0, "1").replace('|', ""),
         "bbbb!#"
     );
+}
+
+/// Issue #1363 — lines of Word's own page (`justify-more`, part `two sizes`):
+/// how many spaces of 8 and of 14 pt text they hold, the room all of them
+/// shared, and what one of each size got. The page stands on a grid of a
+/// quarter point.
+#[test]
+fn a_space_gets_what_word_gives_it() {
+    for (small, large, room, at_8, at_14) in [
+        (5, 8, -5.65, -0.28, -0.53),
+        (14, 5, -5.55, -0.24, -0.45),
+        (13, 4, 5.29, 0.26, 0.47),
+        (4, 8, 9.00, 0.52, 0.86),
+        (4, 8, 12.58, 0.68, 1.23),
+        (4, 9, 19.69, 0.95, 1.76),
+        (8, 5, 20.43, 1.28, 2.04),
+        (9, 7, 29.04, 1.49, 2.23),
+        (4, 7, 29.76, 2.27, 2.96),
+        (6, 7, 47.87, 3.27, 4.04),
+    ] {
+        let mut widths = vec![2.0; small];
+        widths.resize(small + large, 3.5);
+        let shares = SpaceShares::of(&widths, room).expect("spaces");
+        for (width, word) in [(2.0, at_8), (3.5, at_14)] {
+            let ours = shares.at(width);
+            assert!((ours - word).abs() < 0.08, "{room}: {ours}, Word {word}");
+        }
+    }
+    assert_eq!(SpaceShares::of(&[], 3.0), None);
+    /* Nothing changes for spaces of one width, not in the last bit. */
+    let alike = SpaceShares::of(&[3.0; 7], 5.3).expect("spaces");
+    assert_eq!(alike.at(3.0).to_bits(), (5.3_f32 / 7.0).to_bits());
+}
+
+/// What the spaces of the first line of `text` gain, `at` being where the text
+/// changes from 8 to 14 px: the line `first`, `room` wider than its ink. The
+/// lines have to end where the test says.
+fn gains(first: &str, at: usize, room: f32) -> Vec<f32> {
+    let text = format!("{first} incomprehensibilities and more");
+    let [plain] = spans(&text);
+    let span = |start: usize, end: usize, px_size| StyleSpan {
+        start: start as u32,
+        end: end as u32,
+        px_size,
+        ..plain.clone()
+    };
+    let (fonts, spans) = (stack(), [span(0, at, 8.0), span(at, text.len(), 14.0)]);
+    let lay = |width: f32, alignment| {
+        layout_paragraph(ParagraphConfig {
+            alignment,
+            ..cfg(&text, width, &fonts, &spans, LTR)
+        })
+    };
+    let ink = {
+        let alone = lay(10_000.0, Alignment::Start);
+        let glyphs = alone.lines[0].runs.iter().flat_map(|r| {
+            let start = r.source_range.start;
+            r.glyphs.iter().map(move |g| (start + g.cluster, g))
+        });
+        let ink = glyphs.filter(|(byte, _)| (*byte as usize) < first.len());
+        ink.map(|(_, g)| g.x_advance).sum::<f32>()
+    };
+    let p = lay(ink + room, Alignment::Justify);
+    assert_eq!(lines(&p, &text)[0], first);
+    let natural = |byte: usize| if byte < at { 2.0 } else { 3.5 };
+    let bytes = first.match_indices(' ').map(|(byte, _)| byte);
+    let line = gaps(&p.lines[0], &text);
+    assert!((p.lines[0].width - 3.5 - ink - room).abs() < 0.01, "full");
+    line.iter()
+        .zip(bytes)
+        .map(|(g, b)| g - natural(b))
+        .collect()
+}
+
+/// A line of two sizes gives its wide spaces more, and takes more from them;
+/// what goes beyond half of their widths is shared alike.
+#[test]
+fn the_spaces_of_two_sizes_share_by_their_widths() {
+    let first = "one two three four five six seven eight";
+    let at = first.find("five").expect("the larger text");
+    /* Four spaces of 2 and three of 3.5: 18.5 together. */
+    for (room, small, large) in [
+        (-1.85, -0.2, -0.35),
+        (3.7, 0.4, 0.7),
+        (9.25, 1.0, 1.75),
+        (9.25 + 7.0, 2.0, 2.75),
+    ] {
+        let gained = gains(first, at, room);
+        let want = [small, small, small, small, large, large, large];
+        let near = gained.iter().zip(want).all(|(g, w)| (g - w).abs() < 0.01);
+        assert!(
+            gained.len() == 7 && near,
+            "{room}: {gained:?}, not {want:?}"
+        );
+    }
+}
+
+/// A space that is kerned with the letter behind it is no narrower space: in a
+/// line of one look every space gains the same.
+#[test]
+fn a_kerned_space_gains_what_the_others_gain() {
+    let first = "one Avenue two Alleys three ways";
+    let text = format!("{first} incomprehensibilities and more");
+    let ragged = gaps(&lay(first, 10_000.0, LTR).lines[0], first);
+    assert!(ragged.iter().any(|g| *g < 2.95), "kerned: {ragged:?}");
+    let full = lay(&text, wide(first, LTR) + 6.0, LTR);
+    assert_eq!(lines(&full, &text)[0], first);
+    for (after, before) in gaps(&full.lines[0], &text).iter().zip(ragged) {
+        assert!((after - before - 1.2).abs() < 0.01, "{after} {before}");
+    }
 }

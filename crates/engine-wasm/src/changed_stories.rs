@@ -27,14 +27,11 @@ impl ChangedStories {
             (true, &old.headers, &new.headers),
             (false, &old.footers, &new.footers),
         ] {
-            if was.same(now) {
-                continue;
-            }
             if was.len() != now.len() {
                 return None;
             }
-            for (rid, blocks) in now {
-                if was.get(rid)? != blocks {
+            for (rid, before, blocks) in now.written_since(was) {
+                if before? != blocks {
                     out.parts.push((header, rid.clone()));
                 }
             }
@@ -51,14 +48,11 @@ impl ChangedStories {
                 &new.endnote_stories,
             ),
         ] {
-            if was.same(now) {
-                continue;
-            }
             if was.len() != now.len() {
                 return None;
             }
-            for (id, story) in now {
-                let before = was.get(id)?;
+            for (id, before, story) in now.written_since(was) {
+                let before = before?;
                 if before.note_type == story.note_type && before.body == story.body {
                     continue;
                 }

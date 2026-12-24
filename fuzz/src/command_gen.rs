@@ -1695,7 +1695,7 @@ fn cell_margins(u: &mut Unstructured) -> bridge::CellMarginSides {
 fn gen_table_command(u: &mut Unstructured) -> Option<Command> {
     use bridge::{
         Alignment, CellFill, CellMarginsPatch, CellVerticalAlignment, ParagraphSortKey,
-        TableAlignment, TableAutoFit, TableAxis, TableCellsPatch, TableColumnsPatch,
+        TableAlignment, TableAutoFit, TableAxis, TableCellsPatch, TableColumnsPatch, TableLine,
         TableRowHeight, TableRowsPatch, TableSortKey, TableSortKind, TableStyleOptions, TableWidth,
     };
     let table_path = BlockPath::top(small(u, 3));
@@ -1719,7 +1719,25 @@ fn gen_table_command(u: &mut Unstructured) -> Option<Command> {
             percent: unsigned_points_or_hostile(u, 100),
         },
     };
-    Some(match small(u, 10) {
+    Some(match small(u, 13) {
+        10 => Command::GetTableFrames { page: small(u, 3) },
+        12 => Command::SelectTableLines {
+            table_path,
+            axis: *u.choose(&[TableAxis::Rows, TableAxis::Columns]).ok()?,
+            from,
+            to: if some(u) { to } else { u32::MAX },
+        },
+        11 => Command::MoveTableLine {
+            table_path,
+            line: match some(u) {
+                true => TableLine::BehindColumn { col: from },
+                false => TableLine::UnderRow { row: from },
+            },
+            by: *u
+                .choose(&[0, 40, -40, 2_000, -2_000, i32::MAX, i32::MIN])
+                .ok()?,
+            measured: measured(u),
+        },
         6 => Command::DeleteTableSelection {
             axis: *u.choose(&[TableAxis::Rows, TableAxis::Columns]).ok()?,
         },
@@ -2936,6 +2954,9 @@ classify_variants! {
     SetNoteNumbering { .. } => true, // gen_note_command (#1339)
     SetCaretReading { .. } => false, // #1322 - the blind draw reaches it
     InsertChart { .. } => true, // gen_image_command (#947)
+    GetTableFrames { .. } => true, // gen_table_command (#1175)
+    MoveTableLine { .. } => true, // gen_table_command (#1175)
+    SelectTableLines { .. } => true, // gen_table_command (#1175)
 }
 
 thread_local! {
@@ -3738,7 +3759,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 203;
+        const EXPECTED_VARIANT_COUNT: usize = 207;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

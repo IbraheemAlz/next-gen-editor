@@ -300,6 +300,8 @@ paths:
     (#167). `drawing_patch::is_current` is the ONE question whether bytes still
     describe their object. A NEW field of `engine::Drawing` needs its bound in
     `Drawing::repair_bounds` (exhaustive destructure).
+  - Not read: the theme's own effects (`<a:effectRef>`), the effects of a group,
+    shadows and compound lines of VML and `.doc`, glow, reflection, 3-D (#942).
   - An object with exactly ONE `<w:txbxContent>` stays a text box; one with
     several becomes an atomic object (`InlineKind::Image` with no picture),
     because the story writer puts one story into every `<w:txbxContent>` of
@@ -1707,7 +1709,8 @@ step): `trackRevisions` seeds it on open and `Engine::save_docx_bytes`
 stamps it back (`saved_track_revisions`: under `trackedChanges` protection
 the document's own value is kept). A new owned toggle is one `TOGGLES` row.
 The `<w:footnotePr>` / `<w:endnotePr>` of the whole document go the same way,
-child by child (#1339): the ids of the separators in them stay.
+child by child (#1339): the ids of the separators in them stay, and those this
+save puts into the notes part come behind them (#1263).
 `<w:documentProtection>` (#447 / #1343) is compared and patched the same way,
 in Word's spelling (`w:cryptAlgorithmSid`, `w:hash`; a Strict part has only the
 newer one).

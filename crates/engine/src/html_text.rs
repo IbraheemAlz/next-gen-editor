@@ -6,8 +6,8 @@
 //! ([`push_text`], the clipboard's and the exported file's ONE text writer) the
 //! way Word spells them:
 //!
-//! - a line break is a `<br>`, a page or column break one with Word's
-//!   declaration;
+//! - a line break is a `<br>`, one that clears the objects beside its line a
+//!   `<br clear="all">`, a page or column break one with Word's declaration;
 //! - a tab is `mso-tab-count` around the tab itself (`white-space: pre` shows
 //!   it everywhere else);
 //! - a space HTML would drop is `mso-spacerun` around a no-break one.
@@ -16,6 +16,7 @@
 //! of CSS (`white-space`): what a browser would not show of the white space is
 //! not in the document.
 
+use crate::clearing_break::BreakClear;
 use crate::html_css::declarations;
 use crate::text_input::{COLUMN_BREAK, PAGE_BREAK};
 
@@ -46,6 +47,17 @@ pub(crate) fn plain_char(c: char) -> char {
 /// paragraph: what stands around the piece decides which of its spaces HTML
 /// would drop.
 pub fn push_text(text: &str, lo: usize, hi: usize, out: &mut String) {
+    push_text_clearing(text, (lo, hi), &[], out);
+}
+
+/// [`push_text`] of a paragraph with the line breaks `clears`, in order, that
+/// clear one side of the page or both (issue #1352).
+pub(crate) fn push_text_clearing(
+    text: &str,
+    (lo, hi): (usize, usize),
+    clears: &[(u32, BreakClear)],
+    out: &mut String,
+) {
     let Some(piece) = text.get(lo..hi) else {
         return;
     };
@@ -83,8 +95,18 @@ pub fn push_text(text: &str, lo: usize, hi: usize, out: &mut String) {
                     }
                     _ => "<br>",
                 };
-                for _ in 0..run / c.len_utf8() {
-                    out.push_str(one);
+                for i in 0..run / c.len_utf8() {
+                    let here = (lo + at + i * c.len_utf8()) as u32;
+                    match clears.binary_search_by_key(&here, |(at, _)| *at) {
+                        Ok(i) if c == LINE_BREAK => {
+                            let side = clears[i].1.word();
+                            out.push_str(&format!(
+                                "<br clear=\"{side}\" \
+                                 style=\"mso-special-character:line-break\">"
+                            ));
+                        }
+                        _ => out.push_str(one),
+                    }
                 }
                 /* The last `<br>` of an element ends its last line and
                 starts none. */

@@ -45,6 +45,8 @@ paths:
   is a "Save as" with that name; its file is forgotten only when another one is written, so the old name brings it back.
   "Not saved" is the client's `hasUnsavedChanges` (`unsavedChangesOf`, read a task behind each reply) or a name no file
   has. The host puts it into the tab (`ts/src/state/tab-title.ts`); `@nge/ui` leaves `document.title` alone.
+  It is kept with the session (`EngineClient.nameDocument`, the log's `meta` row `document-name`, #1258): what comes
+  back in another page has it (`RecoveryReport.documentName`), without its file, so the first Save asks for a place.
 - **File > Recent files (issue #1188)** is `packages/ui/src/recentFiles.ts`: the browser's handles with name and time in an
   IndexedDB of its own (`nge-recent-files`), never a word of a text. A file comes in where it was really opened
   (`FileMenu` `openFile`; one with a password never) or first written (`onFile`). Opening one asks for the permission
