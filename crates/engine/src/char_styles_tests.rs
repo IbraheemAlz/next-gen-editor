@@ -560,4 +560,23 @@ fn a_paragraph_style_replaces_the_half_of_another() {
         let p = styled.nth_paragraph(0).expect("a paragraph");
         assert_eq!(p.style_id.as_deref(), Some(style));
     }
+
+    /* Over two paragraphs: of each, what the range covers. */
+    let at = |block: u32, offset: u32| LogicalPos::new(BlockPath::top(block), offset);
+    let (doc, half) = DocumentTree::from_paragraphs(["one two", "three four"].map(String::from))
+        .with_character_half("Heading1")
+        .expect("a heading has a half");
+    let heading = SpanStyle::char_style_patch(Some(&half));
+    let doc = doc
+        .apply_style(at(0, 0), at(0, 7), heading.clone())
+        .apply_style(at(1, 0), at(1, 10), heading);
+    let styled = doc.set_paragraph_style(at(0, 4), at(1, 5), Some("Normal".into()));
+    let style = |i: u32, offset: u32| {
+        let p = styled.nth_paragraph(i).expect("a paragraph");
+        p.style_at(offset).char_style
+    };
+    assert_eq!(
+        [style(0, 1), style(0, 5), style(1, 1), style(1, 7)],
+        [h.clone(), None, None, h]
+    );
 }

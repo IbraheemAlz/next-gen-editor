@@ -388,6 +388,27 @@ fn review_mode_records_the_style() {
         (runs(&p), p.revisions.len()),
         (in_styles(&[("one two", None)]), 0)
     );
+
+    /* So is a paragraph style that takes words out of a heading's half:
+    rejected, they are back in it. */
+    ok(&mut e, Command::ToggleTrackChanges { enabled: false });
+    select_text(&mut e, 0, 0, 3);
+    paragraph_style(&mut e, "Heading1");
+    ok(&mut e, Command::ToggleTrackChanges { enabled: true });
+    paragraph_style(&mut e, "Normal");
+    let p = paragraph(&e, 0);
+    assert_eq!(runs(&p), in_styles(&[("one two", None)]));
+    let recorded: Vec<_> = p
+        .revisions
+        .iter()
+        .map(|r| (r.kind, r.start, r.end))
+        .collect();
+    assert_eq!(recorded, [(RevisionKind::FormatChange, 0, 3)]);
+    ok(&mut e, Command::RejectAllRevisions);
+    assert_eq!(
+        runs(&paragraph(&e, 0)),
+        in_styles(&[("one", Some("Heading1Char")), (" two", None)])
+    );
 }
 
 /// Word's rule for a linked style: part of a paragraph takes the character
