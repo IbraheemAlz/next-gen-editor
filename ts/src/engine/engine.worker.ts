@@ -32,7 +32,9 @@ import {
 import { newSnapshotState, takeSnapshotFlow } from './snapshot-flow';
 import { FirstWords } from './first-words';
 import { countJournalGap, pickRecoveryBase } from './recovery-plan';
-import { journalEntry } from './journal-safe';
+import { engineDied } from './engine-death';
+import { isJournalled, journalEntry } from './journal-safe';
+import { createRowLedger } from './log-tail';
 import { clockAfter, journalRows, renderClock, type RenderClock } from './render-clock';
 import { CanvasContextWatcher, forcedEvents, type ForcedPhase } from './canvas-context';
 import {
@@ -42,7 +44,7 @@ import {
     keptPictures,
     writtenCopy,
 } from './copy-store';
-import { namedPictures, type NamedPicture } from './large-copy';
+import { namesPictures, type NamedPicture } from './large-copy';
 import { pasteNamedPictures, picturesOf, type LargePasteIo } from './large-paste';
 import { latestMark, openedOnce } from './session-log';
 import type { LoggedCommand, LogStart, RecoveryCandidate } from './event-log';
@@ -145,6 +147,11 @@ type ClientRecoverMsg = {
     /** Issue #390 — seqs whose command row failed to write (see
      *  `RecoveryLog.journalGapSeqs`). */
     journalGapSeqs?: number[];
+    /** Issue #98 — rows of `commands` that only the page had. */
+    unstored?: number[];
+    /** Issue #98 — changes in there were never answered: the document is
+     *  unsaved, whatever the log's marker says. */
+    unsaved?: true;
     /** Issue #99 — DEV-only backend mock (see `probeBackend`). */
     mockBackend?: 'vello';
     /** Issue #233 — see `ClientInitMsg.probeGpu`; never set after a crash
@@ -196,8 +203,10 @@ type ReleasePageCanvasMsg = { id: number; type: 'RELEASE_PAGE_CANVAS'; idx: numb
    its in-flight event-log writes and traps the wasm instance on purpose
    (`Engine.debug_force_trap`), exercising the REAL path — `RuntimeError`
    → `{ trap: true }` → `self.close()` → respawn → `RECOVER` — instead of
-   `EngineClient.forceTrap()`'s worker.terminate() shortcut. */
-type ArmTrapMsg = { id: number; type: 'ARM_TRAP'; after_commands: number };
+   `EngineClient.forceTrap()`'s worker.terminate() shortcut.
+   Issue #98 — `inside`: the last of those commands is the one that kills the
+   engine, and nothing is flushed first (`dieInCommand`). */
+type ArmTrapMsg = { id: number; type: 'ARM_TRAP'; after_commands: number; inside?: true };
 /* Issue #96 — DEV-only test hook: per-page opaque-ink counts read back
    from the surfaces this worker holds (see the handler). */
 type ProbePageInkMsg = { id: number; type: 'PROBE_PAGE_INK' };
@@ -306,7 +315,7 @@ const snapshotRetry = createSnapshotRetry({
 const journal = createJournalRetry<Command>({
     timers: realTimers,
     open: () => logIsOurs(),
-    write: inLog(appendCommand),
+    write: storeRow,
     recordGap: inLog(writeJournalGap),
     clearGap: inLog(clearJournalGap),
     onHealth: (failures) => postCheckpointState(failures),
@@ -343,13 +352,20 @@ async function openLog(documentId: string, start: LogStart): Promise<boolean> {
 /* Issue #390 - the latest failure's message, carried on the event. */
 let lastCheckpointError: string | undefined;
 let idleSnapshotTimer: ReturnType<typeof setTimeout> | undefined;
-/* Issue #85 — every in-flight event-log write, chained so the fault-
-   injection hook can flush before trapping. A REAL trap loses whatever
-   is still in flight at that instant — that is the inherent window of
-   logging off the critical path (D2.8), bounded by the idle snapshot. */
+/* Issue #98 — what the storage has, for the page, which keeps a copy of every
+   row until then: a crash takes the rows with it that are still on their way
+   (D2.8). */
+const ledger = createRowLedger();
+/** The request being carried out, until it is answered: the one the engine
+ *  dies in. */
+let answering: number | undefined;
+/* Issue #85 — every in-flight event-log write, chained so that a planned end
+   (and the fault-injection hook) can flush. */
 let pendingLogWrites: Promise<unknown> = Promise.resolve();
 /* Issue #85 — fault-injection countdown; `null` = disarmed. */
 let trapAfterCommands: number | null = null;
+/* Issue #98 — the trap comes inside the last of those commands. */
+let trapInside = false;
 /* Issue #85 / #212 / #268 / #314 - the snapshot bookkeeping
    (`lastSnapshotAt`, the committed / in-flight package, the pin flag) is
    one `SnapshotState` driven by `takeSnapshotFlow` (`snapshot-flow.ts`,
@@ -1641,15 +1657,37 @@ async function handleCommand(msg: CommandMsg): Promise<void> {
  */
 function replyError(id: number, e: unknown): void {
     const error = e instanceof Error ? e.message : String(e);
-    if (/RuntimeError|unreachable/.test(error)) {
-        self.postMessage({ id, ok: false, error, trap: true });
-        self.close();
-    } else {
-        self.postMessage({ id, ok: false, error });
+    if (engineDied(e)) reportDeath(id, error);
+    else self.postMessage({ id, ok: false, error });
+}
+
+/** Issue #98 — the last message of this worker brings the rows along that the
+ *  storage may not have. `id`: the request it died in; the page knows whether
+ *  that was answered. */
+function reportDeath(id: number | undefined, error: string): void {
+    const death = { ...(id === undefined ? {} : { id }), ok: false, error, trap: true };
+    try {
+        self.postMessage({ ...death, ...ledger.everything() });
+    } catch {
+        /* No memory for a copy of the rows. The page has most of them. */
+        self.postMessage(death);
     }
+    self.close();
+}
+
+/** An engine runs its commands from microtasks of its own, so it dies in an
+ *  uncaught error of this worker, and the command is never answered. */
+function watchForDeath(): void {
+    self.addEventListener('error', (e) => {
+        e.preventDefault();
+        console.error('[worker] the engine stopped', e.message);
+        reportDeath(answering, e.message || 'worker error');
+    });
 }
 
 async function handleClientInit(msg: ClientInitMsg): Promise<void> {
+    answering = msg.id;
+    watchForDeath();
     try {
         await init({
             module_or_path: new URL(
@@ -1703,6 +1741,8 @@ async function handleClientInit(msg: ClientInitMsg): Promise<void> {
 }
 
 async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
+    answering = msg.id;
+    watchForDeath();
     try {
         await init({
             module_or_path: new URL(
@@ -1733,6 +1773,7 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
         /* Resume the event-log sequence past what was already persisted, so
            post-recovery appends don't collide with or shadow prior rows. */
         logSequence = msg.lastSeq;
+        ledger.start(msg.lastSeq);
         trapAfterCommands = null;
         const logOpen = msg.log === undefined || (await openLog(msg.documentId, msg.log));
         /* Issue #388 - the recovered log keeps its own marker. */
@@ -1862,6 +1903,13 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
                the shell can say since when edits were lost. */
             ...(restored && base.takenAt !== undefined ? { baseTakenAt: base.takenAt } : {}),
         });
+        answering = undefined;
+        /* Issue #98 — the rows only the page had, and the changes nobody had
+           answered yet. */
+        if (msg.unsaved === true) noteCleanMark({ clean: false });
+        const unstored = new Set(msg.unstored);
+        for (const { seq, cmd } of msg.commands) if (unstored.has(seq)) writeRow(seq, cmd);
+        if (unstored.size > 0) armIdleSnapshot();
         /* §10 — the recovered engine has no a11y cache, so this delta is a
            full `Replace`: the mirror DOM rebuilds from the restored tree
            instead of narrating 200 replayed edits. */
@@ -1895,26 +1943,10 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
     }
 }
 
-/**
- * Whether a successfully dispatched command belongs in the durable event
- * log. Recovery replays the tail through `dispatch`, so anything that moves
- * engine state a later logged command depends on must be kept — document
- * mutations, selection/caret moves (caret-relative edits like `INSERT_TEXT`
- * at `undefined` replay wrong without them), composition, font loads, and
- * view state. Pure read-back queries are skipped: they replay as no-ops, and
- * the per-pointermove `HIT_TEST` alone would grow the commands store without
- * bound; the recovery primitives (`SNAPSHOT` / `RECOVER`, issue #85) are
- * never part of the history they persist / restore. `PING` stays logged —
- * the D2.6 exit gate (e2e/event-log-replay.spec.ts) drives the sequence
- * with it.
- *
- * Issue #342 — the answer is `CommandMeta.logged`, generated from the
- * single classification list in `crates/bridge/src/meta.rs` (the same list
- * `EngineClient.writesInFlight` and the engine's `story_gate` read), not a
- * hand-kept switch that could drift from them.
- */
-function shouldLogCommand(cmd: Command): boolean {
-    return commandMeta(cmd.type).logged;
+/** Issue #98 — how an engine dies outside a test (see `watchForDeath`). */
+function dieInCommand(): Promise<never> {
+    queueMicrotask(() => engine!.debug_force_trap());
+    return new Promise(() => undefined);
 }
 
 /** Issue #837 - what a paste with pictures the clipboard only names asks of this
@@ -1947,6 +1979,7 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
         self.postMessage({ id: msg.id, ok: false, error: 'engine not initialized' });
         return;
     }
+    answering = msg.id;
     try {
         const t0 = performance.now();
         /* Issue #467 - a lone UTF-16 surrogate would reach the engine as
@@ -1973,11 +2006,12 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
            unsaved-changes fold reads the same signal as the log's marker. */
         const ran = engine;
         const revisionBefore = ran.document_mutation_seq();
+        if (trapInside && isJournalled(msg.cmd) && --trapAfterCommands! <= 0) {
+            await dieInCommand();
+        }
         const pasted: Command[] = [];
         const large =
-            refusedText === undefined &&
-            msg.cmd.type === 'PASTE_HTML' &&
-            namedPictures(msg.cmd.html).length > 0
+            refusedText === undefined && namesPictures(msg.cmd)
                 ? await pasteNamedPictures(msg.cmd.html, largePasteIo(ran, pasted))
                 : undefined;
         const evt = refusedText ?? large?.evt ?? (await dispatch(msg.cmd));
@@ -1997,6 +2031,7 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
         if (msg.cmd.type === 'CLOSE_DOCUMENT' && evt.type !== 'ERROR') {
             self.postMessage({ evt: { type: 'DOCUMENT_CLOSED' } satisfies Event });
         }
+        const logged = refusedText === undefined && isJournalled(msg.cmd);
         self.postMessage({
             id: msg.id,
             ok: true,
@@ -2005,7 +2040,11 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
             documentChanged,
             ...(msg.forFile ? { forFile: true } : {}),
             ...(large && large.leftOut.length > 0 ? { leftOut: large.leftOut } : {}),
+            /* Issue #98 - the number of the last row written below. */
+            ...(logged ? { row: logSequence + (clock ? 1 : 0) + (large ? pasted.length : 1) } : {}),
+            ...ledger.news(),
         });
+        answering = undefined;
         /* Issue #388 - fold the command into the clean marker (off the
            critical path, queued ahead of this command's log row). */
         noteCleanMark(
@@ -2014,7 +2053,7 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
         /* D2.8 backpressure (PHASE_2_BRIDGE_MEMORY.md §12 risk 5): persist to
            the event log OFF the critical path. The RPC response is already
            sent, so event-log latency never throttles command throughput. */
-        if (refusedText === undefined && shouldLogCommand(msg.cmd)) {
+        if (logged) {
             /* Issue #708 - a command resolved against the layout is
                journalled as what it resolved to (the engine's answer, read
                now: nothing else has reached the engine since the reply).
@@ -2025,8 +2064,11 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
                     evt.type !== 'ERROR',
                     (cmd, ok) => engine!.journal_entry(cmd, ok) as Command,
                 );
+            const resolved = commandMeta(msg.cmd.type).journal === 'resolved';
             let seq = logSequence;
-            for (const row of journalRows(large ? pasted : [entry()], clock)) seq = logCommand(row);
+            for (const row of journalRows(large ? pasted : [entry()], clock)) {
+                seq = logCommand(row, resolved);
+            }
             /* Issue #268 — a new document: its first snapshot is pinned. */
             if (startsNewDocument(msg.cmd) && evt.type !== 'ERROR') {
                 snap.pinNextSnapshot = true;
@@ -2039,7 +2081,7 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
                 await takeSnapshot(seq);
             }
             armIdleSnapshot();
-            if (trapAfterCommands !== null && --trapAfterCommands <= 0) {
+            if (trapAfterCommands !== null && !trapInside && --trapAfterCommands <= 0) {
                 trapAfterCommands = null;
                 await pendingLogWrites;
                 /* Throws `RuntimeError: unreachable` → the catch below
@@ -2399,11 +2441,23 @@ function noteFirstWords(patches: readonly A11yPatch[]): void {
  * `logSequence` increments synchronously so sequence order is preserved even
  * though the IndexedDB writes settle asynchronously. Returns the row's seq.
  */
-function logCommand(cmd: Command): number {
+function logCommand(cmd: Command, resolved: boolean): number {
     /* Issue #345 / #708 — `cmd` is already the journal form
        (`journalEntry`: secrets stripped, layout-resolved moves resolved). */
     const seq = ++logSequence;
-    const write = inLog(appendCommand)(seq, cmd).then(
+    writeRow(seq, cmd, resolved);
+    return seq;
+}
+
+/** Issue #98 — a row in the storage is one the page need not keep. */
+async function storeRow(seq: number, cmd: Command): Promise<void> {
+    await inLog(appendCommand)(seq, cmd);
+    ledger.written(seq);
+}
+
+function writeRow(seq: number, cmd: Command, resolved = false): void {
+    ledger.add(seq, cmd, resolved);
+    const write = storeRow(seq, cmd).then(
         () => journal.noteWriteOk(),
         (e: unknown) => {
             console.warn('[worker] event-log append failed', e);
@@ -2411,7 +2465,6 @@ function logCommand(cmd: Command): number {
         },
     );
     pendingLogWrites = pendingLogWrites.then(() => write);
-    return seq;
 }
 
 /**
@@ -2436,7 +2489,10 @@ async function takeSnapshot(seq: number): Promise<void> {
                 detach_package: true,
                 ...(known !== undefined ? { known_package_hash: known } : {}),
             }),
-        persist: inLog(persistSnapshot),
+        persist: async (at, ...rest) => {
+            await inLog(persistSnapshot)(at, ...rest);
+            ledger.covered(at);
+        },
         retry: snapshotRetry,
         track: (write) => {
             pendingLogWrites = pendingLogWrites.then(() => write);
@@ -2748,7 +2804,7 @@ self.onmessage = (ev: MessageEvent<Msg>): void => {
                 self.postMessage({ id: msg.id, ok: false, unlogged: true, error });
                 return;
             }
-            self.postMessage({ id: msg.id, ok: true });
+            self.postMessage({ id: msg.id, ok: true, ...ledger.news() });
             self.close();
         });
         return;
@@ -2758,6 +2814,7 @@ self.onmessage = (ev: MessageEvent<Msg>): void => {
        before the commands posted right after it. */
     if (msg.type === 'ARM_TRAP') {
         trapAfterCommands = Math.max(1, Math.floor(msg.after_commands));
+        trapInside = msg.inside === true;
         self.postMessage({ id: msg.id, ok: true });
         return;
     }

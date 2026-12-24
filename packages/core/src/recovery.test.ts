@@ -7,6 +7,7 @@ import {
     openElsewhereNotice,
     previousSessionNotice,
     recoveryDegraded,
+    rendererNotice,
     recoveryNotices,
 } from './recovery';
 import type { PreviousSessionInfo, RecoveryReport } from './types';
@@ -103,6 +104,15 @@ describe('recoveryNotices (#315)', () => {
         expect(many[0]?.detail).toContain('3 recent changes ');
     });
 
+    it('change-lost (#98): only for a positive count, pluralised', () => {
+        expect(kinds(report({ lostCommands: 0, rescuedCommands: 12 }))).toEqual([]);
+        const [one] = recoveryNotices(report({ lostCommands: 1 }));
+        expect(one).toMatchObject({ kind: 'change-lost', title: 'Your last change was lost' });
+        expect(one?.detail).toContain('before it had made it, ');
+        const [many] = recoveryNotices(report({ lostCommands: 3 }));
+        expect(many?.title).toBe('Your last 3 changes were lost');
+    });
+
     it('bounds-repaired (#503): only for a positive count, pluralised, says what was clamped', () => {
         expect(kinds(report({ boundsRepaired: 0 }))).toEqual([]);
         const one = recoveryNotices(report({ boundsRepaired: 1 }));
@@ -156,9 +166,35 @@ describe('recoveryNotices (#315)', () => {
         expect(kinds(report({ rendererDowngraded: true }))).toEqual([]);
         const [n] = recoveryNotices(report({ rendererDowngraded: true, rendererDowngrade: downgrade }));
         expect(n?.kind).toBe('renderer-downgrade');
-        expect(n?.detail).toContain('vello renderer crashed 2 times');
+        /* Issue #271 - a tab that died counts, too: "failed", not "crashed". */
+        expect(n?.detail).toContain('vello renderer failed 2 times');
         expect(n?.detail).toContain('draws with canvas2d');
         expect(n?.detail).toContain('Your document is intact');
+    });
+
+    /* Issue #331 */
+    it('says when the GPU renderer was asked for and cannot be had', () => {
+        expect(kinds(report({ rendererUnavailable: false }))).toEqual([]);
+        const [n] = recoveryNotices(report({ rendererUnavailable: true, renderer: 'canvas2d' }));
+        expect(n?.kind).toBe('renderer-unavailable');
+        expect(n?.detail).toContain('no graphics adapter');
+        expect(n?.detail).toContain('drawing with canvas2d');
+    });
+
+    it('says when a start was moved to the plain renderer, and only then', () => {
+        const downgrade = {
+            from: 'vello',
+            to: 'canvas2d',
+            reason: 'CRASH_LOOP' as const,
+            consecutive_traps: 3,
+        };
+        expect(rendererNotice({ chosen: 'vello' }, downgrade), 'said by the recovery').toEqual([]);
+        expect(rendererNotice({ chosen: 'vello', fallback: 'no-adapter' }, undefined)).toEqual([]);
+        const [n] = rendererNotice({ chosen: 'vello', fallback: 'failed-before' }, downgrade);
+        expect(n?.kind).toBe('renderer-downgrade');
+        expect(n?.title).toBe('Running on the compatibility renderer');
+        expect(n?.detail).toContain('had failed 3 times in a row');
+        expect(n?.detail).toContain('started with canvas2d');
     });
 
     it('orders by severity when several apply, and every notice is complete', () => {
@@ -168,6 +204,7 @@ describe('recoveryNotices (#315)', () => {
                 tailDropped: true,
                 packageLost: true,
                 journalGap: 2,
+                lostCommands: 1,
                 refusedCommands: 1,
                 layoutDependentCommands: 2,
                 boundsRepaired: 4,
@@ -186,6 +223,7 @@ describe('recoveryNotices (#315)', () => {
             'tail-dropped',
             'package-lost',
             'journal-gap',
+            'change-lost',
             'commands-refused',
             'layout-dependent',
             'bounds-repaired',
@@ -204,6 +242,7 @@ describe('recoveryNotices (#315)', () => {
         ['tailDropped', { tailDropped: true }],
         ['packageLost', { packageLost: true }],
         ['journalGap', { journalGap: 1 }],
+        ['lostCommands', { lostCommands: 1 }],
         ['boundsRepaired', { boundsRepaired: 1 }],
         ['refusedCommands', { refusedCommands: 1 }],
         ['layoutDependentCommands', { layoutDependentCommands: 1 }],
@@ -262,6 +301,14 @@ describe('previousSessionNotice (#388)', () => {
     it('falls back to the archive time when the last edit is unknown', () => {
         const [n] = previousSessionNotice(info({ lastEditAt: undefined }), fmt);
         expect(n?.detail).toContain('last edit around t100');
+    });
+
+    it('says how many older ones wait for a decision (#443)', () => {
+        const detail = (waiting?: number) =>
+            previousSessionNotice([info(waiting ? { waiting } : {}), info({})], fmt)[0]?.detail;
+        expect(detail()).not.toContain('kept, too');
+        expect(detail(1)).toContain(' An older one is kept, too, and offered when you have decided');
+        expect(detail(4)).toContain(' 4 older ones are kept, too, ');
     });
 
     it('says how many older ones are gone, when any is (#653)', () => {
