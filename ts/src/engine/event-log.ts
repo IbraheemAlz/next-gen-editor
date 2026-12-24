@@ -60,7 +60,7 @@
  * here can read counts as one that is not there. */
 import type { Command } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
 import { cutWords } from './first-words';
-import type { LeftTail } from './log-tail';
+import { missingIn, type LeftTail } from './log-tail';
 import { dropPageNote, openTail, readPageNote, type PageNote } from './page-note';
 import { ANSWER_MS, within } from './time-limit';
 import {
@@ -812,14 +812,18 @@ const textOf = async (row: unknown): Promise<string | undefined> =>
 /** By what the user knows the document again, and whether all of it is there. */
 async function namesOf({ meta }: ArchiveRow): Promise<Partial<ArchiveInfo>> {
     const text = (id: string) => textOf(meta.find((m) => m['id'] === id));
-    const tail = meta.find((m) => m['id'] === PAGE_TAIL_ID) as PageTailRow | undefined;
-    const [noted, documentName] = await Promise.all([text(FIRST_WORDS_ID), text(DOCUMENT_NAME_ID)]);
+    const left = meta.find((m) => m['id'] === PAGE_TAIL_ID) as PageTailRow | undefined;
+    const [noted, documentName, tail] = await Promise.all([
+        text(FIRST_WORDS_ID),
+        text(DOCUMENT_NAME_ID),
+        left && openTail(left),
+    ]);
     /* Issue #1370 - the engine had read nothing of it yet. */
-    const firstWords = noted || (tail && typedIn(await openTail(tail))) || noted;
+    const firstWords = noted || (tail && typedIn(tail)) || noted;
     return {
         ...(firstWords === undefined ? {} : { firstWords }),
         ...(documentName === undefined ? {} : { documentName }),
-        ...(tail && tail.missing > 0 ? { lastWordsMissing: true as const } : {}),
+        ...(tail && missingIn(tail) > 0 ? { lastWordsMissing: true as const } : {}),
     };
 }
 

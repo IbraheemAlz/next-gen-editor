@@ -12,21 +12,21 @@
  * (`takeUpPageNote`), and brings the document back as after a crash: the log says
  * which of the commands have run, so none is run twice.
  *
- * While the document has a password the note is encrypted (`sealNow`). What does
- * not fit is left out, and `missing` says how much is gone for good.
+ * While the document has a password the note is encrypted (`sealNow`). Of what does
+ * not fit only the number is left.
  *
  * A pure module but for `localStorage`; vitest covers it. */
-import { changesDocument, missingIn, type LeftTail } from './log-tail';
+import { changesDocument, withoutContent, type LeftTail } from './log-tail';
 import { pack, sealNow, unpack, unsealNow, type SealedNow } from './sealed-rows';
 
 export interface PageNote {
     /** Whose log it belongs to. */
     session: string;
     at: number;
-    /** Changes that nobody can bring back: the offer says so. */
-    missing: number;
     /** The {@link LeftTail}. Absent: no storage would take it. */
     tail?: string | SealedText;
+    /** How many changes are lost when nobody can read `tail`. */
+    changes: number;
 }
 
 /** {@link SealedNow}, for a storage that holds text. */
@@ -56,8 +56,7 @@ function toText(bytes: Uint8Array): string {
 
 const toBytes = (text: string): Uint8Array => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
 
-/** `left` without what is too large for a note, and how many changes nobody can
- *  bring back then. */
+/** `left` without what is too large for a note. */
 function fitted(left: LeftTail): LeftTail {
     let room = NOTE_BYTES_MAX;
     const fits = (content: object): boolean => {
@@ -70,9 +69,7 @@ function fitted(left: LeftTail): LeftTail {
         ...left,
         rows: left.rows.map((row) => (row.cmd && !fits(row.cmd) ? { seq: row.seq } : row)),
         unrun: left.unrun.map((sent) =>
-            sent.moved === true || fits(sent.cmd)
-                ? sent
-                : { cmd: { type: sent.cmd.type } as typeof sent.cmd, moved: true },
+            sent.moved === true || fits(sent.cmd) ? sent : withoutContent(sent),
         ),
     };
 }
@@ -86,6 +83,10 @@ export function hasChanges({ rows, unrun, lost }: LeftTail): boolean {
     );
 }
 
+/** The note this page has left, to say nothing twice: it goes in several steps,
+ *  and each would take new bytes to encrypt with. */
+let standing: { db: string; packed: Uint8Array } | undefined;
+
 /** Leaves the note of log `db`, before this call returns. `sealed`: the document
  *  has a password. */
 export function leavePageNote(
@@ -94,17 +95,18 @@ export function leavePageNote(
     left: LeftTail,
     sealed: boolean,
 ): void {
-    const at = Date.now();
-    const head = { session, at };
-    const small = fitted(left);
-    const note = (tail: PageNote['tail'] | undefined): PageNote =>
-        tail === undefined
-            ? { ...head, missing: left.lost + left.unrun.filter(changesDocument).length }
-            : { ...head, missing: missingIn(small), tail };
-    const packed = pack(small);
+    const packed = pack(fitted(left));
+    if (standing?.db === db && sameBytes(standing.packed, packed)) return;
+    const changes = left.lost + left.unrun.filter(changesDocument).length;
+    const note: PageNote = { session, at: Date.now(), changes };
     const tail = sealed ? sealedText(sealNow(packed)) : toText(packed);
-    if (!put(db, note(tail))) put(db, note(undefined));
+    const whole = tail !== undefined && put(db, { ...note, tail });
+    if (!whole) put(db, note);
+    standing = whole ? { db, packed } : undefined;
 }
+
+const sameBytes = (a: Uint8Array, b: Uint8Array): boolean =>
+    a.length === b.length && a.every((byte, i) => byte === b[i]);
 
 function sealedText(sealed: SealedNow | undefined): SealedText | undefined {
     return sealed && { ...sealed, iv: toText(sealed.iv), box: toText(sealed.box) };
@@ -119,8 +121,11 @@ function put(db: string, note: PageNote): boolean {
     }
 }
 
-/** The page stays, or the note has been taken up. */
-export function dropPageNote(db: string): void {
+/** The page stays, or the note has been taken up. `session`: only the one of its
+ *  own. An older one may still wait for a storage that does not answer. */
+export function dropPageNote(db: string, session?: string): void {
+    standing = undefined;
+    if (session !== undefined && readPageNote(db)?.session !== session) return;
     try {
         globalThis.localStorage?.removeItem(PREFIX + db);
     } catch {
@@ -137,10 +142,9 @@ export function readPageNote(db: string): PageNote | undefined {
     }
 }
 
-/** What the page left; with nothing but the number of what is missing where the
- *  note cannot be read. */
-export async function openTail({ tail, missing }: Omit<PageNote, 'session'>): Promise<LeftTail> {
-    const none: LeftTail = { newest: 0, rows: [], unrun: [], lost: missing, tries: 0 };
+/** What the page left. Where nobody can read it, the number of what is lost. */
+export async function openTail({ tail, changes }: Omit<PageNote, 'session'>): Promise<LeftTail> {
+    const none: LeftTail = { newest: 0, rows: [], unrun: [], lost: changes, tries: 0 };
     if (tail === undefined) return none;
     try {
         const bytes =

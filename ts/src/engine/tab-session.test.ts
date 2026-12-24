@@ -596,6 +596,25 @@ describe('closed tabs, seen by one that runs (#443)', () => {
         expect(await log.listArchive()).toEqual([]);
     });
 
+    it('what waited for the engine is offered, though the log says that all is saved (#1370)', async () => {
+        const self = await claim(newPage());
+        const [saved, busy] = await closedTabs('saved', 'typed at last');
+        for (const db of [saved!, busy!]) {
+            log.setActiveLogDb(db);
+            await log.openEventLog('doc', `session of ${db}`);
+            await log.appendCommand(1, insert(db === busy ? 'typed at last' : 'saved'));
+            await log.writeCleanMarker(true);
+        }
+        const notes = await import('./page-note');
+        const unrun = [{ cmd: insert('!') }];
+        const left = { newest: 1, rows: [], unrun, lost: 0, tries: 0 };
+        notes.leavePageNote(busy!, `session of ${busy}`, left, false);
+        vi.setSystemTime(Date.now() + tabs.TAB_LEAVE_GRACE_MS);
+        expect(await look(self)).toBe(1);
+        expect(await offered()).toEqual(['typed at last']);
+        expect(notes.readPageNote(busy!)).toBeUndefined();
+    });
+
     it('the log of the main database is offered by a tab beside it, once', async () => {
         const first = newPage();
         const s1 = await claim(first);

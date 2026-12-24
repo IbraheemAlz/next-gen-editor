@@ -172,6 +172,12 @@ const rowsOf = ({ cmd, clock, passwordId }: SentCommand, recorded?: string): Row
         row === clock || passwordId === undefined ? { cmd: row } : { cmd: row, passwordId },
     );
 
+/** Issue #1370 - what is left of a command that a note cannot take: its place. */
+export const withoutContent = ({ cmd }: SentCommand): SentCommand => ({
+    cmd: { type: cmd.type } as Command,
+    moved: true,
+});
+
 /** What of `queue` a replay can run. It has no layout, so it ends at the first
  *  command that needs one: what is typed behind a click belongs where the click
  *  went. `lost`: the changes among the others. */
@@ -306,7 +312,9 @@ export class LogTail {
 
     /** Issue #1370 - the page goes, and its worker with it: what is left to the next
      *  one. `waiting`: as in {@link died}. Nothing changes here, the page may stay.
-     *  A hand-over that is under way is handed on, but not without end. */
+     *  A hand-over that is under way is handed on, but not without end. No password
+     *  is named, and nothing the worker took; of what is meant for another document,
+     *  which may be a secret one, only the number. */
     leave(waiting: Iterable<SentCommand>): LeftTail {
         const { unrun, firstIsFatal, lost } = this.before ?? {
             unrun: this.unrun,
@@ -314,14 +322,15 @@ export class LogTail {
             lost: this.lost,
         };
         const again = this.before === undefined || this.tries < TRIES_MAX;
+        const queue = [...(again ? unrun : []), ...waiting];
+        const opens = queue.findIndex(({ cmd }) => commandMeta(cmd.type).new_document);
         return {
             newest: this.newest,
             rows: [...this.rows].map(([seq, row]) => ({ ...row, seq })),
-            /* No password is stored, and nothing the worker took. */
-            unrun: [...(again ? unrun : []), ...waiting].map(({ cmd, moved, ...sent }) =>
-                moved === true
-                    ? { ...sent, cmd: { type: cmd.type } as Command, moved }
-                    : { ...sent, cmd: journalSafe(cmd) },
+            unrun: queue.map((sent, i) =>
+                sent.moved === true || (opens >= 0 && i >= opens)
+                    ? withoutContent(sent)
+                    : { ...sent, cmd: journalSafe(sent.cmd) },
             ),
             ...(again && firstIsFatal ? { firstIsFatal } : {}),
             lost: lost + (again ? 0 : unrun.filter(changesDocument).length),

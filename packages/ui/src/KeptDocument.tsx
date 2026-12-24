@@ -1,7 +1,8 @@
 /**
  * KeptDocument - which document an offer of the recovery bar is about (issue
  * #1156): its name, if it has one (issue #1258), its first words and, among
- * several, when it was last edited.
+ * several, when it was last edited; and that its last words may be missing
+ * (issue #1370).
  *
  * Name and words are the document's, so they run in their own direction.
  */
@@ -50,6 +51,11 @@ export const KeptDocument: Component<KeptDocumentProps> = (props) => (
                     })}
                 </span>
             )}
+        </Show>
+        <Show when={props.entry.lastWordsMissing}>
+            <span class="nge-kept-document__missing">
+                {t('The last words you typed may be missing.')}
+            </span>
         </Show>
     </span>
 );

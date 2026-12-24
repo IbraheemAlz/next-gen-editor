@@ -42,6 +42,7 @@ let own: RowKey | undefined;
  *  touch the log. */
 export function setRowKey(key: RowKey | undefined): void {
     own = key;
+    strip = undefined;
 }
 
 /** The tab's key: the one its page had before a reload, or a new one. */
@@ -121,7 +122,7 @@ export async function unsealCommand(content: Command | Sealed): Promise<Command 
    AES-GCM makes of zeros. Bytes combined with it are what AES-GCM would have made
    of them, but for the proof that nobody changed them. No byte of a strip is ever
    used twice, and the strip never leaves the memory of the page. */
-const STRIP_BYTES = 256 * 1024;
+const STRIP_BYTES = 3 * 1024 * 1024;
 let strip: { iv: Uint8Array<ArrayBuffer>; stream: Uint8Array; used: number } | undefined;
 
 /** Bytes sealed with a part of a strip: `from` says which. */

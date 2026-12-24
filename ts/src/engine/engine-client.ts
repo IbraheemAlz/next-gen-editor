@@ -607,6 +607,9 @@ export class EngineClient {
     private logSession: string | undefined;
     /** Issue #1258 - what the page calls the document in the window. */
     private documentName: string | undefined;
+
+    /** Issue #1370 - the session whose last page's tail this page went on with. */
+    private tailTakenUp: string | undefined;
     /* The log could not be looked into: nobody knows yet what it holds. */
     private logUnread = false;
     /** Issue #330 — set from the moment the shell is asked to remount a
@@ -703,17 +706,18 @@ export class EngineClient {
         /* Nobody knows what the keys in the queue would have done. */
         if (waits) left.lost += 1;
         if (!unsaved || !hasChanges(left)) {
-            dropPageNote(this.logDb);
+            this.staysOpen();
             return false;
         }
-        const sealed = sealedFor(this.passwordState).sealed === true;
+        /* As secret as the document was then, or is by now. */
+        const { sealed = left.rows.some((row) => row.sealed) } = sealedFor(this.passwordState);
         leavePageNote(this.logDb, this.logSession, left, sealed);
         this.getReadyToSeal();
         return true;
     }
 
     private staysOpen(): void {
-        if (this.logSession !== undefined) dropPageNote(this.logDb);
+        if (this.logSession !== undefined) dropPageNote(this.logDb, this.logSession);
     }
 
     /** Issue #1370 - a note about a document with a password is encrypted, and a
@@ -1790,8 +1794,10 @@ export class EngineClient {
         if (stored) this.logSession = stored.session;
         const recoveryLog = stored ?? emptyRecoveryLog();
         if (FROM_ANOTHER_PAGE.has(cause)) this.documentName = recoveryLog.documentName;
-        /* Issue #1370 - and what the page that wrote the log had besides. */
-        if (FROM_ANOTHER_PAGE.has(cause) && recoveryLog.pageTail) {
+        /* Issue #1370 - and what the page that wrote the log had besides: once, or
+           it would take the place of what this page has by now. */
+        if (recoveryLog.pageTail && this.tailTakenUp !== recoveryLog.session) {
+            this.tailTakenUp = recoveryLog.session;
             this.tail.takeUp(recoveryLog.pageTail);
             await within(ANSWER_MS, 'the log', dropPageTail()).catch(() => undefined);
             if (turn !== this.recoveryTurn) throw new Error('a newer recovery took over');

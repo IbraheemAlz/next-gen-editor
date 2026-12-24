@@ -31,7 +31,8 @@ export type RecoveryNoticeKind =
     | 'checkpoint-failing'
     | 'journal-failing'
     | 'journal-gap'
-    /* Issue #98 - the change the engine crashed in. */
+    /* Issue #98 - the change the engine crashed in; issue #1370 - or what it had
+       not come to when the page went away. */
     | 'change-lost'
     /* Issue #503 - restore / replay held to Word's size and point limits. */
     | 'commands-refused'
@@ -77,6 +78,13 @@ export interface RecoveryNoticeOptions {
      *  `HH:MM`). */
     formatTime?: (ms: number) => string;
 }
+
+/** No crash came before these: the page was closed or loaded anew. */
+const PAGE_WENT: ReadonlySet<RecoveryReport['cause']> = new Set([
+    'page-reload',
+    'session-restore',
+    'session-kept',
+] as const);
 
 function defaultTime(ms: number): string {
     return new Date(ms).toLocaleTimeString(interfaceLocale(), {
@@ -172,11 +180,17 @@ export function recoveryNotices(
         notices.push({
             kind: 'change-lost',
             title: tn(n, 'Your last change was lost', 'Your last {n} changes were lost'),
-            detail: tn(
-                n,
-                'The editor crashed before it had made it, so the recovered document is missing it.',
-                'The editor crashed before it had made them, so the recovered document is missing them.',
-            ),
+            detail: PAGE_WENT.has(report.cause)
+                ? tn(
+                      n,
+                      'The page was closed or reloaded before the editor had made it, so the recovered document is missing it.',
+                      'The page was closed or reloaded before the editor had made them, so the recovered document is missing them.',
+                  )
+                : tn(
+                      n,
+                      'The editor crashed before it had made it, so the recovered document is missing it.',
+                      'The editor crashed before it had made them, so the recovered document is missing them.',
+                  ),
             action: t('Look at the place where you were working and repeat what is missing.'),
         });
     }

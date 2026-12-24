@@ -16,7 +16,8 @@
    own direction begins at. */
 .nge-kept-document__name,
 .nge-kept-document__words,
-.nge-kept-document__none {
+.nge-kept-document__none,
+.nge-kept-document__missing {
     text-align: var(--nge-text-start, left);
     overflow-wrap: anywhere;
 }
