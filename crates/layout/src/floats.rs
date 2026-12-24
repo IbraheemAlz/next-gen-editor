@@ -239,6 +239,9 @@ fn collect_table_floats(
     let tx = base_x + table.origin.x;
     let ty = base_y + table.origin.y;
     for (r, row) in table.rows.iter().enumerate() {
+        if !row.cells.facts().floats {
+            continue;
+        }
         let row_x = tx + row.origin.x;
         let row_y = ty + row.origin.y;
         for (c, cell) in row.cells.iter().enumerate() {

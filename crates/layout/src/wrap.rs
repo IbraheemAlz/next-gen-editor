@@ -104,7 +104,7 @@ pub fn segments_for_band(
     if blocked.is_empty() {
         return vec![LineSegment { x0, x1 }];
     }
-    blocked.sort_by(|a, b| a.0.total_cmp(&b.0));
+    engine::sort::by(&mut blocked, |a, b| a.0.total_cmp(&b.0));
     let mut out = Vec::new();
     let mut cursor = x0;
     for (a, b) in blocked {
@@ -421,10 +421,7 @@ pub fn float_key(page: &PageBox, f: &FloatBox) -> Option<FloatKey> {
     Some(match f.anchor {
         FloatAnchorRef::Header { .. } => (HEADER_ANCHOR_ID, band_spot(&f.anchor, f.at)),
         FloatAnchorRef::Footer { .. } => (FOOTER_ANCHOR_ID, band_spot(&f.anchor, f.at)),
-        FloatAnchorRef::Body { .. } => {
-            let anchor = f.anchor.paragraph_in(&page.blocks)?;
-            (anchor.source_paragraph_id, f.at)
-        }
+        FloatAnchorRef::Body { .. } => (f.anchor.paragraph_id(&page.blocks)?, f.at),
     })
 }
 
@@ -550,7 +547,7 @@ fn float_positions(pages: &[PageBox]) -> Vec<(FloatKey, usize, f32)> {
             }
         }
     }
-    out.sort_by_key(|a| a.0);
+    engine::sort::by_key(&mut out, |a| a.0);
     out
 }
 

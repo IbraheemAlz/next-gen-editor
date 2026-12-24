@@ -268,7 +268,8 @@ fn a_word_that_leaves_its_shaded_cell_is_composited() {
             cell(0.0, 100.0, paragraph("abc")),
             cell(100.0, 100.0, shaded),
             cell(200.0, 60.0, paragraph("mmmmmmm")),
-        ],
+        ]
+        .into(),
         header: false,
         cant_split: false,
         source_row: 0,

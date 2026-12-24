@@ -3,9 +3,10 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { listenOnFirstFree } from './listen.mjs';
 
 const servers = [];
-afterEach(async () => {
+async function closeAll() {
     while (servers.length) await new Promise((r) => servers.pop().close(r));
-});
+}
+afterEach(closeAll);
 
 /** What a server of this repository does: hold the port, or fail. */
 const listen = (port) =>
@@ -14,25 +15,34 @@ const listen = (port) =>
         server.once('error', failed);
         server.listen(port, 'localhost', () => {
             servers.push(server);
-            done();
+            done(server.address().port);
         });
     });
-const PORTS = [47311, 47312, 47313];
+
+/** Three ports nobody holds, asked of the system (issue #1096): any number
+ *  written here can be held by another checkout that runs this very test. */
+async function freePorts() {
+    const ports = [await listen(0), await listen(0), await listen(0)];
+    await closeAll();
+    return ports;
+}
 
 describe('listenOnFirstFree (issue #621)', () => {
     it('two checkouts with the same list get a port each', async () => {
-        expect(await listenOnFirstFree(PORTS, listen)).toBe(47311);
-        expect(await listenOnFirstFree(PORTS, listen)).toBe(47312);
+        const ports = await freePorts();
+        expect(await listenOnFirstFree(ports, listen)).toBe(ports[0]);
+        expect(await listenOnFirstFree(ports, listen)).toBe(ports[1]);
     });
 
     it('two that start at the same moment do too', async () => {
-        const got = await Promise.all([listenOnFirstFree(PORTS, listen), listenOnFirstFree(PORTS, listen)]);
-        expect(got.sort()).toEqual([47311, 47312]);
+        const ports = await freePorts();
+        const got = await Promise.all([listenOnFirstFree(ports, listen), listenOnFirstFree(ports, listen)]);
+        expect(new Set(got)).toEqual(new Set(ports.slice(0, 2)));
     });
 
     it('one port is an order: taken means failure', async () => {
-        await listen(47311);
-        await expect(listenOnFirstFree([47311], listen)).rejects.toThrow('EADDRINUSE');
+        const port = await listen(0);
+        await expect(listenOnFirstFree([port], listen)).rejects.toThrow('EADDRINUSE');
     });
 
     it("reads Vite's word for a taken port, and passes any other failure on", async () => {

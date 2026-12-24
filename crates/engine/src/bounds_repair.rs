@@ -1201,7 +1201,8 @@ mod tests {
                 },
                 cells: vec![cell],
                 ..Default::default()
-            }],
+            }]
+            .into(),
             ..Default::default()
         };
         let mut doc = DocumentTree::from_blocks([Block::Paragraph(host), Block::Table(table)]);
@@ -1278,7 +1279,8 @@ mod tests {
             rows: vec![TableRow {
                 cells: vec![wide],
                 ..Default::default()
-            }],
+            }]
+            .into(),
             ..Default::default()
         };
         let doc = DocumentTree::from_blocks([Block::Table(table)]);
@@ -1352,7 +1354,7 @@ mod tests {
             ..Default::default()
         };
         let table = Table {
-            rows: vec![row],
+            rows: vec![row].into(),
             ..Default::default()
         };
         doc.blocks.push_back(Block::Table(table));

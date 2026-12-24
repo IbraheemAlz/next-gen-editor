@@ -178,6 +178,9 @@
 //! (issue #711), a see-through colour a profile without transparency made
 //! opaque (issue #856, see the `drawing` module).
 
+/* The model of a table asks for it, see `engine`. */
+#![recursion_limit = "256"]
+
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use font_program::{FontProgram, GlyphCodes, Outlines};
@@ -1184,7 +1187,7 @@ pub fn export_pdf_document(
                     .filter_map(|key| color_names.get(key)),
             )
             .collect();
-        names.sort();
+        engine::sort::natural(&mut names);
         names.dedup();
         if !names.is_empty() {
             let mut xo = resources.x_objects();
@@ -1964,9 +1967,7 @@ fn decoration_pass(content: &mut Content, res: &Res<'_>, pass: impl Fn(&mut Cont
 /// story's for a nested float). `None` for a band anchor.
 fn anchor_paragraph(blocks: &[LayoutBlock], anchor: &layout::FloatAnchorRef) -> Option<u32> {
     match anchor {
-        layout::FloatAnchorRef::Body { .. } => {
-            Some(anchor.paragraph_in(blocks)?.source_paragraph_id)
-        }
+        layout::FloatAnchorRef::Body { .. } => anchor.paragraph_id(blocks),
         layout::FloatAnchorRef::Header { .. } | layout::FloatAnchorRef::Footer { .. } => None,
     }
 }
@@ -3844,7 +3845,7 @@ mod tests {
                 width: 200.0,
                 height: 30.0,
             },
-            cells: vec![cell],
+            cells: vec![cell].into(),
             header: false,
             cant_split: false,
             source_row: 0,
@@ -3963,7 +3964,7 @@ mod tests {
                     width: 200.0,
                     height: 40.0,
                 },
-                cells: vec![cell],
+                cells: vec![cell].into(),
                 header: false,
                 cant_split: false,
                 source_row: 0,
@@ -4071,7 +4072,7 @@ mod tests {
                     width: 200.0,
                     height: h,
                 },
-                cells: vec![cell],
+                cells: vec![cell].into(),
                 header: false,
                 cant_split: exact,
                 source_row: 0,
@@ -4195,7 +4196,7 @@ mod tests {
                     width: 300.0,
                     height: 30.0,
                 },
-                cells: vec![cell("a", 0.0), cell("b", 100.0), cell("c", 200.0)],
+                cells: vec![cell("a", 0.0), cell("b", 100.0), cell("c", 200.0)].into(),
                 header: false,
                 cant_split: false,
                 source_row: 0,
@@ -5801,7 +5802,8 @@ mod tests {
                     padding_right: 0.0,
                     padding_bottom: 0.0,
                     ..Default::default()
-                }],
+                }]
+                .into(),
                 header: i == 0,
                 cant_split: false,
                 source_row: i as u32,
@@ -5928,7 +5930,8 @@ mod tests {
                     padding_right: 0.0,
                     padding_bottom: 0.0,
                     ..Default::default()
-                }],
+                }]
+                .into(),
                 header: false,
                 cant_split: false,
                 source_row: i,

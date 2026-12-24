@@ -104,8 +104,9 @@ The target word boundary algorithm is UAX #29's `WB1`–`WB14`.
 
 | Motion | Target rule |
 | --- | --- |
-| Ctrl+Backspace | Delete from caret backward to the previous word boundary. `[PARTIAL]` — engine has `DELETE_AT_CARET { forward: false, by_word: true }`, not yet wired in the TS shell. |
-| Ctrl+Delete | Delete from caret forward to the next word boundary. `[PARTIAL]` — symmetric. |
+| Ctrl+Backspace | Delete from caret backward to the previous word boundary. `[DONE]` |
+| Ctrl+Delete | Delete from caret forward to the next word boundary. `[DONE]` |
+| Cmd+Backspace (Mac), and the browser's other "delete to the start / end of the line" | From the caret to that end of its visual line; at the end itself the break goes and the lines join. A selection goes alone. One undo step. `[DONE]` (issue #673) |
 
 ### II.3 — Word segment classification
 
@@ -199,6 +200,8 @@ A "container" is any sub-tree of the document that can host paragraphs: the body
 
 Anchor + caret may sit in different paragraphs within the same container. `cmp_doc_order(anchor, caret)` puts them in canonical order; `selection_rects_geom` emits rects for every line in the bracketed paragraphs. `[DONE]`
 
+While something is selected no caret blinks (Google Docs and Word for the web draw none); it is back where the selection is left. `[DONE]` (`caret-extent.spec.ts`)
+
 ### IV.2 — Selection that includes a whole table
 
 When the selection range strictly brackets a table (start.path precedes `[Block(t_idx)]`, end.path follows it, AND end.path is not a descendant of the table), the entire table renders as **filled cells** — every line inside every cell gets a `hit_left .. hit_left + hit_width` rect instead of a per-text-span clip. `[DONE]` (commit `b4f6823`).
@@ -212,6 +215,8 @@ E.g., anchor in body paragraph 0, caret in cell(1, 2). **The selection snaps to 
 ### IV.4 — Cell-rectangular selection (drag inside a table)
 
 A drag whose start AND end both fall inside the same table renders as a **rectangular block of cells** (`SelectionKind::TableCells`), not a linear text range. The selection covers every cell whose row ∈ [from_row, to_row] AND col ∈ [from_col, to_col]. `[DONE]` (Phase 5 PR 4.4).
+
+A selected cell is highlighted whole, from border to border on every page it stands on, so an empty one shows that it is selected and no white is left between two (issue #1130, `CellBoxes`; the box a click resolves by). `[DONE]`
 
 **Linear vs cell selection switchover** — currently determined by `derive_selection_kind` on every selection mutation. The kind is sticky once set; a drag that starts cell-rectangular stays cell-rectangular even if the cursor briefly exits the table. `[DONE]`
 
@@ -455,7 +460,8 @@ Document them here so they aren't lost; pick them up when a user requests them.
 
 - A key is the Latin letter the layout has there, else the physical key (#971): Ctrl+Z is Undo on a German keyboard too, Ctrl+A is Select all on a French one, and every key works on an Arabic layout. An AltGr character is always typed (#678).
 - **The browser's own action is prevented for every row** while the document has the focus, also when the command does nothing (a protected document) - Ctrl+L, Ctrl+D, Ctrl+R, Ctrl+J, Ctrl+E and Ctrl+1 / 2 / 5 are all browser shortcuts. A text box of the page keeps its keys.
-- **The alignment keys toggle, the buttons do not** (Word for the web, read from its saved files, 2026-12-24). When every selected paragraph is aligned so already, the key takes it back: Ctrl+E on centred, Ctrl+J on justified and Ctrl+R on right-aligned text go to the paragraph's start side; Ctrl+L makes left-aligned text justified and justified text left-aligned. Ctrl+L / Ctrl+R are the sides of the PAGE, so a right-to-left paragraph is the mirror image: Ctrl+R is its start side. Ctrl+R and the right-to-left half are by analogy, not observed yet (#905).
+- **The alignment keys toggle, the buttons do not** (Word for the web, read from its saved files, 2026-12-24). When every selected paragraph is aligned so already, the key takes it back: Ctrl+E on centred, Ctrl+J on justified and Ctrl+R on right-aligned text go to the paragraph's start side; Ctrl+L makes left-aligned text justified and justified text left-aligned. Ctrl+L / Ctrl+R are the sides of the PAGE, so a right-to-left paragraph is the mirror image: Ctrl+R is its start side. Measured in a right-to-left paragraph (2026-12-24): Ctrl+L goes to the left edge and back; the second Ctrl+E goes to the LEFT edge in Word for the web, stays centred in Google Docs, and goes back to the paragraph's own side here (#905). Ctrl+R itself is by analogy.
+- **Which of these keys Word for the web has** (tried 2026-12-24): Ctrl+M, Ctrl+Shift+M, Ctrl+Q, Shift+F3 and Ctrl+Shift+> work there too; Ctrl+1 / 2 / 5 and Ctrl+Shift+Space do nothing.
 - **Ctrl+Shift+N opens a private window in Chrome** before the page sees the key (an installed app's window delivers it): Ctrl+Alt+0 is the key that always works, and the one the style menu shows.
 - **Zoom has no key of ours.** Word for the web leaves Ctrl+Plus / Ctrl+Minus / Ctrl+0 to the browser's own zoom; so do we (the zoom buttons and Fit width stay). Ctrl+= and Ctrl+Shift+= are the exception: Word's subscript and superscript. Windows Word moved subscript to Ctrl+Shift+- in 2024 only to free Ctrl+= for a zoom it does not have on the web. A layout with `+` / `-` on other physical keys (German) keeps them for the browser too.
 - Not bound here: Ctrl+F / H / K / P (find, replace, link, print), Ctrl+Shift+D (the Dev HUD).
@@ -465,13 +471,13 @@ Document them here so they aren't lost; pick them up when a user requests them.
 `[DONE]`
 - **Ctrl+Space**: the selected characters lose their formatting and character style. At a bare caret the text typed next is plain.
 - **Ctrl+Q**: every paragraph the selection touches loses its direct paragraph formatting; its style and its characters stay.
-- **The button**: both, and the paragraph goes back to Normal. **Which paragraphs**: Word keeps paragraph formatting in the paragraph MARK, so a paragraph is reset when the selection holds its mark or its whole text; a partly selected paragraph loses only the characters' formatting. A bare caret clears its whole paragraph.
-- Kept: links (without the blue underline), fields, comments, notes, pictures, bookmarks, the language, the highlight (Microsoft: "The Clear Formatting command will not remove highlighting"), the paragraph's direction, section breaks and drop-cap frames.
+- **The button**: both, and the paragraph goes back to Normal. **Which paragraphs**: Word keeps paragraph formatting in the paragraph MARK, so a paragraph is reset when the selection holds its mark or its whole text; a partly selected paragraph loses only the characters' formatting. A bare caret clears its whole paragraph; Word for the web resets the paragraph and clears only the WORD at the caret, Google Docs only what is typed next (#905).
+- Kept: links (without the blue underline), fields, comments, notes, pictures, bookmarks, the language, the highlight (Microsoft: "The Clear Formatting command will not remove highlighting"), the paragraph's direction (as in Google Docs; Word for the web turns the paragraph left to right), section breaks and drop-cap frames.
 
 ### IX.3 — Format Painter
 
 `[DONE]`
-- **What is copied**: the formatting of the selection's first character; with a whole paragraph selected (its mark or all its text), also that paragraph's style, properties and list. Both come from the same paragraph, the first one a reader sees selected: an empty line gives its own formatting, a paragraph whose end the selection only touches gives none. Hidden text is no source, and what is painted always shows. A bare caret copies what typing there would produce.
+- **What is copied**: the formatting of the selection's first character; with a whole paragraph selected (its mark or all its text), also that paragraph's style, properties and list. Both come from the same paragraph, the first one a reader sees selected: an empty line gives its own formatting, a paragraph whose end the selection only touches gives none. Hidden text is no source, and what is painted always shows. A bare caret copies what typing there would produce AND its paragraph (Word for the web and Google Docs, measured 2026-12-24: a caret in a bold red word of a centred paragraph makes the clicked word bold and red and its paragraph centred; the same word SELECTED gives its letters only).
 - **What painting does**: the target ends up looking like the source, whatever style either is in; the target's links, fields, language and direction stay. When a paragraph was copied, every paragraph the target touches takes it.
 - A plain click paints the word under it; between words only the paragraph, when one was copied. A drag paints the dragged range, a cell selection its cells.
 - **The button**: a click arms one paint, a double click keeps the brush until Escape or the next click on the button. The pointer shows a brush while it is armed. The double click that enters a header does not use it up.
@@ -479,8 +485,8 @@ Document them here so they aren't lost; pick them up when a user requests them.
 
 ### IX.4 — Change Case
 
-`[DONE]` Word for the web has none; the Windows rules:
-- **Shift+F3** goes lowercase → capitalized → UPPERCASE. "Capitalized" is Sentence case when the selection holds the end of a sentence, else Capitalize Each Word. The "Aa" menu sets one of the five cases. A bare caret changes its word.
+`[DONE]` Word for the web has the key (measured 2026-12-24) and no menu; Google Docs has the menu and no key.
+- **Shift+F3** goes lowercase → Capitalize Each Word → UPPERCASE → lowercase, over whole sentences too: Sentence case is no step of it (Word for the web; Windows takes it there). Text in none of the three becomes UPPERCASE. The "Aa" menu sets one of the five cases (Windows). A bare caret changes its word (Windows; Word for the web does nothing).
 - Unicode's full mapping: `ß` → `SS`, a word-final sigma is `ς`, Turkish and Azerbaijani text (by its language) pairs `i` / `İ` and `ı` / `I`; formatting, links and comments keep their extents when a letter changes length, and the selection stays on the same letters. Scripts without case (Arabic) are never touched. A field's result and text recorded as deleted stay.
 
 Every command of this section is one undo step (none when nothing changes), works on a range, a cell rectangle and in every story, is recorded in review mode, and is refused where the document's protection says so.

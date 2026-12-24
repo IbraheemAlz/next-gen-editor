@@ -222,7 +222,7 @@ fn a_table_in_a_cell_does_not_take_the_look_around_it() {
         };
         Table {
             grid: vec![2000],
-            rows: vec![row],
+            rows: vec![row].into(),
             ..Default::default()
         }
     };

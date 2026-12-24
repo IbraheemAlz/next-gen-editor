@@ -40,6 +40,11 @@ class FakeClient {
         if (cmd.type === 'GET_SELECTION_AS_CLIPBOARD') return this.payload as unknown as Event;
         return this.deleteReply as unknown as Event;
     }
+    /** Issue #837 - the copies whose pictures this browser is to keep. */
+    kept: string[] = [];
+    keepPictures(_copy: string, html: string): void {
+        this.kept.push(html);
+    }
     /** What the shell posts while the clipboard write is pending. */
     userClicks(): void {
         this.writes.selection += 1;

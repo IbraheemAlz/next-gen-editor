@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, settle } from './helpers/editor';
+import { toldSelection, watchSelection } from './helpers/selection';
 
 /* Issue #774 — oracle epic #733, scenario H1: Word for the web (and Google
  * Docs) undo a continuous burst of typing with ONE Ctrl+Z, the caret back
@@ -32,22 +33,10 @@ interface Sel {
     undo_depth: number;
 }
 
-/** Record the latest SELECTION_CHANGED the client fans out (setup). */
-async function recordSelection(page: Page): Promise<void> {
-    await page.evaluate(() => {
-        const w = window as any;
-        if (w.__burstSelLog) return;
-        w.__burstSelLog = true;
-        w.__engineClient.subscribe((e: any) => {
-            if (e.type === 'SELECTION_CHANGED') w.__burstSel = e;
-        });
-    });
-}
-
 /** The engine's selection after every command already posted. */
 async function sel(page: Page): Promise<Sel> {
     await settle(page);
-    return page.evaluate(() => (window as any).__burstSel as Sel);
+    return toldSelection<Sel>(page);
 }
 
 /** `[block, offset]` of the collapsed caret. */
@@ -100,7 +89,7 @@ async function clickRightOfCaret(page: Page): Promise<void> {
 test.beforeEach(async ({ page }) => {
     test.setTimeout(90_000);
     await boot(page);
-    await recordSelection(page);
+    await watchSelection(page);
 });
 
 test('H1: one Ctrl+Z undoes a whole typing burst (caret back at its start), one Ctrl+Y redoes it (caret at its end)', async ({

@@ -25,11 +25,12 @@ export interface EditorCanvasProps {
      * `0` → `client.init()`, any other value → `client.recover()`.
      */
     generation: number;
-    /** Run once the engine holds the surface; receives the init/recover ms. */
-    onReady: (generation: number, initMs: number) => Promise<void>;
-    /** Issue #1098 - the first engine did not start at all (its file could
-     *  not be fetched). */
-    onStartFailed: (error: unknown) => void;
+    /** Run once the engine holds the surface; receives the init/recover ms.
+     *  `false`: this generation is over, a crash has begun the next one. */
+    onReady: (generation: number, initMs: number) => Promise<boolean>;
+    /** Issues #1098 / #1135 - the engine did not start (its file could not be
+     *  fetched), the first one or the one after a crash. */
+    onStartFailed: (generation: number, error: unknown) => void;
 }
 
 export function EditorCanvas(props: EditorCanvasProps) {
@@ -53,19 +54,15 @@ export function EditorCanvas(props: EditorCanvasProps) {
         const offscreen = canvas.transferControlToOffscreen();
 
         const t0 = performance.now();
-        if (props.generation === 0) {
-            try {
-                await props.client.init(offscreen);
-            } catch (e: unknown) {
-                props.onStartFailed(e);
-                return;
-            }
-        } else {
-            await props.client.recover(offscreen);
+        try {
+            if (props.generation === 0) await props.client.init(offscreen);
+            else await props.client.recover(offscreen);
+            const initMs = performance.now() - t0;
+            if (!(await props.onReady(props.generation, initMs))) return;
+        } catch (e: unknown) {
+            props.onStartFailed(props.generation, e);
+            return;
         }
-        const initMs = performance.now() - t0;
-
-        await props.onReady(props.generation, initMs);
 
         /* Audit gap C.H1 — feed the engine's lazy-layout band. Scroll +
            viewport-resize ticks are rAF-coalesced into a `SET_VIEWPORT`

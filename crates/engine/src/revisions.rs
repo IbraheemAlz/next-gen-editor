@@ -27,7 +27,7 @@ use crate::stories::StoryRef;
 use crate::text_remap::TextEdit;
 use crate::{
     Block, BlockPath, CellMove, DocumentTree, Paragraph, PathStep, Revision, RevisionKind,
-    SpanStyle, StyleRun, delete_block_at_path, envelope, mutate_paragraph_in_top,
+    SpanStyle, StyleRun, Table, delete_block_at_path, envelope, mutate_paragraph_in_top,
     parent_container_len, replace_block_in_top,
 };
 
@@ -43,6 +43,38 @@ impl DocumentTree {
                 .stories()
                 .iter()
                 .any(|(_, blocks)| blocks_have_revisions(blocks))
+    }
+
+    /// [`Self::has_revisions`] of what an edit made of `before`, a document
+    /// without any: only what the two do not share is read (issue #1071).
+    pub fn has_revisions_since(&self, before: &Self) -> bool {
+        let beside = self.headers.same(&before.headers)
+            && self.footers.same(&before.footers)
+            && self.footnote_stories.same(&before.footnote_stories)
+            && self.endnote_stories.same(&before.endnote_stories);
+        if !beside {
+            return self.has_revisions();
+        }
+        let (now, was) = self.blocks.changed_since(&before.blocks);
+        let mut blocks = self.blocks.part(now.clone());
+        if now.len() == was.len() {
+            for (i, old) in before.blocks.range(was).enumerate() {
+                if let (Some(Block::Table(t)), Block::Table(old)) = (blocks.get(i), old) {
+                    let (rows, _) = t.rows.changed_since(&old.rows);
+                    let rows = t.rows.part(rows);
+                    blocks.set(i, Block::Table(Table { rows, ..t.clone() }));
+                }
+            }
+        }
+        /* With the notes: one may have become part of the text. */
+        let changed = Self {
+            blocks,
+            body_section: self.body_section.clone(),
+            footnote_stories: self.footnote_stories.clone(),
+            endnote_stories: self.endnote_stories.clone(),
+            ..Self::default()
+        };
+        changed.has_revisions()
     }
 
     /// Issue #262 — accept (`accept == true`) or reject every tracked
@@ -909,7 +941,7 @@ pub(crate) fn restyle(para: &mut Paragraph, s: u32, e: u32, style: &SpanStyle) {
             style: style.clone(),
         });
     }
-    spans.sort_by_key(|r| r.start);
+    crate::sort::by_key(&mut spans, |r| r.start);
     para.spans = spans;
     para.dirty = true;
 }

@@ -816,24 +816,30 @@ fn hash_f32(h: &mut impl Hasher, v: f32) {
 }
 
 fn hash_block(h: &mut impl Hasher, b: &LayoutBlock) {
+    hash_block_from(h, b, 0);
+}
+
+/// `first` is what the numbers of its paragraphs count from
+/// ([`crate::TableRowBox::first_paragraph`]).
+fn hash_block_from(h: &mut impl Hasher, b: &LayoutBlock, first: u32) {
     match b {
         LayoutBlock::Paragraph(p) => {
             0u8.hash(h);
-            hash_paragraph(h, p);
+            hash_paragraph(h, p, first);
         }
         LayoutBlock::Table(t) => {
             1u8.hash(h);
-            hash_table(h, t);
+            hash_table(h, t, first);
         }
     }
 }
 
-fn hash_paragraph(h: &mut impl Hasher, p: &ParagraphBox) {
+fn hash_paragraph(h: &mut impl Hasher, p: &ParagraphBox, first: u32) {
     hash_f32(h, p.origin.x);
     hash_f32(h, p.origin.y);
     hash_f32(h, p.size.width);
     hash_f32(h, p.size.height);
-    p.source_paragraph_id.hash(h);
+    first.wrapping_add(p.source_paragraph_id).hash(h);
     p.marker.is_some().hash(h);
     if let Some(m) = &p.marker {
         hash_f32(h, m.line.origin.x);
@@ -905,7 +911,7 @@ fn hash_paragraph(h: &mut impl Hasher, p: &ParagraphBox) {
     }
 }
 
-fn hash_table(h: &mut impl Hasher, t: &TableBox) {
+fn hash_table(h: &mut impl Hasher, t: &TableBox, first: u32) {
     hash_f32(h, t.origin.x);
     hash_f32(h, t.origin.y);
     hash_f32(h, t.size.width);
@@ -929,7 +935,7 @@ fn hash_table(h: &mut impl Hasher, t: &TableBox) {
             hash_f32(h, c.size.height);
             (c.content.len() as u64).hash(h);
             for b in &c.content {
-                hash_block(h, b);
+                hash_block_from(h, b, first.wrapping_add(r.first_paragraph));
             }
         }
     }

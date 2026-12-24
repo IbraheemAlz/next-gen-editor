@@ -8,6 +8,7 @@ import {
     cell,
     escapeData,
     escapeProperty,
+    flakyTests,
     formatAnnotation,
     tailLines,
 } from './ci-report.mjs';
@@ -48,4 +49,24 @@ describe('summary + helpers', () => {
         expect(tailLines('1\n2\n3\n4\n\n', 2)).toBe('3\n4');
         expect(cell('a|b\nc')).toBe('a\\|b c');
     });
+});
+
+it('flakyTests finds the tests that passed on the retry, at any depth (issue #699)', () => {
+    const spec = (title, status, ...messages) => ({
+        file: 'a.spec.ts',
+        line: 7,
+        title,
+        tests: [{ status, results: messages.map((message) => (message ? { error: { message } } : {})) }],
+    });
+    const report = {
+        suites: [
+            { specs: [spec('good', 'expected', '')] },
+            {
+                specs: [spec('bad', 'unexpected', 'no', 'no')],
+                suites: [{ specs: [spec('now and then', 'flaky', '\x1b[31mone short\x1b[39m', '')] }],
+            },
+        ],
+    };
+    expect(flakyTests(report)).toEqual([{ where: 'a.spec.ts:7', title: 'now and then', said: 'one short' }]);
+    expect(flakyTests({ suites: [] })).toEqual([]);
 });

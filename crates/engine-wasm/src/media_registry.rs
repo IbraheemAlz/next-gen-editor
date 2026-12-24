@@ -46,7 +46,7 @@ pub(crate) fn pending_keys(
                 .filter(move |name| registered(name) != now)
         })
         .collect();
-    out.sort_unstable();
+    engine::sort::natural(&mut out);
     out
 }
 
