@@ -16,6 +16,13 @@ paths:
   need no rule of their own. The keys and the menu are `engine/src/page_breaks.rs`: a page break is a
   paragraph of its own (#1041, measured), a column break only the character (#871). In a cell, a note or a
   band neither is offered.
+- **The "Text Wrapping" break is a line break that says more (#1077, measured):** U+2028 and its source marker
+  (`<w:br w:clear>`, `engine::BreakClear`), so everything a line break can it can too, in a cell and in every story;
+  what types over it or takes it away takes the marker along. `ParagraphConfig::breaks.clearing` hands the places to
+  layout, the paragraph cache hashes them. Only a line that an object cuts asks (`layout/src/clear_break.rs`): `all`
+  goes on below the deepest object that touches the next line, again until none does; `left` / `right` count one
+  side, turned round in right-to-left text; of a line cut into parts `left` takes the next part (ECMA-376 §17.18.3,
+  not measured). Behind it nothing is cut: an ordinary line break.
 - **Which sections a page-setup command is for has ONE reading, `engine::SectionScope`** (#998): the position
   named, every section the live selection touches, or all. A new one goes through `Engine::section_scope`.
   Turning the page turns its margins, top to side (#974); "exactly" stays with top and bottom.
@@ -33,11 +40,13 @@ paths:
   section at its top. The next one stands `section_shift()` further in, in its own columns; its geometry
   waits (`next_geometry`) for the next page. A continuous section on other paper starts a page.
 - **Where the text of a page stands (#1080, `<w:vAlign>`): `layout/src/paginate/page_valign.rs`.** `turn_page` moves
-  the finished page's blocks (`align_text`), before columns, footnotes or endnotes read where they stand. Sections that
-  share a page and differ leave it at the top ([MS-OI29500] 2.1.561); "Justified" (`both`) is for a page the text fills:
-  one that a break, the next section or the end of the document cuts short stays at the top. A page that is not full yet
-  is provisional (`Paginator::text_can_move` -> `open_from_page`). Not measured in Word: how it shares the room out for
-  "Justified" (here: evenly between the blocks of a column).
+  the finished page's blocks (`align_text`), before columns, footnotes or endnotes read where they stand. "Justified"
+  (`both`) puts the same room between any two blocks of a page the text fills; one that a break or the end of the
+  document cuts short stays at the top. Sections that share a page and differ leave it at the top ([MS-OI29500]
+  2.1.561), but one "Justified" among them spreads all of its text as one, full or not (#1327, measured; with columns
+  or endnotes it stays, not measured). An object placed on the PAGE goes down with centred text (#1327, measured):
+  `PageDecor::text_down`, read where a float gets its place. A page that is not full yet is provisional
+  (`Paginator::text_can_move` -> `open_from_page`).
 - **Balanced columns are a trial flow (#1056), `column_balance.rs`:** the same paginator in columns of the
   least height that holds the text. A rule of the flow (widows, keep-with-next, header rows) is never written
   a second time for it.

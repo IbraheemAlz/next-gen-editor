@@ -183,10 +183,10 @@ test('an image-only clipboard the editor cannot take is refused out loud (#613 /
         '1 picture is in a format the editor cannot paste',
     );
     await banner(page).locator('.nge-recovery-banner__dismiss').click();
-    /* Over the clipboard's 16 MiB budget: refused before it is read. */
-    await pasteEvent(page, {}, [{ type: 'image/png', size: 16 * 1024 * 1024 + 1 }]);
+    /* Over the 64 MiB that a picture may weigh: refused before it is read. */
+    await pasteEvent(page, {}, [{ type: 'image/png', size: 64 * 1024 * 1024 + 1 }]);
     await expect(banner(page).locator('[data-kind="paste-notes"]')).toContainText(
-        '1 picture is larger than 16 MiB',
+        'is larger than 64 MiB',
     );
     await settle(page);
     expect(await images(page)).toHaveLength(0);

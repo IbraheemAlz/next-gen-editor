@@ -68,6 +68,10 @@
 //!   builds drew every mark small and raised, and gave the ones they made no
 //!   formatting: the same function puts those into Word's character style
 //!   ([`crate::DocumentTree::complete_note_marks`]).
+//! * **v7** (issue #1150) — the documents name their pictures and the source
+//!   package its larger parts; the bytes stand once beside them
+//!   ([`crate::snapshot_parts`]). In an older one every undo step holds the
+//!   bytes themselves, and the package refers to those of the current step.
 //!
 //! ## Untrusted input — declared lengths are checked first (issue #422)
 //!
@@ -111,7 +115,7 @@ use serde::{Serialize, Serializer};
 /// MessagePack decoder as if it were a document.
 pub const MAGIC: [u8; 4] = *b"NGES";
 /// Format version this build writes.
-pub const FORMAT_VERSION: u8 = 6;
+pub const FORMAT_VERSION: u8 = 7;
 /// Oldest format version this build can still read.
 pub const MIN_SUPPORTED_VERSION: u8 = 1;
 /// Bytes preceding the payload: `MAGIC` + the version byte.

@@ -1778,6 +1778,10 @@ pub struct PageDecor {
     /// the blocks' origins). [`PageBox::body_top`] and
     /// [`PageBox::body_bottom`] read it.
     pub exact_margins: engine::ExactMargins,
+    /// Issue #1327 — how far down the text went for its section's vertical
+    /// alignment, stamped by the paginator (the blocks stand there): what is
+    /// placed on the page moves with it.
+    pub text_down: f32,
     /// Issue #47 — the bars beside the page's changed lines.
     pub change_bars: crate::change_bars::ChangeBars,
     /// Issue #1006 — the page's number as a `PAGE` field shows it, stamped by

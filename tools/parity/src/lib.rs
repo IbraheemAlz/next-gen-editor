@@ -1248,8 +1248,9 @@ impl Matrix {
              (`bridge::ProtectionClass::admitted_by`); `*` = refined by the engine \
              (`forms` admits text edits only inside form-field content, \
              `trackedChanges` admits only turning review mode ON). While a header / \
-             footer / note / text-box story is being edited every non-`exempt` \
-             command is refused under any mode.\n\n</details>"
+             footer / note / text-box story is being edited `trackedChanges` still \
+             admits what it records there, no other mode any non-`exempt` \
+             command.\n\n</details>"
         );
         out
     }
@@ -1427,6 +1428,7 @@ mod tests {
             protection_cell(ProtectionClass::Formatting),
             "trackedChanges"
         );
+        assert_eq!(protection_cell(ProtectionClass::Recorded), "trackedChanges");
         assert_eq!(
             protection_cell(ProtectionClass::ReviewToggle),
             "trackedChanges*"

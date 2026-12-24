@@ -32,7 +32,7 @@
 import { For, Show, createSignal, onCleanup } from 'solid-js';
 import { createEditorState, t } from '@nge/core';
 import { formattingMarksShown, Icon, LayoutOptionsButton } from '@nge/ui';
-import { DEGREE, inOneTurn } from '@nge/ui/picture-model';
+import { DEGREE, inOneTurn, MAX_SIDE_EMU } from '@nge/ui/picture-model';
 import { pictureToolsFor } from '@nge/ui/picture-tools';
 import type { EngineClient } from '../engine/engine-client';
 import {
@@ -41,6 +41,7 @@ import {
     frameBounds,
     handleCursor,
     offsetAfter,
+    pulledSize,
     resizedAbout,
     resizedFrame,
     turnedTo,
@@ -241,11 +242,14 @@ export function ImageHandlesOverlay(props: {
         if (e.button !== 0 || !im || refusal() !== undefined) return;
         const { w, h } = im.rect;
         const degrees = im.rotationDeg;
-        const aspect = h / Math.max(1, w);
         /* Issue #860 - a horizontal line is thinner than the smallest picture:
            a corner drag must not make it thicker. */
-        const minW = Math.min(MIN_PX, w);
-        const minH = Math.min(MIN_PX, h);
+        const min = { w: Math.min(MIN_PX, w), h: Math.min(MIN_PX, h) };
+        /* Issue #459 - 22 inches, as large as Word makes one. */
+        const max = {
+            w: (w * MAX_SIDE_EMU) / Math.max(1, im.widthEmu),
+            h: (h * MAX_SIDE_EMU) / Math.max(1, im.heightEmu),
+        };
         const place = (nw: number, nh: number): FrameRect =>
             im.floating
                 ? resizedAbout(im.rect, degrees, nw, nh, 1 - handle.fx, 1 - handle.fy)
@@ -255,19 +259,9 @@ export function ImageHandlesOverlay(props: {
             e,
             (ev) => {
                 /* Issue #191 — along the picture's own width and height. */
-                const { dx, dy } = alongFrame(
-                    ev.clientX - e.clientX,
-                    ev.clientY - e.clientY,
-                    degrees,
-                );
-                const nw = handle.dw === 0 ? w : Math.max(minW, w + handle.dw * dx);
-                /* Aspect-locked: width drives height. */
-                const nh = handle.corner
-                    ? Math.max(minH, nw * aspect)
-                    : handle.dh === 0
-                      ? h
-                      : Math.max(minH, h + handle.dh * dy);
-                now = place(nw, nh);
+                const by = alongFrame(ev.clientX - e.clientX, ev.clientY - e.clientY, degrees);
+                const size = pulledSize({ w, h }, handle, by, min, max);
+                now = place(size.w, size.h);
                 setLive({ frame: now, deg: degrees });
             },
             () => {

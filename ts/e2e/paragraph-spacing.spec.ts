@@ -445,13 +445,13 @@ test('the style dialog sets the space before / after of a style', async ({ page 
     await dialog.getByLabel('Spacing before (pt)').click();
     await page.keyboard.type('42.5');
     await expect(dialog.getByLabel('Spacing before (pt)')).toHaveValue('42.5');
-    /* Past Word's 1584 pt: left alone while typed, held to it on leaving. */
+    /* Past Word's 1584 pt: refused in words, never another number. */
     const below = dialog.getByLabel('Spacing after (pt)');
     await below.click();
     await page.keyboard.type('2000');
+    await dialog.getByRole('button', { name: 'Apply' }).click();
+    await expect(dialog.getByRole('alert')).toHaveText('Spacing must be between 0 and 1584 pt.');
     await expect(below).toHaveValue('2000');
-    await dialog.getByLabel('Display name').click();
-    await expect(below).toHaveValue('1584');
     await below.click({ clickCount: 3 });
     await page.keyboard.type('0');
     await dialog.getByRole('button', { name: 'Apply' }).click();

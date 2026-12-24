@@ -66,6 +66,14 @@ describe('kindLabel', () => {
         );
     });
 
+    it('reads a change of a table, a row or a cell as a formatted table (issue #660)', () => {
+        const table = rev({ kind: 'format', formatted: 'table', depth: 1, start: 0, end: 0 });
+        expect(kindLabel(table)).toBe('Table formatted');
+        expect(locationLabel(table)).toBe('block 2 · table');
+        expect(kindLabel({ ...table, row: 1 })).toBe('Table formatted');
+        expect(locationLabel({ ...table, row: 1 })).toBe('block 2 · table · row 2');
+    });
+
     it('reads a section-property change as a formatted section (issue #967)', () => {
         const section = rev({ kind: 'format', formatted: 'section', start: 9, end: 9 });
         expect(kindLabel(section)).toBe('Section formatted');

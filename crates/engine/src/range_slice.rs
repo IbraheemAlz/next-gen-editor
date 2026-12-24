@@ -36,8 +36,9 @@ use crate::bookmarks::Covered;
 use crate::html_note::CopiedNote;
 use crate::{
     Block, BlockPath, CellWidth, DocumentTree, HiddenText, InlineKind, InlineObject, LogicalPos,
-    Paragraph, PathStep, RangeTarget, SpanStyle, Table, TableCell, TableRow, VMergeRole,
-    VisibleText, control_copy, for_each_image_mut, row_extents, strip_section_marker, whole_fields,
+    Paragraph, PathStep, RangeTarget, SpanStyle, Table, TableCell, TableRow, TrackedProps,
+    VMergeRole, VisibleText, control_copy, for_each_image_mut, row_extents, strip_section_marker,
+    whole_fields,
 };
 use std::collections::HashMap;
 
@@ -202,12 +203,13 @@ impl<'t> TableCutout<'t> {
     }
 }
 
-/// Push `row`'s formatting over `cells`; a tracked insertion or deletion
-/// of the row stays behind. Of the columns it skips (issue #986) those in
-/// the cutout are skipped there too.
+/// Push `row`'s formatting over `cells`; a tracked change of the row stays
+/// behind (issue #660: of a table and a cell too, `TrackedProps::to_record`).
+/// Of the columns it skips (issue #986) those in the cutout are skipped there
+/// too.
 #[inline(never)]
 fn push_row(row: &TableRow, cut: &TableCutout<'_>, cells: Vec<TableCell>, out: &mut Vec<TableRow>) {
-    let mut props = row.props.clone();
+    let mut props = row.props.to_record();
     props.revisions.clear();
     props.grid_before = cut.kept(0, usize::from(props.grid_before)) as u8;
     props.grid_after = cut.kept(row.cells_end(), usize::from(props.grid_after)) as u8;
@@ -230,7 +232,7 @@ fn push_table(t: &Table, cut: &TableCutout<'_>, rows: Vec<TableRow>, out: &mut V
         .filter(|&(g, _)| cut.kept(g, 1) > 0)
         .map(|(_, w)| *w)
         .collect();
-    let mut props = t.props.clone();
+    let mut props = t.props.to_record();
     if columns_cut && props.width.is_some() {
         /* The table's own width was for all its columns. */
         let width = grid.iter().fold(0i32, |sum, w| sum.saturating_add(*w));
@@ -432,7 +434,7 @@ impl DocumentTree {
         mut blocks: Vec<Block>,
         out: &mut Vec<TableCell>,
     ) {
-        let mut props = cell.props.clone();
+        let mut props = cell.props.to_record();
         if let Some(kept) = narrowed {
             props.grid_span = kept as u8;
             props.width = None;

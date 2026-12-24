@@ -8,7 +8,8 @@
  * re-cascades every dependent paragraph immediately and regenerates
  * `styles.xml` on the next save.
  *
- * Patch semantics: every field starts BLANK ("Leave unchanged") and
+ * Patch semantics: every field starts BLANK ("Leave unchanged", or what the
+ * gallery knows the style has, in grey) and
  * only touched fields enter the payload. tsify-next renders
  * `Option<T>` as `T | undefined` with REQUIRED keys, so under
  * `exactOptionalPropertyTypes` the builders below set EVERY key of
@@ -24,25 +25,28 @@
  * style id) as a normal RPC reply, not a rejection — the message is
  * rendered inline and the dialog stays open.
  */
-import { createSignal, createEffect, For, Show, type Component } from 'solid-js';
+import { createSignal, createEffect, createUniqueId, For, Show, type Component } from 'solid-js';
 import {
     createEditorCommands,
     tEngine,
-    tError,
     type Alignment,
     type BridgeParaPropertiesPatch,
     type BridgeSpanStylePatch,
     type BridgeStyleProperties,
     type Color,
     type FontSlot,
+    type StylePreview,
 } from '@nge/core';
 import { t } from './language';
+import { measureText } from './measure';
 import { Dialog } from './Dialog';
+import { createAnswer } from './dialogAnswer';
 import { effectsPatch, effectsProblem, UNTOUCHED_EFFECTS, type EffectsDraft } from './fontEffects';
 import { CharacterSpacing } from './FontEffectsSection';
+import { MAX_PT, MIN_PT } from './fontSlots';
 import { NumberField } from './NumberField';
 import { AUTOMATIC_COLOR, fromHex } from './pagePalette';
-import { MAX_SPACING_PT, SPACING_STEP_PT, formatSpacingPt, parseSpacingPt } from './spacingPt';
+import { MAX_SPACING_PT, SPACING_STEP_PT } from './spacingPt';
 import { TriCheckbox } from './TriCheckbox';
 import './StyleEditDialog.css';
 
@@ -77,15 +81,12 @@ const ResetButton: Component<{
     </Show>
 );
 
-/** One of the style's space before / after rows (issue #815). The element
- *  keeps the user's own text while they type - the parsed value, held to
- *  Word's limits, is written into it only once they leave it. */
+/** One of the style's space before / after rows (issue #815). */
 const SpacingField: Component<{
     side: 'before' | 'after';
     value: number | undefined;
     onChange: (pt: number | undefined) => void;
 }> = (props) => {
-    let el: HTMLInputElement | undefined;
     const id = () => `nge-style-edit-space-${props.side}`;
     return (
         <div class="nge-form__row">
@@ -93,41 +94,39 @@ const SpacingField: Component<{
                 {t(props.side === 'before' ? 'Spacing before (pt)' : 'Spacing after (pt)')}
             </label>
             <div class="nge-form__inline">
-                <input
-                    ref={el}
+                <NumberField
                     id={id()}
                     class="nge-form__input nge-style-edit__size"
-                    type="number"
                     min={0}
                     max={MAX_SPACING_PT}
                     step={SPACING_STEP_PT}
                     placeholder={t('Leave unchanged')}
-                    onInput={(e) => props.onChange(parseSpacingPt(e.currentTarget.value))}
-                    onChange={(e) => {
-                        e.currentTarget.value = formatSpacingPt(props.value);
-                    }}
+                    value={props.value}
+                    onNumber={(pt) => props.onChange(Number.isFinite(pt) ? pt : undefined)}
                 />
                 <ResetButton
                     when={props.value !== undefined}
                     field={t(props.side === 'before' ? 'spacing before' : 'spacing after')}
-                    onReset={() => {
-                        if (el) el.value = '';
-                        props.onChange(undefined);
-                    }}
+                    onReset={() => props.onChange(undefined)}
                 />
             </div>
         </div>
     );
 };
 
-const triLabel = (v: boolean | undefined): string =>
-    t(v === undefined ? 'Leave unchanged' : v ? 'On' : 'Off');
+const triLabel = (v: boolean | undefined, now: boolean | undefined): string => {
+    if (v !== undefined) return t(v ? 'On' : 'Off');
+    if (now === undefined) return t('Leave unchanged');
+    return t(now ? 'Leave unchanged (on)' : 'Leave unchanged (off)');
+};
 
 /** An on/off property of the style's text. */
 const TriRow: Component<{
     id: string;
     label: string;
     hint?: string;
+    /** What the style has, where that is known. */
+    now?: boolean | undefined;
     value: boolean | undefined;
     onChange: (v: boolean | undefined) => void;
 }> = (props) => (
@@ -142,7 +141,7 @@ const TriRow: Component<{
                 value={props.value}
                 onValue={props.onChange}
             />
-            <span class="nge-style-edit__state">{triLabel(props.value)}</span>
+            <span class="nge-style-edit__state">{triLabel(props.value, props.now)}</span>
             <ResetButton
                 when={props.value !== undefined}
                 field={props.label.toLowerCase()}
@@ -163,6 +162,8 @@ export interface StyleEditDialogProps {
     styleLabel?: string | undefined;
     /** Issue #801 — a character style: text formatting only. */
     character?: boolean | undefined;
+    /** What its text looks like now: the blank boxes say it. */
+    now?: StylePreview | undefined;
     onClose: () => void;
 }
 
@@ -185,7 +186,8 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
     const [effects, setEffects] = createSignal(UNTOUCHED_EFFECTS);
     const changeEffects = (patch: Partial<EffectsDraft>) =>
         setEffects((e) => ({ ...e, ...patch }));
-    const [error, setError] = createSignal<string | null>(null);
+    const formId = createUniqueId();
+    const answer = createAnswer(() => props.onClose());
 
     /* Re-blank every field each time the dialog reopens — the patch
      * always starts from "change nothing". */
@@ -202,7 +204,7 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
         setSpaceBefore(undefined);
         setSpaceAfter(undefined);
         setEffects(UNTOUCHED_EFFECTS);
-        setError(null);
+        answer.say('');
     });
 
     const effectsChange = () => effectsPatch(UNTOUCHED_EFFECTS, effects());
@@ -273,30 +275,29 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
         };
     };
 
-    const apply = async () => {
-        setError(null);
-        const fs = fontSize();
-        if (fs !== undefined && (!Number.isFinite(fs) || fs < 1)) {
-            setError(t('Font size must be a number ≥ 1 pt.'));
-            return;
+    /** The gallery knows the size of Latin text. */
+    const sizeNow = (): string => {
+        const pt = fontSlot() === 'ComplexScript' ? undefined : props.now?.font_size_pt;
+        return pt === undefined ? t('Leave unchanged') : measureText(pt, 'pt');
+    };
+
+    const problemIn = (): string | null => {
+        const outside = (pt: number | undefined, min: number, max: number): boolean =>
+            pt !== undefined && (pt < min || pt > max);
+        if (outside(fontSize(), MIN_PT, MAX_PT)) {
+            return t('Font size must be between {min} and {max} pt.', { min: MIN_PT, max: MAX_PT });
         }
-        const problem = effectsProblem(effects());
-        if (problem) {
-            setError(problem);
-            return;
+        if ([spaceBefore(), spaceAfter()].some((pt) => outside(pt, 0, MAX_SPACING_PT))) {
+            return t('Spacing must be between 0 and {max} pt.', { max: MAX_SPACING_PT });
         }
-        try {
-            const evt = await cmd.modifyStyle(props.styleId, buildProperties());
-            if (evt.type === 'ERROR') {
-                /* Engine refusal (unknown style id, …) resolves as a
-                 * normal Event::Error reply — surface it inline. */
-                setError(tError(evt.message));
-                return;
-            }
-            props.onClose();
-        } catch (e) {
-            setError(String(e));
-        }
+        return effectsProblem(effects());
+    };
+
+    const apply = () => {
+        const problem = problemIn();
+        if (problem) answer.say(problem);
+        else if (!touched()) props.onClose();
+        else void answer.send(() => cmd.modifyStyle(props.styleId, buildProperties()));
     };
 
     return (
@@ -315,21 +316,25 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                     </button>
                     <button
                         class="nge-btn nge-btn--primary"
-                        type="button"
-                        disabled={!touched()}
-                        title={
-                            touched()
-                                ? t('Modify the "{name}" definition', { name: props.styleId })
-                                : t('Every field is "Leave unchanged" — nothing to apply')
-                        }
-                        onClick={() => void apply()}
+                        type="submit"
+                        form={formId}
+                        disabled={answer.busy()}
+                        title={t('Modify the "{name}" definition', { name: props.styleId })}
                     >
                         {t('Apply')}
                     </button>
                 </>
             }
         >
-            <form class="nge-form" onSubmit={(e) => e.preventDefault()}>
+            <form
+                id={formId}
+                class="nge-form"
+                noValidate
+                onSubmit={(e) => {
+                    e.preventDefault();
+                    apply();
+                }}
+            >
                 <div class="nge-form__row">
                     <label class="nge-form__label" for="nge-style-edit-name">
                         {t('Display name')}
@@ -339,15 +344,27 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                         class="nge-form__input"
                         type="text"
                         autofocus
-                        placeholder={t('Leave unchanged')}
+                        placeholder={tEngine(props.styleLabel ?? props.styleId)}
                         value={displayName()}
                         onInput={(e) => setDisplayName(e.currentTarget.value)}
                     />
                 </div>
 
-                <TriRow id="bold" label={t('Bold')} value={bold()} onChange={setBold} />
+                <TriRow
+                    id="bold"
+                    label={t('Bold')}
+                    now={props.now?.bold}
+                    value={bold()}
+                    onChange={setBold}
+                />
 
-                <TriRow id="italic" label={t('Italic')} value={italic()} onChange={setItalic} />
+                <TriRow
+                    id="italic"
+                    label={t('Italic')}
+                    now={props.now?.italic}
+                    value={italic()}
+                    onChange={setItalic}
+                />
 
                 <TriRow
                     id="hidden"
@@ -365,9 +382,10 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                         <NumberField
                             id="nge-style-edit-size"
                             class="nge-form__input nge-style-edit__size"
-                            min={1}
+                            min={MIN_PT}
+                            max={MAX_PT}
                             step={0.5}
-                            placeholder={t('Leave unchanged')}
+                            placeholder={sizeNow()}
                             value={fontSize()}
                             onNumber={(pt) => setFontSize(Number.isFinite(pt) ? pt : undefined)}
                         />
@@ -512,9 +530,9 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                     <SpacingField side="after" value={spaceAfter()} onChange={setSpaceAfter} />
                 </Show>
 
-                <Show when={error()}>
+                <Show when={answer.problem()}>
                     <div class="nge-form__hint nge-style-edit__error" role="alert">
-                        {error()}
+                        {answer.problem()}
                     </div>
                 </Show>
             </form>

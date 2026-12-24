@@ -116,10 +116,21 @@ fn both_painters_draw_a_separator_over_each() {
         _ => None,
     });
     let expected: Vec<(f32, f32)> = rules.iter().map(|r| (r.1, r.2)).collect();
-    assert_eq!(painted.collect::<Vec<_>>(), expected);
+    /* On the screen on whole pixels (issue #1213). */
+    let painted: Vec<(f32, f32)> = painted.collect();
+    assert_eq!(painted.len(), expected.len());
+    for (a, b) in painted.iter().zip(&expected) {
+        assert!((a.0 - b.0).abs() < 0.52 && a.1 == b.1, "{a:?} {b:?}");
+    }
 
     let conformance = PdfConformance::Plain;
-    let Event::PdfExported { bytes, .. } = ok(&mut e, Command::ExportPdf { conformance }) else {
+    let Event::PdfExported { bytes, .. } = ok(
+        &mut e,
+        Command::ExportPdf {
+            conformance,
+            page_background: None,
+        },
+    ) else {
         panic!("no PDF");
     };
     let mut in_pdf = Vec::new();

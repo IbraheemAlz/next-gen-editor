@@ -72,6 +72,7 @@ import type {
     ParagraphSetting,
     ParagraphSortKey,
     ParagraphValues,
+    ProtectionMode,
     TableSortKey,
     TextSeparator,
     ThemeColor,
@@ -734,6 +735,11 @@ export interface EditorCommands {
      *  on in the next column (`<w:br w:type="column"/>`). Rejected like
      *  `insertPageBreak`. */
     insertColumnBreak(): Promise<Event>;
+    /** Issue #1077 — Word's Breaks > Text Wrapping: the text behind the caret
+     *  goes on below the pictures and shapes beside its line
+     *  (`<w:br w:type="textWrapping" w:clear="all"/>`). Goes wherever
+     *  Shift+Enter goes, table cells and headers too. */
+    insertTextWrappingBreak(): Promise<Event>;
     /** Phase 3 (#40) — insert a REAL section break (splits the caret
      *  paragraph into two sections; the following section begins per
      *  `kind`). Distinct from `insertPageBreak`, which inserts a manual
@@ -1151,8 +1157,10 @@ export interface EditorCommands {
      *  uses, because it leaves the least out (an archival or a print-shop
      *  profile cannot carry a CMYK picture, a printed page must). What an
      *  export did leave out is `createEditorState().lastExportNotes()`
-     *  (issue #190). */
-    exportPdf(conformance: PdfConformance): Promise<Event>;
+     *  (issue #190). Issue #937 — `pageBackground: false` leaves the page
+     *  colour out, as a print does; without it the PDF looks like the
+     *  screen. */
+    exportPdf(conformance: PdfConformance, opts?: { pageBackground?: boolean }): Promise<Event>;
     /** `SaveDocument { format: 'html' }` — `crates/format-html` (Sprint 9). */
     exportHtml(): Promise<Event>;
     /** `SaveDocument { format: 'plain_text' }` — `DocumentTree::to_plain_text`. */
@@ -1163,6 +1171,16 @@ export interface EditorCommands {
      *  `createEditorState().filePassword()`; an `ERROR` (`OutOfRange`: more
      *  than 255 characters) changed nothing. */
     setDocumentPassword(password?: string): Promise<Event>;
+    /** Issue #447 — Word's "Stop Protection": the document takes edits again,
+     *  and a save writes it without the restriction. Answers
+     *  `SELECTION_CHANGED`; an `ERROR` changed nothing (`WrongPassword`: it has
+     *  a password, and this is not it). */
+    stopProtection(password?: string): Promise<Event>;
+    /** Issue #1343 — Word's "Restrict Editing": from now on the document takes
+     *  only what `mode` allows, here and in the saved file. With a password it
+     *  takes the password to end that. The undo history ends here. Answers
+     *  `SELECTION_CHANGED`. */
+    protectDocument(mode: ProtectionMode, password?: string): Promise<Event>;
     /** Issue #338 — back to the seeded empty document: selection, undo
      *  history, comments, revisions, media, the retained `.docx` source
      *  package and the document name are cleared (fonts, zoom and the
@@ -1539,6 +1557,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         insertPageBreak: (at) =>
             dispatch({ type: 'INSERT_PAGE_BREAK', ...placed(at) }),
         insertColumnBreak: () => dispatch({ type: 'INSERT_COLUMN_BREAK' }),
+        insertTextWrappingBreak: () => dispatch({ type: 'INSERT_TEXT_WRAPPING_BREAK' }),
         insertSectionBreak: (kind, at) =>
             dispatch({
                 type: 'INSERT_SECTION_BREAK',
@@ -1862,7 +1881,15 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         },
         saveDocument: (format) => dispatch({ type: 'SAVE_DOCUMENT', format }),
         saveDocx: () => dispatch({ type: 'SAVE_DOCX' }),
-        exportPdf: (conformance) => dispatch({ type: 'EXPORT_PDF', conformance }),
+        exportPdf: (conformance, opts) =>
+            dispatch({
+                type: 'EXPORT_PDF',
+                conformance,
+                /* Issue #937 — omitted, never `undefined`, when not said. */
+                ...(opts?.pageBackground !== undefined
+                    ? { page_background: opts.pageBackground }
+                    : {}),
+            }),
         exportHtml: () => dispatch({ type: 'SAVE_DOCUMENT', format: 'html' }),
         exportPlainText: () =>
             dispatch({ type: 'SAVE_DOCUMENT', format: 'plain_text' }),
@@ -1870,6 +1897,17 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
             dispatch({
                 type: 'SET_DOCUMENT_PASSWORD',
                 ...(password === undefined ? {} : { password }),
+            }),
+        stopProtection: (password) =>
+            dispatch({
+                type: 'STOP_PROTECTION',
+                ...(password === undefined ? {} : { password }),
+            }),
+        protectDocument: (mode, password) =>
+            dispatch({
+                type: 'PROTECT_DOCUMENT',
+                mode,
+                ...(password === undefined || password === '' ? {} : { password }),
             }),
         closeDocument: async (opts) => {
             /* Issue #399 — the same precedence, and the same omitted key, as

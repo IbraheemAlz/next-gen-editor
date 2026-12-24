@@ -31,10 +31,10 @@ import {
     suggested,
 } from './captionModel';
 import { Dialog } from './Dialog';
+import { createAnswer, createQuestion } from './dialogAnswer';
 import { refusalText } from './ErrorToast';
 import { focusEditorInput } from './focus';
 import { t } from './language';
-import { oneAtATime } from './oneAtATime';
 import { protectionGate } from './protectionGate';
 import './References.css';
 
@@ -75,12 +75,15 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
     const [separator, setSeparator] = createSignal<CaptionChapter['separator']>('Hyphen');
     /** Its number there; `null`: the text has no such heading. */
     const [chapter, setChapter] = createSignal<{ above: string; below: string } | null>();
-    const [message, setMessage] = createSignal('');
     let last: string | undefined;
-    /** What a caption would caption is known: Enter can come before it. */
-    let ready: Promise<void> = Promise.resolve();
     /** What was chosen before it was: a suggestion does not undo a choice. */
     let chosen = { label: false, place: false };
+
+    const close = () => {
+        props.onClose();
+        focusEditorInput();
+    };
+    const answer = createAnswer(close);
 
     const label = () => (choice() === NEW_LABEL ? ownLabel() : choice()).trim();
 
@@ -101,7 +104,7 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
     const read = async () => {
         const evt = await cmd.getCaptionContext(undefined, inChapter() ? level() : undefined);
         if (evt.type !== 'CAPTION_CONTEXT') {
-            if (evt.type === 'ERROR') setMessage(refusalText(evt));
+            if (evt.type === 'ERROR') answer.say(refusalText(evt));
             return;
         }
         setChapter(evt.chapter ?? null);
@@ -113,9 +116,11 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
         if (!chosen.label) setChoice(start.label);
         if (!chosen.place) setAbove(start.above);
     };
+    /** The number of the chapter chosen last: Enter can come before it. */
+    let counted: Promise<void> = Promise.resolve();
     const askAgain = () => {
         setChapter(undefined);
-        ready = read();
+        counted = read().catch(() => undefined);
     };
     createEffect(
         on(
@@ -124,12 +129,13 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
                 if (!open) return;
                 setText('');
                 setOwnLabel('');
-                setMessage('');
+                answer.say('');
                 chosen = { label: false, place: false };
-                ready = read();
             },
         ),
     );
+    /** What a caption would caption. */
+    const told = createQuestion(() => props.open, read);
 
     /** It cannot be counted in a chapter: there is none. */
     const nowhere = () => inChapter() && chapter() === null;
@@ -138,34 +144,26 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
         return found ? chapterPart(found, above(), separator()) : '';
     };
 
-    const close = () => {
-        props.onClose();
-        focusEditorInput();
-    };
-
-    const insert = oneAtATime(async () => {
-        await ready;
-        if (gate.locked()) return;
-        if (label() === '') {
-            setMessage(t('Enter a label.'));
-            return;
-        }
-        if (nowhere()) return;
-        const evt = await cmd.insertCaption({
-            label: label(),
-            text: text(),
-            number: number(),
-            above: above(),
-            withoutLabel: withoutLabel(),
-            chapter: inChapter() ? { level: level(), separator: separator() } : undefined,
+    const insert = () =>
+        answer.send(async () => {
+            await told();
+            await counted;
+            if (gate.locked() || nowhere()) return false;
+            if (label() === '') {
+                answer.say(t('Enter a label.'));
+                return false;
+            }
+            const evt = await cmd.insertCaption({
+                label: label(),
+                text: text(),
+                number: number(),
+                above: above(),
+                withoutLabel: withoutLabel(),
+                chapter: inChapter() ? { level: level(), separator: separator() } : undefined,
+            });
+            if (evt.type !== 'ERROR') last = label();
+            return evt;
         });
-        if (evt.type === 'ERROR') {
-            setMessage(refusalText(evt));
-            return;
-        }
-        last = label();
-        close();
-    });
 
     return (
         <Dialog
@@ -238,7 +236,7 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
                         onChange={(e) => {
                             chosen.label = true;
                             setChoice(e.currentTarget.value);
-                            setMessage('');
+                            answer.say('');
                         }}
                     >
                         <For each={offered()}>
@@ -265,7 +263,7 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
                             onInput={(e) => {
                                 chosen.label = true;
                                 setOwnLabel(e.currentTarget.value);
-                                setMessage('');
+                                answer.say('');
                             }}
                         />
                     </label>
@@ -363,7 +361,7 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
                     </p>
                 </Show>
                 <p class="nge-form__message" id={`${id}-message`} role="alert">
-                    {message()}
+                    {answer.problem()}
                 </p>
             </form>
         </Dialog>

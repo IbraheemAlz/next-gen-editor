@@ -9,8 +9,9 @@ use crate::common::{
     LogicalRange, PaperSize, PictureFraming, PictureOffset, PictureSize, Point, Rect,
     RendererDowngrade, StyleKind, TextBoxHop, ThemeColor, UnderlineStyle, VerticalScript,
 };
+use crate::event::ProtectionMode;
 use crate::paragraph::ParagraphPropertiesPatch;
-use crate::password::Password;
+use crate::password::{Password, ProtectionSeal};
 use crate::review::{ChangeTarget, MarkupView};
 use crate::shape::{ShapeLookPatch, ShapePreset};
 use crate::table::{
@@ -172,6 +173,15 @@ pub enum Command {
         #[serde(default)]
         #[tsify(optional)]
         known_package_hash: Option<String>,
+        /// Issue #1150 — leave the pictures and the package's larger parts
+        /// OUT of `bytes` (and out of the detached package) too: the reply
+        /// names them (`Event::Snapshot.parts`), and the caller stores each
+        /// once, by its name (`Engine::part_to_store`), and hands them back
+        /// before `Command::Recover` (`Engine::hand_over_part`).
+        /// `false`/absent: they are in `bytes`, each once.
+        #[serde(default)]
+        #[tsify(optional)]
+        detach_parts: Option<bool>,
     },
     /// Tear down the engine and release resources.
     Dispose,
@@ -240,6 +250,14 @@ pub enum Command {
     },
     ExportPdf {
         conformance: PdfConformance,
+        /// Issue #937 — whether the page colour goes into the file. `None` (a
+        /// caller that does not say) is yes: an exported document looks as on
+        /// the screen. File > Print says no unless the user wants it on paper;
+        /// text without a colour of its own is black there then, whatever the
+        /// page's colour is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        page_background: Option<bool>,
     },
     /// Issues #338 / #399 — leave the open document for a new blank one
     /// (File > New and File > Close are the same command): one empty
@@ -1349,6 +1367,12 @@ pub enum Command {
     SetReviewIdentity {
         author: String,
         date: String,
+        /// Issue #831 — `date` is the time of the next command alone: what a
+        /// crash recovery sends in front of a command that recorded something,
+        /// so that the replay records it at the same time.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[tsify(optional)]
+        next_only: bool,
     },
     /// Sprint 12 (#11) — apply (or detach when `None`) a paragraph
     /// style on every paragraph the range spans. The engine sets
@@ -1902,9 +1926,9 @@ pub enum Command {
     /// Issue #1050 — Word's Insert > Page Numbers: the number of the page in
     /// a line of its own at the top of the header (footer), in every section
     /// that shows this kind of page. It replaces the number that band has;
-    /// the same number again changes nothing. One undo step; refused in
-    /// review mode (`CannotTrackChange`). The caret stays where it is, unless
-    /// that header is being edited: then it stands behind the number.
+    /// the same number again changes nothing. One undo step, recorded in
+    /// review mode (issue #1054). The caret stays where it is, unless that
+    /// header is being edited: then it stands behind the number.
     InsertPageNumbers {
         /// `Header` or `Footer`; anything else is an `InvalidArgument`.
         area: HeaderFooterArea,
@@ -2249,6 +2273,51 @@ pub enum Command {
     /// [`crate::Event::SelectionChanged`]; `NoSuchTarget` for an unknown id.
     UpdateStyle {
         style_id: String,
+    },
+    /// Issue #1077 — Word's Breaks > Text Wrapping: the line break of
+    /// Shift+Enter, saved as `<w:br w:type="textWrapping" w:clear="all"/>`.
+    /// The text behind it goes on below the pictures and shapes beside the
+    /// line, or on the next line where nothing stands beside it. Goes wherever
+    /// text does, table cells and headers too, and replaces what is selected.
+    InsertTextWrappingBreak,
+    /// Issue #447 — Word's "Stop Protection": the document may be edited
+    /// again, and a save writes it without `<w:documentProtection>`. No undo
+    /// step. Replies [`crate::Event::SelectionChanged`]. `WrongPassword` when
+    /// the protection has a password and this is not it (or none is given),
+    /// `UnsupportedHere` when the file does not say in a way that can be
+    /// checked what it is.
+    StopProtection {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        password: Option<Password>,
+        /// The password was right and is not told here: what the journal
+        /// keeps of this command. Believed only while a recovery replays the
+        /// journal.
+        #[serde(default)]
+        #[tsify(optional)]
+        proven: bool,
+    },
+    /// Issue #1343 — Word's "Restrict Editing": from now on the document takes
+    /// only what `mode` allows, here and in the saved file. With a password
+    /// it takes the password to end it. No undo step, and the history ends
+    /// here: Undo would change a document that is not to be changed. Replies
+    /// [`crate::Event::SelectionChanged`]; refused while the document is
+    /// protected already.
+    ProtectDocument {
+        mode: ProtectionMode,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        password: Option<Password>,
+        /// What became of a password that is not told here: what the journal
+        /// keeps of this command.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        seal: Option<ProtectionSeal>,
+        /// There was a password, and nobody can say what became of it: the
+        /// command does nothing, or anybody could end the protection.
+        #[serde(default)]
+        #[tsify(optional)]
+        withheld: bool,
     },
 }
 
@@ -3652,7 +3721,22 @@ mod tests {
         assert!(matches!(
             print,
             Command::ExportPdf {
-                conformance: PdfConformance::Plain
+                conformance: PdfConformance::Plain,
+                page_background: None,
+            }
+        ));
+        /* Issue #937 — a print without the page colour. */
+        let white: Command = serde_json::from_value(serde_json::json!({
+            "type": "EXPORT_PDF",
+            "conformance": "Plain",
+            "page_background": false,
+        }))
+        .expect("decodes");
+        assert!(matches!(
+            white,
+            Command::ExportPdf {
+                page_background: Some(false),
+                ..
             }
         ));
         let go: Command =

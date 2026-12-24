@@ -1,6 +1,9 @@
 //! Issue #860 — Word's horizontal line: `<w:pict><v:rect o:hr="t"/></w:pict>`,
 //! an in-line object as wide as its text line, with one flat bar in it.
 
+use crate::html::{css_background_color, css_length_to_twips};
+use crate::html_css::value_of;
+use crate::image_natural::EMU_PER_TWIP;
 use serde::{Deserialize, Serialize};
 
 /// How wide the bar is.
@@ -109,8 +112,9 @@ impl crate::DocumentTree {
 const DATA: &str = "data-nge-line";
 
 impl HorizontalLine {
-    /// The `<hr>` of the line.
-    pub fn to_html(&self) -> String {
+    /// The `<hr>` of the line; `own`: with the attribute a paste of ours reads,
+    /// which nothing in a file has.
+    pub fn to_html(&self, own: bool) -> String {
         let [r, g, b] = self.color;
         let (data, width) = match self.width {
             HorizontalLineWidth::Full => ("full".to_string(), "100%".to_string()),
@@ -124,29 +128,48 @@ impl HorizontalLine {
             HorizontalLineAlign::Center => "center",
             HorizontalLineAlign::Right => "right",
         };
+        let high = self.height_emu;
+        let own = match own {
+            true => format!(" {DATA}=\"{data};{high};{align};{r:02x}{g:02x}{b:02x}\""),
+            false => String::new(),
+        };
         format!(
             "<hr align=\"{align}\" style=\"width:{width};height:{}pt;border:0;\
-background-color:#{r:02x}{g:02x}{b:02x}\" {DATA}=\"{data};{};{align};{r:02x}{g:02x}{b:02x}\"/>",
-            crate::emu_to_pt(self.height_emu),
-            self.height_emu,
+background-color:#{r:02x}{g:02x}{b:02x}\"{own}/>",
+            crate::emu_to_pt(high),
         )
     }
 
     /// The line of an `<hr>`, and whether it is one of ours (which stands
     /// inside its paragraph). Every other `<hr>` is Word's stock line, with
-    /// the part of the text width and the side it asks for.
+    /// the width and the side it asks for, or a bar where it is given a height
+    /// and a colour (an exported file's).
     pub fn from_html(attr: impl Fn(&str) -> Option<String>) -> (Self, bool) {
         if let Some(own) = attr(DATA).as_deref().and_then(Self::from_data) {
             return (own, true);
         }
         let mut line = Self::default();
-        if let Some(p) = attr("width")
-            .as_deref()
-            .and_then(|w| w.trim().strip_suffix('%')?.trim().parse::<f32>().ok())
-            && p > 0.0
-            && p < 100.0
+        let css = attr("style").unwrap_or_default();
+        let emu = |v: &str| {
+            let twips = css_length_to_twips(v).filter(|twips| *twips > 0)?;
+            Some((i64::from(twips) * EMU_PER_TWIP).min(crate::MAX_DRAWING_EMU))
+        };
+        let width = value_of(&css, "width").map(str::to_owned);
+        let width = width.or_else(|| attr("width")).unwrap_or_default();
+        let part = width.trim().strip_suffix('%');
+        if let Some(p) = part.and_then(|w| w.trim().parse::<f32>().ok()) {
+            if p > 0.0 && p < 100.0 {
+                line.width = HorizontalLineWidth::PerMille((p * 10.0).round() as u32);
+            }
+        } else if let Some(emu) = value_of(&css, "width").and_then(emu) {
+            line.width = HorizontalLineWidth::Emu(emu);
+        }
+        if let Some(height) = value_of(&css, "height").and_then(emu)
+            && let Some([r, g, b, _]) =
+                value_of(&css, "background-color").and_then(css_background_color)
         {
-            line.width = HorizontalLineWidth::PerMille((p * 10.0).round() as u32);
+            line.height_emu = height;
+            line.color = [r, g, b];
         }
         if let Some(a) = attr("align").as_deref().and_then(parse_align) {
             line.align = a;
@@ -222,7 +245,7 @@ mod tests {
             align: HorizontalLineAlign::Right,
             color: [0xC0, 0, 0x10],
         };
-        let html = format!("<p>before{}after</p>", ours.to_html());
+        let html = format!("<p>before{}after</p>", ours.to_html(true));
         let read = |html: &str| {
             let paras = crate::html::from_html(html);
             let lines = |p: &crate::Paragraph| -> Vec<HorizontalLine> {
@@ -241,8 +264,21 @@ mod tests {
         };
         assert_eq!(
             read(&html),
-            [("before\u{FFFC}after".to_string(), vec![ours])]
+            [("before\u{FFFC}after".to_string(), vec![ours.clone()])]
         );
+        /* A file has no word of ours: the line is one of its own there. */
+        for width in [ours.width, HorizontalLineWidth::Emu(1_270_000)] {
+            let line = HorizontalLine {
+                width,
+                ..ours.clone()
+            };
+            let html = line.to_html(false);
+            assert!(!html.contains("data-nge"), "{html}");
+            assert_eq!(
+                read(&format!("<div>{html}</div>")),
+                [("\u{FFFC}".to_string(), vec![line])]
+            );
+        }
         let half = HorizontalLine {
             width: HorizontalLineWidth::PerMille(500),
             align: HorizontalLineAlign::Left,

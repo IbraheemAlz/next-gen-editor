@@ -388,7 +388,9 @@ fn ids_are_free_whatever_the_case_and_never_words_own() {
     let package = SourcePackage {
         entries: vec![PackageEntry {
             name: "word/styles.xml".into(),
-            data: br#"<w:style w:type="numbering" w:styleId="Outline">"#.to_vec(),
+            data: br#"<w:style w:type="numbering" w:styleId="Outline">"#
+                .to_vec()
+                .into(),
             media_ref: None,
         }],
         ..SourcePackage::default()

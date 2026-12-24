@@ -374,7 +374,8 @@ fn a_replay_makes_the_same_styles() {
     assert!(a.styles.contains_key("Lead") && a.char_styles.contains_key("Key"));
 }
 
-/// Text whose control locks its content gives nothing into a style.
+/// Text whose control locks its content gives nothing into a style, nor does a
+/// style made or updated from the text beside it change what it says.
 #[test]
 fn locked_text_stays_as_it_is() {
     let locked = "<w:sdt><w:sdtPr><w:id w:val=\"7\"/><w:lock w:val=\"contentLocked\"/><w:text/>\
@@ -390,5 +391,23 @@ fn locked_text_stays_as_it_is() {
         assert_eq!(kind_of(apply(&mut e, new_style("Own", kind))), refused);
     }
     assert_eq!(kind_of(apply(&mut e, update("Heading1"))), refused);
+    /* A paragraph hands its new style the formatting of all its text. */
+    for (from, to) in [(0, 4), (2, 2)] {
+        select(&mut e, (0, from), (0, to));
+        for cmd in [new_style("Lines", StyleKind::Paragraph), update("Heading1")] {
+            assert_eq!(kind_of(apply(&mut e, cmd)), refused, "{from}");
+        }
+    }
     assert_eq!(e.undo.current_step(), steps);
+    /* Words beside it, and the style the paragraph is in already. */
+    select(&mut e, (0, 0), (0, 4));
+    done(apply(&mut e, new_style("Words", StyleKind::Character)));
+    paint_red(&mut e);
+    done(apply(&mut e, update("Normal")));
+    assert_ne!(e.undo.current_step(), steps);
+    let doc = e.undo.current();
+    let normal = doc.styles.get("Normal").expect("defined");
+    assert_eq!(normal.run.color, Some([255, 0, 0, 255]));
+    let document = &parts(&save(&mut e))["word/document.xml"];
+    assert!(document.contains(locked), "{document}");
 }

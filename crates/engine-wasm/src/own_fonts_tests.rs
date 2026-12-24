@@ -70,7 +70,12 @@ fn a_font_file_says_what_it_is_draws_its_text_and_goes_again() {
 
 fn exported(e: &mut Engine) -> (Vec<u8>, Vec<bridge::ExportNote>) {
     let conformance = PdfConformance::A2u;
-    match ok(e, Command::ExportPdf { conformance }) {
+    let page_background = None;
+    let export = Command::ExportPdf {
+        conformance,
+        page_background,
+    };
+    match ok(e, export) {
         Event::PdfExported { bytes, notes, .. } => (bytes, notes),
         other => panic!("{other:?}"),
     }

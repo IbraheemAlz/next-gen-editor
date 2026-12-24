@@ -42,6 +42,7 @@ import { focusEditorInput } from './focus';
 import { Chevron, Icon, Tick } from './icons';
 import { t } from './language';
 import { protectionGate } from './protectionGate';
+import { untrackedReason } from './reviewGate';
 import './FieldButtons.css';
 
 interface FieldEntry {
@@ -250,6 +251,11 @@ export const FieldAtCaret: Component = () => {
     const codeGate = protectionGate(state, 'setFieldInstruction');
     const [draft, setDraft] = createSignal('');
     const field = () => state.fieldAtCaret();
+    /* The engine cannot record a new code of a table of contents, whose
+       result is whole paragraphs (issue #1095). */
+    const untracked = () => (field()?.keyword === 'TOC' ? untrackedReason(state) : undefined);
+    const locked = () => codeGate.locked() || untracked() !== undefined;
+    const codeTitle = (base: string) => untracked() ?? codeGate.title(base);
     let input: HTMLInputElement | undefined;
     const editor = createPopover({
         onOpen: () => {
@@ -266,7 +272,7 @@ export const FieldAtCaret: Component = () => {
     const apply = async () => {
         const f = field();
         const code = draft().trim();
-        if (!f || code.length === 0 || codeGate.locked()) return;
+        if (!f || code.length === 0 || locked()) return;
         editor.close();
         /* Address the field by its own end so the edit lands on THIS
            field whatever the selection did meanwhile. */
@@ -296,8 +302,8 @@ export const FieldAtCaret: Component = () => {
                     <button
                         class="nge-fields__chip-btn"
                         type="button"
-                        disabled={codeGate.locked()}
-                        title={codeGate.title(t('Edit this field’s code'))}
+                        disabled={locked()}
+                        title={codeTitle(t('Edit this field’s code'))}
                         {...editor.trigger}
                     >
                         {t('Edit code')}
@@ -335,8 +341,8 @@ export const FieldAtCaret: Component = () => {
                                 <button
                                     class="nge-btn nge-btn--primary"
                                     type="submit"
-                                    disabled={draft().trim().length === 0 || codeGate.locked()}
-                                    title={codeGate.title(
+                                    disabled={draft().trim().length === 0 || locked()}
+                                    title={codeTitle(
                                         t(
                                             'Replace the field code (the result updates on the next F9)',
                                         ),

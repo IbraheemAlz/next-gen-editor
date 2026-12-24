@@ -38,8 +38,10 @@ fn with_field(doc: &DocumentTree, b: usize, code: &str) -> DocumentTree {
 /// What the field in block `b` shows once the fields are updated.
 fn updated(doc: &DocumentTree, b: usize) -> String {
     let env = ReferenceEnv::default();
-    let doc = doc.updated_references(&env).unwrap_or_else(|| doc.clone());
-    let again = doc.updated_references(&env);
+    let doc = doc
+        .updated_references(&env, None)
+        .unwrap_or_else(|| doc.clone());
+    let again = doc.updated_references(&env, None);
     assert!(again.is_none(), "a second update has nothing to do");
     let p = doc
         .paragraph_at_path(&BlockPath::top(b as u32))

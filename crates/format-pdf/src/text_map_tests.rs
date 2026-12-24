@@ -15,7 +15,7 @@ use layout::{Margins, ParagraphConfig, Size, StyleSpan, layout_paragraph};
 use std::sync::Arc;
 use text_pipeline::{Alignment, ShapingDirection};
 
-fn stack() -> FontStack {
+pub(super) fn stack() -> FontStack {
     let mut faces: HashMap<String, Arc<LoadedFont>> = HashMap::new();
     for (id, bytes) in [
         (
@@ -82,7 +82,7 @@ impl<'a> Para<'a> {
         }
     }
 
-    fn arabic(text: &'a str) -> Self {
+    pub(super) fn arabic(text: &'a str) -> Self {
         Self {
             text,
             face: "amiri",
@@ -187,7 +187,7 @@ fn logical(pieces: &[String], rtl: bool) -> String {
 }
 
 /// How many `/ActualText` spans the page's content streams carry.
-fn spans(pdf: &[u8]) -> usize {
+pub(super) fn spans(pdf: &[u8]) -> usize {
     content_streams(pdf)
         .iter()
         .map(|s| String::from_utf8_lossy(s).matches("/ActualText").count())

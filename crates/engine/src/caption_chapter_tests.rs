@@ -88,11 +88,11 @@ fn below(doc: &DocumentTree, b: u32, caption: &Caption) -> DocumentTree {
 
 /// F9.
 fn updated(doc: &DocumentTree) -> DocumentTree {
-    let doc = doc.renumber_sequences().unwrap_or_else(|| doc.clone());
+    let doc = doc.renumber_sequences(None).unwrap_or_else(|| doc.clone());
     let env = ReferenceEnv::default();
-    let doc = doc.updated_references(&env).unwrap_or(doc);
-    assert!(doc.renumber_sequences().is_none(), "settled");
-    assert!(doc.updated_references(&env).is_none(), "settled");
+    let doc = doc.updated_references(&env, None).unwrap_or(doc);
+    assert!(doc.renumber_sequences(None).is_none(), "settled");
+    assert!(doc.updated_references(&env, None).is_none(), "settled");
     doc
 }
 
