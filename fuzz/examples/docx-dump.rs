@@ -1,5 +1,6 @@
 //! Writes what random editing sessions save as `.docx`, for a check against
-//! the ECMA-376 schemas (`tools/ooxml-validate`).
+//! the ECMA-376 schemas (issue #107, `xmllint --schema`), and prints what
+//! `package_check` finds in them.
 //!
 //!   cargo run --manifest-path fuzz/Cargo.toml --example docx-dump -- DIR [N] [FIRST]
 //!
@@ -73,6 +74,9 @@ fn main() {
             format: DocFormat::Docx,
         });
         if let Event::DocumentSaved { bytes, .. } = evt {
+            for fault in engine_fuzz::package_check::package_faults(&bytes) {
+                println!("s{k}: {fault}");
+            }
             std::fs::write(dir.join(format!("s{k}.docx")), bytes).expect("the document");
             std::fs::write(dir.join(format!("s{k}.txt")), log).expect("the commands");
             written += 1;

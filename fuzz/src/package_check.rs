@@ -328,9 +328,8 @@ fn story(package: &Package, part: &str, faults: &mut Vec<String>) {
 
 /// A table has rows, a row cells, and each row fills the grid.
 fn rows(table: &El, say: &mut impl FnMut(String)) {
-    let count = |e: Option<&El>| -> usize {
-        e.and_then(|e| e.attr("w:val")?.parse().ok()).unwrap_or(0)
-    };
+    let count =
+        |e: Option<&El>| -> usize { e.and_then(|e| e.attr("w:val")?.parse().ok()).unwrap_or(0) };
     let grid = table.child("w:tblGrid").map_or(0, |g| g.kids.len());
     let rows: Vec<&El> = table.kids.iter().filter(|k| k.name == "w:tr").collect();
     if rows.is_empty() && table.kids.iter().all(|k| k.name != "w:sdt") {
@@ -353,7 +352,10 @@ fn rows(table: &El, say: &mut impl FnMut(String)) {
             .map(|c| count(c.child("w:tcPr").and_then(|p| p.child("w:gridSpan"))).max(1))
             .sum();
         if skipped + filled != grid {
-            say(format!("a row of {} columns in a grid of {grid}", skipped + filled));
+            say(format!(
+                "a row of {} columns in a grid of {grid}",
+                skipped + filled
+            ));
         }
     }
 }

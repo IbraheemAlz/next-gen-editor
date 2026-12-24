@@ -353,6 +353,7 @@ dependencies = [
  "layout",
  "libc",
  "libfuzzer-sys",
+ "quick-xml",
  "render",
  "rmp-serde",
  "zip",
