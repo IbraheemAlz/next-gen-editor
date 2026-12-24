@@ -42,10 +42,12 @@ use engine::media::mint_media_key;
 use engine::numbering::NumberingDefinitions;
 use engine::text_input::{COLUMN_BREAK, LINE_BREAK, PAGE_BREAK, REPLACEMENT};
 use engine::{
-    Bookmark, FloatAnchor, ImageBlob, InlineKind, InlineObject, NoteKind, ParaProperties,
-    ParaPropsChange, Paragraph, Revision, RevisionKind, SourceMarker, SourceMarkup, SpanStyle,
-    StyleCascade, StyleRun,
+    Bookmark, FloatAnchor, ImageBlob, InlineKind, InlineObject, MarkerRole, NoteKind,
+    ParaProperties, ParaPropsChange, Paragraph, Revision, RevisionKind, SourceMarker, SourceMarkup,
+    SpanStyle, StyleCascade, StyleRun,
 };
+
+use format_docx::run_properties_xml;
 
 use crate::anchors::{Anchors, What};
 use crate::art::{Art, Inline};
@@ -53,6 +55,7 @@ use crate::budget::Budget;
 use crate::error::DocError;
 use crate::fields::{Closed, OpenFields, Overlays, overlays};
 use crate::fkp::{Bins, Run};
+use crate::forms::{self, Form};
 use crate::frames::Frame;
 use crate::le::{u16_at, u32_at};
 use crate::officeart::Blip;
@@ -502,10 +505,10 @@ impl<'a> Walk<'a> {
     /// and `mark` (the paragraph mark's own, `Paragraph::mark_style`).
     fn paragraph(
         &mut self,
-        build: ParaBuild,
+        mut build: ParaBuild,
         pp: ParaProps,
         mark: &CharProps,
-        found: Overlays,
+        mut found: Overlays,
     ) -> Result<Paragraph, DocError> {
         let view = self.view(pp.istd);
         let change = match pp.change.made() {
@@ -524,6 +527,26 @@ impl<'a> Walk<'a> {
             match spans.last_mut() {
                 Some(last) if last.end == start && last.style == style => last.end = end,
                 _ => spans.push(StyleRun { start, end, style }),
+            }
+        }
+        /* The runs a form field is kept as look like its text. */
+        let look = |at: u32| {
+            let span = spans.get(spans.partition_point(|s| s.end <= at));
+            let span = span.filter(|s| s.start <= at);
+            span.map_or(String::new(), |s| run_properties_xml(&s.style))
+        };
+        for object in &mut build.objects {
+            if let (InlineKind::FormField { .. }, Some(runs)) =
+                (&object.kind, &mut object.source_xml)
+            {
+                *runs = forms::formatted(runs, &look(object.at));
+            }
+        }
+        for field in &mut found.fields {
+            if let Some(source) = field.source.as_deref_mut().filter(|s| !s.open.is_empty()) {
+                let rpr = look(field.start);
+                source.open = forms::formatted(&source.open, &rpr);
+                source.close = forms::formatted(&source.close, &rpr);
             }
         }
         let mark_style = self.span(mark, &view.run);
@@ -726,8 +749,12 @@ impl<'a> Walk<'a> {
             '\u{14}' => fields.separate(story.out.len(), build.at()),
             '\u{15}' => {
                 let locked = self.src.anchors.ends_locked_field(at.cp);
-                build.closed.extend(fields.end(build.at(), locked));
+                let end = (story.out.len(), build.at());
+                if let Some(closed) = fields.end(end, locked) {
+                    self.field(story, at, closed)?;
+                }
             }
+            '\u{1}' if fields.hides_text() => self.form(fields, at)?,
             _ if fields.hides_text() => {
                 if let Some(c) = in_instruction(c) {
                     fields.hidden_char(c);
@@ -741,6 +768,54 @@ impl<'a> Walk<'a> {
                     self.put(build, c, &props)?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// A character in an instruction (`sprmCFData`, 2.6.1) that names the data
+    /// of a form field.
+    fn form(&mut self, fields: &mut OpenFields, at: Place<'_>) -> Result<(), DocError> {
+        let props = self.char_props(at)?;
+        let there = props.special.picture;
+        let there = there.filter(|_| props.special.on && props.special.data);
+        if let Some((code, there)) = fields.code().zip(there)
+            && let Some(bytes) = forms::bytes(self.src.data, there, code)
+        {
+            self.budget.copied(bytes.len())?;
+            let form = Form::read(bytes, code);
+            fields.is_form(form);
+        }
+        Ok(())
+    }
+
+    /// A field that has ended at `at`: a box to tick and a list are objects of
+    /// the text, any other lies around its result.
+    fn field(&mut self, story: &mut Story, at: Place<'_>, closed: Closed) -> Result<(), DocError> {
+        let empty = closed.is_empty(story.out.len());
+        let (build, code) = (&mut story.build, &closed.instruction);
+        match &closed.form {
+            Some(form) if empty && form.is_text() => {
+                let mut runs = form.source(code, closed.locked);
+                runs.open.extend(runs.close);
+                build.marker(&SourceMarker {
+                    xml: runs.open,
+                    role: MarkerRole::Content,
+                    ..SourceMarker::default()
+                });
+            }
+            Some(form) if empty => {
+                let props = self.char_props(at)?;
+                if let Some((field, runs)) = form.object(code, closed.locked) {
+                    self.object(build, InlineKind::FormField { field }, &props)?;
+                    if let Some(object) = build.objects.last_mut() {
+                        object.source_xml = Some(runs);
+                    }
+                }
+            }
+            None if empty && forms::needs_data(code) => {
+                self.report.add(LegacyContent::Forms, 1);
+            }
+            _ => build.closed.push(closed),
         }
         Ok(())
     }
@@ -768,8 +843,9 @@ impl<'a> Walk<'a> {
                 Some(i) => self.note(build, i, props)?,
                 None => self.report.add(LegacyContent::Notes, 1),
             },
-            /* A picture (or, with `sprmCFData`, what a field keeps there)
-            and a drawn object. */
+            /* A picture (or, with `sprmCFData`, what a field keeps: that of
+            a form field stands in the instruction, [`Self::form`]) and a
+            drawn object. */
             ('\u{1}', _) if props.special.data => {}
             ('\u{1}', _) => self.picture(build, props)?,
             ('\u{8}', _) => self.shape(story, at.cp, props)?,

@@ -13,7 +13,7 @@ use engine::{
 };
 
 use crate::budget::Budget;
-use crate::drawing::seen;
+use crate::drawing::{is_filled, is_lined, seen};
 use crate::error::DocError;
 use crate::fib::{Fib, pair};
 use crate::le::{slice, u16_at, u32_at};
@@ -460,8 +460,8 @@ pub(crate) fn text_box(shape: &Node<'_>, body: Vec<Block>) -> TextBoxStory {
         own.unwrap_or(usual).clamp(0, MAX_DRAWING_EMU)
     };
     let opaque = props.get(prop::FILL_OPACITY) != Some(0);
-    let filled = opaque && props.flag(prop::FILL, 4) != Some(false);
-    let lined = props.flag(prop::LINE, 3) != Some(false);
+    let filled = opaque && props.flag(prop::FILL, 4).unwrap_or(is_filled(shape.form));
+    let lined = props.flag(prop::LINE, 3).unwrap_or(is_lined(shape.form));
     TextBoxStory {
         body,
         inset_left_emu: inset(0, 91_440),

@@ -368,8 +368,13 @@ fn has_words(body: &[Block]) -> bool {
 
 /// A shape of this kind that says nothing has a fill: no line has one, and no
 /// arc, bracket or brace.
-fn is_filled(form: u16) -> bool {
+pub(crate) fn is_filled(form: u16) -> bool {
     !matches!(form, 19 | 20 | 32..=40 | PICTURE_FRAME | 85..=88 | 185 | 186)
+}
+
+/// Whether a shape of `form` has a line when it does not say so.
+pub(crate) fn is_lined(form: u16) -> bool {
+    form != PICTURE_FRAME
 }
 
 /// The color of property `id` (2.2.2 `OfficeArtCOLORREF`): red, green, blue,
@@ -416,8 +421,7 @@ pub(crate) fn seen(props: &Props<'_>, id: u16, opacity: u16, usual: [u8; 4]) -> 
 /// The line around a shape, or the one it is.
 fn line(node: &Node<'_>) -> Option<ShapeLine> {
     let props = &node.props;
-    let usual = node.form != PICTURE_FRAME;
-    if !props.flag(prop::LINE, 3).unwrap_or(usual) {
+    if !props.flag(prop::LINE, 3).unwrap_or(is_lined(node.form)) {
         return None;
     }
     let cap = match props.get(prop::CAP) {

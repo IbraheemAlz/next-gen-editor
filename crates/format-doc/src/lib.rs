@@ -70,6 +70,9 @@ mod fib;
 mod fields;
 mod fkp;
 #[cfg(test)]
+mod form_tests;
+mod forms;
+#[cfg(test)]
 mod frame_tests;
 mod frames;
 mod le;
@@ -263,6 +266,10 @@ fn read_streams(fib: &fib::Fib, streams: &Streams) -> Result<DocImport, DocError
         let (fc, lcb) = fib.pair(pair::DOP);
         le::slice(table, fc, lcb).unwrap_or_default()
     };
+    report.add(
+        LegacyContent::Protection,
+        u32::from(dop::protected_by_password(dop)),
+    );
 
     let source = Source {
         word,

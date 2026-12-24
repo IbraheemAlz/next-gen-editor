@@ -89,7 +89,8 @@ pub use parts::omml::{
 };
 pub use restored_settings::complete_restored_settings;
 pub use writer::{
-    build_minimal_docx, save_docx, save_docx_with_notes, write_docx, write_docx_with_notes,
+    build_minimal_docx, run_properties_xml, save_docx, save_docx_with_notes, write_docx,
+    write_docx_with_notes,
 };
 
 /// What the drawings of a legacy `.doc` (`format-doc`, issue #581) share with

@@ -41,6 +41,7 @@ const S_F_RTL_GUTTER: u16 = 0x322A;
 const S_C_COLUMNS: u16 = 0x500B;
 const S_DXA_COLUMNS: u16 = 0x900C;
 const S_F_EVENLY_SPACED: u16 = 0x3005;
+const S_F_PROTECTED: u16 = 0x3006;
 const S_DXA_COL_WIDTH: u16 = 0xF203;
 const S_DXA_COL_SPACING: u16 = 0xF204;
 const S_L_BETWEEN: u16 = 0x3019;
@@ -174,6 +175,12 @@ impl Sep {
             S_DYA_HDR_TOP => g.header_offset = margin(p).unwrap_or(g.header_offset),
             S_DYA_HDR_BOTTOM => g.footer_offset = margin(p).unwrap_or(g.footer_offset),
             S_DZA_GUTTER => g.gutter = u16_of(p).map_or(g.gutter, extent),
+            /* In a protected form this section is free (issue #1083): the
+            model reads it from the section's bytes. */
+            S_F_PROTECTED => {
+                self.props.source_xml = (byte() == Some(1))
+                    .then(|| b"<w:sectPr><w:formProt w:val=\"0\"/></w:sectPr>".to_vec());
+            }
             S_F_RTL_GUTTER => g.rtl_gutter = bool8(p).unwrap_or(g.rtl_gutter),
             S_F_BIDI => self.props.bidi = bool8(p).unwrap_or(self.props.bidi),
             S_F_TITLE_PAGE => self.props.title_pg = bool8(p).unwrap_or(self.props.title_pg),

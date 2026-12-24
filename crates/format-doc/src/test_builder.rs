@@ -710,6 +710,11 @@ pub mod sprm {
         v.extend(prl(0x6A03, &at.to_le_bytes()));
         v
     }
+    /// `sprmCFSpec`, `sprmCFData` and `sprmCPicLocation`: what a field keeps at
+    /// `at` in the Data stream.
+    pub fn field_data(at: u32) -> Vec<u8> {
+        [picture(at), prl(0x0806, &[1])].concat()
+    }
     /// `sprmCSymbol`: character `xchar` of font `ftc`.
     pub fn symbol(ftc: u16, xchar: u16) -> Vec<u8> {
         prl(0x6A09, &[ftc.to_le_bytes(), xchar.to_le_bytes()].concat())
@@ -843,6 +848,9 @@ pub mod sprm {
         prl(0x301A, &[vjc])
     }
     /// `sprmSFTitlePage`.
+    pub fn free_in_a_form(on: bool) -> Vec<u8> {
+        prl(0x3006, &[u8::from(on)])
+    }
     pub fn title_page(on: bool) -> Vec<u8> {
         prl(0x300A, &[u8::from(on)])
     }

@@ -24,6 +24,10 @@ pub enum LegacyContent {
     Comments,
     /// Text boxes whose shape is damaged or stands nowhere.
     TextBoxes,
+    /// Boxes to tick and lists to choose from whose data is damaged.
+    Forms,
+    /// The password that takes away the document's protection, which stays.
+    Protection,
     /// Bookmarks.
     Bookmarks,
     /// The style sheet or the font table is damaged: the styles (or the
@@ -55,6 +59,10 @@ impl LegacyContent {
                 "comments, which are damaged: some are missing, or mark no text"
             }
             LegacyContent::TextBoxes => "text boxes whose shape is damaged or missing",
+            LegacyContent::Forms => "check boxes and lists of a form, which are damaged",
+            LegacyContent::Protection => {
+                "the password of the document's protection: a saved copy is protected without one"
+            }
             LegacyContent::Bookmarks => "bookmarks, which are damaged",
             LegacyContent::Styles => {
                 "the style sheet or font table, which is damaged: what could not be read was \
