@@ -52,7 +52,10 @@ impl DocumentTree {
                 path,
                 level,
                 text,
-                number: p.resolved_marker.clone().filter(|m| !m.is_empty()),
+                number: hidden
+                    .marker(p)
+                    .filter(|m| !m.is_empty())
+                    .map(str::to_string),
             });
         });
         out

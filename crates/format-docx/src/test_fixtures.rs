@@ -1605,6 +1605,12 @@ pub use list_style::*;
 mod numbering;
 pub use numbering::*;
 
+/* Issues #885 / #886 / #916 — where a list's number stands, how it looks
+and when it is hidden, measured in Word. */
+#[path = "test_fixtures_list_numbers.rs"]
+mod list_numbers;
+pub use list_numbers::*;
+
 #[path = "test_fixtures_paragraph_spacing.rs"]
 mod paragraph_spacing;
 pub use paragraph_spacing::*;

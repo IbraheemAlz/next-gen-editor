@@ -68,7 +68,7 @@ fn cfg<'a>(
         indent_end_px: 4.0,
         first_line_indent_px: 24.0,
         hanging_indent_px: 0.0,
-        marker_text: Some("1.".to_string()),
+        marker_text: Some("1.".into()),
         px_size_for_marker: PX,
         tab_stops_px: &[],
         default_tab_px: crate::tabs::DEFAULT_TAB_GRID_PT,

@@ -291,9 +291,11 @@ pub(crate) fn paragraph_layout_key(
         spans,
         props,
         // The numbering resolver turns it into `resolved_marker` /
-        // `resolved_list_indent` (hashed); layout reads only those.
+        // `resolved_list_indent`; what its level says besides (issue #885)
+        // is hashed with the number.
         list_item: _,
-        resolved_marker,
+        // Hashed as a reader sees it (issue #916).
+        resolved_marker: _,
         resolved_list_indent,
         // Writer passthrough flags / source bytes.
         dirty: _,
@@ -341,7 +343,8 @@ pub(crate) fn paragraph_layout_key(
         // lines that do not depend on it.
         borders: _,
         border_spelling: _,
-        tab_stops,
+        // Hashed together with the list level's, as the layout gets them.
+        tab_stops: _,
         // See `Paragraph::list_item` above.
         list_item: _,
         shading: _,
@@ -394,7 +397,7 @@ pub(crate) fn paragraph_layout_key(
     the same position must not collide). Hashed as the layout gets them: a
     decimal stop with the document's sign (#881) and whether it leads the
     lines of a cell (#882); a bar is a decoration (#880). */
-    let stops = tab_stops_to_layout_px(tab_stops, scale, sctx);
+    let stops = tab_stops_to_layout_px(para, scale, sctx);
     (stops.len() as u64).hash(&mut h);
     for (position, kind, leader) in stops {
         position.to_bits().hash(&mut h);
@@ -402,9 +405,8 @@ pub(crate) fn paragraph_layout_key(
         leader.hash(&mut h);
     }
 
-    /* Issue #50 — the marker text and the numbering level's indent are
-    layout inputs (`marker_text` + `effective_layout_indents`). */
-    resolved_marker.hash(&mut h);
+    /* Issue #50 — the numbering level's indent
+    (`effective_layout_indents`). */
     match resolved_list_indent {
         None => 0u8.hash(&mut h),
         Some(li) => {
@@ -419,6 +421,17 @@ pub(crate) fn paragraph_layout_key(
     key. `style_id` itself is covered by what it resolves to. */
     let run_base = sctx.run_base(style_id.as_deref());
     hash_span_style(&run_base, &mut h);
+    /* Issues #885 / #886 / #916 — the number in front of the text
+    (`list_marker::list_marker`): what shows of it, its look (its colour
+    too: the shaped number is in the box) and how its level sets it. Mixed
+    in only where one shows. */
+    if let Some(marker) = sctx.hidden.marker(para) {
+        0x885_u16.hash(&mut h);
+        marker.hash(&mut h);
+        hash_span_style(&sctx.marker_look(para, &run_base), &mut h);
+        let level = sctx.list_level(para);
+        level.map(|l| (l.suffix, l.align)).hash(&mut h);
+    }
     /* Issue #558 — the default character style sits between that base
     and every run naming no character style: what such text starts from.
     Mixed in only when there is one, so every other document keeps its
@@ -436,6 +449,9 @@ pub(crate) fn paragraph_layout_key(
         // Issue #857 — what the paragraph hides follows from its spans,
         // its mark and the run base hashed above.
         hidden: _,
+        // Issue #885 — a level is hashed with the number and the tab
+        // stops above.
+        lists: _,
         run_defaults: _,
         note_markers: _,
         theme: _,

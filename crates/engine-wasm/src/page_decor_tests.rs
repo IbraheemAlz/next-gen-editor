@@ -228,14 +228,14 @@ fn line_numbers_count_body_lines_and_skip_suppressed_paragraphs_and_tables() {
     each line's baseline. */
     let column_left = page.margins.left;
     for (n, (p, l)) in page.decor.line_numbers.iter().zip(&counted) {
-        let right = n.origin.x + n.width;
+        let right = n.line.origin.x + n.line.width;
         assert!((right - (column_left - 18.0)).abs() < 0.01, "{right}");
         let line_baseline = page.margins.top + p.origin.y + l.origin.y + l.baseline;
-        assert!((n.origin.y + n.baseline - line_baseline).abs() < 0.01);
+        assert!((n.line.origin.y + n.line.baseline - line_baseline).abs() < 0.01);
         /* Issue #487 — the `LineNumber` character style (10 pt, grey),
         not docDefaults' 11 pt black. */
-        assert_eq!(n.run.attrs.px_size, 10.0);
-        assert_eq!(n.run.attrs.color, [0x7F, 0x7F, 0x7F, 255]);
+        assert_eq!(n.line.runs[0].attrs.px_size, 10.0);
+        assert_eq!(n.line.runs[0].attrs.color, [0x7F, 0x7F, 0x7F, 255]);
     }
     assert_eq!(
         format!("{:#018x}", layout::geometry_fingerprint(&pages)),
@@ -262,7 +262,7 @@ fn a_right_to_left_section_numbers_its_lines_on_the_right() {
         .decor
         .line_numbers
         .iter()
-        .map(|n| (n.text.clone(), n.origin.y))
+        .map(|n| (n.text.clone(), n.line.origin.y))
         .collect();
     let mut doc = engine.undo.current().clone();
     doc.body_section.bidi = true;
@@ -274,15 +274,15 @@ fn a_right_to_left_section_numbers_its_lines_on_the_right() {
         .decor
         .line_numbers
         .iter()
-        .map(|n| (n.text.clone(), n.origin.y))
+        .map(|n| (n.text.clone(), n.line.origin.y))
         .collect();
     assert_eq!(got, ltr, "the same lines, the same count");
     for n in &page.decor.line_numbers {
         assert!(
-            (n.origin.x - (text_right + 18.0)).abs() < 0.01,
+            (n.line.origin.x - (text_right + 18.0)).abs() < 0.01,
             "{} at {}, the text ends at {text_right}",
             n.text,
-            n.origin.x
+            n.line.origin.x
         );
     }
 
@@ -298,7 +298,7 @@ fn a_right_to_left_section_numbers_its_lines_on_the_right() {
     let page = &pages[0];
     let mut edges: Vec<f32> = Vec::new();
     for n in &page.decor.line_numbers {
-        let edge = n.origin.x - 18.0 - page.margins.left;
+        let edge = n.line.origin.x - 18.0 - page.margins.left;
         if !edges.iter().any(|e| (e - edge).abs() < 0.01) {
             edges.push(edge);
         }
@@ -365,7 +365,7 @@ fn style_suppress_line_numbers_cascades_and_a_direct_off_overrides_it() {
     let second = pages[0].blocks[1].as_paragraph().expect("paragraph");
     let (n, line) = (&pages[0].decor.line_numbers[0], &second.lines[0]);
     let line_baseline = pages[0].margins.top + second.origin.y + line.origin.y + line.baseline;
-    assert!((n.origin.y + n.baseline - line_baseline).abs() < 0.01);
+    assert!((n.line.origin.y + n.line.baseline - line_baseline).abs() < 0.01);
 }
 
 /// The numbers' run attributes of the first page of a one-paragraph
@@ -377,7 +377,7 @@ fn number_attrs(extra_styles: &str) -> layout::TextAttrs {
         extra_styles,
     );
     let pages = pages_of(&decor_engine(&docx));
-    pages[0].decor.line_numbers[0].run.attrs
+    pages[0].decor.line_numbers[0].line.runs[0].attrs
 }
 
 /// Issue #487 — the numbers paint in the `LineNumber` character style

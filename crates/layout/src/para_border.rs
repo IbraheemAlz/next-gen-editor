@@ -310,7 +310,7 @@ impl ParagraphBox {
                 l.origin.y += dy;
             }
             if let Some(m) = &mut self.marker {
-                m.origin.y += dy;
+                m.line.origin.y += dy;
             }
         }
         self.size.height += dy + (below - had_below);
@@ -665,7 +665,7 @@ fn box_decor(
     let ink = |p: &ParagraphBox| {
         p.marker
             .as_ref()
-            .map(|m| (m.origin.x, m.origin.x + m.width))
+            .map(|m| (m.line.origin.x, m.line.origin.x + m.line.width))
     };
     let text_l = members
         .iter()

@@ -76,7 +76,7 @@ pub(crate) fn para(
         indent_end_px: 0.0,
         first_line_indent_px: 0.0,
         hanging_indent_px: 0.0,
-        marker_text: marker.map(str::to_string),
+        marker_text: marker.map(Into::into),
         px_size_for_marker: 14.0,
         inline_objects: &[],
         tab_stops_px: &[],

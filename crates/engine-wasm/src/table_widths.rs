@@ -323,9 +323,15 @@ fn content_widths(
                     tl.cache,
                 );
                 let (w, l) = unwrapped_widths(&p, &sctx.hidden.visible(&p), &laid);
-                if l > 0.0 {
-                    word = word.max(w + indent);
-                    line = line.max(l + indent + first.max(0.0));
+                /* Issue #885 — a list item's number stands on its first line,
+                where that line starts, and the text behind it. */
+                let number = laid.marker.as_ref().map_or(0.0, |m| m.line.width);
+                let align = sctx.list_level(&p).map(|l| l.align).unwrap_or_default();
+                let in_front = number * align.share_in_front();
+                let text_at = first + laid.number_advance() - in_front;
+                if l > 0.0 || number > 0.0 {
+                    word = word.max(w + indent).max(first + number - in_front + indent);
+                    line = line.max(l + indent + text_at.max(0.0));
                 }
             }
             engine::Block::Table(t) => {

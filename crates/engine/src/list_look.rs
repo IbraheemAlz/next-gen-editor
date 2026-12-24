@@ -83,6 +83,16 @@ impl LvlAlign {
         }
     }
 
+    /// How much of the number stands in front of the place where the first
+    /// line starts: none of it, half of it, all of it.
+    pub fn share_in_front(self) -> f32 {
+        match self {
+            Self::Start => 0.0,
+            Self::Center => 0.5,
+            Self::End => 1.0,
+        }
+    }
+
     /// Its `w:val` in the Transitional spelling.
     pub fn token(self) -> &'static str {
         match self {

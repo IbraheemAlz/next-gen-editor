@@ -274,7 +274,7 @@ fn a_marker_glyph_fallback_takes_the_declared_common_face() {
             indent_end_px: 36.0,
             first_line_indent_px: 0.0,
             hanging_indent_px: 18.0,
-            marker_text: Some("\u{25E6}".to_string()),
+            marker_text: Some("\u{25E6}".into()),
             px_size_for_marker: PX,
             tab_stops_px: &[],
             default_tab_px: crate::tabs::DEFAULT_TAB_GRID_PT,
@@ -283,8 +283,9 @@ fn a_marker_glyph_fallback_takes_the_declared_common_face() {
             font_line: None,
         });
         let marker = para.marker.expect("marker box");
-        assert!(marker.run.glyphs.iter().any(|g| g.id != 0), "a real glyph");
-        marker.run.font
+        let run = &marker.line.runs[0];
+        assert!(run.glyphs.iter().any(|g| g.id != 0), "a real glyph");
+        run.font.clone()
     };
     let bare = build(false);
     assert!(!bare.face("naskh").unwrap().covers('\u{25E6}'));

@@ -92,7 +92,7 @@ fn outline_title(
     p: &engine::Paragraph,
 ) -> String {
     let text = engine::toc::entry_text(p, hidden);
-    match doc.heading_number(p) {
+    match doc.heading_number(p, hidden) {
         Some(number) if !text.is_empty() => format!("{number} {text}"),
         _ => text,
     }
@@ -129,7 +129,7 @@ fn paragraph_semantics(
         bookmarks: bookmark_names(p),
         list: p.list_item.as_ref().map(|li| ListSemantics {
             level: li.ilvl,
-            marker: p.resolved_marker.clone().unwrap_or_default(),
+            marker: hidden.marker(p).unwrap_or_default().to_string(),
         }),
         cells: Vec::new(),
         lang: paragraph_lang(doc, p),

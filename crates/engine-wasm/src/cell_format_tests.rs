@@ -717,7 +717,8 @@ fn a_bullet_on_a_cell_paragraph_gets_a_marker_that_paints_inside_the_cell() {
     let laid = laid_out_cell_paragraph(&pages, 0, 1);
     let marker = laid.marker.as_ref().expect("a laid-out marker");
     assert_eq!(marker.text, "\u{2022}");
-    assert!(!marker.run.glyphs.is_empty(), "the marker is shaped");
+    let marker = &marker.line;
+    assert!(!marker.runs[0].glyphs.is_empty(), "the marker is shaped");
     assert!(
         marker.origin.x >= 0.0 && marker.origin.x + marker.width <= laid.size.width,
         "the marker sits inside the paragraph box: x {} w {} of {}",

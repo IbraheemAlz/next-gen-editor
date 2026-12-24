@@ -255,6 +255,7 @@ fn an_rtl_list_item_is_indented_from_the_right_with_its_marker_clear_of_the_text
     );
     let marker = p.marker.as_ref().expect("a marker");
     assert_eq!(marker.text, "1.");
+    let marker = &marker.line;
     assert!(
         marker.origin.x >= text_right,
         "the marker ({}) is right of the text (ends at {text_right})",

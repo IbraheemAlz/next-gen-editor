@@ -112,13 +112,13 @@ impl<'a> RunSource<'a> {
         }
     }
 
-    /// A list marker or a line number: its run is shaped from its own
-    /// text (`run.source_range` is empty).
-    pub(crate) fn marker(marker: &'a MarkerBox) -> Self {
+    /// A `run` of a list item's number or a line's, which is shaped from a
+    /// text of its own.
+    pub(crate) fn marker(marker: &'a MarkerBox, run: &VisualRun) -> Self {
         Self {
             text: &marker.text,
-            base: 0,
-            end: marker.text.len(),
+            base: run.source_range.start as usize,
+            end: (run.source_range.end as usize).min(marker.text.len()),
             trusted_end: usize::MAX,
             hyphen: None,
         }
@@ -391,6 +391,13 @@ struct Harvest {
 }
 
 impl Harvest {
+    /// A list item's number or a line's.
+    fn marker(&mut self, marker: &MarkerBox) {
+        for run in &marker.line.runs {
+            self.run(run, &RunSource::marker(marker, run));
+        }
+    }
+
     fn run(&mut self, run: &VisualRun, src: &RunSource<'_>) {
         let map = self.maps.entry(run.font.clone()).or_default();
         for c in run_clusters(run, src) {
@@ -489,7 +496,7 @@ pub(crate) fn harvest(
             in a list whose body never types a 2) had no `/ToUnicode`
             entry — a PDF/A-2u §6.2.11.7.2 / PDF/UA-1 §7.21.7 failure. */
             if let Some(marker) = &para.marker {
-                h.run(&marker.run, &RunSource::marker(marker));
+                h.marker(marker);
             }
         };
         let mut collect = |para: &ParagraphBox| collect_from(para, para_texts);
@@ -523,7 +530,7 @@ pub(crate) fn harvest(
         });
         /* Issue #328 — a line number maps through its own text. */
         for n in &page.decor.line_numbers {
-            h.run(&n.run, &RunSource::marker(n));
+            h.marker(n);
         }
     }
     for page in pages {

@@ -277,7 +277,7 @@ fn the_lines_of_the_carets_section_are_numbered_the_way_that_was_chosen() {
     assert_eq!(numbers(&e), [["1"], ["2"], ["5"], ["6"]]);
     let page = &pages_of(&e)[2];
     let n = &page.decor.line_numbers[0];
-    assert!((n.origin.x + n.width - (page.margins.left - 36.0)).abs() < 0.01);
+    assert!((n.line.origin.x + n.line.width - (page.margins.left - 36.0)).abs() < 0.01);
     let read = shown(&e).0.line_numbering.expect("numbered");
     assert_eq!(
         (read.restart, read.count_by, read.start_at, read.distance_pt),
@@ -313,7 +313,11 @@ fn the_numbers_of_a_right_to_left_section_stand_on_the_right() {
     let page = &pages_of(&e)[0];
     let n = &page.decor.line_numbers[0];
     let text_right = page.size.width - page.margins.right;
-    assert!(n.origin.x > text_right, "{} <= {text_right}", n.origin.x);
+    assert!(
+        n.line.origin.x > text_right,
+        "{} <= {text_right}",
+        n.line.origin.x
+    );
 }
 
 fn suppress(from: u32, to: u32, suppress: bool) -> Command {

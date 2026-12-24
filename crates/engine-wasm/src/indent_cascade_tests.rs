@@ -122,7 +122,7 @@ fn a_flush_list_item_keeps_its_marker_clear_of_the_text() {
         let LayoutBlock::Paragraph(b) = &pages[0].blocks[0] else {
             panic!("paragraph");
         };
-        let marker = b.marker.as_ref().expect("marker");
+        let marker = &b.marker.as_ref().expect("marker").line;
         let (first, second) = (&b.lines[0], &b.lines[1]);
         let (m0, m1) = (marker.origin.x, marker.origin.x + marker.width);
         /* The space the line wraps at hangs past the far margin (#702). */

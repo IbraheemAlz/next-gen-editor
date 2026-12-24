@@ -402,7 +402,7 @@ fn build_paragraph_box(
         indent_end_px: twips_to_pt(indent.end_twips),
         first_line_indent_px: twips_to_pt(indent.first_line_twips),
         hanging_indent_px: twips_to_pt(indent.hanging_twips),
-        marker_text: p.resolved_marker.clone(),
+        marker_text: p.resolved_marker.clone().map(Into::into),
         px_size_for_marker: marker_px,
         tab_stops_px: &[],
         default_tab_px: layout::tabs::DEFAULT_TAB_GRID_PT,

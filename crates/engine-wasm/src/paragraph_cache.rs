@@ -288,6 +288,14 @@ fn run_heap_bytes(run: &layout::VisualRun) -> usize {
         })
 }
 
+/// Bytes behind one line: its runs with everything a glyph owns, and its
+/// segments.
+fn line_heap_bytes(line: &LineBox) -> usize {
+    alloc_bytes::<layout::VisualRun>(line.runs.len())
+        + alloc_bytes::<layout::LineSegment>(line.segments.len())
+        + line.runs.iter().map(run_heap_bytes).sum::<usize>()
+}
+
 /// Estimated heap + inline bytes of a laid-out paragraph: the box, its
 /// lines, their runs and glyphs (and every string / boxed payload a glyph
 /// owns), the list marker, the borders, the field overlays and the
@@ -295,16 +303,10 @@ fn run_heap_bytes(run: &layout::VisualRun) -> usize {
 /// [`crate::table_cache::table_box_bytes`].
 pub(crate) fn paragraph_box_bytes(p: &ParagraphBox) -> usize {
     let mut bytes = size_of::<ParagraphBox>() + alloc_bytes::<LineBox>(p.lines.len());
-    for line in &p.lines {
-        bytes += alloc_bytes::<layout::VisualRun>(line.runs.len())
-            + alloc_bytes::<layout::LineSegment>(line.segments.len());
-        for run in &line.runs {
-            bytes += run_heap_bytes(run);
-        }
-    }
+    bytes += p.lines.iter().map(line_heap_bytes).sum::<usize>();
     if let Some(marker) = &p.marker {
-        /* The marker (and its run) sit inline in `ParagraphBox`. */
-        bytes += str_bytes(&marker.text) + run_heap_bytes(&marker.run);
+        /* The marker's line sits inline in `ParagraphBox`. */
+        bytes += str_bytes(&marker.text) + line_heap_bytes(&marker.line);
     }
     bytes += alloc_bytes::<layout::LayoutField>(p.fields.len());
     for field in &p.fields {

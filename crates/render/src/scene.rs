@@ -280,7 +280,7 @@ pub fn build_document_scene(pages: &[PageBox], gap: f32) -> DisplayList {
         }
         /* Issue #328 — line numbers (page-relative gutter runs). */
         for n in &page.decor.line_numbers {
-            paint_marker(n, 0.0, top, host.ground, &mut cmds);
+            paint_line(&n.line, (0.0, top), host.ground, units, &mut cmds);
         }
 
         /* Issue #80 — note bands. The paginator owns placement
@@ -802,57 +802,6 @@ fn push_border_piece(piece: layout::BorderPiece, cmds: &mut Vec<DisplayCmd>) {
     });
 }
 
-/// A gutter run ([`layout::MarkerBox`]: a list marker, a line number)
-/// whose origin is relative to `(base_x, base_y)`.
-fn paint_marker(
-    marker: &layout::MarkerBox,
-    base_x: f32,
-    base_y: f32,
-    ground: Ground<'_>,
-    cmds: &mut Vec<DisplayCmd>,
-) {
-    let m_x = base_x + marker.origin.x;
-    let m_baseline = (base_y + marker.origin.y + marker.baseline) as f64;
-    let mut pen = 0.0_f32;
-    let mut glyphs: Vec<RunGlyph> = Vec::with_capacity(marker.run.glyphs.len());
-    for glyph in &marker.run.glyphs {
-        if glyph.id != 0 {
-            glyphs.push(RunGlyph {
-                glyph_id: glyph.id,
-                x: (m_x as f64) + (pen as f64) + (glyph.x_offset as f64),
-                y: m_baseline - (glyph.y_offset as f64),
-            });
-        }
-        pen += glyph.x_advance;
-    }
-    if !glyphs.is_empty() {
-        let [r, g, b, a] = marker.run.attrs.color;
-        let x0 = f64::from(m_x);
-        let (bg_color, composite) = lands_on(
-            ground,
-            &marker.run.attrs,
-            letters(
-                x0,
-                x0 + f64::from(pen),
-                m_baseline,
-                marker.run.attrs.px_size,
-            ),
-        );
-        cmds.push(DisplayCmd::DrawGlyphRun(GlyphRun {
-            font: marker.run.font.clone(),
-            px_size: marker.run.attrs.px_size,
-            paint: Paint::solid(Color::from_rgba8(r, g, b, a)),
-            glyphs,
-            faux_bold: marker.run.attrs.faux_bold,
-            faux_italic: marker.run.attrs.faux_italic,
-            x_scale: marker.run.attrs.fx.x_scale,
-            bg_color,
-            composite,
-            overlaps: false,
-        }));
-    }
-}
-
 /// The box letters of `px_size` need between `x0` and `x1` on `baseline`:
 /// the height of a capital above it, of a descender below it.
 fn letters(x0: f64, x1: f64, baseline: f64, px_size: f32) -> Rect {
@@ -879,8 +828,184 @@ fn paint_page_borders(
     b.pieces(top, units, &mut |p| push_border_piece(p, cmds));
 }
 
-/// One paragraph's list marker, lines and review mark (its shading and
-/// borders are [`paint_paragraph_decor`]'s).
+/// One line of letters, wherever it stands: a paragraph's, the number of a
+/// list item or of a line ([`layout::MarkerBox`]). Its origin is relative to
+/// `base`.
+fn paint_line(
+    line: &layout::LineBox,
+    (base_x, base_y): (f32, f32),
+    ground: Ground<'_>,
+    units: BorderUnits,
+    cmds: &mut Vec<DisplayCmd>,
+) {
+    let line_x = base_x + line.origin.x;
+    let baseline = (base_y + line.origin.y + line.baseline) as f64;
+    let line_top = (base_y + line.origin.y) as f64;
+    let line_bottom = line_top + line.height as f64;
+    /* One pen across the whole line; runs lie left-to-right in
+    visual order, each glyph placed at the cumulative advance. */
+    let mut pen = 0.0_f32;
+    for run in &line.runs {
+        let [r, g, b, a] = run.attrs.color;
+        let text_color = Color::from_rgba8(r, g, b, a);
+        let run_x0 = (line_x as f64) + (pen as f64);
+        let run_start = cmds.len();
+        /* Audit gap A.M1 — `<w:vertAlign>` baseline shift. The
+        run's glyphs draw at `baseline - shift`: positive shift
+        lifts the glyph (superscript), negative drops it
+        (subscript). Applied per-run, not per-line, because a
+        line typically mixes baseline + shifted runs. */
+        let run_baseline = baseline - (run.attrs.baseline_shift_px as f64);
+        let mut glyphs: Vec<RunGlyph> = Vec::with_capacity(run.glyphs.len());
+        /* Phase 7 — in-line pictures and drawings are emitted in
+        line with the run loop so the pen stays in sync, ahead of
+        the run's own glyphs (collected apart below). */
+        /* Issue #80 — note markers are real superscript glyphs
+        now (shaped by `layout::paragraph::shape_note_marker`
+        into their own run with a raised baseline), so they
+        paint through the ordinary glyph path below. */
+        for glyph in &run.glyphs {
+            /* Issue #69 — a FLOATING object's sentinel reserves no
+            width and paints nothing in the line: the object itself
+            is painted from `PageBox::floats` by `paint_floats`.
+            Skip the glyph so a font that has a real glyph for
+            U+FFFC never leaves a zero-advance tofu on the line. */
+            if glyph.float.is_some() {
+                pen += glyph.x_advance;
+                continue;
+            }
+            if let Some(picture) = &glyph.inline_picture {
+                /* It stands on the baseline (its bottom edge); its
+                `inline_object_height` extends upward, matching the
+                line's grown ascent. */
+                let x0 = (line_x as f64) + (pen as f64);
+                let y1 = baseline;
+                let y0 = y1 - (glyph.inline_object_height as f64);
+                let x1 = x0 + (glyph.x_advance as f64);
+                let rect = Rect::new(x0, y0, x1, y1);
+                match picture {
+                    InlinePicture::Media(key) => {
+                        push_picture(cmds, rect, key.clone(), &Default::default());
+                    }
+                    /* Issue #191 — its own frame, centred in the box
+                    the line reserved. */
+                    InlinePicture::Framed(p) => {
+                        let size = p.frame.size;
+                        push_picture(
+                            cmds,
+                            Rect::from_center_size(
+                                rect.center(),
+                                (f64::from(size.width), f64::from(size.height)),
+                            ),
+                            p.media_key.clone(),
+                            &p.frame.framing,
+                        );
+                    }
+                    InlinePicture::Drawing(d) => {
+                        paint_drawing(d, x0 as f32, y0 as f32, units, cmds);
+                    }
+                }
+                pen += glyph.x_advance;
+                continue;
+            }
+            /* Issue #81 — a leadered tab fills its advance with
+            the leader pattern (TOC dot leaders); the tab glyph
+            itself draws nothing. */
+            if let Some(kind) = glyph.leader {
+                let x0 = (line_x as f64) + (pen as f64);
+                push_tab_leader(
+                    cmds,
+                    kind,
+                    x0,
+                    x0 + glyph.x_advance as f64,
+                    baseline,
+                    run.attrs.px_size as f64,
+                    text_color,
+                );
+                pen += glyph.x_advance;
+                continue;
+            }
+            /* glyph id 0 is .notdef — advance the pen, draw nothing. */
+            if glyph.id != 0 {
+                glyphs.push(RunGlyph {
+                    glyph_id: glyph.id,
+                    x: (line_x as f64) + (pen as f64) + (glyph.x_offset as f64),
+                    y: run_baseline - (glyph.y_offset as f64),
+                });
+            }
+            pen += glyph.x_advance;
+        }
+        let run_x1 = (line_x as f64) + (pen as f64);
+        /* Background highlight — under everything the run paints
+        (its glyphs, and the pictures and tab leaders emitted above),
+        spanning the run's advance and the line's full height so
+        adjacent highlights tile seamlessly (Backlog #1). */
+        if let Some([br, bgc, bb, ba]) = run.attrs.bg_color
+            && run_x1 > run_x0
+        {
+            cmds.insert(
+                run_start,
+                DisplayCmd::FillRect {
+                    rect: Rect::new(run_x0, line_top, run_x1, line_bottom),
+                    paint: Paint::solid(Color::from_rgba8(br, bgc, bb, ba)),
+                },
+            );
+        }
+        if let Some(math) = &run.math {
+            push_formula(cmds, math, run_x0, run_baseline);
+        }
+        if !glyphs.is_empty() {
+            let (bg_color, composite) = lands_on(
+                ground,
+                &run.attrs,
+                letters(run_x0, run_x1, run_baseline, run.attrs.px_size),
+            );
+            cmds.push(DisplayCmd::DrawGlyphRun(GlyphRun {
+                font: run.font.clone(),
+                px_size: run.attrs.px_size,
+                paint: Paint::solid(text_color),
+                glyphs,
+                faux_bold: run.attrs.faux_bold,
+                faux_italic: run.attrs.faux_italic,
+                x_scale: run.attrs.fx.x_scale,
+                bg_color,
+                composite,
+                overlaps: false,
+            }));
+        }
+        /* Decoration strokes — thin `FillRect`s drawn over the glyphs.
+        Y positions are px-size-relative approximations (Backlog #1):
+        the underline sits just below the baseline, the strikethrough
+        is centred ~one quarter em above it (≈ x-height / 2). */
+        let underline_visible = run.attrs.underline.is_visible();
+        if (underline_visible || run.attrs.strike) && run_x1 > run_x0 {
+            let px = run.attrs.px_size as f64;
+            let thickness = (px * 0.06).max(1.0);
+            if underline_visible {
+                let top = baseline + px * 0.10;
+                push_underline_pattern(
+                    cmds,
+                    run.attrs.underline,
+                    run_x0,
+                    run_x1,
+                    top,
+                    thickness,
+                    text_color,
+                );
+            }
+            if run.attrs.strike {
+                let mid = baseline - px * 0.25;
+                cmds.push(DisplayCmd::FillRect {
+                    rect: Rect::new(run_x0, mid - thickness / 2.0, run_x1, mid + thickness / 2.0),
+                    paint: Paint::solid(text_color),
+                });
+            }
+        }
+    }
+}
+
+/// One paragraph's number, lines and review mark (its shading and borders are
+/// [`paint_paragraph_decor`]'s).
 fn paint_paragraph(
     para: &ParagraphBox,
     base_x: f32,
@@ -891,207 +1016,30 @@ fn paint_paragraph(
 ) {
     let para_x = base_x + para.origin.x;
     let para_y = base_y + para.origin.y;
-    {
-        /* Phase 4 — list marker. Lives in the leading-edge gutter, baseline
-        aligned with the first line. Paint it before the line runs so it
-        sits visually beside the body text — z-order doesn't matter here,
-        but rendering first keeps the loop structure simple. */
-        if let Some(marker) = &para.marker {
-            paint_marker(marker, para_x, para_y, ground, cmds);
-        }
-        for line in &para.lines {
-            let line_x = para_x + line.origin.x;
-            let baseline = (para_y + line.origin.y + line.baseline) as f64;
-            let line_top = (para_y + line.origin.y) as f64;
-            let line_bottom = line_top + line.height as f64;
-            /* One pen across the whole line; runs lie left-to-right in
-            visual order, each glyph placed at the cumulative advance. */
-            let mut pen = 0.0_f32;
-            for run in &line.runs {
-                let [r, g, b, a] = run.attrs.color;
-                let text_color = Color::from_rgba8(r, g, b, a);
-                let run_x0 = (line_x as f64) + (pen as f64);
-                let run_start = cmds.len();
-                /* Audit gap A.M1 — `<w:vertAlign>` baseline shift. The
-                run's glyphs draw at `baseline - shift`: positive shift
-                lifts the glyph (superscript), negative drops it
-                (subscript). Applied per-run, not per-line, because a
-                line typically mixes baseline + shifted runs. */
-                let run_baseline = baseline - (run.attrs.baseline_shift_px as f64);
-                let mut glyphs: Vec<RunGlyph> = Vec::with_capacity(run.glyphs.len());
-                /* Phase 7 — in-line pictures and drawings are emitted in
-                line with the run loop so the pen stays in sync, ahead of
-                the run's own glyphs (collected apart below). */
-                /* Issue #80 — note markers are real superscript glyphs
-                now (shaped by `layout::paragraph::shape_note_marker`
-                into their own run with a raised baseline), so they
-                paint through the ordinary glyph path below. */
-                for glyph in &run.glyphs {
-                    /* Issue #69 — a FLOATING object's sentinel reserves no
-                    width and paints nothing in the line: the object itself
-                    is painted from `PageBox::floats` by `paint_floats`.
-                    Skip the glyph so a font that has a real glyph for
-                    U+FFFC never leaves a zero-advance tofu on the line. */
-                    if glyph.float.is_some() {
-                        pen += glyph.x_advance;
-                        continue;
-                    }
-                    if let Some(picture) = &glyph.inline_picture {
-                        /* It stands on the baseline (its bottom edge); its
-                        `inline_object_height` extends upward, matching the
-                        line's grown ascent. */
-                        let x0 = (line_x as f64) + (pen as f64);
-                        let y1 = baseline;
-                        let y0 = y1 - (glyph.inline_object_height as f64);
-                        let x1 = x0 + (glyph.x_advance as f64);
-                        let rect = Rect::new(x0, y0, x1, y1);
-                        match picture {
-                            InlinePicture::Media(key) => {
-                                push_picture(cmds, rect, key.clone(), &Default::default());
-                            }
-                            /* Issue #191 — its own frame, centred in the box
-                            the line reserved. */
-                            InlinePicture::Framed(p) => {
-                                let size = p.frame.size;
-                                push_picture(
-                                    cmds,
-                                    Rect::from_center_size(
-                                        rect.center(),
-                                        (f64::from(size.width), f64::from(size.height)),
-                                    ),
-                                    p.media_key.clone(),
-                                    &p.frame.framing,
-                                );
-                            }
-                            InlinePicture::Drawing(d) => {
-                                paint_drawing(d, x0 as f32, y0 as f32, units, cmds);
-                            }
-                        }
-                        pen += glyph.x_advance;
-                        continue;
-                    }
-                    /* Issue #81 — a leadered tab fills its advance with
-                    the leader pattern (TOC dot leaders); the tab glyph
-                    itself draws nothing. */
-                    if let Some(kind) = glyph.leader {
-                        let x0 = (line_x as f64) + (pen as f64);
-                        push_tab_leader(
-                            cmds,
-                            kind,
-                            x0,
-                            x0 + glyph.x_advance as f64,
-                            baseline,
-                            run.attrs.px_size as f64,
-                            text_color,
-                        );
-                        pen += glyph.x_advance;
-                        continue;
-                    }
-                    /* glyph id 0 is .notdef — advance the pen, draw nothing. */
-                    if glyph.id != 0 {
-                        glyphs.push(RunGlyph {
-                            glyph_id: glyph.id,
-                            x: (line_x as f64) + (pen as f64) + (glyph.x_offset as f64),
-                            y: run_baseline - (glyph.y_offset as f64),
-                        });
-                    }
-                    pen += glyph.x_advance;
-                }
-                let run_x1 = (line_x as f64) + (pen as f64);
-                /* Background highlight — under everything the run paints
-                (its glyphs, and the pictures and tab leaders emitted above),
-                spanning the run's advance and the line's full height so
-                adjacent highlights tile seamlessly (Backlog #1). */
-                if let Some([br, bgc, bb, ba]) = run.attrs.bg_color
-                    && run_x1 > run_x0
-                {
-                    cmds.insert(
-                        run_start,
-                        DisplayCmd::FillRect {
-                            rect: Rect::new(run_x0, line_top, run_x1, line_bottom),
-                            paint: Paint::solid(Color::from_rgba8(br, bgc, bb, ba)),
-                        },
-                    );
-                }
-                if let Some(math) = &run.math {
-                    push_formula(cmds, math, run_x0, run_baseline);
-                }
-                if !glyphs.is_empty() {
-                    let (bg_color, composite) = lands_on(
-                        ground,
-                        &run.attrs,
-                        letters(run_x0, run_x1, run_baseline, run.attrs.px_size),
-                    );
-                    cmds.push(DisplayCmd::DrawGlyphRun(GlyphRun {
-                        font: run.font.clone(),
-                        px_size: run.attrs.px_size,
-                        paint: Paint::solid(text_color),
-                        glyphs,
-                        faux_bold: run.attrs.faux_bold,
-                        faux_italic: run.attrs.faux_italic,
-                        x_scale: run.attrs.fx.x_scale,
-                        bg_color,
-                        composite,
-                        overlaps: false,
-                    }));
-                }
-                /* Decoration strokes — thin `FillRect`s drawn over the glyphs.
-                Y positions are px-size-relative approximations (Backlog #1):
-                the underline sits just below the baseline, the strikethrough
-                is centred ~one quarter em above it (≈ x-height / 2). */
-                let underline_visible = run.attrs.underline.is_visible();
-                if (underline_visible || run.attrs.strike) && run_x1 > run_x0 {
-                    let px = run.attrs.px_size as f64;
-                    let thickness = (px * 0.06).max(1.0);
-                    if underline_visible {
-                        let top = baseline + px * 0.10;
-                        push_underline_pattern(
-                            cmds,
-                            run.attrs.underline,
-                            run_x0,
-                            run_x1,
-                            top,
-                            thickness,
-                            text_color,
-                        );
-                    }
-                    if run.attrs.strike {
-                        let mid = baseline - px * 0.25;
-                        cmds.push(DisplayCmd::FillRect {
-                            rect: Rect::new(
-                                run_x0,
-                                mid - thickness / 2.0,
-                                run_x1,
-                                mid + thickness / 2.0,
-                            ),
-                            paint: Paint::solid(text_color),
-                        });
-                    }
-                }
-            }
-        }
-        /* Issue #262 — a tracked change on the paragraph mark: a pilcrow
-        just past the logical end of the last line. */
-        if let (Some(color), Some(line)) = (para.review_mark, para.lines.last()) {
-            let width: f32 = line
-                .runs
-                .iter()
-                .flat_map(|r| r.glyphs.iter())
-                .map(|g| g.x_advance)
-                .sum();
-            let line_x = (para_x + line.origin.x) as f64;
-            let baseline = (para_y + line.origin.y + line.baseline) as f64;
-            let rtl = matches!(para.direction, text_pipeline::ShapingDirection::Rtl);
-            push_pilcrow(
-                cmds,
-                line_x,
-                width as f64,
-                baseline,
-                line.height as f64,
-                rtl,
-                color,
-            );
-        }
+    for line in para.painted_lines() {
+        paint_line(line, (para_x, para_y), ground, units, cmds);
+    }
+    /* Issue #262 — a tracked change on the paragraph mark: a pilcrow
+    just past the logical end of the last line. */
+    if let (Some(color), Some(line)) = (para.review_mark, para.lines.last()) {
+        let width: f32 = line
+            .runs
+            .iter()
+            .flat_map(|r| r.glyphs.iter())
+            .map(|g| g.x_advance)
+            .sum();
+        let line_x = (para_x + line.origin.x) as f64;
+        let baseline = (para_y + line.origin.y + line.baseline) as f64;
+        let rtl = matches!(para.direction, text_pipeline::ShapingDirection::Rtl);
+        push_pilcrow(
+            cmds,
+            line_x,
+            width as f64,
+            baseline,
+            line.height as f64,
+            rtl,
+            color,
+        );
     }
 }
 

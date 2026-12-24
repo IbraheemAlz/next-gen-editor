@@ -47,20 +47,27 @@
 //!    paragraph's only stop takes every line of it, as if each started with
 //!    a tab nobody typed ([`TabRules::leading`]). It takes part in the
 //!    line's alignment like a typed one, and a typed one goes on from it.
+//! 8. **The number of a list item** ([`crate::marker`]) opens the paragraph's
+//!    first line, and the line leads in with it and with what its level puts
+//!    behind it: a tab like any other, from the number's end on (so to the
+//!    hanging indent's stop, or past a number that outgrew it to the next
+//!    one), a space, or nothing.
 //!
 //! The standard defines (1) and, for a positional tab (`<w:ptab>`,
 //! §17.3.3.23), that a location behind the tab is taken on the next line;
 //! it says nothing about a plain tab past the last stop or a word that does
-//! not fit behind one. (2) to (7) are what Word was measured to do
+//! not fit behind one. (2) to (8) are what Word was measured to do
 //! (compatibility mode 15); two pages of it, printed by Word, are the
 //! fixtures `format_docx::test_fixtures::word_tabs_docx` and
 //! `word_tab_wraps_docx`, compared with ours in engine-wasm's
 //! `tab_layout_tests` and `tab_detail_tests`.
 
 use crate::boxes::{LineBox, TabLeaderKind};
+use crate::marker::MarkerLead;
 use crate::paragraph::{
     InlineObjectInfo, InlineObjectInfoKind, ParagraphConfig, SENTINEL_LEN, ink_end, line_advance,
 };
+use engine::numbering::LvlSuffix;
 use text_pipeline::ShapingDirection;
 
 /// L2.1 (#6) — geometric kind of a single custom tab stop. Mirrors
@@ -168,11 +175,13 @@ pub(crate) struct LineFrame {
     /// trailing indent can take it. A line beside a float has no such room
     /// (`== width`).
     pub to_margin: f32,
+    /// It opens the paragraph: a list item's number stands on it.
+    pub first: bool,
 }
 
 /// A tab as the filler put it on a line. Distances are the line's own: `0`
 /// is its leading edge ([`LineFrame::base`]). The tab a line leads in with
-/// (rule 7) has no bytes: `at == end`.
+/// (rules 7 and 8) has no bytes: `at == end`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct PlacedTab {
     /// The tab's bytes in the paragraph.
@@ -213,17 +222,17 @@ pub(crate) struct TabRules<'a> {
     objects: &'a [InlineObjectInfo],
     indents: (f32, f32),
     margin: f32,
+    /// The number the first line opens with (rule 8).
+    number: Option<MarkerLead>,
 }
 
 impl<'a> TabRules<'a> {
-    pub(crate) fn of(cfg: &ParagraphConfig<'a>) -> Self {
+    pub(crate) fn of(cfg: &ParagraphConfig<'a>, number: Option<MarkerLead>) -> Self {
         let start = cfg.indent_start_px;
         TabRules {
             custom: cfg.tab_stops_px,
-            /* A list paragraph's hanging indent is its marker's gutter: its
-            lines start AT the start indent (`LineWidths`), so the stop is
-            never in front of them. A stop the paragraph sets there itself
-            says how the text lies. */
+            /* A stop the paragraph sets there itself says how the text
+            lies. */
             hanging: (cfg.hanging_indent_px > 0.0).then_some(start).filter(|h| {
                 cfg.tab_stops_px
                     .iter()
@@ -237,7 +246,13 @@ impl<'a> TabRules<'a> {
             objects: cfg.inline_objects,
             indents: (start, cfg.max_width - cfg.indent_end_px),
             margin: cfg.max_width,
+            number,
         }
+    }
+
+    /// The width of the paragraph's lines but its first.
+    pub(crate) fn text_width(&self) -> f32 {
+        self.indents.1 - self.indents.0
     }
 
     /// Rules 1 to 3 (module docs): where the tab `tab` goes from `pen` on
@@ -285,10 +300,55 @@ impl<'a> TabRules<'a> {
         }
     }
 
-    /// Rule 7 — the tab the line `line` leads in with at byte `at`, where its
-    /// text starts. `None` when the paragraph is no column of numbers, or
-    /// the line starts behind the stop.
-    pub(crate) fn leading(&self, at: usize, line: LineFrame) -> Option<PlacedTab> {
+    /// The number the line `line` opens with.
+    pub(crate) fn number_on(&self, line: LineFrame) -> Option<MarkerLead> {
+        self.number.filter(|_| line.first)
+    }
+
+    /// The tab the line `line` leads in with at byte `at`, where its text
+    /// starts: behind the paragraph's number (rule 8), else in a column of
+    /// numbers (rule 7).
+    pub(crate) fn leading(&self, at: usize, line: LineFrame) -> Option<Reach> {
+        match self.number_on(line) {
+            Some(number) => Some(self.behind(number, at, line)),
+            None => self.in_column(at, line).map(Reach::Stop),
+        }
+    }
+
+    /// Rule 8 — what stands between `number` and the text of the line `line`.
+    fn behind(&self, number: MarkerLead, at: usize, line: LineFrame) -> Reach {
+        let pen = number.pen;
+        let to = |stop: f32| PlacedTab {
+            at,
+            end: at,
+            pen,
+            stop,
+            kind: TabKind::Left,
+            leader: None,
+            limit: line.width,
+        };
+        let tab = TabAt {
+            at,
+            end: at,
+            positional: None,
+        };
+        let placed = match number.suffix {
+            LvlSuffix::Tab => match self.reach(tab, pen, line, line.width) {
+                Reach::Stop(placed) => Some(placed),
+                Reach::Beyond { .. } => None,
+            },
+            LvlSuffix::Space => Some(to(pen + number.space)),
+            LvlSuffix::Nothing => Some(to(pen)),
+        };
+        match placed.filter(|tab| tab.text_from() <= tab.limit + EDGE_SLACK_PX) {
+            Some(placed) => Reach::Stop(placed),
+            None => Reach::Beyond { alone: to(pen) },
+        }
+    }
+
+    /// Rule 7. `None` when the paragraph is no column of numbers, or the line
+    /// starts behind the stop.
+    fn in_column(&self, at: usize, line: LineFrame) -> Option<PlacedTab> {
         let leads = |kind: &TabKind| matches!(kind, TabKind::Decimal { leads: true, .. });
         let &(stop, kind, _) = self.custom.iter().find(|(_, kind, _)| leads(kind))?;
         let stop = stop - line.base;
@@ -387,14 +447,26 @@ fn on_line(
 }
 
 impl PlacedTab {
-    /// `true` for the tab a line leads in with (rule 7): no text holds it.
+    /// `true` for the tab a line leads in with (rules 7 and 8): no text
+    /// holds it.
     pub(crate) fn is_leading(&self) -> bool {
         self.at == self.end
     }
 
-    /// The advance of a tab with nothing behind it.
+    /// Where a tab with nothing behind it ends.
     pub(crate) fn alone(&self) -> f32 {
-        self.advance(self.pen, TabText::default())
+        self.pen + self.advance(self.pen, TabText::default())
+    }
+
+    /// The tab with no room of its own: a list item's number that has its
+    /// line to itself.
+    pub(crate) fn nothing(self) -> Self {
+        PlacedTab {
+            stop: self.pen,
+            kind: TabKind::Left,
+            leader: None,
+            ..self
+        }
     }
 
     /// `true` for a center / right / decimal stop: the text behind it is
@@ -609,8 +681,8 @@ pub(crate) fn pen_at(
 /// every advance was computed along the reading direction, the text behind a
 /// tab starts (ends, is centred) at its stop in both directions.
 ///
-/// Answers how far the line leads in: the advance of its leading tab
-/// (rule 7), which no glyph carries.
+/// Answers how far the line leads in: where its leading tab ends (rules 7 and
+/// 8), which no glyph carries.
 pub(crate) fn apply_placed_tabs(
     line: &mut LineBox,
     text: &str,
@@ -652,12 +724,12 @@ pub(crate) fn apply_placed_tabs(
             wrapped,
             base,
         );
-        let advance = tab.advance(pen, following);
         if tab.is_leading() {
-            lead = advance;
-            pen += advance;
+            lead = tab.pen + tab.advance(tab.pen, following);
+            pen = lead;
             continue;
         }
+        let advance = tab.advance(pen, following);
         /* A tab shapes as one space; a mark typed right behind it shares
         its cluster and keeps its own (zero) advance. */
         let glyph = order[own..behind]
@@ -710,11 +782,13 @@ pub(crate) fn apply_tabs_unbounded(
         objects: &[],
         indents: (leading_edge, f32::MAX),
         margin: f32::MAX,
+        number: None,
     };
     let frame = LineFrame {
         base: leading_edge,
         width: 1.0e6,
         to_margin: 1.0e6,
+        first: false,
     };
     let mut placed: Vec<PlacedTab> = Vec::new();
     for tab in tabs_of(text, &[]) {
