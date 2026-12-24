@@ -37,6 +37,9 @@ paths:
   write and read it; `clipboard/filter.rs` says what markup may come in. Pasted markup names PART names, never
   relationship ids. Two objects never share a chart or diagram part: a cut one keeps its part, a copied chart
   gets its own, a copy of SmartArt or OLE is refused and told (`PictureSkipReason::Drawing`).
+- **A paste goes into the story being edited** (`HtmlTarget::landing_in`), and `PastePlace` is the one list of what
+  a story cannot hold: in a note and in a text box everything stands in the line (`clipboard/filter.rs` `in_line`),
+  a text box there and a shape in a text box become their text, told as `PictureSkipReason::TextBox` / `Drawing`.
 - **The `.docx` flavour** (`include_docx`, for hosts) is `build_clipboard_fragment_docx`: the parts and styles its
   blocks name come along (`opc::brought`), nothing else.
 - **A picture's key is a part name or a minted key, never a relationship id** (`media_plan`): the same `rIdN`
