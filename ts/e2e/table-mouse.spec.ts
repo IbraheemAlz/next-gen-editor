@@ -202,13 +202,13 @@ test('a right-to-left table, at another zoom', async ({ page }) => {
 });
 
 test('the lines on a further page are those of the same table', async ({ page }) => {
-    /* A heading row, one row that fills the page, one that is cut by its end. */
+    /* A heading row, one that fills half the page, one that is cut by its end. */
     const lines = (n: number): string => Array.from({ length: n }, (_, i) => p(`line ${i}`)).join('');
     const widths = [2400, 2400];
     const rows = [
         row(widths.map((w, c) => cell(w, p(`head ${c}`))), '<w:tblHeader/>'),
-        row([cell(2400, lines(30)), cell(2400, p('long'))]),
-        row([cell(2400, lines(40)), cell(2400, p('cut'))]),
+        row([cell(2400, lines(14)), cell(2400, p('long'))]),
+        row([cell(2400, lines(20)), cell(2400, p('cut'))]),
         row(widths.map((w, c) => cell(w, p(`last ${c}`)))),
     ];
     await open(page, `${table(widths, rows)}${p('after')}`);
