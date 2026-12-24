@@ -4,6 +4,7 @@ import {
     documentText,
     openTab,
     ribbonTool,
+    rightToLeftHost,
     scrollViewportTo,
     settle,
     viewAtRest,
@@ -238,14 +239,7 @@ test('a dialog opened from the row hands the focus to the document when it close
 });
 
 test('on a phone and in a right-to-left host', async ({ page }) => {
-    await page.route(
-        (url) => url.pathname === '/',
-        async (route) => {
-            const response = await route.fetch();
-            const body = (await response.text()).replace('<html', '<html dir="rtl"');
-            await route.fulfill({ response, body });
-        },
-    );
+    await rightToLeftHost(page);
     await page.setViewportSize({ width: 360, height: 740 });
     await startFolded(page);
     await expect(page.locator('html')).toHaveAttribute('dir', 'rtl');
