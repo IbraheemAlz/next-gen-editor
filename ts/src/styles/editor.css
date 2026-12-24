@@ -93,6 +93,8 @@
     cursor: text;
     user-select: none;
     -webkit-user-select: none;
+    /* Issue #1137 - a second tap takes a word, it does not zoom the page. */
+    touch-action: manipulation;
 }
 
 /* Issue #847 — the Format Painter is armed: a brush beside the text cursor

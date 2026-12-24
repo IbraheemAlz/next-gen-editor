@@ -199,14 +199,16 @@
     text-decoration: none;
 }
 
-.nge-cm__reply-draft {
+.nge-cm__reply-draft,
+.nge-cm__edit-draft {
     display: flex;
     flex-direction: column;
     gap: var(--nge-space-1);
     margin-top: var(--nge-space-2);
 }
 
-.nge-cm__reply-textarea {
+.nge-cm__reply-textarea,
+.nge-cm__edit-box {
     padding: var(--nge-space-1) var(--nge-space-2);
     background: var(--nge-color-bg);
     border: 1px solid var(--nge-color-border);
@@ -216,7 +218,8 @@
     resize: vertical;
 }
 
-.nge-cm__reply-draft-actions {
+.nge-cm__reply-draft-actions,
+.nge-cm__edit-actions {
     display: flex;
     gap: var(--nge-space-1);
     justify-content: flex-end;

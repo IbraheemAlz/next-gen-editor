@@ -10,28 +10,59 @@
  * wraps the answer in the two things a control reads — whether it is
  * locked, and what its tooltip says.
  *
+ * Issue #1113 — page breaks, paper and margins are commands of the body: a
+ * control that sends nothing else is closed while a header, a footer, a note
+ * or a text box is edited, and its tooltip says what to close first.
+ *
  * The accessors are reactive (they read `protection()` and
  * `editingStory()`), so call them in JSX / effects.
  */
-import type { EditorCommands, EditorState, ProtectionRefusal } from '@nge/core';
+import {
+    commandMeta,
+    FACADE_METHOD_COMMANDS,
+    type EditorCommands,
+    type EditorState,
+    type ProtectionRefusal,
+} from '@nge/core';
 
 export interface ProtectionGate {
     /** The refusal the engine would answer, or `undefined`. */
     refusal: () => ProtectionRefusal | undefined;
     /** `true` while the control must be `disabled` for protection. */
     locked: () => boolean;
-    /** `base` normally; the refusal's reason while locked. */
+    /** `base` normally; the refusal's reason while locked, and what to close
+     *  first where the engine takes the commands from the body only. */
     title: (base: string) => string;
 }
 
+/** What is open in front of the body. */
+function closeFirst(state: Pick<EditorState, 'editingStory'>): string | undefined {
+    switch (state.editingStory()?.area) {
+        case undefined:
+            return undefined;
+        case 'TextBox':
+            return 'Close the text box first';
+        case 'Footnote':
+        case 'Endnote':
+            return 'Close the note first';
+        default:
+            return 'Close the header or footer first';
+    }
+}
+
 export function protectionGate(
-    state: Pick<EditorState, 'protectionRefusal'>,
+    state: Pick<EditorState, 'protectionRefusal' | 'editingStory'>,
     ...methods: (keyof EditorCommands)[]
 ): ProtectionGate {
     const refusal = () => state.protectionRefusal(...methods);
+    const bodyOnly = methods.every((method) => {
+        const commands = FACADE_METHOD_COMMANDS[method];
+        if (typeof commands === 'string') return false;
+        return commands.every((command) => commandMeta(command).story === 'body_only');
+    });
     return {
         refusal,
         locked: () => refusal() !== undefined,
-        title: (base) => refusal()?.title ?? base,
+        title: (base) => refusal()?.title ?? (bodyOnly ? closeFirst(state) : undefined) ?? base,
     };
 }

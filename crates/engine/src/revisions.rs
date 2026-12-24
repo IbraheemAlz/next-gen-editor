@@ -890,7 +890,10 @@ pub(crate) fn shift_overlays_after_removal(para: &mut Paragraph, from: u32, remo
         shift(&mut f.start);
         shift(&mut f.end);
     }
-    para.fields.retain(|f| f.start < f.end);
+    /* Issue #984 - an end of a field over several paragraphs is a POINT, not
+    a range: it stays (as in `Paragraph::delete_text`), or a table of contents
+    loses its `end` mark and is never updated again. */
+    para.fields.retain(|f| !f.is_local() || f.start < f.end);
 }
 
 /// Issue #295 — an accepted formatting change keeps the new formatting

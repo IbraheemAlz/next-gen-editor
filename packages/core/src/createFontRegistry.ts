@@ -178,8 +178,13 @@ export interface FontRegistry {
     /** Issue #1135 — reactive: the loaded face to lay pages out with, the
      *  Latin default when it is there; none without any boot face. */
     seedFace: () => string | undefined;
+    /** Issue #1155 — text has just been given the font `id`: load its face,
+     *  if it is not there, and paint with it. One that does not come is asked
+     *  for again like those of the start. Never rejects. */
+    bringFont: (id: string) => Promise<void>;
     /** Issue #1135 — reactive: the names of the `defaults` the editor has
-     *  started without and is still asking for. */
+     *  started without and is still asking for, and of the fonts chosen since
+     *  that did not come. */
     awaited: () => string[];
     /** Issue #472 — declare the manifest's `defaults_by_script` to the
      *  engine (`SET_FONT_PRIORITY`; replaces the whole table, so it is safe
@@ -352,9 +357,24 @@ export function createFontRegistry(
 
     /* Issue #1135 — the start has gone on with what was there. */
     const [begun, setBegun] = createSignal(false);
-    const absent = (ids: string[]): string[] => ids.filter((id) => states[id] !== 'loaded');
+    const [chosen, setChosen] = createSignal<string[]>([]);
+    const absent = (...lists: string[][]): string[] =>
+        [...new Set(lists.flat())].filter((id) => states[id] !== 'loaded');
     let stopAsking = (): void => undefined;
     if (getOwner()) onCleanup(() => stopAsking());
+    /* An export waits for the ones that are on their way, not for a server
+     * that is asked again. */
+    const comeLate = async (id: string): Promise<boolean> => {
+        await bring(id);
+        return states[id] === 'loaded';
+    };
+    const askAgain = (): void => {
+        stopAsking();
+        stopAsking = keepAsking(
+            () => absent(defaults(), substitutes(), chosen()),
+            (again) => Promise.allSettled(again.map(comeLate)),
+        );
+    };
     const loadDefaults = async (): Promise<void> => {
         const mine = epoch;
         const manifest = await loadManifest();
@@ -369,21 +389,21 @@ export function createFontRegistry(
         if (mine !== epoch) return;
         setBegun(true);
         if (absent(ids).length === 0) return;
-        /* An export waits for the ones that are on their way, not for a server
-         * that is asked again. */
-        const comeLate = async (id: string): Promise<boolean> => {
-            await bring(id);
-            return states[id] === 'loaded';
-        };
         for (const id of absent(ids)) if (inflight.has(id)) void track(comeLate(id));
-        stopAsking = keepAsking(
-            () => absent(ids),
-            (again) => Promise.allSettled(again.map(comeLate)),
-        );
+        askAgain();
+    };
+    const bringFont = async (id: string): Promise<void> => {
+        const [mine, face] = [epoch, faceOf(id)];
+        if (states[face] === 'loaded' || (await track(comeLate(face))) || mine !== epoch) return;
+        if (absent([face]).length === 0) return;
+        setChosen((ids) => absent(ids, [face]));
+        askAgain();
     };
     const awaited = (): string[] =>
         begun()
-            ? absent(defaults()).map((id) => fonts().find((f) => f.id === id)?.label ?? id)
+            ? absent(defaults(), chosen()).map(
+                  (id) => fonts().find((f) => f.id === id)?.label ?? id,
+              )
             : [];
     const seedFace = (): string | undefined =>
         [...(scriptDefaults().latin ?? []), ...defaults(), ...substitutes()].find(
@@ -557,6 +577,7 @@ export function createFontRegistry(
     const reset = (): void => {
         stopAsking();
         setBegun(false);
+        setChosen([]);
         /* Issue #1135 — nor is one waited for a second time. */
         if (!manifestReady()) manifestPromise = null;
         inflight.clear();
@@ -585,6 +606,7 @@ export function createFontRegistry(
         ensureFont,
         loadDefaults,
         seedFace,
+        bringFont,
         awaited,
         applyScriptDefaults,
         settled,

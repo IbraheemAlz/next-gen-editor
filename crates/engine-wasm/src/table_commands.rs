@@ -173,7 +173,9 @@ fn tile(
         for c in 0..n {
             let run = format.layer(r, c).map(|l| &l.run);
             let mut out = bridge::TableStyleTileCell {
-                text: run.and_then(|r| r.color).map(css),
+                text: run
+                    .and_then(|r| r.resolve_color(doc.theme.as_deref()))
+                    .map(css),
                 bold: run.and_then(|r| r.bold).unwrap_or(false),
                 ..Default::default()
             };
@@ -674,7 +676,7 @@ impl Engine {
                     bridge::CellFill::None => None,
                     bridge::CellFill::Color { color } => Some([color.r, color.g, color.b, color.a]),
                 }),
-                borders: c.borders.map(bridge_to_engine_borders),
+                borders: c.borders.map(|b| border_wire::borders_to_engine(b, None)),
                 margins: c.margins.map(|m| match m {
                     bridge::CellMarginsPatch::Table => None,
                     bridge::CellMarginsPatch::Own { margins } => Some(cell_margins(margins)),

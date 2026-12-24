@@ -348,14 +348,12 @@ impl DocumentTree {
     }
 
     /// Issue #366 — a multi-line plain paste with review mode on: exactly
-    /// [`Self::insert_multiline`], with every line going through the
-    /// tracked typing path ([`Self::tracked_insert_text`] — one `Insert`
-    /// per line, growing an adjacent insertion of `author`'s, splitting a
-    /// deletion it lands in) and every newline through the tracked
-    /// paragraph break ([`Self::tracked_split_paragraph`] — the new mark
-    /// is inserted). Rejecting the result removes the text and merges the
-    /// paragraphs back; accepting keeps both. Returns the new tree and the
-    /// caret at the end of the last pasted line.
+    /// [`Self::insert_multiline`], with every line recorded as `author`'s
+    /// insertion (growing an adjacent one of theirs, splitting a deletion it
+    /// lands in) and every paragraph mark the paste makes as an inserted one.
+    /// Rejecting the result removes the text and merges the paragraphs back;
+    /// accepting keeps both. Returns the new tree and the caret at the end of
+    /// the last pasted line.
     pub fn tracked_insert_multiline(
         &self,
         at: LogicalPos,
@@ -363,37 +361,7 @@ impl DocumentTree {
         author: &str,
         date: &str,
     ) -> (Self, LogicalPos) {
-        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-        let lines: Vec<&str> = normalized.split('\n').collect();
-        let mut doc = self.clone();
-        let mut cur = at;
-        for (i, line) in lines.iter().enumerate() {
-            /* Where the line lands: `tracked_insert_text` snaps the
-            offset against the pre-insert text and appends at the
-            document end when the path is stale — mirror both. */
-            let landed = doc
-                .paragraph_at_path(&cur.path)
-                .map(|p| p.snap_offset(cur.offset));
-            doc = doc.tracked_insert_text(cur.clone(), line, author.to_owned(), date.to_owned());
-            let path = if landed.is_some() {
-                cur.path.clone()
-            } else {
-                doc.path_to_last_paragraph_deep()
-                    .unwrap_or(BlockPath::top(0))
-            };
-            let start = landed.unwrap_or_else(|| {
-                doc.paragraph_at_path(&path)
-                    .map_or(0, |p| p.text.len().saturating_sub(line.len()) as u32)
-            });
-            let after = LogicalPos::new(path.clone(), start + line.len() as u32);
-            if i + 1 < lines.len() {
-                doc = doc.tracked_split_paragraph(after, author, date);
-                cur = LogicalPos::new(bump_last_block_index(&path), 0);
-            } else {
-                cur = after;
-            }
-        }
-        (doc, cur)
+        self.paste_lines(at, text, None, Some(ReviewStamp { author, date }))
     }
 
     /// Issue #366 — a rich (HTML) paste with review mode on: exactly
@@ -406,10 +374,10 @@ impl DocumentTree {
     /// fresh mark) and each middle paragraph's; the last pasted
     /// paragraph's mark gives way to the target's original one, which
     /// ends the tail (`Paragraph::concat`), so a one-paragraph paste
-    /// creates none. That original mark then has the last pasted
-    /// paragraph's look (issue #1085), which is a recorded change like a
-    /// command's. Rejecting the result removes the text and merges the
-    /// paragraphs back; accepting keeps everything.
+    /// creates none. A paragraph that said nothing takes the look of what
+    /// is pasted into it (issue #1085), which is a recorded change like a
+    /// command's (issue #1107). Rejecting the result removes the text and
+    /// merges the paragraphs back; accepting keeps everything.
     pub fn tracked_insert_rich_blocks(
         &self,
         at: LogicalPos,
@@ -417,58 +385,7 @@ impl DocumentTree {
         author: &str,
         date: &str,
     ) -> (Self, LogicalPos) {
-        /* Issue #378 — fitted to the nesting bound FIRST (as
-        `insert_rich_blocks` would), so the marks counted below are the
-        blocks actually pasted. */
-        let fitted = crate::nesting::fit_fragment_at(blocks_in, &at.path);
-        let blocks_in: &[Block] = &fitted;
-        let stamped: Vec<Block> = blocks_in
-            .iter()
-            .map(|b| stamp_inserted(b, author, date))
-            .collect();
-        let target = self.rich_paste_target(&at);
-        let above = target
-            .as_ref()
-            .is_some_and(|(t, at)| self.paste_goes_above(t, *at, blocks_in));
-        let (mut out, caret) = self.insert_rich_blocks(at, &stamped);
-        let Some((PathStep::Block(idx), container)) =
-            target.as_ref().and_then(|(t, _)| t.steps.split_last())
-        else {
-            return (out, caret);
-        };
-        /* The created marks, by their block index in the container (the
-        layout `insert_rich_blocks` builds): the head at `idx`, the
-        opening table (when the paste opens with one) after it, then the
-        middle blocks; the last pasted block ends at the original mark.
-        Issue #617 — a table that goes above the target takes the head's
-        place, so there is no head and no mark of one. */
-        let n = blocks_in.len();
-        let opens_with_paragraph = matches!(blocks_in.first(), Some(Block::Paragraph(_)));
-        let mut created = Vec::new();
-        if !above && (n >= 2 || !opens_with_paragraph) {
-            created.push(*idx);
-        }
-        let first_middle = idx + 1 + u32::from(!opens_with_paragraph && !above);
-        let middles = blocks_in.get(1..n.saturating_sub(1)).unwrap_or(&[]);
-        created.extend(
-            (first_middle..)
-                .zip(middles)
-                .filter(|(_, b)| matches!(b, Block::Paragraph(_)))
-                .map(|(k, _)| k),
-        );
-        let mut blocks = out.blocks.clone();
-        for i in created {
-            let _ = mutate_paragraph_in_top(&mut blocks, &child(container, i), |p| {
-                p.mark_revisions = vec![mark_change(RevisionKind::Insert, author, date)];
-            });
-        }
-        if let Some(was) = target.as_ref().and_then(|(t, _)| self.paragraph_at_path(t)) {
-            let _ = mutate_paragraph_in_top(&mut blocks, &caret.path, |p| {
-                p.settle_replaced_props(was, ReviewStamp { author, date });
-            });
-        }
-        out.blocks = blocks;
-        (out, caret)
+        self.paste_blocks(at, blocks_in, Some(ReviewStamp { author, date }))
     }
 
     /// Sprint 14 (#14) / issues #298 / #365 — a deletion with review mode

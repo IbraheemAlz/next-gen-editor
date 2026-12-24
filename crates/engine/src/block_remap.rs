@@ -33,7 +33,8 @@
 //! Undo needs nothing: the side table lives on the immutable tree, so
 //! every undo snapshot carries its own consistent copy.
 
-use crate::{BlockPath, DocumentTree, LogicalPos, PathStep};
+use crate::fields::for_each_paragraph_deep;
+use crate::{Block, BlockPath, DocumentTree, LogicalPos, PathStep};
 use core::cmp::Ordering;
 
 /// Issue #253 — where an anchor inside cell `(row, col)` of a restructured
@@ -85,9 +86,8 @@ impl DocumentTree {
     /// shift by `inserted - removed`. An anchor INSIDE the replaced run
     /// maps onto the replacement block at the same relative index (the
     /// last one when the replacement is shorter; offset clamped to the
-    /// new paragraph); with no replacement at all it collapses onto the
-    /// block that now sits at `at` (offset 0), or the end of the block
-    /// before it when the removal emptied the container's tail.
+    /// new paragraph); with no replacement at all, or a table in its place,
+    /// it goes to the nearest paragraph ([`Self::paragraph_from`]).
     pub fn remap_block_splice(
         &mut self,
         container: &[PathStep],
@@ -161,32 +161,101 @@ impl DocumentTree {
             return out;
         }
         /* Inside the replaced run: the anchored block itself is gone. */
-        let at_block = |n: u32| {
-            let mut steps = container.to_vec();
-            steps.push(PathStep::Block(n));
-            BlockPath { steps }
-        };
         let rel = i - at;
         if inserted > 0 {
-            let path = at_block(at + rel.min(inserted - 1));
+            let here = at + rel.min(inserted - 1);
+            let path = block_in(container, here);
+            let Some(p) = self.paragraph_at_path(&path) else {
+                return self.paragraph_from(container, here);
+            };
             let offset = if rel < inserted { pos.offset } else { u32::MAX };
-            let offset = self
-                .paragraph_at_path(&path)
-                .map_or(0, |p| offset.min(p.text.len() as u32));
+            let offset = p.snap_offset(offset);
             return LogicalPos { path, offset };
         }
-        let here = at_block(at);
-        if self.block_at(&here).is_some() || at == 0 {
-            return LogicalPos {
-                path: here,
-                offset: 0,
-            };
+        self.paragraph_from(container, at)
+    }
+
+    /// Where an anchor goes that lost its own paragraph: the start of the
+    /// first paragraph from block `at` of `container` on, else the end of
+    /// the last one before it, tables entered at any depth. On a table
+    /// itself it would have no text, no highlight and no place in the file
+    /// (issue #692).
+    fn paragraph_from(&self, container: &[PathStep], at: u32) -> LogicalPos {
+        self.first_paragraph_from(container, at)
+            .or_else(|| self.last_paragraph_before(container, at))
+            .unwrap_or_else(|| LogicalPos::new(block_in(container, at), 0))
+    }
+
+    /// The start of the first paragraph from block `at` of `container` on.
+    fn first_paragraph_from(&self, container: &[PathStep], at: u32) -> Option<LogicalPos> {
+        (at..)
+            .map(|n| block_in(container, n))
+            .take_while(|path| self.block_at(path).is_some())
+            .find_map(|path| self.edge_of_block(path, false))
+    }
+
+    /// The end of the last paragraph before block `at` of `container`.
+    fn last_paragraph_before(&self, container: &[PathStep], at: u32) -> Option<LogicalPos> {
+        (0..at)
+            .rev()
+            .map(|n| block_in(container, n))
+            .find_map(|path| self.edge_of_block(path, true))
+    }
+
+    /// Issue #692 — every comment stands in paragraphs. A file may put one
+    /// end of a range between two blocks, cells or rows, and what follows is
+    /// then a table, or nothing: the range begins with the first paragraph
+    /// behind that place and ends with the last one before it.
+    pub fn stand_comments_in_paragraphs(&mut self) {
+        let stands = |pos: &LogicalPos| self.paragraph_at_path(&pos.path).is_some();
+        let settled = |r: &crate::CommentRange| stands(&r.start) && stands(&r.end);
+        if self.comment_ranges.iter().all(settled) {
+            return;
         }
-        let prev = at_block(at - 1);
-        let offset = self
-            .paragraph_at_path(&prev)
-            .map_or(0, |p| p.text.len() as u32);
-        LogicalPos { path: prev, offset }
+        let mut paragraphs = Vec::new();
+        for_each_paragraph_deep(&self.blocks, &mut |path, p| {
+            paragraphs.push((path, p.text.len() as u32));
+        });
+        let mut ranges = std::mem::take(&mut self.comment_ranges);
+        for r in &mut ranges {
+            for (pos, is_end) in [(&mut r.start, false), (&mut r.end, true)] {
+                if self.paragraph_at_path(&pos.path).is_some() {
+                    continue;
+                }
+                let is_before =
+                    |(path, _): &(BlockPath, u32)| path.cmp_doc_order(&pos.path) == Ordering::Less;
+                let (before, behind) = paragraphs.split_at(paragraphs.partition_point(is_before));
+                let end_before = before.last().map(|(path, len)| (path, *len));
+                let start_behind = behind.first().map(|(path, _)| (path, 0));
+                let place = match is_end {
+                    true => end_before.or(start_behind),
+                    false => start_behind.or(end_before),
+                };
+                if let Some((path, offset)) = place {
+                    *pos = LogicalPos::new(path.clone(), offset);
+                }
+            }
+            if pos_before(&r.end, &r.start) {
+                r.end = r.start.clone();
+            }
+        }
+        self.comment_ranges = ranges;
+    }
+
+    /// The start of the first or the end of the last paragraph of the block
+    /// at `path`, a table entered.
+    fn edge_of_block(&self, path: BlockPath, at_end: bool) -> Option<LogicalPos> {
+        let path = match self.block_at(&path)? {
+            Block::Paragraph(_) => path,
+            Block::Table(_) if !crate::descends_into(&path) => return None,
+            Block::Table(t) if at_end => crate::last_cell_paragraph_path(t, &path)?,
+            Block::Table(t) => crate::first_cell_paragraph_path(t, &path)?,
+        };
+        let offset = match at_end {
+            true => self.paragraph_at_path(&path)?.text.len() as u32,
+            false => 0,
+        };
+        Some(LogicalPos { path, offset })
     }
 }
 
@@ -196,8 +265,8 @@ impl DocumentTree {
     /// `(row, col)` goes (see [`CellMove`]); anchors outside the table are
     /// untouched. Must run on the post-mutation tree. A collapse target
     /// that no longer exists (the table lost its last row) falls back to
-    /// the block after the table, else the end of the block before it. A
-    /// range whose end lands before its start collapses onto the start.
+    /// the paragraph after the table, else the one before it. A range whose
+    /// end lands before its start collapses onto the start.
     pub fn remap_table_cells(&mut self, table: &BlockPath, f: impl Fn(u32, u32) -> CellMove) {
         if self.comment_ranges.is_empty() {
             return;
@@ -251,51 +320,28 @@ impl DocumentTree {
         }
     }
 
-    /// The first / last paragraph edge directly inside cell `(row, col)`.
+    /// The start of the first or the end of the last paragraph of cell
+    /// `(row, col)`, whatever tables stand in it.
     fn cell_edge(&self, table: &BlockPath, row: u32, col: u32, at_end: bool) -> Option<LogicalPos> {
-        let t = self.table_at_path(table)?;
-        let cell = t.rows.get(row as usize)?.cells.get(col as usize)?;
-        let mut paras = cell
-            .blocks
-            .iter()
-            .enumerate()
-            .filter_map(|(i, b)| b.as_paragraph().map(|p| (i, p)));
-        let (k, p) = if at_end {
-            paras.next_back()?
-        } else {
-            paras.next()?
-        };
-        let mut steps = table.steps.clone();
-        steps.push(PathStep::Cell { row, col });
-        steps.push(PathStep::Block(k as u32));
-        Some(LogicalPos {
-            path: BlockPath { steps },
-            offset: if at_end { p.text.len() as u32 } else { 0 },
-        })
+        let cell = table.clone().push(PathStep::Cell { row, col });
+        let (first, last) = self.cell_paragraph_bounds(&cell)?;
+        self.edge_of_block(if at_end { last } else { first }, at_end)
     }
 
-    /// The paragraph right after the block at `block` (offset 0), else the
-    /// end of the paragraph right before it, else `block` itself.
+    /// The nearest paragraph after the block at `block`, else before it.
     fn beside_block(&self, block: &BlockPath) -> LogicalPos {
-        if let Some((PathStep::Block(i), container)) = block.steps.split_last() {
-            let at = |n: u32| {
-                let mut steps = container.to_vec();
-                steps.push(PathStep::Block(n));
-                BlockPath { steps }
-            };
-            let next = at(i + 1);
-            if self.paragraph_at_path(&next).is_some() {
-                return LogicalPos::new(next, 0);
-            }
-            if *i > 0 {
-                let prev = at(i - 1);
-                if let Some(p) = self.paragraph_at_path(&prev) {
-                    return LogicalPos::new(prev, p.text.len() as u32);
-                }
-            }
+        match block.steps.split_last() {
+            Some((PathStep::Block(i), container)) => self.paragraph_from(container, i + 1),
+            _ => LogicalPos::new(block.clone(), 0),
         }
-        LogicalPos::new(block.clone(), 0)
     }
+}
+
+/// Block `n` of `container`.
+fn block_in(container: &[PathStep], n: u32) -> BlockPath {
+    let mut steps = container.to_vec();
+    steps.push(PathStep::Block(n));
+    BlockPath { steps }
 }
 
 /// `a` strictly precedes `b` in document order.
