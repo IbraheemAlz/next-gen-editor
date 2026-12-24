@@ -1138,24 +1138,21 @@ impl DocumentTree {
                 })
                 .unwrap_or(doc);
         }
-        if (split || !joins)
-            && let Some(before) = first.checked_sub(1)
-        {
-            /* What was still to be decided of the mark goes with it: the list
-            ends with the old one. */
-            let mut pending = Vec::new();
-            doc = doc
-                .with_paragraph(&BlockPath::top(before), |p| {
-                    let kind = RevisionKind::Insert;
-                    let new = vec![mark_change(kind, review.author, review.date)];
-                    pending = std::mem::replace(&mut p.mark_revisions, new);
-                })
+        let end = BlockPath::top(r.last);
+        let Some(before) = first.checked_sub(1).map(BlockPath::top) else {
+            return doc;
+        };
+        if joins && split {
+            let new = mark_change(RevisionKind::Insert, review.author, review.date);
+            return doc
+                .with_paragraph(&before, |p| p.mark_revisions = vec![new.clone()])
                 .unwrap_or(doc);
-            if !joins {
-                doc = doc
-                    .with_paragraph(&BlockPath::top(r.last), |p| p.mark_revisions = pending)
-                    .unwrap_or(doc);
-            }
+        }
+        if !joins && let Some(mut last) = doc.paragraph_at_path(&end).cloned() {
+            doc = doc
+                .with_paragraph(&before, |p| last.take_over_mark(p, review))
+                .unwrap_or(doc);
+            doc = doc.with_paragraph(&end, |p| *p = last).unwrap_or(doc);
         }
         doc
     }

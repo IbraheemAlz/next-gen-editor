@@ -121,13 +121,30 @@ fn an_old_mark_comes_back_with_all_it_holds() {
                  w:type=\"dxa\"/></w:tcPr><w:p><w:r><w:t>cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>";
     for look in looks {
         for (ends, behind) in [(section, ""), ("", table), (section, table), ("", "")] {
-            let first =
-                format!("<w:p><w:pPr>{look}{ends}</w:pPr><w:r><w:t>wide</w:t></w:r></w:p>{behind}");
+            let set = match (look, ends) {
+                ("", "") => String::new(),
+                _ => format!("<w:pPr>{look}{ends}</w:pPr>"),
+            };
+            let first = format!("<w:p>{set}<w:r><w:t>wide</w:t></w:r></w:p>{behind}");
             let source = docx_with_styles(&(first + &p("End")), STYLES);
             harness::check(&source, &caption_below);
             harness::check(&source, &list_behind);
         }
     }
+}
+
+/// The same where the paragraph in front of it holds nothing but new text: it
+/// goes whole, and the old one is what the caption's line was.
+#[test]
+fn an_empty_paragraph_comes_back_as_it_was_set() {
+    let last = "<w:p><w:pPr><w:pStyle w:val=\"Heading1\"/><w:jc w:val=\"center\"/></w:pPr></w:p>";
+    let source = docx_with_styles(&(p("Intro") + last), STYLES);
+    harness::check(&source, &|e| {
+        caret(e, 1, 0);
+        let text = "A new line".into();
+        done(apply(e, Command::InsertText { at: None, text }));
+        done(apply(e, figure()));
+    });
 }
 
 #[test]

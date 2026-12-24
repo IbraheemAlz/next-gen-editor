@@ -41,8 +41,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     BlockPath, DocumentTree, GrabBag, ListItem, LogicalPos, PARAGRAPH_IDENTITY_ATTRS,
-    ParaProperties, Paragraph, RangeTarget, ReviewStamp, Revision, SourceAttr, SourceMarkup,
-    StyleCascade,
+    ParaProperties, Paragraph, RangeTarget, ReviewStamp, Revision, RevisionKind, SourceAttr,
+    SourceMarkup, StyleCascade,
 };
 
 /// Issue #382 — one `<w:pPrChange>` (module docs).
@@ -294,6 +294,21 @@ impl Paragraph {
             accept(self);
         }
         self.settle_replaced_props(was, stamp);
+    }
+
+    /// Issue #1216 — this new line stands behind `before` and nothing it could
+    /// join follows: it ends with the mark that was there first, `before` with
+    /// the new one. What is still to be decided of the old mark comes along,
+    /// and how that mark and its paragraph were set is recorded.
+    pub(crate) fn take_over_mark(&mut self, before: &mut Paragraph, stamp: ReviewStamp<'_>) {
+        let new = crate::tracked::mark_change(RevisionKind::Insert, stamp.author, stamp.date);
+        self.mark_revisions = std::mem::replace(&mut before.mark_revisions, vec![new]);
+        if self.mark_style != before.mark_style {
+            let own = std::mem::replace(&mut self.mark_style, before.mark_style.clone());
+            self.record_mark_format_change(stamp.author, stamp.date);
+            self.mark_style = own;
+        }
+        self.settle_replaced_props(before, stamp);
     }
 }
 
