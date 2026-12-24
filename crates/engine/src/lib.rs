@@ -316,6 +316,8 @@ mod paragraph_sort_tests;
 /// Issue #561 — a range deleted / copied across containers; issue #615 —
 /// snapped to whole rows of a table it enters, cleared or removed.
 mod range_delete;
+#[cfg(test)]
+mod revision_twins_tests;
 pub use range_delete::RowDelete;
 /// Issue #901 — which paragraphs of a selection a paragraph tool acts on.
 #[cfg(test)]
@@ -781,6 +783,12 @@ pub struct DocumentTree {
     /// a pre-#282 snapshot encodes unchanged.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deleted_comments: Vec<u32>,
+    /// Issue #383 — the ids of decided changes that have a like which is still
+    /// to be decided (the same word put in twice within a second):
+    /// [`Self::revision_entries`] gives them to nobody else, so the like keeps
+    /// its own. Rides the tree: undo brings a change back with its id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decided_revision_ids: Vec<u32>,
     /// Phase 2 audit — typed `word/settings.xml` flags. Currently only
     /// `even_and_odd_headers`; grows as more settings get modelled.
     pub settings: DocumentSettings,
@@ -8608,6 +8616,7 @@ impl DocumentTree {
             comment_defs: Default::default(),
             comment_ranges: Default::default(),
             deleted_comments: Vec::new(),
+            decided_revision_ids: Vec::new(),
             settings: DocumentSettings::default(),
             styles: Default::default(),
             table_styles: Default::default(),
@@ -8670,6 +8679,7 @@ impl DocumentTree {
             comment_defs: Default::default(),
             comment_ranges: Default::default(),
             deleted_comments: Vec::new(),
+            decided_revision_ids: Vec::new(),
             settings: DocumentSettings::default(),
             styles: Default::default(),
             table_styles: Default::default(),
@@ -8734,6 +8744,7 @@ impl DocumentTree {
             comment_defs: Default::default(),
             comment_ranges: Default::default(),
             deleted_comments: Vec::new(),
+            decided_revision_ids: Vec::new(),
             settings: DocumentSettings::default(),
             styles: Default::default(),
             table_styles: Default::default(),
@@ -8777,6 +8788,7 @@ impl DocumentTree {
             comment_defs: Default::default(),
             comment_ranges: Default::default(),
             deleted_comments: Vec::new(),
+            decided_revision_ids: Vec::new(),
             settings: DocumentSettings::default(),
             styles: Default::default(),
             table_styles: Default::default(),
@@ -8820,6 +8832,7 @@ impl DocumentTree {
             comment_defs: Default::default(),
             comment_ranges: Default::default(),
             deleted_comments: Vec::new(),
+            decided_revision_ids: Vec::new(),
             settings: DocumentSettings::default(),
             styles: Default::default(),
             table_styles: Default::default(),
@@ -8916,6 +8929,7 @@ impl DocumentTree {
             comment_defs: Default::default(),
             comment_ranges: Default::default(),
             deleted_comments: Vec::new(),
+            decided_revision_ids: Vec::new(),
             settings: DocumentSettings::default(),
             styles: Default::default(),
             table_styles: Default::default(),
@@ -9970,6 +9984,7 @@ impl DocumentTree {
                 comment_defs: self.comment_defs.clone(),
                 comment_ranges: self.comment_ranges.clone(),
                 deleted_comments: self.deleted_comments.clone(),
+                decided_revision_ids: self.decided_revision_ids.clone(),
                 settings: self.settings.clone(),
                 styles: self.styles.clone(),
                 table_styles: self.table_styles.clone(),
@@ -10022,6 +10037,7 @@ impl DocumentTree {
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),
             deleted_comments: self.deleted_comments.clone(),
+            decided_revision_ids: self.decided_revision_ids.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
             table_styles: self.table_styles.clone(),
@@ -10432,6 +10448,7 @@ impl DocumentTree {
             comment_defs: split.comment_defs.clone(),
             comment_ranges: split.comment_ranges.clone(),
             deleted_comments: split.deleted_comments.clone(),
+            decided_revision_ids: split.decided_revision_ids.clone(),
             settings: split.settings.clone(),
             styles: split.styles.clone(),
             table_styles: split.table_styles.clone(),
@@ -10683,6 +10700,7 @@ impl DocumentTree {
             comment_defs,
             comment_ranges,
             deleted_comments: self.deleted_comments.clone(),
+            decided_revision_ids: self.decided_revision_ids.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
             table_styles: self.table_styles.clone(),
@@ -10766,6 +10784,7 @@ impl DocumentTree {
             comment_defs,
             comment_ranges,
             deleted_comments: self.deleted_comments.clone(),
+            decided_revision_ids: self.decided_revision_ids.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
             table_styles: self.table_styles.clone(),
@@ -10900,6 +10919,7 @@ impl DocumentTree {
             comment_defs,
             comment_ranges: self.comment_ranges.clone(),
             deleted_comments: self.deleted_comments.clone(),
+            decided_revision_ids: self.decided_revision_ids.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
             table_styles: self.table_styles.clone(),
@@ -11500,6 +11520,7 @@ impl DocumentTree {
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),
             deleted_comments: self.deleted_comments.clone(),
+            decided_revision_ids: self.decided_revision_ids.clone(),
             settings: self.settings.clone(),
             styles: styled.styles.clone(),
             table_styles: self.table_styles.clone(),
@@ -11596,6 +11617,7 @@ impl DocumentTree {
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),
             deleted_comments: self.deleted_comments.clone(),
+            decided_revision_ids: self.decided_revision_ids.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
             table_styles: self.table_styles.clone(),
@@ -11669,6 +11691,7 @@ impl DocumentTree {
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),
             deleted_comments: self.deleted_comments.clone(),
+            decided_revision_ids: self.decided_revision_ids.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
             table_styles: self.table_styles.clone(),
@@ -11861,6 +11884,7 @@ impl DocumentTree {
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),
             deleted_comments: self.deleted_comments.clone(),
+            decided_revision_ids: self.decided_revision_ids.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
             table_styles: self.table_styles.clone(),
@@ -12307,6 +12331,7 @@ impl DocumentTree {
                 comment_defs: self.comment_defs.clone(),
                 comment_ranges: self.comment_ranges.clone(),
                 deleted_comments: self.deleted_comments.clone(),
+                decided_revision_ids: self.decided_revision_ids.clone(),
                 settings: self.settings.clone(),
                 styles: self.styles.clone(),
                 table_styles: self.table_styles.clone(),
@@ -12473,6 +12498,7 @@ impl DocumentTree {
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),
             deleted_comments: self.deleted_comments.clone(),
+            decided_revision_ids: self.decided_revision_ids.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
             table_styles: self.table_styles.clone(),
@@ -12594,6 +12620,7 @@ impl DocumentTree {
                 comment_defs: self.comment_defs.clone(),
                 comment_ranges: self.comment_ranges.clone(),
                 deleted_comments: self.deleted_comments.clone(),
+                decided_revision_ids: self.decided_revision_ids.clone(),
                 settings: self.settings.clone(),
                 styles: self.styles.clone(),
                 table_styles: self.table_styles.clone(),
@@ -12643,6 +12670,7 @@ impl DocumentTree {
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),
             deleted_comments: self.deleted_comments.clone(),
+            decided_revision_ids: self.decided_revision_ids.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
             table_styles: self.table_styles.clone(),
@@ -12801,6 +12829,7 @@ impl DocumentTree {
                     comment_defs: self.comment_defs.clone(),
                     comment_ranges: self.comment_ranges.clone(),
                     deleted_comments: self.deleted_comments.clone(),
+                    decided_revision_ids: self.decided_revision_ids.clone(),
                     settings: self.settings.clone(),
                     styles: self.styles.clone(),
                     table_styles: self.table_styles.clone(),
@@ -12861,6 +12890,7 @@ impl DocumentTree {
                 comment_defs: self.comment_defs.clone(),
                 comment_ranges: self.comment_ranges.clone(),
                 deleted_comments: self.deleted_comments.clone(),
+                decided_revision_ids: self.decided_revision_ids.clone(),
                 settings: self.settings.clone(),
                 styles: self.styles.clone(),
                 table_styles: self.table_styles.clone(),
@@ -13092,6 +13122,7 @@ impl DocumentTree {
                 comment_defs: self.comment_defs.clone(),
                 comment_ranges: self.comment_ranges.clone(),
                 deleted_comments: self.deleted_comments.clone(),
+                decided_revision_ids: self.decided_revision_ids.clone(),
                 settings: self.settings.clone(),
                 styles: self.styles.clone(),
                 table_styles: self.table_styles.clone(),
@@ -13402,6 +13433,7 @@ impl DocumentTree {
             comment_defs: self.comment_defs.clone(),
             comment_ranges: self.comment_ranges.clone(),
             deleted_comments: self.deleted_comments.clone(),
+            decided_revision_ids: self.decided_revision_ids.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
             table_styles: self.table_styles.clone(),
@@ -20609,6 +20641,7 @@ mod tests {
             comment_defs: Default::default(),
             comment_ranges: Default::default(),
             deleted_comments: Vec::new(),
+            decided_revision_ids: Vec::new(),
             settings: DocumentSettings::default(),
             styles: Default::default(),
             table_styles: Default::default(),

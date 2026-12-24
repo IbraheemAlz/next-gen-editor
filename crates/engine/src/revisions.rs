@@ -170,6 +170,7 @@ impl DocumentTree {
         if !accept {
             out.drop_notes_gone_since(self);
         }
+        out.decided_revision_ids = self.ids_out_of_use(pick);
         (out, map)
     }
 

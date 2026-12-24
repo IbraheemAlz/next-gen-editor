@@ -18,10 +18,11 @@
 //! mark: its paragraph's text), and outside the body the part it is in —
 //! never from its position, so an edit
 //! elsewhere, or resolving a neighbour, leaves it unchanged; identical
-//! revisions are told apart in document order (the next free value).
-//! Nothing is stored on the model: the id is recomputed from the tree
-//! on every listing and every lookup, so undo, crash recovery and the
-//! snapshot envelope are untouched. Resolving either half of a tracked
+//! revisions are told apart in document order (the next free value). The
+//! id is recomputed from the tree on every listing and every lookup; the
+//! model only keeps the ids of decided changes that had a like
+//! ([`DocumentTree::decided_revision_ids`], issue #383), so that the like
+//! is not listed under them. Resolving either half of a tracked
 //! move resolves the whole move — every move revision sharing its
 //! [`crate::Revision::move_name`] — as Word does.
 
@@ -200,7 +201,37 @@ impl DocumentTree {
     /// document, and the body's come first: a change in another story never
     /// moves them.
     pub fn revision_entries(&self) -> Vec<RevisionEntry<'_>> {
-        let mut used = HashSet::new();
+        let entries = self.keyed_revision_entries();
+        entries.into_iter().map(|(_, entry)| entry).collect()
+    }
+
+    /// Issue #383 — the ids nobody may be given once `pick` is decided: the
+    /// ones of its changes that have a like which stays.
+    pub(crate) fn ids_out_of_use(&self, pick: &RevisionPick) -> Vec<u32> {
+        let RevisionPick::Only(decided) = pick else {
+            return Vec::new();
+        };
+        let entries = self.keyed_revision_entries();
+        let (gone, stay): (Vec<_>, Vec<_>) = entries
+            .into_iter()
+            .partition(|(_, e)| decided.contains(&e.at));
+        let stay: HashSet<u32> = stay.into_iter().map(|(key, _)| key).collect();
+        if stay.is_empty() {
+            return Vec::new();
+        }
+        let mut out = self.decided_revision_ids.clone();
+        out.extend(
+            gone.iter()
+                .filter(|(key, _)| stay.contains(key))
+                .map(|(_, e)| e.id),
+        );
+        out
+    }
+
+    /// The entries, each with the key its id was made of: changes that are
+    /// alike share one.
+    fn keyed_revision_entries(&self) -> Vec<(u32, RevisionEntry<'_>)> {
+        let mut used: HashSet<u32> = self.decided_revision_ids.iter().copied().collect();
         let mut out = Vec::new();
         for (story, blocks) in self.stories() {
             let place = story_key(&story);
@@ -210,16 +241,18 @@ impl DocumentTree {
                 while !used.insert(id) {
                     id = id.wrapping_add(1);
                 }
-                out.push(RevisionEntry {
+                let at = RevisionRef {
+                    story: story.clone(),
+                    path: path.clone(),
+                    slot,
+                };
+                let entry = RevisionEntry {
                     id,
-                    at: RevisionRef {
-                        story: story.clone(),
-                        path: path.clone(),
-                        slot,
-                    },
+                    at,
                     revision,
                     paragraph,
-                });
+                };
+                out.push((key, entry));
             };
             for item in items_deep(blocks) {
                 match item {

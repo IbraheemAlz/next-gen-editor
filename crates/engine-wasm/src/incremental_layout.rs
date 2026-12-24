@@ -365,6 +365,7 @@ pub(super) fn same_rules(a: &DocumentTree, b: &DocumentTree) -> bool {
         comment_defs: _,
         comment_ranges: _,
         deleted_comments: _,
+        decided_revision_ids: _,
         styles_dirty: _,
         hf_dirty: _,
         hf_copied_from: _,
