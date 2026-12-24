@@ -66,7 +66,7 @@ fn letter_doc(pages: usize) -> DocumentTree {
         next.as_paragraph_mut()
             .expect("paragraph")
             .props
-            .page_break_before = true;
+            .page_break_before = Some(true);
         doc.blocks.push_back(next);
     }
     doc.body_section.geometry = engine::PageGeometry::letter();

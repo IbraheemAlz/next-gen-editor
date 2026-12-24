@@ -510,7 +510,7 @@ fn an_automatic_gap_never_opens_a_page() {
     let plain = || spaced("next", 9, 0);
     /* The style's own "page break before". */
     let fresh = |mut p: engine::Paragraph| {
-        p.props.page_break_before = true;
+        p.props.page_break_before = Some(true);
         p
     };
     assert_eq!(opened(automatic("one"), fresh(automatic("next"))), 0.0);
@@ -543,7 +543,7 @@ fn a_new_document_is_one_of_word_2013() {
     ] {
         assert_eq!(doc.settings.compatibility_mode, Some(15), "{what}");
         let mut fresh = spaced("two", 30, 0);
-        fresh.props.page_break_before = true;
+        fresh.props.page_break_before = Some(true);
         doc.blocks = blocks(vec![spaced("one", 0, 0), fresh]).into();
         let bytes = format_docx::build_minimal_docx(&doc).expect("saved");
         let again = format_docx::read_docx(&bytes).expect("read").document;
@@ -585,7 +585,7 @@ fn what_opens_the_page_decides_the_first_space_before() {
         let page = layout(mode, spaced("one\u{000C}", 0, 10), next());
         assert_eq!(page[1].blocks[0].origin().y, 0.0, "a character, {mode:?}");
         let mut fresh = next();
-        fresh.props.page_break_before = true;
+        fresh.props.page_break_before = Some(true);
         let page = layout(mode, spaced("one", 0, 10), fresh);
         let top = page[1].blocks[0].origin().y;
         assert_eq!(top, behind_break_before, "pageBreakBefore, {mode:?}");

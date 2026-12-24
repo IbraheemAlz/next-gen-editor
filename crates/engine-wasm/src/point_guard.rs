@@ -22,6 +22,10 @@
 //! | `SetParagraphIndent` | `start_pt` / `end_pt` / `first_line_pt` | `-1584 ..= 1584` |
 //! | `SetLineSpacing` | `multiplier` | `<= 0` (clear) or `0.06 ..= 132` |
 //! | `SetParagraphSpacing` | `before_pt`, `after_pt` | `0 ..= 1584` |
+//! | `SetParagraphProperties` | `patch.set.{start_pt, end_pt, left_pt, right_pt, first_line_pt}` | `-1584 ..= 1584` (issue #1214) |
+//! | `SetParagraphProperties` | `patch.set.{before_pt, after_pt}` | `0 ..= 1584` |
+//! | `SetParagraphProperties` | `patch.set.line` | `0.06 ..= 132` lines, `0.7 ..= 1584` points |
+//! | `SetParagraphProperties` | `patch.set.outline_level` | `0 ..= 9` |
 //! | `SetTabStops` | `stops[i].position_pt` | `-1584 ..= 1584` |
 //! | `SetTabStops` | `stops` (the list length) | at most 64 (issue #503 residue) |
 //! | `SetLineNumbering` | `numbering.{count_by, start_at, distance_pt}` | `1 ..= 100`, `1 ..= 32767`, `0 ..= 1584` (issue #865) |
@@ -47,13 +51,13 @@
 
 use bridge::{
     BridgeParaPropertiesPatch, CellMarginSides, CellMarginsPatch, Command, ErrorKind, Event,
-    TableRowHeight, TableWidth,
+    LineDistance, ParagraphValues, TableRowHeight, TableWidth,
 };
 use engine::{
-    MAX_COLUMNS, MAX_LINE_SPACING_MULTIPLE, MAX_POINT_FIELD_PT, MAX_TAB_STOPS,
+    MAX_COLUMNS, MAX_LINE_SPACING_MULTIPLE, MAX_POINT_FIELD_PT, MAX_TAB_STOPS, MIN_LINE_HEIGHT_PT,
     MIN_LINE_SPACING_MULTIPLE, MIN_PAGE_SIDE_PT, column_count_in_bound, column_gutter_in_bound,
-    column_width_in_bound, indent_in_bound, line_spacing_multiple_in_bound, margin_in_bound,
-    page_side_in_bound, paragraph_spacing_in_bound, tab_position_in_bound,
+    column_width_in_bound, indent_in_bound, line_height_in_bound, line_spacing_multiple_in_bound,
+    margin_in_bound, page_side_in_bound, paragraph_spacing_in_bound, tab_position_in_bound,
 };
 
 /// A refused field: its name, value and the range it should have held.
@@ -201,6 +205,50 @@ fn paragraph_gap(field: &str, value: Option<f32>) -> Option<Refused> {
     })
 }
 
+/// Issue #1214 — the boxes of the Paragraph dialog.
+fn paragraph_values(set: &ParagraphValues) -> Option<Refused> {
+    [
+        ("start_pt", set.start_pt),
+        ("end_pt", set.end_pt),
+        ("left_pt", set.left_pt),
+        ("right_pt", set.right_pt),
+        ("first_line_pt", set.first_line_pt),
+    ]
+    .into_iter()
+    .find_map(|(side, pt)| indent(&format!("patch.set.{side}"), pt?))
+    .or_else(|| paragraph_gap("patch.set.before_pt", set.before_pt))
+    .or_else(|| paragraph_gap("patch.set.after_pt", set.after_pt))
+    .or_else(|| line_distance("patch.set.line", set.line?))
+    .or_else(|| {
+        let level = set.outline_level.filter(|l| *l > engine::BODY_TEXT_LEVEL)?;
+        Some(Refused {
+            field: "patch.set.outline_level".to_owned(),
+            value: f32::from(level),
+            range: format!("0..={}, Word's outline levels", engine::BODY_TEXT_LEVEL),
+        })
+    })
+}
+
+fn line_distance(field: &str, line: LineDistance) -> Option<Refused> {
+    let pt = match line {
+        /* Nothing to clear here: that is the patch's `from_style`. */
+        LineDistance::Multiple { lines } if lines <= 0.0 => {
+            return Some(Refused {
+                field: field.to_string(),
+                value: lines,
+                range: format!("{MIN_LINE_SPACING_MULTIPLE}..={MAX_LINE_SPACING_MULTIPLE} lines"),
+            });
+        }
+        LineDistance::Multiple { lines } => return multiple(field, lines),
+        LineDistance::AtLeast { pt } | LineDistance::Exactly { pt } => pt,
+    };
+    (!line_height_in_bound(pt)).then(|| Refused {
+        field: field.to_string(),
+        value: pt,
+        range: format!("{MIN_LINE_HEIGHT_PT}..={MAX_POINT_FIELD_PT}, Word's line height limits"),
+    })
+}
+
 fn para_patch(patch: &BridgeParaPropertiesPatch) -> Option<Refused> {
     let base = "properties.para_props";
     patch
@@ -318,6 +366,7 @@ fn first_refused(cmd: &Command) -> Option<Refused> {
         } => {
             paragraph_gap("before_pt", *before_pt).or_else(|| paragraph_gap("after_pt", *after_pt))
         }
+        Command::SetParagraphProperties { patch, .. } => paragraph_values(&patch.set),
         Command::SetTabStops { stops, .. } => tab_count("stops (tab stop count)", stops.len())
             .or_else(|| {
                 stops

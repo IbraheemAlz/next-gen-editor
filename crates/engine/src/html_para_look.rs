@@ -81,7 +81,7 @@ pub(crate) fn push_look(p: &Paragraph, shown: &ParaProperties, at: Standing, out
     for (name, twips) in [
         (start, indent.start_twips),
         (end, indent.end_twips),
-        ("text-indent", first_line(&indent)),
+        ("text-indent", indent.first_line()),
     ] {
         if twips != 0 {
             css.push(name, &twips_to_css_pt(twips));
@@ -132,7 +132,7 @@ pub(crate) fn push_look(p: &Paragraph, shown: &ParaProperties, at: Standing, out
     for (on, name, value) in [
         (shown.keep_next_on(), "page-break-after", "avoid"),
         (shown.keep_lines_on(), "page-break-inside", "avoid"),
-        (shown.page_break_before, "page-break-before", "always"),
+        (shown.page_break_before_on(), "page-break-before", "always"),
     ] {
         if on {
             css.push(name, value);
@@ -144,11 +144,6 @@ pub(crate) fn push_look(p: &Paragraph, shown: &ParaProperties, at: Standing, out
     }
     push_attr(out, "style", &css.0);
     push_attr(out, OWN, &own_list(&p.direct_overrides, at.rtl));
-}
-
-/// How much further in the first line starts; below 0, further out.
-fn first_line(i: &Indent) -> i32 {
-    i.first_line_twips.saturating_sub(i.hanging_twips)
 }
 
 /// A tab stop as Word writes it: `right dotted 453.5pt`.
@@ -183,7 +178,7 @@ fn own_list(direct: &ParaProperties, rtl: bool) -> String {
     for (name, value) in [
         ("start", i.names_start().then_some(i.start_twips)),
         ("end", i.names_end().then_some(i.end_twips)),
-        ("first", i.names_first_line().then_some(first_line(i))),
+        ("first", i.names_first_line().then_some(i.first_line())),
         (
             "before",
             direct
@@ -200,7 +195,7 @@ fn own_list(direct: &ParaProperties, rtl: bool) -> String {
         ("auto-after", auto(direct.auto_spacing.after)),
         ("keep-next", auto(direct.keep_next)),
         ("keep-lines", auto(direct.keep_lines)),
-        ("page-break", direct.page_break_before.then_some(1)),
+        ("page-break", auto(direct.page_break_before)),
     ] {
         if let Some(value) = value {
             list.push(name, &value.to_string());
@@ -320,14 +315,14 @@ fn own_properties(list: &str) -> ParaProperties {
             ("align", _) => p.alignment = read_align(v),
             ("start", Some(n)) => p.indent.set_start(n),
             ("end", Some(n)) => p.indent.set_end(n),
-            ("first", Some(n)) => set_first_line(&mut p.indent, n),
+            ("first", Some(n)) => p.indent.set_first_line_to(n),
             ("before", Some(n)) => p.set_space_before(n),
             ("after", Some(n)) => p.set_space_after(n),
             ("auto-before", _) => p.auto_spacing.before = flag,
             ("auto-after", _) => p.auto_spacing.after = flag,
             ("keep-next", _) => p.keep_next = flag,
             ("keep-lines", _) => p.keep_lines = flag,
-            ("page-break", _) => p.page_break_before = flag == Some(true),
+            ("page-break", _) => p.page_break_before = flag,
             ("line", _) => {
                 let (rule, twips) = v.split_once(' ').unwrap_or_default();
                 p.line_height = twips.parse().ok().and_then(|twips| match rule {
@@ -359,15 +354,6 @@ fn own_properties(list: &str) -> ParaProperties {
     p.borders = (lines != CellBorders::default()).then_some(lines);
     repair_para_props(&mut p);
     p
-}
-
-/// `twips` further in, or (below 0) out.
-fn set_first_line(indent: &mut Indent, twips: i32) {
-    if twips < 0 {
-        indent.set_hanging(twips.saturating_neg());
-    } else {
-        indent.set_first_line(twips);
-    }
 }
 
 /* ---- reading ----------------------------------------------------------- */
@@ -431,7 +417,7 @@ pub(crate) struct Declared {
     tabs: Rc<[TabStop]>,
     keep_next: Option<bool>,
     keep_lines: Option<bool>,
-    page_break: bool,
+    page_break: Option<bool>,
     /// Ours: what the paragraph itself has.
     own: Option<Rc<str>>,
 }
@@ -539,7 +525,7 @@ impl Declared {
         self.own = attr(body, OWN).map(|list| list.into());
         self.gaps = [None; 2];
         self.tabs = Rc::default();
-        (self.keep_next, self.keep_lines, self.page_break) = (None, None, false);
+        (self.keep_next, self.keep_lines, self.page_break) = (None, None, None);
         if matches!(name, "ul" | "ol" | "menu" | "dir" | "li") {
             /* How far in an item stands is the list's. */
             (self.sides, self.first_line) = ([None; 2], None);
@@ -580,7 +566,7 @@ impl Declared {
                 "tab-stops" => self.tabs = declared_tab_stops(v),
                 "page-break-after" | "break-after" => self.keep_next = is("avoid"),
                 "page-break-inside" | "break-inside" => self.keep_lines = is("avoid"),
-                "page-break-before" => self.page_break = is("always") == Some(true),
+                "page-break-before" => self.page_break = is("always"),
                 _ => {}
             }
         }
@@ -589,7 +575,7 @@ impl Declared {
             writes out every margin it does not have. */
             self.gaps = [None; 2];
             self.tabs = Rc::default();
-            (self.keep_next, self.keep_lines, self.page_break) = (None, None, false);
+            (self.keep_next, self.keep_lines, self.page_break) = (None, None, None);
             sides = sides.map(|twips| twips.filter(|t| *t > 0));
             self.first_line = self.first_line.filter(|t| *t > 0);
         } else if let Some(v) = line {
@@ -685,7 +671,7 @@ impl Declared {
                 out.indent.set_end(twips);
             }
             if let Some(twips) = self.first_line {
-                set_first_line(&mut out.indent, twips);
+                out.indent.set_first_line_to(twips);
             }
         }
         let [above, below] = self.gaps;
@@ -712,7 +698,7 @@ fn beyond(mut look: ParaProperties, given: &ParaProperties) -> ParaProperties {
     if near(i.end_twips, g.end_twips, 1) {
         (i.end_twips, i.zero.end) = (0, false);
     }
-    if near(first_line(i), first_line(g), 1) {
+    if near(i.first_line(), g.first_line(), 1) {
         (i.first_line_twips, i.hanging_twips, i.zero.first_line) = (0, 0, false);
     }
     /* A gap says both of its halves, or neither. */
@@ -759,7 +745,9 @@ fn beyond(mut look: ParaProperties, given: &ParaProperties) -> ParaProperties {
     if look.keep_lines == Some(given.keep_lines_on()) {
         look.keep_lines = None;
     }
-    look.page_break_before &= !given.page_break_before;
+    if look.page_break_before == Some(given.page_break_before_on()) {
+        look.page_break_before = None;
+    }
     /* Stops add up (issue #1073): the ones the style does not give, and a
     `Clear` for each of its own that the look lacks. A look that names none
     says nothing about them. */

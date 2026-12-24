@@ -240,7 +240,7 @@ pub fn apply_ppr(name: &[u8], e: &BytesStart, props: &mut ParaProperties) {
         keep_next` / `merged_with`). */
         b"w:keepNext" => props.keep_next = Some(toggle_on(e)),
         b"w:keepLines" => props.keep_lines = Some(toggle_on(e)),
-        b"w:pageBreakBefore" => props.page_break_before = toggle_on(e),
+        b"w:pageBreakBefore" => props.page_break_before = Some(toggle_on(e)),
         /* Issue #81 — read-only (see `ParaProperties::outline_level`):
         styles.xml feeds the TOC heading cascade; a direct one also
         rides the grab bag verbatim. */
@@ -422,7 +422,7 @@ mod tests {
         let p = parse_ppr(br#"<w:pPr><w:keepNext/><w:keepLines/><w:pageBreakBefore/></w:pPr>"#);
         assert_eq!(p.keep_next, Some(true));
         assert_eq!(p.keep_lines, Some(true));
-        assert!(p.page_break_before);
+        assert_eq!(p.page_break_before, Some(true));
     }
 
     /// Issue #178 — `<w:keepNext>` / `<w:keepLines>` are tri-state: an

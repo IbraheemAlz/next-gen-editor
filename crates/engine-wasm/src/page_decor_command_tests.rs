@@ -35,7 +35,9 @@ fn engine() -> Engine {
     for i in 1..4 {
         let mut next = first.clone();
         let p = next.as_paragraph_mut().expect("a paragraph");
-        p.props.page_break_before = i != 2;
+        for props in [&mut p.direct_overrides, &mut p.props] {
+            props.page_break_before = Some(i != 2);
+        }
         doc.blocks.push_back(next);
     }
     doc.blocks[1]

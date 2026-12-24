@@ -15,7 +15,7 @@ use super::*;
 
 type Span = (BridgeLogicalPos, BridgeLogicalPos);
 
-fn no_selection(command: &str) -> Event {
+pub(crate) fn no_selection(command: &str) -> Event {
     Event::error_kind(
         bridge::ErrorKind::NoSelection,
         format!("{command}: no active selection"),
@@ -24,7 +24,7 @@ fn no_selection(command: &str) -> Event {
 
 impl Engine {
     /// The live selection's ends, in document order.
-    fn live_span(&self) -> Option<Span> {
+    pub(crate) fn live_span(&self) -> Option<Span> {
         let sel = self.selection.as_ref()?;
         Some(ordered(sel.anchor.clone(), sel.caret.clone()))
     }
@@ -268,7 +268,7 @@ impl Engine {
 
     /// Fold the paragraph command `f` over the pieces of `span` (a cell
     /// rectangle's cells, else the range) and commit it.
-    fn format_paragraphs(
+    pub(crate) fn format_paragraphs(
         &mut self,
         (start, end): Span,
         said: &str,

@@ -989,28 +989,15 @@ fn ppr_children(
     /* Issue #178 — tri-state: `Some(false)` must round-trip as an
     explicit `w:val="0"`, not silent omission (omission means "inherit",
     which a style cascade can resolve to ON). */
-    if let Some(on) = props.keep_next {
-        ch.push(
-            rank(b"w:keepNext"),
-            if on {
-                "<w:keepNext/>".into()
-            } else {
-                "<w:keepNext w:val=\"0\"/>".into()
-            },
-        );
-    }
-    if let Some(on) = props.keep_lines {
-        ch.push(
-            rank(b"w:keepLines"),
-            if on {
-                "<w:keepLines/>".into()
-            } else {
-                "<w:keepLines w:val=\"0\"/>".into()
-            },
-        );
-    }
-    if props.page_break_before {
-        ch.push(rank(b"w:pageBreakBefore"), "<w:pageBreakBefore/>".into());
+    for (name, said) in [
+        ("w:keepNext", props.keep_next),
+        ("w:keepLines", props.keep_lines),
+        ("w:pageBreakBefore", props.page_break_before),
+    ] {
+        if let Some(on) = said {
+            let off = if on { "" } else { " w:val=\"0\"" };
+            ch.push(rank(name.as_bytes()), format!("<{name}{off}/>"));
+        }
     }
     /* Sprint 13 (#12) — `<w:numPr>` carries list membership. CT_PPrBase
     places numPr directly after pageBreakBefore (framePr/widowControl,
@@ -1660,7 +1647,7 @@ fn without_inherited(para: &Paragraph, props: &ParaProperties) -> Option<ParaPro
         omit!(line_height; direct.line_height.is_none());
         omit!(keep_next; direct.keep_next.is_none());
         omit!(keep_lines; direct.keep_lines.is_none());
-        omit!(page_break_before; !direct.page_break_before);
+        omit!(page_break_before; direct.page_break_before.is_none());
         p.tab_stops = own_tab_stops(&p.tab_stops, &direct.tab_stops, &inherited.tab_stops);
         omit!(shading, shading_pattern; direct.shading.is_none() && direct.shading_pattern.is_none());
         omit!(borders, border_spelling; direct.borders.is_none());
@@ -8871,7 +8858,7 @@ mod tests {
             direction: Some(TextDirection::Rtl),
             keep_next: Some(true),
             keep_lines: Some(false),
-            page_break_before: false,
+            page_break_before: None,
             borders: None,
             border_spelling: Default::default(),
             tab_stops: Vec::new(),
@@ -8981,7 +8968,7 @@ mod tests {
                 direction: Some(TextDirection::Rtl),
                 keep_next: Some(true),
                 keep_lines: Some(true),
-                page_break_before: true,
+                page_break_before: Some(true),
                 shading: Some([0xFF, 0xEE, 0xDD, 0xFF]),
                 ..Default::default()
             },

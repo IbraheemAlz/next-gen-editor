@@ -795,6 +795,11 @@ command_meta! {
     GetTextFields { .. } => M::QUERY ; (),
     // Issue #133 - the page of the note is the layout's: as for `GoToMatch`.
     GoToNote => M::SELECT.journal_resolved() ; (),
+    // Issue #1214 - the Paragraph dialog: read, and set over the selection.
+    GetParagraphProperties => M::QUERY ; (),
+    SetParagraphProperties { .. } => M::FORMAT ; (),
+    // Issue #1215 - a setting of the document, like the page colour.
+    SetAutoHyphenation { .. } => M::FORMAT ; (),
 }
 
 impl CommandKind {
@@ -1085,7 +1090,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 174;
+    const EXPECTED_VARIANT_COUNT: usize = 177;
 
     #[test]
     fn command_meta_is_exhaustive() {

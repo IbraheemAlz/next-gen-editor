@@ -1527,7 +1527,11 @@ fn gen_page_decor_command(u: &mut Unstructured) -> Command {
 /// Issue #874: `SetPageSetup`, any of its parts together.
 fn gen_measure_command(u: &mut Unstructured) -> Option<Command> {
     let some = |u: &mut Unstructured| u.ratio(1, 2).unwrap_or(false);
-    Some(match small(u, 6) {
+    Some(match small(u, 7) {
+        7 => Command::SetParagraphProperties {
+            range: u.ratio(3, 4).unwrap_or(true).then(|| range(u)),
+            patch: paragraph_patch(u),
+        },
         4 => Command::SetParagraphSpacing {
             range: Some(range(u)),
             before_pt: maybe_gap(u),
@@ -1624,6 +1628,38 @@ fn gen_measure_command(u: &mut Unstructured) -> Option<Command> {
             }
         }
     })
+}
+
+/// Issue #1214 - what the Paragraph dialog sends: any switches, the measures
+/// at their bounds and past them, and settings given back to the style.
+fn paragraph_patch(u: &mut Unstructured) -> bridge::ParagraphPropertiesPatch {
+    let some = |u: &mut Unstructured| u.ratio(1, 2).unwrap_or(false);
+    let mut patch: bridge::ParagraphPropertiesPatch = u.arbitrary().unwrap_or_default();
+    patch.from_style.truncate(16);
+    let set = &mut patch.set;
+    set.outline_level = some(u).then(|| small(u, 10) as u8);
+    for indent in [
+        &mut set.start_pt,
+        &mut set.end_pt,
+        &mut set.left_pt,
+        &mut set.right_pt,
+        &mut set.first_line_pt,
+    ] {
+        *indent = some(u).then(|| points_or_hostile(u, 200));
+    }
+    (set.before_pt, set.after_pt) = (maybe_gap(u), maybe_gap(u));
+    set.line = some(u).then(|| match small(u, 2) {
+        0 => bridge::LineDistance::Multiple {
+            lines: multiplier_or_hostile(u),
+        },
+        1 => bridge::LineDistance::AtLeast {
+            pt: unsigned_points_or_hostile(u, 60),
+        },
+        _ => bridge::LineDistance::Exactly {
+            pt: unsigned_points_or_hostile(u, 60),
+        },
+    });
+    patch
 }
 
 fn cell_margins(u: &mut Unstructured) -> bridge::CellMarginSides {
@@ -2508,6 +2544,10 @@ classify_variants! {
     SortParagraphs { .. } => true, // gen_table_command (#921)
     GetTextFields { .. } => false,
     GoToNote => true, // gen_note_command (#133)
+    GetParagraphProperties => false,
+    SetParagraphProperties { .. } => true, // gen_measure_command (#1214)
+    // Issue #1215 - one flag: the blind draw reaches it.
+    SetAutoHyphenation { .. } => false,
 }
 
 thread_local! {

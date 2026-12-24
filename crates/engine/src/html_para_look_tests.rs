@@ -64,7 +64,7 @@ fn formatted() -> ParaProperties {
         line_height: Some(LineHeight::Exact { twips: 313 }),
         keep_next: Some(true),
         keep_lines: Some(true),
-        page_break_before: true,
+        page_break_before: Some(true),
         borders: Some(CellBorders {
             top: line(6, 1),
             left: line(12, 4),

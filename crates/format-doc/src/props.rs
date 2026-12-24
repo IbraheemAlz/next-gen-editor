@@ -674,7 +674,7 @@ impl ParaProps {
             P_JC => self.jc = p.operand.first().map(|&v| (v, false)),
             P_F_KEEP => props.keep_lines = bool8(p),
             P_F_KEEP_FOLLOW => props.keep_next = bool8(p),
-            P_F_PAGE_BREAK_BEFORE => props.page_break_before = bool8(p).unwrap_or(false),
+            P_F_PAGE_BREAK_BEFORE => props.page_break_before = bool8(p),
             P_F_WIDOW_CONTROL => props.widow_control = bool8(p),
             /* sprmPOutLvl: 0-8 an outline level, 9 body text — the values
             OOXML's `w:outlineLvl` takes. */

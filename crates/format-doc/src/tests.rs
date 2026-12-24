@@ -1409,7 +1409,7 @@ fn keep_page_break_widow_and_outline_sprms() {
     let p = &ps[0].props;
     assert_eq!(p.keep_lines, Some(true));
     assert_eq!(p.keep_next, Some(false), "direct OFF beats the style's ON");
-    assert!(p.page_break_before);
+    assert_eq!(p.page_break_before, Some(true));
     assert_eq!(p.widow_control, Some(false));
     assert_eq!(p.outline_level, Some(9), "held to body text");
     assert_eq!(ps[1].style_id.as_deref(), Some("Heading1"));

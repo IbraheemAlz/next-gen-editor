@@ -9,6 +9,7 @@ use crate::common::{
     PictureFraming, PictureOffset, PictureSize, Point, Rect, RendererDowngrade, TextBoxHop,
     UnderlineStyle, VerticalScript,
 };
+use crate::paragraph::ParagraphPropertiesPatch;
 use crate::review::{ChangeTarget, MarkupView};
 use crate::table::{
     CellMarginSides, ParagraphSortKey, TableAlignment, TableAutoFit, TableAxis, TableCellsPatch,
@@ -1971,6 +1972,26 @@ pub enum Command {
     /// its note, and from a note back behind its reference; the view follows.
     /// Answers `SelectionChanged`; anywhere else nothing moves.
     GoToNote,
+    /// Issue #1214 — what the paragraphs the live selection reaches show of
+    /// their settings, for the Paragraph dialog. A pure read; replies
+    /// [`crate::Event::ParagraphProperties`].
+    GetParagraphProperties,
+    /// Issue #1214 — change those settings: what the patch names and nothing
+    /// else, where a paragraph does not show it already. One undo step for
+    /// all of it, none when nothing changes; recorded in review mode.
+    SetParagraphProperties {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        range: Option<LogicalRange>,
+        patch: ParagraphPropertiesPatch,
+    },
+    /// Issue #1215 — divide words at the ends of the lines, in the whole
+    /// document (`<w:autoHyphenation/>`), or not. One undo step, none when it
+    /// is so already. Never tracked, as in Word. Replies `SelectionChanged`
+    /// (`auto_hyphenation`).
+    SetAutoHyphenation {
+        on: bool,
+    },
 }
 
 /// Issue #1050 — where in a header or footer the page number stands.

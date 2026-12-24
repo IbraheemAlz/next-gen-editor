@@ -3,7 +3,9 @@
 
 use std::borrow::Cow;
 
-use crate::{BlockPath, ParaProperties, Paragraph, PathStep, StyleCascade, TextDirection};
+use crate::{
+    BlockPath, ParaProperties, Paragraph, PathStep, StyleCascade, TableCellLayer, TextDirection,
+};
 
 /// A paragraph as it lays out.
 pub(crate) struct ShownParagraph<'a> {
@@ -23,13 +25,7 @@ impl crate::DocumentTree {
         path: &BlockPath,
         para: &'a Paragraph,
     ) -> ShownParagraph<'a> {
-        let in_cell = path
-            .steps
-            .iter()
-            .any(|s| matches!(s, PathStep::Cell { .. }));
-        let layer = (in_cell && !self.table_styles.is_empty())
-            .then(|| self.table_layer_at(path))
-            .flatten();
+        let layer = self.cell_layer(path);
         let cascade = cascade.in_table_cell(layer.as_ref());
         let direction =
             (para.props.direction).or_else(|| cascade.direction(para.style_id.as_deref()));
@@ -38,5 +34,13 @@ impl crate::DocumentTree {
                 .map_or(Cow::Borrowed(&para.props), Cow::Owned),
             rtl: direction == Some(TextDirection::Rtl),
         }
+    }
+
+    /// What the style of its table gives the paragraph at `path` (issue #356).
+    pub(crate) fn cell_layer(&self, path: &BlockPath) -> Option<TableCellLayer> {
+        let in_cell = (path.steps.iter()).any(|s| matches!(s, PathStep::Cell { .. }));
+        (in_cell && !self.table_styles.is_empty())
+            .then(|| self.table_layer_at(path))
+            .flatten()
     }
 }

@@ -303,8 +303,8 @@ fn an_alignment_does_not_move_the_letter_and_an_indent_does() {
 #[test]
 fn a_page_break_before_the_paragraph_comes_before_its_letter() {
     let breaks = |p: &mut engine::Paragraph, on: bool| {
-        p.props.page_break_before = on;
-        p.direct_overrides.page_break_before = on;
+        p.props.page_break_before = Some(on);
+        p.direct_overrides.page_break_before = Some(on);
     };
     let mut made = engine(LATIN, |p| breaks(p, true));
     assert_eq!(pages_of(&made).len(), 2);
