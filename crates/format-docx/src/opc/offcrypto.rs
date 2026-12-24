@@ -44,6 +44,10 @@ use crate::error::DocxError;
 /// MS-OFFCRYPTO §2.3.4.11: "spinCount … MUST NOT be greater than
 /// 10,000,000".
 pub const MAX_SPIN_COUNT: u32 = 10_000_000;
+/// MS-OFFCRYPTO §2.3.4.10, `ST_BlockSize`: an even number from 2 to 4096.
+const MAX_BLOCK_SIZE: usize = 4096;
+/// The longest key AES has, in bytes.
+const MAX_KEY_LEN: usize = 32;
 /// Agile package segment size.
 pub(super) const SEGMENT: usize = 4096;
 /// Agile block keys: of the password key encryptor (MS-OFFCRYPTO §2.3.4.13)
@@ -389,8 +393,14 @@ fn decrypt_agile(
         return Err(malformed("spinCount above 10,000,000"));
     }
     let (key_len, pw_key_len) = (d.key_bits / 8, d.pw_key_bits / 8);
-    if d.pw_block_size == 0 || d.key_block_size == 0 || d.pw_salt.is_empty() {
+    /* Issue #1407 — these are the file's own numbers, and each becomes the
+    length of a buffer: a size of 4 GB took the engine down on opening. */
+    let is_block = |size: usize| (1..=MAX_BLOCK_SIZE).contains(&size);
+    if !is_block(d.pw_block_size) || !is_block(d.key_block_size) || d.pw_salt.is_empty() {
         return Err(malformed("block size / salt"));
+    }
+    if pw_key_len > MAX_KEY_LEN {
+        return Err(malformed("keyBits"));
     }
     let h = pw_hash.password_hash(&d.pw_salt, password, d.pw_spin);
     let derive = |block: &[u8]| pw_hash.block_key(&h, block, pw_key_len);
@@ -840,6 +850,23 @@ mod tests {
         let mut huge = info[..8].to_vec();
         huge.extend_from_slice(text.as_bytes());
         assert!(decrypt_agile(&huge, &package, "pass", u64::MAX).is_err());
+        /* Issue #1407 — a block or a key longer than there is one: refused
+        before anything of that length is made. */
+        for (is, says) in [
+            ("blockSize=\"16\"", "blockSize=\"4098\""),
+            ("blockSize=\"16\"", "blockSize=\"4000000000\""),
+            ("keyBits=\"", "keyBits=\"4000000"),
+        ] {
+            let text = String::from_utf8_lossy(&info[8..]).into_owned();
+            assert!(text.contains(is), "{text}");
+            let mut large = info[..8].to_vec();
+            large.extend_from_slice(text.replace(is, says).as_bytes());
+            let refused = decrypt_agile(&large, &package, "pass", u64::MAX);
+            assert!(
+                matches!(refused, Err(DocxError::UnsupportedEncryption(_))),
+                "{says}"
+            );
+        }
         for cut in [0, 4, 8, 20, 200, info.len() - 1] {
             let _ = decrypt_agile(&info[..cut], &package, "pass", u64::MAX);
             let _ = decrypt_standard(&info[..cut], &package, "pass", u64::MAX);
