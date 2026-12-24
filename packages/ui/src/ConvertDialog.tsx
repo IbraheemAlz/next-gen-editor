@@ -16,7 +16,7 @@ export const noCharacter = (): string => t('Type the character to separate the t
 export const ConvertDialog: Component<{
     open: boolean;
     title: string;
-    command: 'CONVERT_TEXT_TO_TABLE' | 'CONVERT_TABLE_TO_TEXT';
+    'data-nge-command': 'CONVERT_TEXT_TO_TABLE' | 'CONVERT_TABLE_TO_TEXT';
     onClose: () => void;
     /** The reply, or what is missing in the form. */
     apply: () => Promise<Event> | string;
@@ -53,7 +53,7 @@ export const ConvertDialog: Component<{
                         class="nge-btn nge-btn--primary"
                         type="submit"
                         form={id}
-                        data-nge-command={props.command}
+                        {...{ 'data-nge-command': props['data-nge-command'] }}
                         disabled={answer.busy()}
                     >
                         {t('OK')}

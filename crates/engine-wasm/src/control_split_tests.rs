@@ -249,10 +249,15 @@ fn a_control_in_other_markup_is_split() {
     let wrap =
         |open: &str, close: &str| p(&(r("ab") + open + &rich(7, &r("cd")) + close + &r("ef")));
     let change = "<w:ins w:id=\"1\" w:author=\"A\" w:date=\"2026-01-01T00:00:00Z\">";
-    for (open, close) in [
-        ("<w:hyperlink w:anchor=\"x\">", "</w:hyperlink>"),
-        (change, "</w:ins>"),
-        ("<w:fldSimple w:instr=\" QUOTE x \">", "</w:fldSimple>"),
+    for (open, close, code) in [
+        ("<w:hyperlink w:anchor=\"x\">", "</w:hyperlink>", ""),
+        (change, "</w:ins>", ""),
+        /* It goes on over both lines, as runs with its code (#1133). */
+        (
+            "<w:fldSimple w:instr=\" QUOTE x \">",
+            "</w:fldSimple>",
+            "QUOTE x",
+        ),
     ] {
         let mut e = open_docx(docx_with_body(&wrap(open, close)));
         let before = saved(&mut e);
@@ -262,7 +267,7 @@ fn a_control_in_other_markup_is_split() {
             panic!("save");
         };
         assert!(notes.is_empty(), "{open}: {notes:?}");
-        assert_eq!(shape(&mut e), "ab<c>|<d>ef", "{open}");
+        assert_eq!(shape(&mut e), format!("ab{code}<c>|<d>ef"), "{open}");
         apply(&mut e, Command::Undo);
         assert_eq!(saved(&mut e), before);
     }

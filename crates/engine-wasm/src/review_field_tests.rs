@@ -122,6 +122,7 @@ fn a_number_that_changes_twice_has_one_record() {
                 above: true,
                 without_label: false,
                 picture: None,
+                chapter: None,
             },
         );
         assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");

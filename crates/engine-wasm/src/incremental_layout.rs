@@ -64,8 +64,8 @@ struct Inputs {
     fonts: u64,
     fields: engine::FieldEnv,
     active_empty_part: Option<(String, bool)>,
-    /// A field shows the number of pages.
-    counts_pages: bool,
+    /// What the fields ask of the pages.
+    asked: page_texts::Asked,
 }
 
 /// One pass of the wrap loop.
@@ -232,6 +232,9 @@ struct Run {
     at: usize,
     /// Pages that got another border.
     changed: Vec<usize>,
+    /// Issue #1317 — pages of the last layout that say something else of the
+    /// pages around them.
+    retitled: Vec<usize>,
     /// The finished pages when the last point was made.
     seen: usize,
     endnotes: Rc<HashSet<engine::NoteAnchor>>,
@@ -426,8 +429,8 @@ impl Inputs {
             fonts,
             fields,
             active_empty_part,
-            /* A field in a block or in a story: both are compared. */
-            counts_pages: _,
+            /* Fields in a block or in one of the parts compared below. */
+            asked: _,
         } = self;
         *scale == other.scale
             && *fonts == other.fonts
@@ -1005,10 +1008,42 @@ impl Reuse {
         self.run.kept..self.run.joined.unwrap_or(total)
     }
 
+    /// What the fields of the document ask of its pages.
+    pub(super) fn asked(&self) -> page_texts::Asked {
+        self.inputs.asked.clone()
+    }
+
+    /// Issue #1317 — the finished `pages` are to say `texts` of the pages
+    /// around them: which of the last layout's say something else so far. Where
+    /// that may move their text, they are laid out again.
+    pub(super) fn retitle(
+        &mut self,
+        asked: &page_texts::Asked,
+        pages: &[PageBox],
+        texts: &[engine::PageTexts],
+    ) {
+        let fresh = self.fresh(pages.len());
+        let said = pages.iter().map(|page| &page.decor.texts).zip(texts);
+        let old = said.enumerate().filter(|(page, _)| !fresh.contains(page));
+        let mut other = Vec::new();
+        for (page, (then, now)) in old.filter(|(_, (then, now))| then != now) {
+            if asked.moves_text(then, now) {
+                self.lost = Some(Lost::PageTotal);
+            }
+            other.push(page);
+        }
+        self.run.retitled = other;
+    }
+
+    /// The pages [`Self::retitle`] found.
+    pub(super) fn retitled(&self) -> Vec<usize> {
+        self.run.retitled.clone()
+    }
+
     /// Whether what is behind the flow can be done for the fresh pages alone.
     pub(super) fn settle(&mut self, total: usize) -> bool {
         let reused = self.fresh(total) != (0..total);
-        if reused && self.inputs.counts_pages && total != self.run.old_total {
+        if reused && self.inputs.asked.total && total != self.run.old_total {
             self.lost = Some(Lost::PageTotal);
         }
         !self.is_lost()
@@ -1048,12 +1083,14 @@ impl Reuse {
         }
     }
 
-    /// The pages of the last pass whose text boxes are not laid out.
-    pub(super) fn unframed(&self, total: usize) -> Range<usize> {
+    /// The pages of the last pass whose text boxes are not laid out, or say
+    /// something else now.
+    pub(super) fn unframed(&self, total: usize) -> Vec<usize> {
         if self.run.old.as_ref().is_some_and(|old| old.framed) {
-            self.fresh(total)
+            let other = self.run.retitled.iter().copied();
+            self.fresh(total).chain(other).collect()
         } else {
-            0..total
+            (0..total).collect()
         }
     }
 
@@ -1089,7 +1126,7 @@ impl Reuse {
         let differs = || {
             let known = run.checked.saturating_sub(run.kept);
             let mut pairs = pages[fresh.clone()].iter().zip(&old.pages).take(known);
-            let page = pairs.position(|(now, then)| now != then)?;
+            let page = pairs.position(|(now, then)| now != then && !same_but_titled(now, then))?;
             Some(Some((run.kept + page) as u32))
         };
         /* Issue #87 — a deeper layout of the same document has the pages of
@@ -1129,7 +1166,8 @@ impl Reuse {
                 }
             }
             page_facts::append(&mut facts, tail, pages, paths, blocks);
-            for page in run.changed.iter().filter(|i| !fresh.contains(i)) {
+            let other = run.changed.iter().chain(&run.retitled);
+            for page in other.filter(|i| !fresh.contains(i)) {
                 facts[*page].rename();
             }
             facts
@@ -1177,6 +1215,18 @@ impl PassNotes {
             .chain(pages)
             .collect()
     }
+}
+
+/// Whether two pages differ in nothing but what they say of the pages around
+/// them: one in front of all headings shows the title of the first.
+fn same_but_titled(a: &PageBox, b: &PageBox) -> bool {
+    let untitled = |page: &PageBox| {
+        let mut page = page.clone();
+        page.decor.texts = engine::PageTexts::default();
+        (page.header, page.footer) = (None, None);
+        page
+    };
+    a.decor.texts != b.decor.texts && untitled(a) == untitled(b)
 }
 
 /// Whether two pages show the same. A text box is equal to another by what it
@@ -1316,15 +1366,12 @@ impl Engine {
         {
             return None;
         }
-        let mut counts_pages = field_layout::needs_page_total(&doc.blocks);
-        for part in [&doc.headers, &doc.footers] {
-            counts_pages |= part.values().any(field_layout::needs_page_total);
-        }
-        for notes in [&doc.footnote_stories, &doc.endnote_stories] {
-            counts_pages |= notes
-                .values()
-                .any(|n| field_layout::needs_page_total(&n.body));
-        }
+        let asked = {
+            let last = self.layout_memory.borrow();
+            let last = last.as_ref().map(|memory| &memory.inputs);
+            let last = last.filter(|last| same_rules(&last.doc, &doc));
+            page_texts::Asked::of(&doc, last.map(|last| (&last.doc, &last.asked)))
+        };
         Some(Inputs {
             bands: engine::resolve_hf_inheritance(&sections),
             markers: doc.note_markers(),
@@ -1338,7 +1385,7 @@ impl Engine {
             live,
             sections,
             cfg,
-            counts_pages,
+            asked,
         })
     }
 }

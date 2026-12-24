@@ -36,14 +36,12 @@ fn a_language_goes_by_its_script_and_a_letter_by_its_own() {
     ] {
         assert_eq!(LangSlot::of_language(tag), slot, "{tag}");
     }
-    let letters = "aß\u{416}\u{645}\u{5D0}\u{E01}\u{65E5}\u{3042}7 .\u{64E}";
-    let slots: Vec<_> = letters.chars().map(LangSlot::of_letter).collect();
-    let [latin, complex, asian] = [Some(Latin), Some(ComplexScript), Some(EastAsian)];
-    assert_eq!(
-        slots[..8],
-        [latin, latin, latin, complex, complex, complex, asian, asian]
-    );
-    assert_eq!(slots[8..], [None, None, None, None]);
+    let slots = |text: &str| -> Vec<_> { text.chars().map(LangSlot::of_letter).collect() };
+    assert_eq!(slots("a\u{DF}\u{416}"), [Some(Latin); 3]);
+    assert_eq!(slots("\u{645}\u{5D0}\u{E01}"), [Some(ComplexScript); 3]);
+    assert_eq!(slots("\u{65E5}\u{3042}\u{30FC}"), [Some(EastAsian); 3]);
+    /* A digit, a space, a full stop; a vowel mark, a tatweel, an accent. */
+    assert_eq!(slots("7 .\u{64E}\u{640}\u{301}"), [None; 6]);
 }
 
 #[test]
