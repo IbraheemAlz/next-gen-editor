@@ -34,9 +34,9 @@ fn a11y_change(r: &Revision) -> A11yChange {
 /// Issue #1434 — how many threads one run names, and how long the name of an
 /// author in it may be. Every run has its own copy of both, and the file says
 /// how many there are: 6,200 comments over 6,200 paragraphs, 64 KB, were 38
-/// million names. Nobody listens to more than some: the page says the others
-/// in the list of comments, which has every one. Word takes 255 characters for
-/// a name.
+/// million names. Nobody listens to more than some: they are those that begin
+/// last, the nearest to the text, and the page says the others in the list of
+/// comments, which has every one. Word takes 255 characters for a name.
 const MAX_THREADS_OF_RUN: usize = 16;
 const MAX_AUTHOR_CHARS: usize = 255;
 
@@ -61,12 +61,14 @@ impl RunFacts {
         at: u32,
     ) -> Self {
         let link = links.iter().find(|l| l.start <= at && at < l.end);
-        let on = comments.iter().filter(|c| c.lo <= at && at < c.hi);
-        let on = on.take(MAX_THREADS_OF_RUN);
+        let on = comments.iter().rev().filter(|c| c.lo <= at && at < c.hi);
+        let on = on.take(MAX_THREADS_OF_RUN).map(|c| region_name(c.id));
+        let mut comments: Vec<String> = on.collect();
+        comments.reverse();
         RunFacts {
             link: link.map(a11y_delta::a11y_link),
             change: change_at(p, at).map(a11y_change),
-            comments: on.map(|c| region_name(c.id)).collect(),
+            comments,
         }
     }
 
@@ -379,20 +381,25 @@ mod limit_tests {
     /// Issue #1434 — what every run has a copy of does not grow with the file.
     #[test]
     fn a_run_names_some_threads_and_the_beginning_of_a_long_name() {
-        let doc = engine::DocumentTree::from_paragraphs(["a".to_owned()]);
+        let doc = engine::DocumentTree::from_paragraphs(["a word".to_owned()]);
         let engine::Block::Paragraph(p) = &doc.blocks[0] else {
             panic!("a paragraph");
         };
-        let on = |id| Commented {
-            lo: 0,
-            hi: 1,
+        let on = |lo, id| Commented {
+            lo,
+            hi: 6,
             id,
             begins: false,
         };
-        let comments: Vec<Commented> = (0..300).map(on).collect();
-        let facts = RunFacts::at(p, &[], &comments, 0);
-        assert_eq!(facts.comments.len(), MAX_THREADS_OF_RUN);
-        assert_eq!(facts.comments[0], "comment-0");
+        let mut comments: Vec<Commented> = (0..300).map(|id| on(0, id)).collect();
+        /* And one on the second word alone. */
+        comments.push(on(2, 1_000));
+        let first = RunFacts::at(p, &[], &comments, 0);
+        assert_eq!(first.comments.len(), MAX_THREADS_OF_RUN);
+        assert_eq!(first.comments[0], "comment-284");
+        let second = RunFacts::at(p, &[], &comments, 2);
+        assert_eq!(second.comments.len(), MAX_THREADS_OF_RUN);
+        assert_eq!(second.comments[MAX_THREADS_OF_RUN - 1], "comment-1000");
         assert_eq!(told_author(&"A".repeat(100_000)).len(), MAX_AUTHOR_CHARS);
         assert_eq!(told_author("Sara"), "Sara");
     }
