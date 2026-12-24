@@ -199,6 +199,7 @@ fn what_the_selected_text_does_not_agree_on_is_said_for_each() {
     ];
     for (at, (other, normal)) in rows.into_iter().enumerate() {
         let mut e = engine_of(&["plain spaced"]);
+        let steps = e.undo.depth();
         let only_this = core::array::from_fn(|k| k == at);
         select(&mut e, 6, 12);
         set(&mut e, other);
@@ -213,7 +214,7 @@ fn what_the_selected_text_does_not_agree_on_is_said_for_each() {
         assert_eq!(differ(&mut e), [false; 3], "normal, all of it");
         select(&mut e, 6, 12);
         assert_eq!(read(&mut e).0, TextEffects::default());
-        assert_eq!(e.undo.depth(), 2, "one step each");
+        assert_eq!(e.undo.depth(), steps + 2, "one step each");
     }
 }
 
