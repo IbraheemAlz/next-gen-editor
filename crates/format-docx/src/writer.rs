@@ -12057,6 +12057,11 @@ mod theme_tests;
 #[path = "writer_columns_tests.rs"]
 mod columns_tests;
 
+/// Issue #865 — `<w:sectPrChange>`: what a section was, not what it is.
+#[cfg(test)]
+#[path = "writer_section_change_tests.rs"]
+mod section_change_tests;
+
 /// Issue #610 — `<w:pgMar w:gutter>`, `<w:rtlGutter/>`, `<w:gutterAtTop/>`.
 #[cfg(test)]
 #[path = "writer_gutter_tests.rs"]

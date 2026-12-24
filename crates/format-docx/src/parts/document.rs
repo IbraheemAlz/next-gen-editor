@@ -1420,6 +1420,15 @@ pub(crate) fn parse_sect_pr_fragment(
     let mut seen_root = false;
     loop {
         match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) if e.name().as_ref() == b"w:sectPrChange" => {
+                let end = e.to_end().into_owned();
+                if reader
+                    .read_to_end_into(end.name(), &mut Vec::new())
+                    .is_err()
+                {
+                    break;
+                }
+            }
             Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
                 if !seen_root {
                     seen_root = true;
@@ -2538,6 +2547,12 @@ pub(crate) fn parse_document_xml_with_events(
                     }
                     b"w:ilvl" if in_num_pr => {
                         list_ilvl = attr_val(&e, b"w:val").and_then(|v| v.parse().ok());
+                    }
+                    /* Issue #865 — a tracked section change holds the page
+                    setup the section HAD, in a `<w:sectPr>` of its own; it
+                    rides the section's bytes. */
+                    b"w:sectPrChange" if in_sect_pr => {
+                        capture_subtree(xml, prev_pos, &mut reader, &e)?;
                     }
                     n if in_sect_pr => cur_sect.apply(n, &e),
                     n if in_run && in_rpr && !rpr_child_is_modeled(n) => {
