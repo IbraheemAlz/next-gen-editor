@@ -24960,14 +24960,12 @@ impl Engine {
     ) -> Event {
         let epath = bridge_to_engine_path(path);
         let hops = match self.resolve_story_image("ResizeImage", &story, &epath, at) {
-            Ok((hops, io)) => {
-                if !hops.is_empty() && io.is_none() {
-                    return Event::error_kind(
-                        bridge::ErrorKind::NoSuchTarget,
-                        "ResizeImage: no picture at that address in the text box",
-                    );
-                }
-                hops
+            Ok((hops, Some(_))) => hops,
+            Ok(_) => {
+                return Event::error_kind(
+                    bridge::ErrorKind::NoSuchTarget,
+                    "ResizeImage: no picture at that address",
+                );
             }
             Err(e) => return *e,
         };
@@ -39217,6 +39215,8 @@ mod shape_turn_tests;
 #[cfg(test)]
 mod floating_steps_tests;
 
+#[cfg(test)]
+mod picture_address_tests;
 #[cfg(test)]
 mod picture_insert_tests;
 
