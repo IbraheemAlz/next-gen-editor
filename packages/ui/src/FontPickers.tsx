@@ -33,11 +33,23 @@
  * family (`font_source.*_from_theme`, which `Substituted` alone cannot
  * say) the marker keeps the origin: "(theme → Carlito)".
  */
-import { createSignal, createMemo, createEffect, For, Show, type Component } from 'solid-js';
+import {
+    createSignal,
+    createMemo,
+    createEffect,
+    For,
+    onCleanup,
+    Show,
+    type Component,
+} from 'solid-js';
 import {
     createEditorCommands,
     createEditorState,
+    formatShortcutLabel,
+    onUiRequest,
+    useEngine,
     useFontRegistry,
+    withShortcut,
 } from '@nge/core';
 import { createDraftInput } from './createDraftInput';
 import { focusEditorInput } from './focus';
@@ -46,7 +58,10 @@ import { FontDialog } from './FontDialog';
 import { protectionGate } from './protectionGate';
 import './FontPickers.css';
 
-const FONT_SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 72];
+/** Word's list — the sizes Ctrl+Shift+> / < walk (`engine::FONT_SIZE_LIST`,
+ *  issue #848). */
+const FONT_SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72];
+const SIZE_KEYS = `(${formatShortcutLabel('font-larger')} larger, ${formatShortcutLabel('font-smaller')} smaller)`;
 
 export const FontPickers: Component = () => {
     const cmd = createEditorCommands();
@@ -60,6 +75,12 @@ export const FontPickers: Component = () => {
     /* Issue #449 - family / size / the Font dialog all send APPLY_FORMATTING,
        which read-only, comments-only and forms protection refuse. */
     const gate = protectionGate(state, 'setFontFamily', 'setFontSize', 'setSlotFormat');
+    /* Issue #848 — Ctrl+D opens the dialog where its button would. */
+    onCleanup(
+        onUiRequest(useEngine(), 'font-dialog', () => {
+            if (ready() && !gate.locked()) setDialogOpen(true);
+        }),
+    );
     /* Issue #423 — the slot the caret's text reads, and its resolution. */
     const slotKey = () =>
         state.caretFontSlot() === 'ComplexScript' ? 'complex_script' : 'latin';
@@ -230,8 +251,8 @@ export const FontPickers: Component = () => {
                 placeholder={sizeMixed() ? '—' : undefined}
                 title={gate.title(
                     sizeMixed()
-                        ? 'Font size in points — the selection holds several sizes'
-                        : 'Font size in points',
+                        ? `Font size in points — the selection holds several sizes ${SIZE_KEYS}`
+                        : `Font size in points ${SIZE_KEYS}`,
                 )}
                 onInput={() => sizeDraft.typed()}
                 onChange={(e) => {
@@ -264,7 +285,10 @@ export const FontPickers: Component = () => {
                 aria-haspopup="dialog"
                 aria-label="Font dialog: format Latin and complex-script text separately"
                 title={gate.title(
-                    'Font… — family, size, bold and italic for Latin text and for complex scripts (Arabic, Hebrew, …) separately',
+                    withShortcut(
+                        'Font… — family, size, bold and italic for Latin text and for complex scripts (Arabic, Hebrew, …) separately',
+                        'font-dialog',
+                    ),
                 )}
                 disabled={!ready() || gate.locked()}
                 data-nge-command="APPLY_FORMATTING"

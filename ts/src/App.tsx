@@ -26,7 +26,12 @@ import { startTelemetry } from './state/telemetry';
 import { attachUnloadGuard } from './state/unload-guard';
 import { devHooksEnabled, installDevHook, resolveTelemetryEndpoint } from './dev-hooks';
 import { attachDragDrop } from './input/dnd';
-import { createFontRegistry, createTelemetryConfig, type FontRegistry } from '@nge/core';
+import {
+    createFontRegistry,
+    createTelemetryConfig,
+    formatPainterFor,
+    type FontRegistry,
+} from '@nge/core';
 import type { Command, Event } from './engine/types';
 import { topPos } from './engine/types';
 import './styles/editor.css';
@@ -375,7 +380,13 @@ export function App() {
                 engineReady={() => !booting()}
                 onRevealCaret={revealCaret}
             >
-                <div class="editor-viewport" ref={viewportEl}>
+                <div
+                    class="editor-viewport"
+                    classList={{
+                        'editor-viewport--painting': formatPainterFor(client).mode() !== 'off',
+                    }}
+                    ref={viewportEl}
+                >
                     {/* Issue #387 — keyboard-driven caret moves scroll the
                         caret into view (pointer clicks never do). */}
                     <CaretReveal store={store} viewport={() => viewportEl} />

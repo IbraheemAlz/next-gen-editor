@@ -33,6 +33,7 @@ use layout::{
     paginate::{PageGeometry as PaginatorGeometry, Paginator},
 };
 use lru::LruCache;
+use paragraph_gap::Place;
 use render::atlas::GlyphAtlas;
 use render::canvas2d_backend::render_canvas2d;
 use render::dirty::DirtyTracker;
@@ -68,6 +69,7 @@ mod open_error;
 mod paragraph_cache;
 mod paragraph_cache_key;
 mod paragraph_decor;
+mod paragraph_gap;
 mod pdf_semantics;
 mod read_report;
 /// Issues #708 / #712 — a crash-recovery journal that replays without
@@ -85,6 +87,9 @@ mod emu_guard;
 /// Issue #501 — the command-boundary font-size range guard (a run / mark /
 /// style size stays inside Word's 1..=1638 pt).
 mod font_size_guard;
+/// Issues #847 / #848 — Clear Formatting, Format Painter, Change Case and
+/// the formatting keys.
+mod format_commands;
 /// Issue #503 - the command-boundary range guard for the page / paragraph
 /// point fields (margins, indents, column gutter, tab stops, line-spacing
 /// multiples stay inside Word's limits).
@@ -132,7 +137,6 @@ struct RenderConfig {
 /// direction of its own and no `<w:docDefaults>` `<w:bidi>` falls back
 /// to, whatever its text, issue #731; it was RTL, which laid every empty paragraph
 /// and table cell out right to left in a Latin document).
-#[cfg(any(test, feature = "fuzz-native"))]
 const SHELL_PX_SIZE: f32 = 24.0;
 #[cfg(any(test, feature = "fuzz-native"))]
 const SHELL_LINE_HEIGHT: f32 = 36.0;
@@ -144,7 +148,6 @@ const SHELL_LINE_HEIGHT: f32 = 36.0;
 const SHELL_BASE_SCALE: f32 = (4.0_f64 / 3.0) as f32;
 /// The seed / fallback-root face id: the first Latin entry of
 /// `ts/public/fonts.json` `defaults_by_script`.
-#[cfg(any(test, feature = "fuzz-native"))]
 const SHELL_SEED_FONT_ID: &str = "liberation";
 
 #[cfg(any(test, feature = "fuzz-native"))]
@@ -313,6 +316,10 @@ struct EngineSnapshotV1 {
     stashed_body_selection: Option<SelectionState>,
     active_story: StoryTarget,
     pending_format: Option<SpanStyle>,
+    /// Issue #847 — the Format Painter's copied formatting. Absent while
+    /// nothing was copied (and in older snapshots).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    copied_format: Option<engine::CopiedFormat>,
     caret_affinity: CaretAffinity,
     tracking_changes: bool,
     review_author: String,
@@ -1346,6 +1353,9 @@ pub struct Engine {
     /// interactive `InsertText` overlays it onto the typed text. It persists
     /// across keystrokes and is cleared only when the caret moves.
     pending_format: Option<SpanStyle>,
+    /// Issue #847 — the formatting the Format Painter carries
+    /// (`Command::CopyFormatting`), until the next copy or a new document.
+    copied_format: Option<engine::CopiedFormat>,
     /// Incremental-relayout cache (Backlog #13): memoizes `layout_paragraph`
     /// keyed by a content + render-config hash. An edit only re-shapes the
     /// changed paragraph; the rest are clones shifted by a Y delta. Issue
@@ -1612,6 +1622,7 @@ fn assemble_engine(
         composition: None,
         composition_flushed: false,
         pending_format: None,
+        copied_format: None,
         layout_cache: new_layout_cache(),
         layout_snapshot: RefCell::new(None),
         sections_memo: RefCell::new(None),
@@ -3785,6 +3796,23 @@ impl<'a> StyleContext<'a> {
         }
     }
 
+    /// Issue #826 — how two neighbouring paragraphs' spacing combines in
+    /// this document (every flow's [`layout::StackCursor`] and the body
+    /// paginator take it from here).
+    fn gap_rule(&self) -> layout::GapRule {
+        if self.no_html_auto_spacing() {
+            layout::GapRule::Sum
+        } else {
+            layout::GapRule::Larger
+        }
+    }
+
+    /// `<w:doNotUseHTMLParagraphAutoSpacing/>`
+    /// ([`engine::DocumentSettings::no_html_auto_spacing`]).
+    fn no_html_auto_spacing(&self) -> bool {
+        self.settings.is_some_and(|s| s.no_html_auto_spacing)
+    }
+
     /// Issue #639 — the document's `<w:defaultTabStop>`, twips
     /// ([`engine::DocumentSettings::default_tab_stop_twips`]).
     fn default_tab_twips(&self) -> u32 {
@@ -4534,7 +4562,7 @@ fn layout_story_blocks_cut(
     plan: &layout::WrapPlan,
 ) -> Vec<LayoutBlock> {
     let mut out: Vec<LayoutBlock> = Vec::with_capacity(blocks.len());
-    let mut y = 0.0_f32;
+    let mut stack = layout::StackCursor::new(sctx.gap_rule());
     for (block_idx, block) in blocks.iter().enumerate() {
         let mut lb = match block {
             engine::Block::Paragraph(para) => {
@@ -4595,15 +4623,12 @@ fn layout_story_blocks_cut(
                 cache,
             )),
         };
-        let (before, after) = match block {
-            engine::Block::Paragraph(p) => paragraph_spacing_px(p, scale),
-            engine::Block::Table(_) => (0.0, 0.0),
-        };
+        let (before, after) = paragraph_gap::story_gaps_px(blocks, block_idx, scale, sctx);
         /* Issue #173 — a table keeps its jc / tblInd offset. */
         let mut o = lb.origin();
         o.x = lb.placement_dx();
         lb.set_origin(o);
-        lb.stack_at(out.last_mut(), &mut y, before, after);
+        stack.place(out.last_mut(), &mut lb, before, after);
         out.push(lb);
     }
     out
@@ -5252,7 +5277,7 @@ fn lay_out_header_footer_box(
     composition: Option<&CompositionState>,
 ) -> layout::HeaderFooterBox {
     let mut out: Vec<LayoutBlock> = Vec::with_capacity(blocks.len());
-    let mut y = 0.0_f32;
+    let mut stack = layout::StackCursor::new(sctx.gap_rule());
     for (block_idx, block) in blocks.iter().enumerate() {
         let mut lb = match block {
             engine::Block::Paragraph(para) => {
@@ -5378,12 +5403,13 @@ fn lay_out_header_footer_box(
                 cache,
             )),
         };
-        /* Issue #648 — identically bordered neighbours are one box. */
-        y = layout::join_stacked(out.last_mut(), &mut lb, y);
-        let mut o = lb.origin();
-        o.y = y;
-        lb.set_origin(o);
-        y += lb.size().height;
+        /* Issue #816 — a band's paragraphs keep their spacing like every
+        other flow's; the last one's space-after counts in the band's
+        height (`HeaderFooterBox::content_height`), so it takes the same
+        room from the body as in a cell. Issue #648 — identically bordered
+        neighbours are one box. */
+        let (before, after) = paragraph_gap::story_gaps_px(blocks, block_idx, scale, sctx);
+        stack.place(out.last_mut(), &mut lb, before, after);
         out.push(lb);
     }
     layout::HeaderFooterBox {
@@ -5708,86 +5734,17 @@ fn block_path_plus(path: &BridgeBlockPath, by: u32) -> BridgeBlockPath {
     out
 }
 
-/// Pull the four Phase-2 indent fields off `para.props`, convert to layout
-/// px. Returned in `(indent_start, indent_end, first_line, hanging)`.
-fn props_to_layout_indents(props: &engine::ParaProperties, scale: f32) -> (f32, f32, f32, f32) {
-    (
-        twips_to_layout_px(props.indent.start_twips, scale),
-        twips_to_layout_px(props.indent.end_twips, scale),
-        twips_to_layout_px(props.indent.first_line_twips, scale),
-        twips_to_layout_px(props.indent.hanging_twips, scale),
-    )
-}
-
-/// Issue #50 / #58 — per-slot merge of a paragraph's direct `<w:ind>` over
-/// its resolved numbering-level indent (`resolved_list_indent`, stamped by
-/// the marker resolver next to `resolved_marker`), in twips. A direct
-/// `<w:ind>` attribute wins over the level's, but a PARTIAL direct indent
-/// (a ruler end-indent drag writes `{0, E, 0, 0}`; a docx pPr may carry only
-/// `w:ind w:end`) must not strip the level's start/hanging wholesale — that
-/// re-creates the issue-#50 invisible-marker collapse this fallback exists
-/// to fix. "Set" is approximated as non-zero, the same flat-struct
-/// trade-off documented on `ParaProperties::merged_with`. `firstLine`/
-/// `hanging` merge as a pair (mutually exclusive in OOXML — one side being
-/// set shadows both of the level's).
-///
-/// Issue #778 — both indents are LOGICAL (`w:ind` start / end, ECMA-376
-/// §17.3.1.12: `start` is the leading edge, the right one in a `w:bidi`
-/// paragraph), and so are the layout slots (`layout_paragraph` places an
-/// RTL line's right edge at `max_width − indent_start`). The level's
-/// start therefore stays in the start slot for every direction: an RTL
-/// list item is indented from the RIGHT margin with its marker in the
-/// right-hand hanging gutter. (It used to be swapped into the end slot,
-/// which indented the item from the left and drew the marker over the
-/// text.)
-///
-/// Shared by [`effective_layout_indents`] (layout, converts to px) and
-/// `indent_for_caret` (the Ruler read-back, converts to pt) so the two can
-/// never diverge again — issue #58 was exactly that divergence, where the
-/// Ruler read raw `props.indent` and reported 0 for a toggled list whose
-/// rendered text was visibly indented.
-fn effective_indent_twips(para: &engine::Paragraph) -> (i32, i32, i32, i32) {
-    let d = para.props.indent;
-    let Some(li) = para.resolved_list_indent else {
-        return (
-            d.start_twips,
-            d.end_twips,
-            d.first_line_twips,
-            d.hanging_twips,
-        );
-    };
-    let s = if d.start_twips != 0 {
-        d.start_twips
-    } else {
-        li.start_twips
-    };
-    let e = if d.end_twips != 0 {
-        d.end_twips
-    } else {
-        li.end_twips
-    };
-    let (fl, hang) = if d.first_line_twips != 0 || d.hanging_twips != 0 {
-        (d.first_line_twips, d.hanging_twips)
-    } else {
-        (li.first_line_twips, li.hanging_twips)
-    };
-    (s, e, fl, hang)
-}
-
-/// Issue #50 — the indents that actually reach `layout_paragraph`. Without
-/// the numbering-level fallback an interactively-toggled list lays out at
-/// indent 0 and `build_marker`'s clamp paints the bullet underneath the
-/// first text glyph — the invisible marker of issue #50.
+/// The indents that reach `layout_paragraph`, in layout px: `(start, end,
+/// first_line, hanging)` of [`engine::Paragraph::shown_indent`] — the ruler's
+/// read-back (`indent_for_caret`) reads the same, so the two cannot differ
+/// (issues #50 / #58).
 fn effective_layout_indents(para: &engine::Paragraph, scale: f32) -> (f32, f32, f32, f32) {
-    if para.resolved_list_indent.is_none() {
-        return props_to_layout_indents(&para.props, scale);
-    }
-    let (s, e, fl, hang) = effective_indent_twips(para);
+    let shown = para.shown_indent();
     (
-        twips_to_layout_px(s, scale),
-        twips_to_layout_px(e, scale),
-        twips_to_layout_px(fl, scale),
-        twips_to_layout_px(hang, scale),
+        twips_to_layout_px(shown.start_twips, scale),
+        twips_to_layout_px(shown.end_twips, scale),
+        twips_to_layout_px(shown.first_line_twips, scale),
+        twips_to_layout_px(shown.hanging_twips, scale),
     )
 }
 
@@ -7351,18 +7308,6 @@ fn cached_paragraph_is_consistent(
             .all(|l| l.source_start <= len && l.runs.iter().all(|r| r.source_range.end <= len))
 }
 
-/// Issue #623 — `para`'s resolved `<w:spacing>` in layout px, `(before,
-/// after)`: the ONE read of it for the body loop, the note / text-box
-/// story loop and the table cells. A cell passes the paragraph as it lays
-/// out ([`StyleContext::cell_paragraph`]), so its table style's spacing
-/// (Word's "Table Grid": after = 0) decides, not the model's `props`.
-fn paragraph_spacing_px(para: &engine::Paragraph, scale: f32) -> (f32, f32) {
-    (
-        twips_to_layout_px(para.props.spacing.before_twips, scale),
-        twips_to_layout_px(para.props.spacing.after_twips, scale),
-    )
-}
-
 /// One cell's blocks at `content_width_px`, stacked from `y = 0`.
 /// `depth` is the nesting level a table among `blocks` sits at (the
 /// enclosing table's plus one): inner tables come from the
@@ -7374,7 +7319,7 @@ fn paragraph_spacing_px(para: &engine::Paragraph, scale: f32) -> (f32, f32) {
 /// the paragraphs a table past the cap flattens to).
 ///
 /// Issue #623 — the paragraphs keep their space-before / space-after like
-/// the body's ([`LayoutBlock::stack_at`]), the first one's before and the
+/// the body's ([`layout::StackCursor`]), the first one's before and the
 /// last one's after included: the content is `layout::stacked_height`
 /// tall, which is what the row and `<w:vAlign>` measure.
 fn layout_cell_blocks(
@@ -7385,9 +7330,9 @@ fn layout_cell_blocks(
     layer: Option<&engine::TableCellLayer>,
 ) -> Vec<LayoutBlock> {
     let mut out: Vec<LayoutBlock> = Vec::with_capacity(blocks.len());
-    let mut y = 0.0_f32;
+    let mut at = layout::StackCursor::new(tl.sctx.gap_rule());
     let mut stack = |mut lb: LayoutBlock, (before, after): (f32, f32), out: &mut Vec<_>| {
-        lb.stack_at(out.last_mut(), &mut y, before, after);
+        at.place(out.last_mut(), &mut lb, before, after);
         out.push(lb);
     };
     /* Issue #455 — a cell paragraph is stamped with its decorations like
@@ -7396,6 +7341,7 @@ fn layout_cell_blocks(
     #356 — laid out (and stamped) as the cell's table style formats it. */
     let cell_paragraph = |tl: &mut TableLayout<'_, '_>,
                           p: &engine::Paragraph,
+                          place: Place<'_>,
                           layer: Option<&engine::TableCellLayer>| {
         let sctx = tl.sctx.in_cell(layer);
         let p = sctx.cell_paragraph(p);
@@ -7413,19 +7359,20 @@ fn layout_cell_blocks(
         pb.fields = field_layout::layout_fields(&p, sctx);
         (
             LayoutBlock::Paragraph(pb),
-            paragraph_spacing_px(&p, tl.scale),
+            paragraph_gap::gaps_px(&p, place, tl.scale, sctx),
         )
     };
-    for b in blocks {
+    let at = |i: usize| blocks.get(i);
+    for (i, b) in blocks.iter().enumerate() {
         match b {
             engine::Block::Paragraph(p) => {
-                let (lb, spacing) = cell_paragraph(tl, p, layer);
+                let (lb, spacing) = cell_paragraph(tl, p, Place::in_flow(&at, i), layer);
                 stack(lb, spacing, &mut out);
             }
             engine::Block::Table(t) if depth >= MAX_TABLE_LAYOUT_DEPTH => {
                 tl.nesting_capped = true;
                 for p in flatten_table_paragraphs(t) {
-                    let (lb, spacing) = cell_paragraph(tl, p, None);
+                    let (lb, spacing) = cell_paragraph(tl, p, Place::alone(), None);
                     stack(lb, spacing, &mut out);
                 }
             }
@@ -11453,6 +11400,11 @@ impl Engine {
             // `Table.dirty = true` so the writer regenerates on save.
             Command::InsertTable { at, rows, cols } => self.do_insert_table(at, rows, cols),
             Command::InsertTableAtCaret { rows, cols } => self.do_insert_table_at_caret(rows, cols),
+            Command::ClearFormatting { scope } => self.do_clear_formatting(scope),
+            Command::CopyFormatting => self.do_copy_formatting(),
+            Command::PasteFormatting => self.do_paste_formatting(),
+            Command::ChangeCase { to } => self.do_change_case(to),
+            Command::FormatSelection { op } => self.do_format_selection(op),
             Command::DeleteTable { path } => self.do_delete_table(path),
             Command::InsertRow {
                 table_path,
@@ -11593,6 +11545,11 @@ impl Engine {
                 style_id,
                 properties,
             } => self.do_modify_style(style_id, properties),
+            Command::SetParagraphSpacing {
+                range,
+                before_pt,
+                after_pt,
+            } => self.do_set_paragraph_spacing(range, before_pt, after_pt),
             Command::SetLineSpacing { range, multiplier } => {
                 self.do_set_line_spacing(range, multiplier)
             }
@@ -12617,6 +12574,7 @@ impl Engine {
             stashed_body_selection: self.stashed_body_selection.clone(),
             active_story: self.active_story.clone(),
             pending_format: self.pending_format.clone(),
+            copied_format: self.copied_format.clone(),
             caret_affinity: self.caret_affinity,
             tracking_changes: self.tracking_changes,
             review_author: self.review_author.clone(),
@@ -12882,6 +12840,7 @@ impl Engine {
         self.selection = s.selection;
         self.stashed_body_selection = s.stashed_body_selection;
         self.pending_format = s.pending_format;
+        self.copied_format = s.copied_format;
         self.mark_selection = s.mark_selection;
         /* Issue #615 — never persisted: a restored session extends from
         its (snapped) selection ends. */
@@ -13842,6 +13801,7 @@ impl Engine {
                 /* Issue #354 — even-numbered pages swap the inside /
                 outside margins under `<w:mirrorMargins/>`. */
                 .with_mirror_margins(doc.settings.mirror_margins)
+                .with_gap_rule(sctx.gap_rule())
                 /* Issue #647 — the pages carry the layout scale: border
                 widths and separator rules follow the zoom / DPR. */
                 .with_scale(scale)
@@ -14112,7 +14072,12 @@ impl Engine {
                                 &mut cache,
                             )
                         };
-                        let (mut before_px, after_px) = paragraph_spacing_px(para, scale);
+                        let (mut before_px, after_px) = paragraph_gap::gaps_px(
+                            para,
+                            Place::in_flow(&|i| doc.blocks.get(i), block_idx as usize),
+                            scale,
+                            sctx,
+                        );
                         let mut para_box = para_box;
                         /* Issue #328 — push the waiting drop cap first,
                         zero-height, at this paragraph's top (it takes
@@ -14121,11 +14086,9 @@ impl Engine {
                             paragraph_decor::stamp_paragraph_decor(&mut probe, para, scale);
                             let prev_pages_in_pag = pag.page_count_emitted();
                             let cap_path = c.path.clone();
-                            pag.push_block(
-                                LayoutBlock::Paragraph(c.into_frame(&probe)),
-                                before_px,
-                                0.0,
-                            );
+                            let mut frame = c.into_frame(&probe);
+                            frame.flow.auto_before = paragraph_gap::automatic_before(para, sctx);
+                            pag.push_block(LayoutBlock::Paragraph(frame), before_px, 0.0);
                             attach_block_paths(
                                 pag,
                                 prev_pages_in_pag,
@@ -14177,6 +14140,7 @@ impl Engine {
                         footer, note and text-box paragraphs are laid
                         out elsewhere and ignore it, as Word does. */
                         para_box.flow.page_break_before = para.props.page_break_before;
+                        para_box.flow.auto_before = paragraph_gap::automatic_before(para, sctx);
                         /* Issue #328 — a drop-cap frame (`<w:framePr
                         w:dropCap>`) followed by a paragraph of the same
                         section waits for it instead of taking flow. */
@@ -15163,6 +15127,7 @@ impl Engine {
     /// reaches the nested paragraphs too.
     fn format_pieces(
         &self,
+        doc: &DocumentTree,
         start: &BridgeLogicalPos,
         end: &BridgeLogicalPos,
     ) -> Vec<(EnginePos, EnginePos)> {
@@ -15170,11 +15135,7 @@ impl Engine {
         let Some(CellRect { table, rows, cols }) = self.cell_rect_for(start, end) else {
             return linear();
         };
-        let targets = self.undo.current().cell_rect_targets(
-            &bridge_to_engine_path(table.clone()),
-            rows,
-            cols,
-        );
+        let targets = doc.cell_rect_targets(&bridge_to_engine_path(table.clone()), rows, cols);
         /* The cell a path sits in: the table path plus the `Cell` step. */
         let cell_key = table.steps.len() + 1;
         let mut pieces: Vec<(EnginePos, EnginePos)> = Vec::new();
@@ -15222,16 +15183,30 @@ impl Engine {
         end: &BridgeLogicalPos,
         mut f: impl FnMut(&DocumentTree, EnginePos, EnginePos) -> Option<DocumentTree>,
     ) -> Option<DocumentTree> {
-        let date = self.tracking_changes.then(|| self.current_review_date());
+        self.fold_pieces_in(self.undo.current(), start, end, true, &mut f)
+    }
+
+    /// [`Self::fold_changed_pieces`] over `doc`, the tree the selection
+    /// addresses (issue #848: the edited story's too); `record`: with review
+    /// mode on each changed paragraph records its change (the body's do).
+    fn fold_pieces_in(
+        &self,
+        doc: &DocumentTree,
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
+        record: bool,
+        mut f: impl FnMut(&DocumentTree, EnginePos, EnginePos) -> Option<DocumentTree>,
+    ) -> Option<DocumentTree> {
+        let date = (record && self.tracking_changes).then(|| self.current_review_date());
         let review = self.review_stamp(date.as_deref());
-        let mut doc: Option<DocumentTree> = None;
-        for (s, e) in self.format_pieces(start, end) {
-            let base = doc.as_ref().unwrap_or(self.undo.current());
+        let mut changed: Option<DocumentTree> = None;
+        for (s, e) in self.format_pieces(doc, start, end) {
+            let base = changed.as_ref().unwrap_or(doc);
             if let Some(next) = base.paragraph_command(s, e, review, &mut f) {
-                doc = Some(next);
+                changed = Some(next);
             }
         }
-        doc
+        changed
     }
 
     /// Issue #662 — who records a tracked paragraph-property change:
@@ -17426,6 +17401,7 @@ impl Engine {
             cell_properties: self.cell_properties_for_caret(&sel.caret.path),
             tab_stops: self.tab_stops_for_caret(&sel.caret.path),
             paragraph_indent: self.indent_for_caret(&sel.caret.path),
+            paragraph_spacing: self.paragraph_spacing_over(&start, &end),
             is_tracking_changes: self.tracking_changes,
             undo_depth: self.undo.depth(),
             list_ilvl: self.list_ilvl_for_caret(&sel.caret.path),
@@ -17487,8 +17463,8 @@ impl Engine {
     /// Issue #58 — this used to read raw `para.props.indent` directly, so
     /// a toggled list (whose indent lives in `resolved_list_indent`, not
     /// `props.indent`) read back as all-zero even though the paragraph
-    /// visibly rendered indented. Routes through the same per-slot merge
-    /// [`effective_layout_indents`] uses so the Ruler can never lie about
+    /// visibly rendered indented. Reads what layout reads
+    /// ([`engine::Paragraph::shown_indent`]) so the Ruler can never lie about
     /// what was actually painted. Issue #778 — both are logical (`start`
     /// is the right-hand edge of an RTL paragraph, as the Ruler draws it).
     fn indent_for_caret(&self, path: &BridgeBlockPath) -> BridgeIndent {
@@ -17497,14 +17473,14 @@ impl Engine {
             let Some(para) = d.paragraph_at_path(&engine_path) else {
                 return BridgeIndent::default();
             };
-            let (s, e, fl, hang) = effective_indent_twips(para);
+            let shown = para.shown_indent();
             /* twips → pt (20 twips = 1 pt). first_line/hanging are mutually
             exclusive in OOXML; at most one is non-zero, so the difference
             recovers the signed offset. */
             BridgeIndent {
-                start_pt: s as f32 / 20.0,
-                end_pt: e as f32 / 20.0,
-                first_line_pt: (fl - hang) as f32 / 20.0,
+                start_pt: shown.start_twips as f32 / 20.0,
+                end_pt: shown.end_twips as f32 / 20.0,
+                first_line_pt: (shown.first_line_twips - shown.hanging_twips) as f32 / 20.0,
             }
         })
     }
@@ -17993,6 +17969,42 @@ impl Engine {
     /// footer / note story resolves against the same value.
     fn document_direction(&self) -> ShapingDirection {
         document_base_direction(self.undo.current(), self.layout_base_direction())
+    }
+
+    /// Issue #815 — the space before / after the paragraphs the range
+    /// reaches (the ones a paragraph command over it changes: a cell
+    /// rectangle's, any depth) — each `None` where they differ.
+    fn paragraph_spacing_over(
+        &self,
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
+    ) -> bridge::BridgeParagraphSpacing {
+        let doc = &self.selection_doc();
+        let paths: Vec<EngineBlockPath> = if start == end {
+            vec![bridge_to_engine_path(start.path.clone())]
+        } else {
+            self.format_targets_in(doc, start, end)
+                .into_iter()
+                .map(|t| t.path)
+                .collect()
+        };
+        let mut gaps = paths.iter().filter_map(|p| doc.paragraph_gaps_at(p));
+        let Some(first) = gaps.next() else {
+            return bridge::BridgeParagraphSpacing::default();
+        };
+        let (mut before, mut after) = (Some(first.before_twips), Some(first.after_twips));
+        for g in gaps {
+            before = before.filter(|v| *v == g.before_twips);
+            after = after.filter(|v| *v == g.after_twips);
+            if before.is_none() && after.is_none() {
+                break;
+            }
+        }
+        let pt = |twips: i32| twips as f32 / 20.0;
+        bridge::BridgeParagraphSpacing {
+            before_pt: before.map(pt),
+            after_pt: after.map(pt),
+        }
     }
 
     /// Tri-state paragraph direction across the selection: `Some(dir)`
@@ -22350,17 +22362,33 @@ impl Engine {
                     twips: (m * 240.0).round() as i32,
                 });
             }
+            /* Issue #815 — a number switches an automatic gap the style
+            has off (only then: the switch is spelled into the style). */
+            let auto = {
+                let doc = self.undo.current();
+                doc.style_cascade()
+                    .para(&doc.style_defaults, Some(&style_id))
+                    .auto_spacing
+            };
+            if let Some(v) = p.space_before_pt {
+                out.set_space_before((v * 20.0).round() as i32);
+                out.auto_spacing.before = auto.before_on().then_some(false);
+            }
+            if let Some(v) = p.space_after_pt {
+                out.set_space_after((v * 20.0).round() as i32);
+                out.auto_spacing.after = auto.after_on().then_some(false);
+            }
             if let Some(v) = p.indent_start_pt {
-                out.indent.start_twips = (v * 20.0).round() as i32;
+                out.indent.set_start((v * 20.0).round() as i32);
             }
             if let Some(v) = p.indent_end_pt {
-                out.indent.end_twips = (v * 20.0).round() as i32;
+                out.indent.set_end((v * 20.0).round() as i32);
             }
             if let Some(v) = p.first_line_pt {
                 if v >= 0.0 {
-                    out.indent.first_line_twips = (v * 20.0).round() as i32;
+                    out.indent.set_first_line((v * 20.0).round() as i32);
                 } else {
-                    out.indent.hanging_twips = (-v * 20.0).round() as i32;
+                    out.indent.set_hanging((-v * 20.0).round() as i32);
                 }
             }
             out
@@ -22448,6 +22476,40 @@ impl Engine {
             return self.selection_changed();
         }
         self.layout_cache.get_mut().clear();
+        self.dirty.invalidate(full_page_rect(self.scale()));
+        if let Err(e) = self.maybe_repaint_result() {
+            return *e;
+        }
+        self.selection_changed()
+    }
+
+    /// `Command::SetParagraphSpacing` (issue #815). Nothing to change: no
+    /// undo step, no repaint. No layout cache is cleared: spacing sits
+    /// around a paragraph box, and the table cache is keyed by it (#623).
+    fn do_set_paragraph_spacing(
+        &mut self,
+        range: BridgeLogicalRange,
+        before_pt: Option<f32>,
+        after_pt: Option<f32>,
+    ) -> Event {
+        let (start, end) = ordered(range.start, range.end);
+        if self.story_active() {
+            let caret = start.clone();
+            return self.story_mutate_changed(
+                move |d| {
+                    let (s, e) = (to_engine_pos(start), to_engine_pos(end));
+                    d.try_set_paragraph_spacing(s, e, before_pt, after_pt)
+                },
+                caret,
+                true,
+            );
+        }
+        let new_doc = self.fold_changed_pieces(&start, &end, |d, s, e| {
+            d.try_set_paragraph_spacing(s, e, before_pt, after_pt)
+        });
+        if !self.undo.push_if_changed(new_doc) {
+            return self.selection_changed();
+        }
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -22752,6 +22814,8 @@ impl Engine {
         self.composition = None;
         self.composition_flushed = false;
         self.pending_format = None;
+        /* Issue #847 — its styles and lists are the old document's. */
+        self.copied_format = None;
         self.caret_affinity = CaretAffinity::default();
         self.a11y_cache = None;
         self.image_cache.clear();
@@ -24970,6 +25034,7 @@ mod tests {
             composition: None,
             composition_flushed: false,
             pending_format: None,
+            copied_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
             sections_memo: RefCell::new(None),
@@ -25870,6 +25935,7 @@ mod tests {
             composition: None,
             composition_flushed: false,
             pending_format: None,
+            copied_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
             sections_memo: RefCell::new(None),
@@ -25938,6 +26004,7 @@ mod tests {
             composition: None,
             composition_flushed: false,
             pending_format: None,
+            copied_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
             sections_memo: RefCell::new(None),
@@ -25997,6 +26064,7 @@ mod tests {
             composition: None,
             composition_flushed: false,
             pending_format: None,
+            copied_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
             sections_memo: RefCell::new(None),
@@ -26138,6 +26206,7 @@ mod tests {
             composition: None,
             composition_flushed: false,
             pending_format: None,
+            copied_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
             sections_memo: RefCell::new(None),
@@ -26764,6 +26833,7 @@ mod tests {
             end_twips: 0,
             first_line_twips: 0,
             hanging_twips: 360,
+            ..Default::default()
         });
         assert_eq!(
             effective_layout_indents(&para, 1.0),
@@ -26820,6 +26890,7 @@ mod tests {
                 composition: None,
                 composition_flushed: false,
                 pending_format: None,
+                copied_format: None,
                 layout_cache: new_layout_cache(),
                 layout_snapshot: RefCell::new(None),
                 sections_memo: RefCell::new(None),
@@ -26862,6 +26933,7 @@ mod tests {
             end_twips: 0,
             first_line_twips: 0,
             hanging_twips: 360,
+            ..Default::default()
         });
         let path = BridgeBlockPath::top(0);
         let e = test_engine(para.clone());
@@ -26914,6 +26986,7 @@ mod tests {
             end_twips: 0,
             first_line_twips: 0,
             hanging_twips: 360,
+            ..Default::default()
         });
         let k3 = paragraph_layout_key(&para, &cfg, 1.0, 300.0, empty_sctx());
         assert_ne!(k_plain, k1);
@@ -30602,6 +30675,7 @@ mod tests {
             composition: None,
             composition_flushed: false,
             pending_format: None,
+            copied_format: None,
             layout_cache: new_layout_cache(),
             layout_snapshot: RefCell::new(None),
             sections_memo: RefCell::new(None),
@@ -35974,6 +36048,11 @@ mod toggle_formatting_tests;
 #[cfg(test)]
 mod oracle_format_tests;
 
+/// Issues #847 / #848 — Clear Formatting, Format Painter, Change Case, the
+/// formatting keys.
+#[cfg(test)]
+mod format_commands_tests;
+
 #[cfg(test)]
 mod complex_script_tests;
 
@@ -37394,6 +37473,19 @@ mod table_row_toggle_tests;
 /// read from the layered cell paragraph.
 #[cfg(test)]
 mod cell_spacing_tests;
+
+/// Issues #826 / #816 — the gap between two paragraphs is the larger of
+/// after and before, in every flow of a document (bands included).
+#[cfg(test)]
+mod paragraph_gap_tests;
+
+/// Issue #815 — `SetParagraphSpacing` and the selection's spacing read-back.
+#[cfg(test)]
+mod paragraph_spacing_command_tests;
+
+/// Issue #819 — indents per attribute, a list item flush at the margin.
+#[cfg(test)]
+mod indent_cascade_tests;
 
 /// Issue #607 — a nested table stays inside its host cell at every level.
 #[cfg(test)]

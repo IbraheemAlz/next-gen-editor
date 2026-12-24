@@ -484,6 +484,19 @@ fn locks_refuse_with_a_reason() {
         Some(ErrorKind::ControlContentLocked)
     );
     select(&mut e, line::LOCKED, 8, 12);
+    for cmd in [
+        Command::ChangeCase {
+            to: bridge::LetterCaseChange::Upper,
+        },
+        Command::ClearFormatting {
+            scope: bridge::ClearFormattingScope::All,
+        },
+    ] {
+        assert_eq!(
+            refusal(&apply(&mut e, cmd)),
+            Some(ErrorKind::ControlContentLocked)
+        );
+    }
     assert_eq!(
         refusal(&apply(
             &mut e,

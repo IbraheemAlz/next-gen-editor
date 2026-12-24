@@ -254,6 +254,38 @@ fn an_editor_made_change_is_written_and_reads_back() {
     assert!(!save(&archive, &accepted).contains("pPrChange"));
 }
 
+/// Issues #815 / #819 x #662 — the recorded properties keep their explicit
+/// zeros (they hold a style's gaps and indents off): written in the
+/// `<w:pPrChange>`, read back, restored by a rejection. The live
+/// `<w:spacing>` changes in its one attribute only.
+#[test]
+fn a_recorded_explicit_zero_is_written_and_restored() {
+    let source = r#"<w:p><w:pPr><w:pStyle w:val="Quote"/><w:spacing w:before="0" w:after="160"/><w:ind w:start="0" w:firstLine="0"/></w:pPr><w:r><w:t>zero</w:t></w:r></w:p>"#;
+    let (_, archive) = open(source);
+    let was = archive.document.nth_paragraph(0).unwrap().clone();
+    assert!(was.direct_overrides.spacing_zero.before);
+    assert!(was.direct_overrides.indent.zero.start);
+    let spaced = archive
+        .document
+        .paragraph_command(at(0), at(0), tracked(), |d, s, e| {
+            d.try_set_paragraph_spacing(s, e, Some(12.0), None)
+        })
+        .expect("changed");
+    let out = save(&archive, &spaced);
+    assert!(
+        out.contains(r#"<w:pStyle w:val="Quote"/><w:spacing w:before="240" w:after="160"/><w:ind w:start="0" w:firstLine="0"/><w:pPrChange "#),
+        "{out}"
+    );
+    assert!(
+        out.contains(r#"<w:pPr><w:pStyle w:val="Quote"/><w:spacing w:before="0" w:after="160"/><w:ind w:start="0" w:firstLine="0"/></w:pPr></w:pPrChange>"#),
+        "{out}"
+    );
+    let rejected = reread(&archive, &spaced).resolve_all_revisions(false);
+    let p = rejected.nth_paragraph(0).unwrap();
+    assert_eq!(p.direct_overrides, was.direct_overrides);
+    assert_eq!(p.props, was.props);
+}
+
 #[test]
 fn an_editor_made_change_on_an_engine_paragraph_records_an_empty_ppr() {
     /* A paragraph with no direct properties records `<w:pPr/>` (the

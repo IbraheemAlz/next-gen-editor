@@ -1622,8 +1622,7 @@ mod tests {
 
     /// Issue #668 — a twin whose extra attribute is a value the model owns
     /// (the one the user cleared) does not read as the regenerated child:
-    /// refused. An extra that restates the default or that the model does
-    /// not read still adopts.
+    /// refused. An extra the model does not read still adopts.
     #[test]
     fn adopt_refuses_a_twin_that_reads_otherwise() {
         let ppr = crate::schema::ct_ppr::fold_ppr_child;
@@ -1644,9 +1643,16 @@ mod tests {
         adopt_source_children(&mut ch, kept_ppr.as_bytes(), ppr);
         assert_eq!(ch[0].1, kept, "reads the same");
         let kept = r#"<w:ind w:start="0" w:end="120" w:endChars="5"/>"#;
-        let mut ch = children(&[r#"<w:ind w:end="120"/>"#]);
+        let regen = r#"<w:ind w:end="120"/>"#;
+        let mut ch = children(&[regen]);
         adopt_source_children(&mut ch, format!("<w:pPr>{kept}</w:pPr>").as_bytes(), ppr);
-        assert_eq!(ch[0].1, kept, "an extra that restates the default");
+        assert_eq!(
+            ch[0].1, regen,
+            "issue #819: an indent's zero is a value too"
+        );
+        let mut ch = children(&[r#"<w:ind w:start="0" w:end="120"/>"#]);
+        adopt_source_children(&mut ch, format!("<w:pPr>{kept}</w:pPr>").as_bytes(), ppr);
+        assert_eq!(ch[0].1, kept, "reads the same");
 
         /* The table containers go through the walk's own reader. */
         let tr = |xml: &[u8]| crate::parts::table::fold_property_child(b"w:trPr", xml);

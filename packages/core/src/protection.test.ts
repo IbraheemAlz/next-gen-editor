@@ -170,10 +170,12 @@ describe('commandRefusal (#449)', () => {
 describe('locked content of a content control (#862)', () => {
     const locked: ProtectionContext = { mode: undefined, inStory: false, contentLocked: true };
 
-    it('refuses run formatting in any document, and nothing else', () => {
+    it('refuses what changes characters in any document, and nothing else', () => {
+        const byName = ['CLEAR_FORMATTING', 'PASTE_FORMATTING', 'CHANGE_CASE'];
         for (const [type, meta] of Object.entries(COMMAND_META)) {
             const refusal = commandRefusal(locked, type);
-            expect(refusal?.kind, type).toBe(meta.protection === 'formatting' ? 'control' : undefined);
+            const refused = meta.protection === 'formatting' || byName.includes(type);
+            expect(refusal?.kind, type).toBe(refused ? 'control' : undefined);
         }
         expect(methodRefusal(locked, 'toggleFormatting')?.title).toBe(
             'Not available: the content of this control is locked',

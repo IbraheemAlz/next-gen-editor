@@ -572,9 +572,14 @@ impl Engine {
     /// Edits that meet a content control, before dispatch. `Some` = handled
     /// here (refused, or done the control's way).
     pub(crate) fn control_gate(&mut self, cmd: &Command) -> Option<Event> {
-        match cmd.meta().protection {
-            ProtectionClass::Text => self.control_text_gate(cmd),
-            ProtectionClass::Formatting => {
+        /* Character formatting by another name. */
+        let changes_characters = match cmd {
+            Command::ChangeCase { .. } | Command::PasteFormatting => true,
+            Command::ClearFormatting { scope } => *scope != bridge::ClearFormattingScope::Paragraph,
+            _ => false,
+        };
+        match self.protection_class(cmd) {
+            class if changes_characters || class == ProtectionClass::Formatting => {
                 let sel = self.selection.as_ref()?;
                 let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
                 self.locked_content(&start, &end).then(|| {
@@ -585,6 +590,7 @@ impl Engine {
                     )
                 })
             }
+            ProtectionClass::Text => self.control_text_gate(cmd),
             ProtectionClass::Other if edits_at_selection(cmd) => {
                 let caret = self.selection.as_ref()?.caret.clone();
                 let at = to_engine_pos(caret);

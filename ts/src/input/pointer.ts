@@ -9,6 +9,7 @@
  * hit-test and move the selection inside ONE serialized dispatch; the engine
  * answers with SELECTION_CHANGED, which engine-store fans out to the
  * overlays. */
+import { formatPainterFor } from '@nge/core';
 import type { EngineClient } from '../engine/engine-client';
 import type { Event as EngineEvent, Point, SelectionUnit } from '../engine/types';
 import {
@@ -64,6 +65,12 @@ export function attachPointer(
     pageIdx: number = 0,
 ): () => void {
     let dragging = false;
+    /* Issue #847 — the Format Painter paints what a text press selected,
+       once it is released. */
+    const painter = formatPainterFor(client);
+    /* The live press is in a margin band outside header mode: half of the
+       double click that enters the band, so the brush stays up for it. */
+    let entersBand = false;
     /* Bumped on every new gesture. Issue #64 made the drag path
        (extendTo) single-hop like plain-click placement, so the worker
        queue orders every pointer command itself and no in-flight
@@ -335,6 +342,8 @@ export function attachPointer(
         }
         canvas.setPointerCapture(e.pointerId);
         dragging = true;
+        entersBand =
+            imageStory === undefined && headerFooterZoneAt(pageIdx, toLocal(e).y) !== null;
         gesture += 1;
         /* Shift+Click extends the existing selection (anchor stays
            put, caret jumps to the hit position) instead of resetting
@@ -405,10 +414,14 @@ export function attachPointer(
     };
 
     const onPointerUp = (e: PointerEvent): void => {
+        const selectedText = dragging;
         dragging = false;
         if (canvas.hasPointerCapture(e.pointerId)) {
             canvas.releasePointerCapture(e.pointerId);
         }
+        /* Issue #847 — posted behind the press's own selection commands, so
+           the engine paints exactly what it selected. */
+        if (selectedText && !entersBand) painter.paint();
     };
 
     const onDblClick = (e: MouseEvent): void => {

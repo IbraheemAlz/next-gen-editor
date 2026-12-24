@@ -73,6 +73,14 @@ export const PROTECTION_MODE_PHRASE: Readonly<Record<ProtectionMode, string>> = 
     forms: 'filling in forms',
 };
 
+/** Commands that change characters without being of the `formatting` class:
+ *  the control gate refuses them in locked content too (`control_gate`). */
+const CHANGES_CHARACTERS: ReadonlySet<string> = new Set([
+    'CLEAR_FORMATTING',
+    'PASTE_FORMATTING',
+    'CHANGE_CASE',
+]);
+
 /** Would the engine refuse command `type` in this context? `undefined`
  *  when it would not (or when the answer depends on the caret / payload,
  *  see the module docs). */
@@ -81,7 +89,10 @@ export function commandRefusal(
     type: string,
 ): ProtectionRefusal | undefined {
     const { mode } = context;
-    if (context.contentLocked === true && commandMeta(type).protection === 'formatting') {
+    if (
+        context.contentLocked === true &&
+        (commandMeta(type).protection === 'formatting' || CHANGES_CHARACTERS.has(type))
+    ) {
         return {
             kind: 'control',
             mode: undefined,

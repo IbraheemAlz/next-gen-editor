@@ -382,20 +382,23 @@ impl ParaProps {
             Word 97's spelling of the same values. */
             P_DXA_LEFT | P_DXA_LEFT80 => {
                 if let Some(v) = signed(p) {
-                    props.indent.start_twips = v;
+                    props.indent.set_start(v);
                 }
             }
             P_DXA_RIGHT | P_DXA_RIGHT80 => {
                 if let Some(v) = signed(p) {
-                    props.indent.end_twips = v;
+                    props.indent.set_end(v);
                 }
             }
             /* dxaLeft1: the first line's offset from the left indent; a
             negative value is a hanging indent. */
             P_DXA_LEFT1 | P_DXA_LEFT1_80 => {
                 if let Some(v) = signed(p) {
-                    props.indent.first_line_twips = v.max(0);
-                    props.indent.hanging_twips = (-v).max(0);
+                    if v < 0 {
+                        props.indent.set_hanging(-v);
+                    } else {
+                        props.indent.set_first_line(v);
+                    }
                 }
             }
             P_DYA_BEFORE => {

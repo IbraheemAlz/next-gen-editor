@@ -100,7 +100,7 @@ impl Engine {
     /// edit. Issue #745 — `MoveCaret { NextCell }` (what Tab becomes in a
     /// cell) appends a row when it leaves a table's last cell, and is then
     /// held to `InsertRow`'s class; every other cell step stays exempt.
-    fn protection_class(&self, cmd: &Command) -> ProtectionClass {
+    pub(crate) fn protection_class(&self, cmd: &Command) -> ProtectionClass {
         let appends_row = matches!(
             cmd,
             Command::MoveCaret {
@@ -112,7 +112,22 @@ impl Engine {
             matches!(step, CellTabStep::AppendRowAndMoveTo { .. })
         });
         if appends_row {
-            bridge::CommandKind::InsertRow.meta().protection
+            return bridge::CommandKind::InsertRow.meta().protection;
+        }
+        /* Issues #847 / #848 — what touches characters only is run
+        formatting, like Bold. */
+        use bridge::SelectionFormat as F;
+        let characters_only = match cmd {
+            Command::ClearFormatting { scope } => *scope == bridge::ClearFormattingScope::Character,
+            Command::PasteFormatting => !self.paints_paragraphs(),
+            Command::FormatSelection { op } => matches!(
+                op,
+                F::FontLarger | F::FontSmaller | F::FontPointUp | F::FontPointDown
+            ),
+            _ => false,
+        };
+        if characters_only {
+            ProtectionClass::Formatting
         } else {
             cmd.meta().protection
         }
