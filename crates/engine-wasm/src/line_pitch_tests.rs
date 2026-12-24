@@ -108,10 +108,10 @@ fn a_typed_document_reopens_from_its_docx_with_identical_geometry() {
             ok(
                 &mut engine,
                 Command::SetLineSpacing {
-                    range: BridgeLogicalRange {
+                    range: Some(BridgeLogicalRange {
                         start: bpos_top(para, 0),
                         end: bpos_top(para, 0),
-                    },
+                    }),
                     multiplier: 2.0,
                 },
             );

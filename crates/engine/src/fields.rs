@@ -38,6 +38,7 @@
 //!    update is the same pass with a resolver that regenerates the
 //!    entry text.
 
+use crate::Vector;
 use crate::captions::sequence_name;
 use crate::date_language::MonthForm;
 use crate::nesting::for_each_paragraph_nested;
@@ -45,7 +46,6 @@ use crate::{
     Block, BlockPath, DateCalendar, DateLanguage, DocumentTree, Field, LogicalPos, Paragraph,
     PathStep, SourceMarkup, StoryRef, TextEdit,
 };
-use im::Vector;
 
 /* ================================================================
 1. Instruction parsing

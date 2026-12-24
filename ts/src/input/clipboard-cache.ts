@@ -17,8 +17,9 @@
  *   (write = `CommandMeta.read_only` is false, generated from
  *   `bridge::meta`) and on trap / respawn, BEFORE the reply reaches
  *   subscribers;
- * - the engine document revision — `SELECTION_CHANGED.document_revision`
- *   and `PAINTED.mutation_seq` (the same #194 counter), which also catches
+ * - the text on the page — `SELECTION_CHANGED.page_revision` (the document
+ *   and, issue #47, the markup view: a copy takes what the page shows) and
+ *   `PAINTED.mutation_seq` (the document's own counter), which also catches
  *   worker-internal mutations no client command answered;
  * - the selection key — range + editing story from SELECTION_CHANGED.
  *
@@ -47,6 +48,7 @@ export const PREFETCH_DEBOUNCE_MS = 150;
 export interface CachedClipboardPayload {
     plain: string;
     html: string;
+    own_html?: string | undefined;
 }
 
 export interface ClipboardPrefetchStats {
@@ -98,8 +100,10 @@ export function createClipboardPrefetch(
        prefetch whose epoch / revision / key happen to still match. */
     let dropGen = 0;
     let liveKey: string | null = null;
-    /* Issue #260 — the engine document revision last observed. */
-    let liveRevision = -1;
+    /* Issue #260 — moves with either revision observed. */
+    let liveRevision = 0;
+    let pageRevision: number | undefined;
+    let documentRevision: number | undefined;
     let liveEpoch = client.writeEpoch;
     type Stamp = { dropGen: number; epoch: number; revision: number; key: string };
     let entry: (CachedClipboardPayload & Stamp) | null = null;
@@ -149,7 +153,7 @@ export function createClipboardPrefetch(
             .dispatch(cmd)
             .then((evt) => {
                 if (!matches(stamp) || evt.type !== 'CLIPBOARD_PAYLOAD') return;
-                entry = { ...stamp, plain: evt.plain, html: evt.html };
+                entry = { ...stamp, plain: evt.plain, html: evt.html, own_html: evt.own_html };
             })
             .catch(() => {
                 /* Non-fatal: a failed prefetch only means the next copy
@@ -169,24 +173,26 @@ export function createClipboardPrefetch(
             liveEpoch = client.writeEpoch;
             moved = true;
         }
-        /* Both revision fields are additive (`#[serde(default)]` → optional
+        /* The revision fields are additive (`#[serde(default)]` → optional
            on the wire); a producer that omits one leaves it unchanged. */
         if (ev.type === 'SELECTION_CHANGED') {
             const key = isCollapsed(ev.range.start, ev.range.end) ? null : selectionKey(ev);
-            const revision = ev.document_revision ?? liveRevision;
-            if (key !== liveKey || revision !== liveRevision) {
+            const page = ev.page_revision ?? ev.document_revision ?? pageRevision;
+            if (key !== liveKey || page !== pageRevision) {
                 liveKey = key;
-                liveRevision = revision;
+                pageRevision = page;
                 moved = true;
             }
+            documentRevision = ev.document_revision ?? documentRevision;
         } else if (ev.type === 'PAINTED') {
-            const revision = ev.mutation_seq ?? liveRevision;
-            if (revision !== liveRevision) {
-                liveRevision = revision;
+            const revision = ev.mutation_seq ?? documentRevision;
+            if (revision !== documentRevision) {
+                documentRevision = revision;
                 moved = true;
             }
         }
         if (!moved) return;
+        liveRevision += 1;
         entry = null;
         schedule();
     });
@@ -214,7 +220,7 @@ export function createClipboardPrefetch(
                 enabled && entry !== null && matches(entry) && client.writesInFlight === 0;
             if (hit && entry) {
                 counters.hits += 1;
-                return { plain: entry.plain, html: entry.html };
+                return { plain: entry.plain, html: entry.html, own_html: entry.own_html };
             }
             counters.misses += 1;
             return null;

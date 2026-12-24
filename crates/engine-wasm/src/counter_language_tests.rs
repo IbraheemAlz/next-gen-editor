@@ -15,8 +15,12 @@ fn numbered(format: PageNumFormat, direction: Option<TextDirection>) -> Engine {
     doc.style_defaults.direction = direction;
     let mut e = engine_with(doc);
     for note in [
-        Command::InsertFootnote { at: bpos_top(0, 0) },
-        Command::InsertEndnote { at: bpos_top(0, 0) },
+        Command::InsertFootnote {
+            at: Some(bpos_top(0, 0)),
+        },
+        Command::InsertEndnote {
+            at: Some(bpos_top(0, 0)),
+        },
     ] {
         let reply = apply(&mut e, note);
         assert!(!matches!(reply, Event::Error { .. }), "{reply:?}");

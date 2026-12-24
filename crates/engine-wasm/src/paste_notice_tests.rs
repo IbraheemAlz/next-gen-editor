@@ -191,7 +191,7 @@ fn insert_png_at(e: &mut Engine, at: BridgeLogicalPos) -> Event {
     ok(
         e,
         Command::InsertImage {
-            at,
+            at: Some(at),
             image: bridge::ImageBlob {
                 bytes: png_bytes(64),
                 mime: "image/png".into(),

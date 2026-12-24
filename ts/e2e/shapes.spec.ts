@@ -6,6 +6,7 @@ import { readZipEntry } from './helpers/docx';
 import { drag, openDocx } from './helpers/tables';
 import { clientPoint, pixels, waitForImages, type Img } from './helpers/images';
 import { docxOfDocumentXml } from '../src/harness/stored-zip';
+import { saveFile } from './helpers/files';
 
 /* Issue #856 — shapes, lines, groups and VML are drawn, not grey boxes, and a
  * shape is worked with as a picture is.
@@ -148,9 +149,6 @@ test('a shape is selected, resized, deleted and brought back like a picture', as
     const back = await shapes(page);
     await expectColours(page, [['the corner again', at(back[0]!, 0.03, 0.05), BLUE]]);
 
-    const download = page.waitForEvent('download', { timeout: 20_000 });
-    await page.locator('.nge-fm__trigger').click();
-    await page.locator('.nge-fm__item[data-nge-command="SAVE_DOCUMENT"]').first().click();
-    const bytes = new Uint8Array(readFileSync(await (await download).path()));
+    const bytes = await saveFile(page);
     expect(readZipEntry(bytes, 'word/document.xml')).toBe(DOCUMENT);
 });

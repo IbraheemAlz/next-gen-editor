@@ -125,7 +125,7 @@ pub fn refit_fragment(
         bars: bars.clone(),
         keep_next: *keep_next,
         flow: *flow,
-        review_mark: *review_mark,
+        review_mark: review_mark.clone(),
     };
     /* Issue #648 — the new lines take the fragment's border room. */
     fitted.set_borders(borders.clone());

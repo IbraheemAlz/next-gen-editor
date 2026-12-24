@@ -332,6 +332,8 @@ interface ArchiveRow {
     lastEditAt: number | undefined;
     /** Issue #426 - per-entry decision state. Absent on a #388 row. */
     decision?: ArchiveDecision;
+    /** Issue #1022 - see {@link ArchiveInfo.replaced}. */
+    replaced?: boolean;
     commands: CommandRow[];
     snapshots: SnapshotRow[];
     packages: PackageRow[];
@@ -358,6 +360,9 @@ export interface ArchiveInfo {
     lastEditAt: number | undefined;
     commandCount: number;
     decision: ArchiveDecision;
+    /** Issue #1022 - no unsaved edits: a document that New, Close or Open
+     *  replaced after it was saved as a download. */
+    replaced?: true;
 }
 
 /** Persist the clean marker (the worker's off-critical-path write). */
@@ -400,6 +405,10 @@ export interface ArchiveLogOptions {
      *  the ring): never evicted to make room, and not counted against
      *  `ARCHIVE_RING_SIZE` - the session it replaces takes its place. */
     leaving?: string;
+    /** Issue #1022 - the document was saved, as a download, before another
+     *  one took its place. The ring holds ONE such entry, the latest, and
+     *  gives it up before any session with unsaved edits. */
+    replaced?: boolean;
 }
 
 /** Issue #426 - copy the log of database `source` (default: this
@@ -426,6 +435,7 @@ export async function archiveLog(
         archivedAt: now,
         lastEditAt: commands.at(-1)?.at,
         decision: 'undecided',
+        ...(opts.replaced ? { replaced: true } : {}),
         commands,
         snapshots: snapReq.result as SnapshotRow[],
         packages: pkgReq.result as PackageRow[],
@@ -440,10 +450,15 @@ export async function archiveLog(
     /* Ring eviction, in the same transaction as the new entry. */
     const all = store.getAll();
     all.onsuccess = () => {
-        const rows = all.result as ArchiveRow[];
+        const stale = (r: ArchiveRow): boolean =>
+            opts.replaced === true && r.replaced === true && r.id !== row.id && r.id !== opts.leaving;
+        const found = all.result as ArchiveRow[];
+        for (const r of found.filter(stale)) store.delete(r.id);
+        const rows = found.filter((r) => !stale(r));
         const leaving = rows.some((r) => r.id === opts.leaving) ? 1 : 0;
         let over = rows.length - leaving - ARCHIVE_RING_SIZE;
-        const order = (r: ArchiveRow): number => (r.decision === 'seen' ? 0 : 1);
+        const order = (r: ArchiveRow): number =>
+            r.replaced ? 0 : r.decision === 'seen' ? 1 : 2;
         const victims = [...rows]
             .filter((r) => r.id !== row.id && r.id !== opts.leaving)
             .sort((x, y) => order(x) - order(y) || x.archivedAt - y.archivedAt);
@@ -473,6 +488,7 @@ export async function listArchive(): Promise<ArchiveInfo[]> {
             lastEditAt: row.lastEditAt,
             commandCount: row.commands.length,
             decision: row.decision ?? 'undecided',
+            ...(row.replaced ? { replaced: true as const } : {}),
         }))
         .sort((a, b) => b.archivedAt - a.archivedAt);
 }
@@ -520,7 +536,7 @@ export async function restoreArchive(id?: string): Promise<boolean> {
     for (const p of row.packages) tx.objectStore('packages').put(p);
     for (const m of row.meta) meta.put(m);
     /* A session restored from the archive is, by construction, one that
-       had unsaved edits. */
+       had unsaved edits (or one that may be in no file, issue #1022). */
     meta.put({ id: CLEAN_ID, clean: false, at: Date.now() } satisfies CleanRow);
     await txDone(tx);
     await discardArchive(target);

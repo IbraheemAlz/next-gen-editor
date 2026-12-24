@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { boot, documentText, settle } from './helpers/editor';
 import { readZipEntry } from './helpers/docx';
+import { openFile } from './helpers/files';
 
 /* Issue #356 — conditional table-style formatting. A table naming a
  * "Grid Table 4"-shaped style (`<w:tblStyle>`) with `<w:tblLook>` first
@@ -113,7 +114,7 @@ test('a banded table style formats the header row, the bands and the first colum
     test.setTimeout(60_000);
     await boot(page);
 
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name: 'banded_table_style.docx',
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         buffer: readFileSync(FIXTURE),
@@ -215,7 +216,7 @@ test('a Table Grid table draws its whole grid and single-spaces its cells', asyn
     test.setTimeout(60_000);
     await boot(page);
 
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name: 'table_grid.docx',
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         buffer: readFileSync(TABLE_GRID),
@@ -261,7 +262,7 @@ test('a row inserted into a styled table takes the style, not direct black borde
     test.setTimeout(60_000);
     await boot(page);
 
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name: 'banded_table_style.docx',
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         buffer: readFileSync(FIXTURE),

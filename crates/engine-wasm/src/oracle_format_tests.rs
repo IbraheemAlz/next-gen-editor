@@ -98,7 +98,7 @@ fn style_at(e: &Engine, para: u32, offset: u32) -> SpanStyle {
         .style_at(offset)
 }
 
-fn selection_event(e: &Engine) -> (TextAttrs, bridge::AttrsMixed, Option<String>) {
+fn selection_event(e: &mut Engine) -> (TextAttrs, bridge::AttrsMixed, Option<String>) {
     let Event::SelectionChanged {
         attrs_at_caret,
         attrs_mixed,
@@ -171,7 +171,7 @@ fn enter_after_superscript_text_types_plain() {
     );
     end_key(&mut e);
     enter(&mut e);
-    let (attrs, _, _) = selection_event(&e);
+    let (attrs, _, _) = selection_event(&mut e);
     assert!(
         matches!(attrs.script, VerticalScript::Normal),
         "X² is off after Enter"
@@ -201,7 +201,7 @@ fn armed_superscript_does_not_ride_the_enter_but_bold_does() {
     }
     type_text(&mut e, "2z");
     enter(&mut e);
-    let (attrs, _, _) = selection_event(&e);
+    let (attrs, _, _) = selection_event(&mut e);
     assert!(matches!(attrs.script, VerticalScript::Normal), "X² is off");
     assert!(attrs.bold, "B stays on");
     type_text(&mut e, "q");
@@ -233,7 +233,7 @@ fn enter_after_bold_or_italic_text_carries_it() {
         );
         type_text(&mut e, run);
         enter(&mut e);
-        let (attrs, _, _) = selection_event(&e);
+        let (attrs, _, _) = selection_event(&mut e);
         assert!(
             if bold { attrs.bold } else { attrs.italic },
             "{next}: preview"
@@ -280,7 +280,7 @@ fn armed_bold_in_an_empty_paragraph_rides_the_enter() {
         },
     );
     enter(&mut e);
-    let (attrs, _, _) = selection_event(&e);
+    let (attrs, _, _) = selection_event(&mut e);
     assert!(attrs.bold, "the new paragraph types bold");
     type_text(&mut e, "b");
     assert_eq!(style_at(&e, 2, 0).bold, Some(true));
@@ -299,7 +299,7 @@ fn a_heading_resets_the_typed_size_and_the_armed_one() {
     type_text(&mut e, "Gal");
     assert_eq!(style_at(&e, 1, 0).font_size, Some(28.0));
     apply_style_at_caret(&mut e, "Heading1");
-    let (attrs, _, style) = selection_event(&e);
+    let (attrs, _, style) = selection_event(&mut e);
     assert_eq!(style.as_deref(), Some("Heading1"));
     assert_eq!(attrs.font_size, 20.0, "the style's size shows");
     type_text(&mut e, "a");
@@ -307,7 +307,7 @@ fn a_heading_resets_the_typed_size_and_the_armed_one() {
     end_key(&mut e);
     enter(&mut e);
     type_text(&mut e, "body");
-    let (attrs, _, style) = selection_event(&e);
+    let (attrs, _, style) = selection_event(&mut e);
     assert_eq!(style.as_deref(), Some("Normal"));
     assert_eq!(style_at(&e, 2, 0).font_size, None);
     assert_eq!(attrs.font_size, 16.0, "the document default size");
@@ -349,7 +349,7 @@ fn enter_after_a_heading_in_a_new_document_is_normal() {
     apply_style_at_caret(&mut e, "Heading1");
     enter(&mut e);
     type_text(&mut e, "x");
-    let (_, _, style) = selection_event(&e);
+    let (_, _, style) = selection_event(&mut e);
     assert_eq!(style.as_deref(), Some("Normal"));
     select(&mut e, 0, 1, 1);
     enter(&mut e);
@@ -380,13 +380,13 @@ fn a_mixed_size_or_family_selection_reports_mixed() {
     let d = DocumentTree::from_text("big small").apply_style(at(0), at(3), big);
     let mut e = engine_with(d);
     select(&mut e, 0, 0, 9);
-    let (attrs, mixed, _) = selection_event(&e);
+    let (attrs, mixed, _) = selection_event(&mut e);
     assert!(mixed.font_size, "28 pt + default");
     assert!(!mixed.font_family);
     assert_eq!(attrs.font_size, 28.0, "the first character still reads 28");
     set_size(&mut e, 28.0);
     assert!((0..9).all(|o| style_at(&e, 0, o).font_size == Some(28.0)));
-    let (_, mixed, _) = selection_event(&e);
+    let (_, mixed, _) = selection_event(&mut e);
     assert!(!mixed.font_size);
 
     let serif = SpanStyle {
@@ -396,11 +396,11 @@ fn a_mixed_size_or_family_selection_reports_mixed() {
     let d = DocumentTree::from_text("one two").apply_style(at(4), at(7), serif);
     let mut e = engine_with(d);
     select(&mut e, 0, 0, 7);
-    let (_, mixed, _) = selection_event(&e);
+    let (_, mixed, _) = selection_event(&mut e);
     assert!(mixed.font_family);
     assert!(!mixed.font_size);
     select(&mut e, 0, 0, 3);
-    let (_, mixed, _) = selection_event(&e);
+    let (_, mixed, _) = selection_event(&mut e);
     assert!(!mixed.font_family, "one family");
 
     /* Each script compares within its own slot: Latin at 11 pt beside
@@ -415,6 +415,6 @@ fn a_mixed_size_or_family_selection_reports_mixed() {
     let d = DocumentTree::from_text(text).apply_style(at(0), at(len), twins);
     let mut e = engine_with(d);
     select(&mut e, 0, 0, len);
-    let (_, mixed, _) = selection_event(&e);
+    let (_, mixed, _) = selection_event(&mut e);
     assert!(!mixed.font_size, "11 pt Latin + 14 pt Arabic");
 }

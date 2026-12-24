@@ -332,6 +332,7 @@ impl SourceMarkup {
             };
         }
         m.runs.retain(|r| r.start < r.end);
+        m.drop_breaks(s, e);
         for mk in &mut m.markers {
             mk.at = if mk.at <= s {
                 mk.at

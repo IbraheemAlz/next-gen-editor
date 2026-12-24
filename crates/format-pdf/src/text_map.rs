@@ -51,19 +51,17 @@
 //! character, and the cluster's text is exactly it — the `/ToUnicode`
 //! decode of its glyph, and (when a shared glyph decodes otherwise, or a
 //! face drew the `□` stand-in) its `/ActualText` — so a copied Word bullet
-//! is `•`, never `U+F0B7`.
+//! is `•`, never `U+F0B7`. A run showing a field's value of its page (issue
+//! #784: PAGE, NUMPAGES, DATE) carries the text it was laid out from the same
+//! way, or every footer would extract as the one number the document stores.
 //!
-//! Two kinds of cluster keep their glyphs' `/ToUnicode` decode instead of
-//! an `/ActualText`: an object placeholder (a U+FFFC segment no run reads
-//! otherwise; a note reference shows its own marker text instead),
-//! and anything at or past a paragraph's first field. A resolved PAGE /
-//! NUMPAGES / DATE result can be spliced into the box by the reshape pass
-//! (issue #43) with text the model paragraph does not hold, so from the
-//! first field on the source text is not known to be what was laid out
-//! (issue #784). A layout-inserted break hyphen (issues #326 / #335) is
-//! its own cluster: it copies as the hyphen it draws, outside any span.
+//! An object placeholder (a U+FFFC segment no run reads otherwise; a note
+//! reference shows its own marker text instead) keeps its glyphs'
+//! `/ToUnicode` decode instead of an `/ActualText`. A layout-inserted break
+//! hyphen (issues #326 / #335) is its own cluster: it copies as the hyphen it
+//! draws, outside any span.
 
-use layout::{LineBox, MarkerBox, PageBox, ParagraphBox, PositionedGlyph, VisualRun};
+use layout::{LineBox, MarkerBox, PageBox, ParagraphBox, PositionedGlyph, ReadsAs, VisualRun};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
@@ -82,32 +80,17 @@ pub(crate) struct RunSource<'a> {
     base: usize,
     /// End of the run's bytes in `text` (clamped to it).
     end: usize,
-    /// Clusters at or past this byte get no `/ActualText` (module docs:
-    /// a paragraph's first field).
-    trusted_end: usize,
     /// The synthetic break hyphen of a hyphenated line's last run.
     hyphen: Option<u16>,
 }
 
 impl<'a> RunSource<'a> {
-    /// A line run of `para`, whose source text is `text`.
-    pub(crate) fn body(
-        para: &ParagraphBox,
-        text: &'a str,
-        line: &LineBox,
-        run: &VisualRun,
-        fonts: &FontStack,
-    ) -> Self {
+    /// A line run of a paragraph whose source text is `text`.
+    pub(crate) fn body(text: &'a str, line: &LineBox, run: &VisualRun, fonts: &FontStack) -> Self {
         Self {
             text,
             base: run.source_range.start as usize,
             end: (run.source_range.end as usize).min(text.len()),
-            trusted_end: para
-                .fields
-                .iter()
-                .map(|f| f.byte_range.start as usize)
-                .min()
-                .unwrap_or(usize::MAX),
             hyphen: break_hyphen(line, run, fonts),
         }
     }
@@ -119,7 +102,6 @@ impl<'a> RunSource<'a> {
             text: &marker.text,
             base: run.source_range.start as usize,
             end: (run.source_range.end as usize).min(marker.text.len()),
-            trusted_end: usize::MAX,
             hyphen: None,
         }
     }
@@ -193,10 +175,24 @@ impl<'a> Cluster<'a> {
 /// ligature's segment holds every character it consumed.
 pub(crate) fn run_clusters<'a>(run: &'a VisualRun, src: &RunSource<'a>) -> Vec<Cluster<'a>> {
     let glyphs = &run.glyphs;
-    let mut bounds: Vec<usize> = glyphs
-        .iter()
-        .filter(|g| !g.synthetic)
-        .map(|g| src.base + g.cluster as usize)
+    /* A run with a field's live value reads its own text. */
+    let live = match &run.reads_as {
+        Some(ReadsAs::Live(live)) => Some(&**live),
+        _ => None,
+    };
+    let src = &live.map_or(*src, |live| RunSource {
+        text: &live.text,
+        base: 0,
+        end: live.text.len(),
+        hyphen: src.hyphen,
+    });
+    let cluster_of = |i: usize| {
+        live.and_then(|live| live.clusters.get(i).copied())
+            .unwrap_or(glyphs[i].cluster)
+    };
+    let mut bounds: Vec<usize> = (0..glyphs.len())
+        .filter(|&i| !glyphs[i].synthetic)
+        .map(|i| src.base + cluster_of(i) as usize)
         .collect();
     bounds.sort_unstable();
     bounds.dedup();
@@ -220,9 +216,9 @@ pub(crate) fn run_clusters<'a>(run: &'a VisualRun, src: &RunSource<'a>) -> Vec<C
     let mut out = Vec::new();
     let mut i = 0;
     while i < glyphs.len() {
-        let cluster = glyphs[i].cluster;
+        let cluster = cluster_of(i);
         let mut j = i + 1;
-        while j < glyphs.len() && glyphs[j].cluster == cluster {
+        while j < glyphs.len() && cluster_of(j) == cluster {
             j += 1;
         }
         let start = src.base + cluster as usize;
@@ -234,7 +230,7 @@ pub(crate) fn run_clusters<'a>(run: &'a VisualRun, src: &RunSource<'a>) -> Vec<C
         };
         let text = match glyphs[i].inline_footnote_marker.as_deref() {
             Some(marker) => Some(marker).filter(|m| !m.is_empty()),
-            None => seg.filter(|s| start < src.trusted_end && !s.contains('\u{FFFC}')),
+            None => seg.filter(|s| !s.contains('\u{FFFC}')),
         };
         /* Issue #764 — a symbol run (a `<w:sym>`, or one code of a run in a
         symbol font no loaded face answers to) draws the Unicode character
@@ -242,8 +238,8 @@ pub(crate) fn run_clusters<'a>(run: &'a VisualRun, src: &RunSource<'a>) -> Vec<C
         / the U+FFFC anchor: the cluster's text IS that character, exactly
         (a stand-in glyph drawn for a character no face has still extracts
         as the character). */
-        let (seg, text) = match run.reads_as {
-            Some(reads_as) if !glyphs[i..j].iter().all(|g| g.synthetic) => {
+        let (seg, text) = match &run.reads_as {
+            Some(ReadsAs::Symbol(reads_as)) if !glyphs[i..j].iter().all(|g| g.synthetic) => {
                 let reads_as: Cow<'a, str> = Cow::Owned(reads_as.to_string());
                 (Some(reads_as.clone()), Some(reads_as))
             }
@@ -481,7 +477,7 @@ pub(crate) fn harvest(
             let text = paragraph_text(para, texts);
             for line in &para.lines {
                 for run in &line.runs {
-                    h.run(run, &RunSource::body(para, text, line, run, fonts));
+                    h.run(run, &RunSource::body(text, line, run, fonts));
                     let map = h.maps.entry(run.font.clone()).or_default();
                     add_leader_mappings(run, fonts, map);
                     add_kashida_mappings(run, fonts, map);

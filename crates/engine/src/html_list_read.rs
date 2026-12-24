@@ -13,7 +13,8 @@
 //! (`data-listid`: there every item stands in an `<ol>` of its own).
 
 use crate::ListItem;
-use crate::html::extract_attr;
+use crate::html_css::{DRAWN_MARKER, declarations};
+use crate::html_tags::attr;
 use crate::numbering::{ListCounter, ListSynthesisKind, MAX_LEVEL, NumFmt, NumberingDefinitions};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -50,12 +51,49 @@ enum Marker {
     Format(NumFmt),
 }
 
+/// An open list element.
+#[derive(Debug)]
+pub(crate) enum ListElement {
+    List(ListTag),
+    Item(ItemTag),
+}
+
+/// Whether `name` is an element of a list. (`<menu>` and the old `<dir>` are
+/// a `<ul>` by other names.)
+pub(crate) fn is_list_element(name: &str) -> bool {
+    matches!(name, "ul" | "ol" | "li" | "menu" | "dir")
+}
+
+/// Of the open list elements `open`, outermost first, the ones a paragraph
+/// is an item of: the innermost list and the `<li>` open in it.
+pub(crate) fn innermost_item<'a>(
+    open: impl DoubleEndedIterator<Item = &'a mut ListElement>,
+) -> Option<(&'a mut ListTag, &'a mut ItemTag)> {
+    let mut open = open.rev();
+    let Some(ListElement::Item(item)) = open.next() else {
+        return None;
+    };
+    Some((innermost_list(open)?, item))
+}
+
+/// The first list among `open`.
+pub(crate) fn innermost_list<'a>(
+    mut open: impl Iterator<Item = &'a mut ListElement>,
+) -> Option<&'a mut ListTag> {
+    open.find_map(|element| match element {
+        ListElement::List(list) => Some(list),
+        ListElement::Item(_) => None,
+    })
+}
+
 /// An open `<ul>` / `<ol>`.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(crate) struct ListTag {
     ordered: bool,
     source: Option<u32>,
     root: u32,
+    /// How many lists it is in.
+    depth: usize,
     marker: Option<Marker>,
     /// The number of its next `<li>`, and whether a `start` says where the
     /// numbers begin.
@@ -73,14 +111,15 @@ impl ListTag {
 }
 
 /// An open `<li>`.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(crate) struct ItemTag {
     /// The number the page shows, and whether the markup itself says it.
     number: i32,
     said: bool,
     marker: Option<Marker>,
-    /// Word for the web: its list and level.
-    web: Option<(u32, u8)>,
+    /// Word for the web: its list, and how many are around it there.
+    web: Option<u32>,
+    depth: usize,
     /// What its first paragraph became: an item, or (no marker) text.
     placed: Option<Option<ListItem>>,
 }
@@ -97,8 +136,8 @@ pub(crate) enum InItem {
 }
 
 impl ItemTag {
-    /// The `<li>` that `body` opens in `list`.
-    pub(crate) fn open(body: &str, list: Option<&mut ListTag>) -> Self {
+    /// The `<li>` that `body`, declaring `css`, opens in `list`.
+    pub(crate) fn open(body: &str, css: &str, list: Option<&mut ListTag>) -> Self {
         let value = integer(body, "value");
         let mut number = value.unwrap_or(1);
         let mut said = value.is_some();
@@ -107,16 +146,13 @@ impl ItemTag {
             said |= list.starts;
             list.next = number.saturating_add(1);
         }
-        let web = extract_attr(body, "data-listid").and_then(|id| {
-            let level = integer(body, "data-aria-level").unwrap_or(1);
-            let level = level.clamp(1, LEVELS as i32) as u8 - 1;
-            Some((id.trim().parse().ok()?, level))
-        });
+        let level = integer(body, "data-aria-level").unwrap_or(1);
         ItemTag {
             number,
             said,
-            marker: declared_marker(body),
-            web,
+            marker: declared_marker(body, css),
+            web: attr(body, "data-listid").and_then(|id| id.trim().parse().ok()),
+            depth: level.clamp(1, LEVELS as i32) as usize - 1,
             placed: None,
         }
     }
@@ -136,37 +172,50 @@ impl ItemTag {
 
 /// A `start` / `value`: a whole number, held to what Word can start at.
 fn integer(body: &str, name: &str) -> Option<i32> {
-    let n: i64 = extract_attr(body, name)?.trim().parse().ok()?;
+    let n: i64 = attr(body, name)?.trim().parse().ok()?;
     Some(n.clamp(0, MAX_START.into()) as i32)
 }
 
-/// What a `<ul>` / `<ol>` / `<li>` says of its marker: CSS (the last
-/// declaration that names one), else the `type` attribute.
-fn declared_marker(body: &str) -> Option<Marker> {
-    let css = extract_attr(body, "style").unwrap_or_default();
-    css.split(';')
-        .rev()
-        .find_map(|decl| {
-            let (name, value) = decl.split_once(':')?;
-            let value = value.split('!').next()?;
-            match name.trim().to_ascii_lowercase().as_str() {
-                "list-style-type" => counter_style(value.trim()),
-                "list-style" => value.split_ascii_whitespace().find_map(counter_style),
-                _ => None,
+/// What a `<ul>` / `<ol>` / `<li>` says of its marker: the one the page
+/// draws itself, else CSS (the last declaration that names one), else the
+/// `type` attribute.
+fn declared_marker(body: &str, css: &str) -> Option<Marker> {
+    let (mut drawn, mut styled) = (None, None);
+    for (name, value) in declarations(css) {
+        match name.as_ref() {
+            DRAWN_MARKER => drawn = drawn_marker(value),
+            "list-style-type" => styled = counter_style(value).or(styled),
+            "list-style" => {
+                let mut words = value.split_ascii_whitespace();
+                styled = words.find_map(counter_style).or(styled);
             }
-        })
-        .or_else(|| {
-            let kind = extract_attr(body, "type")?;
-            let format = match kind.trim() {
-                "1" => NumFmt::Decimal,
-                "a" => NumFmt::LowerLetter,
-                "A" => NumFmt::UpperLetter,
-                "i" => NumFmt::LowerRoman,
-                "I" => NumFmt::UpperRoman,
-                other => return counter_style(other),
-            };
-            Some(Marker::Format(format))
-        })
+            _ => {}
+        }
+    }
+    drawn.or(styled).or_else(|| {
+        let kind = attr(body, "type")?;
+        let format = match kind.trim() {
+            "1" => NumFmt::Decimal,
+            "a" => NumFmt::LowerLetter,
+            "A" => NumFmt::UpperLetter,
+            "i" => NumFmt::LowerRoman,
+            "I" => NumFmt::UpperRoman,
+            other => return counter_style(other),
+        };
+        Some(Marker::Format(format))
+    })
+}
+
+/// The marker a page draws as `content`: a counter in its style, else text or
+/// a picture, which is a bullet. `None` when nothing shows.
+fn drawn_marker(content: &str) -> Option<Marker> {
+    if let Some((_, counter)) = content.split_once("counter") {
+        let arguments = counter.split(')').next().unwrap_or_default();
+        let style = arguments.rsplit(',').next().unwrap_or_default().trim();
+        return counter_style(style).or(Some(Marker::Format(NumFmt::Decimal)));
+    }
+    let shown = content.replace(['"', '\''], "");
+    (!matches!(shown.trim(), "" | "none" | "normal")).then_some(Marker::Format(NumFmt::Bullet))
 }
 
 /// A counter style of CSS ([Counter Styles Level 3](https://www.w3.org/TR/css-counter-styles-3/#predefined-counters))
@@ -207,9 +256,9 @@ pub(crate) struct Wanted {
 }
 
 impl Wanted {
-    /// The item that `item` opens in `list`, itself in `depth` others;
-    /// `None` when nothing stands in front of it.
-    pub(crate) fn of(list: &ListTag, item: &ItemTag, depth: usize) -> Option<Self> {
+    /// The item that `item` opens in `list`; `None` when nothing stands in
+    /// front of it.
+    pub(crate) fn of(list: &ListTag, item: &ItemTag) -> Option<Self> {
         let format = match item.marker.as_ref().or(list.marker.as_ref()) {
             Some(Marker::Nothing) => return None,
             Some(Marker::Format(format)) => Some(format.clone()),
@@ -218,15 +267,15 @@ impl Wanted {
         let ordered = format
             .as_ref()
             .map_or(list.ordered, |f| *f != NumFmt::Bullet);
-        let (source, level) = match (list.source, item.web) {
-            (Some(id), _) => (FragmentList::Own(id), depth),
-            (None, Some((id, level))) => (FragmentList::Web(id), level.into()),
-            (None, None) => (FragmentList::Element(list.root), depth),
+        let source = match (list.source, item.web) {
+            (Some(id), _) => FragmentList::Own(id),
+            (None, Some(id)) => FragmentList::Web(id),
+            (None, None) => FragmentList::Element(list.root),
         };
         Some(Wanted {
             source,
             ordered,
-            level: level.min(LEVELS - 1) as u8,
+            level: list.depth.max(item.depth).min(LEVELS - 1) as u8,
             /* An `<ol>` that says nothing is decimal at every depth. */
             format: match source {
                 FragmentList::Web(_) => format,
@@ -283,12 +332,19 @@ pub(crate) struct FragmentLists {
 }
 
 impl FragmentLists {
-    /// The list element that `<ul` / `<ol` + `body` opens inside `outer`.
-    pub(crate) fn open(&mut self, name: &str, body: &str, outer: Option<&ListTag>) -> ListTag {
+    /// The list element that `<ul` / `<ol` + `body`, declaring `css`, opens
+    /// inside `outer`.
+    pub(crate) fn open(
+        &mut self,
+        name: &str,
+        body: &str,
+        css: &str,
+        outer: Option<&ListTag>,
+    ) -> ListTag {
         let start = integer(body, "start");
         ListTag {
             ordered: name == "ol",
-            source: extract_attr(body, "data-nge-list").and_then(|v| v.trim().parse().ok()),
+            source: attr(body, "data-nge-list").and_then(|v| v.trim().parse().ok()),
             root: outer.map_or_else(
                 || {
                     self.roots += 1;
@@ -296,7 +352,8 @@ impl FragmentLists {
                 },
                 |outer| outer.root,
             ),
-            marker: declared_marker(body),
+            depth: outer.map_or(0, |outer| outer.depth + 1),
+            marker: declared_marker(body, css),
             next: start.unwrap_or(1),
             starts: start.is_some(),
             joined: None,

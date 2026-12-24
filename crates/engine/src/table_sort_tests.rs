@@ -266,7 +266,8 @@ fn a_comment_covers_its_rows_after_the_sort() {
         comment(2, at(0, 0, 1), at(1, 0, 1)),
         comment(3, at(1, 0, 1), at(2, 0, 1)),
         comment(4, at(1, 1, 0), below.clone()),
-    ];
+    ]
+    .into();
     let out = doc
         .try_sort_rows(&path, (0, 3), &[key(0, SortKind::Text)], false)
         .unwrap()

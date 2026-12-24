@@ -72,12 +72,22 @@ fn enter_story(e: &mut Engine, area: Area) {
                 slot: None,
             },
         ),
-        Area::Footnote => ok(e, Command::InsertFootnote { at: bpos_top(0, 4) }),
-        Area::Endnote => ok(e, Command::InsertEndnote { at: bpos_top(0, 4) }),
+        Area::Footnote => ok(
+            e,
+            Command::InsertFootnote {
+                at: Some(bpos_top(0, 4)),
+            },
+        ),
+        Area::Endnote => ok(
+            e,
+            Command::InsertEndnote {
+                at: Some(bpos_top(0, 4)),
+            },
+        ),
         Area::TextBox => ok(
             e,
             Command::InsertTextBox {
-                at: bpos_top(0, 4),
+                at: Some(bpos_top(0, 4)),
                 width_emu: 1_371_600,
                 height_emu: 685_800,
             },
@@ -467,14 +477,17 @@ fn a_body_decision_leaves_the_text_box_it_moves() {
     let mut e = engine_with(DocumentTree::from_text("body text"));
     track(&mut e, true);
     type_text(&mut e, "new ");
+    /* The box itself is no change: it stays when all of them go (#830). */
+    track(&mut e, false);
     ok(
         &mut e,
         Command::InsertTextBox {
-            at: bpos_top(0, 6),
+            at: Some(bpos_top(0, 6)),
             width_emu: 1_371_600,
             height_emu: 685_800,
         },
     );
+    track(&mut e, true);
     type_text(&mut e, "boxed");
     let boxed = active(&e);
     /* Its own change: the box stays open. */

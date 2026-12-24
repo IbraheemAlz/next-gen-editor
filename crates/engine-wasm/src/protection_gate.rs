@@ -37,7 +37,7 @@
 
 use super::*;
 use bridge::{ProtectionClass, ProtectionMode};
-use engine::{FormEdit, FormRegion};
+use engine::{FormEdit, FormRegion, ReviewView};
 
 /// What the forms check needs to know about a text command.
 pub(crate) struct TextTarget {
@@ -84,10 +84,7 @@ impl Engine {
             protection_label(mode)
         );
         self.announce(AnnouncementPriority::Assertive, message.clone());
-        /* A refused IME commit must not leave its preview painted. */
-        if matches!(cmd, Command::EndComposition { .. }) && self.take_composition().is_some() {
-            let _ = self.render_document(None);
-        }
+        self.end_refused_commit(cmd);
         Event::Error {
             message: format!("{}: {message}", cmd.kind().name()),
             kind: Some(bridge::ErrorKind::Protected),
@@ -133,12 +130,49 @@ impl Engine {
         }
     }
 
+    /// Issue #47 — the page of the Original view is what the document was
+    /// before its changes: there is no place in it to type to. `Some`: `cmd`
+    /// would, and is refused.
+    fn original_view_gate(&mut self, cmd: &Command) -> Option<Event> {
+        if self.review.view != ReviewView::Original {
+            return None;
+        }
+        let class = self.in_view(|e| e.protection_class(cmd));
+        if class.admitted_in_original_view() {
+            return None;
+        }
+        self.end_refused_commit(cmd);
+        Some(self.original_view_refusal(cmd.kind().name()))
+    }
+
+    /// The answer to an edit while the original is shown.
+    pub(crate) fn original_view_refusal(&mut self, command: &str) -> Event {
+        let message =
+            "The original is shown, without its changes. Choose another markup view to edit.";
+        self.announce(AnnouncementPriority::Assertive, message);
+        Event::Error {
+            message: format!("{command}: {message}"),
+            kind: Some(bridge::ErrorKind::OriginalView),
+            command: None,
+        }
+    }
+
+    /// A refused IME commit must not leave its preview painted.
+    fn end_refused_commit(&mut self, cmd: &Command) {
+        if matches!(cmd, Command::EndComposition { .. }) && self.take_composition().is_some() {
+            let _ = self.render_document(None);
+        }
+    }
+
     /// The firewall (see the module docs). `Some(event)` = handled here
     /// (refused, or a form-field edit performed); `None` = dispatch
     /// normally.
     pub(crate) fn protection_gate(&mut self, cmd: &Command) -> Option<Event> {
+        if let Some(refused) = self.original_view_gate(cmd) {
+            return Some(refused);
+        }
         let mode = bridge_protection_mode(self.protection_mode()?);
-        let class = self.protection_class(cmd);
+        let class = self.in_view(|e| e.protection_class(cmd));
         if class == ProtectionClass::Exempt {
             return None;
         }
@@ -323,7 +357,13 @@ impl Engine {
 
     /// The edit a text-class command will make, resolved the way its
     /// handler resolves it.
-    pub(crate) fn text_intent(&self, cmd: &Command) -> TextIntent {
+    pub(crate) fn text_intent(&mut self, cmd: &Command) -> TextIntent {
+        /* Issue #47 — a step beside the caret is the page's: what is judged
+        here is what the handler then does. */
+        let step = match cmd {
+            Command::DeleteAtCaret { forward, by_word } => self.planned_step(*forward, *by_word),
+            _ => (None, None),
+        };
         let selection_or = |at: BridgeLogicalPos| -> (BridgeLogicalPos, BridgeLogicalPos) {
             match &self.selection {
                 Some(s) => ordered(s.anchor.clone(), s.caret.clone()),
@@ -455,7 +495,7 @@ impl Engine {
                     raw_delete: None,
                 })
             }
-            Command::DeleteAtCaret { forward, by_word } => {
+            Command::DeleteAtCaret { .. } => {
                 let Some(sel) = &self.selection else {
                     return TextIntent::Inert;
                 };
@@ -469,8 +509,8 @@ impl Engine {
                         raw_delete: None,
                     });
                 }
-                let raw = self.delete_target_raw(sel.caret.clone(), *forward, *by_word);
-                match self.delete_target(sel.caret.clone(), *forward, *by_word) {
+                let (raw, step) = step;
+                match step {
                     Some(FieldDeleteStep::Delete(start, end)) => TextIntent::Edit(TextTarget {
                         start,
                         end,

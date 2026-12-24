@@ -15,8 +15,8 @@ import { block, caretRectAt, openDocx, p } from './helpers/tables';
 
 const INPUT = 'textarea[data-nge-hidden-input]';
 
+/** The save is behind the commands of every key pressed so far. */
 async function savedXml(page: Page): Promise<string> {
-    await settle(page);
     const bytes = await page.evaluate(async () => {
         const evt = await (window as any).__dispatch({ type: 'SAVE_DOCX' });
         return Array.from(evt.bytes as Uint8Array);
@@ -102,6 +102,8 @@ const ROWS: Row[] = [
     { keys: 'Control+Shift+Minus', has: '<w:noBreakHyphen/>' },
     { keys: 'Alt+Shift+Minus', has: '<w:noBreakHyphen/>' },
     { keys: 'Control+Alt+Minus', has: '<w:softHyphen/>' },
+    { keys: 'Control+Enter', has: '<w:br w:type="page"/>' },
+    { keys: 'Control+Shift+Enter', has: '<w:br w:type="column"/>' },
 ];
 
 test('each formatting key does what it does in Word, in one undo step', async ({ page }) => {

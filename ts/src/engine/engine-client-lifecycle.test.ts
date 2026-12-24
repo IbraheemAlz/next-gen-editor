@@ -620,6 +620,23 @@ describe('Recover previous document (#649)', () => {
         expect(client.previousSessions).toEqual([]);
     });
 
+    it('#1022: a current session that was only downloaded gives way too, and is offered', async () => {
+        client.subscribe((e) => {
+            if (e.type === 'DOCUMENT_SAVED') client.savedAsDownload();
+        });
+        await typeInCurrent('current words');
+        const save = client.dispatch({ type: 'SAVE_DOCUMENT', format: 'docx' } as Command);
+        worker().reply(worker().sent.at(-1)!.id, {}, { type: 'DOCUMENT_SAVED' } as unknown as Event);
+        await save;
+        await eventLog.writeCleanMarker(true);
+        expect(client.hasUnsavedChanges).toBe(false);
+        const p = client.recoverPreviousSession(oldId);
+        await retireAndRecover();
+        await p;
+        expect(await activeTexts()).toEqual(['old words']);
+        expect(client.previousSessions).toMatchObject([{ replaced: true }]);
+    });
+
     it('a full ring never evicts the entry being recovered to make room for the current session', async () => {
         for (const t of ['s2', 's3']) {
             await eventLog.openEventLog('doc');

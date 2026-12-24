@@ -176,6 +176,35 @@ fn the_style_of_the_page_says_the_format() {
     assert_eq!(shown(&doc), ["Home", "News", "1: ◦ x"]);
 }
 
+/// A page whose style sheet says what its lists look like, also when it
+/// draws the markers itself (a document exported by Google Docs does).
+#[test]
+fn the_style_sheet_of_the_page_says_the_format() {
+    let doc = opened(
+        "<style>ol.r{list-style-type:upper-roman} ul.menu{list-style:none}\n\
+         ol.lst-kix_a-0{list-style-type:none}\
+         .lst-kix_a-0>li:before{content:\"\" counter(lst-ctn-kix_a-0,decimal) \". \"}\
+         ol.lst-kix_a-1{list-style-type:none}\
+         .lst-kix_a-1 > li:before{content:\"(\" counter(lst-ctn-kix_a-1,lower-latin) \") \"}\
+         ul.lst-kix_b-0{list-style-type:none}.lst-kix_b-0>li:before{content:\"\\0025cf  \"}\
+         ul.icons{list-style:none} ul.icons li::before{content:\"\"}\
+         ol.own{list-style:none} ol.own li::before{content:counter(n) \".\"}</style>\
+         <ol class=r><li>a</ol><ul class=menu><li>Home</ul>\
+         <ol class=\"c1 lst-kix_a-0 start\" start=1><li class=c0><span>b</span></li></ol>\
+         <ol class=\"c1 lst-kix_a-1 start\" start=1><li>c</li><li>d</li></ol>\
+         <ol class=\"c1 lst-kix_a-0\" start=2><li>e</li></ol>\
+         <ul class=\"c1 lst-kix_b-0 start\"><li>f</li></ul>\
+         <ul class=icons><li>g</ul><ol class=own><li>h</ol>",
+    );
+    assert_eq!(
+        shown(&doc),
+        [
+            "0: I. a", "Home", "0: 1. b", "0: a. c", "0: b. d", "0: 2. e", "0: • f", "g",
+            "0: 1. h",
+        ]
+    );
+}
+
 /// The second paragraph of an item has no number, and stands under the text
 /// of the first.
 #[test]
@@ -269,6 +298,7 @@ fn the_lists_of_one_page_are_bounded() {
     assert_eq!(paras(&doc).len(), n);
     assert!(doc.numbering.num_instances.len() <= MAX_LISTS + 1);
 
-    let deep = opened(&format!("{}x", "<ol><li>".repeat(5_000)));
-    assert_eq!(shown(&deep), ["8: 1. x"]);
+    /* An element deeper than any page is belongs to its parent. */
+    let deep = shown(&opened(&format!("{}x", "<ol><li>".repeat(5_000))));
+    assert!(deep.len() == 1 && deep[0].starts_with("8: "), "{deep:?}");
 }

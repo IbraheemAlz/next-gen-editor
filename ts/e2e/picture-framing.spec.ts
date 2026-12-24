@@ -5,6 +5,7 @@ import { boot, settle } from './helpers/editor';
 import { readZipEntry } from './helpers/docx';
 import { drag, openDocx } from './helpers/tables';
 import { clientPoint, pixels, waitForImages, type Img } from './helpers/images';
+import { saveFile } from './helpers/files';
 
 /* Issue #191 — a picture's crop (`<a:srcRect>`), rotation and mirror
  * (`<a:xfrm rot flipH>`) are painted, and working on the picture keeps them.
@@ -105,10 +106,7 @@ async function openFixture(page: Page): Promise<void> {
 
 /** File > Save, the downloaded package's `word/document.xml`. */
 async function saveXml(page: Page): Promise<string> {
-    const download = page.waitForEvent('download', { timeout: 20_000 });
-    await page.locator('.nge-fm__trigger').click();
-    await page.locator('.nge-fm__item[data-nge-command="SAVE_DOCUMENT"]').first().click();
-    const bytes = new Uint8Array(readFileSync(await (await download).path()));
+    const bytes = await saveFile(page);
     return readZipEntry(bytes, 'word/document.xml');
 }
 

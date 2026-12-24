@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
-import { readFileSync } from 'node:fs';
 import { boot, documentText } from './helpers/editor';
+import { downloaded } from './helpers/files';
 import { pdfPagePieces } from './helpers/pdf-text';
 
 /* Issue #680 — the text layer of an exported PDF is exactly the document's
@@ -30,16 +30,15 @@ test('File → Export → PDF/A-2u: the downloaded text layer is the typed Arabi
     await page.keyboard.insertText(ARABIC);
     await expect.poll(() => documentText(page)).toBe(ARABIC);
 
-    const download = page.waitForEvent('download');
-    await page.locator('.nge-fm__trigger').click();
-    await page.getByRole('menuitem', { name: 'Export', exact: true }).click();
-    await page.getByRole('menuitem', { name: 'PDF…', exact: true }).click();
-    await page
-        .locator('.nge-fm__item[data-nge-command="EXPORT_PDF"]', { hasText: 'PDF/A-2u' })
-        .click();
-    const file = await download;
-    expect(file.suggestedFilename()).toMatch(/\.pdf$/);
-    const pdf = readFileSync(await file.path());
+    const { name, bytes: pdf } = await downloaded(page, async () => {
+        await page.locator('.nge-fm__trigger').click();
+        await page.getByRole('menuitem', { name: 'Export', exact: true }).click();
+        await page.getByRole('menuitem', { name: 'PDF…', exact: true }).click();
+        await page
+            .locator('.nge-fm__item[data-nge-command="EXPORT_PDF"]', { hasText: 'PDF/A-2u' })
+            .click();
+    });
+    expect(name).toMatch(/\.pdf$/);
     expect(pdf.subarray(0, 8).toString('latin1')).toBe('%PDF-1.7');
 
     const pages = pdfPagePieces(pdf);

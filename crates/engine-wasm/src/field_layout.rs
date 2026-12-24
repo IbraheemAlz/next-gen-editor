@@ -19,6 +19,10 @@
 //!   [`reshape_table_fields`] — the walks over a laid-out block and the
 //!   model block it renders, any table depth. A split table's fragments map
 //!   back through `source_row` / `content_offset` (issue #91).
+//!
+//! A box painted with live values addresses the MODEL's text like every other
+//! ([`to_source_offsets`]); what its glyphs read is `VisualRun::reads_as`
+//! (issue #784).
 
 use super::*;
 use std::hash::{Hash, Hasher};
@@ -226,6 +230,40 @@ pub(crate) fn splice_block_fields(source: &mut engine::Block, block: &LayoutBloc
     }
 }
 
+/// Issue #784 — `fresh`, a band's block laid out from the blocks
+/// [`splice_block_fields`] made, in the offsets and with the overlays of
+/// `placed`, the block it replaces. `source` is the part's own block.
+pub(crate) fn band_block_to_source(
+    fresh: &mut LayoutBlock,
+    placed: &LayoutBlock,
+    source: &engine::Block,
+) {
+    match (fresh, placed, source) {
+        (LayoutBlock::Paragraph(fb), LayoutBlock::Paragraph(pb), engine::Block::Paragraph(sp)) => {
+            if pb.fields.is_empty() || !fields_match(pb, sp) {
+                return;
+            }
+            let splices = resolved_splices(sp, &pb.fields);
+            to_source_offsets(&mut fb.lines, sp, &spliced(sp, &splices).text, &splices);
+            fb.fields.clone_from(&pb.fields);
+        }
+        (LayoutBlock::Table(ft), LayoutBlock::Table(pt), engine::Block::Table(t)) => {
+            for (fr, pr) in ft.rows.iter_mut().zip(&pt.rows) {
+                let Some(source_row) = t.rows.get(pr.source_row as usize) else {
+                    continue;
+                };
+                for ((fc, pc), sc) in fr.cells.iter_mut().zip(&pr.cells).zip(&source_row.cells) {
+                    let blocks = sc.blocks.iter().skip(pc.content_offset as usize);
+                    for ((fb, pb), sb) in fc.content.iter_mut().zip(&pc.content).zip(blocks) {
+                        band_block_to_source(fb, pb, sb);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Issue #126 — the body reshape for a placed table: every cell paragraph
 /// whose resolved field text differs from its cached text is laid again
 /// with the live text and swapped in where the swap is shape-stable
@@ -307,8 +345,9 @@ pub(crate) fn reshape_placed_paragraph(
     if splices.is_empty() {
         return;
     }
+    let live = spliced(source, &splices);
     let mut fresh = layout_paragraph_cached(
-        &spliced(source, &splices),
+        &live,
         fonts,
         cfg,
         scale,
@@ -317,7 +356,7 @@ pub(crate) fn reshape_placed_paragraph(
         cache,
     );
     if fresh.lines.len() == pb.lines.len() && (fresh.text_height() - pb.text_height()).abs() < 0.5 {
-        to_source_offsets(&mut fresh.lines, source, &splices);
+        to_source_offsets(&mut fresh.lines, source, &live.text, &splices);
         transplant_reshaped_paragraph(pb, fresh, source, scale);
     }
 }
@@ -354,12 +393,14 @@ fn spliced(source: &engine::Paragraph, splices: &[Splice<'_>]) -> engine::Paragr
     })
 }
 
-/// Address `lines`, laid out from the SPLICED text, in `source`'s offsets
-/// again. A box's `source_range` / clusters are what the caret, hit-testing,
-/// selection rectangles, picture addresses and the PDF text map read against
-/// the model: with a cached `9` painted as `10` every position behind the
-/// field was one byte off (the End key stopped a character short), and a
-/// date painted with a longer month name moved the caret by the difference.
+/// Address `lines`, laid out from the SPLICED text `live`, in `source`'s
+/// offsets again. A box's `source_range` / clusters are what the caret,
+/// hit-testing, selection rectangles, picture addresses and the PDF text map
+/// read against the model: with a cached `9` painted as `10` every position
+/// behind the field was one byte off (the End key stopped a character short),
+/// and a date painted with a longer month name moved the caret by the
+/// difference. A run that shows (part of) a value keeps the text it was laid
+/// out from, for whoever reads the page (issue #784).
 ///
 /// Text outside a field maps one to one. Inside a painted value, byte `k`
 /// is byte `k` of the cached text while it has one; the rest of a longer
@@ -368,8 +409,20 @@ fn spliced(source: &engine::Paragraph, splices: &[Splice<'_>]) -> engine::Paragr
 fn to_source_offsets(
     lines: &mut [layout::LineBox],
     source: &engine::Paragraph,
+    live: &str,
     splices: &[Splice<'_>],
 ) {
+    /* Where the values stand in `live`. */
+    let mut shift: i64 = 0;
+    let values: Vec<std::ops::Range<i64>> = splices
+        .iter()
+        .rev()
+        .map(|&(s, e, v)| {
+            let from = i64::from(s) + shift;
+            shift += v.len() as i64 - i64::from(e - s);
+            from..from + v.len() as i64
+        })
+        .collect();
     let map = |laid: u32| -> u32 {
         let mut shift: i64 = 0; /* laid - source, of the splices passed */
         for &(s, e, v) in splices.iter().rev() {
@@ -390,6 +443,18 @@ fn to_source_offsets(
         line.source_start = map(line.source_start);
         for run in &mut line.runs {
             let base = run.source_range.start;
+            let (from, to) = (i64::from(base), i64::from(run.source_range.end));
+            if run.reads_as.is_none()
+                && values.iter().any(|v| v.start < to && from < v.end)
+                && let Some(text) = live.get(base as usize..run.source_range.end as usize)
+            {
+                run.reads_as = Some(layout::ReadsAs::Live(std::sync::Arc::new(
+                    layout::LiveText {
+                        text: text.to_string(),
+                        clusters: run.glyphs.iter().map(|g| g.cluster).collect(),
+                    },
+                )));
+            }
             let start = map(base);
             for g in &mut run.glyphs {
                 g.cluster = map(base + g.cluster).saturating_sub(start);

@@ -667,6 +667,7 @@ fn build_table_box(
             border_above: 0.0,
             border_below: 0.0,
             closed: false,
+            changed: false,
         });
         y += row_height;
     }

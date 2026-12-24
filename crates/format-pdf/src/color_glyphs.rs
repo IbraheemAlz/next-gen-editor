@@ -160,7 +160,7 @@ pub(crate) fn show_text(
             continue;
         };
         if !shown.any(|g| res.color.contains_key(&(run.font.clone(), g.id))) {
-            res.notes.borrow_mut().missing_glyphs += 1;
+            res.notes.borrow_mut().not_drawn(cluster.source_text());
         }
         let (Some((fo, space, width)), Some(text)) = (layer, cluster.source_text()) else {
             continue;

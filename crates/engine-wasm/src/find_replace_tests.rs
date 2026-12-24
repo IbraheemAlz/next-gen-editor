@@ -270,10 +270,10 @@ fn a_right_to_left_row_says_so() {
     let evt = apply(
         &mut e,
         Command::SetParagraphDirection {
-            range: BridgeLogicalRange {
+            range: Some(BridgeLogicalRange {
                 start: bpos_top(0, 0),
                 end: bpos_top(0, 0),
-            },
+            }),
             direction: Direction::Rtl,
         },
     );

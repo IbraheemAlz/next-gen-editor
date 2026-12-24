@@ -21,7 +21,7 @@ fn clock(day: u32) -> Command {
 
 fn insert(text: &str, kind: bridge::FieldKind) -> Command {
     Command::InsertField {
-        at: bpos_top(0, text.len() as u32),
+        at: Some(bpos_top(0, text.len() as u32)),
         kind,
     }
 }
@@ -113,7 +113,7 @@ fn a_changed_code_keeps_the_direction_of_its_text() {
     e.apply_sync(clock(24));
     e.apply_sync(insert(LABEL, bridge::FieldKind::LongDate));
     e.apply_sync(Command::SetFieldInstruction {
-        at: bpos_top(0, LABEL.len() as u32 + 1),
+        at: Some(bpos_top(0, LABEL.len() as u32 + 1)),
         instruction: "DATE \\h \\@ \"d MMMM '<&>' yyyy\"".into(),
     });
     e.apply_sync(Command::UpdateFields);

@@ -443,11 +443,16 @@ fn a_replace_clears_the_rows_in_every_story() {
                 slot: None,
             },
         ),
-        ("footnote", Command::InsertFootnote { at: top(0, 6) }),
+        (
+            "footnote",
+            Command::InsertFootnote {
+                at: Some(top(0, 6)),
+            },
+        ),
         (
             "text box",
             Command::InsertTextBox {
-                at: top(0, 6),
+                at: Some(top(0, 6)),
                 width_emu: 1_828_800,
                 height_emu: 914_400,
             },

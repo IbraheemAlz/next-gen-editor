@@ -6,10 +6,12 @@ import {
     DEV_SERVER_PORT_RANGE,
     TELEMETRY_SINK_PORT_RANGE,
     devServerPort,
+    devServerPorts,
     parsePort,
     resolveOrigin,
     stablePortFor,
     telemetrySinkPort,
+    telemetrySinkPorts,
 } from './port.mjs';
 
 const MAIN = '/data/code/next-gen-editor';
@@ -27,7 +29,7 @@ describe('stablePortFor / devServerPort / telemetrySinkPort (issue #205)', () =>
         [CI, 5739, 4334],
     ])('%s -> dev %i, telemetry sink %i', (root, dev, sink) => {
         expect(devServerPort(root, {})).toBe(dev);
-        expect(telemetrySinkPort(root)).toBe(sink);
+        expect(telemetrySinkPort(root, {})).toBe(sink);
     });
 
     it('is deterministic and path-sensitive', () => {
@@ -43,7 +45,7 @@ describe('stablePortFor / devServerPort / telemetrySinkPort (issue #205)', () =>
         for (let i = 0; i < 500; i++) {
             const root = `/work/checkout-${i}`;
             const d = devServerPort(root, {});
-            const s = telemetrySinkPort(root);
+            const s = telemetrySinkPort(root, {});
             expect(d).toBeGreaterThanOrEqual(dev.start);
             expect(d).toBeLessThan(dev.start + dev.size);
             expect(s).toBeGreaterThanOrEqual(sink.start);
@@ -61,15 +63,36 @@ describe('stablePortFor / devServerPort / telemetrySinkPort (issue #205)', () =>
         expect(devServerPort(WORKTREE, { PW_PORT: '6123' })).toBe(6123);
         expect(devServerPort(WORKTREE, { PW_PORT: '' })).toBe(5397);
         /* the sink port is never overridden by PW_PORT */
-        expect(telemetrySinkPort(WORKTREE)).toBe(4836);
+        expect(telemetrySinkPort(WORKTREE, { PW_PORT: '6123' })).toBe(4836);
+    });
+
+    it('PW_TELEMETRY_PORT does the same for the sink alone (issue #792)', () => {
+        expect(telemetrySinkPort(WORKTREE, { PW_TELEMETRY_PORT: '6124' })).toBe(6124);
+        expect(telemetrySinkPort(WORKTREE, { PW_TELEMETRY_PORT: '' })).toBe(4836);
+        expect(devServerPort(WORKTREE, { PW_TELEMETRY_PORT: '6124' })).toBe(5397);
     });
 
     it.each(['abc', '0', '65536', '12.5', '-3', '5 173x'])(
-        'rejects the invalid PW_PORT %j instead of yielding NaN',
+        'rejects the invalid port %j instead of yielding NaN',
         (bad) => {
             expect(() => devServerPort(WORKTREE, { PW_PORT: bad })).toThrow(/PW_PORT/);
+            expect(() => telemetrySinkPort(WORKTREE, { PW_TELEMETRY_PORT: bad })).toThrow(/PW_TELEMETRY_PORT/);
         },
     );
+
+    it('a server may take the ports after its own, a port set by hand is the only one (issue #621)', () => {
+        expect(devServerPorts(WORKTREE, {}).slice(0, 3)).toEqual([5397, 5398, 5399]);
+        expect(devServerPorts(WORKTREE, { PW_PORT: '6123' })).toEqual([6123]);
+        expect(telemetrySinkPorts(WORKTREE, {}).slice(0, 3)).toEqual([4836, 4837, 4838]);
+        expect(telemetrySinkPorts(WORKTREE, { PW_TELEMETRY_PORT: '6124' })).toEqual([6124]);
+    });
+
+    it('the ports after the last one of the range are its first ones', () => {
+        /* 6000 is a port Chrome refuses to open. */
+        const roots = Array.from({ length: 5000 }, (_, i) => `/work/checkout-${i}`);
+        const last = roots.find((root) => devServerPort(root, {}) === 5999);
+        expect(devServerPorts(last, {}).slice(0, 3)).toEqual([5999, 5200, 5201]);
+    });
 
     it('parsePort accepts the full port range', () => {
         expect(parsePort('1', 'X')).toBe(1);
@@ -155,7 +178,7 @@ describe('resolveOrigin (issue #470)', () => {
 
 describe('no consumer re-forks the derivation', () => {
     const TS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'ts');
-    it.each(['playwright.config.ts', 'e2e/telemetry.spec.ts', 'e2e/open-warnings.spec.ts'])(
+    it.each(['playwright.config.ts', 'e2e-server.mjs', 'e2e/helpers/telemetry.ts'])(
         '%s imports tools/lib/port.mjs and has no private hash',
         (rel) => {
             const src = readFileSync(join(TS_DIR, rel), 'utf8');

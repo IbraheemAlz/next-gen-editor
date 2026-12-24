@@ -564,7 +564,7 @@ fn a_sort_keeps_the_section_around_its_rows() {
         ..Default::default()
     };
     let doc = DocumentTree {
-        blocks: im::vector![Block::Table(table)],
+        blocks: vec![Block::Table(table)].into(),
         ..Default::default()
     };
     let shape = |doc: &DocumentTree| -> Vec<(bool, u32, u32)> {

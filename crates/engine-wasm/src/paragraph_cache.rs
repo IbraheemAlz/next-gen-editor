@@ -283,6 +283,14 @@ fn block_bytes(b: &LayoutBlock) -> usize {
 fn run_heap_bytes(run: &layout::VisualRun) -> usize {
     alloc_bytes::<layout::PositionedGlyph>(run.glyphs.len())
         + run.glyphs.iter().map(glyph_heap_bytes).sum::<usize>()
+        + match &run.reads_as {
+            Some(layout::ReadsAs::Live(l)) => {
+                alloc_bytes::<layout::LiveText>(1)
+                    + str_bytes(&l.text)
+                    + alloc_bytes::<u32>(l.clusters.len())
+            }
+            Some(layout::ReadsAs::Symbol(_)) | None => 0,
+        }
         + run.math.as_ref().map_or(0, |m| {
             alloc_bytes::<layout::math::MathBox>(1) + m.heap_bytes()
         })
@@ -291,7 +299,9 @@ fn run_heap_bytes(run: &layout::VisualRun) -> usize {
 /// Bytes behind one line: its runs with everything a glyph owns, and its
 /// segments.
 fn line_heap_bytes(line: &LineBox) -> usize {
-    alloc_bytes::<layout::VisualRun>(line.runs.len())
+    /* The runs stand behind the shared pointer of `layout::LineRuns`. */
+    alloc_bytes::<Vec<layout::VisualRun>>(1)
+        + alloc_bytes::<layout::VisualRun>(line.runs.len())
         + alloc_bytes::<layout::LineSegment>(line.segments.len())
         + line.runs.iter().map(run_heap_bytes).sum::<usize>()
 }
@@ -315,5 +325,9 @@ pub(crate) fn paragraph_box_bytes(p: &ParagraphBox) -> usize {
     /* Issue #648 — a stamped box (the table cache holds those). */
     bytes += alloc_bytes::<layout::ParagraphBorders>(usize::from(p.borders.is_some()));
     bytes += alloc_bytes::<f32>(p.bars.len());
+    if let Some(marks) = &p.review_mark {
+        bytes +=
+            alloc_bytes::<layout::ReviewMarks>(1) + alloc_bytes::<(u32, u32)>(marks.changed.len());
+    }
     bytes + alloc_bytes::<usize>(p.page_break_after_line.len())
 }

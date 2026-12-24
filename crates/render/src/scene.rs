@@ -282,6 +282,15 @@ pub fn build_document_scene(pages: &[PageBox], gap: f32) -> DisplayList {
         for n in &page.decor.line_numbers {
             paint_line(&n.line, (0.0, top), host.ground, units, &mut cmds);
         }
+        /* Issue #47 — the bars beside changed lines. */
+        let [r, g, b, a] = page.decor.change_bars.color;
+        for &(x, y, w, h) in &page.decor.change_bars.bars {
+            let (x, y) = (x as f64, (top + y) as f64);
+            cmds.push(DisplayCmd::FillRect {
+                rect: Rect::new(x, y, x + w as f64, y + h as f64),
+                paint: Paint::solid(Color::from_rgba8(r, g, b, a)),
+            });
+        }
 
         /* Issue #80 — note bands. The paginator owns placement
         (`NoteBand::y`, page-relative) and already reserved the heights,
@@ -1057,7 +1066,7 @@ fn paint_paragraph(
     }
     /* Issue #262 — a tracked change on the paragraph mark: a pilcrow
     just past the logical end of the last line. */
-    if let (Some(color), Some(line)) = (para.review_mark, para.lines.last()) {
+    if let (Some(color), Some(line)) = (para.pilcrow(), para.lines.last()) {
         let width: f32 = line
             .runs
             .iter()

@@ -1,7 +1,7 @@
 //! Issue #858 — the formula tree's bounds and its linear text.
 
 use super::*;
-use crate::{Block, DocumentTree, InlineKind, InlineObject, Paragraph};
+use crate::{Block, DocumentTree, InlineKind, InlineObject, ObjectText, Paragraph};
 use std::sync::Arc;
 
 /// A formula spelled in code: `t` builds the content of a row.
@@ -639,9 +639,15 @@ fn paragraph_with(f: MathFormula) -> Paragraph {
 #[test]
 fn a_formula_reads_as_its_linear_text() {
     let p = paragraph_with(formula(&|b| fraction(&t("1"), &t("2"))(b)));
-    assert_eq!(p.displayed_slice_with_symbols(0, 7, false), "a 1/2 b");
-    assert_eq!(p.displayed_slice_with_symbols(2, 5, true), "1/2");
-    assert_eq!(p.displayed_slice_with_symbols(0, 2, false), "a ");
+    assert_eq!(
+        p.displayed_slice_with_symbols(0, 7, ObjectText::Left),
+        "a 1/2 b"
+    );
+    assert_eq!(
+        p.displayed_slice_with_symbols(2, 5, ObjectText::Stored),
+        "1/2"
+    );
+    assert_eq!(p.displayed_slice_with_symbols(0, 2, ObjectText::Left), "a ");
     let snapshot = rmp_serde::to_vec_named(&p).expect("a paragraph serializes");
     let back: Paragraph = rmp_serde::from_slice(&snapshot).expect("and deserializes");
     assert_eq!(back.inline_objects, p.inline_objects);

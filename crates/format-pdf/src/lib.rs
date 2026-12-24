@@ -533,12 +533,38 @@ struct TextNotes {
     font_missing: BTreeMap<String, usize>,
     /// Clusters whose text is not drawn (`text_map::text_not_drawn`).
     missing_glyphs: usize,
+    /// What the first of them say, each once.
+    missing_text: Vec<String>,
     /// Glyphs (and items of a drawing) dropped for a non-finite position or
     /// size.
     non_finite: usize,
 }
 
+/// How many of the characters that are not drawn a report names (issue
+/// #1025), and how much of each: combining marks make a character of any
+/// length.
+const NAMED_CHARACTERS: usize = 8;
+const NAMED_CHARACTER_LEN: usize = 16;
+
 impl TextNotes {
+    /// A character (a grapheme cluster) is not drawn; `text` is what it says,
+    /// where that is known.
+    fn not_drawn(&mut self, text: Option<&str>) {
+        self.missing_glyphs += 1;
+        if self.missing_text.len() > NAMED_CHARACTERS {
+            return;
+        }
+        let Some(text) = text else { return };
+        let mut name: String = text.chars().take(NAMED_CHARACTER_LEN).collect();
+        if self.missing_text.contains(&name) {
+            return;
+        }
+        if self.missing_text.len() == NAMED_CHARACTERS {
+            name = "\u{2026}".into();
+        }
+        self.missing_text.push(name);
+    }
+
     fn into_warnings(self) -> impl Iterator<Item = PdfWarning> {
         let fonts = self
             .font_missing
@@ -546,6 +572,7 @@ impl TextNotes {
             .map(|(font, glyphs)| PdfWarning::FontMissing { font, glyphs });
         let notdef = (self.missing_glyphs > 0).then_some(PdfWarning::MissingGlyphs {
             count: self.missing_glyphs,
+            characters: self.missing_text,
         });
         let non_finite = (self.non_finite > 0).then_some(PdfWarning::NonFiniteGeometry {
             count: self.non_finite,
@@ -570,8 +597,12 @@ pub enum PdfWarning {
     /// Issues #681 / #861 — `count` characters (grapheme clusters) no
     /// loaded face draws. Each shows the visible stand-in `\u{25A1}` — a gap
     /// when no face has even that, since PDF/A forbids showing `.notdef` —
-    /// and still extracts as the character itself.
-    MissingGlyphs { count: usize },
+    /// and still extracts as the character itself. `characters` names them,
+    /// each once: the first eight, then `\u{2026}`.
+    MissingGlyphs {
+        count: usize,
+        characters: Vec<String>,
+    },
     /// Issue #681 — `count` glyphs (or items of a drawing) had a non-finite
     /// position or size and were left out: a `NaN` operand would make the
     /// whole page's content stream unreadable.
@@ -1687,6 +1718,22 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
         artifact_end(&mut content, res);
     }
 
+    /* Issue #47 — the bars beside changed lines, where scene.rs paints
+    them. */
+    let change_bars = &page.decor.change_bars;
+    if !change_bars.bars.is_empty() {
+        artifact_begin(&mut content, res, ArtifactKind::Layout);
+        content.save_state();
+        let [r, g, b] = [0, 1, 2].map(|i| f32::from(change_bars.color[i]) / 255.0);
+        content.set_fill_rgb(r, g, b);
+        for &(x, y, w, h) in &change_bars.bars {
+            content.rect(x, page_h - (y + h), w, h);
+        }
+        content.fill_nonzero();
+        content.restore_state();
+        artifact_end(&mut content, res);
+    }
+
     /* Issue #80 — note bands at the paginator's `NoteBand::y` (the
     SAME placement scene.rs paints): separator rule (30 % of the content
     width, full width for a continuation) + every entry's blocks. */
@@ -2354,7 +2401,7 @@ fn emit_paragraph_text(
                 pen += run_advance(run);
                 continue;
             }
-            let src = RunSource::body(para, text, line, run, res.stack);
+            let src = RunSource::body(text, line, run, res.stack);
             pen += show_run(content, page_h, run, &src, line_x + pen, baseline, res);
         }
     }
@@ -2650,7 +2697,7 @@ fn show_run(
         /* Issues #681 / #861 — a character no face draws is a box (or a
         gap) on the page; say so. */
         if !drawn && text_map::text_not_drawn(run, &cluster, face, stand_in) {
-            res.notes.borrow_mut().missing_glyphs += 1;
+            res.notes.borrow_mut().not_drawn(cluster.source_text());
         }
     }
     if run.attrs.faux_bold {
@@ -3697,6 +3744,7 @@ mod tests {
             border_above: 0.0,
             border_below: 0.0,
             closed: false,
+            changed: false,
         };
         let table = TableBox {
             origin: layout::Point { x: 0.0, y: 100.0 },
@@ -3816,6 +3864,7 @@ mod tests {
                 border_above: 0.0,
                 border_below: 0.0,
                 closed: false,
+                changed: false,
             };
             let table = TableBox {
                 origin: layout::Point { x: 0.0, y: 100.0 },
@@ -3924,6 +3973,7 @@ mod tests {
                 border_above: 0.0,
                 border_below: 0.0,
                 closed: false,
+                changed: false,
             };
             let table = TableBox {
                 origin: layout::Point { x: 0.0, y: 100.0 },
@@ -4048,6 +4098,7 @@ mod tests {
                 border_above: 0.0,
                 border_below: 0.0,
                 closed: false,
+                changed: false,
             };
             let mut table = TableBox {
                 origin: layout::Point { x: 0.0, y: 100.0 },
@@ -5272,7 +5323,7 @@ mod tests {
                     baseline: 14.0,
                     height: 26.0,
                     width: 10.0,
-                    runs: vec![run],
+                    runs: vec![run].into(),
                     alignment: Alignment::Start,
                     source_start: 0,
                     segments: Vec::new(),
@@ -5653,6 +5704,7 @@ mod tests {
                 border_above: 0.0,
                 border_below: 0.0,
                 closed: false,
+                changed: false,
             })
             .collect();
         let table = TableBox {
@@ -5780,6 +5832,7 @@ mod tests {
                 border_above: 0.0,
                 border_below: 0.0,
                 closed: false,
+                changed: false,
             }
         };
         /* 698 pt body: a 650 pt first row leaves 48 pt — two of the

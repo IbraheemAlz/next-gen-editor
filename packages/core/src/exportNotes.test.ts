@@ -47,11 +47,17 @@ describe('describeExportNote (#190)', () => {
 
     it('words text by the number of characters', () => {
         expect(describeExportNote(note('TextNotDrawable', 1))).toBe(
-            '1 character is in none of the editor\u2019s fonts.',
+            '1 character is in none of the fonts that are loaded.',
         );
         expect(describeExportNote(note('TextNotDrawable', 12))).toBe(
-            '12 characters are in none of the editor\u2019s fonts.',
+            '12 characters are in none of the fonts that are loaded.',
         );
+        expect(
+            describeExportNote({
+                ...note('TextNotDrawable', 3),
+                characters: ['\u{1F600}', '\u2714'],
+            }),
+        ).toBe('3 characters are in none of the fonts that are loaded: \u{1F600} \u2714');
     });
 
     it('has a sentence of its own for every kind', () => {
@@ -82,7 +88,7 @@ describe('exportNotices (#190)', () => {
         expect(n?.title).toBe('Some of the document is missing from the PDF');
         expect(n?.lines).toEqual([
             '2 pictures are in a format a PDF cannot carry (EMF).',
-            '4 characters are in none of the editor\u2019s fonts.',
+            '4 characters are in none of the fonts that are loaded.',
         ]);
         expect(n?.action).toContain('PNG or JPEG');
     });

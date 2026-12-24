@@ -1,7 +1,8 @@
 import { test, expect, type Page } from '@playwright/test';
-import { readFileSync } from 'node:fs';
+import { copied } from './helpers/clipboard';
 import { boot, burst, documentText, settle } from './helpers/editor';
 import { documentXml, readZipEntry, storedDocx, stylesXml } from './helpers/docx';
+import { openFile, saveFile } from './helpers/files';
 
 /* Issue #801 — character styles (Emphasis, Strong, a document's own ones) in
  * the style menu, as in Word: a row puts the SELECTED TEXT in the style, or
@@ -37,16 +38,14 @@ const row = (page: Page, id: string) => page.locator(`[data-nge-character-style=
 const pressed = (page: Page, name: string) =>
     page.locator(`button[aria-label="${name}"]`).first().getAttribute('aria-pressed');
 
-async function openFile(page: Page, docx: Uint8Array, text: string): Promise<void> {
-    await page
-        .locator('.nge-fm input[type="file"]')
-        .setInputFiles({ name: 'character-styles.docx', mimeType: MIME, buffer: Buffer.from(docx) });
+async function openText(page: Page, docx: Uint8Array, text: string): Promise<void> {
+    await openFile(page, { name: 'character-styles.docx', mimeType: MIME, buffer: Buffer.from(docx) });
     await expect.poll(() => documentText(page), { timeout: 15_000 }).toContain(text);
 }
 
 async function open(page: Page): Promise<void> {
     await boot(page);
-    await openFile(page, DOCX, 'small print');
+    await openText(page, DOCX, 'small print');
 }
 
 async function press(page: Page, ...keys: string[]): Promise<void> {
@@ -71,10 +70,7 @@ interface Saved {
 
 /** File -> Save, and the runs of the saved package. */
 async function save(page: Page): Promise<Saved> {
-    const download = page.waitForEvent('download');
-    await page.locator('.nge-fm__trigger').click();
-    await page.locator('.nge-fm__item[data-nge-command="SAVE_DOCUMENT"]').first().click();
-    const bytes = readFileSync(await (await download).path());
+    const bytes = await saveFile(page);
     const document = readZipEntry(bytes, 'word/document.xml');
     const runs = [...document.matchAll(/<w:r(?: [^>]*)?>(.*?)<\/w:r>/gs)].map(
         ([, run = '']): [string | null, string, string] => [
@@ -271,33 +267,24 @@ test('a copy keeps its character style, in another document too when that knows 
     await open(page);
     await press(page, 'Control+Home', 'Control+Shift+ArrowRight');
     await choose(page, 'Emphasis');
-    await press(page, 'Control+a', 'Control+c');
-    /* The copy reaches the system clipboard on its own time. */
-    await expect
-        .poll(() =>
-            page.evaluate(async () => {
-                const [item] = await navigator.clipboard.read();
-                return item?.types.includes('text/html')
-                    ? (await item.getType('text/html')).text()
-                    : '';
-            }),
-        )
-        .toContain('small print');
+    await press(page, 'Control+a');
+    const clip = await copied(page, () => press(page, 'Control+c'));
+    expect(clip['text/html']).toContain('small print');
     const texts = async () => (await documentText(page)).match(/main/g)?.length ?? 0;
 
     await press(page, 'Control+End', 'Enter', 'Control+v');
     await expect.poll(texts).toBe(2);
-    const copied: Saved['runs'] = [
+    const runs: Saved['runs'] = [
         ['Emphasis', 'Read ', ''],
         [null, 'the small print', ''],
         [null, 'Call ', ''],
         ['Code', 'main', ''],
     ];
-    expect((await save(page)).runs).toEqual([...copied, ...copied]);
+    expect((await save(page)).runs).toEqual([...runs, ...runs]);
 
     /* Another document has Word's Emphasis, not the first one's Code: that
        text keeps its look. */
-    await openFile(
+    await openText(
         page,
         storedDocx(documentXml('<w:p><w:r><w:t xml:space="preserve">Other </w:t></w:r></w:p>')),
         'Other',
@@ -307,7 +294,7 @@ test('a copy keeps its character style, in another document too when that knows 
     const other = await save(page);
     expect(other.runs).toEqual([
         [null, 'Other ', ''],
-        ...copied.slice(0, 3),
+        ...runs.slice(0, 3),
         [null, 'main', expect.stringMatching(/<w:b\/>.*C00000/s)],
     ]);
     expect(other.styles).toContain('w:styleId="Emphasis"');

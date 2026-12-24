@@ -19,6 +19,7 @@ import type {
     PictureNotPasted,
     RendererDowngrade,
 } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
+import type { FileSave, SessionAside } from '@nge/core';
 import { commandMeta } from '@nge/core/command-meta';
 import { clockFor } from './render-clock';
 import {
@@ -39,11 +40,12 @@ import {
     type RecoveryLog,
     type RendererStreak,
 } from './event-log';
-import { nextCleanState } from './clean-state';
+import { foldDownload, foldReply, foldWritten, type CleanMark } from './clean-state';
 import { claimTabSession } from './tab-session';
 import { devHooksEnabled } from '../dev-hooks';
 
 type WorkerReply = {
+    id?: number;
     ok: boolean;
     evt?: Event;
     /** Issue #742 - COMMAND reply: whether the engine's document revision
@@ -51,6 +53,8 @@ type WorkerReply = {
      *  by the worker around the dispatch. The unsaved-changes fold's input
      *  (`nextCleanState`); absent from a worker that does not report it. */
     documentChanged?: boolean;
+    /** Issue #1022 - SET_ASIDE reply: the archive entry just made. */
+    aside?: string;
     error?: string;
     trap?: boolean;
     /** Worker-context cross-origin isolation, reported in the INIT reply. */
@@ -276,7 +280,8 @@ export interface SentWrites {
 
 /** Issue #388 - a previous page generation's session that ended with
  *  unsaved edits, set aside at boot and waiting for the user to recover
- *  or discard it. */
+ *  or discard it (issue #1022: or a document another one took the place
+ *  of, while all that was saved of it is a download). */
 export type PreviousSession = ArchiveInfo;
 
 /** Issue #330 — `sessionStorage` key of the one-shot "carry the document
@@ -480,8 +485,11 @@ export class EngineClient {
     private checkpointFailureTotal = 0;
     /** Issue #388 - whether the document in the engine equals what the
      *  user last saved (or opened / seeded); folded from every dispatched
-     *  command and its reply (`nextCleanState`). */
-    private clean = true;
+     *  command and its reply, and from every file written (`clean-state.ts`,
+     *  the worker folds the same into the log's marker). */
+    private mark: CleanMark = { clean: true };
+    /** Issue #895 - the replies of `saveForFile`. */
+    private fileReplies = new WeakSet<Event>();
     /** Issue #388 - a reload that carries the document was prepared: the
      *  document is not at risk, so the unload guard stays quiet. */
     private carryOverPrepared = false;
@@ -666,7 +674,7 @@ export class EngineClient {
                 (log.commands.length > 0 || log.candidates.some((c) => c.snapshot.length > 0))
             ) {
                 /* Issue #388 - the carried log keeps its own marker. */
-                this.clean = (await loadCleanMarker().catch(() => undefined)) !== false;
+                this.mark = { clean: (await loadCleanMarker().catch(() => undefined)) !== false };
                 this.setPrevious(await listArchive().catch(() => []));
                 this.worker.terminate();
                 this.pendingCause = 'page-reload';
@@ -683,7 +691,7 @@ export class EngineClient {
                session would clear it, so reopen it in place instead, like a
                carried-over reload: the log keeps it, the document is back
                on screen, and the recovery report says why. */
-            this.clean = false;
+            this.mark = { clean: false };
             this.worker.terminate();
             this.pendingCause = 'session-kept';
             await this.recover(canvas);
@@ -785,7 +793,7 @@ export class EngineClient {
     /** Issue #388 - whether closing the page now would lose edits: the
      *  document differs from the last save and no carry-over is prepared. */
     get hasUnsavedChanges(): boolean {
-        return !this.clean && !this.carryOverPrepared;
+        return !this.mark.clean && !this.carryOverPrepared;
     }
 
     /**
@@ -825,17 +833,24 @@ export class EngineClient {
         this.haltWorker();
         const done = this.recoveryPending!.promise;
         let setAside: string | undefined;
-        if (await this.activeLogUnsaved()) {
+        const unsaved = await this.activeLogUnsaved();
+        /* Issue #1022 - this document gives way to another one, too. */
+        if (unsaved || this.onlyDownloaded) {
             try {
-                setAside = await archiveLog(undefined, { leaving: target.id });
+                setAside = await archiveLog(undefined, {
+                    leaving: target.id,
+                    replaced: !unsaved,
+                });
             } catch (e: unknown) {
                 console.error('[recovery] the current session could not be set aside', e);
-                this.handOver('engine-reload');
-                await done;
-                throw new Error(
-                    'The current document could not be set aside, so the previous one was not ' +
-                        'recovered (the browser storage may be full). Save your work first.',
-                );
+                if (unsaved) {
+                    this.handOver('engine-reload');
+                    await done;
+                    throw new Error(
+                        'The current document could not be set aside, so the previous one was not ' +
+                            'recovered (the browser storage may be full). Save your work first.',
+                    );
+                }
             }
         }
         const restored = await restoreArchive(target.id).catch((e: unknown) => {
@@ -851,7 +866,7 @@ export class EngineClient {
             return done;
         }
         this.setPrevious(await listArchive().catch(() => []));
-        this.clean = false;
+        this.mark = { clean: false };
         this.handOver('session-restore');
         return done;
     }
@@ -864,7 +879,41 @@ export class EngineClient {
     private async activeLogUnsaved(): Promise<boolean> {
         const status = await inspectActiveLog().catch(() => undefined);
         if (status === undefined) return true;
-        return status.hasContent && (!this.clean || status.clean !== true);
+        return status.hasContent && (!this.mark.clean || status.clean !== true);
+    }
+
+    /** Issue #1022 - said by whoever downloads the bytes of a `.docx` save:
+     *  the document counts as saved, but nobody can say whether that file
+     *  exists (the browser's own box may have been cancelled). */
+    savedAsDownload(): void {
+        this.mark = foldDownload(this.mark);
+    }
+
+    private get onlyDownloaded(): boolean {
+        return this.mark.clean && this.mark.download === true;
+    }
+
+    /**
+     * Issue #1022 - before another document takes this one's place: when all
+     * that was saved of it is a download, a copy of the session joins the
+     * archive ring, made by the worker behind every command sent so far. The
+     * caller then replaces the document and says how it went: `offer()`
+     * publishes the copy (the recovery banner), `drop()` throws it away, the
+     * document is still here. `undefined`: there is nothing to keep, or no
+     * copy could be made.
+     */
+    async setSessionAside(): Promise<SessionAside | undefined> {
+        if (!this.onlyDownloaded) return undefined;
+        const r = await this.send({ type: 'SET_ASIDE' });
+        const id = r.aside;
+        if (!r.ok || id === undefined) {
+            console.warn('[recovery] the replaced document could not be set aside', r.error);
+            return undefined;
+        }
+        return {
+            offer: async () => this.setPrevious(await listArchive().catch(() => this.previous)),
+            drop: () => discardArchive(id).catch(() => undefined),
+        };
     }
 
     /** Issue #388 - the banner's "Discard": drop an archived session
@@ -878,12 +927,21 @@ export class EngineClient {
 
     /** Issue #426 - the banner's "Dismiss": record that the offered
      *  sessions were seen and left undecided. They stay in the ring and are
-     *  offered again at the next boot, but a full ring evicts them first. */
+     *  offered again at the next boot, but a full ring evicts them first.
+     *  Issue #1022 - a replaced document was saved as far as anybody knows:
+     *  it is offered once, so a dismissed offer is over. */
     async dismissPreviousSessions(): Promise<void> {
-        const ids = this.previous.filter((p) => p.decision !== 'seen').map((p) => p.id);
-        if (ids.length === 0) return;
+        const replaced = this.previous.filter((p) => p.replaced);
+        for (const p of replaced) await discardArchive(p.id);
+        const ids = this.previous
+            .filter((p) => !p.replaced && p.decision !== 'seen')
+            .map((p) => p.id);
         await markArchiveSeen(ids);
-        this.previous = this.previous.map((p) => ({ ...p, decision: 'seen' as const }));
+        if (replaced.length === 0 && ids.length === 0) return;
+        this.previous = this.previous
+            .filter((p) => !p.replaced)
+            .map((p) => ({ ...p, decision: 'seen' as const }));
+        if (replaced.length > 0) this.setPrevious(this.previous);
     }
 
     /** Issue #240 — whether the current worker generation probed the GPU
@@ -1502,6 +1560,43 @@ export class EngineClient {
     }
 
     async dispatch(cmd: Command, transfer: Transferable[] = []): Promise<Event> {
+        return (await this.post(cmd, transfer)).evt!;
+    }
+
+    /**
+     * Issue #895 - the document as .docx, for a file that is still to be
+     * written. The reply is the engine's answer to THIS save, so its bytes
+     * are the document as it was then, whatever is typed meanwhile. It does
+     * not mark the document as saved: `written()` does, called once the file
+     * is on the disk, and only if the document has not changed since.
+     */
+    async saveForFile(): Promise<FileSave> {
+        const r = await this.post({ type: 'SAVE_DOCUMENT', format: 'docx' }, [], true);
+        const save = r.id!;
+        const generation = this.generations;
+        return {
+            evt: r.evt!,
+            written: () => {
+                /* A restarted engine came back from its log: nobody compared
+                   that document with the file, so it stays unsaved. */
+                if (this.generations !== generation) return;
+                this.mark = foldWritten(this.mark, save);
+                void this.send({ type: 'SAVE_WRITTEN', save });
+            },
+        };
+    }
+
+    /** Issue #895 - whether `evt` answered a `saveForFile`: whoever asked
+     *  writes those bytes, so they are nobody's download. */
+    isForFile(evt: Event): boolean {
+        return this.fileReplies.has(evt);
+    }
+
+    private async post(
+        cmd: Command,
+        transfer: Transferable[],
+        forFile = false,
+    ): Promise<WorkerReply> {
         const write = isWrite(cmd);
         const meta = commandMeta(cmd.type);
         if (meta.moves_selection) {
@@ -1518,7 +1613,15 @@ export class EngineClient {
             /* Issues #793 / #751 - a command that evaluates DATE / TIME
                fields is stamped with the time it is issued. */
             const clock = clockFor(cmd);
-            r = await this.send(clock === undefined ? { cmd } : { cmd, clock }, transfer, write);
+            r = await this.send(
+                {
+                    cmd,
+                    ...(clock === undefined ? {} : { clock }),
+                    ...(forFile ? { forFile } : {}),
+                },
+                transfer,
+                write,
+            );
             if (settleOpen && r.ok && r.evt?.type !== 'ERROR') this.documentHeld = true;
         } finally {
             if (write) this.pendingWrites -= 1;
@@ -1528,8 +1631,14 @@ export class EngineClient {
         /* Issue #742 - the worker's own answer to "did the engine's
            document revision move?", folded by the same rule as the log's
            marker. */
-        this.clean = nextCleanState(this.clean, cmd, r.evt!, r.documentChanged);
-        return r.evt!;
+        this.mark = foldReply(
+            this.mark,
+            cmd,
+            r.evt!,
+            r.documentChanged,
+            forFile ? r.id : undefined,
+        );
+        return r;
     }
 
     private trackOpen(): () => void {
@@ -1765,6 +1874,7 @@ export class EngineClient {
         }
         /* Issue #506 - (command, reply) observers first, then the fan-out. */
         const cmd = msg.id === undefined ? undefined : this.inflightCommands.get(msg.id);
+        if (msg.forFile && msg.evt) this.fileReplies.add(msg.evt);
         if (cmd !== undefined) {
             this.inflightCommands.delete(msg.id);
             if (msg.evt) this.replyObservers.forEach((o) => o(cmd, msg.evt));

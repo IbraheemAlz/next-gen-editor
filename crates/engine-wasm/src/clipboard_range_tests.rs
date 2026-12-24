@@ -635,7 +635,7 @@ fn cells_keep_their_lists_headings_and_pictures() {
     ok(
         &mut e,
         Command::ToggleList {
-            range: whole(0, 1),
+            range: Some(whole(0, 1)),
             kind: bridge::ListKind::Bullet,
         },
     );
@@ -650,7 +650,7 @@ fn cells_keep_their_lists_headings_and_pictures() {
     ok(
         &mut e,
         Command::InsertImage {
-            at: in_cell(1, 2, 2),
+            at: Some(in_cell(1, 2, 2)),
             image: bridge::ImageBlob {
                 bytes: png.clone(),
                 mime: "image/png".into(),
@@ -752,10 +752,10 @@ fn stories_are_sources_too() {
 
     for insert in [
         Command::InsertFootnote {
-            at: pos(vec![b(0)], 4),
+            at: Some(pos(vec![b(0)], 4)),
         },
         Command::InsertTextBox {
-            at: pos(vec![b(0)], 4),
+            at: Some(pos(vec![b(0)], 4)),
             width_emu: 1_800_000,
             height_emu: 900_000,
         },

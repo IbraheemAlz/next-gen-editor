@@ -1,11 +1,14 @@
 import { test, expect, type Page } from '@playwright/test';
+import { firePaste } from './helpers/clipboard';
 import { boot, documentText } from './helpers/editor';
 import { readZipEntry } from './helpers/docx';
+import { openFile } from './helpers/files';
 
 /* Issue #599 - `&nbsp;` in pasted / opened HTML decoded to an ASCII space and
  * the parser's whitespace collapse then merged a run of them into one, so
  * Word's `&nbsp;` indentation and a browser's `a&nbsp;&nbsp;&nbsp;b` lost
- * their gaps (and a blank line spelled `<p>&nbsp;</p>` was dropped). It now
+ * their gaps (and a blank line spelled `<p>&nbsp;</p>` was dropped; Word's own
+ * `<p><o:p>&nbsp;</o:p></p>` is an empty paragraph, issue #1038). It now
  * decodes to U+00A0, which the collapse leaves alone, layout never breaks a
  * line at, and the `.docx` writer saves as the literal character.
  *
@@ -52,16 +55,7 @@ async function paste(page: Page, payload: { plain?: string; html?: string }): Pr
         stub.plain = p.plain ?? '';
         stub.html = p.html;
     }, payload);
-    await page.locator('textarea[data-nge-hidden-input]').focus();
-    await page.evaluate(() => {
-        document
-            .querySelector('textarea[data-nge-hidden-input]')!
-            .dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true }));
-    });
-    /* `paste()` is fire-and-forget in the handler: wait for the worker. */
-    await page.evaluate(async () => {
-        await (window as any).__dispatch({ type: 'GET_SELECTION_AS_CLIPBOARD' });
-    });
+    await firePaste(page);
 }
 
 /** Save through the engine and return the saved `word/document.xml`. */
@@ -104,7 +98,7 @@ test("Word's clipboard HTML keeps its indentation run and its blank line", async
             '<p class=MsoNormal>tail</p>',
     });
     expect(await documentText(page)).toBe(
-        `${NBSP}${NBSP}${NBSP}${NBSP}indented\n${NBSP}\ntail`,
+        `${NBSP}${NBSP}${NBSP}${NBSP}indented\n\ntail`,
     );
 });
 
@@ -121,7 +115,7 @@ test('the numeric spellings and ordinary spaces beside them paste the same', asy
 
 test('an opened .html file keeps its &nbsp; runs', async ({ page }) => {
     test.setTimeout(60_000);
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name: 'spaced.html',
         mimeType: 'text/html',
         buffer: Buffer.from(
