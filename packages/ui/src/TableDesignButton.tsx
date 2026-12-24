@@ -113,13 +113,23 @@ export const TableDesignButton: Component = () => {
         const id = gallery()?.styleInAccent;
         if (id !== undefined && id !== table()?.style_id) await apply(id);
     };
+    /* The options as the user left them, until the engine's answer shows
+       them: a box never jumps back meanwhile, and a second box ticked before
+       that answer builds on the first. */
+    const [wanted, setWanted] = createSignal<TableStyleOptions | undefined>();
+    const options = () => wanted() ?? table()?.style_options;
     const setOption = async (option: keyof TableStyleOptions, on: boolean) => {
-        const t = await tools.read();
-        if (!t) return;
-        await cmd.setTableProperties(t.table_path, {
-            style_options: { ...t.style_options, [option]: on },
-        });
-        await refresh(gallery()?.accent);
+        const t = table();
+        const now = options();
+        if (!t || !now) return;
+        const next = { ...now, [option]: on };
+        setWanted(next);
+        try {
+            await cmd.setTableProperties(t.table_path, { style_options: next });
+            await refresh(gallery()?.accent);
+        } finally {
+            if (wanted() === next) setWanted(undefined);
+        }
     };
 
     /** The arrow keys walk the tiles; Tab leaves them (one is in the tab
@@ -187,7 +197,7 @@ export const TableDesignButton: Component = () => {
                                         <label class="nge-tdesign__option">
                                             <input
                                                 type="checkbox"
-                                                checked={table()?.style_options[o.option] ?? false}
+                                                checked={options()?.[o.option] ?? false}
                                                 onChange={(e) =>
                                                     void setOption(o.option, e.currentTarget.checked)
                                                 }

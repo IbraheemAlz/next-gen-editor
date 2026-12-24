@@ -145,6 +145,15 @@ test('a table style from the gallery: drawn, switched, recoloured, saved, undone
     await headerRow.uncheck();
     await expect(headerRow).not.toBeChecked();
     await settle(page);
+    /* Two boxes in one go: the second builds on the first. */
+    await page.evaluate(() => {
+        for (const label of document.querySelectorAll<HTMLElement>('.nge-tdesign__option')) {
+            if (/Total Row|Last Column/.test(label.textContent!)) label.click();
+        }
+    });
+    await expect(panel.getByRole('checkbox', { name: 'Total Row' })).toBeChecked();
+    await expect(panel.getByRole('checkbox', { name: 'Last Column' })).toBeChecked();
+    await settle(page);
 
     await page.keyboard.press('Escape');
     await expect(panel).toBeHidden();
@@ -155,12 +164,13 @@ test('a table style from the gallery: drawn, switched, recoloured, saved, undone
     expect(attr(xml, 'tblStyle')).toBe('<w:tblStyle w:val="GridTable4-Accent2"/>');
     expect(attr(xml, 'tblLook')).toContain('w:firstRow="0"');
     expect(attr(xml, 'tblLook')).toContain('w:noVBand="1"');
+    expect(attr(xml, 'tblLook')).toMatch(/w:lastRow="1".*w:lastColumn="1"/);
     const styles = readZipEntry(saved, 'word/styles.xml');
     expect(styles.match(/w:styleId="GridTable4-Accent2"/g)).toHaveLength(1);
     expect(styles).toContain('<w:name w:val="Grid Table 4 Accent 2"/>');
 
-    /* Three choices, three undo steps, back to the table as inserted. */
-    await undo(page);
+    /* Five choices, five undo steps, back to the table as inserted. */
+    await undo(page, 3);
     expect(attr(documentXml(await save(page)), 'tblLook')).toContain('w:firstRow="1"');
     await undo(page, 2);
     expect((await table(page)).style_id).toBe('TableGrid');
@@ -396,7 +406,7 @@ test('Cell Properties shows the lines a cell draws, and takes one off', async ({
     await page.keyboard.press('Shift+ArrowDown');
     await settle(page);
     await open();
-    await dialog.getByRole('textbox', { name: 'Shading' }).fill('#FFFF00');
+    await dialog.getByRole('textbox', { name: 'Shading', exact: true }).fill('#FFFF00');
     await apply();
     const filled = documentXml(await save(page));
     expect(filled.match(/w:fill="FFFF00"/g)).toHaveLength(2);

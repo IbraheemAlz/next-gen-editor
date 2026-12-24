@@ -782,7 +782,7 @@ async function handleInit(msg: InitMsg): Promise<void> {
                 },
                 offset: 0,
             });
-            await dispatch({
+            paintEvt = await dispatch({
                 type: 'RENDER_PAGE',
                 text: 'Table styles',
                 font_id: LATIN_ID,
