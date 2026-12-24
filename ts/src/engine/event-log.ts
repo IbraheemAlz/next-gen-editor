@@ -45,6 +45,7 @@
  * (the worker marks a hash as stored only once a transaction holding it
  * COMMITTED, see `engine.worker.ts` `takeSnapshot`). */
 import type { Command } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
+import { ANSWER_MS, within } from './time-limit';
 
 /** The primary database: the first tab's active log, the `archive` ring,
  *  the origin-wide renderer streak. */
@@ -278,11 +279,21 @@ const dbPromises = new Map<string, Promise<IDBDatabase>>();
 function getDb(name: string = activeDbName): Promise<IDBDatabase> {
     const existing = dbPromises.get(name);
     if (existing) return existing;
-    const fresh = openDb(name);
-    dbPromises.set(name, fresh);
-    /* A failed open must not poison later calls. */
-    fresh.catch(() => dbPromises.delete(name));
-    return fresh;
+    const opening = openDb(name);
+    const answer = within(ANSWER_MS, `opening ${name}`, opening);
+    dbPromises.set(name, answer);
+    /* A failed open must not poison later calls. One that says nothing (#1128)
+       does until it answers: nobody waits for it a second time. */
+    const settle = (db?: Promise<IDBDatabase>): void => {
+        if (dbPromises.get(name) !== answer) return;
+        if (db) dbPromises.set(name, db);
+        else dbPromises.delete(name);
+    };
+    opening.then(
+        () => settle(opening),
+        () => settle(),
+    );
+    return answer;
 }
 
 /** Open the event log for a fresh session: record which document it belongs
@@ -790,7 +801,7 @@ export async function deleteLogDb(name: string): Promise<void> {
 /** Issue #426 - names of the secondary tab databases that exist. */
 export async function listSecondaryDbs(): Promise<string[]> {
     try {
-        const dbs = await indexedDB.databases();
+        const dbs = await within(ANSWER_MS, 'the list of databases', indexedDB.databases());
         return dbs
             .map((d) => d.name ?? '')
             .filter((n) => n.startsWith(SECONDARY_DB_PREFIX));

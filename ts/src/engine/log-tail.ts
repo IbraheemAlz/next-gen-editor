@@ -199,6 +199,11 @@ export class LogTail {
         this.before = undefined;
     }
 
+    /** Nothing of this session was ever stored: the page has it all. */
+    get holdsAll(): boolean {
+        return this.whole;
+    }
+
     /** The rows held, for whoever writes them (`EngineClient.storeTail`). */
     get held(): LoggedCommand[] {
         return [...this.rows].flatMap(([seq, cmd]) => (cmd === undefined ? [] : { seq, cmd }));
