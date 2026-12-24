@@ -359,6 +359,11 @@ mod outline;
 #[cfg(test)]
 mod outline_tests;
 pub use outline::{OutlineHeading, is_hidden_bookmark};
+mod table_delete;
+pub(crate) use table_delete::RowGone;
+pub use table_delete::TableLines;
+#[cfg(test)]
+mod table_delete_tests;
 mod table_insert;
 pub use table_insert::TableSeed;
 /// Issue #924 — what the cells say about the widths of the grid columns.
@@ -13529,96 +13534,47 @@ impl DocumentTree {
         .with_minted_list_markers(Self::minted_in_cell(&fresh_cell))
     }
 
-    /// Delete row `row` of the table at `table_path`. Issue #634 — a
-    /// vertical merge that starts in the row is handed down to the next
-    /// row with its content ([`Table::remove_row_keeping_merges`]), never
-    /// left as orphaned continuations. Issue #635 — the table's only row:
-    /// the whole table goes ([`Self::delete_table`]; Word never leaves a
-    /// table without rows).
+    /// Delete row `row` of the table at `table_path`
+    /// ([`Self::delete_rows`]).
     pub fn delete_row(&self, table_path: BlockPath, row: u32) -> Self {
-        if self
+        self.delete_rows(table_path, (row, row))
+    }
+
+    /// Delete rows `from ..= to` of the table at `table_path` at once (issue
+    /// #1064). Issue #634 — a vertical merge that starts in them and runs on
+    /// below is handed down to the next row with its content
+    /// ([`Table::remove_row_keeping_merges`]), never left as orphaned
+    /// continuations. Issue #635 — every row of the table: the whole table
+    /// goes ([`Self::delete_table`]; Word never leaves a table without rows).
+    /// Rows past the table's end are ignored.
+    pub fn delete_rows(&self, table_path: BlockPath, (from, to): (u32, u32)) -> Self {
+        let Some(rows) = self
             .table_at_path(&table_path)
-            .is_some_and(|t| t.rows.len() == 1 && row == 0)
-        {
+            .map(|t| t.rows.len() as u32)
+            .filter(|&n| from.min(to) < n)
+        else {
+            return self.clone();
+        };
+        let (from, to) = (from.min(to), from.max(to).min(rows - 1));
+        if from == 0 && to + 1 == rows {
             return self.delete_table(table_path);
         }
-        /* Issue #253 — anchors in the deleted row move to the start of the
-        neighbouring row's first cell (the row below, else the one above);
-        rows below shift up. Issue #634 — a merged cell handed down keeps
-        its anchors: the merged content leads the continuation's cell, the
-        continuation's own content follows it. */
-        let remap = self
-            .mutated_table_shape(&table_path)
-            .filter(|(_, t)| (row as usize) < t.rows.len())
-            .map(|(tp, t)| {
-                let r = row as usize;
-                /* (cell in `row`, its continuation in `row + 1`, blocks
-                in front of the continuation's own, continuation content
-                kept). */
-                let handed: Vec<(u32, u32, u32, bool)> = t
-                    .merges_starting_in_row(r)
-                    .into_iter()
-                    .map(|(i, j)| {
-                        let merged = t.rows[r].cells[i].blocks.len() as u32;
-                        let kept = !is_content_free_placeholder(&t.rows[r + 1].cells[j]);
-                        (i as u32, j as u32, merged, kept)
-                    })
-                    .collect();
-                (tp, t.rows.len() as u32, handed)
-            });
-        let out = self.mutate_table(table_path, |t| {
-            let i = row as usize;
-            if i >= t.rows.len() {
-                return false;
+        /* From the last to the first, so what a row hands down lands in a
+        row that stays. The table is cloned once, whatever the count. */
+        let mut gone: Vec<RowGone> = Vec::new();
+        let mut out = self.mutate_table(table_path.clone(), |t| {
+            for r in (from..=to).rev() {
+                gone.push(RowGone::of(t, r));
+                t.remove_row_keeping_merges(r as usize);
             }
-            t.remove_row_keeping_merges(i);
             true
         });
-        /* Issue #741 — list items in the row (or after it, through cells)
+        /* Issue #253 — anchors follow, row by row. */
+        for row in &gone {
+            out.remap_table_cells(&table_path, |r, col| row.moves(r, col));
+        }
+        /* Issue #741 — list items in the rows (or after them, through cells)
         renumber at once. */
-        let Some((tp, rows_before, handed)) = remap else {
-            return out.with_list_markers_refreshed();
-        };
-        let mut out = out;
-        out.remap_table_cells(&tp, |r, col| {
-            if r < row {
-                CellMove::Keep
-            } else if r == row + 1
-                && let Some(&(_, j, merged, kept)) = handed.iter().find(|h| h.1 == col)
-            {
-                if kept {
-                    CellMove::Absorbed {
-                        row,
-                        col: j,
-                        block_offset: merged,
-                    }
-                } else {
-                    CellMove::Collapse {
-                        row,
-                        col: j,
-                        at_end: true,
-                    }
-                }
-            } else if r > row {
-                CellMove::To { row: r - 1, col }
-            } else if let Some(&(_, j, ..)) = handed.iter().find(|h| h.0 == col) {
-                CellMove::To { row, col: j }
-            } else if row + 1 < rows_before {
-                CellMove::Collapse {
-                    row,
-                    col: 0,
-                    at_end: false,
-                }
-            } else {
-                /* The last row went: the row above (`row - 1`); with no
-                row left at all the collapse falls back past the table. */
-                CellMove::Collapse {
-                    row: row.saturating_sub(1),
-                    col: 0,
-                    at_end: row == 0,
-                }
-            }
-        });
         out.with_list_markers_refreshed()
     }
 
@@ -13798,6 +13754,34 @@ impl DocumentTree {
             out = out.delete_row(table_path.clone(), r);
         }
         out
+    }
+
+    /// Issue #1064 — delete GRID columns `from ..= to` of the table at
+    /// `table_path`, each by the rule of [`Self::delete_column`]; with no
+    /// cell left outside them the whole table goes. Columns past the grid
+    /// are ignored.
+    pub fn delete_columns(&self, table_path: BlockPath, (from, to): (u32, u32)) -> Self {
+        let Some(t) = self.table_at_path(&table_path) else {
+            return self.clone();
+        };
+        let (from, to) = (from.min(to) as usize, from.max(to) as usize);
+        let width = t.grid_width();
+        if from >= width {
+            return self.clone();
+        }
+        let stays = t
+            .rows
+            .iter()
+            .flat_map(row_extents)
+            .any(|(_, start, span)| start < from || start + span > to + 1);
+        if !stays {
+            return self.delete_table(table_path);
+        }
+        (from..=to.min(width - 1))
+            .rev()
+            .fold(self.clone(), |doc, col| {
+                doc.delete_column(table_path.clone(), col as u32)
+            })
     }
 
     /// [`Self::delete_column`]'s per-row cell removal, anchors following.

@@ -789,6 +789,8 @@ command_meta! {
     // the view may change: the journal keeps the session it left.
     GoToChange { .. } => M::SELECT.stored().journal_resolved() ; (),
     ResolveSelectedChanges { .. } => M::EDIT.protection(P::Resolve).journal_resolved() ; (),
+    // Issue #1064 - DeleteRow / DeleteColumn over the engine's live selection.
+    DeleteTableSelection { .. } => M::EDIT ; (),
 }
 
 impl CommandKind {
@@ -1080,7 +1082,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 167;
+    const EXPECTED_VARIANT_COUNT: usize = 168;
 
     #[test]
     fn command_meta_is_exhaustive() {

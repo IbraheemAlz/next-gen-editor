@@ -1652,7 +1652,10 @@ fn gen_table_command(u: &mut Unstructured) -> Option<Command> {
             percent: unsigned_points_or_hostile(u, 100),
         },
     };
-    Some(match small(u, 6) {
+    Some(match small(u, 7) {
+        6 => Command::DeleteTableSelection {
+            axis: *u.choose(&[TableAxis::Rows, TableAxis::Columns]).ok()?,
+        },
         0 => Command::ApplyTableStyle {
             table_path,
             style_id: some(u).then(|| {
@@ -3206,7 +3209,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 167;
+        const EXPECTED_VARIANT_COUNT: usize = 168;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

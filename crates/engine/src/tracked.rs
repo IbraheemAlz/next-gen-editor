@@ -1122,9 +1122,7 @@ impl DocumentTree {
         out
     }
 
-    /// [`Self::delete_row`] with review mode on: row `row` is marked
-    /// deleted by `author` with its contents (a row they inserted is
-    /// removed outright). A row index past the table is a no-op.
+    /// [`Self::delete_row`] with review mode on.
     pub fn tracked_delete_row(
         &self,
         table_path: BlockPath,
@@ -1132,14 +1130,27 @@ impl DocumentTree {
         author: &str,
         date: &str,
     ) -> Self {
+        self.tracked_delete_rows(table_path, (row, row), author, date)
+    }
+
+    /// [`Self::delete_rows`] with review mode on: rows `from ..= to` are
+    /// marked deleted by `author` with their contents (a row they inserted
+    /// is removed outright). A first row past the table is a no-op.
+    pub fn tracked_delete_rows(
+        &self,
+        table_path: BlockPath,
+        (from, to): (u32, u32),
+        author: &str,
+        date: &str,
+    ) -> Self {
         if self
             .table_at_path(&table_path)
-            .is_none_or(|t| row as usize >= t.rows.len())
+            .is_none_or(|t| from as usize >= t.rows.len())
         {
             return self.clone();
         }
         let mut out = self.clone();
-        out.mark_rows_deleted(&table_path, row, row, author, date);
+        out.mark_rows_deleted(&table_path, from, to, author, date);
         /* Issue #741 — the reviewer's own inserted row goes outright: list
         items after it renumber at once. */
         out.with_list_markers_refreshed()

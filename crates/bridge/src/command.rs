@@ -1857,6 +1857,18 @@ pub enum Command {
         format: String,
         start_at: Option<u32>,
     },
+    /// Issue #1064 — Word's "Delete Rows" / "Delete Columns": every row (grid
+    /// column) of the innermost table the selection touches goes, in one
+    /// undo step; the engine knows the selection, so nothing is passed. With
+    /// only the caret in a merged cell that is the first row (column) it
+    /// spans. A merged cell that runs on below the rows stays with its
+    /// content, and with no row left the table goes. The caret goes to the
+    /// row (column) that took their place. In review mode the rows are
+    /// recorded as deleted; columns cannot be recorded yet and are refused
+    /// (`ErrorKind::CannotTrackChange`). Outside a table: `NoSuchTarget`.
+    DeleteTableSelection {
+        axis: TableAxis,
+    },
 }
 
 /// Issue #1050 — where in a header or footer the page number stands.

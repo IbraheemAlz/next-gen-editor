@@ -12236,6 +12236,7 @@ impl Engine {
                 side,
             } => self.do_insert_column(table_path, col, side),
             Command::DeleteColumn { table_path, col } => self.do_delete_column(table_path, col),
+            Command::DeleteTableSelection { axis } => self.do_delete_table_selection(axis),
             Command::MergeCells {
                 table_path,
                 from_row,
@@ -25033,6 +25034,24 @@ impl Engine {
         if let Err(e) = self.validate_table_cmd("DeleteTable", &path, None, None, |_| Ok(())) {
             return *e;
         }
+        /* Issue #1064 — review mode: every row is marked deleted, as when
+        Backspace deletes the selected table (#757). */
+        if self.tracking_changes {
+            let epath = bridge_to_engine_path(path);
+            let date = self.current_review_date();
+            let author = self.review_author.clone();
+            let Some(gone) =
+                self.with_selection_page(|d| d.tracked_delete_whole_table(&epath, &author, &date))
+            else {
+                return self.selection_changed();
+            };
+            self.announce(AnnouncementPriority::Polite, "Table deleted");
+            let caret = to_bridge_pos(gone.start);
+            if self.story_active() {
+                return self.commit_story_edit(&gone.doc, caret);
+            }
+            return self.push_table_edit(gone.doc, Some(caret));
+        }
         if self.story_active() {
             let epath = bridge_to_engine_path(path);
             let caret = self
@@ -37346,6 +37365,9 @@ mod link_tests;
 /// Issue #864 — the table tools through `Engine::apply`.
 #[cfg(test)]
 mod table_commands_tests;
+/// Issue #1064 — Delete Rows / Delete Columns over the selection.
+#[cfg(test)]
+mod table_delete_command_tests;
 
 /// Issue #379 — the content-keyed table layout cache across repaints.
 #[cfg(test)]

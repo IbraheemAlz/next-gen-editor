@@ -211,6 +211,7 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     DISTRIBUTE_TABLE: 'distributeTable',
     AUTO_FIT_TABLE: 'autoFitTable',
     SORT_TABLE: 'sortTable',
+    DELETE_TABLE_SELECTION: 'deleteTableSelection',
     /* ---- Review: views and steps (#47 / #67) ---------------------------- */
     SET_MARKUP_VIEW: 'setMarkupView',
     GO_TO_CHANGE: 'goToChange',
@@ -361,6 +362,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         distributeTable: ['DISTRIBUTE_TABLE'],
         autoFitTable: ['AUTO_FIT_TABLE'],
         sortTable: ['SORT_TABLE'],
+        deleteTableSelection: ['DELETE_TABLE_SELECTION'],
         setMarkupView: ['SET_MARKUP_VIEW'],
         goToChange: ['GO_TO_CHANGE'],
         resolveSelectedChanges: ['RESOLVE_SELECTED_CHANGES'],

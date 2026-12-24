@@ -585,6 +585,10 @@ export interface EditorCommands {
         keys: TableSortKey[],
         header: boolean,
     ): Promise<Event>;
+    /** Issue #1064 — delete every row / column the selection touches, one
+     *  undo step; the engine knows the selection. Columns are refused,
+     *  `CannotTrackChange`, while Track Changes is on. */
+    deleteTableSelection(axis: TableAxis): Promise<Event>;
 
     /* Layout authoring (Sprint 2 UI Edition — shipped with the
      * matching Rust bridge additions in `crates/bridge/src/command.rs`
@@ -1247,6 +1251,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
             dispatch({ type: 'AUTO_FIT_TABLE', table_path, mode }),
         sortTable: (table_path, from, to, keys, header) =>
             dispatch({ type: 'SORT_TABLE', table_path, from, to, keys, header }),
+        deleteTableSelection: (axis) => dispatch({ type: 'DELETE_TABLE_SELECTION', axis }),
 
         setColumns: (at, count, gutter_pt, options) =>
             dispatch({ type: 'SET_COLUMNS', at, count, gutter_pt, ...options }),

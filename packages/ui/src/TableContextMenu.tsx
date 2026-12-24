@@ -39,6 +39,7 @@ import {
 import { CellPropertiesDialog } from './CellPropertiesDialog';
 import { createTableTools, type TableCells } from './createTableTools';
 import { protectionGate } from './protectionGate';
+import { untrackedReason } from './reviewGate';
 import { SortTableDialog } from './SortTableDialog';
 import { TablePropertiesDialog } from './TablePropertiesDialog';
 import './TableContextMenu.css';
@@ -75,8 +76,7 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
         state,
         'insertRow',
         'insertColumn',
-        'deleteRow',
-        'deleteColumn',
+        'deleteTableSelection',
         'mergeCells',
         'splitCell',
         'setTableBidiVisual',
@@ -205,7 +205,14 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
                     </button>
                 </li>
                 <li role="none">
-                    <button class="nge-tcm__item nge-tcm__item--danger" type="button" role="menuitem" disabled={gate.locked()} title={gate.refusal()?.title} onClick={() => run(tools.deleteColumn)}>
+                    <button
+                        class="nge-tcm__item nge-tcm__item--danger"
+                        type="button"
+                        role="menuitem"
+                        disabled={gate.locked() || untrackedReason(state) !== undefined}
+                        title={gate.refusal()?.title ?? untrackedReason(state)}
+                        onClick={() => run(tools.deleteColumn)}
+                    >
                         Delete column
                     </button>
                 </li>

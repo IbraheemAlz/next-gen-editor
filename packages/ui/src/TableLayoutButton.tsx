@@ -16,6 +16,7 @@ import { createMenu } from './createMenu';
 import { createTableTools } from './createTableTools';
 import { Chevron, Icon, Tick, type IconName } from './icons';
 import { protectionGate } from './protectionGate';
+import { untrackedReason } from './reviewGate';
 import { SortTableDialog } from './SortTableDialog';
 import { TablePropertiesDialog } from './TablePropertiesDialog';
 import './TableLayoutButton.css';
@@ -200,8 +201,7 @@ export const TableCellButtons: Component = () => {
         state,
         'insertRow',
         'insertColumn',
-        'deleteRow',
-        'deleteColumn',
+        'deleteTableSelection',
         'deleteTable',
         'mergeCells',
         'splitCell',
@@ -231,12 +231,18 @@ export const TableCellButtons: Component = () => {
             <span class="nge-btn__word">{p.word}</span>
         </button>
     );
-    const Delete: Component<{ label: string; onPick: () => Promise<void> }> = (p) => (
+    const Delete: Component<{
+        label: string;
+        closed?: string | undefined;
+        onPick: () => Promise<void>;
+    }> = (p) => (
         <li role="none">
             <button
                 class="nge-menu__item"
                 type="button"
                 role="menuitem"
+                disabled={p.closed !== undefined}
+                title={p.closed}
                 onClick={() => run(p.onPick)}
             >
                 {p.label}
@@ -285,7 +291,11 @@ export const TableCellButtons: Component = () => {
                 <Show when={menu.open()}>
                     <ul class="nge-menu" {...menu.list}>
                         <Delete label="Delete row" onPick={tools.deleteRow} />
-                        <Delete label="Delete column" onPick={tools.deleteColumn} />
+                        <Delete
+                            label="Delete column"
+                            closed={untrackedReason(state)}
+                            onPick={tools.deleteColumn}
+                        />
                         <Delete label="Delete table" onPick={tools.deleteTable} />
                     </ul>
                 </Show>

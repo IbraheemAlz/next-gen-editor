@@ -333,16 +333,47 @@ impl Engine {
             ));
         }
         let (table, at) = self.cell_region_at(&sel.caret.path)?;
-        let rect = match self.cell_region_at(&sel.anchor.path) {
-            Some((other, from)) if other == table => engine::GridRect {
+        let rect = match self.region_in(&table, &sel.anchor.path) {
+            Some(from) => engine::GridRect {
                 top: at.top.min(from.top),
                 left: at.left.min(from.left),
                 bottom: at.bottom.max(from.bottom),
                 right: at.right.max(from.right),
             },
-            _ => at,
+            /* Issue #615 — a selection that comes in from outside holds whole
+            rows, from the table's edge on that side. */
+            None => {
+                let (rows, columns) = self.with_selection_doc(|d| {
+                    let t = d.table_at_path(&bridge_to_engine_path(table.clone()))?;
+                    Some((t.rows.len() as u32, t.grid_width() as u32))
+                })?;
+                let below = ordered(sel.anchor.clone(), sel.caret.clone()).0 == sel.anchor;
+                engine::GridRect {
+                    top: if below { 0 } else { at.top },
+                    left: 0,
+                    bottom: if below { at.bottom } else { rows.max(1) - 1 },
+                    right: columns.max(1) - 1,
+                }
+            }
         };
         Some((table, rect))
+    }
+
+    /// The cell of the table at `table` that holds `path`, at whatever depth
+    /// below it; `None` for a path outside the table.
+    fn region_in(
+        &self,
+        table: &bridge::BlockPath,
+        path: &BridgeBlockPath,
+    ) -> Option<engine::GridRect> {
+        let rest = path.steps.strip_prefix(table.steps.as_slice())?;
+        let &BridgePathStep::Cell { row, col } = rest.first()? else {
+            return None;
+        };
+        self.with_selection_doc(|d| {
+            d.table_at_path(&bridge_to_engine_path(table.clone()))?
+                .cell_region(row, col)
+        })
     }
 
     fn cell_region_at(
@@ -727,6 +758,78 @@ impl Engine {
             }),
             _ => None,
         }
+    }
+
+    /// `Command::DeleteTableSelection` (issue #1064): the rows or columns the
+    /// selection touches. A caret in a merged cell stands for the first row
+    /// (column) it spans, as `DeleteRow` has it; several cells for all of
+    /// theirs.
+    pub(crate) fn do_delete_table_selection(&mut self, axis: TableAxis) -> Event {
+        let Some((path, rect)) = self.selected_cells() else {
+            return Event::error_kind(
+                bridge::ErrorKind::NoSuchTarget,
+                "DeleteTableSelection: the selection is in no table",
+            );
+        };
+        if axis == TableAxis::Columns
+            && let Some(refused) = self.refuse_untracked("DeleteTableSelection: deleted columns")
+        {
+            return refused;
+        }
+        let in_one_cell = self.selection.as_ref().is_some_and(|s| {
+            s.kind == SelectionKind::Linear
+                && innermost_cell_path(&s.caret.path)
+                    .is_some_and(|cell| s.anchor.path.steps.starts_with(&cell.steps))
+        });
+        let last = |from: u32, to: u32| if in_one_cell { from } else { to };
+        let (lines, beside) = match axis {
+            TableAxis::Rows => (
+                engine::TableLines::Rows(rect.top, last(rect.top, rect.bottom)),
+                rect.left,
+            ),
+            TableAxis::Columns => (
+                engine::TableLines::Columns(rect.left, last(rect.left, rect.right)),
+                rect.top,
+            ),
+        };
+        let epath = bridge_to_engine_path(path);
+        let date = self.tracking_changes.then(|| self.current_review_date());
+        let review = self.review_stamp(date.as_deref());
+        let Some((doc, caret, gone)) = self.with_selection_page(|d| {
+            let blocks = |d: &DocumentTree| d.table_at_path(&epath).map(|t| t.rows.len());
+            let before = blocks(d);
+            let (doc, caret) = d.delete_table_lines(&epath, lines, beside, review)?;
+            let gone = match lines {
+                engine::TableLines::Rows(a, b) => {
+                    review.is_none() && a == 0 && before.is_some_and(|n| b as usize + 1 >= n)
+                }
+                engine::TableLines::Columns(a, b) => {
+                    a == 0
+                        && d.table_at_path(&epath)
+                            .is_some_and(|t| b as usize + 1 >= t.grid_width())
+                }
+            };
+            Some((doc, caret, gone))
+        }) else {
+            return self.selection_changed();
+        };
+        let (n, one, many) = match lines {
+            engine::TableLines::Rows(a, b) => (b - a + 1, "Row deleted", "rows deleted"),
+            engine::TableLines::Columns(a, b) => (b - a + 1, "Column deleted", "columns deleted"),
+        };
+        self.announce(
+            AnnouncementPriority::Polite,
+            match n {
+                _ if gone => "Table deleted".to_owned(),
+                1 => one.to_owned(),
+                n => format!("{n} {many}"),
+            },
+        );
+        let caret = to_bridge_pos(caret);
+        if self.story_active() {
+            return self.commit_story_edit(&doc, caret);
+        }
+        self.push_table_edit(doc, Some(caret))
     }
 
     /// `Command::SortTable`.

@@ -229,6 +229,7 @@ export const COMMAND_META: { readonly [K in CommandType]: CommandMeta } = {
     SET_MARKUP_VIEW: { variant: 'SetMarkupView', mutates_doc: false, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reads_clock: false },
     GO_TO_CHANGE: { variant: 'GoToChange', mutates_doc: false, moves_selection: true, logged: true, journal: 'resolved', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reads_clock: false },
     RESOLVE_SELECTED_CHANGES: { variant: 'ResolveSelectedChanges', mutates_doc: true, moves_selection: true, logged: true, journal: 'resolved', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'resolve', reads_clock: false },
+    DELETE_TABLE_SELECTION: { variant: 'DeleteTableSelection', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reads_clock: false },
 };
 
 /** Issue #345 — the protection classes each enforced mode admits
