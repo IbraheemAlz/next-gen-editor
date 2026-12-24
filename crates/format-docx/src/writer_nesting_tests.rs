@@ -2,8 +2,8 @@
 //! their order when the paragraph is written anew, and nest whatever an edit
 //! left there.
 
-use super::super::tests::{build_docx_with_styles, document_xml_of};
-use super::super::{LinkIds, WriteNote, emit_styled_runs_with_objects, write_docx_with_notes};
+use super::tests::{build_docx_with_styles, document_xml_of};
+use super::{LinkIds, WriteNote, emit_styled_runs_with_objects, write_docx_with_notes};
 use crate::opc::archive::{DocxArchive, read_docx};
 use engine::{
     Block, BlockPath, DocumentTree, Field, Hyperlink, LogicalPos, MarkerRole, Paragraph, Revision,

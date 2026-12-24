@@ -30,7 +30,7 @@ impl Paragraph {
             .filter(|r| r.kind.removes_on_accept())
             .map(|r| (r.start as usize, r.end as usize))
             .collect();
-        deletions.sort_unstable();
+        crate::sort::natural(&mut deletions);
         let mut deletions = deletions.into_iter().peekable();
         let mut gone_to = 0;
         self.text.char_indices().filter(move |(at, _)| {

@@ -53,12 +53,12 @@ struct Piece<'a> {
 /// The pieces `p` holds, in document order.
 fn pieces(p: &Paragraph) -> Vec<Piece<'_>> {
     let ends = p.fields.iter().enumerate().filter_map(|(i, f)| {
-        let (at, parts) = match f.span? {
-            FieldSpan::Head => (f.start, vec![Part::Begin, Part::Code]),
-            FieldSpan::Tail => (f.end, vec![Part::End]),
+        let parts = match f.span? {
+            FieldSpan::Head => vec![Part::Begin, Part::Code],
+            FieldSpan::Tail => vec![Part::End],
         };
         Some(Piece {
-            at,
+            at: f.place()?,
             place: Place::Field(i),
             parts,
             says: f.instruction.as_bytes(),
@@ -263,44 +263,22 @@ pub(crate) fn drop_halves(blocks: &mut Vec<Block>) {
 /// What is left beside a gap from a byte of one paragraph to a byte of a later
 /// one. An end of a field right at the edge is not in the gap, as in
 /// [`Paragraph::delete_text`]: a list loses its first or its last entries and
-/// stays a list. [`Paragraph::split_at`] gives a beginning at the cut to its
-/// second half, an end and all markup to its first.
+/// stays a list. [`Paragraph::split_at`] cuts between the ends at the edge; the
+/// markup there is in the half that is left ([`ControlCut`]).
 pub(crate) fn beside_gap(
     (first, from): (&Paragraph, u32),
     (last, to): (&Paragraph, u32),
 ) -> (Paragraph, Paragraph) {
-    let mut head = first.split_controls_too(from, ControlCut::Closed).0;
-    let mut tail = last.split_controls_too(to, ControlCut::Rest).1;
-    let from = head.text.len() as u32;
-    let to = (last.text.len() - tail.text.len()) as u32;
+    let (mut head, behind) = first.split_controls_too(from, ControlCut::Closed);
+    let (before, mut tail) = last.split_controls_too(to, ControlCut::Rest);
+    let (from, to) = (head.text.len() as u32, before.text.len() as u32);
 
-    let begins = first.fields.iter();
-    let begins = begins.filter(|f| f.span == Some(FieldSpan::Head) && f.start == from);
-    head.fields.extend(begins.map(|f| Field {
-        end: from,
-        ..f.clone()
-    }));
-
-    let here = pieces(last).into_iter().filter(|piece| piece.at == to);
-    let (mut ends, mut runs) = (Vec::new(), Vec::new());
-    for piece in here {
-        match (piece.place, last.source_markup.as_deref()) {
-            (Place::Field(i), _) if piece.parts == [Part::End] => ends.push(Field {
-                start: 0,
-                end: 0,
-                ..last.fields[i].clone()
-            }),
-            (Place::Marker(i), Some(markup)) => runs.push(SourceMarker {
-                at: 0,
-                ..markup.markers[i].clone()
-            }),
-            _ => {}
-        }
-    }
-    tail.fields.splice(0..0, ends);
-    if let Some(markup) = tail.source_markup.as_deref_mut() {
-        markup.markers.splice(0..0, runs);
-    }
+    let ends = |p: &Paragraph, at: u32, place: u32| -> Vec<Field> {
+        let here = p.fields.iter().filter(|f| f.place() == Some(at));
+        here.map(|f| f.clone().moved_to(place)).collect()
+    };
+    head.fields.extend(ends(&behind, 0, from));
+    tail.fields.splice(0..0, ends(&before, to, 0));
     (head, tail)
 }
 

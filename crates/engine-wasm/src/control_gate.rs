@@ -406,15 +406,12 @@ impl Engine {
         };
         let target = object_at(&bridge_path_to_engine(path), *at);
         let touch = Touch::Characters(&target);
-        if self.editing_picture_part() {
-            return self.with_selection_doc(|d| d.lock_refusal(touch));
-        }
         let story = StoryRef {
+            root: self.picture_root(),
             boxes: story
                 .iter()
                 .map(|h| (bridge_path_to_engine(&h.path), h.at))
                 .collect(),
-            ..StoryRef::body()
         };
         let doc = self.undo.current();
         let own = if story.is_body() {

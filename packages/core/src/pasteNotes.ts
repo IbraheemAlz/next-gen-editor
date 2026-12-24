@@ -65,7 +65,8 @@ const WHY: Record<LeftOutReason, (n: number) => string> = {
     TOO_MANY: (n) => `${plural(n, 'is', 'are')} too much for one paste.`,
     NOT_KEPT: (n) =>
         `${plural(n, 'is', 'are')} too large for the clipboard, and this browser has no copy of ` +
-        `${plural(n, 'it. Copy it', 'them. Copy them')} again in this browser, then paste.`,
+        `${plural(n, 'it', 'them')} (it keeps none from a document with a password). ` +
+        `Copy ${plural(n, 'it', 'them')} again in this browser, then paste.`,
     NO_ROOM: () =>
         'would make the document too large to be opened again ' +
         '(all its pictures together may have 112 MiB).',

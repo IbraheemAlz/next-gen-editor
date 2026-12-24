@@ -56,6 +56,10 @@ fn brief(evt: &Event) -> String {
 }
 
 fn open(body: &str) -> Engine {
+    opened(docx_with_body(body))
+}
+
+fn opened(bytes: Vec<u8>) -> Engine {
     static FONT: std::sync::LazyLock<Arc<LoadedFont>> = std::sync::LazyLock::new(|| {
         let face = include_bytes!("../../../ts/fonts/LiberationSans-Regular.ttf").to_vec();
         Arc::new(LoadedFont::parse("test-latin".to_string(), face).expect("parse test font"))
@@ -75,7 +79,7 @@ fn open(body: &str) -> Engine {
     let opened = apply(
         &mut e,
         Command::OpenDocument {
-            bytes: docx_with_body(body),
+            bytes,
             format: DocFormat::Docx,
             name: None,
             defaults: None,
@@ -407,6 +411,7 @@ fn put_in(at: Place) -> Vec<Value> {
     let link = json!({"type": "URL", "url": "https://example.com"});
     let mut out = vec![
         json!({"type": "INSERT_HORIZONTAL_LINE"}),
+        json!({"type": "INSERT_EQUATION", "linear": "x", "replace": false}),
         json!({"type": "INSERT_FIELD", "kind": "Page"}),
         json!({"type": "INSERT_TABLE_AT_CARET", "rows": 2, "cols": 2}),
         json!({"type": "INSERT_REFERENCE", "bookmark": "Place", "content": "Text", "link": true}),
@@ -550,6 +555,7 @@ fn every_command_that_changes_something_is_tried() {
         CommandKind::RemoveLink,
         CommandKind::InsertTable,
         CommandKind::SetDropCap,
+        CommandKind::SetEquationLayout,
     ] {
         tried.insert(own.name().to_string());
     }
@@ -611,6 +617,47 @@ fn beside_the_controls_everything_works() {
         assert_eq!(saved(&mut e), before, "{cmd} taken back");
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// An equation in locked content (#898) can be looked at, with the caret in it
+/// or not; one beside it is changed.
+#[test]
+fn an_equation_in_locked_content_stays_as_it_is() {
+    use format_docx::test_fixtures::formulas as omml;
+    let x = omml::inline(&omml::run("x"));
+    let body = format!(
+        "<w:p><w:sdt><w:sdtPr><w:id w:val=\"7\"/><w:lock w:val=\"contentLocked\"/></w:sdtPr>\
+         <w:sdtContent>{x}</w:sdtContent></w:sdt><w:r><w:t>ab</w:t></w:r>{x}</w:p>"
+    );
+    let mut e = opened(omml::docx_with_formulas(&body));
+    let before = saved(&mut e);
+    let len = OBJECT_LEN as u32;
+    let changes = [
+        json!({"type": "SET_EQUATION_LAYOUT", "display": true, "align": "Left"}),
+        json!({"type": "INSERT_EQUATION", "linear": "y", "replace": true}),
+        json!({"type": "INSERT_TEXT", "at": null, "text": "y"}),
+        json!({"type": "DELETE_AT_CARET", "forward": false, "by_word": false}),
+    ];
+    let right = json!({"type": "MOVE_CARET", "direction": "Right", "extend": false});
+    for (from, held) in [(0, true), (len + 2, false)] {
+        for inside in [false, true] {
+            for cmd in &changes {
+                select(&mut e, at(0, None, from, from + len));
+                if inside {
+                    select(&mut e, at(0, None, from, from));
+                    send(&mut e, &right);
+                    assert!(e.equation_caret().is_some());
+                }
+                let step = e.undo.current_step();
+                let evt = send(&mut e, cmd);
+                assert_eq!(locked(&evt), held, "{cmd} {inside}: {}", brief(&evt));
+                if e.undo.current_step() != step {
+                    apply(&mut e, Command::Undo);
+                }
+                assert_eq!(saved(&mut e), before, "{cmd} {inside}");
+            }
+        }
+    }
 }
 
 /// The paragraph around a control inside a line is not the control's.

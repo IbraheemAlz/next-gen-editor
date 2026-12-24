@@ -431,6 +431,7 @@ fn push_paragraph_attrs(p: &Paragraph, around: bool, w: &Writer<'_>, out: &mut S
             rtl: paragraph_direction(p, w.source) == Some(TextDirection::Rtl),
             no_auto: doc.settings.no_html_auto_spacing,
             alike: w.alike,
+            theme: doc.theme.as_deref(),
         };
         push_look(p, shown.as_ref().unwrap_or(&p.props), at, out);
     } else if let Some(a) = p.props.alignment {
@@ -497,6 +498,7 @@ fn emit_own_content(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
                 look: &look,
                 own: named,
                 ink: None,
+                theme: w.source.and_then(|doc| doc.theme.as_deref()),
             },
             blank,
             out,
@@ -625,8 +627,19 @@ fn emit_inline_object(obj: &InlineObject, w: &mut Writer<'_>, out: &mut String) 
             ));
             out.push_str(&crate::FramedImg::data_attrs(framing));
             out.push_str(&format!(" width=\"{w_px}\" height=\"{h_px}\""));
-            if let Some(f) = &framed {
-                push_attr(out, "style", &f.style);
+            /* Issue #1097 — a browser turns a photo by itself; the frame
+            around it is of the stored pixels. */
+            let as_stored = w
+                .source
+                .and_then(|doc| doc.media.get(media_key.as_deref().unwrap_or(rel_id)))
+                .and_then(|blob| crate::browser_style(&blob.data));
+            let style: Vec<&str> = framed
+                .iter()
+                .map(|f| f.style.as_str())
+                .chain(as_stored)
+                .collect();
+            if !style.is_empty() {
+                push_attr(out, "style", &style.join(";"));
             }
             out.push_str("/>");
             if let Some(f) = &framed {
@@ -1246,9 +1259,9 @@ pub struct HtmlTarget<'a> {
     doc: Option<&'a crate::DocumentTree>,
     /// The target's numbering, as list adoption grows it; `None`: no lists.
     numbering: Option<Arc<NumberingDefinitions>>,
-    /// The text's width where the fragment lands, in twips, when the
-    /// caller knows it ([`Self::with_text_width`]).
-    room: Option<i32>,
+    /// The room there is where the fragment lands, when the caller knows it
+    /// ([`Self::with_room`]).
+    room: Option<crate::TextArea>,
     /// The kind of story that is ([`Self::landing_in`]).
     pub(crate) place: PastePlace,
     /// The fragment's lists there.
@@ -1382,10 +1395,11 @@ impl<'a> HtmlTarget<'a> {
         self
     }
 
-    /// The fragment lands in text `twips` wide: a table that asks for no
-    /// width is that wide, one that asks for a part of it gets that part.
-    pub fn with_text_width(mut self, twips: Option<i32>) -> Self {
-        self.room = twips;
+    /// The fragment lands in text this wide, on pages this high: a table that
+    /// asks for no width is that wide, one that asks for a part of it gets that
+    /// part; no picture is larger.
+    pub fn with_room(mut self, room: crate::TextArea) -> Self {
+        self.room = Some(room);
         self
     }
 
@@ -1457,7 +1471,8 @@ impl<'a> HtmlTarget<'a> {
 
     /// How wide the text is where the fragment lands, in twips.
     pub(crate) fn text_width(&self) -> i32 {
-        self.room.unwrap_or(crate::DEFAULT_A4_CONTENT_TWIPS)
+        let room = self.room.and_then(|room| room.width_twips());
+        room.unwrap_or(crate::DEFAULT_A4_CONTENT_TWIPS)
     }
 
     /// The object of our own copy that the element of the tag `body` stands
@@ -1498,7 +1513,8 @@ impl<'a> HtmlTarget<'a> {
         self.styled.as_ref().or(self.doc)
     }
 
-    /// Issue #1085 — what its style gives `p` here.
+    /// Issue #1085 — what its style gives `p` here, its lines in the colours
+    /// one sees, as the markup has them.
     pub(crate) fn given_to(&self, p: &Paragraph) -> ParaProperties {
         let direction = ParaProperties {
             direction: p.direct_overrides.direction,
@@ -1508,7 +1524,9 @@ impl<'a> HtmlTarget<'a> {
             return direction;
         };
         let cascade = doc.style_cascade();
-        cascade.resolve(&doc.style_defaults, p.style_id.as_deref(), &direction)
+        let mut given = cascade.resolve(&doc.style_defaults, p.style_id.as_deref(), &direction);
+        given.borders = given.borders.map(|b| b.in_theme(doc.theme.as_deref()));
+        given
     }
 
     /// Issue #1085 — the target's id for the paragraph style `style` of the
@@ -1741,14 +1759,26 @@ pub(crate) fn parse_img(
     target: &mut HtmlTarget<'_>,
 ) -> Option<InlineObject> {
     let (rel_id, media_key) = target.media.resolve(body)?;
+    let blob = target.media.blob(media_key.as_deref().unwrap_or(&rel_id));
+    /* Issue #1097 — a photo of another page stands the way its file says, as
+    a browser shows it; the sizes below are of what is seen. */
+    let ours = raw_attr(body, "data-width-emu").is_some();
+    let as_stored =
+        value_of(css, "image-orientation").is_some_and(|v| v.trim().eq_ignore_ascii_case("none"));
+    let held = match blob {
+        Some(blob) if !ours && !as_stored => crate::upright_framing(&blob.data),
+        _ => crate::ImageFraming::default(),
+    };
     let side = |exact: &str, name: &str| {
         let exact = attr(body, exact).and_then(|s| s.trim().parse::<i64>().ok());
         exact
             .or_else(|| {
-                value_of(css, name)
-                    .and_then(css_length_to_twips)
-                    .or_else(|| attr(body, name).and_then(|v| css_length_to_twips(&v)))
-                    .map(|tw| i64::from(tw) * EMU_PER_TWIP)
+                let twips = value_of(css, name)
+                    .and_then(css_twips)
+                    .or_else(|| attr(body, name).and_then(|v| css_twips(&v)))?;
+                /* Bounded for the arithmetic only: the picture is made
+                smaller as a whole below, never one side of it. */
+                Some((twips.min(1.0e9) * EMU_PER_TWIP as f64).round() as i64)
             })
             .filter(|emu| *emu > 0)
     };
@@ -1759,12 +1789,10 @@ pub(crate) fn parse_img(
         (Some(w), Some(h)) => (w, h),
         (w, h) => {
             /* The picture keeps its proportions, as in a browser. */
-            let (nw, nh) = target
-                .media
-                .blob(media_key.as_deref().unwrap_or(&rel_id))
+            let (nw, nh) = blob
                 .and_then(|blob| {
-                    let (w, h) = crate::image_natural::pixel_size(&blob.data)?;
-                    Some(crate::natural_extent_emu(&blob.data, w, h))
+                    let (w, h) = crate::pixel_size(&blob.data)?;
+                    Some(held.seen_sides(crate::natural_extent_emu(&blob.data, w, h)))
                 })
                 .unwrap_or((0, 0));
             let scaled = |side: i64, of: i64, by: i64| {
@@ -1780,23 +1808,27 @@ pub(crate) fn parse_img(
             }
         }
     };
-    /* A picture of another application that is wider than the text goes in
-    as Insert > Picture has it; one of ours has the size it was given. */
+    /* A picture of another application that is larger than the text of a
+    page goes in as Insert > Picture has it; one of ours has the size it was
+    given. */
     let (width_emu, height_emu) = match target.room {
-        Some(twips) if raw_attr(body, "data-width-emu").is_none() => crate::shrink_to_fit(
-            width_emu,
-            height_emu,
-            Some(i64::from(twips) * EMU_PER_TWIP),
-            None,
-        ),
+        Some(room) if !ours => {
+            crate::shrink_to_fit(width_emu, height_emu, room.width_emu, room.page_height_emu)
+        }
         _ => (width_emu, height_emu),
     };
     /* Issue #459 - pasted markup is as untrusted as a command: an
     extent past Word's 22 in (or negative) never reaches layout. */
-    let (width_emu, height_emu) = (
-        width_emu.clamp(0, crate::MAX_DRAWING_EMU),
-        height_emu.clamp(0, crate::MAX_DRAWING_EMU),
-    );
+    let (width_emu, height_emu) = held.seen_sides(crate::fit_extent_within_bound(
+        width_emu.max(0),
+        height_emu.max(0),
+    ));
+    let framing = if held.is_identity() {
+        /* Issue #191 — our own clipboard's crop / rotation. */
+        crate::image_framing_html::framing_from_attrs(|name| extract_attr(body, name))
+    } else {
+        held
+    };
     let mut picture = InlineObject {
         /* `at` is filled in by the caller once the paragraph's running
         text length is known. */
@@ -1806,8 +1838,7 @@ pub(crate) fn parse_img(
             width_emu,
             height_emu,
             media_key,
-            /* Issue #191 — our own clipboard's crop / rotation. */
-            framing: crate::image_framing_html::framing_from_attrs(|name| extract_attr(body, name)),
+            framing,
         },
         anchor: None,
         source_xml: None,
@@ -1825,6 +1856,11 @@ pub(crate) fn parse_img(
 /// width Word can hold (22 in); `None` for anything else (`%`, `auto`, a
 /// non-finite or negative number).
 pub(crate) fn css_length_to_twips(v: &str) -> Option<i32> {
+    Some(css_twips(v)?.round().min(22.0 * 1440.0) as i32)
+}
+
+/// The same, however long.
+fn css_twips(v: &str) -> Option<f64> {
     let v = v.trim().to_ascii_lowercase();
     let (num, per) = [
         ("pt", 20.0),
@@ -1840,7 +1876,7 @@ pub(crate) fn css_length_to_twips(v: &str) -> Option<i32> {
         .parse()
         .ok()
         .filter(|n: &f64| n.is_finite() && *n >= 0.0)?;
-    Some((n * per).round().min(22.0 * 1440.0) as i32)
+    Some(n * per)
 }
 
 /// Parse an HTML string into a `Vec<Block>` — paragraphs and tables

@@ -26,8 +26,8 @@ fn save(archive: &format_docx::DocxArchive, doc: &engine::DocumentTree) -> Resul
 /// b. An indent change respells exactly the `<w:ind>` element (in the
 ///    source's `w:left` spelling): tabs, borders, shading, autospacing and
 ///    `jc="right"` stay byte-identical.
-/// c. A changed fill keeps the pattern; a changed edge keeps `w:space`
-///    and drops the stale `w:themeColor`; the other edges stay.
+/// c. A chosen fill replaces the pattern, as in Word (#1060); a changed edge
+///    keeps `w:space` and drops the stale `w:themeColor`; the other edges stay.
 /// d. Typing into the section-mark paragraph is a pure insertion (the
 ///    docDefaults spacing is not baked in); aligning the pPr-less
 ///    paragraph writes `<w:jc>` alone.
@@ -79,7 +79,7 @@ pub fn run_ppr_splice_roundtrip() -> Result<()> {
     let expected = source
         .replacen(
             r#"<w:shd w:val="pct25" w:color="FF0000" w:fill="00FF00"/>"#,
-            r#"<w:shd w:val="pct25" w:color="FF0000" w:fill="0000FF"/>"#,
+            r#"<w:shd w:val="clear" w:color="auto" w:fill="0000FF"/>"#,
             1,
         )
         .replacen(
@@ -92,7 +92,7 @@ pub fn run_ppr_splice_roundtrip() -> Result<()> {
         bail!("a changed fill / edge lost what the model does not change:\n{out}");
     }
     println!(
-        "[roundtrip] step 57c OK — a changed fill keeps pct25 + its colour; a changed edge keeps w:space, drops the stale theme colour"
+        "[roundtrip] step 57c OK — a chosen fill replaces the pattern; a changed edge keeps w:space, drops the stale theme colour"
     );
 
     let typed = doc.insert_text(at(1, 3), "X");

@@ -22,6 +22,10 @@
     "./picture-files": {
       "types": "./src/pictureFiles.ts",
       "import": "./src/pictureFiles.ts"
+    },
+    "./style-faces": {
+      "types": "./src/styleFaces.ts",
+      "import": "./src/styleFaces.ts"
     }
   },
   "files": [

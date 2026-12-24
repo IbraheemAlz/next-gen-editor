@@ -8,7 +8,7 @@ use crate::{Engine, StoryTarget, full_page_rect, to_bridge_pos, to_engine_pos};
 use bridge::{Event, LogicalPos as BridgeLogicalPos};
 use engine::DocumentTree;
 use engine::horizontal_line::HorizontalLine;
-use engine::watermark::{Watermark, WatermarkRef, as_watermark};
+use engine::watermark::{PictureWatermark, Watermark, WatermarkRef, as_watermark};
 use layout::{
     DrawingBox, DrawingItem, ParagraphConfig, PathItem, Size, StyleSpan, Transform, VectorPath,
 };
@@ -227,7 +227,7 @@ impl Engine {
             let numbers = doc.has_page_numbers_in(sections);
             (doc.shown_watermark_in(sections), numbers)
         });
-        let picture_watermark = shown == Some(WatermarkRef::Picture);
+        let picture_watermark = matches!(shown, Some(WatermarkRef::Picture(_)));
         let watermark = match shown {
             Some(WatermarkRef::Text(w)) => {
                 let [r, g, b, a] = w.color;
@@ -299,7 +299,46 @@ impl Engine {
                 "SetWatermark: the watermark has no text",
             );
         }
-        let Some(doc) = self.undo.current().try_set_watermark(mark.as_ref()) else {
+        let changed = self.undo.current().try_set_watermark(mark.as_ref());
+        self.push_watermark(changed)
+    }
+
+    /// `Command::SetPictureWatermark` (issue #934).
+    pub(crate) fn do_set_picture_watermark(
+        &mut self,
+        image: crate::BridgeImageBlob,
+        scale: Option<f32>,
+        washout: bool,
+    ) -> Event {
+        const NAME: &str = "SetPictureWatermark";
+        const SCALES: std::ops::RangeInclusive<f32> = 0.01..=10.0;
+        if let Some(scale) = scale.filter(|s| !SCALES.contains(s)) {
+            return Event::error_kind(
+                bridge::ErrorKind::OutOfRange,
+                format!("{NAME}: scale is {scale}, it goes from 0.01 to 10"),
+            );
+        }
+        let doc = self.undo.current();
+        let refused = crate::picture_insert::refused(NAME, doc, std::slice::from_ref(&image));
+        if let Some(refused) = refused {
+            return refused;
+        }
+        let pixels = (image.width, image.height);
+        let changed = doc.try_set_picture_watermark(&PictureWatermark {
+            size: crate::picture_insert::natural_size(&image.bytes, pixels),
+            scale: scale.map(f64::from),
+            washout,
+            picture: engine::ImageBlob {
+                content_type: image.mime,
+                data: image.bytes.into(),
+            },
+        });
+        self.push_watermark(changed)
+    }
+
+    /// One undo step for a document with another watermark, none without one.
+    fn push_watermark(&mut self, changed: Option<DocumentTree>) -> Event {
+        let Some(doc) = changed else {
             return self.selection_changed();
         };
         /* The shape is an object of the header's text: the caret of a header
@@ -308,7 +347,12 @@ impl Engine {
         without a layout. */
         let header = matches!(self.active_story, StoryTarget::Header { .. });
         let before = header.then(|| self.story_doc()).flatten();
+        let boxed = self.band_box_history();
         self.push_edit(doc);
+        if boxed.is_some() {
+            self.settle_band_box(boxed.as_ref());
+            return self.page_marks_changed();
+        }
         if let (Some(before), Some(after)) = (before, self.story_doc())
             && let Some(sel) = self.selection.as_mut()
         {

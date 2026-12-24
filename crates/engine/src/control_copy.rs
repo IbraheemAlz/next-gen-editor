@@ -1,7 +1,7 @@
 //! Issue #1088 — content controls that are copied and moved.
 //!
 //! A copy brings what a cut of the same selection would take away
-//! ([`cc::drop_covered_controls`]): a control the selection reaches past on
+//! ([`cc::drop_covered_wrappers`]): a control the selection reaches past on
 //! one side at least, and one whose prompt or box is all of the selection. Of
 //! any other control the text is copied, as in Word. A control around rows or
 //! cells of a table is copied as what is in them.

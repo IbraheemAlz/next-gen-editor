@@ -23,16 +23,28 @@ export interface Img {
     /** The picture's display extent (`<wp:extent>`), EMU. */
     width_emu: number;
     height_emu: number;
+    /** A text box is listed with the pictures (issue #167). */
+    text_box?: boolean;
 }
 
 export const dispatch = (page: Page, cmd: unknown): Promise<any> =>
     page.evaluate((c) => (window as any).__dispatch(c), cmd);
 
-export async function images(page: Page): Promise<Img[]> {
+/** Everything the page puts handles on, what lies on top last. */
+async function objects(page: Page): Promise<Img[]> {
     const evt = await dispatch(page, { type: 'GET_IMAGE_RECTS' });
     if (evt.type !== 'IMAGE_RECTS') throw new Error(`GET_IMAGE_RECTS -> ${evt.type}`);
     return evt.images as Img[];
 }
+
+/** The pictures and shapes, those inside text boxes too; the boxes themselves
+ *  are {@link textBoxes}. */
+export const images = async (page: Page): Promise<Img[]> =>
+    (await objects(page)).filter((o) => !o.text_box);
+
+/** The text boxes (issue #167), an outer one in front of those in it. */
+export const textBoxes = async (page: Page): Promise<Img[]> =>
+    (await objects(page)).filter((o) => o.text_box);
 
 /** {@link documentText} with every body picture's `U+FFFC` put back where it
  *  sits. The clipboard text the helper reads leaves pictures out (issue #579),

@@ -113,6 +113,7 @@ pub fn push_inline(
                 .map(|r| &r.style)
                 .filter(|_| matches!(looks[run], Cow::Owned(_))),
             ink: writer.ink(look),
+            theme: doc.and_then(|doc| doc.theme.as_deref()),
         };
         let in_link = open.iter().any(|(_, close)| *close == "</a>");
         let mut from = lo;
