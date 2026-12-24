@@ -154,6 +154,9 @@ export {
     pictureNotPastedCount,
 } from './pasteNotes';
 
+/* Issue #861 - text no font here has (`FontRegistry.unavailable()`), worded. */
+export { describeMissingText, missingFontNotice } from './missingFontNotice';
+
 /* Issue #500 - the engine's layout caches (`layoutCacheStats()`), worded. */
 export {
     cacheHitRatio,

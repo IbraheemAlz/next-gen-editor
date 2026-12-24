@@ -11140,6 +11140,8 @@ impl Engine {
         }
         if cmd.meta().new_document {
             self.begin_document_glyphs();
+        } else if matches!(cmd, Command::PastePlain { .. } | Command::PasteHtml { .. }) {
+            self.expect_far_glyphs();
         }
         match cmd {
             Command::Ping => Event::Pong,

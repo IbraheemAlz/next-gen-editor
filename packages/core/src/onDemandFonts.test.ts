@@ -40,7 +40,7 @@ describe('planOnDemand (#763)', () => {
     });
 });
 
-function harness(fail: string[] = []) {
+function harness(fail: string[] = [], onLoad: () => Promise<void> = async () => undefined) {
     vi.stubGlobal(
         'fetch',
         vi.fn(async (url: string) => {
@@ -59,6 +59,7 @@ function harness(fail: string[] = []) {
     const registry = createFontRegistry({
         dispatch: async (cmd) => {
             sent.push(cmd);
+            if (cmd.type === 'LOAD_FONT') await onLoad();
             return { type: 'PONG' } as Event;
         },
         subscribe: (fn) => {
@@ -89,24 +90,67 @@ describe('FontRegistry on demand (#763)', () => {
 
     it('asks for a face once, whether it helped or failed', async () => {
         const { registry, miss, asked } = harness(['s.ttf']);
-        miss('✔');
-        expect(await registry.settled()).toBe(false);
+        /* The symbols face cannot be fetched: the next one is asked. */
         miss('✔');
         expect(await registry.settled()).toBe(true);
         expect(asked()).toEqual(['emoji', 'REQUEST_PAINT']);
+        expect(registry.unavailable()).toBe('');
+        /* The engine still misses it: that face did not help either. */
         miss('✔');
         expect(await registry.settled()).toBe(false);
         expect(registry.unavailable()).toBe('✔');
     });
 
-    it('forgets everything with a recovered engine and the list with a document', async () => {
-        const { registry, miss, asked, emit } = harness();
+    it('says what no face has when the last one cannot be fetched', async () => {
+        const { registry, miss, asked } = harness(['m.ttf']);
+        miss('①✔');
+        expect(await registry.settled()).toBe(true);
+        expect(asked()).toEqual(['symbols', 'REQUEST_PAINT']);
+        expect(registry.unavailable()).toBe('①');
+    });
+
+    it('keeps the list to the open document and the faces it has', async () => {
+        const { registry, miss, emit } = harness();
+        const other = { type: 'PONG' } as Event;
         miss('✔中');
         await registry.settled();
         expect(registry.unavailable()).toBe('中');
+        /* The report of an opened document comes right before its reply. */
+        emit(other);
+        miss('ก');
         emit({ type: 'DOCUMENT_LOADED' } as Event);
+        await registry.settled();
+        expect(registry.unavailable()).toBe('ก');
+        emit(other);
+        emit({ type: 'FONT_LOADED' } as Event);
         expect(registry.unavailable()).toBe('');
+    });
+
+    it('does not cry wolf while the boot faces are on their way', async () => {
+        let arrive: () => void = () => undefined;
+        const { registry, miss, emit } = harness([], () => new Promise((r) => (arrive = () => r())));
+        const boot = registry.ensureFont('more');
+        await vi.waitFor(() => expect(registry.stateOf('more')).toBe('loading'));
+        miss('ب');
+        await registry.settled();
+        expect(registry.unavailable()).toBe('');
+        await vi.waitFor(() => arrive());
+        emit({ type: 'PONG' } as Event);
+        emit({ type: 'FONT_LOADED' } as Event);
+        await vi.waitFor(() => {
+            arrive();
+            expect(registry.stateOf('more')).toBe('loaded');
+        });
+        await boot;
+        expect(registry.unavailable()).toBe('');
+    });
+
+    it('forgets everything with a recovered engine', async () => {
+        const { registry, miss, asked } = harness();
+        miss('✔中');
+        await registry.settled();
         registry.reset();
+        expect(registry.unavailable()).toBe('');
         miss('✔');
         expect(await registry.settled()).toBe(true);
         expect(asked()).toEqual(['symbols', 'REQUEST_PAINT', 'symbols', 'REQUEST_PAINT']);

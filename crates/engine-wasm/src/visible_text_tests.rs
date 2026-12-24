@@ -253,6 +253,14 @@ fn an_opened_document_names_what_its_far_pages_need() {
         assert_eq!(reported(&mut e), Some(("\u{265E}".into(), String::new())));
         assert_eq!(reported(&mut e), None);
     }
+    /* So is a long paste. */
+    ok(
+        &mut e,
+        Command::PastePlain {
+            text: text.replace('\u{265E}', "\u{265E}\u{1F600}"),
+        },
+    );
+    assert_eq!(reported(&mut e), Some((String::new(), "\u{1F600}".into())));
 }
 
 /// Acceptance (#763) — Word's check-mark and arrowhead bullets are named

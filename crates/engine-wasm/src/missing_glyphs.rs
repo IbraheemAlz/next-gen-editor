@@ -16,9 +16,13 @@ use crate::Engine;
 use bridge::Event;
 
 impl Engine {
-    /// A face arrived: what is still missing is worth saying again.
+    /// A face arrived: the next [`Self::missing_glyphs_event`] names all the
+    /// document is still missing, so a shell never keeps saying what a face
+    /// has settled.
     pub(crate) fn forget_reported_glyphs(&mut self) {
+        let _ = layout::take_missing_text();
         self.reported_missing = layout::MissingText::default();
+        self.document_unread = true;
     }
 
     /// Another document is about to replace this one: it is read whole at the
@@ -26,12 +30,15 @@ impl Engine {
     /// content, so a paragraph both documents hold would not be shaped (and
     /// named) again: it goes when it holds such a paragraph.
     pub(crate) fn begin_document_glyphs(&mut self) {
-        let _ = layout::take_missing_text();
-        self.document_unread = true;
         if !self.reported_missing.is_empty() {
-            self.forget_reported_glyphs();
             self.layout_cache.get_mut().clear();
         }
+        self.forget_reported_glyphs();
+    }
+
+    /// A paste can reach far below the pages that will be laid out for it.
+    pub(crate) fn expect_far_glyphs(&mut self) {
+        self.document_unread = true;
     }
 
     /// Name what the open document needs beyond the pages laid out so far.

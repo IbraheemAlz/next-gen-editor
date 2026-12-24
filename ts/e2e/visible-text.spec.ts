@@ -143,10 +143,50 @@ test('emoji are painted in colour; a family is one arrow press and one Backspace
     expect(await documentText(page)).toBe('ok \u{1F600}!');
 });
 
+test('text in a script no font here has is named, and kept', async ({ page }) => {
+    await boot(page);
+    await emptyPage(page);
+    const notice = page.locator('.nge-recovery-banner [data-kind="missing-font"]');
+    await page.keyboard.insertText('ok \u0645\u0631\u062d\u0628\u0627 \u2714 ');
+    await settle(page);
+    await fontsSettled(page);
+    await expect(notice).toHaveCount(0);
+
+    await page.keyboard.insertText('\u4e2d');
+    await expect(notice).toContainText('This document has Chinese text.');
+    await expect(notice).toContainText('the text itself is kept and saved');
+    await page.getByRole('button', { name: 'Dismiss recovery notice' }).click();
+    await expect(notice).toHaveCount(0);
+    /* More of the same is not news; another script is. */
+    await page.keyboard.insertText('\u6587');
+    await settle(page);
+    await expect(notice).toHaveCount(0);
+    await page.keyboard.insertText('\u0e01');
+    await expect(notice).toContainText('Chinese and Thai text');
+    expect(await documentText(page)).toContain('\u4e2d\u6587\u0e01');
+
+    /* The notice is about the open document. */
+    const open = (text: string) =>
+        page.evaluate(
+            (t) =>
+                (window as any).__dispatch({
+                    type: 'OPEN_DOCUMENT',
+                    bytes: new TextEncoder().encode(t),
+                    format: 'plain_text',
+                    name: 'other.txt',
+                }),
+            text,
+        );
+    await open('\u6f22\u5b57\u304b\u306a');
+    await expect(notice).toContainText('This document has Japanese text.');
+    await open('plain');
+    await expect(notice).toHaveCount(0);
+});
+
 test('the face comes back after a crash, for the restored document', async ({ page }) => {
     await boot(page);
     await emptyPage(page);
-    await page.keyboard.insertText('x \u2714');
+    await page.keyboard.insertText('x \u0633\u0644\u0627\u0645 \u2714');
     await settle(page);
     await fontsSettled(page);
     /* Past the idle snapshot (1.5 s): the replayed tail then holds no
@@ -166,7 +206,9 @@ test('the face comes back after a crash, for the restored document', async ({ pa
     expect(await page.evaluate(() => (window as any).__fontRegistry.isLoaded('noto-symbols2'))).toBe(
         true,
     );
-    expect(await documentText(page)).toBe('x \u2714');
+    expect(await documentText(page)).toBe('x \u0633\u0644\u0627\u0645 \u2714');
+    /* Read before its Arabic face was back: no false alarm about that. */
+    await expect(page.locator('[data-kind="missing-font"]')).toHaveCount(0);
     await page.keyboard.press('End');
     await page.keyboard.press('ArrowLeft');
     const from = (await caretBox(page))!.x;

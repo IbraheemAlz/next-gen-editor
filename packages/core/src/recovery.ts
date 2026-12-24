@@ -35,7 +35,8 @@ export type RecoveryNoticeKind =
     | 'save-notes'
     /* Issue #616 - a paste that left pictures behind
        (`SELECTION_CHANGED.pictures_not_pasted`). */
-    | 'paste-notes';
+    | 'paste-notes'
+    | 'missing-font';
 
 export interface RecoveryNotice {
     kind: RecoveryNoticeKind;

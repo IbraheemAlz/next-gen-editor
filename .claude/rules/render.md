@@ -308,9 +308,15 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   loaded faces: `LoadFont` starts over) and `createFontRegistry` fetches the
   first face left to ask that declares each (`planOnDemand`), then sends one
   `REQUEST_PAINT`; the worker re-broadcasts the selection after it. A face is
-  asked for once per engine (`reset()` on recovery), so nothing loops.
-  `registry.settled()` is what an export awaits. A new place that paints a
-  stand-in must call `note_text`. Declared after Liberation in
+  asked for once per engine (`reset()` on recovery), so nothing loops; one
+  that cannot be fetched passes its characters on to the next.
+  `registry.settled()` is what an export awaits. What no face has is
+  `registry.unavailable()`, told by the `missing-font` notice of
+  `RecoveryBanner`, which names the script (`missingFontNotice.ts`). The
+  report of a new document or face comes right before that reply and is
+  complete (the document is read again after every `LoadFont`), so the list
+  never keeps what a face settled, and it is published only while no face is
+  on its way. A new place that paints a stand-in must call `note_text`. Declared after Liberation in
   `defaults_by_script.common`, the symbols faces move nothing the boot faces
   draw (`the_on_demand_faces_add_dingbats_and_move_nothing`).
 - **Colour emoji are pictures of a colour face (issue #861).** ONE rule says
