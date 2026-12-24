@@ -419,6 +419,7 @@ fn put_in(at: Place) -> Vec<Value> {
     let link = json!({"type": "URL", "url": "https://example.com"});
     let mut out = vec![
         json!({"type": "INSERT_HORIZONTAL_LINE"}),
+        json!({"type": "INSERT_TEXT_WRAPPING_BREAK"}),
         json!({"type": "INSERT_EQUATION", "linear": "x", "replace": false}),
         json!({"type": "INSERT_FIELD", "kind": "Page"}),
         json!({"type": "INSERT_TABLE_AT_CARET", "rows": 2, "cols": 2}),
@@ -791,6 +792,11 @@ fn a_table_command_leaves_a_locked_control_alone_or_takes_it_whole() {
             .filter(|(p, _)| *p == place)
             .map(|(_, n)| n.clone())
             .collect();
+        let mut names = names.clone();
+        if place == "paragraph" {
+            /* Its cell would become a part of a line, and cut the control. */
+            names.remove("ConvertTableToText");
+        }
         assert_eq!(done, names, "around the {place}");
     }
 }

@@ -459,8 +459,9 @@ fn a_note_of_two_places_goes_on_with_the_first() {
     assert!(pages[1..].iter().all(|p| p.footnotes.is_empty()));
 }
 
-/// Issue #1183 — endnotes stand below the text of their section. When some of
-/// it has no room above the footnotes, that is on the next page, evened out.
+/// Issue #1183 — endnotes stand below the text of their section, in its
+/// columns and evened out (#929). When some of the text has no room above the
+/// footnotes, that is on the next page, evened out too.
 #[test]
 fn endnotes_stand_below_the_text_that_goes_on() {
     let mut pag = columns(2, &[12]);
@@ -473,8 +474,8 @@ fn endnotes_stand_below_the_text_that_goes_on() {
     assert!(endnotes(&pages[0]).is_empty());
     assert_eq!(body(&pages[1]), [2, 1]);
     assert_eq!(notes(&pages[1]), [(1, 12, false, false)]);
-    /* Two lines of text, and the separator. */
-    assert_eq!(endnotes(&pages[1]), [(1, 82.0, 102.0)]);
+    /* Two lines of text, and the separator: a line in each column. */
+    assert_eq!(endnotes(&pages[1]), [(1, 82.0, 92.0), (1, 82.0, 92.0)]);
 
     /* Text a column break put where it stands is not filled again below an
     endnote that has no room on the page. */
@@ -485,7 +486,7 @@ fn endnotes_stand_below_the_text_that_goes_on() {
     endnote(&mut pag, 1, 2);
     let pages = finish(pag);
     assert_eq!(body(&pages[0]), [9, 10]);
-    assert_eq!(endnotes(&pages[1]), [(1, 42.0, 62.0)]);
+    assert_eq!(endnotes(&pages[1]), [(1, 42.0, 52.0), (1, 42.0, 52.0)]);
 }
 
 /// A section that starts below a title: its columns open there, and the title

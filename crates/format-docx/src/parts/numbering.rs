@@ -97,6 +97,16 @@ struct Walk {
 /// characters long.
 const MAX_FORMAT_CHARS: usize = 255;
 
+/// The pattern of a `<w:numFmt w:val="custom" w:format>`, a level's or the
+/// notes' (issue #1339). Word writes it in an `mc:Choice`, and the nearest
+/// standard format in the `mc:Fallback` behind it, for readers that do not
+/// know patterns: such a `<w:numFmt>` does not replace the pattern.
+pub(crate) fn custom_pattern(e: &BytesStart) -> Option<String> {
+    let custom = attr_val(e, b"w:val").is_some_and(|token| token.trim() == "custom");
+    let pattern = attr_val(e, b"w:format").filter(|_| custom)?;
+    Some(pattern.chars().take(MAX_FORMAT_CHARS).collect())
+}
+
 /// `attr` of `e` as a number.
 fn number<T: std::str::FromStr>(e: &BytesStart, attr: &[u8]) -> Option<T> {
     attr_val(e, attr)?.trim().parse().ok()
@@ -147,14 +157,8 @@ impl Walk {
             b"w:start" => level.start = start(e).unwrap_or(level.start),
             b"w:numFmt" => {
                 let token = attr_val(e, b"w:val").unwrap_or_default();
-                let pattern = attr_val(e, b"w:format").filter(|_| token.trim() == "custom");
-                level.num_fmt = match (pattern, &level.num_fmt) {
-                    (Some(pattern), _) => {
-                        NumFmt::Custom(pattern.chars().take(MAX_FORMAT_CHARS).collect())
-                    }
-                    /* Word writes a pattern of its own in an `mc:Choice` and
-                    the nearest standard format in the `mc:Fallback` behind
-                    it, for readers that do not know patterns. */
+                level.num_fmt = match (custom_pattern(e), &level.num_fmt) {
+                    (Some(pattern), _) => NumFmt::Custom(pattern),
                     (None, NumFmt::Custom(_)) => return,
                     (None, _) if token.is_empty() => return,
                     (None, _) => NumFmt::from_token(&token),

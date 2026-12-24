@@ -22,6 +22,7 @@ import {
     type LineNumbersDraft,
 } from './lineNumbersModel';
 import { MEASURE_STEP, measureLabel, measureText, readMeasure } from './measure';
+import { showNumber } from './numberKeys';
 import './OptionsForm.css';
 
 export interface LineNumbersDialogProps {
@@ -102,7 +103,7 @@ export const LineNumbersDialog: Component<LineNumbersDialogProps> = (props) => {
         } else {
             edit({ fromText: pt });
         }
-        input.value = distance();
+        showNumber(input, distance());
     };
 
     const apply = async () => {
@@ -194,6 +195,7 @@ export const LineNumbersDialog: Component<LineNumbersDialogProps> = (props) => {
                         id={`${id}-distance`}
                         class="nge-form__input"
                         type="number"
+                        data-nge-typed=""
                         min={0}
                         max={measureText(MAX_FROM_TEXT_PT, 'in')}
                         step={MEASURE_STEP.in}

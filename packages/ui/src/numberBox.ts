@@ -10,11 +10,10 @@
  * reset, another field.
  */
 import { createEffect, type Accessor } from 'solid-js';
+import { typedDecimal } from './typedNumber';
 
 /** The number in a box; NaN while there is none. */
-export function numberIn(text: string): number {
-    return parseFloat(text);
-}
+export const numberIn = typedDecimal;
 
 /** `value` as the box shows it; no number is an empty box. */
 export function numberText(value: number | undefined): string {

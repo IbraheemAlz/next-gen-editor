@@ -133,6 +133,7 @@ mod missing_glyphs;
 mod mixed_look;
 mod note_nav;
 mod note_numbers;
+mod note_options;
 mod note_separators;
 /// Issues #1024 / #903 — a picture, shape or line selected as an object.
 mod object_selection;
@@ -10377,11 +10378,13 @@ fn replaced_text_style(
         });
     }
     let p = doc.paragraph_at_path(&bridge_to_engine_path(start.path.clone()))?;
+    /* Issue #1191 — the number of a note does not either: it is raised. */
+    let at = start.offset.max(p.note_text_start());
     /* Issue #898 — a formula says nothing about text. */
-    let text = (start.offset as usize) < p.text.len() && !p.is_formula(start.offset);
+    let text = (at as usize) < p.text.len() && !p.is_formula(at);
     text.then(|| ReplacedStyle {
-        in_link: p.style_at(start.offset),
-        outside: p.unlinked_style_at(start.offset, &doc.char_styles),
+        in_link: p.style_at(at),
+        outside: p.unlinked_style_at(at, &doc.char_styles),
     })
 }
 
@@ -12718,6 +12721,11 @@ impl Engine {
             Command::SetFormattingMarks { enabled, names } => {
                 self.do_set_formatting_marks(enabled, names)
             }
+            Command::SetNoteNumbering {
+                endnotes,
+                numbering,
+                whole_document,
+            } => self.do_set_note_numbering(endnotes, numbering, whole_document),
             Command::SetFieldInstruction { at, instruction } => {
                 self.at_caret(at, |e, at| e.do_set_field_instruction(at, instruction))
             }
@@ -18311,6 +18319,18 @@ impl Engine {
         self.selection_changed()
     }
 
+    /// All of `doc`, the story being edited. The number in front of a note is no
+    /// text of it (issue #1191): Word takes it along, and what is typed over the
+    /// note then has none.
+    fn whole_story(&self, doc: &DocumentTree) -> (BridgeLogicalPos, BridgeLogicalPos) {
+        let mut first = story_edge_pos(doc, false);
+        if matches!(self.active_story, StoryTarget::Note { .. }) {
+            let p = doc.paragraph_at_path(&bridge_to_engine_path(first.path.clone()));
+            first.offset = p.map_or(0, engine::Paragraph::note_text_start);
+        }
+        (first, story_edge_pos(doc, true))
+    }
+
     /// `Command::SelectAll` — anchor at the document start, caret at the very
     /// last paragraph's byte length. Empty document collapses to (0, 0).
     fn do_select_all(&mut self) -> Event {
@@ -18318,8 +18338,7 @@ impl Engine {
         addresses (the story tree in header/footer mode) and anchor on a
         real paragraph: a table-first document has no paragraph at
         `top(0)`, and a selection endpoint must always resolve. */
-        let (anchor, caret) =
-            self.with_selection_doc(|doc| (story_edge_pos(doc, false), story_edge_pos(doc, true)));
+        let (anchor, caret) = self.with_selection_doc(|doc| self.whole_story(doc));
         self.pending_format = None;
         /* Audit gap B.M4 — SelectAll is a non-arrow motion; reset
         affinity. */
@@ -19162,6 +19181,8 @@ impl Engine {
                 .map(page_decor_commands::line_numbering_to_bridge),
             page_number_format: section.page_num.format.token().to_owned(),
             page_number_start: section.page_num.start,
+            footnote_numbering: self.note_numbering_shown(engine::NoteKind::Footnote, &section),
+            endnote_numbering: self.note_numbering_shown(engine::NoteKind::Endnote, &section),
             mirror_margins: self.undo.current().settings.mirror_margins,
             vertical_alignment: page_setup_commands::vertical_to_bridge(section.v_align),
             selected_sections,
@@ -22075,10 +22096,8 @@ impl Engine {
         end: &BridgeLogicalPos,
         forward: bool,
     ) -> RowDelete {
-        let whole_story = self.includes_its_mark(start, end)
-            && *start == story_edge_pos(doc, false)
-            && *end == story_edge_pos(doc, true);
-        if whole_story {
+        let (first, last) = self.whole_story(doc);
+        if self.includes_its_mark(start, end) && *start == first && *end == last {
             RowDelete::Remove
         } else {
             RowDelete::for_key(forward)
@@ -37442,6 +37461,9 @@ mod whole_pixel_tests;
 /// Issue #133 — between a reference and its note.
 #[cfg(test)]
 mod note_nav_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod note_options_tests;
 
 /// Issue #1138 — what a key does to a selection, in every kind of place.
 #[cfg(test)]

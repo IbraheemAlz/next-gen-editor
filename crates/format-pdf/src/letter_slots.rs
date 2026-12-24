@@ -23,7 +23,7 @@
 //! their own.
 
 use crate::font_program::{Outlines, sfnt_range};
-use crate::text_map::{Cluster, UnicodeMap, is_vowel_sign, logical, shows};
+use crate::text_map::{Cluster, Piece, UnicodeMap, is_vowel_sign, logical, shows};
 use layout::{PositionedGlyph, VisualRun};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
@@ -150,7 +150,7 @@ pub(crate) fn of(
     c: &Cluster<'_>,
     slots: Option<&FaceSlots>,
     decodes: Option<&UnicodeMap>,
-) -> Option<Vec<(PositionedGlyph, Option<f32>)>> {
+) -> Option<Vec<Piece>> {
     let slots = slots.filter(|_| run.direction == ShapingDirection::Rtl)?;
     let mut shown = logical(run, c.glyphs.clone()).filter(|g| shows(g));
     let whole = shown.next()?;
@@ -187,13 +187,10 @@ pub(crate) fn of(
     for (at, (&(_, own, wide), signs)) in cut.letters.iter().zip(signs_of).rev().enumerate() {
         for sign in signs.into_iter().rev() {
             let x_offset = sign.x_offset - left;
-            out.push((
-                PositionedGlyph {
-                    x_offset,
-                    ..sign.clone()
-                },
-                None,
-            ));
+            out.push(Piece::of(PositionedGlyph {
+                x_offset,
+                ..sign.clone()
+            }));
         }
         let mut letter = whole.clone();
         letter.x_advance = match at + 1 == letters.len() {
@@ -205,7 +202,10 @@ pub(crate) fn of(
             letter.id = own;
             narrow = Some(f32::from(cut.share) / f32::from(wide));
         }
-        out.push((letter, narrow));
+        out.push(Piece {
+            narrow,
+            ..Piece::of(letter)
+        });
         left += share;
     }
     Some(out)
