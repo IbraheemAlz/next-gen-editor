@@ -1586,7 +1586,7 @@ export const ARABIC: Words = {
     "Use the style's settings": 'استخدام إعدادات النمط',
     'Show the settings of the style in all boxes; OK gives the paragraphs these':
         'إظهار إعدادات النمط في كل المربعات؛ ويعطيها زر موافق للفقرات',
-    'Inches, or a number with cm, mm or pt': 'بوصات، أو رقم متبوع بـ cm أو mm أو pt',
+    'Inches, or a number with cm, mm or pt': 'بوصات، أو رقم بعده سم أو مم أو نقطة',
     '{what}: type a number from {min} to {max} inches.':
         '{what}: اكتب رقمًا من {min} إلى {max} بوصة.',
     '{what}: type a number from {min} to {max} lines.':
@@ -1617,7 +1617,7 @@ export const ARABIC: Words = {
     'Split Cell': 'تقسيم الخلية',
     'Split the merged cell': 'تقسيم الخلية المدمجة',
     'Only a merged cell can be split': 'لا يمكن تقسيم سوى خلية مدمجة',
-    'Points, or a number with cm, mm or in': 'نقاط، أو رقم متبوع بـ cm أو mm أو in',
+    'Points, or a number with cm, mm or in': 'نقاط، أو رقم بعده سم أو مم أو بوصة',
     'Table Properties': 'خصائص الجدول',
     Alignment: 'المحاذاة',
     'Table alignment': 'محاذاة الجدول',
