@@ -28,6 +28,9 @@ paths:
 - **A box with live values addresses the stored text**, bands and body alike
   (`field_layout::to_source_offsets`); what its glyphs read is
   `VisualRun::reads_as`, or a PDF would copy the stored number on every page.
+- **A header or footer being edited is laid out like any other** (#1106): no
+  page, paint or export asks which one is open. What an IME composes there is
+  moved to the text with the values in it (`composition_among_values`).
 - **A text box is laid out for its page** (#1006): nothing flows behind it, so
   `field_layout::LiveStory` puts the values into its text first. The page's
   number is `PageDecor::number`, `None` in the code view. The other texts of a
@@ -48,5 +51,6 @@ paths:
   stays behind the text it stood behind (`pos_after_update`).
 - Behaviour: UX_BEHAVIOR_SPEC §X.4a. Specs: `page_numbers_tests.rs`,
   `page_number_commands_tests.rs`, `field_cell_tests.rs`,
-  `live_field_tests.rs`, `box_field_tests.rs`, roundtrip step 317,
+  `live_field_tests.rs`, `box_field_tests.rs`, `open_band_number_tests.rs`,
+  roundtrip step 317,
   `page-numbers.spec.ts`, `page-number-places.spec.ts`.

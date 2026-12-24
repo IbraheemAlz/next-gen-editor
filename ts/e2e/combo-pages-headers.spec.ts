@@ -79,7 +79,7 @@ test('a page setup button closed by an open header says what to close first (#11
     await says('Close the note first', false);
 });
 
-test.fixme('an open footer shows every page its own number, a PDF made meanwhile too (#1106)', async ({
+test('an open footer shows every page its own number, a PDF made meanwhile too (#1106)', async ({
     page,
 }) => {
     const foot = `<w:p><w:r><w:t xml:space="preserve">Page </w:t></w:r>${pageField()}</w:p>`;

@@ -5,7 +5,7 @@ use super::live_field_tests::painted_lines;
 use super::*;
 
 /// Text with a field at every `{CODE|stored}`.
-fn with_fields(marked: &str) -> engine::Paragraph {
+pub(super) fn with_fields(marked: &str) -> engine::Paragraph {
     let mut p = engine::Paragraph::default();
     let mut rest = marked;
     while let Some((before, field)) = rest.split_once('{') {

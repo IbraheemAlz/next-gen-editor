@@ -49,9 +49,14 @@ fn put_caret(e: &mut Engine, at: BridgeLogicalPos) {
 
 /// What the header (or footer) of every page shows, laid out.
 fn shown(e: &Engine, area: HeaderFooterArea) -> Vec<String> {
+    shown_with(e, area, false)
+}
+
+/// [`shown`], with the live composition or without it.
+pub(super) fn shown_with(e: &Engine, area: HeaderFooterArea, composing: bool) -> Vec<String> {
     let font = &e.fonts["test-latin"];
     let letter = |id: u16| (' '..='~').find(|c| font.glyph_id(*c) == Some(id));
-    let (pages, ..) = e.build_pages(1.0, false, None).expect("layout");
+    let (pages, ..) = e.build_pages(1.0, composing, None).expect("layout");
     let band = |page: &PageBox| {
         let mut lines = Vec::new();
         let band = if area == HEADER {
