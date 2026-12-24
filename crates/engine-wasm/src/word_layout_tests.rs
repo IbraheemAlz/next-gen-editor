@@ -322,6 +322,19 @@ fn a_continuous_restart_counts_from_the_page_it_starts_on() {
     };
     assert_eq!(numbers("a</w:t><w:br w:type=\"page\"/><w:t>b"), [5, 21, 22]);
     assert_eq!(numbers("a"), [5, 21]);
+
+    /* No room for the section on the page in front: it starts on the next. */
+    let body = format!(
+        "<w:p><w:pPr><w:spacing w:after=\"13900\"/>{}</w:pPr><w:r><w:t>five</w:t></w:r></w:p>\
+         <w:p><w:r><w:t>twenty</w:t></w:r></w:p>",
+        sect_pr_with("", "<w:pgNumType w:start=\"5\"/>"),
+    );
+    let sect = sect_pr_with(
+        "<w:type w:val=\"continuous\"/>",
+        "<w:pgNumType w:start=\"20\"/>",
+    );
+    let e = open(settings_docx(&body, &sect, "", ""));
+    assert_eq!(sheets(&e), [(5, false), (20, false)]);
 }
 
 /// The page number stays at the top of its range (issue #732), also in the

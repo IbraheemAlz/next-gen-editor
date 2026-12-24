@@ -3,15 +3,17 @@
 //! Sprint 9 deliverable. The rich-clipboard HTML in `engine::html` is the
 //! clipboard payload (issues #579 / #714 / #716: picture bytes plus the
 //! document-local pointers, `dir` / alignment / style / lists / links,
-//! `colspan` / `rowspan`). This crate is the **file-export** path: a free-standing HTML5 document with
-//! `<p dir="ltr|rtl">` per paragraph, table cells emitted with proper
-//! `colspan` / `rowspan` from `grid_span` / `VMergeRole`, and inline
-//! images carried inline as `src="data:image/...;base64,..."` from
-//! `DocumentTree.media` so the file opens by itself.
+//! `colspan` / `rowspan`). This crate is the **file-export** path: a
+//! free-standing HTML5 document with `<p dir="ltr|rtl">` per paragraph,
+//! headings and nested lists with the numbers the page shows (issue #977),
+//! table cells emitted with proper `colspan` / `rowspan` from `grid_span` /
+//! `VMergeRole`, and inline images carried inline as
+//! `src="data:image/...;base64,..."` from `DocumentTree.media` so the file
+//! opens by itself.
 //!
 //! BiDi is preserved per-paragraph (UAX #9 runs per line — never flatten
 //! across line breaks). Plain-text fallback lives in
-//! `engine::DocumentTree::to_plain_text` as a sibling deliverable.
+//! `engine::DocumentTree::to_plain_text_file` as a sibling deliverable.
 //!
 //! Issue #226 — the body walk used to be the whole story: headers,
 //! footers, footnote/endnote stories and text-box stories are separate
@@ -328,6 +330,8 @@ fn emit_paragraph(p: &Paragraph, lists: &mut OpenLists, media: &Media<'_>, out: 
     if let Some(item) = item {
         let tag = list_tag(Some(media.doc), item.num_id, item.ilvl.min(8));
         let mut attributes = |own: bool, out: &mut String| {
+            /* The room for the markers is on the list's own start side. */
+            out.push_str(dir_attr(p.props.direction));
             if own && tag == "ol" {
                 out.push_str(&number_attributes(media.doc, p, item));
             }
@@ -852,7 +856,7 @@ mod tests {
         let li = |marker: &str, text: &str| {
             format!("<li style=\"list-style-type:&#39;{marker} &#39;\">{text}")
         };
-        let html = to_html_fragment(&d).replace("dir=\"ltr\" ", "");
+        let html = to_html_fragment(&d);
         assert_eq!(
             html,
             format!(
@@ -871,6 +875,19 @@ mod tests {
             .filter_map(|b| b.as_paragraph()?.list_item.map(|li| li.ilvl))
             .collect();
         assert_eq!(levels, [0, 1, 0]);
+    }
+
+    #[test]
+    fn a_right_to_left_list_has_its_markers_on_the_right() {
+        let mut d = numbered(&["بند"]);
+        if let Some(Block::Paragraph(p)) = d.blocks.get_mut(0) {
+            p.props.direction = Some(TextDirection::Rtl);
+        }
+        let html = to_html_fragment(&d);
+        assert!(
+            html.starts_with("<ol dir=\"rtl\"><li dir=\"rtl\" style="),
+            "{html}"
+        );
     }
 
     #[test]

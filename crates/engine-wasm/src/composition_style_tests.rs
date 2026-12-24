@@ -53,8 +53,8 @@ fn paragraph(text: &str, style: Option<&str>, run: Option<SpanStyle>) -> engine:
 
 /// 11 pt by the document defaults; a 20 pt, bold, blue heading style.
 fn document(paragraphs: Vec<engine::Paragraph>) -> Engine {
-    let blocks = paragraphs.into_iter().map(engine::Block::Paragraph);
-    let mut doc = DocumentTree::from_blocks(blocks.collect());
+    let blocks: Vec<_> = paragraphs.into_iter().map(engine::Block::Paragraph).collect();
+    let mut doc = DocumentTree::from_blocks(blocks);
     doc.style_run_defaults = sized(11.0);
     doc.styles.insert(
         "Heading1".to_string(),

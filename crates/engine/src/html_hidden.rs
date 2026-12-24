@@ -119,7 +119,7 @@ fn attributes(body: &str) -> impl Iterator<Item = (&str, &str)> {
 }
 
 /// How the declarations of a `style` attribute hide the element.
-pub(crate) fn style_hides(css: &str) -> Hiding {
+fn style_hides(css: &str) -> Hiding {
     let (mut gone, mut word) = (false, false);
     for decl in css.split(';') {
         let Some((k, v)) = decl.split_once(':') else {

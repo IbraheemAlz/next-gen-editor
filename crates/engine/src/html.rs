@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::html_hidden::{Hiding, displayed, style_hides, tag_hides};
+use crate::html_hidden::{Hiding, displayed, tag_hides};
 pub use crate::html_list::{OpenLists, list_tag, number_attributes};
 use crate::html_table;
 use crate::media::{
@@ -1293,9 +1293,6 @@ fn parse_inline_style(css: &str) -> SpanStyle {
             _ => {}
         }
     }
-    if style_hides(css) == Hiding::Text {
-        s.vanish = Some(true);
-    }
     s
 }
 
@@ -2125,7 +2122,11 @@ impl<'a> HtmlTarget<'a> {
             Some(doc) => {
                 let cascade = doc.style_cascade();
                 cascade.recompute(p, &doc.style_defaults);
-                cascade.bind_list(p, &doc.style_defaults, list);
+                /* In that list through its style already (a numbered
+                heading): it leaves it with the style, as it did at home. */
+                if p.list_item != list {
+                    cascade.bind_list(p, &doc.style_defaults, list);
+                }
             }
             None => p.list_item = list,
         }
@@ -3208,11 +3209,19 @@ fn from_html_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Paragraph> {
                     && extract_attr(tag_body, "style")
                         .as_deref()
                         .is_some_and(declares_mso_list_ignore);
-                let style = match tag_style(&name, tag_body) {
+                let mut style = match tag_style(&name, tag_body) {
                     Some(style) => Some(style),
                     None if ignore => Some(SpanStyle::default()),
                     None => None,
                 };
+                /* Issue #981 — Word's hidden text; a block says it for all
+                it holds ([`BlockFrame::hides`]). */
+                if !is_dir_container(&name)
+                    && !raw.ends_with('/')
+                    && tag_hides(tag_body) == Hiding::Text
+                {
+                    style.get_or_insert_default().vanish = Some(true);
+                }
                 if let Some(style) = style {
                     *open_styles.entry(name.clone()).or_default() += 1;
                     ignoring += usize::from(ignore);

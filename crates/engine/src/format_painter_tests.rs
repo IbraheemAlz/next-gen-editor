@@ -683,32 +683,27 @@ fn the_brush_never_mixes_two_paragraphs() {
 /// size, so no guard of a command sees one.
 #[test]
 fn a_copied_format_is_held_to_words_bounds() {
-    let sized = |font_size: f32| SpanStyle {
-        font_size: Some(font_size),
+    let mut hostile = doc(&["huge"]);
+    let p = hostile.blocks[0].as_paragraph_mut().expect("a paragraph");
+    let huge = SpanStyle {
+        font_size: Some(1e9),
         ..Default::default()
     };
-    let text = |own: f32, look: f32| CopiedText {
-        own: sized(own),
-        look: sized(look),
-    };
-    let mut props = ParaProperties::default();
-    props.indent.start_twips = i32::MAX;
-    let mut hostile = CopiedFormat {
-        text: text(1e9, f32::NAN),
-        paragraph: Some(Box::new(CopiedParagraph {
-            style_id: None,
-            props,
-            mark: text(12.0, 1e9),
-        })),
-    };
-    assert_eq!(hostile.repair_bounds(), 4);
-    assert_eq!(hostile.repair_bounds(), 0, "all of it at once");
-    let p = hostile.paragraph.as_deref().expect("kept");
-    let sizes = [&hostile.text.own, &hostile.text.look, &p.mark.own, &p.mark.look]
-        .map(|s| s.font_size);
-    let most = Some(crate::MAX_FONT_SIZE_PT);
-    assert_eq!(sizes, [most, None, Some(12.0), most]);
-    assert!(p.props.indent.start_twips < i32::MAX);
+    p.spans = vec![StyleRun {
+        start: 0,
+        end: 4,
+        style: huge.clone(),
+    }];
+    p.mark_style = Some(Box::new(huge));
+    p.props.indent.start_twips = i32::MAX;
+    let mut copied = hostile
+        .copy_formatting(&[target(0, 0, 4, true)], &defaults())
+        .expect("copied");
+    assert_eq!(copied.repair_bounds(), 5, "own and look twice, the indent");
+    assert_eq!(copied.repair_bounds(), 0, "all of it at once");
+    let painted = paint(&doc(&["plain"]), &copied, target(0, 0, 5, true));
+    assert_eq!(crate::first_font_size_beyond_bound(&painted), None);
+    assert_eq!(crate::first_point_field_beyond_bound(&painted), None);
 }
 
 /// Unshaded text painted over a word its style shades is unshaded; over a

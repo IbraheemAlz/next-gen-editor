@@ -281,7 +281,8 @@ fn a_cut_note_keeps_its_gaps() {
 /// are no part of the note.
 #[test]
 fn a_cut_note_never_ends_or_starts_with_a_hidden_paragraph_alone() {
-    let hidden = || LayoutBlock::Paragraph(ParagraphBox::collapsed(100.0, ShapingDirection::Ltr));
+    let ltr = text_pipeline::ShapingDirection::Ltr;
+    let hidden = || LayoutBlock::Paragraph(ParagraphBox::collapsed(100.0, ltr));
     let body = stacked([spaced(1, 0.0, 10.0), hidden(), spaced(1, 0.0, 0.0)]);
     assert_eq!(tops(&body), vec![0.0, 26.0, 26.0]);
     let (head, tail, first) = split_note_blocks(&body, 21.0, GapRule::Larger);

@@ -3326,6 +3326,8 @@ impl<'r> Paginator<'r> {
         if self.columns.is_multi() {
             self.cur_regions.push((0, self.columns.clone()));
         }
+        /* Issue #927 — does the active section have text on this page? */
+        let section_is_here = blocks.len() > self.cur_section_start_idx;
         /* L2.3 (#8) — `cur_blocks` was just emptied; the next push
         starts the section's first-on-this-page block at index 0. */
         self.cur_section_start_idx = 0;
@@ -3473,8 +3475,11 @@ impl<'r> Paginator<'r> {
         self.pages.push(page);
         self.number_in_front = page_number;
         if let Some(next) = self.next_page_num.take() {
-            self.number_in_front = next.start.unwrap_or(page_number);
-            self.take_page_numbering(next, self.pages.len() - 1);
+            if section_is_here {
+                self.number_in_front = next.start.unwrap_or(page_number);
+            }
+            let first = self.pages.len() - usize::from(section_is_here);
+            self.take_page_numbering(next, first);
         }
 
         /* Clear the section-first-page flag once a page has flushed for

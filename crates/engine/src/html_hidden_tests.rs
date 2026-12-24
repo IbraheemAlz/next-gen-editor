@@ -103,6 +103,8 @@ fn text_word_hides_comes_in_hidden() {
         assert_eq!(mark.vanish, Some(true));
     }
     assert_eq!((hidden_part(end), &end.mark_style), (vec![], &None));
+    let link = "<p>a<a href='https://a.b' style='display:none;mso-hide:all'>b</a>c</p>";
+    assert_eq!(hidden_part(&from_html(link)[0]), ["b"]);
 
     let picture = "<p>a<span style='display:none;mso-hide:all'><hr data-nge-line='1'>b</span></p>";
     let joined: String = from_html(picture).iter().flat_map(hidden_part).collect();
