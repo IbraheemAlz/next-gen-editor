@@ -69,6 +69,7 @@ mod row_cells;
 pub mod shade;
 pub mod shape;
 pub mod shape_geometry;
+pub mod shape_shadow;
 #[cfg(test)]
 mod squeeze_tests;
 pub mod story_wrap;

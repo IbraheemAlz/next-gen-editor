@@ -1,12 +1,14 @@
-//! Issues #1338 / #869 — what the `<pic:spPr>` of a picture says about its
-//! look, and that a changed wrap keeps all of it.
+//! Issues #1338 / #869 / #942 — what the `<pic:spPr>` of a picture says about
+//! its look, and that a changed wrap keeps all of it.
 
 use crate::opc::archive::DocxArchive;
 use crate::test_fixtures::{
     border_look, bordered_picture_docx, pictures_in_looks_docx, shape_look,
 };
 use crate::{read_docx, write_docx};
-use engine::drawing::{LineStripes, Shape, ShapeFill, ShapeGeometry, ShapeLine, ShapeLineJoin};
+use engine::drawing::{
+    LineStripes, Shape, ShapeFill, ShapeGeometry, ShapeLine, ShapeLineJoin, ShapeShadow,
+};
 use engine::{BlockPath, PictureWrap, WrapKind};
 
 fn read(looks: &[&str]) -> DocxArchive {
@@ -140,4 +142,46 @@ fn a_new_wrap_keeps_the_look_of_a_picture() {
         assert_eq!(body(&saved), want);
         assert_eq!(looks(&read_docx(&saved).unwrap()), looks(&archive));
     }
+}
+
+/// Issue #942 — Word's "Offset: Bottom Right" and "Perspective: Upper Left".
+#[test]
+fn a_shadow_is_read() {
+    let black =
+        r#"<a:prstClr val="black"><a:alpha val="40000"/></a:prstClr></a:outerShdw></a:effectLst>"#;
+    let looks = [
+        r#"<a:effectLst><a:outerShdw blurRad="50800" dist="38100" dir="2700000" algn="tl" rotWithShape="0">"#,
+        r#"<a:effectLst><a:outerShdw blurRad="76200" dir="13500000" sy="23000" kx="1200000" algn="br">"#,
+    ]
+    .map(|shadow| border_look(&format!("<a:ln><a:noFill/></a:ln>{shadow}{black}")));
+    let archive = read(&looks.each_ref().map(String::as_str));
+    let shadows: Vec<ShapeShadow> = self::looks(&archive)
+        .into_iter()
+        .map(|look| *look.and_then(|l| l.shadow).expect("a shadow"))
+        .collect();
+    let offset = ShapeShadow {
+        color: [0, 0, 0, 102],
+        blur_emu: 50_800,
+        distance_emu: 38_100,
+        direction: 2_700_000,
+        scale: [100_000, 100_000],
+        skew: [0, 0],
+        align: [0, 0],
+        turns: false,
+    };
+    let leaning = ShapeShadow {
+        blur_emu: 76_200,
+        distance_emu: 0,
+        direction: 13_500_000,
+        scale: [100_000, 23_000],
+        skew: [1_200_000, 0],
+        align: [100_000, 100_000],
+        turns: true,
+        ..offset
+    };
+    assert_eq!(shadows, [offset, leaning]);
+    /* Effects that are no outer shadow are not shown yet. */
+    let glow =
+        r#"<a:effectLst><a:glow rad="63500"><a:srgbClr val="FF0000"/></a:glow></a:effectLst>"#;
+    assert_eq!(self::looks(&read(&[&border_look(glow)])), [None]);
 }

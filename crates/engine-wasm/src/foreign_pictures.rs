@@ -200,6 +200,11 @@ fn move_item(item: &mut DrawingItem, t: Transform) {
             let p = std::sync::Arc::make_mut(p);
             p.transform = p.transform.then(t);
         }
+        DrawingItem::Shadow(fills) => {
+            for p in fills.iter_mut().map(std::sync::Arc::make_mut) {
+                p.transform = p.transform.then(t);
+            }
+        }
         DrawingItem::Image(im) => im.transform = im.transform.then(t),
         DrawingItem::Text(text) => text.transform = text.transform.then(t),
         /* The box around a turned one. */

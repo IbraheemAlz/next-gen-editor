@@ -279,6 +279,12 @@ fn drawing_bytes(d: &layout::DrawingBox) -> usize {
                 layout::DrawingItem::Path(path) | layout::DrawingItem::ClipPath(path) => {
                     size_of::<layout::PathItem>() + ALLOC_OVERHEAD + path.heap_bytes()
                 }
+                layout::DrawingItem::Shadow(fills) => {
+                    let bytes = |p: &std::sync::Arc<layout::PathItem>| {
+                        size_of::<layout::PathItem>() + ALLOC_OVERHEAD + p.heap_bytes()
+                    };
+                    alloc_bytes::<usize>(fills.len()) + fills.iter().map(bytes).sum::<usize>()
+                }
                 layout::DrawingItem::Image(image) => str_bytes(&image.media_key),
                 layout::DrawingItem::Clip(_) | layout::DrawingItem::Unclip => 0,
                 layout::DrawingItem::Text(text) => {

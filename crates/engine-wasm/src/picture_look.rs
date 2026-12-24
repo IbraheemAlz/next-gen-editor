@@ -1,12 +1,13 @@
 //! Issue #1338 — a picture as its file shows it (`engine::InlineObject::look`):
-//! with a border, with something behind it, cut to a shape. Such a picture
+//! with a border, a shadow, something behind it, cut to a shape. Such a picture
 //! paints as a drawing, so page and PDF show the same; its media key, its
 //! frame and its turn stay the picture's.
 
 use crate::shape_layout::ShapeContext;
 use engine::ImageFraming;
-use engine::drawing::{Shape, ShapeFill, ShapeFrame};
+use engine::drawing::{Shape, ShapeFill, ShapeFrame, ShapeShadow};
 use layout::shape::paint_shape;
+use layout::shape_shadow::shadow;
 use layout::{DrawingBox, DrawingItem, InlinePicture, Size};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -51,7 +52,18 @@ impl ShapeContext<'_> {
             fill,
             ..Default::default()
         };
-        let mut items = paint_shape(&of(look.fill.clone()), self.px()).items;
+        let mut items: Vec<DrawingItem> = Vec::new();
+        /* Of the picture and its border. */
+        if let Some(cast) = look.shadow.as_deref() {
+            let line = look.line.as_ref().map_or(0, |line| line.width_emu.max(0));
+            let mut whole = around(of(ShapeFill::Solid([0, 0, 0, 255])), line);
+            whole.shadow = Some(Box::new(ShapeShadow {
+                direction: upright(cast, framing),
+                ..*cast
+            }));
+            items.extend(shadow(&whole, self.px()));
+        }
+        items.extend(paint_shape(&of(look.fill.clone()), self.px()).items);
         let picture = of(ShapeFill::Picture {
             key: key.to_string(),
             crop: framing.crop,
@@ -69,12 +81,7 @@ impl ShapeContext<'_> {
         /* Word draws it around the picture, not over its edge (measured:
         40 pt and a border of 12 pt are 64 pt from edge to edge). */
         if let Some(line) = &look.line {
-            let mut border = of(ShapeFill::None);
-            let by = line.width_emu.max(0);
-            border.frame.x_emu -= by / 2;
-            border.frame.y_emu -= by / 2;
-            border.frame.width_emu += by;
-            border.frame.height_emu += by;
+            let mut border = around(of(ShapeFill::None), line.width_emu.max(0) / 2);
             border.line = Some(line.clone());
             items.extend(paint_shape(&border, self.px()).items);
         }
@@ -88,6 +95,27 @@ impl ShapeContext<'_> {
             live: None,
         }
     }
+}
+
+/// `shape` with its box `by` EMU larger on every side.
+fn around(mut shape: Shape, by: i64) -> Shape {
+    shape.frame.x_emu -= by;
+    shape.frame.y_emu -= by;
+    shape.frame.width_emu += 2 * by;
+    shape.frame.height_emu += 2 * by;
+    shape
+}
+
+/// Issue #942 — the direction of a shadow in the picture's own space, which the
+/// painter turns: one that does not turn with the picture is turned back.
+fn upright(cast: &ShapeShadow, framing: &ImageFraming) -> i64 {
+    if cast.turns {
+        return cast.direction;
+    }
+    let (sin, cos) = (cast.direction as f64 / 60_000.0).to_radians().sin_cos();
+    let [a, b, c, d] = framing.matrix_y_down();
+    let back = (c * cos + d * sin).atan2(a * cos + b * sin);
+    (back.to_degrees() * 60_000.0).round() as i64
 }
 
 #[cfg(all(test, feature = "fuzz-native", not(target_arch = "wasm32")))]

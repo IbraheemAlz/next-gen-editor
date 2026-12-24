@@ -503,6 +503,10 @@ fn paint_drawing(
                 at,
             }),
             DrawingItem::Unclip => cmds.push(DisplayCmd::PopClip),
+            DrawingItem::Shadow(fills) => cmds.extend(fills.iter().map(|fill| {
+                let item = fill.clone();
+                DisplayCmd::DrawPath { item, at }
+            })),
         }
     }
 }

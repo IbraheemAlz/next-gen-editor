@@ -6,6 +6,7 @@
 use crate::boxes::{Point, Size};
 use crate::drawing::{DrawingImage, DrawingItem};
 use crate::shape_geometry::{OutlinePath, PathFill, outline};
+use crate::shape_shadow::shadow;
 use crate::vector::{
     GradientStop, LineCap, LineJoin, PathItem, PathSeg, Transform, VectorPaint, VectorPath,
     VectorStroke, normalized_stops,
@@ -18,7 +19,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 /// The line a width of zero asks for: as thin as can be drawn (¼ pt).
-const HAIRLINE_EMU: i64 = 3_175;
+pub(crate) const HAIRLINE_EMU: i64 = 3_175;
 
 /// The narrowest line an arrow head still grows with (2 pt): thinner lines
 /// all carry the head of this one.
@@ -115,7 +116,7 @@ pub fn paint_shape(shape: &Shape, px: f64) -> ShapePaint {
         frame.height_emu as f64,
         px,
     );
-    let mut items = Vec::new();
+    let mut items: Vec<DrawingItem> = shadow(shape, px).into_iter().collect();
     if let ShapeFill::Picture { key, crop } = &shape.fill {
         let image = DrawingItem::Image(DrawingImage {
             media_key: key.clone(),
@@ -220,22 +221,28 @@ fn inside(
     if matches!(geometry, ShapeGeometry::Preset { name, .. } if name == "rect") {
         return None;
     }
-    let mut path = VectorPath::new();
-    let mut faces = 0;
-    for face in paths.iter().filter(|p| p.fill != PathFill::None) {
-        path.append(&face.path);
-        faces += 1;
-    }
+    let (path, count) = faces(paths);
     (!path.is_empty()).then(|| {
         Arc::new(PathItem {
             path,
             fill: None,
             /* Faces that lie over each other are one inside. */
-            even_odd: faces == 1,
+            even_odd: count == 1,
             stroke: None,
             transform,
         })
     })
+}
+
+/// The faces of an outline in one path, and how many there are.
+pub(crate) fn faces(paths: &[OutlinePath]) -> (VectorPath, usize) {
+    let mut path = VectorPath::new();
+    let mut count = 0;
+    for face in paths.iter().filter(|p| p.fill != PathFill::None) {
+        path.append(&face.path);
+        count += 1;
+    }
+    (path, count)
 }
 
 /// One of the lines that share the width of a compound one.
@@ -296,7 +303,7 @@ fn transform_centre(f: &ShapeFrame, px: f64) -> Point {
 
 /// From the frame's own box (top-left corner at 0, 0) into the drawing:
 /// mirrored, then turned about its centre.
-fn frame_transform(f: &ShapeFrame, px: f64) -> Transform {
+pub(crate) fn frame_transform(f: &ShapeFrame, px: f64) -> Transform {
     let framing = f.framing();
     if framing.is_upright() {
         return Transform::translate((f.x_emu as f64 * px) as f32, (f.y_emu as f64 * px) as f32);

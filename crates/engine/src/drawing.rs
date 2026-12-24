@@ -126,6 +126,8 @@ pub struct Shape {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line: Option<ShapeLine>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub shadow: Option<Box<ShapeShadow>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<Box<ShapeText>>,
     /// What text in the shape is drawn in where neither its run nor a style
     /// names a colour (`<a:fontRef>` of the shape's style: white on a blue
@@ -155,6 +157,28 @@ impl Shape {
             _ => None,
         }
     }
+}
+
+/// Issue #942 — the shadow a shape or a picture throws on what lies behind it
+/// (`<a:outerShdw>`).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ShapeShadow {
+    /// Its transparency included.
+    pub color: [u8; 4],
+    /// How soft its edge is.
+    pub blur_emu: i64,
+    pub distance_emu: i64,
+    /// Where it lies: clockwise from the right, in 60 000ths of a degree.
+    pub direction: i64,
+    /// Its width and height ([`FULL_SCALE`]: the shape's; below zero:
+    /// mirrored) and how far it leans, in 60 000ths of a degree.
+    pub scale: [i64; 2],
+    pub skew: [i64; 2],
+    /// The point of the shape's box that stays where it is, in shares of
+    /// [`FULL_SCALE`] from its top-left corner.
+    pub align: [i64; 2],
+    /// Its direction turns with the shape.
+    pub turns: bool,
 }
 
 /// Where a shape stands: a box, mirrored and then turned about its centre.
@@ -619,11 +643,15 @@ impl Shape {
             geometry: _,
             fill,
             line,
+            shadow,
             text,
             text_color: _,
             own_story: _,
         } = self;
         let mut n = repair_frame(frame) + repair_fill(fill);
+        if let Some(shadow) = shadow {
+            n += repair_shadow(shadow);
+        }
         if let Some(ShapeLine {
             width_emu,
             paint,
@@ -668,6 +696,36 @@ impl Shape {
 
 /// The longest dash or gap, in line widths x 1 000.
 const MAX_DASH: i64 = 1_000_000;
+
+/// Ten times as large and nearly flat: what a shadow leans and grows to at most.
+const MAX_SHADOW_SCALE: i64 = 10 * FULL_SCALE;
+const MAX_SHADOW_SKEW: i64 = 85 * 60_000;
+
+fn repair_shadow(s: &mut ShapeShadow) -> u32 {
+    let ShapeShadow {
+        color: _,
+        blur_emu,
+        distance_emu,
+        direction,
+        scale,
+        skew,
+        align,
+        turns: _,
+    } = s;
+    let mut n = into_bound(blur_emu, 0, MAX_DRAWING_EMU)
+        + into_bound(distance_emu, 0, MAX_DRAWING_EMU)
+        + into_bound(direction, -i64::from(FULL_TURN), i64::from(FULL_TURN));
+    for v in scale {
+        n += into_bound(v, -MAX_SHADOW_SCALE, MAX_SHADOW_SCALE);
+    }
+    for v in skew {
+        n += into_bound(v, -MAX_SHADOW_SKEW, MAX_SHADOW_SKEW);
+    }
+    for v in align {
+        n += into_bound(v, 0, FULL_SCALE);
+    }
+    n
+}
 
 fn repair_frame(f: &mut ShapeFrame) -> u32 {
     let ShapeFrame {

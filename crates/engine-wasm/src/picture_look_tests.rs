@@ -1,5 +1,5 @@
-//! Issues #1338 / #869 — the border of a picture and the shape it is cut to: on
-//! the page, at 100 % and 200 %, turned with it, and in the PDF.
+//! Issues #1338 / #869 / #942 — the border of a picture, the shape it is cut to,
+//! its shadow: on the page, at 100 % and 200 %, turned with it, and in the PDF.
 
 use crate::foreign_pictures::tests::swap;
 use crate::*;
@@ -218,4 +218,105 @@ fn the_pdf_cuts_the_picture_to_its_shape() {
     let cut = before.rfind("W*\nn\n").expect("cut to an outline");
     assert!(before[..cut].contains(" c\n"), "with curves: {before}");
     assert_eq!(text.matches("W*\n").count(), 1, "{text}");
+}
+
+/// Word's "Offset: Bottom Right": 4 pt of blur, 3 pt away, black at 40 %.
+const SHADOW: &str = r#"<a:effectLst><a:outerShdw blurRad="50800" dist="38100" dir="2700000" algn="tl" rotWithShape="0"><a:prstClr val="black"><a:alpha val="40000"/></a:prstClr></a:outerShdw></a:effectLst>"#;
+
+/// Issue #942 — where the fills of a page lie, the turn they stand under, and
+/// how dark each is.
+fn fills(cmds: &[DisplayCmd]) -> Vec<(Rect, Affine, u8)> {
+    let mut turn = Affine::IDENTITY;
+    let mut out = Vec::new();
+    for c in cmds {
+        match c {
+            DisplayCmd::PushTransform(t) => turn = *t,
+            DisplayCmd::PopTransform => turn = Affine::IDENTITY,
+            DisplayCmd::DrawPath { item, at } if let Some(fill) = item.visible_fill() => {
+                let [x0, y0, x1, y1] = item.transform.map_rect(item.path.bounds().unwrap());
+                let rect = Rect::new(x0.into(), y0.into(), x1.into(), y1.into());
+                let alpha = fill.as_solid().expect("one colour")[3];
+                out.push((rect + at.to_vec2(), turn, alpha));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+#[test]
+fn a_shadow_lies_under_its_picture_to_the_bottom_right() {
+    let look = border_look(SHADOW);
+    let e = open(&[("", &look), (" rot=\"5400000\"", &look)]);
+    let cmds = page(&e, 1.0);
+    let Shown { pixels, .. } = shown(&cmds);
+    let all = fills(&cmds);
+    let first = cmds
+        .iter()
+        .position(|c| matches!(c, DisplayCmd::DrawImage { .. }));
+    let before = fills(&cmds[..first.expect("a picture")]);
+    assert!(before.len() >= 8, "the shadow is painted first: {before:?}");
+    assert_eq!(all.len(), 2 * before.len());
+    /* Its middle is 3 pt down the diagonal from the picture's, on the page of
+    the turned one too: this kind does not turn. */
+    for (pixels, fills) in pixels.iter().zip(all.chunks(before.len())) {
+        let (rect, turn) = *pixels;
+        let middle = turn * rect.center();
+        for (fill, of_fill, _) in fills {
+            assert_eq!(*of_fill, turn);
+            let away = turn * fill.center() - middle;
+            assert!((away.x - 2.12).abs() < 0.05, "{away:?}");
+            assert!((away.y - 2.12).abs() < 0.05, "{away:?}");
+        }
+        let soft = fills[0].0.width() - rect.width();
+        assert!((soft - 7.0).abs() < 0.1, "nearly 4 pt around it: {soft}");
+        let light: f64 = fills.iter().map(|f| 1.0 - f64::from(f.2) / 255.0).product();
+        assert!((light - 0.6).abs() < 0.01, "{light}");
+    }
+}
+
+/// The border of a picture throws the shadow too.
+#[test]
+fn a_shadow_is_as_large_as_the_border() {
+    let e = open(&[("", &border_look(&format!("{RED}{SHADOW}")))]);
+    let cmds = page(&e, 1.0);
+    let picture = shown(&cmds).pixels[0].0;
+    let soft = fills(&cmds)[0].0.width() - picture.width();
+    assert!(
+        (soft - 19.0).abs() < 0.1,
+        "6 pt of border, 4 of blur: {soft}"
+    );
+}
+
+#[test]
+fn the_pdf_has_the_shadow() {
+    let e = open(&[("", &border_look(SHADOW))]);
+    let export = |profile| {
+        let Event::PdfExported { bytes, .. } = e.do_export_pdf(profile) else {
+            panic!("export");
+        };
+        let text: String = format_pdf::test_support::content_streams(&bytes)
+            .iter()
+            .map(|s| String::from_utf8_lossy(s).into_owned())
+            .collect();
+        let whole = format_pdf::test_support::searchable_text(&bytes);
+        (text, whole.contains("/ca "))
+    };
+    let (text, transparent) = export(format_pdf::PdfProfile::A2u);
+    let before = text.split(" Do\n").next().expect("a picture");
+    assert!(before.matches("f*\n").count() >= 8, "{before}");
+    assert!(transparent && before.contains(" gs\n"));
+    /* Nothing transparent in PDF/A-1b: each fill has the colour of all of them
+    on white paper, down to black at 40 %. */
+    let (text, transparent) = export(format_pdf::PdfProfile::A1b);
+    let before = text.split(" Do\n").next().expect("a picture");
+    assert!(!transparent && !before.contains(" gs\n"));
+    let greys: Vec<f32> = before
+        .lines()
+        .filter_map(|l| l.strip_suffix(" rg")?.split(' ').next()?.parse().ok())
+        .collect();
+    assert!(greys.len() >= 5, "{before}");
+    assert!(greys.windows(2).all(|g| g[0] >= g[1]), "{greys:?}");
+    assert!((greys[greys.len() - 1] - 0.6).abs() < 0.02, "{greys:?}");
+    assert!(greys[0] < 0.96, "what is hardly to be seen hides nothing");
 }

@@ -1136,7 +1136,8 @@ hard failure so CI catches a new loop instead of a silent recovery.
   clip. Padding is never painted, and a crop that leaves nothing paints
   nothing. A picture enters the display list only through
   `render::scene::push_picture` (`DrawImage { crop }` inside a
-  `PushTransform`), a PDF only through `emit_image` (clip + `cm` inside the
+  `PushTransform`; one with a border, a shape or a shadow as a drawing:
+  `pictures.md`), a PDF only through `emit_image` (clip + `cm` inside the
   picture's own `q` / `Q`, so inside its `/Figure`), HTML (export and
   clipboard) only through `engine::FramedImg` (a clipping, turned `<span>`
   around an `<img>` that keeps the whole picture's proportions).
@@ -1278,7 +1279,8 @@ hard failure so CI catches a new loop instead of a silent recovery.
   `Shape`s in the object's own EMU space: frame + turn + flips, geometry,
   fill, line, text) → `layout::paint_shape` (preset formulas or a path →
   `PathItem`s and the text rectangle) → `layout::DrawingBox { size, items,
-  key }`, whose `DrawingItem::{Path, Image, Text}` are all a painter sees:
+  key }`, whose `DrawingItem`s (path, picture, text; what follows cut to a
+  rectangle or an outline; a shadow) are all a painter sees:
   `render::scene` lowers them to `DrawPath` / `DrawImage` / glyph runs for
   Canvas2D and Vello, `format-pdf/src/drawing.rs` to operators. A new kind of
   drawing (charts, #859) BUILDS a `DrawingBox`; it never adds a display
@@ -1298,11 +1300,19 @@ hard failure so CI catches a new loop instead of a silent recovery.
 - **A drawing is painted at the size of `<wp:extent>`** (`layout::fitted`
   scales the shapes, never their line widths), THEN turned about its centre;
   the line is as high as the extent, and a turned shape may lie over its
-  neighbours. Outlines are centred on the edge. How a drawing is turned as a
+  neighbours. A shape's line is centred on its edge (a compound one in the
+  shares of `shape::stripes`, not measured), the border of a picture that
+  stands by itself lies around it. How a drawing is turned as a
   whole is `Drawing::turn` (#1099: its one shape's turn, a group's own;
   `ImageRect::{framing, rotation_deg}`); a turned group is stretched in its own
   space. A text box WITH text is drawn upright, shape and text, until its story
   can turn (#166): `shape_layout::shown`, the one place.
+- **An outer shadow is a pile of fills** (#942, `layout::shape_shadow`): the
+  silhouette, each fill smaller than the one below it, whose transparencies add
+  up to the blur, so no painter needs a filter. A picture throws the shadow of
+  its frame, a shape without a fill that of its line. Where a PDF may not be
+  transparent, each fill has the colour of all below it on the paper and what
+  is under 5 % stays out. How wide Word's blur is was not measured (`RADIUS`).
 - **A PDF shading pattern stands on the page, not under the current `cm`.**
   Whoever turns a drawing's surroundings (the text of a turned shape) also
   sets `DrawingResources::outer`, or its gradients stay unturned.

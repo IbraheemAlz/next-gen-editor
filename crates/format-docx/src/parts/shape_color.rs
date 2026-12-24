@@ -6,7 +6,7 @@ use super::shape_tree::{Node, parse};
 use crate::schema::measure::{EMU_EXTENT, attr_crop_edge, attr_emu};
 use engine::drawing::{
     ArrowHead, ArrowKind, ArrowSize, FULL_SCALE, GradientRun, LineStripes, ShapeFill,
-    ShapeGradient, ShapeLine, ShapeLineCap, ShapeLineJoin,
+    ShapeGradient, ShapeLine, ShapeLineCap, ShapeLineJoin, ShapeShadow,
 };
 use engine::{DocumentTheme, SchemeColor};
 use std::collections::HashMap;
@@ -260,6 +260,36 @@ impl ShapeTheme {
             .unwrap_or_default();
         let line = self.line(own.and_then(|p| p.child("ln")), style("lnRef"), media);
         (fill, line)
+    }
+
+    /// Issue #942 — the shadow a shape's `spPr` asks for (`<a:outerShdw>`). The
+    /// theme's effects (`<a:effectRef>`) are not read.
+    pub fn shadow(&self, props: &Node) -> Option<Box<ShapeShadow>> {
+        let cast = props.child("effectLst")?.child("outerShdw")?;
+        let measure = |name: &[u8]| attr_emu(&cast.start, name, EMU_EXTENT).unwrap_or(0);
+        let share = |name: &str| {
+            let share = cast.attr(name).and_then(|v| percent(&v));
+            share.map_or(FULL_SCALE, |v| (v * FULL_SCALE as f64).round() as i64)
+        };
+        let angle = |name: &str| cast.number(name).unwrap_or(0);
+        let align = cast.attr("algn");
+        let align = align.as_deref().unwrap_or("b");
+        let along = |near: char, far: char| match () {
+            () if align == "ctr" => FULL_SCALE / 2,
+            () if align.contains(near) => 0,
+            () if align.contains(far) => FULL_SCALE,
+            () => FULL_SCALE / 2,
+        };
+        Some(Box::new(ShapeShadow {
+            color: self.color(cast, None)?,
+            blur_emu: measure(b"blurRad"),
+            distance_emu: measure(b"dist"),
+            direction: angle("dir"),
+            scale: [share("sx"), share("sy")],
+            skew: [angle("kx"), angle("ky")],
+            align: [along('l', 'r'), along('t', 'b')],
+            turns: cast.attr("rotWithShape").is_none() || cast.on("rotWithShape"),
+        }))
     }
 
     /// The line of a shape: its own `<a:ln>` over the one its style's

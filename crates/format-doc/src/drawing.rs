@@ -294,6 +294,7 @@ impl<'a> Walk<'a> {
             fill,
             line: line(node),
             text,
+            shadow: None,
             text_color: None,
             own_story,
         }))
