@@ -9,21 +9,21 @@ use super::*;
 use bridge::PathStep;
 use engine::NoteKind;
 
-fn ok(e: &mut Engine, cmd: Command) -> Event {
+pub(super) fn ok(e: &mut Engine, cmd: Command) -> Event {
     let label = format!("{cmd:?}");
     let evt = apply(e, cmd);
     assert!(!matches!(evt, Event::Error { .. }), "{label}: {evt:?}");
     evt
 }
 
-fn typed(e: &mut Engine, text: &str) {
+pub(super) fn typed(e: &mut Engine, text: &str) {
     let text = text.into();
     ok(e, Command::InsertText { at: None, text });
 }
 
 /// `offset` in block 0 of the cell at each `(block, row, col)`, outermost
 /// first.
-fn in_cell(cells: &[(u32, u32, u32)], offset: u32) -> BridgeLogicalPos {
+pub(super) fn in_cell(cells: &[(u32, u32, u32)], offset: u32) -> BridgeLogicalPos {
     let mut steps = Vec::new();
     for &(idx, row, col) in cells {
         steps.extend([PathStep::Block { idx }, PathStep::Cell { row, col }]);
@@ -35,7 +35,7 @@ fn in_cell(cells: &[(u32, u32, u32)], offset: u32) -> BridgeLogicalPos {
     }
 }
 
-fn caret_at(e: &mut Engine, at: &BridgeLogicalPos) {
+pub(super) fn caret_at(e: &mut Engine, at: &BridgeLogicalPos) {
     let range = BridgeLogicalRange {
         start: at.clone(),
         end: at.clone(),
@@ -44,7 +44,7 @@ fn caret_at(e: &mut Engine, at: &BridgeLogicalPos) {
     ok(e, Command::SetSelection { range, caret });
 }
 
-fn insert(e: &mut Engine, kind: NoteKind, note: &str) {
+pub(super) fn insert(e: &mut Engine, kind: NoteKind, note: &str) {
     ok(
         e,
         match kind {

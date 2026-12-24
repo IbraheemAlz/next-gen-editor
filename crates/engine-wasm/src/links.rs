@@ -511,12 +511,19 @@ impl Engine {
             start: start.clone(),
         };
         let reply = self.do_set_selection(range, start.clone());
-        /* The rest of the way as an arrow key goes it
-        ([`Self::do_move_caret_reaching`]): the place may be on a page that
-        is not laid out yet. A hidden paragraph is on none (issue #857): the
-        caret rests in the next one that shows. */
-        match self.lazy_nav_reach_pos(&self.settled_pos(&start)) {
-            Ok(false) if !switched && self.lazy_layout.min_target_y == laid_out => reply,
+        /* Another story is on screen: painted anew. */
+        let laid_out = if switched { f32::NAN } else { laid_out };
+        self.arrived(&start, laid_out, reply)
+    }
+
+    /// The caret has jumped to `at` (`reply`). The rest of the way as an arrow
+    /// key goes it ([`Self::do_move_caret_reaching`]): the place may be on a
+    /// page that was not laid out (`laid_out`: how far the layout reached before
+    /// the jump). A hidden paragraph is on none (issue #857): the caret rests in
+    /// the next one that shows.
+    pub(crate) fn arrived(&mut self, at: &BridgeLogicalPos, laid_out: f32, reply: Event) -> Event {
+        match self.lazy_nav_reach_pos(&self.settled_pos(at)) {
+            Ok(false) if self.lazy_layout.min_target_y == laid_out => reply,
             Ok(_) => match self.maybe_repaint_result() {
                 Ok(_) => self.selection_changed(),
                 Err(e) => *e,

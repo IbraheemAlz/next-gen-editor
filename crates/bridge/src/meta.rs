@@ -785,6 +785,8 @@ command_meta! {
     // Issue #896 - the description may have several lines; the engine writes
     // them as character references (`engine::object_props`).
     SetImageAltText { .. } => M::FORMAT ; (text: T::Body),
+    // Issue #133 - the page of the note is the layout's: as for `GoToMatch`.
+    GoToNote => M::SELECT.journal_resolved() ; (),
 }
 
 impl CommandKind {
@@ -1075,7 +1077,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 170;
+    const EXPECTED_VARIANT_COUNT: usize = 171;
 
     #[test]
     fn command_meta_is_exhaustive() {
@@ -1330,6 +1332,7 @@ mod tests {
                 K::InsertPageNumbers,
                 K::GoToChange,
                 K::ResolveSelectedChanges,
+                K::GoToNote,
             ],
             "a new layout-dependent command is journalled resolved (and the engine's \
              `journal_entry` knows its resolved form)"

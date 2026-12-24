@@ -8,8 +8,8 @@
  *     (Word parity), from a table cell too (issue #131).
  *   - Note mode (`state.editingStory()?.area` is `'Footnote'` /
  *     `'Endnote'`): a single "Close" button returns to the body right
- *     after the reference (`Command::ExitHeaderFooter`; Esc and a click
- *     in the body text do the same).
+ *     after the reference and shows it (`Command::GoToNote`, issue #133;
+ *     Esc does the same). A click in the body text leaves the note too.
  *
  * Every path here is real engine behaviour — no "Engine pending" gate.
  * Inside a header/footer story both inserts are disabled (the engine's
@@ -52,7 +52,7 @@ export const NoteButtons: Component = () => {
     };
 
     const close = async () => {
-        await cmd.exitHeaderFooter();
+        await cmd.goToNote();
         focusEditorInput();
     };
 
@@ -91,7 +91,7 @@ export const NoteButtons: Component = () => {
                     class="nge-btn"
                     type="button"
                     aria-label={`Close ${area().toLowerCase()} editing`}
-                    title={`Return to the document body (Esc)`}
+                    title="Return to the reference in the text (Esc)"
                     onClick={() => void close()}
                 >
                     <Icon name="close" />

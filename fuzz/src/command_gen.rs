@@ -1925,9 +1925,10 @@ fn gen_reference_command(u: &mut Unstructured) -> Option<Command> {
 /// the story-aware selection / edit paths see real note stories, not just
 /// the blind half's rarely-well-formed positions.
 fn gen_note_command(u: &mut Unstructured) -> Option<Command> {
-    Some(match small(u, 2) {
+    Some(match small(u, 3) {
         0 => Command::InsertFootnote { at: Some(pos(u)) },
         1 => Command::InsertEndnote { at: Some(pos(u)) },
+        2 => Command::GoToNote,
         _ => Command::ExitHeaderFooter,
     })
 }
@@ -2458,6 +2459,7 @@ classify_variants! {
     SetImageFraming { .. } => true, // gen_image_command (#853)
     GetPictureDetails { .. } => false,
     SetImageAltText { .. } => true, // gen_image_command (#896)
+    GoToNote => true, // gen_note_command (#133)
 }
 
 thread_local! {
@@ -3260,7 +3262,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 170;
+        const EXPECTED_VARIANT_COUNT: usize = 171;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

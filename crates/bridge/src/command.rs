@@ -1918,6 +1918,10 @@ pub enum Command {
         #[serde(default)]
         story: Vec<TextBoxHop>,
     },
+    /// Issue #133 — from the footnote or endnote reference at the caret into
+    /// its note, and from a note back behind its reference; the view follows.
+    /// Answers `SelectionChanged`; anywhere else nothing moves.
+    GoToNote,
 }
 
 /// Issue #1050 — where in a header or footer the page number stands.

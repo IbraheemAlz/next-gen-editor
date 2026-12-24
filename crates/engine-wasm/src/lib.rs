@@ -89,6 +89,7 @@ mod live_place;
 /// fingerprints, so a re-minted key is decoded again).
 mod media_registry;
 mod missing_glyphs;
+mod note_nav;
 mod note_separators;
 /// Issues #1024 / #903 — a picture, shape or line selected as an object.
 mod object_selection;
@@ -12293,6 +12294,7 @@ impl Engine {
             Command::InsertColumnBreak => self.do_insert_column_break(),
             Command::SetMarkupView { view } => self.do_set_markup_view(view),
             Command::GoToChange { to } => self.do_go_to_change(to),
+            Command::GoToNote => self.do_go_to_note(),
             Command::ResolveSelectedChanges { accept, changes } => {
                 self.do_resolve_selected_changes(accept, changes)
             }
@@ -17940,6 +17942,9 @@ impl Engine {
             Ok(g) => g,
             Err(e) => return *e,
         };
+        if let Some(evt) = self.follow_note_mark(&geom, at) {
+            return evt;
+        }
         let (lo, hi) = self.unit_range_at(&geom, at, SelectionUnit::Word);
         self.select_unit_range(lo, hi, SelectionUnit::Word)
     }
@@ -37174,6 +37179,10 @@ mod note_container_tests;
 /// Issue #131 — notes referred to from table cells.
 #[cfg(test)]
 mod cell_note_tests;
+
+/// Issue #133 — between a reference and its note.
+#[cfg(test)]
+mod note_nav_tests;
 
 /// Issue #1069 — new headers, footers and notes have Word's styles.
 #[cfg(test)]
