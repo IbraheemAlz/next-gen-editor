@@ -455,6 +455,33 @@ fn set_paragraph_indent_accepts_the_bound_and_negative_outdents() {
     }
 }
 
+// ---- SetParagraphSpacing (issue #815) -------------------------------------
+
+#[test]
+fn set_paragraph_spacing_refuses_each_gap_outside_0_to_1584() {
+    let set = |before_pt, after_pt| Command::SetParagraphSpacing {
+        range: whole(),
+        before_pt,
+        after_pt,
+    };
+    for bad in [-0.05, -6.0, 1584.1, 1e33, f32::MAX] {
+        for (cmd, field) in [
+            (set(Some(bad), None), "before_pt"),
+            (set(Some(6.0), Some(bad)), "after_pt"),
+        ] {
+            let mut e = engine_over("hello");
+            let before = e.state_fingerprint_for_fuzzing();
+            let evt = e.apply_sync(cmd);
+            assert_refused(&e, &evt, before, "SetParagraphSpacing", field);
+        }
+    }
+    for good in [0.0, 6.0, 1584.0] {
+        let mut e = engine_over("hello");
+        let evt = e.apply_sync(set(Some(good), Some(good)));
+        assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
+    }
+}
+
 // ---- SetLineSpacing -------------------------------------------------------
 
 #[test]
@@ -565,7 +592,23 @@ fn style_with(patch: BridgeParaPropertiesPatch) -> Command {
 #[test]
 fn modify_style_bounds_its_paragraph_patch_like_the_direct_commands() {
     type Build = fn(f32) -> BridgeParaPropertiesPatch;
-    let fields: [(&str, Build, &[f32]); 4] = [
+    let fields: [(&str, Build, &[f32]); 6] = [
+        (
+            "properties.para_props.space_before_pt",
+            |v| BridgeParaPropertiesPatch {
+                space_before_pt: Some(v),
+                ..Default::default()
+            },
+            &[-1.0, 1584.1, 1e33, f32::MAX],
+        ),
+        (
+            "properties.para_props.space_after_pt",
+            |v| BridgeParaPropertiesPatch {
+                space_after_pt: Some(v),
+                ..Default::default()
+            },
+            &[-1.0, 1584.1, 1e33, f32::MAX],
+        ),
         (
             "properties.para_props.indent_start_pt",
             |v| BridgeParaPropertiesPatch {

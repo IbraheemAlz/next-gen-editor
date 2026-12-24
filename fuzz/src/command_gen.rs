@@ -1387,6 +1387,13 @@ fn gen_targeted_command(u: &mut Unstructured) -> Option<Command> {
     })
 }
 
+/// Issue #815 - an optional space before / after.
+fn maybe_gap(u: &mut Unstructured) -> Option<f32> {
+    u.ratio(2, 3)
+        .unwrap_or(false)
+        .then(|| unsigned_points_or_hostile(u, 80))
+}
+
 /// Issues #460 / #705 / #729 - the section's text columns: equal ones or a
 /// width list, `count` and the length of the list around Word's 45 a
 /// quarter of the time, every measure at the 22 in bound's edges now and
@@ -1495,7 +1502,12 @@ fn gen_page_decor_command(u: &mut Unstructured) -> Command {
 /// Residue: `SetCellBorders` / `SetParagraphBorders` with stroke widths at
 /// Word's 2..=48 edges, and tab-stop lists around Word's 64.
 fn gen_measure_command(u: &mut Unstructured) -> Option<Command> {
-    Some(match small(u, 4) {
+    Some(match small(u, 5) {
+        4 => Command::SetParagraphSpacing {
+            range: range(u),
+            before_pt: maybe_gap(u),
+            after_pt: maybe_gap(u),
+        },
         2 => Command::SetCellBorders {
             table_path: BlockPath::top(small(u, 3)),
             row: small(u, 2),
@@ -1547,6 +1559,7 @@ fn gen_measure_command(u: &mut Unstructured) -> Option<Command> {
             let indent_end_pt = some(u).then(|| points_or_hostile(u, 200));
             let first_line_pt = some(u).then(|| points_or_hostile(u, 200));
             let line_spacing_multiplier = some(u).then(|| multiplier_or_hostile(u));
+            let (space_before_pt, space_after_pt) = (maybe_gap(u), maybe_gap(u));
             Command::ModifyStyle {
                 style_id: "Normal".to_string(),
                 properties: BridgeStyleProperties {
@@ -1555,6 +1568,8 @@ fn gen_measure_command(u: &mut Unstructured) -> Option<Command> {
                         indent_end_pt,
                         first_line_pt,
                         line_spacing_multiplier,
+                        space_before_pt,
+                        space_after_pt,
                         ..Default::default()
                     }),
                     ..Default::default()
@@ -2050,6 +2065,7 @@ classify_variants! {
     SetListNumbering { .. } => false,
     SetParagraphIndent { .. } => true, // gen_targeted_command
     SetLineSpacing { .. } => true,         // gen_targeted_command
+    SetParagraphSpacing { .. } => true,    // gen_measure_command (#815)
     SetParagraphShading { .. } => false,
     ToggleTrackChanges { .. } => false,
     AcceptRevision { .. } => false,
@@ -2073,6 +2089,12 @@ classify_variants! {
     TabKey { .. } => false,
     GetStyleGallery => false,
     InsertTableAtCaret { .. } => false,
+    // #847 / #848 - no wire data but a unit enum: the blind draw reaches all.
+    ClearFormatting { .. } => false,
+    CopyFormatting => false,
+    PasteFormatting => false,
+    ChangeCase { .. } => false,
+    FormatSelection { .. } => false,
 }
 
 thread_local! {
@@ -2873,7 +2895,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 116;
+        const EXPECTED_VARIANT_COUNT: usize = 122;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

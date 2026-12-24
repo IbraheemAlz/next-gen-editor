@@ -252,13 +252,8 @@ pub fn apply_note_pr_child(name: &[u8], e: &BytesStart<'_>, props: &mut NoteProp
             true
         }
         b"w:numFmt" => {
-            props.num_format = Some(match val().as_deref() {
-                Some("lowerRoman") => engine::PageNumFormat::LowerRoman,
-                Some("upperRoman") => engine::PageNumFormat::UpperRoman,
-                Some("lowerLetter") => engine::PageNumFormat::LowerLetter,
-                Some("upperLetter") => engine::PageNumFormat::UpperLetter,
-                _ => engine::PageNumFormat::Decimal,
-            });
+            let token = val().unwrap_or_default();
+            props.num_format = Some(engine::PageNumFormat::from_token(&token));
             true
         }
         b"w:numStart" => {
@@ -297,14 +292,7 @@ pub fn emit_note_pr(elem: &str, props: &NoteProps, out: &mut String) {
         out.push_str(&format!("<w:pos w:val=\"{v}\"/>"));
     }
     if let Some(fmt) = props.num_format {
-        let v = match fmt {
-            engine::PageNumFormat::Decimal => "decimal",
-            engine::PageNumFormat::LowerRoman => "lowerRoman",
-            engine::PageNumFormat::UpperRoman => "upperRoman",
-            engine::PageNumFormat::LowerLetter => "lowerLetter",
-            engine::PageNumFormat::UpperLetter => "upperLetter",
-        };
-        out.push_str(&format!("<w:numFmt w:val=\"{v}\"/>"));
+        out.push_str(&format!("<w:numFmt w:val=\"{}\"/>", fmt.token()));
     }
     if let Some(start) = props.num_start {
         out.push_str(&format!("<w:numStart w:val=\"{start}\"/>"));
@@ -411,5 +399,22 @@ mod tests {
         let mut empty = String::new();
         emit_note_pr("w:endnotePr", &NoteProps::default(), &mut empty);
         assert!(empty.is_empty());
+    }
+
+    /// Issue #825 — a note mark format the editor offers no button for is
+    /// not turned into decimal by a save.
+    #[test]
+    fn note_pr_keeps_every_number_format() {
+        for format in engine::PageNumFormat::ALL {
+            let mut props = NoteProps::default();
+            let child = format!("w:numFmt w:val=\"{}\"", format.token());
+            let child = BytesStart::from_content(child, 8);
+            assert!(apply_note_pr_child(b"w:numFmt", &child, &mut props));
+            assert_eq!(props.num_format, Some(*format));
+            let mut out = String::new();
+            emit_note_pr("w:footnotePr", &props, &mut out);
+            let want = format!("<w:numFmt w:val=\"{}\"/>", format.token());
+            assert_eq!(out, format!("<w:footnotePr>{want}</w:footnotePr>"));
+        }
     }
 }
