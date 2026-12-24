@@ -1,5 +1,6 @@
 import { test, expect, type Page, type Locator } from '@playwright/test';
 import { boot, ribbonTool, settle, viewAtRest, viewportScroll } from './helpers/editor';
+import { caretVisible } from './helpers/selection';
 
 /* Issue #387 — through the REAL worker + WASM engine and the shell:
  *
@@ -39,17 +40,6 @@ const select = (a: [number, number], b: [number, number]) => ({
 
 async function scrollTop(page: Page): Promise<number> {
     return page.evaluate(() => document.querySelector<HTMLElement>('.editor-viewport')!.scrollTop);
-}
-
-/** Whether the caret overlay is fully inside the viewport's visible box. */
-async function caretVisible(page: Page): Promise<boolean> {
-    return page.evaluate(() => {
-        const v = document.querySelector<HTMLElement>('.editor-viewport')!.getBoundingClientRect();
-        const c = document.querySelector<HTMLElement>('.caret');
-        if (!c) return false;
-        const r = c.getBoundingClientRect();
-        return r.height > 0 && r.top >= v.top && r.bottom <= v.bottom;
-    });
 }
 
 test('arrow down 60 lines scrolls the caret into view; a pointer click does not scroll', async ({

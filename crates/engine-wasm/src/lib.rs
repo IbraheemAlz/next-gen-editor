@@ -869,6 +869,12 @@ struct LazyLayoutState {
     min_target_y: f32,
     /// Issue #1032 — the run of `PageDown` / `PageUp` presses under way.
     page_run: Option<lazy_nav::PageRun>,
+    /// Issue #1451 — whether the command at hand goes to the end of the
+    /// selection it leaves.
+    far_end: lazy_nav::FarEnd,
+    /// The end of the selection was behind the pages laid out so far when the
+    /// last answer was made.
+    ends_off_pages: bool,
 }
 
 impl Default for LazyLayoutState {
@@ -878,6 +884,8 @@ impl Default for LazyLayoutState {
             viewport_h: INITIAL_COLD_OPEN_BUDGET_PT,
             min_target_y: INITIAL_COLD_OPEN_BUDGET_PT,
             page_run: None,
+            far_end: lazy_nav::FarEnd::default(),
+            ends_off_pages: false,
         }
     }
 }
@@ -1569,6 +1577,28 @@ impl StoryTarget {
                     .map_or_else(engine::StoryRef::body, band_boxes::BandPart::story_ref)
             },
         })
+    }
+
+    /// Whether the story stands on `page`, whose blocks are at `paths`. The
+    /// body stands on all of them.
+    fn is_on(&self, page: &PageBox, paths: &[EngineBlockPath]) -> bool {
+        match self {
+            StoryTarget::Body => true,
+            StoryTarget::Header { rid, .. } => band_boxes::shows_part(page, true, rid),
+            StoryTarget::Footer { rid, .. } => band_boxes::shows_part(page, false, rid),
+            StoryTarget::Note { kind, id, .. } => {
+                let mut entries = page.footnotes.entries.iter().chain(&page.endnotes.entries);
+                entries.any(|e| e.kind == *kind && i32::try_from(e.id) == Ok(*id))
+            }
+            StoryTarget::TextBox {
+                band: Some(part), ..
+            } => part.is_on(page),
+            StoryTarget::TextBox { host, at, .. } => page.floats.iter().any(|f| {
+                f.text_box.is_some()
+                    && f.at == *at
+                    && float_host_path(paths, f).as_ref() == Some(host)
+            }),
+        }
     }
 }
 
@@ -2446,6 +2476,13 @@ impl Engine {
     pub fn selection_event(&mut self) -> Result<JsValue, JsValue> {
         serde_wasm_bindgen::to_value(&self.selection_changed())
             .map_err(|e| JsValue::from_str(&format!("encode selection: {e}")))
+    }
+
+    /// Issue #1451 — whether the selection went on behind the pages laid out so
+    /// far when it was last told (Ctrl+A in a long document): the worker tells it
+    /// again once there are more pages to show it on.
+    pub fn selection_goes_on(&self) -> bool {
+        self.lazy_layout.ends_off_pages
     }
 
     /// Issue #445 — whether the open document's file has a password, as the
@@ -12131,6 +12168,8 @@ impl Engine {
         /* Issue #387 — classified once, in `bridge::meta`. */
         let reveals_caret = cmd.meta().reveals_caret && !table_commands::deletes_columns(&cmd);
         let cmd_kind = cmd.kind();
+        let was_off = self.lazy_layout.ends_off_pages;
+        self.lazy_layout.far_end = lazy_nav::FarEnd::of(cmd_kind, was_off);
         /* Epic #555 (memo §1) — a selection move drops the line hint;
         `MoveCaret` resolves the caret's line with it and then sets it
         itself, as do the pointer placements (from the line they hit). */
@@ -12207,6 +12246,7 @@ impl Engine {
         if let Event::SelectionChanged { reveal_caret, .. } = &mut evt {
             *reveal_caret = reveals_caret;
         }
+        self.lazy_layout.far_end = lazy_nav::FarEnd::default();
         self.stamp_revisions(&mut evt);
         evt
     }
@@ -12782,7 +12822,7 @@ impl Engine {
                 look,
                 story,
             } => self.do_set_shape_look(path, at, look, &story),
-            Command::SetSelection { range, caret } => self.go_to_selection(range, caret),
+            Command::SetSelection { range, caret } => self.do_set_selection(range, caret),
             Command::ExtendSelection { to, .. } => self.do_extend_selection(to),
             Command::SelectAll => self.do_select_all(),
             Command::MoveCaret {
@@ -18624,17 +18664,6 @@ impl Engine {
         self.selection_changed()
     }
 
-    /// `Command::SetSelection`. The caret may be on a page nobody has laid out
-    /// yet: its line is there when the reply says where it is (issue #1282).
-    fn go_to_selection(&mut self, range: BridgeLogicalRange, caret: BridgeLogicalPos) -> Event {
-        let laid_out = self.lazy_layout.min_target_y;
-        let reply = self.do_set_selection(range, caret);
-        match self.selection.as_ref().map(|s| s.caret.clone()) {
-            Some(caret) => self.arrived(&caret, laid_out, reply),
-            None => reply,
-        }
-    }
-
     /// `Command::ExtendSelection` — keep the anchor, move the caret to `to`.
     fn do_extend_selection(&mut self, to: BridgeLogicalPos) -> Event {
         self.extend_selection(to);
@@ -19425,6 +19454,9 @@ impl Engine {
                 "selection_changed: no active selection",
             );
         };
+        if let Err(e) = self.lay_out_to_selection(&sel) {
+            return *e;
+        }
         let geom = match self.geometry_of_selection(&sel) {
             Ok(g) => g,
             Err(e) => return *e,
@@ -19432,6 +19464,12 @@ impl Engine {
         let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
         let scale = self.scale();
         let fallback = self.caret_fallback_rect();
+        /* Issue #1451 — a selection that ends behind the pages laid out so far
+        (Ctrl+A) is told with the place it begins at. */
+        let placed = match self.lazy_layout.ends_off_pages {
+            true => &start,
+            false => &sel.caret,
+        };
         let rects = match &sel.kind {
             SelectionKind::TableCells {
                 table_path,
@@ -19493,7 +19531,7 @@ impl Engine {
                 caret_rect_geom(
                     &geom,
                     &self.with_selection_doc(|d| {
-                        CaretWalk::of(d).drawn(&geom, &sel.caret, self.caret_line_hint)
+                        CaretWalk::of(d).drawn(&geom, placed, self.caret_line_hint)
                     }),
                     fallback,
                     CARET_WIDTH * scale,
@@ -24847,18 +24885,12 @@ impl Engine {
     /// again).
     fn commit_page_setup(&mut self, new_doc: Option<DocumentTree>) -> Event {
         let story = self.story_history();
-        let caret = self.laid_out_caret();
         if !self.push_sections(new_doc) {
             return self.selection_changed();
         }
         /* Issue #1113 — the open header may stand on another page now. */
         self.story_validity_guard(story.as_ref());
         self.dirty.invalidate(full_page_rect(self.scale()));
-        /* Issue #1332 — on the new paper the caret's line can stand below the
-        pages laid out so far, and the answer says where it is. */
-        if let Some(Err(e)) = caret.map(|at| self.lazy_nav_reach_pos(&at)) {
-            return *e;
-        }
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
         }
@@ -24914,10 +24946,9 @@ impl Engine {
         self.install_undo_stack(UndoStack::new(doc, UNDO_CAP));
         self.selection = Some(object_selection::caret_at(caret));
         self.lazy_layout = LazyLayoutState {
-            viewport_y: 0.0,
             viewport_h: self.lazy_layout.viewport_h,
             min_target_y: INITIAL_COLD_OPEN_BUDGET_PT.max(self.lazy_layout.viewport_h),
-            page_run: None,
+            ..LazyLayoutState::default()
         };
         self.composition = None;
         self.composition_flushed = false;
@@ -39890,6 +39921,10 @@ mod mixed_formatting_tests;
 /// Issue #643 — where a step of the caret starts and ends.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod caret_step_tests;
+
+/// Issue #1451 — an edit lays out down to the caret it leaves.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod caret_reach_tests;
 
 /// Issue #508 — a full stop stands beside its word, on its line and baseline.
 #[cfg(all(test, not(target_arch = "wasm32")))]

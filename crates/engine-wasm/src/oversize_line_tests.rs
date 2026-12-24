@@ -43,10 +43,8 @@ fn doc_with_tall_paragraph(lines: usize, tall: usize, size: f32) -> DocumentTree
 
 fn small_band(engine: &mut Engine) {
     engine.lazy_layout = LazyLayoutState {
-        viewport_y: 0.0,
         viewport_h: 100.0,
-        min_target_y: INITIAL_COLD_OPEN_BUDGET_PT,
-        page_run: None,
+        ..LazyLayoutState::default()
     };
     engine.invalidate_layout_snapshot();
 }

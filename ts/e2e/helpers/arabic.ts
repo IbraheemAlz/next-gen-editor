@@ -284,11 +284,15 @@ async function snapshot(page: Page, idx: number): Promise<Buffer | null> {
     return base64 === null ? null : Buffer.from(base64, 'base64');
 }
 
-/** The dark shapes in `box` of page 1's picture, left to right: columns of ink
- *  that touch are one shape (a yellow highlight is no ink, a thin grey line
- *  is). `black`: its pixels that are more black than white. */
-export async function ink(page: Page, box: Box): Promise<Array<Box & { black: number }>> {
-    const png = (await picture(page))!.toString('base64');
+/** The dark shapes in `box` of the picture of page `idx`, left to right:
+ *  columns of ink that touch are one shape (a yellow highlight is no ink, a
+ *  thin grey line is). `black`: its pixels that are more black than white. */
+export async function ink(
+    page: Page,
+    box: Box,
+    idx = 0,
+): Promise<Array<Box & { black: number }>> {
+    const png = (await picture(page, idx))!.toString('base64');
     return page.evaluate(
         async ([png, box]) => {
             const image = await createImageBitmap(
