@@ -98,14 +98,20 @@ test('the ruler stands over the page one works on: a tab clicked in it is where 
         await viewAtRest(page);
         return (await page.locator(selector).boundingBox())!.x;
     };
-    /* `way`: the text runs to the right (1) or to the left (-1). */
+    /* `way`: the text runs to the right (1) or to the left (-1), where the bar
+     * of the caret ends at its place (#1233). */
+    const place = async (way: 1 | -1) => {
+        await viewAtRest(page);
+        const bar = (await page.locator('.editor-page .caret').boundingBox())!;
+        return way === 1 ? bar.x : bar.x + bar.width;
+    };
     const clickedTab = async (what: string, way: 1 | -1) => {
         await keys(page, 'Home');
-        const from = await left('.editor-page .caret');
+        const from = await place(way);
         const ruler = (await page.locator('.nge-ruler__strip').boundingBox())!;
         await page.mouse.click(from + way * 150, ruler.y + ruler.height / 2);
         await keys(page, 'Tab');
-        const went = way * ((await left('.editor-page .caret')) - from);
+        const went = way * ((await place(way)) - from);
         expect(Math.abs(went - 150), `${what}: the tab went ${went} px`).toBeLessThan(2);
     };
     await clickedTab('portrait', 1);
