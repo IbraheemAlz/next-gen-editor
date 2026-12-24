@@ -372,6 +372,9 @@ mod list_toggle_tests;
 mod locked_field_tests;
 mod text_count;
 pub use list_edit::INDENT_STOP_TWIPS;
+/// Issue #1461 — a list goes on behind one that counts in other signs.
+#[cfg(test)]
+mod list_continue_tests;
 #[cfg(test)]
 mod list_edit_tests;
 /// Issues #1221 / #1223 — the bullet, the number format or the scheme of a
