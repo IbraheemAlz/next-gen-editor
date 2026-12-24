@@ -10,6 +10,7 @@ import { createMenu } from './createMenu';
 import { Dialog } from './Dialog';
 import { focusEditorInput } from './focus';
 import { Chevron, Icon } from './icons';
+import { t } from './language';
 import { fromHex, toHex } from './pagePalette';
 import { protectionGate } from './protectionGate';
 import './PageMarks.css';
@@ -101,13 +102,13 @@ export const WatermarkMenu: Component = () => {
             <button
                 class="nge-btn"
                 type="button"
-                aria-label="Watermark"
-                title={gate.title('Watermark')}
+                aria-label={t('Watermark')}
+                title={gate.title(t('Watermark'))}
                 disabled={!ready()}
                 {...menu.trigger}
             >
                 <Icon name="watermark" />
-                <span class="nge-btn__word">Watermark</span>
+                <span class="nge-btn__word">{t('Watermark')}</span>
                 <Chevron />
             </button>
             <Show when={menu.open()}>
@@ -141,7 +142,7 @@ export const WatermarkMenu: Component = () => {
                         type="button"
                         onClick={openDialog}
                     >
-                        Custom Watermark…
+                        {t('Custom Watermark…')}
                     </button>
                     <button
                         role="menuitem"
@@ -149,25 +150,25 @@ export const WatermarkMenu: Component = () => {
                         type="button"
                         disabled={!hasWatermark()}
                         title={
-                            hasWatermark()
+                            t(hasWatermark()
                                 ? 'Remove the watermark from every page'
-                                : 'The document has no watermark'
+                                : 'The document has no watermark')
                         }
                         onClick={() => void apply(undefined)}
                     >
-                        Remove Watermark
+                        {t('Remove Watermark')}
                     </button>
                 </div>
             </Show>
 
             <Dialog
                 open={dialog()}
-                title="Watermark"
+                title={t('Watermark')}
                 onClose={() => setDialog(false)}
                 footer={
                     <>
                         <button class="nge-btn" type="button" onClick={() => setDialog(false)}>
-                            Cancel
+                            {t('Cancel')}
                         </button>
                         <button
                             class="nge-btn nge-btn--primary"
@@ -175,14 +176,14 @@ export const WatermarkMenu: Component = () => {
                             disabled={!canApply()}
                             onClick={applyDialog}
                         >
-                            OK
+                            {t('OK')}
                         </button>
                     </>
                 }
             >
                 <div class="nge-page-marks__form">
                     <label class="nge-page-marks__field">
-                        <span>Text</span>
+                        <span>{t('Text')}</span>
                         <input
                             class="nge-page-marks__input"
                             type="text"
@@ -200,7 +201,7 @@ export const WatermarkMenu: Component = () => {
                         />
                     </label>
                     <label class="nge-page-marks__field">
-                        <span>Font</span>
+                        <span>{t('Font')}</span>
                         <select
                             class="nge-page-marks__input"
                             value={font()}
@@ -212,7 +213,7 @@ export const WatermarkMenu: Component = () => {
                         </select>
                     </label>
                     <label class="nge-page-marks__field">
-                        <span>Color</span>
+                        <span>{t('Color')}</span>
                         <input
                             class="nge-page-marks__color"
                             type="color"
@@ -226,10 +227,10 @@ export const WatermarkMenu: Component = () => {
                             checked={semitransparent()}
                             onChange={(e) => setSemitransparent(e.currentTarget.checked)}
                         />
-                        <span>Semitransparent</span>
+                        <span>{t('Semitransparent')}</span>
                     </label>
                     <fieldset class="nge-page-marks__layout">
-                        <legend>Layout</legend>
+                        <legend>{t('Layout')}</legend>
                         <label class="nge-page-marks__check">
                             <input
                                 type="radio"
@@ -237,7 +238,7 @@ export const WatermarkMenu: Component = () => {
                                 checked={diagonal()}
                                 onChange={() => setDiagonal(true)}
                             />
-                            <span>Diagonal</span>
+                            <span>{t('Diagonal')}</span>
                         </label>
                         <label class="nge-page-marks__check">
                             <input
@@ -246,7 +247,7 @@ export const WatermarkMenu: Component = () => {
                                 checked={!diagonal()}
                                 onChange={() => setDiagonal(false)}
                             />
-                            <span>Horizontal</span>
+                            <span>{t('Horizontal')}</span>
                         </label>
                     </fieldset>
                 </div>

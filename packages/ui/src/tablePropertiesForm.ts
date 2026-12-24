@@ -17,6 +17,7 @@ import type {
     TableRowHeight,
     TableWidth,
 } from '@nge/core';
+import { t } from './language';
 import { toWesternDigits, typedDecimal } from './typedNumber';
 
 /** `''` = the selection is mixed. */
@@ -156,7 +157,14 @@ function measure(
         suffix === '' ? 1 : unit === 'pt' ? UNITS[suffix.toLowerCase()] : suffix === '%' ? 1 : undefined;
     const value = typedDecimal(digits) * (factor ?? NaN);
     return !Number.isFinite(value) || value < min || value > max
-        ? { error: `${label}: type a number from ${min} to ${max} ${unit}.` }
+        ? {
+              error: t(
+                  unit === 'pt'
+                      ? '{what}: type a number from {min} to {max} pt.'
+                      : '{what}: type a number from {min} to {max} percent.',
+                  { what: t(label), min, max },
+              ),
+          }
         : value;
 }
 
@@ -185,7 +193,8 @@ function marginsFrom(
     const sides: CellMarginSides = {};
     for (const [side, name] of marginSides(rtl)) {
         if (now[side] === opened[side] && !(every && now[side] !== '')) continue;
-        const value = measure(now[side], `${label}, ${name.toLowerCase()}`, MAX_PT, 'pt');
+        const which = [t(label), t(name.toLowerCase())].join(t(', '));
+        const value = measure(now[side], which, MAX_PT, 'pt');
         if (typeof value !== 'number') return value;
         sides[side] = value;
     }

@@ -25,6 +25,7 @@ import {
 import { createEditorCommands, createEditorState } from '@nge/core';
 import { createPopover } from './createPopover';
 import { Chevron, Icon, type IconName } from './icons';
+import { t } from './language';
 import { protectionGate } from './protectionGate';
 import { recentSymbols, rememberSymbol } from './recentSymbols';
 import {
@@ -32,6 +33,7 @@ import {
     moveInSymbols,
     symbolCode,
     symbolFace,
+    symbolName,
     SYMBOLS,
     type SymbolEntry,
     type SymbolTable,
@@ -111,7 +113,8 @@ const Picker: Component<PickerProps> = (props) => {
         if (evt.type === 'ERROR') return;
         rememberSymbol(props.table, entry);
         /* Two in a row are two announcements. */
-        setInserted((last) => (last.endsWith('.') ? `${entry.name} inserted` : `${entry.name} inserted.`));
+        const said = t('{symbol} inserted', { symbol: symbolName(entry) });
+        setInserted((last) => (last.endsWith('.') ? said : `${said}.`));
     };
 
     const focusSymbol = (index: number) => {
@@ -174,8 +177,10 @@ const Picker: Component<PickerProps> = (props) => {
                         dir="auto"
                         autocomplete="off"
                         spellcheck={false}
-                        placeholder={`Search by name, for example ${props.example}`}
-                        aria-label="Search symbols by name"
+                        placeholder={t('Search by name, for example {name}', {
+                            name: t(props.example),
+                        })}
+                        aria-label={t('Search symbols by name')}
                         aria-controls={listId}
                         onInput={(e) => {
                             setQuery(e.currentTarget.value);
@@ -195,11 +200,11 @@ const Picker: Component<PickerProps> = (props) => {
                                 <section
                                     class="nge-symbols__group"
                                     role="group"
-                                    aria-label={section.name}
+                                    aria-label={t(section.name)}
                                     data-group={section.id}
                                 >
                                     <h3 class="nge-symbols__heading" aria-hidden="true">
-                                        {section.name}
+                                        {t(section.name)}
                                     </h3>
                                     <div class="nge-symbols__grid">
                                         <For each={section.symbols}>
@@ -212,8 +217,8 @@ const Picker: Component<PickerProps> = (props) => {
                                                         data-index={index()}
                                                         data-code={entry.code}
                                                         data-labelled={entry.label !== undefined}
-                                                        aria-label={entry.name}
-                                                        title={`${entry.name} (${symbolCode(entry)})`}
+                                                        aria-label={symbolName(entry)}
+                                                        title={`${symbolName(entry)} (${symbolCode(entry)})`}
                                                         tabindex={index() === active() ? 0 : -1}
                                                         /* The search box keeps the focus under
                                                          * a click, so the search can go on. */
@@ -238,13 +243,13 @@ const Picker: Component<PickerProps> = (props) => {
                         </For>
                         <Show when={sections().length === 0}>
                             <p class="nge-symbols__none" role="status">
-                                No symbol is called “{query().trim()}”.
+                                {t('No symbol is called “{name}”.', { name: query().trim() })}
                             </p>
                         </Show>
                     </div>
                     <p class="nge-symbols__name" aria-hidden="true">
                         <Show when={pointed()}>
-                            {(entry) => `${entry().name} (${symbolCode(entry())})`}
+                            {(entry) => `${symbolName(entry())} (${symbolCode(entry())})`}
                         </Show>
                     </p>
                     <p class="nge-symbols__status" role="status">
@@ -259,9 +264,9 @@ const Picker: Component<PickerProps> = (props) => {
 export const SymbolPicker: Component = () => (
     <Picker
         table={SYMBOLS}
-        label="Insert symbol"
-        word="Symbol"
-        title="Insert a symbol or special character"
+        label={t('Insert symbol')}
+        word={t('Symbol')}
+        title={t('Insert a symbol or special character')}
         icon="symbol"
         example="em dash"
     />
@@ -270,9 +275,9 @@ export const SymbolPicker: Component = () => (
 export const EmojiPicker: Component = () => (
     <Picker
         table={EMOJI}
-        label="Insert emoji"
-        word="Emoji"
-        title="Insert an emoji"
+        label={t('Insert emoji')}
+        word={t('Emoji')}
+        title={t('Insert an emoji')}
         icon="emoji"
         example="thumbs up"
     />

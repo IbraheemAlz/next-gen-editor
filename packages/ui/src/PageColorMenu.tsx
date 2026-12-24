@@ -13,6 +13,7 @@ import { createMenu } from './createMenu';
 import { Dialog } from './Dialog';
 import { focusEditorInput } from './focus';
 import { Chevron, Icon } from './icons';
+import { t } from './language';
 import {
     fromHex,
     gridStep,
@@ -73,8 +74,8 @@ export const PageColorMenu: Component = () => {
                         type="button"
                         role="menuitemradio"
                         aria-checked={checked() === c}
-                        aria-label={c.name}
-                        title={c.name}
+                        aria-label={t(c.name)}
+                        title={t(c.name)}
                         style={{ 'background-color': c.hex }}
                         onClick={() => void pick(c.hex)}
                     />
@@ -88,25 +89,25 @@ export const PageColorMenu: Component = () => {
             <button
                 class="nge-btn"
                 type="button"
-                aria-label="Page color"
-                title={gate.title('Page color')}
+                aria-label={t('Page color')}
+                title={gate.title(t('Page color'))}
                 disabled={!ready()}
                 {...menu.trigger}
             >
                 <Icon name="page-color" />
-                <span class="nge-btn__word">Page Color</span>
+                <span class="nge-btn__word">{t('Page Color')}</span>
                 <Chevron />
             </button>
             <Show when={menu.open()}>
                 <div class="nge-menu" {...menu.list}>
                     <div class="nge-menu__heading" aria-hidden="true">
-                        Theme Colors
+                        {t('Theme Colors')}
                     </div>
-                    <Swatches colors={THEME_COLORS} label="Theme Colors" />
+                    <Swatches colors={THEME_COLORS} label={t('Theme Colors')} />
                     <div class="nge-menu__heading" aria-hidden="true">
-                        Standard Colors
+                        {t('Standard Colors')}
                     </div>
-                    <Swatches colors={STANDARD_COLORS} label="Standard Colors" />
+                    <Swatches colors={STANDARD_COLORS} label={t('Standard Colors')} />
                     <div role="separator" class="nge-menu__separator" />
                     <button
                         role="menuitemradio"
@@ -115,7 +116,7 @@ export const PageColorMenu: Component = () => {
                         type="button"
                         onClick={() => void pick(undefined)}
                     >
-                        No Color
+                        {t('No Color')}
                     </button>
                     <button
                         role="menuitem"
@@ -127,20 +128,20 @@ export const PageColorMenu: Component = () => {
                             setMore(true);
                         }}
                     >
-                        More Colors…
+                        {t('More Colors…')}
                     </button>
                 </div>
             </Show>
 
             <Dialog
                 open={more()}
-                title="Page color"
+                title={t('Page color')}
                 size="sm"
                 onClose={() => setMore(false)}
                 footer={
                     <>
                         <button class="nge-btn" type="button" onClick={() => setMore(false)}>
-                            Cancel
+                            {t('Cancel')}
                         </button>
                         <button
                             class="nge-btn nge-btn--primary"
@@ -148,14 +149,14 @@ export const PageColorMenu: Component = () => {
                             disabled={fromHex(draft()) === undefined}
                             onClick={() => void pick(draft())}
                         >
-                            OK
+                            {t('OK')}
                         </button>
                     </>
                 }
             >
                 <div class="nge-page-marks__form">
                     <label class="nge-page-marks__field">
-                        <span>Hex</span>
+                        <span>{t('Hex')}</span>
                         <input
                             class="nge-page-marks__input"
                             type="text"
@@ -174,7 +175,7 @@ export const PageColorMenu: Component = () => {
                         />
                     </label>
                     <label class="nge-page-marks__field">
-                        <span>Color</span>
+                        <span>{t('Color')}</span>
                         <input
                             class="nge-page-marks__color"
                             type="color"
