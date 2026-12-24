@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { asItIsNow, type PickedFile } from './fileAccess';
 import { mayBeReadInPart, repairedName } from './repairOffer';
 
 const bytes = (...parts: (string | number[])[]) =>
@@ -23,5 +24,23 @@ describe('repairedName (#496)', () => {
         expect(repairedName('Report.docx')).toBe('Report (repaired).docx');
         expect(repairedName('v1.2 تقرير.docx')).toBe('v1.2 تقرير (repaired).docx');
         expect(repairedName('Report')).toBe('Report (repaired).docx');
+    });
+});
+
+describe('the way from the offer to the open (#496)', () => {
+    it('reads the file anew, and it is still one to repair', async () => {
+        const file = new File(['cut'], 'Report.docx');
+        const now = new File(['cut again'], 'Report.docx');
+        const onDisk = { getFile: async () => now } as unknown as NonNullable<PickedFile['onDisk']>;
+        const gone = {
+            getFile: () => Promise.reject(new Error('gone')),
+        } as unknown as NonNullable<PickedFile['onDisk']>;
+
+        expect((await asItIsNow({ file, repair: true })).repair).toBe(true);
+        expect((await asItIsNow({ file, onDisk: gone, repair: true })).repair).toBe(true);
+        const read = await asItIsNow({ file, onDisk, repair: true });
+        expect(read.repair).toBe(true);
+        expect(read.file).toBe(now);
+        expect(read.onDisk).toBe(onDisk);
     });
 });

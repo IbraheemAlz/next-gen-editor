@@ -102,12 +102,13 @@ export function fileBoxes(host: BoxHost): FileBoxes {
 
 /** The same file as it is now: the question about unsaved changes may have been
  *  answered by a save into this very one, and what was read before is void. */
-export async function asItIsNow({ file, onDisk }: PickedFile): Promise<PickedFile> {
-    if (onDisk === undefined) return { file };
+export async function asItIsNow(picked: PickedFile): Promise<PickedFile> {
+    if (picked.onDisk === undefined) return picked;
     try {
-        return { file: await (onDisk as FileHandle).getFile(), onDisk };
+        /* The rest of it stays: a damaged file is still one to repair (#496). */
+        return { ...picked, file: await (picked.onDisk as FileHandle).getFile() };
     } catch {
-        return { file, onDisk };
+        return picked;
     }
 }
 
