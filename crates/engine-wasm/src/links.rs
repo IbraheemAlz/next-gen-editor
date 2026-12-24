@@ -48,20 +48,14 @@ fn on_line(line: &LineGeom, y: f32) -> bool {
     line.y_top <= y && y < line.y_top + line.height
 }
 
-/// The part of `[start, end)` of `path` on `line`, as one rectangle.
-fn rect_on_line(
-    geom: &[LineGeom],
-    line: &LineGeom,
-    path: &BridgeBlockPath,
-    (start, end): (u32, u32),
-) -> Option<BridgeRect> {
+/// The part of `[start, end)` of its paragraph on `line`, as one rectangle.
+fn rect_on_line(line: &LineGeom, (start, end): (u32, u32)) -> Option<BridgeRect> {
     let pos = |offset| BridgeLogicalPos {
-        path: path.clone(),
+        path: line.path.clone(),
         offset,
     };
-    selection_rects_geom(geom, &pos(start), &pos(end))
+    selection_rects_geom(core::slice::from_ref(line), &pos(start), &pos(end))
         .into_iter()
-        .filter(|r| r.y == line.y_top)
         .reduce(|a, b| {
             let (x, y) = (a.x.min(b.x), a.y.min(b.y));
             BridgeRect {
@@ -337,6 +331,7 @@ fn link_place(
             let title = title.unwrap_or_else(|| name.clone());
             Some((doc, name, title))
         }
+        bridge::DocumentPlace::Comment { .. } => None,
     }
 }
 
@@ -410,7 +405,7 @@ impl Engine {
             p.followed_touching(sel.caret.offset)
         })?;
         let rect = caret_line(geom, &sel.caret, self.caret_line_hint)
-            .and_then(|line| rect_on_line(geom, line, &sel.caret.path, (link.start, link.end)));
+            .and_then(|line| rect_on_line(line, (link.start, link.end)));
         Some(self.link_info(&path, &link, rect))
     }
 
@@ -450,23 +445,11 @@ impl Engine {
     /// The story a click at `at` of `page` would reach
     /// ([`Self::do_place_caret_at_point`]).
     fn story_under(&self, page: u32, at: BridgePoint) -> StoryTarget {
-        if matches!(
-            self.active_story,
-            StoryTarget::Header { .. } | StoryTarget::Footer { .. }
-        ) {
-            return self.active_story.clone();
+        if let Some(addr) = self.text_box_at_point(page, at) {
+            return self.box_story(addr, page);
         }
-        if let Some((host, box_at, inner)) = self.text_box_at_point(page, at) {
-            return StoryTarget::TextBox {
-                section_block: match host.steps.first() {
-                    Some(EnginePathStep::Block(i)) => *i,
-                    _ => 0,
-                },
-                host,
-                at: box_at,
-                page,
-                inner,
-            };
+        if let Some(band) = self.active_story.band() {
+            return band.story();
         }
         match self.note_entry_at(page, at) {
             Some(anchor) => StoryTarget::Note {
@@ -552,14 +535,15 @@ impl Engine {
     /// the in-line picture at `(x, y)`, and the note whose reference that is.
     fn text_under(&self, (x, y): (f32, f32)) -> Result<Under, Box<Event>> {
         let geom = self.geometry_at_point(BridgePoint { x, y })?;
-        let Some(line) = nearest_line(&geom, x, y).filter(|l| on_line(l, y)) else {
+        let Some(line) = nearest_line(&geom, x, y) else {
             return Ok((None, None));
         };
-        let Some(byte) = char_start_under_x(line, x) else {
+        let (x, y) = line.local(x, y);
+        let Some(byte) = char_start_under_x(line, x).filter(|_| on_line(line, y)) else {
             return Ok((None, None));
         };
         let path = bridge_to_engine_path(line.path.clone());
-        let rect = |start, end| rect_on_line(&geom, line, &line.path, (start, end));
+        let rect = |start, end| rect_on_line(line, (start, end));
         let link = self.link_over(&path, byte);
         let link = link.map(|l| self.link_info(&path, &l, rect(l.start, l.end)));
         let note = self
@@ -585,6 +569,7 @@ impl Engine {
                 let at = EnginePos { path, offset: 0 };
                 Some((StoryRef::body(), at.clone(), at))
             }
+            bridge::DocumentPlace::Comment { id } => doc.comment_place(*id),
         }
     }
 

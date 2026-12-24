@@ -293,7 +293,7 @@ fn field_links_and_address_parts_reach_the_pdf() {
     p.hyperlinks[0].attrs.push(engine::SourceAttr {
         name: "w:anchor".into(),
         value: "part".into(),
-        ws: None,
+        ..Default::default()
     });
     let pdf = pdf_text(&export(&engine_with(doc), format_pdf::PdfProfile::A2u));
     assert!(pdf.contains("/URI (https://example.com/#part)"));

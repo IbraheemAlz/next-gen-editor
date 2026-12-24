@@ -1573,6 +1573,11 @@ pub use settings::*;
 mod tab_details;
 pub use tab_details::*;
 
+/// Issue #264 — comments in headers, footers, notes and text boxes.
+#[path = "test_fixtures_story_comments.rs"]
+mod story_comments;
+pub use story_comments::*;
+
 /// Issue #1073 — tab stops in the styles.
 #[path = "test_fixtures_style_tabs.rs"]
 mod style_tabs;
@@ -1592,6 +1597,16 @@ pub use table_style::*;
 #[path = "test_fixtures_table_look.rs"]
 mod table_look;
 pub use table_look::*;
+
+/// Issues #1060 / #955 — shading.
+#[path = "test_fixtures_shading.rs"]
+mod shading;
+pub use shading::*;
+
+/// Issue #1061 — turned text, text that may not wrap, text that fills its cell.
+#[path = "test_fixtures_cell_text.rs"]
+mod cell_text;
+pub use cell_text::*;
 
 /// Issue #382 — a paragraph centred by a tracked change whose
 /// `<w:pPrChange>` (`w:id="7"`, by Ann) records it right-aligned, then a

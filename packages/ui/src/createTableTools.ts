@@ -8,12 +8,14 @@ import { createMemo } from 'solid-js';
 import type {
     Alignment,
     BlockPath,
+    CellTextDirection,
     CellVerticalAlignment,
     EditorCommands,
     EditorState,
     InsertSide,
     TableAutoFit,
     TableAxis,
+    TableCellsPatch,
     TablePropertiesReport,
 } from '@nge/core';
 
@@ -30,6 +32,8 @@ export interface TableCells {
     /** Several cells are selected, not one with the caret in it. */
     multi: boolean;
 }
+
+type CellLook = Omit<TableCellsPatch, 'from_row' | 'from_col' | 'to_row' | 'to_col'>;
 
 export interface TableTools {
     /** Is the selection in a table? */
@@ -55,6 +59,8 @@ export interface TableTools {
     distribute: (axis: TableAxis) => Promise<void>;
     autoFit: (mode: TableAutoFit) => Promise<void>;
     align: (vertical: CellVerticalAlignment, horizontal: Alignment) => Promise<void>;
+    /** The way the text of the selected cells runs (issue #1061). */
+    turnText: (direction: CellTextDirection) => Promise<void>;
     /** Repeat the rows down to the selected ones as header rows, or stop. */
     toggleHeaderRows: () => Promise<void>;
     toggleAllowBreak: () => Promise<void>;
@@ -116,6 +122,20 @@ export function createTableTools(cmd: EditorCommands, state: EditorState): Table
         const c = cells();
         return c !== undefined && !c.multi && (c.bottom > c.top || c.right > c.left);
     };
+    /** One edit of the selected cells. */
+    const setCells = async (look: CellLook) => {
+        const t = await read();
+        if (!t) return;
+        await cmd.setTableProperties(t.table_path, {
+            cells: {
+                from_row: t.from_row,
+                from_col: t.from_col,
+                to_row: t.to_row,
+                to_col: t.to_col,
+                ...look,
+            },
+        });
+    };
     return {
         inTable,
         read,
@@ -164,20 +184,8 @@ export function createTableTools(cmd: EditorCommands, state: EditorState): Table
             const t = await read();
             if (t) await cmd.autoFitTable(t.table_path, mode);
         },
-        async align(vertical, horizontal) {
-            const t = await read();
-            if (!t) return;
-            await cmd.setTableProperties(t.table_path, {
-                cells: {
-                    from_row: t.from_row,
-                    from_col: t.from_col,
-                    to_row: t.to_row,
-                    to_col: t.to_col,
-                    vertical,
-                    horizontal,
-                },
-            });
-        },
+        align: (vertical, horizontal) => setCells({ vertical, horizontal }),
+        turnText: (text_direction) => setCells({ text_direction }),
         async toggleHeaderRows() {
             const t = await read();
             if (t) await cmd.setTableProperties(t.table_path, { rows: headerRowsPatch(t) });

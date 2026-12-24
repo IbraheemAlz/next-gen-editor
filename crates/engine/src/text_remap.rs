@@ -32,8 +32,8 @@
 //! undo snapshot carries its own consistent copy.
 
 use crate::{
-    BlockPath, DocumentTree, Hyperlink, LogicalPos, Paragraph, PathStep, Revision, STALE_TEXT_LEN,
-    SourceMarkup,
+    BlockPath, DocumentTree, Hyperlink, LogicalPos, MarkerRole, Paragraph, PathStep, Revision,
+    STALE_TEXT_LEN, SourceMarker, SourceMarkup,
 };
 
 /// One in-place replacement of paragraph bytes `[at, at + removed)` by
@@ -73,7 +73,41 @@ impl Paragraph {
             edit.at + edit.removed,
             edit.inserted,
         );
+        self.spell_new_hyphens(edit.at, inserted);
         edit
+    }
+
+    /// Issue #458 — a hyphen that comes into a run which spells its own as
+    /// letters is an element in the file, as it is in any other run.
+    fn spell_new_hyphens(&mut self, at: u32, inserted: &str) {
+        let is_hyphen = |c: char| crate::run_content::is_hyphen_character(c);
+        if !inserted.contains(is_hyphen) {
+            return;
+        }
+        let len = self.text.len();
+        let markup = self.source_markup.as_deref_mut();
+        let Some(m) = markup.filter(|m| m.offsets_valid(len)) else {
+            return;
+        };
+        /* All of it is in one run. */
+        let run = m.runs.iter().find(|r| r.start <= at && at < r.end);
+        if run.is_none_or(|r| !r.literal_hyphens) {
+            return;
+        }
+        let elements = inserted.char_indices().filter(|(_, c)| is_hyphen(*c));
+        let elements = elements.map(|(i, c)| {
+            let element: &[u8] = if c == crate::run_content::SOFT_HYPHEN {
+                b"<w:softHyphen/>"
+            } else {
+                b"<w:noBreakHyphen/>"
+            };
+            SourceMarker {
+                role: MarkerRole::Break,
+                ..SourceMarker::verbatim(at + i as u32, element.to_vec())
+            }
+        });
+        let place = m.markers.partition_point(|mk| mk.at <= at);
+        m.markers.splice(place..place, elements);
     }
 
     /// Issue #292 — carry the paragraph's RANGE overlays (hyperlinks and
@@ -344,7 +378,7 @@ impl SourceMarkup {
             };
         }
         m.runs.retain(|r| r.start < r.end);
-        m.drop_breaks(s, e);
+        m.drop_run_content(s, e);
         for mk in &mut m.markers {
             mk.at = if mk.at <= s {
                 mk.at

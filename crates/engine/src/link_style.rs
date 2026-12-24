@@ -87,7 +87,8 @@ impl LinkLook {
             italic_cs: _,
             underline: _,
             strike: _,
-            bg_color: _,
+            bg_color,
+            bg_pattern,
             highlight: _,
             font_family: _,
             font_family_cs: _,
@@ -116,7 +117,6 @@ impl LinkLook {
             italic_cs,
             underline,
             strike,
-            bg_color,
             highlight,
             font_family,
             font_family_cs,
@@ -130,6 +130,13 @@ impl LinkLook {
             lang,
             vanish,
         );
+        /* One `<w:shd>`. */
+        if (bg_color.is_some() || bg_pattern.is_some())
+            && (!repeats || (&out.bg_color, &out.bg_pattern) == (bg_color, bg_pattern))
+        {
+            out.bg_color = None;
+            out.bg_pattern = None;
+        }
         /* `w:val` and the theme reference are ONE colour. */
         if (color.is_some() || color_theme.is_some())
             && (!repeats || (&out.color, &out.color_theme) == (color, color_theme))
@@ -266,14 +273,11 @@ impl Paragraph {
     }
 
     /// The link whose formatting text typed at `offset` would continue
-    /// without being in it: the donor character (the one before `offset`, at
-    /// the paragraph start the one after it) is in a link, the insertion point
-    /// is at its edge.
+    /// without being in it: the donor character ([`Self::typing_donor`]) is
+    /// in a link, the insertion point is not.
     pub(crate) fn link_left_behind(&self, offset: u32) -> Option<(u32, u32)> {
         let at = self.snap_offset(offset);
-        let before = self.text[..at as usize].chars().next_back();
-        let donor = before.map_or(0, |c| at - c.len_utf8() as u32);
-        self.link_over(donor)
+        self.link_over(self.typing_donor(at)?)
             .filter(|&(start, end)| at <= start || end <= at)
     }
 

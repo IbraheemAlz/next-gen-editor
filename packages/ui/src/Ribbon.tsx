@@ -198,9 +198,15 @@ export const Ribbon: ParentComponent<RibbonProps> = (props) => {
             chosen(),
         ),
     );
-    /* The table was left: its tab is not to open by itself in the next one. */
+    /* The table was left: its tab is not to open by itself in the next one, and
+     * who deleted it with the keys, from a menu of that tab, stands in the
+     * document again (issue #1155). */
     createEffect(() => {
-        if (chosen() !== undefined && chosen() !== open()) setChosen(undefined);
+        if (chosen() === undefined || chosen() === open()) return;
+        setChosen(undefined);
+        const had = document.activeElement;
+        const gone = had === null || had === document.body || had.getClientRects().length === 0;
+        if (gone) focusEditorInput();
     });
 
     const [stripFit, setStripFit] = createSignal<StripFit>(
@@ -370,7 +376,16 @@ export const Ribbon: ParentComponent<RibbonProps> = (props) => {
             if (composing || !(e.target instanceof Element)) return;
             if (!e.target.closest(TAKES_FOCUS)) e.preventDefault();
         };
+        /* Issue #1155 - a check box is a switch as well. Pressed, or its words,
+         * it takes the focus, which goes back; whoever came with the keys stays. */
+        const onTicked = (e: Event) => {
+            const box = e.target;
+            if (!(box instanceof HTMLInputElement) || box.type !== 'checkbox') return;
+            if (box.closest('[role="dialog"]') || box.matches(':focus-visible')) return;
+            focusEditorInput();
+        };
         root.addEventListener('mousedown', onMouseDown);
+        root.addEventListener('change', onTicked);
         document.addEventListener('compositionstart', onComposition, true);
         document.addEventListener('compositionend', onComposition, true);
         document.addEventListener('keydown', onKey, true);
@@ -686,7 +701,11 @@ export const RibbonGroup: ParentComponent<RibbonGroupProps> = (props) => {
         const place = () => keepInWindow(box);
         place();
         const onPointerDown = (e: PointerEvent) => {
-            if (e.target instanceof Node && !root.contains(e.target)) row.setOpened(undefined);
+            /* A control of the same group beside the box is outside too: the
+               colours that open from it would lie under the box. */
+            const at = e.target;
+            if (!(at instanceof Node) || box.contains(at) || trigger()?.contains(at)) return;
+            row.setOpened(undefined);
         };
         const onKey = (e: KeyboardEvent) => {
             if (e.key !== 'Escape' || e.isComposing) return;

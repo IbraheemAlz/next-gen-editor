@@ -22,6 +22,7 @@ use super::{
 };
 use crate::error::DocxError;
 use crate::opc::relationships::{Relationship, Relationships, parse_relationships};
+use crate::schema::source_markup::attrs_xml;
 use engine::{Block, Hyperlink, InlineKind, Paragraph};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -67,13 +68,35 @@ pub(super) fn has_link_row(p: &Paragraph) -> bool {
     p.hyperlinks.iter().any(needs_row)
 }
 
+/// Whether the source bytes `xml` name a row of the source package's rels
+/// (`r:id`, `r:embed`, …).
+fn bytes_name_a_row(xml: &[u8]) -> bool {
+    xml.windows(3)
+        .any(|w| w[0].is_ascii_whitespace() && &w[1..] == b"r:")
+}
+
+/// The same of the bytes of `p`: a link, or an element kept as it was read (a
+/// subdocument).
+pub(super) fn names_a_row(p: &Paragraph) -> bool {
+    has_link_row(p)
+        || p.source_markup
+            .as_deref()
+            .is_some_and(|m| m.markers.iter().any(|m| bytes_name_a_row(&m.xml)))
+}
+
+/// `true` when this save would write a name nothing declares with the bytes
+/// `xml`: they stay out then.
+pub(crate) fn lost_row_in(xml: &[u8]) -> bool {
+    !super::source_bytes_trusted() && bytes_name_a_row(xml)
+}
+
 /// `true` when source bytes that hold these `blocks` name a row nothing
 /// declares: the `r:id` of a link is a row of the source package's rels, and
 /// a save without that package (a recovery that lost it, a fragment for the
 /// clipboard) has none of them. They are written from the model then, each
 /// link with a row of its own.
 pub(super) fn names_a_lost_row<'a>(blocks: impl IntoIterator<Item = &'a Block>) -> bool {
-    !super::source_bytes_trusted() && any_paragraph(blocks, &has_link_row)
+    !super::source_bytes_trusted() && any_paragraph(blocks, &names_a_row)
 }
 
 /// Whether `h` is written as the id of a relationship.
@@ -116,7 +139,7 @@ pub(super) fn regenerated_links<'a>(
             match b {
                 Block::Paragraph(p) => {
                     let replayed = !p.dirty
-                        && (super::source_bytes_trusted() || !has_link_row(p))
+                        && (super::source_bytes_trusted() || !names_a_row(p))
                         && p.source_xml
                             .as_deref()
                             .is_some_and(|x| std::str::from_utf8(x).is_ok())
@@ -343,7 +366,7 @@ pub(super) fn open_hyperlink(h: &Hyperlink, ids: &LinkIds, out: &mut String) -> 
     let mut wrote_rid = false;
     let mut wrote_anchor = false;
     for a in &h.attrs {
-        let value = match (a.name.as_str(), anchor) {
+        let now = match (a.name.as_str(), anchor) {
             /* An internal link has no relationship. */
             ("r:id", _) => match rid {
                 Some(rid) => {
@@ -360,11 +383,11 @@ pub(super) fn open_hyperlink(h: &Hyperlink, ids: &LinkIds, out: &mut String) -> 
             }
             _ => a.value.as_str(),
         };
-        out.push(' ');
-        out.push_str(&a.name);
-        out.push_str("=\"");
-        out.push_str(value);
-        out.push('"');
+        if now == a.value {
+            attrs_xml(std::slice::from_ref(a), out);
+        } else {
+            out.push_str(&format!(" {}=\"{now}\"", a.name));
+        }
     }
     if let Some(rid) = rid
         && !wrote_rid

@@ -5,7 +5,7 @@
 //! the way an edit lands (`Engine::commit_image_edit`): one undo step, none
 //! when the picture already is as asked.
 
-use crate::{BridgeBlockPath, Engine, bridge_to_engine_path};
+use crate::{BridgeBlockPath, Engine, bridge_to_engine_path, picture_insert::natural_frame};
 use bridge::{
     Command, Event, ImageWrapMode, PictureDetails, PictureFraming, PictureOffset, PictureSize,
     TextBoxHop,
@@ -50,12 +50,15 @@ pub(crate) fn aligned_axes(a: &FloatAnchor) -> (bool, bool) {
     (aligned(&a.position_h.offset), aligned(&a.position_v.offset))
 }
 
-/// `true` for an object that shows a picture file: what can be cropped,
-/// turned and mirrored here. A shape and a chart are drawn from their own
-/// description, a horizontal line has no picture either.
-pub(crate) fn is_picture(io: &InlineObject) -> bool {
-    io.drawing.is_none()
-        && matches!(&io.kind, InlineKind::Image { rel_id, .. } if !rel_id.is_empty())
+/// Whether `im` is listed for the part `root`, the one being edited: a place
+/// in it may be a place of the body too.
+fn stands_in(im: &bridge::ImageRect, root: &StoryRoot) -> bool {
+    use bridge::HeaderFooterArea as A;
+    match root {
+        StoryRoot::Body => true,
+        StoryRoot::Header(_) | StoryRoot::Footer(_) => im.band.is_some(),
+        StoryRoot::Note(..) => matches!(im.story_area, Some(A::Footnote | A::Endnote)),
+    }
 }
 
 fn no_picture(command: &str, why: &str) -> Event {
@@ -81,12 +84,22 @@ impl Engine {
             Ok(_) => return no_picture(NAME, "no picture at that address"),
             Err(e) => return *e,
         };
-        let picture = is_picture(&io);
-        if !picture && framing != PictureFraming::default() {
+        /* What cannot be framed takes the framing it says it has: none. */
+        let has = io.framing();
+        let turned_only = PictureFraming {
+            rotation: framing.rotation,
+            flip_h: framing.flip_h,
+            flip_v: framing.flip_v,
+            ..PictureFraming::default()
+        };
+        if has.is_none() && framing != PictureFraming::default() {
             return no_picture(
                 NAME,
-                "a shape, a chart and a line have no crop or turn to set",
+                "a text box, a chart and a horizontal line have no crop or turn to set",
             );
+        }
+        if !io.is_picture() && framing != turned_only {
+            return no_picture(NAME, "only a picture can be cropped");
         }
         let offset = offset.unwrap_or_default();
         if !io.is_floating() && offset != PictureOffset::default() {
@@ -96,7 +109,7 @@ impl Engine {
             );
         }
         let change = PictureFrameChange {
-            framing: picture.then(|| to_engine_framing(&framing)),
+            framing: has.is_some().then(|| to_engine_framing(&framing)),
             size_emu: size.map(|s| (s.width_emu, s.height_emu)),
             offset_h_emu: offset.h_emu,
             offset_v_emu: offset.v_emu,
@@ -104,10 +117,11 @@ impl Engine {
         self.commit_image_edit(&hops, |d| d.try_set_picture_frame_at(&path, at, change))
     }
 
-    /// `Command::SetImageWrap` (issues #82 / #137) - how the text goes with a
-    /// picture. One that leaves the line of text stays where it stands: the
-    /// place is measured in the page as it is now (`place`: by the engine that
-    /// made this journal entry), its anchor is its place in the text.
+    /// `Command::SetImageWrap` (issues #82 / #137 / #167) - how the text goes
+    /// with a picture, a drawing or a text box. One that leaves the line of
+    /// text stays where it stands: the place is measured in the page as it is
+    /// now (`place`: by the engine that made this journal entry), its anchor
+    /// is its place in the text.
     pub(crate) fn do_set_image_wrap(
         &mut self,
         path: BridgeBlockPath,
@@ -137,8 +151,8 @@ impl Engine {
             let message = format!("{NAME}: {why}");
             Event::error_kind(bridge::ErrorKind::UnsupportedHere, message)
         };
-        if !matches!(io.kind, InlineKind::Image { .. }) {
-            return here("only a picture or a drawing leaves the line of text");
+        if matches!(io.kind, InlineKind::HorizontalLine(_)) {
+            return here("a horizontal line stays in the line of text");
         }
         let lifted = !io.is_floating() && to != PictureWrap::InLine;
         let mut stood = None;
@@ -225,8 +239,9 @@ impl Engine {
         y: f32,
     ) -> Result<Option<(bridge::ImageRect, bool)>, Box<Event>> {
         let body = story.first().map_or(path, |hop| &hop.path);
+        let root = self.picture_root();
         let block = match body.steps.first() {
-            Some(bridge::PathStep::Block { idx }) if !self.editing_picture_part() => Some(*idx),
+            Some(bridge::PathStep::Block { idx }) if root == StoryRoot::Body => Some(*idx),
             _ => None,
         };
         let mut same_sheet = Vec::new();
@@ -253,10 +268,10 @@ impl Engine {
         let Event::ImageRects { images } = evt else {
             return Err(Box::new(evt));
         };
-        Ok(images
-            .into_iter()
-            .zip(same_sheet)
-            .find(|(im, _)| im.at == at && im.path == *path && im.story == story))
+        Ok(images.into_iter().zip(same_sheet).find(|(im, _)| {
+            let there = im.at == at && im.path == *path && im.story == story;
+            there && stands_in(im, &root)
+        }))
     }
 
     /// The recovery journal's form of a `SetImageWrap` that has just been
@@ -343,17 +358,19 @@ impl Engine {
         data: bool,
     ) -> PictureDetails {
         let media = &self.undo.current().media;
-        let key = io.kind.image_media_key().filter(|_| is_picture(io));
+        let key = io.kind.image_media_key().filter(|_| io.is_picture());
+        let blob = key.and_then(|key| media.get(key));
         let alt = io.alt_text();
         PictureDetails {
             natural_size: key.and_then(|key| self.natural_picture_size(key, path, hops)),
-            data: key
-                .filter(|_| data)
-                .and_then(|key| media.get(key))
-                .map(|blob| bridge::PictureData {
-                    mime: blob.content_type.clone(),
-                    bytes: blob.data.to_vec(),
-                }),
+            natural_framing: blob
+                .map(|blob| engine::upright_framing(&blob.data))
+                .filter(|framing| !framing.is_identity())
+                .map(|framing| to_bridge_framing(&framing)),
+            data: blob.filter(|_| data).map(|blob| bridge::PictureData {
+                mime: blob.content_type.clone(),
+                bytes: engine::stored_pixels(&blob.data),
+            }),
             decorative: alt.as_ref().and_then(|a| a.decorative),
             description: alt.map(|a| a.text),
         }
@@ -371,22 +388,18 @@ impl Engine {
         let bitmap = &self.image_cache.get(key)?.bitmap;
         let doc = self.undo.current();
         let blob = doc.media.get(key)?;
-        let (w, h) = engine::natural_extent_emu(&blob.data, bitmap.width(), bitmap.height());
-        let part = if self.editing_picture_part() {
-            self.active_story.part()?
-        } else {
-            StoryRef {
-                root: StoryRoot::Body,
-                boxes: hops,
-            }
+        let pixels = (bitmap.width(), bitmap.height());
+        let part = StoryRef {
+            root: self.picture_root(),
+            boxes: hops,
         };
         let room = if part.is_body() {
             doc.text_area_at(path)
         } else {
             doc.story_tree_on_page(&part)?.text_area_at(path)
         };
-        let (w, h) = engine::shrink_to_fit(w, h, room.width_emu, None);
-        let (width_emu, height_emu) = engine::fit_extent_within_bound(w, h);
+        let (width_emu, height_emu) =
+            natural_frame(&blob.data, pixels, &room, bridge::ImageFit::FitPage);
         Some(PictureSize {
             width_emu,
             height_emu,

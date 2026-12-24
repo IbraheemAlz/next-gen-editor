@@ -297,7 +297,7 @@ Output formats:
 
 The flavours are read from the `paste` event's own `clipboardData` (every flavour, the raw HTML included — the async clipboard API's sanitizer drops Word's `<style>` list definitions), else from `navigator.clipboard.read()`. Which one is inserted is ONE decision, `ts/src/input/paste-plan.ts` (`planPaste`):
 
-1. **A picture alone** — `image/png` / `image/jpeg` / `image/gif` / `image/webp` and nothing else that is content (no text in the plain or HTML flavour, no `<img src="data:…">` carrying its bytes): a screenshot, a browser's "Copy image" (which also writes `<img src="https://…">`), a lone picture from Word. Inserted at the caret through `INSERT_IMAGE` (natural size, shrunk to the text column — `FitWidth`), replacing a non-empty selection in one undo step (issue #613). A picture over the clipboard budget (16 MiB) or in another format is refused before it is read, and said (V.2a). `[DONE]`
+1. **A picture alone** — `image/png` / `image/jpeg` / `image/gif` / `image/webp` and nothing else that is content (no text in the plain or HTML flavour, no `<img src="data:…">` carrying its bytes): a screenshot, a browser's "Copy image" (which also writes `<img src="https://…">`), a lone picture from Word. Inserted at the caret through `INSERT_IMAGE` (natural size, shrunk to the room between the margins — `PICTURE_FIT`, #1198), replacing a non-empty selection in one undo step (issue #613). A picture over the clipboard budget (16 MiB) or in another format is refused before it is read, and said (V.2a). `[DONE]`
 2. `text/html` from a known-good source (Word, Word for the web, Google Docs, this app's own copy). Parsed by the HTML paste path (`PASTE_HTML`). `[PARTIAL]` — handles `<p>`, `<table>`, lists (`<ul>` / `<ol>`, and Word's `mso-list` paragraphs with the `@list` level kinds of its style sheet, the `supportLists` marker text dropped — #749), headings, links, basic spans (CSS colours with alpha — `transparent` / alpha 0 paints nothing; font sizes in `pt` / `px` / … read as points; Word for the web's `*_MSFontService` / `*_EmbeddedFont` font aliases read as their base family — #781); text copied here in a character style is in that style again when this document has it, or Word defines it, and keeps its look as direct formatting otherwise (#801); ignores CSS classes.
 3. `text/plain` — raw UTF-8; inserted as a single text run at the caret. `[DONE]`
 4. **`text/rtf`**, drag-dropped files — out of scope at the spec tier. `[TODO]`
@@ -379,7 +379,7 @@ A line break inside a paragraph equals a space. A picture, a page break and a li
 6. Arabic text that is all a paragraph holds after the replacement makes it right-to-left, as when it is typed there.
 7. Hidden text is never replaced. Hidden words inside a match stay in the document, behind the new text.
 
-A match in a text box inside a header, a footer, a note or a nested table is listed, highlighted and replaced by Replace All, but cannot be gone to: its row is off and says so, and next / previous pass over it. `[TODO]` #162.
+A match in a text box inside a note or a table in a table is listed, highlighted and replaced by Replace All, but cannot be gone to: its row is off and says so, and next / previous pass over it. `[TODO]` #1252, #1100.
 
 ### VI.4 — Headings
 
@@ -457,6 +457,7 @@ Document them here so they aren't lost; pick them up when a user requests them.
 | Ctrl+Shift+Space | non-breaking space | Win |
 | Ctrl+Shift+- (also Alt+Shift+-) | non-breaking hyphen | Win |
 | Ctrl+Alt+- | optional hyphen | Win |
+| Alt+= (no key on a Mac) | equation at the caret (issue #898) | web, Win |
 
 - A key is the Latin letter the layout has there, else the physical key (#971): Ctrl+Z is Undo on a German keyboard too, Ctrl+A is Select all on a French one, and every key works on an Arabic layout. An AltGr character is always typed (#678).
 - **The browser's own action is prevented for every row** while the document has the focus, also when the command does nothing (a protected document) - Ctrl+L, Ctrl+D, Ctrl+R, Ctrl+J, Ctrl+E and Ctrl+1 / 2 / 5 are all browser shortcuts. A text box of the page keeps its keys.
@@ -485,7 +486,7 @@ Document them here so they aren't lost; pick them up when a user requests them.
 
 ### IX.4 — Change Case
 
-`[DONE]` Word for the web has the key (measured 2026-12-24) and no menu; Google Docs has the menu and no key.
+`[DONE]` Word for the web has the key and a menu under Home > "..." (measured 2026-12-24); Google Docs has the menu and no key.
 - **Shift+F3** goes lowercase → Capitalize Each Word → UPPERCASE → lowercase, over whole sentences too: Sentence case is no step of it (Word for the web; Windows takes it there). Text in none of the three becomes UPPERCASE. The "Aa" menu sets one of the five cases (Windows). A bare caret changes its word (Windows; Word for the web does nothing).
 - Unicode's full mapping: `ß` → `SS`, a word-final sigma is `ς`, Turkish and Azerbaijani text (by its language) pairs `i` / `İ` and `ı` / `I`; formatting, links and comments keep their extents when a letter changes length, and the selection stays on the same letters. Scripts without case (Arabic) are never touched. A field's result and text recorded as deleted stay.
 
