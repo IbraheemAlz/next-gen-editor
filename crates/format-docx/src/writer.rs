@@ -3502,6 +3502,7 @@ fn emit_inline_object(
             let doc_pr = linked(obj.doc_pr_xml());
             let doc_pr = fam(&doc_pr);
             let size = (*width_emu, *height_emu);
+            let shown = (framing, obj.look.as_deref());
             let start = out.len();
             match obj.anchor.as_deref() {
                 /* Issue #69 — a floating picture is a `<wp:anchor>` run. */
@@ -3510,9 +3511,9 @@ fn emit_inline_object(
                         doc_pr_xml: Some(doc_pr.into_owned()),
                         ..anchor.clone()
                     };
-                    emit_anchored_image_drawing(rel_id, size, framing, &anchor, style, out);
+                    emit_anchored_image_drawing(rel_id, size, shown, &anchor, style, out);
                 }
-                None => emit_image_drawing(rel_id, size, framing, &doc_pr, style, out),
+                None => emit_image_drawing(rel_id, size, shown, &doc_pr, style, out),
             }
             drawing_ids::mint(obj, out, start);
         }
@@ -3660,6 +3661,9 @@ fn object_leaf_xml(obj: &InlineObject) -> Option<String> {
     Some(out)
 }
 
+/// How a picture lies in its frame, and [`InlineObject::look`].
+type ShownPicture<'a> = (&'a engine::ImageFraming, Option<&'a engine::drawing::Shape>);
+
 /// Emit the DrawingML inline-picture run for an image. Element order
 /// matches Microsoft Word's own output exactly — the OOXML schema is
 /// CT_Inline-strict: `extent` precedes `effectExtent` precedes `docPr`
@@ -3669,7 +3673,7 @@ fn object_leaf_xml(obj: &InlineObject) -> Option<String> {
 fn emit_image_drawing(
     rel_id: &str,
     (width_emu, height_emu): (i64, i64),
-    framing: &engine::ImageFraming,
+    shown: ShownPicture<'_>,
     doc_pr: &str,
     style: &SpanStyle,
     out: &mut String,
@@ -3686,9 +3690,9 @@ fn emit_image_drawing(
          <wp:extent cx=\"{cx}\" cy=\"{cy}\"/>"
     ));
     /* Issue #191 — what a rotated picture reaches past its extent. */
-    emit_effect_extent(framing.effect_extent_emu(cx, cy), out);
+    emit_effect_extent(shown.0.effect_extent_emu(cx, cy), out);
     out.push_str(doc_pr);
-    emit_pic_graphic(rel_id, cx, cy, framing, out);
+    emit_pic_graphic(rel_id, cx, cy, shown, out);
     out.push_str("</wp:inline></w:drawing></w:r>");
 }
 
@@ -3701,7 +3705,7 @@ fn emit_image_drawing(
 fn emit_anchored_image_drawing(
     rel_id: &str,
     (width_emu, height_emu): (i64, i64),
-    framing: &engine::ImageFraming,
+    shown: ShownPicture<'_>,
     anchor: &engine::FloatAnchor,
     style: &SpanStyle,
     out: &mut String,
@@ -3711,8 +3715,8 @@ fn emit_anchored_image_drawing(
     out.push_str("<w:r>");
     emit_rpr(style, out);
     out.push_str("<w:drawing>");
-    emit_anchor_open(anchor, cx, cy, framing.effect_extent_emu(cx, cy), out);
-    emit_pic_graphic(rel_id, cx, cy, framing, out);
+    emit_anchor_open(anchor, cx, cy, shown.0.effect_extent_emu(cx, cy), out);
+    emit_pic_graphic(rel_id, cx, cy, shown, out);
     out.push_str("</wp:anchor></w:drawing></w:r>");
 }
 
@@ -3720,12 +3724,12 @@ fn emit_anchored_image_drawing(
 /// the inline and anchored emitters. Byte-identical to the Phase 7 inline
 /// output (the visual-diff / round-trip fixtures pin it) for an upright,
 /// uncropped picture; issue #191 — else with its `<a:srcRect>` and the
-/// attributes of its `<a:xfrm>`.
+/// attributes of its `<a:xfrm>`; issue #869 — with its look, when it has one.
 fn emit_pic_graphic(
     rel_id: &str,
     cx: i64,
     cy: i64,
-    framing: &engine::ImageFraming,
+    (framing, look): ShownPicture<'_>,
     out: &mut String,
 ) {
     let graphic_data_uri = fam("http://schemas.openxmlformats.org/drawingml/2006/picture");
@@ -3744,6 +3748,7 @@ fn emit_pic_graphic(
     } else {
         "/>"
     };
+    let look = drawing::look_xml(look);
     out.push_str(&format!(
         "<wp:cNvGraphicFramePr/>\
          <a:graphic>\
@@ -3756,8 +3761,7 @@ fn emit_pic_graphic(
          </pic:blipFill>\
          <pic:spPr>\
          <a:xfrm{turn}><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm>\
-         <a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>\
-         </pic:spPr>\
+         {look}</pic:spPr>\
          </pic:pic>\
          </a:graphicData>\
          </a:graphic>"
