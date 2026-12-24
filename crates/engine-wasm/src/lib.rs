@@ -11402,6 +11402,7 @@ impl Engine {
     /// start / over several paragraphs) changes the level — or, on the
     /// first item of its list, moves the whole list — also inside a table
     /// cell; otherwise a caret in a cell moves to the next / previous cell;
+    /// otherwise selected paragraphs move one indent step (issue #1109);
     /// otherwise Tab inserts a tab character (inside a list item's text
     /// too) and Shift+Tab promotes a list item. Shift+Tab outside cells and
     /// lists — and any Tab with no selection — stays a `TabKey`, which
@@ -11497,6 +11498,18 @@ impl Engine {
         }
         if in_cell {
             return next_cell;
+        }
+        /* Issue #1109 — whole paragraphs (several, or one with its mark)
+        are moved by the key; a tab character would take their place. */
+        if !collapsed
+            && (start.path != level_range.end.path || self.live_mark_selection().is_some())
+        {
+            let op = if shift {
+                bridge::SelectionFormat::IndentLess
+            } else {
+                bridge::SelectionFormat::IndentMore
+            };
+            return Command::FormatSelection { op };
         }
         if shift {
             return if ilvl.is_some() {
@@ -37147,6 +37160,10 @@ mod format_commands_tests;
 /// Issue #905 — Clear Formatting and the Format Painter at a bare caret.
 #[cfg(test)]
 mod caret_format_tests;
+
+/// Issue #1109 — Tab over selected paragraphs.
+#[cfg(test)]
+mod tab_indent_tests;
 
 #[cfg(test)]
 mod complex_script_tests;

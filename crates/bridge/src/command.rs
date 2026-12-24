@@ -1441,8 +1441,12 @@ pub enum Command {
     ///   inserts a tab character inside an item's text, also after a
     ///   Shift+Enter line break), Shift+Tab → `ChangeListLevel { delta:
     ///   -1 }`;
-    /// - otherwise Tab → `InsertText "\t"` at the caret (replacing a
-    ///   selection); Shift+Tab does nothing and answers the selection.
+    /// - otherwise, a selection over several paragraphs, or over one with
+    ///   its mark (a triple-click): `FormatSelection { IndentMore |
+    ///   IndentLess }` (issue #1109: the paragraphs move, their text stays);
+    /// - otherwise Tab → `InsertText "\t"` at the caret (replacing the text
+    ///   selected inside one paragraph); Shift+Tab does nothing and answers
+    ///   the selection.
     ///
     /// Replies what the resolved command replies.
     TabKey {
