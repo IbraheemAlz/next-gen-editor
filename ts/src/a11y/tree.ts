@@ -62,6 +62,7 @@ import type {
     A11yCell,
     A11yNode,
     A11yNoteKind,
+    A11yNoteRef,
     A11yLink,
     A11yObjectRef,
     A11yParagraph,
@@ -72,13 +73,22 @@ import type {
 
 import { shownAddress, t } from '@nge/core';
 import { planLists, type NodeShape } from './lists';
+import { byLanguage, languageOf, languageOfParagraph, type TextLanguage } from './text-language';
 
 /** What the attributes of an element say in the language of the interface:
  *  they are said again when it changes (`A11yReconciler.relabel`). */
 const spoken = new WeakMap<Element, Map<string, () => string>>();
 
+/** Issue #1324 - an element is read in the language of its name, whatever the
+ *  text around it is in. */
+function putWords(el: Element, attribute: string, words: string): void {
+    el.setAttribute(attribute, words);
+    if (attribute !== 'alt' && attribute !== 'aria-label') return;
+    setAttr(el, 'lang', languageOf(words) ?? null);
+}
+
 function say(el: Element, attribute: string, words: () => string): void {
-    el.setAttribute(attribute, words());
+    putWords(el, attribute, words());
     const all = spoken.get(el) ?? new Map<string, () => string>();
     spoken.set(el, all.set(attribute, words));
 }
@@ -157,30 +167,36 @@ function buildObjectRun(object: A11yObjectRef): HTMLElement {
     return a;
 }
 
-/** Build the element for one run — a `<span>`, (issue #203) an
- *  `<a role="doc-noteref">` for a footnote / endnote reference mark, or
- *  (issue #215) an inline image / text box object. Links are kept out of
- *  the tab order: the hidden textarea owns focus. */
-function buildRun(run: A11yRun): HTMLElement {
-    let el: HTMLElement;
-    if (run.object !== undefined) {
-        el = buildObjectRun(run.object);
-    } else if (run.note_ref !== undefined) {
-        const a = document.createElement('a');
-        a.setAttribute('role', 'doc-noteref');
-        a.href = `#${noteDomId(run.note_ref.id)}`;
-        a.tabIndex = -1;
-        const { kind } = run.note_ref;
-        say(a, 'aria-label', () => noteLabel(kind, run.text));
-        a.dataset.noteRef = run.note_ref.id;
-        el = a;
-    } else {
-        el = document.createElement('span');
-    }
+/** Issue #203 — the reference mark of a note: a link to its region. */
+function buildNoteRef(ref: A11yNoteRef, marker: string): HTMLElement {
+    const a = document.createElement('a');
+    a.setAttribute('role', 'doc-noteref');
+    a.href = `#${noteDomId(ref.id)}`;
+    a.tabIndex = -1;
+    say(a, 'aria-label', () => noteLabel(ref.kind, marker));
+    a.dataset.noteRef = ref.id;
+    a.textContent = marker;
+    return a;
+}
+
+/** Build the elements of one run: the object or the reference mark it is, else
+ *  a `<span>` for its text, or one for each language in it (issue #1324;
+ *  `around` is the paragraph's). Links are kept out of the tab order: the
+ *  hidden textarea owns focus. */
+function buildRun(run: A11yRun, around: TextLanguage | undefined): HTMLElement[] {
     const style = runStyle(run);
-    if (style) el.style.cssText = style;
-    el.textContent = run.text;
-    return el;
+    const styled = (el: HTMLElement): HTMLElement => {
+        if (style) el.style.cssText = style;
+        return el;
+    };
+    if (run.object !== undefined) return [styled(buildObjectRun(run.object))];
+    if (run.note_ref !== undefined) return [styled(buildNoteRef(run.note_ref, run.text))];
+    return byLanguage(run.text).map(({ text, lang }) => {
+        const el = document.createElement('span');
+        if (lang !== undefined && lang !== around) el.lang = lang;
+        el.textContent = text;
+        return styled(el);
+    });
 }
 
 /** Issue #892 — the element around the text of a link. `role="link"` is said
@@ -247,7 +263,13 @@ function hasContent(p: A11yParagraph): boolean {
  *  note) carry no `dir` and nothing is inherited. */
 function buildParagraph(p: A11yParagraph): HTMLParagraphElement {
     const el = document.createElement('p');
-    el.dir = p.resolved_direction === 'Rtl' ? 'rtl' : 'ltr';
+    const rtl = p.resolved_direction === 'Rtl';
+    el.dir = rtl ? 'rtl' : 'ltr';
+    /* Issue #1324 — the voice for it: a screen reader takes another one where
+       the language changes. */
+    const text = p.runs.map((run) => (run.note_ref === undefined ? run.text : ''));
+    const lang = languageOfParagraph(text.join(''), rtl);
+    if (lang !== undefined) el.lang = lang;
     if (p.heading !== undefined) {
         if (hasContent(p)) {
             el.setAttribute('role', 'heading');
@@ -268,7 +290,7 @@ function buildParagraph(p: A11yParagraph): HTMLParagraphElement {
         const host = top();
         if (run.link === undefined || run.note_ref !== undefined) {
             open = undefined;
-            host.appendChild(buildRun(run));
+            host.append(...buildRun(run, lang));
             return;
         }
         const key = JSON.stringify(run.link);
@@ -276,7 +298,7 @@ function buildParagraph(p: A11yParagraph): HTMLParagraphElement {
             open = { key, host, el: buildLink(run.link) };
             host.appendChild(open.el);
         }
-        open.el.appendChild(buildRun(run));
+        open.el.append(...buildRun(run, lang));
     };
     for (const run of p.runs) {
         if (run.object !== undefined || run.note_ref !== undefined || !BIDI_CONTROL.test(run.text)) {
@@ -491,7 +513,7 @@ function sameShape(a: NodeShape, b: NodeShape): boolean {
     );
 }
 
-function setAttr(el: HTMLElement, name: string, value: string | null): void {
+function setAttr(el: Element, name: string, value: string | null): void {
     if (value === null) el.removeAttribute(name);
     else if (el.getAttribute(name) !== value) el.setAttribute(name, value);
 }
@@ -522,6 +544,8 @@ function buildSlot(node: A11yNode, reuse?: Slot): Slot {
         el.append(marker, built);
     }
     setAttr(el, 'dir', built.dir);
+    /* The marker is read with its item. */
+    setAttr(el, 'lang', built.lang || null);
     setAttr(el, 'aria-level', String(list.level));
     return { el, shape, marker, para: built, numbered };
 }
@@ -749,7 +773,7 @@ export function createA11yReconciler(root: HTMLElement): A11yReconciler {
 
     const relabel = (): void => {
         for (const el of root.querySelectorAll('[aria-label], [aria-description], [alt]')) {
-            spoken.get(el)?.forEach((words, attribute) => el.setAttribute(attribute, words()));
+            spoken.get(el)?.forEach((words, attribute) => putWords(el, attribute, words()));
         }
     };
 
