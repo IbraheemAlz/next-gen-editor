@@ -171,7 +171,7 @@ impl Engine {
         let reply = save(self);
         if matches!(reply, Event::Error { .. }) {
             self.file_says = before;
-        } else if self.file_says.record != before.record && self.undo.current().has_any_fields() {
+        } else if self.file_says.record != before.record && self.undo.current().shows_file_times() {
             self.file_says.to_paint = true;
         }
         reply

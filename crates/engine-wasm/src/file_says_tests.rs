@@ -397,27 +397,50 @@ fn a_crash_loses_nothing_of_it() {
 /// with the new date: the user gets the file all the same.
 #[test]
 fn a_page_that_cannot_be_painted_does_not_cost_the_file() {
-    let mut e = new_document();
-    let kind = bridge::FieldKind::Author;
-    ok(&mut e, Command::InsertField { at: None, kind });
+    let mut e = open(&with_core(
+        &docx_with_body(&hour_field("SAVEDATE")),
+        &core_xml("T"),
+    ));
+    typed(&mut e, "new ");
     let mut e = crash(&e);
     e.fonts.clear();
-    assert_eq!(said(&save(&mut e)).record.revision, Some(1));
+    assert_eq!(said(&save(&mut e)).record.revision, Some(4));
     ok(&mut e, clock(22));
+}
+
+/// A paragraph with a field that shows an hour and a minute.
+fn hour_field(code: &str) -> String {
+    format!(
+        "<w:p><w:fldSimple w:instr=\" {code} \\@ &quot;HH:mm&quot; \">\
+         <w:r><w:t>old</w:t></w:r></w:fldSimple></w:p>"
+    )
+}
+
+/// Every save has a new time for the file. Where no field shows one, the pages
+/// are those they were: the next letter lays out its own.
+#[test]
+fn a_letter_behind_a_save_lays_out_its_own_page() {
+    let text = "Some words of a paragraph.\n".repeat(400);
+    let mut e = open_as(DocFormat::PlainText, text.as_bytes());
+    e.lazy_layout.min_target_y = 1.0e9;
+    typed(&mut e, "a");
+    ok(&mut e, clock(22));
+    save(&mut e);
+    ok(&mut e, clock(21));
+    let before = incremental_layout::tally();
+    typed(&mut e, "b");
+    let after = incremental_layout::tally();
+    let pages = after.pages - before.pages;
+    let fresh = after.fresh_pages - before.fresh_pages;
+    assert!(pages > 5 && fresh <= 3, "{fresh} of {pages}");
 }
 
 /// The clock of a save is not that of the page: the shell puts the page's back
 /// behind it. TIME shows what it showed, SAVEDATE the save.
 #[test]
 fn a_save_leaves_the_time_on_the_page_alone() {
-    let field = |code: &str| {
-        format!(
-            "<w:p><w:fldSimple w:instr=\" {code} \\@ &quot;HH:mm&quot; \">\
-             <w:r><w:t>old</w:t></w:r></w:fldSimple></w:p>"
-        )
-    };
     let text = "<w:p><w:r><w:t>text</w:t></w:r></w:p>".to_owned();
-    let body = [text, field("TIME"), field("SAVEDATE")].concat();
+    let body = [text, hour_field("TIME"), hour_field("SAVEDATE")].concat();
     let mut e = open(&with_core(&docx_with_body(&body), &core_xml("T")));
     typed(&mut e, "new ");
     let painted = e.paint_geometry_seq;
