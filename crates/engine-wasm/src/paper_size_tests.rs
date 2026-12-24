@@ -177,11 +177,9 @@ fn an_impossible_paper_is_refused() {
     }
 }
 
-/// Issue #1332 — other paper takes the line one works at below the pages laid
-/// out so far: they reach down to it again, and the answer says where it
-/// stands. A caret nobody has seen yet (Select All) lays out nothing.
-#[test]
-fn the_line_one_works_at_is_found_again_on_other_paper() {
+/// [`letter_engine`] with 2,000 lines more, of which it lays out the first
+/// pages.
+fn long_engine() -> Engine {
     let mut e = letter_engine();
     let mut doc = e.undo.current().clone();
     for i in 0..2_000 {
@@ -194,6 +192,49 @@ fn the_line_one_works_at_is_found_again_on_other_paper() {
     }
     e.undo = UndoStack::new(doc, 100);
     e.lazy_layout.min_target_y = INITIAL_COLD_OPEN_BUDGET_PT;
+    e
+}
+
+/// Issue #1332 — the same for the paper of the selected text alone: it begins
+/// on a page of its own, and its last line is some small pages further down.
+#[test]
+fn the_end_of_the_text_that_gets_its_own_paper_is_found_again() {
+    let mut e = long_engine();
+    let (anchor, caret) = (bpos_top(200, 0), bpos_top(275, "line 272".len() as u32));
+    e.selection = Some(SelectionState {
+        anchor,
+        caret: caret.clone(),
+        ideal_x: None,
+        kind: SelectionKind::Linear,
+    });
+    e.lazy_nav_reach_pos(&caret).expect("laid out to the caret");
+    let mut own = on(300.0, 300.0);
+    if let Command::SetPageSetup { apply_to, .. } = &mut own {
+        *apply_to = bridge::PageSetupScope::SelectedText;
+    }
+    let Event::SelectionChanged { caret: told, .. } = apply(&mut e, own) else {
+        panic!("a selection");
+    };
+    let caret = e.selection.as_ref().expect("a selection").caret.clone();
+    let geom = e.document_geometry().expect("lines");
+    let line = caret_line(&geom, &caret, LineHint::Following);
+    let line = line.expect("the caret's page is laid out");
+    assert!(
+        (line.y_top..line.y_top + line.height).contains(&told.y),
+        "{} is not on the line at {}",
+        told.y,
+        line.y_top
+    );
+    let laid = e.layout_snapshot.borrow();
+    assert!(!laid.as_ref().expect("a layout").info.is_full_layout);
+}
+
+/// Issue #1332 — other paper takes the line one works at below the pages laid
+/// out so far: they reach down to it again, and the answer says where it
+/// stands. A caret nobody has seen yet (Select All) lays out nothing.
+#[test]
+fn the_line_one_works_at_is_found_again_on_other_paper() {
+    let mut e = long_engine();
     let put = |e: &mut Engine, block: u32| {
         let caret = bpos_top(block, 3);
         e.selection = Some(SelectionState {
