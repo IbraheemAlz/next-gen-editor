@@ -1307,7 +1307,7 @@ pub struct ReplaceReport {
 /// Issue #387 — one top-level comment's on-canvas highlight
 /// ([`Event::CommentHighlights`]). Replies ride their thread root's range
 /// and are not listed separately.
-#[derive(Serialize, Deserialize, Tsify, Clone, Debug)]
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq)]
 pub struct CommentHighlight {
     /// The comment's `w:id` (the comments rail's `CommentSnapshot.id`).
     pub id: u32,

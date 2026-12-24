@@ -68,6 +68,8 @@ mod change_bars;
 mod chart;
 mod column_breaks;
 use chart::{chart_description, chart_key, chart_picture, restore_charts};
+/// Issue #1163 — what is drawn over commented text.
+mod comment_marks;
 mod content_controls;
 mod error_reply;
 /// Issue #190 — what a PDF export left out, on the wire.
@@ -1616,6 +1618,8 @@ pub struct Engine {
     layout_memory: RefCell<Option<incremental_layout::LayoutMemory>>,
     /// Issue #1055 — the blocks laid out with live values in their text.
     live_fields: RefCell<live_fields::LiveFields>,
+    /// Issue #1163 — the rectangles over commented text, per comment.
+    comment_marks: comment_marks::CommentMarks,
     /// Phase 3 (#40) — revision-keyed memo of the derived
     /// `effective_sections()` table. Sections now derive from paragraph
     /// markers by walking the block list, and the lookup sits on the
@@ -1889,6 +1893,7 @@ fn assemble_engine(
         layout_snapshot: RefCell::new(None),
         layout_memory: RefCell::new(None),
         live_fields: RefCell::default(),
+        comment_marks: comment_marks::CommentMarks::default(),
         sections_memo: RefCell::new(None),
         detached_package: RefCell::new(None),
         active_story: StoryTarget::Body,
@@ -2278,12 +2283,14 @@ impl Engine {
     /// current document and geometry (per-line rects of every commented
     /// range), or `undefined` when the document has no comments. The
     /// worker calls this whenever the document or its painted geometry
-    /// moved and posts the event on the subscribe path.
+    /// moved and posts the event on the subscribe path; `null` when every
+    /// range is still where it was posted last (issue #1163).
     pub fn comment_highlights(&mut self) -> Result<JsValue, JsValue> {
-        match self.comment_highlights_event() {
-            Some(evt) => serde_wasm_bindgen::to_value(&evt)
+        match self.comment_highlights_to_post() {
+            Some(Some(evt)) => serde_wasm_bindgen::to_value(&evt)
                 .map_err(|e| JsValue::from_str(&format!("encode comment highlights: {e}"))),
-            None => Ok(JsValue::UNDEFINED),
+            Some(None) => Ok(JsValue::UNDEFINED),
+            None => Ok(JsValue::NULL),
         }
     }
 }
@@ -10214,27 +10221,6 @@ fn geometry_to_source_offsets_in(mut geom: Vec<LineGeom>, doc: &DocumentTree) ->
     geom
 }
 
-/// Issue #387 — width (layout pt, × the paint scale) of the marker a
-/// collapsed (point) comment gets: wide enough to hover.
-const COMMENT_POINT_MARK_W: f32 = 3.0;
-
-/// Issue #387 — the marker rect of a collapsed comment anchored at `pos`:
-/// `w` wide, centred on the caret slot, on the line holding `pos`; `None`
-/// when no laid-out line holds it (never the first line's fallback
-/// [`caret_rect_geom`] uses for the caret).
-fn point_comment_rect(geom: &[LineGeom], pos: &BridgeLogicalPos, w: f32) -> Option<BridgeRect> {
-    let line = geom
-        .iter()
-        .find(|l| l.path == pos.path && pos.offset >= l.start_byte && pos.offset <= l.end_byte)?;
-    let x = slot_x_for_byte_with_affinity(line, pos.offset, CaretAffinity::LeadingX);
-    Some(BridgeRect {
-        x: x - w / 2.0,
-        y: line.y_top,
-        w,
-        h: line.height,
-    })
-}
-
 /// The formatting of a replaced character: as it was, and — issue #846 — for
 /// text that takes its place outside the link it was in.
 struct ReplacedStyle {
@@ -17520,64 +17506,6 @@ impl Engine {
         empty.then(|| (rid.clone(), is_header))
     }
 
-    /// Issue #387 — per-line highlight rectangles for every top-level
-    /// comment, built from the BODY's laid-out lines exactly like
-    /// selection rectangles ([`selection_rects_geom`]); `None` when the
-    /// document has no comment ranges (the worker then broadcasts nothing
-    /// — or one empty list when the last comment went). Replies ride
-    /// their root's range and are skipped. A collapsed (point) comment
-    /// gets one narrow marker at its anchor; an anchor past the laid-out
-    /// band gets no rects until layout reaches it.
-    fn comment_highlights_event(&mut self) -> Option<Event> {
-        self.in_view(|e| e.comment_highlights_on_page())
-    }
-
-    fn comment_highlights_on_page(&self) -> Option<Event> {
-        let doc = self.undo.current();
-        if doc.comment_ranges.is_empty() {
-            return None;
-        }
-        let scale = self.scale();
-        /* Issue #922 — the lines of the pages the last comment is on: the
-        comments of a page come one after another. */
-        let mut near: Option<(std::ops::Range<usize>, Vec<LineGeom>)> = None;
-        let highlights = doc
-            .comment_ranges
-            .iter()
-            .filter_map(|r| {
-                let def = doc.comment_defs.get(&r.id);
-                if def.and_then(|d| d.parent_id).is_some() {
-                    return None;
-                }
-                let (start, end) = ordered(
-                    BridgeLogicalPos {
-                        path: engine_to_bridge_path(r.start.path.clone()),
-                        offset: r.start.offset,
-                    },
-                    BridgeLogicalPos {
-                        path: engine_to_bridge_path(r.end.path.clone()),
-                        offset: r.end.offset,
-                    },
-                );
-                let geom = self.lines_of_comment(&start.path, &end.path, &mut near)?;
-                let rects = if start == end {
-                    point_comment_rect(geom, &start, COMMENT_POINT_MARK_W * scale)
-                        .into_iter()
-                        .collect()
-                } else {
-                    selection_rects_geom(geom, &start, &end)
-                };
-                Some(bridge::CommentHighlight {
-                    id: r.id,
-                    author: def.map(|d| d.author.clone()).unwrap_or_default(),
-                    resolved: def.is_some_and(|d| d.resolved),
-                    rects,
-                })
-            })
-            .collect();
-        Some(Event::CommentHighlights { highlights })
-    }
-
     /// Issue #44 — flatten the current document into absolute-device-px
     /// image rectangles (with resize addresses) for the shell's
     /// resize-handle overlay + image hit-testing. Reuses the cached
@@ -17629,69 +17557,11 @@ impl Engine {
         let mut out: Vec<bridge::ImageRect> = Vec::new();
         let mut page_top: f32 = 0.0;
         for (pi, page) in pages.iter().enumerate() {
-            let content_x = page.margins.left;
-            let content_y = page_top + page.margins.top;
-            let paths = page_paths.get(pi).map(|v| v.as_slice()).unwrap_or(&[]);
-            for (i, layout_block) in page.blocks.iter().enumerate() {
-                let Some(path) = paths.get(i) else {
-                    continue;
-                };
-                match layout_block {
-                    LayoutBlock::Paragraph(para_box) => {
-                        let column_x = content_x + page.column_band_of(i).x;
-                        collect_paragraph_image_rects(
-                            para_box,
-                            (content_x, column_x),
-                            content_y,
-                            &engine_to_bridge_path(path.clone()),
-                            &mut out,
-                        );
-                    }
-                    LayoutBlock::Table(table_box) => {
-                        let table_block_idx = path.last_block_index().unwrap_or(0);
-                        collect_table_image_rects(
-                            table_box,
-                            table_block_idx,
-                            content_x + table_box.origin.x,
-                            content_y + table_box.origin.y,
-                            &mut out,
-                        );
-                    }
-                }
-            }
-            /* Issue #69 — floating images were positioned by the
-            paginator (`PageBox::floats`, page-relative px). Map each
-            anchor back to a body block path so the shell can select and
-            drag it. Header / footer floats are objects only while their
-            part is edited (issue #573, below). */
-            for f in &page.floats {
-                /* Issue #83 — text boxes are stories, not pictures: they
-                are entered by click (`route_text_box_click`), never
-                selected / resized as images. */
-                if f.text_box.is_some() {
-                    continue;
-                }
-                let Some(host) = float_host_path(paths, f) else {
-                    continue;
-                };
-                out.push(float_image_rect(
-                    f,
-                    engine_to_bridge_path(host),
-                    (0.0, page_top),
-                ));
-            }
-            /* Issue #206 — pictures inside text-box stories (and inside a
-            box nested in one): the box frames were laid out with the
-            page, so walk them. Header / footer boxes are not addressable
-            (no body path), like their pictures. */
-            for f in &page.floats {
-                if f.text_box.is_none() || f.hidden {
-                    continue;
-                }
-                let Some(host) = float_host_path(paths, f) else {
-                    continue;
-                };
-                collect_text_box_image_rects(f, (0.0, page_top), &[(host, f.at)], &mut out);
+            /* Issue #1163 — asked after every key: of the pages without a
+            picture nothing is read. */
+            if snap.facts[pi].pictures {
+                let paths = page_paths.get(pi).map_or(&[][..], Vec::as_slice);
+                picture_rects::collect_body(page, paths, page_top, &mut out);
             }
             if let Some((header, rid, anchor)) = band_story
                 && anchor == pi
@@ -24249,6 +24119,9 @@ impl Engine {
         self.copied_format = None;
         self.caret_affinity = CaretAffinity::default();
         self.a11y_cache = None;
+        /* Issue #1163 — the shell takes the old marks down: they are posted
+        again, also where they stand as before. */
+        self.comment_marks = comment_marks::CommentMarks::default();
         self.image_cache.clear();
         self.forget_painted_pages();
         self.last_paint_dims = LastPaintDims::default();
@@ -26156,6 +26029,7 @@ mod tests {
             layout_snapshot: RefCell::new(None),
             layout_memory: RefCell::new(None),
             live_fields: RefCell::default(),
+            comment_marks: comment_marks::CommentMarks::default(),
             sections_memo: RefCell::new(None),
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
@@ -27042,6 +26916,7 @@ mod tests {
             layout_snapshot: RefCell::new(None),
             layout_memory: RefCell::new(None),
             live_fields: RefCell::default(),
+            comment_marks: comment_marks::CommentMarks::default(),
             sections_memo: RefCell::new(None),
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
@@ -27118,6 +26993,7 @@ mod tests {
             layout_snapshot: RefCell::new(None),
             layout_memory: RefCell::new(None),
             live_fields: RefCell::default(),
+            comment_marks: comment_marks::CommentMarks::default(),
             sections_memo: RefCell::new(None),
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
@@ -27185,6 +27061,7 @@ mod tests {
             layout_snapshot: RefCell::new(None),
             layout_memory: RefCell::new(None),
             live_fields: RefCell::default(),
+            comment_marks: comment_marks::CommentMarks::default(),
             sections_memo: RefCell::new(None),
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
@@ -27334,6 +27211,7 @@ mod tests {
             layout_snapshot: RefCell::new(None),
             layout_memory: RefCell::new(None),
             live_fields: RefCell::default(),
+            comment_marks: comment_marks::CommentMarks::default(),
             sections_memo: RefCell::new(None),
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
@@ -28064,6 +27942,7 @@ mod tests {
                 layout_snapshot: RefCell::new(None),
                 layout_memory: RefCell::new(None),
                 live_fields: RefCell::default(),
+                comment_marks: comment_marks::CommentMarks::default(),
                 sections_memo: RefCell::new(None),
                 detached_package: RefCell::new(None),
                 active_story: StoryTarget::Body,
@@ -31895,6 +31774,7 @@ mod tests {
             layout_snapshot: RefCell::new(None),
             layout_memory: RefCell::new(None),
             live_fields: RefCell::default(),
+            comment_marks: comment_marks::CommentMarks::default(),
             sections_memo: RefCell::new(None),
             detached_package: RefCell::new(None),
             active_story: StoryTarget::Body,
@@ -37204,6 +37084,9 @@ mod clipboard_note_tests;
 /// clipboard whole (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod clipboard_object_tests;
+/// Issue #1163 — the comments' rectangles and the pictures, per key.
+#[cfg(test)]
+mod comment_marks_tests;
 /// Issue #805 — the pictures an opened page only links to (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod open_html_tests;

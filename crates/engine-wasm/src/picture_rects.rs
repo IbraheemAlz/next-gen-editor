@@ -7,9 +7,16 @@
 //! `collect_table_line_geom_at`, the note walk `Engine::note_geometry`.
 
 use crate::{
-    BridgeBlockPath, BridgePathStep, Engine, LayoutBlock, MAX_TABLE_LAYOUT_DEPTH, StoryTarget,
-    TableBox, collect_paragraph_image_rects,
+    BridgeBlockPath, BridgePathStep, Engine, EngineBlockPath, LayoutBlock, MAX_TABLE_LAYOUT_DEPTH,
+    StoryTarget, TableBox, collect_paragraph_image_rects, collect_text_box_image_rects,
+    engine_to_bridge_path, float_host_path, float_image_rect,
 };
+
+#[cfg(test)]
+thread_local! {
+    /// The pages whose lines were read for pictures.
+    pub(crate) static PAGES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 impl Engine {
     /// `Event::Painted::image_count`: the pictures `GetImageRects` can list
@@ -23,6 +30,59 @@ impl Engine {
             StoryTarget::Header { .. } | StoryTarget::Footer { .. } | StoryTarget::Note { .. } => {
                 body.saturating_add(self.with_selection_doc(|d| d.count_inline_images()))
             }
+        }
+    }
+}
+
+/// Every picture the body has on `page`, whose absolute top is `page_top` and
+/// whose blocks are at `paths`: in its lines and cells, beside its text and in
+/// its text boxes.
+pub(crate) fn collect_body(
+    page: &layout::PageBox,
+    paths: &[EngineBlockPath],
+    page_top: f32,
+    out: &mut Vec<bridge::ImageRect>,
+) {
+    #[cfg(test)]
+    PAGES_READ.set(PAGES_READ.get() + 1);
+    let content_x = page.margins.left;
+    let content_y = page_top + page.margins.top;
+    for (i, (block, path)) in page.blocks.iter().zip(paths).enumerate() {
+        match block {
+            LayoutBlock::Paragraph(p) => {
+                let column_x = content_x + page.column_band_of(i).x;
+                let path = engine_to_bridge_path(path.clone());
+                collect_paragraph_image_rects(p, (content_x, column_x), content_y, &path, out);
+            }
+            LayoutBlock::Table(t) => collect_table(
+                t,
+                &[BridgePathStep::Block {
+                    idx: path.last_block_index().unwrap_or(0),
+                }],
+                (content_x + t.origin.x, content_y + t.origin.y),
+                0,
+                out,
+            ),
+        }
+    }
+    /* Issue #69 — the paginator placed the floats (`PageBox::floats`,
+    page-relative px); one whose anchor has no path in the body belongs to a
+    header or footer and is an object only while that part is edited (#573).
+    Issue #83 — a text box is a story, not a picture: a click enters it. */
+    for f in page.floats.iter().filter(|f| f.text_box.is_none()) {
+        if let Some(host) = float_host_path(paths, f) {
+            let path = engine_to_bridge_path(host);
+            out.push(float_image_rect(f, path, (0.0, page_top)));
+        }
+    }
+    /* Issue #206 — pictures inside a text box, and inside a box nested in one:
+    the frames were laid out with the page. */
+    for f in &page.floats {
+        if f.text_box.is_some()
+            && !f.hidden
+            && let Some(host) = float_host_path(paths, f)
+        {
+            collect_text_box_image_rects(f, (0.0, page_top), &[(host, f.at)], out);
         }
     }
 }
