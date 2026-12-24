@@ -62,6 +62,23 @@ test('the tabs open with a click and with the keys, and typing goes on in the do
     expect(await documentText(page)).toBe('one two three');
 });
 
+test('another tab while one types into a box of the ribbon: the next key goes to the document', async ({
+    page,
+}) => {
+    await start(page);
+    await openTab(page, 'Layout');
+    const left = page.getByRole('spinbutton', { name: 'Indent left (in)' });
+    await left.fill('1');
+    await tab(page, 'Home').click();
+    await isOpen(page, 'Home');
+    await expect(input(page)).toBeFocused();
+    await page.keyboard.type('typed');
+    expect(await documentText(page)).toBe('typed');
+    /* What was typed into the box counts, as when one leaves it any way. */
+    await openTab(page, 'Layout');
+    await expect(left).toHaveValue('1');
+});
+
 test('a click on a control keeps the selected text selected', async ({ page }) => {
     await start(page);
     await page.keyboard.type('some words');

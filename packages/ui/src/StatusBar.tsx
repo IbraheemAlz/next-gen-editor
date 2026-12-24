@@ -116,8 +116,10 @@ export const StatusBar: Component<StatusBarProps> = (props) => {
                         {state.sectionGeometry()?.section_count}
                     </span>
                 </Show>
+                {/* Off: it changes with every word that is typed. */}
                 <span
                     class="nge-statusbar__stat"
+                    aria-live="off"
                     title="Words, without headers, footers, text boxes and tracked deletions"
                 >
                     {words()}

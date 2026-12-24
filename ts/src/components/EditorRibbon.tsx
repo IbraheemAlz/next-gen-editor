@@ -308,6 +308,9 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                     <RulerButton />
                     <NavigationButton />
                 </RibbonGroup>
+                <RibbonGroup label="Header and footer" icon={<Icon name="header-footer" />}>
+                    <HeaderFooterButtons />
+                </RibbonGroup>
                 <RibbonGroup label="Appearance" icon={<Icon name="dark-mode" />}>
                     <ThemeMenu />
                 </RibbonGroup>
