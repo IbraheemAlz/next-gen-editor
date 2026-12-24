@@ -70,16 +70,13 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
 
     const ctx = tools.cells;
 
-    /* Issue #449 - every table edit is refused by every protection mode
-     * (tables are not tracked changes, forms or comments), so the whole
-     * menu locks with the reason instead of toasting per click. */
+    /* Issue #449 - what the protection refuses is closed with the reason
+     * instead of toasting per click. A document for tracked changes takes
+     * these: each is recorded (issue #814). */
     const gate = protectionGate(
         state,
         'insertRow',
-        'insertColumn',
         'deleteTableSelection',
-        'mergeCells',
-        'splitCell',
         'setTableBidiVisual',
         'deleteTable',
         'setTableProperties',
@@ -88,10 +85,8 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
     );
 
     /* Issue #488 — columns, merged and split cells cannot be tracked. */
-    const shape = {
-        locked: () => gate.locked() || untrackedReason(state) !== undefined,
-        why: () => gate.refusal()?.title ?? untrackedReason(state),
-    };
+    const shapeGate = protectionGate(state, 'insertColumn', 'mergeCells', 'splitCell');
+    const shapeClosed = () => shapeGate.refusal()?.title ?? untrackedReason(state);
 
     const close = () => setOpen(false);
     const isInTable = () => ctx() !== undefined;
@@ -200,12 +195,12 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
                 <li role="presentation" class="nge-tcm__separator" />
                 <li role="presentation" class="nge-tcm__group">Columns</li>
                 <li role="none">
-                    <button class="nge-tcm__item" type="button" role="menuitem" disabled={shape.locked()} title={shape.why()} onClick={() => run(() => tools.insertColumn('Left'))}>
+                    <button class="nge-tcm__item" type="button" role="menuitem" disabled={shapeClosed() !== undefined} title={shapeClosed()} onClick={() => run(() => tools.insertColumn('Left'))}>
                         Insert column left
                     </button>
                 </li>
                 <li role="none">
-                    <button class="nge-tcm__item" type="button" role="menuitem" disabled={shape.locked()} title={shape.why()} onClick={() => run(() => tools.insertColumn('Right'))}>
+                    <button class="nge-tcm__item" type="button" role="menuitem" disabled={shapeClosed() !== undefined} title={shapeClosed()} onClick={() => run(() => tools.insertColumn('Right'))}>
                         Insert column right
                     </button>
                 </li>
@@ -214,8 +209,8 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
                         class="nge-tcm__item nge-tcm__item--danger"
                         type="button"
                         role="menuitem"
-                        disabled={shape.locked()}
-                        title={shape.why()}
+                        disabled={shapeClosed() !== undefined}
+                        title={shapeClosed()}
                         onClick={() => run(tools.deleteColumn)}
                     >
                         Delete column
@@ -229,9 +224,9 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
                         class="nge-tcm__item"
                         type="button"
                         role="menuitem"
-                        disabled={!tools.canMerge() || shape.locked()}
+                        disabled={!tools.canMerge() || shapeClosed() !== undefined}
                         title={
-                            shape.why() ??
+                            shapeClosed() ??
                             (tools.canMerge() ? 'Merge selected cells' : 'Select multiple cells to merge')
                         }
                         onClick={() => run(tools.merge)}
@@ -244,9 +239,9 @@ export const TableContextMenu: Component<TableContextMenuProps> = (props) => {
                         class="nge-tcm__item"
                         type="button"
                         role="menuitem"
-                        disabled={!tools.canSplit() || shape.locked()}
+                        disabled={!tools.canSplit() || shapeClosed() !== undefined}
                         title={
-                            shape.why() ??
+                            shapeClosed() ??
                             (tools.canSplit() ? 'Split the merged cell' : 'Only a merged cell can be split')
                         }
                         onClick={() => run(tools.split)}

@@ -25,7 +25,7 @@ fn at(steps: &[BridgePathStep]) -> BridgeBlockPath {
 
 /// Three rows and three columns as Word writes them: a style, a look, a row
 /// of its own height, a cell of its own colour.
-fn grid() -> String {
+pub(super) fn grid() -> String {
     let cell = |row: usize, col: usize| {
         let own = match (row, col) {
             (1, 1) => {

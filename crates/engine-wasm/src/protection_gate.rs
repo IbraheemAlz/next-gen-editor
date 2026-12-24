@@ -14,9 +14,10 @@
 //!   (plus an assertive `aria-live` announcement); nothing changes.
 //! - admitted classes are refined:
 //!   - `trackedChanges` forces review mode on: `ToggleTrackChanges
-//!     { enabled: false }` is refused, and only text edits the engine
-//!     records as revisions pass (typing, deletion, Enter, plain and rich
-//!     paste and IME commits — issue #366 — and run formatting);
+//!     { enabled: false }` is refused, and only what the engine records as
+//!     a revision passes: text edits (typing, deletion, Enter, pastes, IME
+//!     commits: issue #366), run formatting, and the commands of the class
+//!     `Recorded` (issue #814);
 //!   - `forms` admits a text edit only inside form-field content
 //!     (`DocumentTree::form_region_for_edit`): a block- or run-level
 //!     content control, a legacy text form field, an unprotected
@@ -27,10 +28,9 @@
 //!     (inserted before the old text is removed, so it stays inside).
 //!   - while a header / footer / note / text-box story is active, a class
 //!     passes only by [`bridge::ProtectionClass::admitted_in_story_by`]:
-//!     `trackedChanges` admits text edits and run formatting (recorded there
-//!     too, issue #368), every other mode refuses every non-exempt command
-//!     (story content is never form content, and comments live in the
-//!     body).
+//!     `trackedChanges` admits what is recorded there too (issue #368), every
+//!     other mode refuses every non-exempt command (story content is never
+//!     form content, and comments live in the body).
 //!
 //! The gate is the engine-side truth; the shell badges the mode
 //! (`SelectionChanged.protection`) and toasts the refusal.
@@ -206,6 +206,18 @@ impl Engine {
                     Command::ToggleTrackChanges { enabled: false } => Some(
                         self.protection_refusal(mode, cmd, "Track Changes cannot be turned off."),
                     ),
+                    /* Mirrored margins are a setting of the document, which no
+                    section's record holds. */
+                    Command::SetPageSetup {
+                        mirror_margins: Some(on),
+                        ..
+                    } if *on != self.undo.current().settings.mirror_margins => {
+                        Some(self.protection_refusal(
+                            mode,
+                            cmd,
+                            "mirrored margins cannot be recorded as a tracked change.",
+                        ))
+                    }
                     /* Issue #862 — a control's value is replaced, not marked. */
                     Command::SetControlValue { .. } => Some(self.protection_refusal(
                         mode,

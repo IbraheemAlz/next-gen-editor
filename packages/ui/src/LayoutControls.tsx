@@ -74,7 +74,6 @@ const SECTION_BREAKS: readonly {
 function createBreaks() {
     const cmd = createEditorCommands();
     const state = createEditorState();
-    /* Issue #449 - breaks are refused by every protection mode. */
     const gate = protectionGate(
         state,
         'insertPageBreak',

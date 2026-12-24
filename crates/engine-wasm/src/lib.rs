@@ -38961,6 +38961,11 @@ mod review_page_number_tests;
 #[cfg(test)]
 mod review_table_tests;
 
+/// ... and of every command that a document for tracked changes takes
+/// (issue #814).
+#[cfg(test)]
+mod recorded_class_tests;
+
 /// ... of a new line that runs on in an old one (issue #1219).
 #[cfg(test)]
 mod review_join_tests;
