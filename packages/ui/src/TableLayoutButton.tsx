@@ -1,13 +1,15 @@
 /**
  * TableLayoutButton — issue #864: "Table layout": repeat header rows, row
- * breaks, distribute, AutoFit, the nine-button cell alignment, Sort, Convert
- * to Text (issue #920) and Table Properties, for the table the selection is in.
+ * breaks, distribute, AutoFit, the nine-button cell alignment, Sort, Split
+ * Table (issue #1356), Convert to Text (issue #920) and Table Properties, for
+ * the table the selection is in.
  * `TableCellButtons` — issue #863: rows and columns in and out, merge, split.
  */
 import { createEffect, createSignal, For, Show, type Component } from 'solid-js';
 import {
     createEditorCommands,
     createEditorState,
+    withShortcut,
     type Alignment,
     type CellVerticalAlignment,
     type TablePropertiesReport,
@@ -53,10 +55,10 @@ export const TableLayoutButton: Component = () => {
         'autoFitTable',
         'sortTable',
     );
-    /* Issue #920 — nothing records a table made into text, so a document for
-       tracked changes takes everything here but that. */
-    const convertGate = protectionGate(state, 'convertTableToText');
-    const notConverted = () => convertGate.refusal()?.title ?? untrackedReason(state);
+    /* Issues #1356 / #920 — nothing records a table made into two or into
+       text, so a document for tracked changes takes everything here but that. */
+    const unrecordedGate = protectionGate(state, 'splitTable', 'convertTableToText');
+    const unrecorded = () => unrecordedGate.refusal()?.title ?? untrackedReason(state);
     const table = () => state.tableProperties();
 
     /* The menu shows the table's values: ask when it opens. */
@@ -207,10 +209,22 @@ export const TableLayoutButton: Component = () => {
                         }
                     />
                     <Item
-                        label={t('Convert to Text…')}
-                        disabled={notConverted() !== undefined}
+                        label={t('Split Table')}
+                        disabled={unrecorded() !== undefined}
                         title={
-                            notConverted() ??
+                            unrecorded() ??
+                            withShortcut(
+                                t('Make a table of its own of the rows from this one on'),
+                                'column-break',
+                            )
+                        }
+                        onPick={() => run(async () => void (await cmd.splitTable()))}
+                    />
+                    <Item
+                        label={t('Convert to Text…')}
+                        disabled={unrecorded() !== undefined}
+                        title={
+                            unrecorded() ??
                             t('Turn the selected rows, or the whole table, into text')
                         }
                         onPick={() => {

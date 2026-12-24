@@ -593,6 +593,8 @@ mod table_lines_tests;
 mod table_props_tests;
 /// Issue #864 — rows sorted by the text, numbers or dates of columns.
 mod table_sort;
+/// Issue #1356 — one table made two.
+mod table_split;
 pub use table_sort::{ParagraphSortKey, SortKey, SortKind, SortRefusal};
 /// Issue #660 — a tracked change of how a table, a row or a cell is set.
 mod table_change;

@@ -9,13 +9,13 @@ use super::*;
 use bridge::{HeaderFooterArea, InsertSide, TableAxis, TableSortKey, TableSortKind};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Home {
+pub(super) enum Home {
     Page,
     Header,
     Note,
 }
 
-const HOMES: [Home; 3] = [Home::Page, Home::Header, Home::Note];
+pub(super) const HOMES: [Home; 3] = [Home::Page, Home::Header, Home::Note];
 
 fn block(steps: &[BridgePathStep], idx: u32) -> BridgeBlockPath {
     let mut steps = steps.to_vec();
@@ -45,7 +45,7 @@ fn typed(e: &mut Engine, text: &str) {
 
 /// A table whose cells say where they were, `r0c0`, `r0c1` and so on, made in
 /// `home` with a line in front of it.
-fn table_in(home: Home, rows: u32, cols: u32) -> (Engine, BridgeBlockPath) {
+pub(super) fn table_in(home: Home, rows: u32, cols: u32) -> (Engine, BridgeBlockPath) {
     let mut e = engine_with(DocumentTree::from_text("page"));
     match home {
         Home::Page => {}

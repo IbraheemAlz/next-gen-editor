@@ -743,6 +743,10 @@ export interface EditorCommands {
     /** Issue #920 — make the selected rows text, with only the caret in the
      *  table all of them; `separator` stands between the cells of a row. */
     convertTableToText(separator: TextSeparator): Promise<Event>;
+    /** Issue #1356 — cut the innermost table above its first selected row: two
+     *  tables with an empty paragraph between them, the caret in it. At the
+     *  first row the paragraph comes above the table. */
+    splitTable(): Promise<Event>;
 
     /* Layout authoring (Sprint 2 UI Edition — shipped with the
      * matching Rust bridge additions in `crates/bridge/src/command.rs`
@@ -1642,6 +1646,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         sortParagraphs: (keys, separator, header) =>
             dispatch({ type: 'SORT_PARAGRAPHS', keys, separator, header }),
         moveParagraphs: (up) => dispatch({ type: 'MOVE_PARAGRAPHS', up }),
+        splitTable: () => dispatch({ type: 'SPLIT_TABLE' }),
         getTextFields: (other) =>
             dispatch({ type: 'GET_TEXT_FIELDS', ...(other === undefined ? {} : { other }) }),
         convertTextToTable: (separator, columns) =>

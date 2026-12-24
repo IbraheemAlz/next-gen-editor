@@ -185,3 +185,9 @@ file puts it, whole on one page, and the text runs around it as around a picture
   `tracked_rows_in_order`): comments, bookmarks, envelopes and numbers follow
   there and nowhere else. A story that would end in a table gets a paragraph.
   Review mode records rows; paragraphs are refused (#1367).
+- **Split Table (issue #1356, `table_split.rs`)** cuts above the first
+  selected row; an empty paragraph stands between, at the first row above the
+  table. `Table::with_rows` makes the parts, for Convert to Text too. The
+  key is Word's column break: `resolve_break_in_table` makes the one command
+  the other before any gate reads it (a header has no column break, but
+  tables). Heading rows stay with the first part; refused in review mode.

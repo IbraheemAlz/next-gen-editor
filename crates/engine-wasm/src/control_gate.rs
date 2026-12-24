@@ -370,6 +370,10 @@ impl Engine {
                 };
                 Some((table, TableTouch::Rows(top, bottom)))
             }
+            Command::SplitTable => {
+                let (table, rect) = self.selected_cells()?;
+                Some((table, TableTouch::RowInserted(rect.top)))
+            }
             _ => None,
         };
         if let Some((table, touch)) = selected {

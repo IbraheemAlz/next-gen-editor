@@ -2477,6 +2477,9 @@ export const ARABIC: Words = {
     'Separate text with': 'فصل النص باستخدام',
     'Select the text to convert first': 'حدد أولًا النص الذي تريد تحويله',
     'Convert Text to Table...': 'تحويل النص إلى جدول...',
+    'Split Table': 'تقسيم الجدول',
+    'Make a table of its own of the rows from this one on':
+        'جعل الصفوف بدءًا من هذا الصف جدولًا مستقلًا',
     'Convert to Text…': 'تحويل إلى نص…',
     'Turn the selected rows, or the whole table, into text':
         'تحويل الصفوف المحددة، أو الجدول كله، إلى نص',
@@ -2858,6 +2861,8 @@ export const ENGINE_ARABIC: Words = {
     'Speech bubble inserted': 'تم إدراج فقاعة كلام',
     'Table sorted': 'تم فرز الجدول',
     'Paragraphs sorted': 'تم فرز الفقرات',
+    'Table split': 'تم تقسيم الجدول',
+    'Paragraph added above the table': 'تمت إضافة فقرة فوق الجدول',
     'Moved up': 'تم النقل إلى الأعلى',
     'Moved down': 'تم النقل إلى الأسفل',
     'Text converted to a table, {rows} rows by {columns} columns':
