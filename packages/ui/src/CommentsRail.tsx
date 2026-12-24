@@ -21,9 +21,8 @@
  * not under the cell paragraph's index read as a top-level block), and a
  * card's location button puts the caret in front of the commented text
  * through the same path (`SET_SELECTION`), then asks the host to reveal it
- * (`onNavigate`). The rail refetches on every document mutation
- * (`PAINTED.mutation_seq`), so typing before an anchor keeps the listed
- * position on the same text.
+ * (`onNavigate`). Typing before an anchor moves it: the rail asks again when
+ * the keys pause, and before it goes there.
  *
  * Issue #387 — the active thread is the shared comment focus
  * (`commentFocusFor`): clicking a comment's on-canvas highlight
@@ -52,9 +51,10 @@ import {
     type LogicalPos,
     type LogicalRange,
 } from '@nge/core';
+import { holdPlace } from './cardFocus';
 import { answerOf, answerTo, commentDraftsFor } from './commentDrafts';
 import { commentFocusFor } from './commentFocus';
-import { createDocumentRows, createRowsInFlight } from './documentRows';
+import { createDocumentRows, createKeptList, createRowsInFlight } from './documentRows';
 import { Icon } from './icons';
 import { t } from './language';
 import { protectionGate, type ProtectionGate } from './protectionGate';
@@ -77,6 +77,8 @@ export interface CommentsRailProps {
 
 /** One top-level comment plus its replies (ordered by id). */
 interface CommentThread {
+    /** The root's. */
+    readonly id: number;
     root: CommentSnapshot;
     replies: CommentSnapshot[];
 }
@@ -140,14 +142,14 @@ function groupThreads(rows: readonly CommentSnapshot[]): CommentThread[] {
     };
     const threads = new Map<number, CommentThread>();
     for (const c of rows) {
-        if (c.parent_id == null) threads.set(c.id, { root: c, replies: [] });
+        if (c.parent_id == null) threads.set(c.id, { id: c.id, root: c, replies: [] });
     }
     for (const c of rows) {
         if (c.parent_id == null) continue;
         const root = rootOf(c);
         const t = threads.get(root.id);
         if (t) t.replies.push(c);
-        else threads.set(c.id, { root: c, replies: [] });
+        else threads.set(c.id, { id: c.id, root: c, replies: [] });
     }
     for (const t of threads.values()) t.replies.sort((a, b) => a.id - b.id);
     /* Issue #254 — document order of the thread anchors. */
@@ -171,7 +173,9 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
     const noReply = closed(protectionGate(editorState, 'replyToComment'), 'REPLY_TO_COMMENT');
     const noResolve = closed(protectionGate(editorState, 'resolveComment'), 'RESOLVE_COMMENT');
     const noDelete = closed(protectionGate(editorState, 'deleteComment'), 'DELETE_COMMENT');
-    const { rows, error, refresh } = createDocumentRows(engine, 'commentsSnapshot');
+    /* Asked for behind a closed column too: the buttons of the Review tab and
+       the highlight of the comment at the caret go by these places. */
+    const { rows, error, refresh, stale } = createDocumentRows(engine, 'commentsSnapshot');
     const drafts = commentDraftsFor(engine);
     createEffect(() => drafts.listed(rows() ?? []));
     const answer = (c: CommentSnapshot) => drafts.words(answerTo(c));
@@ -181,7 +185,7 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
     const activeId = focus.activeId;
     const setActiveId = focus.setActiveId;
     let listEl: HTMLUListElement | undefined;
-    const threads = createMemo(() => groupThreads(rows() ?? []));
+    const threads = createKeptList(() => groupThreads(rows() ?? []));
     const places = createMemo(() =>
         threads().map((t) => ({ id: t.root.id, range: anchorOf(t.root) })),
     );
@@ -211,11 +215,14 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
     /* Issue #690 — a second press never reaches the engine as a delete of an
        id that no longer exists (a `NoSuchTarget` toast). */
     const deleting = createRowsInFlight<number>();
-    const remove = (id: number) =>
-        deleting.run(id, async () => {
+    const remove = async (id: number) => {
+        const goOn = holdPlace(() => listEl);
+        await deleting.run(id, async () => {
             await cmd.deleteComment(id);
             await refresh();
         });
+        goOn();
+    };
     const toggleResolved = async (c: CommentSnapshot) => {
         await cmd.resolveComment(c.id, !c.resolved);
         await refresh();
@@ -225,11 +232,16 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
      * reveals it. The text is not selected (issue #1165): the document has
      * the focus after a click on a card, and the next letter would replace
      * it. Its highlight says how far the comment reaches. */
-    const goTo = async (c: CommentSnapshot) => {
+    const goTo = async (id: number) => {
+        /* The keys just before the click have moved it. Else at once: the next
+           key belongs in front of the comment. */
+        if (stale()) await refresh();
+        const c = rows()?.find((row) => row.id === id);
+        if (c === undefined) return;
         const { start } = anchorOf(c);
         if (editorState.editingStory() !== undefined) await cmd.exitHeaderFooter();
         await cmd.setSelection({ start, end: start }, start);
-        setActiveId(c.id);
+        setActiveId(id);
         props.onNavigate?.(c);
     };
     /* Issue #863 — the buttons of the Review tab act on this list. */
@@ -237,10 +249,7 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
     createEffect(() => pane.report('comments', rows()?.length ?? 0));
     focus.setList({
         threads: places,
-        goTo: (id) => {
-            const comment = rows()?.find((c) => c.id === id);
-            if (comment) void goTo(comment);
-        },
+        goTo: (id) => void goTo(id),
         remove: (id) => void remove(id),
     });
     onCleanup(() => focus.setList(undefined));
@@ -281,29 +290,17 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
         });
     };
 
-    /* Issue #254 / #266 — refetch on every document mutation, not only on
-       load: a comment added from the toolbar must appear, and typing
-       before an anchor moves its listed offset. `PAINTED.mutation_seq`
-       moves exactly when the document changed (never on caret moves or
-       view commands); a plain closure variable, read only in the
-       callback, so nothing reactive re-subscribes. */
-    let lastMutationSeq: number | null = null;
-    createEffect(() => {
-        const unsub = engine.subscribe((evt) => {
-            if (evt.type === 'DOCUMENT_LOADED' || evt.type === 'DOCUMENT_CLOSED') {
+    onCleanup(
+        engine.subscribe((evt) => {
+            if (
+                evt.type === 'DOCUMENT_LOADED' ||
+                evt.type === 'DOCUMENT_CLOSED' ||
+                evt.type === 'RECOVERED'
+            ) {
                 setActiveId(null);
-            } else if (evt.type === 'RECOVERED') {
-                setActiveId(null);
-            } else if (evt.type === 'PAINTED') {
-                const seq = evt.mutation_seq ?? null;
-                if (lastMutationSeq !== null && seq !== lastMutationSeq) {
-                    void refresh();
-                }
-                lastMutationSeq = seq;
             }
-        });
-        onCleanup(unsub);
-    });
+        }),
+    );
 
     return (
         <aside class="nge-cm" aria-label={t('Comments')}>
@@ -336,7 +333,7 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                         el.closest('button, textarea, input, a')
                                     )
                                         return;
-                                    void goTo(thread.root);
+                                    void goTo(thread.id);
                                 }}
                             >
                                 <div class="nge-cm__card-head">
@@ -363,7 +360,7 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                         type="button"
                                         aria-label={t('Go to comment')}
                                         title={t('Go to the commented text')}
-                                        onClick={() => void goTo(thread.root)}
+                                        onClick={() => void goTo(thread.id)}
                                     >
                                         {t('Show in the document')}
                                     </button>
