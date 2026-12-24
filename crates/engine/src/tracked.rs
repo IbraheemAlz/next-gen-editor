@@ -366,8 +366,9 @@ impl DocumentTree {
                 let _ = mutate_paragraph_in_top(&mut blocks, &right_path, |p| *p = right);
             }
             out.blocks = blocks;
-            if let Some(halves) = &halves {
-                out = out.with_halves_set_like(&path, halves, ReviewStamp { author, date });
+            if let Some((left, right)) = &halves {
+                let like = [Some(left), Some(right)];
+                out = out.with_parts_set_like(&path, like, ReviewStamp { author, date });
             }
         }
         out

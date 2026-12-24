@@ -12886,13 +12886,26 @@ impl DocumentTree {
             }
         }
         let above = self.paste_goes_above(target, offset, &pasted);
+        /* Issue #1110 — struck text is no text: what the paste makes of the
+        one paragraph the lines around it will be. */
+        let like = review.and_then(|stamp| {
+            let at = LogicalPos::new(target.clone(), offset);
+            let (one, at) = self.paragraph_when_accepted(&at)?;
+            let parts = self.pasted_into(&one, at, &pasted, above, None).blocks;
+            Some((parts, stamp))
+        });
         let Pasted { blocks, caret } = self.pasted_into(into, offset, &pasted, above, review);
+        let like = like.filter(|(parts, _)| parts.len() == blocks.len());
         let (container, idx) = split_block_path(target);
         let last = idx + blocks.len() as u32 - 1;
         let caret = LogicalPos::new(block_path_in(&container, last), caret);
         let mut out = self.clone();
         if splice_block_in_top(&mut out.blocks, target, blocks).is_none() {
             return (self.clone(), LogicalPos::new(target.clone(), offset));
+        }
+        if let Some((parts, stamp)) = &like {
+            let parts = parts.iter().map(Block::as_paragraph);
+            out = out.with_parts_set_like(target, parts, *stamp);
         }
         let mut out = out.with_list_markers_refreshed();
         /* Issue #252 — comment anchors follow the text around the paste:

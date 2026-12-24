@@ -1,9 +1,9 @@
 ---
 description: Review mode — the four markup views, going from change to change, what is recorded.
 paths:
-  - "crates/engine/src/{review_view,change_steps,change_words,changed_places,recorded,section_change,para_change,table_change,tracked,revision}*.rs"
+  - "crates/engine/src/{review_view,change_steps,change_words,changed_places,recorded,section_change,para_change,table_change,tracked,revision,joined_look,move_marks}*.rs"
   - "crates/engine-wasm/src/{review_*,change_bar*}.rs"
-  - "crates/layout/src/change_bars.rs"
+  - "crates/layout/src/{change_bars,review_pilcrow}.rs"
   - "packages/ui/src/{Markup,Change,change,TrackChanges,Review}*"
   - "ts/e2e/{markup-views,change-steps,tracked-*}.spec.ts"
 ---

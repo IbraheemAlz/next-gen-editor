@@ -17,11 +17,11 @@
 //! reads the same, and stays a heading.
 
 use crate::hidden_text::HiddenText;
-use crate::revisions::resolve_text_revisions;
+use crate::revisions::{holds_only_new_text, resolve_text_revisions};
 use crate::tracked_format::Look;
 use crate::{
-    BlockPath, DocumentTree, LogicalPos, Paragraph, PathStep, ReviewStamp, bump_last_block_index,
-    envelope, mutate_paragraph_in_top, recompute_paragraph_props,
+    BlockPath, DocumentTree, LogicalPos, Paragraph, PathStep, ReviewStamp, Revision, RevisionKind,
+    bump_last_block_index, envelope, mutate_paragraph_in_top, recompute_paragraph_props,
 };
 
 /// The blocks `first..=last` of one list: one paragraph once every change is
@@ -55,11 +55,13 @@ fn text_stays(p: &Paragraph) -> bool {
 }
 
 impl Paragraph {
-    /// Be set as `look` is: its properties, its list, the formatting of its
+    /// Be set as `like` is: its properties, its list, the formatting of its
     /// mark. What is recorded of this paragraph stays, what it had before is
-    /// recorded with it.
+    /// recorded with it. A new one of the author never looked otherwise.
     fn be_set_like(&mut self, like: &Paragraph, stamp: ReviewStamp<'_>, look: &Look<'_>) {
         let was = self.clone();
+        let own = |r: &Revision| r.kind == RevisionKind::Insert && r.author == stamp.author;
+        let new = self.mark_revisions.iter().any(own) && holds_only_new_text(self);
         self.style_id = like.style_id.clone();
         self.direct_overrides = like.direct_overrides.clone();
         self.props = like.props.clone();
@@ -67,9 +69,11 @@ impl Paragraph {
         self.resolved_marker = like.resolved_marker.clone();
         self.resolved_list_indent = like.resolved_list_indent;
         self.keep_attachments_of(&was);
-        self.settle_props_change(&was, Some(stamp));
+        self.settle_props_change(&was, (!new).then_some(stamp));
         if self.mark_style != like.mark_style {
-            self.record_mark_format_change(stamp.author, stamp.date);
+            if !new {
+                self.record_mark_format_change(stamp.author, stamp.date);
+            }
             self.mark_style = like.mark_style.clone();
             self.drop_restored_mark_change(look);
         }
@@ -199,7 +203,11 @@ impl DocumentTree {
         let cascade = self.style_cascade();
         let look = Look::new(&cascade, &self.style_run_defaults, like.style_id.as_deref());
         let mut blocks = self.blocks.clone();
-        mutate_paragraph_in_top(&mut blocks, path, |p| p.be_set_like(like, stamp, &look))?;
+        mutate_paragraph_in_top(&mut blocks, path, |p| {
+            p.be_set_like(like, stamp, &look);
+            /* What its new style says is nothing the paragraph says (#841). */
+            cascade.recompute_recorded(p, &self.style_defaults);
+        })?;
         Some(self.with_blocks(blocks).with_list_markers_refreshed())
     }
 
@@ -309,21 +317,24 @@ impl DocumentTree {
         ((left, right), offset)
     }
 
-    /// This tree, where Enter under review split the paragraph at `left`, with
-    /// the looks of `halves` on the two paragraphs that will be there.
-    pub(crate) fn with_halves_set_like(
+    /// This tree, where Enter or a paste under review made several blocks of
+    /// the paragraph at `first`, with the looks of `like` on the paragraphs
+    /// that will be there, one for each of them (`None`: no paragraph).
+    pub(crate) fn with_parts_set_like<'a>(
         self,
-        left: &BlockPath,
-        halves: &(Paragraph, Paragraph),
+        first: &BlockPath,
+        like: impl IntoIterator<Item = Option<&'a Paragraph>>,
         stamp: ReviewStamp<'_>,
     ) -> Self {
         let mut out = self;
-        let right = bump_last_block_index(left);
-        for (path, like) in [(left, &halves.0), (&right, &halves.1)] {
-            let set = out.joined(path).and_then(|(joined, _)| {
+        let mut path = first.clone();
+        for like in like {
+            let set = like.and_then(|like| {
+                let (joined, _) = out.joined(&path)?;
                 out.with_paragraph_set_like(&out.decides(&joined), like, stamp)
             });
             out = set.unwrap_or(out);
+            path = bump_last_block_index(&path);
         }
         out
     }

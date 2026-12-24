@@ -11,13 +11,19 @@ use format_docx::test_fixtures::docx_with_styles;
 
 const HEADING: &str = "<w:p><w:pPr><w:pStyle w:val=\"Heading1\"/></w:pPr>\
                        <w:r><w:t xml:space=\"preserve\">Annual report</w:t></w:r></w:p>";
-const ARABIC: &str = "<w:p><w:pPr><w:bidi/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr>\
+/* As Word writes it: the mark says the line's direction too. */
+const ARABIC: &str = "<w:p><w:pPr><w:bidi/><w:rPr><w:rtl/></w:rPr></w:pPr><w:r><w:rPr><w:rtl/></w:rPr>\
                       <w:t xml:space=\"preserve\">\u{062A}\u{0642}\u{0631}\u{064A}\u{0631}</w:t></w:r></w:p>";
+/* The heading's style says something of every kind the body's does not: none
+of it may end up on a line itself. */
 const STYLES: &str = "<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\">\
-                      <w:name w:val=\"Normal\"/></w:style>\
+                      <w:name w:val=\"Normal\"/><w:pPr><w:spacing w:after=\"160\" \
+                      w:line=\"278\" w:lineRule=\"auto\"/></w:pPr></w:style>\
                       <w:style w:type=\"paragraph\" w:styleId=\"Heading1\">\
                       <w:name w:val=\"heading 1\"/><w:basedOn w:val=\"Normal\"/>\
-                      <w:next w:val=\"Normal\"/></w:style>";
+                      <w:next w:val=\"Normal\"/><w:pPr><w:keepNext/><w:spacing w:before=\"360\" \
+                      w:after=\"80\"/><w:ind w:left=\"240\"/></w:pPr>\
+                      <w:rPr><w:b/><w:sz w:val=\"40\"/></w:rPr></w:style>";
 const WORD: &str = "\u{0643}\u{0644}\u{0645}\u{0629} ";
 
 /// The lines in the only cell of a table, a paragraph behind it.
@@ -203,7 +209,11 @@ fn enter_over_the_text_of_a_heading() {
     ] {
         check(&lines, &nothing, (from, to), &enter);
         check(&lines, &nothing, (from, to), &|e| {
-            done(apply(e, Command::InsertPageBreak { at: None }));
+            /* A cell takes no page break. */
+            match e.undo.current().blocks[0].as_paragraph().is_some() {
+                true => done(apply(e, Command::InsertPageBreak { at: None })),
+                false => enter(e),
+            }
         });
         check(&lines, &nothing, (from, to), &|e| {
             enter(e);
@@ -234,11 +244,58 @@ fn enter_from_one_line_into_the_next() {
     }
 }
 
+/// Behind the end of a line that is struck stands the same paragraph.
+#[test]
+fn what_is_put_in_behind_a_struck_line_end() {
+    let joined = |e: &mut Engine| {
+        let caret = |e: &Engine| e.selection.clone().expect("a caret").caret;
+        let second = caret(e);
+        delete(e, false);
+        let path = bridge_to_engine_path(second.path.clone());
+        let parted = e.with_selection_doc(|d| {
+            let line = d.paragraph_at_path(&path);
+            line.is_some_and(|p| p.text.starts_with("some"))
+        });
+        let (at, offset) = if parted { (second, 5) } else { (caret(e), 18) };
+        let at = BridgeLogicalPos { offset, ..at };
+        let range = BridgeLogicalRange {
+            start: at.clone(),
+            end: at.clone(),
+        };
+        done(apply(e, Command::SetSelection { range, caret: at }));
+    };
+    let lines = [HEADING, &*p("some text"), &*p("the end")];
+    let at = ((1, 0), (1, 0));
+    let ways: [&dyn Fn(&mut Engine); 5] = [
+        &enter,
+        &|e| typed(e, "x"),
+        &|e| pasted(e, "one\ntwo\nthree"),
+        &|e| pasted_html(e, "<p>one</p><p>two</p>"),
+        &|e| pasted_html(e, "<p style=\"text-align:center\">one</p>"),
+    ];
+    for way in ways {
+        check(&lines, &nothing, at, &|e| {
+            joined(e);
+            way(e);
+        });
+    }
+}
+
 #[test]
 fn a_line_joined_first_and_emptied_later() {
     let lines = [HEADING, &*p("text"), &*p("end")];
     check(&lines, &nothing, ((0, 13), (0, 13)), &|e| {
         delete(e, true);
+        /* Behind the heading's words, on whichever side of its struck end. */
+        let mut at = e.selection.clone().expect("a caret").caret;
+        if let Some(BridgePathStep::Block { idx }) = at.path.steps.last_mut() {
+            (*idx, at.offset) = (0, 13);
+        }
+        let range = BridgeLogicalRange {
+            start: at.clone(),
+            end: at.clone(),
+        };
+        done(apply(e, Command::SetSelection { range, caret: at }));
         for _ in 0..13 {
             delete(e, false);
         }
@@ -249,14 +306,30 @@ fn a_line_joined_first_and_emptied_later() {
     });
 }
 
+fn pasted(e: &mut Engine, text: &str) {
+    let text = text.to_owned();
+    done(apply(e, Command::PastePlain { text }));
+}
+
+fn pasted_html(e: &mut Engine, html: &str) {
+    let html = html.to_owned();
+    done(apply(e, Command::PasteHtml { html }));
+}
+
 #[test]
 fn a_paste_and_a_composition_go_the_same_way() {
     let lines = [HEADING, &*p("some text"), &*p("the end")];
     for to in [(0, 13), (1, 0), (1, 4)] {
-        check(&lines, &nothing, ((0, 0), to), &|e| {
-            let text = "one\ntwo".to_owned();
-            done(apply(e, Command::PastePlain { text }));
-        });
+        for from in [(0, 0), (0, 6)] {
+            check(&lines, &nothing, (from, to), &|e| pasted(e, "one\ntwo"));
+            for html in [
+                "<p>new <b>words</b></p>",
+                "<h1>new</h1><p style=\"text-align:center\">words</p>",
+                "<p style=\"text-align:center\">a</p><p>b</p><h1>c</h1>",
+            ] {
+                check(&lines, &nothing, (from, to), &|e| pasted_html(e, html));
+            }
+        }
         check(&lines, &nothing, ((0, 0), to), &|e| {
             done(apply(e, Command::BeginComposition { at: None }));
             let text = "\u{0643}".to_owned();
