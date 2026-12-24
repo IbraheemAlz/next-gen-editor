@@ -663,6 +663,21 @@ struct UndoCarets {
     /// amends this step instead of pushing one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     burst: Option<OpenBurst>,
+    /// Issue #1259 — where the user was when undoing began with this step,
+    /// the newest one, if that was not the story it ends in (a note is
+    /// written and left again): where the Redo of it ends, for nothing is
+    /// undone any more then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    left_at: Option<Box<UndoPlace>>,
+}
+
+/// See [`UndoCarets::left_at`]: a selection, the story it is in, and the body
+/// selection waiting behind that.
+#[derive(Clone, ::serde::Serialize, ::serde::Deserialize)]
+struct UndoPlace {
+    story: StoryTarget,
+    selection: SelectionState,
+    stash: Option<SelectionState>,
 }
 
 /// See [`UndoCarets::stash`].
@@ -1429,6 +1444,11 @@ impl StoryTarget {
             StoryTarget::Note { .. } => PastePlace::Note,
             StoryTarget::TextBox { .. } => PastePlace::TextBox,
         }
+    }
+
+    /// Both the body, both a header, both a note, ….
+    fn same_kind(&self, other: &Self) -> bool {
+        std::mem::discriminant(self) == std::mem::discriminant(other)
     }
 
     /// The story this target edits (`None` for the body), as the engine
@@ -11850,6 +11870,7 @@ impl Engine {
                     }),
                     story: was.story,
                     burst: None,
+                    left_at: None,
                 });
             }
             let undo = &self.undo;
@@ -11863,13 +11884,44 @@ impl Engine {
         }
     }
 
-    /// Epic #555 row 35 — put back the selection an undo step recorded
-    /// (`before` for Undo, `after` for Redo) when the edited story is the one
-    /// the step left (for Redo: started in); otherwise the caller's clamp
-    /// keeps the live selection. Issue #1037 — the story and the body
-    /// selection waiting behind it go back too, by the address they had in
-    /// the very tree the step goes to: `true` when they did, and there is
-    /// nothing left to map ([`Self::story_validity_guard`]).
+    /// Issue #1259 — undoing begins with the newest step: keep where the
+    /// user is, when that is another story than the one the step ends in
+    /// ([`UndoCarets::left_at`]).
+    fn note_undo_start(&mut self) {
+        if self.undo.can_redo() {
+            return;
+        }
+        let step = self.undo.current_step();
+        let Some(entry) = step.and_then(|id| self.undo_carets.get_mut(&id)) else {
+            return;
+        };
+        let elsewhere = entry.story_after().part() != self.active_story.part();
+        entry.left_at = self
+            .selection
+            .clone()
+            .filter(|_| elsewhere)
+            .map(|selection| {
+                Box::new(UndoPlace {
+                    story: self.active_story.clone(),
+                    selection,
+                    stash: self.stashed_body_selection.clone(),
+                })
+            });
+    }
+
+    /// Epic #555 row 35 — put back the selection an undo step recorded:
+    /// `before` for Undo, `after` for Redo. Issue #1037 — the story it is in
+    /// and the body selection waiting behind it go back too, by the address
+    /// they had in the very tree the step goes to: `true` when they did, and
+    /// there is nothing left to map ([`Self::story_validity_guard`]).
+    ///
+    /// Issue #1259 — a redone step leads to its own place. When another story
+    /// is open than the one it began in, that one is left as Escape leaves it:
+    /// a note opened by one redone step must not take what is typed behind the
+    /// next one. The newest step leads back to where the undoing began
+    /// ([`UndoCarets::left_at`]). Undo keeps the story that is open (issues
+    /// #715 / #787), so a step made in another one only changes that one's
+    /// text, and the caller's clamp keeps the caret.
     fn restore_undo_caret(&mut self, step: Option<u64>, redo: bool) -> bool {
         let Some(entry) = step.and_then(|id| self.undo_carets.get(&id)) else {
             return false;
@@ -11879,34 +11931,56 @@ impl Engine {
         } else {
             (entry.story_after(), &entry.story, &entry.before)
         };
-        if *from != self.active_story {
+        let here = from.part() == self.active_story.part();
+        let stays_in_body = *to == StoryTarget::Body && !self.story_active();
+        if !here && !redo && !stays_in_body {
             return false;
         }
-        if let Some(stash) = entry.stash.as_deref() {
-            let (from, to) = if redo {
-                (&stash.before, &stash.after)
+        let left_at = entry.left_at.as_deref().filter(|_| redo);
+        let (story, sel, stash) = if let Some(place) = left_at {
+            (&place.story, &place.selection, place.stash.clone())
+        } else {
+            /* What waits in the body while the step's own story is open. */
+            let waits = if here || self.story_active() {
+                self.stashed_body_selection.clone()
             } else {
-                (&stash.after, &stash.before)
+                self.selection.clone()
             };
-            /* Another one was left there since: it stays, clamped. */
-            if *from == self.stashed_body_selection {
-                self.stashed_body_selection = to.clone();
-            }
-        }
+            let waits = waits.filter(|_| here || *from != StoryTarget::Body);
+            let moved = entry.stash.as_deref().map(|s| match redo {
+                true => (&s.before, &s.after),
+                false => (&s.after, &s.before),
+            });
+            let stash = match moved {
+                Some((was, now)) if *was == waits => now.clone(),
+                /* Another one was left there since: it stays, clamped. */
+                _ => waits,
+            };
+            /* The same part, entered on another page: the user stays there. */
+            let story = match entry.story_after {
+                None if here => &self.active_story,
+                _ => to,
+            };
+            (story, sel, stash)
+        };
+        let story = story.clone();
+        let switched = !(here && self.active_story.same_kind(&story))
+            && self.active_story.part() != story.part();
         self.selection = Some(SelectionState {
             ideal_x: None,
             ..sel.clone()
         });
         let mark = entry.mark.filter(|_| !redo);
-        self.active_story = to.clone();
-        if !self.story_active() {
-            self.stashed_body_selection = None;
-        }
+        self.active_story = story;
+        self.stashed_body_selection = stash.filter(|_| self.story_active());
         if let Some(by_paragraphs) = mark {
             self.note_mark(by_paragraphs);
         }
         self.pending_format = None;
         self.caret_affinity = CaretAffinity::default();
+        if switched {
+            self.announce_story();
+        }
         true
     }
 
@@ -13340,6 +13414,7 @@ impl Engine {
         /* Epic #555 row 35 — Undo restores the caret from before the
         step it takes back. */
         let step = self.undo.current_step();
+        self.note_undo_start();
         if self.undo.undo() && self.restore_undo_caret(step, false) {
             history = None;
         }
@@ -14308,7 +14383,8 @@ impl Engine {
     fn do_redo(&mut self) -> Event {
         /* Issues #715 / #787 — see `do_undo`. */
         let mut history = self.story_history();
-        /* Epic #555 row 35 — Redo restores the caret the step left. */
+        /* Epic #555 row 35 — Redo restores the caret the step left, in the
+        story it left it in (issue #1259). */
         if self.undo.redo() && self.restore_undo_caret(self.undo.current_step(), true) {
             history = None;
         }
@@ -18719,6 +18795,29 @@ impl Engine {
         self.pending_announcements.push((priority, message.into()));
     }
 
+    /// Say which part of the document is being edited now.
+    fn announce_story(&mut self) {
+        let said = match &self.active_story {
+            StoryTarget::Body => "Returned to document body".to_string(),
+            StoryTarget::Header { .. } => "Editing header".to_string(),
+            StoryTarget::Footer { .. } => "Editing footer".to_string(),
+            StoryTarget::TextBox { .. } => return self.announce_box("Editing text box"),
+            StoryTarget::Note { kind, id, .. } => {
+                let what = match kind {
+                    engine::NoteKind::Footnote => "footnote",
+                    engine::NoteKind::Endnote => "endnote",
+                };
+                let id = u32::try_from(*id).unwrap_or(0);
+                let markers = self.painted_note_markers(self.undo.current());
+                match markers.get(&engine::NoteAnchor { kind: *kind, id }) {
+                    Some(marker) => format!("Editing {what} {marker}"),
+                    None => format!("Editing {what} {id}"),
+                }
+            }
+        };
+        self.announce(AnnouncementPriority::Polite, said);
+    }
+
     /// Assemble a `SelectionChanged` event from the current selection.
     /// The caret rectangle `selection_changed` reports when the active
     /// document has no laid-out line at all (an empty body before the
@@ -20348,19 +20447,7 @@ impl Engine {
         });
         self.caret_affinity = CaretAffinity::default();
         self.pending_format = None;
-        let marker = self
-            .painted_note_markers(self.undo.current())
-            .get(&anchor)
-            .cloned()
-            .unwrap_or_else(|| anchor.id.to_string());
-        let what = match anchor.kind {
-            engine::NoteKind::Footnote => "footnote",
-            engine::NoteKind::Endnote => "endnote",
-        };
-        self.announce(
-            AnnouncementPriority::Polite,
-            format!("Editing {what} {marker}"),
-        );
+        self.announce_story();
     }
 
     /// Issue #80 — 0-based index of the laid-out page whose vertical
@@ -20633,7 +20720,7 @@ impl Engine {
         }
         self.active_story = story;
         self.caret_to_story_start();
-        self.announce_box("Editing text box");
+        self.announce_story();
     }
 
     /// `Command::InsertTextBox` (issue #83) — splice a floating text box
@@ -21049,14 +21136,7 @@ impl Engine {
         });
         self.caret_affinity = CaretAffinity::default();
         self.pending_format = None;
-        self.announce(
-            AnnouncementPriority::Polite,
-            if is_header {
-                "Editing header"
-            } else {
-                "Editing footer"
-            },
-        );
+        self.announce_story();
     }
 
     /// `Command::ExitHeaderFooter` (Phase 3, #39).
@@ -38994,6 +39074,11 @@ mod plain_typing_tests;
 /// selection behind it.
 #[cfg(test)]
 mod undo_story_tests;
+
+/// Issue #1259 — a redone step leads to its own place, and the last one back
+/// to where the undoing began.
+#[cfg(test)]
+mod redo_place_tests;
 
 /// Issue #964 — commands that name no place, over a click and a selection.
 #[cfg(test)]
