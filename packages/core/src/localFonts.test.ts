@@ -236,5 +236,12 @@ describe('oneFont (#907)', () => {
         for (let length = 4; length < file.length; length += 1) {
             expect(() => oneFont(file.subarray(0, length), 'Other')).toThrow(RangeError);
         }
+        /* A table that is the whole file, beside another one. */
+        const view = new DataView(file.buffer);
+        for (const row of [32, 76]) {
+            view.setUint32(row + 8, 0);
+            view.setUint32(row + 12, file.length);
+        }
+        expect(() => oneFont(file, 'Other')).toThrow('on top of each other');
     });
 });

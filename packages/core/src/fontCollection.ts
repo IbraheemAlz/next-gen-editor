@@ -59,7 +59,12 @@ export function oneFont(file: Uint8Array, postScriptName: string): Uint8Array {
     const tables = [...face.tables.values()];
     const head = 12 + 16 * tables.length;
     const padded = (length: number): number => Math.ceil(length / 4) * 4;
-    const out = new Uint8Array(tables.reduce((n, t) => n + padded(t.data.length), head));
+    /* Tables that all say "the whole file" would make a hundred of it. */
+    const size = tables.reduce((n, t) => n + padded(t.data.length), head);
+    if (size > head + padded(file.length) + 4 * tables.length) {
+        throw new RangeError('tables on top of each other');
+    }
+    const out = new Uint8Array(size);
     out.set(file.subarray(face.at, face.at + 12));
     viewOf(out).setUint16(4, tables.length);
     let at = head;
