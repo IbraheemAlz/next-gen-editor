@@ -119,9 +119,11 @@
 
 /* A notice about the document is a bar under the ribbon, as in Word: it takes
  * its room, instead of lying over the page or a button. One line where it
- * fits. */
+ * fits. The ribbon's menus open over it: a grid item has a `z-index` even
+ * when it is not positioned. */
 .nge-shell > .nge-recovery-banner {
     position: static;
+    z-index: auto;
     grid-area: notice;
     box-sizing: border-box;
     width: auto;
