@@ -235,7 +235,14 @@
     --nge-text-start: right;
     text-align: right;
 
-    & :not([dir], & [dir] *, input, select, textarea) {
+    /* Arabic words need none of that, the names of keys among them do. */
+    :root:not([data-nge-language="ar"]) & :not([dir], & [dir] *, input, select, textarea),
+    & kbd {
         unicode-bidi: plaintext;
     }
+}
+
+/* Arabic letters are joined: space between them would tear a word apart. */
+[data-nge-language="ar"] :is(.nge-root, .nge-dialog, .nge-trap) * {
+    letter-spacing: normal;
 }

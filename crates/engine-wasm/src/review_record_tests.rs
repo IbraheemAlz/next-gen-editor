@@ -126,7 +126,6 @@ fn plain_spelling(xml: &str) -> String {
         }
     }
     out.replace("</w:t><w:t>", "")
-        .replace("<w:ind w:start=", "<w:ind w:left=")
 }
 
 /// `parts` without the style definitions that came after `before` and that

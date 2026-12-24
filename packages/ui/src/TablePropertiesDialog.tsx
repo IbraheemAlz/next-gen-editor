@@ -49,8 +49,8 @@ export interface TablePropertiesDialogProps {
     onClose: () => void;
 }
 
-const span = (word: string, from: number, to: number) =>
-    from === to ? `${word} ${from + 1}` : `${word}s ${from + 1}–${to + 1}`;
+const span = (one: string, more: string, from: number, to: number) =>
+    from === to ? t(one, { n: from + 1 }) : t(more, { from: from + 1, to: to + 1 });
 
 export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (props) => {
     const cmd = createEditorCommands();
@@ -254,7 +254,12 @@ export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (pro
                         </fieldset>
                         <fieldset class="nge-tprops__section">
                             <legend class="nge-form__label">
-                                {span('Row', open().t.from_row, open().t.to_row)}
+                                {span(
+                                    'Row {n}',
+                                    'Rows {from}–{to}',
+                                    open().t.from_row,
+                                    open().t.to_row,
+                                )}
                             </legend>
                             <div class="nge-form__row">
                                 <span>{t('Height')}</span>
@@ -302,13 +307,20 @@ export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (pro
                                 refused={
                                     canRepeat(open().t)
                                         ? undefined
-                                        : 'Only rows at the top of a table repeat: select them from the first row on'
+                                        : t(
+                                              'Only rows at the top of a table repeat: select them from the first row on',
+                                          )
                                 }
                             />
                         </fieldset>
                         <fieldset class="nge-tprops__section">
                             <legend class="nge-form__label">
-                                {span('Column', open().t.from_col, open().t.to_col)}
+                                {span(
+                                    'Column {n}',
+                                    'Columns {from}–{to}',
+                                    open().t.from_col,
+                                    open().t.to_col,
+                                )}
                             </legend>
                             <div class="nge-form__row">
                                 <span>{t('Preferred width')}</span>

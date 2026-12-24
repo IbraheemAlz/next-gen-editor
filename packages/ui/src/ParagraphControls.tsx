@@ -170,7 +170,7 @@ export const ParagraphShadingButton: Component = () => {
             icon="shading"
             swatches={TEXT_SWATCHES}
             color={last()}
-            clearLabel="No colour"
+            clearLabel={t('No colour')}
             gate={gate}
             onPick={([r, g, b], hex) => {
                 setLast(hex);

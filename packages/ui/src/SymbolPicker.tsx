@@ -178,7 +178,7 @@ const Picker: Component<PickerProps> = (props) => {
                         autocomplete="off"
                         spellcheck={false}
                         placeholder={t('Search by name, for example {name}', {
-                            name: t(props.example),
+                            name: props.example,
                         })}
                         aria-label={t('Search symbols by name')}
                         aria-controls={listId}
@@ -268,7 +268,7 @@ export const SymbolPicker: Component = () => (
         word={t('Symbol')}
         title={t('Insert a symbol or special character')}
         icon="symbol"
-        example="em dash"
+        example={t('em dash')}
     />
 );
 
@@ -279,6 +279,6 @@ export const EmojiPicker: Component = () => (
         word={t('Emoji')}
         title={t('Insert an emoji')}
         icon="emoji"
-        example="thumbs up"
+        example={t('thumbs up')}
     />
 );

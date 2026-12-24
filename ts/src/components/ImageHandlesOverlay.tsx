@@ -25,7 +25,7 @@
  * Issue #206 — a picture inside a text box carries its `story` chain; every
  * command hands it back. */
 import { For, Show, createSignal } from 'solid-js';
-import { createEditorState } from '@nge/core';
+import { createEditorState, t } from '@nge/core';
 import { LayoutOptionsButton } from '@nge/ui';
 import { DEGREE, inOneTurn } from '@nge/ui/picture-model';
 import { pictureToolsFor } from '@nge/ui/picture-tools';
@@ -317,7 +317,7 @@ export function ImageHandlesOverlay(props: {
                                     class="image-body-drag"
                                     title={
                                         refusal()?.title ??
-                                        'Drag to reposition the floating image'
+                                        t('Drag to reposition the floating image')
                                     }
                                     onPointerDown={startMove}
                                 />
@@ -325,7 +325,7 @@ export function ImageHandlesOverlay(props: {
                             <Show when={selected()?.mediaKey !== '' && refusal() === undefined}>
                                 <div
                                     class="image-rotate"
-                                    title="Drag to rotate. Hold Shift for steps of 15°."
+                                    title={t('Drag to rotate. Hold Shift for steps of 15°.')}
                                     onPointerDown={startTurn}
                                 />
                             </Show>

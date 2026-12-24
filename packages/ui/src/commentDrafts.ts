@@ -12,7 +12,7 @@ import type { CommentSnapshot, EngineHandle, Event, LogicalRange } from '@nge/co
 export const NEW_COMMENT = 'new';
 
 /** The box of an answer to `c`. */
-export const answerTo = (c: Pick<CommentSnapshot, 'id'>): string => `answer to ${c.id}`;
+export const answerTo = (c: Pick<CommentSnapshot, 'id'>): string => `answer:${c.id}`;
 
 type Comment = Pick<CommentSnapshot, 'id' | 'author' | 'date' | 'text'>;
 

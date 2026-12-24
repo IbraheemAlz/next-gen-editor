@@ -135,10 +135,7 @@ pub(super) fn run_paragraph_spacing_roundtrip() -> Result<()> {
             .replacen("<w:p><w:r>", &format!("<w:p><w:pPr>{jc}</w:pPr><w:r>"), 1)
     );
     check("step 90", &archive, &centred, &body)?;
-    /* The regenerated spelling of an indent is logical (`w:start`). */
-    let regenerated = body
-        .replace("w:left=", "w:start=")
-        .replace("<w:t>", "<w:t xml:space=\"preserve\">");
+    let regenerated = body.replace("<w:t>", "<w:t xml:space=\"preserve\">");
     let (regenerated, _) = regenerated.split_once("<w:tbl>").context("table")?;
     check(
         "step 90 (no source)",
@@ -160,7 +157,7 @@ pub(super) fn run_paragraph_spacing_roundtrip() -> Result<()> {
     let body = PARAGRAPH_SPACING_BODY
         .replace(
             "<w:pStyle w:val=\"Indented\"/></w:pPr>",
-            "<w:pStyle w:val=\"Indented\"/><w:ind w:start=\"0\" w:firstLine=\"0\"/></w:pPr>",
+            "<w:pStyle w:val=\"Indented\"/><w:ind w:left=\"0\" w:firstLine=\"0\"/></w:pPr>",
         )
         .replace("<w:ind w:left=\"0\"/>", "<w:ind w:left=\"360\"/>");
     check("step 91", &archive, &flush, &body)?;

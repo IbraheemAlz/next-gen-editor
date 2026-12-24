@@ -347,7 +347,6 @@ export const ARABIC: Words = {
     Comments: 'التعليقات',
     'No comments in this document.': 'لا توجد تعليقات في هذا المستند.',
     'Go to comment': 'الانتقال إلى التعليق',
-    'Go to the commented text': 'الانتقال إلى النص المعلَّق عليه',
     'Show in the document': 'إظهار في المستند',
     'Reply to comment': 'الرد على التعليق',
     Reply: 'رد',
@@ -789,13 +788,13 @@ export const ARABIC: Words = {
     'Print now': 'طباعة الآن',
     'Export now': 'تصدير الآن',
     'The browser needs one more click before it shows your files.':
-        'يحتاج المتصفح إلى نقرة أخرى قبل أن يعرض ملفاتك.',
+        'يحتاج المستعرض إلى نقرة أخرى قبل أن يعرض ملفاتك.',
     'Choose a file…': 'اختيار ملف…',
     'The browser blocked the tab with the pages to print.':
-        'حظر المتصفح علامة التبويب التي فيها الصفحات المراد طباعتها.',
+        'حظر المستعرض علامة التبويب التي فيها الصفحات المراد طباعتها.',
     'Open it': 'فتحها',
     'This browser cannot show a PDF, so the document was downloaded as one. Open that file to print it.':
-        'لا يستطيع هذا المتصفح عرض ملف PDF، لذلك تم تنزيل المستند بهذا التنسيق. افتح الملف لطباعته.',
+        'لا يستطيع هذا المستعرض عرض ملف PDF، لذلك تم تنزيل المستند بهذا التنسيق. افتح الملف لطباعته.',
     '{n} characters could not be saved and were replaced.': {
         one: 'تعذّر حفظ حرف واحد فاستُبدل.',
         two: 'تعذّر حفظ حرفين فاستُبدلا.',
@@ -1033,9 +1032,9 @@ export const ARABIC: Words = {
     'Dismiss recovery notice': 'إخفاء إشعار الاسترداد',
     'Your unsaved changes were reopened': 'أُعيد فتح تغييراتك غير المحفوظة',
     'The page was closed or reloaded with unsaved changes, and the editor could not set them aside (the browser storage may be full), so it reopened them instead of starting a new document.':
-        'أُغلقت الصفحة أو أُعيد تحميلها وفيها تغييرات غير محفوظة، ولم يتمكن المحرر من وضعها جانبًا (ربما امتلأ تخزين المتصفح)، لذلك أعاد فتحها بدلًا من بدء مستند جديد.',
+        'أُغلقت الصفحة أو أُعيد تحميلها وفيها تغييرات غير محفوظة، ولم يتمكن المحرر من وضعها جانبًا (ربما امتلأ تخزين المستعرض)، لذلك أعاد فتحها بدلًا من بدء مستند جديد.',
     'Save your work now; free browser storage to keep earlier sessions aside.':
-        'احفظ عملك الآن؛ وأخلِ مساحة في تخزين المتصفح للاحتفاظ بالجلسات السابقة.',
+        'احفظ عملك الآن؛ وأخلِ مساحة في تخزين المستعرض للاحتفاظ بالجلسات السابقة.',
     'Your document could not be recovered': 'تعذّر استرداد مستندك',
     'The editor crashed and none of its recovery points could be read, so it started over with a new document. Changes since you last saved are lost.':
         'تعطّل المحرر وتعذّرت قراءة نقاط الاسترداد كلها، لذلك بدأ من جديد بمستند جديد. فُقدت التغييرات التي أُجريت بعد آخر حفظ.',
@@ -1055,13 +1054,13 @@ export const ARABIC: Words = {
     'Some of your latest edits could not be restored': 'تعذّرت استعادة بعض أحدث تغييراتك',
     'The editor could not record {n} recent changes before it crashed (browser storage was failing), so the recovered document is missing them.': {
         one:
-            'لم يتمكن المحرر من تسجيل آخر تغيير قبل تعطّله (بسبب خلل في تخزين المتصفح)، لذلك لا يحتويه المستند المسترد.',
+            'لم يتمكن المحرر من تسجيل آخر تغيير قبل تعطّله (بسبب خلل في تخزين المستعرض)، لذلك لا يحتويه المستند المسترد.',
         two:
-            'لم يتمكن المحرر من تسجيل آخر تغييرين قبل تعطّله (بسبب خلل في تخزين المتصفح)، لذلك لا يحتويهما المستند المسترد.',
+            'لم يتمكن المحرر من تسجيل آخر تغييرين قبل تعطّله (بسبب خلل في تخزين المستعرض)، لذلك لا يحتويهما المستند المسترد.',
         few:
-            'لم يتمكن المحرر من تسجيل آخر {n} تغييرات قبل تعطّله (بسبب خلل في تخزين المتصفح)، لذلك لا يحتويها المستند المسترد.',
+            'لم يتمكن المحرر من تسجيل آخر {n} تغييرات قبل تعطّله (بسبب خلل في تخزين المستعرض)، لذلك لا يحتويها المستند المسترد.',
         other:
-            'لم يتمكن المحرر من تسجيل آخر {n} تغييرًا قبل تعطّله (بسبب خلل في تخزين المتصفح)، لذلك لا يحتويها المستند المسترد.',
+            'لم يتمكن المحرر من تسجيل آخر {n} تغييرًا قبل تعطّله (بسبب خلل في تخزين المستعرض)، لذلك لا يحتويها المستند المسترد.',
     },
     'Some edits could not be replayed': 'تعذّرت إعادة بعض التغييرات',
     '{n} logged edits outside Word’s limits were skipped while recovering, so the recovered document does not include them.': {
@@ -1118,11 +1117,11 @@ export const ARABIC: Words = {
         'قد يكون الرسم أبطأ. لتجربة عارض GPU مرة أخرى، استخدم Retry في Dev HUD (Ctrl+Shift+D).',
     'Your edits are not being recorded': 'لا تُسجَّل تغييراتك',
     'The editor could not write its recovery journal (the browser storage may be full or blocked). If the editor crashes now, recovery will miss your recent edits.':
-        'لم يتمكن المحرر من كتابة سجل الاسترداد (ربما امتلأ تخزين المتصفح أو حُظر). إذا تعطّل المحرر الآن فستُفقد أحدث تغييراتك.',
+        'لم يتمكن المحرر من كتابة سجل الاسترداد (ربما امتلأ تخزين المستعرض أو حُظر). إذا تعطّل المحرر الآن فستُفقد أحدث تغييراتك.',
     'Save your work now.': 'احفظ عملك الآن.',
     'Changes are not being checkpointed': 'لا تُحفظ نقاط استرداد لتغييراتك',
     'The editor could not write its automatic recovery points (the browser storage may be full or blocked). If the editor crashes now, recent edits may be lost.':
-        'لم يتمكن المحرر من كتابة نقاط الاسترداد التلقائية (ربما امتلأ تخزين المتصفح أو حُظر). إذا تعطّل المحرر الآن فقد تُفقد أحدث التغييرات.',
+        'لم يتمكن المحرر من كتابة نقاط الاسترداد التلقائية (ربما امتلأ تخزين المستعرض أو حُظر). إذا تعطّل المحرر الآن فقد تُفقد أحدث التغييرات.',
     'Recover a previous document?': 'هل تريد استرداد مستند سابق؟',
     '{n} earlier documents were kept aside (the newest: last edit around {time}).': {
         two: 'تم الاحتفاظ بمستندين سابقين (آخر تعديل في أحدثهما نحو {time}).',
@@ -1708,6 +1707,24 @@ export const ARABIC: Words = {
     Objects: 'الأشياء',
     Symbols: 'الرموز',
 
+    /* The shades of a theme colour */
+    'Lighter 5%': 'أفتح 5%',
+    'Lighter 15%': 'أفتح 15%',
+    'Lighter 25%': 'أفتح 25%',
+    'Lighter 35%': 'أفتح 35%',
+    'Lighter 40%': 'أفتح 40%',
+    'Lighter 50%': 'أفتح 50%',
+    'Lighter 60%': 'أفتح 60%',
+    'Lighter 80%': 'أفتح 80%',
+    'Darker 5%': 'أغمق 5%',
+    'Darker 10%': 'أغمق 10%',
+    'Darker 15%': 'أغمق 15%',
+    'Darker 25%': 'أغمق 25%',
+    'Darker 35%': 'أغمق 35%',
+    'Darker 50%': 'أغمق 50%',
+    'Darker 75%': 'أغمق 75%',
+    'Darker 90%': 'أغمق 90%',
+
     /* The shell around the page */
     'Loading editor…': 'جارٍ تحميل المحرر…',
     'The editor could not be loaded. Check your internet connection and try again.':
@@ -1789,11 +1806,451 @@ export const ARABIC: Words = {
     Options: 'خيارات',
     Close: 'إغلاق',
 
+    /* The ribbon itself. */
+    Ribbon: 'الشريط',
+    'More tabs': 'المزيد من علامات التبويب',
+    'More {group} options': 'المزيد من خيارات {group}',
+    '{what} ({keys})': '{what} ({keys})',
+    'Try again': 'حاول مرة أخرى',
+    Endnotes: 'التعليقات الختامية',
+
     /* Printing. */
     'The document could not be printed because the editor restarted. Try again.':
         'تعذّرت طباعة المستند لأن المحرر أُعيد تشغيله. حاول مرة أخرى.',
     'The document could not be printed: {why}': 'تعذّرت طباعة المستند: {why}',
     'The document could not be printed. Try again.': 'تعذّرت طباعة المستند. حاول مرة أخرى.',
+
+    /* The ribbon: Layout, breaks, text boxes, notes */
+    'Lay {sections} out in columns': 'تخطيط {sections} في أعمدة',
+    'More Columns': 'أعمدة إضافية',
+    'Set the margins of {sections}': 'تعيين هوامش {sections}',
+    'Turn the page of {sections}': 'تغيير اتجاه صفحة {sections}',
+    'Choose the paper size of {sections}': 'اختيار حجم الورق لـ {sections}',
+    'These margins leave no room for text on this page':
+        'لا تترك هذه الهوامش مكانًا للنص في هذه الصفحة',
+    'The margins leave no room for text on this page': 'لا تترك الهوامش مكانًا للنص في هذه الصفحة',
+    'Custom Margins': 'هوامش مخصصة',
+    'Define custom margins': 'تحديد هوامش مخصصة',
+    'More Paper Sizes...': 'أحجام ورق إضافية...',
+    'Line Numbers: number the lines in the margin': 'أرقام الأسطر: ترقيم الأسطر في الهامش',
+    'Suppress for Current Paragraph': 'منع الترقيم للفقرة الحالية',
+    'Line Numbering Options...': 'خيارات ترقيم الأسطر...',
+    'Page Borders': 'حدود الصفحة',
+    'Page Borders: draw a border around the page': 'حدود الصفحة: رسم حد حول الصفحة',
+    Sides: 'الجوانب',
+    Box: 'إطار',
+    Weight: 'العرض',
+    Colors: 'الألوان',
+    'There is no page border here': 'لا يوجد حد للصفحة هنا',
+    'Remove Page Border': 'إزالة حد الصفحة',
+    'Page Break': 'فاصل صفحات',
+    'Column Break': 'فاصل أعمدة',
+    Breaks: 'فواصل',
+    'Insert break': 'إدراج فاصل',
+    'Insert a page, column or section break': 'إدراج فاصل صفحات أو أعمدة أو مقاطع',
+    'Insert a page break at the caret — the text after it starts a new page':
+        'إدراج فاصل صفحات عند المؤشر — يبدأ النص الذي يليه في صفحة جديدة',
+    'Insert a column break at the caret — the text after it goes on in the next column':
+        'إدراج فاصل أعمدة عند المؤشر — يستمر النص الذي يليه في العمود التالي',
+    'Page breaks cannot be inserted inside a table': 'لا يمكن إدراج فواصل الصفحات داخل جدول',
+    'Column breaks cannot be inserted inside a table': 'لا يمكن إدراج فواصل الأعمدة داخل جدول',
+    'Section breaks cannot be inserted inside a table': 'لا يمكن إدراج فواصل المقاطع داخل جدول',
+    'Section Break (Next Page)': 'فاصل مقاطع (الصفحة التالية)',
+    'Start a new section on the next page': 'بدء مقطع جديد في الصفحة التالية',
+    'Section Break (Continuous)': 'فاصل مقاطع (مستمر)',
+    'Start a new section on the same page': 'بدء مقطع جديد في الصفحة نفسها',
+    'Section Break (Even Page)': 'فاصل مقاطع (صفحة زوجية)',
+    'Start a new section on the next EVEN-numbered page (a blank filler page is added when needed)':
+        'بدء مقطع جديد في الصفحة التالية ذات الرقم الزوجي (تُضاف صفحة فارغة عند الحاجة)',
+    'Section Break (Odd Page)': 'فاصل مقاطع (صفحة فردية)',
+    'Start a new section on the next ODD-numbered page (a blank filler page is added when needed — book chapters)':
+        'بدء مقطع جديد في الصفحة التالية ذات الرقم الفردي (تُضاف صفحة فارغة عند الحاجة — لفصول الكتب)',
+    'Paragraph borders': 'حدود الفقرة',
+    'Paragraph borders…': 'حدود الفقرة…',
+    'Page setup (paper size, orientation, section direction, margins)':
+        'إعداد الصفحة (حجم الورق والاتجاه واتجاه المقطع والهوامش)',
+    'Insert text box': 'إدراج مربع نص',
+    'Insert a text box at the caret': 'إدراج مربع نص عند المؤشر',
+    'Text Box': 'مربع نص',
+    'Close text box editing': 'إغلاق تحرير مربع النص',
+    'Return to the document body (Esc)': 'العودة إلى نص المستند (Esc)',
+    'Return to the document body': 'العودة إلى نص المستند',
+    'Close Text Box': 'إغلاق مربع النص',
+    'Return to the document body first': 'عُد إلى نص المستند أولًا',
+    'Text boxes inside table cells aren’t supported yet':
+        'مربعات النص داخل خلايا الجدول غير مدعومة بعد',
+    'Close the text box first': 'أغلق مربع النص أولًا',
+    'Close the header or footer first': 'أغلق رأس الصفحة أو تذييلها أولًا',
+    'Close the note first': 'أغلق الحاشية أولًا',
+
+    /* Notes, colours, styles, the ruler and the table's own menu */
+    'Insert footnote': 'إدراج حاشية سفلية',
+    'Insert a footnote at the caret': 'إدراج حاشية سفلية عند المؤشر',
+    'Insert endnote': 'إدراج تعليق ختامي',
+    'Insert an endnote at the caret': 'إدراج تعليق ختامي عند المؤشر',
+    'Close footnote editing': 'إغلاق تحرير الحاشية السفلية',
+    'Close endnote editing': 'إغلاق تحرير التعليق الختامي',
+    'Close Footnote': 'إغلاق الحاشية',
+    'Close Endnote': 'إغلاق التعليق الختامي',
+    'Return to the reference in the text (Esc)': 'العودة إلى المرجع في النص (Esc)',
+    'Highlight colour': 'لون التمييز',
+    'Text colour': 'لون الخط',
+    Reset: 'إعادة تعيين',
+    'Character style: {name}': 'نمط الحرف: {name}',
+    'Paragraph style: {name}': 'نمط الفقرة: {name}',
+    'Edit style {name}': 'تحرير النمط {name}',
+    'Edit the "{name}" style definition': 'تحرير تعريف النمط «{name}»',
+    '{name} (Word built-in)': '{name} (نمط مضمّن في Word)',
+    'No character style: the text looks like its paragraph': 'بلا نمط حرف: يظهر النص كفقرته',
+    'Character styles': 'أنماط الأحرف',
+    'More styles': 'أنماط إضافية',
+    'A character style formats the selected text, the others whole paragraphs.':
+        'يُنسّق نمط الحرف النص المحدد، وتُنسّق الأنماط الأخرى فقرات كاملة.',
+    'Page ruler — drag to set indents and tab stops':
+        'مسطرة الصفحة — اسحب لتعيين المسافات البادئة وعلامات الجدولة',
+    'First-line indent': 'مسافة بادئة للسطر الأول',
+    'Start indent (leading — right edge)': 'المسافة البادئة في البداية (الحافة اليمنى)',
+    'Left (start) indent': 'المسافة البادئة في البداية (الحافة اليسرى)',
+    'End indent (trailing edge)': 'المسافة البادئة في النهاية',
+    '{kind} tab stop — click to cycle kind, drag off ruler to remove':
+        'علامة جدولة: {kind} — انقر لتغيير نوعها، واسحبها خارج المسطرة لإزالتها',
+    '{kind} tab stop ({leader}) — click to cycle kind, drag off ruler to remove':
+        'علامة جدولة: {kind} ({leader}) — انقر لتغيير نوعها، واسحبها خارج المسطرة لإزالتها',
+    Decimal: 'عشري',
+    Bar: 'شريط',
+    'dot leader': 'أحرف سابقة: نقاط',
+    'hyphen leader': 'أحرف سابقة: شرطات',
+    'underscore leader': 'أحرف سابقة: خط سفلي',
+    'heavy leader': 'أحرف سابقة: خط سميك',
+    'middle-dot leader': 'أحرف سابقة: نقاط وسطى',
+    'Table actions': 'إجراءات الجدول',
+    Cells: 'الخلايا',
+    'Merge selected cells': 'دمج الخلايا المحددة',
+    'Select multiple cells to merge': 'حدد أكثر من خلية لدمجها',
+    'Cell Properties…': 'خصائص الخلية…',
+    'Repeat header rows': 'تكرار صفوف الرأس',
+    'Distribute rows': 'توزيع الصفوف',
+    'Distribute columns': 'توزيع الأعمدة',
+    'Right-to-left table: the first column is shown on the right':
+        'جدول من اليمين إلى اليسار: يظهر العمود الأول على اليمين',
+    'Right-to-left table': 'جدول من اليمين إلى اليسار',
+    'Drag to move the text box': 'اسحب لنقل مربع النص',
+
+    /* Units, where they stand alone */
+    pt: 'نقطة',
+    in: 'بوصة',
+    'Row {n}': 'الصف {n}',
+    'Rows {from}–{to}': 'الصفوف من {from} إلى {to}',
+    'Columns {from}–{to}': 'الأعمدة من {from} إلى {to}',
+
+    /* The File menu */
+    File: 'ملف',
+    New: 'جديد',
+    'Open…': 'فتح…',
+    Open: 'فتح',
+    Save: 'حفظ',
+    'Save as…': 'حفظ باسم…',
+    'Saving…': 'جارٍ الحفظ…',
+    'Print…': 'طباعة…',
+    Export: 'تصدير',
+    'PDF…': 'PDF…',
+    HTML: 'HTML',
+    'Plain Text': 'نص عادي',
+    'Archival (default)': 'أرشيفي (الافتراضي)',
+    'Archival, Unicode': 'أرشيفي، Unicode',
+    'Print-ready': 'جاهز للمطبعة',
+    'Accessible (tagged), archival': 'سهل الوصول (بعلامات)، أرشيفي',
+    'Preparing {n} pages for printing…': {
+        one: 'جارٍ تجهيز صفحة واحدة للطباعة…',
+        two: 'جارٍ تجهيز صفحتين للطباعة…',
+        few: 'جارٍ تجهيز {n} صفحات للطباعة…',
+        many: 'جارٍ تجهيز {n} صفحة للطباعة…',
+        other: 'جارٍ تجهيز {n} صفحة للطباعة…',
+    },
+    'Preparing the document for printing…': 'جارٍ تجهيز المستند للطباعة…',
+    '{file} is neither a document nor a picture the editor can open.':
+        'الملف {file} ليس مستندًا ولا صورة يمكن للمحرر فتحها.',
+    'None of these files is a document or a picture the editor can open.':
+        'ليس بين هذه الملفات مستند أو صورة يمكن للمحرر فتحها.',
+    'The document could not be closed because the editor restarted. Try again.':
+        'تعذّر إغلاق المستند لأن المحرر أُعيد تشغيله. حاول مرة أخرى.',
+    'The document could not be exported because the editor restarted. Try again.':
+        'تعذّر تصدير المستند لأن المحرر أُعيد تشغيله. حاول مرة أخرى.',
+    'The file could not be read. It may have been moved or deleted.':
+        'تعذّرت قراءة الملف. ربما نُقل أو حُذف.',
+    'Password required': 'كلمة المرور مطلوبة',
+    '“{file}” is encrypted. Enter its password to open it.':
+        'الملف «{file}» مشفّر. أدخل كلمة مروره لفتحه.',
+    'Document password': 'كلمة مرور المستند',
+    'The password is not stored. Saving writes this document without a password.':
+        'لا تُخزَّن كلمة المرور. وعند الحفظ يُكتب المستند بلا كلمة مرور.',
+    'That password is incorrect. Try again.': 'كلمة المرور غير صحيحة. حاول مرة أخرى.',
+    'Don’t save': 'عدم الحفظ',
+    Documents: 'المستندات',
+    'Word document': 'مستند Word',
+
+    /* What saving says */
+    'The document could not be saved because the editor restarted. Try again.':
+        'تعذّر حفظ المستند لأن المحرر أُعيد تشغيله. حاول مرة أخرى.',
+    'The document was not saved: another one was opened before the save could begin.':
+        'لم يُحفظ المستند: فُتح مستند آخر قبل أن يبدأ الحفظ.',
+    'The document is not saved: you chose no place for it.': 'المستند غير محفوظ: لم تختر مكانًا له.',
+    '“{file}” is not saved: the browser may not change it. Save again and allow that, or save the document in another place.':
+        'الملف «{file}» غير محفوظ: لا يُسمح للمستعرض بتغييره. احفظ مرة أخرى واسمح بذلك، أو احفظ المستند في مكان آخر.',
+    '“{file}” could not be saved: the disk is full. Free some space, or save the document in another place.':
+        'تعذّر حفظ «{file}»: القرص ممتلئ. أفرغ بعض المساحة، أو احفظ المستند في مكان آخر.',
+    '“{file}” could not be saved: the file or its folder is gone. Save again to choose a new place.':
+        'تعذّر حفظ «{file}»: الملف أو مجلده لم يعد موجودًا. احفظ مرة أخرى لاختيار مكان جديد.',
+    '“{file}” could not be saved: another program may be using it. Close it there, or save the document in another place.':
+        'تعذّر حفظ «{file}»: ربما يستخدمه برنامج آخر. أغلقه هناك، أو احفظ المستند في مكان آخر.',
+    '“{file}” could not be saved. Try again, or save the document in another place.':
+        'تعذّر حفظ «{file}». حاول مرة أخرى، أو احفظ المستند في مكان آخر.',
+    'The document could not be saved: {why}': 'تعذّر حفظ المستند: {why}',
+    'The document could not be saved. Try again.': 'تعذّر حفظ المستند. حاول مرة أخرى.',
+
+    /* The clipboard */
+
+    /* Borders and shading */
+    Colour: 'اللون',
+    '⅛ pt — {n} pt': 'بأثمان النقطة: {n} نقطة',
+    'Border colour picker': 'منتقي لون الحد',
+    'Border colour': 'لون الحد',
+    Edges: 'الحواف',
+    All: 'الكل',
+    'Diagonal down': 'قطري لأسفل',
+    'Diagonal up': 'قطري لأعلى',
+    'Diagonal down border': 'حد قطري لأسفل',
+    'Diagonal up border': 'حد قطري لأعلى',
+    'Paragraph Borders': 'حدود الفقرة',
+    'Cell Properties': 'خصائص الخلية',
+    'No table cell selected.': 'لم تُحدَّد خلية في جدول.',
+    '{n} cells selected': {
+        one: 'خلية واحدة محددة',
+        two: 'خليتان محددتان',
+        few: '{n} خلايا محددة',
+        many: '{n} خلية محددة',
+        other: '{n} خلية محددة',
+    },
+    'Row {row}, Column {column}': 'الصف {row}، العمود {column}',
+    'Shading colour picker': 'منتقي لون التظليل',
+    '#RRGGBB or blank to clear': '#RRGGBB أو فارغ للمسح',
+
+    /* The Font dialog: effects */
+    'Effects and character spacing': 'التأثيرات وتباعد الأحرف',
+    'Hidden text stays in the document but is not shown, printed or copied. To bring it back, select the text around it and clear this box.':
+        'يبقى النص المخفي في المستند، لكنه لا يُعرض ولا يُطبع ولا يُنسخ. لإظهاره من جديد حدد النص المحيط به وألغِ تحديد هذه الخانة.',
+    'Hidden text stays in the document but is not shown, printed or copied.':
+        'يبقى النص المخفي في المستند، لكنه لا يُعرض ولا يُطبع ولا يُنسخ.',
+    'Scale (%)': 'المقياس (%)',
+    Expanded: 'موسّع',
+    Condensed: 'مكثّف',
+    Raised: 'مرتفع',
+    Lowered: 'منخفض',
+    'Spacing: by (pt)': 'التباعد: بمقدار (نقطة)',
+    'Position: by (pt)': 'الموضع: بمقدار (نقطة)',
+    'Scale must be between {min} and {max} %.': 'يجب أن يكون المقياس بين {min}% و{max}%.',
+    'Spacing must be between 0 and {max} pt.': 'يجب أن يكون التباعد بين 0 و{max} نقطة.',
+    'Position must be between 0 and {max} pt.': 'يجب أن يكون الموضع بين 0 و{max} نقطة.',
+
+    /* The style dialog */
+    'Leave unchanged': 'ترك دون تغيير',
+    On: 'مفعّل',
+    Off: 'غير مفعّل',
+    'Reset {field} to "Leave unchanged"': 'إعادة {field} إلى «ترك دون تغيير»',
+    'Reset to "Leave unchanged"': 'إعادة إلى «ترك دون تغيير»',
+    'spacing before': 'التباعد قبل الفقرة',
+    'spacing after': 'التباعد بعد الفقرة',
+    bold: 'الغامق',
+    italic: 'المائل',
+    hidden: 'المخفي',
+    'font size': 'حجم الخط',
+    'text colour': 'لون الخط',
+    'Font size must be a number ≥ 1 pt.': 'يجب أن يكون حجم الخط رقمًا لا يقل عن 1 نقطة.',
+    'Edit style — {name}': 'تعديل النمط: {name}',
+    'Blank fields are left unchanged. Applied changes show wherever the document uses this style.':
+        'تُترك الحقول الفارغة دون تغيير. وتظهر التغييرات المطبّقة حيثما استُخدم هذا النمط في المستند.',
+    'Modify the "{name}" definition': 'تعديل تعريف «{name}»',
+    'Every field is "Leave unchanged" — nothing to apply':
+        'كل الحقول «ترك دون تغيير»: لا شيء لتطبيقه',
+    'Display name': 'الاسم المعروض',
+    'Single (1.0)': 'مفرد (1.0)',
+    'Double (2.0)': 'مزدوج (2.0)',
+    '{keys}+click to follow': 'اضغط {keys} وانقر لفتح الارتباط',
+    'Notes inside table cells aren’t supported yet': 'لا يمكن بعد إدراج الحواشي داخل خلايا الجدول',
+
+    /* A file that was changed elsewhere */
+    'The file is no longer there': 'الملف لم يعد موجودًا',
+    '“{file}” was moved, renamed or deleted since you opened or last saved it. Your document is complete in this window: save it in a place you choose, or at the old one again.':
+        'نُقل الملف «{file}» أو أُعيدت تسميته أو حُذف بعد أن فتحته أو حفظته آخر مرة. مستندك كامل في هذه النافذة: احفظه في مكان تختاره، أو في مكانه القديم من جديد.',
+    'Save it there again': 'حفظه هناك من جديد',
+    'The file was changed elsewhere': 'تغيّر الملف في مكان آخر',
+    'Another program or another tab changed “{file}” since you opened or last saved it here. If you replace it, those changes are lost. A copy keeps both.':
+        'غيّر برنامج آخر أو علامة تبويب أخرى الملف «{file}» بعد أن فتحته أو حفظته هنا آخر مرة. إذا استبدلته فستُفقد تلك التغييرات. أما حفظ نسخة فيُبقي على الاثنين.',
+    'Another program or another tab changed “{file}” since you opened or last saved it here ({when}). If you replace it, those changes are lost. A copy keeps both.':
+        'غيّر برنامج آخر أو علامة تبويب أخرى الملف «{file}» بعد أن فتحته أو حفظته هنا آخر مرة ({when}). إذا استبدلته فستُفقد تلك التغييرات. أما حفظ نسخة فيُبقي على الاثنين.',
+    'Save a copy…': 'حفظ نسخة…',
+    'Replace the file': 'استبدال الملف',
+    'The document is not saved: “{file}” is gone, and you chose no other place.':
+        'المستند غير محفوظ: الملف «{file}» لم يعد موجودًا، ولم تختر مكانًا آخر.',
+    'The document is not saved: “{file}” stays as it was changed elsewhere.':
+        'المستند غير محفوظ: يبقى الملف «{file}» كما تغيّر في مكان آخر.',
+    '“{file}” is not saved: it was changed elsewhere just now. Save again to choose what happens to it.':
+        'الملف «{file}» غير محفوظ: تغيّر الآن في مكان آخر. احفظ مرة أخرى لتختار ما يحدث له.',
+    '“{file}” is also open in another tab.': 'الملف «{file}» مفتوح أيضًا في علامة تبويب أخرى.',
+    'What you change there does not appear here, nor the other way round.':
+        'ما تغيّره هناك لا يظهر هنا، والعكس صحيح.',
+    'Work in one of the two. If you save in both, you are asked before one replaces the other.':
+        'اعمل في إحداهما فقط. إذا حفظت في كلتيهما فستُسأل قبل أن تحل إحدى النسختين محل الأخرى.',
+
+    /* Recovery */
+    'A document without text': 'مستند بلا نص',
+    'Your last change was lost': 'فُقد آخر تغيير أجريته',
+    'Your last {n} changes were lost': {
+        one: 'فُقد آخر تغيير أجريته',
+        two: 'فُقد آخر تغييرين أجريتهما',
+        few: 'فُقدت آخر {n} تغييرات أجريتها',
+        many: 'فُقد آخر {n} تغييرًا أجريته',
+        other: 'فُقد آخر {n} تغيير أجريته',
+    },
+    'The editor crashed before it had made it, so the recovered document is missing it.':
+        'تعطّل المحرر قبل أن ينفّذه، لذلك لا يحتويه المستند المسترد.',
+    'The editor crashed before it had made them, so the recovered document is missing them.':
+        'تعطّل المحرر قبل أن ينفّذها، لذلك لا يحتويها المستند المسترد.',
+    'Look at the place where you were working and repeat what is missing.':
+        'راجع الموضع الذي كنت تعمل فيه وأعد ما ينقصه.',
+
+    /* Typing and pasting */
+    'Only the text was pasted — the copy is too large to keep its formatting.':
+        'تم لصق النص فقط: النسخة أكبر من أن تحتفظ بتنسيقها.',
+    'Paste failed — the browser did not let the page read the clipboard. Allow it, or press {keys} in the document.':
+        'تعذّر اللصق: لم يسمح المستعرض للصفحة بقراءة الحافظة. اسمح بذلك، أو اضغط {keys} داخل المستند.',
+    'Paste failed — the copy is too large. Copy it in smaller parts.':
+        'تعذّر اللصق: النسخة كبيرة جدًا. انسخها على أجزاء أصغر.',
+    'Paste failed — an editor error occurred.': 'تعذّر اللصق: حدث خطأ في المحرر.',
+    'Not replaced: the editor cannot tell which word “{word}” is for. Select the word, then choose the correction again or type it.':
+        'لم يُستبدل شيء: لا يعرف المحرر الكلمة التي تخصها «{word}». حدد الكلمة، ثم اختر التصحيح مرة أخرى أو اكتبه.',
+    'Not swapped: the editor cannot swap two letters yet. Type them again.':
+        'لم يتم التبديل: لا يستطيع المحرر بعد تبديل حرفين. اكتبهما من جديد.',
+    'Nothing was changed: the editor cannot do this yet.':
+        'لم يتغير شيء: لا يستطيع المحرر القيام بذلك بعد.',
+    'Keep the ribbon open': 'إبقاء الشريط مفتوحًا',
+    'Show only the tabs': 'إظهار علامات التبويب فقط',
+    'Text is shown in another font for now, so lines and pages may break elsewhere. The document itself is not changed.':
+        'يُعرض النص حاليًا بخط آخر، لذلك قد تنتهي الأسطر والصفحات في مواضع أخرى. المستند نفسه لم يتغير.',
+    'This is taking longer than usual. Check your internet connection.':
+        'يستغرق ذلك وقتًا أطول من المعتاد. تحقق من اتصالك بالإنترنت.',
+    'Your document is kept.': 'لم يُفقد مستندك.',
+
+    /* Lines of paragraphs and cells */
+    'Line between paragraphs': 'خط بين الفقرات',
+    '{line}: the paragraphs differ': '{line}: تختلف بين الفقرات',
+    'From text (0 to {max} pt)': 'من النص (0 إلى {max} نقطة)',
+    'Dashed, small gaps': 'متقطع بفراغات صغيرة',
+    'Dashed, large gaps': 'متقطع بفراغات كبيرة',
+    'Dash, dot': 'شرطة ونقطة',
+    'Dash, dot, dot': 'شرطة ونقطتان',
+    Triple: 'ثلاثي',
+    'Thick, thin, small gap': 'سميك ورفيع بفراغ صغير',
+    'Thin, thick, small gap': 'رفيع وسميك بفراغ صغير',
+    'Thin, thick, thin, small gaps': 'رفيع وسميك ورفيع بفراغات صغيرة',
+    'Thick, thin, medium gap': 'سميك ورفيع بفراغ متوسط',
+    'Thin, thick, medium gap': 'رفيع وسميك بفراغ متوسط',
+    'Thin, thick, thin, medium gaps': 'رفيع وسميك ورفيع بفراغات متوسطة',
+    'Thick, thin, large gap': 'سميك ورفيع بفراغ كبير',
+    'Thin, thick, large gap': 'رفيع وسميك بفراغ كبير',
+    'Thin, thick, thin, large gaps': 'رفيع وسميك ورفيع بفراغات كبيرة',
+    Wave: 'متموج',
+    'Double wave': 'متموج مزدوج',
+    'Slanted stripes': 'خطوط مائلة',
+    'picture border': 'حد مصوّر',
+    'Cell borders': 'حدود الخلية',
+    'Lines and fill of the selected cells': 'خطوط الخلايا المحددة وتعبئتها',
+    'Cell borders: place the cursor in a table first': 'حدود الخلية: ضع المؤشر في جدول أولًا',
+    'Borders and Shading…': 'حدود وتظليل…',
+    'Different colours': 'ألوان مختلفة',
+    'Take the fill away, also one the table style gives':
+        'إزالة التعبئة، حتى التي يعطيها نمط الجدول',
+    'Rotate all text 90°': 'تدوير كل النص 90°',
+    'Rotate all text 270°': 'تدوير كل النص 270°',
+    'Turn the text of the selected cells': 'تدوير نص الخلايا المحددة',
+    'Text direction: place the cursor in a table first': 'اتجاه النص: ضع المؤشر في جدول أولًا',
+    'Text Direction': 'اتجاه النص',
+
+    /* Scripts of a style */
+    'For text in': 'للنص بالكتابة',
+    'Bold, italic and the size are kept apart for Latin text and for the complex scripts':
+        'يُحفظ الغامق والمائل والحجم للنص اللاتيني على حدة، وللكتابات المركّبة على حدة',
+    'All scripts': 'كل الكتابات',
+    'Latin script': 'الكتابة اللاتينية',
+    'Complex scripts (Arabic, Hebrew, …)': 'الكتابات المركّبة (العربية والعبرية وغيرهما)',
+    'Not available: this table is in a control whose content is locked':
+        'غير متوفر: هذا الجدول داخل عنصر تحكم محتواه مقفل',
+
+    /* What a save left out */
+    'The macros are not in the saved copy.': 'وحدات الماكرو غير موجودة في النسخة المحفوظة.',
+    'The digital signature was removed because the document was changed.':
+        'أُزيل التوقيع الرقمي لأن المستند تغيّر.',
+    'It vouched for the document as it was signed.': 'كان يخص المستند كما كان عند توقيعه.',
+    'What you typed is saved. Word would have put the old text back.':
+        'ما كتبته محفوظ. ولولا ذلك لأعاد Word النص القديم.',
+
+    /* Equations */
+    Equation: 'معادلة',
+    'Insert an equation': 'إدراج معادلة',
+    'Ready equations': 'معادلات جاهزة',
+    'Insert a ready equation': 'إدراج معادلة جاهزة',
+    'Equation, empty': 'معادلة فارغة',
+    'Centred as a group': 'في الوسط كمجموعة',
+    Centred: 'في الوسط',
+    'In the line of the text': 'في سطر النص',
+    'On a line of its own': 'في سطر مستقل',
+    'Place the equation': 'موضع المعادلة',
+    'In the line of the text, or on a line of its own': 'في سطر النص، أو في سطر مستقل',
+    'This equation holds something the editor cannot change yet, so it stays as it is — delete it and insert a new one to replace it.':
+        'في هذه المعادلة شيء لا يستطيع المحرر تغييره بعد، لذلك تبقى كما هي. لاستبدالها احذفها وأدرج معادلة جديدة.',
+    Structures: 'البنى',
+
+    /* Text to table and back */
+    'Type the character to separate the text with.': 'اكتب الحرف الذي يفصل النص.',
+    'Convert Text to Table': 'تحويل النص إلى جدول',
+    'Separate text at': 'فصل النص عند',
+    'Number of rows': 'عدد الصفوف',
+    'as needed': 'حسب الحاجة',
+    'Convert Table to Text': 'تحويل الجدول إلى نص',
+    'Separate text with': 'فصل النص باستخدام',
+    'Select the text to convert first': 'حدد أولًا النص الذي تريد تحويله',
+    'Convert Text to Table...': 'تحويل النص إلى جدول...',
+    'Convert to Text…': 'تحويل إلى نص…',
+    'Turn the selected rows, or the whole table, into text':
+        'تحويل الصفوف المحددة، أو الجدول كله، إلى نص',
+    'Go to the commented text': 'الانتقال إلى النص الذي عليه التعليق',
+
+    /* The password a document is saved with */
+    'The document is not saved: it needs its password.': 'المستند غير محفوظ: يحتاج إلى كلمة مروره.',
+    'Encrypt with password…': 'تشفير بكلمة مرور…',
+    'The document keeps this password when you save it. It is never stored in the browser.':
+        'يحتفظ المستند بكلمة المرور هذه عند حفظه. ولا تُخزَّن أبدًا في المستعرض.',
+    'Password needed': 'كلمة المرور مطلوبة',
+    'Encrypt Document': 'تشفير المستند',
+    'Save without a password': 'الحفظ بلا كلمة مرور',
+    'Remove password': 'إزالة كلمة المرور',
+    Password: 'كلمة المرور',
+    'Reenter password': 'إعادة إدخال كلمة المرور',
+    'If you lose or forget the password, it cannot be recovered. Capital and small letters are different.':
+        'إذا فقدت كلمة المرور أو نسيتها فلا يمكن استردادها. والأحرف الكبيرة فيها غير الصغيرة.',
+    'It takes effect when you save.': 'يسري ذلك عند الحفظ.',
+    'Type the password a second time.': 'اكتب كلمة المرور مرة ثانية.',
+    'The passwords do not match.': 'كلمتا المرور غير متطابقتين.',
+    'This document has a password. Type a new one to change it.':
+        'لهذا المستند كلمة مرور. اكتب كلمة جديدة لتغييرها.',
+    'Nobody can open the saved file without this password.':
+        'لا يمكن لأحد فتح الملف المحفوظ من دون كلمة المرور هذه.',
+
+    /* Shapes and text boxes */
+    'A text box stays upright for now: its text cannot be turned yet':
+        'يبقى مربع النص في وضعه حاليًا: لا يمكن بعد تدوير نصه',
+    'This cannot be turned': 'لا يمكن تدوير هذا',
+    'Turn or mirror it': 'تدويره أو عكسه',
 };
 
 /** What the engine says to screen readers, with `{places}` for what it puts
@@ -1945,6 +2402,7 @@ export const ENGINE_ARABIC: Words = {
     /* The names Word gives its own styles (`style_gallery.rs`, `builtin_table_styles.rs`) */
     'No Spacing': 'بلا تباعد',
     'Heading {n}': 'عنوان {n}',
+    Title: 'العنوان',
     Subtitle: 'عنوان فرعي',
     Quote: 'اقتباس',
     'Intense Quote': 'اقتباس مكثف',

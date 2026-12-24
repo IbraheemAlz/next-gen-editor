@@ -9,6 +9,7 @@ import { createMemo, For, Show, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
 import { createMenu } from './createMenu';
 import { Chevron, Icon } from './icons';
+import { t } from './language';
 import { marginsFit, sectionMargins } from './marginPresets';
 import { differ, sectionWords } from './pageSetupModel';
 import { laid, PAGE_SIZES, pageSizeOf, paperLabel, type Paper } from './pageSizes';
@@ -46,12 +47,16 @@ export const SizeMenu: Component<SizeMenuProps> = (props) => {
             <button
                 class="nge-btn"
                 type="button"
-                title={gate.title(`Choose the paper size of ${sectionWords(section())}`)}
+                title={gate.title(
+                    t('Choose the paper size of {sections}', {
+                        sections: sectionWords(section()),
+                    }),
+                )}
                 disabled={section() === undefined || gate.locked()}
                 {...menu.trigger}
             >
                 <Icon name="page-size" />
-                <span class="nge-btn__word">Size</span>
+                <span class="nge-btn__word">{t('Size')}</span>
                 <Chevron />
             </button>
             <Show when={menu.open() ? section() : undefined}>
@@ -76,7 +81,7 @@ export const SizeMenu: Component<SizeMenuProps> = (props) => {
                                             title={
                                                 fits()
                                                     ? undefined
-                                                    : 'The margins leave no room for text on this page'
+                                                    : t('The margins leave no room for text on this page')
                                             }
                                             onClick={() => void choose(paper)}
                                         >
@@ -100,7 +105,7 @@ export const SizeMenu: Component<SizeMenuProps> = (props) => {
                                     props.onCustom();
                                 }}
                             >
-                                More Paper Sizes...
+                                {t('More Paper Sizes...')}
                             </button>
                         </li>
                     </ul>
