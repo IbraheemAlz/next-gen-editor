@@ -500,12 +500,12 @@ pub use outline::{OutlineHeading, is_hidden_bookmark};
 mod table_delete;
 pub(crate) use table_delete::RowGone;
 pub use table_delete::TableLines;
+#[cfg(test)]
+mod table_bookmark_tests;
 /// Issue #920 — text becomes a table and a table becomes text.
 mod table_convert;
 #[cfg(test)]
 mod table_convert_tests;
-#[cfg(test)]
-mod table_bookmark_tests;
 #[cfg(test)]
 mod table_delete_tests;
 pub use table_convert::{ConvertRefusal, Converted};
