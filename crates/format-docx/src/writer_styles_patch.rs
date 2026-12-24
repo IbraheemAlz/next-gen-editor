@@ -274,9 +274,9 @@ pub(super) fn patch_styles_xml(source: &[u8], doc: &DocumentTree) -> Option<Vec<
     `</w:styles>`. */
     let missing = |id: &&String| last_of(id.as_str()).is_none();
     let mut fresh: Vec<&String> = doc.styles.keys().filter(missing).collect();
-    fresh.sort();
+    engine::sort::natural(&mut fresh);
     let mut fresh_character: Vec<&String> = doc.char_styles.keys().filter(missing).collect();
-    fresh_character.sort();
+    engine::sort::natural(&mut fresh_character);
     let mut appended = String::new();
     for id in fresh {
         emit_paragraph_style(id, &doc.styles[id], &mut appended);

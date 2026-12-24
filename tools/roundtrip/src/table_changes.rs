@@ -120,10 +120,17 @@ pub(super) fn run_foreign_table_change_roundtrip() -> Result<()> {
     let want = source.replacen("<w:t>two</w:t>", "<w:t>two!</w:t>", 1);
     saves_as(&archive, &typed, &want, "step 326: typed beside")?;
 
-    let kept = records.iter().fold(source.clone(), |xml, r| xml.replacen(r, "", 1));
+    let kept = records
+        .iter()
+        .fold(source.clone(), |xml, r| xml.replacen(r, "", 1));
     let accepted = doc.resolve_all_revisions(true);
     saves_as(&archive, &accepted, &kept, "step 326: accepted")?;
-    let elements = [("tblPr", tbl), ("tblGrid", grid), ("trPr", tr), ("tcPr", tc)];
+    let elements = [
+        ("tblPr", tbl),
+        ("tblGrid", grid),
+        ("trPr", tr),
+        ("tcPr", tc),
+    ];
     let mut back = kept;
     for (name, was) in elements {
         let from = back.find(&format!("<w:{name}>")).context("an element")?;

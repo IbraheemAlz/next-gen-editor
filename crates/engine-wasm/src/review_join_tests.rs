@@ -9,20 +9,21 @@ use super::review_record_tests::{
 };
 use super::*;
 use crate::story_tab_tests::apply;
-use format_docx::test_fixtures::{docx_with_body, docx_with_styles};
+use format_docx::test_fixtures::docx_with_styles;
 
 const HEADING: &str = "<w:p><w:pPr><w:pStyle w:val=\"Heading1\"/><w:jc w:val=\"center\"/></w:pPr>\
                        <w:r><w:t xml:space=\"preserve\">Annual report</w:t></w:r></w:p>";
 const ARABIC: &str = "<w:p><w:pPr><w:bidi/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr>\
                       <w:t xml:space=\"preserve\">\u{062A}\u{0642}\u{0631}\u{064A}\u{0631}</w:t></w:r></w:p>";
 
+const STYLES: &str = "<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\">\
+                      <w:name w:val=\"Normal\"/></w:style>\
+                      <w:style w:type=\"paragraph\" w:styleId=\"Heading1\">\
+                      <w:name w:val=\"heading 1\"/><w:basedOn w:val=\"Normal\"/>\
+                      <w:next w:val=\"Normal\"/></w:style>";
+
 fn letter(line: &str) -> Vec<u8> {
-    let styles = "<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\">\
-                  <w:name w:val=\"Normal\"/></w:style>\
-                  <w:style w:type=\"paragraph\" w:styleId=\"Heading1\"><w:name w:val=\"heading 1\"/>\
-                  <w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/></w:style>";
-    let body = [&p("Intro"), line, &p("End")].concat();
-    docx_with_styles(&body, styles)
+    docx_with_styles(&[&p("Intro"), line, &p("End")].concat(), STYLES)
 }
 
 fn figure() -> Command {
@@ -122,7 +123,7 @@ fn an_old_mark_comes_back_with_all_it_holds() {
         for (ends, behind) in [(section, ""), ("", table), (section, table), ("", "")] {
             let first =
                 format!("<w:p><w:pPr>{look}{ends}</w:pPr><w:r><w:t>wide</w:t></w:r></w:p>{behind}");
-            let source = docx_with_body(&(first + &p("End")));
+            let source = docx_with_styles(&(first + &p("End")), STYLES);
             harness::check(&source, &caption_below);
             harness::check(&source, &list_behind);
         }

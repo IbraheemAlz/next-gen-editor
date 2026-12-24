@@ -211,7 +211,7 @@ fn numbers_of(p: &Paragraph) -> Vec<(u32, u32)> {
     let text = |s: u32, e: u32| p.text.get(s as usize..e as usize).unwrap_or_default();
     let there = |f: &&Field| f.is_local() && is_there(p, f.start, f.end);
     let mut fields: Vec<&Field> = p.fields.iter().filter(there).collect();
-    fields.sort_by_key(|f| (f.start, f.end));
+    crate::sort::by_key(&mut fields, |f| (f.start, f.end));
     let mut found: Vec<(u32, u32, bool)> = Vec::new();
     let mut last = None;
     for f in &fields {
@@ -354,7 +354,7 @@ fn settled(band: &Vector<Block>, at: &LogicalPos) -> LogicalPos {
 fn same_line(a: &Paragraph, b: &Paragraph) -> bool {
     let line = |p: &Paragraph| {
         let mut fields: Vec<&Field> = p.fields.iter().collect();
-        fields.sort_by_key(|f| f.start);
+        crate::sort::by_key(&mut fields, |f| f.start);
         let mut text = p.text.clone();
         for f in fields.iter().rev() {
             if text.get(f.start as usize..f.end as usize).is_some() {

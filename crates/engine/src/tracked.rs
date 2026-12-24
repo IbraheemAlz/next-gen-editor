@@ -1539,7 +1539,7 @@ pub(crate) fn coalesce_deletions(para: &mut Paragraph, author: &str, date: &str)
     let mut mine: Vec<usize> = (0..revs.len())
         .filter(|&i| revs[i].kind == RevisionKind::Delete && revs[i].author == author)
         .collect();
-    mine.sort_by_key(|&i| revs[i].start);
+    crate::sort::by_key(&mut mine, |&i| revs[i].start);
     let mut joined = Vec::new();
     let mut left: Option<usize> = None;
     for right in mine {

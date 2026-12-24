@@ -249,7 +249,7 @@ impl DocumentTree {
             });
         }
         for p in &mut new {
-            p.fields.sort_by_key(|f| (f.start, f.span.is_none()));
+            crate::sort::by_key(&mut p.fields, |f| (f.start, f.span.is_none()));
             p.dirty = true;
         }
         self.blocks.remove(owner as usize);

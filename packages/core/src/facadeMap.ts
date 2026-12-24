@@ -122,6 +122,7 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     SET_IMAGE_FRAMING: 'setImageFraming',
     GET_PICTURE_DETAILS: 'getPictureDetails',
     SET_IMAGE_ALT_TEXT: 'setImageAltText',
+    GO_TO_NOTE: 'goToNote',
     DELETE_TABLE: 'deleteTable',
     INSERT_ROW: 'insertRow',
     DELETE_ROW: 'deleteRow',
@@ -401,4 +402,5 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         pastePlain: ['PASTE_PLAIN'],
         pasteHtml: ['PASTE_HTML'],
         raw: 'raw',
+        goToNote: ['GO_TO_NOTE'],
     };

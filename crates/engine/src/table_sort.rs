@@ -359,7 +359,7 @@ fn cell_text(table: &Table, row: usize, col: u32) -> String {
 /// `values` is what each compares by, one for a key.
 fn sorted_order(values: Vec<Vec<Value>>, descending: &[bool]) -> Option<Vec<usize>> {
     let mut units: Vec<(usize, Vec<Value>)> = values.into_iter().enumerate().collect();
-    units.sort_by(|(_, a), (_, b)| {
+    crate::sort::by(&mut units, |(_, a), (_, b)| {
         descending
             .iter()
             .zip(a.iter().zip(b))

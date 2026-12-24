@@ -389,7 +389,7 @@ fn cell_reached(
 fn changes_of(story: &DocumentTree, mut entries: Vec<&RevisionEntry<'_>>, out: &mut Vec<Change>) {
     /* The overlays of a paragraph by where they start, the longer first. */
     for of_block in entries.chunk_by_mut(|a, b| a.at.path == b.at.path) {
-        of_block.sort_by_key(|e| match e.at.slot {
+        crate::sort::by_key(of_block, |e| match e.at.slot {
             RevisionSlot::Text(_) => (0, e.revision.start, u32::MAX - e.revision.end),
             _ => (1, 0, 0),
         });

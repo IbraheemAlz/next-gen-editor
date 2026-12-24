@@ -100,8 +100,8 @@ pub(super) fn assert_same_package(a: &Parts, b: &Parts, what: &str) {
 }
 
 /// `xml` without what a save spells anew for an unchanged document: the cut an
-/// insertion left between two halves of a run, the root's bindings,
-/// `xml:space`, and which word names the start side of an indent.
+/// insertion left between two halves of a run, the root's bindings and
+/// `xml:space`.
 fn plain_spelling(xml: &str) -> String {
     const END: &str = "</w:r>";
     let body = xml
@@ -126,7 +126,6 @@ fn plain_spelling(xml: &str) -> String {
         }
     }
     out.replace("</w:t><w:t>", "")
-        .replace("<w:ind w:start=", "<w:ind w:left=")
 }
 
 /// `parts` without the style definitions that came after `before` and that
@@ -142,11 +141,13 @@ pub(super) fn without_unused_styles(mut parts: Parts, before: &Parts) -> Parts {
                 .nth(1)
                 .and_then(|s| s.split('"').next());
             let named = format!("w:val=\"{}\"", id.expect("an id"));
-            let count = |xml: &str| xml.matches(&named).count();
+            /* The two halves of a linked style name each other. */
+            let link = format!("<w:link {named}");
+            let count = |xml: &str| xml.matches(&named).count() - xml.matches(&link).count();
             /* The default style speaks for every paragraph that names none. */
             let shows = style.contains("w:default=")
                 && (style.contains("<w:pPr") || style.contains("<w:rPr"));
-            !before[STYLES].contains(style)
+            !before.get(STYLES).is_some_and(|b| b.contains(style))
                 && !shows
                 && parts.values().map(|xml| count(xml)).sum::<usize>() == count(style)
         });
@@ -284,11 +285,18 @@ fn a_note_is_recorded_with_its_reference() {
             ));
         });
     }
-    /* A document that has notes: their part keeps its bytes. */
+    /* A document that has notes: their part keeps its bytes. It has no
+    styles: the part Footnote Text brought stays (#1069). */
     let source = include_bytes!("../../format-docx/tests/fixtures/footnotes_endnotes.docx");
-    check(source, &|e| {
+    let add = |e: &mut Engine| {
         let at = caret(e, 0, 2);
         done(apply(e, Command::InsertFootnote { at: Some(at) }));
+    };
+    check_rejected(source, &add, |was, is, what| {
+        let names_parts = |name: &str| name.ends_with(".rels") || name.starts_with("[Content");
+        for (name, bytes) in was.iter().filter(|(name, _)| !names_parts(name)) {
+            assert_eq!(bytes, &is[name], "{what}: {name}");
+        }
     });
 }
 

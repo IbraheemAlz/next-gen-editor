@@ -12,15 +12,14 @@ im = { workspace = true, features = ["serde"] }
 # serde so `snapshot::encode` / `decode` can persist it.
 serde = { workspace = true }
 serde_bytes = { workspace = true }
-rmp-serde = { workspace = true }
 # Issue #269 — SHA-256 content keys for the detached source package and
 # the snapshot media references (`package::package_key`, `MediaRef`).
 sha2 = { workspace = true }
 unicode-segmentation = { workspace = true }
 # Sprint 11 (#17) — UAX-#29 word segmentation for `word_count`.
-# `WordSegmenter::new_auto` is the same constructor `text-pipeline` already
-# uses for `LineSegmenter`, so the compiled-in data tables are shared
-# (no incremental wasm bloat beyond the workspace's existing icu surface).
+# `WordSegmenter::new_lstm` reads the same language models as `text-pipeline`'s
+# `LineSegmenter::new_auto`, so they are linked once. `WordSegmenter::new_auto`
+# would add the 2.0 MB Chinese / Japanese dictionary, which nothing here asks.
 icu_segmenter = { workspace = true }
 # Issue #776 — general categories for the Backspace step (`backspace`).
 icu_properties = { workspace = true }
@@ -28,6 +27,11 @@ icu_properties = { workspace = true }
 # Symbol / Wingdings -> Unicode) lives beside the font substitution table;
 # the model reads it for `<w:sym>`, list markers and displayed run text.
 text-pipeline = { path = "../text-pipeline" }
+
+[dev-dependencies]
+# The snapshot's bytes are `rmp-serde`'s; the shipped codec is `msgpack`, and
+# its tests hold the two against each other.
+rmp-serde = { workspace = true }
 
 [features]
 # Issue #250 — test-only debug assertion: every committed mutation
