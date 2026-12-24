@@ -22,6 +22,7 @@ use quick_xml::name::{Namespace, ResolveResult};
 use quick_xml::reader::NsReader;
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::ops::Range;
 
 const CORE_STORE: &str = "{6C3C8BC8-F283-45AE-878A-BAB7291924A1}";
@@ -386,7 +387,7 @@ struct OnWay {
 struct Survey<'w> {
     places: &'w [&'w BoundPlace],
     ways: Vec<Junction<'w>>,
-    found: Vec<Option<Stored>>,
+    found: HashMap<usize, Stored>,
     /// How many places have no answer yet.
     left: usize,
 }
@@ -412,14 +413,14 @@ impl<'w> Survey<'w> {
         Self {
             places,
             ways,
-            found: vec![None; places.len()],
+            found: HashMap::new(),
             left: asked.len(),
         }
     }
 
     fn answer(&mut self, i: usize, says: Stored) {
-        if self.found[i].is_none() {
-            self.found[i] = Some(says);
+        if let Entry::Vacant(place) = self.found.entry(i) {
+            place.insert(says);
             self.left -= 1;
         }
     }
@@ -609,7 +610,7 @@ pub fn stored_at(package: Option<&SourcePackage>, places: &[&BoundPlace]) -> Vec
         let mut survey = Survey::of(places, &asked);
         let _ = survey.read(strip_utf8_bom(part(&parts, &name).unwrap_or_default()));
         for i in asked {
-            if let Some(says) = survey.found[i].take() {
+            if let Some(says) = survey.found.remove(&i) {
                 out[i] = says;
             }
         }
