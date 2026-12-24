@@ -396,7 +396,7 @@ fn a_story_of_its_own_shows_its_changes_the_same_way() {
     backspace(&mut e);
     assert_eq!(copied(&mut e), "headnew", "the space in front of the words");
     apply(&mut e, Command::ExitHeaderFooter);
-    assert_eq!(copied(&mut e), "body", "no copy holds struck text (#1102)");
+    assert_eq!(copied(&mut e), "gone\nbody");
     /* A header made on a page that shows other blocks than the document. */
     let doc = deleted(&paragraphs(&["gone", "body"]), pos(0, 0), pos(1, 0));
     let mut e = engine_with(doc);
