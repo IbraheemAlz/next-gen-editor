@@ -1012,7 +1012,7 @@ impl DocumentTree {
     /// removed), every mark but the cell's last swallowed, a nested
     /// table's rows marked deleted ([`Self::mark_rows_deleted`]) down to
     /// [`crate::MAX_TABLE_NESTING`] levels (issue #440).
-    fn tracked_delete_cell_content(
+    pub(crate) fn tracked_delete_cell_content(
         &mut self,
         table: &BlockPath,
         r: u32,
@@ -1291,7 +1291,7 @@ impl DocumentTree {
     }
 
     /// Record rows `rows` of the table at `table` as inserted by `author`.
-    fn stamp_rows_inserted(
+    pub(crate) fn stamp_rows_inserted(
         &mut self,
         table: &BlockPath,
         rows: std::ops::Range<usize>,

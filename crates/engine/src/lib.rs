@@ -366,6 +366,8 @@ pub use table_delete::TableLines;
 mod table_delete_tests;
 mod table_insert;
 pub use table_insert::TableSeed;
+mod table_paste;
+pub use table_paste::copied_cells;
 /// Issue #924 — what the cells say about the widths of the grid columns.
 mod table_columns;
 /// Issue #986 — the grid columns a row skips.
@@ -374,6 +376,8 @@ mod table_gaps;
 mod table_gaps_tests;
 #[cfg(test)]
 mod table_insert_tests;
+#[cfg(test)]
+mod table_paste_tests;
 pub use table_columns::AskedWidth;
 #[cfg(test)]
 mod table_columns_tests;
@@ -8398,6 +8402,88 @@ fn merge_plan(t: &Table, r0: u32, r1: u32, g0: u32, g1: u32) -> Vec<(u32, usize,
     plan
 }
 
+impl Table {
+    /// Issue #263 - physically restructure the table AND carry every
+    /// merged-away cell's blocks into the owner, row-major (owner row's
+    /// horizontal partners, left to right, then each continuation row's
+    /// own cell followed by ITS horizontal partners) -
+    /// [`DocumentTree::merge_cells`]'s `absorbed` list mirrors this exact
+    /// order so a comment anchor lands on the same paragraph its text moved
+    /// to. Issue #471 - rows are addressed through [`merge_plan`] (grid
+    /// columns), and a survivor's span is the sum of the spans it absorbed.
+    /// `false`, nothing changed, when there is nothing to merge.
+    pub(crate) fn merge_rect(
+        &mut self,
+        r0: u32,
+        r1: u32,
+        g0: u32,
+        g1: u32,
+        placeholder: &Paragraph,
+    ) -> bool {
+        let plan = merge_plan(self, r0, r1, g0, g1);
+        let Some(&(first_row, owner_col, _)) = plan.first() else {
+            return false;
+        };
+        if first_row != r0 {
+            return false;
+        }
+        /* Issue #642 — one cell that already is the whole rectangle
+        (a one-row merge leaves it unmerged vertically). */
+        if let [(_, lo, hi)] = plan[..]
+            && lo == hi
+            && r0 == r1
+            && self.rows[r0 as usize].cells[lo].props.v_merge == VMergeRole::None
+        {
+            return false;
+        }
+        let mut appended: Vec<Block> = Vec::new();
+        for &(r, lo, hi) in &plan {
+            let row = &mut self.rows[r as usize];
+            let span: usize = row.cells[lo..=hi].iter().map(cell_span).sum();
+            let span = u8::try_from(span).unwrap_or(u8::MAX);
+            if r != r0 {
+                /* The continuation row's own cell stays as the
+                `vMerge` placeholder; its content moves to the owner. */
+                let free = is_content_free_placeholder(&row.cells[lo]);
+                let own = std::mem::replace(
+                    &mut row.cells[lo].blocks,
+                    vec![Block::Paragraph(placeholder.clone())],
+                );
+                if !free {
+                    appended.extend(own);
+                }
+            }
+            for _ in lo..hi {
+                let gone = row.cells.remove(lo + 1);
+                if !is_content_free_placeholder(&gone) {
+                    appended.extend(gone.blocks);
+                }
+            }
+            let survivor = &mut row.cells[lo];
+            survivor.props.grid_span = span;
+            /* Issue #986 — skipped columns inside the rectangle become
+            the merged cell's: it is one cell in every row. */
+            row.absorb_gaps(lo, g0 as usize, g1 as usize);
+            let survivor = &mut row.cells[lo];
+            let states_width = matches!(survivor.props.width, Some(CellWidth::Dxa(_)));
+            survivor.props.v_merge = if r != r0 {
+                VMergeRole::Continue
+            } else if r0 == r1 {
+                VMergeRole::None
+            } else {
+                VMergeRole::Restart
+            };
+            if states_width {
+                table_props::restate_cell_width(&self.grid, row, lo);
+            }
+        }
+        self.rows[r0 as usize].cells[owner_col]
+            .blocks
+            .extend(appended);
+        true
+    }
+}
+
 /// Issue #471 - a `vMerge` continue cell holding nothing but one empty
 /// paragraph: pure placeholder (Word never gives it content). Merging it
 /// away must not pile an empty paragraph onto the owner.
@@ -13496,16 +13582,25 @@ impl DocumentTree {
     /// receives a single resolved insert position in `usize` and
     /// performs no signed arithmetic of its own.
     pub fn insert_row(&self, table_path: BlockPath, at: usize) -> Self {
-        /* Issue #253 — rows at/after the insert point move down one. */
+        self.insert_rows(table_path, at, 1)
+    }
+
+    /// `count` rows like the one [`Self::insert_row`] puts in, in one copy
+    /// of the table.
+    pub(crate) fn insert_rows(&self, table_path: BlockPath, at: usize, count: u32) -> Self {
+        /* Issue #253 — rows at/after the insert point move down. */
         let remap = self.mutated_table_shape(&table_path).map(|(tp, t)| {
             let insert_at = at.min(t.rows.len()) as u32;
             (tp, insert_at)
         });
-        let mut out = self.insert_row_unmapped(table_path, at);
+        let mut out = self.insert_rows_unmapped(table_path, at, count);
         if let Some((tp, insert_at)) = remap {
             out.remap_table_cells(&tp, |row, col| {
                 if row >= insert_at {
-                    CellMove::To { row: row + 1, col }
+                    CellMove::To {
+                        row: row + count,
+                        col,
+                    }
                 } else {
                     CellMove::Keep
                 }
@@ -13514,7 +13609,7 @@ impl DocumentTree {
         out
     }
 
-    fn insert_row_unmapped(&self, table_path: BlockPath, at: usize) -> Self {
+    fn insert_rows_unmapped(&self, table_path: BlockPath, at: usize, count: u32) -> Self {
         /* Issue #560 — the new cells take the document's cascade. */
         let fresh_cell = self.new_table_cell();
         let placeholder = self.new_paragraph();
@@ -13528,7 +13623,8 @@ impl DocumentTree {
                     table_props::restate_cell_width(&t.grid, &mut new_row, i);
                 }
             }
-            t.rows.insert(insert_at, new_row);
+            let rows = std::iter::repeat_n(new_row, count as usize);
+            t.rows.splice(insert_at..insert_at, rows);
             true
         })
         .with_minted_list_markers(Self::minted_in_cell(&fresh_cell))
@@ -13991,14 +14087,7 @@ impl DocumentTree {
         Some(out.with_list_markers_refreshed())
     }
 
-    /// Issue #263 - physically restructure the table AND carry every
-    /// merged-away cell's blocks into the owner, row-major (owner row's
-    /// horizontal partners, left to right, then each continuation row's
-    /// own cell followed by ITS horizontal partners) - [`Self::merge_cells`]'s
-    /// `absorbed` list mirrors this exact order so a comment anchor lands
-    /// on the same paragraph its text moved to. Issue #471 - rows are
-    /// addressed through [`merge_plan`] (grid columns), and a survivor's
-    /// span is the sum of the spans it absorbed.
+    /// [`Table::merge_rect`] on the table at `table_path`.
     fn merge_cells_unmapped(
         &self,
         table_path: BlockPath,
@@ -14010,67 +14099,7 @@ impl DocumentTree {
         /* Issue #560 — a continuation placeholder's paragraph takes the
         document's cascade, as it reads back. */
         let placeholder = self.new_paragraph();
-        self.try_mutate_table(table_path, |t| {
-            let plan = merge_plan(t, r0, r1, g0, g1);
-            let Some(&(first_row, owner_col, _)) = plan.first() else {
-                return false;
-            };
-            if first_row != r0 {
-                return false;
-            }
-            /* Issue #642 — one cell that already is the whole rectangle
-            (a one-row merge leaves it unmerged vertically). */
-            if let [(_, lo, hi)] = plan[..]
-                && lo == hi
-                && r0 == r1
-                && t.rows[r0 as usize].cells[lo].props.v_merge == VMergeRole::None
-            {
-                return false;
-            }
-            let mut appended: Vec<Block> = Vec::new();
-            for &(r, lo, hi) in &plan {
-                let row = &mut t.rows[r as usize];
-                let span: usize = row.cells[lo..=hi].iter().map(cell_span).sum();
-                let span = u8::try_from(span).unwrap_or(u8::MAX);
-                if r != r0 {
-                    /* The continuation row's own cell stays as the
-                    `vMerge` placeholder; its content moves to the owner. */
-                    let free = is_content_free_placeholder(&row.cells[lo]);
-                    let own = std::mem::replace(
-                        &mut row.cells[lo].blocks,
-                        vec![Block::Paragraph(placeholder.clone())],
-                    );
-                    if !free {
-                        appended.extend(own);
-                    }
-                }
-                for _ in lo..hi {
-                    let gone = row.cells.remove(lo + 1);
-                    if !is_content_free_placeholder(&gone) {
-                        appended.extend(gone.blocks);
-                    }
-                }
-                let survivor = &mut row.cells[lo];
-                survivor.props.grid_span = span;
-                /* Issue #986 — skipped columns inside the rectangle become
-                the merged cell's: it is one cell in every row. */
-                row.absorb_gaps(lo, g0 as usize, g1 as usize);
-                let survivor = &mut row.cells[lo];
-                let states_width = matches!(survivor.props.width, Some(CellWidth::Dxa(_)));
-                survivor.props.v_merge = if r != r0 {
-                    VMergeRole::Continue
-                } else if r0 == r1 {
-                    VMergeRole::None
-                } else {
-                    VMergeRole::Restart
-                };
-                if states_width {
-                    table_props::restate_cell_width(&t.grid, row, lo);
-                }
-            }
-            t.rows[r0 as usize].cells[owner_col].blocks.extend(appended);
-            true
-        })
+        self.try_mutate_table(table_path, |t| t.merge_rect(r0, r1, g0, g1, &placeholder))
     }
 
     /// Inverse of [`merge_cells`]: reset the owner's spans and physically

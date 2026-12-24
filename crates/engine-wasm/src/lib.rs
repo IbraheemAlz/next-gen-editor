@@ -126,6 +126,8 @@ pub(crate) use paragraph_cache_key::paragraph_layout_key;
 /// Issue #503 (residue) - the command-boundary border stroke width guard
 /// (`2..=96` eighths of a point, Word's 1/4 pt ..= 12 pt).
 mod border_guard;
+/// Issue #833 — copied cells take the places of a table's cells.
+mod cell_paste;
 /// Issue #865 — drop caps by command.
 mod drop_cap_commands;
 /// Issue #459 — the command-boundary EMU range guard (picture extents and
@@ -23082,6 +23084,10 @@ impl Engine {
             /* No parseable content — leave the document untouched. */
             return with_pictures_not_pasted(self.selection_changed(), skipped);
         }
+        /* Issue #833 — cells over a table's cells take their places. */
+        if let Some(reply) = self.paste_over_cells(&blocks_in, &mut adopted) {
+            return with_pictures_not_pasted(reply, skipped);
+        }
         let sel = self.selection.clone().unwrap_or(SelectionState {
             anchor: at.clone(),
             caret: at,
@@ -23105,19 +23111,7 @@ impl Engine {
         the replaced selection never drops a blob (#299), so they are
         still free in `base`. The numbering is the current tree's plus
         the lists the fragment needed (a deletion changes no definition). */
-        base.media.extend(adopted.media);
-        if !adopted.charts.is_empty() {
-            let mut charts = base.charts.as_deref().cloned().unwrap_or_default();
-            charts.extend(adopted.charts);
-            base.charts = Some(std::sync::Arc::new(charts));
-        }
-        if let Some(numbering) = adopted.numbering {
-            base.numbering = numbering;
-        }
-        /* Issue #801 — likewise the character styles its text is in. */
-        if let Some(styled) = &adopted.styled {
-            base.adopt_styles_of(styled);
-        }
+        cell_paste::adopt_fragment(&mut base, adopted);
         /* Issue #731 — the first pasted paragraph's text lands in the
         paragraph at the caret: the typing rule decides that paragraph's
         direction (the pasted paragraphs after it keep their own). */
@@ -37362,6 +37356,9 @@ mod insert_table_at_caret_tests;
 #[cfg(test)]
 mod link_tests;
 
+/// Issue #833 — cells pasted over a table's cells.
+#[cfg(test)]
+mod cell_paste_tests;
 /// Issue #864 — the table tools through `Engine::apply`.
 #[cfg(test)]
 mod table_commands_tests;

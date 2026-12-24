@@ -2407,6 +2407,7 @@ classify_variants! {
     SetMarkupView { .. } => false,
     GoToChange { .. } => false,
     ResolveSelectedChanges { .. } => false,
+    DeleteTableSelection { .. } => true, // gen_table_command (#1064)
 }
 
 thread_local! {

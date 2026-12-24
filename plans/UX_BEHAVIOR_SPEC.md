@@ -305,7 +305,9 @@ The flavours are read from the `paste` event's own `clipboardData` (every flavou
 
 **Paste-as-plain shortcut** — Ctrl+Shift+V forces the `text/plain` path even when `text/html` (or a picture) is present. `[DONE]`
 
-**A pasted table's place** `[DONE]` (issue #617) — a paste that opens with a table at the START of a paragraph puts the table above that paragraph (Word), so a table cut and pasted back is where it was; right behind another table an empty paragraph keeps the two apart; inside a paragraph's text the paragraph splits around the table. The caret goes to the start of the paragraph behind it. In a table cell the table nests. Word overwrites the target cells one by one there: `[TODO]` #833.
+**A pasted table's place** `[DONE]` (issue #617) — a paste that opens with a table at the START of a paragraph puts the table above that paragraph (Word), so a table cut and pasted back is where it was; right behind another table an empty paragraph keeps the two apart; inside a paragraph's text the paragraph splits around the table. The caret goes to the start of the paragraph behind it.
+
+**Cells pasted over a table's cells** `[DONE]` (issue #833) — a fragment that is one table and nothing beside it, pasted with the selection inside a table (nested ones included), overwrites cells from the caret's cell, or the first selected one, to the right and down, one undo step. Rows and columns the table lacks are added at its edge, their other cells empty; added columns share the last column's width. A cell takes the copy's text, shading, borders, margins and vertical alignment and keeps its width. The table's merged cells stay: what lands in one follows each other there; merged cells of the copy are merged again where the table's own are not in the way. The caret goes behind the last pasted text. A fragment with text beside its table still nests in the one cell, and so does one past the table size limits. Review mode records text and rows, and refuses a paste that would add columns (#488).
 
 ### V.3 — Clipboard data sanitization
 

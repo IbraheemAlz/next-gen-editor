@@ -359,6 +359,18 @@ impl Engine {
         Some((table, rect))
     }
 
+    /// [`Self::selected_cells`] when both ends of the selection are in that
+    /// table.
+    pub(crate) fn selected_cells_of_one_table(
+        &self,
+    ) -> Option<(bridge::BlockPath, engine::GridRect)> {
+        let (table, rect) = self.selected_cells()?;
+        let anchor = &self.selection.as_ref()?.anchor.path;
+        self.region_in(&table, anchor)
+            .is_some()
+            .then_some((table, rect))
+    }
+
     /// The cell of the table at `table` that holds `path`, at whatever depth
     /// below it; `None` for a path outside the table.
     fn region_in(
@@ -793,6 +805,24 @@ impl Engine {
             ),
         };
         let epath = bridge_to_engine_path(path);
+        let going = match lines {
+            engine::TableLines::Rows(top, bottom) => engine::GridRect {
+                top,
+                left: 0,
+                bottom,
+                right: engine::MAX_TABLE_COLS,
+            },
+            engine::TableLines::Columns(left, right) => engine::GridRect {
+                top: 0,
+                left,
+                bottom: engine::MAX_TABLE_ROWS,
+                right,
+            },
+        };
+        let locked = self.with_selection_doc(|d| cell_paste::locked_in_cells(d, &epath, going));
+        if let Some(why) = locked {
+            return self.refuse_control_edit("DeleteTableSelection", None, why);
+        }
         let date = self.tracking_changes.then(|| self.current_review_date());
         let review = self.review_stamp(date.as_deref());
         let Some((doc, caret, gone)) = self.with_selection_page(|d| {
