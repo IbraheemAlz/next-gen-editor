@@ -199,6 +199,8 @@ A "container" is any sub-tree of the document that can host paragraphs: the body
 
 Anchor + caret may sit in different paragraphs within the same container. `cmp_doc_order(anchor, caret)` puts them in canonical order; `selection_rects_geom` emits rects for every line in the bracketed paragraphs. `[DONE]`
 
+While something is selected no caret blinks (Google Docs and Word for the web draw none); it is back where the selection is left. `[DONE]` (`caret-extent.spec.ts`)
+
 ### IV.2 — Selection that includes a whole table
 
 When the selection range strictly brackets a table (start.path precedes `[Block(t_idx)]`, end.path follows it, AND end.path is not a descendant of the table), the entire table renders as **filled cells** — every line inside every cell gets a `hit_left .. hit_left + hit_width` rect instead of a per-text-span clip. `[DONE]` (commit `b4f6823`).
