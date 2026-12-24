@@ -196,8 +196,8 @@ discipline.
   `Dialog` and `TrapOverlay` (issue #683: focus seeds on "Reload engine", no
   Escape binding on a crash overlay). e2e: `ts/e2e/menu-keyboard.spec.ts`.
 - **The menu of the page (issues #1185 / #1167)** is `PageMenu.tsx`: the right
-  button, the Menu key and Shift+F10. Which rows a place has is the pure
-  `pageMenuModel.ts`; a row is a `MenuRow` whose `why()` is the reason it is
+  button, the Menu key, Shift+F10 and a held finger. Which rows a place has is
+  the pure `pageMenuModel.ts`; a row is a `MenuRow` whose `why()` is the reason it is
   grey, never one that does nothing. It opens behind the engine's answer to the
   press, so its rows are about the place one sees; keys typed before it is there
   are replayed into it, not into the document, and a press elsewhere takes it

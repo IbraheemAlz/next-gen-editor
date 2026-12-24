@@ -262,9 +262,12 @@ export const PageMenu: Component<PageMenuProps> = (props) => {
             asked += 1;
         };
         /* On Linux and Mac the menu is there while the button is still down,
-           and the release gives the keys back to the document. */
+           everywhere while a finger still rests on the page, and the release
+           gives the keys back to the document. */
         const onRelease = (e: PointerEvent): void => {
-            if (e.button === 2 && menu.open()) menu.openMenu('list');
+            if (!menu.open()) return;
+            const onList = e.target instanceof Element && e.target.closest('.nge-page-menu');
+            if (e.button === 2 || (e.pointerType === 'touch' && !onList)) menu.openMenu('list');
         };
         /* It belongs to the place it was opened at. */
         const leave = (e: globalThis.Event): void => {

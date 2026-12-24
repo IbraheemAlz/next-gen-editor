@@ -88,7 +88,8 @@ async function faults(page: Page): Promise<string[]> {
                     out.add(`"${text.slice(0, 40)}" does not fit ${place(up)}`);
                     break;
                 }
-                /* What scrolls shows the rest of it. */
+                /* What scrolls shows the rest of it, whatever stands around it. */
+                if (style.overflowY === 'auto' || style.overflowY === 'scroll') break;
                 const cuts = style.overflowY === 'hidden' || style.overflowY === 'clip';
                 if (cuts && isOneLine && (ink.top < r.top - 1 || ink.bottom > r.bottom + 1)) {
                     out.add(`"${text.slice(0, 40)}" is cut off by ${place(up)}`);
