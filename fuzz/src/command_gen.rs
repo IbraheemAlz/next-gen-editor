@@ -43,11 +43,10 @@ use arbitrary::{Arbitrary, Unstructured};
 use bridge::{
     Alignment, BlockPath, BridgeBorderStroke, BridgeBorderStyle, BridgeCellBorders, BridgeColumn,
     BridgeDropCap, BridgeParaPropertiesPatch, BridgeStyleProperties, BridgeTabKind, BridgeTabStop,
-    Command,
-    Direction, FieldKind, HeaderFooterArea, ImageBlob, ImageFit, ImageWrapMode, InsertSide,
-    LineNumberingPatch, ListKind, LogicalPos, LogicalRange, MoveDirection, PageBordersPatch,
-    SectionBreakKind, SelectionModifier, TablePropertiesPatch, TextAttrsPatch, TextBoxHop,
-    UnderlineStyle,
+    Command, Direction, FieldKind, HeaderFooterArea, ImageBlob, ImageFit, ImageWrapMode,
+    InsertSide, LineNumberingPatch, ListKind, LogicalPos, LogicalRange, MoveDirection,
+    PageBordersPatch, SectionBreakKind, SelectionModifier, TablePropertiesPatch, TextAttrsPatch,
+    TextBoxHop, UnderlineStyle,
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;

@@ -200,6 +200,14 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   the fresh box must cover exactly the fragment's bytes, else it keeps
   its lines); equal columns never re-lay. An uneven continuous section
   balances by AREA (`balance_uneven_columns`).
+- **A drop cap stands on its paragraph's leading side (issues #328 / #865).**
+  `DropCapCarry::cap_x` is its one place: `drop` at the paragraph's indent
+  from the column's leading edge (the right one for right-to-left text) with
+  the text's cutout beside it, `margin` outside that edge. An alignment moves
+  only the text; the letter's baseline is that of line `w:lines`; the
+  paragraph's page break and automatic gap are the frame's. A command makes
+  the letter as large as reaches from the first line's capitals to that
+  baseline (`Engine::drop_cap_size`), measured in the cap's own face.
 
 ## Font substitution and line pitch (issue #329)
 
