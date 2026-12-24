@@ -91,6 +91,8 @@ pub use bookmarks::{
 /// Issue #866 — captions and the `SEQ` fields that number them.
 mod captions;
 pub use captions::{Caption, CaptionLabel, NumberLook};
+/// Issue #1220 — which section a new header is made in.
+mod band_home;
 /// Issue #1180 — the text of a comment.
 mod comment_text;
 #[cfg(test)]

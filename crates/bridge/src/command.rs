@@ -809,7 +809,8 @@ pub enum Command {
     /// a resolved part (own or inherited) is edited IN PLACE — edits
     /// appear on every page that resolves to it, Word's linked-editing
     /// semantics; only when NO section in the chain has a part does
-    /// the engine materialize an empty one on the edited section.
+    /// the engine materialize an empty one, in the section the chain
+    /// begins with (issue #1220).
     /// [`Command::SetHeaderFooterLink`] forks/relinks explicitly.
     /// `SelectionChanged.editing_story` reports the active story
     /// (rid + role + linked state).

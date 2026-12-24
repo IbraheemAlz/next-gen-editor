@@ -21251,10 +21251,8 @@ impl Engine {
     ///   linked editing: the change shows on every page resolving to
     ///   the part). `SetHeaderFooterLink` forks explicitly;
     /// - only when NO section in the chain has a part does the engine
-    ///   MATERIALIZE an empty one, attached to the EDITED section
-    ///   (design review M1 — attaching at the chain root planted
-    ///   content on a structurally unrelated section and mismatched
-    ///   Word's titlePg materialization), as ONE undo entry.
+    ///   MATERIALIZE an empty one where the chain begins (issue #1220,
+    ///   `DocumentTree::band_home`), as ONE undo entry.
     ///
     /// Issue #708 — `slot` (the journal form, [`Engine::journal_entry`])
     /// names the section and role `page` resolved to live; with it the
@@ -21314,7 +21312,7 @@ impl Engine {
         let rid = match resolved {
             Some((rid, _linked)) => rid,
             None => {
-                /* Blank chain → materialize on the edited section. */
+                /* Blank chain → materialize. */
                 let last = section.end_block.saturating_sub(1);
                 let block = self.stored_section_block(last.max(section.start_block));
                 self.on_stored(|e| e.make_band_part(block, is_header, role))
@@ -21327,8 +21325,8 @@ impl Engine {
         self.selection_changed()
     }
 
-    /// An empty header / footer part for the section of block `block`, one
-    /// undo step; its id.
+    /// An empty header / footer part that the section of block `block`
+    /// shows, one undo step; its id.
     fn make_band_part(
         &mut self,
         block: u32,
@@ -21345,7 +21343,7 @@ impl Engine {
             doc.with_updated_footer_part(&new_rid, seed)
         };
         let sect_pos = EnginePos {
-            path: EngineBlockPath::top(block),
+            path: EngineBlockPath::top(with_part.band_home(block, is_header, role)),
             offset: 0,
         };
         let with_ref = with_part.set_section_hf_ref_at(sect_pos, is_header, role, Some(&new_rid));
@@ -37398,6 +37396,10 @@ mod saved_page_number_tests;
 /// Issue #1123 — `PAGE \* ROMAN`.
 #[cfg(test)]
 mod number_format_tests;
+
+/// Issue #1220 — a document's first header, made on a later page.
+#[cfg(test)]
+mod first_header_tests;
 
 /// Issues #1055 / #140 — live values that change the lines around them.
 #[cfg(test)]

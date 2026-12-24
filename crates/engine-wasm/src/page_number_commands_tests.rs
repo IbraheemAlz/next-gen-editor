@@ -16,7 +16,7 @@ fn apply(e: &mut Engine, cmd: Command) -> Event {
 }
 
 /// `n` sections of two pages each: "1a", a page break, "1b".
-fn two_page_sections(n: u32) -> DocumentTree {
+pub(super) fn two_page_sections(n: u32) -> DocumentTree {
     let texts = (1..=n).map(|i| format!("{i}a\u{000C}{i}b"));
     let mut doc = DocumentTree::from_paragraphs(texts);
     for i in 0..n - 1 {
