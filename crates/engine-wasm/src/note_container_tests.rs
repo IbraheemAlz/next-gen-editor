@@ -37,6 +37,7 @@ pub(super) fn para(text: &str, refs: &[(u32, engine::InlineKind)]) -> engine::Pa
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             })
             .collect(),
         ..Default::default()

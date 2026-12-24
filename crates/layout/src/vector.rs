@@ -170,6 +170,12 @@ impl VectorPath {
         &self.segs
     }
 
+    /// The outlines of `other` behind the own ones.
+    pub fn append(&mut self, other: &VectorPath) {
+        self.segs.extend_from_slice(&other.segs);
+        (self.pen, self.start) = (other.pen, other.start);
+    }
+
     pub fn is_empty(&self) -> bool {
         self.segs.is_empty()
     }

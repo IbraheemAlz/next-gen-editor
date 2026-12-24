@@ -102,6 +102,7 @@ fn with_object(mut p: Paragraph, kind: InlineKind) -> Paragraph {
         anchor: None,
         source_xml: None,
         drawing: None,
+        look: None,
     });
     p
 }

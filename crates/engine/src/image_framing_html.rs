@@ -46,9 +46,15 @@ fn px(v: f64) -> String {
 const WASHOUT_STYLE: &str = ";filter:invert(1) brightness(.24838) contrast(1.20784) invert(1)";
 
 impl FramedImg {
-    /// The markup of a picture `width_emu x height_emu` framed by `framing`;
-    /// `None` for an upright, whole picture (a plain `<img>`).
-    pub fn new(framing: &ImageFraming, width_emu: i64, height_emu: i64) -> Option<Self> {
+    /// The markup of a picture `width_emu x height_emu` framed by `framing`,
+    /// whose frame has these `corners` (`border-radius`, issue #869); `None` for
+    /// an upright, whole picture (a plain `<img>`).
+    pub fn new(
+        framing: &ImageFraming,
+        width_emu: i64,
+        height_emu: i64,
+        corners: Option<&str>,
+    ) -> Option<Self> {
         if framing.is_identity() {
             return None;
         }
@@ -79,7 +85,11 @@ impl FramedImg {
             (ph * EMU_PER_CSS_PX).round() as i64,
         );
         let whole_px = |emu: i64| ((emu as f64 / EMU_PER_CSS_PX).round() as i64).max(1);
-        let frame = format!("width:{};height:{};overflow:hidden", px(w), px(h));
+        let mut frame = format!("width:{};height:{};overflow:hidden", px(w), px(h));
+        if let Some(corners) = corners {
+            frame.push_str(";border-radius:");
+            frame.push_str(corners);
+        }
         let (open, close) = if framing.is_upright() {
             (
                 format!("<span style=\"display:inline-block;position:relative;{frame}\">"),
@@ -228,7 +238,7 @@ mod tests {
 
     #[test]
     fn an_upright_whole_picture_needs_no_wrapper() {
-        assert_eq!(FramedImg::new(&ImageFraming::default(), PX, PX), None);
+        assert_eq!(FramedImg::new(&ImageFraming::default(), PX, PX, None), None);
         assert_eq!(FramedImg::data_attrs(&ImageFraming::default()), "");
     }
 
@@ -237,7 +247,7 @@ mod tests {
     #[test]
     fn a_crop_clips_the_whole_picture_placed_in_its_frame() {
         let f = framing([25_000, 0, 25_000, 0], 0, false);
-        let m = FramedImg::new(&f, 200 * PX, 100 * PX).expect("framed");
+        let m = FramedImg::new(&f, 200 * PX, 100 * PX, None).expect("framed");
         assert_eq!(
             m.open,
             "<span style=\"display:inline-block;position:relative;width:200px;height:100px;\
@@ -260,7 +270,7 @@ mod tests {
     #[test]
     fn a_turned_picture_sits_in_its_bounding_box() {
         let f = framing([0; 4], 90, true);
-        let m = FramedImg::new(&f, 200 * PX, 100 * PX).expect("framed");
+        let m = FramedImg::new(&f, 200 * PX, 100 * PX, None).expect("framed");
         assert_eq!(
             m.open,
             "<span style=\"display:inline-block;position:relative;width:100px;height:200px\">\
@@ -278,13 +288,13 @@ mod tests {
     #[test]
     fn a_crop_that_leaves_nothing_hides_the_picture_and_keeps_its_frame() {
         let f = framing([60_000, 0, 60_000, 0], 0, false);
-        let m = FramedImg::new(&f, 200 * PX, 100 * PX).expect("framed");
+        let m = FramedImg::new(&f, 200 * PX, 100 * PX, None).expect("framed");
         assert!(m.style.ends_with(";visibility:hidden"), "{}", m.style);
         assert_eq!((m.width_px, m.height_px), (200, 100));
         /* A sliver's whole picture is huge: the attributes stay at 22 in
         with its proportions (400 000 : 100), at least 1 px. */
         let f = framing([99_950, 0, 0, 0], 0, false);
-        let m = FramedImg::new(&f, 200 * PX, 100 * PX).expect("framed");
+        let m = FramedImg::new(&f, 200 * PX, 100 * PX, None).expect("framed");
         assert_eq!((m.width_px, m.height_px), (2_112, 1));
     }
 

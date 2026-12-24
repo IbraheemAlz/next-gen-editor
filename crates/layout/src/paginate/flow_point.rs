@@ -74,6 +74,7 @@ impl<'r> Paginator<'r> {
             pages_kept: _,
             note_bodies,
             continuation_notice,
+            next_notes,
             note_separators,
             footnote_position,
             cur_notes,
@@ -144,6 +145,7 @@ impl<'r> Paginator<'r> {
                 pages_kept: 0,
                 note_bodies: Arc::clone(note_bodies),
                 continuation_notice: continuation_notice.clone(),
+                next_notes: next_notes.clone(),
                 note_separators: *note_separators,
                 footnote_position: *footnote_position,
                 cur_notes: cur_notes.clone(),
@@ -204,6 +206,14 @@ fn same<T: PartialEq>(a: &Arc<T>, b: &Arc<T>) -> bool {
     Arc::ptr_eq(a, b) || a == b
 }
 
+fn same_notice(a: &Option<Arc<NoteBody>>, b: &Option<Arc<NoteBody>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => same(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 impl FlowPoint {
     /// How many pages the flow had finished.
     pub fn finished(&self) -> usize {
@@ -220,10 +230,41 @@ impl FlowPoint {
         self.state.beside.iter().map(|(_, side)| &side.table)
     }
 
-    /// The laid-out notes the flow takes from. Those on the page being filled
-    /// it has taken already.
-    pub fn note_bodies_mut(&mut self) -> &mut Arc<HashMap<NoteAnchor, NoteBody>> {
-        &mut self.state.note_bodies
+    /// The laid-out notes the flow takes from: on the page being filled, where
+    /// it has taken some already, and on the next one.
+    pub fn note_tables_mut(
+        &mut self,
+    ) -> impl Iterator<Item = &mut Arc<HashMap<NoteAnchor, NoteBody>>> {
+        let Paginator {
+            note_bodies,
+            next_notes,
+            ..
+        } = &mut *self.state;
+        let next = next_notes.as_mut().map(|(bodies, _)| bodies);
+        std::iter::once(note_bodies).chain(next)
+    }
+
+    /// The headers (`true`) and the footers of the pages from here on, each
+    /// with the geometry of those pages: of the page being filled, and of the
+    /// ones behind it when a section began on it.
+    pub fn bands_mut(
+        &mut self,
+    ) -> impl Iterator<Item = (PageGeometry, bool, &mut Arc<HeaderBands>)> {
+        let Paginator {
+            geometry,
+            next_geometry,
+            headers,
+            footers,
+            next_bands,
+            ..
+        } = &mut *self.state;
+        let next = next_geometry.unwrap_or(*geometry);
+        let behind = next_bands
+            .iter_mut()
+            .flat_map(move |(headers, footers, _)| [(next, true, headers), (next, false, footers)]);
+        [(*geometry, true, headers), (*geometry, false, footers)]
+            .into_iter()
+            .chain(behind)
     }
 
     /// The point of the same flow in a document whose paragraphs from here on
@@ -302,6 +343,7 @@ impl FlowPoint {
             pages_kept: _,
             note_bodies,
             continuation_notice,
+            next_notes,
             note_separators,
             footnote_position,
             cur_notes,
@@ -391,8 +433,11 @@ impl FlowPoint {
                 (None, None) => true,
                 _ => false,
             }
-            && match (continuation_notice, &b.continuation_notice) {
-                (Some(a), Some(b)) => same(a, b),
+            && same_notice(continuation_notice, &b.continuation_notice)
+            && match (next_notes, &b.next_notes) {
+                (Some((bodies, notice)), Some((others, other))) => {
+                    same(bodies, others) && same_notice(notice, other)
+                }
                 (None, None) => true,
                 _ => false,
             }

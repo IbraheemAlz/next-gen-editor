@@ -136,6 +136,12 @@ pub enum DisplayCmd {
     PushClip {
         rect: Rect,
     },
+    /// Issue #869 — the same for the inside of a path, placed like the one of
+    /// a [`Self::DrawPath`]; closed by a [`Self::PopClip`] too.
+    PushClipPath {
+        item: Arc<PathItem>,
+        at: Point,
+    },
     PopClip,
     PushTransform(Affine),
     PopTransform,
@@ -492,7 +498,15 @@ fn paint_drawing(
                     f64::from(y + y1),
                 ),
             }),
+            DrawingItem::ClipPath(path) => cmds.push(DisplayCmd::PushClipPath {
+                item: path.clone(),
+                at,
+            }),
             DrawingItem::Unclip => cmds.push(DisplayCmd::PopClip),
+            DrawingItem::Shadow(fills) => cmds.extend(fills.iter().map(|fill| {
+                let item = fill.clone();
+                DisplayCmd::DrawPath { item, at }
+            })),
         }
     }
 }

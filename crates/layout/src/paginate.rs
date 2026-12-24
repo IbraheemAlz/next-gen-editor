@@ -49,6 +49,7 @@ mod column_refill;
 mod endnote_bands;
 mod flow_point;
 mod note_columns;
+mod page_notes;
 mod page_valign;
 mod side_tables;
 mod table_cut;
@@ -359,6 +360,22 @@ impl PageGeometry {
     pub fn content_height(&self) -> f32 {
         self.height - self.margins.top - self.margins.bottom
     }
+
+    /// Issue #71 — how far a `header` (or a footer) reaches past its margin.
+    /// Body content on such a page keeps clear of the band instead of
+    /// overlapping it (Word treats the header offset as a soft minimum; a
+    /// footer grows upward) — unless the margin is exact (issue #872).
+    pub fn intrusion(&self, band: Option<&HeaderFooterBox>, header: bool) -> f32 {
+        let (exact, offset, margin) = match header {
+            true => (self.exact.top, self.header_offset, self.margins.top),
+            false => (self.exact.bottom, self.footer_offset, self.margins.bottom),
+        };
+        if exact {
+            return 0.0;
+        }
+        let height = band.map_or(0.0, HeaderFooterBox::content_height);
+        (offset + height - margin).max(0.0)
+    }
 }
 
 /// Page-flow accumulator. Construct with `new`, feed [`LayoutBlock`]s via
@@ -492,6 +509,10 @@ pub struct Paginator<'r> {
     /// Issue #80 — the laid-out `continuationNotice` story, appended
     /// to a note's head when it is cut. `None` ⇒ no notice.
     continuation_notice: Option<Arc<NoteBody>>,
+    /// Issue #235 — both as the active section's own pages have them, while
+    /// the page being filled is another section's and of another width: they
+    /// hold from the next page on.
+    next_notes: Option<page_notes::NoteTexts>,
     /// Issue #928 — the separators of the document's notes. `None`: the flow
     /// was not told them, it takes [`FOOTNOTE_SEPARATOR_HEIGHT_PT`].
     note_separators: Option<NoteSeparators>,
@@ -625,6 +646,7 @@ impl<'r> Paginator<'r> {
             pages_kept: 0,
             note_bodies: Arc::default(),
             continuation_notice: None,
+            next_notes: None,
             note_separators: None,
             footnote_position: NotePosition::PageBottom,
             cur_notes: Vec::new(),
@@ -978,8 +1000,7 @@ impl<'r> Paginator<'r> {
 
     /// One column across the text area of the page being filled.
     fn page_column(&self) -> ColumnLayout {
-        let g = &self.geometry;
-        ColumnLayout::single(g.width - g.margins.left - g.margins.right)
+        ColumnLayout::single(self.page_text_width())
     }
 
     /// Is `columns` that one column?
@@ -1151,32 +1172,15 @@ impl<'r> Paginator<'r> {
         self.page_num.number(first.saturating_add(before), first)
     }
 
-    /// Issue #71 — how far the given role's HEADER band spills past
-    /// the top margin. Body content on such a page starts below the
-    /// band instead of overlapping it (Word treats the header offset
-    /// as a soft minimum) — unless the margin is exact (issue #872).
+    /// How far the given role's header spills past the top margin
+    /// ([`PageGeometry::intrusion`]).
     fn header_intrusion(&self, role: HeaderRole) -> f32 {
-        if self.geometry.exact.top {
-            return 0.0;
-        }
-        let h = self
-            .headers
-            .resolve(role)
-            .map_or(0.0, HeaderFooterBox::content_height);
-        (self.geometry.header_offset + h - self.geometry.margins.top).max(0.0)
+        self.geometry.intrusion(self.headers.resolve(role), true)
     }
 
-    /// Footer twin of [`Self::header_intrusion`] — the band grows
-    /// UPWARD past the bottom margin, shrinking the body budget.
+    /// Footer twin of [`Self::header_intrusion`].
     fn footer_intrusion(&self, role: HeaderRole) -> f32 {
-        if self.geometry.exact.bottom {
-            return 0.0;
-        }
-        let h = self
-            .footers
-            .resolve(role)
-            .map_or(0.0, HeaderFooterBox::content_height);
-        (self.geometry.footer_offset + h - self.geometry.margins.bottom).max(0.0)
+        self.geometry.intrusion(self.footers.resolve(role), false)
     }
 
     /// Where `cur_y` opens on the page/column currently being filled:
@@ -1238,7 +1242,7 @@ impl<'r> Paginator<'r> {
     /// Issue #80 — install the laid-out `continuationNotice` story
     /// (appended to a note's head on the page where it is cut).
     pub fn with_continuation_notice(mut self, notice: Option<NoteBody>) -> Self {
-        self.continuation_notice = notice.filter(|n| !n.is_empty()).map(Arc::new);
+        self.continuation_notice = page_notes::shown_notice(notice);
         self
     }
 
@@ -1247,17 +1251,17 @@ impl<'r> Paginator<'r> {
     }
 
     /// Issue #130 — swap the note body table (and the continuation
-    /// notice) in place, for a continuous section break into a section of
-    /// a different content width: notes committed from here on use the
-    /// new section's bodies. Notes already committed to the page (or
-    /// carried to the next one) keep the blocks they were placed with.
+    /// notice) in place, for a section that joins the page: the notes
+    /// committed from here on, laid out for this page
+    /// ([`Self::page_text_width`], issue #235). Notes already committed to
+    /// it keep the blocks they were placed with.
     pub fn set_note_bodies(
         &mut self,
         bodies: impl Into<Arc<HashMap<NoteAnchor, NoteBody>>>,
         notice: Option<NoteBody>,
     ) {
         self.note_bodies = bodies.into();
-        self.continuation_notice = notice.filter(|n| !n.is_empty()).map(Arc::new);
+        self.continuation_notice = page_notes::shown_notice(notice);
     }
 
     /// Issue #80 — `<w:footnotePr><w:pos>` for the active section.
@@ -1400,6 +1404,7 @@ impl<'r> Paginator<'r> {
         self.close_page();
         self.next_geometry = None;
         self.next_bands = None;
+        self.next_notes = None;
         self.page_align = Default::default();
         self.geometry = new_geom;
         self.headers = Arc::new(new_headers);
@@ -3248,7 +3253,7 @@ impl<'r> Paginator<'r> {
                 Self::for_each_field_paragraph(block, &mut evaluate);
             }
             for hf in [header.as_mut(), footer.as_mut()].into_iter().flatten() {
-                hf.for_each_paragraph_mut(&mut evaluate);
+                hf.evaluate_fields(&env);
             }
         }
         for band in [&mut footnotes, &mut endnotes] {
@@ -3345,6 +3350,7 @@ impl<'r> Paginator<'r> {
             if let Some(own) = self.next_geometry.take() {
                 self.geometry = own;
                 self.columns = self.resolve_columns();
+                self.take_own_notes();
             }
         }
         if !self.fills_page(&self.columns) {
@@ -3418,6 +3424,13 @@ impl<'r> Paginator<'r> {
             stamp_page_count(&mut self.pages[self.pages_kept..], total, language);
         }
         std::mem::take(&mut self.pages)
+    }
+}
+
+impl HeaderFooterBox {
+    /// Let its fields say what they do on the page `env` is of.
+    pub fn evaluate_fields(&mut self, env: &engine::FieldEnv) {
+        self.for_each_paragraph_mut(&mut |p| Paginator::evaluate_fields_on_paragraph(p, env));
     }
 }
 

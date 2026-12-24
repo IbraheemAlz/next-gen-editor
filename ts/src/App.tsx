@@ -13,6 +13,7 @@ import { CaretOverlay } from './components/CaretOverlay';
 import { PageSelectionOverlay } from './components/PageSelectionOverlay';
 import { ImageHandlesOverlay } from './components/ImageHandlesOverlay';
 import { StoryModeOverlay } from './components/StoryModeOverlay';
+import { TableLinesOverlay } from './components/TableLinesOverlay';
 import { HiddenInput } from './components/HiddenInput';
 import { CaretReveal } from './components/CaretReveal';
 import { ZoomAnchor } from './components/ZoomAnchor';
@@ -629,6 +630,7 @@ export function App() {
                                 pageIdx={0}
                             />
                             <StoryModeOverlay store={store} pageIdx={0} />
+                            <TableLinesOverlay pageIdx={0} />
                             <HiddenInput
                                 client={client}
                                 store={store}

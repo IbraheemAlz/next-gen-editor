@@ -59,8 +59,11 @@ const TABLE_CACHE_MAX_INTRINSIC: usize = 16384;
 /// LRU (issues #13 / #51) and the content-keyed table cache.
 ///
 /// Derefs to the paragraph LRU so the paragraph pipeline (and its tests)
-/// keep addressing it directly; [`LayoutCache::clear`] — the call every
-/// "layout inputs changed wholesale" site makes — clears both.
+/// keep addressing it directly; [`LayoutCache::clear`] clears both. That is
+/// for what no key holds (the faces and which one a script takes) and for
+/// what nobody will ask for again (another document, another scale). An edit
+/// never clears (issue #1319): what it changed has another key, and an old
+/// picture on the page is a field missing from a key.
 pub(crate) struct LayoutCache {
     pub(crate) paragraphs: ParagraphCache,
     pub(crate) tables: TableCache,

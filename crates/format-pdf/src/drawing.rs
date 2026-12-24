@@ -408,9 +408,14 @@ pub(crate) fn emit_drawing(
                 content.save_state();
                 clip_to(content, page_h, [x + x0, y + y0, x1 - x0, y1 - y0]);
             }
+            DrawingItem::ClipPath(p) => {
+                content.save_state();
+                clip_inside(content, page_h, p, at);
+            }
             DrawingItem::Unclip => {
                 content.restore_state();
             }
+            DrawingItem::Shadow(fills) => emit_shadow(content, page_h, fills, at, res),
         }
     }
 }
@@ -420,6 +425,61 @@ pub(crate) fn emit_drawing(
 fn clip_to(content: &mut Content, page_h: f32, [x, top, w, h]: [f32; 4]) {
     content.rect(x, page_h - (top + h), w, h);
     content.clip_nonzero();
+    content.end_path();
+}
+
+/// Issue #942 — a shadow. Where nothing may be transparent each of its fills
+/// has the colour they all have together there, on the paper; what is hardly to
+/// be seen is left out, or it would hide the text beside the shape. For the
+/// report they are one paint.
+fn emit_shadow(
+    content: &mut Content,
+    page_h: f32,
+    fills: &[std::sync::Arc<PathItem>],
+    at: Transform,
+    res: &Res<'_>,
+) {
+    const HARDLY: f32 = 0.05;
+    if !res.drawings.borrow().flatten {
+        for fill in fills {
+            emit_path(content, page_h, fill, at, res);
+        }
+        return;
+    }
+    let mut light = 1.0;
+    let mut hidden = None;
+    for fill in fills {
+        let mut whole = PathItem::clone(fill);
+        let own = match &mut whole.stroke {
+            Some(stroke) => Some(&mut stroke.paint),
+            None => whole.fill.as_mut(),
+        };
+        if let Some(VectorPaint::Solid(color)) = own {
+            light *= 1.0 - f32::from(color[3]) / 255.0;
+            if light > 1.0 - HARDLY {
+                continue;
+            }
+            color[3] = ((1.0 - light) * 255.0).round() as u8;
+        }
+        emit_path(content, page_h, &whole, at, res);
+        let mut drawings = res.drawings.borrow_mut();
+        drawings.flattened = *hidden.get_or_insert(drawings.flattened);
+    }
+}
+
+/// Issue #869 — cut what follows to the inside of an outline; the caller has
+/// saved the graphics state.
+fn clip_inside(content: &mut Content, page_h: f32, item: &PathItem, at: Transform) {
+    if item.path.is_empty() || !item.is_finite() {
+        return;
+    }
+    let placed = item.transform.then(at).then(flip(page_h));
+    trace(content, &item.path.transformed(placed));
+    if item.even_odd {
+        content.clip_even_odd();
+    } else {
+        content.clip_nonzero();
+    }
     content.end_path();
 }
 

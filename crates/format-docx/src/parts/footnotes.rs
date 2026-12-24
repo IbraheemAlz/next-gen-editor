@@ -21,10 +21,10 @@
 //!   [`crate::schema::grab_bag::bound_by_root`] check exactly as body
 //!   fragments do.
 //!
-//! Word's separator sentinels (`w:id="-1"` continuation separator,
-//! `w:id="0"` separator) and any `continuationNotice` land on the map
-//! with their `note_type`; the paginator draws its own rules and only
-//! consults the notice story's content.
+//! Word's separator sentinels (`w:id="-1"` separator, `w:id="0"`
+//! continuation separator) and any `continuationNotice` land on the map
+//! with their `note_type`; `DocumentTree::special_note` says which of them
+//! the pages show.
 //!
 //! The `<w:footnotePr>` / `<w:endnotePr>` child parser
 //! ([`apply_note_pr_child`]) is shared with `parts::document` (section
@@ -232,10 +232,8 @@ fn parse_entry_body(
 
 /// Fold one child of `<w:footnotePr>` / `<w:endnotePr>` (§17.11.11 /
 /// §17.11.4) into `props`: `<w:pos>`, `<w:numFmt>`, `<w:numStart>`,
-/// `<w:numRestart>`. The settings-level `<w:footnote w:id>` references
-/// (which special stories act as separators) are not modelled — the
-/// stories themselves carry `w:type`. Returns `true` when the element
-/// was consumed.
+/// `<w:numRestart>`. (The settings also name the separators there:
+/// `parts::settings`.) Returns `true` when the element was consumed.
 pub fn apply_note_pr_child(name: &[u8], e: &BytesStart<'_>, props: &mut NoteProps) -> bool {
     let val = || {
         e.attributes()

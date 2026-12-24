@@ -16,6 +16,7 @@ fn exported(text: &str, decorative: bool) -> String {
         anchor: None,
         source_xml: None,
         drawing: None,
+        look: None,
     };
     picture.set_alt_text(text, decorative);
     let mut doc = DocumentTree::default();

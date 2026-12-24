@@ -45,8 +45,8 @@ pub(crate) fn takes_by_squeezing(over: f32, with: f32, short: f32, without: f32)
 impl BreakRules<'_> {
     /// What the line break at byte `at` clears.
     pub(crate) fn clears_at(self, at: usize) -> Option<engine::BreakClear> {
-        let mut breaks = self.clearing.iter();
-        breaks.find(|(b, _)| *b as usize == at).map(|&(_, c)| c)
+        let found = (self.clearing).binary_search_by_key(&at, |(b, _)| *b as usize);
+        found.ok().map(|i| self.clearing[i].1)
     }
 
     /// Is `line` of `text` stretched although it did not wrap?
@@ -125,6 +125,43 @@ pub(crate) fn drop_inert_advances(
         if text.as_bytes().get(at(g) as usize) == Some(&(INERT_BREAK as u8)) {
             g.x_advance = 0.0;
         }
+    }
+}
+
+/// Issue #1363 — how the spaces of a justified line share the room it has, or
+/// lacks: up to half of its width a space grows, and shrinks, in proportion to
+/// its width, and what is left after that goes to all of them alike. Measured in
+/// Word's own PDF, on 102 lines that hold spaces of 8 and of 14 pt text
+/// (`tools/layout-compare`, `make_probes.py`, `justify-more`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct SpaceShares {
+    /// Of a space's own width.
+    by_width: f32,
+    /// On top of that, whatever its width.
+    alike: f32,
+}
+
+impl SpaceShares {
+    /// The shares of `extra`, which is less than nothing in a squeezed line, for
+    /// spaces of these `widths`. `None`: there is no space.
+    pub(crate) fn of(widths: &[f32], extra: f32) -> Option<Self> {
+        let first = *widths.first()?;
+        let together: f32 = widths.iter().sum();
+        /* Equally wide spaces share alike, by either half of the rule. */
+        let by_width = if together <= 0.0 || widths.iter().all(|w| *w == first) {
+            0.0
+        } else {
+            (extra / together).min(0.5)
+        };
+        Some(SpaceShares {
+            by_width,
+            alike: (extra - by_width * together) / widths.len() as f32,
+        })
+    }
+
+    /// What a space `width` wide gets.
+    pub(crate) fn at(self, width: f32) -> f32 {
+        self.by_width * width + self.alike
     }
 }
 

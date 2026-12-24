@@ -362,6 +362,7 @@ fn the_first_character_is_the_source() {
             anchor: None,
             source_xml: None,
             drawing: None,
+            look: None,
         }];
     });
     let copied = copy(&d, target(0, 0, 5, false));
