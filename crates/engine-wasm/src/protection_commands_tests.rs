@@ -130,11 +130,15 @@ fn settings_xml(e: &mut Engine) -> String {
 }
 
 fn recover(tail: Vec<Command>) -> Engine {
+    recover_from(Vec::new(), tail)
+}
+
+fn recover_from(snapshot: Vec<u8>, tail: Vec<Command>) -> Engine {
     let mut e = assemble_engine(None, None);
     let evt = apply(
         &mut e,
         Command::Recover {
-            snapshot: Vec::new(),
+            snapshot,
             log_tail: tail,
             renderer_downgrade: None,
             package: None,
@@ -240,6 +244,23 @@ fn a_recovery_knows_whether_the_document_is_protected() {
     assert_eq!(kind_of(&evt), Some(ErrorKind::WrongPassword));
     apply(&mut back, stop(Some(PASSWORD)));
     assert_eq!(mode_of(&mut back), None);
+}
+
+/// Issue #1426 — nor does the file bring back a protection that was ended
+/// before the snapshot: what was typed behind it would be refused, and lost.
+#[test]
+fn an_ended_protection_stays_ended_behind_a_snapshot() {
+    let start = vec![open(locked("readOnly")), stop(Some(PASSWORD))];
+    let mut e = engine(start);
+    apply(&mut e, type_text("one "));
+    let snapshot = e.snapshot_bytes().expect("a snapshot");
+    let mut back = recover_from(snapshot, vec![type_text("two ")]);
+    let typed = text(&back);
+    assert!(typed.contains("one") && typed.contains("two"), "{typed}");
+    assert_eq!(mode_of(&mut back), None);
+    apply(&mut back, Command::Undo);
+    assert_eq!(mode_of(&mut back), None);
+    assert!(!settings_xml(&mut back).contains("documentProtection"));
 }
 
 #[test]

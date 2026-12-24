@@ -56,7 +56,10 @@
 //!   the file says", never "none". The restore reads them back from the
 //!   source (`format_docx::complete_restored_settings`), else the next save
 //!   deletes the page colour. A setting NO command changes needs no version:
-//!   that function fills it in at every restore.
+//!   that function fills it in at every restore. Once a command can take the
+//!   value away, its absence is an answer in every version whose builds all
+//!   knew it (issues #1426 / #1424: the protection since v3, the levels of the
+//!   lists and the styles since v9).
 //! * **v4** (issue #967) — a tracked change of a section became part of the
 //!   model (`SectionProps::change`). An older snapshot keeps it in the bytes
 //!   of the section alone, and the writer would take it for one accepted
