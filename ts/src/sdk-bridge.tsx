@@ -16,7 +16,7 @@
  * rejects with "engine not initialized" and the rails render a red
  * error banner.
  */
-import { Show, type JSX, type Component } from 'solid-js';
+import { createMemo, Show, type JSX, type Component } from 'solid-js';
 import {
     EngineProvider,
     FontRegistryProvider,
@@ -77,6 +77,9 @@ export interface SdkShelfProps {
     /** Issue #98 — the engine starts AGAIN, after a crash: the keyboard stays
      *  where it is, and what is typed waits (`HiddenInput`). */
     engineRestarting?: () => boolean;
+    /** Issue #1265 — the engine that is starting brings another document (a
+     *  session of the banner's), not the one that was here. */
+    anotherDocument?: () => boolean;
     /** Issue #1135 — the engine could not be started (again): the host's own
      *  screen says so, in place of the crash overlay, which says that the
      *  document is being restored. */
@@ -99,6 +102,12 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
      * + renderer + revisionsSnapshot + commentsSnapshot). Cast is safe. */
     const handle = props.client as unknown as EngineHandle;
     const ready = () => (props.engineReady ? props.engineReady() : true);
+    /* Issue #1265 - the next engine brings the same document back: its cards
+       stay, and with them what somebody is writing in one. */
+    const listed = createMemo<boolean>(
+        (before) => ready() || (before && !props.anotherDocument?.()),
+        false,
+    );
 
     return (
         <EngineProvider
@@ -130,14 +139,14 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
                     <NavigationPane onReveal={() => props.onRevealCaret?.()} />
                     <div class="nge-shell__canvas">{props.children}</div>
                 </main>
-                <ReviewColumn>
-                    <Show when={ready()}>
+                <ReviewColumn engineUp={ready()}>
+                    <Show when={listed()}>
                         <TrackChangesSidebar />
                         <CommentsRail onNavigate={() => props.onRevealCaret?.()} />
                     </Show>
                 </ReviewColumn>
                 {/* Issue #465 - dotted leaders from each anchor to its card. */}
-                <Show when={ready()}>
+                <Show when={listed()}>
                     <CommentConnectors />
                 </Show>
                 <footer class="nge-shell__statusbar">

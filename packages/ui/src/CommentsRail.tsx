@@ -41,6 +41,7 @@ import {
     For,
     Show,
     onCleanup,
+    useContext,
     type Component,
 } from 'solid-js';
 import {
@@ -62,7 +63,7 @@ import { t } from './language';
 import { protectionGate } from './protectionGate';
 import { reviewDate } from './reviewDate';
 import { authorName, signature } from './reviewer';
-import { reviewPaneFor } from './reviewPane';
+import { EngineUp, reviewPaneFor } from './reviewPane';
 import { activeCommentId } from './commentConnector';
 import './CommentsRail.css';
 
@@ -144,6 +145,7 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
     /* Issue #449 - replying, resolving and deleting are comment-class
        commands: admitted by comments-only and tracked-changes protection,
        refused by read-only and forms. */
+    const up = useContext(EngineUp);
     const replyGate = protectionGate(editorState, 'replyToComment');
     const resolveGate = protectionGate(editorState, 'resolveComment');
     const deleteGate = protectionGate(editorState, 'deleteComment');
@@ -213,6 +215,7 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
      * #1165): the document has the focus after a click on a card, and the next
      * letter would replace it. Its highlight says how far the comment reaches. */
     const goTo = async (id: number) => {
+        if (!up()) return;
         const reply = await cmd.goToPlace({ type: 'COMMENT', id });
         if (reply.type === 'ERROR') return;
         setActiveId(id);
@@ -269,11 +272,7 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
 
     onCleanup(
         engine.subscribe((evt) => {
-            if (
-                evt.type === 'DOCUMENT_LOADED' ||
-                evt.type === 'DOCUMENT_CLOSED' ||
-                evt.type === 'RECOVERED'
-            ) {
+            if (evt.type === 'DOCUMENT_LOADED' || evt.type === 'DOCUMENT_CLOSED') {
                 setActiveId(null);
             }
         }),
@@ -285,7 +284,7 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                 <h3 class="nge-cm__title">{props.title ?? t('Comments')}</h3>
                 <span class="nge-cm__count">{rows()?.length}</span>
             </header>
-            <Show when={error()}>
+            <Show when={up() && error()}>
                 <div class="nge-cm__error" role="alert">{error()}</div>
             </Show>
             <Show when={rows()?.length === 0}>
@@ -337,6 +336,7 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
                                         type="button"
                                         aria-label={t('Go to comment')}
                                         title={t('Go to the commented text')}
+                                        disabled={!up()}
                                         onClick={() => void goTo(thread.id)}
                                     >
                                         {t('Show in the document')}

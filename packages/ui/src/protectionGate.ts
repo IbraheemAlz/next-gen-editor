@@ -15,9 +15,13 @@
  * for): a control that sends nothing else is closed while something else is
  * edited, and its tooltip says what to close first.
  *
+ * Issue #1265 — while the engine starts again there is nobody to do it
+ * (`EngineUp`): a control that stays on the page meanwhile is locked too.
+ *
  * The accessors are reactive (they read `protection()` and
  * `editingStory()`), so call them in JSX / effects.
  */
+import { useContext } from 'solid-js';
 import {
     commandMeta,
     FACADE_METHOD_COMMANDS,
@@ -27,11 +31,13 @@ import {
     type StoryPolicy,
 } from '@nge/core';
 import { t } from './language';
+import { EngineUp } from './reviewPane';
 
 export interface ProtectionGate {
     /** The refusal the engine would answer, or `undefined`. */
     refusal: () => ProtectionRefusal | undefined;
-    /** `true` while the control must be `disabled` for protection. */
+    /** `true` while the control must be `disabled`: the document is
+     *  protected, or no engine is there. */
     locked: () => boolean;
     /** `true` while what is edited takes none of the commands. */
     closed: () => boolean;
@@ -67,6 +73,7 @@ export function protectionGate(
     state: Pick<EditorState, 'protectionRefusal' | 'editingStory'>,
     ...methods: (keyof EditorCommands)[]
 ): ProtectionGate {
+    const up = useContext(EngineUp);
     const refusal = () => state.protectionRefusal(...methods);
     const closed = () => {
         const area = state.editingStory()?.area;
@@ -79,8 +86,11 @@ export function protectionGate(
     };
     return {
         refusal,
-        locked: () => refusal() !== undefined,
+        locked: () => !up() || refusal() !== undefined,
         closed,
-        title: (base) => refusal()?.title ?? (closed() ? closeFirst(state) : undefined) ?? base,
+        title: (base) => {
+            if (!up()) return t('The document is being restored');
+            return refusal()?.title ?? (closed() ? closeFirst(state) : undefined) ?? base;
+        },
     };
 }

@@ -292,12 +292,14 @@ export function App() {
         if (booting()) setFailure({ again: startAgain });
     };
     let firstReady = true;
+    const [anotherDocument, setAnotherDocument] = createSignal(false);
     let viewportEl: HTMLDivElement | undefined;
 
-    /* Issue #98 — a crash closes the box of an answer to a comment. The rest of
-       the answer is not for the document: it went over the text the comment is
-       about, which is still selected. So a key that is nobody's (#1155) waits
-       until something has the focus again. */
+    /* Issue #98 — a crash can take the box of an answer to a comment along: when
+       the change that was lost is the comment. The rest of the answer is not for
+       the document: it went over the text the comment is about, which is still
+       selected. So a key that is nobody's (#1155) waits until something has the
+       focus again. */
     let answering = false;
     /* Somebody's effect may be what moves the focus: `booting` is not its. */
     const onFocusIn = (): void => {
@@ -318,6 +320,7 @@ export function App() {
         batch(() => {
             setFailure(undefined);
             setBooting(true);
+            setAnotherDocument(cause === 'session-restore');
             /* Issue #1135 - an engine that dies in every start is not started for
                ever: the crash overlay says what can be done. */
             if (diedStarting <= DEATHS_IN_A_ROW) setCanvasGen((g) => g + 1);
@@ -544,6 +547,7 @@ export function App() {
                 telemetryEndpoint={telemetryEndpoint}
                 engineReady={() => !booting()}
                 engineRestarting={restarting}
+                anotherDocument={anotherDocument}
                 startFailed={() => failure() !== undefined}
                 onRevealCaret={revealCaret}
                 selectedObject={selectedObject}

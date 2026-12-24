@@ -25,6 +25,10 @@ export function paneOpen(choice: PaneChoice, holdsSomething: boolean, room: bool
 /** Whether the lists in the column are seen; anywhere else they are. */
 export const ListsShown = createContext<Accessor<boolean>>(() => true);
 
+/** Whether there is an engine: between a crash and the next one the cards stay,
+ *  with what somebody writes in one, and their buttons wait (issue #1265). */
+export const EngineUp = createContext<Accessor<boolean>>(() => true);
+
 const KEY = 'nge.review-pane';
 
 const stored = (): PaneChoice => {

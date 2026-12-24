@@ -102,13 +102,15 @@ async function commented(page: Page): Promise<void> {
 }
 
 /* The box of the answer goes with the engine, and the text the comment is about is
- * selected: the rest of the answer was typed over it. */
+ * selected: the rest of the answer was typed over it. More of it:
+ * answer-through-a-crash.spec.ts. */
 test('an answer to a comment does not go on in the document', async ({ page }) => {
     await commented(page);
     await page.getByRole('button', { name: 'Reply to comment' }).click();
     await page.getByPlaceholder('Reply…').pressSequentially('Are you ');
     await crash(page);
     await page.keyboard.type('sure?');
+    await expect(page.getByPlaceholder('Reply…')).toHaveValue('Are you sure?');
     expect(await documentText(page)).toBe('The price is 100');
 });
 

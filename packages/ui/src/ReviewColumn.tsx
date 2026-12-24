@@ -18,9 +18,14 @@ import { focusEditorInput } from './focus';
 import { Icon } from './icons';
 import { addLandmark } from './landmarks';
 import { t } from './language';
-import { ListsShown, reviewPaneFor } from './reviewPane';
+import { EngineUp, ListsShown, reviewPaneFor } from './reviewPane';
 
-export const ReviewColumn: ParentComponent = (props) => {
+export interface ReviewColumnProps {
+    /** `false` while the engine starts again (`EngineUp`). */
+    engineUp?: boolean;
+}
+
+export const ReviewColumn: ParentComponent<ReviewColumnProps> = (props) => {
     const pane = reviewPaneFor(useEngine());
     let root!: HTMLElement;
     let close!: HTMLButtonElement;
@@ -79,7 +84,9 @@ export const ReviewColumn: ParentComponent = (props) => {
                     <Icon name="close" />
                 </button>
             </div>
-            <ListsShown.Provider value={pane.open}>{props.children}</ListsShown.Provider>
+            <EngineUp.Provider value={() => props.engineUp ?? true}>
+                <ListsShown.Provider value={pane.open}>{props.children}</ListsShown.Provider>
+            </EngineUp.Provider>
         </aside>
     );
 };

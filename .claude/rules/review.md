@@ -131,6 +131,11 @@ paths:
 - **What somebody writes in a comment box is in `commentDrafts.ts`**, not in the
   box: the document that took it, Cancel and another document end it, never a
   click beside it, a refusal, an undo or a crash.
+- **Through a crash the column stays with its cards (#1265)**, so whoever writes an
+  answer goes on writing it. There is no engine meanwhile: `EngineUp` locks every
+  `protectionGate` in the column; a button without one asks it itself. Only a session
+  brought back empties the column (`anotherDocument`): its comments have the same
+  numbers. e2e: `answer-through-a-crash.spec.ts`.
 - **Going to a comment puts a caret in front of its text and selects nothing:**
   the document has the focus after a click on a card, and the next letter would
   replace a selection. It is sent in the task of the click and names the comment
