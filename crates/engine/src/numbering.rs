@@ -32,7 +32,9 @@ pub use crate::list_count::{
 };
 pub use crate::list_look::{LvlAlign, LvlSuffix};
 pub use crate::list_style_link::LevelPlace;
-use crate::{DocumentTree, Indent, ParaProperties, SpanStyle, TabStop, counter_format};
+use crate::{
+    DateLanguage, DocumentTree, Indent, ParaProperties, SpanStyle, TabStop, counter_format,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
@@ -51,6 +53,9 @@ pub enum NumFmt {
     Bullet,
     None,
     Other(String),
+    /// Issue #889 — `w:val="custom"`: the `w:format` pattern that shows the
+    /// numbers (`001, 002, 003, ...`).
+    Custom(String),
 }
 
 impl NumFmt {
@@ -81,14 +86,28 @@ impl NumFmt {
             Self::Bullet => "bullet",
             Self::None => "none",
             Self::Other(token) => token,
+            Self::Custom(_) => "custom",
+        }
+    }
+
+    /// Issue #889 — whether its numbers depend on the language of the text.
+    pub fn has_words(&self) -> bool {
+        match self {
+            Self::Other(token) => counter_format::has_words(token),
+            Self::Custom(_) => true,
+            _ => false,
         }
     }
 
     /// `n` in this format, by the ONE speller of every counter (issue #825,
-    /// [`counter_format::spell`]). Empty for the two formats with no number
+    /// [`counter_format::spell`]), in the words of `language`
+    /// ([`Self::has_words`]). Empty for the two formats with no number
     /// sequence.
-    pub fn spell(&self, n: i32) -> String {
-        counter_format::spell(self.token(), i64::from(n))
+    pub fn spell(&self, n: i32, language: DateLanguage) -> String {
+        match self {
+            Self::Custom(pattern) => counter_format::spell_pattern(pattern, n.into(), language),
+            _ => counter_format::spell(self.token(), n.into(), language),
+        }
     }
 }
 
@@ -326,6 +345,12 @@ pub mod shared {
 }
 
 impl NumberingDefinitions {
+    /// Issue #889 — whether a level writes numbers in words, which are
+    /// another text in another language.
+    pub fn has_words(&self) -> bool {
+        self.levels().any(|level| level.num_fmt.has_words())
+    }
+
     /// Issue #679 — every level definition the store holds: the abstract
     /// numberings' levels and the instances' override levels.
     pub fn levels(&self) -> impl Iterator<Item = &LvlDef> {
@@ -769,7 +794,7 @@ mod tests {
             .iter()
             .map(|&(num_id, ilvl)| Some(crate::ListItem { num_id, ilvl }))
             .collect();
-        compute_markers(&items, defs)
+        crate::list_count::compute_item_markers(&items, defs)
             .into_iter()
             .map(|(marker, _)| marker.unwrap_or_else(|| "-".into()))
             .collect::<Vec<_>>()

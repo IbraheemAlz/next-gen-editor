@@ -157,6 +157,7 @@ pub(crate) fn first_page_labels(
     pages: &[PageBox],
     page_paths: &[Vec<EngineBlockPath>],
 ) -> HashMap<EngineBlockPath, String> {
+    let language = doc.text_language();
     let mut first: HashMap<EngineBlockPath, usize> = HashMap::new();
     for (pi, (page, paths)) in pages.iter().zip(page_paths).enumerate() {
         for (block, path) in page.blocks.iter().zip(paths) {
@@ -178,7 +179,10 @@ pub(crate) fn first_page_labels(
                 return None;
             };
             let section = doc.section_for_block(*b);
-            let label = section.page_num.format.render(pages[pi].page_number);
+            let label = section
+                .page_num
+                .format
+                .render(pages[pi].page_number, language);
             Some((path, label))
         })
         .collect()

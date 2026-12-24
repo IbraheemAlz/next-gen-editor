@@ -30,6 +30,7 @@ use super::{emit_ppr, mint_root, ppr_children, push_escaped_attr, rpr_children};
 use crate::parts::numbering::parse_numbering_xml;
 use crate::schema::ct_rpr::{attr_val, rpr_child_rank};
 use crate::schema::grab_bag::{NamespaceScope, bound_by_root};
+use crate::schema::mce::NS_MC;
 use engine::numbering::{
     AbstractNum, LevelPlace, LvlDef, LvlOverride, NumInstance, NumberingDefinitions,
 };
@@ -348,7 +349,7 @@ fn level_xml(live: &LvlDef, source: Option<(&str, &LvlDef)>) -> String {
 fn level_children(l: &LvlDef) -> Vec<Gen> {
     let mut out = vec![
         child_of("w:start".into(), val("w:start", l.start)),
-        child_of("w:numFmt".into(), val("w:numFmt", l.num_fmt.token())),
+        format_child(&l.num_fmt),
         child_of("w:lvlText".into(), val("w:lvlText", &l.lvl_text)),
     ];
     if let Some(after) = l.lvl_restart {
@@ -375,6 +376,29 @@ fn level_children(l: &LvlDef) -> Vec<Gen> {
     out.sort_by_key(|c| c.rank);
     out
 }
+
+/// `<w:numFmt>`. Issue #889: Word writes a pattern of its own (`w:format`)
+/// beside the format to fall back to; the bindings are inline, because the
+/// part's root need not have them.
+fn format_child(format: &engine::numbering::NumFmt) -> Gen {
+    use engine::numbering::NumFmt;
+    let NumFmt::Custom(pattern) = format else {
+        return child_of("w:numFmt".into(), val("w:numFmt", format.token()));
+    };
+    let mut escaped = String::new();
+    push_escaped_attr(pattern, &mut escaped);
+    let xml = format!(
+        "<mc:AlternateContent xmlns:mc=\"{NS_MC}\">\
+         <mc:Choice Requires=\"w14\" xmlns:w14=\"{W14}\">\
+         <w:numFmt w:val=\"custom\" w:format=\"{escaped}\"/></mc:Choice>\
+         <mc:Fallback><w:numFmt w:val=\"decimal\"/></mc:Fallback></mc:AlternateContent>"
+    );
+    child_of(CUSTOM_FORMAT.into(), xml)
+}
+
+const W14: &str = "http://schemas.microsoft.com/office/word/2010/wordml";
+/// The child of a `<w:lvl>` that holds a pattern, at `<w:numFmt>`'s place.
+const CUSTOM_FORMAT: &str = "mc:AlternateContent";
 
 /// What the level gives its paragraphs (indents, tab stops), for the writer's
 /// one `<w:ind>` and one `<w:tabs>`.
@@ -501,6 +525,11 @@ fn rank(key: &[u8]) -> i64 {
     ];
     let key = String::from_utf8_lossy(key);
     let (name, level) = key.split_once('@').unwrap_or((&key, "0"));
+    let name = if name == CUSTOM_FORMAT {
+        "w:numFmt"
+    } else {
+        name
+    };
     let place = ORDER.iter().position(|n| *n == name);
     let level: i64 = level.parse().unwrap_or(0);
     place.map_or(i64::MAX, |place| place as i64 * 256 + level)
@@ -515,6 +544,9 @@ fn number_attr(xml: &str, name: &[u8]) -> Option<u32> {
     attr_val(&e, name)?.trim().parse().ok()
 }
 
+#[cfg(test)]
+#[path = "writer_list_format_tests.rs"]
+mod list_format_tests;
 #[cfg(test)]
 #[path = "writer_list_style_link_tests.rs"]
 mod list_style_link_tests;

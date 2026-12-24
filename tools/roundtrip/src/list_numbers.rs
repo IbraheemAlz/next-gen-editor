@@ -6,7 +6,8 @@ use anyhow::{Context, Result, bail};
 use engine::numbering::ListSynthesisKind;
 use engine::{BlockPath, DocumentTree, LogicalPos, SpanStyle};
 use format_docx::test_fixtures::{
-    LIST_LOOK_TEXTS, LIST_NUMBER_ITEMS, LIST_STYLE_LINK_ITEMS, LIST_STYLE_LINK_NUMBERING_XML,
+    LIST_FORMAT_ITEMS, LIST_LOOK_TEXTS, LIST_NUMBER_ITEMS, LIST_STYLE_LINK_ITEMS,
+    LIST_STYLE_LINK_NUMBERING_XML, list_formats_docx, list_formats_numbering_xml,
     list_numbers_docx, list_numbers_numbering_xml, list_style_link_docx,
 };
 use format_docx::{DocxArchive, save_docx, write_docx};
@@ -191,5 +192,37 @@ pub(super) fn run_list_style_link_roundtrip() -> Result<()> {
         }
     }
     println!("[roundtrip] step 261 OK — a list made with a Word list style keeps its numbers");
+    Ok(())
+}
+
+/// Step 262 (issue #889): number formats beyond the decimals.
+///
+/// a. Every item shows its number in its format and language, and a save
+///    without an edit writes the source part.
+/// b. Enter in the list with a pattern of its own (`001, 002, …`) changes no
+///    definition; moving that list keeps the pattern and its fallback.
+pub(super) fn run_list_formats_roundtrip() -> Result<()> {
+    let package = list_formats_docx();
+    let source = list_formats_numbering_xml();
+    let archive = read_docx(&package).context("step 262")?;
+    let doc = &archive.document;
+    let shown = LIST_FORMAT_ITEMS.map(|(_, _, marker)| Some(marker.to_owned()));
+    if markers(doc) != shown {
+        bail!("step 262a: {:?}", markers(doc));
+    }
+    untouched_save_is_the_source(&package).context("step 262a")?;
+    let at = LogicalPos::new(BlockPath::top(0), 0);
+    let split = doc.split_paragraph(at).with_list_markers_refreshed();
+    if saved_with_its_numbers(&archive, &split).context("step 262b: Enter")? != source {
+        bail!("step 262b: Enter changed the lists");
+    }
+    let moved = doc
+        .shift_list_indent_at(&BlockPath::top(0), 1)
+        .context("step 262b: no move")?;
+    let part = saved_with_its_numbers(&archive, &moved).context("step 262b: a move")?;
+    if !part.contains("w:format=\"001, 002, 003, ...\"/></mc:Choice><mc:Fallback>") {
+        bail!("step 262b: the move lost the pattern\n{part}");
+    }
+    println!("[roundtrip] step 262 OK — lists count in every number format, also in words");
     Ok(())
 }

@@ -9,8 +9,9 @@
 //! marker shows the numbers of all its levels.
 
 use crate::ListItem;
+use crate::list_count::compute_item_markers;
 use crate::numbering::{
-    AbstractNum, LvlDef, LvlOverride, NumFmt, NumInstance, NumberingDefinitions, compute_markers,
+    AbstractNum, LvlDef, LvlOverride, NumFmt, NumInstance, NumberingDefinitions,
 };
 
 /// Level `ilvl`, decimal, `%1.%2…` down to its own number, starting at 1.
@@ -74,7 +75,7 @@ fn show(defs: &NumberingDefinitions, seq: &[(u32, u8)]) -> String {
         .iter()
         .map(|&(num_id, ilvl)| (num_id != 0).then_some(ListItem { num_id, ilvl }))
         .collect();
-    compute_markers(&items, defs)
+    compute_item_markers(&items, defs)
         .into_iter()
         .zip(seq)
         .map(|((marker, _), (num_id, _))| match marker {
@@ -507,7 +508,7 @@ fn a_story_counts_through_its_cells_and_a_text_box_on_its_own() {
         Block::Paragraph(item()),
     ];
     let d = defs(nine(), &[(1, &[])]);
-    crate::numbering::resolve_story_markers(&mut blocks, &d);
+    crate::numbering::resolve_story_markers(&mut blocks, &d, |_| Default::default());
     let marker = |p: &Paragraph| p.resolved_marker.clone().unwrap_or_default();
     let shown: Vec<String> = crate::rendered_paragraphs_mut(blocks.iter_mut())
         .into_iter()
@@ -541,7 +542,7 @@ fn a_marker_has_a_longest_length() {
         };
         let item = ListItem { num_id: 1, ilvl: 0 };
         let defs = defs(vec![level], &[(1, &[])]);
-        compute_markers(&[Some(item)], &defs)[0]
+        compute_item_markers(&[Some(item)], &defs)[0]
             .0
             .clone()
             .expect("a marker")

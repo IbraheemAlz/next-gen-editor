@@ -1615,6 +1615,9 @@ pub use list_numbers::*;
 #[path = "test_fixtures_list_style_link.rs"]
 mod list_style_link;
 pub use list_style_link::*;
+#[path = "test_fixtures_list_formats.rs"]
+mod list_formats;
+pub use list_formats::*;
 
 #[path = "test_fixtures_paragraph_spacing.rs"]
 mod paragraph_spacing;

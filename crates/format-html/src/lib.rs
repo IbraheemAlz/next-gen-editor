@@ -1561,12 +1561,12 @@ mod tests {
 
         let html = to_html_fragment(&doc);
         assert!(
-            html.contains("<sup><a role=\"doc-noteref\" href=\"#endnote-7\">1</a></sup>"),
-            "endnotes number from 1 in document order, not the OOXML id: {html}"
+            html.contains("<sup><a role=\"doc-noteref\" href=\"#endnote-7\">i</a></sup>"),
+            "endnotes number from i in document order, not the OOXML id: {html}"
         );
         assert!(
             html.contains(
-                "<section role=\"doc-endnotes\" aria-label=\"Endnotes\"><ol><li id=\"endnote-7\"><sup>1</sup> <p>Endnote text</p></li></ol></section>"
+                "<section role=\"doc-endnotes\" aria-label=\"Endnotes\"><ol><li id=\"endnote-7\"><sup>i</sup> <p>Endnote text</p></li></ol></section>"
             ),
             "got: {html}"
         );

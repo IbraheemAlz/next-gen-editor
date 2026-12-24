@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::ListItem;
-use crate::numbering::{ListSynthesisKind, LvlOverride, NumFmt, compute_markers};
+use crate::numbering::{ListSynthesisKind, LvlOverride, NumFmt};
 
 fn level(ilvl: u8, num_fmt: NumFmt, text: &str) -> LvlDef {
     LvlDef {
@@ -55,7 +55,7 @@ fn show(defs: &NumberingDefinitions, items: &[(u32, u8)]) -> Vec<String> {
         .iter()
         .map(|&(num_id, ilvl)| Some(ListItem { num_id, ilvl }))
         .collect();
-    compute_markers(&items, defs)
+    crate::list_count::compute_item_markers(&items, defs)
         .into_iter()
         .map(|(marker, _)| marker.unwrap_or_else(|| "-".into()))
         .collect()

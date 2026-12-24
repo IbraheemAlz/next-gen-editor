@@ -3405,7 +3405,10 @@ impl<'r> Paginator<'r> {
         `evaluate_fields_on_paragraph` mutates the `evaluated_text` slot the
         renderer eventually reads. */
         let page_number = self.current_formatted_page_no();
-        let shown = self.page_num.format.render(page_number);
+        let shown = self
+            .page_num
+            .format
+            .render(page_number, self.field_env.language);
         let env = self.field_env.with_page(Some(shown), None);
         let mut evaluate = |p: &mut ParagraphBox| Self::evaluate_fields_on_paragraph(p, &env);
         let mut blocks = blocks;

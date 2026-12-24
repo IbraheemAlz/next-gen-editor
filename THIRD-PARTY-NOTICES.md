@@ -99,16 +99,22 @@ no font file is copied.
 The ten Wingdings bullets Word's gallery offers (`WINGDINGS_BULLETS`) are
 this project's own choice of a widely drawn character with the same shape.
 
-## Unicode CLDR: Arabic month and weekday names
+## Unicode CLDR: month and weekday names, numbers in words
 
-The Arabic month names, weekday names and AM / PM designators in
-`crates/engine/src/date_language.rs` (issue #782: DATE / TIME fields) are
-copied from the Unicode Common Locale Data Repository, release 48, as
+Copied from the Unicode Common Locale Data Repository, release 48, as
 published in <https://github.com/unicode-org/cldr-json> (tag `48.0.0`):
-`cldr-json/cldr-dates-full/main/<locale>/ca-gregorian.json`, the `format` /
-`wide` month and day names and the `abbreviated` day periods of `ar`,
-`ar-SY`, `ar-JO`, `ar-LB`, `ar-PS`, `ar-IQ`, `ar-DZ`, `ar-TN`, `ar-MA` and
-`ar-MR` (every other `ar-*` locale of that release has the `ar` names).
+
+- the Arabic month names, weekday names and AM / PM designators in
+  `crates/engine/src/date_language.rs` (issue #782: DATE / TIME fields), from
+  `cldr-json/cldr-dates-full/main/<locale>/ca-gregorian.json`: the `format` /
+  `wide` month and day names and the `abbreviated` day periods of `ar`,
+  `ar-SY`, `ar-JO`, `ar-LB`, `ar-PS`, `ar-IQ`, `ar-DZ`, `ar-TN`, `ar-MA` and
+  `ar-MR` (every other `ar-*` locale of that release has the `ar` names);
+- the spelling rules in `crates/engine/src/number_words.txt` (issue #889:
+  lists and pages numbered in words), from
+  `cldr-json/cldr-rbnf/rbnf/<language>.json` of `de`, `es`, `fa`, `fr`, `hi`,
+  `id`, `it`, `pt`, `th`, `tr` and `vi`: cut to the cardinal and the masculine
+  ordinal below a million, some corrected (the file says which).
 
 ```
 UNICODE LICENSE V3

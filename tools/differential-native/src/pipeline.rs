@@ -103,15 +103,17 @@ pub fn build_pages(doc: &mut DocumentTree, fonts: &FontStack) -> BuiltDoc {
 
 fn resolve_list_markers(doc: &mut DocumentTree) {
     // Clone first — `doc.blocks.iter_mut()` below needs an exclusive borrow
-    // of `doc`, which would otherwise conflict with an immutable borrow of
-    // `doc.numbering` held across the call.
-    let numbering = doc.numbering.clone();
+    // of `doc`, which would otherwise conflict with the immutable borrows the
+    // call holds.
+    let read = doc.clone();
     let mut refs: Vec<&mut Paragraph> = doc
         .blocks
         .iter_mut()
         .filter_map(Block::as_paragraph_mut)
         .collect();
-    engine::numbering::resolve_markers_in_place(&mut refs, &numbering);
+    engine::numbering::resolve_markers_in_place(&mut refs, &read.numbering, |p| {
+        read.marker_language(p)
+    });
 }
 
 fn to_layout_geometry(g: &engine::PageGeometry) -> LayoutPageGeometry {

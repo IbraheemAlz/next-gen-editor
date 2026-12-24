@@ -221,13 +221,13 @@ fn a_header_reference_numbers_ahead_of_its_sections_body() {
     let markers = d.note_markers();
     assert_eq!(markers[&fn_anchor(7)], "1");
     assert_eq!(markers[&fn_anchor(8)], "2");
-    /* Endnotes run their own sequence from 1. */
+    /* Endnotes run their own sequence, in Word's default format. */
     assert_eq!(
         markers[&engine::NoteAnchor {
             kind: engine::NoteKind::Endnote,
             id: 9
         }],
-        "1"
+        "i"
     );
 }
 
@@ -294,7 +294,10 @@ const PINNED_NOTE_CELL_AND_BOX: u64 = 0xfe01e691593acc15;
 /// the header's endnote trails the document with the others. Pinned.
 #[test]
 fn header_footnote_lands_once_on_the_first_page_showing_the_header() {
-    let engine = tests::test_engine_with_doc(header_note_doc());
+    let mut doc = header_note_doc();
+    /* The pinned geometry is the one of a `1`. */
+    doc.endnote_props.num_format = Some(engine::PageNumFormat::Decimal);
+    let engine = tests::test_engine_with_doc(doc);
     let (pages, _, _, info) = engine.build_pages(1.0, false, None).expect("layout");
     assert!(info.degradations.is_empty(), "{:?}", info.degradations);
     assert_eq!(pages.len(), 2);
@@ -423,7 +426,7 @@ fn cell_box_and_header_references_are_mirrored_to_accessibility() {
             "footnote-2=3",
             "footnote-3=4",
             "footnote-7=1",
-            "endnote-9=1",
+            "endnote-9=i",
         ],
         "{nodes:#?}"
     );

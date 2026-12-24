@@ -8682,8 +8682,9 @@ impl DocumentTree {
 
     /// Resolved `<w:footnotePr>` / `<w:endnotePr>` for `kind`: the
     /// section's own overrides over the document-level `settings.xml`
-    /// props over the schema defaults (footnotes: page bottom; endnotes:
-    /// document end; decimal, start 1, continuous).
+    /// props over Word's defaults (footnotes: page bottom, `1`; endnotes:
+    /// document end, `i`; start 1, continuous). A bullet counts in decimal
+    /// (MS-OI29500 §17.11.17, §17.11.18).
     pub fn resolved_note_props(
         &self,
         kind: NoteKind,
@@ -8700,13 +8701,17 @@ impl DocumentTree {
             },
             None => *doc_level,
         };
-        let default_pos = match kind {
-            NoteKind::Footnote => NotePosition::PageBottom,
-            NoteKind::Endnote => NotePosition::DocEnd,
+        let (default_pos, default_format) = match kind {
+            NoteKind::Footnote => (NotePosition::PageBottom, PageNumFormat::Decimal),
+            NoteKind::Endnote => (NotePosition::DocEnd, PageNumFormat::LowerRoman),
+        };
+        let num_format = match merged.num_format.unwrap_or(default_format) {
+            PageNumFormat::Bullet => PageNumFormat::Decimal,
+            format => format,
         };
         ResolvedNoteProps {
             position: merged.position.unwrap_or(default_pos),
-            num_format: merged.num_format.unwrap_or_default(),
+            num_format,
             num_start: merged.num_start.unwrap_or(1).max(1),
             num_restart: merged.num_restart.unwrap_or_default(),
         }
@@ -8731,6 +8736,7 @@ impl DocumentTree {
     ) -> std::collections::HashMap<NoteAnchor, String> {
         let sections = self.effective_sections();
         let refs = self.note_references_under(hidden);
+        let language = self.text_language();
         let mut out = std::collections::HashMap::with_capacity(refs.len());
         for kind in [NoteKind::Footnote, NoteKind::Endnote] {
             let mut counter: Option<u32> = None;
@@ -8753,7 +8759,7 @@ impl DocumentTree {
                 }
                 let n = counter.unwrap_or(1);
                 out.entry(r.anchor)
-                    .or_insert_with(|| props.num_format.render(n));
+                    .or_insert_with(|| props.num_format.render(n, language));
                 counter = Some(n.saturating_add(1));
             }
         }
@@ -9737,6 +9743,9 @@ impl DocumentTree {
             para.props.direction = Some(direction);
             para.direct_overrides.direction = Some(direction);
         })
+        /* A list's number in words is in the paragraph's language, which the
+        direction decides (issue #889). */
+        .map(Self::with_list_markers_refreshed)
     }
 
     /// Index of the marker paragraph that closes the section covering
@@ -11041,10 +11050,10 @@ impl DocumentTree {
         if !has_rendered_list_paragraph(self.blocks.iter(), 0) {
             return self;
         }
-        let mut items: Vec<Option<ListItem>> = Vec::new();
+        let mut paragraphs: Vec<&Paragraph> = Vec::new();
         let mut steps = Vec::new();
         visit_rendered_paragraphs(self.blocks.iter(), &mut steps, 0, &mut |_, p| {
-            items.push(p.list_item);
+            paragraphs.push(p);
         });
         /* Two passes so `im::Vector` structural sharing survives the hot
         edit path: compute the expected stamps immutably, then path-copy
@@ -11053,7 +11062,8 @@ impl DocumentTree {
         edit touches only the renumbered tail — a blanket `iter_mut()`
         would thaw every chunk of the shared tree (and un-share every
         UndoStack snapshot) on each split/merge/paste. */
-        let expected = numbering::compute_markers(&items, &self.numbering);
+        let expected =
+            numbering::compute_markers(paragraphs, &self.numbering, |p| self.marker_language(p));
         let mut stale: Vec<(BlockPath, Option<String>, Option<Indent>)> = Vec::new();
         let mut k = 0;
         visit_rendered_paragraphs(self.blocks.iter(), &mut steps, 0, &mut |steps, p| {
@@ -11169,7 +11179,9 @@ impl DocumentTree {
         /* Document-wide marker refresh — counters reset at the top
         because the toggled range might appear in the middle. */
         let mut paragraph_refs = rendered_paragraphs_mut(blocks.iter_mut());
-        numbering::resolve_markers_in_place(&mut paragraph_refs, &next_numbering);
+        numbering::resolve_markers_in_place(&mut paragraph_refs, &next_numbering, |p| {
+            self.marker_language(p)
+        });
         let toggled = Self {
             blocks,
             body_section: self.body_section.clone(),
@@ -11263,7 +11275,9 @@ impl DocumentTree {
         /* Document-wide marker refresh — counters reset at the top
         because the changed range might appear in the middle. */
         let mut paragraph_refs = rendered_paragraphs_mut(blocks.iter_mut());
-        numbering::resolve_markers_in_place(&mut paragraph_refs, &self.numbering);
+        numbering::resolve_markers_in_place(&mut paragraph_refs, &self.numbering, |p| {
+            self.marker_language(p)
+        });
         Some(Self {
             blocks,
             body_section: self.body_section.clone(),

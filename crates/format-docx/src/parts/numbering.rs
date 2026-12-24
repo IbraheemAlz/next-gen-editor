@@ -92,6 +92,10 @@ struct Walk {
     in_change: usize,
 }
 
+/// A `w:format` pattern shows the first numbers; Word's own are under forty
+/// characters long.
+const MAX_FORMAT_CHARS: usize = 255;
+
 /// `attr` of `e` as a number.
 fn number<T: std::str::FromStr>(e: &BytesStart, attr: &[u8]) -> Option<T> {
     attr_val(e, attr)?.trim().parse().ok()
@@ -142,13 +146,20 @@ impl Walk {
             _ if self.in_rpr => marker_property(name, e, level),
             _ if self.in_ppr => {}
             b"w:start" => level.start = start(e).unwrap_or(level.start),
-            /* The last one counts: Word writes a format of its own in an
-            `mc:Choice` and the nearest standard one in the `mc:Fallback`
-            behind it. */
             b"w:numFmt" => {
-                if let Some(token) = attr_val(e, b"w:val") {
-                    level.num_fmt = NumFmt::from_token(&token);
-                }
+                let token = attr_val(e, b"w:val").unwrap_or_default();
+                let pattern = attr_val(e, b"w:format").filter(|_| token.trim() == "custom");
+                level.num_fmt = match (pattern, &level.num_fmt) {
+                    (Some(pattern), _) => {
+                        NumFmt::Custom(pattern.chars().take(MAX_FORMAT_CHARS).collect())
+                    }
+                    /* Word writes a pattern of its own in an `mc:Choice` and
+                    the nearest standard format in the `mc:Fallback` behind
+                    it, for readers that do not know patterns. */
+                    (None, NumFmt::Custom(_)) => return,
+                    (None, _) if token.is_empty() => return,
+                    (None, _) => NumFmt::from_token(&token),
+                };
             }
             b"w:lvlText" => level.lvl_text = attr_val(e, b"w:val").unwrap_or_default(),
             b"w:lvlRestart" => level.lvl_restart = number(e, b"w:val"),

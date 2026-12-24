@@ -114,14 +114,14 @@ fn legal_numbering_and_the_restart_level_are_read() {
 }
 
 /// Word writes a number format of its own as an `mc:Choice` and the nearest
-/// standard one as the `mc:Fallback`.
+/// standard one as the `mc:Fallback` (issue #889: the pattern counts).
 #[test]
-fn the_standard_format_of_an_alternate_content_is_read() {
+fn a_format_of_its_own_wins_over_its_fallback() {
     let l = level(
         "<mc:AlternateContent><mc:Choice Requires=\"w14\"><w:numFmt w:val=\"custom\" w:format=\"001, 002, 003\"/></mc:Choice>\
          <mc:Fallback><w:numFmt w:val=\"decimalZero\"/></mc:Fallback></mc:AlternateContent>",
     );
-    assert_eq!(l.num_fmt, NumFmt::DecimalZero);
+    assert_eq!(l.num_fmt, NumFmt::Custom("001, 002, 003".into()));
     let l = level("<w:numFmt w:val=\"thaiLetters\"/>");
     assert_eq!(l.num_fmt, NumFmt::Other("thaiLetters".into()));
 }

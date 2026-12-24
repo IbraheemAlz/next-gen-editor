@@ -620,7 +620,8 @@ pub struct FieldEnv {
     /// Issue #782 — the language DATE / TIME write their names in. A
     /// property of the FIELD, not of the document: every caller sets it
     /// per field ([`Self::with_language`], from
-    /// [`crate::StyleCascade::field_language`]).
+    /// [`crate::StyleCascade::field_language`]). Until then it is the
+    /// document's, which a page number in words is written in (issue #889).
     pub language: DateLanguage,
 }
 

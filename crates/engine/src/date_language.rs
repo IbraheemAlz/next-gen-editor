@@ -26,7 +26,9 @@
 
 use std::ops::Range;
 
-use crate::{Field, Paragraph, SpanStyle, StyleCascade, TextDirection, ThemeFontLang, TypedField};
+use crate::{
+    Field, Lang, Paragraph, SpanStyle, StyleCascade, TextDirection, ThemeFontLang, TypedField,
+};
 
 /// The language of a DATE / TIME field's names (see the module docs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -193,6 +195,14 @@ impl DateLanguage {
         })
     }
 
+    /// The language's primary subtag.
+    pub fn tag(self) -> &'static str {
+        match self {
+            DateLanguage::English => "en",
+            DateLanguage::Arabic(_) => "ar",
+        }
+    }
+
     /// The name of `month` (1-based), abbreviated for `MMM`; `None` for a
     /// month outside `1..=12`.
     pub fn month_name(self, month: u32, abbreviated: bool) -> Option<&'static str> {
@@ -323,17 +333,46 @@ impl StyleCascade<'_> {
                         == Some(TextDirection::Rtl)
                 }
             };
-        if complex {
-            match lang.bidi.or_else(|| theme_lang?.bidi.clone()) {
-                Some(tag) => DateLanguage::for_tag(&tag),
-                None if script == Some(Script::Hebrew) => DateLanguage::English,
-                None => DateLanguage::Arabic(ArabicMonths::Standard),
-            }
-        } else {
-            lang.val
-                .or_else(|| theme_lang?.latin.clone())
-                .map_or(DateLanguage::English, |tag| DateLanguage::for_tag(&tag))
-        }
+        spoken(*lang, theme_lang, complex, script == Some(Script::Hebrew))
+    }
+
+    /// Issue #889 — the language of a number written in words in front of
+    /// the list item `p`: its paragraph mark's, read as
+    /// [`Self::field_language`] reads a result without letters.
+    pub fn marker_language(
+        &self,
+        run_defaults: &SpanStyle,
+        theme_lang: Option<&ThemeFontLang>,
+        p: &Paragraph,
+    ) -> DateLanguage {
+        let cascade = self.in_table_cell(None);
+        let style = p.style_id.as_deref();
+        let own = p.mark_style.as_deref();
+        let base = cascade.run(run_defaults, style);
+        let lang = cascade.text_style(&base, own).lang.unwrap_or_default();
+        let direction = p.props.direction.or_else(|| cascade.direction(style));
+        let complex = own.is_some_and(SpanStyle::forces_complex_script)
+            || direction == Some(TextDirection::Rtl);
+        spoken(*lang, theme_lang, complex, false)
+    }
+}
+
+/// The language `lang` names for complex-script text or for any other, else
+/// the theme's; without one Word's own defaults (`ar-SA`, `en-US`).
+fn spoken(
+    lang: Lang,
+    theme_lang: Option<&ThemeFontLang>,
+    complex: bool,
+    hebrew: bool,
+) -> DateLanguage {
+    let tag = match complex {
+        true => lang.bidi.or_else(|| theme_lang?.bidi.clone()),
+        false => lang.val.or_else(|| theme_lang?.latin.clone()),
+    };
+    match tag {
+        Some(tag) => DateLanguage::for_tag(&tag),
+        None if complex && !hebrew => DateLanguage::Arabic(ArabicMonths::Standard),
+        None => DateLanguage::English,
     }
 }
 
@@ -347,6 +386,21 @@ impl crate::DocumentTree {
             para,
             field,
         )
+    }
+
+    /// Issue #889 — [`StyleCascade::marker_language`] of an item of this
+    /// document.
+    pub fn marker_language(&self, p: &Paragraph) -> DateLanguage {
+        let theme = self.theme.as_deref().map(|t| &t.font_lang);
+        self.style_cascade()
+            .marker_language(&self.style_run_defaults, theme, p)
+    }
+
+    /// Issue #889 — the language of the document's text: what a paragraph
+    /// that says nothing itself speaks. Page numbers and note marks in words
+    /// are written in it.
+    pub fn text_language(&self) -> DateLanguage {
+        self.marker_language(&Paragraph::default())
     }
 }
 

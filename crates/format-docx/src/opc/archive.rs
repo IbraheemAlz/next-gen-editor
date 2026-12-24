@@ -518,6 +518,9 @@ fn read_docx_scoped(
         .unwrap_or_default();
     link_list_styles(&mut numbering, &style_table);
     let numbering = Arc::new(numbering);
+    /* Numbers in words are stamped at the end, when the tree can say what
+    language a paragraph is in (issue #889). */
+    let no_language = |_: &engine::Paragraph| engine::DateLanguage::default();
     if !numbering.num_instances.is_empty() {
         /* `im::Vector` clones cheaply; we collect into a Vec to mutate
         in-place. `resolve_story_markers` only writes the derived
@@ -530,7 +533,7 @@ fn read_docx_scoped(
         and needed take/restore dances for sections + comment_ranges —
         the exact bug class issue #61 patched around). */
         let mut blocks: Vec<_> = document.blocks.iter().cloned().collect();
-        resolve_story_markers(&mut blocks, &numbering);
+        resolve_story_markers(&mut blocks, &numbering, no_language);
         document.blocks = blocks.into_iter().collect();
     }
 
@@ -619,7 +622,7 @@ fn read_docx_scoped(
     let body_media_keys = register_part_media(&other_entries, &part_names.main, &rels, &mut media);
     for (rid, blocks) in headers.iter_mut().chain(footers.iter_mut()) {
         if !numbering.num_instances.is_empty() {
-            resolve_story_markers(blocks, &numbering);
+            resolve_story_markers(blocks, &numbering, no_language);
         }
         if let Some(target) = rels.get(rid.as_str()) {
             let entry = resolve_in_package(&other_entries, &part_names.main, target);
@@ -774,7 +777,7 @@ fn read_docx_scoped(
         let mut stories: HashMap<i32, engine::NoteStory> = HashMap::with_capacity(part.notes.len());
         for mut story in part.notes {
             if !numbering.num_instances.is_empty() {
-                resolve_story_markers(&mut story.body, &numbering);
+                resolve_story_markers(&mut story.body, &numbering, no_language);
             }
             resolve_hyperlinks(&mut story.body, &part_rels);
             stamp_media_keys(&mut story.body, &note_media_keys);
@@ -951,6 +954,9 @@ fn read_docx_scoped(
     document.source_package = Some(std::sync::Arc::new(engine::SourcePackage::from_entries(
         other_entries.iter().cloned(),
     )));
+    if document.numbering.has_words() {
+        document.restamp_lists();
+    }
 
     Ok(DocxArchive {
         other_entries,

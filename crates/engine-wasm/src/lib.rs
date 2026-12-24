@@ -5079,12 +5079,13 @@ fn build_note_bodies(
 fn page_restart_note_markers(
     base: &HashMap<engine::NoteAnchor, String>,
     rules: &HashMap<engine::NoteAnchor, (u32, engine::PageNumFormat)>,
+    language: engine::DateLanguage,
     pages: &[PageBox],
 ) -> HashMap<engine::NoteAnchor, String> {
     let mut out = base.clone();
     for (anchor, n) in layout::page_note_ordinals(pages, |a| rules.get(&a).map(|r| r.0)) {
         if let Some((_, fmt)) = rules.get(&anchor) {
-            out.insert(anchor, fmt.render(n));
+            out.insert(anchor, fmt.render(n, language));
         }
     }
     out
@@ -14092,7 +14093,12 @@ impl Engine {
                 layout::DegradeReason::NoteRestartCap,
                 |stamp| match wrap_converged(Some(stamp)) {
                     Ok(b) => {
-                        let observed = page_restart_note_markers(&base, &restart_rules, &b.0);
+                        let observed = page_restart_note_markers(
+                            &base,
+                            &restart_rules,
+                            doc.text_language(),
+                            &b.0,
+                        );
                         last = Some(b);
                         observed
                     }
@@ -14118,7 +14124,12 @@ impl Engine {
         let frame_markers = if restart_rules.is_empty() {
             doc.note_markers()
         } else {
-            page_restart_note_markers(&doc.note_markers(), &restart_rules, &built.0)
+            page_restart_note_markers(
+                &doc.note_markers(),
+                &restart_rules,
+                doc.text_language(),
+                &built.0,
+            )
         };
         /* Issue #83 — the boxes are final: lay every text box's story
         into its content rect. */
@@ -16149,8 +16160,9 @@ impl Engine {
             second: self.render_clock.and_then(|(_, _, s)| s),
             document_name: self.document_name.clone(),
             author: self.undo.current().settings.author.clone(),
-            /* Issue #782 — per field: `FieldEnv::with_language`. */
-            language: engine::DateLanguage::default(),
+            /* The document's, for a page number in words (issue #889); a
+            date field has its own: `FieldEnv::with_language` (#782). */
+            language: self.undo.current().text_language(),
         }
     }
 
@@ -38608,6 +38620,10 @@ mod field_cell_tests;
 /// Issues #751 / #793 — the clock a field update read is replayed with it.
 #[cfg(all(test, feature = "fuzz-native"))]
 mod field_clock_tests;
+
+/// Issue #889 — numbers in words: which language they are in.
+#[cfg(test)]
+mod counter_language_tests;
 
 /// Issue #858 — formulas: drawn, one step for the caret, kept in the PDF, the
 /// clipboard and the accessibility tree.
