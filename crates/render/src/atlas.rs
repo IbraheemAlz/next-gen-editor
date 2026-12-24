@@ -8,7 +8,7 @@ use crate::scene::FontId;
 use lru::LruCache;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
-use text_pipeline::{LoadedFont, RasterizedGlyph};
+use text_pipeline::{FontError, LoadedFont, RasterizedGlyph};
 
 const CAPACITY: usize = 4096;
 
@@ -111,31 +111,28 @@ impl GlyphAtlas {
         self.cache.is_empty()
     }
 
-    /// Rasterized mask for `key`, rasterizing + caching on a miss. Returns
-    /// `None` when the font cannot rasterize the glyph.
+    /// Rasterized mask for `key`, rasterizing + caching on a miss. The error
+    /// is the font's: [`FontError::SizeOutOfRange`] for a letter that only its
+    /// outline can show.
     pub fn get_or_rasterize(
         &mut self,
         key: &GlyphKey,
         font: &LoadedFont,
         px_size: f32,
-    ) -> Option<Arc<RasterizedGlyph>> {
+    ) -> Result<Arc<RasterizedGlyph>, FontError> {
         if !self.cache.contains(key) {
-            match font.rasterize_glyph(key.glyph_id, px_size) {
-                Ok(mut raster) => {
-                    /* Faux styling (Backlog #1): emboldened / sheared masks
-                    are cached under their styled key. */
-                    if key.bold {
-                        raster = crate::synth::embolden(&raster, px_size);
-                    }
-                    if key.italic {
-                        raster = crate::synth::slant(&raster);
-                    }
-                    self.insert(key.clone(), raster);
-                }
-                Err(_) => return None,
+            let mut raster = font.rasterize_glyph(key.glyph_id, px_size)?;
+            /* Faux styling (Backlog #1): emboldened / sheared masks are cached
+            under their styled key. */
+            if key.bold {
+                raster = crate::synth::embolden(&raster, px_size);
             }
+            if key.italic {
+                raster = crate::synth::slant(&raster);
+            }
+            self.insert(key.clone(), raster);
         }
-        self.cache.get(key).cloned()
+        self.cache.get(key).cloned().ok_or(FontError::NoImage)
     }
 }
 
