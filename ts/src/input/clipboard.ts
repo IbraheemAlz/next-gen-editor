@@ -31,7 +31,8 @@
  * the clipboard as `image/png` (`pictureFlavour`) for applications that
  * take an image but no HTML. */
 import type { EngineClient, SentWrites } from '../engine/engine-client';
-import { topBlockPath, type ClipboardMedia, type LogicalPos, type LogicalRange } from '../engine/types';
+import { insertPictures, readPicture } from '@nge/core/picture-files';
+import type { ClipboardMedia, LogicalRange } from '../engine/types';
 import { planPaste, type PasteFlavours } from './paste-plan';
 
 /** What `copy()` / `cut()` need from the engine client. */
@@ -281,13 +282,10 @@ export interface PasteOptions {
      *  drops) and the picture files a screenshot puts there. `null` /
      *  absent (or empty): the async `navigator.clipboard` read. */
     data?: DataTransfer | null;
-    /** The engine caret a pasted picture is inserted at (the shell's
-     *  mirror; an insert aimed at the live selection replaces it). */
-    caret?: () => LogicalPos | null | undefined;
     /** Issue #789 — called right before the command that inserts is posted
      *  (never when there is nothing to paste): the caller selects what the
-     *  paste replaces and answers where that starts. */
-    replacing?: () => LogicalPos | undefined;
+     *  paste replaces. */
+    replacing?: () => void;
 }
 
 /** The flavours of a `paste` event's `DataTransfer`, read synchronously
@@ -330,40 +328,19 @@ async function readAsyncFlavours(): Promise<PasteFlavours & { files: Blob[] }> {
     return out;
 }
 
-/** Issue #613 — a picture's pixel size, or `null` when it does not decode. */
-async function pictureSize(blob: Blob): Promise<{ width: number; height: number } | null> {
-    try {
-        const bmp = await createImageBitmap(blob);
-        const size = { width: bmp.width, height: bmp.height };
-        bmp.close();
-        return size;
-    } catch {
-        return null;
-    }
-}
-
 /** Issue #613 — insert a clipboard picture at the caret, through the
  *  insert-image path (`INSERT_IMAGE`, natural size shrunk to the text
  *  column: `FitWidth`, the toolbar's default). One that does not decode is
  *  reported, never inserted as a placeholder. */
 async function pastePicture(client: PasteClient, blob: Blob, opts: PasteOptions): Promise<void> {
-    const size = await pictureSize(blob);
-    if (!size || size.width <= 0 || size.height <= 0) {
+    const picture = await readPicture(blob);
+    const insert = typeof picture === 'object' ? insertPictures([picture]) : undefined;
+    if (!insert) {
         client.reportPasteNotes?.([{ reason: 'UNSUPPORTED_FORMAT', count: 1 }]);
         return;
     }
-    const bytes = new Uint8Array(await blob.arrayBuffer());
-    const mime = blob.type.toLowerCase() === 'image/jpg' ? 'image/jpeg' : blob.type.toLowerCase();
-    const at = opts.replacing?.() ?? opts.caret?.() ?? { path: topBlockPath(0), offset: 0 };
-    await client.dispatch(
-        {
-            type: 'INSERT_IMAGE',
-            at,
-            image: { bytes, mime, width: size.width, height: size.height },
-            fit: 'FitWidth',
-        },
-        [bytes.buffer],
-    );
+    opts.replacing?.();
+    await client.dispatch(insert.command, insert.transfer);
 }
 
 /** Paste the system clipboard at the caret: a picture-only clipboard as a

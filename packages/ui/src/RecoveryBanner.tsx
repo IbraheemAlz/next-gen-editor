@@ -47,7 +47,7 @@ import {
     useEngine,
     useFontRegistry,
     type ExportNote,
-    type PictureNotPasted,
+    type PictureLeftOut,
     type RecoveryNotice,
     type RecoveryNoticeOptions,
     type RecoveryReport,
@@ -109,7 +109,7 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
     const [saveDismissed, setSaveDismissed] = createSignal<SaveNote[] | undefined>(undefined);
     /* Issue #616 - dismissed per paste report (every report is a new
        array, so the next paste that leaves pictures behind shows again). */
-    const [pasteDismissed, setPasteDismissed] = createSignal<PictureNotPasted[] | undefined>(
+    const [pasteDismissed, setPasteDismissed] = createSignal<PictureLeftOut[] | undefined>(
         undefined,
     );
     /* Issue #861 - one notice per set of scripts, not per character typed. */
@@ -196,7 +196,11 @@ export const RecoveryBanner: Component<RecoveryBannerProps> = (props) => {
                                         </ul>
                                     )}
                                 </Show>
-                                <p class="nge-recovery-banner__action">{notice.action}</p>
+                                <Show when={notice.action}>
+                                    {(action) => (
+                                        <p class="nge-recovery-banner__action">{action()}</p>
+                                    )}
+                                </Show>
                                 <Show when={notice.kind === 'previous-session'}>
                                     <For each={state.previousSessions()}>
                                         {(entry) => (

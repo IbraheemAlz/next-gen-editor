@@ -16,11 +16,11 @@ use format_docx::PackageLimits;
 
 /// How many pictures one command puts in: a folder dropped by mistake must not
 /// become a document of a thousand pages.
-const MAX_PICTURES: usize = 200;
+pub(crate) const MAX_PICTURES: usize = 200;
 
 /// What the pictures of a document may weigh together: the largest package
 /// this editor opens again, less a share for the text beside them.
-const MAX_DOCUMENT_PICTURES: u64 = PackageLimits::DEFAULT.max_total_bytes / 8 * 7;
+pub(crate) const MAX_DOCUMENT_PICTURES: u64 = PackageLimits::DEFAULT.max_total_bytes / 8 * 7;
 
 const NAME: &str = "InsertImage";
 

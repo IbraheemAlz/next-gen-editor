@@ -10,20 +10,33 @@
  * shell's own door, issue #613 — a clipboard picture that is too large or
  * not a picture the editor can insert. The text arrives either way; before
  * #616 the pictures vanished without a word. Honest UX: say what was left
- * behind and why.
+ * behind and why. Files the user chose or dropped (issue #897) are told by
+ * their names.
  *
  * Headless and pure (no DOM, no engine): `@nge/ui`'s `RecoveryBanner`
  * renders the notice, a host with its own chrome can word it differently.
  */
 import type { RecoveryNotice } from './recovery';
-import type { PictureNotPasted, PictureSkipReason } from './types';
+import type { PictureSkipReason } from './types';
 
 /** The clipboard's picture budget (`engine::media::MAX_CLIPBOARD_MEDIA_BYTES`,
  *  pinned to it by the engine test `clipboard_budget_matches_the_shell`). */
 export const MAX_CLIPBOARD_MEDIA_BYTES = 16 * 1024 * 1024;
 
+/** Why a picture stayed out: what the engine says of a rich paste, and what
+ *  only files can be. */
+export type LeftOutReason = PictureSkipReason | 'TOO_MANY';
+
+/** Pictures that did not come in, for one reason: the engine's
+ *  `PictureNotPasted`, or files, then with their names (`pictureFiles.ts`). */
+export interface PictureLeftOut {
+    reason: LeftOutReason;
+    count: number;
+    files?: readonly string[];
+}
+
 /** How many pictures the report stands for (all reasons). */
-export function pictureNotPastedCount(notes: readonly PictureNotPasted[]): number {
+export function pictureNotPastedCount(notes: readonly PictureLeftOut[]): number {
     let total = 0;
     for (const n of notes) total += n.count;
     return total;
@@ -35,7 +48,7 @@ function plural(n: number, one: string, many: string): string {
 
 /** Why, per reason. A `Record`, so a new bridge reason fails `tsc` until
  *  it is worded here. */
-const WHY: Record<PictureSkipReason, (n: number) => string> = {
+const WHY: Record<LeftOutReason, (n: number) => string> = {
     TOO_LARGE: (n) => `${plural(n, 'is', 'are')} larger than 16 MiB, too large to paste.`,
     UNSUPPORTED_FORMAT: (n) =>
         `${plural(n, 'is', 'are')} in a format the editor cannot paste ` +
@@ -47,10 +60,34 @@ const WHY: Record<PictureSkipReason, (n: number) => string> = {
         `${plural(n, 'was', 'were')} only linked to a file the editor cannot open ` +
         '(the copy carried no picture data).',
     NO_DATA: () => 'carried no picture data.',
+    TOO_MANY: (n) => `${plural(n, 'is', 'are')} too much for one paste.`,
 };
 
+/** The same for files. The last two cannot be said of a file. */
+const WHY_FILE: Record<LeftOutReason, (n: number) => string> = {
+    ...WHY,
+    TOO_LARGE: (n) =>
+        `${plural(n, 'is', 'are')} larger than 64 MiB. Make ${plural(n, 'it', 'them')} smaller first.`,
+    UNSUPPORTED_FORMAT: (n) =>
+        `${plural(n, 'is not a picture', 'are not pictures')} the editor can insert. ` +
+        `Save ${plural(n, 'it', 'them')} as PNG or JPEG first.`,
+    NO_DATA: (n) => `${plural(n, 'is', 'are')} empty or damaged.`,
+    TOO_MANY: () =>
+        'are too many at once. Up to 200 pictures, 112 MiB together, go in at a time.',
+};
+
+/** Names in a sentence, each in its own direction. */
+function fileNames(names: readonly string[]): string {
+    const shown = names.slice(0, 3).map((name) => `\u2068${name}\u2069`);
+    const more = names.length - shown.length;
+    if (more > 0) return `${shown.join(', ')} and ${more} more`;
+    const last = shown.pop() ?? '';
+    return shown.length > 0 ? `${shown.join(', ')} and ${last}` : last;
+}
+
 /** One line for one reason: how many pictures, and why they are missing. */
-export function describePictureNotPasted(n: PictureNotPasted): string {
+export function describePictureNotPasted(n: PictureLeftOut): string {
+    if (n.files) return `${fileNames(n.files)} ${WHY_FILE[n.reason](n.count)}`;
     return `${n.count} ${plural(n.count, 'picture', 'pictures')} ${WHY[n.reason](n.count)}`;
 }
 
@@ -59,15 +96,26 @@ export function describePictureNotPasted(n: PictureNotPasted): string {
  * picture (and for an empty report). One line per reason, in the order the
  * engine sent.
  */
-export function pasteNotices(notes: readonly PictureNotPasted[]): RecoveryNotice[] {
+export function pasteNotices(notes: readonly PictureLeftOut[]): RecoveryNotice[] {
     const total = pictureNotPastedCount(notes);
     if (total === 0) return [];
+    const lines = notes.filter((n) => n.count > 0).map(describePictureNotPasted);
+    if (notes.some((n) => n.files)) {
+        return [
+            {
+                kind: 'paste-notes',
+                title: `${total} ${plural(total, 'file was', 'files were')} not inserted`,
+                detail: 'What stayed out, and why:',
+                lines,
+            },
+        ];
+    }
     return [
         {
             kind: 'paste-notes',
             title: `${total} ${plural(total, 'picture was', 'pictures were')} not pasted`,
             detail: 'What was left behind, and why:',
-            lines: notes.filter((n) => n.count > 0).map(describePictureNotPasted),
+            lines,
             action: 'Save a missing picture to your computer, then add it with Insert \u2192 Image.',
         },
     ];

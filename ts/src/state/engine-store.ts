@@ -324,26 +324,25 @@ const samePath = (a: BlockPath, b: BlockPath): boolean =>
         return false;
     });
 
-/** Issue #573 — the header, footer or note a picture belongs to (`''` for a
- *  body or text-box picture, whose story the chain names). */
-const partKey = (a: ImageAddr): string =>
-    a.storyArea === undefined || a.storyArea === 'TextBox'
-        ? ''
-        : `${a.storyArea}:${a.storyRid ?? ''}`;
+/** Issue #573 — the story a picture belongs to: `''` for the body, else the
+ *  header, footer, note or text box (whose `storyRid` spells its chain). */
+const storyKey = (a: ImageAddr): string =>
+    a.storyArea === undefined ? '' : `${a.storyArea}:${a.storyRid ?? ''}`;
 
-/** `true` when two image addresses name the same picture — same story
- *  chain (issue #206: a box picture's path is story-rooted, so `(path,
- *  at)` alone can collide with a body picture), same header, footer or note
- *  (issue #573, likewise), path and anchor byte. */
+/** `true` when two image addresses name the same picture — same story (issue
+ *  #206: a picture's path is rooted there, so `(path, at)` alone can collide
+ *  with a body picture), path and anchor byte. */
 export const sameImageAddr = (a: ImageAddr, b: ImageAddr): boolean =>
-    a.at === b.at &&
-    samePath(a.path, b.path) &&
-    partKey(a) === partKey(b) &&
-    a.story.length === b.story.length &&
-    a.story.every((h, i) => {
-        const o = b.story[i]!;
-        return h.at === o.at && samePath(h.path, o.path);
-    });
+    a.at === b.at && samePath(a.path, b.path) && storyKey(a) === storyKey(b);
+
+/** The address of a listed picture. */
+const addrOf = (im: ImageRectCss): ImageAddr => ({
+    path: im.path,
+    at: im.at,
+    story: im.story,
+    storyArea: im.storyArea,
+    storyRid: im.storyRid,
+});
 
 /** The picture under a document-absolute CSS point that a click may select
  *  while the engine edits `active` (`pictureHittable`, issue #573: only
@@ -370,13 +369,7 @@ export function imageAtPoint(
 
 /** Object-select `im` (resize handles, the caret hidden). */
 export function selectImage(im: ImageRectCss): void {
-    setSelectedImageSig({
-        path: im.path,
-        at: im.at,
-        story: im.story,
-        storyArea: im.storyArea,
-        storyRid: im.storyRid,
-    });
+    setSelectedImageSig(addrOf(im));
 }
 
 /** Select the image under a document-absolute CSS point, if any. Returns
@@ -407,8 +400,7 @@ export type SelectedImageForKeys = Pick<
  *  key path (`undefined` when nothing is selected or the engine no longer
  *  lists it). Issue #506 — a picture selected by its own insert answers
  *  from its address until the rect query lists it, so a key typed in that
- *  window still resolves against the picture (a body picture: an insert
- *  is body-only). */
+ *  window still resolves against the picture. */
 export function selectedImageForKeys(): SelectedImageForKeys | undefined {
     const sel = selectedImageSig();
     if (!sel) return undefined;
@@ -419,8 +411,8 @@ export function selectedImageForKeys(): SelectedImageForKeys | undefined {
             path: sel.path,
             at: sel.at,
             story: sel.story,
-            storyRid: '',
-            storyArea: undefined,
+            storyRid: sel.storyRid ?? '',
+            storyArea: sel.storyArea,
             rtl: sel.unlisted.rtl,
             floating: false,
         };
@@ -701,16 +693,12 @@ export function createEngineStore(client: EngineClient) {
                 setImageRectsSig(rects);
                 reselectUndonePicture(rects);
                 const sel = selectedImageSig();
-                if (sel && !rects.some((r) => sameImageAddr(r, sel))) {
+                const listed = sel && rects.find((r) => sameImageAddr(r, sel));
+                if (sel && !listed) {
                     setSelectedImageSig(null);
-                } else if (sel?.unlisted) {
+                } else if (listed && sel?.unlisted) {
                     /* Issue #506 — the inserted picture is listed now. */
-                    setSelectedImageSig({
-                        path: sel.path,
-                        at: sel.at,
-                        story: sel.story,
-                        inserted: true,
-                    });
+                    setSelectedImageSig({ ...addrOf(listed), inserted: true });
                 }
             });
         } catch (e) {
@@ -771,18 +759,22 @@ export function createEngineStore(client: EngineClient) {
 
     /* Issue #506 — after inserting a picture, the picture is object-selected
        (clean-room memo `onlyoffice-cursor-memo.md` §9), exactly as if it had
-       been clicked: handles, no caret. The engine puts the sentinel at the
-       insert's `at` (the caret the toolbar sends) and answers with the
-       caret moved past it; an address that names no picture (the engine
-       fell back to another paragraph) is dropped by the first rect refresh
-       that does not list it. Runs before the reply fans out, so the caret
-       the reply moves is never drawn behind the new picture. */
+       been clicked: handles, no caret. The engine puts it at its own caret,
+       in the story being edited (issue #897), and answers with the caret
+       behind it (of several, behind the last); an address that names no
+       picture is dropped by the first rect refresh that does not list it.
+       Runs before the reply fans out, so the caret the reply moves is never
+       drawn behind the new picture. */
     client.onCommandReply((cmd, evt) => {
         if (cmd.type !== 'INSERT_IMAGE' || evt.type !== 'SELECTION_CHANGED') return;
+        const behind = evt.range.end;
+        const at = cmd.at ?? { path: behind.path, offset: behind.offset - SENTINEL_LEN };
         setSelectedImageSig({
-            path: cmd.at.path,
-            at: cmd.at.offset,
+            path: at.path,
+            at: at.offset,
             story: [],
+            storyArea: evt.editing_story?.area,
+            storyRid: evt.editing_story?.rid,
             unlisted: { rtl: evt.paragraph_direction === 'Rtl' },
             inserted: true,
         });

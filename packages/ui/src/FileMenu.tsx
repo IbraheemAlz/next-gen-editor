@@ -46,8 +46,10 @@
  * `hasUnsavedChanges`) the user is asked first: Save / Don't save / Cancel.
  * Open asks at the menu click, before the file picker, so that Cancel costs
  * nothing. A file dropped on the page (`acceptDrops`) is an Open too: the same
- * question, the same password prompt, the same words for a refusal. A drop
- * while a dialog is open does nothing (issue #1000).
+ * question, the same password prompt, the same words for a refusal. Dropped
+ * pictures are the host's to put in (`onDropPictures`, issue #897); a file that
+ * is neither is refused in words. A drop while a dialog is open does nothing
+ * (issue #1000).
  *
  * Issue #682 — File / Export / PDF are three `createMenu` controllers (a
  * submenu opens on the forward arrow, leaves on the back arrow): the
@@ -75,6 +77,7 @@ import {
 import {
     createEditorCommands,
     createEditorState,
+    looksLikePicture,
     useEngine,
     useFontRegistry,
     type Event,
@@ -138,10 +141,19 @@ export interface FileMenuProps {
     /** Whether a document file dropped anywhere on the page opens, as from
      *  Open. Default false: the page belongs to the host. */
     acceptDrops?: boolean;
+    /** Issue #897 — files dropped with a picture among them and no document,
+     *  and where. Without it such a drop is refused like any other file. */
+    onDropPictures?: (files: File[], drop: DragEvent) => void;
 }
 
 /** What a dropped file must end in to be opened (`OPEN_ACCEPT`). */
 const OPENABLE = /\.(docx?|txt|html?)$/i;
+
+/** What is said of dropped files the editor can do nothing with. */
+const neitherMessage = (files: readonly File[]): string =>
+    files.length === 1
+        ? `\u2068${files[0]!.name}\u2069 is neither a document nor a picture the editor can open.`
+        : 'None of these files is a document or a picture the editor can open.';
 
 /** How long a message at the bottom of the window stays. */
 const MESSAGE_MS = 6000;
@@ -407,11 +419,15 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         };
         const onDrop = (e: DragEvent) => {
             e.preventDefault();
-            const file = e.dataTransfer?.files[0];
+            const files = [...(e.dataTransfer?.files ?? [])];
             /* Issue #1000 — an open dialog is about the document it was
              * opened on, and one question is asked at a time. */
-            if (document.querySelector('[aria-modal="true"]')) return;
-            if (file && OPENABLE.test(file.name)) void leaveDocument('open', file);
+            if (files.length === 0 || document.querySelector('[aria-modal="true"]')) return;
+            const file = files.find((f) => OPENABLE.test(f.name));
+            if (file) void leaveDocument('open', file);
+            else if (props.onDropPictures && files.some(looksLikePicture)) {
+                props.onDropPictures(files, e);
+            } else showError(neitherMessage(files));
         };
         document.addEventListener('dragover', onDragOver);
         document.addEventListener('drop', onDrop);

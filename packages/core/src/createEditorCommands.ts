@@ -87,6 +87,7 @@ import type {
     Point,
 } from './types';
 import type { LiveCommand } from './facadeMap';
+import { insertPictures } from './pictureFiles';
 
 /** Issue #339 — the `DocFormat` a file opens as, from its name: `.txt` →
  *  `plain_text`, `.html` / `.htm` / `.xhtml` → `html`, anything else (and no
@@ -374,7 +375,10 @@ export interface EditorCommands {
 
     /* Images */
     insertImage(image: ImageBlob, at: LogicalPos, fit?: ImageFit): Promise<Event>;
-    insertImageAtCaret(image: ImageBlob, fit?: ImageFit): Promise<Event>;
+    /** Issue #897 — at the engine's own caret, in whatever story is being
+     *  edited, in place of a selection; several pictures one behind the other.
+     *  One undo step. `readPictures` makes them of files. */
+    insertImageAtCaret(image: ImageBlob | readonly ImageBlob[], fit?: ImageFit): Promise<Event>;
     /** Issue #44 — overwrite the display extent of the inline image at
      *  `(path, at)` (its `U+FFFC` sentinel byte offset). Dimensions are
      *  EMU, the model's native `<wp:extent>` unit. */
@@ -1125,10 +1129,11 @@ function build(
             dispatch({ type: 'INSERT_IMAGE', at, image, fit }, [
                 image.bytes.buffer as ArrayBuffer,
             ]),
-        insertImageAtCaret: (image, fit = 'FitWidth') =>
-            dispatch({ type: 'INSERT_IMAGE', at: currentCaret(), image, fit }, [
-                image.bytes.buffer as ArrayBuffer,
-            ]),
+        insertImageAtCaret: async (image, fit = 'FitWidth') => {
+            const insert = insertPictures('bytes' in image ? [image] : image, fit);
+            if (!insert) throw new Error('no picture to insert');
+            return dispatch(insert.command, insert.transfer);
+        },
         resizeImage: (path, at, widthEmu, heightEmu, story) =>
             dispatch({
                 type: 'RESIZE_IMAGE',

@@ -388,11 +388,8 @@ describe('pictureSelection / selectsPicture (#506)', () => {
 });
 
 describe('pasteOver (#789)', () => {
-    it('replaces a picture the user selected: its sentinel, from where it starts', () => {
-        expect(pasteOver(body(), false)).toEqual({
-            select: pictureSelection(body()),
-            at: { path: body().path, offset: 5 },
-        });
+    it('replaces a picture the user selected: its sentinel', () => {
+        expect(pasteOver(body(), false)).toEqual(pictureSelection(body()));
     });
 
     it('keeps a picture that was only just put in: the paste goes to the caret behind it', () => {

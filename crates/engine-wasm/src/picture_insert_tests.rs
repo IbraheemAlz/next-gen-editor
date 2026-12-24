@@ -5,8 +5,10 @@
 //! is `ts/e2e/picture-drop.spec.ts`.
 
 use super::picture_command_tests::{apply, caret, every_place, send, text_doc, undo_depth};
+use super::picture_insert::{MAX_DOCUMENT_PICTURES, MAX_PICTURES};
 use super::*;
 use bridge::{ErrorKind, HeaderFooterArea, ImageFit, ImageRect};
+use format_docx::PackageLimits;
 
 fn png(width: u32, height: u32) -> BridgeImageBlob {
     let pixels = vec![120; (width * height * 4) as usize];
@@ -373,4 +375,30 @@ fn an_empty_body_gets_a_paragraph_for_it() {
     let mut e = tests::test_engine_with_doc(doc);
     apply(&mut e, insert(&[(10, 10)]));
     assert_eq!(pictures(&mut e).len(), 1);
+}
+
+/// `packages/core/src/pictureFiles.ts` refuses files before it reads them, by
+/// the same numbers.
+#[test]
+fn the_shell_knows_the_bounds() {
+    let ts = include_str!("../../../packages/core/src/pictureFiles.ts");
+    let value = |name: &str| -> u64 {
+        let line = ts
+            .lines()
+            .find(|l| l.starts_with(&format!("export const {name} =")))
+            .unwrap_or_else(|| panic!("no {name}"));
+        let (_, value) = line.split_once('=').expect("a value");
+        value
+            .trim()
+            .trim_end_matches(';')
+            .split('*')
+            .map(|n| n.trim().parse::<u64>().expect("a number"))
+            .product()
+    };
+    assert_eq!(value("MAX_PICTURES_AT_ONCE"), MAX_PICTURES as u64);
+    assert_eq!(
+        value("MAX_PICTURE_BYTES"),
+        PackageLimits::DEFAULT.max_part_bytes
+    );
+    assert_eq!(value("MAX_DOCUMENT_PICTURE_BYTES"), MAX_DOCUMENT_PICTURES);
 }

@@ -16,10 +16,10 @@ import type {
     DocFormat,
     DocumentDefaults,
     Event,
-    PictureNotPasted,
     RendererDowngrade,
 } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
 import { commandMeta } from '@nge/core/command-meta';
+import type { PictureLeftOut } from '@nge/core/paste-notes';
 import { clockFor } from './render-clock';
 import {
     PRIMARY_DB,
@@ -475,7 +475,7 @@ export class EngineClient {
     private checkpointListeners = new Set<(s: CheckpointStatus) => void>();
     /** Issue #616 — pictures a paste the shell handled itself (#613, an
      *  image-only clipboard) could not bring in. */
-    private pasteNoteListeners = new Set<(notes: PictureNotPasted[]) => void>();
+    private pasteNoteListeners = new Set<(notes: PictureLeftOut[]) => void>();
     private checkpointFailureListeners = new Set<(failures: number) => void>();
     private checkpointFailureTotal = 0;
     /** Issue #388 - whether the document in the engine equals what the
@@ -1148,7 +1148,7 @@ export class EngineClient {
 
     /** Issue #616 — observe the pictures a shell-handled paste (#613)
      *  left behind (`EngineClientLike.onPasteNotes`). */
-    onPasteNotes(fn: (notes: PictureNotPasted[]) => void): () => void {
+    onPasteNotes(fn: (notes: PictureLeftOut[]) => void): () => void {
         this.pasteNoteListeners.add(fn);
         return () => {
             this.pasteNoteListeners.delete(fn);
@@ -1156,9 +1156,10 @@ export class EngineClient {
     }
 
     /** Issue #616 — report pictures a shell-handled paste (#613) could not
-     *  bring in; `@nge/core` `lastPasteNotes()` shows them like the
-     *  engine's own rich-paste report. */
-    reportPasteNotes(notes: PictureNotPasted[]): void {
+     *  bring in, or files that are no pictures (#897); `@nge/core`
+     *  `lastPasteNotes()` shows them like the engine's own rich-paste
+     *  report. */
+    reportPasteNotes(notes: PictureLeftOut[]): void {
         if (notes.length === 0) return;
         for (const fn of this.pasteNoteListeners) fn(notes);
     }

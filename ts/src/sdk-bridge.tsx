@@ -69,9 +69,11 @@ import {
     CapsButtons,
     NavigationPane,
     FindButton,
+    focusEditorInput,
 } from '@nge/ui';
 import type { EngineClient } from './engine/engine-client';
 import { devHooksEnabled } from './dev-hooks';
+import { dropPictures } from './input/picture-drop';
 import { placeCaretForTyping } from './input/typing-caret';
 
 import '@nge/ui/theme.css';
@@ -126,7 +128,15 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
             <div class="nge-root nge-shell" inert={!ready()}>
                 <header class="nge-shell__topbar">
                     <div class="nge-shell__toolbar-row">
-                        <FileMenu acceptDrops />
+                        <FileMenu
+                            acceptDrops
+                            onDropPictures={(files, drop) =>
+                                /* A failed worker has its own overlay. */
+                                void dropPictures(props.client, files, drop)
+                                    .catch(() => undefined)
+                                    .then(focusEditorInput)
+                            }
+                        />
                         <StylesDropdown />
                         <HistoryButtons />
                         <FindButton />
@@ -143,7 +153,9 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
                         <AlignmentButtons />
                         <ListButtons />
                         <ParagraphControls />
-                        <InsertImageButton />
+                        <InsertImageButton
+                            beforeInsert={() => placeCaretForTyping(props.client)}
+                        />
                         <InsertTableButton />
                         <TableDesignButton />
                         <TableLayoutButton />

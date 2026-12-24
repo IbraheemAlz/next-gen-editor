@@ -129,9 +129,8 @@ const isBandArea = (area: string | undefined): boolean => area === 'Header' || a
  *  (`undefined` = the body). Issue #573 — a header / footer picture's is
  *  the part it belongs to, a note's (issue #853) that note. */
 export function storyOfImage(img: ImageStoryFields): ActiveStory | undefined {
-    const area = img.storyArea;
-    if (area !== undefined && area !== 'TextBox') return { area, rid: img.storyRid };
-    return img.story.length === 0 ? undefined : { area: 'TextBox', rid: img.storyRid };
+    const area = img.storyArea ?? (img.story.length > 0 ? 'TextBox' : undefined);
+    return area && { area, rid: img.storyRid };
 }
 
 /** Issue #573 — whether a click may select `img` while `active` is the
@@ -470,15 +469,14 @@ export function pictureSelection(img: Pick<KeyedImage, 'path' | 'at'>): Command 
 }
 
 /** Issue #789 — what a paste replaces while `img` is object-selected: the
- *  command that selects it and where it starts. `undefined` for a picture that
- *  is selected only because it was just put in (`inserted`): it stays, and the
- *  paste goes to the engine's caret, right behind it. */
+ *  command that selects it. `undefined` for a picture that is selected only
+ *  because it was just put in (`inserted`): it stays, and the paste goes to
+ *  the engine's caret, right behind it. */
 export function pasteOver(
     img: Pick<KeyedImage, 'path' | 'at'>,
     inserted: boolean,
-): { select: Command; at: LogicalPos } | undefined {
-    if (inserted) return undefined;
-    return { select: pictureSelection(img), at: { path: img.path, offset: img.at } };
+): Command | undefined {
+    return inserted ? undefined : pictureSelection(img);
 }
 
 const pathKey = (path: BlockPath): string =>

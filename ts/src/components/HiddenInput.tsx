@@ -654,25 +654,23 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
        selection on the picture, which is then shown selected again. A picture
        that was only just put in stays, the paste goes behind it (`pasteOver`). */
     const pasteHere = async (opts: Pick<PasteOptions, 'data' | 'forcePlain'>): Promise<void> => {
-        const target = { ...opts, caret: props.store.caretLogical };
         const picture = selectedImageForKeys();
-        if (!picture) return paste(props.client, target);
+        if (!picture) return paste(props.client, opts);
         /* Never into the stale text selection behind it. */
         if (!storyMatches(picture, activeStoryForKeys())) return;
         let answered = (): void => {};
         const settled = new Promise<void>((resolve) => (answered = resolve));
         try {
             await paste(props.client, {
-                ...target,
+                ...opts,
                 replacing: () => {
                     /* The user left the picture while the clipboard was
                        being read: paste where the caret is now. */
                     const now = selectedImageForKeys();
-                    if (!now || !sameImageAddr(now, picture)) return undefined;
+                    if (!now || !sameImageAddr(now, picture)) return;
                     const over = pasteOver(picture, pictureJustInserted());
-                    if (over) void props.client.dispatch(over.select);
+                    if (over) void props.client.dispatch(over);
                     leaveImageSelection(settled);
-                    return over?.at;
                 },
             });
         } finally {

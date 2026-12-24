@@ -57,7 +57,6 @@ import type {
     LogicalRange,
     ReadWarning,
     SaveNote,
-    PictureNotPasted,
     ProtectionMode,
     RecoveryReport,
     Rect,
@@ -68,6 +67,7 @@ import type {
     TableStyleTile,
     TextAttrs,
 } from './types';
+import type { PictureLeftOut } from './pasteNotes';
 
 /** Issue #864 — the table style gallery (`Event::TableStyleGallery`). */
 export interface TableStyleGallery {
@@ -468,7 +468,7 @@ export interface EditorState {
      * (`@nge/ui` `RecoveryBanner`; feed entries to
      * `describePictureNotPasted()`). Shared like `zoom`.
      */
-    lastPasteNotes: Accessor<PictureNotPasted[]>;
+    lastPasteNotes: Accessor<PictureLeftOut[]>;
     /**
      * Issue #426 - every previous session still waiting for a decision
      * (the archive ring, newest first); `previousSession` is the first.
@@ -588,7 +588,7 @@ interface ViewState {
     openWarnings: Accessor<ReadWarning[]>;
     lastSaveNotes: Accessor<SaveNote[]>;
     lastExportNotes: Accessor<ExportNote[]>;
-    lastPasteNotes: Accessor<PictureNotPasted[]>;
+    lastPasteNotes: Accessor<PictureLeftOut[]>;
     clearOpenWarnings: () => void;
     previousSessions: Accessor<PreviousSessionInfo[]>;
     fontSubstitutions: Accessor<FontSubstitution[]>;
@@ -662,7 +662,7 @@ function viewStateFor(engine: EngineHandle): ViewState {
         const [lastExportNotes, setLastExportNotes] = createSignal<ExportNote[]>([]);
         /* Issue #616 - the last paste's left-behind pictures (engine reply
            or the client's own picture paste); a new document drops them. */
-        const [lastPasteNotes, setLastPasteNotes] = createSignal<PictureNotPasted[]>([]);
+        const [lastPasteNotes, setLastPasteNotes] = createSignal<PictureLeftOut[]>([]);
         engine.onPasteNotes?.((notes) => {
             if (notes.length > 0) setLastPasteNotes([...notes]);
         });
