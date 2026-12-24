@@ -210,6 +210,76 @@ fn text_built_up_at_once_is_word_s() {
     );
 }
 
+/// What the ribbon offers: `(name, linear)`, the `\\u` escapes of the file read.
+fn gallery() -> Vec<(String, String)> {
+    let file = include_str!("../../../packages/ui/src/equations.json");
+    let value = |entry: &str, key: &str| {
+        let text = entry.split_once(key)?.1.split('"').next()?;
+        let mut parts = text.split("\\u");
+        let mut out = parts.next()?.to_owned();
+        for part in parts {
+            let code = u32::from_str_radix(part.get(..4)?, 16).ok()?;
+            out.push(char::from_u32(code)?);
+            out.push_str(part.get(4..)?);
+        }
+        Some(out)
+    };
+    file.split("{ \"name\": \"")
+        .skip(1)
+        .map(|entry| {
+            let name = entry.split('"').next().expect("a name").to_owned();
+            (name, value(entry, "\"linear\": \"").expect("a linear form"))
+        })
+        .collect()
+}
+
+#[test]
+fn every_equation_of_the_ribbon_builds_up_whole() {
+    /// Empty places, and signs that should have become a structure.
+    fn count(row: &Row, places: &mut usize, left: &mut String) {
+        for item in row {
+            match item {
+                Item::Char(c, _) if "_^▒█■┬┴√¦⁄∕┤〖〗&@\u{2061}".contains(*c) => {
+                    left.push(*c)
+                }
+                Item::Char(..) => {}
+                Item::Hole => left.push('⬚'),
+                Item::Object(object) => {
+                    for slot in &object.slots {
+                        *places += usize::from(slot.row.is_empty());
+                        count(&slot.row, places, left);
+                    }
+                }
+            }
+        }
+    }
+    let gallery = gallery();
+    assert!(gallery.len() > 70, "{} entries read", gallery.len());
+    for (name, linear) in gallery {
+        let mut editor = MathEditor::new(false, MathJustify::default());
+        editor.insert_linear(&linear).expect("fits");
+        let (mut places, mut left) = (0, String::new());
+        for line in &editor.tree.lines {
+            count(&line.row, &mut places, &mut left);
+        }
+        assert_eq!(left, "", "{name}: {linear} is {}", show(&editor));
+        assert_eq!(
+            places,
+            linear.matches('⬚').count(),
+            "{name}: {}",
+            show(&editor)
+        );
+        if places > 0 {
+            let row = &editor.tree.lines[0].row;
+            assert!(
+                matches!(row[..], [Item::Object(_)]),
+                "{name}: {}",
+                show(&editor)
+            );
+        }
+    }
+}
+
 #[test]
 fn the_structures_of_the_gallery_have_empty_slots() {
     let place = |linear: &str| {

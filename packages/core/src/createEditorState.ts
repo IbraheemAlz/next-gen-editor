@@ -34,6 +34,7 @@ import type {
     BridgeStoryRef,
     BridgeFieldRef,
     ControlState,
+    EquationState,
     LinkInfo,
     BridgeCellProperties,
     BridgeFontSources,
@@ -357,6 +358,10 @@ export interface EditorState {
      * the calendar from it.
      */
     contentControl: Accessor<ControlState | undefined>;
+    /** Issue #898 — the equation the caret is in, or the one that is all of
+     *  the selection: its frame (absolute document device px like `rects`),
+     *  what it reads as and how it stands. */
+    equation: Accessor<EquationState | undefined>;
     /**
      * Issue #52 — the ENGINE's user zoom fraction (`1` = 100 %), read
      * back from `SELECTION_CHANGED.zoom` (every `SET_ZOOM` /
@@ -1014,6 +1019,7 @@ export function createEditorState(): EditorState {
     const [fieldAtCaret, setFieldAtCaret] =
         createSignal<BridgeFieldRef | undefined>(undefined);
     const [contentControl, setContentControl] = createSignal<ControlState | undefined>(undefined);
+    const [equation, setEquation] = createSignal<EquationState | undefined>(undefined);
     const [linkAtCaret, setLinkAtCaret] = createSignal<LinkInfo | undefined>(undefined);
 
     /** Issue #557 — the caret the previous `SELECTION_CHANGED` left. */
@@ -1061,6 +1067,7 @@ export function createEditorState(): EditorState {
                 setFieldCodeView(evt.field_code_view);
                 setFieldAtCaret(evt.field_at_caret);
                 setContentControl(evt.control);
+                setEquation(evt.equation);
                 setLinkAtCaret(evt.link_at_caret);
                 /* Issue #387 — last, so a reveal effect reads the new caret.
                    Issue #557 — and only when the caret moved: a reply that
@@ -1184,6 +1191,7 @@ export function createEditorState(): EditorState {
         fieldCodeView,
         fieldAtCaret,
         contentControl,
+        equation,
         linkAtCaret,
         zoom: view.zoom,
         deviceScale: view.deviceScale,

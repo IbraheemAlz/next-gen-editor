@@ -101,6 +101,10 @@ export { PageNumbersMenu } from './PageNumbersMenu';
 export { PageNumberingDialog } from './PageNumberingDialog';
 export type { PageNumberingDialogProps } from './PageNumberingDialog';
 export { HorizontalLineButton } from './HorizontalLineButton';
+export { EquationButton } from './EquationButton';
+export { EquationStructures, EquationLayoutMenu } from './EquationTools';
+export { EquationFrame } from './EquationFrame';
+export type { EquationFrameProps } from './EquationFrame';
 
 export { ColumnsMenu } from './ColumnsMenu';
 export type { ColumnsMenuProps } from './ColumnsMenu';
