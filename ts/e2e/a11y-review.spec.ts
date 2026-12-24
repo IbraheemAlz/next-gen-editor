@@ -23,7 +23,12 @@ async function told(page: Page, roles: readonly string[]): Promise<string[]> {
         if (n?.role?.value === 'StaticText') return String(n.name?.value ?? '');
         return (n?.childIds ?? []).map(textOf).join('');
     };
-    return nodes
+    /* As it is read; the list itself goes level by level. */
+    const read = (id: string): typeof nodes => {
+        const n = byId.get(id);
+        return n === undefined ? [] : [n, ...(n.childIds ?? []).flatMap(read)];
+    };
+    return read(nodes[0]?.nodeId ?? '')
         .filter((n) => roles.includes(String(n.role?.value)))
         .map((n) => {
             const details = n.properties?.find((p) => p.name === 'details')?.value.relatedNodes;
