@@ -242,9 +242,20 @@ impl DocumentTree {
                 date,
             )];
         }
+        self.with_line_above(container, *t, para)
+    }
+
+    /// `para`, an empty one made for it, in front of block `t` of
+    /// `container`, and its start.
+    pub(crate) fn with_line_above(
+        &self,
+        container: &[PathStep],
+        t: u32,
+        para: Paragraph,
+    ) -> Option<(Self, LogicalPos)> {
         let minted = para.clone();
         let mut blocks = self.blocks.clone();
-        let at = *t as usize;
+        let at = t as usize;
         let inserted = if container.is_empty() {
             blocks.insert_block(at, Block::Paragraph(para));
             true
@@ -260,8 +271,8 @@ impl DocumentTree {
         let mut out = self.with_blocks(blocks);
         /* The table and every later block of its container slid down one:
         keep comment anchors on their paragraphs (#152). */
-        out.remap_block_splice(container, *t, 0, 1);
+        out.remap_block_splice(container, t, 0, 1);
         let out = out.with_minted_list_markers(Some(&minted));
-        Some((out, LogicalPos::new(block_path_in(container, *t), 0)))
+        Some((out, LogicalPos::new(block_path_in(container, t), 0)))
     }
 }

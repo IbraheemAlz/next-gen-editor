@@ -188,17 +188,23 @@ impl DocumentTree {
     /// of the range (module docs). A caret in the first item of its list
     /// moves the whole list, as Tab does.
     pub fn try_step_indent(&self, start: LogicalPos, end: LogicalPos, more: bool) -> Option<Self> {
+        if start == end && self.step_moves_list(&start.path, more) {
+            return self.shift_list_indent_at(&start.path, if more { 1 } else { -1 });
+        }
+        self.try_step_items(start, end, more)
+    }
+
+    /// ... and which caret does.
+    pub fn step_moves_list(&self, path: &BlockPath, more: bool) -> bool {
+        let item = self.paragraph_at_path(path).and_then(|p| p.list_item);
+        self.level_key_moves_list(path) && (more || item.is_some_and(|i| i.ilvl == 0))
+    }
+
+    /// [`Self::try_step_indent`] of the paragraphs, each for itself: what
+    /// their list says of its levels stays as it is.
+    pub fn try_step_items(&self, start: LogicalPos, end: LogicalPos, more: bool) -> Option<Self> {
         let (start, end) = order_positions(start, end);
         let delta = if more { 1 } else { -1 };
-        let item = self
-            .paragraph_at_path(&start.path)
-            .and_then(|p| p.list_item);
-        if start == end
-            && self.level_key_moves_list(&start.path)
-            && (more || item.is_some_and(|i| i.ilvl == 0))
-        {
-            return self.shift_list_indent_at(&start.path, delta);
-        }
         let listed = self.try_change_list_level_on_range(start.clone(), end.clone(), delta);
         let doc = listed.as_ref().unwrap_or(self);
         let indented = doc.try_change_settings(start, end, &mut |para, shown| ParagraphPatch {

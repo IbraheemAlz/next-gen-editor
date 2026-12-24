@@ -4,6 +4,9 @@
 //! relationships become the names of parts, which a save turns into
 //! relationships of the part the object then stands in (`media_plan`). A
 //! picture is taken over when it is one; so is a chart, as a part of its own.
+//! One that is only linked is named by a row the document has for the very
+//! same address, or not at all (issue #1236): a page never brings an address
+//! for Word to open.
 //! Any other part has to be in the document already, and no other object may
 //! use it: then the object was cut there, and is only moved. What comes out
 //! goes through the ordinary reader, so a pasted shape is read like one of a
@@ -13,7 +16,7 @@ use super::filter::{Markup, Place, filtered};
 use super::{CONTROL_END, LISTS, MAIN, is_chart, is_picture, note_of, package, shown_picture};
 use crate::chart_edit::rels_to_workbook;
 use crate::media_plan::{
-    CHART_CONTENT_TYPE, CHART_REL_TYPE, IMAGE_REL_TYPE, Package, StoryPart,
+    CHART_CONTENT_TYPE, CHART_REL_TYPE, IMAGE_REL_TYPE, Package, StoryPart, is_linked_picture,
     media_extension_and_type,
 };
 use crate::opc::archive::read_docx_with_limits;
@@ -345,12 +348,34 @@ impl Arriving<'_, '_> {
         let (row, entry) = self.rows.iter().find(|(r, _)| r.id == id)?;
         Some((row.rel_type.clone(), entry.clone()?))
     }
+
+    /// The name of the row that links to the picture `id` links to.
+    fn linked_picture(&mut self, id: &str) -> Option<String> {
+        let (row, _) = self.rows.iter().find(|(r, _)| r.id == id)?;
+        if !is_linked_picture(row) {
+            return None;
+        }
+        let name = named(self.paster.source.link_to(&row.target)?);
+        self.names.insert(id.to_string(), name.clone());
+        if !self.out.has_id(&name) {
+            self.out.rows.push(Row {
+                id: name.clone(),
+                rel_type: IMAGE_REL_TYPE.to_string(),
+                entry: None,
+                address: row.target.clone(),
+            });
+        }
+        Some(name)
+    }
 }
 
 impl Place for Arriving<'_, '_> {
     fn relationship(&mut self, id: &str) -> Option<String> {
         if let Some(name) = self.names.get(id) {
             return Some(name.clone());
+        }
+        if let Some(name) = self.linked_picture(id) {
+            return Some(name);
         }
         let (rel_type, entry) = self.row(id)?;
         let bytes = self.there.part(&entry)?;

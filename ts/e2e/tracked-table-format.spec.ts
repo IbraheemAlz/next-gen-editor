@@ -113,21 +113,21 @@ test("a reviewer's record in a file is decided with its card", async ({ page }) 
 
 test('columns, merged and split cells are closed while Track changes is on', async ({ page }) => {
     await open(page, FRUIT);
-    const shapes = ['Insert column left', 'Insert column right', 'Merge cells', 'Split cell'];
+    const shapes = ['Insert column left', 'Insert column right', 'Merge cells'];
     const button = (name: string) => page.getByRole('button', { name, exact: true });
     await expect(button('Insert column left')).toBeEnabled();
     await setTracking(page, true);
     await firstCell(page);
     await page.keyboard.press('Shift+ArrowDown');
     await settle(page);
-    for (const name of shapes) {
+    for (const name of [...shapes, 'Split cells']) {
         await expect(button(name)).toBeDisabled();
         await expect(button(name)).toHaveAttribute('title', /cannot be tracked/);
     }
     await expect(button('Insert row above')).toBeEnabled();
     await openTableMenu(page);
     const menu = page.getByRole('menu', { name: 'Page menu' });
-    for (const name of [...shapes, 'Delete column']) {
+    for (const name of [...shapes, 'Split Cells…', 'Delete column']) {
         const item = menu.getByRole('menuitem', { name, exact: true });
         await expect(item).toBeDisabled();
         await expect(item).toHaveAttribute('title', /cannot be tracked/);

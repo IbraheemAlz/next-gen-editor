@@ -1,7 +1,7 @@
 /**
  * Issue #848 — Word's formatting shortcuts, the breaks (issues #871 / #1041),
- * the new comment (issue #1280) and the keys that move a paragraph (issue
- * #1240), as ONE table. The host's key
+ * the new comment (issue #1280), the notes (issue #1380) and the keys that
+ * move a paragraph (issue #1240), as ONE table. The host's key
  * handler asks {@link formatShortcut} what a press does; a toolbar button
  * writes its key into its tooltip with {@link withShortcut}, so the two
  * never disagree. The table with its sources is UX_BEHAVIOR_SPEC §IX.
@@ -26,10 +26,18 @@ export interface FormatKeyEvent extends ChordKeyEvent {
     readonly shiftKey: boolean;
 }
 
-/** `ctrl` is Cmd on a Mac too (`shortcutChord`). `cmd-shift` is a Mac
- *  binding only; `alt` and `alt-shift` are none there (Option types a
- *  character). */
-type Mods = 'ctrl' | 'ctrl-shift' | 'ctrl-alt' | 'cmd-shift' | 'alt' | 'alt-shift' | 'shift';
+/** `ctrl` is Cmd on a Mac too (`shortcutChord`). `cmd-shift` and `cmd-alt`
+ *  are Mac bindings only; `alt` and `alt-shift` are none there (Option types
+ *  a character). */
+type Mods =
+    | 'ctrl'
+    | 'ctrl-shift'
+    | 'ctrl-alt'
+    | 'cmd-shift'
+    | 'cmd-alt'
+    | 'alt'
+    | 'alt-shift'
+    | 'shift';
 
 interface Row {
     /** The first chord a platform has is the one the tooltip shows. */
@@ -103,6 +111,15 @@ const TABLE = {
     },
     'optional-hyphen': { keys: [['ctrl-alt', 'Minus']], run: type('\u00ad') },
     'new-comment': { keys: [['ctrl-alt', 'KeyM']], run: 'new-comment' },
+    footnote: { keys: [['ctrl-alt', 'KeyF']], run: { type: 'INSERT_FOOTNOTE' } },
+    /* Cmd+Option+D hides the Dock of a Mac: Word for Mac has E. */
+    endnote: {
+        keys: [
+            ['ctrl-alt', 'KeyD'],
+            ['cmd-alt', 'KeyE'],
+        ],
+        run: { type: 'INSERT_ENDNOTE' },
+    },
     'page-break': {
         keys: [
             ['ctrl', 'Enter'],
@@ -151,6 +168,8 @@ function holds(mods: Mods, e: FormatKeyEvent, apple: boolean): boolean {
             return chord === 'ctrl-alt' && !e.shiftKey;
         case 'cmd-shift':
             return chord === 'ctrl' && e.metaKey && e.shiftKey;
+        case 'cmd-alt':
+            return chord === 'ctrl-alt' && e.metaKey && !e.shiftKey;
         case 'alt':
             if (e.ctrlKey || e.metaKey || apple || typesAltGrCharacter(e)) return false;
             return e.altKey && (!e.shiftKey || e.key === '=');
@@ -175,9 +194,9 @@ export function formatShortcut(
     /* Alt+= is where the layout types `=` (German: Shift+0). */
     const pressed = e.altKey && e.key === '=' ? 'Equal' : shortcutCode(e);
     for (const id of FORMAT_SHORTCUT_IDS) {
-        const row = ROWS[id];
-        if (row.keys.some(([mods, code]) => code === pressed && holds(mods, e, apple))) {
-            return row.run;
+        const keys = formatShortcutKeys(id, apple);
+        if (keys.some(([mods, code]) => code === pressed && holds(mods, e, apple))) {
+            return ROWS[id].run;
         }
     }
     return undefined;
@@ -234,11 +253,13 @@ export function chordLabel([mods, code]: KeyChord, apple = onApple()): string {
     return `${ctrl}${mods.includes('alt') ? '⌥' : ''}${shifted ? '⇧' : ''}${cmd}${name}`;
 }
 
-/** The chords of a row that this platform has. */
-export function formatShortcutKeys(id: FormatShortcutId, apple = onApple()): readonly KeyChord[] {
-    return ROWS[id].keys.filter(([mods]) =>
-        apple ? !mods.startsWith('alt') : mods !== 'cmd-shift',
-    );
+/** The chords of a row that this platform has. On a Mac that is the row's own
+ *  Mac binding, if it has one. */
+export function formatShortcutKeys(id: FormatShortcutId, apple = onApple()): Row['keys'] {
+    const { keys } = ROWS[id];
+    const forMac = keys.filter(([mods]) => mods.startsWith('cmd'));
+    if (!apple) return keys.filter((chord) => !forMac.includes(chord));
+    return forMac.length > 0 ? forMac : keys.filter(([mods]) => !mods.startsWith('alt'));
 }
 
 /** The key as a tooltip or a menu row shows it (`Ctrl+Shift+>`, `⌥⌘C`), if

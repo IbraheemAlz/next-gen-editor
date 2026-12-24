@@ -3,6 +3,7 @@
 //! before the math face has loaded, too.
 
 use super::*;
+use crate::own_time::OwnTime;
 use format_docx::test_fixtures::formulas as omml;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -339,20 +340,22 @@ fn a_huge_formula_is_set_quickly_on_a_small_stack() {
     }
     let wide = omml::sub_sup(&omml::run("x"), &omml::run("i"), &omml::run("2")).repeat(10_000);
     let accents = omml::run(&format!("x{}", "\u{301}".repeat(30_000)));
-    let started = std::time::Instant::now();
-    std::thread::Builder::new()
+    let work = std::thread::Builder::new()
         .stack_size(1024 * 1024)
         .spawn(move || {
+            let time = OwnTime::now();
             for content in [&deep, &wide, &accents] {
                 let b = set_in(&stacks()[0], &omml::display("", content), 1000.0);
                 assert!(b.width.is_finite() && b.ascent.is_finite());
                 assert!(!b.runs.is_empty());
             }
+            time.elapsed()
         })
         .expect("thread")
         .join()
         .expect("no overflow");
-    assert!(started.elapsed().as_secs() < 30);
+    /* It is 2 s, on a busy machine too. */
+    assert!(work.as_secs() < 20, "{work:?}");
 }
 
 fn glyphs(b: &MathBox) -> impl Iterator<Item = (&MathGlyphRun, &MathGlyph)> {
