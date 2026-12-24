@@ -32,8 +32,8 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use crate::{
-    Block, BlockPath, DocumentTree, InlineKind, LinkStyle, Paragraph, PathStep, RangeTarget,
-    SpanStyle, StyleCascade, Table, TableCellLayer, TableFormat, TableStyle,
+    Block, BlockPath, DocumentTree, InlineKind, InlineObject, LinkStyle, Paragraph, PathStep,
+    RangeTarget, SpanStyle, StyleCascade, Table, TableCellLayer, TableFormat, TableStyle,
     mutate_paragraph_in_top, resolve_table_layers,
 };
 
@@ -571,9 +571,11 @@ impl<'a> HiddenText<'a> {
     ) -> Option<Option<Paragraph>> {
         self.at(doc, &target.path, |h| {
             let ranges = h.ranges(p);
-            let in_a_box = p.inline_objects.iter().any(
-                |io| matches!(&io.kind, InlineKind::TextBox { story, .. } if h.any_in(&story.body)),
-            );
+            let in_a_box = p
+                .inline_objects
+                .iter()
+                .flat_map(InlineObject::stories)
+                .any(|s| h.any_in(&s.body));
             if ranges.is_empty() && !h.mark(p) && !in_a_box {
                 return None;
             }
@@ -630,11 +632,16 @@ impl<'a> HiddenText<'a> {
             return p;
         }
         for io in &mut p.inline_objects {
-            if let InlineKind::TextBox { story, .. } = &mut io.kind
-                && self.any_in(&story.body)
-            {
+            if !io.stories().any(|s| self.any_in(&s.body)) {
+                continue;
+            }
+            for story in io.stories_mut() {
                 story.body = self.strip_blocks(&story.body, depth + 1);
                 story.dirty = true;
+            }
+            /* The texts of a drawing (#856) are only read: a save writes the
+            drawing's bytes, whatever this view of them says. */
+            if matches!(io.kind, InlineKind::TextBox { .. }) {
                 p.dirty = true;
                 p.source_xml = None;
             }
@@ -674,10 +681,10 @@ fn block_hides(b: &Block) -> bool {
                 || p.mark_style
                     .as_deref()
                     .is_some_and(|m| m.vanish == Some(true))
-                || p.inline_objects.iter().any(|io| match &io.kind {
-                    InlineKind::TextBox { story, .. } => story.body.iter().any(block_hides),
-                    _ => false,
-                })
+                || p.inline_objects
+                    .iter()
+                    .flat_map(InlineObject::stories)
+                    .any(|s| s.body.iter().any(block_hides))
         }
         Block::Table(t) => t
             .rows

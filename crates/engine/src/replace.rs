@@ -81,8 +81,9 @@ impl DocumentTree {
     /// This tree with the matches `edits` names replaced. `results` must be
     /// what [`Self::find_all`] answered for this very tree; an index past
     /// its matches is skipped. The document is copied once, every top-level
-    /// block and every paragraph with a match once more, so thousands of
-    /// replacements cost about as much as the search.
+    /// block with a match once more, so thousands of replacements cost about
+    /// as much as the search. (With review mode on, a paragraph is still
+    /// copied per match: #1036.)
     pub fn replace_matches(
         &self,
         results: &FindResults,

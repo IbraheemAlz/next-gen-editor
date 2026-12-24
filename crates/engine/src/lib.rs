@@ -1358,9 +1358,9 @@ pub struct SectionProps {
     /// verbatim as long as a re-parse of the bytes still yields these
     /// exact properties (a *verified* passthrough: `<w:docGrid>`,
     /// `w:rsidSect` and every other unmodeled child survive a zero-edit
-    /// resave), and regenerates from
-    /// the typed fields the moment page setup, a header reference or the
-    /// section type was changed in the editor. `None` for an
+    /// resave), with the new references in them when only the section's
+    /// headers and footers changed, and regenerates from the typed fields
+    /// the moment page setup or the section type changed. `None` for an
     /// engine-authored section. Ignored by equality-of-properties checks.
     #[serde(default, with = "serde_bytes")]
     pub source_xml: Option<Vec<u8>>,

@@ -349,6 +349,30 @@ fn a_band_stopping_inside_a_border_group_expands_without_demotion() {
     assert_eq!(culled, 5, "every band is a band");
 }
 
+/// The same where every member ends in a page break: the box a band leaves
+/// closed is on a page that is finished already.
+#[test]
+fn a_band_stopping_at_a_page_break_inside_a_box_expands_without_demotion() {
+    let blocks = (0..12)
+        .map(|i| para(&format!("member {i}\u{c}"), Some(red_box())))
+        .collect();
+    let engine = tests::test_engine_with_doc(doc_of(blocks));
+    let (full, ..) = engine.build_pages(1.0, false, None).expect("full");
+    for step in 1..5 {
+        engine
+            .ensure_layout_snapshot(1.0, false, Some(step as f32 * 900.0))
+            .expect("band");
+        let snap = engine.layout_snapshot.borrow();
+        let s = snap.as_ref().expect("snapshot");
+        assert!(!s.info.is_full_layout);
+        assert!(s.info.degradations.is_empty(), "{:?}", s.info.degradations);
+        let open = s.info.open_from_page.expect("a box that goes on");
+        let check = |open| layout::verify_prefix_open(&s.pages, &full, Some(open));
+        assert_eq!(check(open), Ok(()), "open from page {open}");
+        assert!(check(open + 1).is_err(), "page {open} is not final");
+    }
+}
+
 /// The border dialog's command: the wire carries no `w:space`, so a new
 /// edge gets Word's default (1 pt above / below, 4 pt beside the text) and
 /// the text moves out from under the line.

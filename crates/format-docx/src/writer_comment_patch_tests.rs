@@ -486,6 +486,46 @@ fn cell_comment_ranges_are_read_with_full_paths() {
     assert_eq!(document_xml_of(&save(&archive, doc)), xml);
 }
 
+/// Issue #864 — the rows a comment covers changed places in a sort: the
+/// file names them from the first to the last, not from an end back to a
+/// start.
+#[test]
+fn a_comment_over_sorted_rows_is_saved_in_order() {
+    let row = |inner: &str| format!("<w:tr><w:tc><w:p>{inner}</w:p></w:tc></w:tr>");
+    let body = format!(
+        "<w:tbl><w:tblGrid><w:gridCol w:w=\"2000\"/></w:tblGrid>{}{}{}</w:tbl><w:p/>",
+        row(r#"<w:commentRangeStart w:id="0"/><w:r><w:t>cc</w:t></w:r>"#),
+        row(concat!(
+            r#"<w:r><w:t>aa</w:t></w:r><w:commentRangeEnd w:id="0"/>"#,
+            r#"<w:r><w:commentReference w:id="0"/></w:r>"#
+        )),
+        row("<w:r><w:t>bb</w:t></w:r>"),
+    );
+    let (_, archive) = package(&body, Some(CELL_COMMENTS));
+    let by_text = engine::SortKey {
+        column: 0,
+        kind: engine::SortKind::Text,
+        descending: false,
+    };
+    let sorted = archive
+        .document
+        .try_sort_rows(&BlockPath::top(0), (0, 2), &[by_text], false)
+        .unwrap()
+        .expect("another order");
+    let back = read_docx(&save(&archive, &sorted))
+        .expect("re-read")
+        .document;
+    for doc in [&sorted, &back] {
+        let r = doc
+            .comment_ranges
+            .iter()
+            .find(|r| r.id == 0)
+            .expect("the comment");
+        assert_eq!(r.start, LogicalPos::new(cell_path(0, 0, 0, 0), 0));
+        assert_eq!(r.end, LogicalPos::new(cell_path(0, 2, 0, 0), 2));
+    }
+}
+
 /// Issue #284 — typing inside a commented cell (the table regenerates)
 /// keeps every anchor: the save is the source plus the typed bytes, and
 /// the re-read range covers the same, grown text.

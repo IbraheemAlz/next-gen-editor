@@ -56,7 +56,10 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   probe, justification and the caret slots read the same advances. Shape
   first, then space: the amount follows EVERY cluster, the last one
   included, Arabic letters keep their joined shapes and part with real gaps
-  (no Tatweel), and no cluster is condensed past its own width. `x_scale`
+  (no Tatweel), and no cluster is condensed past its own width. Spaced text
+  outside the complex scripts shapes without `liga` / `clig`
+  (`ShapeContext::no_ligatures`), or `ffi` would stay glued in one glyph;
+  Arabic keeps them, some of its marks and words are drawn by `liga`. `x_scale`
   stretches advances, offsets and the glyph itself (`GlyphRun::x_scale`:
   Canvas2D fills the outline, Vello a glyph transform, the PDF the text
   matrix), never the height. A raised / lowered run adds what it reaches
@@ -793,7 +796,12 @@ hard failure so CI catches a new loop instead of a silent recovery.
   its columns together when each asks for a width; it is not stretched to the
   margins otherwise. A surplus or shortage goes to the columns that asked for
   nothing first. A table that states nothing keeps the older solve. Both
-  properties are layout inputs of the #379 table key.
+  properties are layout inputs of the #379 table key. What takes the room its
+  line has left asks for no width (`table_widths::asked_line_width`: a
+  horizontal line, a positional tab, the empty part of a display formula),
+  and a column's own room is what `TableRooms` takes from it, never the cell
+  margins alone. A row height shown or evened out is the one `<w:trHeight>`
+  would say, without the borders' room (`Engine::measure_table`).
 - **Paragraph decorations are stamped by ONE helper (issue #455).**
   `pBdr` borders, `shd` shading, the lines of bar tab stops (#880) and the
   tracked-mark pilcrow colour are

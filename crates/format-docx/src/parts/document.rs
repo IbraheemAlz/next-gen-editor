@@ -1402,9 +1402,10 @@ impl SectPrAccum {
 /// would lower it in place. The writer runs this over a section's
 /// `source_xml` and compares the result to the live properties: equal ⇒
 /// the bytes still describe the section and are written verbatim (a
-/// *verified* passthrough); different ⇒ page setup, a header reference or
-/// the section type changed and the element regenerates. `source_xml` is
-/// left `None` on the result so the comparison is purely on properties.
+/// *verified* passthrough); different ⇒ page setup or the section type
+/// changed and the element regenerates (another header reference alone is put
+/// into the bytes, issue #102). `source_xml` is left `None` on the result so
+/// the comparison is purely on properties.
 pub(crate) fn parse_sect_pr_fragment(
     xml: &[u8],
     default_geometry: PageGeometry,

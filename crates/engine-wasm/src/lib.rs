@@ -14698,10 +14698,15 @@ impl Engine {
                             )
                         });
                         if balance_pending || notes_pending || border_pending {
-                            open_from_page = Some(
-                                emitted_pages.len()
-                                    + paginator.as_ref().map_or(0, |p| p.page_count_emitted()),
-                            );
+                            /* Issue #823 — right behind a page break that
+                            box ends the page before: its follower opens it
+                            there. */
+                            let finished = |p: &Paginator| {
+                                let back = border_pending && p.current_blocks().is_empty();
+                                p.page_count_emitted().saturating_sub(back.into())
+                            };
+                            open_from_page =
+                                Some(emitted_pages.len() + paginator.as_ref().map_or(0, finished));
                         }
                         break 'outer;
                     }

@@ -237,9 +237,13 @@ paths:
   (absolute: a text watermark) and `v:rect o:hr="t"` (a horizontal line); any
   other `<w:pict>` goes on to the text box / picture readers. The source element
   is written back while `is_current`, else `element` writes Word's own markup.
-  `DocumentTree::try_set_watermark` is the one writer of watermarks: every header
-  part the sections show, first and even ones included, a missing one created,
-  the header text kept. The page colour is two facts in two parts,
+  `DocumentTree::try_set_watermark` is the one writer of watermarks: the default,
+  first-page and even-page header of every section, also one no page uses yet, a
+  missing one created, the header text kept. A watermark is what Word NAMES one
+  (`PowerPlusWaterMarkObject`, `WordPictureWatermark`: `watermark::as_watermark`);
+  any other text path of a header is WordArt somebody placed
+  (`Watermark::word_art`), and the watermark commands leave it alone. The page
+  colour is two facts in two parts,
   `<w:background w:color>` (`page_background.rs`) and the
   `displayBackgroundShape` toggle; a `<v:background>` fill (picture, gradient)
   is kept in the file and not drawn (#935). A floating VML picture
@@ -666,7 +670,10 @@ paths:
   one back equal. The first use of one (`try_apply_table_style`) adds it,
   with `TableNormal`, to `DocumentTree::table_styles`; the writer appends the
   definitions the source part lacks (`writer_styles_patch`) and never
-  respells one the document already has. A table the editor inserts is
+  respells one the document already has. Never look a built-in up by its id
+  alone: Word stores its names in English but not its ids (an Arabic Word's
+  `Table Grid` is `a3`), so ask `DocumentTree::table_style_for` and
+  `builtin_table_style_of`. A table the editor inserts is
   Word's: style `TableGrid`, `<w:tblLook>` 04A0, a `<w:tcW>` per cell, no
   direct borders.
   Word for the web's "Table Grid" (base borders + base pPr, no part) is
@@ -807,7 +814,9 @@ the writer replays:
   (`InlineObject::source_xml` — `<w:drawing>`, `<mc:AlternateContent>`,
   `<w:pict>`, `<w:object>`; `schema::drawing::scan_drawing` lowers them)
   are re-emitted only while a re-parse of the bytes still yields the live
-  typed fields; a page-setup change regenerates. Issue #191 — a resized or
+  typed fields; a page-setup change regenerates (#102), a section that only got
+  another header or footer keeps the rest of its `<w:sectPr>`
+  (`section_source::with_references`). Issue #191 — a resized or
   dragged picture's `<w:drawing>` is PATCHED (`schema::drawing_patch`): only
   `<wp:extent>`, the picture's `<a:ext>`, the rotation's share of
   `<wp:effectExtent>`, a relative `<wp14:sizeRelH>` / `V` the new size

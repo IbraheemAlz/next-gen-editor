@@ -113,9 +113,12 @@ pub fn check_doc_import(bytes: &[u8]) {
     assert_doc_table_shapes(doc.blocks.iter(), 0);
     engine::for_each_paragraph_nested(doc.blocks.iter(), &mut |_, p| {
         assert!(
-            p.text
-                .chars()
-                .all(|c| c == engine::text_input::PAGE_BREAK || engine::text_input::is_xml_char(c)),
+            p.text.chars().all(|c| engine::text_input::is_xml_char(c)
+                || [
+                    engine::text_input::PAGE_BREAK,
+                    engine::text_input::COLUMN_BREAK
+                ]
+                .contains(&c)),
             "doc_reader: imported text holds a character XML cannot carry"
         );
         assert!(
@@ -1924,7 +1927,8 @@ mod tests {
         let (snap, pkg) = snapshot_gen::parse_seed(&v2).unwrap();
         assert!(key_of(snap).starts_with("sha256-"));
         let mut e = engine_wasm::Engine::new_headless(engine::DocumentTree::new());
-        assert_eq!(e.restore_for_fuzzing(snap, pkg), Ok((2, false)));
+        let current = engine::snapshot::FORMAT_VERSION;
+        assert_eq!(e.restore_for_fuzzing(snap, pkg), Ok((current, false)));
         // The package missing / mismatched is reported, not fatal.
         for n in [
             "seed_v2_detached_package_missing",
@@ -1933,7 +1937,7 @@ mod tests {
             let b = read(n);
             let (snap, pkg) = snapshot_gen::parse_seed(&b).unwrap();
             let mut e = engine_wasm::Engine::new_headless(engine::DocumentTree::new());
-            assert_eq!(e.restore_for_fuzzing(snap, pkg), Ok((2, true)), "{n}");
+            assert_eq!(e.restore_for_fuzzing(snap, pkg), Ok((current, true)), "{n}");
         }
     }
 
