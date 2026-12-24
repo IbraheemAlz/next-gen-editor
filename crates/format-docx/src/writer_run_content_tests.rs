@@ -447,7 +447,7 @@ fn a_language_only_style_writes_no_run_properties() {
     let style = SpanStyle {
         lang: Some(Box::new(engine::Lang {
             val: Some("es-ES".into()),
-            bidi: None,
+            ..Default::default()
         })),
         ..Default::default()
     };
@@ -464,6 +464,7 @@ fn a_language_only_style_writes_no_run_properties() {
         Some(&engine::Lang {
             val: Some("fr-FR".into()),
             bidi: Some("ar-SA".into()),
+            ..Default::default()
         })
     );
     assert!(

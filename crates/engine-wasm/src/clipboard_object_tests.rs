@@ -148,7 +148,10 @@ fn every_drawing_of_a_document_is_drawn_in_another_one() {
 fn a_pasted_drawing_has_a_number_of_its_own() {
     let shared = |docx: &[u8]| {
         let doc = format_docx::read_docx(docx).expect("a document").document;
-        doc.source_package.expect("its package").drawings_alike.clone()
+        doc.source_package
+            .expect("its package")
+            .drawings_alike
+            .clone()
     };
     let file = fx::shapes_docx();
     let mut a = open(&file);

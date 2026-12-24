@@ -536,6 +536,7 @@ fn a_restored_formula_is_checked() {
             kind: MathKind::Line,
             format: PLAIN,
             len: 2 * depth + 2,
+            origin: MathOrigin::default(),
         });
         for i in 0..depth {
             let below = 2 * (depth - i) + 1;
@@ -543,11 +544,13 @@ fn a_restored_formula_is_checked() {
                 kind: MathKind::Radical,
                 format: PLAIN,
                 len: below,
+                origin: MathOrigin::default(),
             });
             nodes.push(MathNode {
                 kind: MathKind::Arg(MathArg::Base),
                 format: PLAIN,
                 len: below - 1,
+                origin: MathOrigin::default(),
             });
         }
         nodes.push(MathNode {
@@ -557,6 +560,7 @@ fn a_restored_formula_is_checked() {
             }),
             format: PLAIN,
             len: 1,
+            origin: MathOrigin::default(),
         });
         MathFormula {
             display: true,

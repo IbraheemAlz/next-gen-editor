@@ -65,9 +65,10 @@ export type ResolveJournalEntry = (cmd: Command, ok: boolean) => Command;
 
 /**
  * Issue #708 - the row the event log records for `cmd`, which the engine
- * has JUST applied (`ok`: its reply was not an `ERROR`): the engine's
- * resolved form when `CommandMeta.journal` is `'resolved'`, else `cmd`
- * itself - secrets stripped either way (#345). Must run before any other
+ * has JUST applied (`ok`: its reply was not an `ERROR`): `cmd` itself when
+ * `CommandMeta.journal` is `'as_sent'`, else the engine's form of it, resolved
+ * against the layout or (issue #430, `'named'`) with its font by name -
+ * secrets stripped either way (#345). Must run before any other
  * command reaches the engine (the resolved form reads its live state); the
  * worker calls it right after posting the reply (D2.8). A resolver that
  * throws keeps the command as sent (a replay then reports it as
@@ -78,7 +79,7 @@ export function journalEntry(
     ok: boolean,
     resolve: ResolveJournalEntry,
 ): Command {
-    if (commandMeta(cmd.type).journal !== 'resolved') return journalSafe(cmd);
+    if (commandMeta(cmd.type).journal === 'as_sent') return journalSafe(cmd);
     try {
         return journalSafe(resolve(cmd, ok));
     } catch (e: unknown) {

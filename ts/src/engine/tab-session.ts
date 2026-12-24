@@ -50,6 +50,7 @@ import {
     restoreArchive,
     type ArchiveInfo,
 } from './event-log';
+import { ANSWER_MS, SESSION_MS, within } from './time-limit';
 
 const TAB_KEY = 'nge.tab';
 const BEAT_PREFIX = 'nge.tab-hb.';
@@ -177,7 +178,7 @@ async function liveLockNames(): Promise<Set<string> | undefined> {
     const locks = lockManager();
     if (!locks) return undefined;
     try {
-        const snap = await locks.query();
+        const snap = await within(ANSWER_MS, 'the locks of the tabs', locks.query());
         const names = new Set<string>();
         for (const l of [...(snap.held ?? []), ...(snap.pending ?? [])]) {
             if (l.name) names.add(l.name);
@@ -237,9 +238,27 @@ function tokenOf(dbName: string): string {
     return dbName.slice(SECONDARY_DB_PREFIX.length);
 }
 
-function withLock<T>(fn: () => Promise<T>): Promise<T> {
+async function withLock<T>(fn: () => Promise<T>): Promise<T> {
     const locks = lockManager();
-    return locks ? (locks.request(LOCK_NAME, fn) as Promise<T>) : fn();
+    if (!locks) return fn();
+    /* Issue #1128 - a tab that keeps it for that long is stuck, or it copies a
+       large session, which asks whether the tab is back before it deletes. */
+    const patience = new AbortController();
+    const limit = setTimeout(() => patience.abort(), 2 * ANSWER_MS + 1000);
+    let granted = false;
+    try {
+        return (await locks.request(LOCK_NAME, { signal: patience.signal }, () => {
+            granted = true;
+            clearTimeout(limit);
+            return fn();
+        })) as T;
+    } catch (e: unknown) {
+        if (granted || !patience.signal.aborted) throw e;
+        console.warn('[event-log] another tab does not give the lock back; going on without it');
+        return fn();
+    } finally {
+        clearTimeout(limit);
+    }
 }
 
 /** Claim this page generation's session: pick the database to log into,
@@ -302,7 +321,8 @@ export async function claimTabSession(): Promise<TabSession> {
            released: the next tab to claim sees this one running. */
         const lock = holdTabLock(token);
         const stopBeat = startHeartbeat(token, instance, lock);
-        const sweptArchives = await sweepGoneTabs({ token, db }, live).catch((e: unknown) => {
+        const sweep = sweepGoneTabs({ token, db }, live, ANSWER_MS);
+        const sweptArchives = await sweep.catch((e: unknown) => {
             console.warn('[event-log] sweeping closed tabs failed', e);
             return 0;
         });
@@ -384,6 +404,9 @@ async function offers(): Promise<ArchiveInfo[]> {
     return (await listArchive()).filter((a) => !a.replaced);
 }
 
+const isStillGone = async (token: string): Promise<boolean> =>
+    isTabGone(readBeat(token), Date.now(), lockedIn(await liveLockNames(), token));
+
 /** The databases of tabs that are gone, the longest closed first. */
 async function goneTabs(self: string, live: Set<string> | undefined): Promise<ClosedLog[]> {
     const now = Date.now();
@@ -406,7 +429,7 @@ async function moveOldestOut(): Promise<void> {
 
 /** Issue #443 - a session is about to join the ring: nobody has to go for it. */
 export async function makeRoom(): Promise<void> {
-    await withLock(moveOldestOut);
+    await withLock(() => within(SESSION_MS, 'the oldest offer', moveOldestOut()));
 }
 
 /** Issue #443 - how many sessions of closed tabs wait for a place among the
@@ -417,8 +440,34 @@ export async function waitingSessions(self: Pick<TabSession, 'token'>): Promise<
 
 /** Offer what closed tabs left unsaved ({@link planSweep}) and delete the
  *  databases nobody needs. Under the claim lock: no tab may be coming up on one
- *  of them. Returns how many offers there are more. */
+ *  of them. Returns how many offers there are more. Issue #1128 - it stops after
+ *  `ms`: a page that starts waits for it. The next look does the rest. */
 async function sweepGoneTabs(
+    self: Pick<TabSession, 'token' | 'db'>,
+    live: Set<string> | undefined,
+    ms: number,
+): Promise<number> {
+    const turn = { over: false };
+    const sweep = sweepWhile(turn, self, live);
+    try {
+        const found = (await within(ms, 'the logs of closed tabs', sweep)) + foundLate;
+        foundLate = 0;
+        return found;
+    } catch (e: unknown) {
+        turn.over = true;
+        void sweep.then(
+            (found) => (foundLate += found),
+            () => undefined,
+        );
+        throw e;
+    }
+}
+
+/** What a sweep has set aside after its time: the next one tells of it. */
+let foundLate = 0;
+
+async function sweepWhile(
+    turn: { readonly over: boolean },
     self: Pick<TabSession, 'token' | 'db'>,
     live: Set<string> | undefined,
 ): Promise<number> {
@@ -434,6 +483,8 @@ async function sweepGoneTabs(
     }
     const drop = async (name: string): Promise<void> => {
         if (name === PRIMARY_DB) return;
+        /* The lock may be gone by now, and its tab back. */
+        if (!(await isStillGone(tokenOf(name)))) return;
         await deleteLogDb(name);
         globalThis.localStorage?.removeItem(BEAT_PREFIX + tokenOf(name));
     };
@@ -441,6 +492,7 @@ async function sweepGoneTabs(
         archiveLog(name, { closedAt, empty: name === PRIMARY_DB });
     const closed: ClosedLog[] = [];
     for (const log of gone) {
+        if (turn.over) return 0;
         try {
             const status = await inspectActiveLog(log.name);
             const unsaved = status.clean === false && status.hasContent;
@@ -462,6 +514,7 @@ async function sweepGoneTabs(
     let archived = 0;
     const offered = (await offers()).map((a) => a.closedAt);
     for (const log of planSweep(closed, offered)) {
+        if (turn.over) return archived;
         try {
             await moveOldestOut();
             await setAside(log);
@@ -471,6 +524,7 @@ async function sweepGoneTabs(
             console.warn(`[event-log] could not sweep ${log.name}`, e);
         }
     }
+    if (turn.over) return archived;
     const over = Math.max(0, (await listSecondaryDbs()).length - TAB_DBS_MAX);
     for (const { name } of (await goneTabs(self.token, live)).slice(0, over)) {
         console.warn(`[event-log] too many closed tabs: ${name} is given up`);
@@ -500,7 +554,9 @@ export function keepSweeping(
     let timer: ReturnType<typeof setTimeout> | undefined;
     const look = async (): Promise<void> => {
         try {
-            const found = await withLock(async () => sweepGoneTabs(session, await liveLockNames()));
+            const found = await withLock(async () =>
+                sweepGoneTabs(session, await liveLockNames(), SESSION_MS),
+            );
             if (found > 0) await onOffer();
         } catch (e: unknown) {
             console.warn('[event-log] looking for closed tabs failed', e);

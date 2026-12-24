@@ -47,11 +47,15 @@ fn saved(doc: &DocumentTree) -> Vec<u8> {
     format_docx::save_docx(doc).expect("save")
 }
 
+/// The characters and the emoji the shell is told of, if any.
 fn reported(e: &mut Engine) -> Option<(String, String)> {
-    e.missing_glyphs_event().map(|evt| match evt {
-        Event::MissingGlyphs { text, emoji } => (text, emoji),
+    match e.missing_glyphs_event()? {
+        Event::MissingGlyphs { text, emoji, .. } => {
+            let any = !text.is_empty() || !emoji.is_empty();
+            any.then_some((text, emoji))
+        }
         other => panic!("{other:?}"),
-    })
+    }
 }
 
 fn formula_after(paragraphs: usize) -> Vec<u8> {

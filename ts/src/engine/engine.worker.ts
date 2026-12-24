@@ -9,8 +9,10 @@ import type {
     RendererDowngrade,
 } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
 import { commandMeta } from '@nge/core/command-meta';
+import type { OnDemandFont } from '@nge/core';
 import { MediaDecoder, mediaDecodePlan, runMediaPass, type MediaEntry } from './media-decode';
 import {
+    continueLog,
     startLog,
     setActiveLogDb,
     appendCommand,
@@ -57,6 +59,7 @@ import {
 import { namesPictures, type NamedPicture } from './large-copy';
 import { pasteNamedPictures, picturesOf, type LargePasteIo } from './large-paste';
 import { latestMark, openedOnce } from './session-log';
+import { ANSWER_MS, SESSION_MS, within } from './time-limit';
 import type { LoggedCommand, LogStart, RecoveryCandidate, RowKeeping } from './event-log';
 /* Fonts are imported as Vite `?url` assets, NOT fetched from absolute
    `/fonts/...` paths. Absolute paths break under a deploy subpath (e.g.
@@ -85,6 +88,10 @@ import DROP_CAP_DOCX_URL from '../../../crates/format-docx/tests/fixtures/drop_c
 import CELL_DECOR_DOCX_URL from '../../../crates/format-docx/tests/fixtures/cell_paragraph_decor.docx?url';
 /* Issue #988 — the `table-lines` golden. */
 import TABLE_LINES_DOCX_URL from '../../../crates/format-docx/tests/fixtures/table_lines.docx?url';
+/* Issue #1060 — the `shading` golden. */
+import SHADING_DOCX_URL from '../../../crates/format-docx/tests/fixtures/shading.docx?url';
+import CELL_TEXT_DOCX_URL from '../../../crates/format-docx/tests/fixtures/cell_text.docx?url';
+import ROW_EXCEPTIONS_DOCX_URL from '../../../crates/format-docx/tests/fixtures/row_exceptions.docx?url';
 /* Issue #487 — the `border-styles` golden. */
 import BORDER_STYLES_DOCX_URL from '../../../crates/format-docx/tests/fixtures/border_styles.docx?url';
 /* Issue #191 — the `picture-framing` golden. */
@@ -95,6 +102,7 @@ import CHARTS_DOCX_URL from '../../../crates/format-docx/tests/fixtures/charts.d
  * committed as text, packed here. */
 import FORMULAS_DOCUMENT_URL from '../../../crates/format-docx/tests/fixtures/formulas_document.xml?url';
 import SHAPES_DOCUMENT_URL from '../../../crates/format-docx/tests/fixtures/shapes_document.xml?url';
+import { loadCaseStyles } from '../harness/case-styles';
 import { docxOfDocumentXml, PICTURE_LOOK } from '../harness/stored-zip';
 /* Issue #860 — the `page-marks` golden. */
 import PAGE_MARKS_DOCX_URL from '../../../crates/format-docx/tests/fixtures/page_marks.docx?url';
@@ -150,6 +158,8 @@ type ClientRecoverMsg = {
     /** Issue #1128 - the log is still to be opened. Absent: it is the one this
      *  recovery reads, and goes on. */
     log?: LogStart;
+    /** The session of the log this recovery reads. */
+    session?: string;
     /** Issue #241 — bases to try, newest snapshot first, ending with the
      *  snapshot-less log base (see `event-log.ts` `loadRecoveryLog`). */
     candidates: RecoveryCandidate[];
@@ -274,8 +284,10 @@ type Msg =
     | KeepPicturesMsg
     | RetireMsg;
 
-const LATIN_ID = 'liberation-sans';
-const ARABIC_ID = 'noto-naskh-arabic';
+/* The ids of `fonts.json`: a case's bold text asks for its family's files by
+   them (issue #474). */
+const LATIN_ID = 'liberation';
+const ARABIC_ID = 'noto-naskh';
 /* Amiri is a book-quality Naskh face that ALSO ships Latin glyphs, so the
    interactive editor renders mixed Arabic/English from a single face.
    `a4-justified-mixed` instead exercises the engine's §13.A FontStack with
@@ -333,7 +345,7 @@ const snapshotRetry = createSnapshotRetry({
 });
 const journal = createJournalRetry<LoggedCommand>({
     timers: realTimers,
-    open: () => logIsOurs(),
+    open: () => logAnswers(),
     write: (_seq, row) => storeRow(row),
     recordGap: inLog(writeJournalGap),
     clearGap: inLog(clearJournalGap),
@@ -345,6 +357,11 @@ const journal = createJournalRetry<LoggedCommand>({
 /* Issue #1128 - nothing goes into the log before it is this session's: it may
    still hold another one, whose rows count from 1 as well. */
 let logIsOurs: () => Promise<void> = () => Promise.resolve();
+let logIsOpen = false;
+
+/** `logIsOurs`, for what does not wait for ever. */
+const logAnswers = (): Promise<void> =>
+    logIsOpen ? Promise.resolve() : within(ANSWER_MS, 'the event log', logIsOurs());
 
 function inLog<A extends unknown[]>(
     write: (...args: A) => Promise<void>,
@@ -355,12 +372,14 @@ function inLog<A extends unknown[]>(
 /** Opens the log. When that fails the journal tries again in its own time, and
  *  tells the shell; so does whatever is written meanwhile. */
 async function openLog(documentId: string, start: LogStart): Promise<boolean> {
+    logIsOpen = false;
     logIsOurs = openedOnce(async () => {
         await startLog(documentId, start);
+        logIsOpen = true;
         writeMarks();
     });
     try {
-        await logIsOurs();
+        await logAnswers();
         return true;
     } catch (e: unknown) {
         console.warn('[worker] the event log could not be opened', e);
@@ -675,6 +694,9 @@ async function handleInit(msg: InitMsg): Promise<void> {
         testCase === 'a4-justified-mixed' ||
         testCase === 'rich-text' ||
         testCase === 'rich-text-cs-size' ||
+        testCase === 'shading' ||
+        testCase === 'cell-text' ||
+        testCase === 'row-exceptions' ||
         testCase === 'hyphenation' ||
         testCase === 'hyphenation-off'
     ) {
@@ -725,12 +747,17 @@ async function handleInit(msg: InitMsg): Promise<void> {
             self.postMessage({ type: 'FONT_LOADED_RESULT', event: e });
         }
     } else if (testCase === 'visible-text') {
-        /* Issues #861 / #763 — the on-demand faces, as the shell loads them. */
+        /* Issues #861 / #763 — the on-demand faces, as the shell loads them:
+           every part of the emoji face (#908) and the first symbols face. */
+        const base = import.meta.env.BASE_URL;
+        const manifest = await (await fetch(`${base}fonts.json`)).json();
+        const onDemand = (manifest.on_demand as OnDemandFont[]).filter(
+            ({ id, color }) => color || id === 'noto-symbols2',
+        );
         for (const [id, url] of [
             ['liberation', LATIN_URL],
             ['noto-naskh', ARABIC_URL],
-            ['noto-symbols2', `${import.meta.env.BASE_URL}fonts/NotoSansSymbols2-Regular.ttf`],
-            ['noto-emoji', `${import.meta.env.BASE_URL}fonts/NotoColorEmoji.ttf`],
+            ...onDemand.map((face) => [face.id, `${base}${face.url}`] as const),
         ] as const) {
             const e = await dispatch({
                 type: 'LOAD_FONT',
@@ -1465,6 +1492,9 @@ async function handleInit(msg: InitMsg): Promise<void> {
         case 'line-numbers':
         case 'cell-paragraph-decor':
         case 'table-lines':
+        case 'shading':
+        case 'cell-text':
+        case 'row-exceptions':
         case 'border-styles':
         case 'page-marks':
         case 'drop-cap': {
@@ -1473,6 +1503,9 @@ async function handleInit(msg: InitMsg): Promise<void> {
                --gen-seed`), A4 at 1:1. Issue #487 — `border-styles`: a
                double page border + one paragraph per line style. Issue
                #988 — `table-lines`: the lines and fills of seven tables. Issue
+               #1060 — `shading`: colours of the theme and patterns. Issue
+               #1061 — `cell-text`: turned, unwrapped and fitted cells. Issue
+               #1062 — `row-exceptions`: rows unlike their table. Issue
                #860 — `page-marks`: a page colour, a diagonal watermark and
                Word's horizontal lines (page 1 of 3). */
             await dispatch({
@@ -1495,6 +1528,12 @@ async function handleInit(msg: InitMsg): Promise<void> {
                             ? CELL_DECOR_DOCX_URL
                             : testCase === 'table-lines'
                               ? TABLE_LINES_DOCX_URL
+                              : testCase === 'shading'
+                              ? SHADING_DOCX_URL
+                              : testCase === 'cell-text'
+                              ? CELL_TEXT_DOCX_URL
+                              : testCase === 'row-exceptions'
+                              ? ROW_EXCEPTIONS_DOCX_URL
                               : testCase === 'border-styles'
                                 ? BORDER_STYLES_DOCX_URL
                                 : testCase === 'page-marks'
@@ -1649,6 +1688,14 @@ async function handleInit(msg: InitMsg): Promise<void> {
             } as Command);
             break;
     }
+    await loadCaseStyles(
+        {
+            missing: () => engine?.drain_missing_glyphs() as Event | undefined,
+            dispatch,
+            fetchBytes,
+        },
+        import.meta.env.BASE_URL,
+    );
     self.postMessage({ type: 'PAINT_RESULT', event: paintEvt });
     /* Issue #958 — the picture leaves the worker at the end of its next
        frame; in the frame after that it is out. */
@@ -1808,10 +1855,14 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
         logSequence = msg.lastSeq;
         ledger.start(msg.lastSeq);
         trapAfterCommands = null;
+        if (msg.log === undefined) continueLog(msg.session);
         const logOpen = msg.log === undefined || (await openLog(msg.documentId, msg.log));
         /* Issue #388 - the recovered log keeps its own marker. */
         cleanMark = {
-            clean: !logOpen || (await loadCleanMarker().catch(() => undefined)) !== false,
+            clean:
+                !logOpen ||
+                (await within(ANSWER_MS, 'the mark', loadCleanMarker()).catch(() => undefined)) !==
+                    false,
         };
         /* Issue #85 — base snapshot + replayed tail, inside the engine.
            Issue #241 — the candidates are tried newest first: a snapshot
@@ -2019,7 +2070,9 @@ function largePasteIo(running: Engine, log: Command[]): LargePasteIo {
         selectionAgain: () => resolve({ type: 'GO_TO_PAGE', page: 0 }, false),
         kept: async (copy) => {
             await writtenCopy(copy);
-            return keptPictures(copy, Date.now());
+            /* Everything typed behind the paste waits for it. */
+            const pictures = keptPictures(copy, Date.now());
+            return within(2 * ANSWER_MS, 'the pictures of the copy', pictures);
         },
     };
 }
@@ -2124,7 +2177,7 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
                     evt.type !== 'ERROR',
                     (cmd, ok) => engine!.journal_entry(cmd, ok) as Command,
                 );
-            const resolved = commandMeta(msg.cmd.type).journal === 'resolved';
+            const resolved = commandMeta(msg.cmd.type).journal !== 'as_sent';
             /* Issue #446 - only a password the document really has: one that a
                file did not need opens nothing in a replay. */
             const keeping: RowKeeping =
@@ -2866,11 +2919,12 @@ self.onmessage = (ev: MessageEvent<Msg>): void => {
     if (msg.type === 'SET_ASIDE') {
         void enqueue(async () => {
             try {
+                await logAnswers();
                 /* As for a retirement: what is still on its way to the log. */
-                await pendingLogWrites;
+                await within(SESSION_MS, 'the event log', pendingLogWrites);
                 if (journal.size > 0) await journal.drain();
-                await logIsOurs();
-                const aside = await archiveLog(undefined, { replaced: true });
+                const copy = archiveLog(undefined, { replaced: true });
+                const aside = await within(SESSION_MS, 'the copy of the session', copy);
                 self.postMessage({ id: msg.id, ok: true, aside });
             } catch (e: unknown) {
                 replyError(msg.id, e);

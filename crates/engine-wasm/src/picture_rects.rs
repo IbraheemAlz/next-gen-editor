@@ -101,9 +101,14 @@ pub(crate) fn collect_table(
             if cell.v_merge == engine::VMergeRole::Continue {
                 continue;
             }
-            /* Issue #377 - the padded content origin, where it is painted. */
-            let content_x = x + row.origin.x + cell.origin.x + cell.padding_left;
-            let content_y = y + row.origin.y + cell.origin.y + cell.padding_top;
+            /* Where the content is painted; turned text (issue #1061) is
+            walked in its own space and its pictures put on the page after. */
+            let inside = cell.content_transform().then(layout::Transform::translate(
+                x + row.origin.x,
+                y + row.origin.y,
+            ));
+            let (content_x, content_y) = inside.as_translation().unwrap_or((0.0, 0.0));
+            let first = out.len();
             /* Issue #91 - a fragment of a split table re-bases its rows and a
             cut cell its content: the model's own numbers. */
             let (source_row, col) = row.source_cell(c);
@@ -119,15 +124,9 @@ pub(crate) fn collect_table(
                 });
                 match content {
                     LayoutBlock::Paragraph(p) => {
-                        let start = out.len();
                         let column = (content_x, content_x);
                         let path = BridgeBlockPath { steps };
                         collect_paragraph_image_rects(p, column, content_y, &path, out);
-                        /* Issue #1100 - what floats in a table inside a table
-                        is not laid out. */
-                        for im in &mut out[start..] {
-                            im.can_float = level == 0;
-                        }
                     }
                     LayoutBlock::Table(inner) => collect_table(
                         inner,
@@ -138,8 +137,33 @@ pub(crate) fn collect_table(
                     ),
                 }
             }
+            if cell.turn.is_some() {
+                out[first..]
+                    .iter_mut()
+                    .for_each(|im| turn_picture(im, inside));
+            }
         }
     }
+}
+
+/// `im`, found in the space `inside` lays on the page: the frame keeps its
+/// size about its centre and is turned with the text.
+fn turn_picture(im: &mut bridge::ImageRect, inside: layout::Transform) {
+    let map = |x: f32, y: f32| inside.apply(layout::Point { x, y });
+    let [a, b, ..] = inside.0;
+    let (w, h) = (im.rect.w, im.rect.h);
+    let centre = map(im.rect.x + w / 2.0, im.rect.y + h / 2.0);
+    im.rect = bridge::Rect {
+        x: centre.x - w / 2.0,
+        y: centre.y - h / 2.0,
+        w,
+        h,
+    };
+    let frame = map(im.frame_x, im.frame_y);
+    (im.frame_x, im.frame_y) = (frame.x, frame.y);
+    im.rotation_deg = (im.rotation_deg + b.atan2(a).to_degrees()).rem_euclid(360.0);
+    /* What floats is placed on the page, not in turned text. */
+    im.can_float = false;
 }
 
 /// The note being edited, as the layout and the wire name it.

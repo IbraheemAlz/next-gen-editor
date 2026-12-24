@@ -122,6 +122,7 @@ pub fn paint_shape(shape: &Shape, px: f64) -> ShapePaint {
             rect: [0.0, 0.0, size.width, size.height],
             crop: *crop,
             transform,
+            washout: false,
         }));
     }
     let fill = paint(&shape.fill, size);

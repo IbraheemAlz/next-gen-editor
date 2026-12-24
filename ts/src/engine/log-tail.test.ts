@@ -183,6 +183,15 @@ describe('the tail the page keeps', () => {
         expect(next).toMatchObject({ lost: 1, unsaved: true, unstored: [4] });
     });
 
+    it('does not stop at a font: it needs no layout, by its id or by its name (#430)', () => {
+        const bold = { type: 'APPLY_FORMATTING', range: undefined, attrs: {} } as unknown as Command;
+        const tail = typed('a');
+        tail.died([{ cmd: bold }, sent('b')], undefined);
+        const next = tail.handOver(log(1, [type('a')]));
+        expect(texts(next.commands)).toBe('a<APPLY_FORMATTING>b');
+        expect(next.lost).toBe(0);
+    });
+
     it('stops at a click: what follows belongs where the click went', () => {
         const tail = typed('a');
         tail.died([sent('b'), { cmd: click }, sent('c'), sent('d')], undefined);

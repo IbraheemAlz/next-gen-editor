@@ -216,7 +216,7 @@ pub(super) fn host_path_in(
     band: Option<&BandPart>,
 ) -> Option<EngineBlockPath> {
     use layout::FloatAnchorRef as A;
-    match (f.anchor, band.map(|b| b.header)) {
+    match (&f.anchor, band.map(|b| b.header)) {
         (A::Body { .. }, None) => float_host_path(paths, f),
         (A::Header { .. }, Some(true)) | (A::Footer { .. }, Some(false)) => Some(band_host_path(f)),
         _ => None,

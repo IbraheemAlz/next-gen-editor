@@ -856,7 +856,7 @@ describe('Recover previous document (#649)', () => {
         });
         const p = client.recoverPreviousSession(oldId);
         await posted('RETIRE');
-        await vi.advanceTimersByTimeAsync(3000);
+        await vi.advanceTimersByTimeAsync(3000 + 2500);
         vi.useRealTimers();
         await retireAndRecover({ answerRetire: false });
         await p;
@@ -942,6 +942,9 @@ describe('a log that is not this session’s (#1128)', () => {
         await client.prepareCarryOver();
         expect(await activeTexts()).toEqual(['of today']);
         expect(await eventLog.loadCleanMarker(), 'and is unsaved there').toBe(false);
+        expect(client.hasUnsavedChanges, 'the page may go').toBe(false);
+        client.typedAhead = () => true;
+        expect(client.hasUnsavedChanges, 'not with keys that wait: no log has them').toBe(true);
     });
 
     it('an engine whose files do not come: the newest changes are stored without it', async () => {
@@ -1026,6 +1029,15 @@ describe('a log that is not this session’s (#1128)', () => {
         expect(await open()).toHaveLength(1);
     });
 
+    it('a picture a command brings is copied too, whichever command it is', async () => {
+        await started(true);
+        for (const type of ['INSERT_IMAGE', 'SET_PICTURE_WATERMARK']) {
+            const image = { bytes: new Uint8Array(4), mime: 'image/png', width: 1, height: 1 };
+            void client.dispatch({ type, image } as unknown as Command, [image.bytes.buffer]);
+            expect(worker().transfers.at(-1), type).toHaveLength(0);
+        }
+    });
+
     it('the log this session has opened is the one a crash goes on with', async () => {
         const { session } = await started(true);
         await eventLog.openEventLog('doc', session);
@@ -1069,6 +1081,92 @@ describe('a log that is not this session’s (#1128)', () => {
         await expect(recovering).rejects.toThrow(/Save your work first/);
         expect(live.terminated, 'the document is still there').toBe(false);
         expect(onCrash).not.toHaveBeenCalled();
+    });
+
+    /* Issue #98 - what a reload cannot carry is not said to be kept: then the
+       browser asks, as it does before any page with unsaved edits goes. */
+    describe('nothing can be stored, and the page is to be loaded anew', () => {
+        beforeEach(() => eventLog.appendCommand(1, insertText('of another session')));
+        const stays = (): void => {
+            expect(client.hasUnsavedChanges, 'the browser asks').toBe(true);
+        };
+
+        it('by a running engine: it goes on', async () => {
+            await started(false);
+            await typed('of this one', 1);
+            const live = worker();
+            const prepared = client.prepareCarryOver();
+            const retire = await posted('RETIRE');
+            expect(retire).toMatchObject({ keepUnlogged: true });
+            live.onmessage?.({ data: { id: retire.id, ok: false, unlogged: true, error: 'no' } });
+            await prepared;
+            stays();
+            expect(live.terminated).toBe(false);
+            expect(onCrash).not.toHaveBeenCalled();
+        });
+
+        it('by one that hangs: the next one comes when the page has stayed', async () => {
+            vi.stubGlobal('addEventListener', () => undefined);
+            vi.stubGlobal('removeEventListener', () => undefined);
+            await started(false);
+            await typed('of this one', 1);
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+            const prepared = client.prepareCarryOver();
+            await vi.advanceTimersByTimeAsync(3_000);
+            await prepared;
+            stays();
+            expect(onCrash).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(20_000);
+            vi.useRealTimers();
+            expect(onCrash).toHaveBeenCalledExactlyOnceWith('engine-reload');
+            void client.recover(canvas());
+            expect((await posted('RECOVER')).commands).toEqual([
+                { seq: 1, cmd: insertText('of this one') },
+            ]);
+        });
+
+        it('while the next engine is coming up', async () => {
+            await started(false);
+            await typed('of this one', 1);
+            await crashed();
+            await client.prepareCarryOver();
+            stays();
+        });
+
+        it('a document whose bytes only the dead engine had', async () => {
+            const { session } = await started(true);
+            await eventLog.openEventLog('doc', session);
+            const bytes = new Uint8Array(4);
+            const open = { type: 'OPEN_DOCUMENT', format: 'docx', bytes } as Command;
+            const opened = client.dispatch(open, [bytes.buffer]);
+            const loaded = { type: 'DOCUMENT_LOADED' } as unknown as Event;
+            worker().reply(worker().sent.at(-1)!.id, { row: 1 }, loaded);
+            await opened;
+            await typed('and typed in it', 2);
+            await crashed();
+            await client.prepareCarryOver();
+            stays();
+        });
+    });
+
+    it('Recover does not give up a document that is stored nowhere, whatever the engine does', async () => {
+        await unsavedSession('kept');
+        await started(false);
+        await typed('only here', 1);
+        await eventLog.openEventLog('doc', 'of-somebody-else');
+        const offer = client.previousSessions[0]!.id;
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const recovering = client.recoverPreviousSession(offer);
+        const refused = expect(recovering).rejects.toThrow(/Save your work first/);
+        await vi.advanceTimersByTimeAsync(60_000);
+        vi.useRealTimers();
+        await vi.waitFor(() => expect(onCrash).toHaveBeenCalledExactlyOnceWith('engine-reload'));
+        void client.recover(canvas());
+        const recover = await posted('RECOVER');
+        expect(recover.commands).toEqual([{ seq: 1, cmd: insertText('only here') }]);
+        worker().reply(recover.id, {}, recoveredEvt());
+        await refused;
+        expect(client.previousSessions.map((s) => s.id)).toContain(offer);
     });
 
     it('a reload that carries the document does not take up another session', async () => {

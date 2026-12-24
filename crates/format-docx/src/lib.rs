@@ -36,6 +36,9 @@ pub mod parts;
 /// Issue #191 — crop, rotation and flips through read, save, resize, drag.
 #[cfg(test)]
 mod picture_framing_tests;
+/// Issue #934 — a picture watermark set here.
+#[cfg(test)]
+mod picture_watermark_tests;
 pub mod reader;
 #[cfg(test)]
 mod reader_block_marks_tests;
@@ -59,6 +62,8 @@ written back. */
 /// What a reviewer leaves in a saved file.
 #[cfg(test)]
 mod review_mark_tests;
+#[cfg(test)]
+mod shading_tests;
 /// Issue #1197 - digitally signed files.
 #[cfg(test)]
 mod signature_tests;
@@ -89,7 +94,9 @@ pub use opc::cfb::{CompoundFileKind, sniff_compound_file};
 pub use opc::encrypt::encrypt_package;
 pub use opc::limits::{PackageLimit, PackageLimits};
 pub use opc::word_file::WordFile;
-pub use parts::omml::{pasted_formula, read_formula};
+pub use parts::omml::{
+    OpenFormula, formula_from, formula_xml, new_formula, open_formula, pasted_formula, read_formula,
+};
 pub use restored_settings::complete_restored_settings;
 pub use writer::{
     build_minimal_docx, save_as_signed, save_docx, save_docx_with_notes, save_unsigned,

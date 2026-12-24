@@ -102,6 +102,16 @@ fn main() {
         "regen-seeds: done — {} package-row docx_roundtrip seed(s) rewritten",
         rows.len()
     );
+    /* Issue #1082 — the `metafile_play` seeds, pinned by
+    `tests::metafile_seeds_are_committed`. */
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("corpus/metafile_play");
+    std::fs::create_dir_all(&dir).expect("create corpus/metafile_play");
+    for (name, bytes) in engine_fuzz::metafile_gen::seeds() {
+        let path = dir.join(name);
+        std::fs::write(&path, &bytes)
+            .unwrap_or_else(|e| panic!("failed to write {}: {e}", path.display()));
+        println!("wrote {} ({} bytes)", path.display(), bytes.len());
+    }
     /* Issue #341 — the `snapshot_decode` seeds: engine snapshots in the
     v1 (`pkg-<len>-<fnv>`) and v2 (`sha256-`) package-key formats plus the
     hostile envelopes, pinned by `tests::snapshot_seeds_are_committed`. */

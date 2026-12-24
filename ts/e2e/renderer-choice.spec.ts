@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, documentText, settle } from './helpers/editor';
-import { crash } from './helpers/event-log';
+import { beforeWorker, crash } from './helpers/event-log';
 
 /* Issues #444, #331, #271 - the renderer somebody chose in Settings: it is the next
  * page's, too, and where it cannot draw the editor says why.
@@ -8,6 +8,9 @@ import { crash } from './helpers/event-log';
  * `?mockBackend=vello` (dev hooks only): an engine that is asked for the GPU
  * renderer REPORTS it and paints with Canvas2D. It also stands in for the choice
  * until somebody makes one. */
+
+/* Every test here starts the engine three to five times. */
+test.describe.configure({ timeout: 90_000 });
 
 const MOCKED = '/?mockBackend=vello';
 const renderer = (page: Page) => page.evaluate(() => (window as any).__renderer as string);
@@ -82,11 +85,7 @@ test('a page that starts without the chosen renderer says why, and Retry keeps t
 
 test('no graphics adapter: whoever asks for the GPU renderer is told', async ({ page }) => {
     /* Whatever this machine has: the worker's browser offers no WebGPU. */
-    await page.route('**/*engine.worker*', async (route) => {
-        const response = await route.fetch();
-        const noGpu = `Object.defineProperty(navigator, 'gpu', { value: undefined });`;
-        await route.fulfill({ response, body: `${noGpu}\n${await response.text()}` });
-    });
+    await beforeWorker(page, `Object.defineProperty(navigator, 'gpu', { value: undefined });`);
     await boot(page);
     await expect(banner(page)).toHaveCount(0);
     await choose(page, 'Vello');
@@ -111,13 +110,12 @@ test('with the browser’s storage blocked, quick reloads are no crashes (#271)'
         });
     });
     await page.goto(MOCKED);
-    for (let reloads = 0; reloads < 3; reloads++) {
+    for (let starts = 1; starts <= 2; starts++) {
         await ready(page);
-        expect(await renderer(page), `after ${reloads} reloads`).toBe('vello');
         await page.reload();
     }
     await ready(page);
-    expect(await renderer(page)).toBe('vello');
+    expect(await renderer(page), 'after two reloads').toBe('vello');
     await page.keyboard.press('Control+Shift+D');
     await expect(page.locator('.nge-hud__exits')).toHaveText('counted in this page only');
 

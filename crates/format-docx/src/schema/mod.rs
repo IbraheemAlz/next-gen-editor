@@ -14,6 +14,7 @@ pub(crate) mod ct_pbdr;
 pub mod ct_ppr;
 pub mod ct_rpr;
 pub(crate) mod ct_sectpr;
+pub(crate) mod ct_shd;
 pub(crate) mod ct_tabs;
 pub mod ct_tbl;
 pub mod drawing;

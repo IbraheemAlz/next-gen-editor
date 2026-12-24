@@ -31,7 +31,7 @@ fn insert(images: &[(u32, u32)]) -> Command {
 }
 
 /// The pictures, without the text box they may stand in (#167).
-fn pictures(e: &mut Engine) -> Vec<ImageRect> {
+pub(crate) fn pictures(e: &mut Engine) -> Vec<ImageRect> {
     match apply(e, Command::GetImageRects) {
         Event::ImageRects { mut images } => {
             images.retain(|im| !im.text_box);
@@ -54,7 +54,7 @@ fn around(e: &Engine) -> (String, String) {
 }
 
 /// The caret in the story each engine of [`every_place`] shows its picture in.
-fn stand_in(place: &str, e: &mut Engine) {
+pub(crate) fn stand_in(place: &str, e: &mut Engine) {
     if matches!(place, "body" | "cell" | "nested cell") {
         let im = &pictures(e)[0];
         let at = BridgeLogicalPos {

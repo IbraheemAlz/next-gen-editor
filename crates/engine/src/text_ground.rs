@@ -18,9 +18,7 @@
 //! Measured on the pages of Word for the web, 2026-12-24; the page colour was
 //! not measured.
 
-use crate::{
-    BlockPath, DocumentTree, ParaProperties, Paragraph, PathStep, SpanStyle, StyleCascade,
-};
+use crate::{BlockPath, DocumentTheme, DocumentTree, PathStep, Shade, SpanStyle};
 
 /// A colour that says "none": it covers what a style gives and paints nothing.
 pub const NO_COLOR: [u8; 4] = [0; 4];
@@ -78,7 +76,7 @@ pub fn highlight_name([r, g, b, a]: [u8; 4]) -> Option<&'static str> {
 }
 
 /// `color` where it paints something.
-fn painted(color: Option<[u8; 4]>) -> Option<[u8; 4]> {
+pub(crate) fn painted(color: Option<[u8; 4]>) -> Option<[u8; 4]> {
     color.filter(|&[_, _, _, alpha]| alpha != 0)
 }
 
@@ -110,14 +108,24 @@ impl SpanStyle {
         self.color.is_some() || self.color_theme.is_some()
     }
 
-    /// The colour behind the text: the highlight, else the run's shading.
-    pub fn shading(&self) -> Option<[u8; 4]> {
-        painted(self.highlight).or(self.fill())
+    /// What is drawn behind the text: the highlight, else the run's shading.
+    pub fn shade(&self, theme: Option<&DocumentTheme>) -> Option<Shade> {
+        let highlight = painted(self.highlight).map(Shade::from);
+        highlight.or_else(|| {
+            let own = Shade::of(self.bg_color, self.bg_pattern.as_deref(), theme);
+            Shade::painted(own)
+        })
     }
 
-    /// The run's own shading, what its text stands on.
-    pub fn fill(&self) -> Option<[u8; 4]> {
-        painted(self.bg_color)
+    /// The colour behind the text ([`Self::shade`]).
+    pub fn shading(&self, theme: Option<&DocumentTheme>) -> Option<[u8; 4]> {
+        self.shade(theme).map(|s| s.rgba)
+    }
+
+    /// The colour of the run's own shading, what its text stands on.
+    pub fn fill(&self, theme: Option<&DocumentTheme>) -> Option<[u8; 4]> {
+        let own = Shade::of(self.bg_color, self.bg_pattern.as_deref(), theme);
+        Shade::painted(own).map(|s| s.rgba)
     }
 
     /// This style with what the highlight tool puts behind the text: one of
@@ -125,6 +133,7 @@ impl SpanStyle {
     /// no name there and is shading; a transparent one takes both away.
     pub fn with_color_behind(mut self, color: Option<[u8; 4]>) -> Self {
         let Some(color) = color else { return self };
+        self.bg_pattern = None;
         if painted(Some(color)).is_none() {
             self.highlight = Some(NO_COLOR);
             self.bg_color = Some(NO_COLOR);
@@ -138,48 +147,15 @@ impl SpanStyle {
     }
 }
 
-impl ParaProperties {
-    /// The colour the paragraph's shading paints. [`Self::shading`] can say
-    /// "none" too, over the colour of its style.
-    pub fn fill(&self) -> Option<[u8; 4]> {
-        painted(self.shading)
-    }
-}
-
-impl StyleCascade<'_> {
-    /// Issue #217 — colour the paragraph itself. `None` is no colour: said
-    /// out loud where its style has one, for a paragraph that says nothing
-    /// shows the style's. A new fill keeps the pattern the paragraph draws
-    /// over it (issue #419).
-    pub fn set_direct_shading(
-        &self,
-        para: &mut Paragraph,
-        style_defaults: &ParaProperties,
-        color: Option<[u8; 4]>,
-    ) {
-        let style = para.style_id.as_deref();
-        let own = &mut para.direct_overrides;
-        own.shading = color;
-        if color.is_none() {
-            own.shading_pattern = None;
-            let inherited = self.para(style_defaults, style);
-            if inherited.fill().is_some() || inherited.shading_pattern.is_some() {
-                own.shading = Some(NO_COLOR);
-            }
-        }
-        let shown = self.resolve(style_defaults, style, own);
-        para.props.shading = shown.shading;
-        para.props.shading_pattern = shown.shading_pattern;
-    }
-}
-
 impl DocumentTree {
     /// What the text of the paragraph at `path` stands on where its run has no
     /// shading: the paragraph's own, else that of the innermost cell around it
     /// that has one. `None` for paper (the page's colour, a text box's fill are
     /// their owners' to say).
     pub fn text_ground_at(&self, path: &BlockPath) -> Option<[u8; 4]> {
-        let own = self.paragraph_at_path(path).and_then(|p| p.props.fill());
+        let own = self
+            .paragraph_at_path(path)
+            .and_then(|p| p.props.shade(self.theme.as_deref()));
         let cell = |at: usize| {
             let PathStep::Cell { row, col } = path.steps[at] else {
                 return None;
@@ -187,15 +163,10 @@ impl DocumentTree {
             let table = self.table_at_path(&BlockPath {
                 steps: path.steps[..at].to_vec(),
             })?;
-            let styles = &self.table_styles;
-            painted(crate::resolve_cell_shading(
-                table,
-                row as usize,
-                col as usize,
-                styles,
-            ))
+            crate::resolve_cell_shading(table, row as usize, col as usize, self)
         };
-        own.or_else(|| (0..path.steps.len()).rev().find_map(cell))
+        own.map(|s| s.rgba)
+            .or_else(|| (0..path.steps.len()).rev().find_map(cell))
     }
 }
 

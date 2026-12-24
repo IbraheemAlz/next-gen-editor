@@ -5,7 +5,7 @@
 //! the way an edit lands (`Engine::commit_image_edit`): one undo step, none
 //! when the picture already is as asked.
 
-use crate::{BridgeBlockPath, Engine, bridge_to_engine_path};
+use crate::{BridgeBlockPath, Engine, bridge_to_engine_path, picture_insert::natural_frame};
 use bridge::{
     Command, Event, ImageWrapMode, PictureDetails, PictureFraming, PictureOffset, PictureSize,
     TextBoxHop,
@@ -359,16 +359,18 @@ impl Engine {
     ) -> PictureDetails {
         let media = &self.undo.current().media;
         let key = io.kind.image_media_key().filter(|_| io.is_picture());
+        let blob = key.and_then(|key| media.get(key));
         let alt = io.alt_text();
         PictureDetails {
             natural_size: key.and_then(|key| self.natural_picture_size(key, path, hops)),
-            data: key
-                .filter(|_| data)
-                .and_then(|key| media.get(key))
-                .map(|blob| bridge::PictureData {
-                    mime: blob.content_type.clone(),
-                    bytes: blob.data.to_vec(),
-                }),
+            natural_framing: blob
+                .map(|blob| engine::upright_framing(&blob.data))
+                .filter(|framing| !framing.is_identity())
+                .map(|framing| to_bridge_framing(&framing)),
+            data: blob.filter(|_| data).map(|blob| bridge::PictureData {
+                mime: blob.content_type.clone(),
+                bytes: engine::stored_pixels(&blob.data),
+            }),
             decorative: alt.as_ref().and_then(|a| a.decorative),
             description: alt.map(|a| a.text),
         }
@@ -386,7 +388,7 @@ impl Engine {
         let bitmap = &self.image_cache.get(key)?.bitmap;
         let doc = self.undo.current();
         let blob = doc.media.get(key)?;
-        let (w, h) = engine::natural_extent_emu(&blob.data, bitmap.width(), bitmap.height());
+        let pixels = (bitmap.width(), bitmap.height());
         let part = StoryRef {
             root: self.picture_root(),
             boxes: hops,
@@ -396,8 +398,8 @@ impl Engine {
         } else {
             doc.story_tree_on_page(&part)?.text_area_at(path)
         };
-        let (w, h) = engine::shrink_to_fit(w, h, room.width_emu, None);
-        let (width_emu, height_emu) = engine::fit_extent_within_bound(w, h);
+        let (width_emu, height_emu) =
+            natural_frame(&blob.data, pixels, &room, bridge::ImageFit::FitPage);
         Some(PictureSize {
             width_emu,
             height_emu,

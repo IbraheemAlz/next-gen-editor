@@ -78,6 +78,13 @@ async function ink(page: Page, from: Caret, to: Caret): Promise<number> {
     );
 }
 
+/** Over the formula the caret is in front of: into it, as in Word, and out
+ *  behind it (issue #898). */
+async function stepOver(page: Page): Promise<void> {
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('Escape');
+}
+
 /** The caret in front of the first formula ("The roots are |x=…"). */
 async function beforeFirstFormula(page: Page): Promise<void> {
     await page.keyboard.press('Control+Home');
@@ -103,18 +110,15 @@ test('formulas show, act as one object, and are saved as they came', async ({ pa
     await page.evaluate(() => (window as any).__fontRegistry.settled());
     await expect(page.locator('[data-kind="missing-font"]')).toHaveCount(0);
 
-    /* One arrow press steps over it, and it is drawn between the two stops. */
+    /* It is drawn between the place before it and the one behind it. */
     await beforeFirstFormula(page);
     const before = await caret(page);
-    await page.keyboard.press('ArrowRight');
+    await stepOver(page);
     const after = await caret(page);
     expect(Math.abs(after.y - before.y)).toBeLessThan(1);
     expect(after.x - before.x).toBeGreaterThan(60);
     const drawn = await ink(page, before, after);
     expect(drawn).toBeGreaterThan(0.03);
-    await page.keyboard.press('ArrowLeft');
-    expect((await caret(page)).x).toBeCloseTo(before.x, 0);
-    await page.keyboard.press('ArrowRight');
 
     /* Backspace takes the whole of it; undo brings it back. */
     await page.keyboard.press('Backspace');
@@ -133,7 +137,7 @@ test('formulas show, act as one object, and are saved as they came', async ({ pa
     await page.keyboard.type('Q');
     await beforeFirstFormula(page);
     await page.keyboard.press('ArrowRight');
-    await page.keyboard.press('ArrowRight');
+    await stepOver(page);
     await page.keyboard.type('Z');
     await settle(page);
     expect(await savedXml(page)).toBe(
@@ -197,14 +201,15 @@ test('a formula travels through the clipboard as a formula', async ({ page }) =>
 });
 
 /* A letter typed in the same task as the step over the formula lands behind
- * it (fails with the arrow key's dispatch deferred by one task). */
+ * it (fails with the arrow key's dispatch deferred by one task). Escape: the page
+ * does not know yet that the arrow went into the formula. */
 test('typing right after stepping over a formula lands behind it', async ({ page }) => {
     test.setTimeout(60_000);
     await boot(page);
     await openFormulas(page);
     await beforeFirstFormula(page);
     await settle(page);
-    await burst(page, [{ key: 'ArrowRight' }, 'k']);
+    await burst(page, [{ key: 'ArrowRight' }, { key: 'Escape' }, 'k']);
     expect((await documentText(page)).split('\n')[0]).toBe(
         `The roots are ${FIRST}k in a line of text.`,
     );

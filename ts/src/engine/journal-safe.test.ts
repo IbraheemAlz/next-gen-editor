@@ -116,6 +116,14 @@ describe('journalEntry (#708)', () => {
         expect(resolve).toHaveBeenCalledWith(click, false);
     });
 
+    it('asks the engine for the name of a font (#430)', () => {
+        const format = (font_family: string) =>
+            ({ type: 'APPLY_FORMATTING', attrs: { font_family } }) as unknown as Command;
+        expect(commandMeta('APPLY_FORMATTING').journal).toBe('named');
+        const named = format('HP Simplified');
+        expect(journalEntry(format('house'), true, () => named)).toBe(named);
+    });
+
     it('journals every other logged command as sent, without asking the engine', () => {
         const resolve = vi.fn(() => restore);
         for (const cmd of [

@@ -41,6 +41,7 @@
 
 use super::*;
 use crate::paragraph_cache::{ParagraphCache, paragraph_box_bytes};
+use crate::shown_rows::layout_table_box_uncached;
 use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
 
@@ -362,6 +363,8 @@ pub(crate) fn table_content_key(
     (tl.sctx.gap_rule() as u8).hash(&mut h);
     /* Issue #1019 — what shows through a cell without shading. */
     automatic_text_color(tl.sctx.ground).hash(&mut h);
+    /* Issue #1060 — the colours of the theme: of fills and lines. */
+    tl.sctx.theme_key.hash(&mut h);
     /* Issue #183 — so is what its tables stand by. */
     table_rooms::stands_by_text(&tl.sctx).hash(&mut h);
     font_id.hash(&mut h);
@@ -453,6 +456,8 @@ pub(crate) fn table_content_key(
                     width_before,
                     width_after,
                     cell_spacing,
+                    exceptions,
+                    alignment,
                 },
             cells,
             source_markup: _,
@@ -462,6 +467,8 @@ pub(crate) fn table_content_key(
         hash_debug(width_before, &mut h);
         hash_debug(width_after, &mut h);
         hash_debug(cell_spacing, &mut h);
+        hash_debug(exceptions, &mut h);
+        hash_debug(alignment, &mut h);
         /* Tracked row insertions / deletions (#365) draw nothing today;
         hashed anyway (almost always empty) so a future tracked-row
         rendering cannot be served a stale box. */
@@ -478,8 +485,10 @@ pub(crate) fn table_content_key(
                         width: cell_width,
                         borders,
                         shading,
+                        shading_pattern,
                         v_align,
                         v_align_top,
+                        text,
                         cell_margins,
                         grab_bag: _,
                     },
@@ -490,9 +499,10 @@ pub(crate) fn table_content_key(
             hash_debug(v_merge, &mut h);
             hash_debug(cell_width, &mut h);
             hash_debug(borders, &mut h);
-            shading.hash(&mut h);
+            (shading, shading_pattern).hash(&mut h);
             hash_debug(v_align, &mut h);
             v_align_top.hash(&mut h);
+            text.hash(&mut h);
             hash_debug(cell_margins, &mut h);
             let (key, inner_capped) = cell_blocks_key(tl, blocks, depth + 1);
             key.hash(&mut h);
@@ -735,9 +745,12 @@ pub(crate) fn cached_table_tree_is_consistent(
     scale: f32,
     sctx: StyleContext,
 ) -> bool {
-    if !cached_table_is_consistent(cached, table) {
+    /* Issue #915 — the layout left out the rows that take no room. */
+    let shown = sctx.hidden.shown_table(table);
+    if !cached_table_is_consistent(cached, table, shown.as_ref()) {
         return false;
     }
+    let table = shown.as_ref().map_or(table, |(seen, _)| seen);
     /* Issue #356 — the cells' paragraphs were laid out (and stamped)
     with their table-style layer: checked against the same view. */
     let styled = StyledTable::new(table, &sctx, depth, scale);
@@ -835,7 +848,7 @@ fn cell_content_is_consistent(
         let sctx = sctx.in_cell(layer);
         let p = sctx.cell_paragraph(p);
         cached_paragraph_is_consistent(pb, &p, paragraph_width)
-            && paragraph_decor::decor_matches(pb, &p, scale)
+            && paragraph_decor::decor_matches(pb, &p, sctx.theme, scale)
             && field_layout::fields_match(pb, &p)
             && (pb.flow.space_before, pb.flow.space_after)
                 == paragraph_gap::gaps_px(&p, place, scale, sctx)

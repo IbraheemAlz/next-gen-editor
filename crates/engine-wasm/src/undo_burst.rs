@@ -61,7 +61,7 @@ impl BurstKind {
     fn selection_left(self, sel: &SelectionState, left: &SelectionState) -> bool {
         left.anchor == sel.anchor
             && left.caret == sel.caret
-            && (matches!(self, Self::Nudge { .. }) || sel.anchor == sel.caret)
+            && (matches!(self, Self::Nudge { .. }) || sel.is_caret() && left.kind == sel.kind)
     }
 }
 
@@ -85,12 +85,10 @@ pub(crate) fn burst_kind(cmd: &Command, selection: Option<&SelectionState>) -> O
     match cmd {
         /* Without a selection `InsertText` is the Phase-1 append. */
         Command::InsertText { .. } => Some(BurstKind::Typing),
-        Command::DeleteAtCaret { forward, by_word } if sel.anchor == sel.caret => {
-            Some(BurstKind::Delete {
-                forward: *forward,
-                by_word: *by_word,
-            })
-        }
+        Command::DeleteAtCaret { forward, by_word } if sel.is_caret() => Some(BurstKind::Delete {
+            forward: *forward,
+            by_word: *by_word,
+        }),
         _ => None,
     }
 }

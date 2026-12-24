@@ -21,6 +21,7 @@ use crate::opc::word_file::{self, WordFile};
 use crate::parts::document::parse_sect_pr_fragment;
 use crate::parts::footnotes::emit_note_pr;
 use crate::parts::omml;
+use crate::parts::row_exceptions;
 use crate::schema::NsFamily;
 use crate::schema::block_envelope::EnvelopeStack;
 use crate::schema::breaks::BreakKind;
@@ -28,6 +29,7 @@ use crate::schema::change_tag;
 use crate::schema::comment_anchors;
 use crate::schema::ct_ppr::ppr_child_rank;
 use crate::schema::ct_rpr::{mark_rpr_style, rpr_child_rank, unmodeled_rpr_children};
+use crate::schema::ct_shd::{push_theme_ref, shd_xml};
 use crate::schema::ct_tbl::{tbl_pr_child_rank, tc_pr_child_rank, tr_pr_child_rank};
 use crate::schema::drawing_patch::{
     is_current as drawing_is_current, patch_drawing, source_rect, transform_attrs,
@@ -346,6 +348,45 @@ fn rfonts_theme_attrs(style: &SpanStyle) -> Vec<(&'static str, &str)> {
     }
 }
 
+/// Issue #415 — the name one slot of `style` says ([`engine::FontBinding`]):
+/// the style's Latin family `own`, or one of its own.
+fn rfonts_name_of<'a>(
+    style: &'a SpanStyle,
+    own: Option<&'a str>,
+    slot: impl Fn(&'a engine::RunFontBindings) -> Option<&'a engine::FontBinding>,
+) -> Option<&'a str> {
+    match slot(style.font_bindings.as_deref()?)? {
+        engine::FontBinding::Name => own,
+        engine::FontBinding::Named(family) => Some(family_docx_name(family)),
+        engine::FontBinding::Theme(_) => None,
+    }
+}
+
+/// The `w:ascii` / `w:hAnsi` names of `style`, whose Latin family is `own`:
+/// the slots it names, both when it names a family alone. A name beside a
+/// theme reference is the producer's cache of it, unless it is the other
+/// slot's name.
+fn rfonts_latin_names<'a>(
+    style: &'a SpanStyle,
+    own: Option<&'a str>,
+) -> impl Iterator<Item = (&'static str, &'a str)> {
+    let slots = style.font_bindings.as_deref();
+    let (ascii, h_ansi) = slots.map_or((None, None), |b| (b.ascii.as_ref(), b.h_ansi.as_ref()));
+    let alone = ascii.is_none() && h_ansi.is_none();
+    let is_name = |slot: Option<&engine::FontBinding>| slot == Some(&engine::FontBinding::Name);
+    let cached = !is_name(ascii) && !is_name(h_ansi);
+    let says = |slot: Option<&engine::FontBinding>| {
+        own.filter(|_| alone || is_name(slot) || (cached && slot.is_some()))
+    };
+    let other = rfonts_name_of(style, own, |b| b.h_ansi.as_ref());
+    [
+        ("w:ascii", says(ascii)),
+        ("w:hAnsi", other.or(says(h_ansi))),
+    ]
+    .into_iter()
+    .filter_map(|(k, name)| Some((k, name?)))
+}
+
 /// [`emit_rpr`] for a run regenerated from a source `<w:rPr>` (`source`):
 /// regenerated children keep the source spelling of an unchanged element
 /// (issue #106, [`PrChildren::adopt`]).
@@ -401,7 +442,8 @@ fn rpr_children(style: &SpanStyle) -> PrChildren {
     ([`rfonts_theme_attrs`]; `w:cstheme` is the `cs` slot's). */
     let cs_name = style.font_family_cs.as_ref().map(family_docx_name);
     let theme_attrs = rfonts_theme_attrs(style);
-    if rfonts_name.is_some() || cs_name.is_some() || !theme_attrs.is_empty() {
+    let east_asia = rfonts_name_of(style, None, |b| b.east_asia.as_ref()).is_some();
+    if rfonts_name.is_some() || cs_name.is_some() || east_asia || !theme_attrs.is_empty() {
         let mut s = String::from("<w:rFonts");
         let mut attr = |k: &str, v: &str| {
             s.push(' ');
@@ -410,12 +452,15 @@ fn rpr_children(style: &SpanStyle) -> PrChildren {
             push_escaped_attr(v, &mut s);
             s.push('"');
         };
-        if let Some(n) = rfonts_name.as_deref() {
-            attr("w:ascii", n);
-            attr("w:hAnsi", n);
+        let own = rfonts_name.as_deref();
+        for (k, n) in rfonts_latin_names(style, own) {
+            attr(k, n);
         }
         if let Some(n) = cs_name {
             attr("w:cs", n);
+        }
+        if let Some(n) = rfonts_name_of(style, own, |b| b.east_asia.as_ref()) {
+            attr("w:eastAsia", n);
         }
         for (k, v) in theme_attrs {
             attr(k, v);
@@ -448,18 +493,7 @@ fn rpr_children(style: &SpanStyle) -> PrChildren {
         }
     }
     if style.says_color() {
-        /* Issue #355 — `w:val` stays the cached RGB (`auto` for the automatic
-        colour and when only the theme half is known); the theme attributes
-        follow as read. */
-        let mut s = match style.named_color() {
-            Some([r, g, b, _]) => format!("<w:color w:val=\"{r:02X}{g:02X}{b:02X}\""),
-            None => String::from("<w:color w:val=\"auto\""),
-        };
-        if let Some(t) = style.color_theme.as_deref() {
-            push_theme_color(t, &mut s);
-        }
-        s.push_str("/>");
-        ch.push(rank(b"w:color"), s);
+        ch.push(rank(b"w:color"), color_xml(style));
     }
     /* `<w:sz>` / `<w:szCs>` — Word's half-point encoding; round to nearest.
     Issue #359 — each slot writes its own element: a source run with only
@@ -510,15 +544,8 @@ fn rpr_children(style: &SpanStyle) -> PrChildren {
         };
         ch.push(rank(b"w:u"), format!("<w:u w:val=\"{v}\"/>"));
     }
-    if style.bg_color.is_some() {
-        /* "None" is `auto`: a file has no transparent black. */
-        let fill = style.fill().map_or("auto".to_owned(), |[r, g, b, _]| {
-            format!("{r:02X}{g:02X}{b:02X}")
-        });
-        ch.push(
-            rank(b"w:shd"),
-            format!("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{fill}\"/>"),
-        );
+    if let Some(shd) = shd_xml(style.bg_color, style.bg_pattern.as_deref()) {
+        ch.push(rank(b"w:shd"), shd);
     }
     /* Audit gap A.M1 — `<w:vertAlign>` after shading per OOXML §17.3.2.42
     ordering. Skip when the resolved value is the implicit baseline (the
@@ -538,6 +565,26 @@ fn rpr_children(style: &SpanStyle) -> PrChildren {
     }
     ch.push_bag(&style.grab_bag, rpr_child_rank);
     ch
+}
+
+/// `<w:color>` of `style`, nothing when it says none. Issue #355 — `w:val`
+/// stays the cached RGB (`auto` for the automatic colour and when only the
+/// theme half is known); the theme attributes follow as read.
+pub(crate) fn color_xml(style: &SpanStyle) -> String {
+    if !style.says_color() {
+        return String::new();
+    }
+    let mut s = match style.named_color() {
+        Some([r, g, b, _]) => format!("<w:color w:val=\"{r:02X}{g:02X}{b:02X}\""),
+        None => String::from("<w:color w:val=\"auto\""),
+    };
+    push_theme_ref(
+        style.color_theme.as_deref(),
+        ["Color", "Tint", "Shade"],
+        &mut s,
+    );
+    s.push_str("/>");
+    s
 }
 
 /// Serialize one run: `<w:r>[<w:rPr>…]<w:t xml:space="preserve">…</w:t></w:r>`.
@@ -668,24 +715,6 @@ fn push_text_element(
     out.push_str("</");
     out.push_str(tag);
     out.push('>');
-}
-
-/// The attributes that say a colour is the theme's, as read (issue #355) or as
-/// picked in a palette (issue #938).
-pub(crate) fn push_theme_color(theme: &engine::ThemeColorRef, out: &mut String) {
-    for (attr, value) in [
-        ("w:themeColor", Some(&theme.color)),
-        ("w:themeTint", theme.tint.as_ref()),
-        ("w:themeShade", theme.shade.as_ref()),
-    ] {
-        if let Some(v) = value {
-            out.push(' ');
-            out.push_str(attr);
-            out.push_str("=\"");
-            push_escaped_attr(v, out);
-            out.push('"');
-        }
-    }
 }
 
 /// Escape `&` `<` `>` `"` for an XML attribute value. Quotes matter here
@@ -1151,28 +1180,8 @@ fn ppr_children_in(
         s.push_str("</w:pBdr>");
         ch.push(rank(b"w:pBdr"), s);
     }
-    /* Paragraph shading mirrors the rPr / tcPr `<w:shd>` emitters: the
-    arbitrary RGB rides `w:fill` with a `clear` pattern; alpha has no
-    OOXML slot. Issue #419 — a modeled pattern (`w:val` + `w:color`)
-    is written instead of `clear` / `auto`. */
-    if props.shading.is_some() || props.shading_pattern.is_some() {
-        let hex = |c: Option<[u8; 4]>| match c {
-            /* No colour, or the one that says "none". */
-            None | Some([_, _, _, 0]) => "auto".to_string(),
-            Some([r, g, b, _]) => format!("{r:02X}{g:02X}{b:02X}"),
-        };
-        let (val, color) = props
-            .shading_pattern
-            .as_ref()
-            .map_or(("clear", None), |p| (p.val.as_str(), p.color));
-        let mut s = String::from("<w:shd w:val=\"");
-        push_escaped_attr(val, &mut s);
-        s.push_str(&format!(
-            "\" w:color=\"{}\" w:fill=\"{}\"/>",
-            hex(color),
-            hex(props.shading)
-        ));
-        ch.push(rank(b"w:shd"), s);
+    if let Some(shd) = shd_xml(props.shading, props.shading_pattern.as_ref()) {
+        ch.push(rank(b"w:shd"), shd);
     }
     /* Audit gap A.M3 — `<w:tabs>` custom stops, child order preserved.
     Empty list ⇒ no element. `Clear` kind round-trips so a user-defined
@@ -2250,18 +2259,12 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
     wrapper: a Head emits begin + instrText + separate at `start`, a
     Tail emits the end fldChar at `end`. They sit outside the hyperlink
     / revision wrappers (Word writes a TOC's begin before the first
-    entry's `<w:hyperlink>` and its end after the last one's close). At
-    one offset a Head precedes a Tail (a one-paragraph TOC). */
-    let mut span_events: Vec<(usize, u8, &Field)> = para
-        .fields
-        .iter()
-        .filter_map(|f| match f.span {
-            Some(engine::FieldSpan::Head) => Some(((f.start as usize).min(len), 0, f)),
-            Some(engine::FieldSpan::Tail) => Some(((f.end as usize).min(len), 1, f)),
-            None => None,
-        })
+    entry's `<w:hyperlink>` and its end after the last one's close). Of
+    two at one offset the order is the paragraph's (issue #1171). */
+    let ends = para.field_ends().into_iter();
+    let span_events: Vec<(usize, &Field)> = ends
+        .map(|(at, i)| ((at as usize).min(len), &para.fields[i]))
         .collect();
-    engine::sort::by_key(&mut span_events, |(at, order, _)| (*at, *order));
     let mut span_cursor = 0usize;
 
     /* Inline object lookup by anchor byte. */
@@ -2360,7 +2363,7 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
         let span_from = span_cursor;
         while span_events
             .get(span_cursor)
-            .is_some_and(|(at, _, _)| *at <= lo)
+            .is_some_and(|(at, _)| *at <= lo)
         {
             span_cursor += 1;
         }
@@ -2586,26 +2589,18 @@ impl Boundaries {
 
     /// Issue #81 — the multi-paragraph field events due here: tails are
     /// ends (after the hyperlink ends), heads are starts (before the
-    /// hyperlink starts). Both at one offset (a one-paragraph TOC with
-    /// no result) keep their pre-#384 order among the ends.
-    fn span_events(&mut self, due: &[(usize, u8, &Field)]) {
-        let is_head = |f: &Field| f.span == Some(engine::FieldSpan::Head);
-        if !due.is_empty() && due.iter().all(|(_, _, f)| is_head(f)) {
-            let mut heads: Vec<Piece> = Vec::with_capacity(due.len() + self.opens.len());
-            for (_, _, f) in due {
-                let mut piece = Piece::default();
-                emit_span_event(f, &mut piece.xml);
-                heads.push(piece);
-            }
-            heads.append(&mut self.opens);
-            self.opens = heads;
-        } else {
-            for (_, _, f) in due {
-                let mut piece = Piece::default();
-                emit_span_event(f, &mut piece.xml);
-                self.closes.push(piece);
-            }
-        }
+    /// hyperlink starts). A head in front of a tail (a one-paragraph TOC
+    /// with no result) stands among the ends with it.
+    fn span_events(&mut self, due: &[(usize, &Field)]) {
+        let is_tail = |(_, f): &(usize, &Field)| f.span == Some(engine::FieldSpan::Tail);
+        let (ends, starts) = due.split_at(due.iter().rposition(is_tail).map_or(0, |i| i + 1));
+        let piece = |(_, f): &(usize, &Field)| {
+            let mut piece = Piece::default();
+            emit_span_event(f, &mut piece.xml);
+            piece
+        };
+        self.closes.extend(ends.iter().map(piece));
+        self.opens.splice(0..0, starts.iter().map(piece));
     }
 }
 
@@ -3450,6 +3445,13 @@ fn emit_inline_object(
                 }
                 return;
             }
+            /* Issue #934 — a picture watermark is the shape Word knows. */
+            if let Some(xml) = crate::parts::page_vml::picture_watermark(obj, next_vml_id) {
+                open_source_run(style, src, out);
+                out.push_str(&xml);
+                out.push_str("</w:r>");
+                return;
+            }
             /* Issue #896 — a drawing made here says what the picture said
             about itself before: its description, the decorative mark. */
             let doc_pr = obj.doc_pr_xml();
@@ -3514,7 +3516,7 @@ fn emit_inline_object(
         /* Issue #858 — a formula stands between the runs, and is always
         written from its own bytes. */
         InlineKind::Math { formula } => {
-            let xml = omml::formula_xml(obj.source_xml.as_deref(), formula, style.vanish);
+            let xml = omml::formula_xml(obj.source_xml.as_deref(), formula, style);
             /* Issue #325 — one from the clipboard declares its namespaces
             itself, in the spelling of no particular package. */
             push_utf8(&mint_root(xml.into_owned()), out);
@@ -4346,11 +4348,20 @@ fn emit_table_row(row: &TableRow, out: &mut String, hyperlink_rel_map: &LinkIds)
         attrs_xml(&m.attrs, out);
     }
     out.push('>');
-    /* Issue #103 — `<w:tblPrEx>` (CT_Row: tblPrEx?, trPr?, cells) is
-    unmodeled: always its source bytes. */
-    if let Some(ex) = markup.and_then(|m| m.tbl_pr_ex.as_ref()) {
-        push_utf8(&ex.lead, out);
-        push_utf8(&ex.xml, out);
+    /* Issues #103 / #1062 — `<w:tblPrEx>` (CT_Row: tblPrEx?, trPr?, cells):
+    its source bytes, or what an edit left of it. */
+    let own = row.props.exceptions.as_deref();
+    let source = markup.and_then(|m| m.tbl_pr_ex.as_ref());
+    match source.filter(|ex| row_exceptions::still_says(&ex.xml, own)) {
+        Some(ex) => {
+            push_utf8(&ex.lead, out);
+            push_utf8(&ex.xml, out);
+        }
+        None => {
+            if let Some(own) = own {
+                row_exceptions::emit_row_exceptions(&own.children, out);
+            }
+        }
     }
     emit_source_element(
         markup.and_then(|m| m.tr_pr.as_ref()),
@@ -4514,7 +4525,9 @@ fn emit_tc_pr(props: &engine::CellProperties, source: Option<&[u8]>, out: &mut S
         || props.width.is_some()
         || props.borders.is_some()
         || props.shading.is_some()
+        || props.shading_pattern.is_some()
         || props.own_v_align().is_some()
+        || !props.text.is_silent()
         || props.cell_margins.is_some()
         || props.grab_bag.is_some();
     if !has {
@@ -4523,8 +4536,7 @@ fn emit_tc_pr(props: &engine::CellProperties, source: Option<&[u8]>, out: &mut S
     /* Issue #84 — CT_TcPrBase is a strict sequence; the sink orders the
     modeled children (tcW, gridSpan, vMerge, tcBorders, shd, tcMar,
     vAlign — `tcMar` precedes `vAlign` in the schema) and slots grab-bag
-    fragments (`<w:noWrap>`, `<w:textDirection>`, `<w:hideMark>`, …) at
-    their own rank. */
+    fragments (`<w:cnfStyle>`, `<w:hideMark>`, …) at their own rank. */
     let rank = tc_pr_child_rank;
     let mut ch = PrChildren::new();
     if let Some(w) = props.width {
@@ -4548,11 +4560,8 @@ fn emit_tc_pr(props: &engine::CellProperties, source: Option<&[u8]>, out: &mut S
         emit_cell_borders("w:tcBorders", b, &mut s);
         ch.push(rank(b"w:tcBorders"), s);
     }
-    if let Some([r, g, b, _]) = props.shading {
-        ch.push(
-            rank(b"w:shd"),
-            format!("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{r:02X}{g:02X}{b:02X}\"/>"),
-        );
+    if let Some(shd) = shd_xml(props.shading, props.shading_pattern.as_deref()) {
+        ch.push(rank(b"w:shd"), shd);
     }
     if let Some(place) = props.own_v_align() {
         let val = match place {
@@ -4566,6 +4575,22 @@ fn emit_tc_pr(props: &engine::CellProperties, source: Option<&[u8]>, out: &mut S
         let mut s = String::new();
         emit_cell_margins("w:tcMar", m, &mut s);
         ch.push(rank(b"w:tcMar"), s);
+    }
+    /* Issue #1061 — how the text runs. */
+    if let Some(way) = props.text.direction {
+        ch.push(
+            rank(b"w:textDirection"),
+            format!("<w:textDirection w:val=\"{}\"/>", way.token()),
+        );
+    }
+    for (name, said) in [
+        ("w:noWrap", props.text.no_wrap),
+        ("w:tcFitText", props.text.fit),
+    ] {
+        if let Some(on) = said {
+            let off = if on { "" } else { " w:val=\"0\"" };
+            ch.push(rank(name.as_bytes()), format!("<{name}{off}/>"));
+        }
     }
     ch.push_bag(&props.grab_bag, tc_pr_child_rank);
     ch.adopt(source, |xml| {
@@ -4636,6 +4661,11 @@ pub(crate) fn emit_border_edge(elem: &str, edge: &Option<BorderStroke>, out: &mu
     if let Some([r, g, b, _]) = s.color {
         attrs.push_str(&format!(" w:color=\"{r:02X}{g:02X}{b:02X}\""));
     }
+    push_theme_ref(
+        s.color_theme.as_deref(),
+        ["Color", "Tint", "Shade"],
+        &mut attrs,
+    );
     if s.shadow {
         attrs.push_str(" w:shadow=\"1\"");
     }
@@ -5828,6 +5858,38 @@ fn write_docx_raw(
             let alike = doc.source_package.as_deref().map(|p| &p.drawings_alike[..]);
             drawing_ids::number(&mut parts, kept.into_iter(), alike.unwrap_or_default());
         }
+        /* Issue #264 — the marks of a deleted comment leave the headers,
+        footers and notes too: a part written anew, and one that would go
+        through as it came. */
+        let deleted = comment_anchors::deleted_ids(doc);
+        if !deleted.is_empty() {
+            let without = |xml: &[u8]| comment_anchors::without_deleted(xml, &deleted);
+            let anew = (hf_replacements.values_mut())
+                .chain(hf_new_parts.iter_mut().map(|(_, _, bytes, ..)| bytes))
+                .chain(footnotes_bytes.as_mut())
+                .chain(endnotes_bytes.as_mut());
+            for bytes in anew {
+                if let Some(stripped) = without(bytes) {
+                    *bytes = stripped;
+                }
+            }
+            let of_rid = |rid| {
+                let target = &existing_rels.by_id(rid)?.target;
+                let (parts, main) = (&archive.other_entries, names.main.as_str());
+                Some(crate::opc::archive::resolve_in_package(parts, main, target))
+            };
+            let rids = doc.headers.keys().chain(doc.footers.keys());
+            let mut stories: Vec<String> = rids.filter_map(|rid| of_rid(rid)).collect();
+            stories.extend([&names.footnotes, &names.endnotes].map(|name| name.to_string()));
+            for (name, bytes) in &archive.other_entries {
+                if stories.contains(name)
+                    && !hf_replacements.contains_key(name)
+                    && let Some(stripped) = without(bytes)
+                {
+                    hf_replacements.insert(name.clone(), stripped);
+                }
+            }
+        }
 
         /* Issue #636 — the main part's new relationships and the package's
         new content types, each spliced once through the ONE row helper
@@ -6060,13 +6122,16 @@ pub fn save_word_file_with_notes(
     }
 }
 
+/// The bytes of a file, and what is to be said about them.
+type Written = (Vec<u8>, Vec<WriteNote>);
+
 /// The file of a digitally signed document in which nothing changed, its
 /// signature with it: every part is the one that was read. `None` when one is
 /// not, or without a signature (issue #1197).
 pub fn save_as_signed(
     doc: &DocumentTree,
     kind: WordFile,
-) -> Result<Option<(Vec<u8>, Vec<WriteNote>)>, DocxError> {
+) -> Result<Option<Written>, DocxError> {
     let package = doc.source_package.as_deref();
     let Some(read) = package.and_then(|p| p.signed_as.as_ref()) else {
         return Ok(None);
@@ -7278,8 +7343,10 @@ mod tests {
         );
         assert_eq!(
             engine::GrabBag::fragments_of(&table.rows[0].cells[0].props.grab_bag),
-            &[b"<w:hideMark/>".to_vec(), b"<w:noWrap/>".to_vec()]
+            &[b"<w:hideMark/>".to_vec()],
+            "issue #1061 — noWrap is modeled"
         );
+        assert_eq!(table.rows[0].cells[0].props.text.no_wrap, Some(true));
         assert!(
             xml.contains(
                 r#"<w:tblPr><w:bidiVisual/><w:tblW w:w="0" w:type="auto"/><w:jc w:val="center"/><w:tblLook w:val="04A0"/></w:tblPr>"#
@@ -11909,7 +11976,8 @@ mod tests {
     #[test]
     fn edited_paragraph_keeps_comment_anchors() {
         let (xml, archive) = comment_archive();
-        assert_eq!(archive.document.comment_ranges.len(), 1);
+        /* The second comment is on the place of its reference (#264). */
+        assert_eq!(archive.document.comment_ranges.len(), 2);
         assert_eq!(archive.document.comment_defs.len(), 2);
         let zero = write_docx(&archive, &archive.document).expect("zero-edit");
         assert_eq!(document_xml_of(&zero), xml);
@@ -12134,6 +12202,12 @@ mod comment_sides_tests;
 #[path = "writer_comment_edit_tests.rs"]
 mod comment_edit_tests;
 
+/// Issue #264 — comments of a file in its headers, footers, notes and text
+/// boxes.
+#[cfg(test)]
+#[path = "writer_comment_story_tests.rs"]
+mod comment_story_tests;
+
 /// Issues #857 / #855 — hidden text, character spacing / scale / position.
 #[cfg(test)]
 #[path = "writer_char_effects_tests.rs"]
@@ -12148,6 +12222,11 @@ mod complex_script_tests;
 #[cfg(test)]
 #[path = "writer_theme_tests.rs"]
 mod theme_tests;
+
+/// Issue #415 — `<w:rFonts>` slot by slot.
+#[cfg(test)]
+#[path = "writer_font_slots_tests.rs"]
+mod font_slots_tests;
 
 /// Issue #460 — uneven `<w:cols>`, `w:sep` and the section's `<w:bidi/>`.
 #[cfg(test)]
@@ -12293,6 +12372,16 @@ mod spacing_zero_tests;
 #[cfg(test)]
 #[path = "writer_formula_tests.rs"]
 mod formula_tests;
+
+/// Issue #1027 — the size and colour of a formula.
+#[cfg(test)]
+#[path = "writer_formula_look_tests.rs"]
+mod formula_look_tests;
+
+/// Issue #899 — a formula put in or deleted in review mode.
+#[cfg(test)]
+#[path = "writer_formula_change_tests.rs"]
+mod formula_change_tests;
 
 /// Issues #285 / #164 — links and the relationships of the part they are in.
 #[cfg(test)]

@@ -97,6 +97,11 @@ pub use captions::{Caption, CaptionLabel};
 /// whose paragraph is gone.
 #[cfg(test)]
 mod comment_place_tests;
+/// Issue #264 — comments in headers, footers, notes and text boxes.
+mod comment_stories;
+#[cfg(test)]
+mod comment_stories_tests;
+pub use comment_stories::StoryComment;
 /// Issue #1180 — the text of a comment.
 mod comment_text;
 #[cfg(test)]
@@ -118,7 +123,8 @@ pub use emu_bounds::{
 /// Issue #191 - a picture's crop rectangle, rotation and flips.
 mod image_framing;
 pub use image_framing::{
-    CROP_FULL, CropWindow, FULL_TURN, ImageCrop, ImageFraming, MAX_CROP, MIN_CROP, WASHOUT_STRENGTH,
+    CROP_FULL, CropWindow, FULL_TURN, ImageCrop, ImageFraming, MAX_CROP, MIN_CROP, WASHOUT_BLACK,
+    WASHOUT_STRENGTH, washed_out,
 };
 /// Issue #191 - the HTML of a cropped / turned picture (clipboard, export).
 mod image_framing_html;
@@ -127,8 +133,12 @@ pub use image_framing_html::FramedImg;
 /// scale-down-only fit into the text area it lands in.
 mod image_natural;
 pub use image_natural::{
-    DEFAULT_IMAGE_DPI, EmuPerPixel, TextArea, declared_density, natural_extent_emu, shrink_to_fit,
+    DEFAULT_IMAGE_DPI, EmuPerPixel, TextArea, declared_density, natural_extent_emu, pixel_size,
+    shrink_to_fit,
 };
+/// Issue #1097 - which way up a photo is.
+mod image_orientation;
+pub use image_orientation::{browser_style, stored_pixels, upright_framing};
 /// Issue #853 — crop, turn, mirror, size and place of a picture, in one edit.
 mod picture_edit;
 /* Issue #896 — alternative text, the decorative mark: what an object's own
@@ -185,11 +195,16 @@ pub use font_size_bounds::{
     MAX_FONT_SIZE_PT, MIN_FONT_SIZE_PT, clamp_font_size_pt, first_font_size_beyond_bound,
     font_size_in_bound,
 };
+/// Issue #432 — `SetParagraphBorders` stores DIRECT borders.
+mod cell_look;
+mod cell_text;
+pub use cell_text::{CellTextDirection, CellTextFlow, TextTurn};
+#[cfg(test)]
+mod cell_look_tests;
 /// Issue #847 — Change Case.
 mod change_case;
 #[cfg(test)]
 mod change_case_tests;
-/// Issue #432 — `SetParagraphBorders` stores DIRECT borders.
 mod direct_borders;
 pub use direct_borders::{BorderEdges, BordersApart};
 #[cfg(test)]
@@ -201,6 +216,8 @@ pub mod find;
 mod find_tests;
 pub mod form_field;
 pub use change_case::{CaseChange, LetterCase};
+/// Issue #415 — the four fonts of a run and which character shows which.
+mod font_slots;
 /// Issue #847 — the Format Painter's copy and paste of formatting.
 mod format_painter;
 #[cfg(test)]
@@ -364,6 +381,8 @@ mod resolve_map_tests;
 mod review_view;
 pub use review_view::{ReviewLens, ReviewView};
 #[cfg(test)]
+mod own_mark_tests;
+#[cfg(test)]
 mod review_view_tests;
 mod revisions;
 #[cfg(test)]
@@ -460,15 +479,23 @@ mod table_style_props;
 #[cfg(test)]
 mod table_style_props_tests;
 pub use table_style_props::{RowFormat, StyledRowProps, StyledTableProps};
+mod row_exceptions;
+pub use row_exceptions::{RowExceptions, RowPlace};
+/// Issue #1060 — what a `<w:shd>` paints.
+mod shading;
+#[cfg(test)]
+mod shading_tests;
+pub use cell_look::SharedCellLook;
+pub use shading::{LineSet, Shade, ShadeLines, ShadingPattern};
 /// Issue #356 — table styles and their conditional formatting.
 mod table_style;
 #[cfg(test)]
 mod table_style_tests;
 pub use table_style::{
     CellFormat, FoldedTableStyle, RegionSet, TableCellLayer, TableFormat, TableLook, TableRegion,
-    TableStyle, TableStylePart, applied_table_style, fold_table_style, resolve_cell_borders,
-    resolve_cell_layer, resolve_cell_shading, resolve_row_layers, resolve_table_format,
-    resolve_table_layers,
+    TableStyle, TableStylePart, TableStyles, applied_table_style, fold_table_style,
+    resolve_cell_borders, resolve_cell_layer, resolve_cell_shading, resolve_row_layers,
+    resolve_table_format, resolve_table_layers,
 };
 /// Issue #1073 — how the tab stops of the styles and the paragraph add up.
 pub mod tab_stops;
@@ -534,6 +561,11 @@ pub use date_language::{ArabicMonths, DateLanguage};
 mod drop_cap;
 #[cfg(test)]
 mod drop_cap_tests;
+/// Issue #898 — a formula put into a document, and one changed in it.
+mod formula_doc;
+#[cfg(test)]
+mod formula_doc_tests;
+pub use formula_doc::FORMULA_LEN;
 pub mod horizontal_line;
 pub mod html;
 /// Issue #836 — what a table's style makes of the text in its cells, in HTML.
@@ -570,11 +602,22 @@ mod html_text;
 /// Issue #858 — Office Math formulas: the bounded, flat tree an
 /// [`InlineKind::Math`] object holds, and its one-line text form.
 pub mod math;
+/// Issue #898 — a line of text built up into a formula (UnicodeMath).
+mod math_build;
+pub mod math_class;
+/// Issue #898 — changing a formula: what each key does in one.
+pub mod math_edit;
 pub mod math_letters;
 mod math_linear;
+mod math_look;
+mod math_names;
+/// Issue #898 — a formula opened for changing, and the places in one.
+pub mod math_tree;
 /// Issue #579 — picture blobs across the clipboard boundary (key minting,
 /// the size bound, the content fingerprint, the `data:` URI gate).
 pub mod media;
+mod png_file;
+pub use png_file::png_file;
 /* The snapshot's MessagePack reader and writer, small in the engine file. */
 #[cfg(test)]
 mod media_sharing_tests;
@@ -2268,23 +2311,28 @@ impl FontFamily {
         }
     }
 
-    /// Parse a toolbar / resolution id (e.g. `"amiri"`, `"cairo"`) into a
-    /// family. Unknown ids become a [`Custom`](FontFamily::Custom) face whose
-    /// display name is humanized from the id. Empty input yields `None`.
+    /// Parse what a command names a font by: a toolbar / resolution id
+    /// (`"amiri"`, `"cairo"`) or, issue #430, the family's name
+    /// (`"HP Simplified"`). Either way the family is the one the `.docx`
+    /// reader makes of the name a save writes ([`Self::from_display_name`]),
+    /// so it has the same id after a save and reopen. The name of a bare id
+    /// is spelled as the font spells it where that is known, else guessed
+    /// from the id; the caller that has the font asks it for its name first.
+    /// Empty input yields `None`.
     pub fn from_id(id: &str) -> Option<FontFamily> {
         let id = id.trim();
-        if id.is_empty() {
-            return None;
+        match id {
+            "amiri" => return Some(FontFamily::Amiri),
+            "liberation" => return Some(FontFamily::LiberationSans),
+            "noto-naskh" => return Some(FontFamily::NotoNaskhArabic),
+            _ => {}
         }
-        Some(match id.to_ascii_lowercase().as_str() {
-            "amiri" => FontFamily::Amiri,
-            "liberation" => FontFamily::LiberationSans,
-            "noto-naskh" => FontFamily::NotoNaskhArabic,
-            _ => FontFamily::Custom {
-                id: id.to_string(),
-                display: humanize_font_id(id),
-            },
-        })
+        if slugify_font_name(id) != id {
+            return Self::from_display_name(id);
+        }
+        Self::from_display_name(
+            &text_pipeline::known_spelling(id).map_or_else(|| humanize_font_id(id), str::to_string),
+        )
     }
 
     /// Parse a display / `.docx` / CSS family name (e.g. `"Amiri"`,
@@ -3339,6 +3387,9 @@ pub struct SpanStyle {
     pub strike: Option<bool>,
     /// `<w:shd>` of the run (`crate::text_ground`).
     pub bg_color: Option<[u8; 4]>,
+    /// Issue #1060 — the rest of that `<w:shd>`; travels with the fill.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bg_pattern: Option<Box<ShadingPattern>>,
     /// Issue #1026 — `<w:highlight>`, on top of [`Self::bg_color`]
     /// (`crate::text_ground`).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -3428,8 +3479,9 @@ pub struct SpanStyle {
     /// replaces both. Skipped when `None`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color_theme: Option<Box<ThemeColorRef>>,
-    /// Issue #326 — `<w:lang w:val w:bidi>`: the language of the run's
-    /// Latin and complex-script text (which hyphenation patterns apply).
+    /// Issue #326 — `<w:lang w:val w:eastAsia w:bidi>`: the language of the
+    /// run's Latin text (which hyphenation patterns apply), its East Asian
+    /// and its complex-script text.
     /// READ-ONLY, like `ParaProperties::outline_level`: the element rides
     /// the grab bag verbatim (`rpr_child_is_modeled` stays false) and the
     /// writer never regenerates it; this typed copy cascades docDefaults →
@@ -3438,9 +3490,9 @@ pub struct SpanStyle {
     pub lang: Option<Box<Lang>>,
 }
 
-/// Issue #326 — the languages one `<w:lang>` names (`w:eastAsia` is not
-/// modeled). Each attribute cascades on its own ([`Lang::merged_with`]):
-/// a run naming only `w:val` keeps the inherited `w:bidi`.
+/// Issue #326 — the languages one `<w:lang>` names. Each attribute
+/// cascades on its own ([`Lang::merged_with`]): a run naming only `w:val`
+/// keeps the inherited `w:bidi`.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash, Default)]
 #[serde(default)]
 pub struct Lang {
@@ -3450,6 +3502,10 @@ pub struct Lang {
     /// `w:bidi` — the language of complex-script text (`ar-SA`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bidi: Option<String>,
+    /// Issue #415 — `w:eastAsia`, the language of Chinese, Japanese and
+    /// Korean text (`ja-JP`): which of a theme's fonts it shows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub east_asia: Option<String>,
 }
 
 impl Lang {
@@ -3471,6 +3527,7 @@ impl Lang {
         let out = Lang {
             val: patch.val.or(base.val),
             bidi: patch.bidi.or(base.bidi),
+            east_asia: patch.east_asia.or(base.east_asia),
         };
         (out != Lang::default()).then(|| Box::new(out))
     }
@@ -3584,7 +3641,7 @@ impl SpanStyle {
             let view = RunFontBindings {
                 ascii: b.cs.clone(),
                 h_ansi: b.cs.clone(),
-                east_asia: b.east_asia.clone(),
+                east_asia: b.cs.clone(),
                 cs: b.cs.clone(),
             };
             (!view.is_empty()).then(|| Box::new(view))
@@ -3661,36 +3718,28 @@ impl SpanStyle {
 
     /// Overlay `patch`'s set fields onto `self`.
     pub fn merged_with(self, patch: SpanStyle) -> SpanStyle {
-        /* Issue #355 — an engine-authored family (no slot bindings) claims
-        the slots its writer spells; see `theme::merge_font_bindings`.
-        Issue #249 — per script slot: a Latin family (`w:ascii` /
-        `w:hAnsi`) claims those two, a complex-script one (`w:cs`) the
-        `cs` slot, so a Latin-only font pick leaves the Arabic text on
-        its theme face. */
         let recolors = patch.says_color();
-        let names_latin = patch.names_latin_family();
-        let claims = theme::SlotClaims {
-            latin: patch.font_bindings.is_none() && names_latin,
-            complex_script: patch.font_bindings.is_none() && patch.font_family_cs.is_some(),
-        };
-        /* Issue #424 — `font_family` and `raw_font_family` are one slot (the
-        Latin name): a level naming it either way replaces both, so a raw
-        pick is never shadowed by an inherited modeled family (layout and
-        the writer both prefer `font_family`), nor a modeled pick trailed
-        by a stale raw name. A blank raw name names nothing. */
-        let (font_family, raw_font_family) = if names_latin {
-            (patch.font_family, patch.raw_font_family)
-        } else {
-            (
-                patch.font_family.or(self.font_family),
-                patch.raw_font_family.or(self.raw_font_family),
-            )
-        };
-        let font_theme = if claims.latin && patch.font_theme.is_none() {
+        let bare_family = patch.font_bindings.is_none() && patch.names_latin_family();
+        let font_theme = if bare_family && patch.font_theme.is_none() {
             None
         } else {
             patch.font_theme.or(self.font_theme)
         };
+        /* Issues #355 / #249 / #424 / #415 — the families and what the
+        slots say, slot by slot. */
+        let fonts = font_slots::merge(
+            font_slots::LevelFonts {
+                family: self.font_family,
+                raw: self.raw_font_family,
+                bindings: self.font_bindings,
+            },
+            font_slots::LevelFonts {
+                family: patch.font_family,
+                raw: patch.raw_font_family,
+                bindings: patch.font_bindings,
+            },
+            patch.font_family_cs.is_some(),
+        );
         /* Issue #355 — a level that sets a colour (`<w:color>`, the colour
         picker) replaces the theme binding with its own (or none). */
         let color_theme = if recolors {
@@ -3698,6 +3747,10 @@ impl SpanStyle {
         } else {
             self.color_theme
         };
+        let (bg_color, bg_pattern) = shading::merged(
+            (self.bg_color, self.bg_pattern),
+            (patch.bg_color, patch.bg_pattern),
+        );
         SpanStyle {
             font_size: patch.font_size.or(self.font_size),
             font_size_cs: patch.font_size_cs.or(self.font_size_cs),
@@ -3708,9 +3761,10 @@ impl SpanStyle {
             italic_cs: patch.italic_cs.or(self.italic_cs),
             underline: patch.underline.or(self.underline),
             strike: patch.strike.or(self.strike),
-            bg_color: patch.bg_color.or(self.bg_color),
+            bg_color,
+            bg_pattern,
             highlight: patch.highlight.or(self.highlight),
-            font_family,
+            font_family: fonts.family,
             font_family_cs: patch.font_family_cs.or(self.font_family_cs),
             /* Issue #801 — an empty id in a patch says "in none". */
             char_style: SpanStyle::patched_char_style(self.char_style, patch.char_style),
@@ -3720,18 +3774,14 @@ impl SpanStyle {
             vanish: patch.vanish.or(self.vanish),
             advanced: self.advanced.merged_with(patch.advanced),
             rtl: patch.rtl.or(self.rtl),
-            raw_font_family,
+            raw_font_family: fonts.raw,
             font_theme,
             /* Issue #84 — same "set field wins" rule as every slot above:
             a formatting patch (no bag) keeps the run's bag; a direct
             `<w:rPr>` folded onto a cascade baseline (which never carries
             one) contributes its own. */
             grab_bag: patch.grab_bag.or(self.grab_bag),
-            font_bindings: theme::merge_font_bindings(
-                self.font_bindings,
-                patch.font_bindings,
-                claims,
-            ),
+            font_bindings: fonts.bindings,
             color_theme,
             /* Issue #326 — attribute by attribute. */
             lang: Lang::merged_with(self.lang, patch.lang),
@@ -5263,16 +5313,13 @@ impl ParaProperties {
             };
             (from.page_break_before, from.page_break_before_off)
         };
+        let (shading, shading_pattern) = shading::merged(
+            (self.shading, self.shading_pattern),
+            (patch.shading, patch.shading_pattern),
+        );
         ParaProperties {
-            /* Issue #419 — the pattern travels with the `<w:shd>` that
-            set it (evaluated first: `or` below moves nothing, but the
-            pattern is not `Copy`). */
-            shading_pattern: if patch.shading.is_some() || patch.shading_pattern.is_some() {
-                patch.shading_pattern
-            } else {
-                self.shading_pattern
-            },
-            shading: patch.shading.or(self.shading),
+            shading,
+            shading_pattern,
             alignment: patch.alignment.or(self.alignment),
             indent: patch.indent.over(self.indent),
             spacing: Spacing {
@@ -5555,16 +5602,6 @@ fn merged_border_spelling(
             }
         }
     }
-}
-
-/// Issue #419 — `<w:shd w:val w:color>`: the ST_Shd pattern (`pct25`,
-/// `solid`, `horzStripe`, …) and its colour (`None` = `auto`), drawn over
-/// the `w:fill` background ([`ParaProperties::shading`]).
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
-#[serde(default)]
-pub struct ShadingPattern {
-    pub val: String,
-    pub color: Option<[u8; 4]>,
 }
 
 /// `<w:numPr>` reference — a paragraph's binding to a numbering definition.
@@ -5948,13 +5985,13 @@ impl Paragraph {
     pub fn typing_style_at(&self, at: u32) -> SpanStyle {
         /* Issue #293 — an empty paragraph has no neighbouring character:
         Word types with the paragraph MARK's run properties. */
-        if self.text.is_empty() {
+        let Some(donor) = self.typing_donor(self.snap_offset(at)) else {
             return self
                 .mark_style
                 .as_deref()
                 .map_or_else(SpanStyle::default, SpanStyle::for_typing);
-        }
-        self.inheriting_span(self.snap_offset(at))
+        };
+        self.span_to_continue(donor)
             .map_or_else(SpanStyle::default, |i| self.spans[i].style.for_typing())
     }
 
@@ -6009,34 +6046,21 @@ impl Paragraph {
         }
     }
 
-    /// Issue #276 — index of the style span an insertion at (snapped)
-    /// byte `off` continues: the one holding the character BEFORE `off`
-    /// (`start < off <= end`), or at the paragraph start the one holding
-    /// the character after it (`start == 0`). `None` ⇒ that character is
-    /// unstyled, so the inserted text is too. Mirrors
-    /// `SourceMarkup::note_insert`'s run choice.
+    /// Issue #276 — index of the style span text continues whose donor
+    /// ([`Self::typing_donor`]) is the character at byte `donor`. `None` ⇒
+    /// that character is unstyled, so the inserted text is too.
     ///
     /// An inline-object anchor (image, note reference, text box — its
     /// U+FFFC sentinel) never passes its run formatting on: typing after
     /// a footnote reference must not come out superscript, nor text after
     /// a picture inherit its `noProof` / language tagging.
-    fn inheriting_span(&self, off: u32) -> Option<usize> {
-        let donor = if off == 0 {
-            0
-        } else {
-            let before = self.text[..off as usize].chars().next_back()?;
-            off - before.len_utf8() as u32
-        };
+    fn span_to_continue(&self, donor: u32) -> Option<usize> {
         if self.inline_objects.iter().any(|o| o.at == donor) {
             return None;
         }
-        if off == 0 {
-            self.spans.iter().position(|s| s.start == 0 && s.end > 0)
-        } else {
-            self.spans
-                .iter()
-                .position(|s| s.start < off && off <= s.end)
-        }
+        self.spans
+            .iter()
+            .position(|s| s.start <= donor && donor < s.end)
     }
 
     /// Issue #845 — insert `text` at byte `off` of this paragraph as typing
@@ -6051,13 +6075,17 @@ impl Paragraph {
     ) -> TextEdit {
         /* Issue #276 — pick the span to continue on the PRE-edit
         paragraph, at the offset `splice_text` snaps to. */
-        let grow = self.inheriting_span(self.snap_offset(off.min(self.text.len() as u32)));
+        let at = self.snap_offset(off.min(self.text.len() as u32));
+        let donor = self
+            .typing_donor(at)
+            .filter(|&donor| self.is_beside(donor, at));
+        let grow = donor.and_then(|donor| self.span_to_continue(donor));
         /* Issue #293 — an empty paragraph has no character to continue:
-        the typed text takes the paragraph mark's run properties. */
-        let from_mark = self
-            .text
-            .is_empty()
-            .then(|| self.typing_style_at(0))
+        the typed text takes the paragraph mark's run properties. Issue
+        #898 — nor can a span grow over the formula it is typed behind. */
+        let given = donor
+            .is_none()
+            .then(|| self.typing_style_at(at))
             .filter(|s| *s != SpanStyle::default());
         /* Issue #846 — text typed at either end of a link is not part of
         it (`map_range`), so it does not look like it either. */
@@ -6082,7 +6110,7 @@ impl Paragraph {
         /* Issues #477 / #481 — a span that STRADDLES the insertion
         point without continuing over it (the character before is an
         inline-object anchor, which never passes its formatting on —
-        see `inheriting_span`) splits around the unstyled new text.
+        see `span_to_continue`) splits around the unstyled new text.
         Leaving it alone kept its old `end`: the span then ended
         inside the inserted text (possibly mid-character, which
         panicked the layout's span slicing) and the text after the
@@ -6119,7 +6147,7 @@ impl Paragraph {
                 *self = self.set_style(off, off + len, typed);
             }
         }
-        if let Some(style) = from_mark.or(beside_link) {
+        if let Some(style) = beside_link.or(given) {
             *self = self.set_style(off, off + len, style);
         }
         /* Issue #43 — FIELD anchors shift too (they render live now;
@@ -6127,12 +6155,16 @@ impl Paragraph {
         field's start boundary stays outside (shift); strictly inside
         grows the field (the cached result was hand-edited — the next
         resolution overwrites it wholesale). */
-        for f in &mut self.fields {
+        let slot = self.slot_for_text(off);
+        for (i, f) in self.fields.iter_mut().enumerate() {
             /* Issue #984 — the end of a multi-paragraph field is a point,
             and text typed at it follows it: below the entries of a table of
             contents it is the document's own. */
-            let ends_here = f.span == Some(FieldSpan::Tail) && f.end == off;
-            if f.start >= off && !ends_here {
+            if f.span == Some(FieldSpan::Tail) {
+                if f.end > off || f.end == off && i >= slot {
+                    f.end += len;
+                }
+            } else if f.start >= off {
                 f.start += len;
                 f.end += len;
             } else if f.end > off {
@@ -6460,24 +6492,6 @@ impl Paragraph {
                 }
             }
         }
-        /* Issue #1002 — unless both ends are here and nothing is left
-        between them: the whole field was deleted, and one nobody sees would
-        come back with the next update. */
-        let point = |fields: &[Field], span| {
-            let f = fields.iter().find(|f| f.span == Some(span))?;
-            Some(if span == FieldSpan::Head {
-                f.start
-            } else {
-                f.end
-            })
-        };
-        let room = |fields: &[Field]| {
-            let head = point(fields, FieldSpan::Head)?;
-            point(fields, FieldSpan::Tail)?.checked_sub(head)
-        };
-        if room(&fields) == Some(0) && room(&self.fields) != Some(0) {
-            fields.retain(Field::is_local);
-        }
         /* Issue #69 — INLINE OBJECTS are remapped like fields: an anchor
         strictly before the gap is unchanged, one at/after the gap's end
         shifts left, and one whose sentinel byte lies inside the gap is
@@ -6559,6 +6573,16 @@ impl Paragraph {
     /// answer ([`Self::typing_style_beside_links`]), which knows links.
     pub(crate) fn split_typing(&self, at: u32, typed: SpanStyle) -> (Paragraph, Paragraph) {
         let at = self.snap_offset(at);
+        self.split_in_slot(at, self.slot_for_text(at), typed)
+    }
+
+    /// [`Self::split_at`] beside an end of a field over several paragraphs: of
+    /// the ends at `at`, those in front of `fields[slot]` go left.
+    pub(crate) fn split_beside_end(&self, at: u32, slot: usize) -> (Paragraph, Paragraph) {
+        self.split_in_slot(self.snap_offset(at), slot, self.typing_style_at(at))
+    }
+
+    fn split_in_slot(&self, at: u32, slot: usize, typed: SpanStyle) -> (Paragraph, Paragraph) {
         let (markup_left, markup_right) =
             SourceMarkup::split_at(&self.source_markup, self.text.len() as u32, at);
         let mut left = Vec::new();
@@ -6588,13 +6612,17 @@ impl Paragraph {
         split point is dropped (the atom is broken). */
         let mut fields_left = Vec::new();
         let mut fields_right = Vec::new();
-        for f in &self.fields {
+        for (i, f) in self.fields.iter().enumerate() {
+            /* Issue #81 — a Head's `begin` stays left when it sits before the
+            split (its region now continues through the new right paragraph),
+            otherwise it moves right; a Tail's `end` stays left when it sits
+            at/before the split, unless its own `begin` moves (#1171). */
+            let left = match f.place() {
+                Some(place) => place < at || place == at && i < slot,
+                None => f.end <= at,
+            };
             match f.span {
-                /* Issue #81 — a Head's `begin` stays left when it sits
-                before the split (its region now continues through the
-                new right paragraph), otherwise it moves right. A Tail's
-                `end` stays left when it sits at/before the split. */
-                Some(FieldSpan::Head) if f.start < at => fields_left.push(Field {
+                Some(FieldSpan::Head) if left => fields_left.push(Field {
                     end: at,
                     ..f.clone()
                 }),
@@ -6603,7 +6631,7 @@ impl Paragraph {
                     end: (f.end.max(f.start)) - at,
                     ..f.clone()
                 }),
-                Some(FieldSpan::Tail) if f.end <= at => fields_left.push(Field {
+                Some(FieldSpan::Tail) if left => fields_left.push(Field {
                     start: 0,
                     ..f.clone()
                 }),
@@ -6612,7 +6640,7 @@ impl Paragraph {
                     end: f.end - at,
                     ..f.clone()
                 }),
-                None if f.end <= at => fields_left.push(f.clone()),
+                None if left => fields_left.push(f.clone()),
                 None if f.start >= at => fields_right.push(Field {
                     start: f.start - at,
                     end: f.end - at,
@@ -7089,6 +7117,11 @@ pub struct BorderStroke {
     /// Issue #419 — `w:frame`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub frame: bool,
+    /// Issue #1060 — `w:themeColor` / `w:themeTint` / `w:themeShade`: stands
+    /// over [`Self::color`], which producers cache beside it. Whoever draws the
+    /// line asks [`Self::in_theme`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color_theme: Option<Box<ThemeColorRef>>,
 }
 
 /// Issue #352 — which paragraph-border edges the source spelled with the
@@ -7260,6 +7293,15 @@ pub struct RowProperties {
     /// ([`TableProperties::cell_spacing`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cell_spacing: Option<CellWidth>,
+    /// Issue #1062 — `<w:tblPrEx>`: what the row says over its table.
+    /// Skipped when `None`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exceptions: Option<Box<RowExceptions>>,
+    /// Issue #1062 — `<w:jc>`: a typed view of the element in
+    /// [`Self::grab_bag`], like [`TableProperties::look`]. Skipped when
+    /// `None`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alignment: Option<Alignment>,
 }
 
 impl TableRow {
@@ -7277,7 +7319,13 @@ pub struct CellProperties {
     pub v_merge: VMergeRole,
     pub width: Option<CellWidth>,
     pub borders: Option<CellBorders>,
+    /// `<w:shd w:fill>`; [`text_ground::NO_COLOR`] is Word's "no fill" (issue
+    /// #955). What the cell shows: [`resolve_cell_shading`].
     pub shading: Option<[u8; 4]>,
+    /// Issue #1060 — the rest of the `<w:shd>`: its pattern and the colours
+    /// of the theme it names.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shading_pattern: Option<Box<ShadingPattern>>,
     pub v_align: VerticalAlign,
     /// Phase 2 audit (gap B.1) — `<w:tcMar>` per-cell padding override.
     /// `None` ⇒ inherit from the table's `<w:tblCellMar>`; an explicit
@@ -7288,6 +7336,9 @@ pub struct CellProperties {
     /// `false`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub v_align_top: bool,
+    /// Issue #1061 — how its text runs.
+    #[serde(skip_serializing_if = "CellTextFlow::is_silent")]
+    pub text: CellTextFlow,
     /// Issue #84 — unmodeled `<w:tcPr>` children, verbatim. See
     /// [`GrabBag`].
     pub grab_bag: Option<Box<GrabBag>>,
@@ -7478,8 +7529,9 @@ pub struct RowSourceMarkup {
     /// whitespace before `</w:tbl>` (`after` of the last row). Same
     /// fragments and writer stack as the block level (issue #120).
     pub body_xml: Option<Box<BodyPassthrough>>,
-    /// Issue #103 — the row's `<w:tblPrEx>` (table property exceptions),
-    /// unmodeled: always re-emitted verbatim (`model` unused).
+    /// Issue #103 — the row's `<w:tblPrEx>` (table property exceptions):
+    /// re-emitted verbatim while [`RowProperties::exceptions`] has its
+    /// children (`model` unused).
     pub tbl_pr_ex: Option<SourceElement<()>>,
     pub tr_pr: Option<SourceElement<RowProperties>>,
 }
@@ -8136,7 +8188,7 @@ impl Table {
             .or_else(|| self.rows.get(at));
         let props = donor_row
             .filter(|row| !row.cells.is_empty())
-            .map_or_else(RowProperties::default, |row| row.props.gaps_only());
+            .map_or_else(RowProperties::default, |row| row.props.of_new_row());
         let mut cells = Vec::with_capacity(width);
         let mut g = usize::from(props.grid_before);
         /* The skipped columns behind are skipped only where the grid has
@@ -8410,17 +8462,21 @@ fn cell_formatted_like(
             width: _,
             borders,
             shading,
+            shading_pattern,
             v_align,
             v_align_top,
+            text,
             cell_margins,
-            // Unmodelled `<w:tcPr>` children (`<w:cnfStyle>`, `<w:noWrap>`,
+            // Unmodelled `<w:tcPr>` children (`<w:cnfStyle>`, `<w:hideMark>`,
             // …) stay with the cell they were read on.
             grab_bag: _,
         } = &donor.props;
         cell.props.borders = borders.clone();
         cell.props.shading = *shading;
+        cell.props.shading_pattern = shading_pattern.clone();
         cell.props.v_align = *v_align;
         cell.props.v_align_top = *v_align_top;
+        cell.props.text = *text;
         cell.props.cell_margins = *cell_margins;
         if let Some(Block::Paragraph(p)) = cell.blocks.first_mut() {
             TableSeed::like_cell_end(doc, donor).format(p);
@@ -10433,7 +10489,7 @@ impl DocumentTree {
                 span: None,
                 source: None,
             });
-            crate::sort::by_key(&mut para.fields, |f| f.start);
+            fields::sort_fields(&mut para.fields);
         });
         if ok.is_none() {
             return doc;
@@ -10830,9 +10886,9 @@ impl DocumentTree {
     /// CLONED from the parent's range (same `start` / `end`) — Word
     /// anchors replies on the parent's span, and the snapshot loop
     /// (which iterates `comment_ranges`) then surfaces the reply
-    /// without any special-casing. A parent that carries no range
-    /// (orphan def) still accepts the reply; no range is pushed in
-    /// that case, mirroring the parent's own anchor-less state.
+    /// without any special-casing. A parent outside the body has marks
+    /// instead of a range, and so has the reply (issue #264); one that is
+    /// marked nowhere still accepts it.
     ///
     /// Returns `None` when `parent_id` names no existing comment —
     /// the wasm layer maps that to `Event::Error`.
@@ -10847,8 +10903,9 @@ impl DocumentTree {
             return None;
         }
         let new_id = self.next_comment_id();
-        let mut comment_defs = self.comment_defs.clone();
-        comment_defs.insert(
+        /* The mark in the text names a style, so the document has it. */
+        let (mut doc, _) = self.with_char_style_for(COMMENT_MARK_STYLE);
+        doc.comment_defs.insert(
             new_id,
             CommentDef {
                 author,
@@ -10861,21 +10918,18 @@ impl DocumentTree {
                 edited: false,
             },
         );
-        let mut comment_ranges = self.comment_ranges.clone();
-        if let Some(parent_range) = self.comment_ranges.iter().find(|r| r.id == parent_id) {
-            comment_ranges.push(CommentRange {
+        match self.comment_ranges.iter().find(|r| r.id == parent_id) {
+            Some(parent) => doc.comment_ranges.push(CommentRange {
                 id: new_id,
-                start: parent_range.start.clone(),
-                end: parent_range.end.clone(),
-            });
+                start: parent.start.clone(),
+                end: parent.end.clone(),
+            }),
+            None => {
+                if let Some(marked) = doc.with_story_reply(parent_id, new_id) {
+                    doc = marked;
+                }
+            }
         }
-        /* The mark in the text names a style, so the document has it. */
-        let (marked, _) = self.with_char_style_for(COMMENT_MARK_STYLE);
-        let doc = Self {
-            comment_defs,
-            comment_ranges,
-            ..marked
-        };
         Some((doc, new_id))
     }
 
@@ -11411,8 +11465,9 @@ impl DocumentTree {
         color: Option<[u8; 4]>,
     ) -> Option<Self> {
         let cascade = self.style_cascade();
+        let theme = self.theme.as_deref();
         self.try_format_range_paragraphs(start, end, |para| {
-            cascade.set_direct_shading(para, &self.style_defaults, color);
+            cascade.set_direct_shading(para, &self.style_defaults, color, theme);
         })
     }
 
@@ -11897,7 +11952,9 @@ impl DocumentTree {
     ///
     /// Width/height are passed in EMU (English Metric Units —
     /// 914_400 per inch) so the model unit matches what `.docx`
-    /// readers and the renderer already expect.
+    /// readers and the renderer already expect. They are those of the
+    /// picture's frame: a photo that its file says was held upright is
+    /// turned in it ([`upright_framing`], issue #1097).
     pub fn insert_inline_image_at(
         &self,
         pos: LogicalPos,
@@ -11909,6 +11966,7 @@ impl DocumentTree {
         /* A rel_id not already in the media map (issue #579: the ONE
         minting rule, shared with the rich paste). */
         let rel_id = media::mint_media_key(media.len(), |k| media.contains_key(k));
+        let framing = upright_framing(&blob.data);
         media.insert(rel_id.clone(), blob);
 
         let mut blocks = self.blocks.clone();
@@ -11930,7 +11988,7 @@ impl DocumentTree {
                     width_emu,
                     height_emu,
                     media_key: None,
-                    framing: Default::default(),
+                    framing,
                 },
             ));
         });
@@ -12330,8 +12388,9 @@ impl DocumentTree {
         edges: BorderEdges,
     ) -> Option<Self> {
         let cascade = self.style_cascade();
+        let theme = self.theme.as_deref();
         self.try_format_range_paragraphs(start, end, |para| {
-            cascade.set_direct_borders(para, &self.style_defaults, borders, edges);
+            cascade.set_direct_borders(para, &self.style_defaults, borders, edges, theme);
         })
     }
 
@@ -13958,7 +14017,9 @@ impl DocumentTree {
     /// Set the per-edge borders of the cell that visually owns GRID
     /// position `(row, col)` (issue #484, [`Table::owner_at_grid`]): the
     /// cell shows exactly these edges, whatever its table and table style
-    /// draw (issue #864, `direct_borders::cell_borders_showing`).
+    /// draw (issue #864), and so do the cells beside a side that changes
+    /// (issue #954). A diagonal `borders` does not name stays as it is; a
+    /// stroke of style `BorderStyle::None` takes it away (issue #1067).
     pub fn set_cell_borders(
         &self,
         table_path: BlockPath,
@@ -13992,9 +14053,11 @@ impl DocumentTree {
         borders: CellBorders,
         edges: BorderEdges,
     ) -> Option<Self> {
-        self.try_edit_cell(&table_path, (row, col), |edit| {
-            edit.borders = Some((borders, edges));
-        })
+        let table = self.table_at_path(&table_path)?;
+        let (r, i) = table.owner_at_grid(row, col)?;
+        let cell = (r as usize, i);
+        let asked = cell_look::changed_lines(self, table, cell, (&borders, edges))?;
+        self.try_edit_cell(&table_path, (row, col), |edit| edit.borders = Some(asked))
     }
 
     /// One change of the cell that visually owns GRID position `(row, col)`.
@@ -15365,11 +15428,7 @@ fn splice_block_in_top(top: &mut Vector<Block>, path: &BlockPath, with: Vec<Bloc
     let n = *n as usize;
     let here = top.get(n)?;
     if inner.is_empty() {
-        let mut with = with.into_iter();
-        top.set(n, with.next()?);
-        for (i, block) in with.enumerate() {
-            top.insert(n + 1 + i, block);
-        }
+        top.splice(n..=n, with);
         return Some(());
     }
     let mut table = here.clone();
@@ -16174,6 +16233,7 @@ fn same_format(a: &Paragraph, b: &Paragraph) -> bool {
         && a.direct_overrides == b.direct_overrides
         && a.list_item == b.list_item
         && a.spans == b.spans
+        && a.same_formulas(b)
         && a.mark_style == b.mark_style
         && a.revisions == b.revisions
         && a.mark_revisions == b.mark_revisions
@@ -16810,7 +16870,7 @@ mod tests {
             FontFamily::from_id("noto-naskh"),
             Some(FontFamily::NotoNaskhArabic)
         );
-        // Unknown id → Custom, display humanized from the id.
+        // Unknown id → Custom, a name guessed from the id.
         assert_eq!(
             FontFamily::from_id("cairo"),
             Some(FontFamily::Custom {
@@ -16827,6 +16887,31 @@ mod tests {
         );
         assert_eq!(FontFamily::from_id(""), None);
         assert_eq!(FontFamily::from_id("   "), None);
+    }
+
+    /// Issue #430 — whatever a command names a font by, the family is the one
+    /// the reader makes of the name the save writes: one id, one spelling.
+    #[test]
+    fn a_font_picked_by_id_or_name_is_the_one_a_reopened_file_names() {
+        for (picked, id, name) in [
+            ("HP Simplified", "hp-simplified", "HP Simplified"),
+            ("Sakkal Majalla", "sakkal-majalla", "Sakkal Majalla"),
+            ("sakkal-majalla", "sakkal-majalla", "Sakkal Majalla"),
+            /* No rule for capitals finds these; the table knows them. */
+            ("segoe-ui", "segoe-ui", "Segoe UI"),
+            ("times-new-roman", "times-new-roman", "Times New Roman"),
+            /* A name and the slug of a seed face are that face. */
+            ("Liberation Sans", "liberation", "Liberation Sans"),
+            ("liberation-sans", "liberation", "Liberation Sans"),
+            ("noto-naskh-arabic", "noto-naskh", "Noto Naskh Arabic"),
+            ("AMIRI", "amiri", "Amiri"),
+            ("  Cairo ", "cairo", "Cairo"),
+        ] {
+            let family = FontFamily::from_id(picked).expect(picked);
+            assert_eq!((family.id(), family.display_name()), (id, name), "{picked}");
+            let reopened = FontFamily::from_display_name(family.display_name());
+            assert_eq!(reopened, Some(family), "{picked}");
+        }
     }
 
     #[test]

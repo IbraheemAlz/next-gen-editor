@@ -23,6 +23,7 @@ import type { EngineStore } from '../state/engine-store';
 import {
     activeStoryForKeys,
     editingStoryForPointer,
+    equationForKeys,
     fieldCodeViewForKeys,
     sameImageAddr,
     selectImage,
@@ -63,13 +64,26 @@ const PAGE_SCROLL_OVERLAP_PX = 40;
  *  Chrome on a Mac sends it by way of its menu; Safari sends none. */
 const PASTE_EVENT_MS = 300;
 
-export function HiddenInput(props: { client: EngineClient; store: EngineStore }) {
+/** Keys that lead from one control to the next, or say nothing alone. */
+const MOVES_FOCUS: ReadonlySet<string> = new Set(['Tab', 'Shift', 'Alt', 'AltGraph', 'Escape']);
+
+export function HiddenInput(props: {
+    client: EngineClient;
+    store: EngineStore;
+    /** There is an engine, and it has its fonts and pages. */
+    engineReady: boolean;
+}) {
     let ref: HTMLTextAreaElement | undefined;
 
     /* Issue #675 — every command of a key goes through here, so that none
        overtakes a paste that is still reading its data. */
     const order = createPostOrder();
     const post = (cmd: Command): Promise<Event> => order.run(() => props.client.dispatch(cmd));
+    /* Issue #98 — nobody stops typing because the engine crashed: the keys wait
+       for the next one, and its caret stands where the last one's stood. */
+    createEffect(() => (props.engineReady ? order.release() : order.hold()));
+    props.client.typedAhead = () => order.typedAhead;
+    onCleanup(() => (props.client.typedAhead = () => false));
 
     const linkDialog = linkDialogFor(props.client as unknown as EngineHandle);
     /* Issue #789 — Tab / Shift+Tab and PageUp / PageDown with a picture
@@ -166,8 +180,16 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
         const a = document.activeElement;
         if (!a || a === document.body || a === ref) focus();
     };
+    /* Issue #1155 — the button that had the focus went with its notice, its card
+       or its row: a key that is nobody's belongs to the document. What moves the
+       focus on from there stays the browser's. */
+    const onStrayKey = (e: KeyboardEvent): void => {
+        if (e.target !== document.body || MOVES_FOCUS.has(e.key)) return;
+        if (document.querySelector('[aria-modal="true"]') === null) focus();
+    };
     onMount(() => {
         focus();
+        document.addEventListener('keydown', onStrayKey, true);
         /* In the capture phase: a box may stop a press at itself. */
         document.addEventListener('pointerdown', onPointerDown, true);
         document.addEventListener('pointercancel', onPointerCancel);
@@ -175,6 +197,7 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
         window.addEventListener('focus', onWindowFocus);
     });
     onCleanup(() => {
+        document.removeEventListener('keydown', onStrayKey, true);
         document.removeEventListener('pointerdown', onPointerDown, true);
         document.removeEventListener('pointercancel', onPointerCancel);
         document.removeEventListener('pointerup', onPointerUp);
@@ -279,6 +302,16 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
                 e.preventDefault();
                 return;
             }
+        }
+
+        /* Issue #898 — Escape leaves the equation the caret is in, before it
+           leaves the header that holds it. In the body also when the page
+           does not know yet: the engine leaves none when there is none. */
+        const equation = e.key === 'Escape' && equationForKeys();
+        if (equation || (equation === undefined && !editingStoryForPointer())) {
+            e.preventDefault();
+            void post({ type: 'MOVE_CARET', direction: 'OutOfEquation', extend: false });
+            return;
         }
 
         /* Phase 3 (#39) — Esc leaves header/footer editing (Word

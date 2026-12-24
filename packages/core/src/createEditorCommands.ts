@@ -61,6 +61,7 @@ import type {
     PageNumberPlace,
     Color,
     BorderEdges,
+    EquationAlign,
     BridgeCellBorders,
     TablePropertiesPatch,
     TableAutoFit,
@@ -95,7 +96,7 @@ import type {
     Point,
 } from './types';
 import type { LiveCommand } from './facadeMap';
-import { insertPictures } from './pictureFiles';
+import { insertPictures, PICTURE_FIT } from './pictureFiles';
 import { wordFormatOf } from './wordFiles';
 
 /** Issue #339 — the `DocFormat` a file opens as, from its name: Word's four
@@ -410,7 +411,7 @@ export interface EditorCommands {
     setParagraphAlign(align: Alignment, range?: LogicalRange): Promise<Event>;
     setParagraphDirection(direction: Direction, range?: LogicalRange): Promise<Event>;
 
-    /* Images */
+    /* Images — `fit` defaults to `PICTURE_FIT`. */
     insertImage(image: ImageBlob, at: LogicalPos, fit?: ImageFit): Promise<Event>;
     /** Issue #897 — at the engine's own caret, in whatever story is being
      *  edited, in place of a selection; several pictures one behind the other.
@@ -479,6 +480,15 @@ export interface EditorCommands {
      *  screen reader then passes it over. One undo step, none when it says
      *  so already. */
     setImageAltText(picture: PictureAddress, text: string, decorative?: boolean): Promise<Event>;
+    /** Issue #898 — an equation at the caret, what `linear` (Unicode's plain
+     *  form of mathematics, `⬚` an empty place) says built up in it; without
+     *  it an empty one, or one of the selected words. With the caret in an
+     *  equation the structure goes in there, `replace`: in place of all that
+     *  is in it. */
+    insertEquation(linear?: string, replace?: boolean): Promise<Event>;
+    /** Issue #898 — the selected equation, or the one the caret is in, on a
+     *  line of its own (`display`) or in the line of the text. */
+    setEquationLayout(display: boolean, align?: EquationAlign): Promise<Event>;
 
     /** Issues #850 / #846 — every heading of the document in order (path,
      *  level, text, number) and every bookmark, wherever it is (`hidden`:
@@ -556,6 +566,13 @@ export interface EditorCommands {
     /** Issue #860 — the text watermark behind every page, in place of the
      *  one there is; `undefined` only takes that away. */
     setWatermark(watermark: BridgeWatermark | undefined): Promise<Event>;
+    /** Issue #934 — a picture behind every page, in place of the watermark
+     *  there is. `scale`: 1 is its own size; absent, it is as large as the
+     *  page's margins allow. */
+    setPictureWatermark(
+        image: ImageBlob,
+        look: { scale?: number | undefined; washout: boolean },
+    ): Promise<Event>;
     /** Issue #860 — Word's horizontal line at the caret, in place of the
      *  selection. */
     insertHorizontalLine(): Promise<Event>;
@@ -1219,11 +1236,11 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 direction,
             }),
 
-        insertImage: (image, at, fit = 'FitWidth') =>
+        insertImage: (image, at, fit = PICTURE_FIT) =>
             dispatch({ type: 'INSERT_IMAGE', at, image, fit }, [
                 image.bytes.buffer as ArrayBuffer,
             ]),
-        insertImageAtCaret: async (image, fit = 'FitWidth') => {
+        insertImageAtCaret: async (image, fit) => {
             const insert = insertPictures('bytes' in image ? [image] : image, fit);
             if (!insert) throw new Error('no picture to insert');
             return dispatch(insert.command, insert.transfer);
@@ -1276,6 +1293,10 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 decorative,
                 story: picture.story ?? [],
             }),
+        insertEquation: (linear = '', replace = false) =>
+            dispatch({ type: 'INSERT_EQUATION', linear, replace }),
+        setEquationLayout: (display, align = 'CenterGroup') =>
+            dispatch({ type: 'SET_EQUATION_LAYOUT', display, align }),
         getDocumentOutline: () => dispatch({ type: 'GET_DOCUMENT_OUTLINE' }),
         setLink: (target, text) =>
             dispatch({
@@ -1310,6 +1331,16 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
             ),
         setWatermark: (watermark) =>
             dispatch({ type: 'SET_WATERMARK', watermark }),
+        setPictureWatermark: (image, { scale, washout }) =>
+            dispatch(
+                {
+                    type: 'SET_PICTURE_WATERMARK',
+                    image,
+                    washout,
+                    ...(scale === undefined ? {} : { scale }),
+                },
+                [image.bytes.buffer as ArrayBuffer],
+            ),
         insertHorizontalLine: () => dispatch({ type: 'INSERT_HORIZONTAL_LINE' }),
         insertPageNumbers: (area, place, with_count) =>
             dispatch({ type: 'INSERT_PAGE_NUMBERS', area, place, with_count }),

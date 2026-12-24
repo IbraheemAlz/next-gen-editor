@@ -86,6 +86,8 @@ mod export_report;
 mod field_layout;
 /// Issue #445 — the password of the open document's file.
 mod file_password;
+/// Issue #898 — the caret in a formula, and what the keys do there.
+mod formula_edit;
 /// Issue #922 — line geometry of the pages a question is about.
 mod geometry_window;
 /// Epic #555 row 2 — caret stops on grapheme cluster boundaries only.
@@ -107,6 +109,7 @@ mod mark_selection;
 /// fingerprints, so a re-minted key is decoded again).
 mod media_registry;
 mod missing_glyphs;
+mod mixed_look;
 mod note_nav;
 mod note_separators;
 /// Issues #1024 / #903 — a picture, shape or line selected as an object.
@@ -124,6 +127,7 @@ mod paragraph_cache_key;
 mod paragraph_decor;
 mod paragraph_gap;
 mod pdf_semantics;
+mod picked_font;
 /// Issue #853 — crop, turn, mirror, size and place of a picture.
 mod picture_commands;
 mod picture_insert;
@@ -153,6 +157,8 @@ pub(crate) use paragraph_cache_key::paragraph_layout_key;
 /// Issue #503 (residue) - the command-boundary border stroke width guard
 /// (`2..=96` eighths of a point, Word's 1/4 pt ..= 12 pt).
 mod border_guard;
+/// Issue #1061 — turned text, text that may not wrap, text that fills its cell.
+mod cell_flow;
 /// Issue #833 — copied cells take the places of a table's cells.
 mod cell_paste;
 /// Issue #865 — drop caps by command.
@@ -163,6 +169,7 @@ mod emu_guard;
 /// Issue #501 — the command-boundary font-size range guard (a run / mark /
 /// style size stays inside Word's 1..=1638 pt).
 mod font_size_guard;
+mod foreign_pictures;
 /// Issues #847 / #848 — Clear Formatting, Format Painter, Change Case and
 /// the formatting keys.
 mod format_commands;
@@ -173,10 +180,17 @@ mod page_decor_commands;
 mod page_number_commands;
 /// Issue #998 — page setup by command, and the sections it is for.
 mod page_setup_commands;
+mod played_metafile;
 /// Issue #503 - the command-boundary range guard for the page / paragraph
 /// point fields (margins, indents, column gutter, tab stops, line-spacing
 /// multiples stay inside Word's limits).
 mod point_guard;
+#[cfg(test)]
+mod row_exceptions_tests;
+/// Issue #915 — rows nothing of which shows.
+mod shown_rows;
+#[cfg(test)]
+mod shown_rows_tests;
 mod table_cache;
 /// Issue #864 — table styles, Table Properties, distribute, AutoFit, sort.
 mod table_commands;
@@ -188,6 +202,7 @@ mod table_widths;
 mod text_input_guard;
 /// Issue #921 — paragraphs as records with fields: Sort.
 mod text_table_commands;
+mod turned_lines;
 /// Issue #893 — a typed address becomes a link.
 mod typed_links;
 /// Issue #774 — a typing / deleting burst is ONE undo step.
@@ -876,12 +891,10 @@ fn toc_switches_from_bridge(s: &bridge::TocSwitches) -> engine::TocSwitches {
 
 /// Issue #81 — carry a top-level body position across a TOC
 /// regeneration (`old` → `new` differ only inside TOC regions, region
-/// for region): positions after a region shift by its size change, a
-/// position inside a region's result lands on the region's first
-/// paragraph. Issue #696 — a position in a kept Tail paragraph's content
-/// (after the field `end`, [`engine::toc::TocRegion::tail_kept`]) stays
-/// on that content, which regeneration keeps as the region's last
-/// paragraph.
+/// for region): a position behind a region stays on its text, one inside
+/// a region's result lands on the start of the new result. Issue #696 —
+/// what stands behind the field `end` in its paragraph is no result; a
+/// second region may begin there (issue #1171).
 fn shift_pos_across_tocs(
     old: &DocumentTree,
     new: &DocumentTree,
@@ -894,35 +907,25 @@ fn shift_pos_across_tocs(
     if ro.len() != rn.len() {
         return pos;
     }
-    let mut delta: i64 = 0;
+    let mut moved = pos.clone();
     for (o, n) in ro.iter().zip(&rn) {
-        if b > o.last {
-            delta += (n.last - n.first) as i64 - (o.last - o.first) as i64;
-        } else if b == o.last && o.tail_kept && n.tail_kept && pos.offset >= o.tail_end {
-            let mut steps = pos.path.steps.clone();
-            steps[0] = bridge::PathStep::Block { idx: n.last };
+        if o.holds(b, pos.offset) {
             return BridgeLogicalPos {
-                path: BridgeBlockPath { steps },
-                offset: pos.offset - o.tail_end + n.tail_end,
-            };
-        } else if b >= o.first {
-            return BridgeLogicalPos {
-                path: BridgeBlockPath::top((n.first as i64 + delta).max(0) as u32),
-                offset: 0,
+                path: BridgeBlockPath::top(n.first),
+                offset: n.begin,
             };
         }
+        if (b, pos.offset) < (o.last, o.tail_end) {
+            break;
+        }
+        moved.path.steps[0] = bridge::PathStep::Block {
+            idx: b - o.last + n.last,
+        };
+        if b == o.last {
+            moved.offset = pos.offset - o.tail_end + n.tail_end;
+        }
     }
-    if delta == 0 {
-        return pos;
-    }
-    let mut steps = pos.path.steps.clone();
-    steps[0] = bridge::PathStep::Block {
-        idx: (b as i64 + delta).max(0) as u32,
-    };
-    BridgeLogicalPos {
-        path: BridgeBlockPath { steps },
-        offset: pos.offset,
-    }
+    moved
 }
 
 /// Where the body position `pos` of `old` is in `new`, the same document with
@@ -1502,6 +1505,9 @@ struct LineGeom {
     /// Per-`VisualRun` geometry, in visual order. Selection rectangles clip
     /// the selected byte range against each run (Backlog #7).
     runs: Vec<RunGeom>,
+    /// Issue #1061 — a line of turned text: the coordinates above, `cells`
+    /// aside, are those of its own space, not the page's.
+    turn: Option<turned_lines::LineTurn>,
 }
 
 /// Issue #568 — an axis-aligned rectangle in absolute page coordinates
@@ -1538,6 +1544,8 @@ struct RunGeom {
     /// caret is as tall as the text, not the line box. `None` when the
     /// face is not loaded (the caret then spans the line box).
     caret: Option<(f32, f32)>,
+    /// Issue #898 — the formula the run is, as it is set, and its left edge.
+    formula: Option<(Arc<layout::math::MathBox>, f32)>,
 }
 
 /// Issue #557 — the engine's loaded faces by id (`Engine::fonts`, the map
@@ -1551,12 +1559,12 @@ type FaceMap = HashMap<String, Arc<LoadedFont>>;
 /// the run's size, raised by its sub / superscript shift. `None` when that
 /// face is not in `faces`.
 fn run_caret_extents(run: &layout::VisualRun, faces: &FaceMap) -> Option<(f32, f32)> {
-    let face = run
+    let metrics = run
         .metrics_font
         .as_deref()
-        .and_then(|id| faces.get(id))
-        .or_else(|| faces.get(&run.font))?;
-    let (ascent, descent) = face.line_metrics().caret_extents(run.attrs.px_size);
+        .and_then(|id| text_pipeline::line_metrics_of(faces, id))
+        .or_else(|| text_pipeline::line_metrics_of(faces, &run.font))?;
+    let (ascent, descent) = metrics.caret_extents(run.attrs.px_size);
     let shift = run.attrs.baseline_shift_px;
     (ascent.is_finite() && descent.is_finite() && shift.is_finite())
         .then_some((ascent + shift, descent - shift))
@@ -1867,6 +1875,10 @@ pub struct Engine {
     /// Issues #47 / #67 — how the page shows tracked changes
     /// ([`review_view`]). A view: no history, nothing a save writes.
     review: review_view::ReviewPage,
+    /// Issue #898 — what was just typed into a formula and completes a
+    /// structure there ([`formula_edit`]), and how many characters of it are in
+    /// the formula: built up in the next step.
+    equation_builds: Option<(String, usize)>,
     /// Issue #445 — what a save protects the file with ([`file_password`]).
     file_password: file_password::FilePassword,
 }
@@ -1949,6 +1961,7 @@ fn assemble_engine(
         layout_audit: std::rc::Rc::default(),
         placed_ends: None,
         review: Default::default(),
+        equation_builds: None,
         file_password: Default::default(),
     }
 }
@@ -1996,10 +2009,14 @@ impl Engine {
         let entries: Vec<MediaEntryOut> = doc
             .media
             .iter()
-            .map(|(rid, blob)| MediaEntryOut {
-                rel_id: rid.clone(),
-                mime: blob.content_type.clone(),
-                bytes: blob.data.to_vec(),
+            .flat_map(|(key, blob)| foreign_pictures::bitmaps(key, blob))
+            .filter_map(|rel_id| {
+                let (mime, bytes) = foreign_pictures::browser_file(&doc.media, &rel_id)?;
+                Some(MediaEntryOut {
+                    rel_id,
+                    mime,
+                    bytes,
+                })
             })
             .collect();
         serde_wasm_bindgen::to_value(&entries)
@@ -2022,11 +2039,12 @@ impl Engine {
         });
         let entries: Vec<MediaEntryOut> = pending
             .into_iter()
-            .filter_map(|key| {
-                doc.media.get(key).map(|blob| MediaEntryOut {
-                    rel_id: key.to_string(),
-                    mime: blob.content_type.clone(),
-                    bytes: blob.data.to_vec(),
+            .filter_map(|rel_id| {
+                let (mime, bytes) = foreign_pictures::browser_file(&doc.media, &rel_id)?;
+                Some(MediaEntryOut {
+                    rel_id,
+                    mime,
+                    bytes,
                 })
             })
             .collect();
@@ -2073,17 +2091,14 @@ impl Engine {
         holds under `rel_id` right now (the worker decodes inside the
         command's own queue task, so nothing edits the document between
         `media_entries` / `pending_media_entries` and this call). */
-        let fingerprint = self
-            .undo
-            .current()
-            .media
-            .get(&rel_id)
+        let fingerprint = foreign_pictures::file_of(&self.undo.current().media, &rel_id)
             .map_or(0, |b| media_registry::fingerprint(&b.data));
         self.image_cache.insert(
             rel_id,
             RegisteredImage {
                 bitmap,
                 fingerprint,
+                washed: Default::default(),
             },
         );
         /* Issue #497 — a page whose display list names this image paints
@@ -2324,30 +2339,40 @@ impl Engine {
 }
 
 /// The [`Engine::comments_snapshot`] rows of `doc`, one per comment range
-/// (`comment_ranges` order). Issue #254 — each carries its full anchor
+/// (`comment_ranges` order), then those outside the body (issue #264, story by
+/// story). Issue #254 — each carries its full anchor
 /// paths next to the flat `last_block_index` (a cell comment's flat index
 /// is its paragraph's index inside the cell, not a top-level block).
 fn comment_rows(doc: &engine::DocumentTree) -> Vec<CommentOut> {
-    doc.comment_ranges
-        .iter()
-        .map(|r| {
-            let def = doc.comment_defs.get(&r.id).cloned().unwrap_or_default();
-            CommentOut {
-                id: r.id,
-                text: def.text(),
-                author: def.author,
-                date: def.date,
-                resolved: def.resolved,
-                parent_id: def.parent_id,
-                start_block: r.start.path.last_block_index().unwrap_or(0),
-                start_offset: r.start.offset,
-                end_block: r.end.path.last_block_index().unwrap_or(0),
-                end_offset: r.end.offset,
-                start_path: engine_to_bridge_path(r.start.path.clone()),
-                end_path: engine_to_bridge_path(r.end.path.clone()),
-            }
-        })
-        .collect()
+    let row = |id: u32, start: &EnginePos, end: &EnginePos, story| {
+        let def = doc.comment_defs.get(&id).cloned().unwrap_or_default();
+        CommentOut {
+            id,
+            text: def.text(),
+            author: def.author,
+            date: def.date,
+            resolved: def.resolved,
+            parent_id: def.parent_id,
+            start_block: start.path.last_block_index().unwrap_or(0),
+            start_offset: start.offset,
+            end_block: end.path.last_block_index().unwrap_or(0),
+            end_offset: end.offset,
+            start_path: engine_to_bridge_path(start.path.clone()),
+            end_path: engine_to_bridge_path(end.path.clone()),
+            story,
+        }
+    };
+    let of_body = doc.comment_ranges.iter();
+    let mut rows: Vec<CommentOut> = of_body.map(|r| row(r.id, &r.start, &r.end, None)).collect();
+    let elsewhere = doc.story_comments();
+    if !elsewhere.is_empty() {
+        let markers = doc.note_markers();
+        rows.extend(elsewhere.iter().map(|c| {
+            let story = review_story::revision_story(&c.story, &markers);
+            row(c.id, &c.start, &c.end, story)
+        }));
+    }
+    rows
 }
 
 #[derive(::serde::Serialize)]
@@ -2577,6 +2602,10 @@ struct CommentOut {
     /// flat index for older consumers.
     start_path: BridgeBlockPath,
     end_path: BridgeBlockPath,
+    /// Issue #264 — the header, footer, note or text box the text is in;
+    /// absent for the body. The paths are places of that story.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    story: Option<review_story::RevisionStoryOut>,
 }
 
 /// Issue #506 - a decoded picture and the fingerprint of the blob bytes it
@@ -2584,6 +2613,21 @@ struct CommentOut {
 struct RegisteredImage {
     bitmap: web_sys::ImageBitmap,
     fingerprint: u64,
+    /// Issue #1033 - the same in Word's washout, once a page shows it.
+    washed: std::cell::OnceCell<web_sys::ImageBitmap>,
+}
+
+impl RegisteredImage {
+    fn shown(&self, washout: bool) -> web_sys::ImageBitmap {
+        if !washout {
+            return self.bitmap.clone();
+        }
+        let washed = || {
+            let made = render::washout::washed_out(&self.bitmap);
+            made.unwrap_or_else(|_| self.bitmap.clone())
+        };
+        self.washed.get_or_init(washed).clone()
+    }
 }
 
 /// Serialization surface for [`Engine::media_entries`]. Mirrors
@@ -2916,6 +2960,8 @@ fn cell_tab_step(
             .and_then(|row| row.cells.get(cc as usize))
             .is_some_and(|cell| matches!(cell.props.v_merge, engine::VMergeRole::Continue))
     };
+    /* Issue #915 — nor into a row that takes no room. */
+    let gone = doc.hidden_text().collapsed_rows(table);
     /* A destination cell's own path. */
     let cell_path = |row: u32, col: u32| {
         let mut steps = table_path.steps.clone();
@@ -2960,7 +3006,7 @@ fn cell_tab_step(
         } else {
             return stay();
         }
-        if !is_continue(rr, cc) {
+        if !is_continue(rr, cc) && gone.get(rr as usize) != Some(&true) {
             /* Issue #551 — the first paragraph in document order, not
             `Block(0)`: a cell may start with a nested table. */
             let cell = cell_path(rr, cc);
@@ -3329,13 +3375,6 @@ fn font_family_id(family: &EngineFontFamily) -> &str {
     family.id()
 }
 
-/// Parse a toolbar font-family id back to the document-model enum. Unknown ids
-/// (any font registered in `fonts.json` beyond the three seed faces) resolve to
-/// a `Custom` face rather than being dropped — issue #23.
-fn parse_font_family(id: &str) -> Option<EngineFontFamily> {
-    EngineFontFamily::from_id(id)
-}
-
 /// Phase 7 — Word's default hyperlink character style colour, mirroring the
 /// stock "Hyperlink" character style. Used as the overlay tint when a
 /// hyperlink range's underlying run carries the default (black) colour.
@@ -3357,12 +3396,17 @@ const REVISION_MOVE_COLOR: [u8; 4] = [0x6A, 0x1B, 0x9A, 0xFF];
 /// as deleted). Issue #372 — a mark FORMATTING change tints nothing,
 /// like a text one (the overlay below skips `FormatChange`).
 fn review_mark_color(para: &engine::Paragraph) -> Option<[u8; 4]> {
-    para.mark_revisions.iter().rev().find_map(|r| match r.kind {
+    let mut latest = para.mark_revisions.iter().rev();
+    latest.find_map(|r| revision_color(r.kind))
+}
+
+fn revision_color(kind: engine::RevisionKind) -> Option<[u8; 4]> {
+    match kind {
         engine::RevisionKind::Insert => Some(REVISION_INSERT_COLOR),
         engine::RevisionKind::Delete => Some(REVISION_DELETE_COLOR),
         engine::RevisionKind::MoveFrom | engine::RevisionKind::MoveTo => Some(REVISION_MOVE_COLOR),
         engine::RevisionKind::FormatChange => None,
-    })
+    }
 }
 
 /// Give `span` the colour of an overlay, unless its run names one of its own;
@@ -3604,16 +3648,16 @@ fn build_inline_object_infos(
     max_width: f32,
     sctx: StyleContext,
 ) -> Vec<layout::paragraph::InlineObjectInfo> {
+    let shapes = shape_layout::ShapeContext {
+        fonts,
+        cfg,
+        scale,
+        sctx,
+        fields: None,
+    };
     /* Issue #856 — an object that is no picture but shapes. */
     let drawing_of = |obj: &engine::InlineObject, width_emu: i64, height_emu: i64| {
         obj.drawing.as_ref().map(|d| {
-            let shapes = shape_layout::ShapeContext {
-                fonts,
-                cfg,
-                scale,
-                sctx,
-                fields: None,
-            };
             let shown = shape_layout::shown(d, &obj.kind);
             let mut drawn = shapes.drawing(&shown, width_emu, height_emu);
             drawn.live = shape_layout::live(d, width_emu, height_emu);
@@ -3696,11 +3740,14 @@ fn build_inline_object_infos(
                 let picture = chart
                     .or_else(|| drawing.map(layout::InlinePicture::Drawing))
                     .unwrap_or_else(|| {
-                        layout::InlinePicture::new(
-                            kind.image_media_key().unwrap_or_default().to_string(),
-                            size,
-                            framing,
-                        )
+                        let key = kind.image_media_key().unwrap_or_default();
+                        /* Issue #1082 — a format no browser decodes. */
+                        match shapes.picture(key, size, &framing) {
+                            Some(d) => {
+                                layout::InlinePicture::drawn(key.to_string(), size, framing, d)
+                            }
+                            None => layout::InlinePicture::new(key.to_string(), size, framing),
+                        }
                     });
                 let (reserved, kind) = match obj.anchor.as_deref() {
                     Some(anchor) => (
@@ -3873,7 +3920,8 @@ fn build_inline_object_infos(
                 },
             },
             engine::InlineKind::Math { formula } => {
-                let set = formula::set_formula(formula, para, fonts, cfg, scale, max_width, sctx);
+                let placed = (&**formula, obj.at);
+                let set = formula::set_formula(placed, para, fonts, cfg, scale, max_width, sctx);
                 layout::paragraph::InlineObjectInfo {
                     at: obj.at,
                     width_px: set.width,
@@ -3910,9 +3958,9 @@ fn nested_text_box_at(f: &layout::FloatBox, at: BridgePoint) -> Option<(EngineBl
 /// anchored in (`paths` = the page's block paths). `None` for header /
 /// footer anchors, which no body path addresses.
 fn float_host_path(paths: &[EngineBlockPath], f: &layout::FloatBox) -> Option<EngineBlockPath> {
-    match f.anchor {
+    match &f.anchor {
         layout::FloatAnchorRef::Body { block, cell } => {
-            let bp = paths.get(block)?;
+            let bp = paths.get(*block)?;
             match cell {
                 None => Some(bp.clone()),
                 Some(c) => Some(cell_host_path(bp.last_block_index()?, c)),
@@ -3933,11 +3981,12 @@ fn band_host_path(f: &layout::FloatBox) -> EngineBlockPath {
 
 /// The document's address of a paragraph in a cell of the table `table`: the
 /// laid-out table may be a part of a split one.
-fn cell_host_path(table: u32, c: layout::CellAnchorRef) -> EngineBlockPath {
-    let (row, col, block) = c.source;
-    EngineBlockPath::top(table)
-        .push(EnginePathStep::Cell { row, col })
-        .push(EnginePathStep::Block(block))
+fn cell_host_path(table: u32, c: &layout::CellAnchorRef) -> EngineBlockPath {
+    c.0.iter().fold(EngineBlockPath::top(table), |path, step| {
+        let (row, col, block) = step.source;
+        path.push(EnginePathStep::Cell { row, col })
+            .push(EnginePathStep::Block(block))
+    })
 }
 
 /// Issue #83 — content key of a text box: the story (through its
@@ -4332,6 +4381,8 @@ struct StyleContext<'a> {
     lists: Option<&'a engine::numbering::NumberingDefinitions>,
     /// Issue #859 — the document's charts, by part name.
     charts: Option<&'a engine::chart::ChartTable>,
+    /// Issue #1082 — the document's pictures: some paint as a drawing.
+    media: Option<&'a foreign_pictures::Media>,
     /// Issue #882 — the paragraphs are those of a table cell
     /// ([`Self::in_cell`]).
     table_cell: bool,
@@ -4354,6 +4405,7 @@ impl<'a> StyleContext<'a> {
             table_styles: &doc.table_styles,
             para_defaults: &doc.style_defaults,
             charts: doc.charts.as_deref(),
+            media: Some(&doc.media),
             table_cell: false,
             ground: page_ground(doc),
             cascade: doc.style_cascade(),
@@ -4374,6 +4426,14 @@ impl<'a> StyleContext<'a> {
         }
     }
 
+    /// The table styles, and the theme their colours are in.
+    fn table_styles(&self) -> engine::TableStyles<'a> {
+        engine::TableStyles {
+            by_id: self.table_styles,
+            theme: self.theme,
+        }
+    }
+
     /// Issue #1019 — this context for what stands on `fill`; `None` and a
     /// transparent colour let what is behind through.
     fn on(self, fill: Option<[u8; 4]>) -> Self {
@@ -4382,6 +4442,11 @@ impl<'a> StyleContext<'a> {
             ground: fill.or(self.ground),
             ..self
         }
+    }
+
+    /// This context for the text of `para`: on its shading, where it has one.
+    fn on_paragraph(self, para: &engine::Paragraph) -> Self {
+        self.on(para.props.shade(self.theme).map(|s| s.rgba))
     }
 
     /// Issue #163 — this context for the story of a text box anchored in it,
@@ -4402,7 +4467,7 @@ impl<'a> StyleContext<'a> {
     /// Issue #1019 — the colour of `para`'s text where a run names none and
     /// has no shading of its own (list markers too).
     fn automatic_color(&self, para: &engine::Paragraph) -> [u8; 4] {
-        automatic_text_color(self.on(para.props.shading).ground)
+        automatic_text_color(self.on_paragraph(para).ground)
     }
 
     /// Issue #826 — how two neighbouring paragraphs' spacing combines in
@@ -4459,65 +4524,38 @@ impl<'a> StyleContext<'a> {
         }
     }
 
-    /// Issue #355 — the layout font ids for a cascade-merged run style:
-    /// `(Latin slot, complex-script slot)`, theme bindings resolved
-    /// through the document theme (`SpanStyle::resolve_font`). Which of the
-    /// two a run shows is [`Self::run_face`]'s to say.
-    ///
-    /// `text` (the run's own characters) picks both: its non-complex
-    /// characters the Latin slot — `ascii` for ASCII text, `hAnsi` for
-    /// anything else (§17.3.2.26) — and its first complex-script
-    /// character the theme's supplemental script entry (`Arab` for Arabic,
-    /// `Hebr` for Hebrew, …; `Arab` when the run has none, e.g. the
-    /// empty composition probe).
-    fn run_font_ids(
-        &self,
-        style: &engine::SpanStyle,
-        text: &str,
-    ) -> (Option<String>, Option<String>) {
-        let id = |class, hint| {
-            style
-                .resolve_font(self.theme, class, hint)
-                .map(|r| font_family_id(&r.family).to_string())
-        };
-        let high_ansi = text
-            .chars()
-            .any(|c| !c.is_ascii() && !text_pipeline::is_complex_script(c));
-        let latin = if high_ansi {
-            engine::FontClass::HighAnsi
-        } else {
-            engine::FontClass::Latin
-        };
-        let script = text
-            .chars()
-            .find_map(text_pipeline::complex_script_tag)
-            .unwrap_or("Arab");
-        (
-            id(latin, None),
-            id(engine::FontClass::ComplexScript, Some(script)),
-        )
+    /// Issue #355 — the layout id of the font a cascade-merged run style
+    /// names for `class`, theme bindings resolved through the document theme
+    /// (`SpanStyle::resolve_font`; complex-script text in Arabic). For what
+    /// is set without a text to look at; the text of a run is
+    /// [`push_run_spans`]'s to cut.
+    fn font_id(&self, style: &engine::SpanStyle, class: engine::FontClass) -> Option<String> {
+        let script = (class == engine::FontClass::ComplexScript).then_some("Arab");
+        let font = style.resolve_font(self.theme, class, script)?;
+        Some(font_family_id(&font.family).to_string())
     }
 
-    /// Issue #852 — the size, weight, slant and face of a run whose
-    /// cascade-merged style is `style`. A run holds two sets of them and
+    /// Issue #852 — the size, weight and slant of a run whose cascade-merged
+    /// style is `style`, in the one `font` its text shows
+    /// (`SpanStyle::font_of`). A run holds two sets of them and
     /// shows all its characters in ONE: the complex-script set when it is
     /// marked (`SpanStyle::forces_complex_script`), whatever script its
     /// letters are in, else the Latin one. A value the set does not name is
     /// the document's default, never the other set's.
-    fn run_face(&self, style: &engine::SpanStyle, text: &str) -> RunFace {
-        let (latin, cs) = self.run_font_ids(style, text);
+    fn run_face(&self, style: &engine::SpanStyle, font: Option<&EngineFontFamily>) -> RunFace {
+        let family = font.map(|f| font_family_id(f).to_string());
         match style.forces_complex_script() {
             true => RunFace {
                 size: style.font_size_cs,
                 bold: style.bold_cs.unwrap_or(false),
                 italic: style.italic_cs.unwrap_or(false),
-                family: cs,
+                family,
             },
             false => RunFace {
                 size: style.font_size,
                 bold: style.bold.unwrap_or(false),
                 italic: style.italic.unwrap_or(false),
-                family: latin,
+                family,
             },
         }
     }
@@ -4641,22 +4679,20 @@ struct RunFace {
     family: Option<String>,
 }
 
-/// One layout span for `style` over `[start, end)` of `para_text`: the
+/// One layout span for `style` over `range`, whose text shows one `font`: the
 /// size (with the `<w:vertAlign>` shrink), colour, flags, resolved font
 /// id and order — before any caps split ([`push_caps_spans`]). Returns the
 /// span and its base px (the caps split's reference size).
-#[allow(clippy::too_many_arguments)]
 fn materialize_span(
-    para_text: &str,
     style: &engine::SpanStyle,
-    start: u32,
-    end: u32,
+    font: Option<&EngineFontFamily>,
+    range: std::ops::Range<u32>,
     sctx: StyleContext,
     default_size: f32,
     scale: f32,
 ) -> (StyleSpan, f32) {
-    let text = para_text.get(start as usize..end as usize).unwrap_or("");
-    let face = sctx.run_face(style, text);
+    let std::ops::Range { start, end } = range;
+    let face = sctx.run_face(style, font);
     let raw_base_px = face.size.unwrap_or(default_size) * scale;
     let vert = style.vert_align.unwrap_or(engine::VertAlign::Baseline);
     let (px_factor, shift_factor) = match vert {
@@ -4668,7 +4704,7 @@ fn materialize_span(
     /* Issue #355 — a theme colour supersedes the cached `w:val`. Issue #1019
     — text without a colour takes the one that shows on what it stands on. */
     let named = style.resolve_color(sctx.theme);
-    let ground = sctx.on(style.fill()).ground;
+    let ground = sctx.on(style.fill(sctx.theme)).ground;
     let span = StyleSpan {
         start,
         end,
@@ -4678,7 +4714,7 @@ fn materialize_span(
         italic: face.italic,
         underline: style.underline.unwrap_or(engine::UnderlineStyle::None),
         strike: style.strike.unwrap_or(false),
-        bg_color: style.shading(),
+        bg_color: style.shading(sctx.theme),
         font_family: face.family,
         caps_transform: false,
         baseline_shift_px: raw_base_px * shift_factor,
@@ -4702,7 +4738,7 @@ fn build_style_spans(
     default_size: f32,
     scale: f32,
 ) -> Vec<StyleSpan> {
-    let sctx = sctx.on(para.props.shading);
+    let sctx = sctx.on_paragraph(para);
     let len = para.text.len() as u32;
     let mut spans: Vec<StyleSpan> = Vec::new();
     let mut cursor = 0_u32;
@@ -4715,23 +4751,52 @@ fn build_style_spans(
     without `char_style`) takes the default character style over it. */
     let run_base = sctx.run_base(para.style_id.as_deref());
     let plain = sctx.text_style(&run_base, None);
-    let emit = |style: &engine::SpanStyle, start: u32, end: u32, out: &mut Vec<StyleSpan>| {
-        let (template, base_px) =
-            materialize_span(&para.text, style, start, end, sctx, default_size, scale);
-        push_caps_spans(&para.text, style, &template, base_px, out);
+    let mut emit = |style: &engine::SpanStyle, run: std::ops::Range<u32>| {
+        push_run_spans(
+            &para.text,
+            style,
+            run,
+            sctx,
+            default_size,
+            scale,
+            &mut spans,
+        );
     };
     for run in &para.spans {
         if run.start > cursor {
-            emit(&plain, cursor, run.start, &mut spans);
+            emit(&plain, cursor..run.start);
         }
         let effective = sctx.text_style(&run_base, Some(&run.style));
-        emit(&effective, run.start, run.end, &mut spans);
+        emit(&effective, run.start..run.end);
         cursor = run.end;
     }
     if cursor < len {
-        emit(&plain, cursor, len, &mut spans);
+        emit(&plain, cursor..len);
     }
     spans
+}
+
+/// The layout spans of `run`, a stretch of `text` in the cascade-merged
+/// `style`: one for each font its characters show (issue #415,
+/// `SpanStyle::font_stretches`), cut again where its capitals change size.
+fn push_run_spans(
+    text: &str,
+    style: &engine::SpanStyle,
+    run: std::ops::Range<u32>,
+    sctx: StyleContext,
+    default_size: f32,
+    scale: f32,
+    out: &mut Vec<StyleSpan>,
+) {
+    let shown = text.get(run.start as usize..run.end as usize);
+    style.font_stretches(sctx.theme, shown.unwrap_or(""), &mut |r, font| {
+        let part = match shown {
+            Some(_) => run.start + r.start as u32..run.start + r.end as u32,
+            None => run.clone(),
+        };
+        let (template, base_px) = materialize_span(style, font, part, sctx, default_size, scale);
+        push_caps_spans(text, style, &template, base_px, out);
+    });
 }
 
 /// Audit gap A.H3 — expand a single engine `StyleRun` into one or more
@@ -5132,15 +5197,21 @@ fn mark_line_metrics(
         &sctx.run_base(para.style_id.as_deref()),
         para.mark_style.as_deref(),
     );
-    let face = sctx.run_face(&style, "");
+    let face = sctx.run_face(&style, style.font_of(sctx.theme, "").as_ref());
     let script = match style.forces_complex_script() {
         true => text_pipeline::Script::Arabic,
         false => text_pipeline::Script::Latin,
     };
-    let r = fonts.resolve_detailed(script, face.family.as_deref(), face.bold, face.italic)?;
-    let measured = r.metrics_id.and_then(|id| fonts.face(id)).unwrap_or(r.face);
+    let r = layout::text_face(
+        fonts,
+        script,
+        face.family.as_deref(),
+        face.bold,
+        face.italic,
+    )?;
+    let measured = r.metrics_id.and_then(|id| fonts.line_metrics(id));
     Some((
-        measured.line_metrics(),
+        measured.unwrap_or(r.face.line_metrics()),
         face.size.unwrap_or(cfg.px_size) * scale,
     ))
 }
@@ -5253,7 +5324,7 @@ fn layout_story_blocks_cut(
                 } else {
                     field_layout::layout_fields(para, sctx)
                 };
-                paragraph_decor::stamp_paragraph_decor(&mut p, para, scale);
+                paragraph_decor::stamp_paragraph_decor(&mut p, para, sctx.theme, scale);
                 /* Issue #722 — asked where a note is cut between columns. */
                 p.flow.widow_control = sctx.widow_control(para);
                 LayoutBlock::Paragraph(p)
@@ -5695,7 +5766,7 @@ fn apply_page_decor(
         .run_defaults
         .clone()
         .merged_with(doc.line_number_style.clone().unwrap_or_default());
-    let number_family = sctx.run_font_ids(&number_run, "0").0;
+    let number_family = sctx.font_id(&number_run, engine::FontClass::Latin);
     let style = layout::decor::LineNumberStyle {
         family: number_family.as_deref(),
         px_size: number_run.font_size.unwrap_or(base_px) * scale,
@@ -5729,7 +5800,8 @@ fn apply_page_decor(
         let borders = page_sect
             .and_then(|s| sections[s].page_borders.as_ref())
             .filter(|b| b.shows_on(page_in_section))
-            .and_then(|b| layout::decor::page_border_box(b, page.size, page.margins, scale));
+            .map(|b| b.clone().in_theme(sctx.theme))
+            .and_then(|b| layout::decor::page_border_box(&b, page.size, page.margins, scale));
         if page.decor.borders != borders {
             page.decor.borders = borders;
             changed.push(pi);
@@ -5918,6 +5990,7 @@ fn transplant_reshaped_paragraph(
     placed: &mut ParagraphBox,
     fresh: ParagraphBox,
     source: &engine::Paragraph,
+    theme: Option<&engine::DocumentTheme>,
     scale: f32,
 ) {
     let ParagraphBox {
@@ -5948,7 +6021,7 @@ fn transplant_reshaped_paragraph(
     placed.direction = direction;
     placed.marker = marker;
     placed.set_borders(borders);
-    paragraph_decor::stamp_fill_and_marks(placed, source, scale);
+    paragraph_decor::stamp_fill_and_marks(placed, source, theme, scale);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6118,7 +6191,7 @@ fn lay_out_header_footer_box(
                 loop never stamped them, so a bordered / shaded header or
                 footer paragraph painted bare; the #43 field reshape
                 re-lays a band through here, so its restamp is covered. */
-                paragraph_decor::stamp_paragraph_decor(&mut p, para, scale);
+                paragraph_decor::stamp_paragraph_decor(&mut p, para, sctx.theme, scale);
                 LayoutBlock::Paragraph(p)
             }
             /* Issue #72 — `<w:tbl>` inside a part rides the SAME table
@@ -6541,18 +6614,7 @@ fn tab_stops_to_layout_px(
 Phase 5 PR 2 — table layout
 ==================================================================== */
 
-/// Issue #318 — deepest table nesting level laid out as a grid. The
-/// outermost table of a story is level 0; a table at this level or deeper
-/// is flattened to its paragraphs, in document (walk) order, stacked in
-/// the cell that holds it — a paint, never a hang — and the layout
-/// reports [`LayoutDegradeReason::NestingCapped`]. Thirty-two levels is
-/// far beyond any human-authored document (the deepest in the real-world
-/// corpus is four) yet keeps every box-tree walker downstream (paginator,
-/// renderer, PDF export, hit-testing) inside a bounded recursion; the
-/// model holds typed nesting up to `engine::MAX_TABLE_NESTING` (64 cells,
-/// issue #378 — every door keeps it); `InsertTable` stops at this depth.
-const MAX_TABLE_LAYOUT_DEPTH: u32 = 32;
-const _: () = assert!(MAX_TABLE_LAYOUT_DEPTH <= engine::MAX_TABLE_NESTING);
+pub(crate) use layout::MAX_TABLE_LAYOUT_DEPTH;
 
 /// Issue #318 — ONE top-level table layout: the inputs every nested call
 /// shares, plus the memo that lays each inner table out once per width.
@@ -6609,6 +6671,9 @@ struct TableLayout<'r, 'a> {
     /// Issue #356 / #875 — table address → its cells' resolved formatting
     /// and the room of their borders ([`Self::styled`]).
     styled: HashMap<usize, std::rc::Rc<StyledTable>>,
+    /// Issue #915 — table address → the table without its rows that take no
+    /// room ([`Self::shown`]); `None` where every row takes some.
+    shown: HashMap<usize, Option<std::rc::Rc<shown_rows::ShownTable>>>,
     /// Table past the cap address → its flattened paragraphs'
     /// `(min_content, max_content)`.
     flat_intrinsic: HashMap<usize, (f32, f32)>,
@@ -6664,6 +6729,7 @@ impl<'r, 'a> TableLayout<'r, 'a> {
             intrinsic: HashMap::new(),
             asked: HashMap::new(),
             styled: HashMap::new(),
+            shown: HashMap::new(),
             flat_intrinsic: HashMap::new(),
             asks: None,
             nesting_capped: false,
@@ -6744,8 +6810,9 @@ fn layout_table_box_at(
         available_width_px.to_bits(),
         tl.sctx.ground,
     );
+    let shown = tl.shown(table);
     if let Some(hit) = tl.boxes.get(&key) {
-        if cached_table_is_consistent(hit, table) {
+        if cached_table_is_consistent(hit, table, shown.as_deref()) {
             return hit.clone();
         }
         tl.boxes.remove(&key);
@@ -6759,10 +6826,20 @@ fn layout_table_box_at(
 
 /// Issue #318 — post-conditions a memoized `TableBox` must satisfy for
 /// the table it is about to stand in for (the [`cached_paragraph_is_consistent`]
-/// counterpart): one row box per model row, in order, each with one cell
-/// box per model cell carrying the cell's span and vertical-merge role.
-/// O(rows + cells).
-fn cached_table_is_consistent(cached: &TableBox, table: &engine::Table) -> bool {
+/// counterpart): one row box per model row that takes room (issue #915,
+/// `shown`: the table without the others, when there are any), in order,
+/// each with one cell box per model cell carrying the cell's span and
+/// vertical-merge role. O(rows + cells).
+fn cached_table_is_consistent(
+    cached: &TableBox,
+    table: &engine::Table,
+    shown: Option<&shown_rows::ShownTable>,
+) -> bool {
+    let table = shown.map_or(table, |(seen, _)| seen);
+    let source = |i: usize| match shown {
+        Some((_, rows)) => rows.get(i).copied(),
+        None => Some(i as u32),
+    };
     cached.rows.len() == table.rows.len()
         && cached
             .rows
@@ -6770,7 +6847,7 @@ fn cached_table_is_consistent(cached: &TableBox, table: &engine::Table) -> bool 
             .zip(&table.rows)
             .enumerate()
             .all(|(i, (row_box, row))| {
-                row_box.source_row == i as u32
+                Some(row_box.source_row) == source(i)
                     && row_box.cells.len() == row.cells.len()
                     && row_box.cells.iter().zip(row.grid_extents()).all(
                         |(cell_box, (ci, start, span))| {
@@ -6875,9 +6952,9 @@ fn table_width_of(columns: &[f32], available_width_px: f32) -> f32 {
     }
 }
 
-/// One grid layout of `table` (nesting level `depth`) — the body of
-/// [`layout_table_box`], reached through the memo for inner tables.
-fn layout_table_box_uncached(
+/// The grid layout of `table` (nesting level `depth`), all of whose rows
+/// take room — the body of [`shown_rows::layout_table_box_uncached`].
+fn layout_shown_table(
     tl: &mut TableLayout<'_, '_>,
     table: &engine::Table,
     available_width_px: f32,
@@ -6887,7 +6964,7 @@ fn layout_table_box_uncached(
     TABLE_GRID_LAYOUTS.with(|n| n.set(n.get() + 1));
     let plan = TablePlan::new(tl, table, available_width_px, depth);
     let mut rows = plan.lay_out(tl, 0..table.rows.len());
-    plan.settle(&mut rows, 0);
+    plan.settle(tl, &mut rows, 0);
     plan.table_box(rows)
 }
 
@@ -6983,7 +7060,15 @@ impl<'t> TablePlan<'t> {
             let mut blocks = cell.content.iter();
             blocks.all(|b| b.as_paragraph().is_some_and(|p| p.stands_in(room)))
         };
-        if model.cells.len() != row.cells.len() || !places().zip(&row.cells).all(stands) {
+        /* Issue #1061 — turned text and text that fills its cell. */
+        let own_way = |ci: usize| {
+            let format = self.styled.format.cell(ri, ci);
+            format.is_some_and(|f| f.text.turn().is_some() || f.text.fits())
+        };
+        if model.cells.len() != row.cells.len()
+            || (0..model.cells.len()).any(own_way)
+            || !places().zip(&row.cells).all(stands)
+        {
             return false;
         }
         let mut row_width = 0.0_f32;
@@ -7039,22 +7124,29 @@ impl<'t> TablePlan<'t> {
             content, the text starts beside a line, never on it. */
             let pad = rooms.padding(format, (ri, ci), scale);
             let content_width = (cell_width - pad.start - pad.end).max(0.0);
-            /* Issue #1019 — the cell's shading is what its text, and a table
-            in it, stands on. */
-            let around = tl.sctx.ground;
-            tl.sctx = tl.sctx.on(format.cell(ri, ci).and_then(|f| f.shading));
-            let inner_blocks = layout_cell_blocks(
-                tl,
-                &cell.blocks,
-                content_width,
-                self.depth + 1,
-                format.layer(ri, ci),
-            );
-            tl.sctx.ground = around;
+            let spot = cell_flow::CellSpot {
+                format,
+                at: (ri, ci),
+                cell,
+                depth: self.depth,
+            };
+            let turn = spot.turn().map(|way| layout::CellTurn {
+                way,
+                length: match props.height {
+                    Some(engine::RowHeight::Exact { twips }) if twips > 0 => {
+                        let height =
+                            rooms.beside_height(ri, true) + twips_to_layout_px(twips, scale);
+                        (height - pad.top - pad.bottom).max(0.0)
+                    }
+                    _ => spot.asked_length(tl, content_width),
+                },
+            });
+            let inner_blocks = spot.lay_out(tl, turn.map_or(content_width, |t| t.length));
             /* The rows make room for a merged cell below. */
             if cell.props.v_merge == engine::VMergeRole::None {
-                let measured = layout::stacked_height(&inner_blocks) + pad.top + pad.bottom;
-                row_height = row_height.max(measured);
+                let height =
+                    turn.map_or_else(|| layout::stacked_height(&inner_blocks), |t| t.length);
+                row_height = row_height.max(height + pad.top + pad.bottom);
             }
             cells_out.push(TableCellBox {
                 origin: Point { x, y: 0.0 },
@@ -7068,6 +7160,9 @@ impl<'t> TablePlan<'t> {
                 v_merge: cell.props.v_merge,
                 borders: styled.map(|f| f.borders.clone()).unwrap_or_default(),
                 shading: row_tint.or(styled.and_then(|f| f.shading)),
+                shade_lines: styled
+                    .filter(|_| row_tint.is_none())
+                    .and_then(|f| f.shade_lines),
                 content: inner_blocks,
                 padding_left: pad.start,
                 padding_top: pad.top,
@@ -7077,6 +7172,7 @@ impl<'t> TablePlan<'t> {
                 content_of: None,
                 gap: pad.gap,
                 table_lines: styled.map(|f| f.table_lines).unwrap_or_default(),
+                turn,
             });
         }
         /* `<w:trHeight>`: `atLeast` is a floor under the measured
@@ -7139,11 +7235,12 @@ impl<'t> TablePlan<'t> {
 
     /// What the rows of a table do to each other, for its rows from `first`
     /// on: whole groups that vertical merges tie together.
-    fn settle(&self, rows: &mut [TableRowBox], first: usize) {
+    fn settle(&self, tl: &mut TableLayout<'_, '_>, rows: &mut [TableRowBox], first: usize) {
         /* Audit gap C.M1 — the rows are high enough for the merged cells
         (issue #1053), and a merged cell is as tall as the rows it covers. */
         layout::fit_merged_cells(rows);
         layout::recompute_vmerge_spans(rows);
+        cell_flow::fill_turned_cells(tl, self, rows, first);
         /* Audit gap A.H1 — `<w:vAlign>`, now that every cell has its height. */
         layout::align_cells(rows, |row, cell| {
             self.styled
@@ -7184,16 +7281,36 @@ impl<'t> TablePlan<'t> {
         `bidiVisual`): the table's offset inside the band it was laid out
         for. Every placement site (paginator page parts, cell content,
         header/footer bands, note bodies) adds it to the band's x. */
-        let props = &self.styled.format.props;
-        let [start, end] = self.styled.rooms.outside(props.alignment);
+        let (format, rooms) = (&self.styled.format, &self.styled.rooms);
+        let outside = |alignment| {
+            let [start, end] = rooms.outside(alignment);
+            if self.rtl { [end, start] } else { [start, end] }
+        };
+        let alignment = format.props.alignment;
         layout::place_table(
             &mut table_box,
-            props.alignment,
-            twips_to_layout_px(props.indent_twips.unwrap_or(0), self.scale),
+            alignment,
+            twips_to_layout_px(format.props.indent_twips.unwrap_or(0), self.scale),
             self.rtl,
             self.available_width_px,
-            if self.rtl { [end, start] } else { [start, end] },
+            outside(alignment),
         );
+        /* Issue #1062 — a row that stands somewhere else. */
+        let at = (table_box.placement_dx, self.width);
+        for (ri, row) in table_box.rows.iter_mut().enumerate() {
+            let Some(place) = format.row(ri).place else {
+                continue;
+            };
+            layout::place_row(
+                at,
+                row,
+                place.alignment,
+                twips_to_layout_px(place.indent_twips, self.scale),
+                self.rtl,
+                self.available_width_px,
+                outside(Some(place.alignment)),
+            );
+        }
         table_box
     }
 }
@@ -7276,6 +7393,8 @@ fn autofit_distribute_uncached(
 
     let mut col_natural: Vec<f32> = vec![MIN_COL_WIDTH_PT * scale; n_cols];
     let mut col_min_content: Vec<f32> = vec![0.0_f32; n_cols];
+    /* Issue #1061 — the lines `<w:noWrap/>` keeps whole. */
+    let mut col_lines: Vec<f32> = vec![0.0_f32; n_cols];
     /* Issue #356 — each cell is measured with its table-style layer (a
     bold header row is wider), as it will be laid out. */
     let styled = tl.styled(table, depth);
@@ -7284,12 +7403,26 @@ fn autofit_distribute_uncached(
         let asks = kept_table::row_asks(tl, table, ri, asking, |tl, ci| {
             let cell = &row.cells[ci];
             if matches!(cell.props.v_merge, engine::VMergeRole::Continue) {
-                return [0.0; 2];
+                return kept_table::CellAsk::default();
             }
-            let layer = styled.format.layer(ri, ci);
-            let line = cell_natural_width(tl, &cell.blocks, probe_width, depth + 1, layer);
-            let word = measure_unbreakable_width_at(tl, &cell.blocks, depth + 1, layer).0;
-            [word, line]
+            let spot = cell_flow::CellSpot {
+                format: &styled.format,
+                at: (ri, ci),
+                cell,
+                depth,
+            };
+            /* L2.2 (#7) — min-content probe: the longest stretch between two
+            break opportunities. */
+            let (word, unbroken) = spot.widths(tl);
+            /* Lay out at the probe width — max line width across all
+            paragraphs is the natural fit. */
+            let line = if spot.turn().is_some() {
+                word
+            } else {
+                let layer = styled.format.layer(ri, ci);
+                cell_natural_width(tl, &cell.blocks, probe_width, depth + 1, layer)
+            };
+            [word, line, spot.unwrapped(unbroken).unwrap_or(0.0)]
         });
         for (ci, col_cursor, span) in row.grid_extents() {
             let cell = &row.cells[ci];
@@ -7302,9 +7435,7 @@ fn autofit_distribute_uncached(
             symmetrically here so the measure matches the actual fit. */
             let pad = styled.rooms.padding(&styled.format, (ri, ci), scale);
             let pad = pad.start + pad.end;
-            /* Lay out at the probe width — max line width across all
-            paragraphs is the natural fit. */
-            let [cell_min_content, natural_content_w] = asks[ci];
+            let [cell_min_content, natural_content_w, unwrapped] = asks[ci];
             let cell_natural = natural_content_w + pad;
             let share = cell_natural / span as f32;
             for i in 0..span {
@@ -7313,11 +7444,14 @@ fn autofit_distribute_uncached(
                     col_natural[ci] = share;
                 }
             }
-            /* L2.2 (#7) — min-content probe. Width=1.0 forces the line
-            breaker to wrap at every available break opportunity from
-            `icu_segmenter`; the resulting max line width is the
-            longest atom that cannot be split. Padding is folded into
-            the floor on the same basis as the natural measure. */
+            if unwrapped > 0.0 {
+                let share = (unwrapped + pad) / span as f32;
+                for w in col_lines.iter_mut().skip(col_cursor).take(span) {
+                    *w = w.max(share);
+                }
+            }
+            /* Padding is folded into the floor on the same basis as the
+            natural measure. */
             let min_share = (cell_min_content + pad) / span as f32;
             for i in 0..span {
                 let ci = col_cursor + i;
@@ -7334,7 +7468,7 @@ fn autofit_distribute_uncached(
     let mut col_floor: Vec<f32> = (0..n_cols)
         .map(|i| {
             let hint = grid_hint.get(i).copied().unwrap_or(0.0);
-            hint.max(col_min_content[i])
+            hint.max(col_min_content[i]).max(col_lines[i])
         })
         .collect();
     for i in 0..n_cols {
@@ -7355,7 +7489,20 @@ fn autofit_distribute_uncached(
     let grid_total: f32 = grid_hint.iter().fold(0.0, |sum, w| sum + w.max(0.0));
     let grid_yields = role == GridRole::Yields || grid_total <= available_width_px + GRID_SLACK_PX;
     if grid_yields && floor_total > available_width_px {
-        col_floor = col_min_content;
+        col_floor.clone_from(&col_min_content);
+        for (floor, line) in col_floor.iter_mut().zip(&col_lines) {
+            *floor = floor.max(*line);
+        }
+        floor_total = col_floor.iter().sum();
+    }
+    /* Issue #1061 — a column grows with a line that may not wrap while the
+    table has the room. Without it, it wraps. */
+    if floor_total > available_width_px && col_lines.iter().any(|w| *w > 0.0) {
+        for i in 0..n_cols {
+            let hint = grid_hint.get(i).copied().unwrap_or(0.0);
+            let hint = if grid_yields { 0.0 } else { hint };
+            col_floor[i] = hint.max(col_min_content[i]);
+        }
         floor_total = col_floor.iter().sum();
     }
 
@@ -7674,10 +7821,19 @@ fn table_asked_width(tl: &mut TableLayout<'_, '_>, table: &engine::Table, depth:
             if !matches!(cell.props.v_merge, engine::VMergeRole::Continue) {
                 let pad = styled.rooms.padding(&styled.format, (ri, ci), scale);
                 let pad = pad.start + pad.end;
-                let layer = styled.format.layer(ri, ci);
-                let content = measure_unbreakable_width_at(tl, &cell.blocks, depth + 1, layer)
-                    .0
-                    .max(nested_asked_width(tl, &cell.blocks, depth + 1));
+                let spot = cell_flow::CellSpot {
+                    format: &styled.format,
+                    at: (ri, ci),
+                    cell,
+                    depth,
+                };
+                let (word, line) = spot.widths(tl);
+                let content = word.max(spot.unwrapped(line).unwrap_or(0.0));
+                let content = if spot.turn().is_some() {
+                    content
+                } else {
+                    content.max(nested_asked_width(tl, &cell.blocks, depth + 1))
+                };
                 let share = (content + pad) / span as f32;
                 for w in asked.iter_mut().skip(col).take(span) {
                     *w = w.max(share);
@@ -7836,8 +7992,11 @@ fn empty_paragraph_mark(
     });
     let mark = sctx.text_style(&run_base, own_mark.as_ref());
     let doc_default = sctx.text_style(&sctx.run_base(None), None);
-    let (base_span, _) = materialize_span("", &doc_default, 0, 0, sctx, default_size, scale);
-    let (mark_span, _) = materialize_span("", &mark, 0, 0, sctx, default_size, scale);
+    let sized = |style: &engine::SpanStyle| {
+        let font = style.font_of(sctx.theme, "");
+        materialize_span(style, font.as_ref(), 0..0, sctx, default_size, scale).0
+    };
+    let (base_span, mark_span) = (sized(&doc_default), sized(&mark));
     let complex = mark.forces_complex_script();
     let pitch = match para.props.line_height {
         None | Some(engine::LineHeight::Auto { .. }) => {
@@ -8157,7 +8316,7 @@ fn layout_cell_blocks(
             sctx,
             tl.cache,
         );
-        paragraph_decor::stamp_paragraph_decor(&mut pb, &p, tl.scale);
+        paragraph_decor::stamp_paragraph_decor(&mut pb, &p, sctx.theme, tl.scale);
         /* Issue #126 — a cell's fields resolve per page like the body's. */
         pb.fields = field_layout::layout_fields(&p, sctx);
         pb.flow.widow_control = sctx.widow_control(&p);
@@ -8281,6 +8440,7 @@ fn build_line_run_geom(line: &LineBox, line_abs_x: f32, faces: &FaceMap) -> Vec<
             src_end: run.source_range.end,
             slots,
             caret: run_caret_extents(run, faces),
+            formula: run.math.clone().map(|math| (math, run_start_x)),
         });
         pen += run_advance;
     }
@@ -8364,6 +8524,7 @@ fn nearest_line(geom: &[LineGeom], x: f32, y: f32) -> Option<&LineGeom> {
     including) the `Cell` step of the innermost cell holding the point. */
     let mut scope: &[BridgePathStep] = &[];
     let mut depth = 0usize;
+    let place = (x, y);
     for l in geom {
         for (level, cell) in l.cells.iter().enumerate().skip(depth).rev() {
             if cell.contains(x, y)
@@ -8378,10 +8539,13 @@ fn nearest_line(geom: &[LineGeom], x: f32, y: f32) -> Option<&LineGeom> {
     geom.iter()
         .filter(|l| l.path.steps.starts_with(scope))
         .min_by(|a, b| {
-            band_y_dist(a, y)
-                .total_cmp(&band_y_dist(b, y))
-                .then_with(|| line_x_dist(a, x).total_cmp(&line_x_dist(b, x)))
-                .then_with(|| line_y_dist(a, y).total_cmp(&line_y_dist(b, y)))
+            /* Issue #1061 — turned lines are told apart in their own space
+            when the point is in their cell. */
+            let far = |l: &LineGeom| l.distance(place, l.turn.is_some_and(|t| t.level < depth));
+            let ([a0, a1, a2], [b0, b1, b2]) = (far(a), far(b));
+            a0.total_cmp(&b0)
+                .then_with(|| a1.total_cmp(&b1))
+                .then_with(|| a2.total_cmp(&b2))
         })
 }
 
@@ -8578,6 +8742,7 @@ fn collect_paragraph_line_geom(
             rtl: para_box.direction == ShapingDirection::Rtl,
             slots,
             runs,
+            turn: None,
         });
     }
 }
@@ -8657,8 +8822,25 @@ fn collect_table_line_geom_at(
             border-box origin, so every caret, highlight and click in a
             cell sat one left padding (Word's stock 5.4 pt) off its
             glyphs — and a nested table would compound that per level. */
-            let content_x = cell_x + cell.padding_left;
-            let content_y = cell_y + cell.padding_top;
+            let inside = cell
+                .content_transform()
+                .then(layout::Transform::translate(row_x, row_y));
+            /* Issue #1061 — turned text is collected in the space it was laid
+            out in, then put on the page. */
+            let turned = cell.turn.is_some();
+            let (content_x, content_y) = inside.as_translation().unwrap_or((0.0, 0.0));
+            let [left, above, right, below] = if turned {
+                cell.edges_in_content(true)
+            } else {
+                let above = -cell.padding_top;
+                [
+                    cell_x,
+                    above,
+                    cell_x + cell.size.width,
+                    cell.size.height + above,
+                ]
+            };
+            let first = out.len();
             /* Issue #568 — the cell's border box (a restart cell's
             `size.height` already spans its vertical merge), pushed onto
             the enclosing chain for everything inside it. */
@@ -8674,10 +8856,7 @@ fn collect_table_line_geom_at(
             cell above its text (top padding, a `vAlign` offset), the last
             the cell below it, so a click low in a short cell lands on its
             last line. Content coordinates, like the blocks' origins. */
-            let claims = block_hit_claims(
-                &cell.content,
-                Some((-cell.padding_top, cell.size.height - cell.padding_top)),
-            );
+            let claims = block_hit_claims(&cell.content, Some((above, below)));
             for (block_idx, content) in cell.content.iter().enumerate() {
                 let mut steps = Vec::with_capacity(table_path.len() + 2);
                 steps.extend_from_slice(table_path);
@@ -8699,8 +8878,8 @@ fn collect_table_line_geom_at(
                             a click anywhere in the cell lands on this
                             paragraph's lines — not the leftmost cell that
                             happens to share `y_top`. */
-                            left: cell_x,
-                            width: cell.size.width,
+                            left,
+                            width: right - left,
                             claim: claims.get(block_idx).copied().unwrap_or(NO_CLAIM),
                             cells: &cells,
                         },
@@ -8718,6 +8897,9 @@ fn collect_table_line_geom_at(
                         out,
                     ),
                 }
+            }
+            if turned {
+                turned_lines::turn_lines(&mut out[first..], inside, enclosing.len());
             }
         }
     }
@@ -9088,6 +9270,7 @@ fn hit_test_geom_hinted(geom: &[LineGeom], x: f32, y: f32) -> (BridgeLogicalPos,
     let Some(line) = nearest_line(geom, x, y) else {
         return (bpos_top(0, 0), LineHint::default());
     };
+    let (x, _) = line.local(x, y);
     let offset = match line_edge_at(line, x) {
         Some(edge) => line.edge_byte(edge),
         None => line
@@ -9153,6 +9336,7 @@ fn word_target_geom(geom: &[LineGeom], x: f32, y: f32) -> (BridgeBlockPath, Word
     let Some(line) = nearest_line(geom, x, y) else {
         return (bpos_top(0, 0).path, WordTarget::Char(0));
     };
+    let (x, _) = line.local(x, y);
     let target = match line_edge_at(line, x) {
         Some(LineEdge::End) => WordTarget::LineEnd {
             start: line.start_byte,
@@ -9274,8 +9458,9 @@ fn reachable_at_x(geom: &[LineGeom], x: f32) -> Vec<bool> {
                 let e = cells
                     .entry(key(&l.path.steps[..=i]))
                     .or_insert((f32::INFINITY, f32::NEG_INFINITY));
-                e.0 = e.0.min(l.hit_left);
-                e.1 = e.1.max(l.hit_left + l.hit_width);
+                let (lo, hi) = l.across();
+                e.0 = e.0.min(lo);
+                e.1 = e.1.max(hi);
             }
         }
     }
@@ -9318,13 +9503,18 @@ fn reachable_at_x(geom: &[LineGeom], x: f32) -> Vec<bool> {
 /// by distance to `ideal`. Falls back to the unrestricted scan when the
 /// caret's own line is not reachable at `ideal` (the reachability model
 /// does not describe this layout), and to [`table_exit_line`] when
-/// nothing is found from inside a cell.
+/// nothing is found from inside a cell. Issue #1061 — from a line of turned
+/// text the step, and `ideal`, are of its own space
+/// ([`turned_lines::line_beside`]).
 fn vertical_target<'a>(
     geom: &'a [LineGeom],
     cur_line: &LineGeom,
     ideal: f32,
     going_up: bool,
 ) -> Option<&'a LineGeom> {
+    if cur_line.turn.is_some() {
+        return turned_lines::line_beside(geom, cur_line, ideal, going_up);
+    }
     let reachable = reachable_at_x(geom, ideal);
     let cur_reachable = geom
         .iter()
@@ -9336,9 +9526,9 @@ fn vertical_target<'a>(
             continue;
         }
         let on_other_side = if going_up {
-            line.y_top + 0.5 < cur_line.y_top
+            line.top() + 0.5 < cur_line.y_top
         } else {
-            line.y_top > cur_line.y_top + 0.5
+            line.top() > cur_line.y_top + 0.5
         };
         if !on_other_side {
             continue;
@@ -9349,8 +9539,8 @@ fn vertical_target<'a>(
                 /* Prefer the candidate CLOSER in Y to the current line;
                 tie-break by X-overlap with `ideal` (same-height lines at
                 different X spans). */
-                let cur_dy = (line.y_top - cur_line.y_top).abs();
-                let b_dy = (b.y_top - cur_line.y_top).abs();
+                let cur_dy = (line.top() - cur_line.y_top).abs();
+                let b_dy = (b.top() - cur_line.y_top).abs();
                 if cur_dy < b_dy - 0.5 {
                     Some(line)
                 } else if (cur_dy - b_dy).abs() < 0.5 {
@@ -9432,8 +9622,7 @@ fn nearest_slot_by_x(slots: &[CaretSlot], target_x: f32) -> Option<&CaretSlot> {
 /// multiple cells (the cell that contains `ideal_x` wins; if none
 /// does, the nearest one).
 fn x_distance_to_line(line: &LineGeom, target_x: f32) -> f32 {
-    let left = line.hit_left;
-    let right = line.hit_left + line.hit_width;
+    let (left, right) = line.across();
     if target_x < left {
         left - target_x
     } else if target_x > right {
@@ -9895,7 +10084,7 @@ struct CaretFontSlots {
 
 /// Issue #423 — the theme script tag for the complex-script slot at
 /// `offset`: the nearest complex-script character (back, then forward),
-/// as layout's `run_font_ids` takes the run's first; `Arab` when the
+/// as layout (`SpanStyle::font_of`) takes the run's first; `Arab` when the
 /// paragraph has none (the theme's Arabic row is the bidi default).
 fn caret_script_tag(para: &engine::Paragraph, offset: u32) -> &'static str {
     let text = para.text.as_str();
@@ -10212,12 +10401,12 @@ fn caret_rect_geom(
             line.baseline - line.y_top,
             line.y_top + line.height - line.baseline,
         ));
-    BridgeRect {
+    line.on_page(BridgeRect {
         x,
         y: line.baseline - above,
         w: caret_w,
         h: above + below,
-    }
+    })
 }
 
 /// Affinity-aware x lookup. At a BiDi seam two slots share the same
@@ -10366,12 +10555,12 @@ fn selection_rects_geom(
             let xa = nearest_slot_x(&run.slots, clip_lo, line.start_x);
             let xb = nearest_slot_x(&run.slots, clip_hi, line.start_x);
             let (x0, x1) = if xa <= xb { (xa, xb) } else { (xb, xa) };
-            rects.push(BridgeRect {
+            rects.push(line.on_page(BridgeRect {
                 x: x0,
                 y: line.y_top,
                 w: x1 - x0,
                 h: line.height,
-            });
+            }));
         }
     }
     rects
@@ -10425,12 +10614,12 @@ fn point_comment_rect(geom: &[LineGeom], pos: &BridgeLogicalPos, w: f32) -> Opti
         .iter()
         .find(|l| l.path == pos.path && pos.offset >= l.start_byte && pos.offset <= l.end_byte)?;
     let x = slot_x_for_byte_with_affinity(line, pos.offset, CaretAffinity::LeadingX);
-    Some(BridgeRect {
+    Some(line.on_page(BridgeRect {
         x: x - w / 2.0,
         y: line.y_top,
         w,
         h: line.height,
-    })
+    }))
 }
 
 /// The formatting of a replaced character: as it was, and — issue #846 — for
@@ -10462,7 +10651,9 @@ fn replaced_text_style(
         });
     }
     let p = doc.paragraph_at_path(&bridge_to_engine_path(start.path.clone()))?;
-    ((start.offset as usize) < p.text.len()).then(|| ReplacedStyle {
+    /* Issue #898 — a formula says nothing about text. */
+    let text = (start.offset as usize) < p.text.len() && !p.is_formula(start.offset);
+    text.then(|| ReplacedStyle {
         in_link: p.style_at(start.offset),
         outside: p.unlinked_style_at(start.offset, &doc.char_styles),
     })
@@ -11475,7 +11666,17 @@ fn a11y_rows(
     its first grid column. Continue cells are skipped from the DOM — the
     Restart cell carries the span. */
     let mut rows: Vec<A11yRow> = Vec::with_capacity(range.len());
+    /* Issue #915 — a row that takes no room is not read, and no merged cell
+    counts it. */
+    let gone = scope
+        .sctx
+        .map(|s| s.hidden.collapsed_rows(t))
+        .unwrap_or_default();
+    let shows = |r: u32| gone.get(r as usize) != Some(&true);
     for (r, row) in range.clone().zip(t.rows.range(range)) {
+        if !shows(r as u32) {
+            continue;
+        }
         let mut out_cells: Vec<A11yCell> = Vec::with_capacity(row.cells.len());
         for (c, cell) in row.cells.iter().enumerate() {
             /* Continue rows are visually owned by the Restart above —
@@ -11488,7 +11689,7 @@ fn a11y_rows(
             let region = t.cell_region(r as u32, c as u32);
             let row_span = match region {
                 Some(g) if cell.props.v_merge == engine::VMergeRole::Restart => {
-                    g.bottom - g.top + 1
+                    (g.top..=g.bottom).filter(|&r| shows(r)).count() as u32
                 }
                 _ => 1,
             };
@@ -11532,21 +11733,25 @@ fn a11y_rows(
 ///
 /// Issues #359 / #104 / #249 — `font_slot` routes the size / weight /
 /// slant / family onto the Latin set, the complex-script twins, or (the
-/// default, Word's ribbon) both.
-fn patch_to_span_style(attrs: &TextAttrsPatch) -> SpanStyle {
-    let style = patch_to_latin_span_style(attrs);
+/// default, Word's ribbon) both. `family` is the one the patch's
+/// `font_family` names, `slot` where it goes ([`Engine::picked_font`]).
+fn patch_to_span_style(
+    attrs: &TextAttrsPatch,
+    family: Option<EngineFontFamily>,
+    slot: Option<bridge::FontSlot>,
+) -> SpanStyle {
+    let style = patch_to_latin_span_style(attrs, family);
     let style = text_effects::with_patch(style, attrs.effects)
         .with_color_behind(attrs.bg_color.map(|c| [c.r, c.g, c.b, c.a]));
-    match attrs.font_slot.unwrap_or_default() {
-        bridge::FontSlot::Both => style.with_cs_twins(),
-        bridge::FontSlot::Latin => style,
-        bridge::FontSlot::ComplexScript => style.into_cs_only(),
-    }
+    picked_font::into_font_slot(style, slot)
 }
 
 /// [`patch_to_span_style`] before the slot routing: every field on its
 /// Latin slot.
-fn patch_to_latin_span_style(attrs: &TextAttrsPatch) -> SpanStyle {
+fn patch_to_latin_span_style(
+    attrs: &TextAttrsPatch,
+    family: Option<EngineFontFamily>,
+) -> SpanStyle {
     SpanStyle {
         font_size: attrs.font_size,
         color: attrs.color.map(|c| text_color([c.r, c.g, c.b, c.a])),
@@ -11556,8 +11761,9 @@ fn patch_to_latin_span_style(attrs: &TextAttrsPatch) -> SpanStyle {
         underline: attrs.underline.map(bridge_to_engine_underline),
         strike: attrs.strike,
         bg_color: None,
+        bg_pattern: None,
         highlight: None,
-        font_family: attrs.font_family.as_deref().and_then(parse_font_family),
+        font_family: family,
         /* Audit gap A.H3 — closed: `TextAttrsPatch` now carries
         `caps` / `small_caps` so the toolbar's Caps controls
         round-trip through the same `ApplyFormatting` path as
@@ -11696,6 +11902,18 @@ impl Engine {
                 range,
             };
         }
+        let next_cell = Command::MoveCaret {
+            direction: if shift {
+                MoveDirection::PrevCell
+            } else {
+                MoveDirection::NextCell
+            },
+            extend: false,
+        };
+        /* Issue #898 — in a formula, to the next part to fill in. */
+        if self.in_equation() {
+            return next_cell;
+        }
         let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
         let collapsed = start == end;
         let in_cell = sel
@@ -11721,14 +11939,6 @@ impl Engine {
         let level_range = BridgeLogicalRange {
             start: start.clone(),
             end,
-        };
-        let next_cell = Command::MoveCaret {
-            direction: if shift {
-                MoveDirection::PrevCell
-            } else {
-                MoveDirection::NextCell
-            },
-            extend: false,
         };
         if at_item_start {
             if !shift {
@@ -11793,6 +12003,11 @@ impl Engine {
         let address = self.address_ended_by(&cmd);
         let revision = self.undo.revision();
         let evt = self.apply_one(cmd).await;
+        /* Issue #898 — so does the structure that typing in a formula
+        completes. */
+        if let Some(typed) = self.equation_builds.take() {
+            return self.build_up_typed(typed, evt);
+        }
         match address {
             Some(address) if self.undo.revision() != revision => {
                 self.link_typed_address(address, evt)
@@ -12090,6 +12305,9 @@ impl Engine {
 
     /// The handler of `cmd`, past every gate.
     async fn run_command(&mut self, cmd: Command) -> Event {
+        if let Some(evt) = self.equation_command(&cmd) {
+            return evt;
+        }
         match cmd {
             Command::Ping => Event::Pong,
             /* Issue #664 — answered above, before the gates. */
@@ -12377,9 +12595,24 @@ impl Engine {
             Command::SetSelection { range, caret } => self.do_set_selection(range, caret),
             Command::ExtendSelection { to, .. } => self.do_extend_selection(to),
             Command::SelectAll => self.do_select_all(),
+            Command::MoveCaret {
+                direction: MoveDirection::OutOfEquation,
+                ..
+            } => self.selection_changed(),
             /* Issue #462 — a move past the lazy band grows it first. */
             Command::MoveCaret { direction, extend } => {
-                self.do_move_caret_reaching(direction, extend)
+                let before = self.selection.clone();
+                let evt = self.do_move_caret_reaching(direction, extend);
+                match extend {
+                    true => evt,
+                    false => self.enter_crossed_equation(before, direction, evt),
+                }
+            }
+            Command::InsertEquation { linear, replace } => {
+                self.do_insert_equation(&linear, replace)
+            }
+            Command::SetEquationLayout { display, align } => {
+                self.do_set_equation_layout(display, align)
             }
             Command::BeginComposition { at } => self.do_begin_composition(at),
             Command::UpdateComposition { text, target_range } => {
@@ -12618,6 +12851,11 @@ impl Engine {
             Command::SetEvenOddHeaders { enabled } => self.do_set_even_odd_headers(enabled),
             Command::SetPageColor { color, theme } => self.do_set_page_color(color, theme),
             Command::SetWatermark { watermark } => self.do_set_watermark(watermark),
+            Command::SetPictureWatermark {
+                image,
+                scale,
+                washout,
+            } => self.do_set_picture_watermark(image, scale, washout),
             Command::InsertHorizontalLine => self.do_insert_horizontal_line(),
             Command::SelectObject {
                 path,
@@ -12859,7 +13097,13 @@ impl Engine {
                 range,
                 text,
                 author,
-            } => self.over_selection(range, |e, r| e.do_insert_comment(r, text, author)),
+            } => {
+                let named = range.is_some();
+                self.over_selection(range, |e, r| {
+                    let r = if named { r } else { e.word_at_caret(r) };
+                    e.do_insert_comment(r, text, author)
+                })
+            }
             Command::DeleteComment { id } => self.do_delete_comment(id),
             Command::ResolveComment { id, resolved } => self.do_resolve_comment(id, resolved),
             Command::ReplyToComment {
@@ -13098,7 +13342,8 @@ impl Engine {
         attrs: TextAttrsPatch,
     ) -> Event {
         let default_size = self.layout_cfg.as_ref().map_or(16.0, |c| c.px_size);
-        let patch = patch_to_span_style(&attrs);
+        let (family, slot) = self.picked_font(attrs.font_family.as_deref(), attrs.font_slot);
+        let patch = patch_to_span_style(&attrs, family, slot);
         self.format_text("ApplyFormatting", range, patch, |range| {
             Event::FormattingChanged {
                 range,
@@ -13248,7 +13493,7 @@ impl Engine {
             let (start, end) = ordered(sel.anchor, sel.caret);
             let collapsed = start == end;
             let current = e.attrs_at(start.clone(), collapsed);
-            let mixed = e.attrs_mixed_over(&start, &end);
+            let mixed = e.attrs_mixed_over(&start, &end, "Arab").shown;
             /* Issue #509 — a range's target state comes from EVERY character
             it reaches (all on -> off, else on), cells and rectangles
             included; a caret, or a range with nothing to read, keeps the
@@ -15711,7 +15956,9 @@ impl Engine {
                             /* The two are one on the page: a page break
                             before the paragraph is one before its cap. */
                             c.frame.flow.page_break_before |= para.props.page_break_before;
-                            paragraph_decor::stamp_paragraph_decor(&mut probe, para, scale);
+                            paragraph_decor::stamp_paragraph_decor(
+                                &mut probe, para, sctx.theme, scale,
+                            );
                             cap_bottom = c.bottom_in_text(&probe, &font_stack);
                             let mut frame = c.into_frame(&probe, &font_stack);
                             frame.flow.auto_before = paragraph_gap::automatic_before(para, sctx);
@@ -15740,7 +15987,12 @@ impl Engine {
                         strokes, `<w:shd>` shading and the tracked-mark
                         pilcrow, stamped by the ONE helper every
                         paragraph path shares (issue #455). */
-                        paragraph_decor::stamp_paragraph_decor(&mut para_box, para, scale);
+                        paragraph_decor::stamp_paragraph_decor(
+                            &mut para_box,
+                            para,
+                            sctx.theme,
+                            scale,
+                        );
                         /* In columns of different widths the next paragraph
                         may turn out another box. */
                         if !section.columns.has_explicit_widths() {
@@ -15749,7 +16001,13 @@ impl Engine {
                                 .and_then(|i| doc.blocks.get(i as usize));
                             let direction =
                                 |p: &engine::Paragraph| resolve_base_direction(p, &cfg, sctx);
-                            paragraph_decor::note_follower(&mut para_box, below, direction, scale);
+                            paragraph_decor::note_follower(
+                                &mut para_box,
+                                below,
+                                sctx.theme,
+                                direction,
+                                scale,
+                            );
                         }
                         /* Issue #95 / #178 / #179 — pagination
                         constraints from the resolved (style-cascaded)
@@ -16263,7 +16521,7 @@ impl Engine {
                 &page_scene,
                 &mut self.atlas,
                 |id| self.fonts.get(id).cloned(),
-                |rel| image_cache.get(rel).map(|r| r.bitmap.clone()),
+                |rel, washout| image_cache.get(rel).map(|r| r.shown(washout)),
                 clip_rect,
             ) {
                 return Err(Box::new(Event::error_kind(
@@ -16503,13 +16761,15 @@ impl Engine {
             &mut bytes,
         ) {
             Ok(report) => {
-                for w in &report.warnings {
+                let mut warnings = foreign_pictures::named(&report.drawn_pictures, &doc.media);
+                warnings.extend(report.warnings);
+                for w in &warnings {
                     warn_console(&format!("ExportPdf: {w:?}"));
                 }
                 Event::PdfExported {
                     bytes,
                     pages: pages.len() as u32,
-                    notes: export_report::bridge_export_notes(&report.warnings),
+                    notes: export_report::bridge_export_notes(&warnings),
                 }
             }
             Err(e) => Event::error_kind(bridge::ErrorKind::Internal, format!("ExportPdf: {e}")),
@@ -17784,6 +18044,7 @@ impl Engine {
                     author: def.map(|d| d.author.clone()).unwrap_or_default(),
                     resolved: def.is_some_and(|d| d.resolved),
                     rects,
+                    rtl: geom.iter().any(|l| l.rtl && l.path == start.path),
                 })
             })
             .collect();
@@ -18170,10 +18431,15 @@ impl Engine {
             Ok(p) => p,
             Err(e) => return *e,
         };
-        let object = match self.document_geometry() {
-            Ok(geom) => self.clicked_object(&geom, &pos, point),
+        let geom = match self.document_geometry() {
+            Ok(geom) => geom,
             Err(e) => return *e,
         };
+        let object = self.clicked_object(&geom, &pos, point);
+        /* Issue #898 — a click on a formula goes into it. */
+        if object.is_none() && self.press_in_equation(&geom, point) {
+            return self.selection_changed();
+        }
         let (start, end) = object.unwrap_or_else(|| (pos.clone(), pos));
         let reply = self.do_set_selection(
             BridgeLogicalRange {
@@ -18193,6 +18459,10 @@ impl Engine {
     /// Extension never switches stories — the moving end stays in the
     /// document the anchor lives in (`do_extend_selection` clamps there).
     fn do_extend_selection_to_point(&mut self, page_idx: u32, at: BridgePoint) -> Event {
+        /* Issue #898 — a drag inside a formula selects a part of it. */
+        if let Some(evt) = self.drag_in_equation(page_idx, at) {
+            return evt;
+        }
         let hit = self.page_point_to_document(page_idx, at).and_then(|at| {
             let geom = self.geometry_at_point(at)?;
             let on_mark = mark_selection::is_on_mark(&geom, at.x, at.y);
@@ -18381,6 +18651,9 @@ impl Engine {
         if let Some(evt) = self.follow_note_mark(&geom, at) {
             return evt;
         }
+        if let Some(evt) = self.double_click_in_equation(at, at) {
+            return evt;
+        }
         let (lo, hi) = self.unit_range_at(&geom, at, SelectionUnit::Word);
         self.select_unit_range(lo, hi, SelectionUnit::Word)
     }
@@ -18422,6 +18695,11 @@ impl Engine {
             Ok(p) => p,
             Err(e) => return *e,
         };
+        if unit == SelectionUnit::Word
+            && let Some(evt) = self.double_click_in_equation(from, to)
+        {
+            return evt;
+        }
         let unit_at = |at| Ok(self.unit_range_at(&self.geometry_at_point(at)?, at, unit));
         let ((first_lo, first_hi), (lo, hi)) = match (unit_at(from), unit_at(to)) {
             (Ok(first), Ok(last)) => (first, last),
@@ -18598,6 +18876,9 @@ impl Engine {
             sel.anchor = anchor;
             sel.caret = caret;
         }
+        /* Issue #1061 — an arrow points along the page; turned text reads it
+        in its own space. */
+        let direction = self.arrow_in_line(&sel.caret, direction);
         /* Phase 3 (#39) — story-aware document view; word-steps + doc-end
         must walk the story's paragraphs, not the body's. */
         let doc = self.selection_doc();
@@ -18704,6 +18985,8 @@ impl Engine {
             MoveDirection::ParagraphDown => (step_paragraph(&doc, sel.caret.clone(), true), None),
             MoveDirection::DocHome => (story_edge_pos(&doc, false), None),
             MoveDirection::DocEnd => (story_edge_pos(&doc, true), None),
+            /* Answered before: the caret is in no formula here. */
+            MoveDirection::OutOfEquation => (sel.caret.clone(), None),
             MoveDirection::NextCell | MoveDirection::PrevCell => {
                 /* Issue #76 — resolve against the tree the caret
                 addresses (story tables included), then apply a row
@@ -18781,8 +19064,18 @@ impl Engine {
                     None if going_up => geom.last(),
                     None => geom.first(),
                 };
+                let mut keeps_column = true;
                 let new_caret = match target {
                     Some(line) => {
+                        /* Issue #1061 — into turned text, or out of it. */
+                        let ideal = match cur {
+                            Some(from) if from.shares_space_with(line) => ideal,
+                            from => {
+                                keeps_column = false;
+                                let x = from.map_or(ideal, |from| from.page_x(ideal));
+                                line.landing_x(x, !going_up)
+                            }
+                        };
                         /* An empty paragraph's placeholder line carries
                         no slots — fall back to the line's start_byte
                         (= end_byte = 0) so the caret still LANDS on
@@ -18811,7 +19104,7 @@ impl Engine {
                     None if extend => story_edge_pos(&doc, direction == MoveDirection::Down),
                     None => sel.caret.clone(),
                 };
-                (new_caret, Some(ideal))
+                (new_caret, Some(ideal).filter(|_| keeps_column))
             }
         };
         /* Issue #117 — clamp FIRST against the story-aware selection
@@ -19024,6 +19317,7 @@ impl Engine {
             }
             /* The handles show it. */
             SelectionKind::Object { .. } => Vec::new(),
+            SelectionKind::Equation { .. } => self.equation_rects(&geom),
         };
         /* Issue #552 — the DOCUMENT's default direction. */
         let direction = match self.document_direction() {
@@ -19038,6 +19332,7 @@ impl Engine {
             self.caret_style(&self.first_shown(&start, &end), false)
         };
         let fonts = self.font_slots_of(&caret_style);
+        let mixed = self.attrs_mixed_over(&start, &end, caret_style.script_hint);
         let shown = self.shown_paragraph(&sel);
         let borders_apart = self.borders_apart_over(&start, &end);
         /* Issue #801 — a selection's: the one all of its text is in. */
@@ -19054,17 +19349,19 @@ impl Engine {
                 start: start.clone(),
                 end: end.clone(),
             },
-            caret: caret_rect_geom(
-                &geom,
-                &self.with_selection_doc(|d| {
-                    CaretWalk::of(d).drawn(&geom, &sel.caret, self.caret_line_hint)
-                }),
-                fallback,
-                CARET_WIDTH * scale,
-                self.caret_affinity,
-                self.caret_line_hint,
-                |path| self.caret_mark_extents(path),
-            ),
+            caret: self.equation_caret_rect(&geom).unwrap_or_else(|| {
+                caret_rect_geom(
+                    &geom,
+                    &self.with_selection_doc(|d| {
+                        CaretWalk::of(d).drawn(&geom, &sel.caret, self.caret_line_hint)
+                    }),
+                    fallback,
+                    CARET_WIDTH * scale,
+                    self.caret_affinity,
+                    self.caret_line_hint,
+                    |path| self.caret_mark_extents(path),
+                )
+            }),
             direction,
             rects,
             /* A collapsed caret reflects any armed pending style; a real
@@ -19078,7 +19375,8 @@ impl Engine {
             can_undo: self.undo.can_undo(),
             can_redo: self.undo.can_redo(),
             selection_kind: sel.kind.clone(),
-            attrs_mixed: self.attrs_mixed_over(&start, &end),
+            slot_formats: mixed.marked_in(fonts.formats),
+            attrs_mixed: mixed.shown,
             paragraph_direction: self.paragraph_direction_over(&start, &end),
             section_geometry: self.section_geometry_for_caret(&sel.caret.path),
             cell_properties: self.cell_properties_for_caret(&sel.caret.path),
@@ -19101,7 +19399,6 @@ impl Engine {
             resolved_font_latin: fonts.resolved_latin,
             resolved_font_cs: fonts.resolved_cs,
             font_source: fonts.sources,
-            slot_formats: fonts.formats,
             caret_font_slot: fonts.caret_slot,
             /* Issue #345 — the body document's enforced restriction. */
             protection: self.protection_mode().map(bridge_protection_mode),
@@ -19117,16 +19414,19 @@ impl Engine {
             replaced: None,
             link_at_caret: self.link_at_caret(&geom, &sel),
             /* Issue #788 — counted only while text is selected. */
-            selection_words: (start != end && !matches!(sel.kind, SelectionKind::Object { .. }))
-                .then(|| {
-                    self.with_selection_doc(|d| {
-                        d.words_in(&self.format_targets_in(d, &start, &end))
-                    })
-                }),
+            selection_words: (start != end
+                && !matches!(
+                    sel.kind,
+                    SelectionKind::Object { .. } | SelectionKind::Equation { .. }
+                ))
+            .then(|| {
+                self.with_selection_doc(|d| d.words_in(&self.format_targets_in(d, &start, &end)))
+            }),
             control: self.control_state(&geom),
             markup_view: self.markup_view(),
             has_changes: self.has_changes(),
             page_revision: self.page_revision(),
+            equation: self.equation_state(&geom, &start, &end),
         }
     }
 
@@ -19391,14 +19691,14 @@ impl Engine {
         };
         self.with_selection_doc(|d| {
             let table = d.table_at_path(&bridge_to_engine_path(table_path.clone()))?;
-            let cell = table.rows.get(row as usize)?.cells.get(col as usize)?;
             let region = table.cell_region(row, col)?;
-            /* Issue #864 — the edges the cell shows, the ones its table and
-            table style draw included: `SetCellBorders` takes them back. */
-            let (shown, _) =
-                engine::resolve_cell_borders(table, row as usize, col as usize, &d.table_styles)?;
+            /* Issues #864 / #955 — the edges and the fill the cell shows, the
+            ones its table and table style give it included: `SetCellBorders`
+            and `SetCellShading` take them back. */
+            let (r, c) = (row as usize, col as usize);
+            let (shown, _) = engine::resolve_cell_borders(table, r, c, d)?;
             Some(BridgeCellProperties {
-                shading: cell.props.shading.map(rgba_to_bridge_color),
+                shading: engine::resolve_cell_shading(table, r, c, d).map(rgba_to_bridge_color),
                 borders: border_wire::cell_borders_to_bridge(&shown),
                 table_bidi_visual: d.table_is_bidi_visual(table),
                 address: Some(bridge::TableCellAddress {
@@ -19430,106 +19730,10 @@ impl Engine {
             let para = d.paragraph_at_path(&engine_path)?;
             let borders = para.props.borders.as_ref()?;
             Some(border_wire::paragraph_borders_to_bridge(
-                borders,
+                &borders.clone().in_theme(d.theme.as_deref()),
                 apart.spaces,
             ))
         })
-    }
-
-    /// Compute the per-attribute "mixed across the selection" bitmap. A
-    /// collapsed caret has nothing to disagree over — all `false`. For
-    /// a real range we walk every paragraph the selection reaches (issue
-    /// #509: across cells, rows, a body -> table boundary, nested tables
-    /// and, for a `TABLE_CELLS` selection, exactly its rectangle —
-    /// [`Self::format_targets_in`]) and compare each character's
-    /// formatting against the first observed value; any disagreement
-    /// flips the attribute to mixed. An empty paragraph whose mark the
-    /// range covers contributes its mark style. Issue #773 — every
-    /// sample goes through the ONE text-style fold (#558, as
-    /// [`Self::range_flags`] and the caret read-back do), in the script
-    /// slot the text is laid out with, so the size / family compared are
-    /// the ones the toolbar would show for each character.
-    fn attrs_mixed_over(
-        &self,
-        start: &BridgeLogicalPos,
-        end: &BridgeLogicalPos,
-    ) -> bridge::AttrsMixed {
-        if start == end {
-            return bridge::AttrsMixed::default();
-        }
-        /* Phase 3 (#39) — story-aware: paths resolve against the story
-        tree while a header/footer is being edited. */
-        let doc = &self.selection_doc();
-        let styles = doc.style_cascade();
-        let theme = self.undo.current().theme.as_deref();
-        let default_size = self.layout_cfg.as_ref().map_or(16.0, |c| c.px_size);
-        /* The toggles compare across the runs (each read in the set it
-        shows); the size and the family compare within ONE set: Arabic
-        text at its `w:szCs` 14 pt beside Latin text at 11 pt is not a
-        mixed size, each set is uniform (the box shows the first
-        character's, as for a caret). */
-        type Flags = (bool, bool, engine::UnderlineStyle, bool);
-        type Face = (f32, Option<engine::FontFamily>);
-        /* What shows and, apart from it, the hidden text (issue #857): that
-        one has a say only where nothing else is selected. */
-        let mut firsts: [Option<Flags>; 2] = [None, None];
-        let mut first_faces: [[Option<Face>; 2]; 2] = Default::default();
-        let mut mixes = [bridge::AttrsMixed::default(); 2];
-        let mut record = |full: SpanStyle| {
-            let complex = full.forces_complex_script();
-            let s = full.shown_set();
-            let hidden = usize::from(s.vanish == Some(true));
-            let (first, first_face) = (&mut firsts[hidden], &mut first_faces[hidden]);
-            let mixed = &mut mixes[hidden];
-            let flags: Flags = (
-                s.bold.unwrap_or(false),
-                s.italic.unwrap_or(false),
-                s.underline.unwrap_or(engine::UnderlineStyle::None),
-                s.strike.unwrap_or(false),
-            );
-            let face: Face = (
-                s.font_size.unwrap_or(default_size),
-                s.resolve_font(theme, engine::FontClass::Latin, None)
-                    .map(|r| r.family),
-            );
-            match first {
-                None => *first = Some(flags),
-                Some(f) => {
-                    mixed.bold |= f.0 != flags.0;
-                    mixed.italic |= f.1 != flags.1;
-                    mixed.underline |= f.2 != flags.2;
-                    mixed.strike |= f.3 != flags.3;
-                }
-            }
-            match &first_face[usize::from(complex)] {
-                None => first_face[usize::from(complex)] = Some(face),
-                Some(f) => {
-                    mixed.font_size |= f.0 != face.0;
-                    mixed.font_family |= f.1 != face.1;
-                }
-            }
-        };
-        for t in self.format_targets_in(doc, start, end) {
-            let Some(p) = doc.paragraph_at_path(&t.path) else {
-                continue;
-            };
-            let base = styles.run(&doc.style_run_defaults, p.style_id.as_deref());
-            sample_paragraph_segments(p, t.lo, t.hi, &mut |raw| {
-                record(styles.text_style(&base, Some(&raw)));
-            });
-            if t.mark && p.text.is_empty() {
-                record(styles.text_style(&base, p.mark_style.as_deref()));
-            }
-        }
-        let [shown, hidden] = mixes;
-        match firsts {
-            [Some(_), Some(_)] => bridge::AttrsMixed {
-                hidden: Some(true),
-                ..shown
-            },
-            [Some(_), None] => shown,
-            _ => hidden,
-        }
     }
 
     /// Issue #509 — for each toggle flag, is it set on EVERY character of
@@ -19964,7 +20168,7 @@ impl Engine {
             .active_story
             .part()
             .map_or((None, None), |at| doc.text_box_look(&at));
-        let ground = full.fill().or(around).or(box_ground);
+        let ground = full.fill(doc.theme.as_deref()).or(around).or(box_ground);
         let automatic_color =
             box_color.unwrap_or_else(|| automatic_text_color(ground.or_else(|| page_ground(doc))));
         CaretStyle {
@@ -19986,7 +20190,8 @@ impl Engine {
             caret.full.clone()
         };
         let default_size = self.layout_cfg.as_ref().map_or(16.0, |c| c.px_size);
-        let named = style.resolve_color(self.undo.current().theme.as_deref());
+        let theme = self.undo.current().theme.as_deref();
+        let named = style.resolve_color(theme);
         let [r, g, b, a] = named.unwrap_or(caret.automatic_color);
         let underline =
             engine_to_bridge_underline(style.underline.unwrap_or(engine::UnderlineStyle::None));
@@ -19999,14 +20204,15 @@ impl Engine {
             font_family: style
                 .font_family
                 .as_ref()
-                .map(font_family_id)
-                .map(str::to_string)
+                .map(|f| self.shell_font_id(f).to_string())
                 .or_else(|| self.layout_cfg.as_ref().map(|c| c.font_id.clone()))
                 .unwrap_or_default(),
             font_size: style.font_size.unwrap_or(default_size),
             color: Color { r, g, b, a },
             color_automatic: named.is_none(),
-            bg_color: style.shading().map(|[r, g, b, a]| Color { r, g, b, a }),
+            bg_color: style
+                .shading(theme)
+                .map(|[r, g, b, a]| Color { r, g, b, a }),
             /* Map the engine's `VertAlign` (Baseline / Superscript /
             Subscript) to the bridge's `VerticalScript`
             (Normal / Superscript / Subscript). Hardcoding `Normal`
@@ -20025,7 +20231,7 @@ impl Engine {
     }
 
     /// Issues #423 / #420 — `caret`'s formatting per script slot, fully
-    /// resolved the way layout resolves it (`StyleContext::run_font_ids`):
+    /// resolved the way layout resolves it (`SpanStyle::resolve_font`):
     /// the slot's theme binding through the document theme (the
     /// complex-script slot with the caret script's supplemental entry),
     /// else the slot's own name, else — nothing in the document names it
@@ -20066,19 +20272,19 @@ impl Engine {
                 let (bold, italic) = (bold.unwrap_or(false), italic.unwrap_or(false));
                 /* Issue #329 — a named family the engine does not have, served
                 by the substitution table, reports `Substituted`. */
-                let source = match &family {
-                    Some(f)
-                        if self.is_substituted(&stack, font_family_id(f), script, bold, italic) =>
-                    {
+                let id = family.as_ref().map(|f| self.shell_font_id(f).to_string());
+                let source = match &id {
+                    Some(id) if self.is_substituted(&stack, id, script, bold, italic) => {
                         bridge::FontSource::Substituted
                     }
                     _ => source,
                 };
-                let (id, name) = match family {
-                    Some(f) => (font_family_id(&f).to_string(), f.display_name().to_string()),
+                let (id, name) = match family.zip(id) {
+                    Some((f, id)) => (id, f.display_name().to_string()),
                     None => {
                         let id = self.default_face_for(&stack, script, bold, italic);
-                        let name = EngineFontFamily::from_id(&id)
+                        let name = self
+                            .picked_family(&id)
                             .map(|f| f.display_name().to_string())
                             .unwrap_or_default();
                         (id, name)
@@ -20089,6 +20295,7 @@ impl Engine {
                     font_size: size.unwrap_or(default_size),
                     bold,
                     italic,
+                    mixed: None,
                 };
                 (name, (source, from_theme), format)
             };
@@ -20163,7 +20370,8 @@ impl Engine {
 
     /// Issue #423 — the face layout shapes `script` text with when the run
     /// names no family for it (`FontStack::resolve` with no family): the
-    /// `Default` source's family id. The layout config's root face when
+    /// `Default` source's family id (its regular face, whichever file the
+    /// weight and slant come from: #474). The layout config's root face when
     /// the stack cannot answer; empty before the first `RenderPage`.
     /// `stack` caches the font stack across the two slots of one read-back.
     fn default_face_for(
@@ -20179,10 +20387,11 @@ impl Engine {
         if self.fonts.is_empty() {
             return cfg.font_id.clone();
         }
+        let stack = stack.get_or_init(|| self.font_stack(&cfg.font_id));
         stack
-            .get_or_init(|| self.font_stack(&cfg.font_id))
             .resolve(script, None, bold, italic)
-            .map_or_else(|| cfg.font_id.clone(), |(id, _, _)| id.clone())
+            .map_or(&*cfg.font_id, |(id, _, _)| stack.regular_face(id))
+            .to_string()
     }
 
     /// Commit a document edit: push undo, collapse the caret at `caret`,
@@ -20202,6 +20411,16 @@ impl Engine {
         anchor: BridgeLogicalPos,
         caret: BridgeLogicalPos,
     ) -> Event {
+        self.commit_edit_as(new_doc, anchor, caret, SelectionKind::Linear)
+    }
+
+    fn commit_edit_as(
+        &mut self,
+        new_doc: DocumentTree,
+        anchor: BridgeLogicalPos,
+        caret: BridgeLogicalPos,
+        kind: SelectionKind,
+    ) -> Event {
         self.push_edit(new_doc);
         let anchor = clamp_pos(self.undo.current(), anchor);
         let caret = clamp_pos(self.undo.current(), caret);
@@ -20213,7 +20432,7 @@ impl Engine {
             anchor,
             caret,
             ideal_x: None,
-            kind: SelectionKind::Linear,
+            kind,
         });
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -20250,6 +20469,16 @@ impl Engine {
         anchor: BridgeLogicalPos,
         caret: BridgeLogicalPos,
     ) -> Event {
+        self.commit_story_edit_as(mutated, anchor, caret, SelectionKind::Linear)
+    }
+
+    fn commit_story_edit_as(
+        &mut self,
+        mutated: &DocumentTree,
+        anchor: BridgeLogicalPos,
+        caret: BridgeLogicalPos,
+        kind: SelectionKind,
+    ) -> Event {
         let Some(target) = self.active_story.part() else {
             return Event::error_kind(
                 bridge::ErrorKind::Internal,
@@ -20265,7 +20494,7 @@ impl Engine {
             anchor,
             caret,
             ideal_x: None,
-            kind: SelectionKind::Linear,
+            kind,
         });
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -20615,7 +20844,7 @@ impl Engine {
                             && l.start_byte <= caret.offset
                             && caret.offset <= l.end_byte
                     })
-                    .map(|l| self.page_index_at_y(l.y_top))
+                    .map(|l| self.page_index_at_y(l.top()))
             })
             .unwrap_or(0)
     }
@@ -21592,25 +21821,31 @@ impl Engine {
     /// bounded fixed point ([`layout::converge_page_refs`], one re-run);
     /// hitting the cap stamps the last observation and records a
     /// `PageRefCap` degradation note for the next paint. Without a
-    /// layout (no fonts yet) entries carry no numbers.
-    fn regenerate_tocs_converged(&self, doc: &DocumentTree) -> (DocumentTree, bool) {
+    /// layout (no fonts yet) entries carry no numbers. `only`: just the
+    /// TOC that starts in this block.
+    fn regenerate_tocs_converged(
+        &self,
+        doc: &DocumentTree,
+        only: Option<u32>,
+    ) -> (DocumentTree, bool) {
         if !doc.has_toc() {
             return (doc.clone(), false);
         }
         type Refs = Option<std::collections::BTreeMap<engine::TocPlace, String>>;
         let stamp = |refs: &Refs| {
-            doc.regenerate_tocs(&|at| refs.as_ref().and_then(|refs| refs.get(&at).cloned()))
+            let page = |at| refs.as_ref().and_then(|refs| refs.get(&at).cloned());
+            doc.regenerate_tocs_at(only, &page)
         };
         let measure = |d: &DocumentTree| -> Refs {
             let labels = self.page_labels(d)?;
             let shown = |(place, at)| Some((place, labels.at(&at)?.to_owned()));
-            Some(d.toc_places().into_iter().filter_map(shown).collect())
+            Some(d.toc_places(only).into_iter().filter_map(shown).collect())
         };
         let result = layout::converge_page_refs(1, |prev: Option<&Refs>| {
             measure(&match prev {
                 /* Initial guess: a one-digit placeholder — the common
                 case, so round 1 usually confirms round 0. */
-                None => doc.regenerate_tocs(&|_| Some("0".to_string())).0,
+                None => doc.regenerate_tocs_at(only, &|_| Some("0".to_string())).0,
                 Some(refs) => stamp(refs).0,
             })
         });
@@ -21642,6 +21877,7 @@ impl Engine {
     }
 
     /// Insert the TOC `sw` at `at` and build it; `None` where none can go.
+    /// Issue #1218 — the other TOCs wait for an update, as in Word.
     pub(crate) fn insert_toc(
         &mut self,
         at: &EnginePos,
@@ -21649,15 +21885,15 @@ impl Engine {
         said: &str,
     ) -> Option<Event> {
         let (stub_doc, first) = self.undo.current().insert_toc_at(at, sw)?;
-        let (mut new_doc, _) = self.regenerate_tocs_converged(&stub_doc);
+        let (mut new_doc, _) = self.regenerate_tocs_converged(&stub_doc, Some(first));
         if self.tracking_changes {
-            let len = self.undo.current().paragraph_at_path(&at.path)?.text.len() as u32;
+            let split = stub_doc.blocks.len() > self.undo.current().blocks.len() + 1;
             let date = self.current_review_date();
             let review = engine::ReviewStamp {
                 author: &self.review_author,
                 date: &date,
             };
-            new_doc = new_doc.toc_recorded(first, 0 < at.offset && at.offset < len, review);
+            new_doc = new_doc.toc_recorded(first, split, review);
         }
         let after = new_doc
             .toc_regions()
@@ -21913,6 +22149,10 @@ impl Engine {
     /// replace any non-empty selection with `text`, then place the caret
     /// after it.
     fn do_insert_text_interactive(&mut self, at: BridgeLogicalPos, text: String) -> Event {
+        /* Issue #898 — composed in a formula. */
+        if let Some(place) = self.equation_caret() {
+            return self.type_in_equation(place, &text);
+        }
         self.put_over_selection(at, &|engine, doc, start, end| {
             let armed = engine.pending_format.clone();
             let (new_doc, start) = engine.typed_over(doc, start, end, &text, armed)?;
@@ -22871,7 +23111,10 @@ impl Engine {
         };
         let (anchor, caret) =
             self.with_selection_doc(|d| (clamp_pos(d, anchor), clamp_pos(d, caret)));
-        let kind = self.with_selection_doc(|d| derive_selection_kind(d, &anchor, &caret));
+        let kind = match c.origin.selection.as_ref().map(|s| &s.kind) {
+            Some(kind @ SelectionKind::Equation { .. }) => kind.clone(),
+            _ => self.with_selection_doc(|d| derive_selection_kind(d, &anchor, &caret)),
+        };
         Some(SelectionState {
             anchor,
             caret,
@@ -23101,6 +23344,12 @@ impl Engine {
         let (anchor, caret) =
             self.with_selection_doc(|doc| (clamp_pos(doc, sel.anchor), clamp_pos(doc, sel.caret)));
         self.store_selection(anchor, caret, None);
+        if matches!(sel.kind, SelectionKind::Equation { .. })
+            && let Some(now) = self.selection.as_mut()
+        {
+            now.kind = sel.kind;
+            self.check_equation();
+        }
     }
 
     /// Issue #478 — the body a story stashed its caret in may have changed
@@ -23225,6 +23474,23 @@ impl Engine {
         paragraphs are headings (numbering and styles are document-level
         too). */
         let block_slice = doc.slice_targets(&targets);
+        /* Issue #914 — what the copy leaves out, for the paste of a cut. */
+        let whole = doc.slice_with_hidden(&targets, &block_slice);
+        self.clipboard_payload(plain, block_slice, whole, range, include_docx)
+    }
+
+    /// The flavours of a copy: `blocks` of the story being edited, `whole`
+    /// with the hidden text that stays behind.
+    fn clipboard_payload(
+        &self,
+        plain: String,
+        block_slice: Vec<engine::Block>,
+        whole: Option<Vec<engine::Block>>,
+        range: Option<BridgeLogicalRange>,
+        include_docx: bool,
+    ) -> Event {
+        let source = self.undo.current();
+        let labels = || self.painted_note_markers(source);
         /* Issue #968 — a shape, a chart, a text box, a form field as the
         `.docx` markup of the story they stand in. */
         let from = self.active_story.package_part();
@@ -23233,8 +23499,6 @@ impl Engine {
         let notes = source.copied_notes(&block_slice, false);
         let engine::html::ClipboardHtml { html, media } =
             engine::html::to_clipboard_html_with(&block_slice, source, &objects, &notes, &labels);
-        /* Issue #914 — what the copy leaves out, for the paste of a cut. */
-        let whole = doc.slice_with_hidden(&targets, &block_slice);
         let all = whole.as_deref().unwrap_or(&block_slice);
         let all_notes = source.copied_notes(all, true);
         let hides = whole.is_some() || engine::html::CopiedNote::say_more(&all_notes, &notes);
@@ -23357,7 +23621,7 @@ impl Engine {
             let room = into.text_area_at(&to_engine_pos(at.clone()).path);
             let objects = format_docx::ObjectPaster::new(doc).in_line(place.in_line());
             let mut target = engine::html::HtmlTarget::new(doc)
-                .with_text_width(room.width_twips())
+                .with_room(room)
                 .landing_in(place)
                 .with_formula_reader(format_docx::pasted_formula)
                 .with_object_reader(&objects);
@@ -23673,8 +23937,7 @@ impl Engine {
         };
         self.selection = moved(self.selection.take(), &story);
         self.stashed_body_selection = moved(self.stashed_body_selection.take(), &body);
-        let current = self.undo.current();
-        let shown = self.follow_bound_data(current, shown.with_whole_fields(current));
+        let shown = self.follow_bound_data(self.undo.current(), shown);
         self.undo.push(shown);
         self.settle_story_after_resolution(&before, history.as_ref());
         self.reclamp_selection();
@@ -23685,6 +23948,30 @@ impl Engine {
         }
         self.announce(AnnouncementPriority::Polite, announcement);
         self.selection_changed()
+    }
+
+    /// Issue #1229 — a bare caret stands for the word it is in or touches, as
+    /// in Word; between spaces, or where nothing is written, for its place.
+    fn word_at_caret(&self, at: BridgeLogicalRange) -> BridgeLogicalRange {
+        if at.start != at.end {
+            return at;
+        }
+        let path = bridge_to_engine_path(at.start.path.clone());
+        let word = self.undo.current().paragraph_at_path(&path).and_then(|p| {
+            let offset = p.snap_offset(at.start.offset) as usize;
+            engine::words::text_at_caret(&p.text, offset)
+        });
+        let to = |offset: usize| BridgeLogicalPos {
+            path: at.start.path.clone(),
+            offset: offset as u32,
+        };
+        match word {
+            Some((start, end)) => BridgeLogicalRange {
+                start: to(start),
+                end: to(end),
+            },
+            None => at,
+        }
     }
 
     /// `Command::InsertComment` (Sprint 7 UI Edition). Stamped with the
@@ -23979,9 +24266,10 @@ impl Engine {
             }
             out
         });
-        /* Issue #359 — a style edit from the UI sets both script slots,
-        like direct formatting (`SpanStyle::with_cs_twins`). */
+        /* Issue #359 — a style edit sets both script slots, like direct
+        formatting, unless (issue #430) it names one. */
         let run_patch = props.run_props.map(|r| {
+            let (family, slot) = self.picked_font(r.font_family.as_deref(), r.font_slot);
             let patch = engine::SpanStyle {
                 bold: r.bold,
                 italic: r.italic,
@@ -23990,17 +24278,15 @@ impl Engine {
                 font_size: r.font_size,
                 color: r.color.map(|c| text_color([c.r, c.g, c.b, c.a])),
                 bg_color: None,
+                bg_pattern: None,
                 highlight: None,
-                font_family: r
-                    .font_family
-                    .as_deref()
-                    .and_then(engine::FontFamily::from_id),
+                font_family: family,
                 caps: r.caps,
                 small_caps: r.small_caps,
                 vanish: None,
                 advanced: Default::default(),
                 vert_align: None,
-                raw_font_family: r.font_family,
+                raw_font_family: None,
                 font_theme: None,
                 grab_bag: None,
                 font_bindings: None,
@@ -24013,9 +24299,9 @@ impl Engine {
                 font_family_cs: None,
                 char_style: None,
             };
-            text_effects::with_patch(patch, r.effects)
-                .with_color_behind(r.bg_color.map(|c| [c.r, c.g, c.b, c.a]))
-                .with_cs_twins()
+            let patch = text_effects::with_patch(patch, r.effects)
+                .with_color_behind(r.bg_color.map(|c| [c.r, c.g, c.b, c.a]));
+            picked_font::into_font_slot(patch, slot)
         });
         let based_on = if props.clear_based_on == Some(true) {
             Some(None)
@@ -26201,6 +26487,7 @@ mod tests {
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
             review: Default::default(),
+            equation_builds: None,
             file_password: Default::default(),
         };
         let cmd_js = serde_wasm_bindgen::to_value(&Command::Ping).expect("encode ping");
@@ -26329,6 +26616,7 @@ mod tests {
                 CaretSlot { x: 40.0, byte: 4 },
             ],
             caret: None,
+            formula: None,
         };
         /* RTL run: byte order is the reverse of x order. */
         let rtl = RunGeom {
@@ -26342,8 +26630,10 @@ mod tests {
                 CaretSlot { x: 50.0, byte: 8 },
             ],
             caret: None,
+            formula: None,
         };
         let line = LineGeom {
+            turn: None,
             path: BridgeBlockPath::top(0),
             start_x: 0.0,
             hit_left: 0.0,
@@ -26388,8 +26678,10 @@ mod tests {
                 CaretSlot { x: 40.0, byte: 4 },
             ],
             caret: None,
+            formula: None,
         };
         let line = LineGeom {
+            turn: None,
             path: BridgeBlockPath::top(0),
             start_x: 0.0,
             hit_left: 0.0,
@@ -26421,6 +26713,7 @@ mod tests {
     #[test]
     fn hit_test_disambiguates_sibling_cells_by_x() {
         let cell_line = |cell_idx: u32, hit_left: f32, hit_width: f32| LineGeom {
+            turn: None,
             path: BridgeBlockPath {
                 steps: vec![
                     BridgePathStep::Block { idx: 1 },
@@ -27088,6 +27381,7 @@ mod tests {
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
             review: Default::default(),
+            equation_builds: None,
             file_password: Default::default(),
         };
         e.do_move_caret(MoveDirection::DocHome, false);
@@ -27165,6 +27459,7 @@ mod tests {
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
             review: Default::default(),
+            equation_builds: None,
             file_password: Default::default(),
         };
         e.do_move_caret(MoveDirection::Right, false);
@@ -27233,6 +27528,7 @@ mod tests {
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
             review: Default::default(),
+            equation_builds: None,
             file_password: Default::default(),
         };
         e.do_move_caret(MoveDirection::Left, false);
@@ -27294,6 +27590,7 @@ mod tests {
         at very different x's — the LTR-run trailing edge (x=80) and
         the RTL-run trailing edge (x=20). */
         let line = LineGeom {
+            turn: None,
             path: BridgeBlockPath::top(0),
             start_x: 0.0,
             hit_left: 0.0,
@@ -27383,6 +27680,7 @@ mod tests {
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
             review: Default::default(),
+            equation_builds: None,
             file_password: Default::default(),
         };
         e.do_delete_at_caret(false, true);
@@ -27420,6 +27718,7 @@ mod tests {
             table_styles: Box::leak(Box::default()),
             para_defaults: Box::leak(Box::default()),
             charts: None,
+            media: None,
             table_cell: false,
             ground: None,
             measuring: false,
@@ -27469,6 +27768,7 @@ mod tests {
             table_styles: Box::leak(Box::default()),
             para_defaults: Box::leak(Box::default()),
             charts: None,
+            media: None,
             table_cell: false,
             ground: None,
             measuring: false,
@@ -27551,6 +27851,7 @@ mod tests {
             table_styles: Box::leak(Box::default()),
             para_defaults: Box::leak(Box::default()),
             charts: None,
+            media: None,
             table_cell: false,
             ground: None,
             measuring: false,
@@ -28117,6 +28418,7 @@ mod tests {
                 layout_audit: std::rc::Rc::default(),
                 placed_ends: None,
                 review: Default::default(),
+                equation_builds: None,
                 file_password: Default::default(),
             }
         }
@@ -31956,6 +32258,7 @@ mod tests {
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
             review: Default::default(),
+            equation_builds: None,
             file_password: Default::default(),
         }
     }
@@ -37309,6 +37612,10 @@ mod ribbon_command_tests;
 #[cfg(test)]
 mod page_marks_edit_tests;
 
+/// Issue #934 — a picture for a watermark.
+#[cfg(test)]
+mod picture_watermark_tests;
+
 /// Issue #1050 — Insert > Page Numbers; issue #1051 — page numbers without
 /// a stored text.
 #[cfg(test)]
@@ -37354,6 +37661,25 @@ mod symbol_font_tests;
 #[cfg(test)]
 mod visible_text_tests;
 
+/// Issue #908 — the emoji face comes in parts, an emoji from one of them.
+#[cfg(test)]
+mod emoji_parts_tests;
+
+/// Issue #474 — which bold and italic files a document asks for, and a page
+/// set with them.
+#[cfg(test)]
+mod style_faces_tests;
+
+/// Issue #1196 — a font a document names and nobody has loaded.
+#[cfg(test)]
+mod named_fonts_tests;
+
+#[cfg(test)]
+mod picked_font_tests;
+
+#[cfg(test)]
+mod font_slot_layout_tests;
+
 /// Issue #210 — the real `DocumentTree::regenerate_tocs` (#81) → layout →
 /// `format_pdf::export_pdf` path, end to end (not the #144 acceptance
 /// test's `layout_paragraph`-simulated TOC-entry-shaped paragraph).
@@ -37379,6 +37705,10 @@ mod live_field_tests;
 /// Issues #154 / #147 — the page a table of contents names for a heading.
 #[cfg(test)]
 mod toc_page_tests;
+
+/// Issues #1171 / #1218 — a second list, behind or right at the first one.
+#[cfg(test)]
+mod second_list_tests;
 
 /// Issue #258 — the rest of the `tools/pdf-validate` tier-a corpus:
 /// images, a bordered/shaded table, justified Arabic (Kashida), and
@@ -37500,6 +37830,15 @@ mod nested_table_hit_tests;
 /// Selected cells are highlighted whole.
 #[cfg(test)]
 mod cell_highlight_tests;
+/// Issue #1009 — what a header holds lies under the text of the page.
+#[cfg(test)]
+mod header_layer_tests;
+/// Issue #1100 — floating objects anchored in tables inside table cells.
+#[cfg(test)]
+mod nested_float_tests;
+/// Issue #1198 — no picture is put in larger than the page.
+#[cfg(test)]
+mod tall_picture_tests;
 
 /// Issue #776 — Backspace takes one combining mark at a time, in every
 /// story and in review mode.
@@ -37573,6 +37912,14 @@ mod table_geometry_tests;
 /// The lines and fills of tables as painted (`.claude/rules/tables.md`).
 #[cfg(test)]
 mod table_lines_tests;
+
+/// Issues #1060 / #955 — shading: the theme, patterns, "no color".
+#[cfg(test)]
+mod shading_tests;
+
+/// Issues #954 / #955 / #1067 — fill and lines of cells by command.
+#[cfg(test)]
+mod cell_look_tests;
 
 /// Where tables stand beside the text (`.claude/rules/tables.md`).
 #[cfg(test)]
@@ -37728,6 +38075,9 @@ mod list_comment_noop_tests;
 
 #[cfg(test)]
 mod comment_edit_tests;
+
+#[cfg(test)]
+mod comment_story_tests;
 
 /// Issues #752 / #744 / #778 — Backspace at an item's start, Restart /
 /// Continue numbering, RTL list geometry.
@@ -39120,6 +39470,11 @@ mod floating_steps_tests;
 
 #[cfg(test)]
 mod picture_insert_tests;
+
+/* Issue #1097 - a photo stands the way it was held. */
+#[cfg(test)]
+mod photo_upright_tests;
+
 /* Issue #896 - what a picture says to somebody who cannot see it. */
 #[cfg(test)]
 mod alt_text_tests;
@@ -39146,6 +39501,17 @@ mod live_place_tests;
 /// Issues #1024 / #903 — what every command does with a picture selected.
 #[cfg(test)]
 mod object_selection_tests;
+
+#[cfg(test)]
+mod formula_edit_tests;
+
+/// Issue #1027 — a formula has the size and colour of its text.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod formula_look_tests;
+
+/// Issue #899 — a formula in review mode, and one too wide for its column.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod formula_change_tests;
 
 /// What review mode records of a command, and what a decision makes of it.
 #[cfg(test)]

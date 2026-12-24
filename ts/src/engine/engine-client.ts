@@ -69,6 +69,7 @@ import {
     type Sweeper,
     type TabSession,
 } from './tab-session';
+import { ANSWER_MS, SESSION_MS, within } from './time-limit';
 import { whileWriting } from './copy-store';
 import { namedPictures } from './large-copy';
 import { devHooksEnabled } from '../dev-hooks';
@@ -326,6 +327,10 @@ const CARRY_OVER_MAX_AGE_MS = 2 * 60 * 1000;
 /** Issue #330 — how long a planned retirement may take before the
  *  worker is declared unresponsive and terminated anyway. */
 const RETIRE_TIMEOUT_MS = 3000;
+
+/** Chrome lets a worker that is stopped in the middle of its work go on with it
+ *  for two seconds: until then it may write into the event log. */
+const STOPPED_MS = 2500;
 /** Issue #1135 - how long "Reload engine" goes along with a recovery whose
  *  files have not come before it begins again. */
 const RECOVERY_PATIENCE_MS = 5000;
@@ -773,8 +778,8 @@ export class EngineClient {
            streak. */
         const cleanExit = takeCleanExitToken();
         const [streak, chosen] = await Promise.all([
-            loadRendererStreak().catch(() => undefined),
-            loadRendererPref().catch(() => undefined),
+            within(ANSWER_MS, 'the last crashes', loadRendererStreak()).catch(() => undefined),
+            within(ANSWER_MS, 'the renderer', loadRendererPref()).catch(() => undefined),
         ]);
         const policy = crashLoopBootPolicy(streak, Date.now(), cleanExit);
         this.setChoice({
@@ -800,10 +805,13 @@ export class EngineClient {
            log actually holds something; an empty one is a normal boot. */
         const carried = takeCarryOver(this.documentId);
         if (carried) {
-            const log = await loadRecoveryLog().catch(() => undefined);
+            const log = await within(SESSION_MS, 'the log', loadRecoveryLog()).catch(
+                () => undefined,
+            );
             if (log && (carried.session ?? log.session) === log.session && bringsBack(log)) {
                 /* Issue #388 - the carried log keeps its own marker. */
-                this.mark = { clean: (await loadCleanMarker().catch(() => undefined)) !== false };
+                const clean = within(ANSWER_MS, 'the mark', loadCleanMarker());
+                this.mark = { clean: (await clean.catch(() => undefined)) !== false };
                 await this.publishArchive();
                 this.worker.terminate();
                 this.pendingCause = 'page-reload';
@@ -890,7 +898,7 @@ export class EngineClient {
      *  it. Issue #1128 - a log that cannot even be inspected is the worker's
      *  to set aside, once it can be opened. */
     private async stashPreviousSession(): Promise<boolean> {
-        const status = await inspectActiveLog().catch((e: unknown) => {
+        const status = await within(ANSWER_MS, 'the log', inspectActiveLog()).catch((e: unknown) => {
             console.warn('[recovery] the previous session could not be inspected', e);
             return undefined;
         });
@@ -899,16 +907,16 @@ export class EngineClient {
         if (status?.clean === false && status.hasContent) {
             try {
                 /* Issue #446 - nobody goes for one that is no offer here. */
-                if (await isLogReadable()) {
+                if (await within(SESSION_MS, 'the log', isLogReadable())) {
                     await makeRoom().catch((e: unknown) =>
                         console.warn('[recovery] an older offer gives way to this session', e),
                     );
                 }
-                await archiveLog();
+                await within(SESSION_MS, 'the copy of the log', archiveLog());
             } catch (e: unknown) {
                 /* Issue #446 - what only another tab can read is nothing that
                    could be reopened here. */
-                setAside = await loadRecoveryLog().then(
+                setAside = await within(SESSION_MS, 'the log', loadRecoveryLog()).then(
                     (log) => !bringsBack(log),
                     () => false,
                 );
@@ -926,7 +934,9 @@ export class EngineClient {
     /** Offer what the archive holds, and say how many more wait for a place in
      *  it (issue #443). Where it cannot be read: `otherwise`. */
     private async publishArchive(otherwise: PreviousSession[] = []): Promise<void> {
-        const list = await listArchive().catch((e: unknown) => {
+        /* Whole sessions, where the log has just said that it can be read. */
+        const limit = this.logUnread ? ANSWER_MS : SESSION_MS;
+        const list = await within(limit, 'the archive', listArchive()).catch((e: unknown) => {
             console.warn('[recovery] the archived sessions could not be listed', e);
             return otherwise;
         });
@@ -967,10 +977,14 @@ export class EngineClient {
         };
     }
 
+    /** Issue #98 - whether keys wait for an engine to go to (`HiddenInput`). They
+     *  are in no log, and a page that goes takes them along. */
+    typedAhead: () => boolean = () => false;
+
     /** Issue #388 - whether closing the page now would lose edits: the
      *  document differs from the last save and no carry-over is prepared. */
     get hasUnsavedChanges(): boolean {
-        return !this.mark.clean && !this.carryOverPrepared;
+        return this.typedAhead() || (!this.mark.clean && !this.carryOverPrepared);
     }
 
     /**
@@ -1010,17 +1024,18 @@ export class EngineClient {
         }
         this.haltWorker(retired.ok);
         const done = this.recoveryPending!.promise;
+        /* What it still writes must not get into the session brought back. */
+        if (!retired.ok) await new Promise((stopped) => setTimeout(stopped, STOPPED_MS));
         /* Issue #98 - this session is set aside from what is stored of it. */
-        await this.storeTail();
+        const stored = await this.storeTail();
         let setAside: string | undefined;
-        const unsaved = await this.activeLogUnsaved();
+        const unsaved = (!stored && !this.mark.clean) || (await this.activeLogUnsaved());
         /* Issue #1022 - this document gives way to another one, too. */
         if (unsaved || this.onlyDownloaded) {
             try {
-                setAside = await archiveLog(undefined, {
-                    leaving: target.id,
-                    replaced: !unsaved,
-                });
+                if (!stored) throw new Error('the event log does not have every edit');
+                const copy = archiveLog(undefined, { leaving: target.id, replaced: !unsaved });
+                setAside = await within(SESSION_MS, 'the copy of the log', copy);
             } catch (e: unknown) {
                 console.error('[recovery] the current session could not be set aside', e);
                 if (unsaved) {
@@ -1051,20 +1066,27 @@ export class EngineClient {
         return done;
     }
 
-    /** Issue #98 - write what the worker could not, once it is gone. */
-    private async storeTail(): Promise<void> {
-        if (this.tail.held.length === 0) return;
-        try {
+    /** Issue #98 - write what the worker could not, once it is gone. Whether the
+     *  log has all of this document now. */
+    private async storeTail(): Promise<boolean> {
+        const { held, spelled } = this.tail;
+        if (held.length === 0) return spelled;
+        const write = async (): Promise<boolean> => {
             /* The rows of another session count from 1 as well (#1128). */
-            if (!this.isOurs(await loadLogSession())) return;
+            if (!this.isOurs(await loadLogSession())) return false;
             /* Issue #446 - as the worker writes them. */
             const now = sealedFor(this.passwordState);
-            for (const { seq, cmd, ...keeping } of this.tail.held) {
+            for (const { seq, cmd, ...keeping } of held) {
                 await appendCommand(seq, cmd, { ...keeping, ...now });
             }
             if (!this.mark.clean) await writeCleanMarker(false);
+            return spelled;
+        };
+        try {
+            return await within(SESSION_MS, 'the newest changes', write());
         } catch (e: unknown) {
             console.warn('[recovery] the newest changes could not be stored', e);
+            return false;
         }
     }
 
@@ -1074,7 +1096,9 @@ export class EngineClient {
      *  folded). An unreadable log counts as unsaved; an empty one cannot
      *  hold anything to lose. */
     private async activeLogUnsaved(): Promise<boolean> {
-        const status = await inspectActiveLog().catch(() => undefined);
+        const status = await within(ANSWER_MS, 'the log', inspectActiveLog()).catch(
+            () => undefined,
+        );
         if (status === undefined) return true;
         return status.hasContent && (!this.mark.clean || status.clean !== true);
     }
@@ -1396,28 +1420,37 @@ export class EngineClient {
      * `sessionStorage`; the next boot's `init()` honours it by recovering
      * from the log instead of starting a new session (which would clear
      * it). A plain reload without this call still starts a new session.
+     *
+     * Issue #98 - where the log did not take all of the document the browser
+     * asks before the page goes, as for any reload with unsaved edits. Whoever
+     * leaves then gets what is stored, and is told of the gap (#390).
      */
     async prepareCarryOver(): Promise<void> {
         let restart: (() => void) | undefined;
+        let whole = true;
         if (!this.recoveryPending && !this.recovering && !this.retiring) {
             this.retiring = true;
             const generation = this.generations;
             let retired: WorkerReply;
             try {
-                retired = await this.retireWorker();
+                retired = await this.retireWorker(true);
             } finally {
                 this.retiring = false;
             }
-            restart = () => {
-                if (this.recovering || this.generations !== generation) return;
-                this.respawnAfterRetire('engine-reload', retired.ok);
-            };
+            /* A worker that says so goes on: there is none to start again. */
+            if (retired.unlogged) whole = false;
+            else {
+                restart = () => {
+                    if (this.recovering || this.generations !== generation) return;
+                    this.respawnAfterRetire('engine-reload', retired.ok);
+                };
+            }
         }
         /* Issue #98 - this page is about to go, and its rows with it: also while an
            engine is coming up that would write them, or never comes up. */
-        await this.storeTail();
+        if (whole) whole = await this.storeTail();
         writeCarryOver(this.documentId, this.logSession);
-        this.carryOverPrepared = true;
+        this.carryOverPrepared = whole;
         this.watchCarryOver(restart);
     }
 
@@ -1653,7 +1686,8 @@ export class EngineClient {
         const turn = ++this.recoveryTurn;
         /* An event-log read failure (IndexedDB rejection / corruption) must
            not strand a dead client — respawn with an empty log instead. */
-        const found = await loadRecoveryLog().catch((e: unknown) => {
+        const limit = this.tail.holdsAll ? ANSWER_MS : SESSION_MS;
+        const found = await within(limit, 'the log', loadRecoveryLog()).catch((e: unknown) => {
             console.error('event log unreadable; recovering without it', e);
             this.logUnread = true;
             return undefined;
@@ -1701,6 +1735,7 @@ export class EngineClient {
                 logDb: this.logDb,
                 ...(this.rowKey ? { rowKey: this.rowKey } : {}),
                 ...(stored ? {} : { log: this.newLog() }),
+                ...(stored?.session ? { session: stored.session } : {}),
                 candidates: recoveryLog.candidates,
                 commands: tail.commands,
                 lastSeq: tail.lastSeq,
@@ -1884,7 +1919,7 @@ export class EngineClient {
      *  keeps it until it is stored, or a crash in between would take it. A
      *  document only while the browser stores nothing (#1128). */
     private keeps(cmd: Command): boolean {
-        if (cmd.type === 'INSERT_IMAGE') return true;
+        if ('image' in cmd) return true;
         return cmd.type === 'OPEN_DOCUMENT' && this.checkpoint.failures > 0;
     }
 

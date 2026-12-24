@@ -17,8 +17,8 @@ const IN: &str = "in the header";
 /// Three pages with a header that holds a box; the box holds another one. The
 /// first body paragraph has a box too.
 fn document() -> DocumentTree {
-    let long = "body text beside the box ".repeat(700);
-    let doc = DocumentTree::from_blocks([long.as_str(), "tail"].map(para));
+    let pages = "body text beside the box\u{000C}goes on\u{000C}for three pages";
+    let doc = DocumentTree::from_blocks([pages, "tail"].map(para));
     let mut doc = with_box(&doc, at(0, 5), vec![para("in the body")]);
     let story = DocumentTree::from_blocks(vec![para(IN), para("second")]);
     let story = with_box(&story, at(1, 0), vec![para("inner")]);

@@ -6,7 +6,7 @@
  * converted to CSS pixels here so the DOM overlays land correctly on
  * high-DPI displays. */
 import { batch, createSignal, getOwner, onCleanup } from 'solid-js';
-import type { EngineClient } from '../engine/engine-client';
+import type { CommandObserver, EngineClient } from '../engine/engine-client';
 import type {
     Alignment,
     AttrsMixed,
@@ -26,6 +26,7 @@ import type {
 } from '../engine/types';
 import { topPos } from '../engine/types';
 import { bandOf, type Band } from '@nge/core';
+import { commandMeta } from '@nge/core/command-meta';
 import { isShownByItsControl } from '@nge/ui/error-owners';
 import { framingOf, type Framing } from '@nge/ui/picture-model';
 import {
@@ -533,6 +534,27 @@ export function activeStoryForKeys(): ActiveStory | undefined {
     return pendingStoryEntry ? pendingStoryEntry.target : editingStoryForKeys();
 }
 
+/* Issue #898 — whether the engine's caret is in an equation, as far as the
+ * page has heard, and the commands on their way that may move it. */
+let caretInEquation = false;
+const movesAhead = new Set<Command>();
+
+/** Whether the next command finds the caret in an equation. One that is still
+ *  on its way in counts (Alt+= with Escape right behind it); `undefined`: an
+ *  arrow key or a click that is not answered yet may have gone into one. */
+export function equationForKeys(): boolean | undefined {
+    if (caretInEquation) return true;
+    if (movesAhead.size === 0) return false;
+    return [...movesAhead].some((cmd) => cmd.type === 'INSERT_EQUATION') || undefined;
+}
+
+const equationObserver: CommandObserver = {
+    posted: (cmd) => {
+        if (commandMeta(cmd.type).moves_selection) movesAhead.add(cmd);
+    },
+    answered: (cmd) => void movesAhead.delete(cmd),
+};
+
 /** The current selection: its logical range plus rendered rectangles. */
 export interface SelectionView {
     range: LogicalRange;
@@ -681,6 +703,7 @@ export function createEngineStore(client: EngineClient) {
         if (object && !listed && (!addr || addr.unlisted)) void refreshImageRects();
     });
     client.observeCommands(objects);
+    client.observeCommands(equationObserver);
 
     /* Issue #44 — query image geometry and mirror it (device px → CSS
        px) into the module-level signal the overlay + pointer path read.
@@ -805,6 +828,7 @@ export function createEngineStore(client: EngineClient) {
             setParagraphAlignment(ev.paragraph_alignment);
             setBaseDirection(ev.direction);
             setSelectionKind(ev.selection_kind);
+            caretInEquation = ev.selection_kind.kind === 'EQUATION';
             setEditingStorySig(ev.editing_story);
             setFieldCodeViewSig(ev.field_code_view);
             /* Issue #853 — the pictures of a header, footer or note are listed
@@ -838,6 +862,7 @@ export function createEngineStore(client: EngineClient) {
                boot paint will already be at this zoom. */
             setEngineZoomSig(ev.zoom);
         } else if (ev.type === 'RECOVERED') {
+            movesAhead.clear();
             /* Issue #97/#280 — the respawned engine's restored zoom. */
             setEngineZoomSig(ev.zoom ?? 1);
         } else if (ev.type === 'PAINTED') {

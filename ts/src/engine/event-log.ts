@@ -53,6 +53,7 @@
  * snapshot cannot be stored `sealStored` encrypts what is there. A row nobody
  * here can read counts as one that is not there. */
 import type { Command } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
+import { ANSWER_MS, within } from './time-limit';
 import {
     isSealed,
     opensHere,
@@ -312,11 +313,21 @@ const dbPromises = new Map<string, Promise<IDBDatabase>>();
 function getDb(name: string = activeDbName): Promise<IDBDatabase> {
     const existing = dbPromises.get(name);
     if (existing) return existing;
-    const fresh = openDb(name);
-    dbPromises.set(name, fresh);
-    /* A failed open must not poison later calls. */
-    fresh.catch(() => dbPromises.delete(name));
-    return fresh;
+    const opening = openDb(name);
+    const answer = within(ANSWER_MS, `opening ${name}`, opening);
+    dbPromises.set(name, answer);
+    /* A failed open must not poison later calls. One that says nothing (#1128)
+       does until it answers: nobody waits for it a second time. */
+    const settle = (db?: Promise<IDBDatabase>): void => {
+        if (dbPromises.get(name) !== answer) return;
+        if (db) dbPromises.set(name, db);
+        else dbPromises.delete(name);
+    };
+    opening.then(
+        () => settle(opening),
+        () => settle(),
+    );
+    return answer;
 }
 
 /** Open the event log for a fresh session: record which document it belongs
@@ -360,6 +371,17 @@ export async function startLog(documentId: string, start: LogStart): Promise<voi
         if (left.clean === false && left.hasContent) await archiveLog();
     }
     await openEventLog(documentId, start.session);
+    writesFor = start.session;
+}
+
+/* The session this worker writes for. One that was stopped runs on for a while
+   (Chrome: two seconds), when the log may be another session's already: a
+   snapshot of this one would take the place of its document. */
+let writesFor: string | undefined;
+
+/** The log goes on with `session`, which a recovery has read from it. */
+export function continueLog(session: string | undefined): void {
+    writesFor = session;
 }
 
 /* ===================================================================
@@ -859,7 +881,7 @@ export async function deleteLogDb(name: string): Promise<void> {
 /** Issue #426 - names of the secondary tab databases that exist. */
 export async function listSecondaryDbs(): Promise<string[]> {
     try {
-        const dbs = await indexedDB.databases();
+        const dbs = await within(ANSWER_MS, 'the list of databases', indexedDB.databases());
         return dbs
             .map((d) => d.name ?? '')
             .filter((n) => n.startsWith(SECONDARY_DB_PREFIX));
@@ -942,6 +964,7 @@ export async function persistSnapshot(
     const store = tx.objectStore('snapshots');
     const packages = tx.objectStore('packages');
     const meta = tx.objectStore('meta');
+    const whose = meta.get('document');
     if (opts?.alone) {
         store.delete(IDBKeyRange.upperBound(seq));
         tx.objectStore('commands').delete(IDBKeyRange.upperBound(seq));
@@ -954,6 +977,12 @@ export async function persistSnapshot(
        counts references — and the GC sees this row's reference, put
        synchronously right after. */
     let abortReason: Error | undefined;
+    whose.onsuccess = () => {
+        const { session } = (whose.result ?? {}) as { session?: string };
+        if (writesFor === undefined || session === writesFor) return;
+        abortReason = new Error('the event log is another session’s by now');
+        tx.abort();
+    };
     if (pkg) {
         const held = packages.getKey(pkg.hash);
         held.onsuccess = () => {
