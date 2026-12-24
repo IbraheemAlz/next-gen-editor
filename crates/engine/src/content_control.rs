@@ -1104,6 +1104,11 @@ pub(crate) fn control_ranges(p: &Paragraph) -> Vec<(u32, u32)> {
     ranges.collect()
 }
 
+/// Does a control stand inside the line `p`?
+pub fn holds_controls(p: &Paragraph) -> bool {
+    !control_ranges(p).is_empty()
+}
+
 /// The control whose prompt is the text `[start, end)` of `p`: one inside the
 /// line, or the innermost around the paragraph alone.
 pub fn prompt_control(p: &Paragraph, start: u32, end: u32) -> Option<ContentControl> {

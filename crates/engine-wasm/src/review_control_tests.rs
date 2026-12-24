@@ -2,7 +2,7 @@
 //! decision empties shows its prompt again, and what is typed over the text
 //! in a control stays in the control.
 
-use super::review_look_tests::{check_with, nothing};
+use super::review_look_tests::{check_with, nothing, select};
 use super::review_record_tests::{caret, done, open, save, track};
 use super::*;
 use crate::story_tab_tests::apply;
@@ -150,6 +150,46 @@ fn every_emptied_control_gets_its_prompt_and_the_caret_stays_where_it_is() {
                 .iter()
                 .all(|(text, prompt)| text == "old" && !prompt)
         );
+    }
+}
+
+/// Issue #1309 — text deleted from the start of a control to a place behind
+/// it: in the saved file the control holds its own text, struck, and what is
+/// struck behind it stands behind it.
+#[test]
+fn a_deletion_past_the_end_of_a_control_leaves_it_its_size() {
+    for to in [17, 20, 27] {
+        check(((0, 6), (0, to)), &delete);
+        /* From in front of it to behind it. */
+        check(((0, 3), (0, to)), &delete);
+    }
+    /* Three controls with nothing between them. */
+    let touching = [11, 12, 13].map(|id| {
+        let line = line(id, "", "old", "");
+        let end = line.len() - "</w:p>".len();
+        line["<w:p>".len()..end].replace(&run(""), "")
+    });
+    let source = docx_with_styles(&format!("<w:p>{}</w:p>", touching.concat()), STYLES);
+    let was = shown(&open(&source));
+    assert_eq!(was.len(), 3);
+    for deleted in [
+        &[(0, 3), (3, 6)][..],
+        &[(3, 6), (0, 3)],
+        &[(0, 6)],
+        &[(3, 8)],
+        &[(1, 6)],
+    ] {
+        let mut e = open(&source);
+        track(&mut e, true);
+        for &(from, to) in deleted {
+            select(&mut e, false, (0, from), (0, to));
+            delete(&mut e);
+        }
+        assert_eq!(shown(&e), was, "{deleted:?}");
+        let mut again = open(&save(&mut e));
+        assert_eq!(shown(&again), was, "saved, {deleted:?}");
+        done(apply(&mut again, Command::RejectAllRevisions));
+        assert_eq!(shown(&again), was, "rejected, {deleted:?}");
     }
 }
 

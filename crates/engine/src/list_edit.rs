@@ -140,11 +140,16 @@ impl DocumentTree {
     /// paragraph at `path` undo formatting ([`Self::backspace_outdent_at`])
     /// instead of joining it to the previous paragraph?
     pub fn backspace_outdents_at(&self, path: &BlockPath) -> bool {
-        self.paragraph_at_path(path).is_some_and(|p| {
-            p.list_item.is_some()
-                || p.direct_overrides.indent.start_twips > 0
-                || self.is_list_paragraph(p)
-        })
+        let para = self.paragraph_at_path(path);
+        para.is_some_and(|p| self.backspace_outdents(p))
+    }
+
+    /// [`Self::backspace_outdents_at`] of a paragraph that stands nowhere yet:
+    /// the one that several will be (`paragraph_when_accepted`).
+    pub fn backspace_outdents(&self, p: &Paragraph) -> bool {
+        p.list_item.is_some()
+            || p.direct_overrides.indent.start_twips > 0
+            || self.is_list_paragraph(p)
     }
 
     /// Issue #752 — Backspace at the start of the paragraph at `path`,
