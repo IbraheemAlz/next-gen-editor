@@ -14,10 +14,10 @@ import { wordsOf } from './interface-words';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
-/** Sources nobody reads the words of: tools for developers, and what runs
- *  without a window. */
+/** Sources nobody reads the words of: tools for developers, what runs without a
+ *  window, and names of fonts. */
 const NO_INTERFACE =
-    /\.test\.|\.generated\.|^ts\/src\/harness\/|\/engine\.worker\.ts$|dev-hooks|interface-words|facadeMap|\/DevHud\.tsx$|\/arabic(?:Shell)?\.ts$/;
+    /\.test\.|\.generated\.|^ts\/src\/harness\/|\/engine\.worker\.ts$|dev-hooks|interface-words|facadeMap|systemFamilies|\/DevHud\.tsx$|\/arabic(?:Shell)?\.ts$/;
 
 /** What the client of the engine says is for the log, but for whole sentences:
  *  a failure the user is told of. */

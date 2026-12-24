@@ -804,9 +804,74 @@ export const ARABIC: Words = {
     'No font for the {what}': 'لا يوجد خط لعرض {what}',
     'This document has {what}. No font for it is loaded, so it is shown as boxes; the text itself is kept and saved.':
         'يحتوي هذا المستند على {what}. لا يوجد خط محمَّل يعرضه، لذلك يظهر على شكل مربعات؛ أما النص نفسه فيبقى ويُحفظ.',
-    'Another application that has the font, such as Word, shows it in the saved file.':
-        'يعرضه تطبيق آخر لديه الخط، مثل Word، في الملف المحفوظ.',
+    'If you have a font file for it, add it with “Add a font…” at the end of the font list. Another application that has the font, such as Word, shows it in the saved file.':
+        'إذا كان لديك ملف خط له، فأضفه من «إضافة خط…» في نهاية قائمة الخطوط. ويعرضه تطبيق آخر لديه الخط، مثل Word، في الملف المحفوظ.',
     'the server stopped answering': 'توقف الخادم عن الرد',
+
+    /* Fonts of a document, of this computer, of one's own */
+    'In this document': 'في هذا المستند',
+    'Your fonts': 'خطوطك',
+    'On this computer': 'على هذا الكمبيوتر',
+    'Add a font…': 'إضافة خط…',
+    'Fonts you add are kept in this browser, on this computer. They are not sent anywhere and not put into the documents you save.':
+        'تُحفظ الخطوط التي تضيفها في هذا المتصفح على هذا الكمبيوتر. ولا تُرسل إلى أي مكان ولا توضع في المستندات التي تحفظها.',
+    'Add font files…': 'إضافة ملفات خطوط…',
+    'Font files': 'ملفات الخطوط',
+    "Use this computer's fonts": 'استخدام خطوط هذا الكمبيوتر',
+    'Adding…': 'جارٍ الإضافة…',
+    'Added {names}.': 'تمت إضافة {names}.',
+    'No fonts added yet.': 'لم تُضف أي خطوط بعد.',
+    'Added fonts': 'الخطوط المضافة',
+    Remove: 'إزالة',
+    'Remove {name}': 'إزالة {name}',
+    Regular: 'عادي',
+    'Bold Italic': 'غامق مائل',
+    '“{file}” is larger than 64 MB, so it was not added.':
+        'حجم «{file}» أكبر من 64 ميغابايت، لذلك لم يُضف.',
+    '“{file}” is not a font file the editor can read (.ttf or .otf), or it is damaged.':
+        '«{file}» ليس ملف خط يستطيع المحرر قراءته (‎.ttf أو ‎.otf)، أو أنه تالف.',
+    '“{file}” can be used until this page is closed. This browser does not keep it: its storage is blocked or full.':
+        'يمكن استخدام «{file}» إلى أن تُغلق هذه الصفحة. لا يحتفظ به هذا المتصفح لأن مساحة التخزين فيه محظورة أو ممتلئة.',
+    'A font in this document cannot be used': 'يتعذر استخدام خط في هذا المستند',
+    '{n} fonts in this document cannot be used': {
+        two: 'يتعذر استخدام خطين في هذا المستند',
+        few: 'يتعذر استخدام {n} خطوط في هذا المستند',
+        many: 'يتعذر استخدام {n} خطًا في هذا المستند',
+        other: 'يتعذر استخدام {n} خط في هذا المستند',
+    },
+    '{names}: the font does not allow use inside a document.':
+        '{names}: لا يسمح الخط باستخدامه داخل مستند.',
+    '{names}: the fonts do not allow use inside a document.':
+        '{names}: لا تسمح الخطوط باستخدامها داخل مستند.',
+    '{names}: the font file is damaged or missing.': '{names}: ملف الخط تالف أو مفقود.',
+    '{names}: the font files are damaged or missing.': '{names}: ملفات الخطوط تالفة أو مفقودة.',
+    'Text in it is shown in another font, so lines and pages may break elsewhere. The document itself is not changed.':
+        'يظهر النص المكتوب به بخط آخر، لذلك قد تنكسر الأسطر والصفحات في مواضع أخرى. ولم يتغير المستند نفسه.',
+    'Text in them is shown in another font, so lines and pages may break elsewhere. The document itself is not changed.':
+        'يظهر النص المكتوب بها بخط آخر، لذلك قد تنكسر الأسطر والصفحات في مواضع أخرى. ولم يتغير المستند نفسه.',
+    'If you have the font file, add it with “Add a font…” at the end of the font list.':
+        'إذا كان لديك ملف الخط، فأضفه من «إضافة خط…» في نهاية قائمة الخطوط.',
+    'If you have the font files, add them with “Add a font…” at the end of the font list.':
+        'إذا كانت لديك ملفات الخطوط، فأضفها من «إضافة خط…» في نهاية قائمة الخطوط.',
+    '{n} more': {
+        one: 'خط آخر',
+        two: 'خطان آخران',
+        few: '{n} خطوط أخرى',
+        many: '{n} خطًا آخر',
+        other: '{n} خط آخر',
+    },
+    'This document uses {names}, shown with other fonts': 'يستخدم هذا المستند {names}، ويُعرض بخطوط أخرى',
+    'Lines and pages may break elsewhere. If this computer has the fonts, the editor can use them; the browser asks you once, and the fonts stay on this computer.':
+        'قد تنكسر الأسطر والصفحات في مواضع أخرى. إذا كانت الخطوط على هذا الكمبيوتر، فيمكن للمحرر استخدامها؛ يسألك المتصفح مرة واحدة، وتبقى الخطوط على هذا الكمبيوتر.',
+    'The PDF shows some text in another font': 'يعرض ملف PDF بعض النص بخط آخر',
+    'Nothing is missing, but lines may break elsewhere than on the screen:':
+        'لا ينقص شيء، لكن قد تنكسر الأسطر في مواضع غير التي على الشاشة:',
+    'Choose another font for that text to see the pages as the PDF has them.':
+        'اختر خطًا آخر لذلك النص لترى الصفحات كما هي في ملف PDF.',
+    'Text in {names} is in another font: the font does not allow use in a file, or no PDF can hold it.':
+        'النص المكتوب بالخط {names} يظهر بخط آخر: لا يسمح الخط باستخدامه في ملف، أو لا يمكن لملف PDF أن يحمله.',
+    'Text in {names} is in other fonts: these do not allow use in a file, or no PDF can hold them.':
+        'النص المكتوب بالخطوط {names} يظهر بخطوط أخرى: لا تسمح هذه الخطوط باستخدامها في ملف، أو لا يمكن لملف PDF أن يحملها.',
 
     /* Saving, exporting and printing */
     'Saving “{name}”…': 'جارٍ حفظ «{name}»…',

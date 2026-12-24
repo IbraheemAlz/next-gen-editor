@@ -119,8 +119,9 @@ test('every font of the list is the same entry after a save and reopen', async (
     test.setTimeout(120_000);
     await boot(page);
     const list = page.locator('select.nge-font__family');
+    /* The last row is no font: it opens the box for one's own (#1307). */
     const fonts = await list
-        .locator('option:not([disabled])')
+        .locator('option:not([disabled], [value="+"])')
         .evaluateAll((all) => all.map((el) => (el as HTMLOptionElement).value));
     expect(fonts.length).toBeGreaterThan(8);
 

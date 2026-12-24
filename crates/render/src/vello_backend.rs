@@ -158,12 +158,10 @@ pub fn render_vello(
     }
 }
 
-/// Wrap leaked-`'static` font bytes as a [`peniko::FontData`] for the Vello
-/// glyph path. Zero-copy: the bytes already live for the engine's lifetime, so
-/// the `Blob` borrows them through an `Arc` rather than copying the face every
-/// frame. Index `0` — the first (only) face in the file.
-pub fn font_data(bytes: &'static [u8]) -> FontData {
-    FontData::new(peniko::Blob::new(std::sync::Arc::new(bytes)), 0)
+/// Wrap the bytes of a font as a [`peniko::FontData`] for the Vello glyph
+/// path: shared with the font, never copied.
+pub fn font_data(bytes: std::sync::Arc<Vec<u8>>) -> FontData {
+    FontData::new(peniko::Blob::new(bytes), 0)
 }
 
 /// A persistent WebGPU device + Vello renderer bound to one `OffscreenCanvas`.
