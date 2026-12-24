@@ -7,21 +7,30 @@
 //! (`StyleContext::cell_paragraph`, so the paragraph and table caches key it
 //! too), the column widths and the accessibility tree.
 //!
-//! Issue #930 — the same holds in a header, a footer, a note and a text box
-//! ([`in_story`]): they have no next page either (not measured in Word).
+//! Issue #930 — in a header, a footer, a note and a text box ([`in_story`]) it
+//! ends its line, as measured in Word: `before` / `after`, and the page goes on.
 
 use crate::A11ySentinelMark;
 use bridge::A11yObjectKind;
 use engine::text_input::{COLUMN_BREAK, LINE_BREAK, PAGE_BREAK};
 use std::borrow::Cow;
 
-/// `text` as a cell lays it out: every page break is
-/// [`layout::INERT_BREAK`], and a column break (issue #871) only ends its
-/// line, each at the same byte. `None` when there is none.
-pub(crate) fn laid_out(text: &str) -> Option<String> {
+/// A place with no next page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Place {
+    /// A table cell, wherever its table stands.
+    Cell,
+    /// A header, a footer, a note, a text box.
+    Story,
+}
+
+/// `text` as `place` lays it out: a page break is [`layout::INERT_BREAK`] in a
+/// cell and ends its line in a story, as a column break (issue #871) does in
+/// both, each at the same byte. `None` when there is none.
+pub(crate) fn laid_out(text: &str, place: Place) -> Option<String> {
     let as_laid = |c: char| match c {
-        PAGE_BREAK => layout::INERT_BREAK,
-        COLUMN_BREAK => engine::run_content::CARRIAGE_RETURN,
+        PAGE_BREAK if place == Place::Cell => layout::INERT_BREAK,
+        PAGE_BREAK | COLUMN_BREAK => engine::run_content::CARRIAGE_RETURN,
         c => c,
     };
     text.contains([PAGE_BREAK, COLUMN_BREAK])
@@ -30,7 +39,7 @@ pub(crate) fn laid_out(text: &str) -> Option<String> {
 
 /// `para` of a header, a footer, a note or a text box as it is laid out.
 pub(crate) fn in_story(para: &engine::Paragraph) -> Cow<'_, engine::Paragraph> {
-    match laid_out(&para.text) {
+    match laid_out(&para.text, Place::Story) {
         None => Cow::Borrowed(para),
         Some(text) => Cow::Owned(engine::Paragraph {
             text,
@@ -60,10 +69,10 @@ pub(crate) fn marks(text: &str) -> impl Iterator<Item = A11ySentinelMark> + '_ {
         })
 }
 
-/// The accessibility `nodes` of one cell or story: a page break is not there, so the
-/// text on both sides of it is one run again; a column break is the end of a
-/// line.
-pub(crate) fn read_nodes(nodes: &mut [bridge::A11yNode]) {
+/// The accessibility `nodes` of `place`: a page break in a cell is not there,
+/// so the text on both sides of it is one run again; every other break is the
+/// end of a line.
+pub(crate) fn read_nodes(nodes: &mut [bridge::A11yNode], place: Place) {
     for node in nodes {
         let bridge::A11yNode::Paragraph(p) = node else {
             continue;
@@ -72,11 +81,11 @@ pub(crate) fn read_nodes(nodes: &mut [bridge::A11yNode]) {
         let mut behind_break = false;
         for mut run in std::mem::take(&mut p.runs) {
             match run.object.as_ref().map(|o| o.kind) {
-                Some(A11yObjectKind::PageBreak) => {
+                Some(A11yObjectKind::PageBreak) if place == Place::Cell => {
                     behind_break = true;
                     continue;
                 }
-                Some(A11yObjectKind::ColumnBreak) => {
+                Some(A11yObjectKind::PageBreak | A11yObjectKind::ColumnBreak) => {
                     run.object = None;
                     run.text = LINE_BREAK.to_string();
                 }

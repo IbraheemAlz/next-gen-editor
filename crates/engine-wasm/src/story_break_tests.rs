@@ -1,6 +1,6 @@
-//! Issue #930 — a page break in a header, a footer, a note or a text box does
-//! what it does in a table cell (#256): nothing. The text keeps it and it saves
-//! back.
+//! Issue #930 — a page break in a header, a footer, a note or a text box ends
+//! its line (measured in Word on 2026-12-24): the words behind it stand one line
+//! lower, no page ends, and the break saves back.
 
 use super::story_tab_tests::{apply, engine_with};
 use super::tracked_story_tests::enter_story;
@@ -28,28 +28,25 @@ fn story_with(area: Area, text: &str) -> (Engine, Vec<LineGeom>, u32) {
     (e, lines, home)
 }
 
-fn stop(lines: &[LineGeom], byte: u32) -> f32 {
-    let slot = lines[0].slots.iter().find(|s| s.byte == byte);
-    slot.unwrap_or_else(|| panic!("no stop at {byte}")).x
-}
-
 #[test]
-fn a_page_break_in_a_story_does_nothing() {
+fn a_page_break_in_a_story_ends_its_line() {
     for area in AREAS {
         for (before, after) in [("before", "after"), ("قبل", "بعد")] {
             let whole = format!("{before}{after}");
             let broken = format!("{before}\u{000C}{after}");
             let (mut e, lines, home) = story_with(area, &broken);
             let (_, plain, _) = story_with(area, &whole);
-            assert_eq!((lines.len(), plain.len()), (1, 1), "{area:?}: no new line");
-            assert_eq!(lines[0].height, plain[0].height);
-            let (at, end) = (home + before.len() as u32, home + whole.len() as u32);
-            assert_eq!(stop(&lines, at), stop(&lines, at + 1), "{area:?}");
-            let far = |lines: &[LineGeom], end| (stop(lines, end) - stop(lines, home)).abs();
-            assert!((far(&lines, end + 1) - far(&plain, end)).abs() < 0.01);
+            assert_eq!((lines.len(), plain.len()), (2, 1), "{area:?}: one new line");
+            assert_eq!(lines[1].y_top - lines[0].y_top, plain[0].height, "{area:?}");
+            let has = |line: &LineGeom, byte| line.slots.iter().any(|s| s.byte == byte);
+            let behind = home + before.len() as u32 + 1;
+            assert!(has(&lines[0], home) && has(&lines[1], behind), "{area:?}");
+            let pages = |e: &Engine| e.layout_snapshot.borrow().as_ref().map(|s| s.pages.len());
+            assert_eq!(pages(&e), Some(1), "{area:?}: the page goes on");
 
             let tree = format!("{:?}", apply(&mut e, Command::RequestAccessibilityDelta));
-            assert!(tree.contains(&whole), "{area:?}: {tree}");
+            assert!(!tree.contains(&whole), "{area:?}: two lines: {tree}");
+            assert!(!tree.contains("PageBreak"), "{area:?}: no page: {tree}");
             let Event::DocumentSaved { bytes, .. } = apply(&mut e, Command::SaveDocx) else {
                 panic!("not saved");
             };
