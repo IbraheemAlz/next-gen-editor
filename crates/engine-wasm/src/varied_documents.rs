@@ -114,6 +114,8 @@ fn drawing(rng: &mut Rng, id: usize, words: &str) -> String {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct With {
     pub(crate) notes: bool,
+    /// Issue #1079 — a fifth of them longer than a page.
+    pub(crate) long_notes: bool,
     pub(crate) drawings: bool,
     pub(crate) sections: bool,
     /// Issue #1080 — sections whose text is not at the top of its page.
@@ -127,6 +129,7 @@ pub(crate) struct With {
 impl With {
     pub(crate) const EVERYTHING: Self = Self {
         notes: true,
+        long_notes: false,
         drawings: true,
         sections: true,
         aligned: false,
@@ -418,7 +421,10 @@ pub(crate) fn varied_document(rng: &mut Rng, blocks: usize, with: With) -> Docum
     let mut notes = |what: &str, mark: &str, n: usize| {
         let mut out = format!("<w:{what}s {ns}>");
         for id in 1..=n {
-            let count = 2 + w.rng.below(30);
+            let count = match w.rng.below(30) {
+                n if with.long_notes && n > 23 => 300 + w.rng.below(600),
+                n => 2 + n,
+            };
             let text = words(w.rng, count, &LATIN);
             let _ = write!(
                 out,
