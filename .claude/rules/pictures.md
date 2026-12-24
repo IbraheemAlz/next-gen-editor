@@ -45,7 +45,8 @@ paths:
   is, in place of a selection, in any story, recorded in review mode; `more` = further ones, one step for all.
   Too many or too heavy: refused as a whole (`MAX_PICTURES`, `MAX_DOCUMENT_PICTURES`).
 - **No edit copies a picture's bytes** (#1059): the map is `Shared`, a blob `engine::media::SharedBytes`; an opened
-  file's package shares them (#410), and a snapshot names them (`session-and-recovery.md`, #1150).
+  file's package shares them (#410), and a snapshot names them (`session-and-recovery.md`, #1150). But WHILE a file is
+  opened the heap grows by four times its size, and never shrinks: `node tools/memory-profile/run.mjs photos` (#410).
 - **A float that finds no rest is held** (a turned picture that moves its own paragraph: `WrapConvergence`), and a
   layout that holds one is made in full, never from the last one (`Reuse::held`).
 - **A picture's relationship belongs to the part it stands in** (`media_plan.rs`): the same picture in the body and
