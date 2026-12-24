@@ -18,8 +18,9 @@ export type StoryPolicy = 'allowed' | 'body_only' | 'body_and_bands' | 'exits_st
  *  issue #708): the command as sent, or the engine's resolved effect
  *  (`Engine.journal_entry`) for a command resolved against the layout, or
  *  the command with the font it picks by name (issue #430, also from
- *  there; as sent it replays too). */
-export type JournalForm = 'as_sent' | 'resolved' | 'named';
+ *  there; as sent it replays too), or an Undo / Redo, which is the
+ *  selection it left when it had no step to take (issue #1428). */
+export type JournalForm = 'as_sent' | 'resolved' | 'named' | 'step';
 
 /** What an enforced document protection lets through
  *  (`bridge::ProtectionClass`, issue #345). */
@@ -85,8 +86,8 @@ export const COMMAND_META: { readonly [K in CommandType]: CommandMeta } = {
     SHAPE_AND_RASTERIZE: { variant: 'ShapeAndRasterize', mutates_doc: false, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'body_only', status: { kind: 'implemented' }, protection: 'exempt', reach: 'outside', reads_clock: false },
     RENDER_PAGE: { variant: 'RenderPage', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: true, story: 'body_only', status: { kind: 'implemented' }, protection: 'exempt', reach: 'outside', reads_clock: false },
     INSERT_TEXT: { variant: 'InsertText', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'text', reach: 'text', reads_clock: false },
-    UNDO: { variant: 'Undo', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reach: 'outside', reads_clock: false },
-    REDO: { variant: 'Redo', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reach: 'outside', reads_clock: false },
+    UNDO: { variant: 'Undo', mutates_doc: true, moves_selection: true, logged: true, journal: 'step', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reach: 'outside', reads_clock: false },
+    REDO: { variant: 'Redo', mutates_doc: true, moves_selection: true, logged: true, journal: 'step', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reach: 'outside', reads_clock: false },
     LOAD_DOCX: { variant: 'LoadDocx', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: true, story: 'exits_story', status: { kind: 'implemented' }, protection: 'exempt', reach: 'outside', reads_clock: true },
     SAVE_DOCX: { variant: 'SaveDocx', mutates_doc: false, moves_selection: false, logged: false, journal: 'as_sent', read_only: true, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reach: 'outside', reads_clock: true },
     INIT: { variant: 'Init', mutates_doc: false, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'body_only', status: { kind: 'stub', issue: 397 }, protection: 'exempt', reach: 'outside', reads_clock: false },

@@ -414,6 +414,58 @@ fn an_edited_object_has_the_line_of_its_saved_file() {
     }
 }
 
+/// Issue #1447 - an outline set here makes its room in the line at once, all
+/// around the object, also of one on its side: as much as the saved file asks
+/// for. A thinner one gives a part of it back, and none all of it.
+#[test]
+fn an_outline_set_here_makes_its_room_and_gives_it_back() {
+    let red = bridge::Color {
+        r: 192,
+        g: 0,
+        b: 0,
+        a: 255,
+    };
+    let red = bridge::ShapePaint::Color { color: red };
+    for (what, degrees) in [(Shape, 0), (Shape, 90), (TextBox, 0)] {
+        let bare = object((80.0, 20.0), degrees, 0.0, [0.0; 4]);
+        let text = [words("aaa "), drawing(&bare, what), words(" bbb")];
+        let mut e = page_of(&[paragraph(&text)]);
+        let before = lines(&pages(&e))[0].1;
+        /* What is set, how wide the outline is then, and its room. */
+        for (outline, wide, room) in [
+            (Some(red), Some(12.0), 5.5),
+            (None, Some(6.0), 2.5),
+            (Some(bridge::ShapePaint::None), None, 0.0),
+        ] {
+            let look = bridge::ShapeLookPatch {
+                outline,
+                outline_width_emu: wide.map(emu),
+                ..Default::default()
+            };
+            apply(
+                &mut e,
+                Command::SetShapeLook {
+                    path: bridge::BlockPath::top(0),
+                    at: 4,
+                    look,
+                    story: Vec::new(),
+                },
+            );
+            let bytes = format_docx::save_docx(e.undo.current()).expect("saves");
+            let doc = format_docx::read_docx(&bytes).expect("reads").document;
+            let again = crate::tests::test_engine_with_doc(doc);
+            for line in [lines(&pages(&e))[0].1, lines(&pages(&again))[0].1] {
+                let higher = line.height - before.height;
+                let wider = (line.to - line.from) - (before.to - before.from);
+                assert!(
+                    near(higher, 2.0 * room, 0.02) && near(wider, 2.0 * room, 0.02),
+                    "{what:?} at {degrees}, {outline:?} {wide:?}: {before:?}, now {line:?}"
+                );
+            }
+        }
+    }
+}
+
 /// The list the page draws its handles from and the PDF have the picture where
 /// the page paints it.
 #[test]

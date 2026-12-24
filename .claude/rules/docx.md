@@ -9,7 +9,7 @@ paths:
 
 ## Archive handling
 - The reader (`crates/format-docx/src/reader.rs`) stashes **every** non-`word/document.xml` archive entry verbatim in `DocxArchive.other_entries`. The writer (`crates/format-docx/src/writer.rs`) emits those entries byte-identical.
-- Don't re-serialize `[Content_Types].xml`, `_rels/.rels`, `word/_rels/document.xml.rels`, or any media/headers/footers. Pass-through only. ONE thing takes rows and entries out (`gone_parts.rs` over `rows::cut_relationships` / `cut_content_types`): a note that was deleted, or converted into the other part (#1117, #1340), and a picture that another file took the place of (#1237), because its picture must not travel on in the file.
+- Don't re-serialize `[Content_Types].xml`, `_rels/.rels`, `word/_rels/document.xml.rels`, or any media/headers/footers. Pass-through only. ONE thing takes rows and entries out (`gone_parts.rs` over `rows::cut_relationships` / `cut_content_types`): a note that was deleted, or converted into the other part (#1117, #1340), a picture that another file took the place of (#1237), and a picture, a chart, an embedded object, a SmartArt or a link that was deleted from the text, a header or a footer (#299, #1443), because it must not travel on in the file. A new kind of relationship a person can delete joins `gone_parts::DELETABLE`.
 - **A new row in either goes through ONE helper, `opc::rows` (issue #636).** `add_relationships(part, xml, &[NewRel])` / `add_content_types(xml, &[NewType])` insert before the root's REAL end tag (tokenized: a self-closing root is opened up, a prefixed one — `<rel:Relationships>`, `<ct:Types>` — gives the new rows its prefix, `</Relationships >` / a comment naming the end tag are no trap); every source byte stays. No readable root = `DocxError::MalformedXml` naming the part, the save refused — never the part unchanged (the body then named an id nothing declared, a new part nothing reached). A row is "already there" by its PARSED value: a relationship the content names (`NewRel::named` — picture, link, header / footer) by its id, an implicit one (comments, notes, settings, styles, numbering) by type + target. Fresh ids come from one `RelIds` counter (never overflows, never repeats). Both parsers read by LOCAL name. A part the save CREATES needs both rows — `write_docx_raw`'s `implicit_parts` is the list; `styles.xml` / `numbering.xml` minted for a package without one used to get neither (only our reader's fixed-name fallback found them). A new picture never takes a media name some row already points at (its part missing). Harness: `tools/roundtrip` step 72; `docx_roundtrip`'s `check_inserted_picture` + seeds `repro_636_*`; e2e `package-rows.spec.ts`.
 - Use `zip = "2"` with `default-features = false, features = ["deflate"]`. Compression method: `Deflated`.
 
@@ -127,8 +127,10 @@ paths:
   markup. The main part is tried as it is, mended, then as its words alone.
   What a lost part leaves behind is made good, or Word refuses the saved file: a
   grey picture, an empty header or note, no relationship that leads nowhere. A
-  picture, shape, chart or formula the text breaks off in goes as a whole
-  (`mend.rs`, #1422) and is reported as a missing picture.
+  picture, shape, chart or formula that lost a part (the text breaks off in it,
+  a tag or an attribute cannot be read, its start is gone) goes as a whole
+  (`mend.rs`, #1422) and is reported as a missing picture; the text of its
+  boxes stays, behind the paragraph.
   The limits hold as in any open. Each kind of loss is ONE warning
   (`DocxWarning::Damaged`, `DamagedPart`) that names the parts; a file without
   any text left is refused. The shell opens the result under a new name
@@ -2159,6 +2161,13 @@ Moved to `.claude/rules/doc-import.md`.
   without the part gets none. `Engine::saving` (`engine-wasm/src/file_says.rs`) decides that a
   save has something new; without a change since the last one, or with a clock
   that does not say its `utc_offset`, nothing is written.
+- Made here is what `note_made` says, never "has no package": an old `.doc`, a
+  text and HTML have none either, and somebody else made them at another time.
+  About that the new file is silent, and AUTHOR keeps the name it shows.
+- CREATEDATE, SAVEDATE and PRINTDATE show it on the page (#1068). A save paints
+  nothing itself, its clock is not the page's: SAVEDATE is painted when the
+  shell puts the page's clock back (`Engine::saving`), and only where a field
+  shows a time of the file does a new one lay anything out.
 - The name is the one given for comments and changes, never "You": nobody named
   is written as nobody, also over the name of whoever saved it before.
 

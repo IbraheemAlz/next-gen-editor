@@ -8,12 +8,20 @@
  *
  * Pure: `pointer.ts` tells it what the pointer does and sends what it says. */
 
+/** Whether what is selected is text to take along (`dragged_text` in the engine):
+ *  no cells, no picture, no part of a formula, and neither the first words nor
+ *  the box of a content control. */
+export const isText = (
+    kind: string,
+    control: { placeholder: boolean; kind: { type: string } } | undefined,
+): boolean => kind === 'LINEAR' && !control?.placeholder && control?.kind.type !== 'CHECK_BOX';
+
 /** What a press has to be to hold the text. */
 export interface PressOnText {
     pointerType: string;
     button: number;
     shiftKey: boolean;
-    /** The selection is text: no cells, no picture. */
+    /** The selection is text (`isText`). */
     text: boolean;
     /** The press is on what is selected. */
     inside: boolean;

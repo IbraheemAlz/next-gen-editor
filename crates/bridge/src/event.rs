@@ -254,8 +254,7 @@ pub enum Event {
         /// degraded recovery. `0` on an ordinary recovery: the journal
         /// records layout-dependent selection moves resolved. Issues #1427 /
         /// #1428 — an Undo or a Redo to a document the base snapshot does not
-        /// hold counts here too, unless the session came back by itself: the
-        /// replay has nothing to take back.
+        /// hold counts here too, unless the session came back by itself.
         #[serde(default)]
         layout_dependent_commands: u32,
         /// Issue #712 — replayed commands that answered an error and
@@ -1125,7 +1124,8 @@ pub enum Event {
     /// Issue #47 — the bars beside changed lines, in the views that have
     /// them. Broadcast like [`Event::CommentHighlights`]: unsolicited, after
     /// every command that changed the document, its view or its painted
-    /// geometry, and one empty list when the last bar goes.
+    /// geometry, and one empty list when the last bar goes. Issue #1389 — of
+    /// the pages that have a canvas, and again when one more gets its canvas.
     ChangeBars {
         bars: Vec<ChangeBar>,
     },

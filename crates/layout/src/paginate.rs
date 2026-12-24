@@ -1155,9 +1155,17 @@ impl<'r> Paginator<'r> {
     /// the earlier "absolute parity" comment, which predates restart
     /// awareness.)
     fn page_role(&self) -> HeaderRole {
-        if self.section_first_page_pending && self.title_pg {
+        self.role_of(
+            self.section_first_page_pending,
+            self.current_formatted_page_no(),
+        )
+    }
+
+    /// The role of the page numbered `number`; `opens`: the section's first.
+    fn role_of(&self, opens: bool, number: u32) -> HeaderRole {
+        if opens && self.title_pg {
             HeaderRole::First
-        } else if self.even_and_odd_headers && self.current_formatted_page_no() % 2 == 0 {
+        } else if self.even_and_odd_headers && number % 2 == 0 {
             HeaderRole::Even
         } else {
             HeaderRole::Default
@@ -1183,6 +1191,20 @@ impl<'r> Paginator<'r> {
     /// Footer twin of [`Self::header_intrusion`].
     fn footer_intrusion(&self, role: HeaderRole) -> f32 {
         self.geometry.intrusion(self.footers.resolve(role), false)
+    }
+
+    /// The height that what goes on together finds on the next page, or in the
+    /// next column of this one. A header or a footer that reaches past its
+    /// margin has its part of it; the notes there nobody knows yet.
+    fn next_column_height(&self) -> f32 {
+        let beside = usize::from(self.cur_column_index) + 1 < self.columns.count();
+        /* From a column that opens lower the way goes on to the next page. */
+        let role = if beside && !self.opens_lower() {
+            self.page_role()
+        } else {
+            self.role_of(false, self.current_formatted_page_no().saturating_add(1))
+        };
+        self.geometry.content_height() - self.header_intrusion(role) - self.footer_intrusion(role)
     }
 
     /// Where `cur_y` opens on the page/column currently being filled:
@@ -5196,7 +5218,7 @@ mod tests {
 
     /// Taller `fake_band` variant for the intrusion tests — one
     /// paragraph of the given height.
-    fn fake_band_tall(tag: u32, height: f32) -> HeaderFooterBox {
+    pub(super) fn fake_band_tall(tag: u32, height: f32) -> HeaderFooterBox {
         let mut band = fake_band(tag);
         if let Some(LayoutBlock::Paragraph(p)) = band.blocks.first_mut() {
             p.size.height = height;

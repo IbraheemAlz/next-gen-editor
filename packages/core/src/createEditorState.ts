@@ -312,9 +312,9 @@ export interface EditorState {
     markupView: Accessor<MarkupView>;
     /** The document has a tracked change, shown or not. */
     hasChanges: Accessor<boolean>;
-    /** The bars beside the changed lines of a page (from 0), in absolute
-     *  document device px like `rects`: painted by the engine, listed for a
-     *  click on one. Shared like `zoom`. */
+    /** The bars beside the changed lines of a page (from 0) that has a
+     *  canvas, in absolute document device px like `rects`: painted by the
+     *  engine, listed for a click on one. Shared like `zoom`. */
     changeBars: (page: number) => readonly Rect[];
     /**
      * Issue #41 — per-edge borders of the paragraph under the caret, or

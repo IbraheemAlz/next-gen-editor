@@ -64,6 +64,15 @@ describe('mustAskBeforeLeaving', () => {
         expect(settle.mock.calls.length).toBeLessThan(10);
     });
 
+    it('takes a scroll that goes on for no change, once the engine has caught up', async () => {
+        const client = { hasUnsavedChanges: false, writesInFlight: 9, editsInFlight: 0 };
+        const settle = vi.fn(() => Promise.resolve());
+        expect(await mustAskBeforeLeaving(client, settle)).toBe(false);
+        expect(settle, 'a new password was among them').toHaveBeenCalledTimes(1);
+        client.editsInFlight = 1;
+        expect(await mustAskBeforeLeaving(client, settle), 'a key').toBe(true);
+    });
+
     it('asks when the engine cannot answer', async () => {
         expect(
             await mustAskBeforeLeaving({ hasUnsavedChanges: false, writesInFlight: 1 }, () =>
@@ -236,6 +245,18 @@ describe('a file that is still being read', () => {
         /* Answered: nobody is asked twice about the same document. */
         expect(await r.flow.turn(DROPPED)()).toBe(true);
         expect(r.shown()).toBeUndefined();
+    });
+
+    it('a question meanwhile is about the document on the page, so that one stays', async () => {
+        const r = leaveRig();
+        await r.flow.request('open', DROPPED);
+        await r.flow.discard();
+        const mayGo = r.flow.turn(DROPPED);
+        await r.flow.request('new');
+        expect(await mayGo()).toBe(false);
+        expect(r.shown()).toEqual({ reason: 'new', saving: false });
+        r.flow.cancel();
+        expect(await mayGo(), 'Cancel keeps it').toBe(false);
     });
 });
 

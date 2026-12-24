@@ -117,6 +117,63 @@ fn the_bars_go_and_come_with_the_view() {
     }
 }
 
+/// Issue #1389 — the first change of a document tells every page how its bars
+/// look, and all but the changed one stay the pages they are: they are neither
+/// laid out nor painted for it. The changed one is painted again also where
+/// nothing on it looks different but its bar.
+#[test]
+fn a_bar_makes_its_own_page_another_one_and_no_other() {
+    let text = "many words that fill a line of the page ".repeat(12);
+    let mut e = engine_with(DocumentTree::from_paragraphs((0..60).map(|_| text.clone())));
+    e.lazy_layout.min_target_y = 1.0e9;
+    let shown = |e: &mut Engine| -> Vec<(u64, PageBox)> {
+        e.in_view(|e| {
+            let target = e.band_target();
+            e.ensure_layout_snapshot(e.scale(), true, target)
+                .expect("a layout");
+            let snapshot = e.layout_snapshot.borrow();
+            let snapshot = snapshot.as_ref().expect("laid out");
+            let names = snapshot.facts.iter().map(|facts| facts.stamp);
+            names.zip(snapshot.pages.iter().cloned()).collect()
+        })
+    };
+    apply(&mut e, Command::ToggleTrackChanges { enabled: true });
+    let mut before = shown(&mut e);
+    assert!(before.len() > 8, "{} pages", before.len());
+    let centred = Command::SetParagraphAlign {
+        range: Some(BridgeLogicalRange {
+            start: bpos_top(30, 0),
+            end: bpos_top(30, 4),
+        }),
+        align: BridgeAlignment::Center,
+    };
+    let to = |view| Command::SetMarkupView { view };
+    for (cmd, only_the_bar) in [
+        (centred, false),
+        (to(V::SimpleMarkup), true),
+        (to(V::AllMarkup), true),
+    ] {
+        let what = format!("{cmd:?}");
+        apply(&mut e, cmd);
+        let now = shown(&mut e);
+        assert_eq!(before.len(), now.len(), "{what}");
+        let pairs = || before.iter().zip(&now);
+        let other: Vec<u32> = (0..)
+            .zip(pairs())
+            .filter(|(_, (then, now))| then.0 != now.0)
+            .map(|(page, _)| page)
+            .collect();
+        let with_a_bar: Vec<u32> = bars(&mut e).iter().map(|b| b.page).collect();
+        assert!(matches!(with_a_bar.len(), 1..=2), "{what}: {with_a_bar:?}");
+        assert_eq!(other, with_a_bar, "{what}: pages with another name");
+        for ((_, then), (_, now)) in pairs().filter(|(then, now)| then.0 != now.0) {
+            assert_eq!(then == now, only_the_bar, "{what}");
+            assert!(!then.same_change_bars(now), "{what}");
+        }
+        before = now;
+    }
+}
+
 #[test]
 fn a_note_and_a_row_have_their_bars() {
     let doc = paragraphs(&["one", "two", "three"]);

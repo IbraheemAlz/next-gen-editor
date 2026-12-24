@@ -400,18 +400,39 @@ impl DocumentTree {
             .values()
             .chain(self.endnote_stories.values())
             .flat_map(|n| &n.body);
-        let mut work: Vec<&'a Block> = self.blocks.iter().chain(parts).chain(notes).collect();
-        while let Some(block) = work.pop() {
-            f(block);
-            match block {
-                Block::Paragraph(p) => work.extend(text_box_stories(p).flatten()),
-                Block::Table(t) => {
-                    let cells = t.rows.iter().flat_map(|r| &r.cells);
-                    work.extend(cells.flat_map(|c| &c.blocks));
-                }
+        for_each_block_within(self.blocks.iter().chain(parts).chain(notes), f);
+    }
+}
+
+/// `blocks` and every block in the table cells and the text boxes they hold,
+/// in no particular order.
+fn for_each_block_within<'a>(
+    blocks: impl IntoIterator<Item = &'a Block>,
+    f: &mut dyn FnMut(&'a Block),
+) {
+    let mut work: Vec<&'a Block> = blocks.into_iter().collect();
+    while let Some(block) = work.pop() {
+        f(block);
+        match block {
+            Block::Paragraph(p) => work.extend(text_box_stories(p).flatten()),
+            Block::Table(t) => {
+                let cells = t.rows.iter().flat_map(|r| &r.cells);
+                work.extend(cells.flat_map(|c| &c.blocks));
             }
         }
     }
+}
+
+/// The paragraphs among them.
+pub(crate) fn for_each_paragraph_within<'a>(
+    blocks: impl IntoIterator<Item = &'a Block>,
+    f: &mut impl FnMut(&'a Paragraph),
+) {
+    for_each_block_within(blocks, &mut |block| {
+        if let Block::Paragraph(p) = block {
+            f(p);
+        }
+    });
 }
 
 #[cfg(test)]

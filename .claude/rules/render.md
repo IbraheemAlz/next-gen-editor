@@ -705,6 +705,11 @@ hard failure so CI catches a new loop instead of a silent recovery.
   opening names. What is at a place of the text (span, object, hyphenation
   range) is looked up in its sorted list, never searched from the front. A
   test counts the glyphs shaped (`SHAPED_GLYPHS`).
+- **What a face says about a kind of text is read once (#1287).** The lookups
+  that a script, a direction and a set of features ask for cost more than
+  shaping a word, and a word in many looks is shaped letter by letter:
+  `text_pipeline`'s `ShapePlans` keeps them with the face. Never call
+  `rustybuzz::shape`, which reads them anew each time.
 - **Verified fast paths.** An incremental relayout (`LazyLayoutState` /
   `ExpandLayout` bands, the paragraph layout LRU, any future
   single-paragraph tier) is a *prediction*. Run the real layout, check

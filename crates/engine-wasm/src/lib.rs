@@ -192,7 +192,6 @@ mod references;
 /// layout (the resolved selection session, the layout audit, the replay
 /// outcome of each tail command).
 mod replay_journal;
-mod steps_outside;
 /// Issues #47 / #67 — the page through a review view (All Markup, Simple
 /// Markup, No Markup, Original).
 mod review_nav;
@@ -206,6 +205,9 @@ mod shape_layout;
 mod shape_look_commands;
 /// Issues #212 / #1150 — the pictures and the package beside a snapshot.
 mod snapshot_apart;
+/// Issues #1427 / #1428 — the steps of a session that the base of its replay
+/// does not hold.
+mod steps_outside;
 /// Issue #138 — text around the objects of a header, a cell and a text box.
 mod story_wrap;
 mod text_box_fit;
@@ -225,7 +227,7 @@ mod cell_flow;
 mod cell_paste;
 /// Issue #865 — drop caps by command.
 mod drop_cap_commands;
-/// Issue #1240 — paragraphs and rows past what stands beside them.
+/// Issue #1239 — the selected text dragged to another place.
 mod drop_selection;
 /// Issue #459 — the command-boundary EMU range guard (picture extents and
 /// offsets stay inside Word's 22 in).
@@ -238,6 +240,7 @@ mod foreign_pictures;
 /// the formatting keys.
 mod format_commands;
 mod formula;
+/// Issue #1240 — paragraphs and rows past what stands beside them.
 mod move_paragraphs;
 mod own_style_commands;
 #[cfg(test)]
@@ -437,9 +440,9 @@ const SNAPSHOT_UNDO_MAX_STEPS: usize = 8;
 /// (≈ 1000 blocks) persists the current tree plus one undo step. What Redo
 /// brings back has as much again (issue #1428): a page keeps all of it, a long
 /// document a step or two, where a run of Ctrl+Z once left up to a hundred
-/// whole documents to write. Each document counts with its own size: the ones
-/// before a large paste was taken back are the large ones. The blocks
-/// in the cells of a table count (#1071): nine entries of a table of 15,000
+/// whole documents to write. Each document counts with its own size: a large
+/// paste that was taken back is in those in front, not in the current one. The
+/// blocks in the cells of a table count (#1071): nine entries of a table of 15,000
 /// cells were 228 MB, more than the browser's store takes. Keeps a
 /// snapshot's cost proportional to ONE document serialization for large
 /// files (the 50-page fixture encodes in ≈ 2.3 ms native / one order of
@@ -527,8 +530,8 @@ struct RestoreReport {
     /// restore clamped (`DocumentTree::repair_bounds` on the current
     /// document, the sticky and the copied format and the layout config).
     bounds_repaired: u32,
-    /// Issues #1427 / #1428 — [`EngineSnapshotV1::steps_outside`].
-    steps_outside: (u32, u32),
+    /// Issues #1427 / #1428 — whether steps are missing, and on which side.
+    outside: steps_outside::StepsOutside,
 }
 
 /// Issue #85 — everything a recovered engine needs besides its rendering
@@ -549,12 +552,15 @@ struct EngineSnapshotV1 {
     /// current document. Entries past the cursor are the redo branch.
     doc_history: Vec<DocumentTree>,
     undo_cursor: u32,
-    /// Issues #1427 / #1428 — how many steps the session had behind the window
-    /// and in front of it. A replayed Undo or Redo may lead there
+    /// Issue #1427 — the session had older steps than the window holds: a
+    /// replayed Undo may lead to a document that is not here
     /// ([`steps_outside::StepsOutside`]). Absent when the window holds them all
     /// (and in older snapshots).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    steps_outside: Option<(u32, u32)>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    history_cut: bool,
+    /// Issue #1428 — the same for the steps Redo brings back.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    redo_cut: bool,
     selection: Option<SelectionState>,
     stashed_body_selection: Option<SelectionState>,
     active_story: StoryTarget,
@@ -618,7 +624,9 @@ struct EngineSnapshotV1 {
     /// recorded), with the typing burst the CURRENT step still collects:
     /// a recovered session undoes to the same carets and continues a burst
     /// exactly as the live one would have (a replayed keystroke amends the
-    /// restored step instead of pushing one). Empty when no entry has
+    /// restored step instead of pushing one; behind a cut history that holds
+    /// this step alone it pushes the rest of it, which
+    /// [`UndoStack::undoes_less`] knows, #1427). Empty when no entry has
     /// carets (and in pre-#774 snapshots), so those bytes are unchanged.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     undo_carets: Vec<Option<UndoCarets>>,
@@ -634,8 +642,8 @@ struct EngineSnapshotV1 {
     /// where the live one did. Absent when there is none.
     #[serde(skip_serializing_if = "Option::is_none")]
     caret_in_result: Option<caret_in_result::CaretInResult>,
-    /// Issue #127 — what the file says of itself ([`file_says`]). Absent when
-    /// it says nothing, or the package does.
+    /// Issue #127 — what the file says of itself ([`file_says`]). Absent while
+    /// an opened file and the history say it all.
     #[serde(skip_serializing_if = "Option::is_none")]
     file_says: Option<file_says::FileSays>,
     /// Issue #1150 — the pictures the documents name and the larger parts of
@@ -2374,9 +2382,12 @@ impl Engine {
 
     /// Issue #1418 — a word is being composed (an input method has it open).
     /// No snapshot holds it, so the worker takes none meanwhile: behind one the
-    /// end of the composition finds nothing to commit, and the word is gone.
+    /// end of the composition finds nothing to commit, and the word is gone. Nor
+    /// does one hold that a change of the story committed it already
+    /// (`composition_flushed`): behind that one the browser's own end of it
+    /// would commit it once more, in the other story.
     pub fn composing(&self) -> bool {
-        self.composition.is_some()
+        self.composition.is_some() || self.composition_flushed
     }
 
     /// Issue #47 — moves whenever the page shows another text: with every
@@ -14235,13 +14246,16 @@ impl Engine {
         renderer_downgrade: Option<bridge::RendererDowngrade>,
         package: Option<Vec<u8>>,
     ) -> Event {
+        use steps_outside::{Step, StepsOutside};
         self.reset_session_state();
         /* Issue #268 — whether the restored base lost its source package. */
         let mut base_package_lost = false;
         /* Issue #503 - values the restore clamped into Word's bounds. */
         let mut bounds_repaired = 0u32;
-        /* Issues #1427 / #1428 — the steps of the session the base lacks. */
-        let mut outside = steps_outside::StepsOutside::default();
+        /* Issues #1427 / #1428 — the steps of the session the base lacks, and
+        the one it was `left` from. */
+        let mut outside = StepsOutside::default();
+        let mut left: Option<u64> = None;
         let snapshot_restored = if snapshot.is_empty() {
             false
         } else {
@@ -14249,7 +14263,7 @@ impl Engine {
                 Ok((_, report)) => {
                     base_package_lost = report.package_lost;
                     bounds_repaired = report.bounds_repaired;
-                    outside = steps_outside::StepsOutside::new(report.steps_outside);
+                    outside = report.outside;
                     true
                 }
                 Err(e) => {
@@ -14295,25 +14309,26 @@ impl Engine {
             let meta = cmd.meta();
             /* Issues #1427 / #1428 — a step to a document the base does not
             hold: there is nothing to apply. */
-            let (can_undo, can_redo) = (self.undo.can_undo(), self.undo.can_redo());
-            match outside.step(&cmd, can_undo, can_redo) {
-                steps_outside::Step::Inside => {}
-                steps_outside::Step::Outside => continue,
-                steps_outside::Step::Back => {
-                    /* The rest of what `do_redo` did live. */
-                    self.restore_undo_caret(self.undo.current_step(), true);
-                    self.story_validity_guard(None);
-                    self.reclamp_selection();
+            let (undoes, redoes) = (!self.undo.undoes_less(), self.undo.can_redo());
+            let step = outside.step(&cmd, undoes, redoes);
+            match step {
+                Step::Inside => {}
+                /* This one takes back what there is of it, and notes where the
+                user is (#1259). */
+                Step::Out => left = self.undo.current_step(),
+                Step::Outside => continue,
+                Step::Back => {
+                    self.come_back_to(left);
                     continue;
                 }
             }
+            let is_step = matches!(cmd, Command::Undo | Command::Redo);
+            let step_before = self.undo.current_step();
             /* Issue #906 — a replayed layout config keeps the user zoom of
             the one it replaces, which the replay holds stashed. */
             let keeps_zoom = matches!(cmd, Command::SetLayoutConfig { .. });
             let state_before = self.replay_state_key();
             let audit_before = self.layout_audit.counts();
-            let is_step = matches!(cmd, Command::Undo | Command::Redo);
-            let step_before = self.undo.current_step();
             let reply = Box::pin(self.apply(cmd)).await;
             let audit = self.layout_audit.counts();
             /* Issue #503 - the replay goes through the same guards as a
@@ -14334,6 +14349,8 @@ impl Engine {
                 changed,
             );
             match outcome {
+                /* `outside` counts it. */
+                _ if step == Step::Out => {}
                 replay_journal::ReplayOutcome::Applied => applied_commands += 1,
                 replay_journal::ReplayOutcome::Refused => refused_commands += 1,
                 replay_journal::ReplayOutcome::LayoutDependent => layout_dependent_commands += 1,
@@ -14342,9 +14359,8 @@ impl Engine {
             if meta.new_document && (outcome == replay_journal::ReplayOutcome::Applied || changed) {
                 tail_replaced_document = true;
                 outside.begin_anew();
-            } else if !is_step {
-                let wrote = self.undo.current_step() != step_before;
-                outside.replayed(wrote, self.undo.depth(), UNDO_CAP as u32);
+            } else if !is_step && self.undo.current_step() != step_before {
+                outside.wrote();
             }
             /* A replayed `RenderPage` re-seeds the config; keep it stashed
             so the next replayed edit does not paint without fonts. */
@@ -14468,7 +14484,6 @@ impl Engine {
     fn capture_session(&self) -> EngineSnapshotV1 {
         let (behind, ahead) = self.snapshot_undo_window();
         let (mut doc_history, undo_cursor) = self.undo.history_window(behind, ahead);
-        let steps_outside = self.undo.steps_outside(behind, ahead);
         let undo_carets = self.window_undo_carets(behind, ahead);
         let current = doc_history.get(undo_cursor);
         if let Some(pkg) = current.and_then(|d| d.source_package.clone()) {
@@ -14497,8 +14512,8 @@ impl Engine {
             source_package: None,
             doc_history,
             undo_cursor: undo_cursor as u32,
-            steps_outside: Some((steps_outside.0 as u32, steps_outside.1 as u32))
-                .filter(|outside| *outside != (0, 0)),
+            history_cut: self.undo.behind().count() > behind,
+            redo_cut: self.undo.ahead().count() > ahead,
             selection: self.selection.clone(),
             stashed_body_selection: self.stashed_body_selection.clone(),
             active_story: self.active_story.clone(),
@@ -14518,10 +14533,7 @@ impl Engine {
             markup_view: self.markup_view(),
             file_has_password: self.file_password != file_password::FilePassword::None,
             caret_in_result: self.caret_in_result().cloned(),
-            file_says: self.file_says.captured(
-                self.mutation_seq,
-                self.undo.current().source_package.is_some(),
-            ),
+            file_says: self.file_says.captured(self.mutation_seq, undo_cursor > 0),
             parts: Default::default(),
         }
     }
@@ -14752,7 +14764,7 @@ impl Engine {
         RestoreReport {
             package_lost,
             bounds_repaired,
-            steps_outside: s.steps_outside.unwrap_or_default(),
+            outside: steps_outside::StepsOutside::new(s.history_cut, s.redo_cut),
         }
     }
 

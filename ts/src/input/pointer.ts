@@ -9,7 +9,7 @@
  * hit-test and move the selection inside ONE serialized dispatch; the engine
  * answers with SELECTION_CHANGED, which engine-store fans out to the
  * overlays. */
-import { bandOf, formatPainterFor } from '@nge/core';
+import { bandOf, forMenu, formatPainterFor } from '@nge/core';
 import type { EngineClient } from '../engine/engine-client';
 import type { Event as EngineEvent, Point, SelectionUnit } from '../engine/types';
 import {
@@ -32,7 +32,7 @@ import { grabSelected } from '../state/object-grab';
 import { storyMatches, storyOfImage } from './image-keys';
 import { attachLinkFollow } from './link-follow';
 import { createTablePointer } from './table-pointer';
-import { holdsText } from './text-drag';
+import { holdsText, isText } from './text-drag';
 import { createTextDragPointer } from './text-drag-pointer';
 
 /** Pointer travel (CSS px) past which a press and its release are a drag, not
@@ -277,16 +277,17 @@ export function attachPointer(
     };
     /* Issue #1239 — the selected text goes along with the mouse. */
     const textDrag = createTextDragPointer(canvas, client, dragPlace, selectedAt, CLICK_SLOP_PX);
-    const takesText = (e: PointerEvent): boolean =>
-        holdsText({
+    const takesText = (e: PointerEvent): boolean => {
+        const { kind, control } = selectionViewForPointer();
+        return holdsText({
             pointerType: e.pointerType,
             button: Math.max(e.button, 0),
             shiftKey: e.shiftKey,
-            text:
-                selectionViewForPointer().kind.kind === 'LINEAR' && equationForKeys() === false,
+            text: isText(kind.kind, control) && equationForKeys() === false,
             inside: selectedAt({ page: pageIdx, at: toLocal(e) }),
             painting: painter.mode() !== 'off',
         });
+    };
     /* The pointer says what a press takes hold of instead of going into the
        text: a text box by its border (issue #167), a line of a table, the
        selected text. */
@@ -362,9 +363,13 @@ export function attachPointer(
            the selection for the context menu; a press OUTSIDE a linear
            selection moves the caret, or selects the picture under it, so menu
            actions never target a stale far-away position. Middle clicks are
-           ignored entirely. A pen reports button 0, so it places the caret. */
-        if (e.button !== 0) {
-            if (e.button === 2 && !inSelection(e) && !pressPicture(e)) {
+           ignored entirely. A pen reports button 0, so it places the caret.
+           Control and a click on a Mac are the right button (issue #1239):
+           held, the selected text would lose its selection at the release,
+           under the open menu. */
+        const menu = forMenu(e);
+        if (menu || e.button !== 0) {
+            if (menu && !inSelection(e) && !pressPicture(e)) {
                 gesture += 1;
                 void placeCaret(toLocal(e));
             }

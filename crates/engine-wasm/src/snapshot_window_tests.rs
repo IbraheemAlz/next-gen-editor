@@ -95,6 +95,27 @@ fn a_long_table_is_written_down_once() {
     }
 }
 
+/// Issue #1428 — after a run of Ctrl+Z every step that Ctrl+Y brings back was
+/// written as well, each the whole document.
+#[test]
+fn a_run_of_undo_does_not_fill_the_snapshot() {
+    let mut e = test_engine_with_doc(with_table(300));
+    let one = snapshot(&mut e).len();
+    for step in 0..40 {
+        let cmd = match step {
+            0..20 => Command::SplitParagraph {
+                at: Some(bpos_top(0, 0)),
+            },
+            _ => Command::Undo,
+        };
+        let answer = block_on(e.apply(cmd));
+        assert!(!matches!(answer, Event::Error { .. }), "{answer:?}");
+    }
+    assert_eq!((e.undo.depth(), e.undo.can_undo()), (21, false));
+    let copies = snapshot(&mut e).len() as f64 / one as f64;
+    assert!((copies - 3.0).abs() < 0.5, "{copies} copies");
+}
+
 /// The bytes get their room at once, those of the package too: a document this
 /// large must not leave the heap a multiple of itself.
 #[test]

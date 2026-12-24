@@ -44,6 +44,22 @@ function typed(...texts: string[]): LogTail {
 const texts = (rows: { cmd: Command }[]): string =>
     rows.map(({ cmd }) => (cmd.type === 'INSERT_TEXT' ? cmd.text : `<${cmd.type}>`)).join('');
 
+describe('the base of an engine that was brought back (#1427)', () => {
+    it('is named when that engine dies too, until there is another log', () => {
+        const tail = typed('a');
+        const recoveredFrom = (): number | undefined => {
+            tail.died([], undefined);
+            const next = tail.handOver(log(1));
+            tail.handedOver(next, 7);
+            return next.recoveredFrom;
+        };
+        expect(recoveredFrom()).toBeUndefined();
+        expect(recoveredFrom()).toBe(7);
+        tail.reset(true);
+        expect(recoveredFrom()).toBeUndefined();
+    });
+});
+
 describe('the ledger of the worker', () => {
     it('says once how far the storage has come, on the next reply', () => {
         const ledger = createRowLedger();
@@ -191,6 +207,13 @@ describe('the tail the page keeps', () => {
         const next = tail.handOver(log(1, [type('a')]));
         expect(texts(next.commands)).toBe('a<APPLY_FORMATTING>b');
         expect(next.lost).toBe(0);
+    });
+
+    it('nor at a step of the history (#1428)', () => {
+        const tail = typed();
+        const queue = [sent('a'), { cmd: { type: 'UNDO' } as Command }, sent('b')];
+        tail.died(queue, undefined);
+        expect(texts(tail.handOver(log(0)).commands)).toBe('a<UNDO>b');
     });
 
     it('stops at a click: what follows belongs where the click went', () => {

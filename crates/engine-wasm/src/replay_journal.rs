@@ -255,6 +255,8 @@ impl Engine {
     ///   reads no layout ([`replays_as_sent`]: a cell step, which may
     ///   append a row);
     /// * `Named` — `cmd` with the font it picks by name (issue #430);
+    /// * `Step` — `cmd` when there was a step to take, else the selection
+    ///   (issue #1428);
     /// * `Resolved` — what the command resolved against the layout: a
     ///   band entry that succeeded is journalled with the band it entered
     ///   (`EnterHeaderFooter.slot`: the replay must materialize a blank
@@ -272,7 +274,8 @@ impl Engine {
             bridge::JournalForm::AsSent => return cmd.clone(),
             bridge::JournalForm::Named => return self.with_named_font(cmd.clone()),
             bridge::JournalForm::Resolved if replays_as_sent(cmd) => return cmd.clone(),
-            bridge::JournalForm::Resolved => {}
+            bridge::JournalForm::Step if self.undo.stepped() => return cmd.clone(),
+            bridge::JournalForm::Resolved | bridge::JournalForm::Step => {}
         }
         if ok
             && let Command::EnterHeaderFooter { page, area, .. } = cmd
