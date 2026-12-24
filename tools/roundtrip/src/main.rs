@@ -29,6 +29,7 @@
 //!
 //! Exit 0 on PASS, non-zero on FAIL.
 
+mod char_effects;
 mod comments;
 mod complex_script;
 mod default_char_style;
@@ -446,6 +447,10 @@ fn run_default() -> Result<()> {
     /* Step 76 — issue #732: a page-number restart at the top of its range
     survives every save. */
     reader_hardening::run_page_number_range_roundtrip()?;
+    /* Steps 145 / 146 — issues #857 / #855: hidden text and character
+    spacing / scale / position are written from the model. */
+    char_effects::run_hidden_text_roundtrip()?;
+    char_effects::run_character_spacing_roundtrip()?;
 
     println!("\nPASS");
     Ok(())
