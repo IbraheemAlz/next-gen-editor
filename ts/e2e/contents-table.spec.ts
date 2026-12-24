@@ -117,34 +117,32 @@ test('one in a table cell: from the ribbon, and F9 keeps it up to date', async (
     const table = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid><w:tr>${cell(text('Contents'))}${cell(text('beside'))}</w:tr></w:tbl>`;
     await boot(page);
     await open(page, [table, heading('One', 1), heading('Two', 1)].join(''));
-    const at = {
-        path: {
-            steps: [
-                { kind: 'BLOCK', idx: 0 },
-                { kind: 'CELL', row: 0, col: 0 },
-                { kind: 'BLOCK', idx: 0 },
-            ],
-        },
-        offset: 8,
+    /* The caret into paragraph `block` of the first cell. */
+    const inCell = async (block: number, offset: number) => {
+        const cell = { kind: 'CELL', row: 0, col: 0 };
+        const steps = [{ kind: 'BLOCK', idx: 0 }, cell, { kind: 'BLOCK', idx: block }];
+        const at = { path: { steps }, offset };
+        await dispatch(page, { type: 'SET_SELECTION', range: { start: at, end: at }, caret: at });
+        await settle(page);
     };
-    await dispatch(page, { type: 'SET_SELECTION', range: { start: at, end: at }, caret: at });
-    await settle(page);
+    await inCell(0, 8);
     await (await ribbonTool(page, 'References', 'Table of Contents')).click();
     await settle(page);
     expect(await mirrorRows(page)).toEqual([['Contents|One\t1|Two\t1', 'beside']]);
 
-    /* A heading of the body becomes another one. */
+    /* A heading of the body becomes another one; F9 with the caret in the list. */
     await caret(page, 2, 3);
     await page.keyboard.type(' and a half');
     await settle(page);
+    await inCell(2, 1);
     await press(page, 'F9');
     expect(await mirrorRows(page)).toEqual([['Contents|One\t1|Two and a half\t1', 'beside']]);
     const xml = await savedPart(page, 'word/document.xml');
-    const inCell = xml.slice(xml.indexOf('<w:tc>'), xml.indexOf('</w:tc>'));
-    expect(inCell).toContain('Contents');
-    expect(inCell).toContain('Two and a half');
-    expect(inCell.split('w:fldCharType="end"').length).toBe(
-        inCell.split('w:fldCharType="begin"').length,
+    const saved = xml.slice(xml.indexOf('<w:tc>'), xml.indexOf('</w:tc>'));
+    expect(saved).toContain('Contents');
+    expect(saved).toContain('Two and a half');
+    expect(saved.split('w:fldCharType="end"').length).toBe(
+        saved.split('w:fldCharType="begin"').length,
     );
 
     /* The update, the letters, the list: each is taken back on its own. */
