@@ -37,6 +37,25 @@ paths:
 - **Saving.** A child of `tblPr` / `trPr` / `tcPr` that becomes modelled is added to `ct_tbl::*_child_is_modeled` AND written through `PrChildren`; a set the user changed keeps the source bytes of its other lines (`adopt_container`).
 - **On the clipboard** (`engine/src/html_table.rs`) what a table says itself and what its style gave it travel apart (`data-nge-…` keys, `style-…` ones): a paste that knows the style states only the first. The columns a row skips are Word's placeholder cells.
 
+- **The pointer at a table (#1175).** Where its lines are says the engine, `GET_TABLE_FRAMES { page }`
+  (`engine-wasm/src/table_frames.rs`): the boxes of that page alone, a table in a cell behind its host, only of the text
+  being edited. The shell asks once per page and layout, when the pointer moves there (`ts/src/state/table-frames.ts`),
+  never per move and never behind a key. What is under the pointer is decided in `table-lines.ts` beside it (pure).
+  - A press ON a line decides nothing (`ts/src/input/table-pointer.ts` keeps it): across the line it drags, along it it
+    marks text from where it came down, let go it is the press it would have been. One command when the button comes up.
+  - A line between two columns gives one what it takes from the other, the last one changes the table's width, both as in
+    Word for the web (`engine/src/table_lines.rs`). Then every cell states its width; AutoFit stays as it was, so a
+    column that fits its contents stops at its longest word, which a trial layout says (`column_drag`). A row is never
+    lower than its text. The sizes come off the page: journalled resolved.
+  - A heading shown again names the real row: its lines move it, but it is no row to pick. A row that a page cuts has no
+    line to drag under any of its parts: its rest is as high as its text, whatever height is stated (#1357).
+  - A drag is formatting like any other: recorded in review mode (`apply_table_format`). Where the document may not be
+    changed (protection, the Original view) no line is there for the pointer (`TableFrames.fixed`); picking always works.
+  - `SELECT_TABLE_LINES` is about the stored document, rows a review view hides included; `to` past the end is the end. It
+    states the rectangle itself: where rows skip columns, the two corners would say less.
+  - A picture or a text box over the table and the brush of the Format Painter come first, a finger scrolls. No lines in a
+    text box and in turned cells (#1358). e2e: `table-mouse.spec.ts`.
+
 ## Tables beside the text (#185)
 
 A table with `<w:tblpPr>` (`TableProperties::position`, a read-only view: the bytes stay in the grab bag) stands where the
@@ -52,8 +71,9 @@ file puts it, whole on one page, and the text runs around it as around a picture
   `floating_table.rs` (#1364). One the wrap loop cannot hold still goes there too (`WrapCutout::TABLES_IN_FLOW`).
 - One measured from its paragraph goes to the next page with it when it ends below the text; one measured from the page or
   its margins stays on the sheet. A table of the flow begins below it. `w:jc` and `w:tblInd` do not move it.
-- **Keys:** Up and Down go from the text into it only where the sticky x is over it, and through it to its end
-  (`LineColumn::beside`); Left and Right follow the document.
+- **Keys:** where the sticky x is over it, Up, Down and the page keys go into it past the lines at its side, and through it
+  to its end; elsewhere they stay in the text (`line_columns.rs`: `BesideText`, `TablesBeside`). Left and Right follow the
+  document.
 - What decides about it reaches past its own block (its paragraph can be several blocks further on): such a table ends no
   neighbour's search in `incremental_layout.rs` (`holds`).
 - Not measured in Word: #1364 lists what.
@@ -154,3 +174,14 @@ file puts it, whole on one page, and the text runs around it as around a picture
   came from, list number included; only the separators go. The rows beside the converted ones stay tables. A content
   control that would be cut is refused, custom XML (nobody sees it) grows around the table. Review mode refuses both.
   Every dialog takes its separator from `SeparatorSelect`.
+- **Rows and paragraphs past what stands beside them (issue #1240,
+  `engine/src/block_move.rs`).** Alt+Shift+Up / Down post `MoveParagraphs`:
+  with both ends of the selection in one table its rows go, else the blocks of
+  the selection. `pass` says for both what goes past what: a table, the blocks
+  inside a content control the selection is not in, a field over several
+  paragraphs, rows with a cell merged over them are ONE neighbour; the edge of
+  a control the selection is in is a wall; at the ends nothing happens. The
+  new order goes through what Sort uses (`blocks_in_order`, `rows_in_order`,
+  `tracked_rows_in_order`): comments, bookmarks, envelopes and numbers follow
+  there and nowhere else. A story that would end in a table gets a paragraph.
+  Review mode records rows; paragraphs are refused (#1367).

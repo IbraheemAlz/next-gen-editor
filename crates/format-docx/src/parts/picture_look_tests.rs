@@ -118,6 +118,20 @@ fn a_picture_cut_to_a_shape_names_it() {
     assert_eq!(geometry, [round, ShapeGeometry::preset("ellipse")]);
 }
 
+/// Issue #869 — a picture that fills a shape, here what lies behind another
+/// one, covers the rectangle it names.
+#[test]
+fn a_picture_fill_covers_its_rectangle() {
+    let look = border_look(
+        r#"<a:blipFill><a:blip r:embed="rId7"/><a:stretch><a:fillRect l="25000" r="25000"/></a:stretch></a:blipFill><a:ln><a:noFill/></a:ln>"#,
+    );
+    let fill = looks(&read(&[&look]))[0].clone().expect("a look").fill;
+    let ShapeFill::Picture { crop, .. } = fill else {
+        panic!("{fill:?}")
+    };
+    assert_eq!((crop.left, crop.right), (-50_000, -50_000));
+}
+
 /// Issue #869 — a new wrap changes the wrap and the layer. The outline, the
 /// effects, the shape and the name are the file's.
 #[test]
@@ -142,6 +156,22 @@ fn a_new_wrap_keeps_the_look_of_a_picture() {
         assert_eq!(body(&saved), want);
         assert_eq!(looks(&read_docx(&saved).unwrap()), looks(&archive));
     }
+}
+
+/// Issue #869 — a picture whose drawing cannot be spliced (inside an
+/// `mc:AlternateContent`) is made anew: with its look.
+#[test]
+fn a_picture_made_anew_keeps_its_look() {
+    let source = bordered_picture_docx();
+    let archive = read_docx(&source).unwrap();
+    let mut doc = archive.document.clone();
+    let block = doc.blocks.get_mut(0).unwrap();
+    let paragraph = block.as_paragraph_mut().unwrap();
+    paragraph.dirty = true;
+    paragraph.inline_objects[0].source_xml = None;
+    let saved = write_docx(&archive, &doc).unwrap();
+    assert!(!body(&saved).contains("name=\"flag.png\""), "made anew");
+    assert_eq!(looks(&read_docx(&saved).unwrap()), looks(&archive));
 }
 
 /// Issue #942 — Word's "Offset: Bottom Right" and "Perspective: Upper Left".

@@ -140,6 +140,7 @@ mod live_place;
 mod mark_selection;
 mod missing_glyphs;
 mod mixed_look;
+mod note_convert;
 mod note_nav;
 mod note_numbers;
 mod note_options;
@@ -228,6 +229,8 @@ mod foreign_pictures;
 /// the formatting keys.
 mod format_commands;
 mod formula;
+/// Issue #1240 — paragraphs and rows past what stands beside them.
+mod move_paragraphs;
 mod own_style_commands;
 #[cfg(test)]
 mod own_style_commands_tests;
@@ -252,6 +255,8 @@ mod shown_rows_tests;
 mod table_cache;
 /// Issue #864 — table styles, Table Properties, distribute, AutoFit, sort.
 mod table_commands;
+/// Issue #1175 — the lines of a table under the pointer.
+mod table_frames;
 mod table_rooms;
 /// Issue #1249 — what is selected after cells moved, merged or went.
 mod table_selection;
@@ -1464,16 +1469,19 @@ enum StoryTarget {
 impl StoryTarget {
     /// The part of the package this story is written in: the ids in its
     /// markup are the ids of that part.
-    fn package_part(&self) -> format_docx::StoryPart {
-        use engine::{NoteKind, StoryRoot};
+    fn package_part(&self, doc: &DocumentTree) -> format_docx::StoryPart {
+        use engine::{NoteAnchor, NoteKind, StoryRoot};
         use format_docx::StoryPart;
         /* A text box is part of the paragraph it stands in. */
         match self.part().map(|story| story.root) {
             None | Some(StoryRoot::Body) => StoryPart::Body,
             Some(StoryRoot::Header(rid)) => StoryPart::Header(rid),
             Some(StoryRoot::Footer(rid)) => StoryPart::Footer(rid),
-            Some(StoryRoot::Note(NoteKind::Footnote, _)) => StoryPart::Footnotes,
-            Some(StoryRoot::Note(NoteKind::Endnote, _)) => StoryPart::Endnotes,
+            /* A converted note, of the one it was read from. */
+            Some(StoryRoot::Note(kind, id)) => match doc.note_rows(NoteAnchor::to_note(kind, id)) {
+                NoteKind::Footnote => StoryPart::Footnotes,
+                NoteKind::Endnote => StoryPart::Endnotes,
+            },
         }
     }
 
@@ -1878,6 +1886,10 @@ pub struct Engine {
     /// for every selection-moving command except the ones that set it
     /// from geometry.
     caret_line_hint: LineHint,
+    /// Issue #1175 — how far the last `MoveTableLine` moved its line, and the
+    /// sizes it started from: what the journal needs of it. `None` when the
+    /// line stayed.
+    dragged_line: Option<(i32, Vec<i32>)>,
     /// Issue #1050 — the kind of page the last `InsertPageNumbers` went to,
     /// for the journal.
     numbered_role: engine::HeaderFooterRole,
@@ -2086,6 +2098,7 @@ fn assemble_engine(
         lazy_layout: LazyLayoutState::default(),
         caret_affinity: CaretAffinity::default(),
         caret_line_hint: LineHint::default(),
+        dragged_line: None,
         numbered_role: Default::default(),
         undo_carets: HashMap::new(),
         pending_announcements: Vec::new(),
@@ -12564,7 +12577,9 @@ impl Engine {
             Command::CloseDocument { defaults } => self.do_close_document(defaults),
             Command::DeleteRange { range } => self.do_delete_range(range),
             Command::ReplaceRange { range, text } => self.do_replace_range(range, text),
-            Command::ApplyFormatting { range, attrs } => self.apply_formatting(range, attrs),
+            Command::ApplyFormatting { range, attrs } => {
+                self.apply_formatting("ApplyFormatting", range, &[attrs])
+            }
             Command::ApplyCharacterStyle { range, style_id } => {
                 self.do_apply_character_style(range, style_id)
             }
@@ -12756,6 +12771,19 @@ impl Engine {
                 keys,
                 header,
             } => self.do_sort_table(table_path, (from, to), keys, header),
+            Command::GetTableFrames { page } => self.do_get_table_frames(page),
+            Command::MoveTableLine {
+                table_path,
+                line,
+                by,
+                measured,
+            } => self.do_move_table_line(table_path, line, by, measured),
+            Command::SelectTableLines {
+                table_path,
+                axis,
+                from,
+                to,
+            } => self.do_select_table_lines(table_path, axis, from, to),
             Command::SelectWordAt { at } => self.do_select_word_at(at),
             Command::SelectParagraphAt { at } => self.do_select_paragraph_at(at),
             Command::SelectUnitsInPage {
@@ -12927,6 +12955,10 @@ impl Engine {
             Command::SetPageColor { color, theme } => self.do_set_page_color(color, theme),
             Command::SetWatermark { watermark } => self.do_set_watermark(watermark),
             Command::SetCaretReading { on, passed } => self.do_set_caret_reading(on, passed),
+            Command::ApplyFormattingPatches { patches } => {
+                self.apply_formatting("ApplyFormattingPatches", None, &patches)
+            }
+            Command::MoveParagraphs { up } => self.do_move_paragraphs(up),
             Command::SetPictureWatermark {
                 image,
                 scale,
@@ -12939,6 +12971,7 @@ impl Engine {
                 data,
                 story,
             } => self.do_set_chart(path, at, data, &story),
+            Command::InsertChart { data } => self.do_insert_chart(data),
             Command::InsertHorizontalLine => self.do_insert_horizontal_line(),
             Command::SelectObject {
                 path,
@@ -12963,6 +12996,7 @@ impl Engine {
             Command::SetMarkupView { view } => self.do_set_markup_view(view),
             Command::GoToChange { to } => self.do_go_to_change(to),
             Command::GoToNote => self.do_go_to_note(),
+            Command::ConvertNotes { notes } => self.do_convert_notes(notes),
             Command::GetParagraphProperties => self.do_get_paragraph_properties(),
             Command::SetParagraphProperties { range, patch } => {
                 self.over_selection(range, |e, r| e.do_set_paragraph_properties(r, patch))
@@ -13452,15 +13486,22 @@ impl Engine {
         }
     }
 
+    /// `Command::ApplyFormatting` and (issue #1345) `ApplyFormattingPatches`:
+    /// `patches` as one, the later laid over the earlier.
     fn apply_formatting(
         &mut self,
+        cmd: &str,
         range: Option<BridgeLogicalRange>,
-        attrs: TextAttrsPatch,
+        patches: &[TextAttrsPatch],
     ) -> Event {
         let default_size = self.layout_cfg.as_ref().map_or(16.0, |c| c.px_size);
-        let (family, slot) = self.picked_font(attrs.font_family.as_deref(), attrs.font_slot);
-        let patch = patch_to_span_style(&attrs, family, slot);
-        self.format_text("ApplyFormatting", range, patch, |range| {
+        let style = |attrs: &TextAttrsPatch| {
+            let (family, slot) = self.picked_font(attrs.font_family.as_deref(), attrs.font_slot);
+            patch_to_span_style(attrs, family, slot)
+        };
+        let patch = patches.iter().map(style).reduce(SpanStyle::merged_with);
+        self.format_text(cmd, range, patch.unwrap_or_default(), |range| {
+            let attrs = patches.first().cloned().unwrap_or_default();
             Event::FormattingChanged {
                 range,
                 attrs: resolved_attrs(&attrs, default_size),
@@ -13708,7 +13749,7 @@ impl Engine {
                 }
             }
         }
-        self.apply_formatting(None, patch)
+        self.apply_formatting("ApplyFormatting", None, &[patch])
     }
 
     fn do_undo(&mut self) -> Event {
@@ -23525,7 +23566,7 @@ impl Engine {
         let labels = || self.taken_note_markers();
         /* Issue #968 — a shape, a chart, a text box, a form field as the
         `.docx` markup of the story they stand in. */
-        let from = self.active_story.package_part();
+        let from = self.active_story.package_part(source);
         let objects = format_docx::ObjectCopier::new(source, &from);
         /* Issue #1086 — the notes it refers to. */
         let notes = source.copied_notes(&block_slice, false);
@@ -23746,6 +23787,17 @@ impl Engine {
         paragraph mark it creates) is a tracked insertion. */
         let date = self.tracking_changes.then(|| self.current_review_date());
         let review = self.review_stamp(date.as_deref());
+        /* Issue #1120 — over a content control's first words: its text (a
+        control of the copy stands beside it, issue #1088). */
+        let over = (&replaced.0, &replaced.1);
+        let begins = match blocks_in.first() {
+            Some(engine::Block::Paragraph(p0)) if !p0.holds_a_control() => Some(p0.text.len()),
+            _ => None,
+        };
+        let one = blocks_in.len() == 1;
+        if begins.is_some() && !one {
+            base = into.with_room_in_its_control(base, over, &from);
+        }
         let (new_doc, caret) = match review {
             Some(r) => {
                 base.tracked_insert_rich_blocks(to_engine_pos(start), &blocks_in, r.author, r.date)
@@ -23757,14 +23809,9 @@ impl Engine {
             true => new_doc.with_pasted_comments(),
             false => new_doc,
         };
-        /* Issue #1120 — over a content control's first words: its text (a
-        control of the copy stands beside it, issue #1088). */
-        let new_doc = match blocks_in.first() {
-            Some(engine::Block::Paragraph(p0)) if !p0.holds_a_control() => {
-                let len = p0.text.len() as u32;
-                into.text_in_its_control(new_doc, (&replaced.0, &replaced.1), &from, len)
-            }
-            _ => new_doc,
+        let new_doc = match begins.filter(|_| one) {
+            Some(len) => into.text_in_its_control(new_doc, over, &from, len as u32),
+            None => new_doc,
         };
         /* Issue #1086 — the notes of the references among it. */
         let new_doc = new_doc.with_pasted_notes(&notes, review);
@@ -26471,6 +26518,7 @@ mod tests {
             lazy_layout: LazyLayoutState::default(),
             caret_affinity: CaretAffinity::default(),
             caret_line_hint: LineHint::default(),
+            dragged_line: None,
             numbered_role: Default::default(),
             undo_carets: HashMap::new(),
             pending_announcements: Vec::new(),
@@ -27344,6 +27392,7 @@ mod tests {
             lazy_layout: LazyLayoutState::default(),
             caret_affinity: CaretAffinity::default(),
             caret_line_hint: LineHint::default(),
+            dragged_line: None,
             numbered_role: Default::default(),
             undo_carets: HashMap::new(),
             pending_announcements: Vec::new(),
@@ -27428,6 +27477,7 @@ mod tests {
             lazy_layout: LazyLayoutState::default(),
             caret_affinity: CaretAffinity::default(),
             caret_line_hint: LineHint::default(),
+            dragged_line: None,
             numbered_role: Default::default(),
             undo_carets: HashMap::new(),
             pending_announcements: Vec::new(),
@@ -27503,6 +27553,7 @@ mod tests {
             lazy_layout: LazyLayoutState::default(),
             caret_affinity: CaretAffinity::default(),
             caret_line_hint: LineHint::default(),
+            dragged_line: None,
             numbered_role: Default::default(),
             undo_carets: HashMap::new(),
             pending_announcements: Vec::new(),
@@ -27666,6 +27717,7 @@ mod tests {
             lazy_layout: LazyLayoutState::default(),
             caret_affinity: CaretAffinity::default(),
             caret_line_hint: LineHint::default(),
+            dragged_line: None,
             numbered_role: Default::default(),
             undo_carets: HashMap::new(),
             pending_announcements: Vec::new(),
@@ -28410,6 +28462,7 @@ mod tests {
                 lazy_layout: LazyLayoutState::default(),
                 caret_affinity: CaretAffinity::default(),
                 caret_line_hint: LineHint::default(),
+                dragged_line: None,
                 numbered_role: Default::default(),
                 undo_carets: HashMap::new(),
                 pending_announcements: Vec::new(),
@@ -32255,6 +32308,7 @@ mod tests {
             lazy_layout: LazyLayoutState::default(),
             caret_affinity: CaretAffinity::default(),
             caret_line_hint: LineHint::default(),
+            dragged_line: None,
             numbered_role: Default::default(),
             undo_carets: HashMap::new(),
             pending_announcements: Vec::new(),
@@ -37941,6 +37995,9 @@ mod strike_line_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod whole_pixel_tests;
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod note_convert_tests;
+
 /// Issue #133 — between a reference and its note.
 #[cfg(test)]
 mod note_nav_tests;
@@ -38060,6 +38117,9 @@ mod table_commands_tests;
 /// Issue #1064 — Delete Rows / Delete Columns over the selection.
 #[cfg(test)]
 mod table_delete_command_tests;
+/// Issue #1175 — what the pointer learns of a page's tables, and the drag.
+#[cfg(test)]
+mod table_frames_tests;
 /// Issue #1249 — the selection after cells moved, merged or went.
 #[cfg(all(test, feature = "fuzz-native"))]
 mod table_selection_tests;
@@ -39716,6 +39776,8 @@ mod photo_upright_tests;
 mod alt_text_tests;
 #[cfg(test)]
 mod chart_commands_tests;
+#[cfg(test)]
+mod insert_chart_tests;
 
 /// Issue #901 — a selection that ends at the very start of a paragraph
 /// formats the one above it only.
@@ -39764,6 +39826,10 @@ mod formula_look_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod formula_change_tests;
 
+/// Issue #1345 — values for two script sets are one change.
+#[cfg(test)]
+mod formatting_patches_tests;
+
 /// What review mode records of a command, and what a decision makes of it.
 #[cfg(test)]
 mod review_record_tests;
@@ -39779,6 +39845,9 @@ mod review_section_tests;
 /// ... of a sorted table (issue #1095).
 #[cfg(test)]
 mod review_sort_tests;
+
+#[cfg(test)]
+mod move_paragraphs_tests;
 
 /// ... of fields brought up to date and of field codes (issue #1095).
 #[cfg(test)]

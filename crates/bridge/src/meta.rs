@@ -929,6 +929,18 @@ command_meta! {
     // Issue #1322 - a choice of this browser: the shell sends it again to
     // every new engine, so the journal does not keep it.
     SetCaretReading { .. } => M::VIEW.stored().unlogged() ; (),
+    // Issue #947 - like InsertImage.
+    InsertChart { .. } => M::EDIT.inserts().protection(P::Recorded).reach(R::Insertion) ; (data: T::Nested),
+    GetTableFrames { .. } => M::QUERY ; (),
+    MoveTableLine { .. } => M::FORMAT.journal_resolved().protection(P::Recorded).reach(R::Table) ; (),
+    SelectTableLines { .. } => M::SELECT.no_reveal().stored() ; (),
+    // Issue #1345 - ApplyFormatting, over the live selection.
+    ApplyFormattingPatches { .. } => M::FORMAT.protection(P::Formatting).reach(R::Characters).journal_named() ; (patches: T::Nested),
+    // Issue #1340 - about notes, not about the text the caret is in: the
+    // handler asks the locks at each reference.
+    ConvertNotes { .. } => M::EDIT.protection(P::Recorded) ; (),
+    // Issue #1240 - rows are recorded, paragraphs refused, in review mode.
+    MoveParagraphs { .. } => M::EDIT.protection(P::Recorded).reach(R::Paragraphs) ; (),
 }
 
 impl CommandKind {
@@ -1255,7 +1267,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 203;
+    const EXPECTED_VARIANT_COUNT: usize = 210;
 
     #[test]
     fn command_meta_is_exhaustive() {
@@ -1308,6 +1320,8 @@ mod tests {
             K::SelectUnitsInPage,
             K::SelectCellAt,
             K::SelectObject,
+            K::SelectTableLines,
+            K::MoveTableLine,
             K::ExitHeaderFooter,
             K::SelectAll,
             K::SetZoom,
@@ -1500,6 +1514,7 @@ mod tests {
                 K::SetHeadingNumbers,
                 K::ProtectDocument,
                 K::SetNoteNumbering,
+                K::ConvertNotes,
             ],
             "`.reach(..)`, or a line here"
         );
@@ -1586,6 +1601,7 @@ mod tests {
                 K::GoToNote,
                 K::StopProtection,
                 K::ProtectDocument,
+                K::MoveTableLine,
             ],
             "a new layout-dependent command is journalled resolved (and the engine's \
              `journal_entry` knows its resolved form)"
@@ -1602,6 +1618,7 @@ mod tests {
                     | K::SetEvenOddHeaders
                     | K::DistributeTable
                     | K::AutoFitTable
+                    | K::MoveTableLine
                     | K::InsertPageNumbers
                     | K::ResolveSelectedChanges
                     | K::StopProtection
@@ -1615,7 +1632,14 @@ mod tests {
             .copied()
             .filter(|k| k.meta().journal == JournalForm::Named)
             .collect();
-        assert_eq!(named, [K::ApplyFormatting, K::ModifyStyle]);
+        assert_eq!(
+            named,
+            [
+                K::ApplyFormatting,
+                K::ModifyStyle,
+                K::ApplyFormattingPatches
+            ]
+        );
         let restore = K::RestoreSelection.meta();
         assert_eq!(restore.journal, JournalForm::AsSent);
         assert!(restore.logged && restore.moves_selection && !restore.mutates_doc);

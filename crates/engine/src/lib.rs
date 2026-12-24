@@ -101,6 +101,8 @@ mod bookmarks;
 pub use bookmarks::{
     BookmarkNameError, BookmarkRange, MAX_BOOKMARK_NAME_CHARS, bookmarks_of, check_bookmark_name,
 };
+/// Issue #1240 — paragraphs and rows past what stands beside them.
+mod block_move;
 /// Issue #866 — captions and the `SEQ` fields that number them.
 mod captions;
 /// Issue #1249 — where places stand after an edit that moved blocks or cells.
@@ -574,6 +576,10 @@ mod table_props;
 pub use table_props::{
     AutoFit, CellPropsEdit, ColumnPropsEdit, RowPropsEdit, SharedTableProps, TablePropsEdit,
 };
+/// Issue #1175 — a line of a table that is dragged.
+mod table_lines;
+#[cfg(test)]
+mod table_lines_tests;
 #[cfg(test)]
 mod table_props_tests;
 /// Issue #864 — rows sorted by the text, numbers or dates of columns.
@@ -750,6 +756,8 @@ pub use png_file::png_file;
 #[cfg(test)]
 mod media_sharing_tests;
 mod msgpack;
+mod note_convert;
+pub use note_convert::ConvertedNotes;
 mod note_marks;
 #[cfg(test)]
 mod note_marks_tests;
@@ -2298,6 +2306,11 @@ pub struct NotesDirty {
     /// Any other note without a reference was deleted in the editor.
     #[serde(skip_serializing_if = "note_orphans::none")]
     pub orphans: Shared<std::collections::HashSet<NoteAnchor>>,
+    /// Issue #1340 — the notes whose markup names rows of the other kind's
+    /// part: they were read there and converted since
+    /// ([`DocumentTree::note_rows`]).
+    #[serde(skip_serializing_if = "note_orphans::none")]
+    pub moved: Shared<std::collections::HashSet<NoteAnchor>>,
 }
 
 impl NotesDirty {
@@ -4352,8 +4365,8 @@ pub struct InlineObject {
     )]
     pub drawing: Option<std::sync::Arc<drawing::Drawing>>,
     /// Issue #1338 — how a PICTURE is shown, read from its `<pic:spPr>`: the
-    /// outline it is cut to, what lies behind it and its border. Its frame
-    /// says nothing: size, crop and turn are the picture's own
+    /// outline it is cut to, what lies behind it, its border and its shadow. Its
+    /// frame says nothing: size, crop and turn are the picture's own
     /// ([`InlineKind::Image`]). `None` for a plain picture and for every other
     /// object. A read-only view like [`Self::drawing`]: a save writes
     /// [`Self::source_xml`].
@@ -13098,7 +13111,7 @@ impl DocumentTree {
             let parts = self.pasted_into(&one, at, &pasted, above, None).blocks;
             Some((parts, stamp))
         });
-        let Pasted { blocks, caret } = self.pasted_into(into, offset, &pasted, above, review);
+        let Pasted { blocks, caret, cut } = self.pasted_into(into, offset, &pasted, above, review);
         let like = like.filter(|(parts, _)| parts.len() == blocks.len());
         let (container, idx) = split_block_path(target);
         let last = idx + blocks.len() as u32 - 1;
@@ -13128,7 +13141,7 @@ impl DocumentTree {
         if above {
             out.remap_block_splice(&container, idx, 0, last - idx);
         } else {
-            out.remap_paragraph_split(target, offset);
+            out.remap_paragraph_split(target, cut);
             out.remap_block_splice(&container, idx + 1, 0, last - idx - 1);
         }
         if pasted.len() >= 2 {

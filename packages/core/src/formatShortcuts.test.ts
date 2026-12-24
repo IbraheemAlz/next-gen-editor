@@ -78,6 +78,8 @@ const TABLE: readonly (readonly [FormatShortcutId, string, string, string, unkno
     ['page-break', 'Enter', 'C', 'Ctrl+Enter', { type: 'INSERT_PAGE_BREAK' }],
     ['column-break', 'Enter', 'CS', 'Ctrl+Shift+Enter', { type: 'INSERT_COLUMN_BREAK' }],
     ['equation', 'Equal', 'A', 'Alt+=', { type: 'INSERT_EQUATION' }],
+    ['move-up', 'ArrowUp', 'AS', 'Alt+Shift+↑', { type: 'MOVE_PARAGRAPHS', up: true }],
+    ['move-down', 'ArrowDown', 'AS', 'Alt+Shift+↓', { type: 'MOVE_PARAGRAPHS', up: false }],
     ['formatting-marks', 'KeyP', 'CS', 'Ctrl+Shift+P', 'formatting-marks'],
 ];
 

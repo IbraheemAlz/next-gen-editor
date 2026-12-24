@@ -90,6 +90,11 @@ const SAMPLES: &[(At, &str)] = &[
     (INTRO, r#""INSERT_HORIZONTAL_LINE""#),
     (
         INTRO,
+        r#""INSERT_CHART","data":{"kind":"line","labels":false,"categories":["A","B"],
+           "series":[{"name":"Sales","values":[1.0,2.5]}]}"#,
+    ),
+    (
+        INTRO,
         r#""INSERT_TOC","switches":{"outline_min":1,"outline_max":3,"hyperlinks":true,
            "hide_in_web":true,"use_outline_levels":true,"page_numbers":true}"#,
     ),
@@ -136,6 +141,7 @@ const SAMPLES: &[(At, &str)] = &[
         r#""SET_NOTE_NUMBERING","endnotes":false,"whole_document":false,
            "numbering":{"format":"lowerRoman","start_at":3,"restart":"Continuous"}"#,
     ),
+    (INTRO, r#""CONVERT_NOTES","notes":"Footnotes""#),
     (
         INTRO,
         r#""SET_PAGE_SETUP","orientation":"Landscape","vertical_alignment":"Center""#,
@@ -152,6 +158,7 @@ const SAMPLES: &[(At, &str)] = &[
     ),
     (At::Cell, r#""DELETE_ROW","table_path":@,"row":1"#),
     (At::Cell, r#""DELETE_TABLE_SELECTION","axis":"Rows""#),
+    (At::Cell, r#""MOVE_PARAGRAPHS","up":true"#),
     (
         At::Cell,
         r#""SORT_TABLE","table_path":@,"from":0,"to":2,"header":false,
@@ -184,6 +191,11 @@ const SAMPLES: &[(At, &str)] = &[
         At::Cell,
         r#""AUTO_FIT_TABLE","table_path":@,"mode":"Contents","measured":[2000,3000,4000]"#,
     ),
+    (
+        At::Cell,
+        r#""MOVE_TABLE_LINE","table_path":@,"line":{"kind":"BEHIND_COLUMN","col":0},"by":300,
+           "measured":[2000,3000,4000]"#,
+    ),
 ];
 
 fn samples() -> Vec<(At, Command)> {
@@ -195,7 +207,7 @@ fn samples() -> Vec<(At, Command)> {
 }
 
 /// A page with something for each of them: a heading, a list, a table, a
-/// caption whose number is out of date, page numbers in the footer.
+/// footnote, a caption whose number is out of date, page numbers in the footer.
 fn page() -> Vec<u8> {
     let mark = |kind: &str| format!("<w:r><w:fldChar w:fldCharType=\"{kind}\"/></w:r>");
     let figure = [
@@ -226,6 +238,8 @@ fn page() -> Vec<u8> {
     let footer =
         r#"{"type":"INSERT_PAGE_NUMBERS","area":"Footer","place":"Right","with_count":true}"#;
     send((0, 0), footer);
+    send((6, 5), r#"{"type":"INSERT_FOOTNOTE"}"#);
+    done(apply(&mut e, Command::ExitHeaderFooter));
     save(&mut e)
 }
 

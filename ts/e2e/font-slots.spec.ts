@@ -166,7 +166,10 @@ test('#420: an Arabic-only size + bold from the Font dialog — typed Latin and 
     /* Every control names the command it ends in (issue #342 parity). */
     for (const name of ['family', 'size', 'bold', 'italic']) {
         for (const slot of ['Latin', 'ComplexScript']) {
-            await expect(field(slot, name)).toHaveAttribute('data-nge-command', 'APPLY_FORMATTING');
+            await expect(field(slot, name)).toHaveAttribute(
+                'data-nge-command',
+                'APPLY_FORMATTING_PATCHES',
+            );
         }
     }
 

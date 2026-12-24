@@ -66,6 +66,9 @@ export const ARABIC: Words = {
     'The numbers of the chart, its type, title and legend':
         'أرقام المخطط ونوعه وعنوانه ووسيلة الإيضاح',
     'Edit Chart Data': 'تحرير بيانات المخطط',
+    'Insert Chart': 'إدراج مخطط',
+    'Insert a chart at the caret': 'إدراج مخطط عند المؤشر',
+    'Chart Title': 'عنوان المخطط',
     'Chart type': 'نوع المخطط',
     'Column chart': 'مخطط عمودي',
     'Bar chart': 'مخطط شريطي',
@@ -236,6 +239,14 @@ export const ARABIC: Words = {
     'Footnote and Endnote Options': 'خيارات الحواشي السفلية والتعليقات الختامية',
     'Note Options': 'خيارات الحواشي',
     'How footnotes and endnotes are numbered': 'طريقة ترقيم الحواشي السفلية والتعليقات الختامية',
+    'Convert…': 'تحويل…',
+    'Make endnotes of footnotes, or footnotes of endnotes':
+        'تحويل الحواشي السفلية إلى تعليقات ختامية أو العكس',
+    'There are no notes in this document': 'لا توجد حواشٍ في هذا المستند',
+    'Convert Notes': 'تحويل الحواشي',
+    'Convert all footnotes to endnotes': 'تحويل كل الحواشي السفلية إلى تعليقات ختامية',
+    'Convert all endnotes to footnotes': 'تحويل كل التعليقات الختامية إلى حواشٍ سفلية',
+    'Swap footnotes and endnotes': 'تبديل الحواشي السفلية والتعليقات الختامية',
     Footnotes: 'الحواشي السفلية',
     'Page Number Settings': 'إعدادات رقم الصفحة',
     'Number format': 'تنسيق الأرقام',
@@ -2101,6 +2112,14 @@ export const ARABIC: Words = {
     'Close endnote editing': 'إغلاق تحرير التعليق الختامي',
     'Close Footnote': 'إغلاق الحاشية',
     'Close Endnote': 'إغلاق التعليق الختامي',
+    'Convert to Footnote': 'تحويل إلى حاشية سفلية',
+    'Convert to Endnote': 'تحويل إلى تعليق ختامي',
+    'Convert to footnote': 'تحويل إلى حاشية سفلية',
+    'Convert to endnote': 'تحويل إلى تعليق ختامي',
+    'Make this endnote a footnote, with all that is in it':
+        'جعل هذا التعليق الختامي حاشية سفلية بكل ما فيه',
+    'Make this footnote an endnote, with all that is in it':
+        'جعل هذه الحاشية السفلية تعليقًا ختاميًا بكل ما فيها',
     'Return to the reference in the text (Esc)': 'العودة إلى المرجع في النص (Esc)',
     'Highlight colour': 'لون التمييز',
     'Text colour': 'لون الخط',
@@ -2570,6 +2589,8 @@ export const ARABIC: Words = {
     },
     'The editor keeps asking for the font. Check your internet connection.':
         'يواصل المحرر طلب الخط. تحقق من اتصالك بالإنترنت.',
+    'The font “{name}” could not be loaded. Check your internet connection, or choose another font.':
+        'تعذّر تحميل الخط «{name}». تحقق من اتصالك بالإنترنت، أو اختر خطًا آخر.',
     'The editor keeps asking for the fonts. Check your internet connection.': {
         one: 'يواصل المحرر طلب الخط. تحقق من اتصالك بالإنترنت.',
         two: 'يواصل المحرر طلب الخطين. تحقق من اتصالك بالإنترنت.',
@@ -2846,9 +2867,18 @@ export const ENGINE_ARABIC: Words = {
     'Speech bubble inserted': 'تم إدراج فقاعة كلام',
     'Table sorted': 'تم فرز الجدول',
     'Paragraphs sorted': 'تم فرز الفقرات',
+    'Moved up': 'تم النقل إلى الأعلى',
+    'Moved down': 'تم النقل إلى الأسفل',
     'Text converted to a table, {rows} rows by {columns} columns':
         'تم تحويل النص إلى جدول، عدد الصفوف {rows} وعدد الأعمدة {columns}',
     'Table converted to text': 'تم تحويل الجدول إلى نص',
+    'Footnote converted to an endnote': 'تم تحويل الحاشية السفلية إلى تعليق ختامي',
+    'Endnote converted to a footnote': 'تم تحويل التعليق الختامي إلى حاشية سفلية',
+    '{n} notes converted': {
+        two: 'تم تحويل حاشيتين',
+        few: 'تم تحويل {n} حواشٍ',
+        other: 'تم تحويل {n} حاشية',
+    },
     'Cells merged': 'تم دمج الخلايا',
     'Cell split': 'تم تقسيم الخلية',
     'Cells aligned': 'تمت محاذاة الخلايا',
@@ -2857,6 +2887,8 @@ export const ENGINE_ARABIC: Words = {
     'Cell borders updated': 'تم تحديث حدود الخلية',
     'Rows distributed evenly': 'تم توزيع الصفوف بالتساوي',
     'Columns distributed evenly': 'تم توزيع الأعمدة بالتساوي',
+    'Column width changed': 'تم تغيير عرض العمود',
+    'Row height changed': 'تم تغيير ارتفاع الصف',
     'Table fitted to its contents': 'تمت ملاءمة الجدول لمحتوياته',
     'Table fitted to the page width': 'تمت ملاءمة الجدول لعرض الصفحة',
     'Column widths fixed': 'تم تثبيت عرض الأعمدة',
@@ -2962,6 +2994,7 @@ export const ENGINE_ARABIC: Words = {
     'No markup shown': 'لا تظهر الآن أي علامات',
     'Original shown': 'يظهر الآن الأصل',
     'Picture inserted': 'تم إدراج الصورة',
+    'Chart inserted': 'تم إدراج المخطط',
     '{n} pictures inserted': {
         two: 'تم إدراج صورتين',
         few: 'تم إدراج {n} صور',

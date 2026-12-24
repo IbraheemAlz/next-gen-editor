@@ -171,6 +171,53 @@ fn spacing_scale_and_position_are_set_and_read_back() {
     assert_eq!(e.undo.current_step(), steps);
 }
 
+/// Scale, spacing and position: which of them the selected text does not
+/// agree on.
+fn differ(e: &mut Engine) -> [bool; 3] {
+    match e.selection_changed() {
+        Event::SelectionChanged { attrs_mixed: m, .. } => {
+            [m.scale, m.spacing, m.position].map(|flag| flag == Some(true))
+        }
+        other => panic!("expected SelectionChanged, got {other:?}"),
+    }
+}
+
+/// Issue #1344 — each of the three by itself, and "Normal" for all of it takes
+/// the difference away.
+#[test]
+fn what_the_selected_text_does_not_agree_on_is_said_for_each() {
+    let one = |scale: Option<f32>, spacing: Option<f32>, position: Option<f32>| TextEffectsPatch {
+        hidden: None,
+        scale_pct: scale,
+        spacing_pt: spacing,
+        position_pt: position,
+    };
+    let rows = [
+        (one(Some(150.0), None, None), one(Some(100.0), None, None)),
+        (one(None, Some(3.0), None), one(None, Some(0.0), None)),
+        (one(None, None, Some(-3.0)), one(None, None, Some(0.0))),
+    ];
+    for (at, (other, normal)) in rows.into_iter().enumerate() {
+        let mut e = engine_of(&["plain spaced"]);
+        let steps = e.undo.depth();
+        let only_this = core::array::from_fn(|k| k == at);
+        select(&mut e, 6, 12);
+        set(&mut e, other);
+        assert_eq!(differ(&mut e), [false; 3], "the word alone");
+        select(&mut e, 0, 12);
+        assert_eq!(differ(&mut e), only_this, "with the word in front");
+        assert_eq!(read(&mut e).0, TextEffects::default(), "it begins plain");
+        select(&mut e, 0, 0);
+        assert_eq!(differ(&mut e), [false; 3], "a caret is in one place");
+        select(&mut e, 0, 12);
+        set(&mut e, normal);
+        assert_eq!(differ(&mut e), [false; 3], "normal, all of it");
+        select(&mut e, 6, 12);
+        assert_eq!(read(&mut e).0, TextEffects::default());
+        assert_eq!(e.undo.depth(), steps + 2, "one step each");
+    }
+}
+
 #[test]
 fn values_beyond_words_range_are_held_inside_it() {
     let mut e = engine_of(&["wide"]);

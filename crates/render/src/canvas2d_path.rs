@@ -34,9 +34,17 @@ pub(crate) fn trace(ctx: &Ctx, shape: &kurbo::BezPath) {
     }
 }
 
-fn transform(ctx: &Ctx, t: Affine) -> Result<(), JsValue> {
+pub(crate) fn transform(ctx: &Ctx, t: Affine) -> Result<(), JsValue> {
     let [a, b, c, d, e, f] = t.as_coeffs();
     ctx.transform(a, b, c, d, e, f)
+}
+
+/// Fill the current path.
+pub(crate) fn fill_as(ctx: &Ctx, rule: Fill) {
+    match rule {
+        Fill::NonZero => ctx.fill(),
+        Fill::EvenOdd => ctx.fill_with_canvas_winding_rule(CanvasWindingRule::Evenodd),
+    }
 }
 
 /// A brush as the canvas takes it: a CSS colour or a gradient object.
@@ -100,10 +108,7 @@ fn draw_path_inner(ctx: &Ctx, item: &PathItem, at: Point) -> Result<(), JsValue>
             ctx.save();
             transform(ctx, map)?;
         }
-        match path::fill_rule(item) {
-            Fill::NonZero => ctx.fill(),
-            Fill::EvenOdd => ctx.fill_with_canvas_winding_rule(CanvasWindingRule::Evenodd),
-        }
+        fill_as(ctx, path::fill_rule(item));
         if map.is_some() {
             ctx.restore();
         }

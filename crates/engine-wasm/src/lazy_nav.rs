@@ -211,11 +211,12 @@ pub(crate) fn reachable_line_at_depth(
     down: bool,
 ) -> Option<&LineGeom> {
     let under = line_columns::ColumnsUnder::new(ideal, geom);
+    let tables = line_columns::TablesBeside::of(geom);
     let mut among = reachable_at_x(geom, |l| under.x_in(l));
-    among
-        .iter_mut()
-        .zip(geom)
-        .for_each(|(a, l)| *a &= under.hold(l));
+    among.iter_mut().zip(geom).for_each(|(a, l)| {
+        let x = under.x_in(l);
+        *a &= under.hold(l) && l.column.lies_under(x) && !tables.part_from(l, x);
+    });
     nearest_at_depth(geom, &among, y, from, ideal, down)
 }
 

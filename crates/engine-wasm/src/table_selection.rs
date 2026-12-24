@@ -1,5 +1,5 @@
 //! Issue #1249 — the selection after a command that moves the cells of a table
-//! and changes no text of theirs (a split, a sort): what was selected before,
+//! and changes no text of theirs (a split, a sort, rows moved): what was selected before,
 //! or a caret. A letter typed next replaces the selection, so one that reached
 //! into a neighbour lost its text. A command that adds or takes cells names
 //! the place of the caret itself (`Engine::commit_table_edit`, #1104).
@@ -17,6 +17,8 @@ pub(super) enum Reshape {
     Splits,
     /// These rows, first to last, change places among each other.
     Sorts(u32, u32),
+    /// The rows that are selected go past others.
+    Moves,
 }
 
 /// Where the ends of the selection go.
