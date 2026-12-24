@@ -297,8 +297,9 @@ pub use review_view::{ReviewLens, ReviewView};
 #[cfg(test)]
 mod review_view_tests;
 mod revisions;
-/// Issue #715 — a section re-addressed across one Undo / Redo.
+/// Issue #852 — which runs are marked right-to-left, and who marks them.
 mod run_direction;
+/// Issue #715 — a section re-addressed across one Undo / Redo.
 mod section_history;
 pub use section_history::section_after_history_step;
 mod section_scope;
@@ -468,9 +469,10 @@ pub use page_decor::{
 pub mod protection;
 pub mod run_content;
 pub mod snapshot;
+/// Issues #1019 / #1026 — the colours behind text, and that of text without one.
+pub mod text_ground;
 /// Issue #467 — the input boundary's text normalisation (one table for
 /// every door text enters the model by).
-pub mod text_ground;
 pub mod text_input;
 pub mod theme;
 
