@@ -306,7 +306,9 @@ pub enum Command {
     /// sentinel byte offset the image occupies in its paragraph (its
     /// `InlineObject.at`). Dimensions are EMU (914400/inch) — the model's
     /// native unit, threaded straight to the writer. Drives the canvas
-    /// resize handles and the numeric size control.
+    /// resize handles and the numeric size control. Issue #191 — of a turned
+    /// picture they are its UNROTATED frame's; its crop, rotation and mirror
+    /// stay as they are.
     ResizeImage {
         path: BlockPath,
         at: u32,
@@ -809,7 +811,9 @@ pub enum Command {
     /// Issue #43 — install the render-time date DATE fields resolve
     /// against. The worker injects today's date right after INIT (the
     /// engine core never reads a wall clock — determinism for tests
-    /// and byte-stable exports). Month/day are 1-based. Issue #77 —
+    /// and byte-stable exports) and, issues #793 / #751, the issue time of
+    /// every command that evaluates fields right before that command
+    /// (`CommandMeta::reads_clock`), journalled with it. Month/day are 1-based. Issue #77 —
     /// the optional clock component (`hour` 0–23 + `minute`) is what
     /// TIME fields resolve against; both absent keeps TIME cached.
     /// Issue #695 — `second` (0–59, additive) feeds the `s` / `ss`

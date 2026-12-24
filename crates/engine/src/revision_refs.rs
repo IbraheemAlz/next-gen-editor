@@ -2,19 +2,21 @@
 //! single-revision accept / reject, which then runs through the same
 //! resolver as accept-all ([`DocumentTree::resolve_revisions`]).
 //!
-//! A [`RevisionRef`] names a revision by where it lives: the paragraph
-//! (a story-rooted [`BlockPath`]) and the slot in it — the n-th text
-//! overlay of [`Paragraph::revisions`] or the n-th change on the
-//! paragraph mark ([`Paragraph::mark_revisions`] — a mark can carry
-//! several, issue #303). A [`RevisionPick`] is the set one resolution
-//! pass touches.
+//! A [`RevisionRef`] names a revision by where it lives: the story (issue
+//! #368 — the body, a header / footer part, a note, a text box:
+//! [`StoryRef`]), the paragraph (a [`BlockPath`] rooted in that story) and
+//! the slot in it — the n-th text overlay of [`Paragraph::revisions`] or
+//! the n-th change on the paragraph mark ([`Paragraph::mark_revisions`] —
+//! a mark can carry several, issue #303). A [`RevisionPick`] is the set one
+//! resolution pass touches.
 //!
 //! Issue #304 — the review UI addresses a revision by a stable
 //! `revision_id` ([`DocumentTree::revision_entries`]), not by its range:
 //! two wrappers over the same bytes (`<w:moveTo><w:del>`, Tika-792) are
 //! two rows with two ids. The id is derived from the revision's CONTENT
 //! — kind, author, date, `w:id`, move name and the text it covers (a
-//! mark: its paragraph's text) — never from its position, so an edit
+//! mark: its paragraph's text), and outside the body the part it is in —
+//! never from its position, so an edit
 //! elsewhere, or resolving a neighbour, leaves it unchanged; identical
 //! revisions are told apart in document order (the next free value).
 //! Nothing is stored on the model: the id is recomputed from the tree
@@ -25,8 +27,9 @@
 
 use std::collections::HashSet;
 
+use crate::stories::{StoryRef, StoryRoot};
 use crate::{
-    Block, BlockPath, DocumentTree, Paragraph, PathStep, Revision, RevisionKind, TableRow,
+    Block, BlockPath, DocumentTree, NoteKind, Paragraph, PathStep, Revision, RevisionKind, TableRow,
 };
 
 /// Which revision of a paragraph (or, issue #365, of a table row) a
@@ -45,10 +48,12 @@ pub enum RevisionSlot {
     Props,
 }
 
-/// One tracked change: the paragraph it lives in (the table, for a
-/// [`RevisionSlot::Row`]) and its slot there.
+/// One tracked change: the story and the paragraph it lives in (the table,
+/// for a [`RevisionSlot::Row`]) and its slot there.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RevisionRef {
+    /// Issue #368 — the story `path` is rooted in.
+    pub story: StoryRef,
     pub path: BlockPath,
     pub slot: RevisionSlot,
 }
@@ -57,21 +62,47 @@ pub struct RevisionRef {
 /// resolves.
 #[derive(Debug, Clone)]
 pub enum RevisionPick {
-    /// Every revision of the body (accept-all / reject-all).
+    /// Every revision of every story (accept-all / reject-all).
     All,
     /// Exactly these (the single-revision path).
     Only(HashSet<RevisionRef>),
 }
 
+/// The pass over ONE tree asks about revisions of that tree: the pick has
+/// been re-rooted in it ([`RevisionPick::within`]), so its refs name the
+/// body.
 impl RevisionPick {
+    fn has(set: &HashSet<RevisionRef>, path: &BlockPath, slot: RevisionSlot) -> bool {
+        set.contains(&RevisionRef {
+            story: StoryRef::body(),
+            path: path.clone(),
+            slot,
+        })
+    }
+
+    /// Issue #368 — this pick as the tree of the story at `at` sees it
+    /// ([`DocumentTree::story_tree`]): the refs into that story, its paths
+    /// unchanged, everything else left out.
+    pub(crate) fn within(&self, at: &StoryRef) -> Self {
+        match self {
+            Self::All => Self::All,
+            Self::Only(set) => Self::Only(
+                set.iter()
+                    .filter(|r| r.story == *at)
+                    .map(|r| RevisionRef {
+                        story: StoryRef::body(),
+                        ..r.clone()
+                    })
+                    .collect(),
+            ),
+        }
+    }
+
     /// Text revision `i` of the paragraph at `path`.
     pub(crate) fn text(&self, path: &BlockPath, i: usize) -> bool {
         match self {
             Self::All => true,
-            Self::Only(set) => set.contains(&RevisionRef {
-                path: path.clone(),
-                slot: RevisionSlot::Text(i as u32),
-            }),
+            Self::Only(set) => Self::has(set, path, RevisionSlot::Text(i as u32)),
         }
     }
 
@@ -79,10 +110,7 @@ impl RevisionPick {
     pub(crate) fn mark(&self, path: &BlockPath, i: usize) -> bool {
         match self {
             Self::All => true,
-            Self::Only(set) => set.contains(&RevisionRef {
-                path: path.clone(),
-                slot: RevisionSlot::Mark(i as u32),
-            }),
+            Self::Only(set) => Self::has(set, path, RevisionSlot::Mark(i as u32)),
         }
     }
 
@@ -90,10 +118,7 @@ impl RevisionPick {
     pub(crate) fn props(&self, path: &BlockPath) -> bool {
         match self {
             Self::All => true,
-            Self::Only(set) => set.contains(&RevisionRef {
-                path: path.clone(),
-                slot: RevisionSlot::Props,
-            }),
+            Self::Only(set) => Self::has(set, path, RevisionSlot::Props),
         }
     }
 
@@ -101,13 +126,10 @@ impl RevisionPick {
     pub(crate) fn row(&self, table: &BlockPath, row: usize, i: usize) -> bool {
         match self {
             Self::All => true,
-            Self::Only(set) => set.contains(&RevisionRef {
-                path: table.clone(),
-                slot: RevisionSlot::Row {
-                    row: row as u32,
-                    index: i as u32,
-                },
-            }),
+            Self::Only(set) => {
+                let (row, index) = (row as u32, i as u32);
+                Self::has(set, table, RevisionSlot::Row { row, index })
+            }
         }
     }
 }
@@ -125,61 +147,52 @@ pub struct RevisionEntry<'a> {
 }
 
 impl DocumentTree {
-    /// Issue #304 — every tracked change the resolver reaches (the body
-    /// and, issue #440, table cells at every nesting depth), in document order — per paragraph
-    /// its text revisions, then its mark's changes in order (one entry
-    /// each, issue #303); issue #365 — per row of a table (issue #440: at
-    /// any depth) its row changes, ahead of the row's cell contents — each with its
-    /// stable `revision_id`. Ids are unique within the document.
+    /// Issue #304 — every tracked change the resolver reaches: story by
+    /// story (issue #368 — the body, then its text boxes, the headers, the
+    /// footers and the notes, [`Self::stories`]), table cells at every
+    /// nesting depth included (issue #440), in document order — per
+    /// paragraph its text revisions, then its mark's changes in order (one
+    /// entry each, issue #303), then its property change; issue #365 — per
+    /// row of a table its row changes, ahead of the row's cell contents —
+    /// each with its stable `revision_id`. Ids are unique within the
+    /// document, and the body's come first: a change in another story never
+    /// moves them.
     pub fn revision_entries(&self) -> Vec<RevisionEntry<'_>> {
         let mut used = HashSet::new();
         let mut out = Vec::new();
-        let mut push = |at: RevisionRef, key: u32, revision, paragraph| {
-            let mut id = key;
-            while !used.insert(id) {
-                id = id.wrapping_add(1);
-            }
-            out.push(RevisionEntry {
-                id,
-                at,
-                revision,
-                paragraph,
-            });
-        };
-        for item in items_deep(&self.blocks) {
-            match item {
-                Item::Paragraph(path, p) => {
-                    let slots = p
-                        .revisions
-                        .iter()
-                        .enumerate()
-                        .map(|(i, r)| (RevisionSlot::Text(i as u32), r))
-                        .chain(
-                            p.mark_revisions
-                                .iter()
-                                .enumerate()
-                                .map(|(i, r)| (RevisionSlot::Mark(i as u32), r)),
-                        )
-                        /* Issue #382 — then its property change. */
-                        .chain(p.props_change().map(|c| (RevisionSlot::Props, &c.revision)));
-                    for (slot, r) in slots {
-                        let at = RevisionRef {
-                            path: path.clone(),
-                            slot,
-                        };
-                        push(at, content_key(p, slot, r), r, Some(p));
-                    }
+        for (story, blocks) in self.stories() {
+            let place = story_key(&story);
+            let mut push = |path: &BlockPath, slot, key: u32, revision, paragraph| {
+                let mut id = key;
+                while !used.insert(id) {
+                    id = id.wrapping_add(1);
                 }
-                Item::Row(table, row, tr) => {
-                    for (i, r) in tr.props.revisions.iter().enumerate() {
-                        let at = RevisionRef {
-                            path: table.clone(),
-                            slot: RevisionSlot::Row {
+                out.push(RevisionEntry {
+                    id,
+                    at: RevisionRef {
+                        story: story.clone(),
+                        path: path.clone(),
+                        slot,
+                    },
+                    revision,
+                    paragraph,
+                });
+            };
+            for item in items_deep(blocks) {
+                match item {
+                    Item::Paragraph(path, p) => {
+                        for (slot, r) in paragraph_slots(p) {
+                            push(&path, slot, content_key(&place, p, slot, r), r, Some(p));
+                        }
+                    }
+                    Item::Row(table, row, tr) => {
+                        for (i, r) in tr.props.revisions.iter().enumerate() {
+                            let slot = RevisionSlot::Row {
                                 row,
                                 index: i as u32,
-                            },
-                        };
-                        push(at, row_key(tr, r), r, None);
+                            };
+                            push(&table, slot, row_key(&place, tr, r), r, None);
+                        }
                     }
                 }
             }
@@ -197,7 +210,7 @@ impl DocumentTree {
     }
 
     /// The legacy `(top-level block, start, end)` address of the
-    /// single-revision commands: the first text revision of top-level
+    /// single-revision commands: the first text revision of top-level BODY
     /// paragraph `block` covering exactly `[start, end)`; a
     /// paragraph-mark revision answers to the empty range at the
     /// paragraph end (issue #262 — `revisions_snapshot` lists it so; text
@@ -216,12 +229,14 @@ impl DocumentTree {
             .position(|r| r.start == start && r.end == end)
         {
             return Some(RevisionRef {
+                story: StoryRef::body(),
                 path,
                 slot: RevisionSlot::Text(i as u32),
             });
         }
         (start == end && !p.mark_revisions.is_empty() && start as usize == p.text.len()).then_some(
             RevisionRef {
+                story: StoryRef::body(),
                 path,
                 slot: RevisionSlot::Mark(0),
             },
@@ -230,49 +245,17 @@ impl DocumentTree {
 
     /// Accept (`accept == true`) or reject the one revision `at` names,
     /// through [`Self::resolve_revisions`] — together with, for a tracked
-    /// move, every other move revision of the same move (issue #304:
-    /// accepting the destination drops the source, rejecting either
-    /// restores the source). `None` when `at` names no revision (the
-    /// tree is unchanged — no undo step for the caller).
+    /// move, every other move revision of the same move, whatever story it
+    /// is in (issue #304: accepting the destination drops the source,
+    /// rejecting either restores the source). `None` when `at` names no
+    /// revision (the tree is unchanged — no undo step for the caller).
     pub fn resolve_revision(&self, at: &RevisionRef, accept: bool) -> Option<Self> {
-        let target = match at.slot {
-            RevisionSlot::Text(i) => self.paragraph_at_path(&at.path)?.revisions.get(i as usize),
-            RevisionSlot::Mark(i) => self
-                .paragraph_at_path(&at.path)?
-                .mark_revisions
-                .get(i as usize),
-            RevisionSlot::Row { row, index } => self
-                .table_at_path(&at.path)?
-                .rows
-                .get(row as usize)?
-                .props
-                .revisions
-                .get(index as usize),
-            RevisionSlot::Props => self
-                .paragraph_at_path(&at.path)?
-                .props_change()
-                .map(|c| &c.revision),
-        }?;
+        let entries = self.revision_entries();
+        let target = entries.iter().find(|e| e.at == *at)?.revision;
         let mut picked = HashSet::from([at.clone()]);
         if let Some(name) = move_of(target) {
-            for (path, p) in paragraphs_deep(&self.blocks) {
-                for (i, r) in p.revisions.iter().enumerate() {
-                    if move_of(r) == Some(name) {
-                        picked.insert(RevisionRef {
-                            path: path.clone(),
-                            slot: RevisionSlot::Text(i as u32),
-                        });
-                    }
-                }
-                for (i, r) in p.mark_revisions.iter().enumerate() {
-                    if move_of(r) == Some(name) {
-                        picked.insert(RevisionRef {
-                            path: path.clone(),
-                            slot: RevisionSlot::Mark(i as u32),
-                        });
-                    }
-                }
-            }
+            let halves = entries.iter().filter(|e| move_of(e.revision) == Some(name));
+            picked.extend(halves.map(|e| e.at.clone()));
         }
         Some(self.resolve_revisions(accept, &RevisionPick::Only(picked)))
     }
@@ -312,18 +295,24 @@ fn move_of(r: &Revision) -> Option<&str> {
     }
 }
 
-/// Every paragraph the resolver walks — the body and, issue #440, the
-/// cells of tables at every nesting depth down to
-/// [`crate::MAX_TABLE_NESTING`] (`nesting::for_each_paragraph_nested`'s
-/// reach) — with its path, in document order.
-fn paragraphs_deep(blocks: &im::Vector<Block>) -> Vec<(BlockPath, &Paragraph)> {
-    items_deep(blocks)
-        .into_iter()
-        .filter_map(|item| match item {
-            Item::Paragraph(path, p) => Some((path, p)),
-            Item::Row(..) => None,
-        })
-        .collect()
+/// The tracked changes of one paragraph with their slots, in listing
+/// order: its text overlays, its mark's changes, then (issue #382) its
+/// property change.
+fn paragraph_slots(p: &Paragraph) -> impl Iterator<Item = (RevisionSlot, &Revision)> {
+    let numbered = |slot: fn(u32) -> RevisionSlot| {
+        move |(i, r): (usize, _)| -> (RevisionSlot, &Revision) { (slot(i as u32), r) }
+    };
+    p.revisions
+        .iter()
+        .enumerate()
+        .map(numbered(RevisionSlot::Text))
+        .chain(
+            p.mark_revisions
+                .iter()
+                .enumerate()
+                .map(numbered(RevisionSlot::Mark)),
+        )
+        .chain(p.props_change().map(|c| (RevisionSlot::Props, &c.revision)))
 }
 
 /// One stop of [`items_deep`].
@@ -334,13 +323,15 @@ enum Item<'a> {
     Row(BlockPath, u32, &'a TableRow),
 }
 
-/// Every paragraph [`paragraphs_deep`] walks and, issue #365, every row
-/// of a table (ahead of its cell paragraphs) — issue #440: nested tables
-/// too, each row ahead of its cells' contents — in document order.
-fn items_deep(blocks: &im::Vector<Block>) -> Vec<Item<'_>> {
+/// Every paragraph the resolver walks — `blocks`, one story's, and, issue
+/// #440, the cells of tables at every nesting depth down to
+/// [`crate::MAX_TABLE_NESTING`] (`nesting::for_each_paragraph_nested`'s
+/// reach) — and, issue #365, every row of a table, ahead of its cells'
+/// contents — with its path, in document order.
+fn items_deep(blocks: Vec<&Block>) -> Vec<Item<'_>> {
     let mut out = Vec::new();
     let mut steps = Vec::new();
-    items_in(blocks.iter(), &mut steps, 0, &mut out);
+    items_in(blocks.into_iter(), &mut steps, 0, &mut out);
     out
 }
 
@@ -381,11 +372,30 @@ fn items_in<'a>(
     }
 }
 
+/// Issue #368 — what the story at `at` adds to a revision's id: its part
+/// (and that it is a text box of it; WHICH box is a position, so it stays
+/// out). Empty for the body.
+fn story_key(at: &StoryRef) -> String {
+    let part = match &at.root {
+        StoryRoot::Body => String::new(),
+        StoryRoot::Header(rid) => format!("header {rid}"),
+        StoryRoot::Footer(rid) => format!("footer {rid}"),
+        StoryRoot::Note(NoteKind::Footnote, id) => format!("footnote {id}"),
+        StoryRoot::Note(NoteKind::Endnote, id) => format!("endnote {id}"),
+    };
+    if at.boxes.is_empty() {
+        part
+    } else {
+        format!("{part} box {}", at.boxes.len())
+    }
+}
+
 /// Issue #365 — the content half of a row revision's id: what the
 /// revision is (kind, author, date, `w:id`) and the row's text (its
-/// direct cell paragraphs', cell by cell) — never where the row sits.
-fn row_key(row: &TableRow, r: &Revision) -> u32 {
-    let mut h = Fnv1a::new();
+/// direct cell paragraphs', cell by cell) — never where the row sits
+/// (`place`: [`story_key`]).
+fn row_key(place: &str, row: &TableRow, r: &Revision) -> u32 {
+    let mut h = Fnv1a::new_in(place);
     h.write(&[kind_code(r.kind), 2]);
     h.write_str(&r.author);
     h.write_str(&r.date);
@@ -416,9 +426,9 @@ fn kind_code(kind: RevisionKind) -> u8 {
 }
 
 /// The content half of a revision's id: FNV-1a over what the revision
-/// IS — never where it sits.
-fn content_key(p: &Paragraph, slot: RevisionSlot, r: &Revision) -> u32 {
-    let mut h = Fnv1a::new();
+/// IS — never where it sits (`place`: [`story_key`]).
+fn content_key(place: &str, p: &Paragraph, slot: RevisionSlot, r: &Revision) -> u32 {
+    let mut h = Fnv1a::new_in(place);
     let kind = kind_code(r.kind);
     let covered = match slot {
         RevisionSlot::Text(_) => {
@@ -453,8 +463,11 @@ fn content_key(p: &Paragraph, slot: RevisionSlot, r: &Revision) -> u32 {
 struct Fnv1a(u32);
 
 impl Fnv1a {
-    fn new() -> Self {
-        Self(0x811c_9dc5)
+    /// A hash that starts from `place` ([`story_key`]).
+    fn new_in(place: &str) -> Self {
+        let mut h = Self(0x811c_9dc5);
+        h.write(place.as_bytes());
+        h
     }
 
     fn write(&mut self, bytes: &[u8]) {

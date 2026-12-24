@@ -21,6 +21,9 @@ mod media_plan;
 pub mod numbering_resolver;
 pub mod opc;
 pub mod parts;
+/// Issue #191 — crop, rotation and flips through read, save, resize, drag.
+#[cfg(test)]
+mod picture_framing_tests;
 pub mod reader;
 #[cfg(test)]
 mod reader_block_placement_tests;

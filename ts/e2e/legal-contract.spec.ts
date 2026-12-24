@@ -110,12 +110,10 @@ test('legal contract: title page + even/odd + unlinked field footer survive a ro
         const ownedStory = unlink.editing_story;
         await dispatch({ type: 'EXIT_HEADER_FOOTER' });
 
-        /* 8 — a story-blocked command still errors loudly. */
+        /* 8 — a command only the body takes still errors loudly in a story
+        (review mode is no such command since #368). */
         await dispatch({ type: 'ENTER_HEADER_FOOTER', page: 0, area: 'Header' });
-        const gated = await dispatch({
-            type: 'TOGGLE_TRACK_CHANGES',
-            enabled: true,
-        });
+        const gated = await dispatch({ type: 'INSERT_PAGE_BREAK', at: top(0, 0) });
         await dispatch({ type: 'EXIT_HEADER_FOOTER' });
 
         /* 9 — save + reload the produced bytes. */
@@ -181,7 +179,7 @@ test('legal contract: title page + even/odd + unlinked field footer survive a ro
     expect(result.ownedStory?.rid).toBe(result.footerStory?.rid);
     expect(result.ownedStory?.linked).toBe(false);
 
-    /* Honest UX — review commands stay blocked in stories. */
+    /* Honest UX — a body-only command is refused in a story, not ignored. */
     expect(result.gatedType).toBe('ERROR');
 
     /* Round trip: both section behaviors survive save → reload. */

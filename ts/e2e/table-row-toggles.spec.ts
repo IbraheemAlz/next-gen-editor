@@ -17,10 +17,10 @@ import { documentXml, readZipEntry, storedDocx } from './helpers/docx';
  *
  * Everything under test goes through the REAL UI: the File menu's file
  * input opens the package built in code here, the hidden textarea takes the
- * keys (a cell edit, Shift+Down to select across rows, Backspace), the
- * toolbar's Track toggle turns review mode on, the table context menu's
- * "Right-to-left table" item edits the table's properties, and the File
- * menu's Save downloads the package. Evidence is the downloaded
+ * keys (a cell edit), the toolbar's Track toggle turns review mode on, the
+ * table context menu's "Delete row" and "Right-to-left table" items change
+ * the row and the table's properties, and the File menu's Save downloads
+ * the package. Evidence is the downloaded
  * `word/document.xml`. */
 
 const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
@@ -75,6 +75,15 @@ function firstTrPr(xml: string): string {
 
 const rows = (page: Page) => page.locator('table[role="table"] tr[role="row"]');
 
+/** The table context menu, for the cell the caret is in. */
+async function openTableMenu(page: Page): Promise<void> {
+    await page.evaluate(() => {
+        document.body.dispatchEvent(
+            new MouseEvent('contextmenu', { clientX: 200, clientY: 200, bubbles: true, cancelable: true }),
+        );
+    });
+}
+
 test('a row that says "do not repeat / may split" keeps both OFF after an edit and a tracked deletion (#735)', async ({
     page,
 }) => {
@@ -94,16 +103,18 @@ test('a row that says "do not repeat / may split" keeps both OFF after an edit a
     expect(edited).toContain('>XR0<');
     expect(firstTrPr(edited)).toBe(OFF_TR_PR);
 
-    /* Review mode on, select from the first cell down into the second row
-       and delete: the rows are recorded as deleted, which regenerates the
-       first row's `<w:trPr>` (the model said ON before #735). */
+    /* Review mode on, the caret in the first row, "Delete row" from the
+       table menu: the row is recorded as deleted, which regenerates its
+       `<w:trPr>` (the model said ON before #735). (A Backspace over a cell
+       selection records the cells' text and leaves the rows alone, #618.) */
     const track = page.getByRole('button', { name: 'Track changes', exact: true });
     await track.click();
     await expect(track).toHaveAttribute('aria-pressed', 'true');
     await input.focus();
     await page.keyboard.press('Control+Home');
-    await page.keyboard.press('Shift+ArrowDown');
-    await page.keyboard.press('Backspace');
+    await settle(page);
+    await openTableMenu(page);
+    await page.getByRole('menuitem', { name: 'Delete row' }).click();
     await expect
         .poll(async () =>
             page.evaluate(async () => {
@@ -137,11 +148,7 @@ test('a table style id holding & and " saves when the table properties change (#
     await page.locator('textarea[data-nge-hidden-input]').focus();
     await page.keyboard.press('Control+Home');
     await settle(page);
-    await page.evaluate(() => {
-        document.body.dispatchEvent(
-            new MouseEvent('contextmenu', { clientX: 200, clientY: 200, bubbles: true, cancelable: true }),
-        );
-    });
+    await openTableMenu(page);
     const rtl = page.getByRole('menuitemcheckbox', { name: 'Right-to-left table' });
     await rtl.click();
 

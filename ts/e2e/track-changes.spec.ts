@@ -217,11 +217,13 @@ test('a tracked IME commit through the hidden input is an insertion reject remov
     expect(await plain(page)).toBe('alpha beta');
 });
 
-/* Issue #365 — tracked table rows: selecting two rows and pressing Delete
- * with review mode on marks the rows deleted (`<w:trPr><w:del/>`) instead
- * of answering an error; the sidebar lists each row, accepting one removes
- * exactly that row, accept-all the rest. Row counts read the a11y mirror's
- * table (engine truth, valid under headless Chrome). */
+/* Issue #365 — tracked table rows: Backspace over a selection that runs
+ * from the text into a table, with review mode on, marks every row it
+ * reaches deleted (`<w:trPr><w:del/>`) instead of answering an error; the
+ * sidebar lists each row, accepting one removes exactly that row, accept-all
+ * the rest. (A selection of CELLS is the cells' text for every key, their
+ * rows stay: `tracked-cell-rectangle.spec.ts`, #618.) Row counts read the
+ * a11y mirror's table (engine truth, valid under headless Chrome). */
 
 const inCell = (row: number, col: number, offset: number) => ({
     path: {
@@ -239,7 +241,7 @@ const caretIn = (row: number, col: number) => ({
     caret: inCell(row, col, 0),
 });
 
-test('select two table rows in review mode, Delete, accept', async ({ page }) => {
+test('select from the text into two table rows in review mode, Backspace, accept', async ({ page }) => {
     await boot(page);
     const cells: unknown[] = [];
     for (let r = 0; r < 3; r++) {
@@ -261,10 +263,10 @@ test('select two table rows in review mode, Delete, accept', async ({ page }) =>
     const deleted = await run(page, [
         {
             type: 'SET_SELECTION',
-            range: { start: inCell(0, 0, 0), end: inCell(1, 1, 4) },
+            range: { start: pos(0, 'before'.length), end: inCell(1, 1, 4) },
             caret: inCell(1, 1, 4),
         },
-        { type: 'DELETE_AT_CARET', forward: true, by_word: false },
+        BACKSPACE,
     ]);
     /* Not an error, one undo step; the rows stay (struck) until accepted. */
     expect(deleted.type).toBe('SELECTION_CHANGED');
@@ -290,4 +292,5 @@ test('select two table rows in review mode, Delete, accept', async ({ page }) =>
     await expect(tableRows).toHaveCount(1);
     await expect(page.locator('table[role="table"]')).toContainText('r2c0');
     await expect(page.locator('table[role="table"]')).not.toContainText('r1c0');
+    await expect(page.locator('.a11y-mirror > p').first()).toHaveText('before');
 });

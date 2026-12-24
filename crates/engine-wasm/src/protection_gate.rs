@@ -25,9 +25,12 @@
 //!     the generic path would type outside the caret-atomic field), and
 //!     so is a replacement that starts on a run-level control's opener
 //!     (inserted before the old text is removed, so it stays inside).
-//!   - while a header / footer / note / text-box story is active every
-//!     non-exempt command is refused (story content is never form
-//!     content, and story edits are not recorded as revisions).
+//!   - while a header / footer / note / text-box story is active, a class
+//!     passes only by [`bridge::ProtectionClass::admitted_in_story_by`]:
+//!     `trackedChanges` admits text edits and run formatting (recorded there
+//!     too, issue #368), every other mode refuses every non-exempt command
+//!     (story content is never form content, and comments live in the
+//!     body).
 //!
 //! The gate is the engine-side truth; the shell badges the mode
 //! (`SelectionChanged.protection`) and toasts the refusal.
@@ -135,11 +138,11 @@ impl Engine {
             };
             return Some(self.protection_refusal(mode, cmd, why));
         }
-        if self.story_active() {
+        if self.story_active() && !class.admitted_in_story_by(mode) {
             return Some(self.protection_refusal(
                 mode,
                 cmd,
-                "headers, footers, notes and text boxes cannot be edited.",
+                "this is not available inside headers, footers, notes and text boxes.",
             ));
         }
         match (mode, class) {

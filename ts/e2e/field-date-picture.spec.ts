@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, documentText, settle } from './helpers/editor';
+import { boot, documentText, setClock, settle } from './helpers/editor';
 import { readZipEntry } from './helpers/docx';
 
 /* Issue #695 — a DATE field's `\@` picture through the REAL UI: the Field
@@ -10,7 +10,7 @@ import { readZipEntry } from './helpers/docx';
  * `ss` stayed `ss`, a quoted `'at'` lost its quotes to a day number — and
  * the mangled text was what a save wrote into the file.
  *
- * `__dispatch` only sets up (a fixed render clock, the document, the caret)
+ * `__dispatch` only sets up (the document, the caret)
  * and reads back (document text, the saved package). */
 
 const dispatch = (page: Page, cmd: unknown): Promise<any> =>
@@ -31,18 +31,8 @@ test('a DATE field with names, seconds and a quoted literal renders on F9 and sa
     page,
 }) => {
     await boot(page);
-    /* Fri 27 Nov 2026, 00:46:07 — the shell injects the wall clock at boot;
-       pin it so the expected text is fixed. */
-    const clock = await dispatch(page, {
-        type: 'SET_RENDER_DATE',
-        year: 2026,
-        month: 11,
-        day: 27,
-        hour: 0,
-        minute: 46,
-        second: 7,
-    });
-    expect(clock.type).not.toBe('ERROR');
+    /* Fri 27 Nov 2026, 00:46:07 — fixed, so the expected text is. */
+    await setClock(page, [2026, 11, 27], [0, 46, 7]);
     const opened = await dispatch(page, {
         type: 'OPEN_DOCUMENT',
         bytes: new TextEncoder().encode('Due: '),

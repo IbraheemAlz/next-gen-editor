@@ -240,26 +240,37 @@ pub fn render_canvas2d(
                 ctx.set_fill_style_str("#ffffff");
                 ctx.fill_rect(rect.x0, rect.y0, rect.width(), rect.height());
             }
-            DisplayCmd::DrawImage { rect, media_key } => {
+            DisplayCmd::DrawImage {
+                rect,
+                media_key,
+                crop,
+            } => {
                 /* Phase 7 — inline image. If the worker has already
                 decoded the bytes into an `ImageBitmap`, draw it at
                 `rect` (Canvas2D's `drawImage` respects clip + transform).
                 Cache miss falls back to a gray placeholder rectangle so
                 the layout still shows the image's footprint. */
-                if let Some(bitmap) = resolve_image(media_key) {
-                    ctx.draw_image_with_image_bitmap_and_dw_and_dh(
-                        &bitmap,
-                        rect.x0,
-                        rect.y0,
-                        rect.width(),
-                        rect.height(),
-                    )?;
-                } else {
-                    ctx.set_fill_style_str("#dddddd");
-                    ctx.fill_rect(rect.x0, rect.y0, rect.width(), rect.height());
-                    ctx.set_stroke_style_str("#999999");
-                    ctx.set_line_width(1.0);
-                    ctx.stroke_rect(rect.x0, rect.y0, rect.width(), rect.height());
+                match resolve_image(media_key) {
+                    Some(bitmap) if crop.is_none() => {
+                        ctx.draw_image_with_image_bitmap_and_dw_and_dh(
+                            &bitmap,
+                            rect.x0,
+                            rect.y0,
+                            rect.width(),
+                            rect.height(),
+                        )?;
+                    }
+                    /* Issue #191 — a cropped picture: the window the crop
+                    leaves, stretched over the frame. A padding edge covers
+                    no picture: nothing is painted there. */
+                    Some(bitmap) => draw_cropped_image(ctx, &bitmap, rect, crop)?,
+                    None => {
+                        ctx.set_fill_style_str("#dddddd");
+                        ctx.fill_rect(rect.x0, rect.y0, rect.width(), rect.height());
+                        ctx.set_stroke_style_str("#999999");
+                        ctx.set_line_width(1.0);
+                        ctx.stroke_rect(rect.x0, rect.y0, rect.width(), rect.height());
+                    }
                 }
             }
             DisplayCmd::PushClip { rect } => {
@@ -289,6 +300,33 @@ pub fn render_canvas2d(
 
     ctx.restore();
     Ok(())
+}
+
+/// Issue #191 — draw the part of `bitmap` that `crop` leaves into the part of
+/// `rect` it covers. Nothing when the crop leaves nothing.
+fn draw_cropped_image(
+    ctx: &web_sys::OffscreenCanvasRenderingContext2d,
+    bitmap: &web_sys::ImageBitmap,
+    rect: &Rect,
+    crop: &engine::ImageCrop,
+) -> Result<(), JsValue> {
+    let Some(w) = crop.window() else {
+        return Ok(());
+    };
+    let (bw, bh) = (f64::from(bitmap.width()), f64::from(bitmap.height()));
+    let [sx0, sy0, sx1, sy1] = w.source;
+    let [dx0, dy0, dx1, dy1] = w.dest;
+    ctx.draw_image_with_image_bitmap_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(
+        bitmap,
+        sx0 * bw,
+        sy0 * bh,
+        (sx1 - sx0) * bw,
+        (sy1 - sy0) * bh,
+        rect.x0 + dx0 * rect.width(),
+        rect.y0 + dy0 * rect.height(),
+        (dx1 - dx0) * rect.width(),
+        (dy1 - dy0) * rect.height(),
+    )
 }
 
 /// Fill a glyph outline on the canvas (issue #436). Fills respect the canvas

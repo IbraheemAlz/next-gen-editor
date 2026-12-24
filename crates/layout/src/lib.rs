@@ -43,9 +43,9 @@ pub use boxes::{
     COLUMN_RULE_WIDTH, CellAnchorRef, ColumnRegion, ComplexScriptAttrs, FloatAnchorRef, FloatBox,
     FloatGlyph, FloatOffsetPx, FloatSpec, FloatWrap, FontId, FootnoteEntry, HeaderFooterBox,
     LayoutBlock, LayoutField, LineBox, LineHyphen, LineSegment, MarkerBox, NoteBand, PageBorderBox,
-    PageBox, PageDecor, ParaFlow, ParagraphBox, Point, PositionedGlyph, Size, SpanFace, StyleSpan,
-    TabLeaderKind, TableBox, TableCellBox, TableRowBox, TextAttrs, TextBoxFrame, TextBoxGlyph,
-    VisualRun, WrapSide, stacked_height,
+    PageBox, PageDecor, ParaFlow, ParagraphBox, PictureFrame, Point, PositionedGlyph, Size,
+    SpanFace, StyleSpan, TabLeaderKind, TableBox, TableCellBox, TableRowBox, TextAttrs,
+    TextBoxFrame, TextBoxGlyph, VisualRun, WrapSide, stacked_height,
 };
 pub use column_flow::{ColumnReflow, refit_fragment};
 pub use engine::{ColumnBand, ColumnLayout};

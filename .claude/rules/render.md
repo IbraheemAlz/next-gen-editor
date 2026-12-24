@@ -654,6 +654,35 @@ hard failure so CI catches a new loop instead of a silent recovery.
   the cell's box (`TableCellBox::decor_clip`: a side line past the cell edge
   is dropped). Never stroke a `ParagraphBox` rect.
 
+## Picture frames (issue #191)
+
+- **The model, `ImageRect.rect` and every painter speak of the UNROTATED
+  frame; what a picture COVERS is the turned frame's bounding box.** A float:
+  `FloatBox::origin` / `size` are the frame, `FloatBox::painted_rect()` the box
+  (wrap cutouts, the footnote clamp). An inline picture: its glyph reserves the
+  box (`x_advance` / `inline_object_height`), so line breaking and line height
+  need no rule of their own, and `PositionedGlyph::picture_frame_at` answers
+  the frame centred in it. Never derive one from the other on a call site.
+- **One matrix, one crop window.** `ImageFraming::matrix_y_down` is "mirror,
+  then turn clockwise" (exact at right angles); `ImageCrop::window()` is for
+  painters that sample a source rectangle, `picture_rect()` for those that
+  clip. Padding is never painted, and a crop that leaves nothing paints
+  nothing. A picture enters the display list only through
+  `render::scene::push_picture` (`DrawImage { crop }` inside a
+  `PushTransform`), a PDF only through `emit_image` (clip + `cm` inside the
+  picture's own `q` / `Q`, so inside its `/Figure`), HTML (export and
+  clipboard) only through `engine::FramedImg` (a clipping, turned `<span>`
+  around an `<img>` that keeps the whole picture's proportions).
+- A fixed offset places the frame, an alignment keyword the painted box; a
+  wrap polygon turns with the picture. Neither is verified against Word yet
+  (#868).
+- The layout cache keys hash the framing (a crop moves no geometry). A test of
+  that needs a page WITHOUT a wrapping float: one makes every paragraph of its
+  page lay out again uncached, which hides a key that misses a field (#870).
+- The shell turns the selection overlay with ONE CSS rotation
+  (`ImageRect.rotation_deg`), reads a drag along the frame's own axes and
+  hit-tests the turned shape (`ts/src/input/picture-frame.ts`).
+
 ## PDF export
 
 - PDF user space has its origin **bottom-left, y-up**; the layout engine is
