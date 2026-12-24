@@ -13,6 +13,7 @@ import { createMenu } from './createMenu';
 import { focusEditorInput } from './focus';
 import { Chevron, Icon } from './icons';
 import { InsertTableDialog } from './InsertTableDialog';
+import { t } from './language';
 import { protectionGate } from './protectionGate';
 import { untrackedReason } from './reviewGate';
 import { readFields } from './SeparatorSelect';
@@ -63,7 +64,7 @@ export const InsertTableButton: Component = () => {
 
     const notConverted = () => {
         const text = state.selectionKind()?.kind === 'LINEAR' && state.selectionWords() !== undefined;
-        return text ? untrackedReason(state) : 'Select the text to convert first';
+        return text ? untrackedReason(state) : t('Select the text to convert first');
     };
     const convert = async () => {
         menu.close({ restoreFocus: false });
@@ -86,25 +87,25 @@ export const InsertTableButton: Component = () => {
             <button
                 class="nge-btn nge-itable"
                 type="button"
-                aria-label="Insert table"
-                title={gate.title('Insert a table')}
+                aria-label={t('Insert table')}
+                title={gate.title(t('Insert a table'))}
                 disabled={!ready()}
                 {...menu.trigger}
             >
                 <Icon name="table" />
-                <span class="nge-btn__word">Table</span>
+                <span class="nge-btn__word">{t('Table')}</span>
                 <Chevron />
             </button>
             <Show when={menu.open()}>
                 <div class="nge-menu nge-itable__menu" {...menu.list}>
                     <div class="nge-menu__heading" aria-hidden="true">
-                        {marked() ? sizeName(marked() as TableSize) : 'Insert Table'}
+                        {marked() ? sizeName(marked() as TableSize) : t('Insert Table')}
                     </div>
                     <div
                         ref={grid}
                         class="nge-itable__grid"
                         role="group"
-                        aria-label="Columns × rows"
+                        aria-label={t('Columns × rows')}
                         onKeyDown={onGridKey}
                         onFocusOut={() => setMarked(undefined)}
                         onPointerDown={(e) => (pressed = e.target)}
@@ -141,7 +142,7 @@ export const InsertTableButton: Component = () => {
                             setDialogOpen(true);
                         }}
                     >
-                        <span>Insert Table...</span>
+                        <span>{t('Insert Table...')}</span>
                     </button>
                     <button
                         role="menuitem"
@@ -151,7 +152,7 @@ export const InsertTableButton: Component = () => {
                         title={notConverted()}
                         onClick={() => void convert()}
                     >
-                        <span>Convert Text to Table...</span>
+                        <span>{t('Convert Text to Table...')}</span>
                     </button>
                 </div>
             </Show>

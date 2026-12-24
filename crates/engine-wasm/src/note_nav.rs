@@ -13,7 +13,7 @@ const TIP_CHARS: usize = 600;
 /// The note whose reference stands at `offset` of `p`.
 pub(crate) fn reference_at(p: &engine::Paragraph, offset: u32) -> Option<engine::NoteAnchor> {
     let object = p.inline_objects.iter().find(|o| o.at == offset)?;
-    note_ref_anchor(&object.kind)
+    object.kind.note_reference()
 }
 
 impl Engine {
@@ -104,7 +104,7 @@ impl Engine {
         engine::for_each_paragraph_nested(self.undo.current().blocks.iter(), &mut |path, p| {
             if found.is_none() {
                 let mut objects = p.inline_objects.iter();
-                let mark = objects.find(|o| note_ref_anchor(&o.kind) == Some(anchor));
+                let mark = objects.find(|o| o.kind.note_reference() == Some(anchor));
                 found = mark.map(|o| BridgeLogicalPos {
                     path: engine_to_bridge_path(path),
                     offset: o.at + MARK,

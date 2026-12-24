@@ -30,6 +30,9 @@ const SHOWN_BY_THEIR_CONTROL: ReadonlySet<string> = new Set([
     'INSERT_REFERENCE',
     /* Issue #896 - `AltTextDialog` says why under its boxes. */
     'SET_IMAGE_ALT_TEXT',
+    /* Issue #454 - a font the engine cannot read: nobody asked for it by a
+       command, and the bar under the ribbon names it (`missingFontNotice`). */
+    'LOAD_FONT',
     /* Issue #657 - `ParagraphBordersDialog` says why in the box. */
     'SET_PARAGRAPH_BORDERS',
     /* Issue #920 - `ConvertDialog` says why under its boxes. */

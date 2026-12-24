@@ -186,7 +186,15 @@ impl<'r> Paginator<'r> {
     /// L2.3 (#8), issue #1056 — the active section ends on this page: its
     /// columns get the least height that holds its text here. Called at a
     /// continuous section break before the next section's columns take over;
-    /// that section starts below the deepest column.
+    /// that section starts below the deepest column, and below the endnotes
+    /// under it (issue #1183).
+    pub fn balance_current_section_columns(&mut self) {
+        self.even_out_columns();
+        self.end_section_here();
+    }
+
+    /// The columns of the active section on this page, with the cursor below
+    /// the deepest.
     ///
     /// * The text is taken as it came to the page: a paragraph or a table the
     ///   flow cut between two of these columns is whole again.
@@ -199,13 +207,13 @@ impl<'r> Paginator<'r> {
     ///   the section ends there ([`Self::fill_columns_again`]).
     /// * No text crosses a column break (issue #871): the flow's placement
     ///   stands then too.
-    pub fn balance_current_section_columns(&mut self) {
-        if !self.columns.is_multi() {
-            self.end_section_here();
+    pub(super) fn even_out_columns(&mut self) {
+        /* Endnotes below them: they are evened out. */
+        if !self.columns.is_multi() || self.ends_in_endnotes() {
             return;
         }
         while self.cur_blocks.len() > self.cur_section_start_idx {
-            if std::mem::take(&mut self.column_broken) {
+            if self.column_broken {
                 self.keep_flow_columns();
                 return;
             }
@@ -217,7 +225,7 @@ impl<'r> Paginator<'r> {
             if let Some((set, top)) = set {
                 self.set_cut_notes_again(&set.blocks, top + set.bottom);
                 self.stand_in_columns(set.blocks, top);
-                self.keep_flow_columns();
+                self.keep_footer_room_again();
                 return;
             }
             /* Each page takes some of the text. */
@@ -262,7 +270,7 @@ impl<'r> Paginator<'r> {
     }
 
     /// Put `blocks`, the columns of [`Self::section_columns`] filled anew, on
-    /// the page.
+    /// the page, with the cursor below the deepest.
     pub(super) fn stand_in_columns(&mut self, blocks: Vec<LayoutBlock>, top: f32) {
         let start = self.cur_section_start_idx;
         let first = self.cur_blocks.get(start);
@@ -277,7 +285,10 @@ impl<'r> Paginator<'r> {
             block.set_origin(Point { x, y: y + top });
             self.cur_blocks.push(block);
         }
+        /* The cuts were in the text that stood there before. */
+        self.cur_cuts.clear();
         self.cur_y = top;
+        self.keep_flow_columns();
     }
 
     /// The active section's text on the page being filled, as it came to it.

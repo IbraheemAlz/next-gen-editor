@@ -27,7 +27,13 @@
  *   page box, a PDF export - `errorOwners.ts`) is not toasted either.
  */
 import { createEffect, createSignal, onCleanup, Show, type Component } from 'solid-js';
-import { createEditorState, type ErrorEventLike, type ErrorKind } from '@nge/core';
+import {
+    createEditorState,
+    interfaceLanguage,
+    tEngine,
+    type ErrorEventLike,
+    type ErrorKind,
+} from '@nge/core';
 import { isShownByItsControl } from './errorOwners';
 import './ErrorToast.css';
 
@@ -109,6 +115,9 @@ export const ERROR_KIND_PRESENTATION: Record<ErrorKind, 'toast' | 'own'> = {
     OutOfRange: 'toast',
     EmptyInput: 'toast',
     NestingTooDeep: 'toast',
+    /* Issue #454 - these three are said like the others: somebody gave a
+       command and it did not happen. What the app asks for by itself is said
+       by a surface of its own (`errorOwners.ts`) or asked again. */
     NotReady: 'toast',
     Unimplemented: 'toast',
     Internal: 'toast',
@@ -127,15 +136,21 @@ export const ERROR_KIND_PRESENTATION: Record<ErrorKind, 'toast' | 'own'> = {
     Protected: 'own',
 };
 
+/** The engine's own sentence, without its `<Command>: `. */
+const ownWords = (error: { message: string }): string =>
+    error.message.replace(/^[A-Za-z][A-Za-z0-9]*: /, '');
+
 /** What a surface that stays open on a refusal (a dialog) says about it: the
- *  toast's sentence, else the engine's own without its `<Command>: `. What is
- *  in the way (`UnsupportedHere`) only the engine's own says. */
+ *  toast's sentence, else the engine's own. What is in the way
+ *  (`UnsupportedHere`) only the engine's own says, where it has the words. */
 export function refusalText(error: { kind?: ErrorKind | undefined; message: string }): string {
-    const own = error.message.replace(/^[A-Za-z][A-Za-z0-9]*: /, '');
-    if (error.kind === 'UnsupportedHere') {
-        return `${own.charAt(0).toUpperCase()}${own.slice(1).replace(/\.$/, '')}.`;
+    const own = ownWords(error);
+    const said = tEngine(own);
+    if (error.kind === 'UnsupportedHere' && (interfaceLanguage() === 'en' || said !== own)) {
+        return `${said.charAt(0).toUpperCase()}${said.slice(1).replace(/\.$/, '')}.`;
     }
-    return (error.kind && ERROR_TOAST_COPY[error.kind]) ?? own;
+    const copy = error.kind === undefined ? undefined : ERROR_TOAST_COPY[error.kind];
+    return copy === undefined ? said : tEngine(copy);
 }
 
 export interface ErrorToastProps {
@@ -156,7 +171,7 @@ export function toastMessageFor(
 ): string | undefined {
     if (!error || error.kind === undefined || isShownByItsControl(error)) return undefined;
     const text = copy[error.kind];
-    return text === undefined && error.kind === 'Protected' ? refusalText(error) : text;
+    return text === undefined && error.kind === 'Protected' ? ownWords(error) : text;
 }
 
 export const ErrorToast: Component<ErrorToastProps> = (props) => {
@@ -186,7 +201,7 @@ export const ErrorToast: Component<ErrorToastProps> = (props) => {
                         <span class="nge-toast__icon" aria-hidden="true">
                             !
                         </span>
-                        <span class="nge-toast__text">{text()}</span>
+                        <span class="nge-toast__text">{tEngine(text())}</span>
                     </div>
                 )}
             </Show>

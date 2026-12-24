@@ -8,9 +8,10 @@ import type { Event } from '@nge/core';
 import { Dialog } from './Dialog';
 import { refusalText } from './ErrorToast';
 import { focusEditorInput } from './focus';
+import { t } from './language';
 import './OptionsForm.css';
 
-export const NO_CHARACTER = 'Type the character to separate the text with.';
+export const noCharacter = (): string => t('Type the character to separate the text with.');
 
 export const ConvertDialog: Component<{
     open: boolean;
@@ -46,7 +47,7 @@ export const ConvertDialog: Component<{
             footer={
                 <>
                     <button class="nge-btn" type="button" onClick={close}>
-                        Cancel
+                        {t('Cancel')}
                     </button>
                     <button
                         class="nge-btn nge-btn--primary"
@@ -54,7 +55,7 @@ export const ConvertDialog: Component<{
                         form={id}
                         data-nge-command={props.command}
                     >
-                        OK
+                        {t('OK')}
                     </button>
                 </>
             }

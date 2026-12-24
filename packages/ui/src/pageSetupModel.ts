@@ -15,6 +15,7 @@ import type {
     PageVerticalAlignment,
     SectionPart,
 } from '@nge/core';
+import { t, tn } from './language';
 import { sectionMargins, type Margins } from './marginPresets';
 import { sameLength } from './measure';
 import { laid, samePaper, upright, type Paper } from './pageSizes';
@@ -50,8 +51,7 @@ export function differ(
 export function sectionWords(
     g: Pick<BridgeSectionGeometry, 'selected_sections'> | undefined,
 ): string {
-    const n = g?.selected_sections ?? 1;
-    return n > 1 ? `the ${n} selected sections` : 'the section';
+    return tn(g?.selected_sections ?? 1, 'the section', 'the {n} selected sections');
 }
 
 /** The selected sections as the dialog finds them. */
@@ -219,16 +219,22 @@ export interface ApplyChoice {
  *  the text, all of it. With one section the first is the last. */
 export function applyChoices(place: ApplyPlace): ApplyChoice[] {
     const { sections, touched, selected, inTable } = place;
-    const some = touched > 1 ? 'Selected sections' : 'This section';
-    const here: ApplyChoice = { scope: 'ThisPointForward', label: 'This point forward' };
+    const all = t('Whole document');
+    const some = t(touched > 1 ? 'Selected sections' : 'This section');
     return [
-        { scope: 'Selection', label: sections > 1 ? some : 'Whole document' },
+        { scope: 'Selection', label: sections > 1 ? some : all },
         selected
-            ? { scope: 'SelectedText', label: 'Selected text' }
-            : inTable
-              ? { ...here, label: `${here.label} (not inside a table)`, disabled: true }
-              : here,
-        ...(sections > 1 ? [{ scope: 'WholeDocument', label: 'Whole document' } as const] : []),
+            ? { scope: 'SelectedText', label: t('Selected text') }
+            : {
+                  scope: 'ThisPointForward',
+                  label: t(
+                      inTable
+                          ? 'This point forward (not inside a table)'
+                          : 'This point forward',
+                  ),
+                  disabled: inTable,
+              },
+        ...(sections > 1 ? [{ scope: 'WholeDocument', label: all } as const] : []),
     ];
 }
 
@@ -238,15 +244,27 @@ export function applyHint(
     sections: number,
     changed: boolean,
 ): string | undefined {
-    const setup = changed ? 'what you changed here' : 'the page setup shown here';
     switch (scope) {
         case 'Selection':
             return undefined;
         case 'WholeDocument':
-            return `All ${sections} sections get ${setup}${changed ? ' and keep the rest' : ''}.`;
+            return t(
+                changed
+                    ? 'All {n} sections get what you changed here and keep the rest.'
+                    : 'All {n} sections get the page setup shown here.',
+                { n: sections },
+            );
         case 'ThisPointForward':
-            return `Everything from the cursor on gets ${setup}. It starts on a new page.`;
+            return t(
+                changed
+                    ? 'Everything from the cursor on gets what you changed here. It starts on a new page.'
+                    : 'Everything from the cursor on gets the page setup shown here. It starts on a new page.',
+            );
         case 'SelectedText':
-            return `The selected text gets ${setup}. It is put on pages of its own.`;
+            return t(
+                changed
+                    ? 'The selected text gets what you changed here. It is put on pages of its own.'
+                    : 'The selected text gets the page setup shown here. It is put on pages of its own.',
+            );
     }
 }

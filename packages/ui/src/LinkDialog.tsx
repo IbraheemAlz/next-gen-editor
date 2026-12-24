@@ -20,7 +20,9 @@ import {
     type OutlineHeading,
 } from '@nge/core';
 import { Dialog } from './Dialog';
+import { refusalText } from './ErrorToast';
 import { focusEditorInput } from './focus';
+import { t } from './language';
 import './LinkDialog.css';
 
 export interface LinkDialogProps {
@@ -134,7 +136,7 @@ export const LinkDialog: Component<LinkDialogProps> = (props) => {
             await loaded;
             if (props.open) await send();
         } catch {
-            setRefusal('The link was not made because the editor restarted. Try again.');
+            setRefusal(t('The link was not made because the editor restarted. Try again.'));
         } finally {
             sending = false;
         }
@@ -149,15 +151,15 @@ export const LinkDialog: Component<LinkDialogProps> = (props) => {
             shown = address().trim();
         }
         const evt = await cmd.setLink(to, textShown() ? shown : undefined);
-        if (evt.type === 'ERROR' && evt.kind === 'InvalidArgument') {
-            setRefusal('This address cannot be used for a link.');
-            return;
+        if (evt.type !== 'ERROR') {
+            close();
+        } else if (evt.kind === 'InvalidArgument') {
+            setRefusal(t('This address cannot be used for a link.'));
+        } else if (evt.kind === 'NoSuchTarget') {
+            setRefusal(t('This place is no longer in the document.'));
+        } else {
+            setRefusal(refusalText(evt));
         }
-        if (evt.type === 'ERROR' && evt.kind === 'NoSuchTarget') {
-            setRefusal('This place is no longer in the document.');
-            return;
-        }
-        close();
     };
 
     const remove = async (): Promise<void> => {
@@ -203,7 +205,7 @@ export const LinkDialog: Component<LinkDialogProps> = (props) => {
     return (
         <Dialog
             open={props.open}
-            title="Link"
+            title={t('Link')}
             onClose={close}
             footer={
                 <>
@@ -213,11 +215,11 @@ export const LinkDialog: Component<LinkDialogProps> = (props) => {
                             type="button"
                             onClick={() => void remove()}
                         >
-                            Remove link
+                            {t('Remove link')}
                         </button>
                     </Show>
                     <button class="nge-btn" type="button" onClick={close}>
-                        Cancel
+                        {t('Cancel')}
                     </button>
                     <button
                         class="nge-btn"
@@ -226,7 +228,7 @@ export const LinkDialog: Component<LinkDialogProps> = (props) => {
                         form="nge-link-form"
                         disabled={!ready()}
                     >
-                        {link() === undefined ? 'Insert' : 'Update'}
+                        {t(link() === undefined ? 'Insert' : 'Update')}
                     </button>
                 </>
             }
@@ -241,7 +243,7 @@ export const LinkDialog: Component<LinkDialogProps> = (props) => {
             >
                 <Show when={textShown()}>
                     <label class="nge-link__field">
-                        <span>Display text:</span>
+                        <span>{t('Display text:')}</span>
                         <input
                             class="nge-link__input"
                             type="text"
@@ -255,9 +257,9 @@ export const LinkDialog: Component<LinkDialogProps> = (props) => {
                         />
                     </label>
                 </Show>
-                <div class="nge-link__tabs" role="tablist" aria-label="Link to">
-                    {tabButton('address', 'Enter Link')}
-                    {tabButton('place', 'Headings and Bookmarks')}
+                <div class="nge-link__tabs" role="tablist" aria-label={t('Link to')}>
+                    {tabButton('address', t('Enter Link'))}
+                    {tabButton('place', t('Headings and Bookmarks'))}
                 </div>
                 <div
                     id="nge-link-panel"
@@ -269,12 +271,12 @@ export const LinkDialog: Component<LinkDialogProps> = (props) => {
                         fallback={
                             <div class="nge-link__places">
                                 <details open>
-                                    <summary>Headings</summary>
+                                    <summary>{t('Headings')}</summary>
                                     <For
                                         each={headings()}
                                         fallback={
                                             <p class="nge-link__none">
-                                                The document has no headings.
+                                                {t('The document has no headings.')}
                                             </p>
                                         }
                                     >
@@ -288,12 +290,12 @@ export const LinkDialog: Component<LinkDialogProps> = (props) => {
                                     </For>
                                 </details>
                                 <details open>
-                                    <summary>Bookmarks</summary>
+                                    <summary>{t('Bookmarks')}</summary>
                                     <For
                                         each={bookmarks()}
                                         fallback={
                                             <p class="nge-link__none">
-                                                The document has no bookmarks.
+                                                {t('The document has no bookmarks.')}
                                             </p>
                                         }
                                     >
@@ -316,9 +318,9 @@ export const LinkDialog: Component<LinkDialogProps> = (props) => {
                             autofocus
                             autocomplete="off"
                             spellcheck={false}
-                            aria-label="Address"
+                            aria-label={t('Address')}
                             aria-invalid={refusal() !== ''}
-                            placeholder="Paste or type a link"
+                            placeholder={t('Paste or type a link')}
                             value={address()}
                             onInput={(e) => {
                                 setAddressTouched(true);

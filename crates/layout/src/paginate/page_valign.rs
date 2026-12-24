@@ -112,7 +112,9 @@ impl Paginator<'_> {
             for b in blocks {
                 lower(b, down);
             }
-            self.cur_endnote_band_y += down;
+            for band in &mut self.cur_endnotes {
+                band.top += down;
+            }
         }
     }
 }

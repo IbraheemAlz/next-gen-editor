@@ -18,6 +18,7 @@ import {
     type Offset,
     type Way,
 } from './fontEffects';
+import { t } from './language';
 import { NumberField } from './NumberField';
 import './FontDialog.css';
 
@@ -34,7 +35,7 @@ export const FontEffectsSection: Component<{
     });
     return (
         <fieldset class="nge-font-dialog__slot">
-            <legend class="nge-font-dialog__legend">Effects and character spacing</legend>
+            <legend class="nge-font-dialog__legend">{t('Effects and character spacing')}</legend>
             <label class="nge-font-dialog__check">
                 <input
                     ref={hiddenEl}
@@ -44,11 +45,12 @@ export const FontEffectsSection: Component<{
                     data-nge-field="hidden"
                     onChange={(e) => props.onChange({ hidden: e.currentTarget.checked })}
                 />
-                <span class="nge-font-dialog__check-label">Hidden</span>
+                <span class="nge-font-dialog__check-label">{t('Hidden')}</span>
             </label>
             <p id="nge-font-dialog-hidden-hint" class="nge-form__hint nge-font-dialog__hint">
-                Hidden text stays in the document but is not shown, printed or copied. To bring it
-                back, select the text around it and clear this box.
+                {t(
+                    'Hidden text stays in the document but is not shown, printed or copied. To bring it back, select the text around it and clear this box.',
+                )}
             </p>
             <CharacterSpacing
                 id="nge-font-dialog"
@@ -74,7 +76,7 @@ export const CharacterSpacing: Component<{
     <div class="nge-font-dialog__offsets">
         <div class="nge-font-dialog__field">
             <label class="nge-form__label" for={`${props.id}-scale`}>
-                Scale (%)
+                {t('Scale (%)')}
             </label>
             <NumberField
                 id={`${props.id}-scale`}
@@ -97,7 +99,8 @@ export const CharacterSpacing: Component<{
             id={`${props.id}-spacing`}
             {...{ 'data-nge-command': props['data-nge-command'] }}
             field="spacing"
-            label="Spacing"
+            label={t('Spacing')}
+            by={t('Spacing: by (pt)')}
             ways={{ normal: 'Normal', more: 'Expanded', less: 'Condensed' }}
             first={FIRST_SPACING_PT}
             unset={props.unset}
@@ -108,7 +111,8 @@ export const CharacterSpacing: Component<{
             id={`${props.id}-position`}
             {...{ 'data-nge-command': props['data-nge-command'] }}
             field="position"
-            label="Position"
+            label={t('Position')}
+            by={t('Position: by (pt)')}
             ways={{ normal: 'Normal', more: 'Raised', less: 'Lowered' }}
             first={FIRST_POSITION_PT}
             unset={props.unset}
@@ -124,6 +128,8 @@ const OffsetField: Component<{
     'data-nge-command': string;
     field: string;
     label: string;
+    /** The name of the box that says how far. */
+    by: string;
     ways: Record<Way, string>;
     first: number;
     unset: string | undefined;
@@ -157,7 +163,7 @@ const OffsetField: Component<{
                     <For each={['normal', 'more', 'less'] as const}>
                         {(way) => (
                             <option value={way} selected={props.value?.way === way}>
-                                {props.ways[way]}
+                                {t(props.ways[way])}
                             </option>
                         )}
                     </For>
@@ -170,7 +176,7 @@ const OffsetField: Component<{
                             max={MAX_OFFSET_PT}
                             step="0.1"
                             value={value().by}
-                            aria-label={`${props.label}: by (pt)`}
+                            aria-label={props.by}
                             {...{ 'data-nge-command': props['data-nge-command'] }}
                             data-nge-field={`${props.field}-by`}
                             onNumber={(by) => props.onChange({ way: value().way, by })}

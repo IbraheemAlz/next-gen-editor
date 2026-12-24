@@ -30,12 +30,40 @@ fn page() -> PageGeometry {
 
 /// Columns 20 apart; notes `1..` have so many lines.
 fn columns<'r>(count: u8, notes: &[usize]) -> Paginator<'r> {
+    columns_between([None, None], count, notes)
+}
+
+/// The same between a header and a footer that refer to one of the notes. All
+/// of them may have several references.
+fn columns_between<'r>(bands: [Option<u32>; 2], count: u8, notes: &[usize]) -> Paginator<'r> {
     let numbered = (1..).zip(notes).map(|(id, n)| (id, *n, NOTE_LINE));
-    let mut pag = Paginator::with_default_bands(page(), None, None)
+    let [header, footer] = bands.map(|id| {
+        let line = fake_paragraph_with_footnote_ref(id?, 1, 4.0);
+        Some(HeaderFooterBox {
+            blocks: vec![LayoutBlock::Paragraph(line)],
+            source_rid: None,
+        })
+    });
+    let once = (1..).zip(notes).map(|(id, _)| NoteAnchor {
+        kind: engine::NoteKind::Footnote,
+        id,
+    });
+    let mut pag = Paginator::with_default_bands(page(), header, footer)
         .with_strict_watchdog(true)
-        .with_note_bodies(fake_note_bodies(&numbered.collect::<Vec<_>>()));
+        .with_note_bodies(fake_note_bodies(&numbered.collect::<Vec<_>>()))
+        .with_notes_once(Arc::new(once.collect()));
     pag.set_columns(count, 20.0);
     pag
+}
+
+/// An endnote of `n` lines below the text of the active section.
+fn endnote(pag: &mut Paginator, id: u32, n: usize) {
+    let anchor = NoteAnchor {
+        kind: engine::NoteKind::Endnote,
+        id,
+    };
+    let body = LayoutBlock::Paragraph(fake_paragraph(n, NOTE_LINE));
+    pag.push_trailing_notes(vec![(anchor, id.to_string(), vec![body])]);
 }
 
 fn text(n: usize) -> LayoutBlock {
@@ -102,9 +130,37 @@ fn is_clear(page: &PageBox) -> bool {
             .all(|b| b.origin().y + b.size().height <= foot + 0.01)
 }
 
+/// The endnotes of `page`: which one, its first and its last line on the page.
+fn endnotes(page: &PageBox) -> Vec<(u32, f32, f32)> {
+    let of = |e: &FootnoteEntry| {
+        let top = page.endnotes.y + e.origin.y;
+        (e.id, top, top + e.content_height())
+    };
+    page.endnotes.entries.iter().map(of).collect()
+}
+
+/// Nothing of `page` stands where one of its endnotes does.
+fn endnotes_are_clear(page: &PageBox) -> bool {
+    let notes = &page.footnotes;
+    let foot = match notes.is_empty() {
+        true => page.size.height - page.margins.bottom,
+        false => notes.y - notes.separator.height,
+    };
+    let beside = |top: f32, bottom: f32| {
+        page.blocks.iter().all(|b| {
+            let text = page.margins.top + b.origin().y;
+            text + b.size().height <= top + 0.01 || text >= bottom - 0.01
+        })
+    };
+    endnotes(page)
+        .into_iter()
+        .all(|(_, top, bottom)| bottom <= foot + 0.01 && beside(top, bottom))
+}
+
 fn finish(pag: Paginator) -> Vec<PageBox> {
     let pages = pag.finish();
     assert!(pages.iter().all(is_clear), "text stands in the notes");
+    assert!(pages.iter().all(endnotes_are_clear), "or in the endnotes");
     pages
 }
 
@@ -365,6 +421,73 @@ fn a_balanced_section_ends_above_its_notes() {
     assert_eq!(body(&pages[1]), [1, 1]);
 }
 
+/// Issue #319 — the footer's note stands behind those of the text, which are
+/// put back when the columns are filled again, and the text ends above both.
+#[test]
+fn the_footers_note_stays_the_last() {
+    let mut pag = columns_between([None, Some(1)], 2, &[2, 4]);
+    fill(&mut pag, vec![noted(2, 14, 30)]);
+    let pages = finish(pag);
+    /* Six lines of notes, three in a column: 198 are left. */
+    assert_eq!(body(&pages[0]), [9, 9]);
+    assert_eq!(
+        notes(&pages[0]),
+        [(2, 4, false, false), (1, 2, false, false)]
+    );
+    assert_eq!(body(&pages[1]), [12, 0]);
+    assert!(pages[1].footnotes.is_empty(), "it stands once");
+}
+
+/// Issue #319 — a note goes on with the first of its references, and stays
+/// where a header has it.
+#[test]
+fn a_note_of_two_places_goes_on_with_the_first() {
+    let text = || vec![noted(1, 20, 21), noted(1, 1, 19)];
+    let mut pag = columns(2, &[12]);
+    fill(&mut pag, text());
+    let pages = finish(pag);
+    assert_eq!(body(&pages[0]), [12, 7]);
+    assert!(notes(&pages[0]).is_empty());
+    assert_eq!(notes(&pages[1]), [(1, 12, false, false)]);
+    assert!(pages[2..].iter().all(|p| p.footnotes.is_empty()));
+
+    let mut pag = columns_between([Some(1), None], 2, &[12]);
+    fill(&mut pag, text());
+    let pages = finish(pag);
+    assert_eq!(body(&pages[0]), [8, 8]);
+    assert_eq!(notes(&pages[0]), [(1, 12, false, false)]);
+    assert!(pages[1..].iter().all(|p| p.footnotes.is_empty()));
+}
+
+/// Issue #1183 — endnotes stand below the text of their section. When some of
+/// it has no room above the footnotes, that is on the next page, evened out.
+#[test]
+fn endnotes_stand_below_the_text_that_goes_on() {
+    let mut pag = columns(2, &[12]);
+    fill(&mut pag, vec![noted(1, 20, 22)]);
+    endnote(&mut pag, 1, 2);
+    pag.balance_current_section_columns();
+    let pages = finish(pag);
+    assert_eq!(pages.len(), 2);
+    assert_eq!(body(&pages[0]), [12, 7]);
+    assert!(endnotes(&pages[0]).is_empty());
+    assert_eq!(body(&pages[1]), [2, 1]);
+    assert_eq!(notes(&pages[1]), [(1, 12, false, false)]);
+    /* Two lines of text, and the separator. */
+    assert_eq!(endnotes(&pages[1]), [(1, 82.0, 102.0)]);
+
+    /* Text a column break put where it stands is not filled again below an
+    endnote that has no room on the page. */
+    let mut pag = columns(2, &[4]);
+    fill(&mut pag, vec![text(9)]);
+    pag.force_column_break();
+    fill(&mut pag, vec![noted(1, 2, 10)]);
+    endnote(&mut pag, 1, 2);
+    let pages = finish(pag);
+    assert_eq!(body(&pages[0]), [9, 10]);
+    assert_eq!(endnotes(&pages[1]), [(1, 42.0, 62.0)]);
+}
+
 /// A section that starts below a title: its columns open there, and the title
 /// stays.
 #[test]
@@ -426,23 +549,29 @@ impl Dice {
     }
 }
 
-/// Random text with notes, headings, tables and sections: every line and
-/// every line of a note is there once and in order, a note begins on the page
-/// of its reference or behind one that goes on, and no text stands in the
-/// notes. `SEEDS=20000` tries that many.
+/// Random text with notes, headings, tables and sections, between bands with
+/// notes: every line and every line of a note is there once and in order, a
+/// note begins on the page of its first reference or behind one that goes on,
+/// and nothing stands where something else does. `SEEDS=20000` tries that many.
 #[test]
 fn random_pages_lose_nothing_and_never_meet_their_notes() {
     let seeds = std::env::var("SEEDS").ok().and_then(|s| s.parse().ok());
     for seed in 1..=seeds.unwrap_or(300_u64) {
         let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
-        let note_lines: Vec<usize> = (0..12).map(|_| 1 + dice.up_to(9)).collect();
-        let mut pag = columns(2 + dice.up_to(1) as u8, &note_lines).with_strict_watchdog(false);
+        let note_lines: Vec<usize> = (0..14).map(|_| 1 + dice.up_to(9)).collect();
+        const TEXT_NOTES: usize = 12;
+        let bands = [13, 14].map(|id| (dice.up_to(3) == 0).then_some(id));
+        let mut pag = columns_between(bands, 2 + dice.up_to(1) as u8, &note_lines)
+            .with_strict_watchdog(false);
+        let again = dice.up_to(2) == 0;
+        let mut endnote_lines: Vec<usize> = Vec::new();
         let mut note = 0;
         let mut lines: Vec<usize> = Vec::new();
         for id in 0..(4 + dice.up_to(30)) {
             let most = if dice.up_to(5) == 0 { 40 } else { 6 };
             let n = 1 + dice.up_to(most);
-            let refers = note < note_lines.len() && dice.up_to(3) == 0;
+            let refers = note < TEXT_NOTES && dice.up_to(3) == 0;
+            let known = again && dice.up_to(4) == 0;
             let mut block = if dice.up_to(7) == 0 {
                 let mut table = fake_table(&vec![(LINE, false); n]);
                 if refers {
@@ -457,6 +586,10 @@ fn random_pages_lose_nothing_and_never_meet_their_notes() {
                 note += usize::from(refers);
                 let mut block = if refers {
                     noted(note as u32, at, n)
+                } else if known {
+                    /* One of the text's, or the footer's. */
+                    let id = dice.up_to(note);
+                    noted(if id == 0 { 14 } else { id as u32 }, at, n)
                 } else {
                     text(n)
                 };
@@ -476,6 +609,11 @@ fn random_pages_lose_nothing_and_never_meet_their_notes() {
             match dice.up_to(24) {
                 0 => pag.force_page_break(),
                 1 => {
+                    if dice.up_to(1) == 0 {
+                        endnote_lines.push(1 + dice.up_to(11));
+                        let n = endnote_lines.len();
+                        endnote(&mut pag, n as u32, endnote_lines[n - 1]);
+                    }
                     pag.balance_current_section_columns();
                     pag.set_columns(1 + dice.up_to(2) as u8, 20.0);
                 }
@@ -490,11 +628,17 @@ fn random_pages_lose_nothing_and_never_meet_their_notes() {
         let mut found = vec![0; lines.len()];
         let mut last = 0;
         let mut note_found = vec![0; note_lines.len()];
+        let mut endnote_found = vec![0; endnote_lines.len()];
         for (at, page) in pages.iter().enumerate() {
             assert!(
-                is_clear(page) || gave_up(at),
+                is_clear(page) && endnotes_are_clear(page) || gave_up(at),
                 "seed {seed}: text in the notes of page {at}: {said:?}"
             );
+            for e in &page.endnotes.entries {
+                let paragraphs = e.blocks.iter().filter_map(LayoutBlock::as_paragraph);
+                endnote_found[e.id as usize - 1] +=
+                    paragraphs.map(|p| p.lines.len()).sum::<usize>();
+            }
             let mut here: Vec<u32> = Vec::new();
             for block in &page.blocks {
                 here.extend(collect_note_anchors(block).iter().map(|(a, _)| a.id));
@@ -510,13 +654,21 @@ fn random_pages_lose_nothing_and_never_meet_their_notes() {
                 };
             }
             let entries = notes(page);
+            /* Header, text, footer. */
+            let begun = entries.iter().filter(|e| !e.2).map(|e| e.0);
+            let own = here.contains(&14);
+            let footers = begun.clone().position(|id| id == 14 && !own);
+            assert!(
+                footers.is_none_or(|i| i + 1 == begun.count()) || at > 0,
+                "seed {seed}: a note behind the footer's on page {at}"
+            );
             for (i, &(id, n, continued, _)) in entries.iter().enumerate() {
                 let index = id as usize - 1;
                 assert_eq!(continued, note_found[index] > 0, "seed {seed}, note {id}");
                 note_found[index] += n;
                 let waited = entries[..i].iter().any(|e| e.2) || at > 0;
                 assert!(
-                    continued || here.contains(&id) || waited,
+                    continued || here.contains(&id) || waited || id as usize > TEXT_NOTES,
                     "seed {seed}: note {id} without its reference on page {at}"
                 );
             }
@@ -530,5 +682,12 @@ fn random_pages_lose_nothing_and_never_meet_their_notes() {
         }
         assert_eq!(found, lines, "seed {seed}");
         assert_eq!(note_found[..note], note_lines[..note], "seed {seed}");
+        assert_eq!(endnote_found, endnote_lines, "seed {seed}");
+        for id in bands.into_iter().flatten().map(|id| id as usize) {
+            assert_eq!(note_found[id - 1], note_lines[id - 1], "seed {seed}");
+        }
+        for (found, all) in note_found.iter().zip(&note_lines) {
+            assert!(*found == 0 || found == all, "seed {seed}: a note twice");
+        }
     }
 }

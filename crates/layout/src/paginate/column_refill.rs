@@ -50,8 +50,9 @@ pub(super) struct Waiting {
     pub observe: bool,
 }
 
-/// The notes of a page, and those that wait for the next one.
-type Notes = (Vec<PendingNote>, Vec<NoteCarry>);
+/// The notes of a page, those that wait for the next one, and which have
+/// their place for good.
+type Notes = (Vec<PendingNote>, Vec<NoteCarry>, HashSet<NoteAnchor>);
 
 fn anchors_in(blocks: &[LayoutBlock]) -> HashSet<NoteAnchor> {
     let anchors = blocks.iter().flat_map(collect_note_anchors);
@@ -130,10 +131,7 @@ impl Paginator<'_> {
 
     /// The text of the active section stands in columns above notes.
     pub(super) fn has_columns_above_notes(&self) -> bool {
-        self.columns.is_multi()
-            && !self.capped
-            && !self.cur_notes.is_empty()
-            && self.cur_endnotes.is_empty()
+        self.columns.is_multi() && !self.capped && self.band_is_open() && !self.ends_in_endnotes()
     }
 
     /// It reaches into them.
@@ -155,7 +153,7 @@ impl Paginator<'_> {
         let Some((text, top)) = self.section_columns() else {
             return false;
         };
-        let as_they_were = self.take_notes_off(&anchors_in(&text.blocks));
+        let as_they_were = self.notes_without(&text.blocks);
         let room = self.text_foot() + self.cur_footnote_height - top;
         let (set, placed) = self.fill_above_notes(text, room).unzip();
         self.put_notes_back(placed, as_they_were);
@@ -163,6 +161,7 @@ impl Paginator<'_> {
             return false;
         };
         self.stand_in_columns(set.blocks, top);
+        self.keep_footer_room_again();
         if !set.rest.is_empty() {
             self.page_align.fill_page();
         }
@@ -180,30 +179,31 @@ impl Paginator<'_> {
         let own = anchors_in(blocks);
         let cut = |n: &PendingNote| n.continues_on_next && own.contains(&n.anchor);
         if self.cur_notes.iter().any(cut) {
-            let as_they_were = self.take_notes_off(&own);
+            let as_they_were = self.notes_without(blocks);
             let room = self.text_foot() + self.cur_footnote_height - bottom;
             let placed = self.notes_below(room, self.notes_of(blocks));
             self.put_notes_back(placed, as_they_were);
         }
     }
 
-    /// Take the notes `own` off the page. All that were there are handed back.
-    fn take_notes_off(&mut self, own: &HashSet<NoteAnchor>) -> Notes {
-        let all = (self.cur_notes.clone(), self.footnote_carry.clone());
-        self.cur_notes.retain(|n| !own.contains(&n.anchor));
-        self.footnote_carry.retain(|c| !own.contains(&c.anchor));
-        self.measure_column_notes();
-        self.recompute_footnote_height();
-        all
+    /// Take the notes of `text`, that of the active section, off the page.
+    /// All that were there are handed back.
+    fn notes_without(&mut self, text: &[LayoutBlock]) -> Notes {
+        let notes = self.cur_notes.clone();
+        let waiting = self.footnote_carry.clone();
+        let placed = self.band_notes_placed.clone();
+        self.take_notes_off(&anchors_in(text), self.cur_section_start_idx);
+        (notes, waiting, placed)
     }
 
     /// The notes of the page are `as_they_were` when no other ones came out.
     fn put_notes_back(&mut self, placed: Option<PlacedNotes>, as_they_were: Notes) {
         if let Some(notes) = placed {
+            self.note_placed(&notes.notes, &notes.carry);
             let carry = self.commit_column_notes(notes);
             self.footnote_carry.extend(carry);
         } else {
-            (self.cur_notes, self.footnote_carry) = as_they_were;
+            (self.cur_notes, self.footnote_carry, self.band_notes_placed) = as_they_were;
         }
         self.recompute_footnote_height();
     }
@@ -251,16 +251,14 @@ impl Paginator<'_> {
         }
     }
 
-    /// The whole notes `blocks` refer to, without those that are on the page or
-    /// wait for the next one.
+    /// The whole notes `blocks` refer to, without those that have their place.
     fn notes_of(&self, blocks: &[LayoutBlock]) -> Vec<NoteCarry> {
-        let placed = self.cur_notes.iter().map(|n| n.anchor);
-        let waiting = self.footnote_carry.iter().map(|c| c.anchor);
-        let mut known: HashSet<NoteAnchor> = placed.chain(waiting).collect();
+        let mut known = HashSet::new();
         let mut found = Vec::new();
         for (anchor, marker) in blocks.iter().flat_map(collect_note_anchors) {
             if is_page_band_note(anchor)
                 && known.insert(anchor)
+                && !self.has_note(anchor)
                 && let Some(body) = self.note_bodies.get(&anchor).filter(|b| !b.is_empty())
             {
                 found.push((anchor, marker, body.clone()));

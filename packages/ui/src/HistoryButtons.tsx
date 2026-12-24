@@ -6,6 +6,7 @@
 import { type Component } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
 import { Icon } from './icons';
+import { t } from './language';
 import './HistoryButtons.css';
 
 export const HistoryButtons: Component = () => {
@@ -13,12 +14,12 @@ export const HistoryButtons: Component = () => {
     const state = createEditorState();
 
     return (
-        <div class="nge-hist" role="group" aria-label="History">
+        <div class="nge-hist" role="group" aria-label={t('History')}>
             <button
                 class="nge-btn nge-btn--icon"
                 type="button"
-                aria-label="Undo"
-                title="Undo (Ctrl+Z)"
+                aria-label={t('Undo')}
+                title={t('Undo (Ctrl+Z)')}
                 disabled={!state.canUndo()}
                 data-nge-command="UNDO"
                 onClick={() => void cmd.undo()}
@@ -28,8 +29,8 @@ export const HistoryButtons: Component = () => {
             <button
                 class="nge-btn nge-btn--icon"
                 type="button"
-                aria-label="Redo"
-                title="Redo (Ctrl+Y)"
+                aria-label={t('Redo')}
+                title={t('Redo (Ctrl+Y)')}
                 disabled={!state.canRedo()}
                 data-nge-command="REDO"
                 onClick={() => void cmd.redo()}

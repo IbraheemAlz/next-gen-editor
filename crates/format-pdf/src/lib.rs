@@ -1823,7 +1823,7 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
     every entry's blocks. */
     for band in [&page.endnotes, &page.footnotes] {
         let band_top = band.y;
-        if let Some((rule_x, rule_y, rule_w, rule_h)) = band.separator_rule(page) {
+        for (rule_x, rule_y, rule_w, rule_h) in band.separator_rules(page) {
             artifact_begin(&mut content, res, ArtifactKind::Layout);
             content.save_state();
             content.set_fill_rgb(
@@ -2580,9 +2580,9 @@ fn emit_paragraph_text(
     }
 
     /* Decoration fills — over the glyphs, same metrics as
-    `render/scene.rs` (underline just below the baseline, strike centred
-    ~a quarter em above it, thickness scaling with the px size). Both
-    anchor to the line baseline, not the shifted run baseline. */
+    `render/scene.rs`: the underline just below the line's baseline, the
+    strike ~a quarter em above the run's own (issue #1208), thickness
+    scaling with the px size. */
     let decorations = tagging
         && runs()
             .any(|r| (r.attrs.underline.is_visible() || r.attrs.strike) && run_advance(r) > 0.0);
@@ -2629,7 +2629,7 @@ fn emit_paragraph_text(
                 );
             }
             if run.attrs.strike {
-                let mid = baseline - px * 0.25;
+                let mid = baseline - run.attrs.baseline_shift_px - px * 0.25;
                 fill_decoration_rect(content, page_h, x0, x1, mid - thickness / 2.0, thickness);
             }
         }

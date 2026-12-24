@@ -12,6 +12,7 @@ import { createEditorCommands, type TableSortKind } from '@nge/core';
 import { distributed } from './createTableTools';
 import { Dialog } from './Dialog';
 import { refusalText } from './ErrorToast';
+import { t } from './language';
 import { readFields, SeparatorSelect } from './SeparatorSelect';
 import {
     firstLines,
@@ -94,38 +95,40 @@ export const SortDialog: Component<SortDialogProps> = (props) => {
     return (
         <Dialog
             open={props.target !== undefined}
-            title="Sort"
+            title={t('Sort')}
             onClose={props.onClose}
             size="md"
             footer={
                 <>
                     <button class="nge-btn" type="button" onClick={props.onClose}>
-                        Cancel
+                        {t('Cancel')}
                     </button>
                     <button
                         class="nge-btn nge-btn--primary"
                         type="button"
                         onClick={() => void apply()}
                     >
-                        OK
+                        {t('OK')}
                     </button>
                 </>
             }
         >
             <div class="nge-form">
                 <For each={SORT_LINES}>
-                    {(label, i) => (
+                    {(line, i) => (
                         <fieldset class="nge-tprops__section">
-                            <legend class="nge-form__label">{label}</legend>
+                            <legend class="nge-form__label">{t(line.label)}</legend>
                             <span class="nge-form__inline">
                                 <select
                                     class="nge-form__select"
-                                    aria-label={`${label} ${target()?.of === 'rows' ? 'column' : 'field'}${i() > 1 ? ' 2' : ''}`}
+                                    aria-label={t(
+                                        target()?.of === 'rows' ? line.column : line.field,
+                                    )}
                                     onChange={(e) => set(i(), { by: Number(e.currentTarget.value) })}
                                 >
                                     <Show when={i() > 0}>
                                         <option value={NO_KEY} selected={lines()[i()]?.by === NO_KEY}>
-                                            (none)
+                                            {t('(none)')}
                                         </option>
                                     </Show>
                                     <For each={choices()}>
@@ -138,28 +141,28 @@ export const SortDialog: Component<SortDialogProps> = (props) => {
                                 </select>
                                 <select
                                     class="nge-form__select"
-                                    aria-label={`${label} type${i() > 1 ? ' 2' : ''}`}
+                                    aria-label={t(line.kind)}
                                     value={lines()[i()]?.kind ?? 'Text'}
                                     disabled={lines()[i()]?.by === NO_KEY}
                                     onChange={(e) =>
                                         set(i(), { kind: e.currentTarget.value as TableSortKind })
                                     }
                                 >
-                                    <option value="Text">Text</option>
-                                    <option value="Number">Number</option>
-                                    <option value="Date">Date</option>
+                                    <option value="Text">{t('Text')}</option>
+                                    <option value="Number">{t('Number')}</option>
+                                    <option value="Date">{t('Date')}</option>
                                 </select>
                                 <select
                                     class="nge-form__select"
-                                    aria-label={`${label} order${i() > 1 ? ' 2' : ''}`}
+                                    aria-label={t(line.order)}
                                     value={lines()[i()]?.descending ? 'desc' : 'asc'}
                                     disabled={lines()[i()]?.by === NO_KEY}
                                     onChange={(e) =>
                                         set(i(), { descending: e.currentTarget.value === 'desc' })
                                     }
                                 >
-                                    <option value="asc">Ascending</option>
-                                    <option value="desc">Descending</option>
+                                    <option value="asc">{t('Ascending')}</option>
+                                    <option value="desc">{t('Descending')}</option>
                                 </select>
                             </span>
                         </fieldset>
@@ -167,7 +170,7 @@ export const SortDialog: Component<SortDialogProps> = (props) => {
                 </For>
                 <Show when={target()?.of === 'paragraphs'}>
                     <SeparatorSelect
-                        label="Separate fields at"
+                        label={t('Separate fields at')}
                         kinds={['TAB', 'COMMA', 'OTHER']}
                         kind={separator()}
                         other={other()}
@@ -181,7 +184,7 @@ export const SortDialog: Component<SortDialogProps> = (props) => {
                         checked={header()}
                         onChange={(e) => setHeader(e.currentTarget.checked)}
                     />
-                    My list has a header row
+                    {t('My list has a header row')}
                 </label>
                 <Show when={error()}>
                     <div class="nge-tprops__error" role="alert">

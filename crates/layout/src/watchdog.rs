@@ -796,6 +796,11 @@ fn hash_note_band(h: &mut impl Hasher, band: &NoteBand) {
             hash_f32(h, y1);
         }
     }
+    /* Issue #1183 — nothing for a band without text in between. */
+    for (entry, _) in &band.reopened {
+        0x1183_u64.hash(h);
+        entry.hash(h);
+    }
 }
 
 fn hash_note_entry(h: &mut impl Hasher, f: &FootnoteEntry) {

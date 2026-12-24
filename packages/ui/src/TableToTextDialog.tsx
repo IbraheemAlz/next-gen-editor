@@ -5,7 +5,8 @@
  */
 import { createSignal, type Component } from 'solid-js';
 import { createEditorCommands } from '@nge/core';
-import { ConvertDialog, NO_CHARACTER } from './ConvertDialog';
+import { ConvertDialog, noCharacter } from './ConvertDialog';
+import { t } from './language';
 import { SeparatorSelect } from './SeparatorSelect';
 import { separatorOf, type SeparatorKind } from './sortForm';
 
@@ -15,19 +16,19 @@ export const TableToTextDialog: Component<{ open: boolean; onClose: () => void }
     const [other, setOther] = createSignal('');
     const apply = () => {
         const by = separatorOf(kind(), other());
-        return by ? cmd.convertTableToText(by) : NO_CHARACTER;
+        return by ? cmd.convertTableToText(by) : noCharacter();
     };
     return (
         <ConvertDialog
             open={props.open}
-            title="Convert Table to Text"
+            title={t('Convert Table to Text')}
             command="CONVERT_TABLE_TO_TEXT"
             onClose={props.onClose}
             apply={apply}
             input={() => [kind(), other()]}
         >
             <SeparatorSelect
-                label="Separate text with"
+                label={t('Separate text with')}
                 kinds={['TAB', 'COMMA', 'PARAGRAPH', 'OTHER']}
                 kind={kind()}
                 other={other()}

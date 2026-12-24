@@ -5,8 +5,9 @@
  */
 import { createEffect, createMemo, createSignal, createUniqueId, on, type Component } from 'solid-js';
 import { createEditorCommands, type TextFieldsReport } from '@nge/core';
-import { ConvertDialog, NO_CHARACTER } from './ConvertDialog';
+import { ConvertDialog, noCharacter } from './ConvertDialog';
 import { columnsFor, firstSeparator, rowsFor } from './convertTableModel';
+import { t } from './language';
 import { readFields, SeparatorSelect } from './SeparatorSelect';
 import { separatorOf, type SeparatorKind } from './sortForm';
 import { LIMITS, typedSize } from './tableSizeModel';
@@ -57,20 +58,20 @@ export const TextToTableDialog: Component<TextToTableDialogProps> = (props) => {
     const apply = () => {
         const [s, by] = [size(), separatorOf(kind(), other())];
         if ('refusal' in s) return s.refusal;
-        return by ? cmd.convertTextToTable(by, s.cols) : NO_CHARACTER;
+        return by ? cmd.convertTextToTable(by, s.cols) : noCharacter();
     };
 
     return (
         <ConvertDialog
             open={props.fields !== undefined}
-            title="Convert Text to Table"
+            title={t('Convert Text to Table')}
             command="CONVERT_TEXT_TO_TABLE"
             onClose={props.onClose}
             apply={apply}
             input={() => [kind(), other(), columns()]}
         >
             <SeparatorSelect
-                label="Separate text at"
+                label={t('Separate text at')}
                 kinds={['PARAGRAPH', 'TAB', 'COMMA', 'OTHER']}
                 kind={kind()}
                 other={other()}
@@ -79,7 +80,7 @@ export const TextToTableDialog: Component<TextToTableDialogProps> = (props) => {
             />
             <div class="nge-options__grid">
                 <label class="nge-form__label" for={`${id}-columns`}>
-                    Number of columns
+                    {t('Number of columns')}
                 </label>
                 <input
                     id={`${id}-columns`}
@@ -91,8 +92,8 @@ export const TextToTableDialog: Component<TextToTableDialogProps> = (props) => {
                     value={columns()}
                     onInput={(e) => setColumns(e.currentTarget.value)}
                 />
-                <span class="nge-form__label">Number of rows</span>
-                <output for={`${id}-columns`}>{rows() ?? 'as needed'}</output>
+                <span class="nge-form__label">{t('Number of rows')}</span>
+                <output for={`${id}-columns`}>{rows() ?? t('as needed')}</output>
             </div>
         </ConvertDialog>
     );

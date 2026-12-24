@@ -4,6 +4,7 @@
  */
 import { For, Show, type Component } from 'solid-js';
 import type { EditorCommands, TextFieldsReport } from '@nge/core';
+import { t } from './language';
 import { separatorOf, type SeparatorKind } from './sortForm';
 
 const NAMES: Record<SeparatorKind, string> = {
@@ -46,7 +47,7 @@ export const SeparatorSelect: Component<SeparatorSelectProps> = (props) => (
                 <For each={props.kinds}>
                     {(kind) => (
                         <option value={kind} selected={kind === props.kind}>
-                            {NAMES[kind]}
+                            {t(NAMES[kind])}
                         </option>
                     )}
                 </For>
@@ -58,7 +59,7 @@ export const SeparatorSelect: Component<SeparatorSelectProps> = (props) => (
                 type="text"
                 size="2"
                 maxLength={2}
-                aria-label="Other separator"
+                aria-label={t('Other separator')}
                 value={props.other}
                 onInput={(e) => props.onOther(e.currentTarget.value)}
             />
