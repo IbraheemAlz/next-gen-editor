@@ -98,7 +98,11 @@ export function HiddenInput(props: {
        for the next one, and its caret stands where the last one's stood. */
     createEffect(() => (props.engineReady ? order.release() : order.hold()));
     props.client.typedAhead = () => order.ahead;
-    onCleanup(() => (props.client.typedAhead = () => []));
+    props.client.typedForNext = () => order.forNext;
+    onCleanup(() => {
+        props.client.typedAhead = () => [];
+        props.client.typedForNext = () => 0;
+    });
 
     const linkDialog = linkDialogFor(props.client as unknown as EngineHandle);
     /* Issue #789 — Tab / Shift+Tab and PageUp / PageDown with a picture
