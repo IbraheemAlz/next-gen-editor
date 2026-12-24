@@ -1049,7 +1049,7 @@ fn is_on(e: &BytesStart) -> bool {
 
 fn format_of(style: &SpanStyle) -> MathFormat {
     MathFormat {
-        color: style.color,
+        color: style.named_color(),
         half_points: style.font_size.map(|pt| (pt * 2.0).round() as u16),
         size_step: 0,
     }

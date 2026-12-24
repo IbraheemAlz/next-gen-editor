@@ -37,6 +37,7 @@ export type {
     SelectionModifier,
     SelectionUnit,
     MoveDirection,
+    BorderEdges,
     BridgeBorderStyle,
     BridgeCellBorders,
     BridgeBorderStroke,
@@ -169,6 +170,8 @@ export type {
     TableStyleSection,
     TableStyleTile,
     TableWidth,
+    ThemeColor,
+    ThemeSwatch,
     CellVerticalAlignment,
     StylePreview,
     CaptionLabel,
@@ -604,13 +607,12 @@ export interface RevisionStory {
     marker?: string;
 }
 
-/** Read-only comment row consumed by the Comments rail. Sprint 7
- *  added the `resolved` flag (in-memory only — no
- *  `commentsExtended.xml` round-trip yet). */
+/** Read-only comment row consumed by the Comments rail. */
 export interface CommentSnapshot {
     id: number;
     author: string;
     date: string;
+    /** One line per paragraph of the comment; what `editComment` takes. */
     text: string;
     /** The LAST block index of the start path — flat, kept for
      *  compatibility; for a comment inside a table cell it is the cell
@@ -625,7 +627,8 @@ export interface CommentSnapshot {
      *  them (consumers then fall back to the flat index). */
     start_path?: BlockPath;
     end_path?: BlockPath;
-    /** Optional — implementations that pre-date Sprint 7 omit it. */
+    /** Saved in `word/commentsExtended.xml`. Optional — implementations
+     *  that pre-date Sprint 7 omit it. */
     resolved?: boolean;
     /** Issue #27 — parent comment `w:id` when this row is a threaded
      *  reply; `undefined` (or absent) on top-level comments. Round-

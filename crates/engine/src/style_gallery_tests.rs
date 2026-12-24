@@ -356,6 +356,35 @@ fn a_built_in_the_document_defines_under_a_localized_id_is_not_offered_twice() {
     assert!(!latent_normal, "a defined default is the only default");
 }
 
+/// Issue #844 — a row says which built-in a command names it by, and that is
+/// the style the command finds.
+#[test]
+fn a_row_says_which_built_in_it_is() {
+    let mut d = DocumentTree::from_text("x");
+    let mut normal = style("a", "Standard", quick(None));
+    normal.is_default = true;
+    insert(&mut d, normal);
+    insert(&mut d, style("berschrift1", "heading 1", quick(Some(9))));
+    insert(&mut d, style("b2", "Heading 2", quick(None)));
+    insert(&mut d, style("a2", "heading 2", quick(None)));
+    insert(&mut d, style("Kapitel", "Kapitel", quick(None)));
+    let gallery = d.style_gallery();
+    let builtin = |id: &str| {
+        let row = gallery.iter().find(|e| e.id == id).expect(id);
+        row.builtin_id
+    };
+    assert_eq!(builtin("a"), Some("Normal"));
+    assert_eq!(builtin("berschrift1"), Some("Heading1"));
+    assert_eq!((builtin("a2"), builtin("b2")), (Some("Heading2"), None));
+    assert_eq!(builtin("Heading3"), Some("Heading3"), "not there yet");
+    assert_eq!(builtin("Kapitel"), None);
+    for row in gallery.iter().filter(|e| !e.latent) {
+        if let Some(id) = row.builtin_id {
+            assert_eq!(d.with_style_for(id).1, row.id);
+        }
+    }
+}
+
 #[test]
 fn the_preview_is_the_styles_resolved_text_formatting() {
     /* docDefaults 11 pt → Normal 12 pt → Quote italic + its own colour. */

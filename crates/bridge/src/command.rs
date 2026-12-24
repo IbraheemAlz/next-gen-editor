@@ -6,8 +6,8 @@ use tsify_next::Tsify;
 use crate::common::{
     Alignment, BlockPath, BridgeColumn, BridgePageMargins, BridgeWatermark, Color, ControlValue,
     Direction, DocFormat, FontPriority, FormattingMarkNames, ImageWrapMode, LogicalPos,
-    LogicalRange, PaperSize, PictureFraming, PictureOffset, PictureSize, Point, Rect, RendererDowngrade, TextBoxHop,
-    UnderlineStyle, VerticalScript,
+    LogicalRange, PaperSize, PictureFraming, PictureOffset, PictureSize, Point, Rect,
+    RendererDowngrade, TextBoxHop, ThemeColor, UnderlineStyle, VerticalScript,
 };
 use crate::review::{ChangeTarget, MarkupView};
 use crate::table::{
@@ -987,11 +987,19 @@ pub enum Command {
     /// paragraph the range spans. Mirrors `SetCellBorders` over the
     /// paragraph-border model that shipped in Sprint 5. Pass an
     /// all-edges-`None` `BridgeCellBorders` to clear the borders.
+    ///
+    /// Issue #657 — `edges`: what the command is about. An edge outside it
+    /// stays exactly as each paragraph has it, whatever `borders` says; an
+    /// edge inside it is what `borders` says (absent there: no line).
+    /// Absent: the four sides, and `between` when `borders` names one.
     SetParagraphBorders {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         range: Option<LogicalRange>,
         borders: BridgeCellBorders,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        edges: Option<BorderEdges>,
     },
     /// Sprint 4 (UI Edition) — set `<w:pgMar>` on the sections `at` says
     /// (issue #998, see [`Command::SetPageSetup`]). All four edges in points
@@ -1294,7 +1302,10 @@ pub enum Command {
         text: String,
         author: String,
     },
-    /// Sprint 7 (UI Edition) — delete a comment by id.
+    /// Sprint 7 (UI Edition) — delete a comment by id. Issue #1166 — what
+    /// names a comment by its id (this, resolving, replying, editing)
+    /// touches no text, so it works while a header, a note or a text box is
+    /// open.
     DeleteComment {
         id: u32,
     },
@@ -1788,6 +1799,11 @@ pub enum Command {
     /// Word. Replies `SelectionChanged` (`page_marks`).
     SetPageColor {
         color: Option<Color>,
+        /// Issue #938 — a colour of the document's theme instead: the engine
+        /// knows its value, and the file refers to the theme.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        theme: Option<ThemeColor>,
     },
     /// Issue #860 — the text watermark of every section, as Word writes it:
     /// a shape in each header the pages use (a section without one gets an
@@ -1971,6 +1987,25 @@ pub enum Command {
     /// its note, and from a note back behind its reference; the view follows.
     /// Answers `SelectionChanged`; anywhere else nothing moves.
     GoToNote,
+    /// Issue #938 — the theme colours a palette offers for this document. A
+    /// pure read; replies `Event::ThemeColors`.
+    GetThemeColors,
+    /// Issue #938 — give the selected text (or, with only a caret, what is
+    /// typed next) a colour of the document's theme. What `ApplyFormatting`
+    /// does with a colour, but the file refers to the theme.
+    SetTextThemeColor {
+        color: ThemeColor,
+    },
+    /// Issue #1180 — replace the text of the comment or reply `id`: a line
+    /// of `text` is a paragraph of it. Its author, its date, its place in
+    /// the text and its thread stay. One undo step, none when it says that
+    /// already; an id that names no comment is `NoSuchTarget`. Admitted
+    /// where comments are, also while a header, a note or a text box is
+    /// open: it names its comment and touches no text of the story.
+    EditComment {
+        id: u32,
+        text: String,
+    },
     /// Issue #1261 — the formatting marks (a dot in every space, the end of a
     /// paragraph, the name of a break) on the pages of the screen or off
     /// them. They are paint: no letter moves, and nothing of it is in the
@@ -2221,8 +2256,8 @@ pub struct TablePropertiesPatch {
 }
 
 /// Wire shape for `engine::CellBorders` — per-edge strokes for one
-/// cell. Phase 5 PR 3b: cell-level only; the `inside_*` edges apply
-/// only at table level and have no wire path yet.
+/// cell or paragraph. Phase 5 PR 3b: cell-level only; the `inside_*` edges
+/// apply only at table level and have no wire path yet.
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub struct BridgeCellBorders {
@@ -2230,17 +2265,40 @@ pub struct BridgeCellBorders {
     pub left: Option<BridgeBorderStroke>,
     pub bottom: Option<BridgeBorderStroke>,
     pub right: Option<BridgeBorderStroke>,
+    /// Issue #824 — the line between two paragraphs in one box
+    /// (`<w:between>`). Paragraphs only: a cell and a page have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub between: Option<BridgeBorderStroke>,
+}
+
+/// Issue #657 — some of the edges of a paragraph's borders.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(default)]
+pub struct BorderEdges {
+    pub top: bool,
+    pub left: bool,
+    pub bottom: bool,
+    pub right: bool,
+    pub between: bool,
 }
 
 /// Wire shape for `engine::BorderStroke` — one edge. `size_eighth_pt`
-/// is `<w:sz>` (eighths of a point, OOXML unit). `color: None` →
-/// inherit from style.
+/// is `<w:sz>` (eighths of a point, OOXML unit). `color: None` is the
+/// automatic colour.
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub struct BridgeBorderStroke {
     pub style: BridgeBorderStyle,
     pub size_eighth_pt: u16,
     pub color: Option<Color>,
+    /// Issue #824 — points between the line and the text of a paragraph
+    /// (`w:space`, 0 to 31). Absent in a command: the edge keeps its own, a
+    /// new one gets Word's (1 above and below the text, 4 beside it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub space_pt: Option<u16>,
 }
 
 /// Issue #998 — Word's "Apply to" in Page Setup
@@ -2611,8 +2669,10 @@ pub enum InsertSide {
     Before,
 }
 
-/// Wire shape for `engine::BorderStyle`. PR 3b ships the common
-/// subset; round-tripped exotic styles stay engine-side.
+/// Wire shape for `engine::BorderStyle`: the line styles of `ST_Border`
+/// (ECMA-376 Part 1, §17.18.2). A variant's name IS the token of the file
+/// but for its first letter; engine-wasm `border_wire` reads it that way
+/// (issue #657).
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub enum BridgeBorderStyle {
@@ -2622,6 +2682,30 @@ pub enum BridgeBorderStyle {
     Dotted,
     Dashed,
     None,
+    Thick,
+    Triple,
+    DashSmallGap,
+    DotDash,
+    DotDotDash,
+    DashDotStroked,
+    ThinThickSmallGap,
+    ThickThinSmallGap,
+    ThinThickThinSmallGap,
+    ThinThickMediumGap,
+    ThickThinMediumGap,
+    ThinThickThinMediumGap,
+    ThinThickLargeGap,
+    ThickThinLargeGap,
+    ThinThickThinLargeGap,
+    Wave,
+    DoubleWave,
+    ThreeDEmboss,
+    ThreeDEngrave,
+    Outset,
+    Inset,
+    /// One of Word's picture borders (`apples`, ...). Only read back: an
+    /// edge sent with it stays as it is.
+    Art,
 }
 
 /// Browser/runtime capabilities advertised to the engine at `Init`.
@@ -2748,11 +2832,17 @@ pub struct BridgeSpanStylePatch {
     pub underline: Option<UnderlineStyle>,
     pub strike: Option<bool>,
     pub font_size: Option<f32>,
+    /// As [`TextAttrsPatch::color`]: transparent = "Automatic".
     pub color: Option<Color>,
     pub bg_color: Option<Color>,
     pub font_family: Option<String>,
     pub caps: Option<bool>,
     pub small_caps: Option<bool>,
+    /// Issue #917 — as [`TextAttrsPatch::effects`]: hidden text, character
+    /// spacing, scale and position.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub effects: Option<TextEffectsPatch>,
 }
 
 /// Issue #21 — the `ModifyStyle` payload. `based_on` re-parents when
@@ -2817,7 +2907,10 @@ pub struct TextAttrsPatch {
     pub strike: Option<bool>,
     pub font_family: Option<String>,
     pub font_size: Option<f32>,
+    /// The text's colour. Fully transparent = "Automatic" (issue #1070):
+    /// black or white by what the text stands on, whatever its style says.
     pub color: Option<Color>,
+    /// The colour behind the text. Fully transparent = none.
     pub bg_color: Option<Color>,
     pub script: Option<VerticalScript>,
     pub language: Option<String>,
