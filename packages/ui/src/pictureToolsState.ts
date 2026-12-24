@@ -23,9 +23,14 @@ import { sameFraming, type Framing } from './pictureModel';
 export interface ToolPicture extends PictureAddress {
     /** The same for the same picture, whatever else changed about it. */
     readonly key: string;
-    /** It has a picture file: it can be cropped, turned and mirrored. A
-     *  drawing, a chart and a horizontal line have none. */
+    /** It has a picture file: it can be cropped. A drawing, a chart and a
+     *  horizontal line have none. */
     readonly hasFile: boolean;
+    /** Issue #1099 — it can be turned and mirrored: a picture, a shape, a
+     *  line, a group. */
+    readonly canTurn: boolean;
+    /** Issue #167 — a text box. */
+    readonly textBox: boolean;
     /** Word's horizontal line: it has a size and nothing else. */
     readonly line: boolean;
     readonly floating: boolean;

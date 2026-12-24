@@ -135,6 +135,24 @@ test('Escape closes a box the mouse opened, the inner one first, and nothing beh
     await expect(button).toBeHidden();
 });
 
+test('a control beside an open "…" box closes it, and its colours are not covered', async ({
+    page,
+}) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await start(page);
+    await page.keyboard.type('word');
+    await page.keyboard.press('ControlOrMeta+a');
+    const strike = await ribbonTool(page, 'Home', 'Strikethrough');
+    await strike.click();
+    /* The box stays for a switch. */
+    await expect(strike).toBeVisible();
+    await (await ribbonTool(page, 'Home', 'Highlight colour')).click();
+    await expect(strike).toBeHidden();
+    await page.getByRole('gridcell', { name: '#ffff00' }).click({ timeout: 5_000 });
+    await expect(page.getByRole('dialog', { name: 'Highlight colour' })).toHaveCount(0);
+    await expect(input(page)).toBeFocused();
+});
+
 /** What is wrong with the open row: a control outside the window, two on top
  *  of each other, a control nobody can reach. */
 async function faults(page: Page): Promise<string[]> {

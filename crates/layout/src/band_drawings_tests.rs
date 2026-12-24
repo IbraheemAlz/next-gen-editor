@@ -189,12 +189,15 @@ fn tables_and_pictures_of_the_body_come_first_too() {
         [place(true, (90.0, 160.0), (100.0, 30.0))]
     );
 
-    let own = picture(BODY, (0.0, 120.0), (200.0, 200.0));
-    let under_a_picture = page(Vec::new(), vec![logo, own]);
-    assert_eq!(
-        under_a_picture.band_drawings(),
-        [place(true, (90.0, 100.0), (100.0, 20.0))]
-    );
+    for behind_the_text in [false, true] {
+        let mut own = picture(BODY, (0.0, 120.0), (200.0, 200.0));
+        own.behind_doc = behind_the_text;
+        let under_a_picture = page(Vec::new(), vec![logo.clone(), own]);
+        assert_eq!(
+            under_a_picture.band_drawings(),
+            [place(true, (90.0, 100.0), (100.0, 20.0))]
+        );
+    }
 }
 
 /// A watermark, a letterhead over the whole page and a frame around the text

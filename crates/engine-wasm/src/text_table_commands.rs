@@ -176,7 +176,7 @@ impl Engine {
             format!("Text converted to a table, {rows} rows by {columns} columns"),
         );
         let (start, end) = (to_bridge_pos(made.start), to_bridge_pos(made.end));
-        let reply = self.commit_selecting(made.doc, start.clone(), end.clone());
+        let reply = self.commit_in_selection_doc(made.doc, start.clone(), end.clone());
         if matches!(reply, Event::Error { .. }) {
             return reply;
         }
@@ -216,26 +216,13 @@ impl Engine {
             Err(why) => return not_converted(COMMAND, why),
         };
         self.announce(AnnouncementPriority::Polite, "Table converted to text");
-        self.commit_selecting(doc, to_bridge_pos(start), to_bridge_pos(end))
+        self.commit_in_selection_doc(doc, to_bridge_pos(start), to_bridge_pos(end))
     }
 
     /// One undo step that leaves `run` of `edited` selected, `edited` made
     /// from the tree the selection addresses.
     fn commit_run(&mut self, edited: DocumentTree, run: &ParagraphRun) -> Event {
         let (first, last) = run.bounds(&edited);
-        self.commit_selecting(edited, to_bridge_pos(first), to_bridge_pos(last))
-    }
-
-    /// [`Self::commit_run`] for a selection from `start` to `end`.
-    fn commit_selecting(
-        &mut self,
-        edited: DocumentTree,
-        start: BridgeLogicalPos,
-        end: BridgeLogicalPos,
-    ) -> Event {
-        match self.story_active() {
-            true => self.commit_story_edit_at(&edited, start, end),
-            false => self.commit_edit_at(edited, start, end),
-        }
+        self.commit_in_selection_doc(edited, to_bridge_pos(first), to_bridge_pos(last))
     }
 }

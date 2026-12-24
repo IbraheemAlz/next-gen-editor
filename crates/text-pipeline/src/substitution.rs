@@ -27,6 +27,7 @@
 //! so `"Times New Roman"`, `times-new-roman` (the engine's slugged
 //! resolution id) and `'TIMES  NEW ROMAN'` are the same family.
 
+use crate::fonts::LineMetrics;
 use crate::script::Script;
 
 /// The script class a substitution row applies to — which `<w:rFonts>`
@@ -80,10 +81,43 @@ pub struct Substitution {
     /// The family whose line metrics stand in for the ORIGINAL face's when
     /// the substitute's own differ: Arabic text in a run named "Arial" is
     /// shaped with an Arabic face, but Word lays it out with Arial's line
-    /// height — which Liberation Sans (Arial's metric clone) carries. `None`
-    /// uses the substitute's own metrics. Ignored when that face is not
-    /// loaded.
+    /// height — which Liberation Sans (Arial's metric clone) carries. A
+    /// family no shipped face measures like is named itself and answers by
+    /// its [`published_line_metrics`]. `None` uses the substitute's own
+    /// metrics; so does a face that is not loaded.
     pub metrics_from: Option<&'static str>,
+}
+
+/// Issue #474 — `(family, ascent, descent)` in 2048ths of an em: what Word
+/// makes a line of a family from ([`LineMetrics`]: the `usWin` extent; none
+/// of these has external leading) that no face shipped here measures like.
+/// Caladea and Gelasio have the widths of Cambria and Georgia, not their line
+/// height (1.150 for 1.172 em, 1.270 for 1.136 em); the Arabic families have
+/// no clone at all.
+///
+/// Facts, each from two public listings of the files that agree (Georgia and
+/// Tahoma: Capsize's `systemFonts.json`, MIT, and Wine's own Tahoma among
+/// them). Arabic Typesetting is not here: only one listing.
+const PUBLISHED: &[(&str, i32, i32)] = &[
+    ("Cambria", 1946, 455),
+    ("Georgia", 1878, 449),
+    ("Tahoma", 2049, 423),
+    ("Simplified Arabic", 2416, 979),
+    ("Traditional Arabic", 2036, 1025),
+    ("Sakkal Majalla", 1810, 1050),
+];
+
+/// The line metrics [`PUBLISHED`] has for `family`, spelled as there.
+pub fn published_line_metrics(family: &str) -> Option<LineMetrics> {
+    PUBLISHED
+        .iter()
+        .find(|&&(name, ..)| name == family)
+        .map(|&(_, ascent, descent)| LineMetrics {
+            units_per_em: 2048,
+            ascent,
+            descent,
+            line_gap: 0,
+        })
 }
 
 const NASKH: &[&str] = &["Noto Naskh Arabic", "Amiri"];
@@ -126,9 +160,15 @@ pub static SUBSTITUTIONS: &[Substitution] = &[
         metric_compatible: false,
         ..latin("Calibri Light", &["Carlito"])
     },
-    latin("Cambria", &["Caladea"]),
+    Substitution {
+        metrics_from: Some("Cambria"),
+        ..latin("Cambria", &["Caladea"])
+    },
     /* The same letters, in the family Word names in every formula. */
-    latin("Cambria Math", &["Caladea"]),
+    Substitution {
+        metrics_from: Some("Cambria"),
+        ..latin("Cambria Math", &["Caladea"])
+    },
     latin("Arial", &["Liberation Sans"]),
     latin("Helvetica", &["Liberation Sans"]),
     latin("Arimo", &["Liberation Sans"]),
@@ -138,24 +178,32 @@ pub static SUBSTITUTIONS: &[Substitution] = &[
     latin("Courier New", &["Liberation Mono"]),
     latin("Courier", &["Liberation Mono"]),
     latin("Cousine", &["Liberation Mono"]),
-    latin("Georgia", &["Gelasio"]),
+    Substitution {
+        metrics_from: Some("Georgia"),
+        ..latin("Georgia", &["Gelasio"])
+    },
     latin("Segoe UI", &["Selawik"]),
     /* Arabic faces Word documents name (none has an OFL metric clone). */
-    arabic("Simplified Arabic", NASKH, None),
-    arabic("Sakkal Majalla", NASKH, None),
-    arabic("Traditional Arabic", TRADITIONAL, None),
+    arabic("Simplified Arabic", NASKH, Some("Simplified Arabic")),
+    arabic("Sakkal Majalla", NASKH, Some("Sakkal Majalla")),
+    arabic(
+        "Traditional Arabic",
+        TRADITIONAL,
+        Some("Traditional Arabic"),
+    ),
     arabic("Arabic Typesetting", TRADITIONAL, None),
     /* Latin-named faces in Arabic runs: Office's theme complex-script
     fonts (Arial body, Times New Roman headings) and the UI faces. The
     Latin clones above carry no Arabic glyphs; the line metrics come from
-    the original's Latin clone, which shares its vertical metrics. */
+    the original's Latin clone, which shares its vertical metrics, else from
+    the original itself. */
     arabic("Arial", NASKH, Some("Liberation Sans")),
     arabic("Times New Roman", NASKH, Some("Liberation Serif")),
-    arabic("Tahoma", NASKH, None),
+    arabic("Tahoma", NASKH, Some("Tahoma")),
     arabic("Segoe UI", NASKH, Some("Selawik")),
     arabic("Calibri", NASKH, Some("Carlito")),
-    arabic("Cambria", NASKH, Some("Caladea")),
-    arabic("Cambria Math", NASKH, Some("Caladea")),
+    arabic("Cambria", NASKH, Some("Cambria")),
+    arabic("Cambria Math", NASKH, Some("Cambria")),
     arabic("Courier New", NASKH, Some("Liberation Mono")),
 ];
 
@@ -165,13 +213,36 @@ pub static SUBSTITUTIONS: &[Substitution] = &[
 /// `"times-new-roman"` and `" 'TIMES_NEW  ROMAN' "` all key as
 /// `times-new-roman`. Empty for a blank name.
 pub fn family_key(name: &str) -> String {
-    let trimmed = name.trim().trim_matches(['"', '\'']).trim();
-    trimmed
-        .split(|c: char| c.is_whitespace() || c == '-' || c == '_')
-        .filter(|w| !w.is_empty())
+    family_words(name)
         .map(str::to_ascii_lowercase)
         .collect::<Vec<_>>()
         .join("-")
+}
+
+/// The words two spellings of one family share.
+fn family_words(name: &str) -> impl Iterator<Item = &str> {
+    name.trim()
+        .trim_matches(['"', '\''])
+        .split(|c: char| c.is_whitespace() || c == '-' || c == '_')
+        .filter(|w| !w.is_empty())
+}
+
+/// Issue #430 — whether `a` and `b` have one [`family_key`], without making
+/// either. A blank name is no family.
+pub fn same_family(a: &str, b: &str) -> bool {
+    let (mut a, mut b) = (family_words(a).peekable(), family_words(b));
+    a.peek().is_some()
+        && a.all(|w| b.next().is_some_and(|v| v.eq_ignore_ascii_case(w)))
+        && b.next().is_none()
+}
+
+/// Issue #430 — `family` as the font itself spells it, when the table knows
+/// it: "Segoe UI" for `segoe-ui`, which no rule for capitals finds.
+pub fn known_spelling(family: &str) -> Option<&'static str> {
+    SUBSTITUTIONS
+        .iter()
+        .map(|row| row.family)
+        .find(|name| same_family(name, family))
 }
 
 /// The [`SUBSTITUTIONS`] row for `family` (any spelling — see
@@ -197,6 +268,29 @@ mod tests {
         assert_eq!(family_key(" 'TIMES_NEW  ROMAN' "), "times-new-roman");
         assert_eq!(family_key("\"Calibri\""), "calibri");
         assert_eq!(family_key("   "), "");
+    }
+
+    /// Issue #430 — two spellings are one family exactly when their keys are.
+    #[test]
+    fn same_family_is_an_equal_key() {
+        let names = [
+            "Times New Roman",
+            " 'TIMES_NEW  ROMAN' ",
+            "times-new-roman",
+            "Times New Roman PS",
+            "Times",
+            "\"Calibri\"",
+            "",
+            " ",
+        ];
+        for a in names {
+            for b in names {
+                let equal = family_key(a) == family_key(b) && !family_key(a).is_empty();
+                assert_eq!(same_family(a, b), equal, "{a:?} / {b:?}");
+            }
+        }
+        assert_eq!(known_spelling("segoe-ui"), Some("Segoe UI"));
+        assert_eq!(known_spelling("hp-simplified"), None);
     }
 
     #[test]
@@ -340,13 +434,49 @@ mod tests {
             if let Some(m) = row.metrics_from {
                 let id = r
                     .metrics_id
-                    .unwrap_or_else(|| panic!("{}: {m} not shipped", row.family));
-                assert_eq!(
-                    family_key(m),
-                    family_key(&stack.face(id).unwrap().family_names()[0])
-                );
+                    .unwrap_or_else(|| panic!("{}: nobody measures {m}", row.family));
+                match stack.face(id) {
+                    Some(face) => {
+                        assert_eq!(family_key(m), family_key(&face.family_names()[0]));
+                        assert!(published_line_metrics(m).is_none(), "{m} ships");
+                    }
+                    None => assert_eq!(id, m),
+                }
+                assert!(stack.line_metrics(id).is_some(), "{m}");
             }
         }
+    }
+
+    /* Issue #474 — a line of a replaced family is as high as Word makes it
+    in the family itself: 12 pt Cambria 14.07 pt (Caladea alone: 13.8),
+    Georgia 13.63 (Gelasio: 15.23), Arabic in Tahoma 14.48 (Naskh: 20.44). */
+    #[test]
+    fn a_line_is_as_high_as_in_the_replaced_family() {
+        let stack = shipped_stack(&[]);
+        let em = |family: &str, script| {
+            let r = stack.resolve_family(family, script, false, false).unwrap();
+            let of = r.metrics_id.and_then(|id| stack.line_metrics(id));
+            of.unwrap_or(r.face.line_metrics()).line_height_em()
+        };
+        for (family, script, want) in [
+            ("Cambria", Script::Latin, 1.1724),
+            ("Cambria Math", Script::Latin, 1.1724),
+            ("Georgia", Script::Latin, 1.1362),
+            ("Calibri", Script::Latin, 1.2207),
+            ("Segoe UI", Script::Latin, 1.3301),
+            ("Cambria", Script::Arabic, 1.1724),
+            ("Tahoma", Script::Arabic, 1.2070),
+            ("Arial", Script::Arabic, 1.1499),
+            ("Simplified Arabic", Script::Arabic, 1.6577),
+            ("Traditional Arabic", Script::Arabic, 1.4946),
+            ("Sakkal Majalla", Script::Arabic, 1.3965),
+        ] {
+            let got = em(family, script);
+            assert!((got - want).abs() < 1e-4, "{family} {script:?}: {got}");
+        }
+        /* A family by its own name keeps its own lines. */
+        assert!((em("Caladea", Script::Latin) - 1.15).abs() < 1e-4);
+        assert!((em("Gelasio", Script::Latin) - 1.2695).abs() < 1e-4);
     }
     /* Issue #474 — a row may only list a family the editor ships: every
     name of every row answers, through its `name` table, to one of the

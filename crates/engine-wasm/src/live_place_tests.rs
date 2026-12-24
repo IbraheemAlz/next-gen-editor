@@ -363,7 +363,12 @@ fn a_command_without_a_place_acts_where_the_click_put_the_caret() {
         let clicked = click(&mut e, block);
         let caret = bpos_top(block, 0);
         let elsewhere = select((0, 2), (0, 2));
-        let given = build(Some(caret.clone()), Some(collapsed(&caret)));
+        let mut range = collapsed(&caret);
+        if matches!(build(None, None), Command::InsertComment { .. }) {
+            /* On the word the caret touches: "Gamma" (issue #1229). */
+            range.end.offset = 5;
+        }
+        let given = build(Some(caret), Some(range));
         let named = session(&[elsewhere.clone(), clicked.clone(), given.clone()]);
         let live = session(&[elsewhere, clicked, build(None, None)]);
         assert!(state(&live) == state(&named), "{given:?}");

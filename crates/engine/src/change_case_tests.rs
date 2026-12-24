@@ -122,7 +122,7 @@ fn a_dotted_i_follows_the_language_of_its_run() {
     let turkish = |lang: &str| SpanStyle {
         lang: Some(Box::new(Lang {
             val: Some(lang.into()),
-            bidi: None,
+            ..Default::default()
         })),
         ..Default::default()
     };

@@ -7,13 +7,14 @@
 //! the body's part belongs to the band only where its drawing is what stands
 //! there:
 //!
-//! - in front of the text. What lies behind it (a watermark, a letterhead) is
-//!   the ground the text stands on, and so is a drawing around the whole text
-//!   area;
+//! - in front of its band's text. What lies behind that (a watermark, a
+//!   letterhead) is the ground the page stands on, and so is a drawing around
+//!   the whole text area;
 //! - with something in it. An outline alone, a frame, is looked through;
-//! - above and below whatever of the body crosses it.
+//! - above and below whatever of the body crosses it: that lies over it
+//!   ([`FloatLayer`]).
 
-use crate::boxes::{FloatAnchorRef, FloatBox, LayoutBlock, PageBox, Point, Size};
+use crate::boxes::{FloatAnchorRef, FloatBox, FloatLayer, LayoutBlock, PageBox, Point, Size};
 use crate::drawing::DrawingItem;
 
 /// A place in the body's part of a page that belongs to a band, page-relative.
@@ -31,15 +32,11 @@ impl PageBox {
     pub fn band_drawings(&self) -> Vec<BandDrawing> {
         let (top, bottom) = (self.body_top(), self.body_bottom());
         let mut out = Vec::new();
-        for f in &self.floats {
-            let header = match f.anchor {
-                FloatAnchorRef::Header { .. } => true,
-                FloatAnchorRef::Footer { .. } => false,
-                FloatAnchorRef::Body { .. } => continue,
-            };
-            if f.behind_doc || !f.paints() || !is_filled(f) {
+        for f in FloatLayer::BandFront.of(&self.floats) {
+            if !is_filled(f) {
                 continue;
             }
+            let header = matches!(f.anchor, FloatAnchorRef::Header { .. });
             let (at, size) = f.painted_rect();
             let x = (at.x.max(0.0), (at.x + size.width).min(self.size.width));
             let y = (at.y.max(top), (at.y + size.height).min(bottom));
@@ -72,7 +69,7 @@ impl PageBox {
 
     /// From the top of the first to the bottom of the last thing of the body or
     /// of a note that stands in `x` by `y`: a line as far as its text goes, a
-    /// table, a drawing in front of the text.
+    /// table, a drawing.
     fn body_across(&self, x: (f32, f32), y: (f32, f32)) -> Option<(f32, f32)> {
         let mut found: Option<(f32, f32)> = None;
         let mut meet = |at: Point, size: Size| {
@@ -96,7 +93,7 @@ impl PageBox {
             }
         }
         for f in &self.floats {
-            if matches!(f.anchor, FloatAnchorRef::Body { .. }) && !f.behind_doc && f.paints() {
+            if f.layer() > FloatLayer::BandFront && f.paints() {
                 let (at, size) = f.painted_rect();
                 meet(at, size);
             }
@@ -112,6 +109,7 @@ fn is_filled(f: &FloatBox) -> bool {
             d.items.iter().any(|item| match item {
                 DrawingItem::Path(path) => path.fill.is_some(),
                 DrawingItem::Image(_) | DrawingItem::Text(_) => true,
+                DrawingItem::Clip(_) | DrawingItem::Unclip => false,
             })
         })
 }

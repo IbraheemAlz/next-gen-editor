@@ -7,8 +7,9 @@
 //! resolver can reuse them without depending on `parts::document`.
 
 use crate::error::{DocxWarning, warn};
+use crate::schema::ct_shd::read_shd;
 use crate::schema::measure::describe;
-use engine::text_ground::{AUTOMATIC, NO_COLOR, highlight_color};
+use engine::text_ground::{AUTOMATIC, highlight_color};
 use engine::{FontFamily, SpanStyle, UnderlineStyle, VertAlign};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
@@ -232,21 +233,6 @@ fn text_color(v: &str) -> Option<[u8; 4]> {
     parse_hex_color(v).or(auto.then_some(AUTOMATIC))
 }
 
-/// The run shading a `<w:shd>` says (issue #1026): its fill, and "none" for
-/// Word's own way to say so, `clear` with both colours `auto`. Any other
-/// pattern without a fill says nothing: a style's shading shows through
-/// `w:val="nil"` (measured in Word for the web, 2026-12-24).
-fn run_shading(e: &BytesStart<'_>) -> Option<[u8; 4]> {
-    let says = |name: &[u8], word: &str| {
-        attr_val(e, name).is_some_and(|v| v.trim().eq_ignore_ascii_case(word))
-    };
-    let fill = attr_val(e, b"w:fill").and_then(|v| parse_hex_color(&v));
-    fill.or_else(|| {
-        (says(b"w:val", "clear") && says(b"w:fill", "auto") && says(b"w:color", "auto"))
-            .then_some(NO_COLOR)
-    })
-}
-
 pub fn family_from_docx(name: &str) -> Option<FontFamily> {
     /* Issue #23 — resolve the three seed faces by name and preserve every
     other `<w:rFonts w:ascii>` value as a `Custom` face (verbatim display
@@ -409,7 +395,13 @@ pub fn apply_rpr(name: &[u8], e: &BytesStart, style: &mut SpanStyle) {
         b"w:highlight" => {
             style.highlight = attr_val(e, b"w:val").and_then(|v| highlight_color(&v));
         }
-        b"w:shd" => style.bg_color = run_shading(e),
+        b"w:shd" => {
+            let (fill, pattern) = read_shd(e);
+            /* `nil` says nothing: a style's shading shows through it
+            (measured in Word for the web, 2026-12-24). */
+            let pattern = pattern.filter(|p| fill.is_some() || p.val != "nil");
+            (style.bg_color, style.bg_pattern) = (fill, pattern.map(Box::new));
+        }
         b"w:rFonts" => {
             /* Audit gap A.M2 — accept ANY font name, not just the
             three the engine has loaded. Resolved names hit
@@ -420,8 +412,9 @@ pub fn apply_rpr(name: &[u8], e: &BytesStart, style: &mut SpanStyle) {
             legacy single-slot `font_theme`; every slot's binding rides
             `font_bindings` (issue #355), which the writer prefers. */
             let name = attr_val(e, b"w:ascii").or_else(|| attr_val(e, b"w:hAnsi"));
+            let own = name.as_deref().and_then(family_from_docx);
             if let Some(n) = name {
-                match family_from_docx(&n) {
+                match own.clone() {
                     Some(fam) => style.font_family = Some(fam),
                     None => style.raw_font_family = Some(n),
                 }
@@ -434,8 +427,8 @@ pub fn apply_rpr(name: &[u8], e: &BytesStart, style: &mut SpanStyle) {
             Arabic run naming `w:ascii="Times New Roman"
             w:cs="Simplified Arabic"` shapes its Latin with the first and
             its Arabic with the second (`w:cs` alone no longer becomes the
-            Latin face either). `w:eastAsia` / `w:hint` stay unmodeled —
-            the writer carries them over from the source element. */
+            Latin face either). `w:hint` stays unmodeled — the writer
+            carries it over from the source element. */
             let cs_family = attr_val(e, b"w:cs").and_then(|n| family_from_docx(&n));
             let cs_modeled = cs_family.is_some();
             if let Some(fam) = cs_family {
@@ -444,7 +437,7 @@ pub fn apply_rpr(name: &[u8], e: &BytesStart, style: &mut SpanStyle) {
             /* Issue #355 — the per-slot bindings layout resolves through
             (name vs theme reference per ascii / hAnsi / eastAsia / cs);
             `w:cstheme` lives only here, on the `cs` slot. */
-            style.font_bindings = crate::parts::theme::rfonts_bindings(e, cs_modeled);
+            style.font_bindings = crate::parts::theme::rfonts_bindings(e, own.as_ref(), cs_modeled);
         }
         /* `<w:sz w:val="N"/>` and `<w:szCs w:val="N"/>` — N is half-points
         (Word's native encoding; `w:val="24"` = 12 pt). `w:sz` sizes the
@@ -471,6 +464,7 @@ pub fn apply_rpr(name: &[u8], e: &BytesStart, style: &mut SpanStyle) {
             let lang = engine::Lang {
                 val: attr(b"w:val"),
                 bidi: attr(b"w:bidi"),
+                east_asia: attr(b"w:eastAsia"),
             };
             style.lang = (lang != engine::Lang::default()).then(|| Box::new(lang));
         }

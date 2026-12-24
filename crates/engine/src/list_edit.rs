@@ -164,7 +164,13 @@ impl DocumentTree {
             kept.set_start(shown.start_twips);
             kept.set_end(shown.end_twips);
             kept.set_first_line(0);
-            let kept = kept.zeros_over(&inherited);
+            /* The start is the paragraph's now: the next press steps it
+            back. What else the style gives stays the style's (issue #217). */
+            let mut own = para.direct_overrides.indent;
+            own.set_start(shown.start_twips);
+            let kept = kept
+                .zeros_over(&inherited)
+                .without_inherited(&inherited, &own);
             mutate_changed_paragraphs_in_top(&mut blocks, std::slice::from_ref(path), |_, p| {
                 cascade.bind_list(p, &self.style_defaults, None);
                 p.direct_overrides.indent = kept;

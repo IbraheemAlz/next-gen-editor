@@ -56,7 +56,8 @@ paths:
 - **A pasted line of plain text is typed text** (`paste_lines.rs`, #1094 / #309 / #1124): every line is a paragraph like
   the one it goes into, all in the ONE look typing has at that place (the first replaced character's, armed formatting,
   a link's without the link). One line goes the way of typing itself (`plain_paste.rs`). The blocks are made first and
-  put in at once (`put_in`): a paste never inserts in a loop.
+  put in at once (`put_in`): a paste never inserts in a loop. So a line costs what an HTML paragraph does, and both have
+  one bound (`MAX_PASTE_PIECES`, `paste-plan.ts`).
 - **A paste goes into the content control it is pasted into** (`control_text.rs`, #1120), in the place of its prompt. Of
   several paragraphs the first goes into a control in the line, the rest behind it. A control that holds text alone gets
   the text of it in its own look, its lines joined by a line break where it takes several, else by a space; what is no
@@ -106,7 +107,7 @@ paths:
   HTML — Word's `<style>` `@list` rules survive only there — and a
   screenshot's picture file), else the async clipboard; ONE pure decision,
   `ts/src/input/paste-plan.ts` `planPaste`, picks picture / HTML / plain. A
-  picture alone goes in through `INSERT_IMAGE` (`FitWidth`), and an insert
+  picture alone goes in through `INSERT_IMAGE` (`PICTURE_FIT`), and an insert
   aimed at the live selection REPLACES it (`do_insert_image` → `paste_base`).
   `PASTE_HTML` answers `SELECTION_CHANGED.pictures_not_pasted` (per
   `PictureSkipReason`: too large, unsupported format, web address — never

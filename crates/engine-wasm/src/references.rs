@@ -151,7 +151,7 @@ impl Engine {
             env.notes = self.painted_note_markers(doc);
             next = doc.updated_references(&env).or(next);
         }
-        let (doc, toc) = self.regenerate_tocs_converged(next.as_ref().unwrap_or(current));
+        let (doc, toc) = self.regenerate_tocs_converged(next.as_ref().unwrap_or(current), None);
         let changed = toc || next.is_some();
         if doc.has_references(|keyword| keyword == "PAGEREF")
             && let Some(pages) = self.page_labels(&doc)

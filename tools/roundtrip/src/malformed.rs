@@ -101,14 +101,11 @@ pub fn run_malformed_parts_roundtrip() -> Result<()> {
         "[roundtrip] step 60a OK — a malformed main part opens repaired (regenerate-only); its zero-edit save is well-formed, re-reads clean and is stable"
     );
 
-    /* From the repaired spelling on, an edit is a pure insertion. The
-    first paragraph is left out: typing into a paragraph whose broken
-    (never-closed) field code sits inside a paragraph-level
-    `mc:AlternateContent` regenerates it without the field characters —
-    a writer gap of its own, unrelated to well-formedness (the same
-    happens to a well-formed source). */
+    /* From the repaired spelling on, an edit is a pure insertion, also
+    beside the code of a field that never ends, in an
+    `mc:AlternateContent` between runs (issue #466). */
     let doc_first = extract_doc_xml(&first)?;
-    for block in 1..4u32 {
+    for block in 0..4u32 {
         let at = engine::LogicalPos::at_top_paragraph(&b.document, block, 0)
             .with_context(|| format!("step 60b: paragraph {block}"))?;
         let edited = b.document.insert_text(at, INSERT_TEXT);

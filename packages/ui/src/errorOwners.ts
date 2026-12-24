@@ -20,6 +20,8 @@ const SHOWN_BY_THEIR_CONTROL: ReadonlySet<string> = new Set([
     /* Issue #895 - so does a save: the File menu's banner, or the box that
        asks about unsaved changes. */
     'SAVE_DOCUMENT',
+    /* Issue #445 - `FilePasswordDialog` says why in the box. */
+    'SET_DOCUMENT_PASSWORD',
     /* Issue #866 - the dialogs of the References menu say why in the box. */
     'ADD_BOOKMARK',
     'DELETE_BOOKMARK',

@@ -5,6 +5,7 @@
  * that nothing typed or clicked meanwhile comes between them. */
 import type { Command } from '../engine/types';
 import type { EngineClient } from '../engine/engine-client';
+import { bandOf, type StoryPlace } from '@nge/core';
 import { insertPictures, readPictures } from '@nge/core/picture-files';
 import { deviceRatio, editingStoryForPointer, headerFooterZoneAt } from '../state/engine-store';
 
@@ -19,11 +20,12 @@ export interface PagePoint {
 /** What puts the caret at `to` while `story` is being edited. Text, cells,
  *  notes and text boxes the engine finds itself. A header or footer that is
  *  being edited gives way to the band, or the text, that was dropped on. */
-export function wayTo(to: PagePoint, story?: { area: string; page: number }): Command[] {
+export function wayTo(to: PagePoint, story?: StoryPlace & { page: number }): Command[] {
     const way: Command[] = [];
-    if (story?.area === 'Header' || story?.area === 'Footer') {
+    const edited = bandOf(story);
+    if (edited) {
         if (to.band === null) way.push({ type: 'EXIT_HEADER_FOOTER' });
-        else if (to.band !== story.area || to.page !== story.page) {
+        else if (to.band !== edited || to.page !== story?.page) {
             way.push({ type: 'ENTER_HEADER_FOOTER', page: to.page, area: to.band });
         }
     }
