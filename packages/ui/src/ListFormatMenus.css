@@ -1,0 +1,87 @@
+/* The two list menus: the signs and numbers as they will stand on the page, in
+ * the faces the document is drawn with, each in a cell of its own. */
+.nge-list-format {
+    max-block-size: calc(100vh - 190px);
+    overflow-y: auto;
+}
+
+.nge-list-format__grid {
+    display: grid;
+    grid-template-columns: repeat(var(--nge-list-format-columns), auto);
+    justify-content: start;
+    gap: var(--nge-space-1);
+    padding-inline: var(--nge-space-2);
+}
+
+.nge-list-format__cell {
+    box-sizing: border-box;
+    min-inline-size: 36px;
+    block-size: 36px;
+    padding: 0;
+    border: 1px solid var(--nge-color-border);
+    border-radius: var(--nge-radius-md);
+    background: var(--nge-color-bg);
+    color: var(--nge-color-text);
+    font: 400 18px/1 var(--nge-font-symbols, var(--nge-font-ui));
+    cursor: pointer;
+}
+
+.nge-list-format__cell:has(.nge-list-format__lines) {
+    inline-size: 60px;
+    block-size: 54px;
+    padding-inline: 6px;
+}
+
+.nge-list-format__cell:hover,
+.nge-list-format__cell:focus-visible {
+    background: var(--nge-color-surface-alt);
+}
+
+.nge-list-format__cell:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 2px var(--nge-color-primary);
+}
+
+/* What the list at the caret has: Word frames it. */
+.nge-list-format__cell[aria-checked='true'] {
+    border-color: var(--nge-color-primary);
+    background: var(--nge-color-pressed);
+}
+
+.nge-list-format__lines {
+    display: grid;
+    gap: 2px;
+    font-size: 12px;
+    line-height: 14px;
+}
+
+/* The marker, and a line for the text behind it. */
+.nge-list-format__line {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-inline-size: 0;
+    /* Not below: there the tail of a ج stands. */
+    overflow-x: clip;
+    white-space: pre;
+}
+
+.nge-list-format__line::after {
+    flex: 1 0 8px;
+    block-size: 1px;
+    background: var(--nge-color-text-muted);
+    content: '';
+}
+
+/* "Chapter 1": its number shows. */
+.nge-list-format__lines[data-long] {
+    font-size: 10px;
+}
+
+.nge-list-format__lines[data-nested] > :nth-child(2) {
+    padding-inline-start: 6px;
+}
+
+.nge-list-format__lines[data-nested] > :nth-child(3) {
+    padding-inline-start: 12px;
+}

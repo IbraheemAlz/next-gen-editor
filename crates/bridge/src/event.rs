@@ -5,7 +5,8 @@ use tsify_next::Tsify;
 
 use crate::command::{
     BorderEdges, BridgeCellBorders, BridgeDropCap, BridgeTabStop, FontSlot, HeaderFooterArea,
-    LineNumberRestart, ListKind, PageBorderPages, PageOrientation, PageVerticalAlignment,
+    LineNumberRestart, ListFormat, ListKind, ListScheme, PageBorderPages, PageOrientation,
+    PageVerticalAlignment,
 };
 use crate::common::{
     Alignment, BlockPath, BridgeColumn, BridgePageMarks, Color, ControlState, Direction, DocFormat,
@@ -902,6 +903,33 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         fields: Option<crate::TextFieldsReport>,
+    },
+    /// Issue #1221 — reply to [`crate::Command::GetNumbering`]: what the
+    /// list menus show as chosen.
+    Numbering {
+        /// What stands in front of the item at the caret. Absent outside a
+        /// list, and for a marker [`crate::Command::SetListFormat`] cannot
+        /// make by itself (`1.1` holds the numbers of two levels).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        marker: Option<ListFormat>,
+        /// The markers all levels of its list have, when they are one of the
+        /// schemes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        scheme: Option<ListScheme>,
+        /// The bullets and number formats the document's lists have, in the
+        /// order a reader meets them. A bounded number of them.
+        #[serde(default)]
+        used: Vec<crate::ListFormatInUse>,
+        /// Issue #1222 — the number of the item at the caret. Absent for a
+        /// bullet, and outside a list.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        number: Option<i32>,
+        /// Issue #1224 — how the headings number themselves.
+        #[serde(default)]
+        headings: crate::HeadingNumbering,
     },
     /// Issue #864 — reply to [`crate::Command::GetTableStyleGallery`].
     TableStyleGallery {

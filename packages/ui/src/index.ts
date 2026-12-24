@@ -157,6 +157,7 @@ export type { SizeMenuProps } from './SizeMenu';
 
 export { StylesDropdown } from './StylesDropdown';
 export { ListButtons, RemoveListButton } from './ListButtons';
+export { HeadingNumbersMenu } from './HeadingNumbersMenu';
 export {
     IndentBoxes,
     IndentButtons,

@@ -60,6 +60,7 @@ import {
     LineNumbersMenu,
     LineSpacingMenu,
     LinkButton,
+    HeadingNumbersMenu,
     ListButtons,
     MarkupViewMenu,
     NavigationButton,
@@ -187,6 +188,7 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                             <LineSpacingMenu />
                             <ParagraphBordersButton />
                             <ParagraphShadingButton />
+                            <HeadingNumbersMenu />
                             <RemoveListButton />
                             <SortButton />
                         </>

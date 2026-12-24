@@ -95,6 +95,7 @@ mod formula_edit;
 mod geometry_window;
 /// Epic #555 row 2 — caret stops on grapheme cluster boundaries only.
 mod grapheme_slots;
+mod heading_numbers;
 mod hidden_view;
 /// Issue #922 — the screen layout, made from the last one.
 mod incremental_layout;
@@ -103,6 +104,7 @@ mod kept_table;
 mod kept_table_tests;
 /// Issues #846 / #149 / #850 - links, and the places they point to.
 mod links;
+mod list_format;
 mod list_marker;
 mod live_fields;
 /// Issue #964 — where a command that names no place acts.
@@ -11927,7 +11929,7 @@ impl Engine {
             if !shift {
                 let first = collapsed
                     && self.with_selection_doc(|d| {
-                        d.is_first_list_item(&bridge_to_engine_path(start.path.clone()))
+                        d.level_key_moves_list(&bridge_to_engine_path(start.path.clone()))
                     });
                 return if first {
                     Command::ShiftListIndent {
@@ -12780,6 +12782,8 @@ impl Engine {
             Command::SetDocumentPassword { password, withheld } => {
                 self.do_set_document_password(password, withheld)
             }
+            Command::GetNumbering => self.do_get_numbering(),
+            Command::SetHeadingNumbers { numbers } => self.do_set_heading_numbers(numbers),
             Command::MergeCells {
                 table_path,
                 from_row,
@@ -12983,6 +12987,9 @@ impl Engine {
             Command::ToggleList { range, kind } => {
                 self.over_selection(range, |e, r| e.do_toggle_list(r, kind))
             }
+            Command::SetListFormat { range, format } => {
+                self.over_selection(range, |e, r| e.do_set_list_format(r, format))
+            }
             Command::ChangeListLevel { range, delta } => {
                 self.over_selection(range, |e, r| e.do_change_list_level(r, delta))
             }
@@ -13003,10 +13010,14 @@ impl Engine {
                     move |d, p| match mode {
                         bridge::ListNumbering::Restart => d.restart_numbering_at(p),
                         bridge::ListNumbering::Continue => d.continue_numbering_at(p),
+                        bridge::ListNumbering::StartAt { value } => {
+                            d.start_numbering_at(p, i32::try_from(value).ok()?)
+                        }
                     },
                     match mode {
                         bridge::ListNumbering::Restart => "Numbering restarted",
                         bridge::ListNumbering::Continue => "Numbering continued",
+                        bridge::ListNumbering::StartAt { .. } => "Number changed",
                     },
                 )
             }),
@@ -37870,6 +37881,10 @@ mod tracked_format_save_tests;
 #[cfg(test)]
 mod revision_address_tests;
 
+/// Issues #1224 / #1222 — numbered headings, and a list that starts at any
+/// number.
+#[cfg(test)]
+mod heading_numbers_tests;
 #[cfg(test)]
 mod list_comment_noop_tests;
 
@@ -37883,6 +37898,10 @@ mod comment_story_tests;
 /// Continue numbering, RTL list geometry.
 #[cfg(test)]
 mod list_edit_tests;
+/// Issues #1221 / #1223 — the bullet, the number format and the scheme of a
+/// list.
+#[cfg(test)]
+mod list_format_tests;
 /// Issue #565 — Backspace / Delete inside a header table cell.
 #[cfg(test)]
 mod story_delete_tests;

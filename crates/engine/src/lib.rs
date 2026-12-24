@@ -321,6 +321,19 @@ mod text_count;
 pub use list_edit::INDENT_STOP_TWIPS;
 #[cfg(test)]
 mod list_edit_tests;
+/// Issues #1221 / #1223 — the bullet, the number format or the scheme of a
+/// list, chosen.
+mod list_format;
+pub use list_format::{
+    ARABIC_DIGITS, ListFormat, ListMarker, ListMarkerInUse, ListReach, ListScheme,
+};
+/// Issue #1224 — headings that number themselves.
+mod heading_numbers;
+#[cfg(test)]
+mod list_format_tests;
+pub use heading_numbers::{HeadingNumbering, HeadingNumbers};
+#[cfg(test)]
+mod heading_numbers_tests;
 /// Issues #885 / #886 / #916 — how an item's number looks, where it stands
 /// and whether it shows.
 mod list_look;
@@ -11275,17 +11288,28 @@ impl DocumentTree {
         let paths: Vec<BlockPath> = targets.iter().map(|t| t.path.clone()).collect();
         let mut blocks = self.blocks.clone();
         mutate_format_in_top(&mut blocks, &paths, |k, para| {
-            self.take_out_of_linked_halves(para, &targets[k]);
-            /* Issue #747 — the text takes the style: direct character
-            formatting covering most of the paragraph goes (Word). */
-            *para = para.reset_direct_formatting_for_style();
-            para.style_id = style_id.clone();
-            cascade.recompute(para, &self.style_defaults);
+            self.put_in_style(&cascade, para, &targets[k], style_id.clone());
         })
         /* Issue #630 — a style that binds a list (`List Bullet`, a
         numbered heading) makes its paragraphs list items now: their
         markers are stamped with the rest of the document's. */
         .then(|| self.with_blocks(blocks).with_list_markers_refreshed())
+    }
+
+    /// `para`, of which `target` is chosen, in the paragraph style `style_id`.
+    fn put_in_style(
+        &self,
+        cascade: &StyleCascade,
+        para: &mut Paragraph,
+        target: &RangeTarget,
+        style_id: Option<String>,
+    ) {
+        self.take_out_of_linked_halves(para, target);
+        /* Issue #747 — the text takes the style: direct character
+        formatting covering most of the paragraph goes (Word). */
+        *para = para.reset_direct_formatting_for_style();
+        para.style_id = style_id;
+        cascade.recompute(para, &self.style_defaults);
     }
 
     /// Issue #21 — mutate an existing style definition in-place and
@@ -11392,7 +11416,9 @@ impl DocumentTree {
         }
         /* Issue #630 — a re-cascade can bind / unbind lists (a style's
         `<w:numPr>`): re-stamp the markers. */
-        self.with_list_markers_refreshed()
+        let mut out = self.with_list_markers_refreshed();
+        out.restamp_other_stories();
+        out
     }
 
     /// Sprint 6 (UI Edition) — set `<w:pPr><w:spacing w:line>` as an
@@ -11572,10 +11598,26 @@ impl DocumentTree {
             return (None, None);
         }
         let mut next_numbering = self.numbering.clone();
+        let is_kind = |n: u32| self.numbering.list_kind_of(n) == Some(kind);
         let num_id = join
-            .filter(|n| self.numbering.list_kind_of(*n) == Some(kind))
-            .or_else(|| self.list_to_join(&paths, kind))
+            .filter(|n| is_kind(*n))
+            .or_else(|| self.list_to_join(&paths, is_kind))
             .unwrap_or_else(|| Arc::make_mut(&mut next_numbering).start_new_list(kind));
+        (
+            self.bound_to_list(&paths, num_id, next_numbering),
+            Some(num_id),
+        )
+    }
+
+    /// The paragraphs `paths` as items of the list `num_id` of
+    /// `next_numbering`, the document's lists from now on, with every marker
+    /// stamped again. `None` when all of them are already.
+    pub(crate) fn bound_to_list(
+        &self,
+        paths: &[BlockPath],
+        num_id: u32,
+        next_numbering: Arc<numbering::NumberingDefinitions>,
+    ) -> Option<Self> {
         let mut blocks = self.blocks.clone();
         /* Issue #630 — the binding is the paragraph's own (direct)
         `<w:numPr>`, so a later restyle keeps it. A paragraph already in
@@ -11588,9 +11630,9 @@ impl DocumentTree {
             ilvl: para.list_item.map_or(0, |item| item.ilvl),
         };
         let (styled, list_style) =
-            self.with_list_paragraph_style(&paths, |para| para.list_item != Some(target_of(para)));
+            self.with_list_paragraph_style(paths, |para| para.list_item != Some(target_of(para)));
         let cascade = styled.style_cascade();
-        let changed = mutate_changed_paragraphs_in_top(&mut blocks, &paths, |_, para| {
+        let changed = mutate_changed_paragraphs_in_top(&mut blocks, paths, |_, para| {
             let target = target_of(para);
             if para.list_item == Some(target) {
                 return false;
@@ -11607,7 +11649,7 @@ impl DocumentTree {
             true
         });
         if !changed {
-            return (None, Some(num_id));
+            return None;
         }
         /* Document-wide marker refresh — counters reset at the top
         because the toggled range might appear in the middle. */
@@ -11615,7 +11657,7 @@ impl DocumentTree {
         numbering::resolve_markers_in_place(&mut paragraph_refs, &next_numbering, |p| {
             self.marker_language(p)
         });
-        let toggled = Self {
+        Some(Self {
             blocks,
             body_section: self.body_section.clone(),
             headers: self.headers.clone(),
@@ -11648,8 +11690,7 @@ impl DocumentTree {
             source_package: self.source_package.clone(),
             theme: self.theme.clone(),
             charts: self.charts.clone(),
-        };
-        (Some(toggled), Some(num_id))
+        })
     }
 
     /// Issue #42 — demote (`delta > 0`) or promote (`delta < 0`) the
@@ -11687,13 +11728,27 @@ impl DocumentTree {
         from the paragraph or from its style. */
         let cascade = self.style_cascade();
         let paths = self.range_paragraph_paths(&start, &end);
-        let changed = mutate_changed_paragraphs_in_top(&mut blocks, &paths, |_, para| {
+        let changed = mutate_changed_paragraphs_in_top(&mut blocks, &paths, |k, para| {
             let Some(item) = para.list_item else {
                 return false;
             };
             let ilvl = (i16::from(item.ilvl) + i16::from(delta)).clamp(0, 8) as u8;
             if ilvl == item.ilvl {
                 return false;
+            }
+            /* Issue #1224 — a heading's level is its style's: a Heading 1 one
+            level deeper is a Heading 2 (Word for the web). */
+            if let Some(style) = self.style_of_level(para, ilvl) {
+                let whole = RangeTarget {
+                    path: paths[k].clone(),
+                    lo: 0,
+                    hi: para.text.len() as u32,
+                    mark: true,
+                };
+                para.direct_overrides.list_item = None;
+                self.put_in_style(&cascade, para, &whole, Some(style.to_owned()));
+                para.resolved_marker = None;
+                return true;
             }
             cascade.bind_list(para, &self.style_defaults, Some(ListItem { ilvl, ..item }));
             /* resolved_marker is re-stamped by the document-wide
@@ -11821,17 +11876,21 @@ impl DocumentTree {
         Some(cleared.with_list_markers_refreshed())
     }
 
-    /// Issue #689 — the list a `kind` toggle over the paragraphs `paths`
+    /// Issue #689 — the list a toggle over the paragraphs `paths`
     /// (document order) joins, Word's way: the paragraph just BEFORE the
-    /// first one when it is an item of a `kind` list — the toggle
-    /// continues that list; else the first paragraph of the range that
+    /// first one when it is an item of a list that is `of_that_kind` — the
+    /// toggle continues that list; else the first paragraph of the range that
     /// already is (re-toggling a list's own items keeps their list); else
     /// the paragraph just AFTER the last one. `None` = start a new list.
     /// "Before" / "after" are taken in the order list numbering counts in
     /// ([`visit_rendered_paragraphs`]: cells row by row, into and out of
     /// tables), so a paragraph right below a table continues a list that
     /// ends in the table's last cell, as the counters would.
-    fn list_to_join(&self, paths: &[BlockPath], kind: numbering::ListSynthesisKind) -> Option<u32> {
+    pub(crate) fn list_to_join(
+        &self,
+        paths: &[BlockPath],
+        of_that_kind: impl Fn(u32) -> bool,
+    ) -> Option<u32> {
         /* Issue #972 — the numbers of the headings are no list a text
         paragraph continues: it would be the next heading, and every later
         heading would move on. */
@@ -11842,7 +11901,7 @@ impl DocumentTree {
         let list_of = |p: &Paragraph| {
             p.list_item
                 .map(|item| item.num_id)
-                .filter(|n| self.numbering.list_kind_of(*n) == Some(kind))
+                .filter(|n| of_that_kind(*n))
                 .filter(|_| headings.level(p).is_some() == of_headings)
         };
         let first = paths.first()?.steps.as_slice();
@@ -14628,6 +14687,10 @@ impl<'a> StyleCascade<'a> {
             &para.direct_overrides,
         );
         para.list_item = para.props.list_binding();
+        if para.list_item.is_none() {
+            para.resolved_marker = None;
+            para.resolved_list_indent = None;
+        }
         self.recompute_recorded(para, style_defaults);
     }
 

@@ -257,6 +257,7 @@ fn fill_level(level: &mut LvlDef, source: &LvlDef) {
         align,
         tab_stops,
         marker_style,
+        style,
         /* Known to every snapshot that holds lists. */
         ilvl: _,
         start: _,
@@ -278,6 +279,11 @@ fn fill_level(level: &mut LvlDef, source: &LvlDef) {
     }
     if level.marker_style.is_none() {
         level.marker_style.clone_from(marker_style);
+    }
+    /* One a command took off comes back with it: the style that names no list
+    any more is what counts. */
+    if level.style.is_none() {
+        level.style.clone_from(style);
     }
 }
 

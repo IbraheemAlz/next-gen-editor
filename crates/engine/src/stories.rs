@@ -16,8 +16,8 @@ use std::collections::HashSet;
 use crate::nesting::{MAX_TEXT_BOX_NESTING, for_each_paragraph_nested};
 use crate::{
     Block, BlockPath, DocumentTree, HeaderFooterRefs, InlineKind, InlineObject, NoteAnchor,
-    NoteContainer, NoteKind, NoteType, PageGeometry, PathStep, TextBoxStory, block_at_descend,
-    emu_to_pt, walk_block_note_refs,
+    NoteContainer, NoteKind, NoteType, PageGeometry, ParagraphStyle, PathStep, TextBoxStory,
+    block_at_descend, emu_to_pt, walk_block_note_refs,
 };
 
 /// The part of the document a story belongs to.
@@ -464,8 +464,18 @@ impl DocumentTree {
             blocks.push(Block::Paragraph(edited.new_paragraph()));
         }
         let mut out = self.with_story_blocks(at, blocks)?;
+        let in_another_list = |(id, own): (&String, &ParagraphStyle)| {
+            let edited = edited.styles.get(id);
+            edited.is_some_and(|edited| edited.para.list_item != own.para.list_item)
+        };
+        let relisted = !out.styles.same(&edited.styles) && out.styles.iter().any(in_another_list);
         out.take_shared(edited);
-        Some(out)
+        /* Issue #1224 — the headings of the other stories follow their style. */
+        Some(if relisted {
+            out.with_styles_applied()
+        } else {
+            out
+        })
     }
 
     /// The story at `at` as a tree of its own ([`Self::rooted_in`]); `None`
