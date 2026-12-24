@@ -329,13 +329,17 @@ pub fn for_each_paragraph_nested<'a>(
 }
 
 impl DocumentTree {
-    /// Issue #1071 — how many blocks the body has at every depth, those in
-    /// the cells of its tables included: what writing it down costs. Stops
-    /// counting at `most`.
-    pub fn blocks_at_every_depth(&self, most: usize) -> usize {
+    /// Issue #1071 — what writing the body down costs, in blocks: those at
+    /// every depth, the ones in the cells of its tables included. A paragraph
+    /// of much text is one more for every 4 KB (issue #1428). Stops counting
+    /// at `most`.
+    pub fn written_size(&self, most: usize) -> usize {
         fn count<'a>(blocks: impl Iterator<Item = &'a Block>, most: usize, found: &mut usize) {
             for block in blocks {
                 *found += 1;
+                if let Block::Paragraph(p) = block {
+                    *found += p.text.len() / 4096;
+                }
                 let Block::Table(table) = block else {
                     continue;
                 };

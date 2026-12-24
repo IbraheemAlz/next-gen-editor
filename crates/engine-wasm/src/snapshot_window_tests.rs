@@ -62,7 +62,6 @@ fn a_long_table_is_written_down_once() {
     for (rows, entries) in [(4, 9), (300, 2), (900, 1)] {
         let mut e = test_engine_with_doc(with_table(rows));
         let before = snapshot(&mut e).len();
-        assert_eq!(e.snapshot_undo_entries(), entries, "{rows} rows");
         for bold in [true, false, true, false, true, false, true, false, true] {
             let at = bpos_top(0, 0);
             let cmd = Command::ApplyFormatting {
@@ -79,6 +78,7 @@ fn a_long_table_is_written_down_once() {
             assert!(!matches!(answer, Event::Error { .. }), "{answer:?}");
         }
         assert_eq!(e.undo.depth(), 10);
+        assert_eq!(e.snapshot_undo_window(), (entries - 1, 0), "{rows} rows");
         let bytes = snapshot(&mut e);
         /* The entries are the document again, each. */
         let copies = bytes.len() as f64 / before as f64;
