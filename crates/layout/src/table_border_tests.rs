@@ -1,6 +1,7 @@
 use super::*;
-use crate::PatternBudget;
+use crate::border_paint::border_pieces;
 use crate::boxes::{Point, Size, TableCellBox};
+use crate::{BorderEdge, BorderSide, PatternBudget};
 use engine::{BorderStyle, CellBorders};
 
 const W: f32 = 100.0;
@@ -542,4 +543,102 @@ fn a_page_of_wavy_lines_stays_within_its_budget() {
     /* No line is lost. */
     assert_eq!(solid + (pieces.len() - solid) / 200, 12_999);
     assert!(pieces.last().is_some_and(|r| r.2 - r.0 == W));
+}
+
+/// `rows` x `cols` cells of `w` x `h`, all edges `line`, laid out at `scale`
+/// from `(x, y)`: what the painter draws.
+fn on_screen(
+    line: &Option<BorderStroke>,
+    [rows, cols]: [usize; 2],
+    [w, h]: [f32; 2],
+    [x, y]: [f32; 2],
+    scale: f32,
+) -> Vec<(f32, f32, f32, f32)> {
+    let mut t = grid(rows, cols, line, line);
+    for (r, row) in t.rows.iter_mut().enumerate() {
+        row.origin.y = r as f32 * h * scale;
+        for (c, cell) in row.cells.iter_mut().enumerate() {
+            cell.origin.x = c as f32 * w * scale;
+            cell.size = Size {
+                width: w * scale,
+                height: h * scale,
+            };
+        }
+    }
+    let mut out = Vec::new();
+    table_border_pieces(&t, [x, y], BorderUnits::screen(scale), &mut |p| {
+        out.push(p.rect());
+    });
+    out
+}
+
+/// Issue #989 — every line of a table covers whole pixels, all of them the
+/// same number, wherever the rows and columns fall.
+#[test]
+fn the_lines_of_a_table_are_equally_thick_on_screen() {
+    for scale in [1.0_f32, 1.1, 4.0 / 3.0, 1.6, 2.0, 8.0 / 3.0, 3.3] {
+        for (token, sz) in [("single", 4), ("single", 12), ("double", 4)] {
+            let line = stroke(token, sz, RED);
+            let width = (f32::from(sz) / 8.0 * scale).round().max(1.0);
+            let rects = on_screen(&line, [10, 3], [50.3, 13.37], [72.4, 71.65], scale);
+            assert!(rects.len() >= 11 + 4);
+            for (l, t, r, b) in rects {
+                assert!([l, t, r, b].iter().all(|v| v.fract() == 0.0));
+                assert_eq!((r - l).min(b - t), width, "{token} {sz} at {scale}");
+            }
+        }
+    }
+}
+
+/// Issue #989 — the dots of a thin dotted line are pixels of its colour with
+/// pixels of paper between them.
+#[test]
+fn the_dots_of_a_thin_line_are_whole_pixels() {
+    for scale in [1.0_f32, 1.15, 4.0 / 3.0, 2.0] {
+        let line = stroke("dotted", 4, RED);
+        let rects = on_screen(&line, [3, 2], [50.3, 13.37], [72.4, 71.65], scale);
+        /* The last line drawn runs across. */
+        let last = *rects.last().unwrap();
+        let on_it = rects.iter().filter(|r| (r.1, r.3) == (last.1, last.3));
+        let dots: Vec<_> = on_it.collect();
+        assert!(dots.len() > 40);
+        for two in dots.windows(2) {
+            let (dot, next) = (two[0], two[1]);
+            assert!(dot.0.fract() == 0.0 && dot.2 - dot.0 == 1.0, "{dot:?}");
+            assert_eq!(next.0 - dot.0, 2.0, "a pixel of paper between them");
+        }
+    }
+}
+
+/// Issue #953 — two backgrounds that touch leave no pixel free, and one that
+/// ends in the middle of a line ends under that line.
+#[test]
+fn backgrounds_meet_under_the_line_between_them() {
+    for scale in [1.0_f32, 1.1, 4.0 / 3.0, 1.6, 2.0, 8.0 / 3.0] {
+        let units = BorderUnits::screen(scale);
+        for i in 0..400 {
+            let x = f64::from(72.4_f32 * scale + i as f32 * 0.137);
+            /* The same edge out of two sums. */
+            for (end, begin) in [(x, x + 1e-4), (x + 1e-4, x), (x, x)] {
+                let left = units.fill([x - 20.0, 0.0, end, 9.0]);
+                let right = units.fill([begin, 0.0, x + 20.0, 9.0]);
+                assert!(left[2] >= right[0], "at {x}: {left:?} {right:?}");
+                assert!((left[2] - x).abs() < 0.52 && (right[0] - x).abs() < 0.52);
+                for sz in [2, 4, 8, 12, 24] {
+                    let line = stroke("single", sz, RED).unwrap();
+                    let edge = BorderEdge {
+                        stroke: &line,
+                        side: BorderSide::Left,
+                        line: [x as f32, 0.0, x as f32, 9.0],
+                        meets: [None, None],
+                    };
+                    border_pieces(edge, units, &mut |p| {
+                        let (l, _, r, _) = p.rect();
+                        let on = f64::from(l)..=f64::from(r);
+                        assert!(on.contains(&left[2]) && on.contains(&right[0]));
+                    });
+                }
+            }
+        }
+    }
 }

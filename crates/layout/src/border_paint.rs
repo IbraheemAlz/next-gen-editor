@@ -51,6 +51,16 @@
 //! corners — and a dashed or wavy edge begins at the outer corner. An end
 //! that meets nothing is cut flush.
 //!
+//! # Whole pixels
+//!
+//! On a screen every line, gap, dash and corner lies on whole device pixels
+//! ([`BorderUnits::screen`], issue #989): a line between two of them would be
+//! two grey ones, and dots of one pixel a grey line. A stroke moves as a
+//! whole, so its gaps stay equal; what it covers is rounded, not its place in
+//! the layout. A background goes to the same pixels
+//! ([`BorderUnits::fill`], issue #953). A wave keeps its slopes, and a line
+//! across a cell runs along no pixels.
+//!
 //! # Room
 //!
 //! [`border_thickness`] is what a stroke covers across its edge. In
@@ -100,23 +110,26 @@ impl BorderSide {
 }
 
 /// A painter's units: layout units per point, the thinnest line (and gap)
-/// it draws, and what the page it paints has left for patterns.
+/// it draws, whether lines cover whole units only, and what the page it
+/// paints has left for patterns.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BorderUnits<'a> {
     pub per_pt: f64,
     pub min_line: f64,
+    pub whole: bool,
     pub budget: Option<&'a PatternBudget>,
 }
 
 impl BorderUnits<'static> {
     /// The display list (`render::scene`) of a page laid out at `scale`
     /// device pixels per point (`PageBox::scale`: 4/3 × the device pixel
-    /// ratio × the zoom in the editor), at least one device pixel per
-    /// line.
+    /// ratio × the zoom in the editor): whole device pixels, at least one
+    /// per line (issue #989).
     pub fn screen(scale: f32) -> BorderUnits<'static> {
         BorderUnits {
             per_pt: f64::from(scale),
             min_line: 1.0,
+            whole: true,
             budget: None,
         }
     }
@@ -127,6 +140,7 @@ impl BorderUnits<'static> {
         BorderUnits {
             per_pt: f64::from(scale),
             min_line: 0.0,
+            whole: false,
             budget: None,
         }
     }
@@ -135,6 +149,7 @@ impl BorderUnits<'static> {
     pub const PDF: BorderUnits<'static> = BorderUnits {
         per_pt: 1.0,
         min_line: 0.25,
+        whole: false,
         budget: None,
     };
 
@@ -143,6 +158,57 @@ impl BorderUnits<'static> {
     pub fn within(self, budget: &PatternBudget) -> BorderUnits<'_> {
         BorderUnits {
             budget: Some(budget),
+            ..self
+        }
+    }
+}
+
+/// How far before the middle between two units a position goes to the next
+/// one. The layout puts lines AT the middle all the time (a line of one unit
+/// centred on a whole one), give or take the rounding of its sums; a height
+/// out of a font is a multiple of 1/128, which this is not.
+const TURN: f64 = 0.01;
+/// More than those sums are apart: what fills up to a line and what fills on
+/// from it leave no gap.
+const LAP: f64 = 1.0 / 1024.0;
+
+impl BorderUnits<'_> {
+    /// How much a line or a gap of `points` covers.
+    fn across(self, points: f64) -> f64 {
+        let v = points * self.per_pt;
+        if self.whole { v.round() } else { v }.max(self.min_line)
+    }
+
+    /// Where something at `v` begins: there, or at the next whole unit.
+    pub(crate) fn at(self, v: f64) -> f64 {
+        if self.whole {
+            (v + 0.5 + TURN).floor()
+        } else {
+            v
+        }
+    }
+
+    /// Where a stroke that covers `total` around `centre` begins.
+    pub(crate) fn start(self, centre: f64, total: f64) -> f64 {
+        self.at(centre - total / 2.0)
+    }
+
+    /// What a background in `[x0, y0, x1, y1]` fills. Two that touch still do
+    /// (issue #953), and one that ends in the middle of a border line ends
+    /// under that line.
+    pub fn fill(self, [x0, y0, x1, y1]: [f64; 4]) -> [f64; 4] {
+        [
+            self.at(x0),
+            self.at(y0),
+            self.at(x1 + LAP),
+            self.at(y1 + LAP),
+        ]
+    }
+
+    /// The same for lines that do not run along the units.
+    pub(crate) fn turned(self) -> Self {
+        BorderUnits {
+            whole: false,
             ..self
         }
     }
@@ -267,7 +333,7 @@ impl Profile {
     /// `None` for a stroke that draws nothing.
     pub(crate) fn new(stroke: &BorderStroke, units: BorderUnits) -> Option<Profile> {
         use BorderLine as L;
-        let pt = |v: f64| (v * units.per_pt).max(units.min_line);
+        let pt = |v: f64| units.across(v);
         let w = f64::from(stroke.size_eighth_pt) / 8.0;
         let full = |v: f64| (pt(v), Tone::Full);
         let mut out = Profile {
@@ -432,7 +498,8 @@ impl Profile {
                 let period = WAVE_PERIOD_PT * units.per_pt;
                 let step = period / WAVE_STEPS as f64;
                 let weight = (WAVE_LINE_PT * units.per_pt).max(units.min_line);
-                let height = WAVE_HEIGHT_PT * units.per_pt;
+                let apart = units.across(WAVE_APART_PT);
+                let height = line.width - f64::from(n - 1) * apart;
                 let Some(bound) = tiles(step, usize::from(n)) else {
                     return piece(a, b, centre, weight);
                 };
@@ -444,7 +511,7 @@ impl Profile {
                     swing * (1.0 - (2.0 * u - 1.0).abs())
                 };
                 for wave in 0..n {
-                    let top = at + f64::from(wave) * WAVE_APART_PT * units.per_pt + weight / 2.0;
+                    let top = at + f64::from(wave) * apart + weight / 2.0;
                     for i in 0..bound {
                         let s = a + i as f64 * step;
                         if s >= b {
@@ -459,11 +526,10 @@ impl Profile {
                 }
             }
             Ink::Stripes => {
-                let on_off = STRIPES_PT;
-                let pitch = on_off.iter().sum::<f64>() * units.per_pt;
-                let row = (STRIPE_ROW_PT * units.per_pt).max(units.min_line);
+                let on_off = STRIPES_PT.map(|v| units.across(v));
+                let pitch = on_off.iter().sum::<f64>();
+                let row = units.across(STRIPE_ROW_PT);
                 let rows = (line.width / row).ceil().clamp(1.0, 64.0);
-                let row = line.width / rows;
                 let Some(bound) = tiles(pitch, on_off.len() / 2 * rows as usize) else {
                     return piece(a, b, centre, line.width);
                 };
@@ -471,15 +537,10 @@ impl Profile {
                     /* 45 degrees: every step across the band moves the
                     stripes as far back along it. */
                     let across = r as f64 * row;
-                    tile(
-                        &on_off,
-                        units.per_pt,
-                        a - across,
-                        a,
-                        b,
-                        bound + 1,
-                        &mut |s, e| piece(s, e, at + across + row / 2.0, row),
-                    );
+                    let high = row.min(line.width - across);
+                    tile(&on_off, 1.0, a - across, a, b, bound + 1, &mut |s, e| {
+                        piece(s, e, at + across + high / 2.0, high);
+                    });
                 }
             }
         }
@@ -553,13 +614,16 @@ pub fn border_pieces(edge: BorderEdge<'_>, units: BorderUnits, emit: &mut dyn Fn
         } else {
             p.count() - 1 - i
         };
-        let a = meets[0]
-            .as_ref()
-            .map_or(lo, |m| lo - m.total / 2.0 + m.outside_in(before, k).0);
-        let b = meets[1]
-            .as_ref()
-            .map_or(hi, |m| hi - m.total / 2.0 + m.outside_in(after, k).1);
-        p.emit_line(i, horizontal, at - p.total / 2.0, (a, b), units, emit);
+        let a = match &meets[0] {
+            None => units.at(lo),
+            Some(m) => units.start(lo, m.total) + m.outside_in(before, k).0,
+        };
+        let b = match &meets[1] {
+            None => units.at(hi),
+            Some(m) => units.start(hi, m.total) + m.outside_in(after, k).1,
+        };
+        let at = units.start(at, p.total);
+        p.emit_line(i, horizontal, at, (a, b), units, emit);
     }
 }
 

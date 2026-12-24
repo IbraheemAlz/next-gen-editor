@@ -644,6 +644,13 @@ fn rect_of([x0, y0, x1, y1]: [f32; 4]) -> Rect {
     Rect::new(f64::from(x0), f64::from(y0), f64::from(x1), f64::from(y1))
 }
 
+/// The pixels a background in `area` covers (`BorderUnits::fill`: the ones
+/// its border lines are drawn on).
+fn filled(area: [f32; 4], units: BorderUnits) -> Rect {
+    let [x0, y0, x1, y1] = units.fill(area.map(f64::from));
+    Rect::new(x0, y0, x1, y1)
+}
+
 /// What a container tells the painter of its blocks.
 #[derive(Clone, Copy, Default)]
 struct Host<'a> {
@@ -695,8 +702,8 @@ fn paint_blocks(
                     let x0 = (p.origin.x + f.inset[0]).max(lo);
                     let x1 = (p.origin.x + p.size.width - f.inset[1]).min(hi);
                     let y = base_y + p.origin.y;
-                    let area = rect_of([base_x + x0, y, base_x + x1, y + p.size.height]);
-                    Ground::filled(area, f.rgba)
+                    let area = [base_x + x0, y, base_x + x1, y + p.size.height];
+                    Ground::filled(filled(area, units), f.rgba)
                 });
                 paint_paragraph(p, base_x, base_y, ground, units, cmds);
             }
@@ -716,13 +723,9 @@ fn paint_paragraph_decor(
     cmds: &mut Vec<DisplayCmd>,
 ) {
     for ([x0, y0, x1, y1], [r, g, b, a]) in &decor.fills {
+        let area = [base_x + x0, base_y + y0, base_x + x1, base_y + y1];
         cmds.push(DisplayCmd::FillRect {
-            rect: Rect::new(
-                (base_x + x0) as f64,
-                (base_y + y0) as f64,
-                (base_x + x1) as f64,
-                (base_y + y1) as f64,
-            ),
+            rect: filled(area, units),
             paint: Paint::solid(Color::from_rgba8(*r, *g, *b, *a)),
         });
     }
@@ -756,7 +759,7 @@ fn paint_table(
             let cell_y = row_y + cell.origin.y;
             let (at, size) = cell.frame();
             let (x0, y0) = (row_x + at.x, row_y + at.y);
-            let rect = rect_of([x0, y0, x0 + size.width, y0 + size.height]);
+            let rect = filled([x0, y0, x0 + size.width, y0 + size.height], units);
             /* Shading first — behind content. */
             if let Some([r, g, b, a]) = cell.shading {
                 cmds.push(DisplayCmd::FillRect {
@@ -806,7 +809,7 @@ fn paint_diagonal(line: &layout::CellDiagonal<'_>, units: BorderUnits, cmds: &mu
     let [c, s] = line.axis.map(f64::from);
     let [x, y] = line.origin.map(f64::from);
     cmds.push(DisplayCmd::PushClip {
-        rect: rect_of(line.clip),
+        rect: filled(line.clip, units),
     });
     cmds.push(DisplayCmd::PushTransform(Affine::new([c, s, -s, c, x, y])));
     line.pieces(units, &mut |p| push_border_piece(p, cmds));

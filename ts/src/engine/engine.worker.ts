@@ -57,6 +57,8 @@ import LINE_NUMBERS_DOCX_URL from '../../../crates/format-docx/tests/fixtures/li
 import DROP_CAP_DOCX_URL from '../../../crates/format-docx/tests/fixtures/drop_cap.docx?url';
 /* Issue #455 — the `cell-paragraph-decor` golden. */
 import CELL_DECOR_DOCX_URL from '../../../crates/format-docx/tests/fixtures/cell_paragraph_decor.docx?url';
+/* Issue #988 — the `table-lines` golden. */
+import TABLE_LINES_DOCX_URL from '../../../crates/format-docx/tests/fixtures/table_lines.docx?url';
 /* Issue #487 — the `border-styles` golden. */
 import BORDER_STYLES_DOCX_URL from '../../../crates/format-docx/tests/fixtures/border_styles.docx?url';
 /* Issue #191 — the `picture-framing` golden. */
@@ -1326,6 +1328,7 @@ async function handleInit(msg: InitMsg): Promise<void> {
         case 'page-borders':
         case 'line-numbers':
         case 'cell-paragraph-decor':
+        case 'table-lines':
         case 'border-styles':
         case 'page-marks':
         case 'drop-cap': {
@@ -1333,6 +1336,7 @@ async function handleInit(msg: InitMsg): Promise<void> {
                `<w:framePr w:dropCap>` fixtures (`tools/roundtrip
                --gen-seed`), A4 at 1:1. Issue #487 — `border-styles`: a
                double page border + one paragraph per line style. Issue
+               #988 — `table-lines`: the lines and fills of seven tables. Issue
                #860 — `page-marks`: a page colour, a diagonal watermark and
                Word's horizontal lines (page 1 of 3). */
             await dispatch({
@@ -1353,11 +1357,13 @@ async function handleInit(msg: InitMsg): Promise<void> {
                           ? LINE_NUMBERS_DOCX_URL
                           : testCase === 'cell-paragraph-decor'
                             ? CELL_DECOR_DOCX_URL
-                            : testCase === 'border-styles'
-                              ? BORDER_STYLES_DOCX_URL
-                              : testCase === 'page-marks'
-                                ? PAGE_MARKS_DOCX_URL
-                                : DROP_CAP_DOCX_URL,
+                            : testCase === 'table-lines'
+                              ? TABLE_LINES_DOCX_URL
+                              : testCase === 'border-styles'
+                                ? BORDER_STYLES_DOCX_URL
+                                : testCase === 'page-marks'
+                                  ? PAGE_MARKS_DOCX_URL
+                                  : DROP_CAP_DOCX_URL,
                 ),
             } as Command);
             break;

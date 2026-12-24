@@ -36,7 +36,7 @@ impl CellDiagonal<'_> {
             line: [0.0, 0.0, self.length, 0.0],
             meets: [None, None],
         };
-        border_pieces(edge, units, emit);
+        border_pieces(edge, units.turned(), emit);
     }
 }
 

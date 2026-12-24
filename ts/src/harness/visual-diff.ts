@@ -35,6 +35,7 @@ function canvasSizeForCase(testCase: string): { w: number; h: number } {
         testCase === 'tab-stops-decimal-kind-ltr' ||
         testCase === 'table-merges' ||
         testCase === 'table-styles' ||
+        testCase === 'table-lines' ||
         testCase === 'autofit-long-url-overflow' ||
         testCase === 'list-bullet-numbered' ||
         testCase === 'rich-text-caps' ||

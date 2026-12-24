@@ -509,6 +509,7 @@ impl<'a> Grid<'a> {
     /// The horizontal lines of boundary `b`.
     fn paint_across(&self, b: usize, units: BorderUnits, emit: &mut dyn FnMut(BorderPiece)) {
         let above = b.checked_sub(1);
+        let top = units.at(f64::from(self.ys[b]));
         let line = &self.across[b];
         let mut at_span = 0;
         while let Some(first) = line.get(at_span) {
@@ -543,8 +544,11 @@ impl<'a> Grid<'a> {
                 };
                 let side = |x: usize, interval: usize, far: bool| {
                     let ring = at != Place::Middle && self.cell(row, Some(interval));
-                    f64::from(self.xs[x])
-                        + cross(x).map_or(0.0, |c| corner(c, n, at, ring, far) - c.total / 2.0)
+                    let line = f64::from(self.xs[x]);
+                    match cross(x) {
+                        None => units.at(line),
+                        Some(c) => units.start(line, c.total) + corner(c, n, at, ring, far),
+                    }
                 };
                 let mut from = side(i, i, false);
                 /* Inside the run: the lines of the two cells beside a
@@ -561,12 +565,12 @@ impl<'a> Grid<'a> {
                         && self.strokes.at(stroke).1.count() > 1;
                     if parted {
                         let to = side(x, x - 1, true);
-                        p.emit_line(k, true, f64::from(self.ys[b]), (from, to), units, emit);
+                        p.emit_line(k, true, top, (from, to), units, emit);
                         from = side(x, x, false);
                     }
                 }
                 let to = side(end, end - 1, true);
-                p.emit_line(k, true, f64::from(self.ys[b]), (from, to), units, emit);
+                p.emit_line(k, true, top, (from, to), units, emit);
             }
         }
     }
@@ -604,7 +608,7 @@ impl<'a> Grid<'a> {
                 /* A horizontal line owns the junction: a line that is not
                 part of a rectangle or of the grid stops at its edge. */
                 let side = |b: usize, row: usize, far: bool| {
-                    let y = f64::from(self.ys[b]);
+                    let y = units.at(f64::from(self.ys[b]));
                     let ring = at != Place::Middle && self.cell(Some(row), column);
                     match cross(b) {
                         None => y,
@@ -623,7 +627,7 @@ impl<'a> Grid<'a> {
                         }
                     }
                 };
-                let x = f64::from(self.xs[i]) - p.total / 2.0;
+                let x = units.start(f64::from(self.xs[i]), p.total);
                 let mut from = side(r, r, false);
                 for b in r + 1..end {
                     let through = match at {

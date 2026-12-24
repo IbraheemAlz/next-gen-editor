@@ -8,6 +8,9 @@ use render::scene::DisplayCmd;
 
 const RED: [u8; 4] = [0xC0, 0, 0, 0xFF];
 
+/// Lines and fills are painted on whole device pixels (issue #989).
+const PX: f64 = 1.0;
+
 fn stroke(sz: u16, space: u16) -> Option<engine::BorderStroke> {
     Some(engine::BorderStroke {
         style: engine::BorderStyle::Single,
@@ -194,12 +197,12 @@ fn a_cell_groups_its_bordered_paragraphs_and_grows_by_their_room() {
     let t = boxed[0].blocks[1].as_table().expect("table");
     let cell_x = boxed[0].margins.left + t.origin.x;
     let text_x = f64::from(cell_x + t.rows[0].cells[0].padding_left);
-    assert!(v[0].x0 >= f64::from(cell_x) && (v[0].x1 - (text_x - 4.0)).abs() < 0.01);
+    assert!(v[0].x0 >= f64::from(cell_x) && (v[0].x1 - (text_x - 4.0)).abs() < PX);
     /* The box runs from the first text's top room to the second's bottom:
     5 px, the two lines, 5 px. */
     let tops = line_tops(&t.rows[0].cells[0].content);
     assert_eq!(tops[0], 5.0);
-    assert!((v[0].height() - f64::from(tops[2])).abs() < 0.01, "{v:?}");
+    assert!((v[0].height() - f64::from(tops[2])).abs() < PX, "{v:?}");
 }
 
 /// Issues #623 / #826 with #648 — the spacing between two members of one box
@@ -230,7 +233,7 @@ fn a_cells_paragraph_spacing_lies_inside_the_box() {
     /* The box spans both lines, the gap and its own room; the spacing above
     and below stays outside, inside the row. */
     let want = f64::from(2.0 * line + 10.0 + 10.0);
-    assert!((v[0].height() - want).abs() < 0.01, "{v:?} vs {want}");
+    assert!((v[0].height() - want).abs() < PX, "{v:?} vs {want}");
     assert!((t.rows[0].size.height - (2.0 * line + 35.0)).abs() < 0.01);
 }
 
@@ -294,7 +297,7 @@ fn a_row_split_through_a_group_leaves_the_box_open() {
         let row_bottom = row_top + t.size.height;
         assert!(
             h.iter()
-                .all(|r| r.y0 >= f64::from(row_top) - 0.01 && r.y1 <= f64::from(row_bottom) + 0.01)
+                .all(|r| r.y0 > f64::from(row_top) - PX && r.y1 < f64::from(row_bottom) + PX)
         );
         assert!(row_bottom <= page.size.height - page.margins.bottom + 0.01);
     }
@@ -511,7 +514,7 @@ fn shading_runs_from_indent_to_indent_and_over_the_gap() {
             .collect()
     };
     let near = |got: f64, want: f32| {
-        assert!((got - f64::from(want)).abs() < 0.01, "{got} vs {want}");
+        assert!((got - f64::from(want)).abs() < PX, "{got} vs {want}");
     };
     let (yellow, green) = (fills(YELLOW), fills(GREEN));
     assert_eq!((yellow.len(), green.len()), (2, 1));
@@ -524,7 +527,7 @@ fn shading_runs_from_indent_to_indent_and_over_the_gap() {
     indents bare. */
     let line = page.blocks[1].size().height;
     near(yellow[0].height(), line + 20.0);
-    near(green[0].y0, yellow[0].y1 as f32);
+    assert_eq!(green[0].y0, yellow[0].y1, "they touch");
     near(green[0].height(), line);
 
     let Event::PdfExported { bytes, .. } = engine.do_export_pdf(format_pdf::PdfProfile::Plain)
@@ -543,8 +546,10 @@ fn shading_runs_from_indent_to_indent_and_over_the_gap() {
         .split_whitespace()
         .map_while(|t| t.parse().ok())
         .collect();
-    near(ops[0], left / 2.0 + 36.0 - 1.5);
-    near(ops[2], (right - left) / 2.0 - 72.0 + 3.0);
+    let exact = [left / 2.0 + 36.0 - 1.5, (right - left) / 2.0 - 72.0 + 3.0];
+    for (got, want) in [ops[0], ops[2]].into_iter().zip(exact) {
+        assert!((got - f64::from(want)).abs() < 0.01, "PDF: {got} vs {want}");
+    }
 }
 
 /// `w:left` / `w:right` of a paragraph border are the PHYSICAL sides, in a
@@ -574,7 +579,7 @@ fn the_sides_of_a_right_to_left_paragraph_stay_physical() {
     );
     let (_, red) = red_strokes(&pages);
     assert_eq!(red.len(), 1);
-    assert!((red[0].x1 - (left - 4.0)).abs() < 0.01, "{red:?}");
+    assert!((red[0].x1 - (left - 4.0)).abs() < PX, "{red:?}");
     let blue = render::scene::build_document_scene(&pages, 0.0)
         .cmds
         .into_iter()
@@ -583,7 +588,7 @@ fn the_sides_of_a_right_to_left_paragraph_stay_physical() {
             _ => None,
         })
         .expect("the right line");
-    assert!((blue.x0 - (right - 36.0 + 4.0)).abs() < 0.01, "{blue:?}");
+    assert!((blue.x0 - (right - 36.0 + 4.0)).abs() < PX, "{blue:?}");
     assert!((blue.width() - 3.0).abs() < 0.01);
 }
 

@@ -8,11 +8,11 @@ use format_docx::test_fixtures::*;
 const RED: [u8; 4] = [0xFF, 0, 0, 0xFF];
 const BLUE: [u8; 4] = [0, 0, 0xFF, 0xFF];
 
-/// The filled rectangles of colour `rgba` on `page`, from the corner of the
-/// text area: a line is one of them, or a few.
+/// The filled rectangles of colour `rgba` on `page`, in points from the corner
+/// of the text area: a line is one of them, or a few.
 fn ink(page: &PageBox, rgba: [u8; 4]) -> Vec<[f32; 4]> {
     let (x, y) = (f64::from(page.margins.left), f64::from(page.margins.top));
-    let round = |v: f64| ((v * 100.0).round() / 100.0) as f32;
+    let round = |v: f64| in_points(page, v);
     let scene = render::scene::build_document_scene(std::slice::from_ref(page), 0.0);
     let rects = scene.cmds.iter().filter_map(|c| match c {
         render::scene::DisplayCmd::FillRect { rect, paint }
@@ -25,8 +25,14 @@ fn ink(page: &PageBox, rgba: [u8; 4]) -> Vec<[f32; 4]> {
     rects.collect()
 }
 
+fn in_points(page: &PageBox, v: f64) -> f32 {
+    ((v / f64::from(page.scale) * 100.0).round() / 100.0) as f32
+}
+
+/// Laid out at four pixels to the point: the painter draws on whole pixels
+/// (issue #989), and the lines of these tables lie on quarters of a point.
 fn pages(body: &str) -> Vec<PageBox> {
-    pages_at(&open(&table_look_docx(body, "", 15)), 1.0)
+    pages_at(&open(&table_look_docx(body, "", 15)), 4.0)
 }
 
 const FIXED: &str = "<w:tblLayout w:type=\"fixed\"/>";
@@ -186,7 +192,7 @@ type Turned = ([f32; 4], [f32; 2], [f32; 2], Vec<[f32; 4]>);
 fn turned(page: &PageBox) -> Vec<Turned> {
     use render::scene::DisplayCmd::*;
     let (x, y) = (f64::from(page.margins.left), f64::from(page.margins.top));
-    let round = |v: f64| ((v * 100.0).round() / 100.0) as f32;
+    let round = |v: f64| in_points(page, v);
     let scene = render::scene::build_document_scene(std::slice::from_ref(page), 0.0);
     let mut out: Vec<Turned> = Vec::new();
     for w in scene.cmds.windows(2) {
@@ -194,8 +200,8 @@ fn turned(page: &PageBox) -> Vec<Turned> {
             let [a, b, _, _, e, f] = t.as_coeffs();
             out.push((
                 [r.x0 - x, r.y0 - y, r.x1 - x, r.y1 - y].map(round),
-                [e - x, f - y].map(round),
-                [a * 85.0, b * 85.0].map(round),
+                [e - x, f - y].map(|v| (round(v) * 4.0).round() / 4.0),
+                [a * 85.0, b * 85.0].map(|v| v.round() as f32),
                 Vec::new(),
             ));
         }
@@ -232,25 +238,10 @@ fn lines_across_a_cell_go_from_corner_to_corner() {
             up(merged, &double),
         ]
     };
-    let scale = 4.0;
-    let at = |body: &str| {
-        /* Four units a point: no line is thinner than a pixel. */
-        let page = &pages_at(&open(&table_look_docx(body, "", 15)), scale)[0];
-        let small = |v: &f32| (v / scale * 100.0).round() / 100.0;
-        let lines = turned(page).into_iter().map(|(clip, corner, axis, rects)| {
-            let rects = rects.iter().map(|r| r.each_ref().map(small)).collect();
-            (
-                clip.each_ref().map(small),
-                corner.each_ref().map(small),
-                axis,
-                rects,
-            )
-        });
-        lines.collect::<Vec<Turned>>()
-    };
+    let at = |body: &str| turned(&pages(body)[0]);
     assert_eq!(at(&crossed_cells_body(FIXED)), want(first, merged));
     /* Mirrored at the right margin: the cells swap places, not corners. */
-    let right = |[x0, y0, x1, y1]: [f32; 4]| [x0 + 376.3, y0, x1 + 376.3, y1];
+    let right = |[x0, y0, x1, y1]: [f32; 4]| [x0 + 376.25, y0, x1 + 376.25, y1];
     let rtl = crossed_cells_body(&format!("<w:bidiVisual/>{FIXED}"));
     assert_eq!(at(&rtl), want(right(first), right(merged)));
 }

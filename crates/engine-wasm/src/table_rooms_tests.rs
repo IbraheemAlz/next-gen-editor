@@ -255,15 +255,10 @@ fn a_table_stands_with_its_outer_edges_in_the_band() {
             .find_map(LayoutBlock::as_table)
             .expect("a table");
         let mut x = [f32::MAX, f32::MIN];
-        layout::table_border_pieces(
-            t,
-            [t.origin.x, 0.0],
-            layout::BorderUnits::screen(1.0),
-            &mut |p| {
-                let (l, _, r, _) = p.rect();
-                x = [x[0].min(l), x[1].max(r)];
-            },
-        );
+        layout::table_border_pieces(t, [t.origin.x, 0.0], layout::BorderUnits::PDF, &mut |p| {
+            let (l, _, r, _) = p.rect();
+            x = [x[0].min(l), x[1].max(r)];
+        });
         (x[0], band - x[1], band)
     };
     let (left, right, band) = edges(None, 0, false);
@@ -439,7 +434,7 @@ fn the_left_border_of_a_right_to_left_table_is_on_the_right() {
     });
     let t = lay_out(t);
     let mut lines = Vec::new();
-    layout::table_border_pieces(&t, [0.0, 0.0], layout::BorderUnits::screen(1.0), &mut |p| {
+    layout::table_border_pieces(&t, [0.0, 0.0], layout::BorderUnits::PDF, &mut |p| {
         let (l, _, r, _) = p.rect();
         lines.push([l, r]);
     });
