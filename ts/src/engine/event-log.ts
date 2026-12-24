@@ -337,6 +337,17 @@ export async function startLog(documentId: string, start: LogStart): Promise<voi
         if (left.clean === false && left.hasContent) await archiveLog();
     }
     await openEventLog(documentId, start.session);
+    writesFor = start.session;
+}
+
+/* The session this worker writes for. One that was stopped runs on for a while
+   (Chrome: two seconds), when the log may be another session's already: a
+   snapshot of this one would take the place of its document. */
+let writesFor: string | undefined;
+
+/** The log goes on with `session`, which a recovery has read from it. */
+export function continueLog(session: string | undefined): void {
+    writesFor = session;
 }
 
 /* ===================================================================
@@ -862,12 +873,19 @@ export async function persistSnapshot(
     const meta = tx.objectStore('meta');
     const at = Date.now();
     const row: SnapshotRow = pkg ? { seq, bytes, packageHash: pkg.hash, at } : { seq, bytes, at };
+    const whose = meta.get('document');
     /* Issue #314 — the package the row names, resolved INSIDE this
        transaction. Requests run in issue order, so this lookup (and the
        put its callback may issue) completes before the package GC below
        counts references — and the GC sees this row's reference, put
        synchronously right after. */
     let abortReason: Error | undefined;
+    whose.onsuccess = () => {
+        const { session } = (whose.result ?? {}) as { session?: string };
+        if (writesFor === undefined || session === writesFor) return;
+        abortReason = new Error('the event log is another session’s by now');
+        tx.abort();
+    };
     if (pkg) {
         const held = packages.getKey(pkg.hash);
         held.onsuccess = () => {

@@ -10,6 +10,7 @@ import type {
 import { commandMeta } from '@nge/core/command-meta';
 import { MediaDecoder, mediaDecodePlan, runMediaPass, type MediaEntry } from './media-decode';
 import {
+    continueLog,
     startLog,
     setActiveLogDb,
     appendCommand,
@@ -137,6 +138,8 @@ type ClientRecoverMsg = {
     /** Issue #1128 - the log is still to be opened. Absent: it is the one this
      *  recovery reads, and goes on. */
     log?: LogStart;
+    /** The session of the log this recovery reads. */
+    session?: string;
     /** Issue #241 — bases to try, newest snapshot first, ending with the
      *  snapshot-less log base (see `event-log.ts` `loadRecoveryLog`). */
     candidates: RecoveryCandidate[];
@@ -1783,6 +1786,7 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
         logSequence = msg.lastSeq;
         ledger.start(msg.lastSeq);
         trapAfterCommands = null;
+        if (msg.log === undefined) continueLog(msg.session);
         const logOpen = msg.log === undefined || (await openLog(msg.documentId, msg.log));
         /* Issue #388 - the recovered log keeps its own marker. */
         cleanMark = {
