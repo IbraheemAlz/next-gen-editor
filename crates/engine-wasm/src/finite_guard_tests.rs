@@ -135,7 +135,7 @@ fn poisoned(bad: f32) -> Vec<(Command, &'static str)> {
         ),
         (
             Command::SetColumns {
-                at: bpos_top(0, 0),
+                at: Some(bpos_top(0, 0)),
                 count: 2,
                 gutter_pt: bad,
                 cols: Vec::new(),
@@ -145,7 +145,7 @@ fn poisoned(bad: f32) -> Vec<(Command, &'static str)> {
         ),
         (
             Command::SetColumns {
-                at: bpos_top(0, 0),
+                at: Some(bpos_top(0, 0)),
                 count: 2,
                 gutter_pt: 36.0,
                 cols: vec![
@@ -164,7 +164,7 @@ fn poisoned(bad: f32) -> Vec<(Command, &'static str)> {
         ),
         (
             Command::SetPageMargins {
-                at: bpos_top(0, 0),
+                at: Some(bpos_top(0, 0)),
                 top_pt: 72.0,
                 right_pt: bad,
                 bottom_pt: 72.0,

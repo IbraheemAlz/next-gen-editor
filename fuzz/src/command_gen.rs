@@ -954,7 +954,7 @@ impl Scenario {
                     // The audit's sibling: the caret after a section break
                     // bumped the raw block index.
                     Command::InsertSectionBreak {
-                        at: at(u32::MAX, u32::MAX),
+                        at: Some(at(u32::MAX, u32::MAX)),
                         kind: SectionBreakKind::NextPage,
                     },
                     // A REAL paragraph with a huge offset snaps to its end.
@@ -1260,7 +1260,7 @@ fn gen_targeted_command(u: &mut Unstructured) -> Option<Command> {
         },
         // ---- section ------------------------------------------------------------
         17 => Command::InsertSectionBreak {
-            at: pos(u),
+            at: Some(pos(u)),
             kind: *u
                 .choose(&[
                     SectionBreakKind::NextPage,
@@ -1409,7 +1409,7 @@ fn gen_columns_command(u: &mut Unstructured) -> Command {
     let at = pos(u);
     if u.ratio(1, 5).unwrap_or(false) {
         return Command::SetSectionDirection {
-            at,
+            at: Some(at),
             direction: if u.ratio(1, 2).unwrap_or(false) {
                 Direction::Rtl
             } else {
@@ -1429,7 +1429,7 @@ fn gen_columns_command(u: &mut Unstructured) -> Command {
         _ => 0,
     };
     Command::SetColumns {
-        at,
+        at: Some(at),
         count,
         gutter_pt: unsigned_points_or_hostile(u, 40),
         cols: (0..listed)
@@ -1525,7 +1525,7 @@ fn gen_measure_command(u: &mut Unstructured) -> Option<Command> {
             borders: hostile_borders(u),
         },
         5 => Command::SetPageSetup {
-            at: pos(u),
+            at: Some(pos(u)),
             orientation: some(u)
                 .then(|| PageOrientation::arbitrary(u).ok())
                 .flatten(),
@@ -1539,7 +1539,7 @@ fn gen_measure_command(u: &mut Unstructured) -> Option<Command> {
             mirror_margins: some(u).then(|| some(u)),
         },
         0 => Command::SetPageMargins {
-            at: pos(u),
+            at: Some(pos(u)),
             top_pt: unsigned_points_or_hostile(u, 120),
             right_pt: unsigned_points_or_hostile(u, 120),
             bottom_pt: unsigned_points_or_hostile(u, 120),
@@ -2343,6 +2343,7 @@ classify_variants! {
     SetPageColor { .. } => false,
     SetWatermark { .. } => false,
     InsertHorizontalLine => false,
+    InsertColumnBreak => false,
 }
 
 thread_local! {
@@ -2886,7 +2887,7 @@ mod tests {
             Command::SetZoom { scale: 1.0 },
             Command::Tick { now_ms: 5.0 },
             Command::SetPageMargins {
-                at: at.clone(),
+                at: Some(at.clone()),
                 top_pt: 72.0,
                 right_pt: 72.0,
                 bottom_pt: 72.0,
@@ -3143,7 +3144,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 158;
+        const EXPECTED_VARIANT_COUNT: usize = 159;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

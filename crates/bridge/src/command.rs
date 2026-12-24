@@ -719,7 +719,9 @@ pub enum Command {
     /// refused `OutOfRange` outside it. Issue #812 — columns the section
     /// already has push no undo step.
     SetColumns {
-        at: LogicalPos,
+        #[serde(default)]
+        #[tsify(optional)]
+        at: Option<LogicalPos>,
         count: u8,
         gutter_pt: f32,
         /// Issue #705 — columns of their OWN widths (Word's dialog with
@@ -736,18 +738,26 @@ pub enum Command {
         #[tsify(optional)]
         separator: Option<bool>,
     },
-    /// Word's `Ctrl+Enter` — insert a manual page break (U+000C FORM
-    /// FEED, saved as `<w:br w:type="page"/>`) at the caret, replacing
-    /// a non-empty selection like typed text; with a collapsed (or no)
-    /// selection the break lands at `at`. Issue #75: it no longer flips
-    /// `ParaProperties.page_break_before` (the paragraph-format
-    /// property, which the paginator honours on its own). Rejected with
-    /// `Event::Error` inside a table cell and in header/footer stories.
+    /// Word's `Ctrl+Enter` — a manual page break (U+000C FORM FEED, saved as
+    /// `<w:br w:type="page"/>`) at the caret, in place of a non-empty
+    /// selection. The paragraph is split there as Enter splits it, and a
+    /// paragraph that holds only the break goes between the halves, with
+    /// their direct spacing and nothing else of them (issue #1041, measured
+    /// in Word for the web); the caret goes to the start of the second half,
+    /// on the next page. One undo step; recorded in review mode. Without `at`
+    /// it goes to the engine's own caret (the interactive form: the shell's
+    /// copy of the caret lags a click); an explicit `at` counts when nothing
+    /// is selected. Rejected with `Event::Error` inside a table cell and in
+    /// header/footer stories.
     InsertPageBreak {
-        at: LogicalPos,
+        #[serde(default)]
+        #[tsify(optional)]
+        at: Option<LogicalPos>,
     },
-    /// Phase 3 (#40) — insert a REAL section break at `at`. The
-    /// paragraph splits at the caret; the text before it becomes the
+    /// Phase 3 (#40) — insert a REAL section break at `at`, else at the start
+    /// of the live selection (Word puts the break in front of what is
+    /// selected; issue #964). The
+    /// paragraph splits there; the text before it becomes the
     /// tail of a new section carrying a copy of the covering section's
     /// full `<w:sectPr>` payload, and the following section begins per
     /// `kind` (Word semantics: `<w:type>` describes how the section it
@@ -756,7 +766,9 @@ pub enum Command {
     /// inside the current section. Rejected with `Event::Error` when `at`
     /// sits inside a table cell (Word-parity there is deferred).
     InsertSectionBreak {
-        at: LogicalPos,
+        #[serde(default)]
+        #[tsify(optional)]
+        at: Option<LogicalPos>,
         kind: SectionBreakKind,
     },
     /// Phase 3 (#39) / issue #70 — enter header/footer editing for the
@@ -925,7 +937,9 @@ pub enum Command {
     /// Sprint 4 (UI Edition) — set `<w:pgMar>` on the section
     /// containing `at`. All four edges in points (1 pt = 1/72 inch).
     SetPageMargins {
-        at: LogicalPos,
+        #[serde(default)]
+        #[tsify(optional)]
+        at: Option<LogicalPos>,
         top_pt: f32,
         right_pt: f32,
         bottom_pt: f32,
@@ -935,7 +949,9 @@ pub enum Command {
     /// containing `at`. Swaps `<w:pgSz>` width/height; margins are
     /// preserved per-edge (no rotation — Word's behavior).
     SetPageOrientation {
-        at: LogicalPos,
+        #[serde(default)]
+        #[tsify(optional)]
+        at: Option<LogicalPos>,
         orientation: PageOrientation,
     },
     /// Issue #705 — Word's Page Setup > Layout > "Section direction": the
@@ -944,7 +960,9 @@ pub enum Command {
     /// paragraph changes direction (that is
     /// [`Command::SetParagraphDirection`]).
     SetSectionDirection {
-        at: LogicalPos,
+        #[serde(default)]
+        #[tsify(optional)]
+        at: Option<LogicalPos>,
         direction: Direction,
     },
     /// Issue #865 — Word's Layout > Page Borders (`<w:sectPr>
@@ -1006,7 +1024,9 @@ pub enum Command {
     /// alone. Refused as a whole (`OutOfRange`) when the margins leave no
     /// text area on the page as it will lie.
     SetPageSetup {
-        at: LogicalPos,
+        #[serde(default)]
+        #[tsify(optional)]
+        at: Option<LogicalPos>,
         #[serde(default)]
         #[tsify(optional)]
         orientation: Option<PageOrientation>,
@@ -1671,6 +1691,12 @@ pub enum Command {
     /// Issue #860 — Word's horizontal line (full width, 1.5 pt, grey) at
     /// the caret, in place of the selection. The caret stands after it.
     InsertHorizontalLine,
+    /// Issue #871 — Word's `Ctrl+Shift+Enter`, Layout > Breaks > Column: a
+    /// column break (U+000E, saved as `<w:br w:type="column"/>`) at the
+    /// caret, in place of the selection. The text behind it goes on at the
+    /// top of the next column (the next page from the last one), in the same
+    /// paragraph. Rejected inside a table cell like the page break.
+    InsertColumnBreak,
 }
 
 /// Issue #866 — what a cross-reference repeats of its target.

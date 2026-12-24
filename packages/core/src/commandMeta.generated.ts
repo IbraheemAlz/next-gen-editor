@@ -219,6 +219,7 @@ export const COMMAND_META: { readonly [K in CommandType]: CommandMeta } = {
     SET_PAGE_COLOR: { variant: 'SetPageColor', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reads_clock: false },
     SET_WATERMARK: { variant: 'SetWatermark', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reads_clock: false },
     INSERT_HORIZONTAL_LINE: { variant: 'InsertHorizontalLine', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reads_clock: false },
+    INSERT_COLUMN_BREAK: { variant: 'InsertColumnBreak', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'body_only', status: { kind: 'implemented' }, protection: 'other', reads_clock: false },
 };
 
 /** Issue #345 — the protection classes each enforced mode admits

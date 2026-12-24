@@ -342,7 +342,7 @@ fn every_guard_kind_counts_in_the_tail() {
     let bytes = a.snapshot_bytes().expect("snapshot");
     let mut b = engine_over(DocumentTree::from_text("fresh"));
     let hostile_margins = Command::SetPageMargins {
-        at: bpos_top(0, 0),
+        at: Some(bpos_top(0, 0)),
         top_pt: 1e33,
         right_pt: 72.0,
         bottom_pt: 72.0,

@@ -383,7 +383,9 @@ fn read_only_refuses_every_change() {
             author: "A".into(),
         },
         Command::ToggleTrackChanges { enabled: true },
-        Command::InsertPageBreak { at: bpos_top(0, 0) },
+        Command::InsertPageBreak {
+            at: Some(bpos_top(0, 0)),
+        },
         /* Issues #847 / #848. */
         Command::ClearFormatting {
             scope: bridge::ClearFormattingScope::All,

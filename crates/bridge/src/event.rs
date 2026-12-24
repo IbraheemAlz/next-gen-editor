@@ -2306,6 +2306,11 @@ pub enum A11yObjectKind {
     /// Issue #860 — a horizontal line, mirrored as a `role="separator"`
     /// (no `id`, no `alt`).
     HorizontalLine,
+    /// Issue #871 — a manual page break, a `role="separator"` that says what
+    /// it is (no `id`, no `alt`).
+    PageBreak,
+    /// Issue #871 — a manual column break, likewise.
+    ColumnBreak,
 }
 
 /// Issue #215 — the inline image / text box a run's `U+FFFC` placeholder

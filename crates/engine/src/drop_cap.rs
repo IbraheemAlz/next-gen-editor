@@ -16,7 +16,8 @@ use crate::hidden_text::{HiddenText, SeamSide};
 use crate::page_decor::{drop_cap_from_bag, replace_in_bag};
 use crate::{
     Block, BlockPath, CharAdvanced, DocumentTree, DropCap, DropCapKind, GrabBag, LineHeight,
-    LogicalPos, ParaProperties, Paragraph, PathStep, SpanStyle, text_input::OBJECT_SENTINEL,
+    LogicalPos, ParaProperties, Paragraph, PathStep, SpanStyle,
+    text_input::{OBJECT_SENTINEL, is_space_or_break},
 };
 
 /// What a drop cap is made of.
@@ -100,7 +101,7 @@ fn first_letter(p: &Paragraph, hidden: &HiddenText<'_>) -> Option<u32> {
         .map(char::len_utf8)
         .sum();
     let first = seen.text[start..].chars().next()?;
-    if first.is_whitespace() || first == OBJECT_SENTINEL {
+    if is_space_or_break(first) || first == OBJECT_SENTINEL {
         return None;
     }
     let end = seen.paragraph(p).next_offset(start as u32);

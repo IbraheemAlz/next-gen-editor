@@ -305,7 +305,7 @@ fn the_numbers_of_a_right_to_left_section_stand_on_the_right() {
     apply(
         &mut e,
         Command::SetSectionDirection {
-            at: bpos_top(0, 0),
+            at: Some(bpos_top(0, 0)),
             direction: Direction::Rtl,
         },
     );

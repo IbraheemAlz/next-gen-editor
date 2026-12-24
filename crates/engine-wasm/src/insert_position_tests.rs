@@ -237,7 +237,7 @@ fn a_section_break_on_a_block_that_does_not_exist_is_refused_with_nothing_applie
     let mut e = engine_over("hello");
     for (block, offset) in [(1, 0), (22, MAX), (MAX - 1, 0), (MAX, MAX)] {
         let cmd = Command::InsertSectionBreak {
-            at: bpos_top(block, offset),
+            at: Some(bpos_top(block, offset)),
             kind: SectionBreakKind::NextPage,
         };
         let before = e.state_fingerprint_for_fuzzing();
@@ -246,7 +246,7 @@ fn a_section_break_on_a_block_that_does_not_exist_is_refused_with_nothing_applie
     }
     // A real paragraph with a huge offset snaps to its end, as before.
     let evt = e.apply_sync(Command::InsertSectionBreak {
-        at: bpos_top(0, MAX),
+        at: Some(bpos_top(0, MAX)),
         kind: SectionBreakKind::NextPage,
     });
     assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
@@ -334,15 +334,15 @@ fn position_commands(from: BridgeLogicalPos, to: BridgeLogicalPos) -> Vec<Vec<Co
             direction: BridgeDirection::Rtl,
         }),
         one(Command::SetColumns {
-            at: at(),
+            at: Some(at()),
             count: 2,
             gutter_pt: 12.0,
             cols: Vec::new(),
             separator: None,
         }),
-        one(Command::InsertPageBreak { at: at() }),
+        one(Command::InsertPageBreak { at: Some(at()) }),
         one(Command::InsertSectionBreak {
-            at: at(),
+            at: Some(at()),
             kind: SectionBreakKind::NextPage,
         }),
         one(Command::InsertField {
@@ -369,14 +369,14 @@ fn position_commands(from: BridgeLogicalPos, to: BridgeLogicalPos) -> Vec<Vec<Co
             borders: BridgeCellBorders::default(),
         }),
         one(Command::SetPageMargins {
-            at: at(),
+            at: Some(at()),
             top_pt: 72.0,
             right_pt: 72.0,
             bottom_pt: 72.0,
             left_pt: 72.0,
         }),
         one(Command::SetPageOrientation {
-            at: at(),
+            at: Some(at()),
             orientation: PageOrientation::Landscape,
         }),
         one(Command::SetPageBorders {

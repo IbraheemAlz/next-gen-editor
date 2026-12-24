@@ -570,9 +570,15 @@ export interface EditorCommands {
         options?: ColumnOptions,
     ): Promise<Event>;
     /** Issue #75 — Word's Ctrl+Enter: insert a manual page break
-     *  (`<w:br w:type="page"/>`) at the caret, replacing any selection.
-     *  Rejected with `Event::Error` inside a table cell. */
+     *  (`<w:br w:type="page"/>`), replacing any selection; the text behind it
+     *  starts a new paragraph on the next page (issue #1041). Without `at`
+     *  the engine puts it at its own caret. Rejected with `Event::Error`
+     *  inside a table cell. */
     insertPageBreak(at?: LogicalPos): Promise<Event>;
+    /** Issue #871 — Word's Ctrl+Shift+Enter: the text behind the caret goes
+     *  on in the next column (`<w:br w:type="column"/>`). Rejected like
+     *  `insertPageBreak`. */
+    insertColumnBreak(): Promise<Event>;
     /** Phase 3 (#40) — insert a REAL section break (splits the caret
      *  paragraph into two sections; the following section begins per
      *  `kind`). Distinct from `insertPageBreak`, which inserts a manual
@@ -1217,11 +1223,12 @@ function build(
                 ...options,
             }),
         insertPageBreak: (at) =>
-            dispatch({ type: 'INSERT_PAGE_BREAK', at: at ?? currentCaret() }),
+            dispatch({ type: 'INSERT_PAGE_BREAK', ...(at === undefined ? {} : { at }) }),
+        insertColumnBreak: () => dispatch({ type: 'INSERT_COLUMN_BREAK' }),
         insertSectionBreak: (kind, at) =>
             dispatch({
                 type: 'INSERT_SECTION_BREAK',
-                at: at ?? currentCaret(),
+                ...(at === undefined ? {} : { at }),
                 kind,
             }),
         enterHeaderFooter: (page, area) =>

@@ -149,7 +149,7 @@ pub(crate) fn make_room(markers: &mut [SourceMarker], off: u32, len: u32) {
     let mut behind = false;
     for m in markers {
         if m.at == off {
-            behind |= !m.role.is_verbatim();
+            behind |= m.role.must_survive();
             if !behind && m.is_bookmark_end() && !follows_the_typing(m) {
                 continue;
             }

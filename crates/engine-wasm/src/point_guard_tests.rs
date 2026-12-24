@@ -111,7 +111,7 @@ fn first_paragraph(e: &Engine) -> engine::Paragraph {
 
 fn margins(top: f32, right: f32, bottom: f32, left: f32) -> Command {
     Command::SetPageMargins {
-        at: bpos_top(0, 0),
+        at: Some(bpos_top(0, 0)),
         top_pt: top,
         right_pt: right,
         bottom_pt: bottom,
@@ -202,7 +202,7 @@ fn margins_that_swallow_a_letter_page_are_refused_and_the_section_is_untouched()
 
 fn columns(count: u8, gutter_pt: f32, cols: Vec<BridgeColumn>) -> Command {
     Command::SetColumns {
-        at: bpos_top(0, 0),
+        at: Some(bpos_top(0, 0)),
         count,
         gutter_pt,
         cols,

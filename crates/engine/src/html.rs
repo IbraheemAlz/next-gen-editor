@@ -24,6 +24,7 @@ use crate::media::{
     media_fingerprint, mint_media_key,
 };
 use crate::numbering::NumberingDefinitions;
+use crate::text_input::{COLUMN_BREAK, PAGE_BREAK};
 use crate::{
     Alignment, Block, BorderStroke, BorderStyle, CellBorders, CellProperties, FontFamily,
     Hyperlink, ImageBlob, InlineKind, InlineObject, ListItem, ParaProperties, Paragraph, SpanStyle,
@@ -350,16 +351,45 @@ fn css_font_family(v: &str) -> Option<FontFamily> {
 /* Serialization — Paragraph -> HTML                                       */
 /* ======================================================================= */
 
-/// Escape `text` for HTML text content: `&`, `<`, `>`.
+/// Escape `text` for HTML text content: `&`, `<`, `>`, and the manual page and
+/// column breaks as Word's markup for them (issues #871 / #1041), which
+/// [`page_or_column_break`] reads back. As characters they are white space and
+/// an unprintable control in HTML.
 pub fn escape_text_into(text: &str, out: &mut String) {
     for c in text.chars() {
         match c {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
+            PAGE_BREAK => out.push_str("<br clear=\"all\" style=\"page-break-before:always\">"),
+            /* `break-before` too: a browser that cleans what it puts on the
+            clipboard drops the property it does not know. */
+            COLUMN_BREAK => out.push_str(
+                "<br clear=\"all\" style=\"mso-column-break-before:always;break-before:column\">",
+            ),
             _ => out.push(c),
         }
     }
+}
+
+/// The break a `<br>` (its tag `body`) stands for when it is no line break: a
+/// page break or a column break, as [`escape_text_into`], Word and a browser's
+/// own rewriting of either spell them.
+fn page_or_column_break(body: &str) -> Option<char> {
+    let css = extract_attr(body, "style")?;
+    css.split(';').find_map(|decl| {
+        let (name, value) = decl.split_once(':')?;
+        let value = value.trim().to_ascii_lowercase();
+        match (name.trim().to_ascii_lowercase().as_str(), value.as_str()) {
+            ("mso-column-break-before", "always") | ("break-before", "column") => {
+                Some(COLUMN_BREAK)
+            }
+            ("page-break-before", "always") | ("break-before", "page" | "always") => {
+                Some(PAGE_BREAK)
+            }
+            _ => None,
+        }
+    })
 }
 
 /// Issue #713 — escape `value` for a quoted HTML attribute value: `&`,
@@ -2873,6 +2903,23 @@ enum BuilderEvent {
     Object(InlineObject, Option<String>, SpanStyle),
 }
 
+impl BuilderEvent {
+    /// Issue #599 - inter-tag formatting whitespace is ASCII; a paragraph
+    /// holding only `&nbsp;` is a blank line the author wrote (Word's
+    /// clipboard HTML spells every empty paragraph that way), and `str::trim`
+    /// would drop it as Unicode white space.
+    fn is_white_space(&self) -> bool {
+        let gap = |c: char| c != PAGE_BREAK && c.is_ascii_whitespace();
+        matches!(self, Self::Text(t, ..) if t.chars().all(gap))
+    }
+
+    /// One of [`page_or_column_break`].
+    fn is_break(&self) -> bool {
+        matches!(self, Self::Text(t, ..) if *t == PAGE_BREAK.to_string()
+            || *t == COLUMN_BREAK.to_string())
+    }
+}
+
 /// Accumulates the events of one paragraph, then bakes them into a
 /// `Paragraph` with `inline_objects` set in document order.
 #[derive(Default)]
@@ -2909,16 +2956,7 @@ impl ParaBuilder {
     }
 
     fn is_empty(&self) -> bool {
-        self.events.iter().all(|e| match e {
-            /* Issue #599 - inter-tag formatting whitespace is ASCII; a
-            paragraph holding only `&nbsp;` is a blank line the author wrote
-            (Word's clipboard HTML spells every empty paragraph that way),
-            and `str::trim` would drop it as Unicode white space. */
-            BuilderEvent::Text(t, ..) => {
-                t.trim_matches(|c: char| c.is_ascii_whitespace()).is_empty()
-            }
-            BuilderEvent::Object(..) => false,
-        })
+        self.events.iter().all(BuilderEvent::is_white_space)
     }
 
     /// Bake into a `Paragraph`, or `None` when the paragraph holds no
@@ -2928,6 +2966,11 @@ impl ParaBuilder {
         if self.events.is_empty() || self.is_empty() {
             self.events.clear();
             return None;
+        }
+        /* Beside a break that is alone in its paragraph the white space is the
+        markup's: it would stand on a line of its own behind the break. */
+        if (self.events.iter()).all(|e| e.is_white_space() || e.is_break()) {
+            self.events.retain(BuilderEvent::is_break);
         }
         let mut text = String::new();
         let mut spans: Vec<StyleRun> = Vec::new();
@@ -3047,6 +3090,13 @@ fn from_html_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Paragraph> {
     let hides = |stack: &[Frame], frames: &[BlockFrame]| {
         frames.last().is_some_and(|f| f.hides) || stack.iter().any(|f| f.style.vanish == Some(true))
     };
+    let text_style = |stack: &[Frame], frames: &[BlockFrame]| {
+        let mut style = resolved(stack);
+        if hides(stack, frames) {
+            style.vanish = Some(true);
+        }
+        style
+    };
     /* Issue #378 — how many `stack` / `frames` entries are open under each
     tag name. A close tag naming none of them is ignored WITHOUT scanning
     the stack: a hostile tower's thousands of `</table>`s, closing cells
@@ -3153,6 +3203,14 @@ fn from_html_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Paragraph> {
                         }
                         None => break,
                     }
+                }
+                if name == "br"
+                    && ignoring == 0
+                    && let Some(br) = page_or_column_break(tag_body)
+                {
+                    let style = text_style(&stack, &frames);
+                    cur.push_text(br.encode_utf8(&mut [0; 4]), style, link(&links).as_deref());
+                    continue;
                 }
                 if is_block(&name) {
                     if let Some(p) = finish_paragraph(&mut cur, &frames, target) {
@@ -3292,10 +3350,7 @@ fn from_html_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Paragraph> {
             let end = html[from..].find('<').map_or(html.len(), |rel| from + rel);
             if ignoring == 0 {
                 let chunk = collapse_ws(&decode_entities(&html[i..end]));
-                let mut style = resolved(&stack);
-                if hides(&stack, &frames) {
-                    style.vanish = Some(true);
-                }
+                let style = text_style(&stack, &frames);
                 cur.push_text(&chunk, style, link(&links).as_deref());
             }
             i = end;

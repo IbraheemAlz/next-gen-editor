@@ -23,6 +23,7 @@ use crate::parts::footnotes::emit_note_pr;
 use crate::parts::omml;
 use crate::schema::NsFamily;
 use crate::schema::block_envelope::EnvelopeStack;
+use crate::schema::breaks::BreakKind;
 use crate::schema::comment_anchors;
 use crate::schema::ct_ppr::ppr_child_rank;
 use crate::schema::ct_rpr::{mark_rpr_style, rpr_child_rank, unmodeled_rpr_children};
@@ -1359,13 +1360,9 @@ fn serialize_paragraph_body(para: &Paragraph, out: &mut String, hyperlink_rel_ma
     the cut-point walk. The fast path stays open for plain
     paragraphs that carry no overlays AND no break characters. */
     let has_break = para.text.chars().any(|c| {
-        c == '\u{2028}'
-            || c == '\u{000C}'
-            || c == engine::text_input::COLUMN_BREAK
-            /* Issue #357 — `<w:cr/>`; issue #335 — a hyphen element is a
-            leaf of its own; the `<w:dir>` / `<w:bdo>` controls become
-            wrappers. */
-            || c == engine::run_content::CARRIAGE_RETURN
+        BreakKind::of(c).is_some()
+            /* Issue #335 — a hyphen element is a leaf of its own; the
+            `<w:dir>` / `<w:bdo>` controls become wrappers. */
             || engine::run_content::is_bidi_wrapper_control(c)
             || c == engine::run_content::SOFT_HYPHEN
             || c == engine::run_content::NON_BREAKING_HYPHEN
@@ -2046,38 +2043,34 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
                 first: run.start as usize == lo,
             })
     };
-    /* Phase 2 audit (gap A.12) — `<w:br>` round-trip. Reader maps
-    `<w:br/>` to U+2028 LINE SEPARATOR and `<w:br w:type="page"/>` to
-    U+000C FORM FEED in `para.text`. Both characters are mandatory-
-    break per UAX-14, so the layout shaper already line-breaks at
-    them. The writer emits a dedicated `<w:r><w:br/></w:r>` /
-    `<w:r><w:br w:type="page"/></w:r>` run at each occurrence so the
-    re-saved file uses Word's structural form, not the bare Unicode
-    character (which Word would render as a "missing-glyph" box). */
-    let mut break_at: std::collections::HashMap<usize, BreakKind> =
-        std::collections::HashMap::new();
-    /* Audit gap A.M5 — `<w:tab/>` round-trip. Reader stashes the literal
-    U+0009 byte at every tab anchor; the writer reinjects the structural
-    `<w:r><w:tab/></w:r>` run at the same offset. Tabs sit alongside
-    `<w:br>` in the cut set because the same boundary mechanic applies. */
+    /* Audit gaps A.12 / A.M5 — a break and a tab are characters of the text
+    here (U+2028, U+000C, U+000E, U+000D; U+0009) and elements of a run in
+    the file, never the bare character, which Word would draw as a
+    "missing-glyph" box. Issue #871 — a break the source spelled with more
+    than its kind (`w:clear`) keeps its own element. */
+    let source_breaks: std::collections::HashMap<usize, &[u8]> = markup
+        .map_or(&[][..], |m| m.markers.as_slice())
+        .iter()
+        .filter(|mk| mk.role == engine::MarkerRole::Break)
+        .map(|mk| (mk.at as usize, mk.xml.as_slice()))
+        .collect();
+    let break_element = |at: usize, kind: BreakKind| -> &str {
+        source_breaks
+            .get(&at)
+            .filter(|xml| kind.is_spelled_by(xml))
+            .and_then(|xml| std::str::from_utf8(xml).ok())
+            .unwrap_or(kind.element())
+    };
     /* Issue #335 — the soft / non-breaking hyphen characters ride the same
     mechanic: each is its own leaf (`<w:softHyphen/>` /
     `<w:noBreakHyphen/>`), never the raw character inside a `<w:t>` —
     except inside a source run that spelled them literally
     ([`SourceRun::literal_hyphens`]), which keeps its spelling. */
-    let mut leaf_at: std::collections::HashMap<usize, &'static str> =
-        std::collections::HashMap::new();
+    let mut leaf_at: std::collections::HashMap<usize, &str> = std::collections::HashMap::new();
     let mut bidi_ctrl_at: std::collections::HashSet<usize> = std::collections::HashSet::new();
     for (idx, ch) in para.text.char_indices() {
-        let kind = match ch {
-            '\u{2028}' => Some(BreakKind::Line),
-            '\u{000C}' => Some(BreakKind::Page),
-            engine::text_input::COLUMN_BREAK => Some(BreakKind::Column),
-            engine::run_content::CARRIAGE_RETURN => Some(BreakKind::CarriageReturn),
-            _ => None,
-        };
-        if let Some(k) = kind {
-            break_at.insert(idx, k);
+        if let Some(kind) = BreakKind::of(ch) {
+            leaf_at.insert(idx, break_element(idx, kind));
             cuts.insert(idx);
             cuts.insert(idx + ch.len_utf8());
         }
@@ -2364,9 +2357,7 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
                 open_run = Some(key);
                 open_run_pad = src.run.pad.as_ref().map_or(&[], |p| p.close.as_slice());
             }
-            if let Some(&kind) = break_at.get(&lo) {
-                sink.push_str(kind.element());
-            } else if let Some(leaf) = leaf_at.get(&lo) {
+            if let Some(leaf) = leaf_at.get(&lo) {
                 sink.push_str(leaf);
             } else if let Some(leaf) = &object_leaf {
                 sink.push_str(leaf);
@@ -2374,16 +2365,10 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
                 push_text_element(&para.text[lo..hi], in_del, Some(src.run), sink);
             }
             continue;
-        } else if let Some(&kind) = break_at.get(&lo) {
-            /* `<w:br/>` / `<w:br w:type="page"/>` runs replace the
-            U+2028 / U+000C character — emit the structural element so
-            Word doesn't render the bare Unicode char as a tofu box. */
-            emit_br_run(kind, out);
         } else if let Some(leaf) = leaf_at.get(&lo) {
-            /* Audit gap A.M5 — emit the structural `<w:tab/>` element
-            instead of a literal HT byte; the rPr applies to the tab
-            run so an inherited bold/italic style still survives. Issue
-            #335 — the hyphen elements likewise. */
+            /* Audit gap A.M5 — the element, not the character, in a run
+            with its formatting: a line that holds nothing but a tab or a
+            break is as high as that says. */
             emit_leaf_run(&style_at(lo), leaf, out);
         } else if let Some(leaf) = &object_leaf {
             /* Issue #357 — `<w:sym>` / `<w:ptab>` outside a source run. */
@@ -2731,6 +2716,9 @@ fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> V
             m.markers
                 .iter()
                 .filter(|mk| valid || mk.role.must_survive())
+                /* Issue #871 — a break's element is written with its
+                character. */
+                .filter(|mk| mk.role != engine::MarkerRole::Break)
                 /* Issue #243 — a comment anchor only while the tree agrees. */
                 .filter(|mk| comment_anchors::keep_marker(para, mk))
                 /* Issue #384 — a `_Toc*` bookmark end only while the
@@ -3101,39 +3089,8 @@ fn emit_field_epilogue(out: &mut String) {
     out.push_str("<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>");
 }
 
-/// Phase 2 audit (gap A.12) — `<w:br>` variants. Reader maps
-/// `<w:br/>` (default or `w:type="textWrapping"`) to U+2028 LINE
-/// SEPARATOR and `<w:br w:type="page"/>` to U+000C FORM FEED.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BreakKind {
-    Line,
-    Page,
-    /// Issue #871 — U+000E.
-    Column,
-    /// Issue #357 — `<w:cr/>` (U+000D): a line break written as the
-    /// element it was read from.
-    CarriageReturn,
-}
-
-impl BreakKind {
-    fn element(self) -> &'static str {
-        match self {
-            BreakKind::Line => "<w:br/>",
-            BreakKind::Page => "<w:br w:type=\"page\"/>",
-            BreakKind::Column => "<w:br w:type=\"column\"/>",
-            BreakKind::CarriageReturn => "<w:cr/>",
-        }
-    }
-}
-
-fn emit_br_run(kind: BreakKind, out: &mut String) {
-    out.push_str("<w:r>");
-    out.push_str(kind.element());
-    out.push_str("</w:r>");
-}
-
-/// Audit gap A.M5 — `<w:tab/>` round-trip. Emitted as its own `<w:r>`
-/// so the surrounding rPr applies (bold/italic on a tab is legal and
+/// Audit gap A.M5 — `<w:tab/>` and `<w:br/>` round-trip. Emitted as its own
+/// `<w:r>` so the surrounding rPr applies (bold/italic on a tab is legal and
 /// Word emits it that way). `delete_kind` flips the wrapping element
 /// when the tab sits inside a `<w:del>` block — the tab element itself
 /// has no body so it does not switch tag names, only the enclosing
@@ -12005,6 +11962,11 @@ mod tests {
 #[cfg(test)]
 #[path = "writer_inline_span_tests.rs"]
 mod inline_span_tests;
+
+/* Issue #871 — the breaks of a run. */
+#[cfg(test)]
+#[path = "writer_break_tests.rs"]
+mod break_tests;
 
 /// Issue #866 — bookmarks added, edited around and deleted.
 #[cfg(test)]

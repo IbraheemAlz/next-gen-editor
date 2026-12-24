@@ -389,6 +389,9 @@ mod math_linear;
 pub mod media;
 pub mod numbering;
 pub mod package;
+mod page_breaks;
+#[cfg(test)]
+mod page_breaks_tests;
 pub mod page_decor;
 pub use drop_cap::{DropCapSettings, DropCapSite, DropCapSize};
 pub use page_decor::{
@@ -2459,11 +2462,16 @@ impl SourceMarker {
 ///   closer without an opener is skipped, and a range that would cross a
 ///   regenerated wrapper (hyperlink, revision, field) is widened to
 ///   enclose it. Tier 3 like [`Self::Content`].
+/// - [`Self::Break`] (issue #871): the `<w:br …/>` the break character AT the
+///   offset was read from, kept when it says more than its kind (`w:clear`).
+///   It belongs to that character: it goes where the character goes, and with
+///   it.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
 pub enum MarkerRole {
     #[default]
     Verbatim,
     Content,
+    Break,
     Open {
         id: u32,
         #[serde(with = "serde_bytes")]
@@ -2481,7 +2489,10 @@ impl MarkerRole {
 
     /// `true` for markup that must survive stale offsets.
     pub fn must_survive(&self) -> bool {
-        !self.is_verbatim()
+        match self {
+            Self::Content | Self::Open { .. } | Self::Close { .. } => true,
+            Self::Verbatim | Self::Break => false,
+        }
     }
 }
 
@@ -2614,6 +2625,7 @@ impl SourceMarkup {
             r.end = map(r.end);
         }
         m.runs.retain(|r| r.start < r.end);
+        m.drop_breaks(s, e);
         bookmarks::drop_emptied(&mut m.markers, s, e);
         for mk in &mut m.markers {
             mk.at = map(mk.at);
@@ -2621,10 +2633,18 @@ impl SourceMarkup {
         m.text_len -= gap;
     }
 
+    /// Issue #871 — the break characters of `[s, e)` leave the text, and
+    /// their source elements with them.
+    pub(crate) fn drop_breaks(&mut self, s: u32, e: u32) {
+        self.markers
+            .retain(|mk| mk.role != MarkerRole::Break || mk.at < s || mk.at >= e);
+    }
+
     /// Split for [`Paragraph::split_at`] at byte `at` of a text `old_len`
     /// bytes long. The left half keeps the paragraph identity
     /// (`w14:paraId` / `w14:textId`); the right half gets the remaining
-    /// attributes (rsids) only. Markers at the split point stay left.
+    /// attributes (rsids) only. Markers at the split point stay left, but
+    /// for the element of a break that stands there: the character goes right.
     pub fn split_at(
         slot: &Option<Box<Self>>,
         old_len: u32,
@@ -2671,7 +2691,7 @@ impl SourceMarkup {
                 }
             }
             for mk in &m.markers {
-                if mk.at <= at {
+                if mk.at < at || (mk.at == at && mk.role != MarkerRole::Break) {
                     left.markers.push(mk.clone());
                 } else {
                     right.markers.push(SourceMarker {
@@ -10187,52 +10207,6 @@ impl DocumentTree {
                 ..PageSetupChange::default()
             },
         )
-    }
-
-    /// Sprint 2 (UI Edition) — set `ParaProperties.page_break_before`
-    /// on the paragraph identified by `pos`. The flag is already
-    /// honoured by the paginator (renders from `<w:pageBreakBefore>`
-    /// on `.docx` load); this method is what the editor calls when the
-    /// user inserts a page break via `Ctrl+Enter`.
-    pub fn set_page_break_before(&self, pos: LogicalPos, value: bool) -> Self {
-        let mut blocks = self.blocks.clone();
-        let _ = mutate_paragraph_in_top(&mut blocks, &pos.path, |para| {
-            para.props.page_break_before = value;
-        });
-        Self {
-            blocks,
-            body_section: self.body_section.clone(),
-            headers: self.headers.clone(),
-            footers: self.footers.clone(),
-            media: self.media.clone(),
-            footnote_stories: self.footnote_stories.clone(),
-            endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
-            notes_dirty: self.notes_dirty.clone(),
-            comment_defs: self.comment_defs.clone(),
-            comment_ranges: self.comment_ranges.clone(),
-            deleted_comments: self.deleted_comments.clone(),
-            settings: self.settings.clone(),
-            styles: self.styles.clone(),
-            table_styles: self.table_styles.clone(),
-            style_defaults: self.style_defaults.clone(),
-            style_run_defaults: self.style_run_defaults.clone(),
-            line_number_style: self.line_number_style.clone(),
-            default_char_style: self.default_char_style.clone(),
-            char_styles: self.char_styles.clone(),
-            styles_dirty: self.styles_dirty,
-            numbering: self.numbering.clone(),
-            hf_dirty: self.hf_dirty.clone(),
-            hf_copied_from: self.hf_copied_from.clone(),
-            settings_dirty: self.settings_dirty,
-            document_root_attrs: self.document_root_attrs.clone(),
-            part_root_attrs: self.part_root_attrs.clone(),
-            document_envelope: self.document_envelope.clone(),
-            source_package: self.source_package.clone(),
-            theme: self.theme.clone(),
-            charts: self.charts.clone(),
-        }
     }
 
     /* ===========================================================

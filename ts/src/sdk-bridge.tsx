@@ -157,7 +157,9 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
                         <LinkButton />
                         <NoteButtons />
                         <TextBoxButton />
-                        <LayoutControls />
+                        <LayoutControls
+                            beforeInsert={() => placeCaretForTyping(props.client)}
+                        />
                         <PageColorMenu />
                         <WatermarkMenu />
                         <ReviewControls />

@@ -44,6 +44,7 @@
 //! Never classify words anywhere else: every caller goes through this
 //! module.
 
+use crate::text_input::is_break;
 use unicode_segmentation::UnicodeSegmentation;
 
 /// The class of a word unit (module docs).
@@ -61,16 +62,6 @@ pub struct WordUnit {
     pub start: usize,
     pub end: usize,
     pub class: WordClass,
-}
-
-/// A UAX #29 newline (WB3a / WB3b): a break, never a separator. The model
-/// writes a line break as `U+2028`, a page break as `U+000C` and a column
-/// break as `U+000E`.
-fn is_break(c: char) -> bool {
-    matches!(
-        c,
-        '\n' | '\u{000B}' | '\u{000C}' | '\r' | '\u{000E}' | '\u{0085}' | '\u{2028}' | '\u{2029}'
-    )
 }
 
 fn classify(segment: &str) -> WordClass {
