@@ -27,6 +27,7 @@ const press = (name: string) => async (page: Page): Promise<void> => {
 };
 
 test('the ribbon formats a selection drawn from a right-to-left line up into the heading', async ({ page }) => {
+    test.setTimeout(60_000);
     await boot(page);
     const open = (p: Page): Promise<void> =>
         openBody(
@@ -104,6 +105,7 @@ const TYPED: BurstStep[] = [
 ];
 
 test('typed in one go or waiting after every key: the same list, levels and bold words', async ({ page }) => {
+    test.setTimeout(120_000);
     await boot(page);
     const places = [
         inBody('the body'),

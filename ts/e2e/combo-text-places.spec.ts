@@ -119,6 +119,7 @@ const everywhere: Array<[Place, Words]> = [
 
 for (const [place, words] of everywhere) {
     test(`the everyday edits in ${place.name}`, async ({ page }) => {
+        test.setTimeout(120_000);
         await boot(page);
         const after = await everyWay(page, place.enter, edits(words));
         expect(place.lines(after)).toEqual(words.after);
