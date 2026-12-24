@@ -330,6 +330,8 @@ fn on_characters() -> Vec<Value> {
         json!({"type": "FORMAT_SELECTION", "op": "FontLarger"}),
         json!({"type": "FORMAT_SELECTION", "op": "FontPointDown"}),
         json!({"type": "CLEAR_FORMATTING", "scope": "Character"}),
+        json!({"type": "NEW_STYLE", "name": "Own words", "kind": "Character"}),
+        json!({"type": "UPDATE_STYLE", "style_id": "Strong"}),
     ]
 }
 
@@ -348,6 +350,8 @@ fn on_paragraphs(at: Place) -> Vec<Value> {
         json!({"type": "SET_TAB_STOPS", "stops": [
             {"position_pt": 72.0, "kind": "Left", "leader": null}]}),
         json!({"type": "APPLY_STYLE", "range": null, "style_id": "Heading1"}),
+        json!({"type": "NEW_STYLE", "name": "Own lines", "kind": "Paragraph"}),
+        json!({"type": "UPDATE_STYLE", "style_id": "Heading1"}),
         json!({"type": "TOGGLE_LIST", "kind": "Bullet"}),
         json!({"type": "TOGGLE_LIST", "kind": "Off"}),
         json!({"type": "SET_LIST_FORMAT", "format": {"type": "BULLET", "text": "*"}}),
@@ -677,7 +681,10 @@ fn the_line_around_a_control_can_be_aligned_from_outside_it() {
             let evt = send(&mut e, &cmd);
             /* Clearing (#905) and painting are about the word at the caret too. */
             let of_the_word = cmd["scope"] == "All" || cmd["type"] == "PASTE_FORMATTING";
-            if locked(&evt) != (place.from == 6 && of_the_word) {
+            /* A style takes over the formatting of all text of its paragraph. */
+            let of_the_line =
+                ["NEW_STYLE", "UPDATE_STYLE"].contains(&cmd["type"].as_str().unwrap());
+            if locked(&evt) != (of_the_line || place.from == 6 && of_the_word) {
                 wrong.push(format!("{place:?}: {cmd}: {}", brief(&evt)));
             }
             assert_eq!(sdt_bytes(&saved(&mut e), RUN), before, "{cmd}");
