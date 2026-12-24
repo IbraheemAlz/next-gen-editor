@@ -559,9 +559,6 @@ test('a missing package row: recovery prefers an older snapshot that still has i
                 const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
                 const evt = await dispatch({ type: 'OPEN_DOCUMENT', bytes, format: 'docx', name });
                 if (evt.type === 'ERROR') throw new Error(`open ${name}: ${evt.message}`);
-                /* A font it brings is a row of the log too, and a late one makes
-                   one snapshot more. */
-                await w.__fontRegistry.settled();
             };
             const save = async (): Promise<Uint8Array> => {
                 const evt = await dispatch({ type: 'SAVE_DOCUMENT', format: 'docx' });
