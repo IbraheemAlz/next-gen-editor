@@ -15,9 +15,11 @@ const LINES = 70;
 async function open(page: Page, rtl: boolean): Promise<void> {
     await boot(page);
     const mark = rtl ? '<w:bidi/>' : '';
-    const body = Array.from({ length: LINES }, (_, i) =>
-        p(rtl ? `سطر ${i + 1}` : `line ${i + 1}`, mark),
-    ).join('');
+    const line = (i: number): string =>
+        rtl
+            ? `<w:p><w:pPr>${mark}</w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t>سطر ${i}</w:t></w:r></w:p>`
+            : p(`line ${i}`);
+    const body = Array.from({ length: LINES }, (_, i) => line(i + 1)).join('');
     const columns = `<w:cols w:num="2" w:space="720"/>${mark}`;
     const xml = documentXml(
         `${body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>` +
@@ -65,13 +67,14 @@ for (const rtl of [false, true]) {
         /* All the lines in one go. */
         await press(page, 'Control+Home');
         const down = Array.from({ length: LINES - 1 }, () => ({ key: 'ArrowDown' }));
-        await burst(page, [...down, 'X']);
+        const letter = rtl ? 'ن' : 'X';
+        await burst(page, [...down, letter]);
         await settle(page);
         const mirror = page.locator('.a11y-mirror');
-        await expect(mirror).toContainText(rtl ? `Xسطر ${LINES}` : `Xline ${LINES}`);
+        await expect(mirror).toContainText(letter + (rtl ? `سطر ${LINES}` : `line ${LINES}`));
         const up = Array.from({ length: LINES - 1 }, () => ({ key: 'ArrowUp' }));
-        await burst(page, [{ key: 'Home' }, ...up, 'Y']);
+        await burst(page, [{ key: 'Home' }, ...up, letter]);
         await settle(page);
-        await expect(mirror).toContainText(rtl ? 'Yسطر 1' : 'Yline 1');
+        await expect(mirror).toContainText(letter + (rtl ? 'سطر 1' : 'line 1'));
     });
 }
