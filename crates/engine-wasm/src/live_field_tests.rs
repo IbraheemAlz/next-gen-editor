@@ -399,3 +399,38 @@ fn every_row_of_a_table_shows_the_page_it_stands_on() {
     assert_eq!(numbers[0], 10);
     assert!(numbers.is_sorted() && numbers[59] > 10, "{numbers:?}");
 }
+
+/// The caret stays behind the text it stood behind when an update makes the
+/// numbers in front of it longer or shorter, in the body and in a story.
+#[test]
+fn an_update_leaves_the_caret_behind_the_same_text() {
+    let field = |start, end, code: &str| engine::Field {
+        start,
+        end,
+        instruction: code.into(),
+        span: None,
+        source: None,
+    };
+    let mut p = engine::Paragraph {
+        text: "1000 of 1 pages".into(),
+        ..Default::default()
+    };
+    p.fields = vec![field(0, 4, "PAGE"), field(8, 9, "NUMPAGES")];
+    let mut doc = DocumentTree::from_text(&"\u{000C}".repeat(10));
+    doc.blocks.push_front(engine::Block::Paragraph(p.clone()));
+    let after = [(4, 1), (8, 5), (9, 7), (12, 10), (15, 13)];
+    for (at, now) in after {
+        let mut e = tests::test_engine_with_doc(doc.clone());
+        e.selection = Some(SelectionState {
+            anchor: bpos_top(0, 0),
+            caret: bpos_top(0, at),
+            ideal_x: None,
+            kind: SelectionKind::Linear,
+        });
+        apply(&mut e, Command::UpdateFields);
+        let text = &e.undo.current().nth_paragraph(0).expect("text").text;
+        assert_eq!(text, "1 of 10 pages");
+        let sel = e.selection.as_ref().expect("a selection");
+        assert_eq!((sel.anchor.offset, sel.caret.offset), (0, now), "from {at}");
+    }
+}

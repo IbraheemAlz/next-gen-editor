@@ -893,6 +893,26 @@ fn shift_pos_across_tocs(
     }
 }
 
+/// Where the body position `pos` of `old` is in `new`, the same document with
+/// its fields updated: behind the text it stood behind.
+fn pos_after_update(
+    old: &DocumentTree,
+    new: &DocumentTree,
+    pos: BridgeLogicalPos,
+) -> BridgeLogicalPos {
+    let moved = shift_pos_across_tocs(old, new, pos.clone());
+    if moved.offset != pos.offset {
+        return clamp_pos(new, moved);
+    }
+    let was = old.paragraph_at_path(&to_engine_pos(pos).path);
+    let is = new.paragraph_at_path(&to_engine_pos(moved.clone()).path);
+    let offset = match (was, is) {
+        (Some(was), Some(is)) => was.offset_after_update(is, moved.offset),
+        _ => moved.offset,
+    };
+    clamp_pos(new, BridgeLogicalPos { offset, ..moved })
+}
+
 /// Issue #87 — record a sub-paginator degradation (no page index).
 fn note_layout_degradation(reason: LayoutDegradeReason) {
     /* Issue #318 — the sink's strict switch, the counterpart of
@@ -16992,40 +17012,36 @@ impl Engine {
             Some(StoryHistory::Tree(before)) => Some(StoryHistory::Updated(before)),
             other => other,
         };
+        let mut old_text = self.with_selection_doc(DocumentTree::clone);
+        let mut selected = self.selection.clone();
+        let in_story = self.story_active();
         self.push_edit(new_doc);
         /* The open story is addressed by a place in the body: a longer
         result in front of a text box, a longer table of contents move it. */
         self.story_validity_guard(history.as_ref());
-        if let Some(sel) = self.selection.clone() {
-            /* Issue #81 — a regenerated TOC changes the body's block
-            count: carry a body caret across the regions first. */
-            let (anchor, caret) = if self.story_active() {
-                (sel.anchor, sel.caret)
-            } else {
-                let new_doc = self.undo.current();
-                (
-                    shift_pos_across_tocs(&old_doc, new_doc, sel.anchor),
-                    shift_pos_across_tocs(&old_doc, new_doc, sel.caret),
-                )
-            };
-            let clamped = self.with_selection_doc(|d| SelectionState {
-                anchor: clamp_pos(d, anchor),
-                caret: clamp_pos(d, caret),
+        if in_story && !self.story_active() {
+            old_text = old_doc.clone();
+            selected = self.selection.clone();
+        }
+        if let Some(sel) = selected {
+            let carried = self.with_selection_doc(|d| SelectionState {
+                anchor: pos_after_update(&old_text, d, sel.anchor),
+                caret: pos_after_update(&old_text, d, sel.caret),
                 ideal_x: None,
                 kind: sel.kind,
             });
-            self.selection = Some(clamped);
+            self.selection = Some(carried);
         }
         /* Issue #478 — F9 inside a header / footer / note / text-box
         story restamps the BODY too (a PAGE result shrinking from "12" to
         "1", a TOC gaining or losing entries): carry the stashed body
-        selection across the regenerated TOCs and clamp it, exactly like
-        a body caret, so it never addresses text that is gone. */
+        selection like a body caret, so it never addresses text that is
+        gone. */
         if self.story_active()
             && let Some(stashed) = self.stashed_body_selection.clone()
         {
             let new_doc = self.undo.current();
-            let carry = |p| clamp_pos(new_doc, shift_pos_across_tocs(&old_doc, new_doc, p));
+            let carry = |p| pos_after_update(&old_doc, new_doc, p);
             self.stashed_body_selection = Some(SelectionState {
                 anchor: carry(stashed.anchor),
                 caret: carry(stashed.caret),

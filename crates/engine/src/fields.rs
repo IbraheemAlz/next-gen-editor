@@ -1633,6 +1633,20 @@ fn for_each_paragraph_deep_slice(blocks: &[Block], f: &mut impl FnMut(BlockPath,
     crate::for_each_paragraph_nested(blocks.iter(), &mut |path, p| f(path, p));
 }
 
+impl Paragraph {
+    /// Where the byte `offset` is in `updated`, the same paragraph with other
+    /// results in its fields: as far behind the last field in front of it.
+    pub fn offset_after_update(&self, updated: &Paragraph, offset: u32) -> u32 {
+        if self.fields.len() != updated.fields.len() {
+            return offset;
+        }
+        let pairs = self.fields.iter().zip(&updated.fields);
+        let in_front = pairs.filter(|(was, _)| was.end <= offset);
+        let last = in_front.max_by_key(|(was, _)| was.end);
+        last.map_or(offset, |(was, is)| is.end + (offset - was.end))
+    }
+}
+
 /// Whether `p` has a field, or a text box anchored in it does. A box stands
 /// in a box as deep as the readers let it.
 fn holds_fields(p: &Paragraph) -> bool {

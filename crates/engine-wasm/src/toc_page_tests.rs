@@ -188,3 +188,27 @@ fn an_update_takes_the_numbers_to_the_edge_of_a_turned_page() {
         }
     }
 }
+
+/// Issue #1035, part 5 — a reference to text in a table cell that has no
+/// field itself.
+#[test]
+fn a_reference_to_text_in_a_table_cell_shows_its_page() {
+    let marked = "<w:p><w:bookmarkStart w:id=\"7\" w:name=\"inCell\"/><w:r><w:t>here</w:t></w:r>\
+                  <w:bookmarkEnd w:id=\"7\"/></w:p>";
+    let table = format!(
+        "<w:tbl><w:tblPr><w:tblW w:w=\"9360\" w:type=\"dxa\"/></w:tblPr><w:tblGrid><w:gridCol w:w=\"9360\"/>\
+         </w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w=\"9360\" w:type=\"dxa\"/></w:tcPr>{marked}</w:tc></w:tr></w:tbl>"
+    );
+    let reference = "<w:p><w:r><w:t>See</w:t></w:r><w:fldSimple w:instr=\" PAGEREF inCell \">\
+                     <w:r><w:t>9</w:t></w:r></w:fldSimple></w:p>";
+    let body = [reference.to_owned(), paragraph("", &words(700), ""), table].concat();
+    let mut e = open(&body, &sect("", LETTER, INCH, ""));
+    apply(&mut e, Command::UpdateFields);
+    let mut texts = e
+        .undo
+        .current()
+        .blocks
+        .iter()
+        .filter_map(|b| b.as_paragraph());
+    assert!(texts.any(|p| p.text == "See2"));
+}
