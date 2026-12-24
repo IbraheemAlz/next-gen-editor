@@ -165,7 +165,7 @@ fn repair_spans(text: &str, spans: &mut Vec<StyleRun>) -> u32 {
         })
         .collect();
     /* Stable: of two spans starting together, the first listed wins. */
-    tagged.sort_by_key(|(_, s)| s.start);
+    crate::sort::by_key(&mut tagged, |(_, s)| s.start);
     let mut n = 0;
     let mut prev_end = 0;
     for (mut moved, mut s) in tagged {
@@ -190,7 +190,7 @@ fn repair_objects(text: &str, objects: &mut Vec<InlineObject>) -> u32 {
     }
     let before = objects.len();
     /* Stable: of two objects on one sentinel, the first listed stays. */
-    objects.sort_by_key(|o| o.at);
+    crate::sort::by_key(objects, |o| o.at);
     let mut prev: Option<u32> = None;
     objects.retain(|o| {
         let keep = sentinel_at(text, o.at) && prev != Some(o.at);
@@ -388,7 +388,7 @@ pub fn check_text_offsets(doc: &DocumentTree) -> Result<(), String> {
         .map(|(id, b)| ("header", id, b))
         .chain(doc.footers.iter().map(|(id, b)| ("footer", id, b)))
         .collect();
-    parts.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+    crate::sort::by(&mut parts, |a, b| (a.0, a.1).cmp(&(b.0, b.1)));
     for (kind, id, blocks) in parts {
         check_blocks(&format!("{kind} {id}"), blocks.iter())?;
     }
@@ -402,7 +402,7 @@ pub fn check_text_offsets(doc: &DocumentTree) -> Result<(), String> {
                 .map(|(id, n)| ("endnote", *id, &n.body)),
         )
         .collect();
-    notes.sort_by_key(|(kind, id, _)| (*kind, *id));
+    crate::sort::by_key(&mut notes, |(kind, id, _)| (*kind, *id));
     for (kind, id, body) in notes {
         check_blocks(&format!("{kind} {id}"), body.iter())?;
     }

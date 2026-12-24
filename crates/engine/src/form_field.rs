@@ -206,7 +206,9 @@ impl DocumentTree {
                 .filter(|c| !c.control.content_locked)
                 .map(|c| (c.start, c.end)),
         );
-        out.sort_by(|a, b| (a.0.path.cmp_doc_order(&b.0.path)).then(a.0.offset.cmp(&b.0.offset)));
+        crate::sort::by(&mut out, |a, b| {
+            (a.0.path.cmp_doc_order(&b.0.path)).then(a.0.offset.cmp(&b.0.offset))
+        });
         out
     }
 }

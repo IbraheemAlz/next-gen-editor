@@ -1,7 +1,9 @@
 //! The accessibility mirror's list semantics (issue #758) and its
 //! incremental delta (Backlog #10).
 
-use bridge::{A11yListItem, A11yNode, A11yParagraph, A11yPatch};
+use bridge::{
+    A11yCell, A11yListItem, A11yNode, A11yParagraph, A11yPatch, A11yRow, A11yStory, A11yTable,
+};
 
 /// Issue #758 — the list facts of `p` for the mirror: its list, its level
 /// and the marker the page paints (`resolved_marker`, symbol-font codes
@@ -80,6 +82,67 @@ fn same_but_marker(a: &A11yNode, b: &A11yNode) -> bool {
         && *runs == b.runs
 }
 
+/// The id of a note's or a text box's region.
+pub(crate) fn region_id(node: &A11yNode) -> Option<&str> {
+    match node {
+        A11yNode::Note(n) => Some(&n.id),
+        A11yNode::TextBox(b) => Some(&b.id),
+        A11yNode::Paragraph(_) | A11yNode::Table(_) | A11yNode::Story(_) => None,
+    }
+}
+
+/// Issue #216 — the regions inside `now` that are not what they were in `was`;
+/// `None` when something else changed too. Destructured whole, like
+/// [`same_but_marker`].
+fn changed_regions<'a>(was: &A11yNode, now: &'a A11yNode) -> Option<Vec<&'a A11yNode>> {
+    fn inside<'a>(was: &A11yNode, now: &'a A11yNode, out: &mut Vec<&'a A11yNode>) -> bool {
+        match (was, now) {
+            (A11yNode::Table(was), A11yNode::Table(now)) => {
+                let A11yTable { block_index, rows } = now;
+                let same_cell = |(was, now): (&A11yCell, &'a A11yCell), out: &mut Vec<_>| {
+                    let A11yCell {
+                        row,
+                        col,
+                        row_span,
+                        col_span,
+                        nodes,
+                    } = now;
+                    (was.row, was.col, was.row_span, was.col_span)
+                        == (*row, *col, *row_span, *col_span)
+                        && among(&was.nodes, nodes, out)
+                };
+                was.block_index == *block_index
+                    && was.rows.len() == rows.len()
+                    && was.rows.iter().zip(rows).all(|(was, now)| {
+                        let A11yRow { cells } = now;
+                        was.cells.len() == cells.len()
+                            && was.cells.iter().zip(cells).all(|c| same_cell(c, out))
+                    })
+            }
+            (A11yNode::Story(was), A11yNode::Story(now)) => {
+                let A11yStory { header, rid, nodes } = now;
+                was.header == *header && was.rid == *rid && among(&was.nodes, nodes, out)
+            }
+            _ => false,
+        }
+    }
+    fn among<'a>(was: &[A11yNode], now: &'a [A11yNode], out: &mut Vec<&'a A11yNode>) -> bool {
+        let same = |(was, now): (&A11yNode, &'a A11yNode)| {
+            if was == now {
+                return true;
+            }
+            if region_id(now).is_some() && region_id(was) == region_id(now) {
+                out.push(now);
+                return true;
+            }
+            inside(was, now, out)
+        };
+        was.len() == now.len() && was.iter().zip(now).all(same)
+    }
+    let mut out = Vec::new();
+    inside(was, now, &mut out).then_some(out)
+}
+
 /// Diff two accessibility node lists into the minimal patch set (Backlog
 /// #10).
 ///
@@ -141,10 +204,19 @@ pub(crate) fn diff_a11y(prev: &[A11yNode], next: &[A11yNode]) -> Vec<A11yPatch> 
     for (old, new) in pairs {
         let (was, node) = (&prev[old], &next[new]);
         if !same_but_marker(was, node) {
-            updates.push(A11yPatch::Update {
-                index: old as u32,
-                node: node.clone(),
-            });
+            let index = old as u32;
+            let regions = changed_regions(was, node).unwrap_or_default();
+            if regions.is_empty() {
+                let node = node.clone();
+                updates.push(A11yPatch::Update { index, node });
+            }
+            updates.extend(regions.into_iter().filter_map(|region| {
+                Some(A11yPatch::UpdateRegion {
+                    index,
+                    id: region_id(region)?.to_owned(),
+                    node: region.clone(),
+                })
+            }));
             continue;
         }
         let Some(marker) = marker_of(node).filter(|m| marker_of(was) != Some(m)) else {
@@ -192,6 +264,7 @@ pub(crate) fn diff_a11y_behind(at: usize, prev: &[A11yNode], next: &[A11yNode]) 
             A11yPatch::Replace { .. } => {}
             A11yPatch::Shift { index, .. }
             | A11yPatch::Update { index, .. }
+            | A11yPatch::UpdateRegion { index, .. }
             | A11yPatch::Insert { index, .. }
             | A11yPatch::Remove { index }
             | A11yPatch::Relabel { index, .. } => *index += at as u32,

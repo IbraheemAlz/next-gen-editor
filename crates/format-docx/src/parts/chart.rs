@@ -747,7 +747,7 @@ fn read_plots(env: &Env, area: &Node, spec: &mut ChartSpec) {
             },
         };
         let mut nodes: Vec<&Node> = p.children("ser").collect();
-        nodes.sort_by_key(|s| s.index("order").unwrap_or(u32::MAX));
+        engine::sort::by_key(&mut nodes, |s| s.index("order").unwrap_or(u32::MAX));
         let labels = p.child("dLbls").map(|l| env.labels(l)).unwrap_or_default();
         let mut series: Vec<ChartSeries> = Vec::new();
         for (i, s) in nodes.into_iter().enumerate() {

@@ -70,7 +70,7 @@ struct Lane<T> {
 
 impl<T: RangeOverlay> Lane<T> {
     fn new(mut ahead: Vec<T>) -> Self {
-        ahead.sort_by_key(|r| r.range().1);
+        crate::sort::by_key(&mut ahead, |r| r.range().1);
         Self {
             ahead,
             near: Vec::new(),
@@ -136,7 +136,7 @@ impl<T: RangeOverlay> Lane<T> {
             let (start, end) = r.range();
             r.set_range(now(start, len), now(end, len));
         }
-        all.sort_by_key(|r| r.range().0);
+        crate::sort::by_key(&mut all, |r| r.range().0);
         all
     }
 }

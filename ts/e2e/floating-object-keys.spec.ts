@@ -95,6 +95,8 @@ test('Delete in a header leaves the watermark that is anchored there', async ({ 
     const rels = readZipEntry(saved, 'word/_rels/document.xml.rels');
     const header = readZipEntry(saved, `word/${/Target="(header[^"]+)"/.exec(rels)?.[1]}`);
     expect(header).toContain('PowerPlusWaterMarkObject');
-    expect(header.replace(/<[^>]+>/g, '')).toContain('ead');
-    expect(header).not.toContain('Head');
+    /* The text alone: the paragraph names the style "Header". */
+    const text = header.replace(/<[^>]+>/g, '');
+    expect(text).toContain('ead');
+    expect(text).not.toContain('Head');
 });

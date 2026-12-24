@@ -347,10 +347,13 @@ describe('recover', () => {
         expect(recover.candidates).toEqual([{ seq: 0, snapshot: new Uint8Array(0) }]);
         expect(recover.commands).toEqual([]);
         expect(recover.logComplete).toBe(false);
+        /* Issue #653 - no new row takes the number of one that is still stored: the
+           engine sets aside what the log holds before it writes (#1128). */
+        expect(recover.log).toEqual({ session: expect.any(String), unread: true });
+        spy.mockRestore();
         worker().reply(recover.id, { restored: false, logComplete: false }, recoveredEvt({ snapshot_restored: false }));
         await p;
         expect(client.lastRecovery?.logTruncated).toBe(true);
-        spy.mockRestore();
     });
 
     it('a failed RECOVER reply rejects', async () => {

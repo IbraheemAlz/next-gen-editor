@@ -2060,7 +2060,8 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
            only when the page count changes), so repaint once the bitmaps
            are in. Queued behind this task: every later command (and the
            shell's `GET_IMAGE_RECTS`) sees the painted picture. */
-        await runMediaPass(mediaDecodePlan(commandMeta(msg.cmd.type), evt.type), mediaDecoder, {
+        const media = mediaDecodePlan(commandMeta(msg.cmd.type), evt.type, documentChanged);
+        await runMediaPass(media, mediaDecoder, {
             pending: pendingMedia,
             repaint: repaintAllPages,
         });

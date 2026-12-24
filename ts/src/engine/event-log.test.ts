@@ -340,6 +340,25 @@ describe('clean marker and archived session (#388)', () => {
         expect(entries.every((e) => e.decision === 'undecided')).toBe(true);
     });
 
+    it('#653: the entry that pushes an undecided session out says so', async () => {
+        const gaveWay = async () => (await log.listArchive()).map((e) => e.gaveWay);
+        const another = async (n: number) => {
+            await log.openEventLog(`doc-${n}`);
+            await log.appendCommand(1, insert(`c${n}`));
+            await log.writeCleanMarker(false);
+            await log.archiveLog();
+            await new Promise((r) => setTimeout(r, 2)); // distinct archivedAt
+        };
+        for (let n = 1; n <= 3; n++) await another(n);
+        expect(await gaveWay()).toEqual([undefined, undefined, undefined]);
+        await another(4);
+        expect(await gaveWay()).toEqual([1, undefined, undefined]);
+        /* One the user has seen and left is no loss to report. */
+        await log.markArchiveSeen([(await log.listArchive()).at(-1)!.id]);
+        await another(5);
+        expect(await gaveWay()).toEqual([undefined, 1, undefined]);
+    });
+
     it('#649: archiveLog answers the new entry id; the entry a restore is about to take out is neither evicted nor counted', async () => {
         const ids: string[] = [];
         for (let n = 1; n <= 3; n++) {

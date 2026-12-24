@@ -1982,6 +1982,9 @@ export class EngineClient {
     private onTrap(stack: string): void {
         if (this.recovering) return;
         this.recovering = true;
+        /* Issue #653 - one that raised an error lives on, and would write its
+           rows and snapshots into the log of the worker that follows it. */
+        this.worker.terminate();
         /* Issue #99 — count the streak by the backend the TRAPPED
            generation painted with; any non-Vello trap breaks it. */
         if (this.stableTimer !== undefined) {

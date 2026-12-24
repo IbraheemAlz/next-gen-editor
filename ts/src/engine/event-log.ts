@@ -382,6 +382,8 @@ interface ArchiveRow {
     decision?: ArchiveDecision;
     /** Issue #1022 - see {@link ArchiveInfo.replaced}. */
     replaced?: boolean;
+    /** Issue #653 - see {@link ArchiveInfo.gaveWay}. */
+    gaveWay?: number;
     commands: CommandRow[];
     snapshots: SnapshotRow[];
     packages: PackageRow[];
@@ -414,6 +416,9 @@ export interface ArchiveInfo {
     /** Issue #1156 - the first words of the document; '' = it has no text.
      *  Absent on a session logged before they were noted. */
     firstWords?: string;
+    /** Issue #653 - how many sessions with unsaved edits nobody had decided on
+     *  the full ring gave up for this one. */
+    gaveWay?: number;
 }
 
 /** Persist the clean marker (the worker's off-critical-path write). */
@@ -534,20 +539,23 @@ export async function archiveLog(
         for (const r of found.filter(stale)) store.delete(r.id);
         const rows = found.filter((r) => !stale(r));
         const leaving = rows.some((r) => r.id === opts.leaving) ? 1 : 0;
-        let over = rows.length - leaving - ARCHIVE_RING_SIZE;
+        const over = rows.length - leaving - ARCHIVE_RING_SIZE;
         const order = (r: ArchiveRow): number =>
             r.replaced ? 0 : r.decision === 'seen' ? 1 : 2;
         const victims = [...rows]
-            .filter((r) => r.id !== row.id && r.id !== opts.leaving)
-            .sort((x, y) => order(x) - order(y) || x.archivedAt - y.archivedAt);
-        while (over-- > 0 && victims.length > 0) {
-            const v = victims.shift()!;
+            .filter((r) => r.id !== opts.leaving && (r.id !== row.id || r.replaced))
+            .sort((x, y) => order(x) - order(y) || x.archivedAt - y.archivedAt)
+            .slice(0, Math.max(0, over));
+        for (const v of victims) {
             console.warn(
                 `[event-log] archive ring full: dropping the ${v.decision ?? 'undecided'} ` +
                     `session set aside at ${new Date(v.archivedAt).toISOString()}`,
             );
             store.delete(v.id);
         }
+        /* Issue #653 - the offer says so (`previousSessionNotice`). */
+        const gaveWay = victims.filter((r) => order(r) === 2).length;
+        if (gaveWay > 0 && !row.replaced) store.put({ ...row, gaveWay });
     };
     await txDone(write);
     return row.id;
@@ -573,6 +581,7 @@ export async function listArchive(): Promise<ArchiveInfo[]> {
             decision: row.decision ?? 'undecided',
             ...(row.replaced ? { replaced: true as const } : {}),
             ...firstWordsOf(row),
+            ...(row.gaveWay ? { gaveWay: row.gaveWay } : {}),
         }))
         .sort((a, b) => b.archivedAt - a.archivedAt);
 }
