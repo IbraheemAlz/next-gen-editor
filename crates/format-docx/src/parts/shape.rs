@@ -12,6 +12,7 @@
 //! space afterwards: [`Space`] carries a child box through the group's child
 //! coordinates, mirroring and turn. A line's width is not scaled with it.
 
+use super::external_picture::ExternalPictures;
 use super::shape_color::{ShapeTheme, percent};
 use super::shape_tree::{Node, parse};
 use super::shape_vml::{self, VmlTypes};
@@ -22,7 +23,7 @@ use crate::schema::measure::{EMU_EXTENT, MeasureSpec, attr_angle, attr_emu};
 use crate::style_resolver::StyleResolver;
 use engine::drawing::{
     Drawing, MAX_SHAPES, OnResize, Shape, ShapeFill, ShapeFrame, ShapeGeometry, ShapeLine,
-    ShapeText, UnsupportedDrawing,
+    ShapeText, Turns, UnsupportedDrawing,
 };
 use engine::numbering::{NumberingDefinitions, resolve_story_markers};
 use engine::{Block, InlineKind, InlineObject, TextBoxStory};
@@ -58,6 +59,8 @@ pub(crate) struct PartScope<'a> {
     pub numbering: &'a NumberingDefinitions,
     /// `r:embed` → media key, of the part the shapes are in.
     pub media: &'a HashMap<String, String>,
+    /// The pictures that part only links to.
+    pub external: &'a ExternalPictures,
     /// That part's relationships: where the links in its texts lead.
     pub rels: &'a HashMap<String, String>,
     /// Relationship id → the bytes of a SmartArt drawing part with its own
@@ -128,7 +131,16 @@ fn lower_object(io: &mut InlineObject, scope: &PartScope<'_>, types: &mut VmlTyp
         (issue #860). */
         _ => None,
     };
-    let Some(source) = source.filter(|s| may_hold_a_shape(s)) else {
+    /* Issue #225 — a picture without a file, where the part links to some. */
+    let maybe_external = !scope.external.is_empty()
+        && matches!(
+            io.kind,
+            InlineKind::Image {
+                media_key: None,
+                ..
+            }
+        );
+    let Some(source) = source.filter(|s| maybe_external || may_hold_a_shape(s)) else {
         return;
     };
     let top = parse(source);
@@ -148,7 +160,12 @@ fn lower_object(io: &mut InlineObject, scope: &PartScope<'_>, types: &mut VmlTyp
     } else {
         shape_vml::lower(object, source, scope, types, text_box)
     };
-    let Some(mut lowered) = lowered else { return };
+    let Some(mut lowered) = lowered else {
+        if maybe_external && let Some(file) = external_file(object, scope) {
+            show_as_external(io, file.clone());
+        }
+        return;
+    };
     if let InlineKind::TextBox {
         width_emu,
         height_emu,
@@ -238,6 +255,49 @@ fn lower_object(io: &mut InlineObject, scope: &PartScope<'_>, types: &mut VmlTyp
     if !plain {
         lowered.drawing.repair_bounds();
         io.drawing = Some(Arc::new(lowered.drawing));
+    }
+}
+
+/// Issue #225 — the file of the one picture `object` is, when it is only
+/// linked to: its name, as far as the address says one.
+fn external_file<'a>(object: &Node, scope: &PartScope<'a>) -> Option<&'a Option<String>> {
+    let ids = if object.is("drawing") {
+        let place = object.child("inline").or_else(|| object.child("anchor"))?;
+        let blip = place.at(&["graphic", "graphicData", "pic", "blipFill", "blip"])?;
+        [blip.attr("r:embed"), blip.attr("r:link")]
+    } else {
+        let image = object.children.iter().find_map(|c| c.child("imagedata"))?;
+        [image.attr("r:id"), image.attr("r:href")]
+    };
+    let mut ids = ids.iter().flatten();
+    ids.find_map(|id| scope.external.get(id))
+}
+
+/// The frame that stands for a picture whose `file` is not in the document. It
+/// is saved from its bytes, like every object the page does not draw.
+fn show_as_external(io: &mut InlineObject, file: Option<String>) {
+    let InlineKind::Image {
+        rel_id,
+        width_emu,
+        height_emu,
+        ..
+    } = &mut io.kind
+    else {
+        return;
+    };
+    rel_id.clear();
+    let mut drawing = Drawing {
+        file,
+        ..Drawing::unsupported(UnsupportedDrawing::LinkedPicture, *width_emu, *height_emu)
+    };
+    drawing.repair_bounds();
+    io.drawing = Some(Arc::new(drawing));
+}
+
+/// A picture in a group that has no file here (issue #225): its box.
+pub(crate) fn frame_without_picture(shape: &mut Shape) {
+    if !matches!(shape.fill, ShapeFill::Picture { .. }) && shape.line.is_none() {
+        shape.line = Some(placeholder_line());
     }
 }
 
@@ -368,30 +428,18 @@ impl Space {
     pub fn place(&self, child: ShapeFrame) -> ShapeFrame {
         let g = &self.frame;
         let (sx, sy) = self.scale();
-        let mut f = ShapeFrame {
+        let f = ShapeFrame {
             x_emu: child.x_emu.saturating_sub(self.origin.0),
             y_emu: child.y_emu.saturating_sub(self.origin.1),
             ..child
         }
-        .stretched(sx, sy);
-        /* From the group's centre: mirrored, then turned with it. A mirror
-        turns the sense of a rotation round. */
-        let half = |v: i64| v as f64 / 2.0;
-        let mut x = f.x_emu as f64 + half(f.width_emu) - half(g.width_emu);
-        let mut y = f.y_emu as f64 + half(f.height_emu) - half(g.height_emu);
-        let mut turn = i64::from(f.rotation);
-        if g.flip_h {
-            (x, turn, f.flip_h) = (-x, -turn, !f.flip_h);
+        .stretched(sx, sy)
+        .carried(&g.framing(), (g.width_emu, g.height_emu));
+        ShapeFrame {
+            x_emu: f.x_emu.saturating_add(g.x_emu),
+            y_emu: f.y_emu.saturating_add(g.y_emu),
+            ..f
         }
-        if g.flip_v {
-            (y, turn, f.flip_v) = (-y, -turn, !f.flip_v);
-        }
-        let (sin, cos) = g.framing().sin_cos();
-        let (x, y) = (x * cos - y * sin, x * sin + y * cos);
-        f.x_emu = (g.x_emu as f64 + half(g.width_emu) + x - half(f.width_emu)).round() as i64;
-        f.y_emu = (g.y_emu as f64 + half(g.height_emu) + y - half(f.height_emu)).round() as i64;
-        f.rotation = engine::ImageFraming::normalize_rotation(turn + i64::from(g.rotation));
-        f
     }
 }
 
@@ -417,6 +465,8 @@ impl Reader<'_> {
         let whole = Space::whole(w, h);
         let mut shapes = Vec::new();
         let mut on_resize = OnResize::Stretch;
+        let mut group = None;
+        let mut turns = Turns::AsDrawn;
         if content.is("pic") {
             return None;
         } else if content.is("wsp") {
@@ -432,6 +482,11 @@ impl Reader<'_> {
                 None,
             ));
         } else if content.is("wgp") || content.is("lockedCanvas") {
+            if content.is("wgp") {
+                group = Some(group_frame(content).framing());
+            } else {
+                turns = Turns::Not;
+            }
             self.group(content, &whole, true, None, &mut shapes);
         } else if content.is("wpc") {
             let fill = content
@@ -462,16 +517,18 @@ impl Reader<'_> {
             };
             return Some(Drawing::unsupported(what, w, h).into());
         }
-        Some(
-            Drawing {
-                width_emu: w,
-                height_emu: h,
-                shapes,
-                on_resize,
-                ..Default::default()
-            }
-            .into(),
-        )
+        let drawing = Drawing {
+            width_emu: w,
+            height_emu: h,
+            shapes,
+            on_resize,
+            turns,
+            ..Default::default()
+        };
+        Some(match group {
+            Some(turn) => drawing.into_group(turn).into(),
+            None => drawing.into(),
+        })
     }
 
     fn fill(&self, parent: &Node, group: Option<&ShapeFill>) -> Option<ShapeFill> {
@@ -535,6 +592,7 @@ impl Reader<'_> {
                 if let Some(blip) = self.fill(c, None) {
                     shape.fill = blip;
                 }
+                frame_without_picture(&mut shape);
                 out.push(shape);
             } else if c.is("grpSp") || c.is("wgp") {
                 self.group(c, space, false, fill, out);
@@ -631,6 +689,7 @@ impl Reader<'_> {
         };
         let scope = PartScope {
             media: &part.media,
+            external: &HashMap::new(),
             diagram: &|_| None,
             ..*self.scope
         };
@@ -688,6 +747,29 @@ impl PartScope<'_> {
 /// The frame of a shape as its own `spPr` writes it.
 fn own_frame(sp: &Node) -> ShapeFrame {
     sp.at(&["spPr", "xfrm"]).map(frame).unwrap_or_default()
+}
+
+/// The frame a group says it has.
+fn group_frame(g: &Node) -> ShapeFrame {
+    g.at(&["grpSpPr", "xfrm"]).map(frame).unwrap_or_default()
+}
+
+/// Issue #1099 — how the shape or the group of a `<w:drawing>` says it is
+/// turned and mirrored: what [`Drawing::turn`] of it is read from. `None` for
+/// everything else.
+pub(crate) fn turn_of(src: &[u8]) -> Option<engine::ImageFraming> {
+    let top = parse(src);
+    let object = top.first()?;
+    let place = object.child("inline").or_else(|| object.child("anchor"))?;
+    let content = place.at(&["graphic", "graphicData"])?.children.first()?;
+    let said = if content.is("wsp") {
+        own_frame(content)
+    } else if content.is("wgp") {
+        group_frame(content)
+    } else {
+        return None;
+    };
+    Some(said.framing())
 }
 
 /// `<a:xfrm>` / `<dsp:txXfrm>`.

@@ -17,8 +17,8 @@
 //! A list made with a Word list style takes a detour through `styles.xml`
 //! (`<w:numStyleLink>`, issue #887): [`link_list_styles`].
 //!
-//! What a level says beyond the model (`<w:pStyle>`, a picture bullet, the
-//! run properties nothing shows, …) stays in the part: a save splices the
+//! What a level says beyond the model (a picture bullet, the run properties
+//! nothing shows, …) stays in the part: a save splices the
 //! editor's own changes into the source bytes (`writer_numbering.rs`, issue
 //! #765).
 
@@ -163,6 +163,7 @@ impl Walk {
             b"w:lvlText" => level.lvl_text = attr_val(e, b"w:val").unwrap_or_default(),
             b"w:lvlRestart" => level.lvl_restart = number(e, b"w:val"),
             b"w:isLgl" => level.is_legal = toggle_on(e),
+            b"w:pStyle" => level.style = attr_val(e, b"w:val").filter(|id| !id.is_empty()),
             b"w:suff" => {
                 let token = attr_val(e, b"w:val").unwrap_or_default();
                 level.suffix = LvlSuffix::from_token(&token);

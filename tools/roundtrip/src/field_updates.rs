@@ -14,14 +14,14 @@ use format_docx::write_docx;
 use std::io::{Read, Write};
 
 const DECL: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n";
-const NS_W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+pub(super) const NS_W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const NS_R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 
 /// `docDefaults` as Word writes them for a Saudi install: Latin text
 /// en-US, complex-script text ar-SA.
 const STYLES: &str = "<w:docDefaults><w:rPrDefault><w:rPr><w:lang w:val=\"en-US\" w:eastAsia=\"en-US\" w:bidi=\"ar-SA\"/></w:rPr></w:rPrDefault></w:docDefaults>";
 
-fn package(document: &str, header: Option<&str>) -> Vec<u8> {
+pub(super) fn package(document: &str, header: Option<&str>) -> Vec<u8> {
     let ct = "application/vnd.openxmlformats-officedocument.wordprocessingml";
     let mut types = format!(
         "{DECL}<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\
@@ -66,7 +66,7 @@ fn package(document: &str, header: Option<&str>) -> Vec<u8> {
     zip.finish().expect("zip").into_inner()
 }
 
-fn document(body: &str) -> String {
+pub(super) fn document(body: &str) -> String {
     format!(
         "{DECL}<w:document xmlns:w=\"{NS_W}\" xmlns:r=\"{NS_R}\"><w:body>{body}</w:body></w:document>"
     )
@@ -83,7 +83,7 @@ fn field(rpr: &str, code: &str, result: &str) -> String {
     )
 }
 
-fn part(docx: &[u8], name: &str) -> Result<String> {
+pub(super) fn part(docx: &[u8], name: &str) -> Result<String> {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(docx))?;
     let mut out = String::new();
     zip.by_name(name)?.read_to_string(&mut out)?;
@@ -226,9 +226,9 @@ pub(crate) fn run_cell_fields_roundtrip() -> Result<()> {
         archive
             .document
             .restamp_fields(&mut |site| match (site.field.typed(), &site.story) {
-                (TypedField::NumPages, _) => Some("12".into()),
-                (TypedField::Page, FieldStory::Header(_)) => Some("1".into()),
-                (TypedField::Page, _) => Some("4".into()),
+                (TypedField::NumPages { .. }, _) => Some("12".into()),
+                (TypedField::Page { .. }, FieldStory::Header(_)) => Some("1".into()),
+                (TypedField::Page { .. }, _) => Some("4".into()),
                 _ => None,
             });
     let saved = write_docx(&archive, &updated)?;

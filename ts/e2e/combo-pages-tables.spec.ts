@@ -91,9 +91,10 @@ test('columns put in left and right of a cell of an Arabic table, and taken out'
     await keys(page, 'Shift+Tab', 'ArrowLeft');
     await oneStep(page, () => press(page, 'Insert column left'), 'a column on the left');
     expect(await cells(page)).toEqual(['أ |  | ب', 'ج |  | د']);
+    /* The caret is in the new one, as behind every insert: back to the cell. */
+    await keys(page, 'Shift+Tab', 'ArrowLeft');
     await oneStep(page, () => press(page, 'Insert column right'), 'a column on the right');
     expect(await cells(page)).toEqual([' | أ |  | ب', ' | ج |  | د']);
-    /* The caret is in the new one, as behind every insert. */
     await type(page, 'س');
     expect(await cells(page)).toEqual([' | أ |  | ب', 'س | ج |  | د']);
     await oneStep(page, () => choose(page, 'Table', 'Delete', 'Delete column'), 'it, deleted');
@@ -209,7 +210,7 @@ test('Left border of a cell in a right-to-left table is the line on its left (#1
     );
 });
 
-test.fixme('the caret stays where a deleted table was, in a long document (#1104)', async ({
+test('the caret stays where a deleted table was, in a long document (#1104)', async ({
     page,
 }) => {
     const rows = [

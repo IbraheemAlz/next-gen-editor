@@ -116,7 +116,7 @@ fn cell_paragraphs_carry_borders_shading_and_the_review_mark() {
 
     /* (0,0): yellow fill + a red bottom rule only. */
     let shaded = cell_para(t, 0, 0, 0);
-    assert_eq!(shaded.shading.map(|f| f.rgba), Some(YELLOW));
+    assert_eq!(shaded.shading.map(|f| f.shade.rgba), Some(YELLOW));
     let b = &shaded.borders.as_ref().expect("a bottom rule").strokes;
     let bottom = b.bottom.as_ref().expect("bottom edge");
     assert_eq!(bottom.color, Some(RED_RULE));
@@ -126,7 +126,7 @@ fn cell_paragraphs_carry_borders_shading_and_the_review_mark() {
 
     /* (0,1): a four-edge navy box over a pale-blue fill, then a bare one. */
     let boxed = cell_para(t, 0, 1, 0);
-    assert_eq!(boxed.shading.map(|f| f.rgba), Some(PALE_BLUE));
+    assert_eq!(boxed.shading.map(|f| f.shade.rgba), Some(PALE_BLUE));
     let b = &boxed.borders.as_ref().expect("a box").strokes;
     for edge in [&b.top, &b.left, &b.bottom, &b.right] {
         assert_eq!(edge.as_ref().and_then(|s| s.color), Some(NAVY_BOX));
@@ -380,7 +380,7 @@ fn a_body_edit_keeps_a_decorated_table_cached() {
     assert_eq!(hits, 1, "the decorated table is a verified hit");
     let cached = table_of(&pages);
     assert_eq!(
-        cell_para(cached, 0, 0, 0).shading.map(|f| f.rgba),
+        cell_para(cached, 0, 0, 0).shading.map(|f| f.shade.rgba),
         Some(YELLOW)
     );
     assert_eq!(

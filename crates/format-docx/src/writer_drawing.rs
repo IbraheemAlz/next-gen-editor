@@ -45,16 +45,10 @@ pub(super) fn drawing_xml(
         return None;
     }
     let (cx, cy) = size;
-    let f = &first.frame;
-    let alone = drawing.shapes.len() == 1
-        && (f.x_emu, f.y_emu, f.width_emu, f.height_emu)
-            == (0, 0, drawing.width_emu, drawing.height_emu);
-    /* What a turned shape reaches past its extent. */
-    let effect = if alone {
-        f.framing().effect_extent_emu(cx, cy)
-    } else {
-        (0, 0)
-    };
+    let alone = drawing.lone_shape().is_some();
+    /* What a turned shape or group reaches past its extent. */
+    let turn = drawing.turn().unwrap_or_default();
+    let effect = turn.effect_extent_emu(cx, cy);
     let mut out = format!("<w:drawing{}>", fam(NAMESPACES));
     match anchor {
         Some(a) => emit_anchor_open(a, cx, cy, effect, &mut out),
@@ -80,18 +74,21 @@ pub(super) fn drawing_xml(
         let frame = ShapeFrame {
             width_emu: cx,
             height_emu: cy,
-            ..*f
+            ..first.frame
         };
         writer.shape(first, &frame, None);
     } else {
         let (w, h) = (drawing.width_emu, drawing.height_emu);
         writer.out.push_str(&format!(
-            "<wpg:wgp><wpg:cNvGrpSpPr/><wpg:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/>\
+            "<wpg:wgp><wpg:cNvGrpSpPr/><wpg:grpSpPr><a:xfrm{}><a:off x=\"0\" y=\"0\"/>\
              <a:ext cx=\"{cx}\" cy=\"{cy}\"/><a:chOff x=\"0\" y=\"0\"/>\
-             <a:chExt cx=\"{w}\" cy=\"{h}\"/></a:xfrm></wpg:grpSpPr>"
+             <a:chExt cx=\"{w}\" cy=\"{h}\"/></a:xfrm></wpg:grpSpPr>",
+            transform_attrs(&turn)
         ));
+        /* The members stand in the group's own space. */
         for (i, shape) in drawing.shapes.iter().enumerate() {
-            writer.shape(shape, &shape.frame, Some(i + 2));
+            let frame = shape.frame.uncarried(&turn, (w, h));
+            writer.shape(shape, &frame, Some(i + 2));
         }
         writer.out.push_str("</wpg:wgp>");
     }
@@ -401,4 +398,4 @@ fn attribute(name: &str, value: &str, out: &mut String) {
 
 #[cfg(test)]
 #[path = "writer_drawing_tests.rs"]
-mod tests;
+pub(super) mod tests;

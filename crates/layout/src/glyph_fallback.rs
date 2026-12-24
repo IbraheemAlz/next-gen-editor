@@ -32,7 +32,8 @@
 //! asks before all of that, also when the piece's face does draw it (a text
 //! face has a plain `⌚`): a loaded colour face with all of it draws it
 //! ([`FontStack::resolve_color_cluster`], issue #861). Without one it is
-//! named for the shell and drawn by the rules above until the face arrives.
+//! named for the shell and drawn by the rules above until the face arrives; a
+//! sequence whose parts are all there is shown as those ([`emoji_parts`]).
 //!
 //! What stays exactly as it was:
 //!
@@ -49,7 +50,7 @@
 //! * a piece with no gap and no emoji, glyph for glyph — the nominal path
 //!   never enters this module.
 
-use crate::missing_text::{note_emoji, note_text};
+use crate::missing_text::{note_emoji, note_style, note_text};
 use crate::paragraph::transform_for_shape;
 use engine::run_content::UNKNOWN_SYMBOL;
 use std::borrow::Cow;
@@ -237,9 +238,13 @@ impl<'f> GapContext<'f, '_> {
     /// Another face with all of `cluster`.
     fn resolve(&self, cluster: &str) -> Option<Resolved<'f>> {
         let has = |f: &Resolved| cluster.chars().all(|c| !needs_glyph(c) || f.face.covers(c));
-        self.formula
-            .filter(has)
-            .or_else(|| self.fonts.resolve_cluster(cluster, self.bold, self.italic))
+        self.formula.filter(has).or_else(|| {
+            let face = self
+                .fonts
+                .resolve_cluster(cluster, self.bold, self.italic)?;
+            note_style(self.fonts, &face, self.bold, self.italic);
+            Some(face)
+        })
     }
 
     /// Shape paragraph bytes `range` in `face` as one buffer, the stretch
@@ -387,6 +392,24 @@ struct Part<'f> {
     painter: Painter<'f>,
 }
 
+/// The emoji a joined sequence is made of, each with the colour face that has
+/// it: what is shown for a sequence no face knows, and until the part of the
+/// emoji face that does is loaded (issue #908). Nothing when one of them has
+/// no such face.
+fn emoji_parts<'f>(fonts: &'f FontStack, sequence: &str) -> Vec<(Range<usize>, Resolved<'f>)> {
+    const JOINER: char = '\u{200D}';
+    if !sequence.contains(JOINER) {
+        return Vec::new();
+    }
+    let mut at = 0;
+    let parts = sequence.split_inclusive(JOINER).map(|part| {
+        let range = at..at + part.len();
+        at = range.end;
+        Some((range, fonts.resolve_color_cluster(part)?))
+    });
+    parts.collect::<Option<_>>().unwrap_or_default()
+}
+
 /// Cut `source` at its `gaps` and choose who draws each (module docs). The
 /// parts are consecutive and cover the piece; two `Own` parts never touch.
 fn plan<'f>(
@@ -417,6 +440,18 @@ fn plan<'f>(
             /* The shell may have a colour face (issue #861). */
             if ctx.name_missing {
                 note_emoji(&whole);
+            }
+            let parts = emoji_parts(ctx.fonts, &source[gap.cluster.clone()]);
+            if !parts.is_empty() {
+                for (range, face) in parts {
+                    let at = gap.cluster.start;
+                    cut(
+                        &mut own_from,
+                        at + range.start..at + range.end,
+                        Painter::Face(face),
+                    );
+                }
+                continue;
             }
             if gap.drawn_end == gap.cluster.end {
                 continue;

@@ -100,6 +100,7 @@ fn para(runs: &[(&str, SpanStyle, &str)]) -> Paragraph {
                     attr("w:tooltip", "Tips &amp; tricks"),
                     attr("w:history", "1"),
                 ],
+                ..Default::default()
             }),
         }
     }
@@ -110,7 +111,7 @@ fn attr(name: &str, value: &str) -> SourceAttr {
     SourceAttr {
         name: name.into(),
         value: value.into(),
-        ws: None,
+        ..Default::default()
     }
 }
 

@@ -37,6 +37,8 @@ fn kind_of(w: &DocxWarning) -> ReadWarningKind {
         /* Issues #439 / #434 / #435 — repaired (regenerate-only) or beyond
         repair; the detail says which. */
         DocxWarning::MalformedPart { .. } => ReadWarningKind::MalformedPart,
+        DocxWarning::DigitallySigned => ReadWarningKind::DigitallySigned,
+        DocxWarning::MacrosNotRun => ReadWarningKind::MacrosNotRun,
     }
 }
 

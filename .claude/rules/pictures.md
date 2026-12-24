@@ -13,10 +13,17 @@ paths:
   - "crates/engine/src/image*"
   - "crates/engine-wasm/src/image*"
   - "crates/engine-wasm/src/media*"
+  - "crates/engine-wasm/src/{foreign_pictures,played_metafile}*.rs"
+  - "crates/layout/src/metafile/*.rs"
   - "packages/ui/src/*Image*"
   - "packages/ui/src/*Picture*"
   - "ts/e2e/image*"
   - "ts/e2e/*picture*"
+  - "crates/engine-wasm/src/{text_box,object_selection}*"
+  - "crates/format-docx/src/parts/textbox.rs"
+  - "ts/src/state/object-*.ts"
+  - "ts/src/components/ImageHandlesOverlay.tsx"
+  - "ts/e2e/*text-box*"
 ---
 
 # Picture rules
@@ -31,7 +38,7 @@ paths:
 - **In line <-> floating is `SetImageWrap`** (#137). Lifted, it stays where it STANDS: anchor = its place in the text,
   distances from its column and paragraph, measured in the layout (`ImageRect.frame_x / frame_y` are that corner for
   one in the line too) and corrected in the same step when its paragraph moved (`hold_picture_at`: a footer); the
-  journal carries them (`place`). Not in a note (as in Word) nor in a table in a table (#1100): `ImageRect.can_float`.
+  journal carries them (`place`). Not in a note (as in Word): `ImageRect.can_float`.
 - **The tools stand on the ribbon's Picture / Shape tab** (`PictureTabTools.tsx`, no props: `pictureToolsFor`), and
   ONE button stands at the object, "Layout options". Whatever is pressed but `[data-nge-crop]` ends a crop first.
 - **Putting pictures in is typing** (`picture_insert.rs`): `InsertImage` without `at` goes where the ENGINE's caret
@@ -42,6 +49,11 @@ paths:
   layout that holds one is made in full, never from the last one (`Reuse::held`).
 - **A picture's relationship belongs to the part it stands in** (`media_plan.rs`): the same picture in the body and
   in a header is one file and two rows. An inserted picture nothing shows any more is not written.
+- **A part is a picture because an IMAGE relationship leads to it** (#223), wherever it lies: an embedded object or a
+  film in `word/media/` is none. Its name may be escaped in the relationship or in the archive (`target_candidates`).
+- **A picture whose file is not in the document** (#225, `TargetMode="External"`) is a frame that names the file:
+  `UnsupportedDrawing::LinkedPicture`, its words from `InlineObject::external_picture()`. The address stays in the
+  file's own bytes: nothing opens it, no copy carries it. Linked AND in the file, the copy in the file is shown.
 - **A drawing is spliced, not rewritten** (`drawing_patch.rs`, `drawing_places.rs`): size, crop, turn, place, wrap,
   in-line <-> floating change only their own elements; the result is re-read before it is used.
 - **The description lives in the object's own markup** (`object_props.rs`: `wp:docPr descr`, Word's decorative
@@ -51,14 +63,62 @@ paths:
   paste and drop differ only in where the caret goes first. Read first, then post caret and insert in one task.
 - **A drop** goes to `<FileMenu onDropPictures>`: a document among the files opens, else pictures go in at the
   pointer (`picture-drop.ts` `wayTo`: a header being edited gives way to the text that was dropped on).
+- **A photo stands the way it was held (#1097).** What every part means are the STORED pixels: a browser gets a JPEG
+  without its EXIF mark (`engine::stored_pixels`; in HTML `browser_style`), and a file that shows a photo without a
+  turn shows it as stored, as Word and the PDF do. A photo that is PUT IN (picker, drop, paste) gets its mark as its
+  framing (`upright_framing`, in `insert_inline_image_at` and `parse_img`), sized by what is seen (`natural_frame`).
+- **What a picture is painted from is decided once, in `engine-wasm/src/foreign_pictures.rs` (#1082):** its own bitmap, a
+  PNG copy (TIFF), what a WMF / EMF draws, else a light frame that names the format. The last two are a
+  `layout::DrawingBox`, so page and PDF show the same; the document keeps the file. `bitmaps(key, blob)` names what the
+  worker decodes: the key, or `<key>#<n>` for a bitmap inside a metafile; the PDF makes those itself (`bitmap_file`).
+- **A metafile is played (`layout::metafile`):** `wmf.rs` and `emf.rs` read the records, `canvas.rs` is the ONE device
+  behind both (mapping, pens, clip) and keeps marks in the file's own units; `played_metafile.rs` sizes them and sets the
+  words in our faces, as long as the file says. A record that is not understood is skipped, a record's bytes end with the
+  record, every count has a bound in `mod.rs`; a file that shows nothing keeps its named frame. Fuzz: `metafile_play`.
 - **Crop mode is the shell's** (`picture-crop-mode.ts`, `CropOverlay`): the engine hears of it once, when it ends.
 - **The arrows move a floating picture** (`image-keys.ts` `nudge`); a held key is one undo step (`undo_burst.rs`).
 - Roundtrip steps 265 (framing), 267 (description), 268 (wrap). e2e: `picture-{tools,places,wrap,alt-text,drop}`.
+- **A shape, a line and a group are turned and mirrored by `SetImageFraming` too** (#1099): `InlineObject::framing()`
+  says how it stands, or `None` for what stays upright (text box #166, chart, canvas, SmartArt, another program's
+  drawing); `ImageRect.can_turn` is that answer for every tool. A group's turn lies in the frames of its members
+  (`Drawing::turns`), so nothing that paints asks for it; `ShapeFrame::carried` / `uncarried` are the one arithmetic.
+  An importer that builds a `Drawing` for a group hands it to `into_group`.
+
+## A text box is an object and a story (#167)
+
+Nothing here is measured in Word for the web; it is Word's documented behaviour.
+
+- **Its border is the object, its inside the text** (`picture-frame.ts` `boxPart`: 4 px on either side of the edge; a
+  small box keeps half of itself for the text). The inside also covers what lies under the box, so the LAST hit counts:
+  `GET_IMAGE_RECTS` lists in painting order, a box in front of what stands in it.
+- **What a picture can, it can by the same commands** (`InlineKind::has_frame`): select, move, size, wrap, describe,
+  delete. `ImageRect.text_box` only says that the inside is a text. Never a second command for boxes.
+- **Out and in are engine commands** (`text_box_object.rs`), so two fast keys are right: `StepOut` (Escape: text, box,
+  text around it), `StepIn` (Enter on a selected box; a letter typed on it goes in too). `SelectObject` leads out of the
+  edited box, never into another one: a press there posts `PLACE_CARET_AT_POINT` first, as for a picture.
+- **The press that selects a floating object also moves it**, past 4 px of travel (`object-grab.ts`: the canvas hands the
+  press to the overlay); a finger's does not, it scrolls (#1137, `canHold`). A selected box is held by border strips
+  (`image-body-drag--border`), its inside stays the page's.
+- **A box that fits its text (Word's "Resize shape to fit text", #163) has ONE height, `text_box_fit.rs`:** the text with
+  its last gap, the insets, what the outline takes, to the nearest twip (the arithmetic of Word's own gallery box). A box
+  nobody changed keeps the file's height while its text fits in. The model is not touched for it: layout, handles and
+  cache keys ask that module, only a save and a copied piece write it down (`with_fitted_boxes`). So it is no undo step
+  and no matter of the journal. The hand sets the width alone. None for text that runs up or down or stands in one of
+  several shapes. A field in it counts as it is stored: no page is known where the paragraph is measured.
+- **A box of a header or footer belongs to it (#162, `engine-wasm/src/band_boxes.rs`).** It is listed, hit and entered only
+  while that part is edited, on the page it is edited on; a press beside it and the second Escape lead back into the part.
+  `StoryTarget::TextBox::band` says where the box stands: whoever asks "which header?" (its tools, link to previous, page
+  numbers, history) asks `StoryTarget::band()`, never the variant. For the shell `BridgeStoryRef.band` and `ImageRect.band`:
+  ask `bandOf` (`@nge/core`), never compare an area; `headerFooterZoneAt` gives a box to the part it is anchored in,
+  however far it reaches. A NEW box goes into the text or a cell of a table on the page, nowhere else (#1266); the text of one
+  in a note (#1252), or in a table inside a table (#1100), cannot be entered (`find_replace::can_enter`).
+- Specs list boxes with `textBoxes(page)`; `images(page)` are the pictures and shapes. e2e:
+  `text-box-{object,fit,places}.spec.ts`; native: `text_box_{object,fit,places}_tests.rs`, `band_boxes_tests.rs`.
 
 ## Rules that stood in CLAUDE.md until 2026-12-24
 
 - **Pictures paint from bitmaps the WORKER decodes, after every command that can add a blob (issue #506).** The renderer draws a grey placeholder for a picture whose `ImageBitmap` the engine's `image_cache` lacks, and the worker used to decode only after `OPEN_DOCUMENT` / a recovery — an `INSERT_IMAGE` painted grey for the rest of the session. Now `handleClientCommand` runs `mediaDecodePlan(commandMeta(cmd), reply)` (`ts/src/engine/media-decode.ts`, unit-tested: any `mutates_doc` / `new_document` command that did not answer `ERROR`, or changed the document all the same, #674), asks `Engine::pending_media_entries()` (only the blobs with no bitmap or a STALE one — `engine-wasm/src/media_registry.rs` fingerprints the bytes each bitmap was decoded from, because the engine re-mints `nge_img_<n>` after an undone insert and a key-only check would paint the old picture), decodes them with `createImageBitmap`, registers them, and repaints once (`runMediaPass` → `repaintAllPages`). Issue #574 — a NEW document repaints too: its page canvases are re-registered (and paint) only when the open changes the page count, so skipping the repaint left an opened one-page document's pictures grey until the next edit (e2e: `open-pictures-paint.spec.ts`). A blob that does not decode is reported once and keeps the placeholder. Vello still draws the placeholder for every picture (`vello_backend.rs`, issue #1); the registration itself is renderer-agnostic. Dev-only test hook `EngineClient.probePagePixels(page, points)` reads single pixels back worker-side (the grey placeholder is opaque non-white, so `probePageInk` cannot tell a bitmap from it).
-- **An inserted picture is sized by ONE rule: natural size, scaled DOWN to the text area (issue #720).** `InsertImage` used to scale every picture to a fixed 6 in (`FitPage`: 5 in), blowing small ones up. Now `engine::natural_extent_emu` (`engine/src/image_natural.rs`: pixels at 96 dpi, or the density a PNG `pHYs` / JPEG JFIF header declares — header bytes only, bounded by `MAX_PNG_CHUNKS` / `MAX_JPEG_SEGMENTS`) gives the natural size, `DocumentTree::text_area_at(path)` is the ONE "room at this position" (the section's `column_width_pt`, or the INNERMOST table cell's content width — the same `cell_content_twips` `InsertTable` divides for a nested table, #563; paragraph indents do not narrow it), and `engine::shrink_to_fit` only ever shrinks (`FitWidth` = width, `FitPage` = width + the page's content height, `Original` = no shrink); `fit_extent_within_bound` (#459) still runs last. Never add a second "available width" computation or a fixed picture width. e2e: `image-insert-size.spec.ts` (real file input, `GET_IMAGE_RECTS` `width_emu`); native: `engine-wasm/src/image_fit_tests.rs`.
+- **An inserted picture is sized by ONE rule: natural size, scaled DOWN to the text area (issue #720).** `InsertImage` used to scale every picture to a fixed 6 in (`FitPage`: 5 in), blowing small ones up. Now `engine::natural_extent_emu` (`engine/src/image_natural.rs`: pixels at 96 dpi, or the density a PNG `pHYs` / JPEG JFIF header declares — header bytes only, bounded by `MAX_PNG_CHUNKS` / `MAX_JPEG_SEGMENTS`) gives the natural size, `DocumentTree::text_area_at(path)` is the ONE "room at this position" (the section's `column_width_pt`, or the INNERMOST table cell's content width — the same `cell_content_twips` `InsertTable` divides for a nested table, #563; paragraph indents do not narrow it), and `engine::shrink_to_fit` only ever shrinks (`FitPage` = width + the page's content height, what one gets unless one chooses: `PICTURE_FIT`, #1198; `FitWidth` = width; `Original` = no shrink); `fit_extent_within_bound` (#459) still runs last. Never add a second "available width" computation or a fixed picture width. e2e: `image-insert-size.spec.ts` (real file input, `GET_IMAGE_RECTS` `width_emu`); native: `engine-wasm/src/image_fit_tests.rs`.
 - **A selected picture is an OBJECT selection that replaces the caret, and the ENGINE holds it (issues #554 / #1024; clean-room memo `onlyoffice-cursor-memo.md` §9).** `Command::SelectObject { path, at }` (a click, Tab) selects exactly its U+FFFC with the kind `Object`, so no button, key, copy or link is told about a picture (`.claude/rules/saving-and-carets.md`): what is typed or put in goes behind it (`CommandMeta::inserts`) and the picture is KEPT, Enter splits behind it so it stays on its line (issue #780: Word for the web, oracle epic #733 K1-K3, verified live; "behind" is the LOGICAL end whatever the paragraph direction, only the arrows are visual); formatting is about its paragraph and leaves it selected; Delete / Backspace take it alone, one undo step, and Undo selects it again. The page shows it: `ts/src/state/object-selection.ts`, `store.selectedImage()`, `CaretOverlay` hidden meanwhile. `ts/src/input/image-keys.ts` (`planImageKey` pure + unit-tested, `runImageKey` posts its commands synchronously, ahead of any `beforeinput`) knows only the keys that mean something of their own there: the arrows move a FLOATING picture (#853); else Left / Right → `SET_SELECTION` collapsing to the picture's VISUAL edge (`ImageRect.rtl` says whether `at` or `at + 3` is the left one) and stop; Up / Down → caret before / after, then `MOVE_CARET`; Escape and Home / End → caret just before the anchor, then the key proceeds (the line's start / end, as in Word); issue #789 (Word for the web, 2026-12-24): Tab / Shift+Tab select the next / previous picture of the same story in DOCUMENT order and insert nothing (`adjacentPicture` + the store's `stepSelectedImage`: it scrolls the picture into view, stays put at the ends, and grows the lazy layout while `PAINTED.image_count` says pictures are not listed yet), PageUp / PageDown scroll `.editor-viewport` and keep the picture selected. A paste REPLACES a picture the user selected, as one undo step (an empty clipboard changes nothing, nor does a plain paste whose every character the text door drops, over any selection: `do_paste_plain`), and goes behind one that is selected only because it was just put in (`SelectionKind::Object { inserted }`, a click or Tab drops it: two screenshots pasted in a row are two pictures). A click on a picture of another text box or of the edited header enters its story first (`pointer.ts` `pressPicture`). Issue #573 — the pictures of the header / footer being EDITED are objects the same way (memo §2: only the active story's drawing layer is hit-tested): `GET_IMAGE_RECTS` lists them only while their part is the active story (anchor page, `ImageRect.story_area` `Header` / `Footer` + `story_rid` = the part, `story` empty, `path` rooted in the part); `RESIZE_IMAGE` / `MOVE_IMAGE` / `SET_IMAGE_WRAP` with an empty `story` address the part (in notes too since #853); `pictureHittable` keeps header pictures inert from the body and body pictures inert from the header, and `pointer.ts` resolves a press on the active part's picture BEFORE the band-zone gate (a header drawing that reaches below the band still selects); a double-click on a body picture from the header exits AND selects it. e2e: `picture-selected-commands.spec.ts`, `text-cursor-matrix.spec.ts` row 11, `image-selection-flows.spec.ts`. `image-insert-keys.spec.ts` parks the caret at the top of the document before clicking the picture (a caret left right after the insert makes Backspace pass by accident); its #780 block is the K1-K3 matrix through real keys plus a click + letter + Enter burst. The text `documentText` reads leaves pictures out (#579), so a spec that asserts WHERE a picture sits uses `textWithPictures` (`ts/e2e/helpers/images.ts`: the sentinel put back from `GET_IMAGE_RECTS` `path` + `at`); both read by Ctrl+A, which ends a picture selection.
-- **A formula is an inline object like a picture, set by us and saved as it came (issue #858).** `<m:oMath>` / `<m:oMathPara>` used to show as nothing. `format-docx` `parts::omml` reads it into `engine::math::MathFormula` (`InlineKind::Math`: one U+FFFC, one caret stop on each side, Backspace takes it whole), `layout::math` sets it by The TeXbook, MathML Core and the font's OpenType `MATH` table, every painter gets glyph runs and rectangles, and the writer replays the element's bytes. `MathFormula::linear_text` is its plain text, its `role="math"` label (`A11yObjectKind::Math`) and its text in the PDF. The face (`fonts.json` `math`, DejaVu Math TeX Gyre) loads for a document's first formula, never at boot (`Event::MathFontWanted`, ahead of the reply → the font registry, which counts it among the loads an export waits for). Rules: `render.md` and `docx.md`, "Formulas". Read-only: editing is #898, finer layout #899. e2e: `formulas.spec.ts`.
-- **Shapes, lines, groups and VML are drawings, not grey boxes (issue #856).** `InlineObject::drawing` (`engine::Drawing`, read from DrawingML, VML and a SmartArt's drawing part) is a read-only view beside the source bytes; layout lowers it to one `layout::DrawingBox` of path / picture / text items that all three painters read (`.claude/rules/render.md` "Shapes and vector drawings", reader rules in `docx.md`). For the shell a shape IS a picture without a blob: it is in `GET_IMAGE_RECTS` with an empty media key, so selection, handles, keys, wrap, delete and undo are the picture's. A resize, a drag or a new wrap is saved in its `<w:drawing>`; VML is not yet (#941). A copied shape pastes as one (#968, `.claude/rules/clipboard-and-links.md`). Golden `shapes` (the worker packs the text fixture itself, `ts/src/harness/stored-zip.ts`); e2e: `shapes.spec.ts`.
+- **A formula is an inline object like a picture, set by us and saved as it came (issue #858).** `<m:oMath>` / `<m:oMathPara>` used to show as nothing. `format-docx` `parts::omml` reads it into `engine::math::MathFormula` (`InlineKind::Math`: one U+FFFC, one caret stop on each side), `layout::math` sets it by The TeXbook, MathML Core and the font's OpenType `MATH` table, every painter gets glyph runs and rectangles, and the writer replays the element's bytes. `MathFormula::linear_text` is its plain text, its `role="math"` label (`A11yObjectKind::Math`) and its text in the PDF. The face (`fonts.json` `math`, DejaVu Math TeX Gyre) loads for a document's first formula, never at boot (`Event::MathFontWanted`, ahead of the reply → the font registry, which counts it among the loads an export waits for). Rules: `render.md` and `docx.md`, "Formulas". Typing in it: `equations.md` (#898); finer layout #899. e2e: `formulas.spec.ts`.
+- **Shapes, lines, groups and VML are drawings, not grey boxes (issue #856).** `InlineObject::drawing` (`engine::Drawing`, read from DrawingML, VML and a SmartArt's drawing part) is a read-only view beside the source bytes; layout lowers it to one `layout::DrawingBox` of path / picture / text items that all three painters read (`.claude/rules/render.md` "Shapes and vector drawings", reader rules in `docx.md`). For the shell a shape IS a picture without a blob: it is in `GET_IMAGE_RECTS` with an empty media key, so selection, handles, keys, wrap, delete and undo are the picture's. A resize, a drag or a new wrap is saved in the object's own markup, VML included (`docx.md`, #941). A copied shape pastes as one (#968, `.claude/rules/clipboard-and-links.md`). Golden `shapes` (the worker packs the text fixture itself, `ts/src/harness/stored-zip.ts`); e2e: `shapes.spec.ts`.

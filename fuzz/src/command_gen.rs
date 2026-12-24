@@ -265,6 +265,8 @@ fn hostile_borders(u: &mut Unstructured) -> BridgeCellBorders {
         left: border_stroke(u),
         bottom: border_stroke(u),
         right: border_stroke(u),
+        tl2br: border_stroke(u),
+        tr2bl: border_stroke(u),
         between: border_stroke(u),
     }
 }
@@ -1796,6 +1798,7 @@ fn gen_table_command(u: &mut Unstructured) -> Option<Command> {
                         },
                         false => CellMarginsPatch::Table,
                     }),
+                    text_direction: some(u).then(|| u.arbitrary().unwrap_or_default()),
                 }),
                 cell_margins: some(u).then(|| cell_margins(u)),
             },
@@ -1978,6 +1981,87 @@ fn gen_note_command(u: &mut Unstructured) -> Option<Command> {
     })
 }
 
+/// Issues #1221 / #1223 — the format of a list over the live selection or a
+/// curated range: what the menus offer, and what the command refuses.
+fn gen_list_command(u: &mut Unstructured) -> Option<Command> {
+    use bridge::{HeadingNumbers, ListFormat, ListNumbering, ListScheme};
+    let place = |u: &mut Unstructured| u.ratio(1, 2).unwrap_or(false).then(|| range(u));
+    let word = |u: &mut Unstructured, of: &[&str]| -> Option<String> {
+        Some((*u.choose(of).ok()?).to_owned())
+    };
+    Some(match small(u, 11) {
+        0 => Command::GetNumbering,
+        1 => Command::SetListNumbering {
+            at: None,
+            mode: *u
+                .choose(&[
+                    ListNumbering::Restart,
+                    ListNumbering::Continue,
+                    ListNumbering::StartAt { value: 0 },
+                    ListNumbering::StartAt { value: 32_767 },
+                    ListNumbering::StartAt { value: u32::MAX },
+                ])
+                .ok()?,
+        },
+        10 => Command::SetHeadingNumbers { numbers: None },
+        11 => Command::SetHeadingNumbers {
+            numbers: Some(HeadingNumbers {
+                word: word(
+                    u,
+                    &[
+                        "",
+                        "Chapter",
+                        "\u{627}\u{644}\u{641}\u{635}\u{644}",
+                        " ",
+                        "%2",
+                        "%",
+                    ],
+                )?,
+                arabic_digits: bool::arbitrary(u).ok()?,
+            }),
+        },
+        2 => Command::ChangeListLevel {
+            range: place(u),
+            delta: *u.choose(&[1, -1, i8::MAX, i8::MIN]).ok()?,
+        },
+        3 | 4 => Command::SetListFormat {
+            range: place(u),
+            format: ListFormat::Levels {
+                scheme: ListScheme::arbitrary(u).ok()?,
+            },
+        },
+        5 => Command::SetListFormat {
+            range: place(u),
+            format: ListFormat::Bullet {
+                text: word(u, &["•", "–", "✓", "%1", "", "\u{F0B7}"])?,
+            },
+        },
+        _ => Command::SetListFormat {
+            range: place(u),
+            format: ListFormat::Number {
+                format: word(
+                    u,
+                    &[
+                        "decimal",
+                        "lowerRoman",
+                        "arabicAlpha",
+                        "custom",
+                        "bullet",
+                        "?",
+                    ],
+                )?,
+                pattern: match small(u, 2) {
+                    0 => Some("\u{661}, \u{662}, \u{663}, ...".to_owned()),
+                    1 => Some("001, 002, ...".to_owned()),
+                    _ => None,
+                },
+                before: word(u, &["", "(", "%1", "%", "Chapter "])?,
+                after: word(u, &["", ".", ")", " -", "%2"])?,
+            },
+        },
+    })
+}
+
 /// Inline images + issue #82 text wrap. `InsertImage` lands a real
 /// image (tiny placeholder bytes — the native harness never decodes
 /// them; dimensions from tiny to `u32`-scale to stress the EMU math and
@@ -1985,7 +2069,7 @@ fn gen_note_command(u: &mut Unstructured) -> Option<Command> {
 /// path + byte offset — curated so it actually hits an image often,
 /// with every wrap mode, instead of only the blind half's reject path.
 fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
-    Some(match small(u, 5) {
+    Some(match small(u, 6) {
         0 => Command::InsertImage {
             at: Some(pos(u)),
             image: ImageBlob {
@@ -2071,6 +2155,21 @@ fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
             decorative: u.ratio(1, 2).unwrap_or(false),
             story: story_chain(u),
         },
+        /* Issue #934 - in every header, often in place of the last one. */
+        6 => Command::SetPictureWatermark {
+            image: ImageBlob {
+                bytes: vec![0x89, b'P', b'N', b'G'],
+                mime: "image/png".to_string(),
+                width: small(u, 2000),
+                height: u32::arbitrary(u).ok()?,
+            },
+            scale: match small(u, 3) {
+                0 => None,
+                1 => f32::arbitrary(u).ok(),
+                n => Some(n as f32 / 2.0),
+            },
+            washout: u.ratio(1, 2).unwrap_or(true),
+        },
         _ => {
             let at = pos(u);
             Command::SetImageWrap {
@@ -2095,6 +2194,105 @@ fn gen_image_command(u: &mut Unstructured) -> Option<Command> {
                 },
             }
         }
+    })
+}
+
+/// Issue #898 - an equation is made and worked in: text that builds up, half
+/// of a structure, signs in any order, and the keys inside.
+fn gen_equation_command(u: &mut Unstructured) -> Option<Command> {
+    let linear = |u: &mut Unstructured| {
+        if u.ratio(1, 2).unwrap_or(false) {
+            let signs = [
+                "a",
+                "x",
+                "1",
+                " ",
+                "+",
+                "-",
+                ",",
+                "^",
+                "_",
+                "/",
+                "(",
+                ")",
+                "[",
+                "|",
+                "\"",
+                "\\",
+                "&",
+                "@",
+                "!",
+                "\u{221A}",
+                "\u{2211}",
+                "\u{25A0}(",
+                "\u{2588}(",
+                "\u{2592}",
+                "\u{2B1A}",
+                "\u{2534}",
+                "\u{AF}",
+                "\u{302}",
+                "\u{3016}",
+                "\u{3017}",
+                "sin ",
+                "lim",
+            ];
+            let mut text = String::new();
+            for _ in 0..=small(u, 9) {
+                text.push_str(u.choose(&signs).ok()?);
+            }
+            return Some(text);
+        }
+        let texts = [
+            "",
+            "x^2 ",
+            "a_1^b ",
+            "(a+b)/c ",
+            "\\sqrt(x) ",
+            "\\sum_(i=1)^n ",
+            "\u{25A0}(\u{2B1A}&\u{2B1A}@\u{2B1A}&\u{2B1A})",
+            "\u{2B1A}/\u{2B1A}",
+            "\u{2588}(a&=b@c)",
+            "((((",
+            "^_/",
+            " ",
+            "\u{2028}",
+            "\u{645}\u{301}\u{1D465}",
+        ];
+        Some((*u.choose(&texts).ok()?).to_string())
+    };
+    Some(match small(u, 9) {
+        0 | 1 => Command::InsertEquation {
+            linear: linear(u)?,
+            replace: u.ratio(1, 4).unwrap_or(false),
+        },
+        2..=4 => Command::InsertText {
+            at: None,
+            text: linear(u)?,
+        },
+        5 | 6 => Command::MoveCaret {
+            direction: *u
+                .choose(&[
+                    MoveDirection::Left,
+                    MoveDirection::Right,
+                    MoveDirection::Up,
+                    MoveDirection::Down,
+                    MoveDirection::LineHome,
+                    MoveDirection::LineEnd,
+                    MoveDirection::NextCell,
+                    MoveDirection::PrevCell,
+                    MoveDirection::OutOfEquation,
+                ])
+                .ok()?,
+            extend: u.ratio(1, 3).unwrap_or(false),
+        },
+        7 | 8 => Command::DeleteAtCaret {
+            forward: u.ratio(1, 2).unwrap_or(false),
+            by_word: u.ratio(1, 4).unwrap_or(false),
+        },
+        _ => Command::SetEquationLayout {
+            display: u.ratio(1, 2).unwrap_or(false),
+            align: u.arbitrary().ok()?,
+        },
     })
 }
 
@@ -2132,6 +2330,7 @@ fn story_chain(u: &mut Unstructured) -> Vec<TextBoxHop> {
 /// - ~5% page / paragraph point commands (`gen_measure_command`, issue
 ///   #503): margins, tab stops, style paragraph patches at Word's bound.
 /// - ~4% bookmarks and references (`gen_reference_command`, issue #866).
+/// - ~4% equations and the keys in them (`gen_equation_command`, issue #898).
 /// - ~24% blind `Command::arbitrary` — full wire-schema breadth, including
 ///   variants the curated generator never touches (`LoadDocx`, `Recover`,
 ///   `SaveDocument`, viewport / zoom / IME commands, …) and out-of-range
@@ -2175,6 +2374,8 @@ pub fn gen_command_sequence(u: &mut Unstructured, max_len: usize) -> Vec<Command
             67..=71 => gen_measure_command(u),
             72..=76 => gen_table_command(u),
             77..=80 => gen_reference_command(u),
+            81..=84 => gen_equation_command(u),
+            85..=87 => gen_list_command(u),
             // Blind, full-schema coverage — `Arbitrary::arbitrary` only
             // consumes what it needs from `u`, so the byte stream still has
             // entropy left for further loop iterations afterward.
@@ -2434,9 +2635,9 @@ classify_variants! {
     SetDropCap { .. } => true,          // gen_page_decor_command (#865)
     SetPageSetup { .. } => true, // gen_measure_command (#874)
     ToggleList { .. } => true, // gen_targeted_command
-    ChangeListLevel { .. } => false,
+    ChangeListLevel { .. } => true, // gen_list_command (#1221)
     ShiftListIndent { .. } => false,
-    SetListNumbering { .. } => false,
+    SetListNumbering { .. } => true, // gen_list_command (#1221)
     SetParagraphIndent { .. } => true, // gen_targeted_command
     SetLineSpacing { .. } => true,         // gen_targeted_command
     SetParagraphSpacing { .. } => true,    // gen_measure_command (#815)
@@ -2510,13 +2711,23 @@ classify_variants! {
     SetImageFraming { .. } => true, // gen_image_command (#853)
     GetPictureDetails { .. } => false,
     SetImageAltText { .. } => true, // gen_image_command (#896)
+    InsertEquation { .. } => true, // gen_equation_command (#898)
+    SetEquationLayout { .. } => true, // gen_equation_command (#898)
     DeleteTableSelection { .. } => true, // gen_table_command (#1064)
     SortParagraphs { .. } => true, // gen_table_command (#921)
     GetTextFields { .. } => false,
     GoToNote => true, // gen_note_command (#133)
+    StepOut => false, // #167 - the blind draw reaches both
+    StepIn => false,
     GetThemeColors => false,
     SetTextThemeColor { .. } => false, // #938 - the blind draw reaches it
     EditComment { .. } => false,
+    SetDocumentPassword { .. } => false,
+    SetPictureWatermark { .. } => true, // gen_image_command (#934)
+    SetListFormat { .. } => true, // gen_list_command (#1221)
+    GetNumbering => true, // gen_list_command (#1221)
+    SetHeadingNumbers { .. } => true, // gen_list_command (#1224)
+    SetFormattingMarks { .. } => false, // #1261 - the blind draw reaches it
 }
 
 thread_local! {
@@ -3319,7 +3530,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 177;
+        const EXPECTED_VARIANT_COUNT: usize = 187;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

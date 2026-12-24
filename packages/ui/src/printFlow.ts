@@ -20,7 +20,8 @@
  *   what is typed meanwhile is applied after it, in order.
  * - Nothing here ever calls the page's own `window.print()`.
  */
-import type { Event } from '@nge/core';
+import { tEngine, type Event } from '@nge/core';
+import { t } from './language';
 import { stripCommandPrefix } from './openErrorCopy';
 
 export type PrintState =
@@ -108,8 +109,9 @@ export function createPrintFlow(deps: PrintFlowDeps): PrintFlow {
             /* The worker went away under the export. */
             set({
                 phase: 'failed',
-                message:
+                message: t(
                     'The document could not be printed because the editor restarted. Try again.',
+                ),
             });
             return;
         } finally {
@@ -125,8 +127,8 @@ export function createPrintFlow(deps: PrintFlowDeps): PrintFlow {
             set({
                 phase: 'failed',
                 message: why
-                    ? `The document could not be printed: ${why}`
-                    : 'The document could not be printed. Try again.',
+                    ? t('The document could not be printed: {why}', { why: tEngine(why) })
+                    : t('The document could not be printed. Try again.'),
             });
             return;
         }

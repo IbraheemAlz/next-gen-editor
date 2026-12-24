@@ -93,6 +93,12 @@ jobs:
           # (format-doc): generated seeds in fuzz/corpus/doc_reader/.
           - target: doc_reader
             corpus_dir: doc_reader
+          # Issue #1145 — pasted HTML and `.html` files (engine::html).
+          - target: html_reader
+            corpus_dir: html_reader
+          # Issue #1082 — Windows metafiles (EMF, WMF) through their player.
+          - target: metafile_play
+            corpus_dir: metafile_play
     steps:
       - uses: actions/checkout@v6
 

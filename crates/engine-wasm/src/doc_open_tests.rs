@@ -5,6 +5,7 @@
 //! (`format_doc::test_builder`); no binary fixture is committed.
 
 use super::*;
+use format_doc::test_builder::protect::{Protection, Scheme};
 use format_doc::test_builder::{DocSpec, Para, Tc, build, run, sprm, streams};
 
 fn open(engine: &mut Engine, bytes: Vec<u8>, name: &str) -> Event {
@@ -235,7 +236,7 @@ fn encrypted_damaged_and_foreign_compound_files_are_refused_by_kind() {
     let mut engine = Engine::new_headless(DocumentTree::from_text("keep me"));
 
     let encrypted = build(&DocSpec {
-        encrypted: true,
+        password: Some(Protection::new(Scheme::Rc4, "zzpass")),
         ..DocSpec::new(vec![Para::plain("zzsecret")])
     });
     let m = assert_refused(&mut engine, encrypted, bridge::ErrorKind::EncryptedDocument);

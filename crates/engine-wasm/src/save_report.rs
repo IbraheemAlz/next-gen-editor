@@ -26,15 +26,21 @@ pub(crate) fn bridge_save_notes(notes: &[WriteNote]) -> Vec<SaveNote> {
                 SaveNote::StaleMarkupClamped { markers: *markers }
             }
             WriteNote::InlineWrapperWidened { .. } => SaveNote::InlineWrapperWidened { count: 1 },
+            WriteNote::MacrosLeftOut => SaveNote::MacrosLeftOut,
+            WriteNote::BindingsRemoved { count } => SaveNote::BindingsRemoved { count: *count },
+            WriteNote::SignatureRemoved => SaveNote::SignatureRemoved,
         };
         match out.iter_mut().find(|e| e.kind() == lowered.kind()) {
             Some(SaveNote::ForbiddenCharactersReplaced { count })
-            | Some(SaveNote::InlineWrapperWidened { count }) => {
+            | Some(SaveNote::InlineWrapperWidened { count })
+            | Some(SaveNote::BindingsRemoved { count }) => {
                 *count = count.saturating_add(lowered.count());
             }
             Some(SaveNote::StaleMarkupClamped { markers }) => {
                 *markers = markers.saturating_add(lowered.count());
             }
+            /* Said once, however often. */
+            Some(SaveNote::MacrosLeftOut | SaveNote::SignatureRemoved) => {}
             None => out.push(lowered),
         }
     }
@@ -63,6 +69,13 @@ mod tests {
                 SaveNote::StaleMarkupClamped { markers: 4 },
             ]
         );
+    }
+
+    /// Issue #1193 - what a save leaves out is said once.
+    #[test]
+    fn macros_left_out_are_one_note() {
+        let out = bridge_save_notes(&[WriteNote::MacrosLeftOut, WriteNote::MacrosLeftOut]);
+        assert_eq!(out, vec![SaveNote::MacrosLeftOut]);
     }
 
     #[test]

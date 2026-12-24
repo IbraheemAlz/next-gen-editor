@@ -40,6 +40,7 @@ use engine::content_control::{
     self as cc, ControlContent, ControlKind, ControlRefusal, PlacedControl,
 };
 use engine::control_date::control_date_text;
+use engine::data_binding::Shown;
 use engine::form_field::{self, FormField, PlacedField};
 use format_docx::parts::glossary;
 
@@ -54,6 +55,95 @@ fn control_text(doc: &DocumentTree, c: &PlacedControl) -> Option<String> {
         .text
         .get(c.start.offset as usize..c.end.offset as usize)
         .map(str::to_owned)
+}
+
+/// What the emptied control `c` shows: the glossary entry it names (in
+/// `package`, the document's), else what it showed when the document was
+/// opened, else Word's text for its kind.
+fn placeholder_content(
+    package: Option<&engine::SourcePackage>,
+    c: &PlacedControl,
+) -> ControlContent {
+    let named = c.control.placeholder_part.as_deref().and_then(|name| {
+        glossary::placeholder_text(package?.entry(glossary::GLOSSARY_PART)?, name)
+    });
+    ControlContent {
+        text: named
+            .or_else(|| c.placeholder_text.clone())
+            .unwrap_or_else(|| c.control.default_placeholder().to_owned()),
+        style: glossary::placeholder_style(package.and_then(|p| p.entry("word/styles.xml"))),
+        symbol: None,
+    }
+}
+
+/// `doc`, the story `c` is in, with `shown` in it: in the look of its text, or
+/// in the control's own where that is a placeholder. Content in one paragraph
+/// only; `None` for what its kind cannot show. Answers the new content range.
+pub(crate) fn filled(
+    package: Option<&engine::SourcePackage>,
+    doc: &DocumentTree,
+    c: &PlacedControl,
+    shown: &Shown,
+) -> Option<(DocumentTree, EnginePos, EnginePos)> {
+    let own_text = !c.control.placeholder && !c.is_empty();
+    let style = match doc.paragraph_at_path(&c.start.path) {
+        Some(p) if own_text => p.style_at(c.start.offset),
+        _ => control_style(c),
+    };
+    let mut content = ControlContent {
+        text: String::new(),
+        style,
+        symbol: None,
+    };
+    let without_day = |xml: &[u8]| cc::with_full_date(xml, None).unwrap_or_else(|| xml.to_vec());
+    match (shown, &c.control.kind) {
+        (Shown::Nothing, _) => {
+            doc.with_control_content(c, &placeholder_content(package, c), |xml| {
+                cc::with_placeholder_flag(&without_day(xml), true)
+            })
+        }
+        (Shown::Check(want), ControlKind::CheckBox { on, off, .. }) => {
+            let (glyph, other) = if *want { (on, off) } else { (off, on) };
+            if text_pipeline::SymbolFont::of_family(&glyph.font).is_some() {
+                let code = if glyph.code < 0x100 {
+                    0xF000 + glyph.code
+                } else {
+                    glyph.code
+                };
+                content.symbol = Some((glyph.font.clone(), code));
+            } else {
+                content.text = char::from_u32(glyph.code)
+                    .map(String::from)
+                    .unwrap_or_default();
+                if glyph.font != other.font || !own_text {
+                    content.style.font_family = EngineFontFamily::from_display_name(&glyph.font);
+                }
+            }
+            doc.with_control_content(c, &content, |xml| {
+                cc::with_placeholder_flag(&cc::with_checked(xml, *want)?, false)
+            })
+        }
+        (Shown::Item(item), _) => {
+            content.text.clone_from(&item.display);
+            doc.with_control_content(c, &content, |xml| {
+                let xml = cc::with_last_value(xml, &item.value).unwrap_or_else(|| xml.to_vec());
+                cc::with_placeholder_flag(&xml, false)
+            })
+        }
+        (Shown::Day(day), ControlKind::Date(spec)) => {
+            content.text = control_date_text(spec, *day)?;
+            doc.with_control_content(c, &content, |xml| {
+                cc::with_placeholder_flag(&cc::with_full_date(xml, Some(*day))?, false)
+            })
+        }
+        (Shown::Text(text), _) => {
+            content.text.clone_from(text);
+            doc.with_control_content(c, &content, |xml| {
+                cc::with_placeholder_flag(&without_day(xml), false)
+            })
+        }
+        _ => None,
+    }
 }
 
 /// Whether a selection `[start, end]` that lies within the control's
@@ -388,28 +478,30 @@ impl Engine {
                     xs().fold(f32::NEG_INFINITY, f32::max),
                 )
             };
-            let left = lines
-                .iter()
-                .map(|l| edges(l).0)
-                .fold(f32::INFINITY, f32::min);
-            let right = lines
-                .iter()
+            /* Issue #1061 — lines of turned text have edges of their own. */
+            let upright = || lines.iter().filter(|l| l.turn.is_none());
+            let left = upright().map(|l| edges(l).0).fold(f32::INFINITY, f32::min);
+            let right = upright()
                 .map(|l| edges(l).1)
                 .fold(f32::NEG_INFINITY, f32::max);
             return lines
                 .iter()
                 .map(|l| {
+                    let (left, right) = match l.turn {
+                        None => (left, right),
+                        Some(_) => edges(l),
+                    };
                     let (x0, x1) = if l.rtl {
                         (l.hit_left, right.max(l.hit_left))
                     } else {
                         (left, (l.hit_left + l.hit_width).max(left))
                     };
-                    BridgeRect {
+                    l.on_page(BridgeRect {
                         x: x0,
                         y: l.y_top,
                         w: x1 - x0,
                         h: l.height,
-                    }
+                    })
                 })
                 .collect();
         }
@@ -431,41 +523,55 @@ impl Engine {
     /// `pos` takes as a whole: a check box or a placeholder. Behind the
     /// text of a paragraph that ends with a placeholder the click means
     /// the placeholder too.
+    ///
+    /// Issue #1144 — the text says whether there is one at all, and only then
+    /// the lines around `point` are read.
     pub(crate) fn clicked_object(
         &self,
-        geom: &[LineGeom],
         pos: &BridgeLogicalPos,
         point: BridgePoint,
     ) -> Option<(BridgeLogicalPos, BridgeLogicalPos)> {
         let at = to_engine_pos(pos.clone());
-        let hit = |s: &EnginePos, e: &EnginePos| {
-            selection_rects_geom(geom, &to_bridge_pos(s.clone()), &to_bridge_pos(e.clone()))
-                .iter()
-                .any(|r| contains(r, point))
-        };
         /* Issue #448 — an old check box or list of a protected form. */
-        let field = self
-            .with_selection_doc(|d| d.form_fields_beside(&at))
+        let fields = self.with_selection_doc(|d| d.form_fields_beside(&at));
+        let fields = fields
             .into_iter()
-            .find(|f| hit(&f.start, &f.end) && self.form_fields_live(&f.start));
-        if let Some(f) = field {
-            return Some((to_bridge_pos(f.start), to_bridge_pos(f.end)));
-        }
-        self.with_selection_doc(|d| {
-            d.content_controls_at(&at, &at).into_iter().find(|c| {
+            .filter(|f| self.form_fields_live(&f.start))
+            .map(|f| (f.start, f.end, false));
+        let controls = self.with_selection_doc(|d| {
+            let len = d.paragraph_at_path(&at.path).map(|p| p.text.len() as u32);
+            let mut found = d.content_controls_at(&at, &at);
+            found.retain(|c| {
                 let object =
                     c.control.placeholder || matches!(c.control.kind, ControlKind::CheckBox { .. });
-                if !object || c.is_empty() || !c.is_inline() {
-                    return false;
-                }
-                let ends_paragraph = c.control.placeholder
-                    && c.end == at
-                    && d.paragraph_at_path(&at.path)
-                        .is_some_and(|p| p.text.len() as u32 == at.offset);
-                ends_paragraph || hit(&c.start, &c.end)
+                object && !c.is_empty() && c.is_inline()
+            });
+            found
+                .into_iter()
+                .map(|c| {
+                    let ends_paragraph =
+                        c.control.placeholder && c.end == at && len == Some(at.offset);
+                    (c.start, c.end, ends_paragraph)
+                })
+                .collect::<Vec<_>>()
+        });
+        let objects: Vec<_> = fields
+            .chain(controls)
+            .map(|(start, end, sure)| (to_bridge_pos(start), to_bridge_pos(end), sure))
+            .collect();
+        if objects.is_empty() {
+            return None;
+        }
+        let geom = self.geometry_at_point(point).ok()?;
+        objects
+            .into_iter()
+            .find(|(start, end, sure)| {
+                *sure
+                    || selection_rects_geom(&geom, start, end)
+                        .iter()
+                        .any(|r| contains(r, point))
             })
-        })
-        .map(|c| (to_bridge_pos(c.start), to_bridge_pos(c.end)))
+            .map(|(start, end, _)| (start, end))
     }
 
     /// Whether a drag that selected a check box or a placeholder with its
@@ -479,15 +585,9 @@ impl Engine {
         let Ok(point) = self.page_point_to_document(page_idx, at) else {
             return false;
         };
-        let Ok(geom) = self.document_geometry() else {
-            return false;
-        };
-        let Some(object) = self.clicked_object(&geom, pos, point) else {
-            return false;
-        };
-        self.selection
-            .as_ref()
-            .is_some_and(|s| ordered(s.anchor.clone(), s.caret.clone()) == object)
+        let object = self.clicked_object(pos, point);
+        let selected = self.selection.as_ref();
+        object.is_some() && object == selected.map(|s| ordered(s.anchor.clone(), s.caret.clone()))
     }
 
     /// Say in the reply to a click whether it hit the control's content.
@@ -622,7 +722,8 @@ impl Engine {
         let at = match cmd {
             Command::InsertHorizontalLine
             | Command::InsertReference { .. }
-            | Command::InsertColumnBreak => return selected(),
+            | Command::InsertColumnBreak
+            | Command::InsertEquation { .. } => return selected(),
             Command::InsertPageBreak { at } => match (selected()?, at) {
                 ((start, end), Some(at)) if start == end => at.clone(),
                 (range, _) => return Some(range),
@@ -852,21 +953,25 @@ impl Engine {
         }
     }
 
-    /// What the emptied control `c` shows: the glossary entry it names,
-    /// else what it showed when the document was opened, else Word's text
-    /// for its kind.
-    fn placeholder_content(&self, c: &PlacedControl) -> ControlContent {
-        let package = self.undo.current().source_package.as_deref();
-        let named = c.control.placeholder_part.as_deref().and_then(|name| {
-            glossary::placeholder_text(package?.entry(glossary::GLOSSARY_PART)?, name)
-        });
-        ControlContent {
-            text: named
-                .or_else(|| c.placeholder_text.clone())
-                .unwrap_or_else(|| c.control.default_placeholder().to_owned()),
-            style: glossary::placeholder_style(package.and_then(|p| p.entry("word/styles.xml"))),
-            symbol: None,
+    /// Store an edit of the document the selection is in, as one undo step,
+    /// with the selection it leaves.
+    pub(crate) fn commit_selecting(&mut self, doc: DocumentTree, sel: SelectionState) -> Event {
+        let SelectionState {
+            anchor,
+            caret,
+            kind,
+            ..
+        } = sel;
+        if self.story_active() {
+            self.commit_story_edit_as(&doc, anchor, caret, kind)
+        } else {
+            self.commit_edit_as(doc, anchor, caret, kind)
         }
+    }
+
+    /// The package the document was opened from.
+    fn package(&self) -> Option<&engine::SourcePackage> {
+        self.undo.current().source_package.as_deref()
     }
 
     /// `doc` with the placeholder back in the control `c`.
@@ -875,10 +980,7 @@ impl Engine {
         doc: &DocumentTree,
         c: &PlacedControl,
     ) -> Option<(DocumentTree, EnginePos, EnginePos)> {
-        doc.with_control_content(c, &self.placeholder_content(c), |xml| {
-            let xml = cc::with_full_date(xml, None).unwrap_or_else(|| xml.to_vec());
-            cc::with_placeholder_flag(&xml, true)
-        })
+        filled(self.package(), doc, c, &Shown::Nothing)
     }
 
     /// What a text edit leaves to do for the control the caret is in now
@@ -1020,45 +1122,13 @@ impl Engine {
             );
         };
         let own_text = !c.control.placeholder && !c.is_empty();
-        let style = if own_text {
-            doc.paragraph_at_path(&c.start.path)
-                .map(|p| p.style_at(c.start.offset))
-                .unwrap_or_default()
-        } else {
-            control_style(&c)
-        };
-        let shown = |text: String| ControlContent {
-            text,
-            style: style.clone(),
-            symbol: None,
-        };
-        let filled = match (&c.control.kind, &value) {
-            (ControlKind::CheckBox { checked, on, off }, ControlValue::Check { checked: want }) => {
+        let shown = match (&c.control.kind, &value) {
+            (ControlKind::CheckBox { checked, .. }, ControlValue::Check { checked: want }) => {
                 let want = want.unwrap_or(!*checked);
                 if want == *checked && own_text {
                     return self.selection_changed();
                 }
-                let (glyph, other) = if want { (on, off) } else { (off, on) };
-                let mut content = shown(String::new());
-                if text_pipeline::SymbolFont::of_family(&glyph.font).is_some() {
-                    let code = if glyph.code < 0x100 {
-                        0xF000 + glyph.code
-                    } else {
-                        glyph.code
-                    };
-                    content.symbol = Some((glyph.font.clone(), code));
-                } else {
-                    content.text = char::from_u32(glyph.code)
-                        .map(String::from)
-                        .unwrap_or_default();
-                    if glyph.font != other.font || !own_text {
-                        content.style.font_family = parse_font_family(&glyph.font);
-                    }
-                }
-                doc.with_control_content(&c, &content, |xml| {
-                    let xml = cc::with_checked(xml, want)?;
-                    cc::with_placeholder_flag(&xml, false)
-                })
+                Shown::Check(want)
             }
             (
                 ControlKind::DropDownList { items } | ControlKind::ComboBox { items },
@@ -1072,22 +1142,18 @@ impl Engine {
                 };
                 /* The first entry Word gives a new list says what the
                 placeholder says and brings it back. */
-                let nothing =
-                    item.value.is_empty() || item.display == self.placeholder_content(&c).text;
-                if nothing {
-                    if c.control.placeholder {
-                        return self.selection_changed();
-                    }
-                    self.with_placeholder(&doc, &c)
-                } else {
-                    if own_text && text_now == item.display {
-                        return self.selection_changed();
-                    }
-                    doc.with_control_content(&c, &shown(item.display.clone()), |xml| {
-                        let xml =
-                            cc::with_last_value(xml, &item.value).unwrap_or_else(|| xml.to_vec());
-                        cc::with_placeholder_flag(&xml, false)
-                    })
+                let nothing = item.value.is_empty()
+                    || item.display == placeholder_content(self.package(), &c).text;
+                let as_it_is = match nothing {
+                    true => c.control.placeholder,
+                    false => own_text && text_now == item.display,
+                };
+                if as_it_is {
+                    return self.selection_changed();
+                }
+                match nothing {
+                    true => Shown::Nothing,
+                    false => Shown::Item(item.clone()),
                 }
             }
             (ControlKind::Date(spec), ControlValue::Date { year, month, day }) => {
@@ -1101,14 +1167,12 @@ impl Engine {
                 if own_text && text == text_now && spec.full_date == Some(date) {
                     return self.selection_changed();
                 }
-                doc.with_control_content(&c, &shown(text), |xml| {
-                    let xml = cc::with_full_date(xml, Some(date))?;
-                    cc::with_placeholder_flag(&xml, false)
-                })
+                Shown::Day(date)
             }
-            _ => None,
+            /* `fits` let no other pair through. */
+            _ => return self.selection_changed(),
         };
-        let Some((mut out, s, e)) = filled else {
+        let Some((mut out, s, e)) = filled(self.package(), &doc, &c, &shown) else {
             return Event::error_kind(
                 bridge::ErrorKind::NoSuchTarget,
                 format!("{NAME}: the control is gone"),

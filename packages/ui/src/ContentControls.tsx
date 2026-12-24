@@ -42,6 +42,7 @@ import { DatePopup } from './ContentControlDate';
 import type { Ymd } from './controlCalendar';
 import { createMenu } from './createMenu';
 import { focusEditorInput } from './focus';
+import { t } from './language';
 import { protectionGate } from './protectionGate';
 import './ContentControls.css';
 
@@ -80,13 +81,15 @@ const isList = (k: ControlKind): k is Extract<ControlKind, { type: 'DROP_DOWN_LI
 /** What a screen reader hears when the caret enters the control. */
 export function controlAnnouncement(c: ControlState): string {
     const name = KIND_NAME[c.kind.type];
-    const parts = [c.title === '' || c.title === name ? name : `${c.title}, ${name}`];
-    if (c.kind.type === 'CHECK_BOX') parts.push(c.kind.checked ? 'ticked' : 'not ticked');
-    if (c.content_locked) return `${parts.join(', ')}, locked.`;
-    if (c.kind.type === 'CHECK_BOX') return `${parts.join(', ')}. Space changes it.`;
-    if (isList(c.kind)) return `${parts.join(', ')}. Alt+Down opens the list.`;
-    if (c.kind.type === 'DATE') return `${parts.join(', ')}. Alt+Down opens the calendar.`;
-    return `${parts.join(', ')}.`;
+    const parts = c.title === '' || c.title === name ? [t(name)] : [c.title, t(name)];
+    if (c.kind.type === 'CHECK_BOX') parts.push(t(c.kind.checked ? 'ticked' : 'not ticked'));
+    if (c.content_locked) parts.push(t('locked'));
+    const what = parts.join(t(', '));
+    if (c.content_locked) return `${what}.`;
+    if (c.kind.type === 'CHECK_BOX') return t('{what}. Space changes it.', { what });
+    if (isList(c.kind)) return t('{what}. Alt+Down opens the list.', { what });
+    if (c.kind.type === 'DATE') return t('{what}. Alt+Down opens the calendar.', { what });
+    return `${what}.`;
 }
 
 const DotsIcon: Component = () => (
@@ -177,15 +180,17 @@ export const ContentControls: Component<ContentControlsProps> = (props) => {
     const opens = (): boolean => list() !== undefined || date() !== undefined;
     const openerName = (): string => {
         const c = control();
-        const what = date() ? 'Choose a date' : 'Choose an item';
-        return c && c.title !== '' ? `${what}: ${c.title}` : what;
+        if (!c || c.title === '') return t(date() ? 'Choose a date' : 'Choose an item');
+        return t(date() ? 'Choose a date: {title}' : 'Choose an item: {title}', {
+            title: c.title,
+        });
     };
 
     /** Why nothing can be chosen: a locked content, a protected document. */
     const gate = protectionGate(state, 'setControlValue');
     const refusal = (): string | undefined =>
         control()?.content_locked
-            ? 'The content of this control is locked'
+            ? t('The content of this control is locked')
             : gate.refusal()?.title;
 
     const openPopup = (): void => {
@@ -361,7 +366,7 @@ export const ContentControls: Component<ContentControlsProps> = (props) => {
                         </For>
                         <Show when={list()?.items.length === 0}>
                             <li role="none" class="nge-content-control__none" dir="auto">
-                                The list has no items.
+                                {t('The list has no items.')}
                             </li>
                         </Show>
                     </ul>

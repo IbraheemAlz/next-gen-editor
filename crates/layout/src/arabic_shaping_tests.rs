@@ -21,7 +21,7 @@ const RED: [u8; 4] = [255, 0, 0, 255];
 const BLACK: [u8; 4] = [0, 0, 0, 255];
 
 /// One Arabic face (and Liberation Sans for Latin) under the given id.
-fn stack(arabic: &str) -> FontStack {
+pub(super) fn stack(arabic: &str) -> FontStack {
     let face = |id: &str, bytes: &[u8]| {
         Arc::new(text_pipeline::LoadedFont::parse(id.into(), bytes.to_vec()).expect("font"))
     };
@@ -46,7 +46,7 @@ fn stack(arabic: &str) -> FontStack {
 
 const ARABIC_FACES: [&str; 2] = ["amiri", "noto-naskh"];
 
-fn span(start: usize, end: usize) -> StyleSpan {
+pub(super) fn span(start: usize, end: usize) -> StyleSpan {
     StyleSpan {
         start: start as u32,
         end: end as u32,
@@ -86,7 +86,7 @@ fn coloured(text: &str, red: &[(usize, usize)]) -> Vec<StyleSpan> {
     out
 }
 
-fn config<'a>(
+pub(super) fn config<'a>(
     fonts: &'a FontStack,
     text: &'a str,
     spans: &'a [StyleSpan],

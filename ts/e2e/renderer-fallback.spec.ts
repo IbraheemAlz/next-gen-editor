@@ -334,10 +334,11 @@ test('Retry vello keeps the document and the zoom — no reload (#270)', async (
     expect(after.downgrade).toBeUndefined();
     expect(after.cause).toBe('renderer-retry');
     /* The retired worker snapshotted the log head: nothing of the document is
-       left to replay. The notice over the page goes with the retry, and the
-       engine is told how much of the page shows now: that may come behind it. */
+       left to replay. The notice over the page goes with the retry, and where the
+       page looks is sent a frame after the zoom (`SET_VIEWPORT`, `EXPAND_LAYOUT`):
+       that may come behind the snapshot, and the next engine gets it (#98). */
     expect(after.restored).toBe(true);
-    expect(after.appliedCommands).toBeLessThanOrEqual(1);
+    expect(after.appliedCommands).toBeLessThanOrEqual(2);
 
     /* The document and the zoom survived. */
     expect(await docText()).toBe(before);

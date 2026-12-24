@@ -19,6 +19,7 @@ fn lang(val: Option<&str>, bidi: Option<&str>) -> Option<Box<Lang>> {
     Some(Box::new(Lang {
         val: val.map(str::to_string),
         bidi: bidi.map(str::to_string),
+        ..Default::default()
     }))
 }
 

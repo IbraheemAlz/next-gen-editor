@@ -19,15 +19,21 @@
 //!   SHA-1, a fixed 50 000 spins, the CryptoAPI key derivation, AES-ECB.
 //!
 //! RC4 ("CryptoAPI" / binary-format) and extensible encryption are
-//! refused as unsupported. The package's HMAC (`dataIntegrity`) is not
-//! verified — a tampered package still has to pass the ZIP reader and
-//! its CRCs. Decryption only: saving writes an UNENCRYPTED package.
+//! refused as unsupported.
+//!
+//! An agile file carries an HMAC of the encrypted package
+//! (`dataIntegrity`, §2.3.4.14). It is checked once the password is known
+//! to be right and before anything is decrypted: a file that was damaged
+//! or changed is [`DocxError::IntegrityFailed`] (issue #445). The schema
+//! lets a producer other than Office leave it out; such a file opens.
+//!
+//! The way back, a document saved with its password, is [`super::encrypt`].
 //!
 //! Hostile input: the spin count is capped at MS-OFFCRYPTO's own maximum
 //! (10 000 000), the declared package size is bounded by the caller's
 //! package budget, and every length is checked before slicing.
 
-use aes::cipher::{BlockDecrypt, KeyInit, generic_array::GenericArray};
+use aes::cipher::{BlockDecrypt, BlockEncrypt, KeyInit, generic_array::GenericArray};
 use quick_xml::events::Event as XmlEvent;
 use quick_xml::reader::Reader;
 use sha1::Digest;
@@ -39,11 +45,14 @@ use crate::error::DocxError;
 /// 10,000,000".
 pub const MAX_SPIN_COUNT: u32 = 10_000_000;
 /// Agile package segment size.
-const SEGMENT: usize = 4096;
-/// Agile block keys (MS-OFFCRYPTO §2.3.4.13).
-const BLOCK_VERIFIER_INPUT: [u8; 8] = [0xfe, 0xa7, 0xd2, 0x76, 0x3b, 0x4b, 0x9e, 0x79];
-const BLOCK_VERIFIER_HASH: [u8; 8] = [0xd7, 0xaa, 0x0f, 0x6d, 0x30, 0x61, 0x34, 0x4e];
-const BLOCK_KEY: [u8; 8] = [0x14, 0x6e, 0x0b, 0xe7, 0xab, 0xac, 0xd0, 0xd6];
+pub(super) const SEGMENT: usize = 4096;
+/// Agile block keys: of the password key encryptor (MS-OFFCRYPTO §2.3.4.13)
+/// and of the data integrity (§2.3.4.14).
+pub(super) const BLOCK_VERIFIER_INPUT: [u8; 8] = [0xfe, 0xa7, 0xd2, 0x76, 0x3b, 0x4b, 0x9e, 0x79];
+pub(super) const BLOCK_VERIFIER_HASH: [u8; 8] = [0xd7, 0xaa, 0x0f, 0x6d, 0x30, 0x61, 0x34, 0x4e];
+pub(super) const BLOCK_KEY: [u8; 8] = [0x14, 0x6e, 0x0b, 0xe7, 0xab, 0xac, 0xd0, 0xd6];
+pub(super) const BLOCK_HMAC_KEY: [u8; 8] = [0x5f, 0xb2, 0xad, 0x01, 0x0c, 0xb9, 0xe1, 0xf6];
+pub(super) const BLOCK_HMAC_VALUE: [u8; 8] = [0xa0, 0x67, 0x7f, 0x02, 0xb2, 0x2c, 0x84, 0x33];
 
 /// The hash algorithms the agile descriptor may name (MD5 / RIPEMD and
 /// the like are refused as unsupported).
@@ -66,8 +75,28 @@ impl HashAlg {
         })
     }
 
+    /// The name an agile descriptor gives it.
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Sha1 => "SHA1",
+            Self::Sha256 => "SHA256",
+            Self::Sha384 => "SHA384",
+            Self::Sha512 => "SHA512",
+        }
+    }
+
+    /// The bytes of one hash.
+    pub(super) fn size(self) -> usize {
+        match self {
+            Self::Sha1 => 20,
+            Self::Sha256 => 32,
+            Self::Sha384 => 48,
+            Self::Sha512 => 64,
+        }
+    }
+
     /// `H(parts[0] ‖ parts[1] ‖ …)`.
-    fn digest(self, parts: &[&[u8]]) -> Vec<u8> {
+    pub fn digest(self, parts: &[&[u8]]) -> Vec<u8> {
         fn run<D: Digest>(parts: &[&[u8]]) -> Vec<u8> {
             let mut d = D::new();
             for p in parts {
@@ -81,6 +110,33 @@ impl HashAlg {
             Self::Sha384 => run::<sha2::Sha384>(parts),
             Self::Sha512 => run::<sha2::Sha512>(parts),
         }
+    }
+
+    /// The HMAC of `message` (RFC 2104).
+    pub(super) fn hmac(self, key: &[u8], message: &[u8]) -> Vec<u8> {
+        let block = match self {
+            Self::Sha1 | Self::Sha256 => 64,
+            Self::Sha384 | Self::Sha512 => 128,
+        };
+        let key = match key.len() > block {
+            true => self.digest(&[key]),
+            false => key.to_vec(),
+        };
+        let key = fit(key, block, 0);
+        let xored = |pad: u8| key.iter().map(|b| b ^ pad).collect::<Vec<u8>>();
+        let inner = self.digest(&[&xored(0x36), message]);
+        self.digest(&[&xored(0x5c), &inner])
+    }
+
+    /// The key a password gives for one purpose: `H(h ‖ block)` as `len`
+    /// bytes (§2.3.4.11), `h` being [`Self::password_hash`].
+    pub(super) fn block_key(self, h: &[u8], block: &[u8], len: usize) -> Vec<u8> {
+        fit(self.digest(&[h, block]), len, 0x36)
+    }
+
+    /// The initialization vector `H(salt ‖ block)` as `len` bytes (§2.3.4.12).
+    pub(super) fn block_iv(self, salt: &[u8], block: &[u8], len: usize) -> Vec<u8> {
+        fit(self.digest(&[salt, block]), len, 0x36)
     }
 
     /// The iterated password hash: `H0 = H(salt ‖ UTF-16LE(password))`,
@@ -110,14 +166,14 @@ impl HashAlg {
 }
 
 /// An AES key of any of the three sizes.
-enum AesKey {
+pub(super) enum AesKey {
     K128(aes::Aes128),
     K192(aes::Aes192),
     K256(aes::Aes256),
 }
 
 impl AesKey {
-    fn new(key: &[u8]) -> Result<Self, DocxError> {
+    pub(super) fn new(key: &[u8]) -> Result<Self, DocxError> {
         let bad = || DocxError::UnsupportedEncryption(format!("{}-bit AES key", key.len() * 8));
         Ok(match key.len() {
             16 => Self::K128(aes::Aes128::new_from_slice(key).map_err(|_| bad())?),
@@ -133,6 +189,29 @@ impl AesKey {
             Self::K128(k) => k.decrypt_block(b),
             Self::K192(k) => k.decrypt_block(b),
             Self::K256(k) => k.decrypt_block(b),
+        }
+    }
+
+    fn encrypt_block(&self, block: &mut [u8]) {
+        let b = GenericArray::from_mut_slice(block);
+        match self {
+            Self::K128(k) => k.encrypt_block(b),
+            Self::K192(k) => k.encrypt_block(b),
+            Self::K256(k) => k.encrypt_block(b),
+        }
+    }
+
+    /// AES-CBC encryption of `data`, whole blocks of 16 bytes, in place.
+    pub(super) fn cbc_encrypt(&self, iv: &[u8], data: &mut [u8]) {
+        debug_assert!(iv.len() == 16 && data.len() % 16 == 0);
+        let mut prev = [0u8; 16];
+        prev.copy_from_slice(iv);
+        for block in data.chunks_exact_mut(16) {
+            for (b, p) in block.iter_mut().zip(prev) {
+                *b ^= p;
+            }
+            self.encrypt_block(block);
+            prev.copy_from_slice(block);
         }
     }
 
@@ -202,6 +281,8 @@ struct AgileDescriptor {
     verifier_hash: Vec<u8>,
     encrypted_key: Vec<u8>,
     has_password_encryptor: bool,
+    /// `<dataIntegrity>`: the encrypted key and value of the HMAC.
+    integrity: Option<(Vec<u8>, Vec<u8>)>,
 }
 
 fn parse_agile(xml: &[u8]) -> Result<AgileDescriptor, DocxError> {
@@ -222,7 +303,15 @@ fn parse_agile(xml: &[u8]) -> Result<AgileDescriptor, DocxError> {
         };
         let local = e.local_name();
         let local = local.as_ref();
-        if local == b"keyData" || local == b"encryptedKey" {
+        if local == b"dataIntegrity" {
+            let value = |name: &str| -> Result<Vec<u8>, DocxError> {
+                let found = e.try_get_attribute(name).ok().flatten();
+                let text = found.and_then(|a| a.unescape_value().ok().map(|v| v.into_owned()));
+                text.and_then(|t| base64_decode(t.trim()))
+                    .ok_or_else(|| malformed("dataIntegrity"))
+            };
+            d.integrity = Some((value("encryptedHmacKey")?, value("encryptedHmacValue")?));
+        } else if local == b"keyData" || local == b"encryptedKey" {
             let is_key = local == b"keyData";
             if !is_key {
                 d.has_password_encryptor = true;
@@ -290,7 +379,7 @@ fn decrypt_agile(
         return Err(malformed("block size / salt"));
     }
     let h = pw_hash.password_hash(&d.pw_salt, password, d.pw_spin);
-    let derive = |block: &[u8]| fit(pw_hash.digest(&[&h, block]), pw_key_len, 0x36);
+    let derive = |block: &[u8]| pw_hash.block_key(&h, block, pw_key_len);
     let iv = fit(d.pw_salt.clone(), d.pw_block_size, 0);
 
     let verifier_input =
@@ -307,6 +396,21 @@ fn decrypt_agile(
         .get(..key_len)
         .ok_or_else(|| malformed("wrapped key"))?;
     let key = AesKey::new(secret)?;
+    if let Some((hmac_key, hmac_value)) = &d.integrity {
+        /* The random key has the size of a hash: §2.3.4.14 says of the salt,
+        but Office's files, the one in §3.11 included, hold a hash's worth. */
+        let decrypted = |block: &[u8], data: &[u8]| {
+            let iv = key_hash.block_iv(&d.key_salt, block, d.key_block_size);
+            let mut plain = key.cbc_decrypt(&iv, data);
+            plain.truncate(key_hash.size());
+            plain
+        };
+        let hmac_key = decrypted(&BLOCK_HMAC_KEY, hmac_key);
+        let expected = decrypted(&BLOCK_HMAC_VALUE, hmac_value);
+        if key_hash.hmac(&hmac_key, package) != expected {
+            return Err(DocxError::IntegrityFailed);
+        }
+    }
 
     let (size, data) = package_size(package, max_len)?;
     let mut out = Vec::with_capacity(data.len().min(size + SEGMENT));
@@ -314,11 +418,7 @@ fn decrypt_agile(
         if out.len() >= size {
             break;
         }
-        let seg_iv = fit(
-            key_hash.digest(&[&d.key_salt, &(i as u32).to_le_bytes()]),
-            d.key_block_size,
-            0x36,
-        );
+        let seg_iv = key_hash.block_iv(&d.key_salt, &(i as u32).to_le_bytes(), d.key_block_size);
         out.extend_from_slice(&key.cbc_decrypt(&seg_iv, seg));
     }
     finish_package(out, size)
@@ -456,122 +556,25 @@ pub fn decrypt_package(cfb: &[u8], password: &str, max_len: u64) -> Result<Vec<u
     }
 }
 
-/// Test support: an agile ENCRYPTOR (AES-CBC + the same key derivation),
-/// so fixtures need no binary blob and no Office. Deterministic: the
-/// salts and the package key are fixed inputs.
+/// Test support: [`super::encrypt`] with "random" numbers that are always the
+/// same ones, so that a fixture has the same bytes every time, and with a hash
+/// and a number of rounds of the test's choice.
 #[doc(hidden)]
 pub mod test_encrypt {
-    use super::*;
-    use aes::cipher::BlockEncrypt;
+    use super::HashAlg;
 
-    fn cbc_encrypt(key: &[u8], iv: &[u8], data: &[u8]) -> Vec<u8> {
-        let mut padded = data.to_vec();
-        padded.resize(data.len().div_ceil(16).max(1) * 16, 0);
-        let mut prev = [0u8; 16];
-        prev.copy_from_slice(&fit(iv.to_vec(), 16, 0));
-        let enc = |b: &mut [u8]| {
-            let ga = GenericArray::from_mut_slice(b);
-            match key.len() {
-                16 => aes::Aes128::new_from_slice(key).unwrap().encrypt_block(ga),
-                24 => aes::Aes192::new_from_slice(key).unwrap().encrypt_block(ga),
-                _ => aes::Aes256::new_from_slice(key).unwrap().encrypt_block(ga),
-            }
-        };
-        for block in padded.chunks_exact_mut(16) {
-            for (b, p) in block.iter_mut().zip(prev) {
-                *b ^= p;
-            }
-            enc(block);
-            prev.copy_from_slice(block);
-        }
-        padded
-    }
-
-    fn b64(data: &[u8]) -> String {
-        const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        let mut out = String::new();
-        for c in data.chunks(3) {
-            let n = (u32::from(c[0]) << 16)
-                | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
-                | u32::from(*c.get(2).unwrap_or(&0));
-            for i in 0..4 {
-                if i <= c.len() {
-                    out.push(A[(n >> (18 - 6 * i)) as usize & 63] as char);
-                } else {
-                    out.push('=');
-                }
-            }
-        }
-        out
-    }
-
-    /// Encrypt `zip` with `password` under agile encryption (AES-256,
-    /// `hash`, `spin` rounds) into a compound file Office opens.
+    /// `zip` encrypted with `password` (AES-256, `hash`, `spin` rounds).
     pub fn encrypt_agile(zip: &[u8], password: &str, hash: HashAlg, spin: u32) -> Vec<u8> {
-        let hash_name = match hash {
-            HashAlg::Sha1 => "SHA1",
-            HashAlg::Sha256 => "SHA256",
-            HashAlg::Sha384 => "SHA384",
-            HashAlg::Sha512 => "SHA512",
+        let mut last = 0u8;
+        let mut counted = |bytes: &mut [u8]| {
+            for byte in bytes {
+                last = last.wrapping_mul(13).wrapping_add(7);
+                *byte = last;
+            }
+            Ok(())
         };
-        let hash_size = hash.digest(&[]).len();
-        let key_salt: Vec<u8> = (0..16u8)
-            .map(|i| i.wrapping_mul(17).wrapping_add(3))
-            .collect();
-        let pw_salt: Vec<u8> = (0..16u8)
-            .map(|i| i.wrapping_mul(29).wrapping_add(7))
-            .collect();
-        let secret: Vec<u8> = (0..32u8)
-            .map(|i| i.wrapping_mul(13).wrapping_add(5))
-            .collect();
-        let verifier: Vec<u8> = (0..16u8)
-            .map(|i| i.wrapping_mul(7).wrapping_add(1))
-            .collect();
-
-        let h = hash.password_hash(&pw_salt, password, spin);
-        let derive = |block: &[u8]| fit(hash.digest(&[&h, block]), 32, 0x36);
-        let enc_input = cbc_encrypt(&derive(&BLOCK_VERIFIER_INPUT), &pw_salt, &verifier);
-        let enc_hash = cbc_encrypt(
-            &derive(&BLOCK_VERIFIER_HASH),
-            &pw_salt,
-            &hash.digest(&[&verifier]),
-        );
-        let enc_key = cbc_encrypt(&derive(&BLOCK_KEY), &pw_salt, &secret);
-
-        let mut package = (zip.len() as u64).to_le_bytes().to_vec();
-        for (i, seg) in zip.chunks(SEGMENT).enumerate() {
-            let iv = fit(
-                hash.digest(&[&key_salt, &(i as u32).to_le_bytes()]),
-                16,
-                0x36,
-            );
-            package.extend_from_slice(&cbc_encrypt(&secret, &iv, seg));
-        }
-        let xml = format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n\
-             <encryption xmlns=\"http://schemas.microsoft.com/office/2006/encryption\" \
-             xmlns:p=\"http://schemas.microsoft.com/office/2006/keyEncryptor/password\">\
-             <keyData saltSize=\"16\" blockSize=\"16\" keyBits=\"256\" hashSize=\"{hash_size}\" \
-             cipherAlgorithm=\"AES\" cipherChaining=\"ChainingModeCBC\" hashAlgorithm=\"{hash_name}\" \
-             saltValue=\"{ks}\"/>\
-             <keyEncryptors><keyEncryptor uri=\"http://schemas.microsoft.com/office/2006/keyEncryptor/password\">\
-             <p:encryptedKey spinCount=\"{spin}\" saltSize=\"16\" blockSize=\"16\" keyBits=\"256\" \
-             hashSize=\"{hash_size}\" cipherAlgorithm=\"AES\" cipherChaining=\"ChainingModeCBC\" \
-             hashAlgorithm=\"{hash_name}\" saltValue=\"{ps}\" encryptedVerifierHashInput=\"{vi}\" \
-             encryptedVerifierHashValue=\"{vh}\" encryptedKeyValue=\"{ek}\"/>\
-             </keyEncryptor></keyEncryptors></encryption>",
-            ks = b64(&key_salt),
-            ps = b64(&pw_salt),
-            vi = b64(&enc_input),
-            vh = b64(&enc_hash),
-            ek = b64(&enc_key),
-        );
-        let mut info = vec![0x04, 0x00, 0x04, 0x00, 0x40, 0x00, 0x00, 0x00];
-        info.extend_from_slice(xml.as_bytes());
-        super::super::cfb::test_writer::build(&[
-            ("EncryptionInfo", &info),
-            ("EncryptedPackage", &package),
-        ])
+        crate::opc::encrypt::agile(zip, password, hash, spin, &mut counted)
+            .expect("the numbers never run out")
     }
 }
 
@@ -603,6 +606,168 @@ mod tests {
                 Err(DocxError::PackageTooLarge { .. })
             ));
         }
+    }
+
+    /// RFC 2202 (SHA-1) and RFC 4231: a short key, and one longer than a
+    /// block of the hash.
+    #[test]
+    fn hmac_answers_the_rfc_s_vectors() {
+        let hex = |bytes: Vec<u8>| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let (jefe, question) = (b"Jefe".as_slice(), b"what do ya want for nothing?");
+        let long = b"Test Using Larger Than Block-Size Key - Hash Key First";
+        for (hash, key, message, mac) in [
+            (
+                HashAlg::Sha1,
+                jefe,
+                question.as_slice(),
+                "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79",
+            ),
+            (
+                HashAlg::Sha1,
+                &[0xaa; 80],
+                long,
+                "aa4ae5e15272d00e95705637ce8a3b55ed402112",
+            ),
+            (
+                HashAlg::Sha256,
+                jefe,
+                question,
+                "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843",
+            ),
+            (
+                HashAlg::Sha256,
+                &[0xaa; 131],
+                long,
+                "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54",
+            ),
+            (
+                HashAlg::Sha384,
+                jefe,
+                question,
+                "af45d2e376484031617f78d2b58a6b1b9c7ef464f5a01b47e42ec3736322445e\
+                 8e2240ca5e69e2c78b3239ecfab21649",
+            ),
+            (
+                HashAlg::Sha512,
+                jefe,
+                question,
+                "164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea250554\
+                 9758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737",
+            ),
+            (
+                HashAlg::Sha512,
+                &[0xaa; 131],
+                long,
+                "80b24263c7c1a3ebb71493c1dd7be8b49b46d1f41b4aeec1121b013783f8f352\
+                 6b56d037e05f2598bd0fd2215d6a1e5295e64f73f63f0aec8b915a985d786598",
+            ),
+        ] {
+            assert_eq!(hex(hash.hmac(key, message)), mac, "{hash:?}");
+        }
+    }
+
+    /// Issue #445: the right password, but not the package the checksum was
+    /// made of. No bit of the package may differ, its size included; a wrong
+    /// password is still a wrong password.
+    #[test]
+    fn a_changed_package_is_refused() {
+        let zip = crate::test_fixtures::docx_with_body("<w:p><w:r><w:t>secret</w:t></w:r></w:p>");
+        let file = test_encrypt::encrypt_agile(&zip, "pass", HashAlg::Sha512, 100);
+        let cf = CompoundFile::parse(&file).unwrap();
+        let info = cf.stream("EncryptionInfo").unwrap().unwrap();
+        let package = cf.stream("EncryptedPackage").unwrap().unwrap();
+        assert_eq!(
+            decrypt_agile(&info, &package, "pass", u64::MAX).unwrap(),
+            zip
+        );
+        for at in [0, 8, 24, package.len() / 2, package.len() - 1] {
+            let mut changed = package.clone();
+            changed[at] ^= 1;
+            let refused = decrypt_agile(&info, &changed, "pass", u64::MAX);
+            assert!(matches!(refused, Err(DocxError::IntegrityFailed)), "{at}");
+            let refused = decrypt_agile(&info, &changed, "wrong", u64::MAX);
+            assert!(matches!(refused, Err(DocxError::WrongPassword)), "{at}");
+        }
+        let cut = &package[..package.len() - 16];
+        assert!(matches!(
+            decrypt_agile(&info, cut, "pass", u64::MAX),
+            Err(DocxError::IntegrityFailed)
+        ));
+
+        /* The schema lets a producer leave the checksum out (2.3.4.10); half
+        of one, or one that is no base64, is no descriptor. */
+        let text = String::from_utf8(info[8..].to_vec()).unwrap();
+        let start = text.find("<dataIntegrity").unwrap();
+        let end = start + text[start..].find("/>").unwrap() + 2;
+        let with = |integrity: &str| {
+            let text = format!("{}{integrity}{}", &text[..start], &text[end..]);
+            [&info[..8], text.as_bytes()].concat()
+        };
+        assert_eq!(
+            decrypt_agile(&with(""), &package, "pass", u64::MAX).unwrap(),
+            zip
+        );
+        for damaged in [
+            r#"<dataIntegrity encryptedHmacKey="AAAA"/>"#,
+            r#"<dataIntegrity encryptedHmacKey="AAAA" encryptedHmacValue="*"/>"#,
+        ] {
+            assert!(matches!(
+                decrypt_agile(&with(damaged), &package, "pass", u64::MAX),
+                Err(DocxError::UnsupportedEncryption(_))
+            ));
+        }
+    }
+
+    /// Given the random numbers of a file Word wrote, [`super::super::encrypt`]
+    /// writes that file: the same descriptor and the same encrypted package.
+    /// Local corpus only (Apache POI's test data), skipped when absent.
+    #[test]
+    fn with_word_s_numbers_the_file_is_word_s() {
+        let dir = "/data/corpus/files/apache-poi-test-data-document";
+        let Ok(word) = std::fs::read(format!("{dir}/bug53475-password-is-pass.docx")) else {
+            return;
+        };
+        let cf = CompoundFile::parse(&word).unwrap();
+        let info = cf.stream("EncryptionInfo").unwrap().unwrap();
+        let package = cf.stream("EncryptedPackage").unwrap().unwrap();
+        let d = parse_agile(&info).unwrap();
+        let hash = d.pw_hash.unwrap();
+        let h = hash.password_hash(&d.pw_salt, "pass", d.pw_spin);
+        let plain = |block: &[u8], data: &[u8]| {
+            let key = AesKey::new(&hash.block_key(&h, block, d.pw_key_bits / 8)).unwrap();
+            key.cbc_decrypt(&d.pw_salt, data)
+        };
+        let verifier = plain(&BLOCK_VERIFIER_INPUT, &d.verifier_input);
+        let secret = plain(&BLOCK_KEY, &d.encrypted_key);
+        let (hmac_key, _) = d.integrity.as_ref().expect("Word writes one");
+        let iv = hash.block_iv(&d.key_salt, &BLOCK_HMAC_KEY, 16);
+        let hmac_key = AesKey::new(&secret).unwrap().cbc_decrypt(&iv, hmac_key);
+
+        let mut numbers: Vec<u8> = [&d.key_salt, &d.pw_salt, &verifier, &secret, &hmac_key]
+            .iter()
+            .flat_map(|n| n.iter().copied())
+            .collect();
+        let mut of_word = |bytes: &mut [u8]| {
+            bytes.copy_from_slice(&numbers[..bytes.len()]);
+            numbers.drain(..bytes.len());
+            Ok(())
+        };
+        let zip = decrypt_package(&word, "pass", u64::MAX).unwrap();
+        let ours = crate::opc::encrypt::agile(&zip, "pass", hash, d.pw_spin, &mut of_word).unwrap();
+        let ours = CompoundFile::parse(&ours).unwrap();
+        let package_of_ours = ours.stream("EncryptedPackage").unwrap().unwrap();
+        /* What fills the last block up is Word's own, and the checksum is over
+        it too: everything in front of that block is the same. */
+        assert_eq!(package.len(), package_of_ours.len());
+        let last = package.len() - 16;
+        assert!(package[..last] == package_of_ours[..last]);
+        let info_of_ours = ours.stream("EncryptionInfo").unwrap().unwrap();
+        let without_checksum = |info: &[u8]| {
+            let text = String::from_utf8(info.to_vec()).unwrap();
+            let (front, rest) = text.split_once(" encryptedHmacValue=\"").unwrap();
+            format!("{front}{}", rest.split_once('"').unwrap().1)
+        };
+        assert_eq!(without_checksum(&info_of_ours), without_checksum(&info));
     }
 
     /// The Apache POI password fixtures (Office-written, local corpus only —

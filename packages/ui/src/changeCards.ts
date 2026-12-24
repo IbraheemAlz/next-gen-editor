@@ -7,9 +7,12 @@
  * covers (`crates/engine/src/change_words.rs`); the words around that are here.
  */
 import type { ChangedLook, ChangedObject, RevisionSnapshot } from '@nge/core';
+import { t, tn } from './language';
 import { kindLabel } from './revisionLocation';
 
 export interface ChangeCard {
+    /** The same for as long as it is the same change: the number of `first`. */
+    readonly id: number | undefined;
     /** The record it starts with: where it is, who made it and when. */
     first: RevisionSnapshot;
     /** All of them: what one decision takes. */
@@ -31,6 +34,8 @@ export const cardTone = (card: ChangeCard): RevisionSnapshot['kind'] | 'replace'
 /** The longest text a card shows, as in Word for the web. */
 const MAX_CHARS = 300;
 
+const ROW_DELETED = 'Table row deleted';
+
 /** The one half of a replacement the engine says nothing about. */
 const UNSEEN = 'Hidden text';
 
@@ -39,6 +44,7 @@ const OBJECTS: Readonly<Record<ChangedObject, string>> = {
     chart: 'Chart',
     shape: 'Shape',
     'text-box': 'Text box',
+    equation: 'Equation',
     'horizontal-line': 'Horizontal line',
     watermark: 'Watermark',
     'page-break': 'Page break',
@@ -108,14 +114,16 @@ export function changeCards(rows: readonly RevisionSnapshot[]): ChangeCard[] {
 }
 
 function card(first: RevisionSnapshot, records: readonly RevisionSnapshot[]): ChangeCard {
+    const id = first.revision_id;
     const taken = records.filter((r) => r.kind === 'delete');
     const put = records.filter((r) => r.kind === 'insert');
     if (taken.length > 0 && put.length > 0) {
         const [was, now] = [said(taken), said(put)];
-        const words = was.words || UNSEEN;
-        return { first, records, label: 'Replaced', ...was, words, by: now.words || UNSEEN };
+        const words = was.words || t(UNSEEN);
+        const by = now.words || t(UNSEEN);
+        return { id, first, records, label: t('Replaced'), ...was, words, by };
     }
-    return { first, records, label: label(first, records), ...said(records) };
+    return { id, first, records, label: label(first, records), ...said(records) };
 }
 
 /** What `records`, all of one kind, say together. */
@@ -128,12 +136,12 @@ function said(records: readonly RevisionSnapshot[]): Pick<ChangeCard, 'words' | 
         .trim();
     if (text !== '') return { words: cut(text), quoted: true };
     const named = <T extends string>(names: Readonly<Record<T, string>>, found: readonly T[]) =>
-        (Object.keys(names) as T[]).filter((n) => found.includes(n)).map((n) => names[n]);
+        (Object.keys(names) as T[]).filter((n) => found.includes(n)).map((n) => t(names[n]));
     const words = [
         ...named(OBJECTS, records.flatMap((r) => r.holds ?? [])),
         ...named(LOOKS, records.flatMap((r) => r.look ?? [])),
     ];
-    return { words: words.join(', '), quoted: false };
+    return { words: words.join(t(', ')), quoted: false };
 }
 
 function cut(text: string): string {
@@ -148,8 +156,9 @@ function label(first: RevisionSnapshot, records: readonly RevisionSnapshot[]): s
     if (row !== undefined && !text.some((r) => r.text || r.holds)) {
         /* A table in a deleted row goes with it. */
         const n = rows.filter((r) => r.depth === row.depth).length;
-        const one = kindLabel(row);
-        return n === 1 ? one : one.replace('Table row', `${n} table rows`);
+        return kindLabel(row) === t(ROW_DELETED)
+            ? tn(n, ROW_DELETED, '{n} table rows deleted')
+            : tn(n, 'Table row inserted', '{n} table rows inserted');
     }
     return kindLabel(text[0] ?? first);
 }

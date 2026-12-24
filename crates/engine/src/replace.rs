@@ -220,11 +220,7 @@ fn edit_in_box<R, F: FnOnce(&mut Vector<Block>) -> R>(
             }
         }
     };
-    if host.steps.len() == 1 {
-        let _ = crate::mutate_paragraph_keep_source(blocks, host, update);
-    } else {
-        let _ = crate::mutate_paragraph_in_top(blocks, host, update);
-    }
+    let _ = crate::mutate_paragraph_keep_source(blocks, host, update);
     out
 }
 
@@ -458,7 +454,7 @@ impl Paragraph {
         replacing its first character does not. */
         let after = edit.at + edit.inserted;
         for h in &mut self.hyperlinks {
-            if h.start == after && links.contains(&h.target) {
+            if h.start == after && !h.in_drawing && links.contains(&h.target) {
                 h.start = edit.at;
             }
         }

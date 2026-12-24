@@ -418,9 +418,11 @@ fn a_header_is_entered_on_the_page_the_user_is_on() {
 fn a_text_box_that_cannot_be_entered_is_listed_and_passed_over() {
     let mut e = everywhere();
     let mut doc = e.undo.current().clone();
-    /* The body's text box, moved into the header. */
+    /* The body's text box, moved into the footnote. */
     let boxed = doc.blocks[2].clone();
-    doc.headers.insert("h1".into(), vec![boxed]);
+    for note in doc.footnote_stories.values_mut() {
+        note.body = vec![boxed.clone()];
+    }
     doc.blocks.remove(2);
     e.undo = UndoStack::new(doc, 100);
     e.invalidate_layout_snapshot();
@@ -430,13 +432,17 @@ fn a_text_box_that_cannot_be_entered_is_listed_and_passed_over() {
         .filter(|(_, r)| !r.reachable)
         .map(|(i, r)| (i, r.area))
         .collect();
-    assert_eq!(odd, [(2, Some(Area::TextBox))]);
+    let [(index, Some(Area::TextBox))] = odd[..] else {
+        panic!("the box alone: {odd:?}");
+    };
+    let count = found.count;
+    let (in_front, behind) = ((index + count - 1) % count, (index + 1) % count);
     let before = e.selection.clone();
     let evt = apply(
         &mut e,
         Command::GoToMatch {
             query: q("cat"),
-            to: MatchTarget::Index { index: 2 },
+            to: MatchTarget::Index { index },
         },
     );
     assert!(
@@ -450,11 +456,11 @@ fn a_text_box_that_cannot_be_entered_is_listed_and_passed_over() {
         "{evt:?}"
     );
     assert!(e.selection == before);
-    go(&mut e, "cat", MatchTarget::Index { index: 1 });
+    go(&mut e, "cat", MatchTarget::Index { index: in_front });
     go(&mut e, "cat", MatchTarget::Next);
-    assert_eq!(find(&mut e, "cat").current, Some(3));
+    assert_eq!(find(&mut e, "cat").current, Some(behind));
     go(&mut e, "cat", MatchTarget::Previous);
-    assert_eq!(find(&mut e, "cat").current, Some(1));
+    assert_eq!(find(&mut e, "cat").current, Some(in_front));
 }
 
 #[test]
@@ -497,6 +503,7 @@ fn long() -> Engine {
         viewport_y: 0.0,
         viewport_h: 100.0,
         min_target_y: INITIAL_COLD_OPEN_BUDGET_PT,
+        page_run: None,
     };
     e.invalidate_layout_snapshot();
     e

@@ -7,9 +7,10 @@ import { engineWorker } from './event-log';
  * first step. */
 
 /** `open`: the database cannot be opened (the site's data is blocked, it is
- *  damaged). `write`: what is in it can be read, nothing can be written (the
- *  disk is full). */
-export type LogTrouble = 'open' | 'write';
+ *  damaged). `silent`: nobody says whether it can. `taken`: it opens, and another
+ *  tab keeps its rows to itself, for good. `write`: what is in it can be read,
+ *  nothing can be written (the disk is full). */
+export type LogTrouble = 'open' | 'silent' | 'taken' | 'write';
 
 const patch = (trouble: LogTrouble) => `
 {
@@ -20,7 +21,26 @@ const patch = (trouble: LogTrouble) => `
         if (self.__logTrouble === 'open' && isLog(name)) {
             throw new DOMException('Access is denied for this document.', 'SecurityError');
         }
+        if (self.__logTrouble === 'silent' && isLog(name)) {
+            const request = {};
+            (self.__unanswered ??= []).push(() => {
+                const real = open.call(this, name, ...rest);
+                for (const on of ['onupgradeneeded', 'onsuccess', 'onerror']) {
+                    real[on] = (e) => {
+                        const { error, transaction } = real;
+                        Object.assign(request, { error, transaction }, error ? {} : { result: real.result });
+                        request[on]?.(e);
+                    };
+                }
+            });
+            return request;
+        }
         return open.call(this, name, ...rest);
+    };
+    const transaction = IDBDatabase.prototype.transaction;
+    const nobody = new Proxy(() => undefined, { get: () => nobody, apply: () => nobody, set: () => true });
+    IDBDatabase.prototype.transaction = function (...of) {
+        return self.__logTrouble === 'taken' && isLog(this.name) ? nobody : transaction.apply(this, of);
     };
     for (const method of ['put', 'clear', 'delete']) {
         const write = IDBObjectStore.prototype[method];
@@ -53,7 +73,9 @@ export async function endTrouble(page: Page): Promise<void> {
     await page.unroute(/engine\.worker/);
     for (const realm of [page, await engineWorker(page)]) {
         await realm.evaluate(() => {
-            (globalThis as any).__logTrouble = undefined;
+            const g = globalThis as any;
+            g.__logTrouble = undefined;
+            for (const answer of g.__unanswered?.splice(0) ?? []) answer();
         });
     }
 }

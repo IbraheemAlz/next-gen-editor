@@ -277,6 +277,7 @@ fn a_recorded_story_that_does_not_exist_is_left() {
         page: 9,
         section_block: 77,
         inner: None,
+        band: None,
     };
     ok(&mut e, Command::Undo);
     assert_eq!(place(&e), (None, false, (0, 0)));

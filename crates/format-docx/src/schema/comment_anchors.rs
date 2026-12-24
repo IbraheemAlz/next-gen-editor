@@ -32,7 +32,7 @@
 //! - a clean paragraph (or a clean table holding one) that a tree endpoint
 //!   lands in, with no verbatim byte carrying it (a comment added to an
 //!   untouched paragraph, a reply), gets the endpoint spliced INTO its
-//!   source bytes ([`needs_patch`] / [`table_needs_patch`], the splice in
+//!   source bytes ([`needs_patch`], the splice in
 //!   `writer::patch_clean_paragraph` via [`super::anchor_patch`]) — the
 //!   regenerate path runs in [`AnchorMode::Patch`] to say where;
 //! - a deleted comment ([`engine::DocumentTree::deleted_comments`]) has its
@@ -42,14 +42,17 @@
 //!   run-level content control) alike. Only tombstoned ids are stripped,
 //!   so an anchor the source already left dangling still round-trips.
 //!
+//! Issue #264 — a header, a footer and a note have no plan: the marks a
+//! regenerated paragraph recorded are written where they stand
+//! ([`keep_marker`]), and those of a deleted comment are taken out of the
+//! finished part ([`without_deleted`]).
+//!
 //! [`CommentPlan`] is computed once per `document.xml` write (from the tree)
 //! and published for the duration of the write, the
 //! `WRITE_INHERITED_PROPS` pattern — the paragraph serializer has no
 //! document in hand.
 
-use engine::{
-    Block, CommentAnchor, CommentAnchorKind, DocumentTree, Paragraph, PathStep, SourceMarker, Table,
-};
+use engine::{Block, CommentAnchor, CommentAnchorKind, DocumentTree, Paragraph, SourceMarker};
 use quick_xml::events::Event;
 use quick_xml::reader::Reader;
 use std::cell::{Cell, RefCell};
@@ -83,41 +86,22 @@ pub struct CommentPlan {
     present: HashSet<(CommentAnchorKind, u32)>,
     /// Reference runs already synthesized in this write.
     synthesized_refs: HashSet<u32>,
+    /// Comments on a place that the file marks by their reference alone: it
+    /// needs no range marks beside it.
+    points: HashSet<u32>,
     /// Issue #282 — tombstoned comments ([`DocumentTree::deleted_comments`]
     /// that are not live again): their anchors are stripped from the body.
     deleted: HashSet<u32>,
-    /// Issue #282 — clean tables (written from their source bytes) holding
-    /// a paragraph with an endpoint to splice in. Only the OUTERMOST clean
-    /// table on an endpoint's path: its bytes contain the inner ones.
-    patch_tables: HashSet<usize>,
     /// Issue #282 — the source `<w:document>` root attributes: a patched
     /// paragraph is re-read under them to verify the splice.
     root_attrs: Vec<(String, String)>,
+    /// The style of a reference run made here: the document's own for Word's
+    /// `CommentReference`, when it has one.
+    mark_style: Option<String>,
 }
 
 fn para_key(p: &Paragraph) -> usize {
     p as *const Paragraph as usize
-}
-
-fn table_key(t: &Table) -> usize {
-    t as *const Table as usize
-}
-
-/// The outermost table on `path` written from its source bytes (clean),
-/// if any.
-fn outermost_clean_table<'a>(doc: &'a DocumentTree, path: &engine::BlockPath) -> Option<&'a Table> {
-    let mut prefix = engine::BlockPath::root();
-    for step in &path.steps {
-        prefix = prefix.push(*step);
-        if let PathStep::Block(_) = step
-            && let Some(t) = doc.table_at_path(&prefix)
-            && !t.dirty
-            && t.source_xml.is_some()
-        {
-            return Some(t);
-        }
-    }
-    None
 }
 
 /// Every block of `blocks`, parents first. A table the writer re-emits
@@ -221,11 +205,9 @@ impl CommentPlan {
         let mut plan = Self {
             live: doc.comment_defs.keys().copied().collect(),
             root_attrs: root_attrs.to_vec(),
+            mark_style: mark_style(doc),
             ..Self::default()
         };
-        /* Issue #282 — endpoints inside a clean table, keyed by that
-        table: spliced into its bytes unless a verbatim byte carries them. */
-        let mut in_clean_tables: Vec<(usize, CommentAnchorKind, u32)> = Vec::new();
         for r in &doc.comment_ranges {
             plan.live.insert(r.id);
             plan.ranged.insert(r.id);
@@ -252,18 +234,10 @@ impl CommentPlan {
                             kind,
                             id: r.id,
                         });
-                    if let Some(t) = outermost_clean_table(doc, &pos.path) {
-                        in_clean_tables.push((table_key(t), kind, r.id));
-                    }
                 }
             }
         }
-        plan.deleted = doc
-            .deleted_comments
-            .iter()
-            .copied()
-            .filter(|id| !plan.live.contains(id))
-            .collect();
+        plan.deleted = deleted_ids(doc);
         for anchors in plan.by_para.values_mut() {
             engine::sort::by_key(anchors, |a| (a.at, a.rank));
         }
@@ -333,10 +307,12 @@ impl CommentPlan {
             &mut |bx| scan_passthrough(bx, &mut present.borrow_mut()),
         );
         plan.present = present.into_inner();
-        plan.patch_tables = in_clean_tables
-            .into_iter()
-            .filter(|(_, kind, id)| !plan.present.contains(&(*kind, *id)))
-            .map(|(t, _, _)| t)
+        let there = |kind, id| plan.present.contains(&(kind, id));
+        plan.points = (doc.comment_ranges.iter())
+            .filter(|r| r.start == r.end && there(CommentAnchorKind::Reference, r.id))
+            .map(|r| r.id)
+            .filter(|id| !there(CommentAnchorKind::RangeStart, *id))
+            .filter(|id| !there(CommentAnchorKind::RangeEnd, *id))
             .collect();
         plan
     }
@@ -353,11 +329,17 @@ impl CommentPlan {
             .get(&para_key(p))
             .map(|v| {
                 v.iter()
-                    .filter(|a| !self.present.contains(&(a.kind, a.id)))
+                    .filter(|a| !self.carried(a.kind, a.id))
                     .copied()
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// `true` when nothing has to be written for this end of comment `id`:
+    /// a verbatim byte carries it, or its reference says it all.
+    fn carried(&self, kind: CommentAnchorKind, id: u32) -> bool {
+        self.present.contains(&(kind, id)) || self.points.contains(&id)
     }
 
     /// `true` when the comment-anchor marker `c` at offset `at` of `p` may
@@ -421,16 +403,6 @@ pub fn needs_patch(p: &Paragraph) -> bool {
         c.borrow()
             .as_ref()
             .is_some_and(|plan| !plan.missing(p).is_empty())
-    })
-}
-
-/// Issue #282 — `true` when clean table `t` holds a paragraph that
-/// [`needs_patch`].
-pub fn table_needs_patch(t: &Table) -> bool {
-    WRITE_COMMENT_PLAN.with(|c| {
-        c.borrow()
-            .as_ref()
-            .is_some_and(|plan| plan.patch_tables.contains(&table_key(t)))
     })
 }
 
@@ -533,12 +505,9 @@ pub fn keep_marker(p: &Paragraph, mk: &SourceMarker) -> bool {
 
 /// Write a synthesized range marker.
 pub fn push_range_marker(kind: CommentAnchorKind, id: u32, out: &mut String) {
-    let name = match kind {
-        CommentAnchorKind::RangeStart => "w:commentRangeStart",
-        CommentAnchorKind::RangeEnd => "w:commentRangeEnd",
-        CommentAnchorKind::Reference => return,
-    };
-    out.push_str(&format!("<{name} w:id=\"{id}\"/>"));
+    if kind != CommentAnchorKind::Reference {
+        out.push_str(&CommentAnchor { kind, id }.element(None));
+    }
 }
 
 /// After the range END of comment `id` was written (`synthesized`: by the
@@ -546,27 +515,43 @@ pub fn push_range_marker(kind: CommentAnchorKind, id: u32, out: &mut String) {
 /// when no verbatim byte carries one and none was synthesized yet (Word's
 /// `CommentReference` character style). A clean paragraph's source
 /// ([`AnchorMode::Verbatim`] / [`AnchorMode::Patch`]) gains one only
-/// behind a synthesized end — its own bytes stay as they are.
+/// behind a synthesized end — its own bytes stay as they are — and a comment
+/// the tree has no range for (in a text box) none: its marks say it all.
 pub fn after_range_end(id: u32, synthesized: bool, out: &mut String) {
     match mode() {
         AnchorMode::Verbatim => return,
         AnchorMode::Patch if !synthesized => return,
         _ => {}
     }
-    let emit = WRITE_COMMENT_PLAN.with(|c| {
+    WRITE_COMMENT_PLAN.with(|c| {
         let mut plan = c.borrow_mut();
         let Some(plan) = plan.as_mut() else {
-            return false;
+            return;
         };
-        plan.live.contains(&id)
+        if plan.ranged.contains(&id)
             && !plan.present.contains(&(CommentAnchorKind::Reference, id))
             && plan.synthesized_refs.insert(id)
+        {
+            let kind = CommentAnchorKind::Reference;
+            out.push_str(&CommentAnchor { kind, id }.element(plan.mark_style.as_deref()));
+        }
     });
-    if emit {
-        out.push_str(&format!(
-            "<w:r><w:rPr><w:rStyle w:val=\"CommentReference\"/></w:rPr><w:commentReference w:id=\"{id}\"/></w:r>"
-        ));
-    }
+}
+
+/// [`CommentPlan::mark_style`] of `doc`.
+fn mark_style(doc: &DocumentTree) -> Option<String> {
+    let own = doc.char_style_answering_to(engine::COMMENT_MARK_STYLE);
+    /* A `styles.xml` made of the model defines Word's. */
+    let words =
+        || (!crate::writer::source_bytes_trusted()).then(|| engine::COMMENT_MARK_STYLE.into());
+    own.or_else(words)
+}
+
+/// The tombstoned comments of `doc` that are not live again: the ones whose
+/// anchors a save takes out of the source bytes it writes.
+pub fn deleted_ids(doc: &DocumentTree) -> HashSet<u32> {
+    let deleted = doc.deleted_comments.iter().copied();
+    deleted.filter(|id| !doc.has_comment(*id)).collect()
 }
 
 /// Issue #282 — remove every anchor of a tombstoned comment from the
@@ -582,19 +567,31 @@ pub fn strip_deleted(body: &mut String) {
             .map(|plan| plan.deleted.clone())
             .unwrap_or_default()
     });
-    if deleted.is_empty() || !mentions_comment(body.as_bytes()) {
-        return;
+    if let Some(without) = without_deleted(body.as_bytes(), &deleted)
+        && let Ok(without) = String::from_utf8(without)
+    {
+        *body = without;
     }
-    if let Some(cuts) = deleted_anchor_spans(body.as_bytes(), &deleted) {
-        let mut out = String::with_capacity(body.len());
-        let mut cursor = 0;
-        for (lo, hi) in cuts {
-            out.push_str(&body[cursor..lo]);
-            cursor = hi;
-        }
-        out.push_str(&body[cursor..]);
-        *body = out;
+}
+
+/// The part `xml` without the anchors of the comments `deleted`, as
+/// [`strip_deleted`] says; `None` when it holds none of them.
+pub fn without_deleted(xml: &[u8], deleted: &HashSet<u32>) -> Option<Vec<u8>> {
+    if deleted.is_empty() || !mentions_comment(xml) {
+        return None;
     }
+    let cuts = deleted_anchor_spans(xml, deleted)?;
+    if cuts.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(xml.len());
+    let mut cursor = 0;
+    for (lo, hi) in cuts {
+        out.extend_from_slice(&xml[cursor..lo]);
+        cursor = hi;
+    }
+    out.extend_from_slice(&xml[cursor..]);
+    Some(out)
 }
 
 /// One open `<w:r>` of the [`deleted_anchor_spans`] walk.

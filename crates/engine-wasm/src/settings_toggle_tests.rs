@@ -95,7 +95,7 @@ fn caret_at(e: &mut Engine, block: u32, offset: u32) -> Event {
     )
 }
 
-fn save(e: &mut Engine) -> Vec<u8> {
+pub(super) fn save(e: &mut Engine) -> Vec<u8> {
     match apply(
         e,
         Command::SaveDocument {
@@ -108,7 +108,7 @@ fn save(e: &mut Engine) -> Vec<u8> {
 }
 
 /// Every entry of a package, by name.
-fn entries(zip: &[u8]) -> std::collections::BTreeMap<String, Vec<u8>> {
+pub(super) fn entries(zip: &[u8]) -> std::collections::BTreeMap<String, Vec<u8>> {
     use std::io::Read;
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(zip)).expect("zip");
     (0..z.len())
