@@ -422,12 +422,11 @@ export interface EditorCommands {
         offsetVEmu: number,
         story?: TextBoxHop[],
     ): Promise<Event>;
-    /** Issue #82 — set the text-wrap mode of the FLOATING image at
-     *  `(path, at)` (Word's "Wrap Text" menu: square, tight, through,
-     *  top-and-bottom, behind text, in front of text). The body text is
-     *  cut around the image on the next layout. The engine answers
-     *  `ERROR` for an inline image — only rects with `ImageRect.floating`
-     *  have a wrap mode (`ImageRect.wrap`). */
+    /** Issue #82 — how the text runs around the image at `(path, at)`
+     *  (Word's "Wrap Text" menu). Issue #137 — an image in the line of text
+     *  stays where it stands on the page when it is made floating, and
+     *  `'inline'` puts a floating one back into the line, at its anchor. The
+     *  engine answers `ERROR` where the rect says `can_float: false`. */
     setImageWrap(
         path: BlockPath,
         at: number,

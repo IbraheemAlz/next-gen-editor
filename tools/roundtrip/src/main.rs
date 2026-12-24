@@ -496,6 +496,7 @@ fn run_default() -> Result<()> {
     /* Step 265 — issue #853: a picture cropped, turned and mirrored. */
     picture_tools::run_picture_frame_roundtrip()?;
     picture_tools::run_alt_text_roundtrip()?;
+    picture_tools::run_picture_wrap_roundtrip()?;
     /* Steps 100 – 102 — issues #610 / #705 / #729: the binding gutter,
     uneven columns and the section direction set from the editor, a column
     count past Word's limit. */

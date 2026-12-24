@@ -239,8 +239,7 @@ gate** the affordance. Three discipline rules, in priority order:
 
 1. **No silent dead buttons.** A button that dispatches into a
    `phase3_stub` / `Event::Error` path must render `disabled` with an
-   amber **"Engine pending"** badge (the live instance is `@nge/ui`
-   `ImageWrapPicker.tsx`; the snippet is in `.claude/rules/
+   amber **"Engine pending"** badge (the snippet is in `.claude/rules/
    sdk-architecture.md`). The badge element carries
    `data-nge-command="<WIRE_NAME>"` + `data-nge-pending-issue="<n>"`
    matching the command's `bridge::meta` status — `tools/parity`

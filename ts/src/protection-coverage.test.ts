@@ -25,7 +25,7 @@ const read = (file: string): string => readFileSync(`${UI_DIR}${file}`, 'utf8');
  *  itself gated: the dialog is the opener's, so the opener must name every
  *  member the dialog calls. */
 const OPENED_BY: Record<string, string> = {
-    'AltTextDialog.tsx': 'PictureTools.tsx',
+    'AltTextDialog.tsx': 'PictureTabTools.tsx',
     'CellPropertiesDialog.tsx': 'TableContextMenu.tsx',
     'ColumnsDialog.tsx': 'ColumnsMenu.tsx',
     'DropCapDialog.tsx': 'DropCapMenu.tsx',
