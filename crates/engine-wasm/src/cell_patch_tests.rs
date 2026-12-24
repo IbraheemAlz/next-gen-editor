@@ -41,6 +41,7 @@ fn line(size_eighth_pt: u16) -> Option<BridgeBorderStroke> {
         style: BridgeBorderStyle::Single,
         size_eighth_pt,
         color: Some(RED),
+        space_pt: None,
     })
 }
 
@@ -74,6 +75,7 @@ fn a_fill_and_lines_on_several_cells_are_one_undo_step() {
             left: line(4),
             bottom: line(4),
             right: line(4),
+            between: None,
         }),
         ..cells()
     };

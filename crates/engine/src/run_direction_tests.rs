@@ -445,7 +445,8 @@ fn cells_text_boxes_notes_headers_and_footers_go_through_the_door() {
             rows: vec![TableRow {
                 cells: vec![cell],
                 ..Default::default()
-            }],
+            }]
+            .into(),
             ..Default::default()
         })
     };
@@ -514,7 +515,8 @@ fn a_cell_reads_its_table_style() {
                 ..Default::default()
             }],
             ..Default::default()
-        }],
+        }]
+        .into(),
         ..Default::default()
     };
     table.props.table_style_id = Some("Arabic".into());
@@ -636,4 +638,127 @@ fn a_long_paragraph_is_read_once() {
     assert!(now.nth_paragraph(0).unwrap().spans.is_empty());
     let all = made(vec![marked(&long, RTL)]);
     assert!(all.nth_paragraph(0).unwrap().spans.len() > 20_000);
+}
+
+/* ---- what an edit only moves ---- */
+
+/// A right-to-left table, its cells in the notation of [`marked`].
+fn table(rows: &[&[&str]]) -> DocumentTree {
+    let cell = |text: &&str| TableCell {
+        blocks: vec![Block::Paragraph(marked(text, RTL))],
+        ..Default::default()
+    };
+    let row = |cells: &&[&str]| TableRow {
+        cells: cells.iter().map(cell).collect(),
+        ..Default::default()
+    };
+    DocumentTree::from_blocks([Block::Table(Table {
+        grid: vec![1000; rows[0].len()],
+        rows: rows.iter().map(row).collect(),
+        ..Default::default()
+    })])
+}
+
+/// The cells of the first block, their paragraphs one behind the other.
+fn cells(d: &DocumentTree) -> Vec<Vec<String>> {
+    let Some(Block::Table(t)) = d.blocks.get(0) else {
+        panic!("no table");
+    };
+    let text = |cell: &TableCell| {
+        let paragraphs = cell.blocks.iter().filter_map(Block::as_paragraph);
+        paragraphs.map(runs).collect::<Vec<_>>().join("|")
+    };
+    let row = |row: &TableRow| row.cells.iter().map(text).collect();
+    t.rows.iter().map(row).collect()
+}
+
+/// Issue #1210 — numbers typed in Word with the Arabic keyboard are marked,
+/// where the rule leaves a number that stands alone unmarked. And a table
+/// written by a script has no marks at all.
+#[test]
+fn a_table_command_leaves_the_text_it_moves_alone() {
+    let word = table(&[&["[@]", "[12]", "[3.50]"], &["[@ @]", "[7]", "[9%]"]]);
+    let script = table(&[&["@", "12", "3.50"], &["@ @", "7", "9%"]]);
+    let at = || BlockPath::top(0);
+    for (d, [a, b, c], [x, y, z]) in [
+        (&word, ["[@]", "[12]", "[3.50]"], ["[@ @]", "[7]", "[9%]"]),
+        (&script, ["@", "12", "3.50"], ["@ @", "7", "9%"]),
+    ] {
+        let after = |edited: DocumentTree| cells(&edited.with_run_marks(d, None));
+        assert_eq!(
+            after(d.insert_column_beside(at(), 0, true)),
+            [[a, "", b, c], [x, "", y, z]]
+        );
+        assert_eq!(after(d.delete_column(at(), 0)), [[b, c], [y, z]]);
+        let merged = d.try_merge_cells(at(), 0, 1, 0, 2).unwrap();
+        let merged = merged.with_run_marks(d, None);
+        let both = format!("{b}|{c}");
+        assert_eq!(cells(&merged), [vec![a, &both], vec![x, y, z]]);
+        let split = merged.try_split_cell(at(), 0, 1).unwrap();
+        let split = cells(&split.with_run_marks(&merged, None));
+        assert_eq!(split, [[a, &both, ""], [x, y, z]]);
+        let key = crate::SortKey {
+            column: 1,
+            kind: crate::SortKind::Number,
+            descending: false,
+        };
+        let sorted = d.try_sort_rows(&at(), (0, 1), &[key], false).unwrap();
+        assert_eq!(after(sorted.unwrap()), [[x, y, z], [a, b, c]]);
+    }
+}
+
+#[test]
+fn sorted_paragraphs_and_copied_headers_keep_their_marks() {
+    let was = ["[12]", "[@]", "{(}a{)}", "@", "[3%]"].map(|t| marked(t, RTL));
+    let [a, b, c, d, e] = was.clone();
+    let was = doc(was.to_vec());
+    for now in [
+        vec![e.clone(), d.clone(), c.clone(), b.clone(), a.clone()],
+        /* Another number of them. */
+        vec![e.clone(), marked("", RTL), a.clone(), c.clone()],
+    ] {
+        let want: Vec<String> = now.iter().map(runs).collect();
+        let now = doc(now).with_run_marks(&was, None);
+        let got: Vec<String> = (0..want.len() as u32)
+            .map(|k| runs(now.nth_paragraph(k).unwrap()))
+            .collect();
+        assert_eq!(got, want);
+    }
+
+    let mut was = doc(vec![Paragraph::default()]);
+    was.headers.insert("rId1".into(), vec![Block::Paragraph(a)]);
+    let (now, rid) = was.with_copied_part(true, "rId1");
+    let now = now.with_run_marks(&was, None);
+    let copied = now.headers[&rid][0].as_paragraph().unwrap();
+    assert_eq!(runs(copied), "[12]");
+}
+
+/// A paragraph with a new direction is marked anew, although one like it has
+/// stood beside it all the time.
+#[test]
+fn text_that_stays_is_compared_with_itself() {
+    let (ltr, rtl) = (marked("(a)", LTR), marked("(a)", RTL));
+    let was = doc(vec![marked("x", RTL), rtl.clone(), ltr]);
+    let now = doc(vec![marked("y", RTL), rtl.clone(), rtl]).with_run_marks(&was, None);
+    let text = |k| runs(now.nth_paragraph(k).unwrap());
+    assert_eq!([text(1), text(2)], ["(a)", "[(]a[)]"]);
+}
+
+/// F9 on a page number, an amount typed over another one.
+#[test]
+fn a_number_in_the_place_of_another_reads_like_it() {
+    for (was, now, want) in [
+        ("[3]", "4", "[4]"),
+        ("[250]", "31.7", "[31.7]"),
+        ("[12] [@]", "4 [@]", "[4] [@]"),
+        /* Nobody said anything about these. */
+        ("3", "4", "4"),
+        ("", "4", "4"),
+        /* A letter has a direction of its own. */
+        ("[a]", "b", "b"),
+    ] {
+        let was = doc(vec![marked(was, RTL)]);
+        let now = doc(vec![marked(now, RTL)]).with_run_marks(&was, None);
+        assert_eq!(first(&now), want);
+    }
 }

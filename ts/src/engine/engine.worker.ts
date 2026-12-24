@@ -29,7 +29,7 @@ import {
     createSnapshotRetry,
     realTimers,
 } from './checkpoint-retry';
-import { newSnapshotState, takeSnapshotFlow } from './snapshot-flow';
+import { newSnapshotState, snapshotDue, takeSnapshotFlow } from './snapshot-flow';
 import { FirstWords } from './first-words';
 import { countJournalGap, pickRecoveryBase } from './recovery-plan';
 import { engineDied } from './engine-death';
@@ -2083,7 +2083,7 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
                command's queue task, reply already posted) so its bytes
                describe exactly the state after `seq`: a command queued
                behind us cannot slip in between and get replayed twice. */
-            if (seq - snap.lastSnapshotAt >= SNAPSHOT_EVERY) {
+            if (snapshotDue(snap, seq, SNAPSHOT_EVERY)) {
                 await takeSnapshot(seq);
             }
             armIdleSnapshot();

@@ -33,6 +33,9 @@ describe('describePictureNotPasted (#616)', () => {
         expect(describePictureNotPasted(note('DRAWING', 2))).toBe(
             '2 drawings are of a kind that cannot be copied yet (SmartArt, an embedded object); only the text was pasted.',
         );
+        expect(describePictureNotPasted(note('TEXT_ONLY', 1))).toBe(
+            '1 picture cannot stand in a form field that holds only text.',
+        );
     });
 });
 
