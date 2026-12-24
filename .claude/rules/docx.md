@@ -275,8 +275,11 @@ paths:
     its source bytes, so a zero-edit save and an edit beside it change nothing
     in it. A resize, a drag or a new wrap patches the extent, the object's own
     `<a:ext>`, the positions and the wrap element (`schema::drawing_patch`, the
-    #191 patch; inside an `mc:AlternateContent` the selected branch only); VML
-    keeps the old bytes (#941). A NEW field of `engine::Drawing` needs its bound in
+    #191 patch). What is VML, and the VML twin in the `mc:Fallback` of an
+    `mc:AlternateContent`, says it in its `style`, its points and its
+    `<w10:wrap>` (`schema::vml_patch`, #941); a text box goes the same way
+    (#167). `drawing_patch::is_current` is the ONE question whether bytes still
+    describe their object. A NEW field of `engine::Drawing` needs its bound in
     `Drawing::repair_bounds` (exhaustive destructure).
   - An object with exactly ONE `<w:txbxContent>` stays a text box; one with
     several becomes an atomic object (`InlineKind::Image` with no picture),
@@ -848,7 +851,7 @@ the writer replays:
   `<wp:effectExtent>`, a relative `<wp14:sizeRelH>` / `V` the new size
   replaces, and what was edited (position, wrap, crop, turn: `pictures.md`)
   change, so alternative text, outline and effects keep their bytes; the patch
-  is verified by the same re-scan, and what it cannot express (VML) regenerates
+  is verified by the same re-scan, and a picture it cannot express regenerates
   from the typed fields, `framing` included. Harness: `tools/roundtrip` step 95
   (`framed_pictures.docx`). An object with no picture (shape, chart, OLE) has
   no regeneration and is ALWAYS written from its bytes — never dropped. Text

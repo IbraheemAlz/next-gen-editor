@@ -114,11 +114,27 @@ fn a_vml_oval_keeps_its_new_size() {
     let (new, _) = saved(&resized(&doc, (100 * PT, 60 * PT + 3)));
     assert_eq!(
         new,
-        xml.replace("width:80pt;height:40pt", "width:100pt;height:60.00024pt")
+        xml.replace("width:80pt;height:40pt", "width:100pt;height:60.0002pt")
     );
     /* And back: the source's bytes but for the spelling of the number. */
     let back = resized(&resized(&doc, (100 * PT, 40 * PT)), (80 * PT, 40 * PT));
     assert_eq!(saved(&back).0, xml);
+}
+
+/// The units of the file stay, and so does what an OLE object carries beside
+/// its shape.
+#[test]
+fn an_ole_object_and_other_units() {
+    let ole = concat!(
+        r##"<w:object w:dxaOrig="1440" w:dyaOrig="1440"><v:shape id="_x0000_i1025" type="#_x0000_t75" "##,
+        r##"style="width:1in;height:2.54cm" o:ole=""/><o:OLEObject Type="Embed" ProgID="Equation.3" "##,
+        r#"ShapeID="_x0000_i1025" DrawAspect="Content" ObjectID="_1"/></w:object>"#
+    );
+    let (xml, doc) = package(ole);
+    assert_eq!(size(&doc), (914_400, 914_400));
+    let (new, _) = saved(&resized(&doc, (1_371_600, 180_001)));
+    let style = "width:1.5in;height:0.500003cm";
+    assert_eq!(new, xml.replace("width:1in;height:2.54cm", style));
 }
 
 /// A shape that closes itself opens for its `<w10:wrap>`, whose namespace the

@@ -91,7 +91,7 @@ pub(crate) fn patch(src: &str, was: &Look, now: &Look) -> Option<String> {
             ("height", "mso-height-percent", was.size.1, now.size.1),
         ] {
             if was != now {
-                style.set(key, &length(now));
+                style.measure(key, now);
                 /* A share of the page would win over it. */
                 style.drop(share);
             }
@@ -257,6 +257,17 @@ impl Style {
         }
     }
 
+    /// `key` is `emu` long, in the unit it had.
+    fn measure(&mut self, key: &str, emu: i64) {
+        let old = self.entries.iter().find(|e| Self::is(e, key));
+        let old = old.and_then(|e| e.split_once(':')).map(|(_, v)| v.trim());
+        let unit = UNITS.iter().find(|(name, _)| {
+            let number = old.and_then(|v| v.strip_suffix(name));
+            number.is_some_and(|n| n.trim().parse::<f64>().is_ok())
+        });
+        self.set(key, &length_in(emu, unit.unwrap_or(&UNITS[0])));
+    }
+
     fn text(&self) -> String {
         self.entries.join(";")
     }
@@ -277,12 +288,33 @@ fn escaped(style: &str) -> String {
     out
 }
 
-/// `emu` in points, exact enough to be read back as it is.
-fn length(emu: i64) -> String {
-    match decimal(emu as f64 / 12_700.0) {
-        zero if zero == "0" => zero,
-        points => points + "pt",
+/// The units a length is written in, and their EMU; the first where the file
+/// had none of them.
+const UNITS: [(&str, f64); 5] = [
+    ("pt", 12_700.0),
+    ("in", 914_400.0),
+    ("cm", 360_000.0),
+    ("mm", 36_000.0),
+    ("px", 9_525.0),
+];
+
+/// `emu` with the fewest digits that are read back as it is.
+fn length_in(emu: i64, (unit, per): &(&str, f64)) -> String {
+    let v = emu as f64 / per;
+    let digits = |n: usize| format!("{v:.n$}");
+    let exact = |s: &String| {
+        s.parse::<f64>()
+            .is_ok_and(|v| (v * per).round() == emu as f64)
+    };
+    match (0..8).map(digits).find(exact) {
+        _ if emu == 0 => "0".to_string(),
+        Some(v) => v + unit,
+        None => digits(8) + unit,
     }
+}
+
+fn length(emu: i64) -> String {
+    length_in(emu, &UNITS[0])
 }
 
 fn decimal(v: f64) -> String {
@@ -322,7 +354,7 @@ impl Axis {
         match to {
             FloatOffset::Emu(v) => {
                 if !points {
-                    style.set(self.offset, &length(v));
+                    style.measure(self.offset, v);
                 }
                 /* A word there would win over the number. */
                 if style.has(self.align) {
@@ -420,7 +452,7 @@ fn moved(style: &mut Style, was: &FloatAnchor, now: &FloatAnchor, points: bool) 
     }
     for (key, of) in DISTANCES {
         if of(was) != of(now) {
-            style.set(key, &length(of(now)));
+            style.measure(key, of(now));
         }
     }
     Some(())
@@ -437,7 +469,7 @@ fn floated(style: &mut Style, now: &FloatAnchor, points: bool) -> Option<()> {
     style.entries.extend(kept);
     style.set("z-index", &layer(now));
     for (key, of) in DISTANCES {
-        style.set(key, &length(of(now)));
+        style.measure(key, of(now));
     }
     style.set(ACROSS.relative, across_from(now.position_h.relative_from));
     style.set(DOWN.relative, down_from(now.position_v.relative_from));
