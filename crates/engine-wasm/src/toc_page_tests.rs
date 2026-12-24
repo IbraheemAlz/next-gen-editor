@@ -3,6 +3,7 @@
 //! section numbered in Roman numerals or letters, in a table cell, in the
 //! part of a paragraph that a page break moved on.
 
+use super::review_record_tests::{parts, save};
 use super::shared_page_tests::{CONTINUOUS, INCH, LETTER, apply, at_scale_1, sect};
 use super::*;
 use format_docx::test_fixtures::settings_docx;
@@ -211,4 +212,49 @@ fn a_reference_to_text_in_a_table_cell_shows_its_page() {
         .iter()
         .filter_map(|b| b.as_paragraph());
     assert!(texts.any(|p| p.text == "See2"));
+}
+
+/// Issue #146 — a document made here brings no styles: the save defines the
+/// one every paragraph of its lists names, as Word does.
+#[test]
+fn a_document_made_here_defines_the_styles_of_its_lists() {
+    let mut e = at_scale_1(DocumentTree::from_text("One"));
+    let list = Command::InsertTableOfFigures {
+        label: "Figure".into(),
+        with_number: true,
+    };
+    let caption = Command::InsertCaption {
+        label: "Figure".into(),
+        text: "a chart".into(),
+        number: bridge::CaptionNumber::Arabic,
+        above: false,
+        without_label: false,
+        picture: None,
+    };
+    let contents = Command::InsertToc {
+        at: Some(bpos_top(0, 0)),
+        switches: bridge::TocSwitches::default(),
+    };
+    let heading = Command::ApplyStyle {
+        range: None,
+        style_id: Some("Heading1".into()),
+    };
+    for command in [heading, caption, list, contents, Command::UpdateFields] {
+        apply(&mut e, command);
+    }
+    let saved = parts(&save(&mut e));
+    let (text, styles) = (&saved["word/document.xml"], &saved["word/styles.xml"]);
+    let named = text.split("<w:pStyle w:val=\"").skip(1);
+    let named: std::collections::BTreeSet<&str> =
+        named.filter_map(|s| s.split('"').next()).collect();
+    for id in &named {
+        assert!(
+            styles.contains(&format!("w:styleId=\"{id}\"")),
+            "{id}: {styles}"
+        );
+    }
+    assert_eq!(
+        named,
+        ["Caption", "Heading1", "TOC1", "TableofFigures"].into()
+    );
 }
