@@ -281,7 +281,7 @@ fn collect_table_floats(
 /// page-relative px (content area for body blocks, band top for header /
 /// footer paragraphs, cell content box for cell paragraphs).
 #[allow(clippy::too_many_arguments)]
-fn collect_paragraph_floats(
+pub(crate) fn collect_paragraph_floats(
     page: &PageBox,
     para: &ParagraphBox,
     base_x: f32,

@@ -1091,6 +1091,27 @@ hard failure so CI catches a new loop instead of a silent recovery.
   (`ImageRect.rotation_deg`), reads a drag along the frame's own axes and
   hit-tests the turned shape (`ts/src/input/picture-frame.ts`).
 
+## Text around objects (issues #82 / #138 / #1283)
+
+- **One loop, `layout::wrap`.** A finished page says what its objects cut out of each paragraph (`derive_plan`), the
+  text is laid out again, until the two agree (`WrapConvergence`). The body runs round every object of its page, those
+  of the header and footer too: it begins at its margin and the object stays (measured in Word's reading view).
+- **A header or footer, a table cell and a text box are pages of their own for that loop:** `layout::story_wrap` makes
+  the page, engine-wasm `story_wrap::settle` drives it, and the function that lays the story out anyway takes the
+  `WrapPlan`; never add a second one. In a band every object counts where it is painted, a logo placed from the page
+  too. In a cell only one placed from its column or its text does: placed from the page it is somewhere else for every
+  row.
+- **A cell is as high as its objects:** `cell_content_height` is the one measure for row heights, `vAlign` and page
+  cuts, and a row moves on whole before a cut goes through one. What a cell's text is cut by follows from the cell and
+  its width, so the table caches key it already; but such a paragraph never only moves to another width
+  (`ParaFlow::fits_from` is off).
+- **Text goes beside an object only where an inch is left** (`ROOM_BESIDE_PT`, #1283; Word's documented rule, not
+  measured), counted from the edge of the column or from the next object. The plan closes the narrow strips, the line
+  composer knows nothing of it; its own limit (1.5 line heights) is for dropped letters and indents.
+- Limits: a band is laid out once per kind of page, so in a section with mirrored margins an object placed from the
+  page cuts the header's text as on the first page; a merged cell cut by a page ignores its objects; a note shows no
+  floating picture.
+
 ## Formulas (issue #858)
 
 - **A formula is one box in the line.** `layout::math::layout_formula` sets an

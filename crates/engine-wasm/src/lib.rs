@@ -147,6 +147,8 @@ mod run_marks;
 mod save_report;
 mod section_start;
 mod shape_layout;
+/// Issue #138 — text around the objects of a header, a cell and a text box.
+mod story_wrap;
 mod text_box_fit;
 mod text_box_object;
 mod text_effects;
@@ -4075,26 +4077,15 @@ fn flow_box_story(
             plan,
         )
     };
-    let mut plan = layout::WrapPlan::new();
-    let mut blocks = lay(&plan, cache);
+    let mut blocks = lay(&layout::WrapPlan::new(), cache);
     let boxes = sctx.boxes < MAX_TEXT_BOX_LAYOUT_DEPTH;
     if !story_has_frame_float(&story.body, boxes) {
         live.address_stored(&mut blocks, &mut []);
         return (blocks, Vec::new());
     }
-    /* The pseudo page keys its wrap plan by top-level block index; the
-    story's own `source_paragraph_id`s are put back after. */
-    let saved: Vec<Option<u32>> = blocks
-        .iter()
-        .map(|bk| bk.as_paragraph().map(|p| p.source_paragraph_id))
-        .collect();
-    let build = |mut blocks: Vec<LayoutBlock>| {
-        for (i, bk) in blocks.iter_mut().enumerate() {
-            if let LayoutBlock::Paragraph(p) = bk {
-                p.source_paragraph_id = i as u32;
-            }
-        }
+    let page_of = |blocks: Vec<LayoutBlock>| {
         let mut page = layout::story_frame_page(blocks, size, ctx.page_number);
+        page.scale = ctx.scale;
         let mut floats = layout::resolve_page_floats(&page);
         /* Nested text boxes (under the cap) and — issue #197 —
         floating pictures: both are floats of the box story. A box
@@ -4103,31 +4094,11 @@ fn flow_box_story(
         page.floats = floats;
         page
     };
-    let mut page = build(blocks);
-    if page
-        .floats
-        .iter()
-        .any(|nf| nf.wrap.cuts_text() && !nf.hidden)
-    {
-        let mut conv = layout::WrapConvergence::new(ctx.cfg.line_height * ctx.scale);
-        loop {
-            match conv.observe(std::slice::from_mut(&mut page), &plan) {
-                layout::WrapVerdict::Converged | layout::WrapVerdict::Capped => break,
-                layout::WrapVerdict::Continue(next) => {
-                    plan = next;
-                    page = build(lay(&plan, cache));
-                }
-            }
-        }
-        notes.extend(conv.take_notes());
-    }
+    let slab_h = ctx.cfg.line_height * ctx.scale;
+    let mut again = |plan: &layout::WrapPlan| lay(plan, cache);
+    let page = story_wrap::settle(blocks, slab_h, &page_of, &mut again, notes);
     let (mut blocks, mut floats) = (page.blocks, page.floats);
     live.address_stored(&mut blocks, &mut floats);
-    for (bk, id) in blocks.iter_mut().zip(saved) {
-        if let (LayoutBlock::Paragraph(p), Some(id)) = (bk, id) {
-            p.source_paragraph_id = id;
-        }
-    }
     (blocks, floats)
 }
 
@@ -5920,10 +5891,9 @@ fn reshape_band_fields(
         for (sb, bb) in spliced.iter_mut().zip(&band.blocks) {
             field_layout::splice_block_fields(sb, bb);
         }
-        let content_w = page.size.width - page.margins.left - page.margins.right;
         if let Some(mut new_band) = build_header_footer_box(
             &spliced,
-            content_w,
+            &layout::BandPlace::on(page, is_header),
             relay.fonts,
             relay.cfg,
             relay.scale,
@@ -6024,7 +5994,7 @@ fn transplant_reshaped_paragraph(
 #[allow(clippy::too_many_arguments)]
 fn build_header_footer_box(
     blocks: &[engine::Block],
-    content_width: f32,
+    place: &layout::BandPlace,
     fonts: &FontStack,
     cfg: &RenderConfig,
     scale: f32,
@@ -6042,7 +6012,7 @@ fn build_header_footer_box(
     }
     Some(lay_out_header_footer_box(
         blocks,
-        content_width,
+        place,
         fonts,
         cfg,
         scale,
@@ -6064,7 +6034,7 @@ fn build_header_footer_box(
 #[allow(clippy::too_many_arguments)]
 fn lay_out_header_footer_box(
     blocks: &[engine::Block],
-    content_width: f32,
+    place: &layout::BandPlace,
     fonts: &FontStack,
     cfg: &RenderConfig,
     scale: f32,
@@ -6073,6 +6043,45 @@ fn lay_out_header_footer_box(
     source_rid: Option<&str>,
     composition: Option<&CompositionState>,
 ) -> layout::HeaderFooterBox {
+    let width = place.text_width();
+    let mut lay = |plan: &layout::WrapPlan| {
+        lay_out_band_blocks(
+            blocks,
+            width,
+            fonts,
+            cfg,
+            scale,
+            sctx,
+            cache,
+            composition,
+            plan,
+        )
+    };
+    let mut out = lay(&layout::WrapPlan::new());
+    if story_wrap::holds_objects(blocks, true) {
+        let page_of = |blocks| layout::band_frame_page(blocks, place);
+        out = story_wrap::settle_blocks(out, cfg.line_height * scale, &page_of, &mut lay);
+    }
+    layout::HeaderFooterBox {
+        blocks: out,
+        source_rid: source_rid.map(str::to_string),
+    }
+}
+
+/// The blocks of a header or footer, cut by a wrap `plan` keyed by their
+/// index (issue #138).
+#[allow(clippy::too_many_arguments)]
+fn lay_out_band_blocks(
+    blocks: &[engine::Block],
+    content_width: f32,
+    fonts: &FontStack,
+    cfg: &RenderConfig,
+    scale: f32,
+    sctx: StyleContext,
+    cache: &mut LayoutCache,
+    composition: Option<&CompositionState>,
+    plan: &layout::WrapPlan,
+) -> Vec<LayoutBlock> {
     let mut out: Vec<LayoutBlock> = Vec::with_capacity(blocks.len());
     let mut stack = layout::StackCursor::new(sctx.gap_rule());
     let collapsed = sctx.hidden.collapsed(blocks);
@@ -6153,7 +6162,8 @@ fn lay_out_header_footer_box(
                         }
                     }
                 }
-                let mut p = layout_paragraph(ParagraphConfig {
+                let cuts = plan.get(&(block_idx as u32)).map_or(&[][..], Vec::as_slice);
+                let para_cfg = ParagraphConfig {
                     text: &text,
                     fonts,
                     spans: &spans,
@@ -6174,7 +6184,8 @@ fn lay_out_header_footer_box(
                     font_line,
                     hyphenation: None,
                     breaks: sctx.break_rules(),
-                });
+                };
+                let mut p = lay_out_wrapped(para_cfg, cuts);
                 /* Phase 2 audit (gap D.1) — propagate field overlays so
                 the paginator can re-evaluate PAGE / NUMPAGES per page.
                 Identical plumbing to the body-paragraph path. Skipped
@@ -6212,10 +6223,7 @@ fn lay_out_header_footer_box(
         stack.place(LayoutBlock::last_shown(&mut out), &mut lb, before, after);
         out.push(lb);
     }
-    layout::HeaderFooterBox {
-        blocks: out,
-        source_rid: source_rid.map(str::to_string),
-    }
+    out
 }
 
 /// Phase 6 — walk a freshly laid-out `TableBox` and stamp every nested
@@ -7141,8 +7149,10 @@ impl<'t> TablePlan<'t> {
             let inner_blocks = spot.lay_out(tl, turn.map_or(content_width, |t| t.length));
             /* The rows make room for a merged cell below. */
             if cell.props.v_merge == engine::VMergeRole::None {
-                let height =
-                    turn.map_or_else(|| layout::stacked_height(&inner_blocks), |t| t.length);
+                let height = turn.map_or_else(
+                    || layout::cell_content_height(&inner_blocks, content_width),
+                    |t| t.length,
+                );
                 row_height = row_height.max(height + pad.top + pad.bottom);
             }
             cells_out.push(TableCellBox {
@@ -8274,12 +8284,16 @@ fn cell_text_width(content_width_px: f32) -> f32 {
 /// the body's ([`layout::StackCursor`]), the first one's before and the
 /// last one's after included: the content is `layout::stacked_height`
 /// tall, which is what the row and `<w:vAlign>` measure.
+///
+/// Issue #138 — `plan`, keyed by the index of a block, cuts the lines beside
+/// the objects that stand in the cell (`story_wrap`).
 fn layout_cell_blocks(
     tl: &mut TableLayout<'_, '_>,
     blocks: &[engine::Block],
     content_width_px: f32,
     depth: u32,
     layer: Option<&engine::TableCellLayer>,
+    plan: &layout::WrapPlan,
 ) -> Vec<LayoutBlock> {
     let mut out: Vec<LayoutBlock> = Vec::with_capacity(blocks.len());
     let mut at = layout::StackCursor::new(tl.sctx.gap_rule());
@@ -8296,7 +8310,8 @@ fn layout_cell_blocks(
                           p: &engine::Paragraph,
                           place: Place<'_>,
                           layer: Option<&engine::TableCellLayer>,
-                          collapsed: bool| {
+                          collapsed: bool,
+                          cuts: Option<&Vec<layout::WrapCutout>>| {
         let sctx = tl.sctx.in_cell(layer);
         if collapsed {
             let width = cell_text_width(content_width_px);
@@ -8304,15 +8319,8 @@ fn layout_cell_blocks(
             return (lb, (0.0, 0.0));
         }
         let p = sctx.cell_paragraph(p);
-        let mut pb = layout_paragraph_cached(
-            &p,
-            tl.fonts,
-            tl.cfg,
-            tl.scale,
-            cell_text_width(content_width_px),
-            sctx,
-            tl.cache,
-        );
+        let width = cell_text_width(content_width_px);
+        let mut pb = story_wrap::paragraph_beside(&p, tl, width, sctx, cuts);
         paragraph_decor::stamp_paragraph_decor(&mut pb, &p, sctx.theme, tl.scale);
         /* Issue #126 — a cell's fields resolve per page like the body's. */
         pb.fields = field_layout::layout_fields(&p, sctx);
@@ -8327,14 +8335,16 @@ fn layout_cell_blocks(
         match b {
             engine::Block::Paragraph(p) => {
                 let gone = collapsed.get(i) == Some(&true);
-                let (lb, spacing) = cell_paragraph(tl, p, Place::in_cell(&at, i), layer, gone);
+                let cuts = plan.get(&(i as u32));
+                let (lb, spacing) =
+                    cell_paragraph(tl, p, Place::in_cell(&at, i), layer, gone, cuts);
                 stack(lb, spacing, &mut out);
             }
             engine::Block::Table(t) if depth >= MAX_TABLE_LAYOUT_DEPTH => {
                 tl.nesting_capped = true;
                 for p in flatten_table_paragraphs(t) {
                     let gone = tl.sctx.hidden.paragraph(p);
-                    let (lb, spacing) = cell_paragraph(tl, p, Place::alone(), None, gone);
+                    let (lb, spacing) = cell_paragraph(tl, p, Place::alone(), None, gone, None);
                     stack(lb, spacing, &mut out);
                 }
             }
@@ -15490,7 +15500,20 @@ impl Engine {
             /* Phase 6b — resolve header / footer text the parser stashed
             on `doc.headers` / `doc.footers` (keyed by `r:id`) into laid-
             out paragraphs the renderer paints into the margin bands. */
-            let content_w = geom.width - geom.margins.left - geom.margins.right;
+            let place = |is_header: bool| layout::BandPlace {
+                is_header,
+                page: Size {
+                    width: geom.width,
+                    height: geom.height,
+                },
+                margins: geom.margins,
+                offset: match is_header {
+                    true => geom.header_offset,
+                    false => geom.footer_offset,
+                },
+                page_number: 1,
+                scale,
+            };
             let sect_resolved = &resolved_refs[sect_idx];
             let mut lay_band = |slot: Option<&str>,
                                 table: &std::collections::HashMap<String, Vec<engine::Block>>,
@@ -15505,7 +15528,7 @@ impl Engine {
                 if active && bands == BandScope::Editing {
                     return Some(lay_out_header_footer_box(
                         blocks,
-                        content_w,
+                        &place(is_header),
                         &font_stack,
                         &cfg,
                         scale,
@@ -15517,7 +15540,7 @@ impl Engine {
                 }
                 build_header_footer_box(
                     blocks,
-                    content_w,
+                    &place(is_header),
                     &font_stack,
                     &cfg,
                     scale,

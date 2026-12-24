@@ -63,6 +63,8 @@ fn field(instruction: &str, result: &str) -> String {
 }
 
 const PIC: &str = "http://schemas.openxmlformats.org/drawingml/2006/picture";
+/// The relationship of every part to the one picture.
+const PICTURE: (&str, &str, &str) = ("rId9", "image", "media/image1.png");
 const WPS: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
 
 /// A picture (`words` empty) or a text box holding `words`, in line or with
@@ -173,6 +175,12 @@ impl Writer<'_> {
             out.push_str(&field(kind, "1"));
         }
         if deep {
+            /* Issue #138 — a picture beside the text of its cell. */
+            if self.with.drawings && self.rng.chance(8) {
+                self.drawings += 1;
+                let id = self.drawings;
+                out.insert_str(0, &drawing(self.rng, id, ""));
+            }
             return out;
         }
         if self.with.notes && self.rng.chance(12) {
@@ -452,9 +460,16 @@ pub(crate) fn varied_document(rng: &mut Rng, blocks: usize, with: With) -> Docum
             r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{rows}</Relationships>"#
         )
     };
-    let band = |what: &str, text: &str| {
+    /* Issue #138 — a letterhead's logo, beside its words and those of the
+    body. */
+    let mut logo = || match with.drawings && w.rng.chance(50) {
+        true => drawing(w.rng, 900, ""),
+        false => String::new(),
+    };
+    let logos = [logo(), logo()];
+    let band = |what: &str, text: &str, logo: &str| {
         format!(
-            "<w:{what} {ns}><w:p>{}{}{}{}</w:p></w:{what}>",
+            "<w:{what} {ns}><w:p>{logo}{}{}{}{}</w:p></w:{what}>",
             run("", text),
             field("PAGE", "1"),
             run("", " / "),
@@ -480,7 +495,7 @@ pub(crate) fn varied_document(rng: &mut Rng, blocks: usize, with: With) -> Docum
                 ("rId4", "endnotes", "endnotes.xml"),
                 ("rId6", "header", "header1.xml"),
                 ("rId7", "footer", "footer1.xml"),
-                ("rId9", "image", "media/image1.png"),
+                PICTURE,
             ]),
         ),
         (
@@ -490,8 +505,10 @@ pub(crate) fn varied_document(rng: &mut Rng, blocks: usize, with: With) -> Docum
         ("word/numbering.xml", numbering),
         ("word/footnotes.xml", footnotes),
         ("word/endnotes.xml", endnotes),
-        ("word/header1.xml", band("hdr", "Page ")),
-        ("word/footer1.xml", band("ftr", "Sheet ")),
+        ("word/header1.xml", band("hdr", "Page ", &logos[0])),
+        ("word/footer1.xml", band("ftr", "Sheet ", &logos[1])),
+        ("word/_rels/header1.xml.rels", rels(&[PICTURE])),
+        ("word/_rels/footer1.xml.rels", rels(&[PICTURE])),
     ];
     let png = format_docx::test_fixtures::flag_png();
     let mut entries: Vec<(&str, &[u8])> = parts
