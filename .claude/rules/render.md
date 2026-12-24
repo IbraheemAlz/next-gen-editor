@@ -1035,8 +1035,9 @@ hard failure so CI catches a new loop instead of a silent recovery.
   drawing (charts, #859) BUILDS a `DrawingBox`; it never adds a display
   command or a painter branch. A path's paint is a `Brush` (solid / linear /
   radial), its stroke a `PathStroke`; both may be translucent, which PDF/A-1b
-  and PDF/X-3 flatten on the page's colour, else white
-  (`PdfWarning::TransparencyFlattened`).
+  and PDF/X-3 flatten on the page's colour, else white; reported
+  (`PdfWarning::TransparencyFlattened`) only where the paint lies over
+  something (`DrawingResources::cover`, #1021): a watermark hides nothing.
 - **Presets are data.** `layout/src/preset_shapes.txt` holds all 187 shapes
   of ECMA-376's `presetShapeDefinitions.xml` as guide formulas;
   `shape_geometry.rs` is the ONE evaluator (also of `a:custGeom`). Never write

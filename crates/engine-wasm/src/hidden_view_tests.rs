@@ -480,26 +480,30 @@ fn second_item(pieces: &[(&str, bool)]) -> Engine {
 }
 
 fn level(e: &Engine, idx: u32) -> Option<u8> {
-    let p = e.undo.current().nth_paragraph(idx as u32).expect("a paragraph");
+    let p = e.undo.current().nth_paragraph(idx).expect("a paragraph");
     p.list_item.map(|i| i.ilvl)
 }
 
-/// The start of an item is where its visible text starts.
+/// The start of an item is where its visible text starts: Home stores the
+/// caret in front of the hidden text, an arrow behind it.
 #[test]
 fn tab_at_the_visible_start_of_an_item_changes_its_level() {
-    let mut e = second_item(&[(SECRET, true), ("Item", false)]);
-    park(&mut e, bpos_top(1, 9));
-    press(&mut e, MoveDirection::LineHome, false);
-    assert_eq!(place(&e), (1, SECRET.len() as u32));
-    apply(&mut e, Command::TabKey { shift: false });
-    assert_eq!(level(&e, 1), Some(1));
-    assert_eq!(stored(&e)[1], format!("{SECRET}Item"));
-    apply(&mut e, Command::TabKey { shift: true });
-    assert_eq!(level(&e, 1), Some(0));
-    // Behind the first letter it is a tab character.
-    press(&mut e, MoveDirection::Right, false);
-    apply(&mut e, Command::TabKey { shift: false });
-    assert_eq!(stored(&e)[1], format!("{SECRET}I\ttem"));
+    let shown = SECRET.len() as u32;
+    for (key, at) in [(MoveDirection::LineHome, 0), (MoveDirection::Left, shown)] {
+        let mut e = second_item(&[(SECRET, true), ("Item", false)]);
+        park(&mut e, bpos_top(1, shown + 1));
+        press(&mut e, key, false);
+        assert_eq!(place(&e), (1, at));
+        apply(&mut e, Command::TabKey { shift: false });
+        assert_eq!(level(&e, 1), Some(1), "{at}");
+        assert_eq!(stored(&e)[1], format!("{SECRET}Item"), "{at}");
+        apply(&mut e, Command::TabKey { shift: true });
+        assert_eq!(level(&e, 1), Some(0), "{at}");
+        // Behind the first letter it is a tab character.
+        press(&mut e, MoveDirection::Right, false);
+        apply(&mut e, Command::TabKey { shift: false });
+        assert_eq!(stored(&e)[1], format!("{SECRET}I\ttem"), "{at}");
+    }
 }
 
 /// An item that shows nothing ends the list, whatever it hides.
@@ -512,12 +516,15 @@ fn enter_in_an_item_that_shows_nothing_leaves_the_list() {
     assert_eq!((level(&e, 0), level(&e, 1)), (Some(0), None));
 }
 
-/// Enter at the end of what a heading shows is Enter at its end: the next
-/// style follows, the hidden words stay in the heading, and the new
-/// paragraph has the look of the text that showed.
+/// Enter at the end of what a heading shows is Enter at its end, whichever
+/// side of the hidden words the caret is stored on: the next style follows,
+/// they stay in the heading, and the new paragraph has the look of the text
+/// that showed.
 #[test]
 fn enter_behind_a_heading_leaves_its_hidden_words_there() {
-    for tracked in [false, true] {
+    let end = 5 + SECRET.len() as u32;
+    let keys = [(MoveDirection::LineEnd, end), (MoveDirection::Right, 5)];
+    for (tracked, (key, at)) in [false, true].into_iter().flat_map(|t| keys.map(|k| (t, k))) {
         let mut p = runs(&[("Title", false), (SECRET, true)]);
         p.style_id = Some("Heading1".into());
         p.spans[0].style.font_size = Some(6.0);
@@ -535,17 +542,19 @@ fn enter_behind_a_heading_leaves_its_hidden_words_there() {
         if tracked {
             apply(&mut e, Command::ToggleTrackChanges { enabled: true });
         }
-        park(&mut e, bpos_top(0, 0));
-        press(&mut e, MoveDirection::LineEnd, false);
+        park(&mut e, bpos_top(0, 4));
+        press(&mut e, key, false);
+        assert_eq!(place(&e), (0, at));
         apply(&mut e, Command::SplitParagraph { at: None });
         type_text(&mut e, "text");
         let doc = e.undo.current();
-        assert_eq!(stored(&e), [format!("Title{SECRET}"), "text".to_string()]);
+        let case = format!("at {at}, tracked: {tracked}");
+        assert_eq!(stored(&e), [&format!("Title{SECRET}"), "text"], "{case}");
         let new = doc.nth_paragraph(1).expect("the new paragraph");
-        assert_eq!(new.style_id.as_deref(), Some("Body"), "tracked: {tracked}");
-        assert_eq!(new.style_at(0).font_size, None, "tracked: {tracked}");
+        assert_eq!(new.style_id.as_deref(), Some("Body"), "{case}");
+        assert_eq!(new.style_at(0).font_size, None, "{case}");
         let seen = doc.without_hidden_text().to_plain_text();
-        assert_eq!(seen.trim_end(), "Title\ntext", "tracked: {tracked}");
+        assert_eq!(seen.trim_end(), "Title\ntext", "{case}");
     }
 }
 

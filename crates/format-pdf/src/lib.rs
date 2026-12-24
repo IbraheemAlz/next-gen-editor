@@ -578,7 +578,8 @@ pub enum PdfWarning {
     NonFiniteGeometry { count: usize },
     /// Issue #856 — `count` see-through fills or lines of drawings were
     /// written opaque, mixed with the paper: PDF/A-1b and PDF/X-3 allow no
-    /// transparency, so what lies under them is hidden.
+    /// transparency, so what lies under them is hidden. One with nothing
+    /// under it (a watermark) looks the same and is not counted (#1021).
     TransparencyFlattened { count: usize },
     /// Issue #711 — a tagged export's picture has no alternate text in the
     /// document (`<wp:docPr descr>`), so its `/Alt` is the generic
@@ -1879,13 +1880,6 @@ fn emit_float_group(
         if let Some(kind) = band {
             artifact_begin(content, res, kind);
         }
-        /* A drawing says itself what its parts paint over. */
-        if f.text_box.is_some() || f.drawing.is_none() {
-            let (at, size) = f.painted_rect();
-            let (x, y) = (base_x + at.x, page_h - (base_y + at.y));
-            let rect = [x, y - size.height, x + size.width, y];
-            res.drawings.borrow_mut().cover(rect);
-        }
         match (f.text_box.as_deref(), f.drawing.as_deref()) {
             (Some(tb), _) => emit_text_box(content, page_h, f, tb, base_x, base_y, res),
             (None, Some(d)) => {
@@ -1912,6 +1906,10 @@ fn emit_float_group(
                 if let Some(sem) = res.sem {
                     sem.figure_end(content, mark);
                 }
+                let (at, size) = f.painted_rect();
+                let (x, y) = (base_x + at.x, page_h - (base_y + at.y));
+                let rect = [x, y - size.height, x + size.width, y];
+                res.drawings.borrow_mut().cover(rect);
             }
         }
         if band.is_some() {
@@ -2092,6 +2090,9 @@ fn emit_text_box(
         content.restore_state();
         artifact_end(content, res);
     }
+    /* Not before its own shape: that one lies over what was there. */
+    let covered = [x, pdf_y, x + w, pdf_y + h];
+    res.drawings.borrow_mut().cover(covered);
     if let Some((origin, _)) = f.text_box_content_rect() {
         let (cx, cy) = (base_x + origin.x, base_y + origin.y);
         content.save_state();

@@ -400,7 +400,8 @@ fn a_cut_note_leaves_its_box_open_and_keeps_its_gaps() {
 
 /// Balanced columns: one box over both columns, open between them (#823),
 /// with the rule's gap inside; the next section weighs its space-before
-/// against the space under them.
+/// against the space under them. Both columns end 47 down: the first one
+/// has no room for a bottom line, which is not drawn there.
 #[test]
 fn a_balanced_box_keeps_the_rules_gap_inside() {
     let mut pag = paginator(GapRule::Larger);
@@ -409,12 +410,12 @@ fn a_balanced_box_keeps_the_rules_gap_inside() {
         pag.push_block(boxed(spaced(1, 0.0, 0.0)), 6.0, 10.0);
     }
     pag.balance_current_section_columns();
-    assert_eq!(pag.cursor_y(), 6.0 + 52.0 + 10.0);
+    assert_eq!(pag.cursor_y(), 6.0 + 47.0 + 10.0);
     pag.set_columns(1, 0.0);
     pag.push_block(spaced(1, 0.0, 0.0), 20.0, 0.0);
     let pages = pag.finish();
     let blocks = &pages[0].blocks;
-    assert_eq!(tops(blocks), vec![6.0, 37.0, 6.0, 32.0, 6.0 + 52.0 + 20.0]);
+    assert_eq!(tops(blocks), vec![6.0, 37.0, 6.0, 32.0, 6.0 + 47.0 + 20.0]);
     assert_eq!(
         rooms(&blocks[..4]),
         [(5.0, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 5.0)]

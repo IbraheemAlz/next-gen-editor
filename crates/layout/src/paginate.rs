@@ -1090,6 +1090,10 @@ impl<'r> Paginator<'r> {
             if y_in_col > 0.0 && top + h > limit_h {
                 plan.next_height = plan.next_height.min(top + h);
                 if col + 1 < n {
+                    /* Issue #823 — the box that goes on in the next column
+                    has no bottom line in this one. */
+                    bottoms[col] -= reclaimed;
+                    tails[col] -= reclaimed;
                     col += 1;
                     top = 0.0;
                     (h, join, _) = measure(j, col, false);

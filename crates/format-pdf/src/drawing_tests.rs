@@ -391,6 +391,26 @@ fn a_see_through_paint_on_bare_paper_is_not_reported() {
         f.z_order = 0;
         f
     };
+    /* A shape that holds text: its own geometry under its story. */
+    let with_text = |x: f32| {
+        let mut f = float_at(x, true, 128);
+        f.text_box = Some(Box::new(layout::TextBoxFrame {
+            source: layout::TextBoxGlyph {
+                story: Arc::new(engine::TextBoxStory::default()),
+                key: 1,
+                insets: [2.0; 4],
+                v_align: engine::TextBoxVAlign::Top,
+                fill: None,
+                outline: None,
+                inline: false,
+                note_anchors: Vec::new(),
+                text_color: None,
+            },
+            blocks: Vec::new(),
+            floats: Vec::new(),
+        }));
+        f
+    };
     for profile in [PdfProfile::A1b, PdfProfile::X3] {
         let lost = |floats: Vec<FloatBox>| {
             /* Every page starts on bare paper again. */
@@ -418,6 +438,12 @@ fn a_see_through_paint_on_bare_paper_is_not_reported() {
             "over another"
         );
         assert_eq!(lost(vec![picture(), mark()]), Some(2), "over a picture");
+        assert_eq!(lost(vec![with_text(100.0)]), None, "a shape with text");
+        assert_eq!(
+            lost(vec![with_text(100.0), mark()]),
+            Some(2),
+            "over a shape with text"
+        );
         assert_eq!(lost(vec![float_at(100.0, false, 128)]), Some(2), "in front");
         assert_eq!(
             lost(vec![float_at(100.0, false, 255)]),

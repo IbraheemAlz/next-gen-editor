@@ -14,11 +14,11 @@
 //!
 //! Hidden text inside a match (#857) stays where it is, behind the new text.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use im::Vector;
 
-use crate::find::{FindResults, Reader, merge_touching};
+use crate::find::{FindResults, Reader};
 use crate::protection::FORM_TEXT_PLACEHOLDER;
 use crate::stories::{StoryRef, StoryRoot};
 use crate::text_input::LINE_BREAK;
@@ -29,7 +29,7 @@ use crate::{
 };
 
 /// A match of a [`FindResults`] and the text that takes its place.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Replacement {
     /// Index into [`FindResults::matches`].
     pub index: usize,
@@ -242,12 +242,13 @@ fn edit_paragraphs(
             para.props.direction = target.direction;
             para.direct_overrides.direction = target.direction;
         }
+        let (changes, hidden) = (&target.changes, &target.hidden);
         let edits = match review {
-            None => para.replace_in_place(&target.changes, &target.hidden),
             /* Back to front: an edit never moves the one before it. */
-            Some(stamp) => (target.changes.iter().rev())
-                .flat_map(|c| para.tracked_replace(*c, &target.hidden, stamp))
+            Some(stamp) if !para.is_pending(changes, hidden, stamp.author) => (changes.iter().rev())
+                .flat_map(|c| para.tracked_replace(*c, hidden, stamp))
                 .collect(),
+            _ => para.replace_in_place(changes, hidden),
         };
         made.extend(edits.into_iter().map(|e| (k, e)));
         true
@@ -288,7 +289,7 @@ impl Paragraph {
         changes: &[(u32, u32, &str)],
         hidden: &[(u32, u32)],
     ) -> Vec<TextEdit> {
-        let forms: Vec<(u32, u32)> = (self.fields.iter())
+        let forms: HashSet<(u32, u32)> = (self.fields.iter())
             .filter(|f| f.is_local() && f.keyword() == "FORMTEXT")
             .map(|f| (f.start, f.end))
             .collect();
@@ -392,25 +393,34 @@ impl Paragraph {
         edits
     }
 
+    /// Whether all that shows of `changes` is `author`'s own pending
+    /// insertion: nobody has seen it yet, so it is not marked, it changes.
+    fn is_pending(
+        &self,
+        changes: &[(u32, u32, &str)],
+        hidden: &[(u32, u32)],
+        author: &str,
+    ) -> bool {
+        let own = (self.revisions.iter())
+            .filter(|r| r.kind == RevisionKind::Insert && r.author == author)
+            .map(|r| (r.start, r.end));
+        let own = tracked::union(own);
+        changes.iter().all(|&(start, end, _)| {
+            tracked::subtract(&visible_pieces(hidden, start, end), &own).is_empty()
+        })
+    }
+
     /// One change of [`Self::replace_in_place`] with review mode on: the
-    /// match is marked deleted, the new text inserted before it. Text that
-    /// is the reviewer's own pending insertion as a whole changes in place.
+    /// match is marked deleted, the new text inserted before it.
     fn tracked_replace(
         &mut self,
         (start, end, text): (u32, u32, &str),
         hidden: &[(u32, u32)],
         review: ReviewStamp<'_>,
     ) -> Vec<TextEdit> {
-        let pieces = visible_pieces(hidden, start, end);
-        let mut own: Vec<(u32, u32)> = (self.revisions.iter())
-            .filter(|r| r.kind == RevisionKind::Insert && r.author == review.author)
-            .map(|r| (r.start, r.end))
-            .collect();
-        own.sort_unstable();
-        merge_touching(&mut own);
-        let is_own = |&(s, e): &(u32, u32)| own.iter().any(|&(a, b)| a <= s && e <= b);
-        if pieces.iter().all(is_own) {
-            return self.replace_in_place(&[(start, end, text)], hidden);
+        let change = [(start, end, text)];
+        if self.is_pending(&change, hidden, review.author) {
+            return self.replace_in_place(&change, hidden);
         }
         let style = self.style_at(start).for_typing();
         /* The links and fields the first replaced character opens. */
@@ -423,7 +433,7 @@ impl Paragraph {
             .map(|f| f.instruction.clone())
             .collect();
         let mut edits = Vec::new();
-        for &(s, e) in pieces.iter().rev() {
+        for (s, e) in visible_pieces(hidden, start, end).into_iter().rev() {
             let span = tracked::tracked_delete_span(self, s, e, review.author, review.date);
             edits.extend(span);
         }
