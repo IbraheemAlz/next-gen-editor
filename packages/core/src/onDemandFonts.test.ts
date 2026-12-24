@@ -51,6 +51,42 @@ describe('planOnDemand (#763)', () => {
         expect(planOnDemand(smile, FACES, emoji).unavailable).toBe('😀');
     });
 
+    it('fetches the one part of the emoji face that has all of an emoji (#908)', () => {
+        const [smile, woman, man, heart, rocket, elephant] = ['😀', '👩', '👨', '❤', '🚀', '🐘'];
+        const parts: OnDemandFont[] = [
+            { id: 'faces', url: '1.ttf', ranges: 'U+2764,U+1F600-1F64F', color: true },
+            { id: 'work', url: '2.ttf', ranges: 'U+1F468-1F469,U+1F680', color: true },
+            { id: 'couples', url: '3.ttf', ranges: 'U+2764,U+1F468-1F469', color: true },
+            { id: 'animals', url: '4.ttf', ranges: 'U+1F400-1F43F', color: true },
+        ];
+        const plan = (emoji_clusters: string[], asked: string[] = []) =>
+            planOnDemand(
+                { text: '', emoji: [...new Set(emoji_clusters.join(''))].join(''), emoji_clusters },
+                parts,
+                new Set(asked),
+                new Set(asked),
+            );
+        expect(plan([smile!]).load).toEqual(['faces']);
+        expect(plan([`${woman}${rocket}`]).load).toEqual(['work']);
+        expect(plan([`${woman}${heart}${man}`]).load).toEqual(['couples']);
+        /* Two files would do for the two of them; one does. */
+        expect(plan([woman!, `${woman}${heart}${man}`]).load).toEqual(['couples']);
+        /* No part has both: each on its own, and nothing is missing then. */
+        const unknown = [`${woman}${elephant}`];
+        expect(plan(unknown)).toEqual({ load: ['work', 'animals'], unavailable: '' });
+        expect(plan(unknown, ['work', 'animals'])).toEqual({ load: [], unavailable: '' });
+        expect(plan(['🫪'])).toEqual({ load: [], unavailable: '🫪' });
+        /* A plain heart is a picture already: no second part for it. */
+        const faces = new Set(['faces']);
+        const plain = { text: heart!, emoji: '' };
+        expect(planOnDemand(plain, parts, faces, faces)).toEqual({ load: [], unavailable: '' });
+        /* An engine that names characters alone. */
+        expect(planOnDemand({ text: '', emoji: `${smile}${rocket}` }, parts, new Set()).load).toEqual([
+            'faces',
+            'work',
+        ]);
+    });
+
     it('takes a symbol from the face for formulas last (#1029)', () => {
         const faces: OnDemandFont[] = [
             ...FACES,

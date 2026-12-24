@@ -338,14 +338,18 @@ fn nonempty(s: &str) -> Option<&str> {
 pub enum FontBinding {
     /// An explicit family name (`w:ascii` / `w:hAnsi` / `w:eastAsia` /
     /// `w:cs`) with no theme attribute for the slot. The name itself rides
-    /// [`crate::SpanStyle::font_family`] / `raw_font_family`; the binding
-    /// only records that this level claimed the slot, so an inherited
-    /// theme binding yields to it.
+    /// [`crate::SpanStyle::font_family`] / `raw_font_family` (`cs`:
+    /// `font_family_cs`); the binding only records that this level claimed
+    /// the slot, so an inherited theme binding yields to it.
     Name,
     /// A theme reference (`w:asciiTheme="minorHAnsi"`, …), verbatim. Per
     /// §17.3.2.26 it supersedes a name for the same slot on the same
     /// element.
     Theme(String),
+    /// Issue #415 — a family of the slot's own: `hAnsi` or `eastAsia` names
+    /// another one than the style's Latin family (which is `ascii`'s where
+    /// that has a name).
+    Named(crate::FontFamily),
 }
 
 /// Issue #355 — the four `<w:rFonts>` slots of one formatting level
@@ -387,74 +391,16 @@ impl RunFontBindings {
     }
 }
 
-/// Issue #355 — the cascade rule for [`RunFontBindings`], applied by
-/// [`crate::SpanStyle::merged_with`] at every level (docDefaults → style
-/// chain → paragraph mark → character style → direct formatting →
-/// engine edits). A level that mentions a slot replaces it whole, name or
-/// theme — Word's own behaviour: picking Arial for text in a theme-fonted
-/// document writes `w:ascii="Arial"` and the text shows Arial, although
-/// the inherited `w:asciiTheme` was never removed. A patch without
-/// bindings that still names a family (the toolbar, `ModifyStyle`, HTML
-/// paste) claims the slots the writer spells for it ([`SlotClaims`]): a
-/// Latin family `ascii` + `hAnsi`, a complex-script family (issue #249)
-/// `cs` — so their inherited theme bindings yield.
-pub(crate) fn merge_font_bindings(
-    base: Option<Box<RunFontBindings>>,
-    patch: Option<Box<RunFontBindings>>,
-    claims: SlotClaims,
-) -> Option<Box<RunFontBindings>> {
-    match (base, patch) {
-        (base, Some(p)) => {
-            let b = base.map(|b| *b).unwrap_or_default();
-            let merged = RunFontBindings {
-                ascii: p.ascii.or(b.ascii),
-                h_ansi: p.h_ansi.or(b.h_ansi),
-                east_asia: p.east_asia.or(b.east_asia),
-                cs: p.cs.or(b.cs),
-            };
-            (!merged.is_empty()).then(|| Box::new(merged))
-        }
-        (Some(mut b), None) if claims.latin || claims.complex_script => {
-            let claim = |slot: &mut Option<FontBinding>| {
-                if matches!(slot, Some(FontBinding::Theme(_))) {
-                    *slot = Some(FontBinding::Name);
-                }
-            };
-            if claims.latin {
-                claim(&mut b.ascii);
-                claim(&mut b.h_ansi);
-            }
-            if claims.complex_script {
-                claim(&mut b.cs);
-            }
-            Some(b)
-        }
-        (base, None) => base,
-    }
-}
-
-/// Issues #355 / #249 — which `<w:rFonts>` slots a binding-less patch
-/// names a family for ([`merge_font_bindings`]): `latin` — `font_family` /
-/// `raw_font_family` (written as `w:ascii` + `w:hAnsi`); `complex_script`
-/// — `font_family_cs` (written as `w:cs`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) struct SlotClaims {
-    pub latin: bool,
-    pub complex_script: bool,
-}
-
 /// The text class a family is resolved for — which `<w:rFonts>` slot
-/// applies (§17.3.2.26).
+/// applies (§17.3.2.26); which characters are of it says `FontClass::of`
+/// (`font_slots`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FontClass {
-    /// ASCII text (U+0000–U+007F): `ascii`, then `hAnsi` when the
-    /// cascade never binds `ascii`.
+    /// `ascii`, then `hAnsi` when the cascade never binds `ascii`.
     Latin,
-    /// Every other non-complex, non-East-Asian character (accented
-    /// Latin, Greek, Cyrillic, symbol-font code points): `hAnsi`, then
-    /// `ascii`. A run naming a symbol face only in `w:hAnsi` over
-    /// theme-bound docDefaults shows its private-use symbols in that face
-    /// while its ASCII stays on the theme font.
+    /// `hAnsi`, then `ascii`. A run naming a symbol face only in `w:hAnsi`
+    /// over theme-bound docDefaults shows its private-use symbols in that
+    /// face while its ASCII stays on the theme font.
     HighAnsi,
     /// `eastAsia`.
     EastAsian,
@@ -469,80 +415,6 @@ pub struct ResolvedFont {
     /// `true` when a theme binding produced it — before issue #355 the
     /// run had no family for this class and fell to the font stack.
     pub from_theme: bool,
-}
-
-impl FontClass {
-    /// The Latin-slot class for a run of `text`: [`FontClass::HighAnsi`]
-    /// when it holds any non-ASCII character outside the complex scripts
-    /// (Arabic, which the complex-script slot serves), else
-    /// [`FontClass::Latin`]. Layout segments by script, not by the ASCII
-    /// boundary, so a run mixing both takes one slot — they only differ
-    /// when a level binds `ascii` and `hAnsi` apart.
-    pub fn latin_for(text: &str) -> FontClass {
-        let high = text.chars().any(|c| {
-            !c.is_ascii()
-                && !matches!(c, '\u{0590}'..='\u{08FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}')
-        });
-        if high {
-            FontClass::HighAnsi
-        } else {
-            FontClass::Latin
-        }
-    }
-}
-
-impl crate::SpanStyle {
-    /// Issue #355 — the family this (cascade-merged) style lays out text of
-    /// `class` in: the slot's theme binding resolved through `theme` (with
-    /// `script_hint` choosing the supplemental script entry, see
-    /// [`DocumentTheme::theme_font`]) — else the explicit family — else
-    /// `None`, which leaves the choice to the font stack's per-script
-    /// fallback. A theme reference that does not resolve (no theme part,
-    /// an empty typeface, an unknown value) falls through to the explicit
-    /// name, which is how a producer that writes both caches the
-    /// resolved face.
-    ///
-    /// The explicit family is the class's own name slot (issue #249):
-    /// `font_family` / `raw_font_family` (`w:ascii`, else `w:hAnsi`) for
-    /// the Latin classes and East Asian text, `font_family_cs` (`w:cs`)
-    /// for complex-script text — which never borrows the Latin name, as
-    /// in Word (an unset `w:cs` leaves Arabic text on the font stack's
-    /// per-script face, not on the run's Latin face).
-    pub fn resolve_font(
-        &self,
-        theme: Option<&DocumentTheme>,
-        class: FontClass,
-        script_hint: Option<&str>,
-    ) -> Option<ResolvedFont> {
-        let binding = self.font_bindings.as_deref().and_then(|b| match class {
-            FontClass::Latin => b.ascii.as_ref().or(b.h_ansi.as_ref()),
-            FontClass::HighAnsi => b.h_ansi.as_ref().or(b.ascii.as_ref()),
-            FontClass::EastAsian => b.east_asia.as_ref(),
-            FontClass::ComplexScript => b.cs.as_ref(),
-        });
-        if let Some(FontBinding::Theme(value)) = binding
-            && let Some(r) = ThemeFontRef::parse(value)
-            && let Some(name) = theme.and_then(|t| t.theme_font(r, script_hint))
-            && let Some(family) = crate::FontFamily::from_display_name(name)
-        {
-            return Some(ResolvedFont {
-                family,
-                from_theme: true,
-            });
-        }
-        let explicit = match class {
-            FontClass::ComplexScript => self.font_family_cs.clone(),
-            _ => self.font_family.clone().or_else(|| {
-                self.raw_font_family
-                    .as_deref()
-                    .and_then(crate::FontFamily::from_display_name)
-            }),
-        };
-        explicit.map(|family| ResolvedFont {
-            family,
-            from_theme: false,
-        })
-    }
 }
 
 /* ============================================================
@@ -613,6 +485,24 @@ impl DocumentTheme {
             (None, None) => rgb,
         };
         Some([red, green, blue, 255])
+    }
+}
+
+/// The colour of `r`, which stands over `named`, the one a producer writes
+/// beside it. Where the two say the same but for the rounding of a tint or a
+/// shade, it is the producer's: Word's own arithmetic is not published
+/// ([`apply_theme_shade`]).
+pub(crate) fn color_over(
+    theme: Option<&DocumentTheme>,
+    r: Option<&ThemeColorRef>,
+    named: Option<[u8; 4]>,
+) -> Option<[u8; 4]> {
+    let ours = r.zip(theme).and_then(|(r, t)| t.resolve_color(r));
+    let same = |a: [u8; 4], b: [u8; 4]| (0..4).all(|i| a[i].abs_diff(b[i]) <= 2);
+    match (ours, named) {
+        (Some(a), Some(b)) if same(a, b) => named,
+        (Some(_), _) => ours,
+        (None, _) => named,
     }
 }
 
@@ -699,11 +589,7 @@ impl crate::SpanStyle {
     /// `w:val` RGB, else `None`: the automatic colour, which depends on what
     /// the text stands on ([`crate::text_ground::automatic_text_color`]).
     pub fn resolve_color(&self, theme: Option<&DocumentTheme>) -> Option<[u8; 4]> {
-        self.color_theme
-            .as_deref()
-            .zip(theme)
-            .and_then(|(r, t)| t.resolve_color(r))
-            .or(self.named_color())
+        color_over(theme, self.color_theme.as_deref(), self.named_color())
     }
 }
 

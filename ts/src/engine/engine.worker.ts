@@ -5,16 +5,20 @@ import type {
     A11yPatch,
     Command,
     Event,
+    FilePasswordState,
     RendererDowngrade,
 } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
 import { commandMeta } from '@nge/core/command-meta';
+import type { OnDemandFont } from '@nge/core';
 import { MediaDecoder, mediaDecodePlan, runMediaPass, type MediaEntry } from './media-decode';
 import {
+    continueLog,
     startLog,
     setActiveLogDb,
     appendCommand,
     archiveLog,
     persistSnapshot,
+    sealStored,
     writeCleanMarker,
     writeFirstWords,
     loadCleanMarker,
@@ -29,16 +33,24 @@ import {
     createSnapshotRetry,
     realTimers,
 } from './checkpoint-retry';
+import { setRowKey, type RowKey } from './sealed-rows';
 import { newSnapshotState, snapshotDue, takeSnapshotFlow } from './snapshot-flow';
 import { FirstWords } from './first-words';
 import { countJournalGap, pickRecoveryBase } from './recovery-plan';
 import { engineDied } from './engine-death';
 import { isJournalled, journalEntry } from './journal-safe';
+import {
+    passwordIdNow,
+    recoveredPasswordId,
+    sealedFor,
+    withPasswords,
+} from './file-passwords';
 import { createRowLedger } from './log-tail';
 import { clockAfter, journalRows, renderClock, type RenderClock } from './render-clock';
 import { CanvasContextWatcher, forcedEvents, type ForcedPhase } from './canvas-context';
 import {
     forgetCopies,
+    forgetCopy,
     forgetOldCopies,
     keepCopy,
     keptPictures,
@@ -47,7 +59,8 @@ import {
 import { namesPictures, type NamedPicture } from './large-copy';
 import { pasteNamedPictures, picturesOf, type LargePasteIo } from './large-paste';
 import { latestMark, openedOnce } from './session-log';
-import type { LoggedCommand, LogStart, RecoveryCandidate } from './event-log';
+import { ANSWER_MS, SESSION_MS, within } from './time-limit';
+import type { LoggedCommand, LogStart, RecoveryCandidate, RowKeeping } from './event-log';
 /* Fonts are imported as Vite `?url` assets, NOT fetched from absolute
    `/fonts/...` paths. Absolute paths break under a deploy subpath (e.g.
    GitHub Pages /next-gen-editor/); `?url` imports are hashed + base-aware. */
@@ -75,6 +88,10 @@ import DROP_CAP_DOCX_URL from '../../../crates/format-docx/tests/fixtures/drop_c
 import CELL_DECOR_DOCX_URL from '../../../crates/format-docx/tests/fixtures/cell_paragraph_decor.docx?url';
 /* Issue #988 — the `table-lines` golden. */
 import TABLE_LINES_DOCX_URL from '../../../crates/format-docx/tests/fixtures/table_lines.docx?url';
+/* Issue #1060 — the `shading` golden. */
+import SHADING_DOCX_URL from '../../../crates/format-docx/tests/fixtures/shading.docx?url';
+import CELL_TEXT_DOCX_URL from '../../../crates/format-docx/tests/fixtures/cell_text.docx?url';
+import ROW_EXCEPTIONS_DOCX_URL from '../../../crates/format-docx/tests/fixtures/row_exceptions.docx?url';
 /* Issue #487 — the `border-styles` golden. */
 import BORDER_STYLES_DOCX_URL from '../../../crates/format-docx/tests/fixtures/border_styles.docx?url';
 /* Issue #191 — the `picture-framing` golden. */
@@ -85,6 +102,7 @@ import CHARTS_DOCX_URL from '../../../crates/format-docx/tests/fixtures/charts.d
  * committed as text, packed here. */
 import FORMULAS_DOCUMENT_URL from '../../../crates/format-docx/tests/fixtures/formulas_document.xml?url';
 import SHAPES_DOCUMENT_URL from '../../../crates/format-docx/tests/fixtures/shapes_document.xml?url';
+import { loadCaseStyles } from '../harness/case-styles';
 import { docxOfDocumentXml, PICTURE_LOOK } from '../harness/stored-zip';
 /* Issue #860 — the `page-marks` golden. */
 import PAGE_MARKS_DOCX_URL from '../../../crates/format-docx/tests/fixtures/page_marks.docx?url';
@@ -118,6 +136,8 @@ type ClientInitMsg = {
     documentId: string;
     /** Issue #426 - the event-log database this tab owns (`tab-session.ts`). */
     logDb?: string;
+    /** Issue #446 - what the tab encrypts its rows with (`sealed-rows.ts`). */
+    rowKey?: RowKey;
     /** Issue #1128 - the log is opened for this session. */
     log: LogStart;
     /** Issue #99 — DEV-only backend mock (see `probeBackend`). */
@@ -132,10 +152,14 @@ type ClientRecoverMsg = {
     canvas: OffscreenCanvas;
     /** Issue #426 - the event-log database this tab owns. */
     logDb?: string;
+    /** Issue #446 - see `ClientInitMsg.rowKey`. */
+    rowKey?: RowKey;
     documentId: string;
     /** Issue #1128 - the log is still to be opened. Absent: it is the one this
      *  recovery reads, and goes on. */
     log?: LogStart;
+    /** The session of the log this recovery reads. */
+    session?: string;
     /** Issue #241 — bases to try, newest snapshot first, ending with the
      *  snapshot-less log base (see `event-log.ts` `loadRecoveryLog`). */
     candidates: RecoveryCandidate[];
@@ -147,6 +171,9 @@ type ClientRecoverMsg = {
     /** Issue #390 — seqs whose command row failed to write (see
      *  `RecoveryLog.journalGapSeqs`). */
     journalGapSeqs?: number[];
+    /** Issue #446 - the passwords this page has sent, by the ids the rows
+     *  name (`file-passwords.ts`). */
+    passwords?: ReadonlyMap<string, string>;
     /** Issue #98 — rows of `commands` that only the page had. */
     unstored?: number[];
     /** Issue #98 — changes in there were never answered: the document is
@@ -170,6 +197,8 @@ type ClientCommandMsg = {
     /** Issue #895 - a save whose bytes are still to be written into a file:
      *  the document counts as saved once `SAVE_WRITTEN` names it. */
     forFile?: true;
+    /** Issue #446 - the id of the password the command brings. */
+    passwordId?: string;
 };
 /* Issue #895 - the file of save `save` (its request id) is on the disk. */
 type SaveWrittenMsg = { id: number; type: 'SAVE_WRITTEN'; save: number };
@@ -255,8 +284,10 @@ type Msg =
     | KeepPicturesMsg
     | RetireMsg;
 
-const LATIN_ID = 'liberation-sans';
-const ARABIC_ID = 'noto-naskh-arabic';
+/* The ids of `fonts.json`: a case's bold text asks for its family's files by
+   them (issue #474). */
+const LATIN_ID = 'liberation';
+const ARABIC_ID = 'noto-naskh';
 /* Amiri is a book-quality Naskh face that ALSO ships Latin glyphs, so the
    interactive editor renders mixed Arabic/English from a single face.
    `a4-justified-mixed` instead exercises the engine's §13.A FontStack with
@@ -312,10 +343,10 @@ const snapshotRetry = createSnapshotRetry({
         lastCheckpointError = m;
     },
 });
-const journal = createJournalRetry<Command>({
+const journal = createJournalRetry<LoggedCommand>({
     timers: realTimers,
-    open: () => logIsOurs(),
-    write: storeRow,
+    open: () => logAnswers(),
+    write: (_seq, row) => storeRow(row),
     recordGap: inLog(writeJournalGap),
     clearGap: inLog(clearJournalGap),
     onHealth: (failures) => postCheckpointState(failures),
@@ -326,6 +357,11 @@ const journal = createJournalRetry<Command>({
 /* Issue #1128 - nothing goes into the log before it is this session's: it may
    still hold another one, whose rows count from 1 as well. */
 let logIsOurs: () => Promise<void> = () => Promise.resolve();
+let logIsOpen = false;
+
+/** `logIsOurs`, for what does not wait for ever. */
+const logAnswers = (): Promise<void> =>
+    logIsOpen ? Promise.resolve() : within(ANSWER_MS, 'the event log', logIsOurs());
 
 function inLog<A extends unknown[]>(
     write: (...args: A) => Promise<void>,
@@ -336,12 +372,14 @@ function inLog<A extends unknown[]>(
 /** Opens the log. When that fails the journal tries again in its own time, and
  *  tells the shell; so does whatever is written meanwhile. */
 async function openLog(documentId: string, start: LogStart): Promise<boolean> {
+    logIsOpen = false;
     logIsOurs = openedOnce(async () => {
         await startLog(documentId, start);
+        logIsOpen = true;
         writeMarks();
     });
     try {
-        await logIsOurs();
+        await logAnswers();
         return true;
     } catch (e: unknown) {
         console.warn('[worker] the event log could not be opened', e);
@@ -354,7 +392,7 @@ let lastCheckpointError: string | undefined;
 let idleSnapshotTimer: ReturnType<typeof setTimeout> | undefined;
 /* Issue #98 — what the storage has, for the page, which keeps a copy of every
    row until then: a crash takes the rows with it that are still on their way
-   (D2.8). */
+   (D2.8), or are being encrypted (issue #446). */
 const ledger = createRowLedger();
 /** The request being carried out, until it is answered: the one the engine
  *  dies in. */
@@ -373,6 +411,14 @@ let trapInside = false;
    so the engine ships the package bytes only when they changed - set only
    once a snapshot transaction holding it COMMITTED. */
 const snap = newSnapshotState();
+/* Issue #445 - what the page was last told about the document's password, and
+   the id it keeps the password under (issue #446). */
+let toldPassword: FilePasswordState | undefined;
+let passwordId: string | undefined;
+
+/** Issue #446 - how a row about the document as it is now is written. */
+const sealing = (): Pick<RowKeeping, 'sealed'> => sealedFor(toldPassword);
+
 /* Issue #268 — commands that replace the whole document: the snapshot
    after one is the new document's pinned base. Issue #342 — derived from
    `bridge::meta` (`CommandMeta.new_document`: OPEN_DOCUMENT, LOAD_DOCX,
@@ -381,6 +427,8 @@ const startsNewDocument = (cmd: Command): boolean => commandMeta(cmd.type).new_d
 
 /* Issue #837 - the copies on their way to the store, one behind the other. */
 let copyWrites: Promise<unknown> = Promise.resolve();
+/** Issue #446 - the last one, while the document it was made from is open. */
+let ownCopy: string | undefined;
 const SWEEP_COPIES_MS = 60 * 60 * 1000;
 
 /** Issue #837 - no copy outlives its day by much, also in a tab nobody reloads. */
@@ -646,6 +694,9 @@ async function handleInit(msg: InitMsg): Promise<void> {
         testCase === 'a4-justified-mixed' ||
         testCase === 'rich-text' ||
         testCase === 'rich-text-cs-size' ||
+        testCase === 'shading' ||
+        testCase === 'cell-text' ||
+        testCase === 'row-exceptions' ||
         testCase === 'hyphenation' ||
         testCase === 'hyphenation-off'
     ) {
@@ -696,12 +747,17 @@ async function handleInit(msg: InitMsg): Promise<void> {
             self.postMessage({ type: 'FONT_LOADED_RESULT', event: e });
         }
     } else if (testCase === 'visible-text') {
-        /* Issues #861 / #763 — the on-demand faces, as the shell loads them. */
+        /* Issues #861 / #763 — the on-demand faces, as the shell loads them:
+           every part of the emoji face (#908) and the first symbols face. */
+        const base = import.meta.env.BASE_URL;
+        const manifest = await (await fetch(`${base}fonts.json`)).json();
+        const onDemand = (manifest.on_demand as OnDemandFont[]).filter(
+            ({ id, color }) => color || id === 'noto-symbols2',
+        );
         for (const [id, url] of [
             ['liberation', LATIN_URL],
             ['noto-naskh', ARABIC_URL],
-            ['noto-symbols2', `${import.meta.env.BASE_URL}fonts/NotoSansSymbols2-Regular.ttf`],
-            ['noto-emoji', `${import.meta.env.BASE_URL}fonts/NotoColorEmoji.ttf`],
+            ...onDemand.map((face) => [face.id, `${base}${face.url}`] as const),
         ] as const) {
             const e = await dispatch({
                 type: 'LOAD_FONT',
@@ -1436,6 +1492,9 @@ async function handleInit(msg: InitMsg): Promise<void> {
         case 'line-numbers':
         case 'cell-paragraph-decor':
         case 'table-lines':
+        case 'shading':
+        case 'cell-text':
+        case 'row-exceptions':
         case 'border-styles':
         case 'page-marks':
         case 'drop-cap': {
@@ -1444,6 +1503,9 @@ async function handleInit(msg: InitMsg): Promise<void> {
                --gen-seed`), A4 at 1:1. Issue #487 — `border-styles`: a
                double page border + one paragraph per line style. Issue
                #988 — `table-lines`: the lines and fills of seven tables. Issue
+               #1060 — `shading`: colours of the theme and patterns. Issue
+               #1061 — `cell-text`: turned, unwrapped and fitted cells. Issue
+               #1062 — `row-exceptions`: rows unlike their table. Issue
                #860 — `page-marks`: a page colour, a diagonal watermark and
                Word's horizontal lines (page 1 of 3). */
             await dispatch({
@@ -1466,6 +1528,12 @@ async function handleInit(msg: InitMsg): Promise<void> {
                             ? CELL_DECOR_DOCX_URL
                             : testCase === 'table-lines'
                               ? TABLE_LINES_DOCX_URL
+                              : testCase === 'shading'
+                              ? SHADING_DOCX_URL
+                              : testCase === 'cell-text'
+                              ? CELL_TEXT_DOCX_URL
+                              : testCase === 'row-exceptions'
+                              ? ROW_EXCEPTIONS_DOCX_URL
                               : testCase === 'border-styles'
                                 ? BORDER_STYLES_DOCX_URL
                                 : testCase === 'page-marks'
@@ -1620,6 +1688,14 @@ async function handleInit(msg: InitMsg): Promise<void> {
             } as Command);
             break;
     }
+    await loadCaseStyles(
+        {
+            missing: () => engine?.drain_missing_glyphs() as Event | undefined,
+            dispatch,
+            fetchBytes,
+        },
+        import.meta.env.BASE_URL,
+    );
     self.postMessage({ type: 'PAINT_RESULT', event: paintEvt });
     /* Issue #958 — the picture leaves the worker at the end of its next
        frame; in the frame after that it is out. */
@@ -1711,6 +1787,7 @@ async function handleClientInit(msg: ClientInitMsg): Promise<void> {
         pageSurfaces.set(0, msg.canvas);
         watchSurface(0, msg.canvas);
         if (msg.logDb) setActiveLogDb(msg.logDb);
+        setRowKey(msg.rowKey);
         sweepCopies();
         const logOpen = await openLog(msg.documentId, msg.log);
         cleanMark = { clean: true };
@@ -1718,6 +1795,7 @@ async function handleClientInit(msg: ClientInitMsg): Promise<void> {
         snap.pendingPackage = undefined;
         /* Issue #268 — the session's first snapshot is its pinned base. */
         snap.pinNextSnapshot = true;
+        snap.aloneNextSnapshot = false;
         /* Issue #43 — inject today's date so DATE fields resolve at
            layout time (Word updates DATE on open/print). The engine core
            never reads a wall clock, so native tests and byte-stable
@@ -1744,6 +1822,7 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
     answering = msg.id;
     watchForDeath();
     try {
+        const log = withPasswords(msg, msg.passwords);
         await init({
             module_or_path: new URL(
                 '../../../crates/engine-wasm/pkg/engine_wasm_bg.wasm',
@@ -1752,6 +1831,7 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
         });
         self.postMessage({ up: true });
         if (msg.logDb) setActiveLogDb(msg.logDb);
+        setRowKey(msg.rowKey);
         sweepCopies();
         /* Issue #66 — pick the backend exactly as INIT does. The fresh
            canvas has taken no context yet, so Vello is available again
@@ -1775,10 +1855,14 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
         logSequence = msg.lastSeq;
         ledger.start(msg.lastSeq);
         trapAfterCommands = null;
+        if (msg.log === undefined) continueLog(msg.session);
         const logOpen = msg.log === undefined || (await openLog(msg.documentId, msg.log));
         /* Issue #388 - the recovered log keeps its own marker. */
         cleanMark = {
-            clean: !logOpen || (await loadCleanMarker().catch(() => undefined)) !== false,
+            clean:
+                !logOpen ||
+                (await within(ANSWER_MS, 'the mark', loadCleanMarker()).catch(() => undefined)) !==
+                    false,
         };
         /* Issue #85 — base snapshot + replayed tail, inside the engine.
            Issue #241 — the candidates are tried newest first: a snapshot
@@ -1808,7 +1892,7 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
                 log_tail:
                     candidate.tailComplete === false
                         ? []
-                        : msg.commands.filter((c) => c.seq > candidate.seq).map((c) => c.cmd),
+                        : log.commands.filter((c) => c.seq > candidate.seq).map((c) => c.cmd),
                 ...(msg.rendererDowngrade ? { renderer_downgrade: msg.rendererDowngrade } : {}),
                 /* Issue #212 — the detached package the snapshot names. */
                 ...(candidate.package ? { package: candidate.package } : {}),
@@ -1819,7 +1903,7 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
             snapshotFallbacks,
             pinnedFailed,
             packageFallbacks,
-        } = await pickRecoveryBase(msg.candidates, attempt, (m) => console.warn(m));
+        } = await pickRecoveryBase(log.candidates, attempt, (m) => console.warn(m));
         const tailDropped = base.tailComplete === false && base.snapshot.length > 0;
         const journalGap = countJournalGap(base, msg.commands, msg.journalGapSeqs);
         const packageLost = evt.type === 'RECOVERED' && evt.package_lost;
@@ -1853,6 +1937,24 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
            Dispatched AFTER `RECOVER`: its session reset wipes the clock
            half (TIME fields), so an injection ahead of it was lost. */
         await dispatch(renderClock(new Date()));
+        /* Issue #446 - a snapshot knows that the document has a password, and
+           the page may still know which. */
+        passwordId = recoveredPasswordId(base, log.commands);
+        const password = passwordId === undefined ? undefined : msg.passwords?.get(passwordId);
+        if (password !== undefined && passwordEvent().state === 'Forgotten') {
+            await dispatch({ type: 'SET_DOCUMENT_PASSWORD', password });
+        }
+        notePassword();
+        /* What was written before the document got its password, or lost it, is
+           still there when the last generation never came to the snapshot that
+           takes it out. */
+        const { sealed } = sealing();
+        const unstored = new Set(msg.unstored);
+        snap.aloneNextSnapshot = [
+            ...msg.candidates.filter((c) => c.snapshot.length > 0),
+            /* One that only the page has is still to be written (`writeRow`). */
+            ...msg.commands.map((row) => (unstored.has(row.seq) ? { ...row, ...sealing() } : row)),
+        ].some((row) => row.sealed !== sealed);
         const recovered = evt.type === 'RECOVERED' ? evt : undefined;
         /* DEV mock (issue #99): the engine truthfully says `canvas2d`;
            the mocked generation must keep reporting the backend it
@@ -1907,8 +2009,7 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
         /* Issue #98 — the rows only the page had, and the changes nobody had
            answered yet. */
         if (msg.unsaved === true) noteCleanMark({ clean: false });
-        const unstored = new Set(msg.unstored);
-        for (const { seq, cmd } of msg.commands) if (unstored.has(seq)) writeRow(seq, cmd);
+        for (const row of msg.commands) if (unstored.has(row.seq)) writeRow(row);
         if (unstored.size > 0) armIdleSnapshot();
         /* §10 — the recovered engine has no a11y cache, so this delta is a
            full `Replace`: the mirror DOM rebuilds from the restored tree
@@ -1935,7 +2036,7 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
            Queued (this task holds the queue); it reads `logSequence` when
            it RUNS, so commands queued ahead of it are both applied and
            counted — the stamp matches the state it captures. */
-        if (tailDropped && logSequence > snap.lastSnapshotAt) {
+        if ((tailDropped || snap.aloneNextSnapshot) && logSequence > snap.lastSnapshotAt) {
             void enqueue(() => takeSnapshot(logSequence));
         }
     } catch (e: unknown) {
@@ -1969,7 +2070,9 @@ function largePasteIo(running: Engine, log: Command[]): LargePasteIo {
         selectionAgain: () => resolve({ type: 'GO_TO_PAGE', page: 0 }, false),
         kept: async (copy) => {
             await writtenCopy(copy);
-            return keptPictures(copy, Date.now());
+            /* Everything typed behind the paste waits for it. */
+            const pictures = keptPictures(copy, Date.now());
+            return within(2 * ANSWER_MS, 'the pictures of the copy', pictures);
         },
     };
 }
@@ -2025,13 +2128,23 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
         /* Issues #763 / #858 - ahead of the reply: whoever awaits the command
            (a PDF export) can then wait for the faces it turned out to need. */
         broadcastWantedFaces();
+        const brought = evt.type === 'ERROR' ? undefined : msg.passwordId;
+        const otherRows = notePassword(brought);
+        if (startsNewDocument(msg.cmd) && evt.type !== 'ERROR') ownCopy = undefined;
+        if (otherRows && sealing().sealed && ownCopy !== undefined) {
+            const copy = ownCopy;
+            ownCopy = undefined;
+            copyWrites = copyWrites.then(() => forgetCopy(copy)).catch((e: unknown) => {
+                console.warn('[clipboard] the pictures of the copy are still kept', e);
+            });
+        }
         /* Issue #399 - File > New / Close answers a SELECTION_CHANGED, as a
            click does: say here that the document is another one, where an
            open's DOCUMENT_LOADED says it. */
         if (msg.cmd.type === 'CLOSE_DOCUMENT' && evt.type !== 'ERROR') {
             self.postMessage({ evt: { type: 'DOCUMENT_CLOSED' } satisfies Event });
         }
-        const logged = refusedText === undefined && isJournalled(msg.cmd);
+        const logged = refusedText === undefined && isJournalled(msg.cmd, evt.type !== 'ERROR');
         self.postMessage({
             id: msg.id,
             ok: true,
@@ -2064,10 +2177,14 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
                     evt.type !== 'ERROR',
                     (cmd, ok) => engine!.journal_entry(cmd, ok) as Command,
                 );
-            const resolved = commandMeta(msg.cmd.type).journal === 'resolved';
+            const resolved = commandMeta(msg.cmd.type).journal !== 'as_sent';
+            /* Issue #446 - only a password the document really has: one that a
+               file did not need opens nothing in a replay. */
+            const keeping: RowKeeping =
+                brought !== undefined && brought === passwordId ? { passwordId: brought } : {};
             let seq = logSequence;
             for (const row of journalRows(large ? pasted : [entry()], clock)) {
-                seq = logCommand(row, resolved);
+                seq = logCommand(row, resolved, row === clock ? {} : keeping);
             }
             /* Issue #268 — a new document: its first snapshot is pinned. */
             if (startsNewDocument(msg.cmd) && evt.type !== 'ERROR') {
@@ -2076,8 +2193,16 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
             /* Issue #85 — cadence snapshot, taken HERE (still inside this
                command's queue task, reply already posted) so its bytes
                describe exactly the state after `seq`: a command queued
-               behind us cannot slip in between and get replayed twice. */
-            if (snapshotDue(snap, seq, SNAPSHOT_EVERY)) {
+               behind us cannot slip in between and get replayed twice.
+               Issue #446 - at once after a command that brought a password:
+               only a page that still knows it can replay that one. And when
+               the document has one now, or none any more: what the log says of
+               it until here goes. */
+            if (
+                snapshotDue(snap, seq, SNAPSHOT_EVERY) ||
+                keeping.passwordId !== undefined ||
+                otherRows
+            ) {
                 await takeSnapshot(seq);
             }
             armIdleSnapshot();
@@ -2324,6 +2449,34 @@ function broadcastPageMarks(): void {
     broadcastChangeBars();
 }
 
+/** Issue #445 - what the engine says about the document's password. */
+function passwordEvent(): Extract<Event, { type: 'DOCUMENT_PASSWORD' }> {
+    return engine!.password_event();
+}
+
+/** Issue #445 - tell the page when a command changed whether the document has
+ *  a password (ahead of its reply, like the faces). `brought`: the id of the one
+ *  the command brought and the engine took. Answers whether the log's rows are
+ *  written another way from here on (issue #446); the next snapshot is then
+ *  alone in it. */
+function notePassword(brought?: string): boolean {
+    const evt = passwordEvent();
+    passwordId = passwordIdNow(passwordId, evt.state, brought);
+    if (evt.state === toldPassword) return false;
+    const before = sealing().sealed;
+    toldPassword = evt.state;
+    self.postMessage({ evt });
+    if (sealing().sealed === before) return false;
+    /* The first words stand there as before. Without a password they are noted
+       with the next change: these may be of the document before this one. */
+    if (before === undefined && notedWords !== undefined) {
+        noteWrite(wordsMark.write({ text: notedWords, ...sealing() }));
+    }
+    notedWords = undefined;
+    snap.aloneNextSnapshot = true;
+    return true;
+}
+
 /** Issue #763 - a `LOAD_FONT` whose repaint has not run yet. */
 let facesChanged = false;
 
@@ -2408,7 +2561,10 @@ function noteCleanMark(next: CleanMark): void {
 }
 
 const cleanMarker = latestMark(inLog(writeCleanMarker));
-const wordsMark = latestMark(inLog(writeFirstWords));
+/* Issue #446 - the document's own: as secret as it was then, or is by now. */
+const wordsMark = latestMark(({ text, ...then }: Pick<RowKeeping, 'sealed'> & { text: string }) =>
+    inLog(writeFirstWords)(text, { ...then, ...sealing() }),
+);
 
 /** A mark on its way to the log. One that does not arrive is written again with
  *  the next, or when the log works again (`writeMarks`). */
@@ -2433,7 +2589,7 @@ function noteFirstWords(patches: readonly A11yPatch[]): void {
     const words = firstWords.apply(patches);
     if (words === notedWords) return;
     notedWords = words;
-    noteWrite(wordsMark.write(words));
+    noteWrite(wordsMark.write({ text: words, ...sealing() }));
 }
 
 /**
@@ -2441,27 +2597,29 @@ function noteFirstWords(patches: readonly A11yPatch[]): void {
  * `logSequence` increments synchronously so sequence order is preserved even
  * though the IndexedDB writes settle asynchronously. Returns the row's seq.
  */
-function logCommand(cmd: Command, resolved: boolean): number {
+function logCommand(cmd: Command, resolved: boolean, keeping: RowKeeping): number {
     /* Issue #345 / #708 — `cmd` is already the journal form
        (`journalEntry`: secrets stripped, layout-resolved moves resolved). */
     const seq = ++logSequence;
-    writeRow(seq, cmd, resolved);
+    writeRow({ seq, cmd, ...keeping }, resolved);
     return seq;
 }
 
-/** Issue #98 — a row in the storage is one the page need not keep. */
-async function storeRow(seq: number, cmd: Command): Promise<void> {
-    await inLog(appendCommand)(seq, cmd);
+/** Issue #98 — a row in the storage is one the page need not keep. Issue #446 —
+ *  one that had to wait is as secret as the document is now. */
+async function storeRow({ seq, cmd, ...keeping }: LoggedCommand): Promise<void> {
+    await inLog(appendCommand)(seq, cmd, { ...keeping, ...sealing() });
     ledger.written(seq);
 }
 
-function writeRow(seq: number, cmd: Command, resolved = false): void {
-    ledger.add(seq, cmd, resolved);
-    const write = storeRow(seq, cmd).then(
+function writeRow(asked: LoggedCommand, resolved = false): void {
+    const row = { ...asked, ...sealing() };
+    ledger.add(row, resolved);
+    const write = storeRow(row).then(
         () => journal.noteWriteOk(),
         (e: unknown) => {
             console.warn('[worker] event-log append failed', e);
-            journal.noteWriteFailed(seq, cmd, e);
+            journal.noteWriteFailed(row.seq, row, e);
         },
     );
     pendingLogWrites = pendingLogWrites.then(() => write);
@@ -2480,6 +2638,9 @@ function writeRow(seq: number, cmd: Command, resolved = false): void {
  * synchronous cost; the IndexedDB write settles off the critical path.
  */
 async function takeSnapshot(seq: number): Promise<void> {
+    /* Issue #446 - this one takes out what was stored before the document got its
+       password. If it does not land, that is encrypted where it is. */
+    const hides = snap.aloneNextSnapshot && sealing().sealed === true;
     await takeSnapshotFlow(seq, snap, {
         hasEngine: () => engine !== null,
         engineSnapshot: (at, known) =>
@@ -2489,11 +2650,24 @@ async function takeSnapshot(seq: number): Promise<void> {
                 detach_package: true,
                 ...(known !== undefined ? { known_package_hash: known } : {}),
             }),
-        persist: async (at, ...rest) => {
-            await inLog(persistSnapshot)(at, ...rest);
+        persist: async (at, bytes, pkg, opts) => {
+            await inLog(persistSnapshot)(at, bytes, pkg, {
+                ...opts,
+                ...sealing(),
+                ...(passwordId === undefined ? {} : { passwordId }),
+            });
             ledger.covered(at);
         },
-        retry: snapshotRetry,
+        retry: {
+            noteOk: () => snapshotRetry.noteOk(),
+            noteFailed: (reason) => {
+                snapshotRetry.noteFailed(reason);
+                if (!hides) return;
+                void inLog(sealStored)().catch((e: unknown) => {
+                    console.warn('[worker] the older rows could not be encrypted', e);
+                });
+            },
+        },
         track: (write) => {
             pendingLogWrites = pendingLogWrites.then(() => write);
         },
@@ -2720,8 +2894,12 @@ self.onmessage = (ev: MessageEvent<Msg>): void => {
     if (msg.type === 'KEEP_PICTURES') {
         void enqueue(async () => {
             try {
-                const media = msg.pictures.length > 0 ? engine?.media_entries() : [];
-                const kept = picturesOf(msg.pictures, (media ?? []) as MediaEntry[]);
+                /* Issue #446 - none of a document with a password: every tab could
+                   read them, also once this one is closed. */
+                const names = sealing().sealed ? [] : msg.pictures;
+                const media = names.length > 0 ? engine?.media_entries() : [];
+                const kept = picturesOf(names, (media ?? []) as MediaEntry[]);
+                ownCopy = kept.length > 0 ? msg.copy : undefined;
                 copyWrites = copyWrites
                     .then(() =>
                         kept.length > 0 ? keepCopy(msg.copy, msg.at, kept) : forgetCopies(msg.at),
@@ -2741,11 +2919,12 @@ self.onmessage = (ev: MessageEvent<Msg>): void => {
     if (msg.type === 'SET_ASIDE') {
         void enqueue(async () => {
             try {
+                await logAnswers();
                 /* As for a retirement: what is still on its way to the log. */
-                await pendingLogWrites;
+                await within(SESSION_MS, 'the event log', pendingLogWrites);
                 if (journal.size > 0) await journal.drain();
-                await logIsOurs();
-                const aside = await archiveLog(undefined, { replaced: true });
+                const copy = archiveLog(undefined, { replaced: true });
+                const aside = await within(SESSION_MS, 'the copy of the session', copy);
                 self.postMessage({ id: msg.id, ok: true, aside });
             } catch (e: unknown) {
                 replyError(msg.id, e);

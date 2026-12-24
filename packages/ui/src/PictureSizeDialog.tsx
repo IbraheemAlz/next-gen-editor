@@ -188,7 +188,7 @@ export const PictureSizeDialog: Component<PictureSizeDialogProps> = (props) => {
                                 />
                                 <span>Lock aspect ratio</span>
                             </label>
-                            <Show when={picture()?.hasFile}>
+                            <Show when={picture()?.canTurn}>
                                 <label class="nge-form__label" for={`${id}-angle`}>
                                     Rotation (°)
                                 </label>

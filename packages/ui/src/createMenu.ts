@@ -221,24 +221,28 @@ export function createMenu(options: MenuOptions = {}): MenuController {
     /* While open: focus the starting item once the list is in the DOM, and
        dismiss on a press outside. The effect runs after the render that
        mounted the list (like Dialog's trap), so `listEl` is set. */
-    createEffect(() => {
-        if (!open()) return;
-        const edge = pendingEdge;
-        pendingEdge = 'first';
-        if (listEl) openTowardsRoom(listEl);
-        focusInitial(edge);
-        const onPointerDown = (e: PointerEvent) => {
-            const t = e.target;
-            if (!(t instanceof Node)) return;
-            if (listEl?.contains(t) || triggerEl?.contains(t)) return;
-            close({ restoreFocus: false });
-        };
-        document.addEventListener('pointerdown', onPointerDown, true);
-        onCleanup(() => {
-            document.removeEventListener('pointerdown', onPointerDown, true);
-            listEl = undefined;
-        });
-    });
+    createEffect(
+        /* `on`: moving the focus runs other people's listeners in here, and what
+           they read is not this effect's. Run again, it would forget the list. */
+        on(open, (shown) => {
+            if (!shown) return;
+            const edge = pendingEdge;
+            pendingEdge = 'first';
+            if (listEl) openTowardsRoom(listEl);
+            focusInitial(edge);
+            const onPointerDown = (e: PointerEvent) => {
+                const t = e.target;
+                if (!(t instanceof Node)) return;
+                if (listEl?.contains(t) || triggerEl?.contains(t)) return;
+                close({ restoreFocus: false });
+            };
+            document.addEventListener('pointerdown', onPointerDown, true);
+            onCleanup(() => {
+                document.removeEventListener('pointerdown', onPointerDown, true);
+                listEl = undefined;
+            });
+        }),
+    );
 
     /* A submenu never outlives its parent's list. */
     if (parent) {

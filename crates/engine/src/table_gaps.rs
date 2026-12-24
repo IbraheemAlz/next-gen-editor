@@ -34,16 +34,19 @@ impl RowProperties {
         }
     }
 
-    /// The properties of a row that skips the same columns as this one and
-    /// says nothing else.
-    pub(crate) fn gaps_only(&self) -> RowProperties {
-        RowProperties {
+    /// The properties of a new row beside this one: it skips the same
+    /// columns, stands where this one does and looks like it (issue #1062).
+    pub(crate) fn of_new_row(&self) -> RowProperties {
+        let mut props = RowProperties {
             grid_before: self.grid_before,
             grid_after: self.grid_after,
             width_before: self.width_before,
             width_after: self.width_after,
+            exceptions: self.exceptions.clone(),
             ..RowProperties::default()
-        }
+        };
+        props.align_like(self);
+        props
     }
 }
 

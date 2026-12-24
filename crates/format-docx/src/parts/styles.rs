@@ -35,7 +35,8 @@ use crate::error::DocxError;
 use crate::parts::table::{LooseProps, parse_border_stroke};
 use crate::schema::ct_pbdr::{PbdrLogical, apply_pbdr_edge};
 use crate::schema::ct_ppr::apply_ppr;
-use crate::schema::ct_rpr::{apply_rpr, attr_val, parse_hex_color, toggle_on};
+use crate::schema::ct_rpr::{apply_rpr, attr_val, toggle_on};
+use crate::schema::ct_shd::read_shd;
 use crate::schema::ct_tabs::TabsReader;
 use crate::schema::ct_tbl;
 use engine::{
@@ -489,6 +490,7 @@ impl TablePartScratch {
         let (table, row, cell) = props.into_parts();
         part.cell_margins = cell.cell_margins;
         part.v_align = cell.own_v_align();
+        part.text = cell.text;
         part.row = row.own_styled();
         (part, table.own_styled())
     }
@@ -635,8 +637,9 @@ impl StyleScratch {
             }
             (b"w:shd", Some(b"w:tcPr"), _) => {
                 if let Some(t) = table.target() {
-                    /* `w:fill="auto"` / malformed → no fill, as on a cell. */
-                    t.part.shading = attr_val(e, b"w:fill").and_then(|v| parse_hex_color(&v));
+                    let (fill, pattern) = read_shd(e);
+                    t.part.shading = fill;
+                    t.part.shading_pattern = pattern.map(Box::new);
                 }
                 true
             }

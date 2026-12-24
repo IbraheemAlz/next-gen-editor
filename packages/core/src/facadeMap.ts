@@ -115,6 +115,7 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     INSERT_TABLE_AT_CARET: 'insertTableAtCaret',
     SET_PAGE_COLOR: 'setPageColor',
     SET_WATERMARK: 'setWatermark',
+    SET_PICTURE_WATERMARK: 'setPictureWatermark',
     INSERT_HORIZONTAL_LINE: 'insertHorizontalLine',
     INSERT_PAGE_NUMBERS: 'insertPageNumbers',
     REMOVE_PAGE_NUMBERS: 'removePageNumbers',
@@ -122,6 +123,8 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     SET_IMAGE_FRAMING: 'setImageFraming',
     GET_PICTURE_DETAILS: 'getPictureDetails',
     SET_IMAGE_ALT_TEXT: 'setImageAltText',
+    INSERT_EQUATION: 'insertEquation',
+    SET_EQUATION_LAYOUT: 'setEquationLayout',
     GO_TO_NOTE: 'goToNote',
     DELETE_TABLE: 'deleteTable',
     INSERT_ROW: 'insertRow',
@@ -223,9 +226,13 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     SET_MARKUP_VIEW: 'setMarkupView',
     GO_TO_CHANGE: 'goToChange',
     RESOLVE_SELECTED_CHANGES: 'resolveSelectedChanges',
+    STEP_OUT: 'internal', // key pipeline: Escape (issue #167)
+    STEP_IN: 'internal', // Enter on a text box, resolved engine-side from SPLIT_PARAGRAPH (issue #167)
     /* ---- Theme colours (#938) -------------------------------------------- */
     GET_THEME_COLORS: 'getThemeColors',
     SET_TEXT_THEME_COLOR: 'setTextThemeColor',
+    /* ---- The file's password (#445) ------------------------------------- */
+    SET_DOCUMENT_PASSWORD: 'setDocumentPassword',
 };
 
 /** What a facade member dispatches: live command types, `'host'` (a host
@@ -301,6 +308,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         insertTableAtCaret: ['INSERT_TABLE_AT_CARET'],
         setPageColor: ['SET_PAGE_COLOR'],
         setWatermark: ['SET_WATERMARK'],
+        setPictureWatermark: ['SET_PICTURE_WATERMARK'],
         insertHorizontalLine: ['INSERT_HORIZONTAL_LINE'],
         insertPageNumbers: ['INSERT_PAGE_NUMBERS'],
         removePageNumbers: ['REMOVE_PAGE_NUMBERS'],
@@ -308,6 +316,8 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         setImageFraming: ['SET_IMAGE_FRAMING'],
         getPictureDetails: ['GET_PICTURE_DETAILS'],
         setImageAltText: ['SET_IMAGE_ALT_TEXT'],
+        insertEquation: ['INSERT_EQUATION'],
+        setEquationLayout: ['SET_EQUATION_LAYOUT'],
         deleteTable: ['DELETE_TABLE'],
         insertRow: ['INSERT_ROW'],
         deleteRow: ['DELETE_ROW'],
@@ -403,6 +413,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         exportPdf: ['EXPORT_PDF'],
         exportHtml: ['SAVE_DOCUMENT'],
         exportPlainText: ['SAVE_DOCUMENT'],
+        setDocumentPassword: ['SET_DOCUMENT_PASSWORD'],
         closeDocument: ['CLOSE_DOCUMENT'],
         goToPage: ['GO_TO_PAGE'],
         getSelectionAsClipboard: ['GET_SELECTION_AS_CLIPBOARD'],

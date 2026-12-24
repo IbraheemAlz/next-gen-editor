@@ -75,7 +75,7 @@ fn bare(lines: usize, id: u32) -> ParagraphBox {
 
 fn fill(rgba: [u8; 4], inset: [f32; 2]) -> Option<ParagraphFill> {
     Some(ParagraphFill {
-        rgba,
+        shade: rgba.into(),
         inset,
         lines: [[0.0; 2]; 2],
         scale: 1.0,
@@ -772,6 +772,7 @@ type Fills = Vec<([f32; 4], [u8; 4])>;
 fn fills(blocks: &[LayoutBlock], clip: Option<(f32, f32)>) -> Fills {
     (0..blocks.len())
         .flat_map(|i| paragraph_decor(blocks, i, BorderUnits::PDF, clip).fills)
+        .map(|(area, shade)| (area, shade.rgba))
         .collect()
 }
 

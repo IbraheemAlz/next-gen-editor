@@ -228,7 +228,7 @@ describe('paste() answers the reply to its command', () => {
         );
         vi.unstubAllGlobals();
         const image = { bytes, mime: 'image/png', width: 4, height: 3 };
-        expect(sent).toEqual(['before', { type: 'INSERT_IMAGE', image, fit: 'FitWidth' }]);
+        expect(sent).toEqual(['before', { type: 'INSERT_IMAGE', image, fit: 'FitPage' }]);
         expect(reply).toEqual({ type: 'SELECTION_CHANGED' });
     });
 
