@@ -5830,7 +5830,18 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
         PrebuiltFixture {
             name: "charts.docx",
             bytes: format_docx::test_fixtures::charts_docx(),
-            entry: page_decor_fixture_entry(charts::texts()),
+            entry: page_decor_fixture_entry(charts::texts(
+                format_docx::test_fixtures::CHART_NAMES.len(),
+            )),
+        },
+        /* Issue #948 — the looks of a report (golden `charts-report`,
+        `chart-looks.spec.ts`). */
+        PrebuiltFixture {
+            name: "report_charts.docx",
+            bytes: format_docx::test_fixtures::report_charts_docx(),
+            entry: page_decor_fixture_entry(charts::texts(
+                format_docx::test_fixtures::REPORT_CHART_NAMES.len(),
+            )),
         },
         /* Issue #328 — drop caps (`<w:framePr w:dropCap>` rides the
         pPr grab bag; the visual-diff `drop-cap` golden loads it). */

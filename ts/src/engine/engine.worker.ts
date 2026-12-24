@@ -98,6 +98,7 @@ import BORDER_STYLES_DOCX_URL from '../../../crates/format-docx/tests/fixtures/b
 import FRAMED_PICTURES_DOCX_URL from '../../../crates/format-docx/tests/fixtures/framed_pictures.docx?url';
 /* Issue #859 — the `charts` golden. */
 import CHARTS_DOCX_URL from '../../../crates/format-docx/tests/fixtures/charts.docx?url';
+import REPORT_CHARTS_DOCX_URL from '../../../crates/format-docx/tests/fixtures/report_charts.docx?url';
 /* Issues #858 / #856 — the `formulas` and `shapes` goldens: a document part
  * committed as text, packed here. */
 import FORMULAS_DOCUMENT_URL from '../../../crates/format-docx/tests/fixtures/formulas_document.xml?url';
@@ -728,12 +729,12 @@ async function handleInit(msg: InitMsg): Promise<void> {
             } as Command);
             self.postMessage({ type: 'FONT_LOADED_RESULT', event: e });
         }
-    } else if (testCase === 'font-substitution' || testCase === 'charts') {
+    } else if (testCase === 'font-substitution' || testCase?.startsWith('charts')) {
         /* Issue #329 — the faces the fixture's families substitute to
            (Carlito for Calibri, Noto Naskh Arabic for Simplified Arabic),
            under their `fonts.json` ids; Carlito is a `public/` asset, so
            it is fetched by its base-relative URL, not imported. The labels
-           of the `charts` golden are Calibri too. */
+           of the `charts*` goldens are Calibri too. */
         for (const [id, url] of [
             ['liberation', LATIN_URL],
             ['noto-naskh', ARABIC_URL],
@@ -1593,13 +1594,18 @@ async function handleInit(msg: InitMsg): Promise<void> {
             break;
         }
 
-        case 'charts': {
+        case 'charts':
+        case 'charts-report': {
             /* Issue #859 — ten charts, two in a row: columns, stacked bars
                (an Arabic title), 100 % columns with the legend on the right,
                smooth lines with markers, a pie with percentages, stacked
                areas, a doughnut, a scatter chart, columns with data labels
                over turned names, and a kind that is not drawn (a frame
-               naming it). Zoom 2 so the 10 pt labels stay legible. */
+               naming it). Zoom 2 so the 10 pt labels stay legible.
+               `charts-report` (issue #948): columns with a line on a second
+               axis, the same from right to left, parts placed by hand, a
+               trend line, a data table, single labels, an exploded pie and a
+               curve through points. */
             await dispatch({ type: 'SET_ZOOM', scale: 2 } as Command);
             await dispatch({
                 type: 'RENDER_PAGE',
@@ -1612,7 +1618,9 @@ async function handleInit(msg: InitMsg): Promise<void> {
             } as Command);
             paintEvt = await dispatch({
                 type: 'LOAD_DOCX',
-                bytes: await fetchBytes(CHARTS_DOCX_URL),
+                bytes: await fetchBytes(
+                    testCase === 'charts' ? CHARTS_DOCX_URL : REPORT_CHARTS_DOCX_URL,
+                ),
             } as Command);
             break;
         }

@@ -614,6 +614,24 @@
         "document_xml_drift_bytes": 0
       }
     },
+    "report_charts.docx": {
+      "generator": "handcrafted",
+      "phase_introduced": 12,
+      "asserts": {
+        "paragraph_count": 6,
+        "paragraph_texts": [
+          "Before the charts",
+          "￼￼",
+          "￼￼",
+          "￼￼",
+          "￼￼",
+          "After the charts"
+        ]
+      },
+      "roundtrip": {
+        "document_xml_drift_bytes": 0
+      }
+    },
     "rich_numbering.docx": {
       "generator": "handcrafted",
       "phase_introduced": 12,

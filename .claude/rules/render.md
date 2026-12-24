@@ -1249,6 +1249,18 @@ hard failure so CI catches a new loop instead of a silent recovery.
   45 then 90 degrees, else every n-th one shows: they never overlap
   (`category_row`, the one place). Data labels are collected (`note`) and
   painted over the whole plot, held inside the chart's box.
+- **Two pairs of axes are two `Pair`s over ONE `Plane`** (`draw/axes.rs`, issue
+  #948): each has a scale of its own from its own plots, `Room` says what every
+  side of the plane needs and is the only place that takes room away, for an
+  axis, its title, a data table (`draw/table.rs`) alike. A plot asks its own
+  pair where a value is, never the first one. A trend line (`draw/trend.rs`)
+  counts for the scale of its pair, a forecast adds empty categories.
+- **A place given by hand (`ChartPlace`) changes what it names and nothing
+  else**: a title or legend that was moved leaves the plot as wide as it was, a
+  plot at a place takes its labels with it (`outer`) or has them outside
+  (`inner`). Single labels, the words of a label and a slice pulled out are of a
+  POINT (`ChartLabels::at`, `ChartSeries::explosion`): never read them off the
+  series.
 - **The first plot WITH a series decides the kind** (`Painter::chart` hands it
   down). A file may name a group and put nothing into it: never index
   `spec.plots[0]` or its series, a panic there is a crash on open that the

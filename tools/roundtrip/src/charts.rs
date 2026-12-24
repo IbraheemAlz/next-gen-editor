@@ -8,14 +8,17 @@
 use super::{assert_document_xml_well_formed, read_docx, zip_entries};
 use anyhow::{Context, Result, bail};
 use engine::{BlockPath, DocumentTree, LogicalPos};
-use format_docx::test_fixtures::{CHART_NAMES, CHART_TEXTS, charts_docx};
+use format_docx::test_fixtures::{
+    CHART_NAMES, CHART_TEXTS, REPORT_CHART_NAMES, charts_docx, report_charts_docx,
+};
 
-/// The paragraphs of `charts.docx`: text, the charts two in a row, text.
-pub(crate) fn texts() -> Vec<String> {
+/// The paragraphs of a file with `charts`: text, the charts two in a row,
+/// text.
+pub(crate) fn texts(charts: usize) -> Vec<String> {
     let [first, last] = CHART_TEXTS.map(str::to_string);
-    let mut all = vec!["\u{FFFC}\u{FFFC}".to_string(); CHART_NAMES.len() / 2 + 2];
+    let mut all = vec!["\u{FFFC}\u{FFFC}".to_string(); charts / 2 + 2];
     all[0] = first;
-    all[CHART_NAMES.len() / 2 + 1] = last;
+    all[charts / 2 + 1] = last;
     all
 }
 
@@ -97,6 +100,7 @@ fn check_saves(
 /// 206. Typing beside and between charts is a pure insertion.
 /// 207. A chart whose part is damaged keeps its bytes too.
 /// 208. A resized chart is saved in its numbers (issue #949).
+/// 209. The looks of a report's charts (issue #948) are read, never written.
 pub(crate) fn run_charts_roundtrip() -> Result<()> {
     let bytes = charts_docx();
     let archive = read_docx(&bytes).context("step 205: read")?;
@@ -191,5 +195,18 @@ pub(crate) fn run_charts_roundtrip() -> Result<()> {
         }
     }
     println!("[roundtrip] step 208 OK — a resized chart is saved in its numbers");
+
+    let bytes = report_charts_docx();
+    let archive = read_docx(&bytes).context("step 209: read")?;
+    let got = names(&archive.document);
+    if got != REPORT_CHART_NAMES {
+        bail!("step 209: charts read as {got:?}");
+    }
+    let source = sorted(&bytes)?;
+    check_saves("step 209", &archive, &archive.document, &source, "")?;
+    let start = LogicalPos::new(BlockPath::top(0), 0);
+    let edited = archive.document.insert_text(start, "Typed");
+    check_saves("step 209", &archive, &edited, &source, "Typed")?;
+    println!("[roundtrip] step 209 OK — the charts of a report keep their bytes");
     Ok(())
 }

@@ -98,3 +98,6 @@ mod tests;
 #[cfg(test)]
 #[path = "chart_axes_tests.rs"]
 mod axes_tests;
+#[cfg(test)]
+#[path = "chart_looks_tests.rs"]
+mod looks_tests;

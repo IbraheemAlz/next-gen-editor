@@ -8,9 +8,9 @@
 use super::super::*;
 use super::scale::{Fixed, Scale, label_step, value_scale};
 use engine::chart::{
-    BlanksAs, ChartAxis, ChartFont, ChartGrouping, ChartLine, ChartPaint, ChartPlot, ChartSeries,
-    ChartShape, ChartSpec, LabelPosition, LegendPosition, MarkerSymbol, PlotKind, TickLabels,
-    TickMark, format_number,
+    BlanksAs, ChartAxis, ChartFont, ChartGrouping, ChartLine, ChartPaint, ChartPlace, ChartPlot,
+    ChartSeries, ChartShape, ChartSpec, LabelPiece, LabelPosition, LegendPosition, MarkerSymbol,
+    PlotKind, TickLabels, TickMark, Trendline, format_number,
 };
 use layout::{
     DrawingBox, DrawingItem, DrawingText, PathItem, Point, Transform, VectorPath, VectorStroke,
@@ -20,6 +20,8 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 use std::hash::{Hash, Hasher};
 
 mod axes;
+mod table;
+mod trend;
 
 use axes::Plane;
 
@@ -42,6 +44,8 @@ const BLACK: [u8; 4] = [0, 0, 0, 0xFF];
 const WHITE: [u8; 4] = [0xFF; 4];
 /// A line series the file gives no width.
 const SERIES_LINE: f32 = 1.5;
+/// A trend line the file gives no width.
+const TREND_LINE: f32 = 0.75;
 const MARKER: f32 = 5.0;
 /// Points a drawing takes; a larger chart is named, not drawn.
 const MAX_DRAWN_POINTS: usize = 40_000;
@@ -51,6 +55,8 @@ const MAX_LEGEND_ENTRIES: usize = 256;
 const MAX_DATA_LABELS: usize = 1000;
 /// Between a point, a bar's end or a pie's edge and its data label.
 const NOTE_GAP: f32 = 2.5;
+/// A label dragged further than this from its slice gets a line to it.
+const LEADER: f32 = 8.0;
 /// Drawings the memo holds.
 const MEMO: usize = 32;
 
@@ -223,6 +229,28 @@ impl Painter<'_> {
         }
     }
 
+    /// Where a box `w` x `h` goes: to the author's `place`, inside the
+    /// chart, else to `auto`.
+    fn moved(&self, place: Option<ChartPlace>, auto: (f32, f32), w: f32, h: f32) -> (f32, f32) {
+        let Some(place) = place else {
+            return auto;
+        };
+        let (x, y) = place.corner(auto, (self.width, self.height));
+        let inside = |v: f32, size: f32, all: f32| v.min(all - size).max(0.0);
+        (inside(x, w, self.width), inside(y, h, self.height))
+    }
+
+    /// The plot where the author has put it; `auto` is the room it has
+    /// without that.
+    fn own_plot(&self, spec: &ChartSpec, auto: Rect) -> Option<Rect> {
+        let place = spec.plot_place?;
+        let w = (place.w? * self.width).min(self.width);
+        let h = (place.h? * self.height).min(self.height);
+        let (x, y) = self.moved(Some(place), (auto.x, auto.y), w, h);
+        let r = Rect { x, y, w, h };
+        (!r.is_empty()).then_some(r)
+    }
+
     /// The chart's own box.
     fn frame(&mut self, spec: &ChartSpec, whole: Rect) {
         let u = self.u;
@@ -273,7 +301,8 @@ impl Painter<'_> {
         let font = own.map_or(base.clone(), |t| t.font.over(&base));
         let limit = (whole.w - 2.0 * PAD * u).max(u);
         let label = self.label(&text, &font, Some(limit), Side::Centre);
-        let (x, y) = ((whole.w - label.w) / 2.0, PAD * u);
+        let auto = ((whole.w - label.w) / 2.0, PAD * u);
+        let (x, y) = self.moved(own.and_then(|t| t.place), auto, label.w, label.h);
         if own.is_some_and(|t| t.overlay) {
             return Some((label, x, y));
         }
@@ -287,14 +316,9 @@ impl Painter<'_> {
 
     /* ------------------------------ legend ------------------------------ */
 
-    /// What the legend lists: the points of a pie, else the series. `plot`
-    /// has a series.
-    fn legend_entries(
-        &mut self,
-        spec: &ChartSpec,
-        plot: &ChartPlot,
-        font: &ChartFont,
-    ) -> Vec<Entry> {
+    /// What the legend lists: the points of a pie, else the series and then
+    /// their trend lines. `plot` has a series.
+    fn legend_entries(&self, spec: &ChartSpec, plot: &ChartPlot, font: &ChartFont) -> Vec<Entry> {
         let hidden = |i: usize| {
             spec.legend
                 .as_ref()
@@ -322,42 +346,50 @@ impl Painter<'_> {
             }
             return out;
         }
-        /* Areas, columns, lines, points; of each the second axes' last. */
-        let mut plots: Vec<&ChartPlot> = spec.plots.iter().collect();
-        engine::sort::by_key(&mut plots, |p| (p.kind.layer(), p.second));
-        let mut i = 0usize;
-        for plot in plots {
-            for s in &plot.series {
-                let at = i;
-                i += 1;
-                if hidden(at) || out.len() >= MAX_LEGEND_ENTRIES {
-                    continue;
-                }
-                let color = series_color(spec, s.idx);
-                let key = match plot.kind {
-                    PlotKind::Line | PlotKind::Scatter { .. } => Key {
-                        fill: None,
-                        line: (plot.kind != PlotKind::Scatter { lines: false })
-                            .then(|| self.stroke(&s.shape.line, color, SERIES_LINE))
-                            .flatten(),
-                        marker: self.marker(s, color),
-                    },
-                    _ => Key {
-                        fill: s.shape.fill.or(color),
-                        line: None,
-                        marker: None,
-                    },
+        let order = legend_order(spec);
+        let series = order
+            .iter()
+            .map(|(p, s, name)| (self.series_key(spec, p, s), name.clone()));
+        let trends = order.iter().flat_map(|(p, s, name)| {
+            let shown = s.trendlines.iter().filter(|_| p.has_trends());
+            shown.map(move |t| {
+                let key = Key {
+                    fill: None,
+                    line: self.stroke(&t.line, BLACK, TREND_LINE),
+                    marker: None,
                 };
-                let name = if s.name.is_empty() {
-                    format!("Series{}", at + 1)
-                } else {
-                    s.name.clone()
-                };
-                let label = self.label(&name, font, None, Side::Start);
-                out.push(Entry { key, label });
-            }
+                (key, t.title(name))
+            })
+        });
+        series
+            .chain(trends)
+            .enumerate()
+            .filter(|(i, _)| !hidden(*i))
+            .take(MAX_LEGEND_ENTRIES)
+            .map(|(_, (key, name))| Entry {
+                key,
+                label: self.label(&name, font, None, Side::Start),
+            })
+            .collect()
+    }
+
+    /// The picture of series `s` in a legend.
+    fn series_key(&self, spec: &ChartSpec, plot: &ChartPlot, s: &ChartSeries) -> Key {
+        let color = series_color(spec, s.idx);
+        match plot.kind {
+            PlotKind::Line | PlotKind::Scatter { .. } => Key {
+                fill: None,
+                line: (plot.kind != PlotKind::Scatter { lines: false })
+                    .then(|| self.stroke(&s.shape.line, color, SERIES_LINE))
+                    .flatten(),
+                marker: self.marker(s, color),
+            },
+            _ => Key {
+                fill: s.shape.fill.or(color),
+                line: None,
+                marker: None,
+            },
         }
-        out
     }
 
     /// The legend: its keys painted, its labels returned with their place;
@@ -393,7 +425,15 @@ impl Painter<'_> {
             legend.position,
             LegendPosition::Bottom | LegendPosition::Top
         );
-        let limit = if beside { 0.0 } else { whole.w - 2.0 * PAD * u };
+        /* A box the author has drawn is filled row by row. */
+        let place = legend.place;
+        let own_w = place.and_then(|p| p.w).map(|w| w * whole.w);
+        let own_h = place.and_then(|p| p.h).map(|h| h * whole.h);
+        let limit = match own_w {
+            Some(w) => w,
+            None if beside => 0.0,
+            None => whole.w - 2.0 * PAD * u,
+        };
         let mut rows: Vec<(Vec<Entry>, f32)> = Vec::new();
         for e in entries {
             let w = width(&e);
@@ -405,11 +445,19 @@ impl Painter<'_> {
                 _ => rows.push((vec![e], w)),
             }
         }
-        let pitch = if beside { row_h * 1.35 } else { row_h };
+        let mut pitch = if beside { row_h * 1.35 } else { row_h };
         /* What does not fit is left out, as Word leaves it out. */
         let room = if beside { area.h } else { area.h / 2.0 };
-        rows.truncate(((room / pitch.max(0.1)) as usize).max(1));
-        let block_w = rows.iter().map(|(_, w)| *w).fold(0.0, f32::max);
+        let fit = match own_h {
+            Some(h) => h / row_h.max(0.1) + 0.2,
+            None => room / pitch.max(0.1),
+        };
+        rows.truncate((fit as usize).max(1));
+        if let Some(h) = own_h {
+            pitch = row_h.max(h / rows.len() as f32);
+        }
+        let widest = rows.iter().map(|(_, w)| *w).fold(0.0, f32::max);
+        let block_w = own_w.unwrap_or(0.0).max(widest);
         let block_h = pitch * rows.len() as f32;
         let (x0, y0) = match legend.position {
             LegendPosition::Bottom => (0.0, area.bottom() - 2.4 * u - block_h),
@@ -435,10 +483,19 @@ impl Painter<'_> {
                 _ => area.w = x0 - area.x,
             }
         }
+        let centred = (whole.w - block_w) / 2.0;
+        let auto = (if beside { x0 } else { centred }, y0);
+        let (x0, y0) = self.moved(place, auto, block_w, block_h);
+        let lead = if own_h.is_some() {
+            (pitch - row_h) / 2.0
+        } else {
+            0.0
+        };
         let mut labels = Vec::new();
         for (r, (row, used)) in rows.into_iter().enumerate() {
-            let mut x = if beside { x0 } else { (whole.w - used) / 2.0 };
-            let y = y0 + r as f32 * pitch;
+            let inset = if beside { 0.0 } else { (block_w - used) / 2.0 };
+            let mut x = x0 + inset;
+            let y = y0 + r as f32 * pitch + lead;
             for e in row {
                 let w = width(&e);
                 self.legend_key(&e.key, x, y + row_h / 2.0, key_w, 0.55 * em);
@@ -661,42 +718,50 @@ impl Painter<'_> {
         share: Option<f64>,
     ) -> Option<Label> {
         let l = &s.labels;
+        let own = l.own(i);
         let parts = l.at(i);
-        if parts.is_empty() || self.notes.len() >= MAX_DATA_LABELS {
+        let words = own.map_or(&[][..], |o| &o.text[..]);
+        if (parts.is_empty() && words.is_empty()) || self.notes.len() >= MAX_DATA_LABELS {
             return None;
         }
         let v = s.values.get(i).copied().flatten()?;
-        let mut said: Vec<String> = Vec::new();
-        if parts.series {
-            said.push(s.name.clone());
-        }
-        if parts.category {
-            let named = s.categories.get(i).filter(|c| !c.is_empty()).cloned();
-            said.push(match x_value(s, i).filter(|_| !s.xs.is_empty()) {
-                Some(x) => format_number("General", x),
-                None => named.unwrap_or_else(|| (i + 1).to_string()),
-            });
-        }
-        if parts.value {
-            said.push(format_number(l.format.as_deref().unwrap_or(&s.format), v));
-        }
-        if parts.percent
-            && let Some(share) = share
-        {
-            let own = l
-                .format
-                .as_deref()
-                .filter(|f| !parts.value && f.contains('%'));
-            said.push(format_number(own.unwrap_or("0%"), share));
-        }
-        said.retain(|t| !t.is_empty());
-        let apart = l
-            .separator
-            .as_deref()
-            .unwrap_or(", ")
-            .replace('\n', "\u{2028}");
-        let text = said.join(&apart);
+        let format = own.and_then(|o| o.format.as_ref()).or(l.format.as_ref());
+        let format = format.map(String::as_str);
+        let said = |piece: &LabelPiece| match piece {
+            LabelPiece::Text(t) => t.clone(),
+            LabelPiece::Cell => s.cells.get(i).cloned().unwrap_or_default(),
+            LabelPiece::Series => s.name.clone(),
+            LabelPiece::Category | LabelPiece::X => {
+                let named = s.categories.get(i).filter(|c| !c.is_empty()).cloned();
+                match x_value(s, i).filter(|_| !s.xs.is_empty()) {
+                    Some(x) => format_number("General", x),
+                    None => named.unwrap_or_else(|| (i + 1).to_string()),
+                }
+            }
+            LabelPiece::Value => format_number(format.unwrap_or(&s.format), v),
+            LabelPiece::Percent => {
+                let own = format.filter(|f| !parts.value && f.contains('%'));
+                share.map_or_else(String::new, |v| format_number(own.unwrap_or("0%"), v))
+            }
+        };
+        let text = if words.is_empty() {
+            let shown = [
+                (parts.cell, LabelPiece::Cell),
+                (parts.series, LabelPiece::Series),
+                (parts.category, LabelPiece::Category),
+                (parts.value, LabelPiece::Value),
+                (parts.percent, LabelPiece::Percent),
+            ];
+            let mut all: Vec<String> = Vec::new();
+            all.extend(shown.iter().filter(|(on, _)| *on).map(|(_, p)| said(p)));
+            all.retain(|t| !t.is_empty());
+            let apart = l.separator.as_deref().unwrap_or(", ");
+            all.join(&apart.replace('\n', "\u{2028}"))
+        } else {
+            words.iter().map(said).collect()
+        };
         let font = l.font.over(&spec.font);
+        let font = own.map_or(font.clone(), |o| o.font.over(&font));
         (!text.trim().is_empty()).then(|| self.label(&text, &font, None, Side::Centre))
     }
 
@@ -711,17 +776,25 @@ impl Painter<'_> {
         auto: LabelPosition,
     ) {
         if let Some(label) = self.note_label(spec, s, i, share) {
-            let at = match s.labels.position {
+            let at = match s.labels.position_at(i) {
                 LabelPosition::Auto => auto,
                 other => other,
             };
             let radius = s.marker.size_pt.unwrap_or(MARKER) / 2.0;
             let gap = if ends.0 == ends.1 { radius } else { 0.0 } + NOTE_GAP;
-            self.place_note(label, ends, at, gap * self.u);
+            self.place_note(label, ends, at, gap * self.u, s.labels.offset_at(i));
         }
     }
 
-    fn place_note(&mut self, label: Label, ends: (Point, Point), at: LabelPosition, gap: f32) {
+    /// `offset`: how far the author has dragged it, in shares of the chart.
+    fn place_note(
+        &mut self,
+        label: Label,
+        ends: (Point, Point),
+        at: LabelPosition,
+        gap: f32,
+        offset: (f32, f32),
+    ) {
         let (base, end) = ends;
         let (dx, dy) = (end.x - base.x, end.y - base.y);
         let length = dx.hypot(dy);
@@ -748,8 +821,8 @@ impl Painter<'_> {
             LabelPosition::Right => (end, (1.0, 0.0), 1.0),
         };
         let away = side * (gap + reach(&label, dx, dy));
-        let x = from.x + dx * away - label.w / 2.0;
-        let y = from.y + dy * away - label.h / 2.0;
+        let x = from.x + dx * away - label.w / 2.0 + offset.0 * self.width;
+        let y = from.y + dy * away - label.h / 2.0 + offset.1 * self.height;
         /* Inside the chart's own box. */
         let x = x.min(self.width - self.u - label.w).max(self.u);
         let y = y.min(self.height - self.u - label.h).max(self.u);
@@ -767,12 +840,21 @@ impl Painter<'_> {
             PlotKind::Doughnut { first_slice, hole } => (first_slice, hole, &plot.series[..]),
             _ => return,
         };
+        let own = self.own_plot(spec, area);
+        let mut radius = match own {
+            Some(r) => r.w.min(r.h) / 2.0,
+            None => 0.475 * (area.w - 2.0 * PAD * u).min(area.h),
+        };
+        let area = own.unwrap_or(area);
         let (cx, cy) = (area.x + area.w / 2.0, area.y + area.h / 2.0);
-        let mut radius = 0.475 * (area.w - 2.0 * PAD * u).min(area.h);
         let start = (first_slice as f32).to_radians() - FRAC_PI_2;
-        if hole <= 0.0 {
+        if hole <= 0.0 && own.is_none() {
             radius = self.radius_beside_labels(spec, &rings[0], area, radius, start);
         }
+        /* What stands out makes the rest smaller. */
+        let outer = &rings[rings.len() - 1];
+        let far = (0..outer.values.len()).map(|i| outer.explosion(i));
+        radius /= 1.0 + far.fold(0.0, f32::max);
         let inner = radius * hole as f32 / 100.0;
         let ring = (radius - inner) / rings.len() as f32;
         if !(ring > 0.0 && ring.is_finite()) {
@@ -790,11 +872,17 @@ impl Painter<'_> {
                     series_color(spec, s.idx)
                 });
                 let stroke = self.outline(&shape.line);
+                let out = if k + 1 == rings.len() {
+                    s.explosion(i) * radius
+                } else {
+                    0.0
+                };
+                let Point { x: cx, y: cy } = part.point(cx, cy, out);
                 self.shape(part.path(cx, cy, r0, r1), fill, stroke);
                 let Some(label) = self.note_label(spec, s, i, Some(part.share)) else {
                     continue;
                 };
-                let at = match s.labels.position {
+                let at = match s.labels.position_at(i) {
                     _ if hole > 0.0 => LabelPosition::Centre,
                     LabelPosition::Auto if part.holds(&label, r1, NOTE_GAP * u) => {
                         LabelPosition::InsideEnd
@@ -803,8 +891,29 @@ impl Painter<'_> {
                     other => other,
                 };
                 let ends = (part.point(cx, cy, r0), part.point(cx, cy, r1));
-                self.place_note(label, ends, at, NOTE_GAP * u);
+                let offset = s.labels.offset_at(i);
+                self.place_note(label, ends, at, NOTE_GAP * u, offset);
+                if let Some(line) = s.labels.leaders.filter(|_| offset != (0.0, 0.0)) {
+                    self.leader(&line, ends.1);
+                }
             }
+        }
+    }
+
+    /// The line from a slice's edge to its label (the one placed last) that
+    /// was dragged away from it.
+    fn leader(&mut self, line: &ChartLine, from: Point) {
+        let Some((label, x, y)) = self.notes.last() else {
+            return;
+        };
+        let to = Point {
+            x: from.x.clamp(*x, x + label.w),
+            y: from.y.clamp(*y, y + label.h),
+        };
+        if (to.x - from.x).hypot(to.y - from.y) > LEADER * self.u
+            && let Some(stroke) = self.stroke(line, BLACK, THIN)
+        {
+            self.path(PathItem::stroked(VectorPath::line(from, to), stroke));
         }
     }
 
@@ -824,7 +933,7 @@ impl Painter<'_> {
             let Some(label) = self.note_label(spec, s, part.index, Some(part.share)) else {
                 continue;
             };
-            let outside = match s.labels.position {
+            let outside = match s.labels.position_at(part.index) {
                 LabelPosition::OutsideEnd => true,
                 LabelPosition::Auto => !part.holds(&label, radius, gap),
                 _ => false,
@@ -1064,6 +1173,26 @@ impl Painter<'_> {
         }
         self.shape(path, m.fill, m.line.clone());
     }
+}
+
+/// The series as a legend and a data table list them, named: areas, columns,
+/// lines, points; of each the second axes' last.
+fn legend_order(spec: &ChartSpec) -> Vec<(&ChartPlot, &ChartSeries, String)> {
+    let mut plots: Vec<&ChartPlot> = spec.plots.iter().collect();
+    engine::sort::by_key(&mut plots, |p| (p.kind.layer(), p.second));
+    let all = plots
+        .into_iter()
+        .flat_map(|p| p.series.iter().map(move |s| (p, s)));
+    all.enumerate()
+        .map(|(i, (p, s))| {
+            let name = if s.name.is_empty() {
+                format!("Series{}", i + 1)
+            } else {
+                s.name.clone()
+            };
+            (p, s, name)
+        })
+        .collect()
 }
 
 /// The part of a round chart one point takes.

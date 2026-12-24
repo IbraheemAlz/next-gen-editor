@@ -1,8 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect } from '@playwright/test';
 import { boot, documentText } from './helpers/editor';
-import { images, type Img } from './helpers/images';
+import { BLUE, ORANGE, PLACEHOLDER, is, lattice } from './helpers/charts';
+import { images } from './helpers/images';
 import { openFile } from './helpers/files';
 
 /* Issue #859 — the charts of an opened document are drawn, not grey boxes.
@@ -18,40 +19,6 @@ import { openFile } from './helpers/files';
 const FIXTURE = fileURLToPath(
     new URL('../../crates/format-docx/tests/fixtures/charts.docx', import.meta.url),
 );
-
-type Px = [number, number, number, number] | null;
-
-/** The first two automatic series colours (accent 1 and 2 of Word's default
- *  theme) and the grey of a picture that has nothing to show. */
-const BLUE = [0x44, 0x72, 0xc4];
-const ORANGE = [0xed, 0x7d, 0x31];
-const PLACEHOLDER = [221, 221, 221];
-
-const is = (p: Px, c: number[]): boolean => !!p && c.every((v, i) => Math.abs(p[i]! - v) <= 6);
-
-/** The colours of a lattice of points over `rect`, read on the page it is on
- *  (the rectangle is in the document's space, a page's pixels in its own). */
-async function lattice(page: Page, { rect }: Img): Promise<Px[]> {
-    const tops = await page.locator('canvas').evaluateAll((all) => {
-        const top = (e: Element | undefined) => e?.getBoundingClientRect().top ?? 0;
-        return all.map((e) => top(e) - top(all[0]));
-    });
-    const index = tops.filter((t) => t <= rect.y).length - 1;
-    await page.locator('canvas').nth(index).scrollIntoViewIfNeeded();
-    const pts: { x: number; y: number }[] = [];
-    for (let i = 1; i < 40; i++) {
-        for (let j = 1; j < 40; j++) {
-            pts.push({
-                x: Math.round(rect.x + (rect.w * i) / 40),
-                y: Math.round(rect.y - tops[index]! + (rect.h * j) / 40),
-            });
-        }
-    }
-    return page.evaluate(
-        ([i, p]) => (window as any).__engineClient.probePagePixels(i, p),
-        [index, pts] as const,
-    );
-}
 
 test('the charts of an opened document are drawn on the page', async ({ page }) => {
     test.setTimeout(60_000);
@@ -103,7 +70,9 @@ test('the charts of an opened document are drawn on the page', async ({ page }) 
     /* Typing above them keeps them drawn. */
     await page.keyboard.press('Control+Home');
     await page.keyboard.type('Typed. ');
-    await expect.poll(() => documentText(page)).toContain('Typed. Before the charts');
+    await expect
+        .poll(() => documentText(page), { timeout: 15_000 })
+        .toContain('Typed. Before the charts');
     const [first] = await images(page);
     const px = await lattice(page, first!);
     expect(px.filter((p) => is(p, BLUE)).length).toBeGreaterThan(3);

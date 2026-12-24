@@ -1885,12 +1885,15 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   rels of the part it stands in (a header has its own); a relationship that
   leads nowhere reads as `chart:<rId>`, a chart with nothing behind it.
 - `read_plots` is the one place that says which kinds are read and which are
-  only named (`unread_kind`); two groups that share no pair of axes, or a second
-  pair, are a "Combination chart" that is not drawn. Colours and fonts are
-  resolved here (theme, `lumMod` …), layout never sees the theme.
-- Harness: `tools/roundtrip` steps 205-208 (`charts.docx`, built in code by
-  `test_fixtures::charts_docx`); fuzz: `docx_gen::build_chart_docx`, a generator
-  of its own because the committed seeds pin `build_docx`'s bytes.
+  only named (`unread_kind`); a third pair of axes, or groups whose axes do not
+  belong together, are a "Combination chart" that is not drawn. A label's words
+  written by hand come in pieces (`LabelPiece`): the text a file keeps for a
+  field in them is literally `[VALUE]`, so it is worked out, never shown. Colours
+  and fonts are resolved here (theme, `lumMod` …), layout never sees the theme.
+- Harness: `tools/roundtrip` steps 205-209 (`charts.docx`, `report_charts.docx`,
+  built in code by `test_fixtures::charts_docx` / `report_charts_docx`); fuzz:
+  `docx_gen::build_chart_docx`, a generator of its own because the committed
+  seeds pin `build_docx`'s bytes.
 
 ## Legacy `.doc` import (issue #567)
 

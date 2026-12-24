@@ -122,6 +122,8 @@ impl PlotKind {
 /// What a data label says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct LabelParts {
+    /// The cell a series' "Value From Cells" names for the point.
+    pub cell: bool,
     pub series: bool,
     pub category: bool,
     pub value: bool,
@@ -150,12 +152,44 @@ pub enum LabelPosition {
     Right,
 }
 
+/// One piece of a label an author has written: typed text, or something of
+/// its point (`a:fld`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LabelPiece {
+    Text(String),
+    Cell,
+    Series,
+    Category,
+    Value,
+    /// The x value of a scatter point.
+    X,
+    Percent,
+}
+
+/// `c:dLbl`: the label of one point where it differs from the others'.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PointLabel {
+    /// The point's index.
+    pub at: u32,
+    /// Empty (and no own `text`) = no label.
+    pub parts: LabelParts,
+    /// The author's own words, in place of the parts.
+    pub text: Vec<LabelPiece>,
+    pub position: Option<LabelPosition>,
+    pub format: Option<String>,
+    pub font: ChartFont,
+    /// How far it was dragged, in shares of the chart's size.
+    pub offset: Option<(f32, f32)>,
+}
+
 /// The data labels of a series (`c:dLbls`, its own or its group's).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ChartLabels {
     pub parts: LabelParts,
-    /// `c:dLbl`: points labelled on their own (empty parts = not at all).
-    pub points: Vec<(u32, LabelParts)>,
+    /// Points labelled on their own, in the points' order.
+    pub points: Vec<PointLabel>,
+    /// `c:showLeaderLines`: a line to a pie's label that was dragged away.
+    pub leaders: Option<ChartLine>,
     pub position: LabelPosition,
     pub separator: Option<String>,
     /// `c:numFmt` when it is not linked to the source.
@@ -164,10 +198,67 @@ pub struct ChartLabels {
 }
 
 impl ChartLabels {
+    /// The label point `i` has of its own.
+    pub fn own(&self, i: usize) -> Option<&PointLabel> {
+        let found = self.points.binary_search_by(|p| (p.at as usize).cmp(&i));
+        Some(&self.points[found.ok()?])
+    }
+
     /// What the label of point `i` says.
     pub fn at(&self, i: usize) -> LabelParts {
-        let own = self.points.iter().find(|(at, _)| *at as usize == i);
-        own.map_or(self.parts, |(_, p)| *p)
+        self.own(i).map_or(self.parts, |p| p.parts)
+    }
+
+    pub fn position_at(&self, i: usize) -> LabelPosition {
+        let own = self.own(i).and_then(|p| p.position);
+        own.unwrap_or(self.position)
+    }
+
+    /// How far the label of point `i` was dragged.
+    pub fn offset_at(&self, i: usize) -> (f32, f32) {
+        self.own(i).and_then(|p| p.offset).unwrap_or_default()
+    }
+}
+
+/// One coordinate of a [`ChartPlace`], in shares of the chart's size.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ChartOffset {
+    /// From the chart's left / upper edge.
+    Edge(f32),
+    /// From where the element stands without it.
+    Moved(f32),
+}
+
+impl ChartOffset {
+    /// The coordinate, `auto` being the element's own one and `size` the
+    /// chart's.
+    pub fn over(self, auto: f32, size: f32) -> f32 {
+        match self {
+            ChartOffset::Edge(v) => v * size,
+            ChartOffset::Moved(v) => auto + v * size,
+        }
+    }
+}
+
+/// Where an author has put an element (`c:manualLayout`).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ChartPlace {
+    pub x: Option<ChartOffset>,
+    pub y: Option<ChartOffset>,
+    /// Shares of the chart's width and height.
+    pub w: Option<f32>,
+    pub h: Option<f32>,
+    /// `c:layoutTarget val="inner"`: the place of a plot WITHOUT the labels
+    /// of its axes.
+    pub inner: bool,
+}
+
+impl ChartPlace {
+    /// The upper left corner, `auto` being the element's own one and `size`
+    /// the chart's.
+    pub fn corner(&self, auto: (f32, f32), size: (f32, f32)) -> (f32, f32) {
+        let over = |o: Option<ChartOffset>, auto, size| o.map_or(auto, |o| o.over(auto, size));
+        (over(self.x, auto.0, size.0), over(self.y, auto.1, size.1))
     }
 }
 
@@ -243,6 +334,7 @@ pub struct ChartText {
     pub font: ChartFont,
     /// `c:overlay`: drawn over the plot, takes no room.
     pub overlay: bool,
+    pub place: Option<ChartPlace>,
 }
 
 /// `c:marker/c:symbol`.
@@ -271,6 +363,58 @@ pub struct ChartMarker {
     pub shape: ChartShape,
 }
 
+/// `c:trendlineType`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TrendKind {
+    #[default]
+    Linear,
+    Exponential,
+    Logarithmic,
+    Power,
+    /// Of this order.
+    Polynomial(u8),
+    /// Over so many points.
+    MovingAverage(u16),
+}
+
+/// `c:trendline`: a curve worked out from a series' values.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Trendline {
+    /// The author's own name; empty = [`Trendline::title`]'s.
+    pub name: String,
+    pub kind: TrendKind,
+    /// How far it goes on past the last value / starts before the first.
+    pub forward: f64,
+    pub backward: f64,
+    /// Where it has to cut the value axis.
+    pub intercept: Option<f64>,
+    pub line: ChartLine,
+    pub shows_equation: bool,
+    pub shows_r_squared: bool,
+    /// The number format and font of what it shows, and where that stands.
+    pub format: Option<String>,
+    pub font: ChartFont,
+    pub place: Option<ChartPlace>,
+}
+
+impl Trendline {
+    /// What the legend calls it.
+    pub fn title(&self, series: &str) -> String {
+        if !self.name.is_empty() {
+            return self.name.clone();
+        }
+        let kind = match self.kind {
+            TrendKind::Linear => "Linear".to_string(),
+            TrendKind::Exponential => "Expon.".to_string(),
+            TrendKind::Logarithmic => "Log.".to_string(),
+            TrendKind::Power => "Power".to_string(),
+            TrendKind::Polynomial(_) => "Poly.".to_string(),
+            TrendKind::MovingAverage(n) => format!("{n} per. Mov. Avg."),
+        };
+        format!("{kind} ({series})")
+    }
+}
+
 /// One `c:ser`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ChartSeries {
@@ -284,6 +428,8 @@ pub struct ChartSeries {
     /// The x values of a scatter chart; empty = 1, 2, 3, …
     pub xs: Vec<Option<f64>>,
     pub labels: ChartLabels,
+    /// What "Value From Cells" shows at each point.
+    pub cells: Vec<String>,
     /// The number format of the values (`c:numCache/c:formatCode`).
     pub format: String,
     pub shape: ChartShape,
@@ -291,6 +437,22 @@ pub struct ChartSeries {
     pub points: Vec<(u32, ChartShape)>,
     pub marker: ChartMarker,
     pub smooth: bool,
+    pub trendlines: Vec<Trendline>,
+    /// `c:explosion`: how far the slices of a pie stand out, in percent of
+    /// its radius: all of them, and single ones.
+    pub exploded: f32,
+    pub exploded_points: Vec<(u32, f32)>,
+}
+
+impl ChartSeries {
+    /// How far slice `i` stands out, in shares of the radius.
+    pub fn explosion(&self, i: usize) -> f32 {
+        let own = self
+            .exploded_points
+            .iter()
+            .find(|(at, _)| *at as usize == i);
+        own.map_or(self.exploded, |(_, by)| *by) / 100.0
+    }
 }
 
 /// One group of series drawn the same way (`c:barChart`, `c:lineChart`, …).
@@ -306,6 +468,11 @@ pub struct ChartPlot {
 }
 
 impl ChartPlot {
+    /// Are its trend lines drawn? Stacked series have none.
+    pub fn has_trends(&self) -> bool {
+        self.grouping == ChartGrouping::Standard && !self.kind.is_round()
+    }
+
     pub fn is_bars(&self) -> bool {
         matches!(self.kind, PlotKind::Bar { .. })
     }
@@ -383,6 +550,18 @@ pub struct AxisPair {
     pub value: ChartAxis,
 }
 
+/// `c:dTable`: the numbers under the plot, in place of the category labels.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DataTable {
+    pub rows: bool,
+    pub columns: bool,
+    pub outline: bool,
+    /// The legend's keys in front of the names.
+    pub keys: bool,
+    pub line: ChartLine,
+    pub font: ChartFont,
+}
+
 /// `c:legendPos`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LegendPosition {
@@ -401,6 +580,7 @@ pub struct ChartLegend {
     pub font: ChartFont,
     /// `c:legendEntry/c:delete`: entries left out, by index.
     pub hidden: Vec<u32>,
+    pub place: Option<ChartPlace>,
 }
 
 /// `c:dispBlanksAs`.
@@ -433,8 +613,11 @@ pub struct ChartSpec {
     /// another size, shown on the other side of the plot. A category axis the
     /// file hides, or shares with the first pair, is `deleted` there.
     pub second_axes: Option<Box<AxisPair>>,
+    pub data_table: Option<DataTable>,
     pub frame: ChartShape,
     pub plot_area: ChartShape,
+    /// Where the author has put the plot.
+    pub plot_place: Option<ChartPlace>,
     pub rounded: bool,
     pub blanks: BlanksAs,
     /// `c:chartSpace/c:txPr` over the theme's body font.

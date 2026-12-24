@@ -5,12 +5,12 @@ use super::tests::{COSTS, SALES, THIRD, close, drawn, filled, text_at, texts};
 use format_docx::test_fixtures as fx;
 use layout::{DrawingBox, DrawingItem, PathSeg, Point};
 
-fn middle(r: [f32; 4]) -> (f32, f32) {
+pub(super) fn middle(r: [f32; 4]) -> (f32, f32) {
     ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0)
 }
 
 /// The points of the longest line stroked in `color`.
-fn stroked(d: &DrawingBox, color: [u8; 4]) -> Vec<Point> {
+pub(super) fn stroked(d: &DrawingBox, color: [u8; 4]) -> Vec<Point> {
     let lines = d.items.iter().filter_map(|i| match i {
         DrawingItem::Path(p) => {
             let s = p.stroke.as_ref()?;
@@ -37,7 +37,7 @@ fn combo(change: impl Fn(String) -> String) -> std::sync::Arc<DrawingBox> {
 }
 
 /// Nothing written in the chart lies over anything else written there.
-fn apart(d: &DrawingBox) {
+pub(super) fn apart(d: &DrawingBox) {
     let all = texts(d);
     for (i, (a, r)) in all.iter().enumerate() {
         for (b, s) in &all[i + 1..] {
