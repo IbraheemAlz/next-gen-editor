@@ -474,8 +474,9 @@ fn beside_a_table_and_beside_a_nested_table_the_nearest_cell_of_the_row_wins() {
 /* Issue #572 — paragraph spacing belongs to its paragraph. */
 
 /// `upper` (space-after `after` pt), `lower` (space-before `before` pt),
-/// `third`: the gap between `upper` and `lower` splits at `upper`'s
-/// space-after, whatever line box is nearer.
+/// `third`: the gap between `upper` and `lower` (the larger of the two,
+/// issue #826) splits at `upper`'s space-after, whatever line box is
+/// nearer.
 fn spacing_case(after: i32, before: i32) {
     let mut e = tests::test_engine_with_doc(doc_of(vec![
         spaced("upper", 0, after),
@@ -488,7 +489,7 @@ fn spacing_case(after: i32, before: i32) {
     let low = line_of(&geom, &BridgeBlockPath::top(1));
     let gap_top = up.y_top + up.height;
     let gap = low.y_top - gap_top;
-    let want = (after + before) as f32 * scale;
+    let want = after.max(before) as f32 * scale;
     assert!(
         (gap - want).abs() < 0.5,
         "gap {gap} vs {want} ({after}/{before})"

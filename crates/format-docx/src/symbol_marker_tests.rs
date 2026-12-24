@@ -100,8 +100,8 @@ fn word_symbol_bullets_stamp_readable_markers_and_the_stored_text_is_untouched()
     );
 }
 
-/// The engine's own re-stamp (what an Enter / toggle refresh runs over the
-/// converted definitions) reads the same markers as the `.docx` reader's.
+/// The engine's own re-stamp (what an Enter / toggle refresh runs) reads the
+/// same markers as the `.docx` reader's.
 #[test]
 fn the_engine_restamp_reads_the_same_markers() {
     let archive = read_docx(&symbol_bullets_docx()).expect("read");
@@ -132,8 +132,7 @@ fn only_symbol_faces_are_read_through_the_table() {
         <w:rPr><w:rFonts w:ascii=\"symbol\"/></w:rPr></w:lvl>\
         </w:abstractNum><w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num></w:numbering>";
     let defs = parse_numbering_xml(xml.as_bytes()).expect("parse");
-    let marker =
-        |ilvl: u8| crate::numbering_resolver::render_marker(1, ilvl, &defs, &Default::default());
+    let marker = |ilvl: u8| engine::numbering::render_marker(&defs, 1, ilvl, &[]);
     assert_eq!(marker(0).as_deref(), Some("\u{F0B7}"));
     assert_eq!(marker(1).as_deref(), Some("\u{F0B7}"));
     assert_eq!(
@@ -174,34 +173,30 @@ fn a_zero_edit_resave_is_byte_identical() {
     assert_eq!(markers[0].as_deref(), Some("\u{2022}"));
 }
 
-/// When an engine edit makes `numbering.xml` regenerate (a list toggle
-/// synthesizing a definition), the levels Word wrote keep their face: a
-/// `lvlText` U+F0B7 without `Symbol` would be a stray private-use glyph.
+/// A list edit that adds a definition leaves the levels Word wrote alone,
+/// their face included: a `lvlText` U+F0B7 without `Symbol` would be a stray
+/// private-use glyph (issues #730 / #765).
 #[test]
-fn a_regenerated_numbering_part_keeps_the_marker_fonts() {
+fn a_new_list_keeps_the_marker_fonts() {
     let archive = read_docx(&symbol_bullets_docx()).expect("read");
-    let mut doc = archive.document.clone();
-    doc.numbering.dirty = true;
+    let at = || engine::LogicalPos::new(engine::BlockPath::top(5), 0);
+    let doc = archive.document.toggle_list_on_range(
+        at(),
+        at(),
+        engine::numbering::ListSynthesisKind::Number,
+    );
     let saved = write_docx(&archive, &doc).expect("write");
     let again = read_docx(&saved).expect("re-read");
-    let numbering = entry(&again, "word/numbering.xml");
-    assert_ne!(
-        numbering,
-        symbol_bullets_numbering_xml().as_bytes(),
-        "the part regenerated"
-    );
-    let defs = parse_numbering_xml(numbering).expect("parse");
-    let level = |num_id, ilvl| defs.level_for(num_id, ilvl).expect("level");
-    assert_eq!(level(1, 0).lvl_text, "\u{F0B7}");
-    assert_eq!(level(1, 0).marker_font.as_deref(), Some("Symbol"));
-    assert_eq!(level(1, 1).marker_font.as_deref(), Some("Courier New"));
-    assert_eq!(level(2, 0).marker_font.as_deref(), Some("Wingdings"));
-    assert_eq!(level(2, 0).lvl_text, "\u{F0FC}");
+    let numbering = std::str::from_utf8(entry(&again, "word/numbering.xml")).expect("utf8");
+    let source = symbol_bullets_numbering_xml();
+    let (definitions, nums) = source.split_at(source.find("<w:num ").expect("a num"));
+    assert!(numbering.starts_with(definitions), "{numbering}");
+    assert!(numbering.contains(nums.trim_end_matches("</w:numbering>")));
     /* And the markers it stamps are the same readable ones. */
     let markers: Vec<_> = paragraphs(&again.document)
         .iter()
-        .take(5)
         .map(|p| p.resolved_marker.clone().unwrap_or_default())
         .collect();
-    assert_eq!(markers, SYMBOL_BULLET_MARKERS);
+    assert_eq!(markers[..5], SYMBOL_BULLET_MARKERS);
+    assert_eq!(markers[5], "1.");
 }

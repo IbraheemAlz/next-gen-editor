@@ -40,8 +40,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BlockPath, DocumentTree, GrabBag, ListItem, LogicalPos, ParaProperties, Paragraph, Revision,
-    RevisionKind, StyleCascade,
+    BlockPath, DocumentTree, GrabBag, ListItem, LogicalPos, ParaProperties, Paragraph, RangeTarget,
+    Revision, RevisionKind, StyleCascade,
 };
 
 /// Issue #382 — one `<w:pPrChange>` (module docs).
@@ -114,7 +114,7 @@ fn is_change_fragment(f: &[u8]) -> bool {
 
 /// `true` for the paragraph MARK's `<w:rPr>` fragment (issue #369: it
 /// rides the pPr bag whole).
-fn is_mark_rpr_fragment(f: &[u8]) -> bool {
+pub(crate) fn is_mark_rpr_fragment(f: &[u8]) -> bool {
     let f = f.trim_ascii_start();
     f.starts_with(b"<w:rPr") && matches!(f.get(6), Some(b'>' | b'/' | b' '))
 }
@@ -185,6 +185,28 @@ pub(crate) fn reject(para: &mut Paragraph, cascade: &StyleCascade<'_>, defaults:
 pub struct ReviewStamp<'a> {
     pub author: &'a str,
     pub date: &'a str,
+}
+
+/// Issue #847 — who records what a formatting command changed when it
+/// changes characters AND paragraphs in one step (Clear Formatting, the
+/// Format Painter): `runs` the character half (`<w:rPrChange>`),
+/// `paragraphs` the paragraph half (`<w:pPrChange>`). Both `None`: review
+/// mode is off. A story records its character half only (issue #368:
+/// paragraph properties changed inside a story are not recorded).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FormatReview<'a> {
+    pub runs: Option<ReviewStamp<'a>>,
+    pub paragraphs: Option<ReviewStamp<'a>>,
+}
+
+impl<'a> FormatReview<'a> {
+    /// Both halves recorded under `stamp` (`None`: neither) — the body.
+    pub fn both(stamp: Option<ReviewStamp<'a>>) -> Self {
+        Self {
+            runs: stamp,
+            paragraphs: stamp,
+        }
+    }
 }
 
 /// Issue #662 — the paragraph-property state a `<w:pPrChange>` records and
@@ -310,22 +332,41 @@ impl Paragraph {
         stamp: ReviewStamp<'_>,
         look: &crate::tracked_format::Look<'_>,
     ) -> bool {
+        let whole = (0, self.text.len() as u32);
+        self.settle_run_changes_in(was, whole, Some(stamp), look)
+    }
+
+    /// Issue #847 — [`Self::settle_run_changes`] for a command that
+    /// restyled the bytes `[lo, hi)` only (char boundaries), tracked or not:
+    /// without a `stamp` nothing is recorded, but a record whose text or mark
+    /// the command returned to its recorded look still goes (issues #381 /
+    /// #372, as for every formatting command).
+    fn settle_run_changes_in(
+        &mut self,
+        was: &Paragraph,
+        (lo, hi): (u32, u32),
+        stamp: Option<ReviewStamp<'_>>,
+        look: &crate::tracked_format::Look<'_>,
+    ) -> bool {
         if !runs_moved(self, was) || self.text != was.text {
             return false;
         }
         let (revisions, mark_revisions) = (self.revisions.clone(), self.mark_revisions.clone());
-        let len = self.text.len() as u32;
         if self.spans != was.spans {
-            /* Record against the formatting the runs HAD. */
-            let now = std::mem::replace(&mut self.spans, was.spans.clone());
-            self.record_format_change(0, len, stamp.author, stamp.date);
-            self.spans = now;
-            self.drop_restored_format_changes(0, len, look);
+            if let Some(stamp) = stamp {
+                /* Record against the formatting the runs HAD. */
+                let now = std::mem::replace(&mut self.spans, was.spans.clone());
+                self.record_format_change(lo, hi, stamp.author, stamp.date);
+                self.spans = now;
+            }
+            self.drop_restored_format_changes(lo, hi, look);
         }
         if self.mark_style != was.mark_style {
-            let now = std::mem::replace(&mut self.mark_style, was.mark_style.clone());
-            self.record_mark_format_change(stamp.author, stamp.date);
-            self.mark_style = now;
+            if let Some(stamp) = stamp {
+                let now = std::mem::replace(&mut self.mark_style, was.mark_style.clone());
+                self.record_mark_format_change(stamp.author, stamp.date);
+                self.mark_style = now;
+            }
             self.drop_restored_mark_change(look);
         }
         let changed = self.revisions != revisions || self.mark_revisions != mark_revisions;
@@ -333,6 +374,63 @@ impl Paragraph {
             self.dirty = true;
         }
         changed
+    }
+}
+
+impl DocumentTree {
+    /// Issue #847 — settle the tracked records of a command that changed
+    /// the character and the paragraph formatting of `targets` in one step:
+    /// `self` is what it made of `before` (same blocks, same text). The
+    /// character half of a target is its covered bytes and mark
+    /// ([`Paragraph::settle_run_changes`]), the paragraph half its properties
+    /// ([`Paragraph::settle_props_change`]); [`FormatReview`] says which is
+    /// recorded. A record the command returned its text, mark or paragraph
+    /// to is dropped either way.
+    pub(crate) fn settle_format_changes(
+        &self,
+        before: &DocumentTree,
+        targets: &[RangeTarget],
+        review: FormatReview<'_>,
+    ) -> Self {
+        /* Only the paragraphs with something to settle are visited, as in
+        [`Self::settle_paragraph_changes`]. */
+        let work: Vec<(&RangeTarget, &Paragraph)> = targets
+            .iter()
+            .filter_map(|target| {
+                let now = self.paragraph_at_path(&target.path)?;
+                let was = before.paragraph_at_path(&target.path)?;
+                let runs = runs_moved(now, was)
+                    && (review.runs.is_some()
+                        || !now.revisions.is_empty()
+                        || !now.mark_revisions.is_empty());
+                let props = (review.paragraphs.is_some() || now.props_change().is_some())
+                    && now.props_state() != was.props_state();
+                (runs || props).then_some((target, was))
+            })
+            .collect();
+        if work.is_empty() {
+            return self.clone();
+        }
+        let paths: Vec<BlockPath> = work.iter().map(|(t, _)| t.path.clone()).collect();
+        let cascade = self.style_cascade();
+        let mut blocks = self.blocks.clone();
+        let changed = crate::mutate_changed_paragraphs_in_top(&mut blocks, &paths, |k, para| {
+            let (target, was) = work[k];
+            let look = crate::tracked_format::Look::new(
+                &cascade,
+                &self.style_run_defaults,
+                para.style_id.as_deref(),
+            );
+            let covered = (para.snap_offset(target.lo), para.snap_offset(target.hi));
+            let props = para.settle_props_change(was, review.paragraphs);
+            let runs = para.settle_run_changes_in(was, covered, review.runs, &look);
+            props || runs
+        });
+        if changed {
+            self.with_blocks(blocks)
+        } else {
+            self.clone()
+        }
     }
 }
 

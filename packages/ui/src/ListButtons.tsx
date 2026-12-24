@@ -15,7 +15,12 @@
  * while the caret is in a list.
  */
 import { Show, type Component } from 'solid-js';
-import { createEditorCommands, createEditorState, type ListNumbering } from '@nge/core';
+import {
+    createEditorCommands,
+    createEditorState,
+    withShortcut,
+    type ListNumbering,
+} from '@nge/core';
 import { createMenu } from './createMenu';
 import { protectionGate } from './protectionGate';
 import './ListButtons.css';
@@ -55,7 +60,7 @@ export const ListButtons: Component = () => {
                 class="nge-btn nge-lists__btn"
                 type="button"
                 aria-label="Bulleted list"
-                title={gate.title('Bulleted list')}
+                title={gate.title(withShortcut('Bulleted list', 'bullet-list'))}
                 disabled={!ready() || gate.locked()}
                 onClick={() => void bulletOn()}
             >
@@ -66,7 +71,7 @@ export const ListButtons: Component = () => {
                 class="nge-btn nge-lists__btn"
                 type="button"
                 aria-label="Numbered list"
-                title={gate.title('Numbered list')}
+                title={gate.title(withShortcut('Numbered list', 'numbered-list'))}
                 disabled={!ready() || gate.locked()}
                 onClick={() => void numberOn()}
             >

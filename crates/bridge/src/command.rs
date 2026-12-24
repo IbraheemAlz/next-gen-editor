@@ -976,6 +976,16 @@ pub enum Command {
         range: LogicalRange,
         multiplier: f32,
     },
+    /// Issue #815 — set the space above (`<w:spacing w:before>`) and / or
+    /// below (`w:after`) every paragraph the range reaches, in points
+    /// (0 ..= 1584). `None` leaves that gap as it is; `0` is a value (it
+    /// holds the style's gap off). A command that changes nothing takes no
+    /// undo step.
+    SetParagraphSpacing {
+        range: LogicalRange,
+        before_pt: Option<f32>,
+        after_pt: Option<f32>,
+    },
     /// Sprint 6 (UI Edition) — set `<w:pPr><w:shd w:fill>` paragraph
     /// background colour. `None` clears the shading.
     SetParagraphShading {
@@ -1218,6 +1228,97 @@ pub enum Command {
         rows: u32,
         cols: u32,
     },
+    /// Issue #847 — Word's three ways back to plain formatting, on the
+    /// engine's LIVE selection: Clear All Formatting (the toolbar), Ctrl+Space
+    /// (characters) and Ctrl+Q (paragraphs). The rules (what goes, what
+    /// stays, when a paragraph is included) are `engine::ClearScope`'s. A
+    /// bare caret: `All` / `Paragraph` act on its paragraph, `Character`
+    /// arms the next text typed. One undo step; nothing changed, none.
+    /// Replies `SelectionChanged`; no selection is a typed `Event::Error`.
+    ClearFormatting {
+        scope: ClearFormattingScope,
+    },
+    /// Issue #847 — the Format Painter's pick-up (Ctrl+Alt+C): remember the
+    /// formatting of the live selection, or of the text a bare caret would
+    /// type (`engine::CopiedFormat`). Changes no document. Kept by the
+    /// engine (logged, and in every snapshot, so a recovery still has it)
+    /// until the next one or a new document. Replies `SelectionChanged`.
+    CopyFormatting,
+    /// Issue #847 — paint the copied formatting onto the live selection
+    /// (the painter's drop, Ctrl+Alt+V); a bare caret paints the word it
+    /// stands in or touches. One undo step; nothing copied, or nothing
+    /// changed: none. Replies `SelectionChanged`.
+    PasteFormatting,
+    /// Issue #847 — Change Case on the live selection, or on the word a bare
+    /// caret stands in (`engine::LetterCase`). One undo step; formatting,
+    /// links and comments follow their letters, and review mode records a
+    /// replacement. Replies `SelectionChanged`.
+    ChangeCase {
+        to: LetterCaseChange,
+    },
+    /// Issue #848 — what a formatting key does to the engine's LIVE
+    /// selection (body, story, cell rectangle): one command per key, so a
+    /// key pressed right after typing never acts on the shell's lagging
+    /// mirror. One undo step; nothing changed, none. A bare caret's size
+    /// step arms the next text typed. Replies `SelectionChanged`.
+    FormatSelection {
+        op: SelectionFormat,
+    },
+}
+
+/// Issue #847 — which formatting a [`Command::ClearFormatting`] clears.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum ClearFormattingScope {
+    /// The toolbar's Clear All Formatting.
+    All,
+    /// Ctrl+Space.
+    Character,
+    /// Ctrl+Q.
+    Paragraph,
+}
+
+/// Issue #847 — what a [`Command::ChangeCase`] makes of the letters.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum LetterCaseChange {
+    /// Shift+F3: the next of lowercase, capitalized, UPPERCASE.
+    Cycle,
+    Sentence,
+    Lower,
+    Upper,
+    EachWord,
+    Toggle,
+}
+
+/// Issue #848 — what a [`Command::FormatSelection`] does.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum SelectionFormat {
+    /// Sides of the PAGE: each paragraph's direction decides whether that
+    /// is its start or its end. The alignment keys toggle, as in Word for
+    /// the web: when every paragraph is aligned so already they go back to
+    /// their start side, and that side's own key makes them justified.
+    /// `SetParagraphAlign`, the toolbar's command, never toggles.
+    AlignLeft,
+    AlignCenter,
+    AlignRight,
+    AlignJustify,
+    /// The next / previous half-inch stop; a list item's level.
+    IndentMore,
+    IndentLess,
+    SpacingSingle,
+    SpacingOneAndHalf,
+    SpacingDouble,
+    /// On; off when every paragraph already shows that kind of list.
+    BulletList,
+    NumberedList,
+    /// The next / previous size of the size list, each run from its own.
+    FontLarger,
+    FontSmaller,
+    /// One point up / down.
+    FontPointUp,
+    FontPointDown,
 }
 
 /// Issue #708 — the band a [`Command::EnterHeaderFooter`] resolved to:
@@ -1582,6 +1683,11 @@ pub struct BridgeParaPropertiesPatch {
     pub indent_end_pt: Option<f32>,
     /// Positive = first-line indent, negative = hanging.
     pub first_line_pt: Option<f32>,
+    /// Issue #815 — the space above / below the style's paragraphs.
+    #[serde(default)]
+    pub space_before_pt: Option<f32>,
+    #[serde(default)]
+    pub space_after_pt: Option<f32>,
     pub shading: Option<Color>,
 }
 
