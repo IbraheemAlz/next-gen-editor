@@ -43,4 +43,10 @@ describe('the language of a text, by its letters (issue #1324)', () => {
         expect(languageOfParagraph('هو برنامج Word', false)).toBe('ar');
         expect(languageOfParagraph('', false)).toBeUndefined();
     });
+
+    it('is not Arabic for a right-to-left paragraph in another script', () => {
+        expect(languageOfParagraph('שלום עולם', true)).toBeUndefined();
+        expect(languageOfParagraph('ދިވެހި', true)).toBeUndefined();
+        expect(languageOfParagraph('שלום مرحبا', true)).toBe('ar');
+    });
 });
