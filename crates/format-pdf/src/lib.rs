@@ -864,12 +864,7 @@ pub fn export_pdf_document(
     let mut image_names: HashMap<String, String> = HashMap::new();
     let mut xobjs: Vec<ImageObj<'_>> = Vec::new();
     let mut tried: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    /* Issue #710 — one image at a time: each is prepared, compressed
-    (`encode_image`) and its raw samples dropped before the next one is
-    decoded; the aggregate budgets bound the work and the file. */
-    let (max_pixels, max_bytes) = image::export_image_budgets();
-    let mut decoded_pixels: u64 = 0;
-    let mut embedded_bytes: u64 = 0;
+    let mut budget = ImageBudget::new();
     for key in page_rels.iter().flatten() {
         if !tried.insert(key.as_ref()) {
             continue;
@@ -878,17 +873,10 @@ pub fn export_pdf_document(
             Some(rel) => (rel, true),
             None => (key.as_ref(), false),
         };
-        let Some(blob) = media.get(rel) else {
-            report.warnings.push(PdfWarning::ImageSkipped {
-                rel_id: rel.to_string(),
-                reason: ImageSkipReason::MissingMedia,
-            });
-            continue;
-        };
-        if let Some(existing) = xobjs
-            .iter()
-            .find(|x| x.washed == washed && x.source == blob.data.as_slice())
-        {
+        let blob = media.get(rel);
+        let source = blob.map(|blob| blob.data.as_slice());
+        let known = |x: &&ImageObj<'_>| x.washed == washed && x.source == source;
+        if let Some(existing) = source.and_then(|_| xobjs.iter().find(known)) {
             image_names.insert(key.to_string(), existing.resource.clone());
             continue;
         }
@@ -896,26 +884,17 @@ pub fn export_pdf_document(
             AlphaMode::Flatten(paper) if washed => AlphaMode::Flatten(paper.map(before_washout)),
             mode => mode,
         };
-        let prepared =
-            image::prepare(&blob.data, &blob.content_type, alpha, !conformant).and_then(|img| {
-                if img.encoding == ImageEncoding::Raw {
-                    decoded_pixels += u64::from(img.width) * u64::from(img.height);
-                    if decoded_pixels > max_pixels {
-                        return Err(ImageSkipReason::ExportBudgetExhausted {
-                            budget: ExportImageBudget::DecodedPixels,
-                        });
-                    }
-                }
-                let encoded = encode_image(img, &blob.data);
-                let size = encoded.stream_bytes() as u64;
-                if embedded_bytes + size > max_bytes {
-                    return Err(ImageSkipReason::ExportBudgetExhausted {
-                        budget: ExportImageBudget::EmbeddedBytes,
-                    });
-                }
-                embedded_bytes += size;
-                Ok(encoded)
-            });
+        let prepared = match blob {
+            Some(b) => budget.encode(&b.data, &b.content_type, alpha, !conformant),
+            /* Issue #1082 — a bitmap inside a metafile is made here, and the
+            file of it dropped again. */
+            None => match layout::metafile::bitmap_file(media, rel) {
+                Some(file) => budget
+                    .encode(&file, "", alpha, !conformant)
+                    .map(EncodedImage::into_owned),
+                None => Err(ImageSkipReason::MissingMedia),
+            },
+        };
         match prepared {
             Ok(img) => {
                 let resource = format!("Im{}", xobjs.len());
@@ -926,7 +905,7 @@ pub fn export_pdf_document(
                     id,
                     smask,
                     resource,
-                    source: &blob.data,
+                    source,
                     washed,
                     img,
                 });
@@ -961,7 +940,7 @@ pub fn export_pdf_document(
             id,
             smask,
             resource,
-            source: glyph.png,
+            source: Some(glyph.png),
             washed: false,
             img,
         });
@@ -1346,7 +1325,7 @@ struct ImageObj<'a> {
     id: Ref,
     smask: Option<Ref>,
     resource: String,
-    source: &'a [u8],
+    source: Option<&'a [u8]>,
     /// Issue #934 — Word's washout ([`image_key`]).
     washed: bool,
     img: EncodedImage<'a>,
@@ -1373,6 +1352,62 @@ impl EncodedImage<'_> {
     /// Bytes this image adds to the file's streams.
     fn stream_bytes(&self) -> usize {
         self.data.len() + self.alpha.as_ref().map_or(0, Vec::len)
+    }
+
+    fn into_owned(self) -> EncodedImage<'static> {
+        EncodedImage {
+            width: self.width,
+            height: self.height,
+            color: self.color,
+            invert_cmyk: self.invert_cmyk,
+            data: self.data.into_owned().into(),
+            filter: self.filter,
+            alpha: self.alpha,
+        }
+    }
+}
+
+/// Issue #710 — what the pictures of one export have cost so far. One image
+/// at a time: each is prepared, compressed ([`encode_image`]) and its raw
+/// samples dropped before the next one is decoded; the two limits bound the
+/// work and the file.
+struct ImageBudget {
+    pixels: u64,
+    bytes: u64,
+    max: (u64, u64),
+}
+
+impl ImageBudget {
+    fn new() -> Self {
+        ImageBudget {
+            pixels: 0,
+            bytes: 0,
+            max: image::export_image_budgets(),
+        }
+    }
+
+    fn encode<'a>(
+        &mut self,
+        file: &'a [u8],
+        content_type: &str,
+        alpha: AlphaMode,
+        allow_cmyk: bool,
+    ) -> Result<EncodedImage<'a>, ImageSkipReason> {
+        let over = |budget| Err(ImageSkipReason::ExportBudgetExhausted { budget });
+        let img = image::prepare(file, content_type, alpha, allow_cmyk)?;
+        if img.encoding == ImageEncoding::Raw {
+            self.pixels += u64::from(img.width) * u64::from(img.height);
+            if self.pixels > self.max.0 {
+                return over(ExportImageBudget::DecodedPixels);
+            }
+        }
+        let encoded = encode_image(img, file);
+        let size = encoded.stream_bytes() as u64;
+        if self.bytes + size > self.max.1 {
+            return over(ExportImageBudget::EmbeddedBytes);
+        }
+        self.bytes += size;
+        Ok(encoded)
     }
 }
 

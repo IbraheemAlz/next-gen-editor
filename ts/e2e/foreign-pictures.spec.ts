@@ -91,13 +91,13 @@ test('a TIFF shows its colours, another kind its name, and both stay what they a
         0.25 + Math.floor(i / 30) * 0.05,
     ]);
     const words = await seen(page, named, middle);
-    expect(words.filter((px) => px !== undefined && px[0]! < 160).length).toBeGreaterThan(5);
+    expect(words.filter((px) => px !== undefined && (px[0] ?? 0) < 160).length).toBeGreaterThan(5);
 
     /* Turned like any picture; the frame turns with it. */
     await clickRect(page, named.rect);
     await (await tool(page, 'Rotate right 90°')).click();
     await expect
-        .poll(async () => ((await waitForImages(page, 2))[1] as Framed).framing.rotation)
+        .poll(async () => ((await waitForImages(page, 2))[1] as Framed | undefined)?.framing?.rotation)
         .toBe(5_400_000);
     await settle(page);
     const saved = new Uint8Array(await saveFile(page));

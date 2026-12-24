@@ -151,6 +151,7 @@ mod page_decor_commands;
 mod page_number_commands;
 /// Issue #998 — page setup by command, and the sections it is for.
 mod page_setup_commands;
+mod played_metafile;
 /// Issue #503 - the command-boundary range guard for the page / paragraph
 /// point fields (margins, indents, column gutter, tab stops, line-spacing
 /// multiples stay inside Word's limits).
@@ -1928,10 +1929,11 @@ impl Engine {
         let entries: Vec<MediaEntryOut> = doc
             .media
             .iter()
-            .filter_map(|(rid, blob)| {
-                let (mime, bytes) = foreign_pictures::browser_file(blob)?;
+            .flat_map(|(key, blob)| foreign_pictures::bitmaps(key, blob))
+            .filter_map(|rel_id| {
+                let (mime, bytes) = foreign_pictures::browser_file(&doc.media, &rel_id)?;
                 Some(MediaEntryOut {
-                    rel_id: rid.clone(),
+                    rel_id,
                     mime,
                     bytes,
                 })
@@ -1957,10 +1959,10 @@ impl Engine {
         });
         let entries: Vec<MediaEntryOut> = pending
             .into_iter()
-            .filter_map(|key| {
-                let (mime, bytes) = foreign_pictures::browser_file(doc.media.get(key)?)?;
+            .filter_map(|rel_id| {
+                let (mime, bytes) = foreign_pictures::browser_file(&doc.media, &rel_id)?;
                 Some(MediaEntryOut {
-                    rel_id: key.to_string(),
+                    rel_id,
                     mime,
                     bytes,
                 })
@@ -2009,11 +2011,7 @@ impl Engine {
         holds under `rel_id` right now (the worker decodes inside the
         command's own queue task, so nothing edits the document between
         `media_entries` / `pending_media_entries` and this call). */
-        let fingerprint = self
-            .undo
-            .current()
-            .media
-            .get(&rel_id)
+        let fingerprint = foreign_pictures::file_of(&self.undo.current().media, &rel_id)
             .map_or(0, |b| media_registry::fingerprint(&b.data));
         self.image_cache.insert(
             rel_id,
@@ -3622,12 +3620,9 @@ fn build_inline_object_infos(
                         let key = kind.image_media_key().unwrap_or_default();
                         /* Issue #1082 — a format no browser decodes. */
                         match shapes.picture(key, size, &framing.crop) {
-                            Some(d) => layout::InlinePicture::drawn(
-                                key.to_string(),
-                                size,
-                                framing,
-                                Arc::new(d),
-                            ),
+                            Some(d) => {
+                                layout::InlinePicture::drawn(key.to_string(), size, framing, d)
+                            }
                             None => layout::InlinePicture::new(key.to_string(), size, framing),
                         }
                     });
@@ -37258,12 +37253,12 @@ mod nested_table_tests;
 #[cfg(test)]
 mod nested_table_hit_tests;
 
-/// Issue #1100 — floating objects anchored in tables inside table cells.
-#[cfg(test)]
-mod nested_float_tests;
 /// Issue #1009 — what a header holds lies under the text of the page.
 #[cfg(test)]
 mod header_layer_tests;
+/// Issue #1100 — floating objects anchored in tables inside table cells.
+#[cfg(test)]
+mod nested_float_tests;
 /// Issue #1198 — no picture is put in larger than the page.
 #[cfg(test)]
 mod tall_picture_tests;

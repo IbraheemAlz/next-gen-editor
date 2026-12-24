@@ -17,6 +17,11 @@ fn blob(content_type: &str, data: Vec<u8>) -> ImageBlob {
     }
 }
 
+/// What the browser gets for `file` as the picture `p` of a document.
+fn for_the_browser(file: &ImageBlob) -> Option<(String, Vec<u8>)> {
+    browser_file(&Media::from([("p".to_string(), file.clone())]), "p")
+}
+
 /// A Macintosh picture: 512 empty bytes, then the picture.
 fn pict() -> ImageBlob {
     blob("image/pict", vec![0; 600])
@@ -24,7 +29,7 @@ fn pict() -> ImageBlob {
 
 /// Put `file` behind every picture of the document. The layout finds out by
 /// itself: the caches stay.
-fn swap(e: &mut Engine, file: &ImageBlob) {
+pub(crate) fn swap(e: &mut Engine, file: &ImageBlob) {
     let mut doc = e.undo.current().clone();
     for known in doc.media.values_mut() {
         *known = file.clone();
@@ -32,7 +37,7 @@ fn swap(e: &mut Engine, file: &ImageBlob) {
     e.push_edit(doc);
 }
 
-fn scene(e: &Engine) -> Vec<DisplayCmd> {
+pub(crate) fn scene(e: &Engine) -> Vec<DisplayCmd> {
     let (pages, _, _, _) = e.build_pages(1.0, false, None).expect("layout");
     render::scene::build_document_scene(&pages, 0.0).cmds
 }
@@ -45,6 +50,11 @@ fn bitmaps(cmds: &[DisplayCmd]) -> usize {
 
 /// The rectangles of the light frames, as the page shows them.
 fn frames(cmds: &[DisplayCmd]) -> Vec<kurbo::Rect> {
+    painted(cmds, [0xF7, 0xF7, 0xF7, 255])
+}
+
+/// Where the page shows a path filled with `color`.
+pub(crate) fn painted(cmds: &[DisplayCmd], color: [u8; 4]) -> Vec<kurbo::Rect> {
     let mut within = vec![kurbo::Affine::IDENTITY];
     let mut out = Vec::new();
     for c in cmds {
@@ -53,18 +63,13 @@ fn frames(cmds: &[DisplayCmd]) -> Vec<kurbo::Rect> {
             DisplayCmd::PopTransform => {
                 within.pop();
             }
-            DisplayCmd::DrawPath { item, at } => {
-                let light = Some([0xF7, 0xF7, 0xF7, 255]);
-                if item.visible_fill().and_then(|f| f.as_solid()) == light {
-                    let [x0, y0, x1, y1] = item.transform.map_rect(item.path.bounds().unwrap());
-                    let rect = kurbo::Rect::new(x0.into(), y0.into(), x1.into(), y1.into());
-                    out.push(
-                        within
-                            .last()
-                            .unwrap()
-                            .transform_rect_bbox(rect + at.to_vec2()),
-                    );
-                }
+            DisplayCmd::DrawPath { item, at }
+                if item.visible_fill().and_then(|f| f.as_solid()) == Some(color) =>
+            {
+                let [x0, y0, x1, y1] = item.transform.map_rect(item.path.bounds().unwrap());
+                let rect = kurbo::Rect::new(x0.into(), y0.into(), x1.into(), y1.into());
+                let shown = within.last().unwrap();
+                out.push(shown.transform_rect_bbox(rect + at.to_vec2()));
             }
             _ => {}
         }
@@ -149,7 +154,7 @@ fn the_frame_stands_as_the_picture_is_cropped_and_turned() {
 fn what_the_browser_decodes_is_decided_by_the_bytes() {
     let png = test_images::png_rgba(1, 1, &[1, 2, 3, 255]);
     assert_eq!(
-        browser_file(&blob("image/x-emf", png.clone())),
+        for_the_browser(&blob("image/x-emf", png.clone())),
         Some(("image/x-emf".to_string(), png)),
         "a PNG whatever its type says"
     );
@@ -164,10 +169,8 @@ fn what_the_browser_decodes_is_decided_by_the_bytes() {
         (blob("image/svg+xml", b"<svg/>".to_vec()), "SVG"),
         (blob("", test_images::tiff_gray16(1, 1, &[7])), "TIFF"),
     ] {
-        assert!(
-            !is_bitmap(&file) && browser_file(&file).is_none(),
-            "{format}"
-        );
+        assert!(super::bitmaps("p", &file).is_empty(), "{format}");
+        assert!(for_the_browser(&file).is_none(), "{format}");
         assert!(
             matches!(source(&file), Source::Named(f) if f == format),
             "{format}"
@@ -188,8 +191,8 @@ fn a_tiff_reaches_the_browser_as_a_png_of_the_same_pixels() {
         (test_images::tiff_rgba8(2, 2, &rgba), (2, 2)),
     ] {
         let file = blob("image/tiff", tiff.clone());
-        assert!(is_bitmap(&file));
-        let (kind, png) = browser_file(&file).expect("a bitmap");
+        assert_eq!(super::bitmaps("p", &file), ["p"]);
+        let (kind, png) = for_the_browser(&file).expect("a bitmap");
         assert_eq!(kind, "image/png");
         let read = |data: &[u8]| {
             let p = prepare_image(data, "", AlphaMode::SoftMask, true).expect("decodes");
@@ -206,7 +209,7 @@ fn a_tiff_reaches_the_browser_as_a_png_of_the_same_pixels() {
     /* One that breaks off goes as it is: the browser reports it. */
     let mut cut = test_images::tiff_rgb8(2, 2, &rgb);
     cut.truncate(cut.len() - 1);
-    if let Some((_, bytes)) = browser_file(&blob("image/tiff", cut.clone())) {
+    if let Some((_, bytes)) = for_the_browser(&blob("image/tiff", cut.clone())) {
         assert!(bytes == cut || bytes.starts_with(b"\x89PNG"));
     }
 }

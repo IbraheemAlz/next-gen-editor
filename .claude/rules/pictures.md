@@ -13,6 +13,8 @@ paths:
   - "crates/engine/src/image*"
   - "crates/engine-wasm/src/image*"
   - "crates/engine-wasm/src/media*"
+  - "crates/engine-wasm/src/{foreign_pictures,played_metafile}*.rs"
+  - "crates/layout/src/metafile/*.rs"
   - "packages/ui/src/*Image*"
   - "packages/ui/src/*Picture*"
   - "ts/e2e/image*"
@@ -55,6 +57,14 @@ paths:
   without its EXIF mark (`engine::stored_pixels`; in HTML `browser_style`), and a file that shows a photo without a
   turn shows it as stored, as Word and the PDF do. A photo that is PUT IN (picker, drop, paste) gets its mark as its
   framing (`upright_framing`, in `insert_inline_image_at` and `parse_img`), sized by what is seen (`natural_frame`).
+- **What a picture is painted from is decided once, in `engine-wasm/src/foreign_pictures.rs` (#1082):** its own bitmap, a
+  PNG copy (TIFF), what a WMF / EMF draws, else a light frame that names the format. The last two are a
+  `layout::DrawingBox`, so page and PDF show the same; the document keeps the file. `bitmaps(key, blob)` names what the
+  worker decodes: the key, or `<key>#<n>` for a bitmap inside a metafile; the PDF makes those itself (`bitmap_file`).
+- **A metafile is played (`layout::metafile`):** `wmf.rs` and `emf.rs` read the records, `canvas.rs` is the ONE device
+  behind both (mapping, pens, clip) and keeps marks in the file's own units; `played_metafile.rs` sizes them and sets the
+  words in our faces, as long as the file says. A record that is not understood is skipped, a record's bytes end with the
+  record, every count has a bound in `mod.rs`; a file that shows nothing keeps its named frame. Fuzz: `metafile_play`.
 - **Crop mode is the shell's** (`picture-crop-mode.ts`, `CropOverlay`): the engine hears of it once, when it ends.
 - **The arrows move a floating picture** (`image-keys.ts` `nudge`); a held key is one undo step (`undo_burst.rs`).
 - Roundtrip steps 265 (framing), 267 (description), 268 (wrap). e2e: `picture-{tools,places,wrap,alt-text,drop}`.

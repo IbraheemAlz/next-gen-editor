@@ -12,6 +12,7 @@ pub mod command_gen;
 pub mod doc_gen;
 pub mod docx_gen;
 pub mod layout_gen;
+pub mod metafile_gen;
 pub mod snapshot_gen;
 pub mod util;
 
@@ -1083,6 +1084,50 @@ pub fn run_format_pdf_image_decode(data: &[u8]) {
     }
 }
 
+/// `metafile_play` (issue #1082) — a Windows metafile, as documents carry them,
+/// through the player: the input as the file itself, and as the records of one
+/// of each kind ([`metafile_gen`]).
+pub fn run_metafile_play(data: &[u8]) {
+    check_metafile(data);
+    for file in metafile_gen::files(data) {
+        check_metafile(&file);
+    }
+}
+
+/// Never a panic, and what is played holds what the painters count on: finite
+/// numbers, no more marks, words and bitmaps than the player promises.
+fn check_metafile(file: &[u8]) {
+    use layout::metafile::{MAX_BITMAPS, MAX_MARKS, MAX_WORDS, What, read};
+    let Some(m) = read(file) else {
+        return;
+    };
+    let finite = |all: &[f32]| all.iter().all(|v| v.is_finite());
+    assert!(m.size.width > 0.0 && m.size.height > 0.0 && finite(&[m.size.width, m.size.height]));
+    assert!(!m.marks.is_empty() && m.marks.len() <= MAX_MARKS);
+    assert!(m.bitmaps() <= MAX_BITMAPS);
+    let mut words = 0;
+    for mark in &m.marks {
+        assert!(mark.clip.is_none_or(|clip| finite(&clip)));
+        match &mark.what {
+            What::Path(path) => assert!(path.is_finite(), "{path:?}"),
+            What::Words(w) => {
+                words += 1;
+                assert!(w.em > 0.0 && !w.text.is_empty(), "{w:?}");
+                assert!(finite(&[w.at.x, w.at.y, w.em, w.stretch, w.turn]), "{w:?}");
+                assert!(w.width.is_none_or(f32::is_finite), "{w:?}");
+            }
+            What::Bitmap(b) => assert!(b.number < m.bitmaps() && finite(&b.rect), "{b:?}"),
+        }
+    }
+    assert!(words <= MAX_WORDS);
+    for number in 0..m.bitmaps().min(4) {
+        let Some(pixels) = m.bitmap(file, number) else {
+            continue;
+        };
+        let _ = format_pdf::prepare_image(&pixels, "", format_pdf::AlphaMode::SoftMask, true);
+    }
+}
+
 /// Issue #348 — the hostile `.docx` seeds of `corpus/docx_reader/`: `(file
 /// name, package bytes, the limit [`read_raw_package`] must refuse it with
 /// — `None` when it must read)`. Built by `format_docx::test_fixtures`, so
@@ -1974,6 +2019,24 @@ mod tests {
             }
             let mutated = snapshot_gen::mutate_snapshot(&mut Unstructured::new(&noise), snap, None);
             run_snapshot_decode(&mutated);
+        }
+    }
+
+    #[test]
+    fn metafile_seeds_are_committed() {
+        for (name, bytes) in metafile_gen::seeds() {
+            let path = format!("{}/corpus/metafile_play/{name}", env!("CARGO_MANIFEST_DIR"));
+            let committed = std::fs::read(&path).unwrap_or_default();
+            assert!(committed == bytes, "{name}: run examples/regen-seeds");
+            run_metafile_play(&bytes);
+        }
+        /* The two files are pictures, and the records become some. */
+        let [(_, emf), (_, wmf), (_, records)] = &metafile_gen::seeds()[..] else {
+            panic!("three seeds");
+        };
+        let [first, second] = &metafile_gen::files(records);
+        for file in [emf, wmf, first, second] {
+            assert!(layout::metafile::read(file).is_some());
         }
     }
 

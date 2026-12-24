@@ -36,6 +36,8 @@ mod line_width_tests;
 pub mod mark;
 pub mod marker;
 pub mod math;
+/// Issue #1082 — Windows metafiles, played into paths, words and bitmaps.
+pub mod metafile;
 mod missing_text;
 #[cfg(test)]
 mod nbsp_tests;
