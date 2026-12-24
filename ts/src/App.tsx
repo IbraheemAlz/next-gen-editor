@@ -293,8 +293,14 @@ export function App() {
 
     /* Issue #98 — a crash closes the box of an answer to a comment. The rest of
        the answer is not for the document: it went over the text the comment is
-       about, which is still selected. */
+       about, which is still selected. So a key that is nobody's (#1155) waits
+       until something has the focus again. */
     let answering = false;
+    const onFocusIn = (): void => {
+        if (!booting()) answering = false;
+    };
+    document.addEventListener('focusin', onFocusIn);
+    onCleanup(() => document.removeEventListener('focusin', onFocusIn));
 
     /* EngineClient.onTrap calls this after rejecting in-flight requests.
        Bumping the generation remounts EditorCanvas → fresh canvas → recover(). */
@@ -464,8 +470,8 @@ export function App() {
         /* The hidden input could not take the focus while the shell was
            inert behind the loading screen. */
         const nowhere = !document.activeElement || document.activeElement === document.body;
+        answering &&= nowhere;
         if (nowhere && !answering) focusEditorInput();
-        answering = false;
         /* Issue #54 — the boot paint presents while the opaque
            `.boot-overlay` still covers the canvas, and WebGPU may
            legitimately drop an occluded frame (wgpu documents
@@ -621,6 +627,7 @@ export function App() {
                                 client={client}
                                 store={store}
                                 engineReady={!booting()}
+                                takesStrayKeys={() => !answering}
                             />
                         </div>
                         {/* Extra pages live under a `booting` boundary: a
