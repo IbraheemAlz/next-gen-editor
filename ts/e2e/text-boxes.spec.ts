@@ -36,10 +36,9 @@ test('insert a text box, type into it, survive save/reload', async ({ page }) =>
         });
     });
 
-    /* The toolbar button is real (no Engine-pending gate) and enabled. */
+    /* The toolbar button is real and enabled. */
     const insertTextBox = await ribbonTool(page, 'Insert', 'Insert text box');
     await expect(insertTextBox).toBeEnabled();
-    await expect(insertTextBox.locator('[data-nge-pending-issue]')).toHaveCount(0);
     await insertTextBox.click();
     const closeBox = page.getByRole('button', { name: 'Close text box editing' });
     await expect(closeBox).toBeVisible();

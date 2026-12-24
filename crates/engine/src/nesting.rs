@@ -343,7 +343,11 @@ impl DocumentTree {
                     if *found >= most {
                         return;
                     }
-                    count(&mut cell.blocks.iter() as &mut dyn Iterator<Item = _>, most, found);
+                    count(
+                        &mut cell.blocks.iter() as &mut dyn Iterator<Item = _>,
+                        most,
+                        found,
+                    );
                 }
             }
         }

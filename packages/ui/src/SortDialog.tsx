@@ -1,0 +1,214 @@
+/**
+ * SortDialog — Word's Sort, by one to three keys read as text, numbers or
+ * dates: the rows of a table (issue #864: the selected ones, or all of them
+ * from a single cell) or the selected paragraphs, by all their text or by a
+ * field between two tabs, commas or other characters (issue #921).
+ *
+ * Rows that repeat as header rows stay where they are whatever the box says
+ * (the engine sees to it). Its openers name the gated commands.
+ */
+import { createEffect, createSignal, For, Show, type Component } from 'solid-js';
+import { createEditorCommands, type TableSortKind } from '@nge/core';
+import { distributed } from './createTableTools';
+import { Dialog } from './Dialog';
+import { refusalText } from './ErrorToast';
+import {
+    firstLines,
+    NO_KEY,
+    paragraphKeys,
+    rowKeys,
+    separatorOf,
+    SORT_LINES,
+    sortChoices,
+    startsWithHeading,
+    withinChoices,
+    type SeparatorKind,
+    type SortLine,
+    type SortTarget,
+} from './sortForm';
+import './TablePropertiesDialog.css';
+
+export interface SortDialogProps {
+    /** What is sorted, read when the dialog was opened; `undefined` = closed. */
+    target: SortTarget | undefined;
+    onClose: () => void;
+}
+
+export const SortDialog: Component<SortDialogProps> = (props) => {
+    const cmd = createEditorCommands();
+    const [target, setTarget] = createSignal<SortTarget>();
+    const [lines, setLines] = createSignal<SortLine[]>([]);
+    const [separator, setSeparator] = createSignal<SeparatorKind>('TAB');
+    const [other, setOther] = createSignal('');
+    const [header, setHeader] = createSignal(false);
+    const [error, setError] = createSignal<string>();
+
+    createEffect(() => {
+        const t = props.target;
+        setTarget(t);
+        if (!t) return;
+        setSeparator('TAB');
+        setOther('');
+        setLines(firstLines(t));
+        setHeader(startsWithHeading(t));
+        setError(undefined);
+    });
+
+    const choices = () => {
+        const t = target();
+        return t ? sortChoices(t, separator()) : [];
+    };
+    const set = (line: number, change: Partial<SortLine>) =>
+        setLines((all) => all.map((l, i) => (i === line ? { ...l, ...change } : l)));
+    const separate = (kind: SeparatorKind) => {
+        setSeparator(kind);
+        setLines((all) => withinChoices(all, choices()));
+    };
+    /* How many fields another character makes, only the document knows. */
+    const separateAt = async (text: string) => {
+        setOther(text);
+        const by = separatorOf('OTHER', text);
+        const evt = await cmd.getTextFields(by?.kind === 'OTHER' ? by.character : undefined);
+        if (evt.type !== 'TEXT_FIELDS' || !evt.fields || other() !== text) return;
+        setTarget({ of: 'paragraphs', fields: evt.fields });
+        separate('OTHER');
+    };
+
+    const apply = async () => {
+        const t = target();
+        if (!t) return;
+        const sorted = () => {
+            if (t.of === 'paragraphs') {
+                const by = separatorOf(separator(), other()) ?? { kind: 'PARAGRAPH' as const };
+                return cmd.sortParagraphs(paragraphKeys(lines()), by, header());
+            }
+            const [from, to] = distributed('Rows', t.table);
+            /* A heading only exists where the first row is part of the sort. */
+            const heading = header() && from === 0;
+            return cmd.sortTable(t.table.table_path, from, to, rowKeys(lines()), heading);
+        };
+        const evt = await sorted();
+        if (evt.type === 'ERROR') setError(refusalText(evt));
+        else props.onClose();
+    };
+
+    return (
+        <Dialog
+            open={props.target !== undefined}
+            title="Sort"
+            onClose={props.onClose}
+            size="md"
+            footer={
+                <>
+                    <button class="nge-btn" type="button" onClick={props.onClose}>
+                        Cancel
+                    </button>
+                    <button
+                        class="nge-btn nge-btn--primary"
+                        type="button"
+                        onClick={() => void apply()}
+                    >
+                        OK
+                    </button>
+                </>
+            }
+        >
+            <div class="nge-form">
+                <For each={SORT_LINES}>
+                    {(label, i) => (
+                        <fieldset class="nge-tprops__section">
+                            <legend class="nge-form__label">{label}</legend>
+                            <span class="nge-form__inline">
+                                <select
+                                    class="nge-form__select"
+                                    aria-label={`${label} ${target()?.of === 'rows' ? 'column' : 'field'}${i() > 1 ? ' 2' : ''}`}
+                                    onChange={(e) => set(i(), { by: Number(e.currentTarget.value) })}
+                                >
+                                    <Show when={i() > 0}>
+                                        <option value={NO_KEY} selected={lines()[i()]?.by === NO_KEY}>
+                                            (none)
+                                        </option>
+                                    </Show>
+                                    <For each={choices()}>
+                                        {({ by, name }) => (
+                                            <option value={by} selected={lines()[i()]?.by === by}>
+                                                {name}
+                                            </option>
+                                        )}
+                                    </For>
+                                </select>
+                                <select
+                                    class="nge-form__select"
+                                    aria-label={`${label} type${i() > 1 ? ' 2' : ''}`}
+                                    value={lines()[i()]?.kind ?? 'Text'}
+                                    disabled={lines()[i()]?.by === NO_KEY}
+                                    onChange={(e) =>
+                                        set(i(), { kind: e.currentTarget.value as TableSortKind })
+                                    }
+                                >
+                                    <option value="Text">Text</option>
+                                    <option value="Number">Number</option>
+                                    <option value="Date">Date</option>
+                                </select>
+                                <select
+                                    class="nge-form__select"
+                                    aria-label={`${label} order${i() > 1 ? ' 2' : ''}`}
+                                    value={lines()[i()]?.descending ? 'desc' : 'asc'}
+                                    disabled={lines()[i()]?.by === NO_KEY}
+                                    onChange={(e) =>
+                                        set(i(), { descending: e.currentTarget.value === 'desc' })
+                                    }
+                                >
+                                    <option value="asc">Ascending</option>
+                                    <option value="desc">Descending</option>
+                                </select>
+                            </span>
+                        </fieldset>
+                    )}
+                </For>
+                <Show when={target()?.of === 'paragraphs'}>
+                    <span class="nge-form__inline">
+                        <label class="nge-form__inline">
+                            Separate fields at
+                            <select
+                                class="nge-form__select"
+                                value={separator()}
+                                onChange={(e) =>
+                                    separate(e.currentTarget.value as SeparatorKind)
+                                }
+                            >
+                                <option value="TAB">Tabs</option>
+                                <option value="COMMA">Commas</option>
+                                <option value="OTHER">Other</option>
+                            </select>
+                        </label>
+                        <Show when={separator() === 'OTHER'}>
+                            <input
+                                class="nge-form__input"
+                                type="text"
+                                size="2"
+                                maxLength={2}
+                                aria-label="Other separator"
+                                value={other()}
+                                onInput={(e) => void separateAt(e.currentTarget.value)}
+                            />
+                        </Show>
+                    </span>
+                </Show>
+                <label class="nge-form__inline">
+                    <input
+                        type="checkbox"
+                        checked={header()}
+                        onChange={(e) => setHeader(e.currentTarget.checked)}
+                    />
+                    My list has a header row
+                </label>
+                <Show when={error()}>
+                    <div class="nge-tprops__error" role="alert">
+                        {error()}
+                    </div>
+                </Show>
+            </div>
+        </Dialog>
+    );
+};

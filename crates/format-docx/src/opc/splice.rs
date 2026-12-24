@@ -339,7 +339,7 @@ mod tests {
                 .expect("build");
         let doc = crate::read_docx(&opened).expect("read").document;
         let styles_of = |doc: &DocumentTree| {
-            let fragment = doc.clipboard_fragment(doc.blocks.iter().cloned().collect());
+            let fragment = doc.clipboard_fragment(doc.blocks.iter().cloned().collect(), Vec::new());
             let docx = crate::build_clipboard_fragment_docx(
                 &fragment,
                 Some(&package),

@@ -32,10 +32,10 @@ pub struct WrittenRun<'a> {
 
 /// A declaration list being written.
 #[derive(Default)]
-struct Css(String);
+pub(crate) struct Css(pub(crate) String);
 
 impl Css {
-    fn push(&mut self, name: &str, value: &str) {
+    pub(crate) fn push(&mut self, name: &str, value: &str) {
         self.0.push_str(name);
         self.0.push(':');
         self.0.push_str(value);

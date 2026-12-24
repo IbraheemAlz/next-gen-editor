@@ -48,11 +48,11 @@ use engine::html::{
 };
 use engine::text_ground::automatic_text_color;
 use engine::{
-    Block, DocumentTree, InlineKind, InlineObject, Paragraph, ParagraphLink, SpanStyle, Table,
-    TextDirection,
+    Block, BlockPath, DocumentTree, InlineKind, InlineObject, Paragraph, ParagraphLink, PathStep,
+    SpanStyle, Table, TextDirection,
 };
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Top-level entry point — render the whole `DocumentTree` as a
 /// standalone HTML5 document. UTF-8 encoded, with a `<meta>` declaring
@@ -124,7 +124,7 @@ fn emit_document_body(
     let doc = &*shown;
     let media = Media::new(doc, note_markers, rtl);
     emit_hf_band("header", doc, &doc.headers, |s| &s.header_refs, &media, out);
-    emit_blocks(&doc.blocks_slice(), &media, out);
+    media.story(&doc.blocks_slice(), out);
     emit_trailing_notes(doc, &media, out);
     emit_hf_band("footer", doc, &doc.footers, |s| &s.footer_refs, &media, out);
 }
@@ -154,6 +154,19 @@ struct Media<'a> {
     ground: Cell<Option<[u8; 4]>>,
     /// What the table around them gives the text (issue #836).
     cell: RefCell<Option<CellText>>,
+    /// The places of the story they are in.
+    places: RefCell<Places>,
+    /// The bookmarks that have their place in the file: a name leads to one.
+    named: RefCell<HashSet<String>>,
+}
+
+/// Issue #1090 — the bookmarks of a story by the paragraph each starts at:
+/// one in front of a table, a row or a cell starts at the first of it.
+#[derive(Default)]
+struct Places {
+    names: HashMap<BlockPath, Vec<(u32, String)>>,
+    /// The paragraph being written.
+    at: Vec<PathStep>,
 }
 
 impl<'a> Media<'a> {
@@ -171,7 +184,30 @@ impl<'a> Media<'a> {
             in_link: Cell::new(false),
             ground: Cell::new(None),
             cell: RefCell::default(),
+            places: RefCell::default(),
+            named: RefCell::default(),
         }
+    }
+
+    /// Write `blocks`, the text of a story or of an object in one.
+    fn story(&self, blocks: &[Block], out: &mut String) {
+        let mut places = Places::default();
+        for b in engine::bookmarks_of(blocks) {
+            if self.named.borrow_mut().insert(b.name.clone()) {
+                let here = places.names.entry(b.start.path).or_default();
+                here.push((b.start.offset, b.name));
+            }
+        }
+        let around = self.places.replace(places);
+        emit_blocks(blocks, self, out);
+        self.places.replace(around);
+    }
+
+    /// `write` with `step` further into the story.
+    fn within(&self, step: PathStep, write: impl FnOnce()) {
+        self.places.borrow_mut().at.push(step);
+        write();
+        self.places.borrow_mut().at.pop();
     }
 
     /// Issue #1019 — the colour text without one has on `fill`, where it is
@@ -235,7 +271,7 @@ fn emit_hf_band(
         }
     }
     out.push('>');
-    emit_blocks(blocks, media, out);
+    media.story(blocks, out);
     out.push_str("</");
     out.push_str(tag);
     out.push('>');
@@ -275,7 +311,7 @@ fn emit_trailing_notes(doc: &DocumentTree, media: &Media<'_>, out: &mut String) 
                 escape_attr_into(&dom_id, out);
                 out.push_str("\">");
                 push_note_marker(&marker, out);
-                emit_blocks(&story.body, media, out);
+                media.story(&story.body, out);
                 out.push_str("</aside>");
             }
             engine::NoteKind::Endnote => {
@@ -283,7 +319,7 @@ fn emit_trailing_notes(doc: &DocumentTree, media: &Media<'_>, out: &mut String) 
                 escape_attr_into(&dom_id, &mut endnotes);
                 endnotes.push_str("\">");
                 push_note_marker(&marker, &mut endnotes);
-                emit_blocks(&story.body, media, &mut endnotes);
+                media.story(&story.body, &mut endnotes);
                 endnotes.push_str("</li>");
             }
         }
@@ -303,14 +339,14 @@ fn push_note_marker(marker: &str, out: &mut String) {
 
 fn emit_blocks(blocks: &[Block], media: &Media<'_>, out: &mut String) {
     let mut lists = OpenLists::new(media.rtl.get());
-    for b in blocks {
-        match b {
+    for (i, b) in blocks.iter().enumerate() {
+        media.within(PathStep::Block(i as u32), || match b {
             Block::Paragraph(p) => emit_paragraph(p, &mut lists, media, out),
             Block::Table(t) => {
                 lists.close(out);
                 emit_table(t, media, out);
             }
-        }
+        });
     }
     lists.close(out);
 }
@@ -418,14 +454,17 @@ impl InlineWriter for Inline<'_, '_> {
         named.map_or_else(|| self.0.ink_on(look.fill()), |_| None)
     }
 
-    fn places(&self, p: &Paragraph) -> Vec<(u32, String)> {
-        let place = |(name, at): (String, u32)| {
+    fn places(&self, _: &Paragraph) -> Vec<(u32, String)> {
+        let place = |(at, name): &(u32, String)| {
             let mut open = String::from("<a");
-            push_attr(&mut open, "id", &name);
+            push_attr(&mut open, "id", name);
             open.push_str("></a>");
-            (at, open)
+            (*at, open)
         };
-        p.bookmarks_at().into_iter().map(place).collect()
+        let places = self.0.places.borrow();
+        let steps = places.at.clone();
+        let here = places.names.get(&BlockPath { steps });
+        here.into_iter().flatten().map(place).collect()
     }
 }
 
@@ -442,7 +481,7 @@ fn emit_inline_object(obj: &InlineObject, media: &Media<'_>, out: &mut String) {
                 out.push_str(
                     "<aside style=\"display:inline-block;vertical-align:top;border:1px solid #000;padding:4px\">",
                 );
-                emit_blocks(&story.body, media, out);
+                media.story(&story.body, out);
                 out.push_str("</aside>");
             }
         }
@@ -544,7 +583,7 @@ fn emit_inline_object(obj: &InlineObject, media: &Media<'_>, out: &mut String) {
             out.push_str(&format!(
                 "<aside style=\"display:inline-block;vertical-align:top;border:1px solid #000;padding:4px;width:{w_px}px\">"
             ));
-            emit_blocks(&story.body, media, out);
+            media.story(&story.body, out);
             out.push_str("</aside>");
         }
         /* Issue #357 — a symbol exports as its Unicode equivalent. */
@@ -641,7 +680,10 @@ fn emit_table(t: &Table, media: &Media<'_>, out: &mut String) {
         }
         let outside = media.ground.get();
         media.ground.set(cell.shading.or(outside));
-        emit_blocks(cell.blocks, media, out);
+        let (row, col) = (cell.at.0 as u32, cell.at.1 as u32);
+        media.within(PathStep::Cell { row, col }, || {
+            emit_blocks(cell.blocks, media, out);
+        });
         media.ground.set(outside);
         if ink.is_some() {
             out.push_str("</div>");

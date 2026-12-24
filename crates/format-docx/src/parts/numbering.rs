@@ -23,15 +23,15 @@
 //! #765).
 
 use crate::error::DocxError;
-use crate::parts::document::parse_tab_stop;
 use crate::parts::styles::{StyleKind, StyleTable};
 use crate::schema::ct_ppr::apply_ind;
 use crate::schema::ct_rpr::{apply_rpr, attr_val, toggle_on};
+use crate::schema::ct_tabs::TabsReader;
+use engine::SpanStyle;
 use engine::numbering::{
     AbstractNum, LvlAlign, LvlDef, LvlOverride, LvlSuffix, NumFmt, NumInstance,
     NumberingDefinitions,
 };
-use engine::{MAX_TAB_STOPS, SpanStyle};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
 
@@ -87,6 +87,7 @@ struct Walk {
     /// In the open level's `<w:pPr>` / `<w:rPr>`.
     in_ppr: bool,
     in_rpr: bool,
+    tab_list: TabsReader,
     /// How deep the walk is in a `<w:pPrChange>` / `<w:rPrChange>`, whose
     /// content is the level's FORMER formatting.
     in_change: usize,
@@ -140,9 +141,7 @@ impl Walk {
             b"w:pPr" => self.in_ppr = true,
             b"w:rPr" => self.in_rpr = !self.in_ppr,
             b"w:ind" if self.in_ppr => apply_ind(e, &mut level.indent),
-            b"w:tab" if self.in_ppr && level.tab_stops.len() < MAX_TAB_STOPS => {
-                level.tab_stops.extend(parse_tab_stop(e));
-            }
+            b"w:tab" if self.in_ppr => self.tab_list.tab(e, &mut level.tab_stops),
             _ if self.in_rpr => marker_property(name, e, level),
             _ if self.in_ppr => {}
             b"w:start" => level.start = start(e).unwrap_or(level.start),
@@ -241,6 +240,7 @@ impl Walk {
         match name {
             b"w:pPr" => self.in_ppr = false,
             b"w:rPr" => self.in_rpr = false,
+            b"w:tabs" => self.tab_list.end(),
             b"w:lvl" => {
                 let level = self.level.take();
                 if let Some(o) = self.level_override.as_mut() {

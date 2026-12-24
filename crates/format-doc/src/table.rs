@@ -32,8 +32,8 @@
 
 use engine::{
     Block, CellBorders, CellMargins, CellProperties, CellWidth, MAX_POINT_FIELD_TWIPS, Paragraph,
-    RowProperties, Table, TableCell, TableLayout, TableProperties, TableRow, VMergeRole,
-    VerticalAlign,
+    Revision, RevisionKind, RowProperties, Table, TableCell, TableLayout, TableProperties,
+    TableRow, VMergeRole, VerticalAlign,
 };
 
 use crate::le::u32_at;
@@ -163,19 +163,26 @@ impl Membership {
     }
 }
 
-/// The blocks of the main document and what was flattened.
+/// The blocks of the main document and what the model does not hold of them.
+#[derive(Default)]
 pub(crate) struct Assembled {
     pub(crate) blocks: Vec<Block>,
     /// Paragraphs of tables nested deeper than [`MAX_TABLE_DEPTH`]: kept
     /// as plain paragraphs of the deepest modelled cell.
     pub(crate) flattened: u32,
+    /// Tables with a tracked change of their formatting (issue #660): they
+    /// show the new one.
+    pub(crate) changed: u32,
 }
 
-/// One row as the text gave it: its cells' blocks and its row mark's
-/// table properties (`None` for a row whose mark never came).
+/// One row as the text gave it: its cells' blocks, its row mark's table
+/// properties (`None` for a row whose mark never came) and, said by the same
+/// mark, whether the row was inserted or deleted.
+#[derive(Default)]
 struct RowIn {
     cells: Vec<Vec<Block>>,
     tap: Option<Box<Tap>>,
+    revisions: Vec<Revision>,
 }
 
 /// One open table on the assembly stack.
@@ -192,12 +199,11 @@ struct Level {
 /// 0 stay paragraphs, the rest become tables (nested ones in their
 /// cells).
 pub(crate) fn assemble(paras: Vec<ParaOut>) -> Assembled {
-    let mut out: Vec<Block> = Vec::new();
+    let mut out = Assembled::default();
     let mut stack: Vec<Level> = Vec::new();
-    let mut flattened = 0u32;
     for p in paras {
         let ParaOut {
-            paragraph,
+            mut paragraph,
             mark,
             tap,
             ..
@@ -209,7 +215,7 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Assembled {
             if mark.kind == MarkKind::RowEnd && paragraph.text.is_empty() {
                 continue;
             }
-            flattened = flattened.saturating_add(1);
+            out.flattened = out.flattened.saturating_add(1);
             (MAX_TABLE_DEPTH, MarkKind::Paragraph)
         } else {
             (mark.depth, mark.kind)
@@ -222,7 +228,7 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Assembled {
             stack.push(Level::default());
         }
         let Some(level) = stack.last_mut() else {
-            out.push(Block::Paragraph(paragraph));
+            out.blocks.push(Block::Paragraph(paragraph));
             continue;
         };
         match kind {
@@ -233,6 +239,8 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Assembled {
                 level.cells.push(cell);
             }
             MarkKind::RowEnd => {
+                let mut revisions = std::mem::take(&mut paragraph.mark_revisions);
+                revisions.retain(|r| r.kind != RevisionKind::FormatChange);
                 /* The row mark is no paragraph of any cell; text in one (a
                 damaged file) ends one more cell rather than vanish. */
                 if !paragraph.text.is_empty() {
@@ -262,7 +270,11 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Assembled {
                 }
                 if let Some(level) = stack.last_mut() {
                     let cells = std::mem::take(&mut level.cells);
-                    level.rows.push(RowIn { cells, tap });
+                    level.rows.push(RowIn {
+                        cells,
+                        tap,
+                        revisions,
+                    });
                 }
             }
         }
@@ -270,17 +282,14 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Assembled {
     while !stack.is_empty() {
         close(&mut stack, &mut out);
     }
-    Assembled {
-        blocks: out,
-        flattened,
-    }
+    out
 }
 
 /// Close the innermost open table: a row whose mark never came (the text
 /// ended inside it, or a damaged file) still ends, with no table
 /// properties; the table goes into the cell being read one level up, or
 /// into the body.
-fn close(stack: &mut Vec<Level>, out: &mut Vec<Block>) {
+fn close(stack: &mut Vec<Level>, out: &mut Assembled) {
     let Some(mut level) = stack.pop() else {
         return;
     };
@@ -290,16 +299,18 @@ fn close(stack: &mut Vec<Level>, out: &mut Vec<Block>) {
     if !level.cells.is_empty() {
         level.rows.push(RowIn {
             cells: std::mem::take(&mut level.cells),
-            tap: None,
+            ..RowIn::default()
         });
     }
     if level.rows.is_empty() {
         return;
     }
+    let changed = |r: &RowIn| r.tap.as_ref().is_some_and(|t| t.changed);
+    out.changed += u32::from(level.rows.iter().any(changed));
     let table = Block::Table(build_table(level.rows));
     match stack.last_mut() {
         Some(parent) => parent.cur.push(table),
-        None => out.push(table),
+        None => out.blocks.push(table),
     }
 }
 
@@ -540,6 +551,7 @@ fn build_table(rows: Vec<RowIn>) -> Table {
                 width_before: before.1,
                 grid_after: after.0,
                 width_after: after.1,
+                revisions: row.revisions,
                 ..RowProperties::default()
             },
             cells,

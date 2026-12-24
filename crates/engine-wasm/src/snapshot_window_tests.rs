@@ -81,7 +81,10 @@ fn a_long_table_is_written_down_once() {
         let bytes = snapshot(&mut e);
         /* The entries are the document again, each. */
         let copies = bytes.len() as f64 / before as f64;
-        assert!((copies - entries as f64).abs() < 0.5, "{rows} rows: {copies} copies");
+        assert!(
+            (copies - entries as f64).abs() < 0.5,
+            "{rows} rows: {copies} copies"
+        );
 
         let doc = e.undo.current().clone();
         let mut fresh = test_engine_with_doc(DocumentTree::default());

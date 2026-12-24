@@ -1,5 +1,5 @@
-/* The selected picture's outline, handles and toolbar, in the page's own
- * coordinates (one overlay per page, like `PageSelectionOverlay`).
+/* The selected picture's outline and handles, in the page's own coordinates
+ * (one overlay per page, like `PageSelectionOverlay`).
  *
  * Every drag restyles this overlay only and commits ONE command on release,
  * one undo step: the engine's history is bounded, a command per frame would
@@ -14,11 +14,9 @@
  *     degrees with Shift. Only a picture that has a file can be turned.
  *   - A floating picture (issue #69) is moved by its body. An inline one has
  *     no body layer: a press on it reaches the canvas and keeps it selected.
- *   - The toolbar (issue #82, issue #853) stands above the picture's bounding
- *     box, never turned, and goes while something is dragged. While the
- *     picture is cropped (`CropOverlay`) the handles go and the toolbar stays.
- *     It never moves from under the pointer: every tool changes the box it
- *     stands above, and the second click on "Rotate right" must hit too.
+ *   - One small button, "Layout options", stands outside its upper right
+ *     corner, as in Word; every other tool is on the ribbon's Picture tab. It
+ *     goes while something is dragged or cropped.
  *
  * Issue #191 — `rect` is the picture's UNROTATED frame: outline, handles and
  * body layer turn with it (one CSS rotation about the centre), and a drag is
@@ -26,22 +24,12 @@
  *
  * Issue #206 — a picture inside a text box carries its `story` chain; every
  * command hands it back. */
-import {
-    For,
-    Show,
-    createEffect,
-    createSignal,
-    on,
-    onCleanup,
-    onMount,
-    type JSX,
-} from 'solid-js';
+import { For, Show, createSignal } from 'solid-js';
 import { createEditorState } from '@nge/core';
-import { ImageWrapPicker, PictureTools } from '@nge/ui';
+import { LayoutOptionsButton } from '@nge/ui';
 import { DEGREE, inOneTurn } from '@nge/ui/picture-model';
 import { pictureToolsFor } from '@nge/ui/picture-tools';
 import type { EngineClient } from '../engine/engine-client';
-import { around, windowFrame } from '../input/picture-crop';
 import {
     alongFrame,
     boundsWithKnob,
@@ -83,10 +71,10 @@ const HANDLES: HandleDef[] = [
 
 const MIN_PX = 12;
 
-/** What the toolbar needs above the picture, CSS px; with less on the first
- *  page it hangs below. `.editor-viewport` has 40 px above that page. */
-const TOOLBAR_ROOM = 88;
-const ABOVE_FIRST_PAGE = 40;
+/** The side of the button "Layout options" and its distance from the picture,
+ *  CSS px. */
+const OPTIONS = 32;
+const OPTIONS_GAP = 8;
 
 /** Follows the pointer until it is released, wherever it goes. `onEnd` hears
  *  whether it was let go of or taken away by the browser. */
@@ -114,38 +102,6 @@ function follow(
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', end);
     window.addEventListener('pointercancel', end);
-}
-
-/** The bars above (or below) `box`, held on the page: beside a picture at the
- *  right edge they move left. */
-function PictureToolbar(props: {
-    box: FrameRect;
-    pageWidth: number;
-    below: boolean;
-    onPointer: (over: boolean) => void;
-    children: JSX.Element;
-}) {
-    let bars: HTMLDivElement | undefined;
-    const [width, setWidth] = createSignal(0);
-    onMount(() => {
-        const seen = new ResizeObserver(() => setWidth(bars?.offsetWidth ?? 0));
-        if (bars) seen.observe(bars);
-        onCleanup(() => seen.disconnect());
-    });
-    const left = (): number =>
-        Math.max(0, Math.min(props.box.x, props.pageWidth - width())) - props.box.x;
-    return (
-        <div
-            ref={bars}
-            class="image-toolbar"
-            data-below={props.below ? 'true' : undefined}
-            style={{ left: `${left()}px` }}
-            onPointerEnter={() => props.onPointer(true)}
-            onPointerLeave={() => props.onPointer(false)}
-        >
-            {props.children}
-        </div>
-    );
 }
 
 export function ImageHandlesOverlay(props: {
@@ -189,22 +145,17 @@ export function ImageHandlesOverlay(props: {
         return { frame: onThisPage(at.frame), deg: at.deg };
     };
 
-    /** What the toolbar stands above, unless something is dragged. */
-    const toolbarBox = (): FrameRect | undefined => {
-        const s = props.crop.session();
-        if (s) {
-            const frame = s.place()?.frame;
-            if (!frame || s.dragging() || !selected()) return undefined;
-            return onThisPage(
-                frameBounds(windowFrame(frame, s.degrees, around(s.crop())), s.degrees),
-            );
-        }
+    /** Where "Layout options" stands: right of the picture as it is seen; one
+     *  that reaches the page's edge has it above its corner. */
+    const optionsAt = (): { x: number; y: number } | undefined => {
         const im = selected();
-        if (!im || live()) return undefined;
-        const frame = onThisPage(im.rect);
-        return im.mediaKey === ''
-            ? frameBounds(frame, im.rotationDeg)
-            : boundsWithKnob(frame, im.rotationDeg);
+        if (!im || live() || props.crop.session()) return undefined;
+        const seen = frameBounds(onThisPage(im.rect), im.rotationDeg);
+        const beside = seen.x + seen.w + OPTIONS_GAP;
+        const last = props.store.pageCardCss(props.pageIdx).w - OPTIONS;
+        return beside <= last
+            ? { x: beside, y: seen.y }
+            : { x: last, y: seen.y - OPTIONS - OPTIONS_GAP };
     };
 
     const startMove = (e: PointerEvent): void => {
@@ -337,51 +288,16 @@ export function ImageHandlesOverlay(props: {
         );
     };
 
-    /* Where the toolbar was when the pointer came over it. */
-    const [held, setHeld] = createSignal<{ key: string; box: FrameRect } | undefined>();
-    const toolbarAt = (): FrameRect | undefined => {
-        const box = toolbarBox();
-        const im = selected();
-        const h = held();
-        return box && im && h?.key === pictureKey(im) ? h.box : box;
-    };
-    createEffect(
-        on(toolbarBox, (box) => {
-            if (!box) setHeld(undefined);
-        }),
-    );
-
     return (
         <>
             <CropOverlay mode={props.crop} store={props.store} pageIdx={props.pageIdx} />
-            <Show when={toolbarAt()}>
-                {(b) => (
-                    <div class="image-toolbar-anchor" style={boxStyle(b())}>
-                        <PictureToolbar
-                            box={b()}
-                            pageWidth={props.store.pageCardCss(props.pageIdx).w}
-                            below={
-                                props.pageIdx === 0 && b().y + ABOVE_FIRST_PAGE < TOOLBAR_ROOM
-                            }
-                            onPointer={(over) => {
-                                const im = selected();
-                                setHeld(over && im ? { key: pictureKey(im), box: b() } : undefined);
-                            }}
-                        >
-                            <PictureTools />
-                            <ImageWrapPicker
-                                image={() => {
-                                    const im = selected();
-                                    return im && {
-                                        path: im.path,
-                                        at: im.at,
-                                        floating: im.floating,
-                                        wrap: im.wrap,
-                                        story: im.story,
-                                    };
-                                }}
-                            />
-                        </PictureToolbar>
+            <Show when={optionsAt()}>
+                {(at) => (
+                    <div
+                        class="image-options"
+                        style={{ left: `${at().x}px`, top: `${at().y}px` }}
+                    >
+                        <LayoutOptionsButton />
                     </div>
                 )}
             </Show>
@@ -437,7 +353,7 @@ export function ImageHandlesOverlay(props: {
                         </div>
                         <Show when={turning()}>
                             <div
-                                class="image-toolbar-anchor"
+                                class="image-angle-anchor"
                                 style={boxStyle(boundsWithKnob(b().frame, b().deg))}
                             >
                                 <div class="image-angle">{`${b().deg}°`}</div>

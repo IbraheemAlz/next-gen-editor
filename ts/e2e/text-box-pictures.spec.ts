@@ -1,14 +1,15 @@
 import { test, expect, type Page } from '@playwright/test';
+import { layoutOptions, wrapNow, wrapText } from './helpers/picture-tools';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 /* Issue #206 — pictures inside text-box stories are selectable, draggable,
  * resizable and re-wrappable end to end through the REAL shell pointer
- * path (image hit-test → `ImageHandlesOverlay` → `@nge/ui`
- * `ImageWrapPicker`) + worker + WASM engine:
+ * path (image hit-test → `ImageHandlesOverlay` → `@nge/ui` Wrap Text)
+ * + worker + WASM engine:
  *
  *   load `text_box_pictures.docx` → a real click on the picture in the
- *   box's story selects it (handles + wrap picker, Square checked) → drag
+ *   box's story selects it (handles; Wrap Text says Square) → drag
  *   its body → drag the SE resize handle → "Top and bottom" → the same on
  *   the picture inside the NESTED box → enter the outer box's story and
  *   re-wrap the nested picture from there → save → reload → every edit
@@ -126,14 +127,18 @@ test('select, drag, resize and re-wrap pictures inside text boxes; survive save/
         await page.mouse.move(from.x + dx / dpr, from.y + dy / dpr, { steps: 4 });
         await page.mouse.up();
     };
-    const wrapButton = (label: string) =>
-        page.locator('.image-toolbar').getByRole('radio', { name: label });
+    /** What "Layout options" beside the picture says. */
+    const wrapIs = async (label: string): Promise<void> => {
+        await layoutOptions(page).click();
+        await expect(wrapNow(page)).toHaveText(label);
+        await page.keyboard.press('Escape');
+        await expect(page.getByRole('menu')).toHaveCount(0);
+    };
 
     /* 1 — a real click on the outer story's picture selects it: handles
-       over its rect, the wrap picker live with Square checked. */
+       over its rect, Layout options with Square checked. */
     await select('1@0');
-    await expect(wrapButton('Square')).toHaveAttribute('aria-checked', 'true');
-    await expect(wrapButton('Square')).toBeEnabled();
+    await wrapIs('Square');
 
     /* 2 — drag the body 0.5" right, 0.25" down → MOVE_IMAGE with the
        story chain: the picture moves inside the box by the drag. */
@@ -160,16 +165,16 @@ test('select, drag, resize and re-wrap pictures inside text boxes; survive save/
     const o1 = (await pictures(page))['1@0']!;
     expect(o1.width_emu).toBeLessThan(Math.round(685_800 * 1.45));
 
-    /* 4 — the wrap picker re-wraps it → SET_IMAGE_WRAP with the chain. */
+    /* 4 — Wrap Text re-wraps it → SET_IMAGE_WRAP with the chain. */
     await select('1@0');
-    await wrapButton('Top and bottom').click();
+    await wrapText(page, 'Top and bottom');
     await expect.poll(async () => (await pictures(page))['1@0']!.wrap).toBe('top_and_bottom');
 
     /* 5 — the picture inside the NESTED box: select, drag 0.25" right,
        0.1" down. */
     const n0 = (await pictures(page))['1@0/1@0']!;
     await select('1@0/1@0');
-    await expect(wrapButton('Square')).toHaveAttribute('aria-checked', 'true');
+    await wrapIs('Square');
     await drag(await centerOf(n0), 0.25 * inch, 0.1 * inch);
     await expect
         .poll(async () => {
@@ -182,8 +187,8 @@ test('select, drag, resize and re-wrap pictures inside text boxes; survive save/
         .toEqual([0.25, 0.1]);
 
     /* 6 — inside the outer box's STORY (a click on its text below the
-       nested box), a press on the nested picture still selects it and the
-       picker re-wraps it. */
+       nested box), a press on the nested picture still selects it and
+       Wrap Text re-wraps it. */
     const box0 = await viewportAt(1.3 * inch, 4.85 * inch);
     await page.mouse.click(box0.x, box0.y);
     await expect
@@ -193,7 +198,7 @@ test('select, drag, resize and re-wrap pictures inside text boxes; survive save/
         })
         .toBe('1@0');
     await select('1@0/1@0');
-    await wrapButton('Behind text').click();
+    await wrapText(page, 'Behind text');
     await expect
         .poll(async () => (await pictures(page))['1@0/1@0']!.wrap)
         .toBe('behind_text');

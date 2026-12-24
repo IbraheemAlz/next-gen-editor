@@ -250,7 +250,8 @@ impl Engine {
     ///   (`EnterHeaderFooter.slot`: the replay must materialize a blank
     ///   chain's part exactly as the live entry did, which a selection
     ///   alone cannot); a drop cap (issue #865) with the size its letter
-    ///   came to (the replay has no fonts to measure); page numbers (issue
+    ///   came to (the replay has no fonts to measure); a picture taken out of
+    ///   the line of text (issue #137) with its place; page numbers (issue
     ///   #1050) with the kind of page they went to;
     ///   every other one — and a refused one, whose state
     ///   is unchanged — as the selection session it left
@@ -290,6 +291,10 @@ impl Engine {
         /* Issue #47 — the change that was at hand. */
         if ok && let Some(decided) = self.decided_changes(cmd) {
             return decided;
+        }
+        /* Issue #137 — where a picture stood that now floats. */
+        if let Some(entry) = self.wrap_journal_entry(cmd) {
+            return entry;
         }
         /* Issue #864 — Distribute / AutoFit work from the laid-out sizes. */
         if let Some(entry) = self.table_journal_entry(cmd) {

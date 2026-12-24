@@ -30,10 +30,11 @@
 //! envelope, source markup or structural revision travels
 //! ([`strip_section_marker`]).
 
+use crate::html_note::CopiedNote;
 use crate::{
-    Block, BlockPath, CellWidth, DocumentTree, FieldSpan, HiddenText, InlineObject, LogicalPos,
-    Paragraph, PathStep, RangeTarget, SpanStyle, Table, TableCell, TableRow, VMergeRole,
-    for_each_image_mut, row_extents, strip_section_marker,
+    Block, BlockPath, CellWidth, DocumentTree, FieldSpan, HiddenText, InlineKind, InlineObject,
+    LogicalPos, Paragraph, PathStep, RangeTarget, SpanStyle, Table, TableCell, TableRow,
+    VMergeRole, for_each_image_mut, row_extents, strip_section_marker,
 };
 use std::collections::HashMap;
 
@@ -96,7 +97,7 @@ fn saying_what_is_hidden(
 
 /// How many paragraphs `blocks` hold, at any depth, and how many bytes of
 /// text.
-fn amount(blocks: &[Block]) -> (usize, usize) {
+pub(crate) fn amount(blocks: &[Block]) -> (usize, usize) {
     let sum = |a: (usize, usize), b: (usize, usize)| (a.0 + b.0, a.1 + b.1);
     let one = |b: &Block| match b {
         Block::Paragraph(p) => {
@@ -319,7 +320,7 @@ impl DocumentTree {
         (amount(&whole) != amount(slice)).then_some(whole)
     }
 
-    fn slice(&self, targets: &[RangeTarget], hidden: HiddenText<'_>) -> Vec<Block> {
+    pub(crate) fn slice(&self, targets: &[RangeTarget], hidden: HiddenText<'_>) -> Vec<Block> {
         let mut out = Vec::new();
         let (Some(first), Some(last)) = (targets.first(), targets.last()) else {
             return out;
@@ -454,19 +455,28 @@ impl DocumentTree {
     /// written from: `blocks` (a slice of this document or of one of its
     /// stories) with what they name here — the pictures' bytes (issue
     /// #579), the list definitions, the styles (issue #801), the root's
-    /// namespace bindings (issue #468). A trailing table gets the paragraph Word wants behind it.
-    pub fn clipboard_fragment(&self, mut blocks: Vec<Block>) -> DocumentTree {
+    /// namespace bindings (issue #468), its `notes` (issue #1086). A trailing
+    /// table gets the paragraph Word wants behind it.
+    pub fn clipboard_fragment(
+        &self,
+        mut blocks: Vec<Block>,
+        mut notes: Vec<CopiedNote>,
+    ) -> DocumentTree {
         if matches!(blocks.last(), Some(Block::Table(_))) {
             blocks.push(Block::Paragraph(self.new_paragraph()));
         }
         let mut media = HashMap::new();
-        for_each_image_mut(&mut blocks, &mut |kind| {
+        let mut bring = |kind: &mut InlineKind| {
             if let Some(key) = kind.image_media_key()
                 && let Some(blob) = self.media.get(key)
             {
                 media.entry(key.to_string()).or_insert_with(|| blob.clone());
             }
-        });
+        };
+        for_each_image_mut(&mut blocks, &mut bring);
+        for note in &mut notes {
+            for_each_image_mut(&mut note.body, &mut bring);
+        }
         let mut out = DocumentTree::from_blocks(blocks);
         out.media = media.into();
         out.numbering = self.numbering.clone();
@@ -474,6 +484,9 @@ impl DocumentTree {
         out.style_defaults = self.style_defaults.clone();
         out.style_run_defaults = self.style_run_defaults.clone();
         out.document_root_attrs = self.document_root_attrs.clone();
+        for note in notes {
+            out.set_note_story(note.at.kind, note.at.id as i32, note.body);
+        }
         out
     }
 }

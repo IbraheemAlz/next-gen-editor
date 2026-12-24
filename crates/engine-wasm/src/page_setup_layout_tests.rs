@@ -457,6 +457,7 @@ fn one_page_setup_is_one_undo_step() {
             margins: Some(letter_margins(144.0, 36.0)),
             mirror_margins: Some(true),
             paper: None,
+            vertical_alignment: None,
         },
     );
     assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
@@ -506,6 +507,7 @@ fn a_page_setup_is_made_as_a_whole_or_not_at_all() {
                 margins,
                 mirror_margins,
                 paper: None,
+                vertical_alignment: None,
             },
         );
         assert_eq!((setup(&e), e.undo.depth()), (before.clone(), depth));
@@ -522,6 +524,7 @@ fn a_page_setup_is_made_as_a_whole_or_not_at_all() {
         margins: Some(letter_margins(306.0, 306.0)),
         mirror_margins: Some(true),
         paper: None,
+        vertical_alignment: None,
     };
     let evt = block_on(e.apply(visit(BridgePageOrientation::Portrait)));
     let (kind, message) = refusal(&evt);
@@ -543,6 +546,7 @@ fn a_page_setup_is_made_as_a_whole_or_not_at_all() {
         margins: Some(letter_margins(72.0, 1585.0)),
         mirror_margins: None,
         paper: None,
+        vertical_alignment: None,
     }));
     let (kind, message) = refusal(&evt);
     assert_eq!(kind, Some(bridge::ErrorKind::OutOfRange));
@@ -565,6 +569,7 @@ fn mirrored_margins_are_switched_on_the_laid_out_document() {
         margins: on.then(|| letter_margins(108.0, 54.0)),
         mirror_margins: Some(on),
         paper: None,
+        vertical_alignment: None,
     };
     let sides = |e: &Engine| -> Vec<(f32, f32)> {
         pages_of(e)
@@ -626,6 +631,7 @@ fn switching_mirrored_margins_writes_that_element_and_nothing_else() {
         margins: None,
         mirror_margins: Some(on),
         paper: None,
+        vertical_alignment: None,
     };
     let source = format_docx::test_fixtures::mirror_margins_docx();
     let with = parts(&source);
@@ -683,6 +689,7 @@ fn a_recovered_page_setup_is_still_one_undo_step() {
                     margins: Some(letter_margins(144.0, 36.0)),
                     mirror_margins: Some(true),
                     paper: None,
+                    vertical_alignment: None,
                 },
             ],
             renderer_downgrade: None,

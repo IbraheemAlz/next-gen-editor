@@ -245,7 +245,19 @@ impl KeptTable {
         let tail = old.iter_shared().rev().zip(new.iter_shared().rev());
         let mut tail = tail.take(most).take_while(same).count();
 
-        if self.table.grid != table.grid || self.table.props != table.props {
+        /* Every field of a table is named: a new one is compared here, or says
+        why the layout does not read it. */
+        let engine::Table {
+            grid,
+            props,
+            rows: _,
+            /* What the writer keeps of the file. */
+            dirty: _,
+            source_xml: _,
+            body_xml: _,
+            source_markup: _,
+        } = &self.table;
+        if *grid != table.grid || *props != table.props {
             return None;
         }
         let changed = old.range(head..old.len() - tail);

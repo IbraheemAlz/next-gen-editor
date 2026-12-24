@@ -21,7 +21,8 @@
 //! separates tables, 2.4.3), the `sprmTInsert` / `sprmTDelete` /
 //! `sprmTDxaCol` cell operations Word writes only inside `sprmPTableProps`
 //! (which is not processed: Word also writes `sprmTDefTable` for every
-//! row, 2.4.3), revision marks.
+//! row, 2.4.3). A tracked change of the formatting (`sprmTPropRMark`) is only
+//! noticed (issue #660): the row shows what the modifiers behind its wall say.
 
 use engine::{
     Alignment, BorderStroke, CellBorders, CellMargins, CellWidth, MAX_POINT_FIELD_TWIPS, RowHeight,
@@ -66,6 +67,7 @@ const T_DEF_TABLE_SHD_RAW: u16 = 0xD670;
 const T_DEF_TABLE_SHD_RAW2ND: u16 = 0xD671;
 const T_DEF_TABLE_SHD_RAW3RD: u16 = 0xD672;
 const T_JC: u16 = 0x548A;
+const T_PROP_RMARK: u16 = 0xD667;
 
 /// A row has at most 63 cells (2.4.3; `TDefTableOperand.NumberOfColumns`
 /// MUST NOT exceed 63). Cell indices of the cell-range sprms are held to
@@ -160,6 +162,8 @@ pub(crate) struct Tap {
     /// `sprmTIstd`: the table style (only compared: two rows with
     /// different styles belong to different tables, 2.4.3).
     pub(crate) istd: Option<u16>,
+    /// `sprmTPropRMark`: the formatting is a tracked change.
+    pub(crate) changed: bool,
 }
 
 /// An XAS / YAS value (signed twips) held to Word's 22 in.
@@ -222,6 +226,8 @@ impl Tap {
             T_F_BIDI90 => self.bidi90 = flag(p),
             T_F_AUTOFIT => self.autofit = flag(p),
             T_ISTD => self.istd = u16_at(op, 0),
+            /* PropRMarkOperand (2.9.218): its size, then whether. */
+            T_PROP_RMARK => self.changed = op.get(1).is_some_and(|&v| v != 0),
             /* A YAS: 0 = sized by the content, positive "at least",
             negative "exact" (the magnitude). */
             T_DYA_ROW_HEIGHT => {
