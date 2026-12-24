@@ -150,4 +150,17 @@ describe('every word of the interface has its Arabic (issue #454)', () => {
         }
         expect(wrong).toEqual([]);
     });
+
+    it('has room for the dots under its letters where a line is cut at its end', () => {
+        const dir = `${ROOT}packages/ui/src/`;
+        const cut = readdirSync(dir)
+            .filter((file) => file.endsWith('.css'))
+            .flatMap((file) =>
+                [...readFileSync(`${dir}${file}`, 'utf8').matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+                    .filter(([, , says]) => says!.includes('text-overflow:'))
+                    .filter(([, , says]) => /(?<!text-)overflow(-y)?:/.test(says!))
+                    .map(([, box]) => `${file}: ${box!.trim().split('\n').at(-1)}`),
+            );
+        expect(cut, 'say `overflow-x: clip`').toEqual([]);
+    });
 });

@@ -28,7 +28,7 @@
 .nge-linkcard__title,
 .nge-linkcard__dead,
 .nge-linkcard__address {
-    overflow: hidden;
+    overflow-x: clip;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
