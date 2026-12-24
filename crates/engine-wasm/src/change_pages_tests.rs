@@ -49,8 +49,8 @@ fn drawn_on(e: &mut Engine, at: EnginePos) -> Option<u32> {
     let snap = e.layout_snapshot.borrow();
     let snap = snap.as_ref().expect("a layout");
     let order = snap.order(render::scene::PAGE_GAP_PT * e.scale());
-    let tops = (0..snap.pages.len()).filter(|&i| order.top_of(i) <= caret.y);
-    tops.last().map(|i| i as u32 + 1)
+    let mut tops = (0..snap.pages.len()).filter(|&i| order.top_of(i) <= caret.y);
+    tops.next_back().map(|i| i as u32 + 1)
 }
 
 fn laid_out(e: &mut Engine) {
