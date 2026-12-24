@@ -51,6 +51,8 @@ use web_sys::OffscreenCanvasRenderingContext2d;
 /// Issue #758 — the accessibility mirror's list items and the diff behind
 /// its deltas.
 mod a11y_delta;
+/// Issue #256 — a page break in a table cell does nothing.
+mod cell_breaks;
 mod error_reply;
 /// Issues #126 / #782 — field overlays on laid-out paragraphs, cells
 /// included: the one builder and the box ↔ model walks.
@@ -3849,20 +3851,27 @@ impl<'a> StyleContext<'a> {
         }
     }
 
-    /// Issue #356 — `para` as it lays out under this context's cell
-    /// layer: its properties with what the table style changes
-    /// (`StyleCascade::cell_props`); borrowed when it changes nothing.
+    /// Issue #356 — `para` as it lays out in this context's cell: its
+    /// properties with what the table style changes
+    /// (`StyleCascade::cell_props`), and without its page breaks (issue
+    /// #256, [`cell_breaks`]); borrowed when neither changes anything.
     fn cell_paragraph<'p>(
         &self,
         para: &'p engine::Paragraph,
     ) -> std::borrow::Cow<'p, engine::Paragraph> {
-        match self.cascade.cell_props(para, self.para_defaults) {
-            Some(props) => std::borrow::Cow::Owned(engine::Paragraph {
-                props,
-                ..para.clone()
-            }),
-            None => std::borrow::Cow::Borrowed(para),
+        let props = self.cascade.cell_props(para, self.para_defaults);
+        let text = cell_breaks::laid_out(&para.text);
+        if props.is_none() && text.is_none() {
+            return std::borrow::Cow::Borrowed(para);
         }
+        let mut laid = para.clone();
+        if let Some(props) = props {
+            laid.props = props;
+        }
+        if let Some(text) = text {
+            laid.text = text;
+        }
+        std::borrow::Cow::Owned(laid)
     }
 
     /// Issue #80 — thread the paint's resolved note markers.
@@ -6728,10 +6737,11 @@ fn paragraph_min_max_advance(
     scale: f32,
 ) -> (f32, f32) {
     use text_pipeline::break_opportunities;
-    if para.text.is_empty() {
+    let text = cell_breaks::read(&para.text);
+    if text.is_empty() {
         return (0.0, 0.0);
     }
-    let breaks = break_opportunities(&para.text);
+    let breaks = break_opportunities(&text);
     let mut longest = 0.0_f32;
     let mut total = 0.0_f32;
     for window in breaks.windows(2) {
@@ -6740,7 +6750,7 @@ fn paragraph_min_max_advance(
         if a >= b {
             continue;
         }
-        let seg = &para.text[a..b];
+        let seg = &text[a..b];
         let seg_w = measure_segment_advance(seg, fonts, cfg, scale);
         if seg_w > longest {
             longest = seg_w;
@@ -10599,6 +10609,7 @@ fn build_a11y_table(
                     push_a11y_paragraph(&mut nodes, p, cell_dirs, cell_scope, &cell_path);
                 }
             }
+            cell_breaks::read_nodes(&mut nodes);
             out_cells.push(A11yCell {
                 row: r as u32,
                 col: region.map_or(c as u32, |g| g.left),

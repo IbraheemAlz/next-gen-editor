@@ -1,7 +1,8 @@
 //! Small layout facts measured in Word's own page rendering (24 December
 //! 2026), end to end from a `.docx`: what justification stretches and what a
-//! soft break does to its line (issue #603), and the empty sheet a two-sided
-//! document leaves in front of a restarted page number (issue #876).
+//! soft break does to its line (issue #603), the empty sheet a two-sided
+//! document leaves in front of a restarted page number (issue #876), and a
+//! page break inside a table cell (issue #256).
 
 use super::*;
 use format_docx::test_fixtures::settings_docx;
@@ -257,4 +258,88 @@ fn the_blank_sheet_is_empty_counted_and_printed() {
         Event::PdfExported { pages, .. } => assert_eq!(pages, 3, "printed sheets"),
         other => panic!("export: {other:?}"),
     }
+}
+
+/* ---------------- issue #256: a page break in a cell ---------------- */
+
+const PAGE_BREAK: &str = "<w:br w:type=\"page\"/>";
+
+/// `before`, `between`, `after` in one run of the first cell of a table that
+/// sizes its columns to their content; a paragraph follows.
+fn cell_docx(between: &str) -> Vec<u8> {
+    let cell = |content: &str| format!("<w:tc><w:tcPr/><w:p><w:r>{content}</w:r></w:p></w:tc>");
+    let body = format!(
+        "<w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/></w:tblPr><w:tblGrid>\
+         <w:gridCol w:w=\"0\"/><w:gridCol w:w=\"0\"/></w:tblGrid><w:tr>{}{}</w:tr></w:tbl>\
+         <w:p><w:r><w:t>below</w:t></w:r></w:p>",
+        cell(&format!("<w:t>before</w:t>{between}<w:t>after</w:t>")),
+        cell("<w:t>beside</w:t>"),
+    );
+    settings_docx(&body, &sect_pr(), "", "")
+}
+
+/// The one line of the first cell and the table's column widths.
+fn cell_line(e: &Engine) -> (LineBox, Vec<f32>) {
+    let pages = build(e);
+    assert_eq!(pages.len(), 1, "no new page");
+    let table = pages[0].blocks[0].as_table().expect("a table");
+    let text = table.rows[0].cells[0].content[0]
+        .as_paragraph()
+        .expect("text");
+    assert_eq!(text.lines.len(), 1, "no new line");
+    (text.lines[0].clone(), table.columns.clone())
+}
+
+/// `before`, a page break and `after` look exactly like `beforeafter`; the
+/// caret stops on both sides of the break at one place; the break is still
+/// in the text and saves back.
+#[test]
+fn a_page_break_in_a_table_cell_does_nothing() {
+    let source = cell_docx(PAGE_BREAK);
+    let mut e = open(source.clone());
+    let (broken, columns) = cell_line(&e);
+    let (plain, plain_columns) = cell_line(&open(cell_docx("")));
+    let ink = |line: &LineBox| -> Vec<(u16, f32)> {
+        let glyphs = line.runs.iter().flat_map(|r| &r.glyphs);
+        glyphs
+            .filter(|g| g.id != 0)
+            .map(|g| (g.id, g.x_advance))
+            .collect()
+    };
+    assert_eq!(ink(&broken), ink(&plain));
+    assert_eq!(ink(&plain).len(), "beforeafter".len());
+    near(broken.width, plain.width, "line width");
+    near(broken.height, plain.height, "line height");
+    assert_eq!(columns, plain_columns);
+
+    let geom = e.document_geometry().expect("geometry");
+    let stop = |byte: u32| {
+        let slot = geom[0].slots.iter().find(|s| s.byte == byte);
+        slot.unwrap_or_else(|| panic!("no stop at {byte}")).x
+    };
+    near(stop(7), stop(6), "both sides of the break");
+    assert!(stop(5) < stop(6) && stop(7) < stop(8));
+    assert_saves_unchanged(&mut e, &source);
+}
+
+/// What a screen reader and a PDF reader get is `beforeafter` too.
+#[test]
+fn a_page_break_in_a_table_cell_is_not_read() {
+    let mut e = open(cell_docx(PAGE_BREAK));
+    let tree = format!("{:?}", apply(&mut e, Command::RequestAccessibilityDelta));
+    assert!(tree.contains("beforeafter"), "{tree}");
+    let conformance = bridge::PdfConformance::Ua1;
+    let Event::PdfExported { bytes, .. } = apply(&mut e, Command::ExportPdf { conformance }) else {
+        panic!("export");
+    };
+    let text = format_pdf::test_support::extracted_text(&bytes).concat();
+    assert!(text.contains("beforeafter"), "{text:?}");
+}
+
+/// Outside a table the same run opens a new page, as before.
+#[test]
+fn a_page_break_in_the_body_still_opens_a_page() {
+    let body = format!("<w:p><w:r><w:t>before</w:t>{PAGE_BREAK}<w:t>after</w:t></w:r></w:p>");
+    let e = open(settings_docx(&body, &sect_pr(), "", ""));
+    assert_eq!(build(&e).len(), 2);
 }

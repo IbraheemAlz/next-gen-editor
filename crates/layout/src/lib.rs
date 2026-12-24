@@ -50,7 +50,7 @@ pub use boxes::{
     SpanFace, StyleSpan, TabLeaderKind, TableBox, TableCellBox, TableRowBox, TextAttrs,
     TextBoxFrame, TextBoxGlyph, VisualRun, WrapSide, stacked_height,
 };
-pub use break_rules::BreakRules;
+pub use break_rules::{BreakRules, INERT_BREAK};
 pub use column_flow::{ColumnReflow, refit_fragment};
 pub use engine::{ColumnBand, ColumnLayout};
 pub use floats::{resolve_page_floats, story_frame_page};

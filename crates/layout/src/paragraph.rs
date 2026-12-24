@@ -2584,7 +2584,7 @@ fn shape_group(
         post: &stretch[g_end..],
         mark_clusters: seam_in_grapheme,
     };
-    let shaped = text_pipeline::shape_text_in_context(face, &text, direction, px_size, context);
+    let mut shaped = text_pipeline::shape_text_in_context(face, &text, direction, px_size, context);
     /* Source cluster of every glyph, relative to the group start. */
     let src_cluster = |g: &text_pipeline::ShapedGlyph| -> u32 {
         match map.as_deref() {
@@ -2595,6 +2595,7 @@ fn shape_group(
             None => g.cluster,
         }
     };
+    crate::break_rules::drop_inert_advances(&mut shaped.glyphs, raw, src_cluster);
     let mut starts: Vec<u32> = shaped.glyphs.iter().map(src_cluster).collect();
     starts.sort_unstable();
     starts.dedup();

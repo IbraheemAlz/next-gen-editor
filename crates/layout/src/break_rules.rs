@@ -45,6 +45,30 @@ fn ends_at_soft_break(line: &LineBox, text: &str) -> bool {
         .is_some_and(|c| c == '\u{2028}' || c == engine::run_content::CARRIAGE_RETURN)
 }
 
+/// Issue #256 — the stand-in for a break character that does nothing where
+/// it stands (a page break in a table cell). One byte long like the break, so
+/// every offset into the text holds; UAX #14 gives it no line break
+/// opportunity (class CM), the caret still stops on both sides of it, and it
+/// takes no width ([`drop_inert_advances`]) and paints nothing.
+pub const INERT_BREAK: char = '\u{1}';
+
+/// Issue #256 — an [`INERT_BREAK`] takes no room: `at` gives a glyph's byte
+/// in the shaped `text`.
+pub(crate) fn drop_inert_advances(
+    glyphs: &mut [text_pipeline::ShapedGlyph],
+    text: &str,
+    at: impl Fn(&text_pipeline::ShapedGlyph) -> u32,
+) {
+    if !text.contains(INERT_BREAK) {
+        return;
+    }
+    for g in glyphs {
+        if text.as_bytes().get(at(g) as usize) == Some(&(INERT_BREAK as u8)) {
+            g.x_advance = 0.0;
+        }
+    }
+}
+
 /// Issue #603 — the ONE white space justification stretches, as in Word:
 /// U+0020. A no-break space, an em space, an ideographic space … keep the
 /// width they were typed for, and a tab the one its stop gives it.

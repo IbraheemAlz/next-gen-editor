@@ -312,3 +312,25 @@ test('#572: a click in paragraph spacing lands in the paragraph that owns it', a
     expect(await paragraphText(page, top(1))).toBe(`${LOWER}!`);
     expect(await paragraphText(page, top(0))).toBe(UPPER);
 });
+
+/* ------------------------------------------------------------------ */
+/* #256 — a page break inside a cell. */
+
+test('#256: a page break in a table cell makes no line, and a click behind the text types behind it', async ({
+    page,
+}) => {
+    const broken = '<w:p><w:r><w:t>ab</w:t><w:br w:type="page"/><w:t>cd</w:t></w:r></w:p>';
+    await openDocx(page, table(tr(tc(broken) + tc(p('beside')))) + p('outro'));
+    const first = cellIn(0, 0, 0);
+    const end = 'ab\fcd'.length;
+    const start = await caretRect(page, first, 0);
+    const last = await caretRect(page, first, end);
+    expect(last.y, 'one line').toBeCloseTo(start.y, 1);
+    expect(last.x).toBeGreaterThan(start.x);
+
+    await clickAt(page, last.x + 8, mid(start));
+    expect(await caret(page)).toEqual({ path: first, offset: end });
+    await page.keyboard.type('X');
+    expect(await paragraphText(page, first)).toBe('ab\fcdX');
+    await expect(page.locator('.a11y-mirror td').first()).toHaveText('abcdX');
+});

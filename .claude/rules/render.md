@@ -535,6 +535,15 @@ hard failure so CI catches a new loop instead of a silent recovery.
   `advance_with_keep_chain`), the last space-after counts in the last
   part. The #379 table key hashes the spacing and the verified hit checks
   it. Header / footer bands do not apply spacing yet (#816).
+- **A page break inside a cell does nothing (issue #256).** Word prints
+  `before`, a page break, `after` as `beforeafter`: no page, no line. The
+  text keeps the U+000C (it saves back); whatever SHOWS a cell paragraph
+  reads it through engine-wasm `cell_breaks`: layout by
+  `StyleContext::cell_paragraph` (so both caches key it), where the break is
+  `layout::INERT_BREAK`, one byte like the break (every offset holds, the
+  caret stops on both sides), with no width, no ink and no line break
+  opportunity; the column widths and the a11y mirror without it. Never lay a
+  cell paragraph out from the model's text.
 - **A nested table stays inside its host cell (issue #607).** A
   `<w:tblGrid>` width is a preference, never content (`GridRole`): a cell
   is at least as wide as its longest word and its nested tables' words
