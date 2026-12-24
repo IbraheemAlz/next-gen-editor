@@ -2,7 +2,8 @@
  * LineNumbersDialog — Word's "Line Numbers" (issue #865), for the sections
  * the selection touches: on or off, the first number, the distance from the
  * text, which numbers show, and where the count restarts. A draft until OK,
- * which gives all of them what it shows in ONE `Command::SetLineNumbering`.
+ * which gives all of them what it shows in ONE `Command::SetLineNumbering`,
+ * once something was changed.
  */
 import { createEffect, createSignal, createUniqueId, For, on, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
@@ -43,6 +44,9 @@ export const LineNumbersDialog: Component<LineNumbersDialogProps> = (props) => {
        dialog open: the user has not seen yet that the value went back. */
     let refused = false;
     const newPress = () => (refused = false);
+    /** What it opened with: selected sections that differ stay as they are
+     *  until the user changes something. */
+    let opened = draft();
 
     /* The section as the dialog opens; later selection events must not take
        the user's draft away. */
@@ -51,7 +55,8 @@ export const LineNumbersDialog: Component<LineNumbersDialogProps> = (props) => {
             () => props.open,
             (open) => {
                 if (!open) return;
-                setDraft(lineNumbersDraft(state.sectionGeometry()));
+                opened = lineNumbersDraft(state.sectionGeometry());
+                setDraft(opened);
                 setMessage('');
                 newPress();
             },
@@ -101,6 +106,10 @@ export const LineNumbersDialog: Component<LineNumbersDialogProps> = (props) => {
 
     const apply = async () => {
         if (refused || busy()) return;
+        if (draft() === opened) {
+            props.onClose();
+            return;
+        }
         setBusy(true);
         try {
             const evt = await cmd.setLineNumbering(lineNumbersPatch(draft()));
