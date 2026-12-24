@@ -149,3 +149,68 @@ fn an_edit_reaches_a_bound_control_only_where_one_stands() {
     assert!(freed.bound_controls().is_empty());
     assert_eq!(freed.content_controls().len(), 1, "the control stays");
 }
+
+/// What a part stores for the words of a control is what the control shows for
+/// that value again, in every kind that can be bound.
+#[test]
+fn a_value_is_stored_as_the_control_reads_it() {
+    const ITEMS: &str = "<w:listItem w:displayText=\"North\" w:value=\"n\"/>\
+                         <w:listItem w:displayText=\"South\" w:value=\"s\"/>";
+    let list = |name: &str| format!("<w:{name}>{ITEMS}</w:{name}>");
+    let date = |stored: &str| format!("<w:date><w:storeMappedDataAs w:val=\"{stored}\"/></w:date>");
+    let one = document(&["a title"], 0).bound_controls().remove(0);
+    let control = |props: &str, text: &str| {
+        let parsed = ContentControl::parse(&opener(props)).expect("a control");
+        BoundControl {
+            control: PlacedControl {
+                control: parsed,
+                ..one.control.clone()
+            },
+            says: ControlSays {
+                text: text.to_owned(),
+                checked: props.contains("checked w14:val=\"1\""),
+                date: (text == "24 December 2026").then_some((2026, 12, 24)),
+            },
+            ..one.clone()
+        }
+    };
+    let (dropdown, combo) = (list("dropDownList"), list("comboBox"));
+    for (props, text, value) in [
+        ("<w:text/>", "a title", Some("a title")),
+        ("<w:text/>", "", Some("")),
+        ("<w:text w:multiLine=\"1\"/>", "a\u{2028}b", Some("a\nb")),
+        (&dropdown, "South", Some("s")),
+        (&dropdown, "West", None),
+        (&combo, "North", Some("n")),
+        (&combo, "West", Some("West")),
+        ("<w:date/>", "24 December 2026", Some("24 December 2026")),
+        (&date("date"), "24 December 2026", Some("2026-12-24")),
+        (
+            &date("dateTime"),
+            "24 December 2026",
+            Some("2026-12-24T00:00:00"),
+        ),
+        (&date("date"), "soon", None),
+        (
+            "<w14:checkbox><w14:checked w14:val=\"1\"/></w14:checkbox>",
+            "\u{2612}",
+            Some("true"),
+        ),
+        ("<w14:checkbox/>", "\u{2610}", Some("false")),
+        ("<w:richText/>", "a title", None),
+    ] {
+        let c = control(props, text);
+        assert_eq!(c.stored().as_deref(), value, "{props} {text}");
+        if let Some(value) = value {
+            let shown = Shown::of(&c.control.control, value).expect("shown");
+            assert!(c.shows(&shown), "{props} {value}: {shown:?}");
+        }
+    }
+    /* What the control cannot show leaves it as it is; the words of a line
+    stay one line. */
+    let of = |props: &str, value: &str| Shown::of(&control(props, "").control.control, value);
+    assert_eq!(of(&dropdown, "w"), None);
+    assert_eq!(of(&date("date"), "soon"), None);
+    assert_eq!(of("<w:text/>", "a\nb"), Some(Shown::Text("a b".into())));
+    assert_eq!(of("<w14:checkbox/>", " 1 "), Some(Shown::Check(true)));
+}
