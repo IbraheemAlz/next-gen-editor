@@ -320,7 +320,7 @@ fn what_cannot_be_recorded_is_still_refused() {
         ),
         (
             INTRO,
-            r#""SET_DROP_CAP","drop_cap":{"kind":"Drop","lines":3,"distance_pt":0.0}"#,
+            r#""SET_DROP_CAP","drop_cap":{"kind":"Dropped","lines":3,"distance_pt":0.0}"#,
         ),
         (INTRO, r#""SET_PAGE_SETUP","mirror_margins":true"#),
         (INTRO, r#""SET_EVEN_ODD_HEADERS","enabled":true"#),

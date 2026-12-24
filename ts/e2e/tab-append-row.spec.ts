@@ -8,7 +8,8 @@ import { expectNoMessage, toast } from './helpers/messages';
  * (Word), and that is an edit although it travels as a caret move:
  *
  *  - a protected document refuses it (it used to grow a read-only table) and
- *    says why in the toast; walking the cells still works;
+ *    says why in the toast; walking the cells still works; one for tracked
+ *    changes records it (#814);
  *  - an accepted one leaves the document unsaved;
  *  - with Track Changes on the row is an inserted row: the review pane lists
  *    it, Reject all removes it, a save writes `<w:trPr><w:ins>`;
@@ -116,7 +117,6 @@ for (const [edit, why] of [
     ['readOnly', 'read-only'],
     ['comments', 'comments only'],
     ['forms', 'filling in forms'],
-    ['trackedChanges', 'tracked changes only'],
 ] as const) {
     test(`a ${edit}-protected table does not grow by Tab`, async ({ page }) => {
         await open(page, edit);
@@ -134,6 +134,18 @@ for (const [edit, why] of [
         expect((await savedXml(page)).match(/<w:tr[ >]/g)).toHaveLength(1);
     });
 }
+
+/* Issue #814 - it takes every change that is recorded. */
+test('a document for tracked changes grows by Tab, the new row recorded', async ({ page }) => {
+    await open(page, 'trackedChanges');
+    await clickCell(page, 1);
+    await page.keyboard.press('Tab');
+    expect(await caretCell(page)).toEqual([1, 0]);
+    await expectNoMessage(toast(page));
+    await expect(reviewRows(page)).toHaveCount(1);
+    await expect(reviewRows(page)).toContainText('Table row inserted');
+    expect(await savedXml(page)).toMatch(/<w:trPr>\s*<w:ins [^>]*\/>\s*<\/w:trPr>/);
+});
 
 test('the row Tab appends leaves the document unsaved; a cell step does not', async ({ page }) => {
     await open(page);
