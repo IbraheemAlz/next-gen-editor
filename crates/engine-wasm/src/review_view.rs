@@ -294,8 +294,8 @@ impl Engine {
     /// ([`Self::picture_count`]).
     pub(crate) fn shown_image_count(&self) -> u32 {
         match self.lens() {
-            Some(lens) => lens.shown().count_inline_images(),
-            None => self.undo.current().count_inline_images(),
+            Some(lens) => lens.shown().count_framed_objects(),
+            None => self.undo.current().count_framed_objects(),
         }
     }
 

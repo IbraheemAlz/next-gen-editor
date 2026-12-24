@@ -21,7 +21,7 @@ impl Engine {
         match &self.active_story {
             StoryTarget::Body | StoryTarget::TextBox { .. } => body,
             StoryTarget::Header { .. } | StoryTarget::Footer { .. } | StoryTarget::Note { .. } => {
-                body.saturating_add(self.with_selection_doc(|d| d.count_inline_images()))
+                body.saturating_add(self.with_selection_doc(|d| d.count_framed_objects()))
             }
         }
     }

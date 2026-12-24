@@ -31,12 +31,29 @@ pub struct PictureFrameChange {
     pub offset_v_emu: Option<i64>,
 }
 
+impl InlineKind {
+    /// `true` for an object with a frame of its own: what is selected with
+    /// handles, resized, moved and wrapped. A formula, a form field and the
+    /// mark of a note are text; a watermark is changed from its menu.
+    pub fn has_frame(&self) -> bool {
+        matches!(
+            self,
+            Self::Image { .. } | Self::HorizontalLine(_) | Self::TextBox { .. }
+        )
+    }
+}
+
 /// Give an object with handles this size; answers whether that changed it.
 /// Never past Word's 22 in (#459), whoever calls.
 pub(crate) fn resize(io: &mut InlineObject, width_emu: i64, height_emu: i64) -> bool {
     let extent = (clamp_extent_emu(width_emu), clamp_extent_emu(height_emu));
     match &mut io.kind {
         InlineKind::Image {
+            width_emu,
+            height_emu,
+            ..
+        }
+        | InlineKind::TextBox {
             width_emu,
             height_emu,
             ..

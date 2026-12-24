@@ -9511,29 +9511,26 @@ impl DocumentTree {
         self.blocks.len() as u32
     }
 
-    /// Issue #44 — count of inline images across the whole document
-    /// (body + table cells). Lets the shell skip its `GetImageRects`
-    /// refresh for image-free documents. Cheap O(paragraphs) walk.
+    /// Issue #44 — count of the objects with handles
+    /// ([`InlineKind::has_frame`]) across the whole document (body + table
+    /// cells). Lets the shell skip its `GetImageRects` refresh for a
+    /// document without one. Cheap O(paragraphs) walk.
     ///
-    /// Issue #206 — pictures inside text-box stories (and boxes nested in
+    /// Issue #206 — those inside text-box stories (and boxes nested in
     /// them) count too: the image-geometry query lists them, so a document
     /// whose only pictures live in a box must still trigger the refresh.
     /// The walk is bounded by the tree's own (finite) story nesting.
     ///
     /// Issue #717 — every rendered paragraph is walked, nested tables
-    /// included ([`walk_paragraphs`]). Issue #860 — a horizontal line is
-    /// selected like a picture and counts.
-    pub fn count_inline_images(&self) -> u32 {
+    /// included ([`walk_paragraphs`]).
+    pub fn count_framed_objects(&self) -> u32 {
         fn count(p: &Paragraph, n: &mut u32) {
             for io in &p.inline_objects {
-                match &io.kind {
-                    InlineKind::Image { .. } | InlineKind::HorizontalLine(_) => {
-                        *n = n.saturating_add(1);
-                    }
-                    InlineKind::TextBox { story, .. } => {
-                        walk_paragraphs(&story.body, &mut |sp: &Paragraph| count(sp, n));
-                    }
-                    _ => {}
+                if io.kind.has_frame() {
+                    *n = n.saturating_add(1);
+                }
+                if let InlineKind::TextBox { story, .. } = &io.kind {
+                    walk_paragraphs(&story.body, &mut |sp: &Paragraph| count(sp, n));
                 }
             }
         }
@@ -11823,12 +11820,7 @@ impl DocumentTree {
         mutate_changed_paragraphs_in_top(&mut blocks, std::slice::from_ref(path), |_, para| {
             let mut changed = false;
             for io in &mut para.inline_objects {
-                if io.at == at
-                    && matches!(
-                        io.kind,
-                        InlineKind::Image { .. } | InlineKind::HorizontalLine(_)
-                    )
-                {
+                if io.at == at && io.kind.has_frame() {
                     changed |= f(io);
                 }
             }
@@ -17199,7 +17191,7 @@ mod tests {
         let moved = d.move_floating_image_at(&BlockPath::top(0), 0, 5, 5);
         assert!(!first_object(&moved).is_floating());
         assert_eq!(moved.count_floating_images(), 0);
-        assert_eq!(moved.count_inline_images(), 1);
+        assert_eq!(moved.count_framed_objects(), 1);
     }
 
     /// Issue #82 — the wrap setter changes the mode, drops the verbatim
@@ -17314,9 +17306,9 @@ mod tests {
     }
 
     #[test]
-    fn count_inline_images_walks_body_and_cells() {
+    fn count_framed_objects_walks_body_cells_and_boxes() {
         let mut d = DocumentTree::from_text("plain");
-        assert_eq!(d.count_inline_images(), 0);
+        assert_eq!(d.count_framed_objects(), 0);
         d.blocks.push_back(Block::Paragraph(Paragraph {
             text: "\u{FFFC}\u{FFFC}".into(),
             inline_objects: vec![
@@ -17349,7 +17341,7 @@ mod tests {
             ],
             ..Default::default()
         }));
-        assert_eq!(d.count_inline_images(), 2);
+        assert_eq!(d.count_framed_objects(), 2);
         /* Issue #206 — a picture inside a text box's story counts too. */
         let (boxed, host, at) = d.insert_text_box_at(
             LogicalPos {
@@ -17376,9 +17368,10 @@ mod tests {
             });
         }
         let boxed = boxed.with_updated_text_box(&host, at, story.blocks.iter().cloned().collect());
-        assert_eq!(boxed.count_inline_images(), 3);
+        /* Issue #167 — and so does the box. */
+        assert_eq!(boxed.count_framed_objects(), 4);
         let tree = boxed.text_box_story_tree(&[(host, at)]).expect("story");
-        assert_eq!(tree.count_inline_images(), 1);
+        assert_eq!(tree.count_framed_objects(), 1);
     }
 
     /// Issue #80 — typing before an inline anchor slides it right with
