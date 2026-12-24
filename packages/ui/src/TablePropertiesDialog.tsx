@@ -82,6 +82,7 @@ export const TablePropertiesDialog: Component<TablePropertiesDialogProps> = (pro
                 type="text"
                 inputmode="decimal"
                 aria-label={p.label}
+                title={p.unit === 'pt' ? 'Points, or a number with cm, mm or in' : undefined}
                 value={p.value}
                 disabled={p.disabled ?? false}
                 onInput={(e) => p.onInput(e.currentTarget.value)}

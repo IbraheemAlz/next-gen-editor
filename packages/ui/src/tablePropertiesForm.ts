@@ -75,16 +75,23 @@ export function suggestedMeasure(kind: string, shownPt: number | undefined): str
 const MAX_PT = 1584;
 const MAX_PERCENT = 600;
 
-/** The number in `raw`, or why it is none. */
+/** Points per unit a measure may be typed in, as in Word's boxes. */
+const UNITS: Record<string, number> = { pt: 1, in: 72, '"': 72, cm: 72 / 2.54, mm: 72 / 25.4 };
+
+/** The number in `raw`, or why it is none. A measure in points also takes
+ *  "2 cm", "20 mm", "1 in"; a percentage its sign. */
 function measure(
     raw: string,
     label: string,
     max: number,
-    unit: string,
+    unit: 'pt' | 'percent',
     min = 0,
 ): number | { error: string } {
-    const value = Number(raw.trim().replace(',', '.'));
-    return raw.trim() === '' || !Number.isFinite(value) || value < min || value > max
+    const [, digits = '', suffix = ''] = raw.trim().match(/^(-?[\d.,]+)\s*(\D*)$/) ?? [];
+    const factor =
+        suffix === '' ? 1 : unit === 'pt' ? UNITS[suffix.toLowerCase()] : suffix === '%' ? 1 : undefined;
+    const value = Number(digits.replace(',', '.')) * (factor ?? NaN);
+    return digits === '' || !Number.isFinite(value) || value < min || value > max
         ? { error: `${label}: type a number from ${min} to ${max} ${unit}.` }
         : value;
 }

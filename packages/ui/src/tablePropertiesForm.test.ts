@@ -88,6 +88,17 @@ describe('table properties form', () => {
         expect(answer).toEqual({
             error: 'Preferred width: type a number from 0 to 1584 pt.',
         });
+        for (const [raw, points] of [['2 cm', 56.69], ['1in', 72], ['25.4 mm', 72], ['36 pt', 36]] as const) {
+            const typed = patchFrom(form, { ...form, widthKind: 'POINTS', width: raw }, t);
+            const width = 'patch' in typed ? typed.patch?.width : undefined;
+            expect(width?.kind === 'POINTS' ? width.points : NaN, raw).toBeCloseTo(points, 1);
+        }
+        expect(patchFrom(form, { ...form, widthKind: 'PERCENT', width: '50%' }, t)).toEqual({
+            patch: { width: { kind: 'PERCENT', percent: 50 } },
+        });
+        expect(patchFrom(form, { ...form, widthKind: 'POINTS', width: '5 miles' }, t)).toHaveProperty(
+            'error',
+        );
         expect(suggestedMeasure('POINTS', 451.303)).toBe('451.3');
         expect(suggestedMeasure('PERCENT', 451.3)).toBe('100');
     });
