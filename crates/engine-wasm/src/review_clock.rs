@@ -2,11 +2,12 @@
 //! when it first records something, so all its records say the same.
 //!
 //! The worker asks for it behind the command ([`Engine::review_clock`]) and
-//! writes it in front of the command's row in the journal (`SetReviewIdentity
-//! { next_only }`), like the clock of the date fields. A crash recovery then
-//! records at the time the change was made, and finds it again: a change is
-//! named by its author, its time and its text, so a decision that was made
-//! after it, in the same stretch of the journal, met another name.
+//! keeps it in the command's row of the journal (`recordedAt`,
+//! `ts/src/engine/journal-safe.ts`); a replay sends it in front of the command
+//! (`SetReviewIdentity { next_only }`). So a crash recovery records at the
+//! time the change was made, and finds it again: a change is named by its
+//! author, its time and its text, so a decision that was made after it, in the
+//! same stretch of the journal, met another name.
 
 use std::cell::RefCell;
 

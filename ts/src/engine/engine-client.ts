@@ -2193,7 +2193,9 @@ export class EngineClient {
         }
         const sent = msg.id === undefined ? undefined : this.inflightCommands.get(msg.id);
         /* Issue #98 - before anyone can post, or start a recovery. */
-        if (sent !== undefined && msg.row !== undefined) this.tail.answered(sent, msg.row);
+        if (sent !== undefined && msg.row !== undefined) {
+            this.tail.answered(sent, msg.row, msg.recorded);
+        }
         this.tail.heard(msg);
         /* Issue #260 — the epoch moves before subscribers see the reply. */
         if (this.writeIds.delete(msg.id)) this.writeEpochCounter += 1;

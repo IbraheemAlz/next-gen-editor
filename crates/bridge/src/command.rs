@@ -1318,9 +1318,9 @@ pub enum Command {
     SetReviewIdentity {
         author: String,
         date: String,
-        /// Issue #831 — `date` is the time of the next command alone: the
-        /// journal's row in front of a command that recorded something, so
-        /// that a replay records it at the same time.
+        /// Issue #831 — `date` is the time of the next command alone: what a
+        /// crash recovery sends in front of a command that recorded something,
+        /// so that the replay records it at the same time.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[tsify(optional)]
         next_only: bool,
