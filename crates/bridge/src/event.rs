@@ -1409,6 +1409,11 @@ pub struct StyleGalleryEntry {
     /// style (`SelectionChanged.paragraph_style_id` absent) is in; among the
     /// character styles, the default one of those.
     pub is_default: bool,
+    /// Issue #1300 — one of the user's own, which `Command::DeleteStyle` takes;
+    /// Word's own ones stay in every document.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub own: bool,
     /// Issue #801 — the character half of this paragraph style (`<w:link>`):
     /// text in it (`SelectionChanged.character_style_id`) is in this style.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1446,6 +1451,18 @@ pub struct StyleReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub paragraph: Option<crate::ParagraphValues>,
+    /// Issue #1300 — the style it is based on; absent: on none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub based_on: Option<NamedStyle>,
+    /// The style of the paragraph behind one of its own, itself as a rule;
+    /// absent for a character style.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub next: Option<NamedStyle>,
+    /// The ids of the styles based on it, in however many steps: it can be
+    /// based on none of them.
+    pub heirs: Vec<String>,
     /// Of a character style alone: what neither it nor a style it is based on
     /// says, so that its text has it from the paragraph (`slot_formats` says it
     /// of a font, a size, bold and italic, as `mixed`). `attrs` shows it in
@@ -1453,6 +1470,14 @@ pub struct StyleReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub silent: Option<StyleSilence>,
+}
+
+/// A style another one names ([`StyleReport`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct NamedStyle {
+    pub id: String,
+    /// The name a menu shows.
+    pub name: String,
 }
 
 /// See [`StyleReport::silent`]; `true`: nothing is said of it.

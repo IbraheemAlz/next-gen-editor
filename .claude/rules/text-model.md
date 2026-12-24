@@ -115,6 +115,10 @@ paths:
   - A paragraph that comes into a style hands it the formatting of ALL its text, so locked content anywhere in it refuses the
     command (`Engine::styled_targets`, asked by `control_gate`); a character style and an update of the style it is in already
     are about the selected text alone.
+  - A style goes (`DeleteStyle`, `style_family.rs`, #1300) with everything that names it: text, marks, recorded changes, the
+    level of a list, `basedOn`, `next`; each takes the style it was based on, the text keeps what it says itself, and the writer
+    cuts out a style the document has no more. Both halves of a linked style go. Word's own stay (`is_own_style`). Every change
+    of a definition passes `settled_change`: no style is based on itself or on one of its heirs, no name is taken twice.
   - In the menu each row has a list of its own (`StyleRow`: "…", right click, forward arrow), opened UNDER the row: the menu
     scrolls and would cut off one beside it. A new thing to do with a style is an item there.
 

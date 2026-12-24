@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { BridgeSlotFormat, StyleReport } from '@nge/core';
 import { NO_EFFECTS } from './fontEffects';
-import { AUTOMATIC, fontsPicked, openStyle, styleChange, type StyleForm } from './styleForm';
+import {
+    AUTOMATIC,
+    basesOf,
+    fontsPicked,
+    openStyle,
+    styleChange,
+    type StyleForm,
+} from './styleForm';
 
 const slot = (font_size: number, bold: boolean): BridgeSlotFormat =>
     ({ font_family: 'liberation', font_size, bold, italic: false }) as BridgeSlotFormat;
@@ -18,6 +25,9 @@ const heading = {
     slot_formats: { latin: slot(16, true), complex_script: slot(18, false) },
     font_latin: 'Liberation Sans',
     font_cs: 'Liberation Sans',
+    based_on: { id: 'Normal', name: 'Normal' },
+    next: { id: 'Heading1', name: 'Heading 1' },
+    heirs: ['Chapter'],
     paragraph: {
         align: 'Center',
         direction: 'Ltr',
@@ -48,6 +58,9 @@ const strong = {
         },
     },
     paragraph: undefined,
+    based_on: undefined,
+    next: undefined,
+    heirs: [],
     silent: { color: true, hidden: true, spacing: true, scale: true, position: true },
 } as unknown as StyleReport;
 
@@ -173,5 +186,19 @@ describe('the boxes of "Edit style" (issue #1348)', () => {
             'After: type a number from 0 to 1584 pt.',
             'paragraph-after',
         ]);
+    });
+
+    it('change what the style is based on and what follows it', () => {
+        expect(openStyle(heading)).toMatchObject({ based_on: 'Normal', next: 'Heading1' });
+        expect(sent(heading, { based_on: 'Title', next: 'Normal' })).toEqual({
+            based_on: 'Title',
+            next: 'Normal',
+        });
+        expect(sent(heading, { based_on: '' })).toEqual({ clear_based_on: true });
+        const menu = ['Normal', 'Title', 'Heading1', 'Chapter'].map((id) => ({ id, name: id }));
+        const bases = (of: typeof menu) => basesOf(heading, of).map(({ id }) => id);
+        expect(bases(menu)).toEqual(['Normal', 'Title']);
+        /* Its base is there where the menu leaves it out. */
+        expect(bases([])).toEqual(['Normal']);
     });
 });

@@ -8,7 +8,7 @@
 
 use crate::{
     AutoSpacing, DocumentTree, ParaProperties, ParagraphPatch, ParagraphSettings, ParagraphStyle,
-    SpanStyle, char_styles,
+    SpanStyle, StyleRefusal, char_styles,
 };
 
 /// A change of a style's definition; what is absent stays as it is.
@@ -22,6 +22,9 @@ pub struct StyleChange {
     pub run: Option<SpanStyle>,
     /// `Some(None)`: it is based on no style.
     pub based_on: Option<Option<String>>,
+    /// The style of the paragraph behind one of its own; a character style has
+    /// none.
+    pub next: Option<String>,
     pub name: Option<String>,
 }
 
@@ -78,14 +81,29 @@ impl DocumentTree {
         }
     }
 
-    /// The paragraph style `style_id` after `change`, wherever the document
-    /// uses it. `None` when its definition says all of it already (issue #812),
-    /// or no paragraph style has that id.
-    pub fn try_change_style(&self, style_id: &str, change: StyleChange) -> Option<Self> {
+    /// The style `style_id`, of paragraphs or of characters, after `change`,
+    /// wherever the document uses it. `None` when its definition says all of it
+    /// already (issue #812).
+    pub fn try_change_style(
+        &self,
+        style_id: &str,
+        mut change: StyleChange,
+    ) -> Result<Option<Self>, StyleRefusal> {
+        let doc = self.settled_change(style_id, &mut change)?;
+        Ok(match doc.styles.contains_key(style_id) {
+            true => doc.change_paragraph_style(style_id, change),
+            false => doc.try_modify_char_style(style_id, change.run, change.based_on, change.name),
+        })
+    }
+
+    fn change_paragraph_style(&self, style_id: &str, change: StyleChange) -> Option<Self> {
         let current = self.styles.get(style_id)?;
         let mut def = current.clone();
         if let Some(parent) = change.based_on {
             def.based_on = parent;
+        }
+        if let Some(next) = change.next {
+            def.next = Some(next);
         }
         if let Some(name) = change.name {
             def.name = name;

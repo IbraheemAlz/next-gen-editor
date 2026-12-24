@@ -5,7 +5,7 @@ use super::*;
 use crate::review_record_tests::{done, open, p, parts, save};
 use crate::story_tab_tests::apply;
 use bridge::{
-    BridgeSpanStylePatch, BridgeStyleProperties, ErrorKind, ParagraphPropertiesPatch,
+    BridgeSpanStylePatch, BridgeStyleProperties, ErrorKind, NamedStyle, ParagraphPropertiesPatch,
     ParagraphValues, StyleReport, StyleSilence, TextEffectsPatch,
 };
 
@@ -71,6 +71,15 @@ fn a_style_says_what_it_has_from_the_one_it_is_based_on() {
         (paragraph.start_pt, paragraph.after_pt),
         (Some(36.0), Some(10.0))
     );
+    let named = |id: &str| {
+        Some(NamedStyle {
+            id: id.into(),
+            name: id.into(),
+        })
+    };
+    assert_eq!((own.based_on, own.next), (named("Base"), named("Own")));
+    assert!(own.heirs.is_empty());
+    assert_eq!(report(&mut e, "Base").heirs, ["Own"]);
 
     let unknown = Command::GetStyleProperties {
         style_id: "Nobody".into(),

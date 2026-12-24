@@ -76,7 +76,7 @@ fn settings(d: &DocumentTree, settings: ParagraphPatch) -> Option<DocumentTree> 
         settings,
         ..Default::default()
     };
-    d.try_change_style("Own", change)
+    d.try_change_style("Own", change).expect("nothing refused")
 }
 
 #[test]
@@ -116,7 +116,8 @@ fn a_value_the_style_shows_already_is_not_written() {
     assert!(settings(&d, same).is_none());
     assert!(settings(&d, ParagraphPatch::default()).is_none());
     let nobody = d.try_change_style("Nobody", StyleChange::default());
-    assert!(nobody.is_none());
+    let lost = StyleRefusal::NoSuchStyle("Nobody".into());
+    assert_eq!(nobody.map(|_| ()).unwrap_err(), lost);
 }
 
 #[test]
@@ -135,7 +136,8 @@ fn a_value_of_the_style_beneath_is_left_to_it() {
     /* It goes on following that one. */
     let mut lower = StyleChange::default();
     lower.settings.after = Ask::Is(60);
-    let followed = changed.try_change_style("Base", lower).expect("a change");
+    let followed = changed.try_change_style("Base", lower);
+    let followed = followed.unwrap().expect("a change");
     let p = followed.nth_paragraph(0).unwrap();
     assert_eq!(p.props.spacing.after_twips, 60);
 
@@ -157,7 +159,8 @@ fn text_and_paragraphs_change_together_on_the_page() {
         }),
         ..Default::default()
     };
-    let d = d.try_change_style("Own", change).expect("a change");
+    let changed = d.try_change_style("Own", change);
+    let d = changed.unwrap().expect("a change");
     assert!(d.styles_dirty);
     let p = d.nth_paragraph(0).unwrap();
     assert_eq!(p.props.alignment, Some(Alignment::Start));

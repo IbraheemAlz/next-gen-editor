@@ -14,6 +14,7 @@ import {
     type BridgeStyleProperties,
     type FontSlot,
     type SlotFormatPatch,
+    type StyleGalleryEntry,
     type StyleReport,
 } from '@nge/core';
 import {
@@ -40,6 +41,10 @@ export interface StyleForm {
     effects: EffectsDraft;
     /** Absent for a character style. */
     paragraph: ParagraphForm | undefined;
+    /** The id of the style it is based on; empty: on none. */
+    based_on: string;
+    /** The id of the style of the next paragraph; a character style has none. */
+    next: string | undefined;
 }
 
 export function openStyle(style: StyleReport): StyleForm {
@@ -57,8 +62,28 @@ export function openStyle(style: StyleReport): StyleForm {
             position: silent?.position ? undefined : effects.position,
         },
         paragraph: style.paragraph && openForm(style.paragraph),
+        based_on: style.based_on?.id ?? '',
+        next: style.next?.id,
     };
 }
+
+/** A style to choose. */
+type Choice = Pick<StyleGalleryEntry, 'id' | 'name'>;
+
+/** The styles `style` can be based on: of its own kind, and neither itself nor
+ *  one that is based on it. */
+export const basesOf = (
+    style: Pick<StyleReport, 'id' | 'heirs' | 'based_on'>,
+    styles: readonly Choice[],
+): Choice[] =>
+    withNow(
+        styles.filter(({ id }) => id !== style.id && !style.heirs.includes(id)),
+        style.based_on,
+    );
+
+/** `styles`, with the one that is chosen `now` where the menu leaves it out. */
+export const withNow = (styles: readonly Choice[], now: Choice | undefined): Choice[] =>
+    now === undefined || styles.some(({ id }) => id === now.id) ? [...styles] : [now, ...styles];
 
 /** What `now` says: a value taken back to "as in the paragraph" is the plain
  *  one, a style has no way to say nothing any more. */
@@ -161,16 +186,26 @@ export function styleChange(
     const complex_script = said(second);
     const display_name = name === opened.name ? undefined : name;
     const settings = paragraph?.patch;
-    if (!run_props && !complex_script && !settings && display_name === undefined) {
+    const moved = form.based_on !== opened.based_on;
+    const next = form.next === opened.next ? undefined : form.next;
+    if (
+        !run_props &&
+        !complex_script &&
+        !settings &&
+        !moved &&
+        next === undefined &&
+        display_name === undefined
+    ) {
         return { properties: undefined };
     }
     return {
         properties: {
             para_props: undefined,
             run_props,
-            based_on: undefined,
-            clear_based_on: undefined,
+            based_on: moved && form.based_on !== '' ? form.based_on : undefined,
+            clear_based_on: moved && form.based_on === '' ? true : undefined,
             display_name,
+            ...(next === undefined ? {} : { next }),
             ...(complex_script ? { complex_script } : {}),
             ...(settings ? { paragraph: settings } : {}),
         },

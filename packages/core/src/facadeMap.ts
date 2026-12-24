@@ -265,6 +265,7 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     /* ---- The Font dialog (#1345) ---------------------------------------- */
     APPLY_FORMATTING_PATCHES: 'setSlotFormats',
     GET_STYLE_PROPERTIES: 'getStyleProperties', // the dialog that edits a style (#1348)
+    DELETE_STYLE: 'deleteStyle', // #1300
 };
 
 /** What a facade member dispatches: live command types, `'host'` (a host
@@ -426,6 +427,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         applyStyle: ['APPLY_STYLE'],
         applyCharacterStyle: ['APPLY_CHARACTER_STYLE'],
         modifyStyle: ['MODIFY_STYLE'],
+        deleteStyle: ['DELETE_STYLE'],
         getStyleGallery: ['GET_STYLE_GALLERY'],
         getThemeColors: ['GET_THEME_COLORS'],
         getTableProperties: ['GET_TABLE_PROPERTIES'],

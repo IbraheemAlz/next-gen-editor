@@ -290,6 +290,7 @@ export const COMMAND_META: { readonly [K in CommandType]: CommandMeta } = {
     CONVERT_NOTES: { variant: 'ConvertNotes', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'recorded', reach: 'outside', reads_clock: false },
     MOVE_PARAGRAPHS: { variant: 'MoveParagraphs', mutates_doc: true, moves_selection: true, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'recorded', reach: 'paragraphs', reads_clock: false },
     GET_STYLE_PROPERTIES: { variant: 'GetStyleProperties', mutates_doc: false, moves_selection: false, logged: false, journal: 'as_sent', read_only: true, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'exempt', reach: 'outside', reads_clock: false },
+    DELETE_STYLE: { variant: 'DeleteStyle', mutates_doc: true, moves_selection: false, logged: true, journal: 'as_sent', read_only: false, new_document: false, story: 'allowed', status: { kind: 'implemented' }, protection: 'other', reach: 'outside', reads_clock: false },
 };
 
 /** Issue #345 — the protection classes each enforced mode admits

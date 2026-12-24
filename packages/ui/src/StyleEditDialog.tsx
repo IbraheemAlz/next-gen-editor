@@ -4,13 +4,21 @@
  * engine what the style says (`getStyleProperties`), what it has from the
  * styles it is based on included, and opens the dialog with it; what is changed
  * goes out as one command, one undo step, and shows wherever the document uses
- * the style. What the boxes mean is the pure `styleForm.ts`.
+ * the style. What the boxes mean is the pure `styleForm.ts`. A style can be
+ * based on any but itself and those based on it (issue #1300).
  *
  * It is the Font dialog for both sets of a run (issue #430), a row of colours,
  * and for a paragraph style the Paragraph dialog.
  */
 import { createSignal, createUniqueId, For, Show, type Component } from 'solid-js';
-import { createEditorCommands, tEngine, useFontRegistry, type StyleReport } from '@nge/core';
+import {
+    createEditorCommands,
+    createEditorState,
+    tEngine,
+    useFontRegistry,
+    type StyleGalleryEntry,
+    type StyleReport,
+} from '@nge/core';
 import { Dialog } from './Dialog';
 import { createAnswer } from './dialogAnswer';
 import { SLOTS, SlotSection } from './FontDialog';
@@ -20,7 +28,15 @@ import { slotFromTheme } from './fontSourceMarkers';
 import type { SlotDraft } from './fontSlots';
 import { t } from './language';
 import { ParagraphFields } from './ParagraphFields';
-import { AUTOMATIC, fontsPicked, openStyle, styleChange, type StyleForm } from './styleForm';
+import {
+    AUTOMATIC,
+    basesOf,
+    fontsPicked,
+    openStyle,
+    styleChange,
+    withNow,
+    type StyleForm,
+} from './styleForm';
 import { TriCheckbox } from './TriCheckbox';
 import './StyleEditDialog.css';
 
@@ -42,6 +58,7 @@ export interface StyleEditDialogProps {
 
 export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
     const cmd = createEditorCommands();
+    const state = createEditorState();
     const registry = useFontRegistry();
     const formId = createUniqueId();
     const answer = createAnswer(() => props.onClose());
@@ -66,6 +83,8 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
         return known ? TEXT_SWATCHES : [own, ...TEXT_SWATCHES];
     };
     const ofCharacters = (): boolean => props.style.paragraph === undefined;
+    const styles = (): readonly StyleGalleryEntry[] =>
+        (ofCharacters() ? state.characterStyleGallery() : state.styleGallery()) ?? [];
     const name = (): string => tEngine(props.style.name);
 
     const apply = (): void => {
@@ -140,6 +159,57 @@ export const StyleEditDialog: Component<StyleEditDialogProps> = (props) => {
                         onInput={(e) => change({ name: e.currentTarget.value })}
                     />
                 </div>
+                <div class="nge-form__row">
+                    <label class="nge-form__label" for={`${ID}-based-on`}>
+                        {t('Based on')}
+                    </label>
+                    <select
+                        id={`${ID}-based-on`}
+                        class="nge-form__select"
+                        data-nge-command="MODIFY_STYLE"
+                        onChange={(e) => change({ based_on: e.currentTarget.value })}
+                    >
+                        <option value="" selected={form().based_on === ''}>
+                            {t('(no style)')}
+                        </option>
+                        <For each={basesOf(props.style, styles())}>
+                            {(style) => (
+                                <option
+                                    value={style.id}
+                                    dir="auto"
+                                    selected={form().based_on === style.id}
+                                >
+                                    {tEngine(style.name)}
+                                </option>
+                            )}
+                        </For>
+                    </select>
+                </div>
+                <Show when={!ofCharacters()}>
+                    <div class="nge-form__row">
+                        <label class="nge-form__label" for={`${ID}-next`}>
+                            {t('Next paragraph')}
+                        </label>
+                        <select
+                            id={`${ID}-next`}
+                            class="nge-form__select"
+                            data-nge-command="MODIFY_STYLE"
+                            onChange={(e) => change({ next: e.currentTarget.value })}
+                        >
+                            <For each={withNow(styles(), props.style.next)}>
+                                {(style) => (
+                                    <option
+                                        value={style.id}
+                                        dir="auto"
+                                        selected={form().next === style.id}
+                                    >
+                                        {tEngine(style.name)}
+                                    </option>
+                                )}
+                            </For>
+                        </select>
+                    </div>
+                </Show>
 
                 <div class="nge-font-dialog__slots">
                     <For each={SLOTS}>

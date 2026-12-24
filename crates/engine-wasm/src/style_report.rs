@@ -55,6 +55,15 @@ impl Engine {
                 position: says.advanced.position_half_pt.is_none(),
             }
         });
+        let named = |id: &str| {
+            let of_paragraphs = doc.styles.get(id).map(|s| &s.name);
+            let name = of_paragraphs.or_else(|| Some(&doc.char_styles.get(id)?.name))?;
+            Some(bridge::NamedStyle {
+                id: id.to_owned(),
+                name: engine::style_gallery::style_display_name(id, name),
+            })
+        };
+        let heirs = doc.heirs_of_style(style_id);
         Event::StyleProperties {
             style: bridge::StyleReport {
                 id: style_id.to_owned(),
@@ -67,6 +76,9 @@ impl Engine {
                 paragraph: doc
                     .style_settings(style_id)
                     .map(paragraph_dialog::values_of),
+                based_on: doc.base_of_style(style_id).and_then(named),
+                next: doc.style_behind(style_id).and_then(named),
+                heirs: heirs.into_iter().map(str::to_owned).collect(),
                 silent,
             },
         }

@@ -2133,6 +2133,9 @@ export const ARABIC: Words = {
     'The style takes the look of the selected text, and all text in it follows':
         'يأخذ النمط شكل النص المحدد، ويتبعه كل نص منسّق به',
     'Edit style…': 'تعديل النمط…',
+    'Delete {name}': 'حذف {name}',
+    'Its text goes to the style it is based on': 'ينتقل نصه إلى النمط الذي يستند إليه',
+    '(no style)': '(بلا نمط)',
     'Create a style…': 'إنشاء نمط…',
     'Create a style': 'إنشاء نمط',
     'A new style with the look of the selected text': 'نمط جديد بشكل النص المحدد',
@@ -2901,6 +2904,7 @@ export const ENGINE_ARABIC: Words = {
     'Applied style {style}': 'تم تطبيق النمط {style}',
     'Style {style} updated': 'تم تحديث النمط {style}',
     'Style {style} created': 'تم إنشاء النمط {style}',
+    'Style {style} deleted': 'تم حذف النمط {style}',
     'Style updated to match the selection': 'تم تحديث النمط لمطابقة التحديد',
     'Drop cap added': 'تمت إضافة الحرف الاستهلالي',
     'Drop cap removed': 'تمت إزالة الحرف الاستهلالي',

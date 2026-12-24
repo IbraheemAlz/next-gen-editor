@@ -1053,8 +1053,14 @@ export interface EditorCommands {
     /** Issue #21 — mutate an existing style DEFINITION (assignment is
      *  `applyStyle`); the engine re-cascades every dependent paragraph
      *  and regenerates styles.xml on the next save. Issue #801 — a
-     *  character style's too (it has no paragraph properties). */
+     *  character style's too (it has no paragraph properties). Issue #1300 —
+     *  a base that is based on the style itself is refused, and so is a name
+     *  that is taken (`StyleNameTaken`). */
     modifyStyle(styleId: ParagraphStyleId, properties: BridgeStyleProperties): Promise<Event>;
+    /** Issue #1300 — deletes a style of the user's own (`own` in its row of the
+     *  gallery): its text and the styles based on it go to the one it was based
+     *  on. */
+    deleteStyle(styleId: string): Promise<Event>;
     /** Issue #1348 — what a paragraph or character style says, what it has from
      *  the styles it is based on included (`STYLE_PROPERTIES`): what the dialog
      *  that edits it opens with. Read-only. */
@@ -1849,6 +1855,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
             dispatch({ type: 'APPLY_CHARACTER_STYLE', range, style_id: styleId }),
         modifyStyle: (styleId, properties) =>
             dispatch({ type: 'MODIFY_STYLE', style_id: styleId, properties }),
+        deleteStyle: (styleId) => dispatch({ type: 'DELETE_STYLE', style_id: styleId }),
         getStyleProperties: (styleId) =>
             dispatch({ type: 'GET_STYLE_PROPERTIES', style_id: styleId }),
         newStyle: ({ name, kind, basedOn, next }) =>

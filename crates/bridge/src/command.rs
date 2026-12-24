@@ -2447,6 +2447,12 @@ pub enum Command {
     GetStyleProperties {
         style_id: String,
     },
+    /// Issue #1300 — deletes the user's own paragraph or character style
+    /// `style_id`: its text goes to the style it was based on, and so do the
+    /// styles based on it. Word's own ones stay (`InvalidArgument`).
+    DeleteStyle {
+        style_id: String,
+    },
 }
 
 /// Issue #1340 — the notes [`Command::ConvertNotes`] is about.
@@ -3475,6 +3481,9 @@ pub struct BridgeSpanStylePatch {
 /// `Some`; `clear_based_on: Some(true)` detaches the parent (two fields
 /// because three states matter and `Option<Option<T>>` has no stable
 /// JSON encoding through tsify); both absent leaves the parent alone.
+/// Issue #1300 — a base that is based on the style itself is refused
+/// (`InvalidArgument`), and so is a `display_name` that is taken
+/// (`StyleNameTaken`) or none (`StyleNameInvalid`).
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[tsify(into_wasm_abi, from_wasm_abi)]
@@ -3495,6 +3504,11 @@ pub struct BridgeStyleProperties {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub paragraph: Option<ParagraphPropertiesPatch>,
+    /// Issue #1300 — the style of the paragraph behind one of its own; of a
+    /// paragraph style alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub next: Option<String>,
 }
 
 /// Issue #286 — the attribute a [`Command::ToggleFormatting`] flips.

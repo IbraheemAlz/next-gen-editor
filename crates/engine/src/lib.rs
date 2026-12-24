@@ -517,6 +517,7 @@ mod own_styles_tests;
 pub use own_styles::{NewStyle, StyleKind, StyleRefusal};
 /// What a style says, and a change of it (issue #1348).
 mod style_change;
+mod style_family;
 pub use style_change::StyleChange;
 mod style_reset;
 #[cfg(test)]
@@ -11478,7 +11479,7 @@ impl DocumentTree {
             name: display_name,
             ..StyleChange::default()
         };
-        self.try_change_style(style_id, change)
+        self.try_change_style(style_id, change).ok().flatten()
     }
 
     /// Every paragraph of every story (issue #1073: the notes and the text

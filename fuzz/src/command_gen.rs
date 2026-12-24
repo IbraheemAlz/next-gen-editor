@@ -1926,9 +1926,9 @@ fn gen_selection_command(u: &mut Unstructured) -> Option<Command> {
     })
 }
 
-/// Issues #1298 / #1299 - styles of the user's own: names that are fine, that
-/// are taken (by the command before, or by Word) and that nothing can have, over
-/// parents that are there, latent or unknown.
+/// Issues #1298 / #1299 / #1300 - styles of the user's own: names that are fine,
+/// that are taken (by the command before, or by Word) and that nothing can have,
+/// over parents that are there, latent or unknown; a style that goes again.
 fn gen_style_command(u: &mut Unstructured) -> Option<Command> {
     const NAMES: [&str; 9] = [
         "Own",
@@ -1950,8 +1950,20 @@ fn gen_style_command(u: &mut Unstructured) -> Option<Command> {
     fn maybe_id(u: &mut Unstructured) -> Option<String> {
         u.ratio(1, 2).unwrap_or(false).then(|| id(u)).flatten()
     }
-    Some(match small(u, 2) {
+    Some(match small(u, 5) {
         0 => Command::UpdateStyle { style_id: id(u)? },
+        1 => Command::DeleteStyle { style_id: id(u)? },
+        /* Issue #1300 - circles, names that are taken, parents that go. */
+        2 => Command::ModifyStyle {
+            style_id: id(u)?,
+            properties: BridgeStyleProperties {
+                based_on: maybe_id(u),
+                clear_based_on: u.ratio(1, 5).ok(),
+                next: maybe_id(u),
+                display_name: u.ratio(1, 3).ok()?.then(|| NAMES[2].to_owned()),
+                ..Default::default()
+            },
+        },
         _ => Command::NewStyle {
             name: (*u.choose(&NAMES).ok()?).to_owned(),
             kind: match u.ratio(1, 3).unwrap_or(false) {
@@ -2973,6 +2985,7 @@ classify_variants! {
     ConvertNotes { .. } => true, // gen_note_command (#1340)
     MoveParagraphs { .. } => true, // gen_table_command (#1240)
     GetStyleProperties { .. } => false,
+    DeleteStyle { .. } => true, // gen_style_command (#1300)
 }
 
 thread_local! {
@@ -3775,7 +3788,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 211;
+        const EXPECTED_VARIANT_COUNT: usize = 212;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

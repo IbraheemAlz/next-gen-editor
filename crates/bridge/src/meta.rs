@@ -943,6 +943,8 @@ command_meta! {
     MoveParagraphs { .. } => M::EDIT.protection(P::Recorded).reach(R::Paragraphs) ; (),
     // Issue #1348 - the dialog that edits a style.
     GetStyleProperties { .. } => M::QUERY ; (style_id: T::Line),
+    // Issue #1300 - the styles, like ModifyStyle.
+    DeleteStyle { .. } => M::FORMAT ; (style_id: T::Line),
 }
 
 impl CommandKind {
@@ -1269,7 +1271,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 211;
+    const EXPECTED_VARIANT_COUNT: usize = 212;
 
     #[test]
     fn command_meta_is_exhaustive() {
@@ -1517,6 +1519,7 @@ mod tests {
                 K::ProtectDocument,
                 K::SetNoteNumbering,
                 K::ConvertNotes,
+                K::DeleteStyle,
             ],
             "`.reach(..)`, or a line here"
         );

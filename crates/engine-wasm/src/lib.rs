@@ -12594,6 +12594,7 @@ impl Engine {
                 next,
             } => self.do_new_style(&name, kind, based_on.as_deref(), next.as_deref()),
             Command::UpdateStyle { style_id } => self.do_update_style(&style_id),
+            Command::DeleteStyle { style_id } => self.do_delete_style(&style_id),
             Command::ToggleFormatting {
                 attr,
                 underline_style,
@@ -24331,14 +24332,6 @@ impl Engine {
     /// Issue #21 — mutate a style definition and re-cascade. Mirrors
     /// `do_apply_style`'s invalidation discipline.
     fn do_modify_style(&mut self, style_id: String, props: BridgeStyleProperties) -> Event {
-        /* Issue #801 — a character style: run formatting only. */
-        let paragraph_style = self.undo.current().styles.contains_key(&style_id);
-        if !paragraph_style && !self.undo.current().char_styles.contains_key(&style_id) {
-            return Event::error_kind(
-                bridge::ErrorKind::NoSuchTarget,
-                format!("ModifyStyle: unknown style id {style_id}"),
-            );
-        }
         let para_patch = props.para_props.map(|p| {
             let direction = p.direction.map(|d| match d {
                 Direction::Ltr => engine::TextDirection::Ltr,
@@ -24404,35 +24397,21 @@ impl Engine {
         } else {
             props.based_on.map(Some)
         };
-        let doc = self.undo.current();
-        let new_doc = if paragraph_style {
-            let change = engine::StyleChange {
-                para: para_patch,
-                settings: props
-                    .paragraph
-                    .map(paragraph_dialog::lowered)
-                    .unwrap_or_default(),
-                run: run_patch,
-                based_on,
-                name: props.display_name,
-            };
-            doc.try_change_style(&style_id, change)
-        } else {
-            doc.try_modify_char_style(&style_id, run_patch, based_on, props.display_name)
+        let change = engine::StyleChange {
+            para: para_patch,
+            settings: props
+                .paragraph
+                .map(paragraph_dialog::lowered)
+                .unwrap_or_default(),
+            run: run_patch,
+            based_on,
+            next: props.next,
+            name: props.display_name,
         };
-        /* Issue #812 — the style already says all of it. */
-        if !self.push_edit_if_changed(new_doc) {
-            return self.selection_changed();
+        match self.undo.current().try_change_style(&style_id, change) {
+            Ok(changed) => self.commit_styles(changed, format!("Style {style_id} updated")),
+            Err(why) => own_style_commands::refused("ModifyStyle", why),
         }
-        self.dirty.invalidate(full_page_rect(self.scale()));
-        if let Err(e) = self.maybe_repaint_result() {
-            return *e;
-        }
-        self.announce(
-            AnnouncementPriority::Polite,
-            format!("Style {style_id} updated"),
-        );
-        self.selection_changed()
     }
 
     /// `Command::SetLineSpacing` (Sprint 6 UI Edition).

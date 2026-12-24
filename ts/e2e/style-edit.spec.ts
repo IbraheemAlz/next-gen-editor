@@ -11,7 +11,8 @@ import { block, caretRectAt } from './helpers/tables';
  * the page follows at once wherever the style is used (#966), a style can
  * space and hide its text (#917), and the row of a heading names its key
  * whatever the heading's id is (#844). The dialog shows what the style has, and
- * writes what was changed alone (#1348). */
+ * writes what was changed alone (#1348). A style gets another base, another name
+ * and another follower there, and one of one's own can go (#1300). */
 
 const GERMAN = readFileSync(
     fileURLToPath(
@@ -234,6 +235,61 @@ test('the dialog shows what a style has, and OK without a change writes nothing'
     expect(styles.replace(chapter, '')).toBe(
         OWN.replace(/<w:style [^>]*w:styleId="Chapter".*?<\/w:style>/s, ''),
     );
+});
+
+test('a style gets another base, name and follower, and goes again', async ({ page }) => {
+    test.setTimeout(90_000);
+    await openThroughFileMenu(page, BOOK);
+    await expect(mirror(page)).toContainText('The first chapter');
+    await watchDocument(page);
+    const start = await documentState(page);
+    const dialog = page.getByRole('dialog', { name: /Edit style/ });
+    const box = (label: string): Locator => dialog.getByLabel(label, { exact: true });
+    const chosen = (label: string): Locator => box(label).locator('option:checked');
+    const apply = dialog.getByRole('button', { name: 'Apply' });
+
+    /* What is based on a style, or is that style, cannot be its base. */
+    await (await styleTool(page, 'Heading 1', 'Edit style…')).click();
+    await expect(chosen('Based on')).toHaveText('Normal');
+    const bases = await box('Based on').locator('option').allTextContents();
+    expect(bases).toEqual(expect.arrayContaining(['(no style)', 'Normal', 'Title']));
+    expect(bases.filter((name) => ['Heading 1', 'Chapter'].includes(name))).toEqual([]);
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+
+    await (await styleTool(page, 'Chapter', 'Edit style…')).click();
+    await expect(chosen('Based on')).toHaveText('Heading 1');
+    await expect(chosen('Next paragraph')).toHaveText('Chapter');
+    await box('Display name').fill('heading 1');
+    await apply.click();
+    await expect(dialog.getByRole('alert')).toContainText('There is a style with this name');
+    expect(await documentState(page)).toEqual(start);
+    await box('Display name').fill('Part');
+    await box('Based on').selectOption({ label: 'Title' });
+    await box('Next paragraph').selectOption({ label: 'Normal' });
+    await apply.click();
+    await expect(dialog).toHaveCount(0);
+    const styles = async (): Promise<string> =>
+        partXml(await saveThroughFileMenu(page), 'word/styles.xml');
+    expect(await styles()).toContain(
+        '<w:name w:val="Part"/><w:basedOn w:val="Title"/><w:next w:val="Normal"/>',
+    );
+    await expect(page.locator('.nge-styles__trigger')).toContainText('Part');
+
+    /* Its text falls back to the style beneath, and Undo brings it back. */
+    await (await styleTool(page, 'Part', 'Delete Part')).click();
+    await expect(page.locator('.nge-styles__trigger')).toContainText('Title');
+    const saved = await saveThroughFileMenu(page);
+    for (const part of ['word/styles.xml', 'word/document.xml']) {
+        expect(partXml(saved, part)).not.toContain('"Chapter"');
+    }
+    expect((await documentState(page)).undoSteps).toBe(start.undoSteps + 2);
+    await page.keyboard.press('Control+z');
+    await expect(page.locator('.nge-styles__trigger')).toContainText('Part');
+    expect(await styles()).toContain('w:styleId="Chapter"');
+
+    /* Word's own styles stay in every document. */
+    await styleTool(page, 'Heading 1', 'Edit style…');
+    await expect(page.getByRole('menuitem', { name: 'Delete Heading 1' })).toHaveCount(0);
 });
 
 /* Issue #1349 - the style has it at once, as text from the ribbon does; the bar
