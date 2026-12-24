@@ -136,8 +136,9 @@ test('read-only: no control is left enabled that only produces a refusal', async
        edits in it are refused), toggle the field-code VIEW, zoom, go to a
        page and the renderer / settings menu, search (Find opens the
        Navigation pane, whose Replace buttons are locked themselves:
-       `find-replace.spec.ts`). Anything else enabled here would answer a
-       click with a `Protected` toast. */
+       `find-replace.spec.ts`), and go to a bookmark (References, whose
+       other entries are locked: below). Anything else enabled here would
+       answer a click with a `Protected` toast. */
     const allowed = [
         /^File/,
         /^Find$/,
@@ -149,6 +150,7 @@ test('read-only: no control is left enabled that only produces a refusal', async
         /Fit page width/,
         /Go to page$/,
         /^Settings/,
+        /^References$/,
     ];
     const surprising = enabled.filter((name) => !allowed.some((re) => re.test(name)));
     expect(surprising, `enabled under read-only protection: ${surprising.join(', ')}`).toEqual([]);
@@ -160,6 +162,14 @@ test('read-only: no control is left enabled that only produces a refusal', async
     await page.keyboard.press('Enter');
     await expect(box).toBeHidden();
     await expect(page.locator('.nge-toast__message')).toHaveCount(0);
+
+    await page.getByRole('button', { name: 'References', exact: true }).click();
+    for (const name of ['Caption…', 'Table of figures…', 'Cross-reference…']) {
+        const item = page.getByRole('menuitem', { name });
+        await expect(item).toBeDisabled();
+        await expect(item).toHaveAttribute('title', REASON_READ_ONLY);
+    }
+    await expect(page.getByRole('menuitem', { name: 'Bookmark…' })).toBeEnabled();
 });
 
 test('comments-only: the comment button stays enabled and takes a comment; the rest is locked', async ({

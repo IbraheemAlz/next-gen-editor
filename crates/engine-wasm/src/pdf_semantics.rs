@@ -388,6 +388,6 @@ mod tests {
             }],
             after: Vec::new(),
         }));
-        assert_eq!(bookmark_names(&p), ["_Toc1", "Mid&Way", "Before"]);
+        assert_eq!(bookmark_names(&p), ["Before", "_Toc1", "Mid&Way"]);
     }
 }

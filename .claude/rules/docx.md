@@ -1839,6 +1839,55 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   the fuzz seeds, written by `fuzz/examples/regen-seeds` and pinned by a
   fuzz-crate test.
 
+## Bookmarks, captions, references and tables of figures (issue #866)
+
+- **Bookmarks have ONE reading, `engine/src/bookmarks.rs`** (`bookmarks`,
+  `all_bookmarks`, `bookmark(name)`): the model's own bookmarks and the source
+  markers of the ones only transported (`<w:bookmarkStart>` / `End`, across
+  paragraphs and at block level) paired by id, the first of a name wins, names
+  compare case-insensitively (of two that differ only in case, the exact one). A
+  start nothing closes is no bookmark. Links, the PDF and references read it too
+  (`anchor_place`, `Paragraph::bookmarks_at`); never scan `SourceMarker`s for a
+  bookmark beside it. The ONE list on the wire is
+  `Event::DocumentOutline.bookmarks` (every story, `hidden` / `area`; the link
+  dialog keeps the body's visible ones), the ONE way there `GoToPlace` (enters
+  the story through find's `story_entry`; `select` covers the bookmark, a
+  followed link does not). `check_bookmark_name` is Word's rule for a name. Text typed at the start
+  of a bookmark or inside it joins it, at its end it stays outside; a bookmark
+  goes when all its text does. Adding or deleting one is never a tracked change.
+- **A caption is text and a `SEQ` field** (`engine/src/captions.rs`): `Figure `
+  + `SEQ Figure \* ARABIC` + the text, in the `caption` style. The sequence is
+  named after the label with `_` for the spaces (`sequence_name`). One counter
+  numbers them, `renumber_sequences` (`\c` `\n` `\r` `\s`, stories in order; a
+  number format it does not know keeps its text): `InsertCaption` and F9 ask it,
+  a save does not.
+- **A table of figures is a `TOC` with `\c`** (or `\a`: without label and
+  number): `TocSwitches::captions`. Same collector, builder and resolver as the
+  table of contents; entries in `table of figures` (`TableofFigures`). Captions
+  in table cells are listed with the page of their own row
+  (`field_layout::first_page_labels` over `toc_content_paths`), those in text
+  boxes are not.
+- **A cross-reference is a `REF` / `PAGEREF` / `NOTEREF` on a bookmark**
+  (`engine/src/references.rs`). `with_reference_mark` puts a hidden `_Ref…`
+  bookmark over exactly what is repeated (a heading's text, "Figure 3", a
+  note's mark) or uses the one that is there; `with_reference_field` inserts
+  the field. ONE rule says what a reference shows, at the insertion and at F9:
+  `reference_value`. What it cannot tell keeps the cached text (text over
+  several paragraphs, `\d`, `\* Upper`, `PAGEREF \p`, no layout yet); a
+  target that is gone shows Word's error text. A paragraph number in context
+  joins the levels above it unless its `lvlText` spells them (`%1.%2`).
+- F9 order, `Engine::updated_references_and_tocs`: `SEQ`, `REF` / `NOTEREF`,
+  the tables, then `PAGEREF`. A save updates none of them.
+- Not built: following a reference by Ctrl+click, chapter numbers, captions in
+  stories, bookmarks on the clipboard (#1035); citations (#1034).
+- Both tables inserted in review mode are recorded, and an update keeps the
+  record (`toc_recorded`, `inserted_by`).
+- `caption` and `table of figures` are Word's built-in definitions
+  (`builtin_paragraph_style`), minted when first used and in no style menu until
+  then (`BUILTIN_PARAGRAPH_STYLES` stays the menu's list).
+- roundtrip steps 235 (bookmarks), 236 (captions), 237 / 238 (references), 239
+  (table of figures).
+
 ## Don't add scope you can't preserve
 - Phase 1 doesn't preserve formatting runs. Adding partial run support without proper preservation will fail the round-trip diff bound on existing fixtures.
 - Phase 2+ will introduce `Run` model with bold/italic/font/size. Add corresponding XML emission only when the parser reads them too.

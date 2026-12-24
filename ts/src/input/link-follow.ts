@@ -44,6 +44,7 @@ export function attachLinkFollow(
                     await client.dispatch({
                         type: 'GO_TO_PLACE',
                         place: { type: 'BOOKMARK', name: to.name },
+                        select: false,
                     });
                 }
             })
