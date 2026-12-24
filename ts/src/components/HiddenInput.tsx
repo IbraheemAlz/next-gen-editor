@@ -73,6 +73,8 @@ export function HiddenInput(props: {
     store: EngineStore;
     /** There is an engine, and it has its fonts and pages. */
     engineReady: boolean;
+    /** Whether a key that is nobody's belongs to the document (#1155). */
+    takesStrayKeys: () => boolean;
 }) {
     let ref: HTMLTextAreaElement | undefined;
 
@@ -192,6 +194,7 @@ export function HiddenInput(props: {
        focus on from there stays the browser's. */
     const onStrayKey = (e: KeyboardEvent): void => {
         if (e.target !== document.body || MOVES_FOCUS.has(e.key)) return;
+        if (!props.takesStrayKeys()) return;
         if (document.querySelector('[aria-modal="true"]') === null) focus();
     };
     onMount(() => {

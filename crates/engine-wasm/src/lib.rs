@@ -4170,14 +4170,8 @@ fn lay_text_box_frame(
         width: inner_w,
         height: inner_h,
     };
-    let (mut blocks, mut nested) = flow_box_story(
-        &story,
-        size,
-        tb.source.text_color,
-        &inside,
-        cache,
-        notes,
-    );
+    let (mut blocks, mut nested) =
+        flow_box_story(&story, size, tb.source.text_color, &inside, cache, notes);
     for nf in nested.iter_mut().filter(|nf| nf.text_box.is_some()) {
         lay_text_box_frame(nf, &inside, cache, notes);
     }
@@ -38846,7 +38840,7 @@ mod live_place_tests;
 #[cfg(test)]
 mod object_selection_tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod formula_edit_tests;
 
 /// Issue #1027 — a formula has the size and colour of its text.

@@ -25,10 +25,11 @@ use crate::resolve_map::{BlockFate, ResolveMap, StoryMap};
 use crate::revision_refs::RevisionPick;
 use crate::stories::StoryRef;
 use crate::text_remap::TextEdit;
+use crate::whole_fields::{pieces_inside, take_out_of_body};
 use crate::{
     Block, BlockPath, CellMove, DocumentTree, Paragraph, PathStep, Revision, RevisionKind,
-    SpanStyle, StyleRun, Table, delete_block_at_path, envelope, mutate_paragraph_in_top,
-    parent_container_len, replace_block_in_top,
+    SpanStyle, StyleRun, Table, bump_last_block_index, delete_block_at_path, envelope,
+    mutate_paragraph_in_top, parent_container_len, replace_block_in_top,
 };
 
 impl DocumentTree {
@@ -203,23 +204,45 @@ impl DocumentTree {
         let mut map = StoryMap::default();
         let mut moves = ResolvedMoves::default();
         let mut paths = Vec::new();
+        /* Issue #1177 — the ends of fields over several paragraphs that lie in
+        what goes; the paragraph behind a mark that goes. */
+        let mut ends = Vec::new();
+        let mut behind: Option<BlockPath> = None;
         for_each_paragraph_nested(&out.blocks, &mut |path, p| {
-            let mut picked_text = false;
+            let mut picked = Vec::new();
             for (i, r) in p.revisions.iter().enumerate() {
                 if pick.text(&path, i) {
-                    picked_text = true;
+                    picked.push(r);
                     moves.note(r);
                 }
             }
+            let joined = behind.take().is_some_and(|behind| behind == path);
             for (j, r) in p.mark_revisions.iter().enumerate() {
                 if pick.mark(&path, j) {
                     moves.note(r);
+                    if r.kind.removes_text(accept) {
+                        behind = Some(bump_last_block_index(&path));
+                    }
                 }
             }
-            if picked_text {
+            if joined || behind.is_some() {
+                let cuts = cuts(p, &picked, accept);
+                let next = behind.as_ref().and_then(|behind| self.block_at(behind));
+                let runs_on = match next {
+                    Some(Block::Paragraph(_)) => true,
+                    /* In front of a table an emptied paragraph goes whole. */
+                    Some(Block::Table(_)) => {
+                        p.text.is_empty() || cuts == [(0, p.text.len() as u32)]
+                    }
+                    None => false,
+                };
+                ends.extend(pieces_inside(&path, p, &cuts, (joined, runs_on)));
+            }
+            if !picked.is_empty() {
                 paths.push(path);
             }
         });
+        take_out_of_body(&mut out.blocks, &ends);
         for path in paths {
             let mut edits = Vec::new();
             let _ = mutate_paragraph_in_top(&mut out.blocks, &path, |para| {
@@ -810,6 +833,17 @@ fn resolve_text_revisions(
             drop_format_change_records(para, r.start, r.end);
         }
     }
+    let revs: Vec<&Revision> = revs.iter().collect();
+    cuts(para, &revs, accept)
+        .into_iter()
+        .rev()
+        .map(|(s, e)| remove_text(para, s, e))
+        .collect()
+}
+
+/// The stretches of text the decided changes `revs` take out of `para`, in
+/// order and apart from each other.
+fn cuts(para: &Paragraph, revs: &[&Revision], accept: bool) -> Vec<(u32, u32)> {
     let mut cuts: Vec<(u32, u32)> = revs
         .iter()
         .filter(|r| r.kind.removes_text(accept))
@@ -825,10 +859,6 @@ fn resolve_text_revisions(
         }
     }
     merged
-        .into_iter()
-        .rev()
-        .map(|(s, e)| remove_text(para, s, e))
-        .collect()
 }
 
 /// Issue #305 — THE way a resolved revision (and a reviewer's own
