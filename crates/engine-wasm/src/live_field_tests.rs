@@ -87,7 +87,7 @@ fn marked(pages: &[String]) -> Vec<Vec<&str>> {
 }
 
 fn page_field(stored: &str) -> String {
-    [run("["), field("PAGE", stored), run("] ")].concat()
+    [run("["), field("PAGE", stored), run("]")].concat()
 }
 
 #[test]
@@ -100,7 +100,7 @@ fn every_part_of_a_paragraph_shows_the_number_of_its_page() {
         page_field("5"),
         run(&words(700)),
         page_field("5"),
-        run("["),
+        run(" ["),
         of,
         run("]"),
     ]);
@@ -126,41 +126,31 @@ fn every_part_of_a_paragraph_shows_the_number_of_its_page() {
     assert_eq!(numbers, [1, 1, 1], "{stored}");
 }
 
-/// The stored number is short; the number of the page needs another line.
+/// The stored number is short; the number of the page needs more room. The
+/// lines are those of a file that says the number in plain text.
 #[test]
 fn a_longer_value_takes_the_line_it_needs() {
     let front = "<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>".repeat(11);
-    let mut moved = 0;
-    for n in 4..40 {
-        let text = [
-            run(&"i".repeat(n)),
-            run(" "),
-            run(&words(9)),
-            page_field("1"),
-        ]
-        .concat();
+    /* The lines of the paragraph, and where the next one stands. */
+    let laid = |narrow: usize, number: String| -> (Vec<String>, f32) {
+        let text = [run(&"i".repeat(narrow)), run(" "), run(&words(9)), number].concat();
         let after = paragraph(&[run("after")]);
         let e = open(&[front.clone(), paragraph(&[text]), after].concat());
-        let pages = painted(&e);
-        let page = pages.last().expect("a page");
-        assert!(page.contains("[12]"), "{page}");
-        let doc = e.undo.current();
-        let (pages, _, paths, _) = e.build_pages(1.0, false, None).expect("layout");
-        let last = pages.last().expect("a page");
-        let on = paths.last().expect("a page");
+        let (pages, _, paths, info) = e.build_pages(1.0, false, None).expect("layout");
+        assert!(info.degradations.is_empty(), "{:?}", info.degradations);
+        let (page, on) = (pages.last().expect("a page"), paths.last().expect("one"));
         let at = EngineBlockPath::top(11);
         let place = on.iter().position(|path| *path == at).expect("on it");
-        let pb = last.blocks[place].as_paragraph().expect("text");
-        let lines = painted_lines(pb, doc.paragraph_at_path(&at).expect("it"));
-        /* Every line keeps to the column, and the next paragraph stands
-        below the last one. */
-        for line in &pb.lines {
-            assert!(line.width <= 468.5, "{lines:?}");
-        }
-        let after = last.blocks.last().expect("the next one").as_paragraph();
-        let after = after.expect("text");
-        assert!(after.origin.y >= pb.origin.y + pb.size.height - 0.5);
-        moved += usize::from(lines.last().is_some_and(|l| l.starts_with("[12]")));
+        let text = |b: &LayoutBlock| b.as_paragraph().expect("text").clone();
+        let source = e.undo.current().paragraph_at_path(&at).expect("it");
+        let lines = painted_lines(&text(&page.blocks[place]), source);
+        (lines, text(&page.blocks[place + 1]).origin.y)
+    };
+    let mut moved = 0;
+    for narrow in 4..40 {
+        let live = laid(narrow, field("PAGE", "1"));
+        assert_eq!(live, laid(narrow, run("12")), "{narrow}");
+        moved += usize::from(live.0.len() != laid(narrow, run("1")).0.len());
     }
     assert!(
         moved > 0,
