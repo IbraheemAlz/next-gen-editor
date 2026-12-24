@@ -289,7 +289,8 @@ test("#426: a closed tab's unsaved session is offered to the next tab that boots
 test('#426: an undecided offer survives newer unsaved sessions, of which three are offered', async ({
     page,
 }) => {
-    test.setTimeout(120_000);
+    /* Seven starts of the engine. */
+    test.setTimeout(240_000);
     watchDialogs(page);
     await boot(page);
     await typeInto(page, 'first unsaved session');

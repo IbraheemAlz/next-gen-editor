@@ -1029,15 +1029,19 @@ describe('a log that is not this session’s (#1128)', () => {
             expect(onCrash).not.toHaveBeenCalled();
         });
 
-        it('by one that hangs: the next one comes', async () => {
+        it('by one that hangs: the next one comes when the page has stayed', async () => {
+            vi.stubGlobal('addEventListener', () => undefined);
+            vi.stubGlobal('removeEventListener', () => undefined);
             await started(false);
             await typed('of this one', 1);
             vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
             const prepared = client.prepareCarryOver();
-            await vi.advanceTimersByTimeAsync(60_000);
-            vi.useRealTimers();
+            await vi.advanceTimersByTimeAsync(3_000);
             await prepared;
             stays();
+            expect(onCrash).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(20_000);
+            vi.useRealTimers();
             expect(onCrash).toHaveBeenCalledExactlyOnceWith('engine-reload');
             void client.recover(canvas());
             expect((await posted('RECOVER')).commands).toEqual([
