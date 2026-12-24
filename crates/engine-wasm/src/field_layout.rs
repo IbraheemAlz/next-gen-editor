@@ -85,30 +85,6 @@ pub(crate) fn fields_match(pb: &ParagraphBox, para: &engine::Paragraph) -> bool 
     }) && live.next().is_none()
 }
 
-/// Whether any of `blocks` holds a field that needs the document's final
-/// page total, in a table cell of any depth and in a text box included.
-pub(crate) fn needs_page_total<'a>(blocks: impl IntoIterator<Item = &'a engine::Block>) -> bool {
-    needs_page_total_in(blocks, MAX_TEXT_BOX_LAYOUT_DEPTH)
-}
-
-/// [`needs_page_total`], `boxes` text boxes deep: what is laid out.
-fn needs_page_total_in<'a>(
-    blocks: impl IntoIterator<Item = &'a engine::Block>,
-    boxes: u32,
-) -> bool {
-    let total = |p: &engine::Paragraph| {
-        p.self_updating_fields()
-            .any(|(_, f)| f.keyword() == "NUMPAGES")
-            || boxes > 0
-                && (p.inline_objects.iter().flat_map(|io| io.stories()))
-                    .any(|story| needs_page_total_in(&story.body, boxes - 1))
-    };
-    blocks.into_iter().any(|b| match b {
-        engine::Block::Paragraph(p) => total(p),
-        engine::Block::Table(t) => flatten_table_paragraphs(t).into_iter().any(total),
-    })
-}
-
 /// Whether the paginator resolved any field inside `block`.
 fn has_resolved(block: &LayoutBlock) -> bool {
     match block {
@@ -133,7 +109,7 @@ fn model_cell(table: &engine::Table, row: u32, col: u32) -> Option<&engine::Tabl
 /// renders and that paragraph's path (`path` is `source`'s own). Recursion
 /// follows the box tree, which the layout caps at
 /// [`MAX_TABLE_LAYOUT_DEPTH`].
-fn for_each_placed_paragraph(
+pub(crate) fn for_each_placed_paragraph(
     block: &LayoutBlock,
     source: &engine::Block,
     path: &EngineBlockPath,
@@ -395,7 +371,7 @@ pub(crate) fn reshape_table_fields(
 
 /// The bytes of `source` whose fields `pb`, all of its box or the part of it
 /// on one page, shows the value of.
-fn shown_bytes(pb: &ParagraphBox, source: &engine::Paragraph) -> std::ops::Range<u32> {
+pub(crate) fn shown_bytes(pb: &ParagraphBox, source: &engine::Paragraph) -> std::ops::Range<u32> {
     let from = pb.lines.first().map_or(0, |line| line.source_start);
     let ends = |line: &layout::LineBox| {
         let runs = line.runs.iter().map(|run| run.source_range.end);

@@ -58,10 +58,13 @@ paths:
 - What cannot be recorded is refused (`refuse_untracked`) and its control closed
   (`untrackedReason`): a drop cap, columns, merged and split cells (#488), the
   code of a table of contents, a row that moves with something that exists once,
-  what a row says over its table (`<w:tblPrEx>`, #1308), a sort of paragraphs.
+  what a row says over its table (`<w:tblPrEx>`, #1308), a sort of paragraphs,
+  text made into a table and back (#920).
 - **A document protected for tracked changes takes what is recorded, nothing
   else** (`ProtectionClass::Recorded`, #814). A command joins the class with its
-  row in `recorded_class_tests`, which proves its whole record.
+  row in `recorded_class_tests`, which proves its whole record. A new command
+  left out of it closes every control that asks about it together with others
+  (the menu of breaks, #1077).
 - **A new line behind an old one** ends with the old mark where nothing it could
   join follows or a section ends there: `Paragraph::take_over_mark` (#1216). A
   new paragraph that runs on in an old one takes nothing of its look away:
@@ -72,7 +75,9 @@ paths:
 - The hidden mark a list of contents put on a heading goes with a rejection as
   long as no file holds it (`without_unnamed_toc_marks`); a `_Ref…` stays.
 - **What Word does not record, we do not either:** a picture's size, place and
-  wrap, which header a section shows, mirrored margins, odd and even headers.
+  wrap, which header a section shows, mirrored margins, odd and even headers. The
+  numbers of a chart (#947) and what a style says (#1298, the text put into it is
+  recorded) change unrecorded too; not measured in Word.
 - **Whoever comes to decide the look of a joined paragraph takes it over (#1110,
   `engine/src/joined_look.rs`).** Struck marks stay, so what is one paragraph
   once accepted stands on the page as several, and the first of them with text

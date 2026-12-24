@@ -264,9 +264,9 @@ fn profile_long_document_parts() {
             }),
         );
         row(
-            "  needs_page_total",
+            "  page_texts::Asked::of",
             best(&mut || {
-                std::hint::black_box(field_layout::needs_page_total(&doc.blocks));
+                std::hint::black_box(page_texts::Asked::of(&doc, None).total);
             }),
         );
         {

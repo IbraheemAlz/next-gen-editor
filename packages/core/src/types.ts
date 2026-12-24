@@ -206,6 +206,7 @@ export type {
     ThemeSwatch,
     CellVerticalAlignment,
     StylePreview,
+    CaptionChapter,
     CaptionLabel,
     CaptionNumber,
     ReferenceContent,
