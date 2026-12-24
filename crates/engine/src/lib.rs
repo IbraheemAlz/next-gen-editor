@@ -88,14 +88,17 @@ pub use image_natural::{
 /// (margins, indents, gutters, tab stops, line-spacing multiples).
 /// Issue #460 — section text columns and THE column-geometry resolution.
 mod columns;
-pub use columns::{ColumnBand, ColumnDef, ColumnLayout, ColumnSpec, MAX_COLUMNS};
+pub use columns::{
+    ColumnBand, ColumnDef, ColumnLayout, ColumnSpec, DEFAULT_COLUMN_SPACE_PT, MAX_COLUMNS,
+    clamp_column_count, column_count_in_bound,
+};
 mod point_bounds;
 pub use point_bounds::{
     MAX_LINE_SPACING_MULTIPLE, MAX_POINT_FIELD_PT, MAX_POINT_FIELD_TWIPS, MAX_TAB_STOPS,
     MIN_LINE_SPACING_MULTIPLE, MIN_PAGE_SIDE_PT, MIN_TEXT_AREA_PT, TextAreaAxis,
-    column_gutter_in_bound, first_point_field_beyond_bound, fit_margins_to_text_area,
-    indent_in_bound, line_spacing_multiple_in_bound, margin_in_bound, margins_leave_text_area,
-    tab_position_in_bound,
+    column_gutter_in_bound, column_width_in_bound, first_point_field_beyond_bound,
+    fit_margins_to_text_area, indent_in_bound, line_spacing_multiple_in_bound, margin_in_bound,
+    margins_leave_text_area, tab_position_in_bound,
 };
 /// Issue #503 (residue) - Word's 2..=48 eighth-point border stroke width.
 mod border_bounds;
@@ -161,6 +164,8 @@ mod list_edit_tests;
 #[cfg(test)]
 mod minted_paragraph_tests;
 mod nesting;
+#[cfg(test)]
+mod page_setup_tests;
 #[cfg(test)]
 mod para_border_cascade_tests;
 mod para_change;
@@ -604,7 +609,7 @@ pub struct DocumentTree {
 /// modelled in the engine so the live editor can apply / re-resolve
 /// styles without the format-docx crate's `StyleTable`. Character
 /// styles + table styles are deliberately out of scope.
-#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
 #[serde(default)]
 pub struct ParagraphStyle {
     /// `w:styleId` — what `<w:pStyle w:val>` / `<w:basedOn>` /
@@ -720,6 +725,36 @@ pub struct PageGeometry {
     /// Distance from the bottom edge of the page to the bottom edge of the
     /// footer content area.
     pub footer_offset: f32,
+    /// Issue #610 — `<w:pgMar w:gutter>`: the room kept for the binding, on
+    /// top of the margin it widens. The margins above are what the document
+    /// says; the text area is [`Self::with_gutter_on`]'s (THE place the
+    /// gutter becomes margin, [`Section::page_geometry`]).
+    #[serde(skip_serializing_if = "is_zero_pt")]
+    pub gutter: f32,
+    /// Issue #610 — `<w:rtlGutter/>`: the document is bound on the RIGHT of
+    /// its (odd) pages, so the gutter widens the right margin.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub rtl_gutter: bool,
+}
+
+/// Skips an unset [`PageGeometry::gutter`] on the wire, so a snapshot of a
+/// document without one encodes as before.
+fn is_zero_pt(v: &f32) -> bool {
+    v.to_bits() == 0.0_f32.to_bits()
+}
+
+/// Issue #610 — the margin a section's binding gutter widens, on an ODD
+/// page. Under `<w:mirrorMargins/>` an even page swaps its left and right
+/// margins (`layout::Margins::for_page`) and the gutter with them: a left
+/// gutter is on the inside of every page, a right one on the outside, as
+/// measured in Word's own page rendering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GutterSide {
+    Left,
+    /// `<w:rtlGutter/>`.
+    Right,
+    /// `settings.xml` `<w:gutterAtTop/>`.
+    Top,
 }
 
 impl PageGeometry {
@@ -772,15 +807,43 @@ impl PageGeometry {
             margin_left: (left_twips as f32) / 20.0,
             header_offset: (header_twips as f32) / 20.0,
             footer_offset: (footer_twips as f32) / 20.0,
+            gutter: 0.0,
+            rtl_gutter: false,
         }
     }
 
+    /// Width between the left and right margins. Of a section's text area
+    /// only once its gutter is part of them: [`Section::page_geometry`].
     pub fn content_width(&self) -> f32 {
         self.width - self.margin_left - self.margin_right
     }
 
+    /// Height between the top and bottom margins (see
+    /// [`Self::content_width`]).
     pub fn content_height(&self) -> f32 {
         self.height - self.margin_top - self.margin_bottom
+    }
+
+    /// Issue #610 — this geometry with the binding gutter spent: added to
+    /// the margin on `side`, [`Self::gutter`] 0. Word adds the gutter to
+    /// the margin and never lets it swallow the page: it takes at most what
+    /// leaves the least text area a page may have
+    /// ([`MIN_TEXT_AREA_PT`]). A geometry without a gutter comes back bit
+    /// for bit.
+    pub fn with_gutter_on(mut self, side: GutterSide) -> Self {
+        let gutter = self.gutter;
+        self.gutter = 0.0;
+        self.rtl_gutter = false;
+        if !(gutter.is_finite() && gutter > 0.0) {
+            return self;
+        }
+        let (room, margin) = match side {
+            GutterSide::Left => (self.content_width(), &mut self.margin_left),
+            GutterSide::Right => (self.content_width(), &mut self.margin_right),
+            GutterSide::Top => (self.content_height(), &mut self.margin_top),
+        };
+        *margin += gutter.min((room - MIN_TEXT_AREA_PT).max(0.0));
+        self
     }
 }
 
@@ -968,6 +1031,11 @@ pub struct Section {
     /// was read from (see [`SectionProps::source_xml`]).
     #[serde(default, with = "serde_bytes")]
     pub source_xml: Option<Vec<u8>>,
+    /// Issue #610 — derived like the block range, from the DOCUMENT's
+    /// settings ([`DocumentSettings::gutter_on_top`]): this section's
+    /// gutter widens its top margin. Never stored on [`SectionProps`].
+    #[serde(skip)]
+    pub gutter_at_top: bool,
 }
 
 /// Audit gap A.M11 — `<w:pgNumType>` descriptor.
@@ -1097,10 +1165,39 @@ pub enum SectionType {
 }
 
 impl Section {
+    /// Issue #610 — the margin this section's gutter widens (on an odd
+    /// page, see [`GutterSide`]).
+    pub fn gutter_side(&self) -> GutterSide {
+        if self.gutter_at_top {
+            GutterSide::Top
+        } else if self.geometry.rtl_gutter {
+            GutterSide::Right
+        } else {
+            GutterSide::Left
+        }
+    }
+
+    /// Issue #610 — the geometry this section's pages lay out with, on an
+    /// odd page: its own with the binding gutter folded into the margin it
+    /// widens. THE section geometry of every layout consumer (text width,
+    /// columns, header / footer and note bands, page margins); the raw
+    /// [`Self::geometry`] is what the document says and what page setup
+    /// shows. An even page of a mirrored document swaps the left and right
+    /// margins of this (`layout::Margins::for_page`), so the gutter follows
+    /// the binding edge without a second rule.
+    pub fn page_geometry(&self) -> PageGeometry {
+        self.geometry.with_gutter_on(self.gutter_side())
+    }
+
     /// Issue #460 — this section's columns resolved against its own text
     /// area, in points (THE resolution, [`ColumnLayout::resolve`]).
     pub fn column_layout_pt(&self) -> ColumnLayout {
-        ColumnLayout::resolve(&self.columns, self.geometry.content_width(), 1.0, self.bidi)
+        ColumnLayout::resolve(
+            &self.columns,
+            self.page_geometry().content_width(),
+            1.0,
+            self.bidi,
+        )
     }
 
     /// Width of the FIRST column (the one text flows into first), in
@@ -1168,8 +1265,8 @@ pub struct SectionProps {
     /// properties were read from. The `.docx` writer re-emits them
     /// verbatim as long as a re-parse of the bytes still yields these
     /// exact properties (a *verified* passthrough: `<w:docGrid>`,
-    /// `w:rsidSect`, `w:gutter`, `<w:cols w:space>` and every other
-    /// unmodeled child survive a zero-edit resave), and regenerates from
+    /// `w:rsidSect` and every other unmodeled child survive a zero-edit
+    /// resave), and regenerates from
     /// the typed fields the moment page setup, a header reference or the
     /// section type was changed in the editor. `None` for an
     /// engine-authored section. Ignored by equality-of-properties checks.
@@ -1196,6 +1293,7 @@ impl SectionProps {
             page_borders: self.page_borders,
             line_numbering: self.line_numbering,
             source_xml: self.source_xml,
+            gutter_at_top: false,
         }
     }
 
@@ -1211,6 +1309,7 @@ impl SectionProps {
 
 impl From<&Section> for SectionProps {
     fn from(s: &Section) -> Self {
+        /* `start_block` / `end_block` / `gutter_at_top` are derived. */
         Self {
             geometry: s.geometry,
             header_refs: s.header_refs.clone(),
@@ -1331,9 +1430,30 @@ pub struct DocumentSettings {
     /// yet); absent from snapshots while off.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub mirror_margins: bool,
+    /// Issue #639 — `<w:defaultTabStop w:val>` (ECMA-376 §17.15.1.25),
+    /// twips: the distance between the automatic tab stops, the ones a tab
+    /// goes to once it is past every custom stop of its paragraph. `None`
+    /// = the element is absent. Read it through
+    /// [`Self::default_tab_stop_twips`], never raw. Read-only ingest (the
+    /// part passes through); absent from snapshots while unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_tab_stop: Option<u32>,
+    /// Issue #610 — `<w:gutterAtTop/>` (§17.15.1.49): the sections' gutter
+    /// is at the top of the page. Read-only ingest like
+    /// [`Self::mirror_margins`]; [`Self::gutter_on_top`] is the rule.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub gutter_at_top: bool,
 }
 
 impl DocumentSettings {
+    /// Issue #610 — the document's gutters widen the TOP margin. A mirrored
+    /// document is bound on its inside edge, so `<w:gutterAtTop/>` says
+    /// nothing there (Word greys "Gutter position" out under "Mirror
+    /// margins").
+    pub fn gutter_on_top(&self) -> bool {
+        self.gutter_at_top && !self.mirror_margins
+    }
+
     /// Issue #326 — Word's default hyphenation zone: 360 twips (¼ inch).
     pub const DEFAULT_HYPHENATION_ZONE: u32 = 360;
 
@@ -1341,6 +1461,24 @@ impl DocumentSettings {
     pub fn hyphenation_zone_twips(&self) -> u32 {
         self.hyphenation_zone
             .unwrap_or(Self::DEFAULT_HYPHENATION_ZONE)
+    }
+
+    /// Issue #639 — the automatic tab stops of a document whose settings
+    /// name no `<w:defaultTabStop>`: every 720 twips (½ inch), ECMA-376
+    /// §17.15.1.25.
+    pub const DEFAULT_TAB_STOP: u32 = 720;
+
+    /// Issue #639 — THE distance between automatic tab stops, in twips:
+    /// the document's own when it is a usable grid, else Word's default.
+    /// A zero-wide grid holds no stop at all, so it reads as unset; the
+    /// upper bound is Word's own for a tab position, 22 in
+    /// ([`point_bounds::MAX_POINT_FIELD_TWIPS`]). Always in
+    /// `1..=31_680`: a caller may divide by it.
+    pub fn default_tab_stop_twips(&self) -> u32 {
+        self.default_tab_stop
+            .filter(|&t| t > 0)
+            .unwrap_or(Self::DEFAULT_TAB_STOP)
+            .min(point_bounds::MAX_POINT_FIELD_TWIPS as u32)
     }
 }
 
@@ -1358,6 +1496,8 @@ impl Default for DocumentSettings {
             protection: None,
             track_revisions: false,
             mirror_margins: false,
+            default_tab_stop: None,
+            gutter_at_top: false,
         }
     }
 }
@@ -3987,6 +4127,9 @@ pub enum TabKind {
     /// `<w:clear>` — explicit "no tab at this position", used to defeat
     /// an inherited tab stop from the style cascade.
     Clear,
+    /// Issue #808 — `bar`: no stop at all but a vertical rule at this
+    /// position (ECMA-376 §17.18.84). A tab never goes to it.
+    Bar,
 }
 
 /// alignment / indent / spacing / direction / line-height subset.
@@ -8043,14 +8186,23 @@ impl DocumentTree {
             if let Block::Paragraph(p) = b
                 && let Some(props) = &p.section_end
             {
-                out.push(props.as_ref().clone().into_section(start, i as u32 + 1));
+                out.push(self.derive_section(props, start, i as u32 + 1));
                 start = i as u32 + 1;
             }
         }
         if start < len || out.is_empty() {
-            out.push(self.body_section.clone().into_section(start, len));
+            out.push(self.derive_section(&self.body_section, start, len));
         }
         out
+    }
+
+    /// The [`Section`] `props` are over `[start, end)`, with what the
+    /// document's settings add to it (issue #610).
+    fn derive_section(&self, props: &SectionProps, start: u32, end: u32) -> Section {
+        Section {
+            gutter_at_top: self.settings.gutter_on_top(),
+            ..props.clone().into_section(start, end)
+        }
     }
 
     /* ============================================================
@@ -8202,14 +8354,12 @@ impl DocumentTree {
                 && let Some(props) = &p.section_end
             {
                 if block_idx <= i {
-                    return props.as_ref().clone().into_section(start, i + 1);
+                    return self.derive_section(props, start, i + 1);
                 }
                 start = i + 1;
             }
         }
-        self.body_section
-            .clone()
-            .into_section(start, self.blocks.len() as u32)
+        self.derive_section(&self.body_section, start, self.blocks.len() as u32)
     }
 
     /// Path to the Nth top-level paragraph (skipping tables). Compat
@@ -9011,16 +9161,6 @@ impl DocumentTree {
         })
     }
 
-    /// Phase 3 (#40) — shared per-section mutation. Resolves the section
-    /// covering the top-level block step of `pos` and applies `f` to its
-    /// props IN THEIR STORAGE HOME: the closing marker paragraph for an
-    /// interior section (via `mutate_paragraph_in_top`, which dirties the
-    /// paragraph so the writer regenerates its `<w:pPr>` with the mutated
-    /// sectPr), or [`Self::body_section`] for the final section. A fresh
-    /// document always has a mutable trailing section, so this can never
-    /// silently no-op — the pre-Phase-3 setters skipped the whole
-    /// mutation on any document with an empty `sections` table (every
-    /// non-imported document).
     /// Index of the marker paragraph that closes the section covering
     /// `pos` (`None`: the body's terminal section covers it). The covering
     /// section is closed by the FIRST marker paragraph at index >= the
@@ -9047,63 +9187,103 @@ impl DocumentTree {
     }
 
     /// Issue #503 - the page geometry of the section covering `pos`, picked
-    /// the way [`Self::update_section_props_at`] picks the section it
+    /// the way [`Self::try_update_section_props_at`] picks the section it
     /// writes, so a command can validate a new margin against the page it
     /// is about to change.
     pub fn section_geometry_at(&self, pos: &LogicalPos) -> PageGeometry {
-        let marker =
-            self.covering_section_marker(pos)
-                .and_then(|idx| match self.blocks.get(idx as usize) {
-                    Some(Block::Paragraph(p)) => p.section_end.as_ref().map(|s| s.geometry),
-                    _ => None,
-                });
-        marker.unwrap_or(self.body_section.geometry)
+        self.section_props_at(pos).1.geometry
     }
 
-    fn update_section_props_at(&self, pos: &LogicalPos, f: impl FnOnce(&mut SectionProps)) -> Self {
-        let mut blocks = self.blocks.clone();
-        let mut body_section = self.body_section.clone();
-        let marker_idx = self.covering_section_marker(pos);
-        if let Some(idx) = marker_idx {
-            let _ = mutate_paragraph_in_top(&mut blocks, &BlockPath::top(idx), |para| {
-                if let Some(props) = &mut para.section_end {
-                    f(props);
-                }
-            });
-        } else {
-            f(&mut body_section);
+    /// Issue #503 / #610 — [`margins_leave_text_area`] of these margins on
+    /// the page of the section containing `pos`, its binding gutter counted
+    /// with the margin it widens (Word refuses a margin the gutter leaves no
+    /// room for).
+    pub fn section_margins_fit_at(
+        &self,
+        pos: &LogicalPos,
+        top_pt: f32,
+        right_pt: f32,
+        bottom_pt: f32,
+        left_pt: f32,
+    ) -> Result<(), TextAreaAxis> {
+        let page = self.section_geometry_at(pos);
+        let side = Section {
+            geometry: page,
+            gutter_at_top: self.settings.gutter_on_top(),
+            ..Section::default()
         }
-        Self {
-            blocks,
-            body_section,
-            headers: self.headers.clone(),
-            footers: self.footers.clone(),
-            media: self.media.clone(),
-            footnote_stories: self.footnote_stories.clone(),
-            endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
-            notes_dirty: self.notes_dirty.clone(),
-            comment_defs: self.comment_defs.clone(),
-            comment_ranges: self.comment_ranges.clone(),
-            deleted_comments: self.deleted_comments.clone(),
-            settings: self.settings.clone(),
-            styles: self.styles.clone(),
-            table_styles: self.table_styles.clone(),
-            style_defaults: self.style_defaults.clone(),
-            style_run_defaults: self.style_run_defaults.clone(),
-            line_number_style: self.line_number_style.clone(),
-            default_char_style: self.default_char_style.clone(),
-            styles_dirty: self.styles_dirty,
-            numbering: self.numbering.clone(),
-            hf_dirty: self.hf_dirty.clone(),
-            settings_dirty: self.settings_dirty,
-            document_root_attrs: self.document_root_attrs.clone(),
-            part_root_attrs: self.part_root_attrs.clone(),
-            document_envelope: self.document_envelope.clone(),
-            source_package: self.source_package.clone(),
-            theme: self.theme.clone(),
+        .gutter_side();
+        let gutter = |on: GutterSide| if side == on { page.gutter } else { 0.0 };
+        margins_leave_text_area(
+            page.width,
+            page.height,
+            top_pt + gutter(GutterSide::Top),
+            right_pt + gutter(GutterSide::Right),
+            bottom_pt,
+            left_pt + gutter(GutterSide::Left),
+        )
+    }
+
+    /// Issue #610 — the width of the text area `geometry` gives a section of
+    /// this document: between its margins, the binding gutter taken off
+    /// ([`Section::page_geometry`]).
+    pub fn text_width_of(&self, geometry: PageGeometry) -> f32 {
+        Section {
+            geometry,
+            gutter_at_top: self.settings.gutter_on_top(),
+            ..Section::default()
         }
+        .page_geometry()
+        .content_width()
+    }
+
+    /// The properties of the section covering `pos`, in their STORAGE home:
+    /// the paragraph mark that closes it (its top-level block index), or
+    /// the body's trailing section.
+    fn section_props_at(&self, pos: &LogicalPos) -> (Option<u32>, &SectionProps) {
+        let interior =
+            self.covering_section_marker(pos)
+                .and_then(|idx| match self.blocks.get(idx as usize) {
+                    Some(Block::Paragraph(p)) => p.section_end.as_deref().map(|s| (idx, s)),
+                    _ => None,
+                });
+        match interior {
+            Some((idx, props)) => (Some(idx), props),
+            None => (None, &self.body_section),
+        }
+    }
+
+    /// Phase 3 (#40) — THE per-section mutation: `f` runs on the
+    /// properties of the section covering `pos`, written back where they
+    /// are stored ([`Self::section_props_at`]; an interior section's marker
+    /// paragraph goes dirty, so the writer regenerates its `<w:pPr>` with
+    /// the mutated sectPr).
+    ///
+    /// Issue #812 — `None` when `f` left them as they were: only the
+    /// section's own properties are compared, the marker paragraph is not
+    /// touched (it keeps its source bytes), and the caller answers without
+    /// an undo step ([`UndoStack::push_if_changed`]).
+    fn try_update_section_props_at(
+        &self,
+        pos: &LogicalPos,
+        f: impl FnOnce(&mut SectionProps),
+    ) -> Option<Self> {
+        let (marker, current) = self.section_props_at(pos);
+        let mut props = current.clone();
+        f(&mut props);
+        if props == *current {
+            return None;
+        }
+        let mut next = self.clone();
+        match marker {
+            Some(idx) => {
+                mutate_paragraph_in_top(&mut next.blocks, &BlockPath::top(idx), |para| {
+                    para.section_end = Some(Box::new(props));
+                })?;
+            }
+            None => next.body_section = props,
+        }
+        Some(next)
     }
 
     /// Issue #43 — author a dynamic field at `at`: splice `cached`
@@ -9296,8 +9476,21 @@ impl DocumentTree {
         role: HeaderFooterRole,
         rid: Option<&str>,
     ) -> Self {
+        self.try_set_section_hf_ref_at(pos, header, role, rid)
+            .unwrap_or_else(|| self.clone())
+    }
+
+    /// Issue #812 — [`Self::set_section_hf_ref_at`], `None` when the slot
+    /// already holds exactly `rid` (a linked band linked again).
+    pub fn try_set_section_hf_ref_at(
+        &self,
+        pos: LogicalPos,
+        header: bool,
+        role: HeaderFooterRole,
+        rid: Option<&str>,
+    ) -> Option<Self> {
         let rid = rid.map(str::to_string);
-        self.update_section_props_at(&pos, move |props| {
+        self.try_update_section_props_at(&pos, move |props| {
             let refs = if header {
                 &mut props.header_refs
             } else {
@@ -9314,7 +9507,14 @@ impl DocumentTree {
     /// Issue #74 — toggle `<w:titlePg/>` ("different first page") on
     /// the covering section.
     pub fn set_section_title_pg_at(&self, pos: LogicalPos, enabled: bool) -> Self {
-        self.update_section_props_at(&pos, move |props| {
+        self.try_set_section_title_pg_at(pos, enabled)
+            .unwrap_or_else(|| self.clone())
+    }
+
+    /// Issue #812 — [`Self::set_section_title_pg_at`], `None` when the
+    /// section already says so.
+    pub fn try_set_section_title_pg_at(&self, pos: LogicalPos, enabled: bool) -> Option<Self> {
+        self.try_update_section_props_at(&pos, move |props| {
             props.title_pg = enabled;
         })
     }
@@ -9323,28 +9523,62 @@ impl DocumentTree {
     /// (settings.xml, NOT sectPr — even/odd is a document setting).
     /// Flips `settings_dirty` so the writer patches settings.xml.
     pub fn with_even_odd_headers(&self, enabled: bool) -> Self {
-        let mut next = self.clone();
-        if next.settings.even_and_odd_headers != enabled {
-            next.settings.even_and_odd_headers = enabled;
-            next.settings_dirty = true;
-        }
-        next
+        self.try_with_even_odd_headers(enabled)
+            .unwrap_or_else(|| self.clone())
     }
 
-    /// Sprint 2 (UI Edition) — set the covering section's `columns` for
-    /// the section containing the top-level block step at `pos`.
-    /// `count == 0` collapses to single column (matches
-    /// `ColumnSpec::from_twips` defensive clamping). The paginator picks
-    /// the new geometry up on the next reflow.
+    /// Issue #812 — [`Self::with_even_odd_headers`], `None` when the
+    /// document already says so.
+    pub fn try_with_even_odd_headers(&self, enabled: bool) -> Option<Self> {
+        if self.settings.even_and_odd_headers == enabled {
+            return None;
+        }
+        let mut next = self.clone();
+        next.settings.even_and_odd_headers = enabled;
+        next.settings_dirty = true;
+        Some(next)
+    }
+
+    /// Sprint 2 (UI Edition) — `count` equal columns `gutter_pt` apart for
+    /// the section containing the top-level block step at `pos`, the line
+    /// between them kept ([`Self::try_set_section_columns_at`]).
     pub fn set_section_columns_at(&self, pos: LogicalPos, count: u8, gutter_pt: f32) -> Self {
-        self.update_section_props_at(&pos, |props| {
-            /* Issue #460 — the command sets EQUAL columns: explicit
-            `<w:col>` widths go (Word drops them the same way when "Equal
-            column width" is ticked); the separator line stays. */
-            props.columns = ColumnSpec {
-                separator: props.columns.separator,
-                ..ColumnSpec::equal(count, gutter_pt)
+        self.try_set_section_columns_at(pos, ColumnSpec::equal(count, gutter_pt), None)
+            .unwrap_or_else(|| self.clone())
+    }
+
+    /// Issues #705 / #812 — give the section covering `pos` the columns
+    /// `spec` describes (equal ones, or explicit widths stored so that they
+    /// fill its text area, [`ColumnSpec::fit_to`]). `separator` sets the
+    /// line between them, `None` leaves it as it is; `spec`'s own flag is
+    /// not read. The paginator picks the new geometry up on the next
+    /// reflow. `None` when the section's columns already lay out like that
+    /// ([`ColumnSpec::lays_out_like`]) — nothing to undo.
+    pub fn try_set_section_columns_at(
+        &self,
+        pos: LogicalPos,
+        spec: ColumnSpec,
+        separator: Option<bool>,
+    ) -> Option<Self> {
+        let width = self.text_width_of(self.section_geometry_at(&pos));
+        self.try_update_section_props_at(&pos, |props| {
+            let mut next = ColumnSpec {
+                separator: separator.unwrap_or(props.columns.separator),
+                ..spec
             };
+            next.fit_to(width);
+            if !next.lays_out_like(&props.columns, width) {
+                props.columns = next;
+            }
+        })
+    }
+
+    /// Issue #705 — `<w:sectPr><w:bidi/>`: the reading direction of the
+    /// section covering `pos` (its columns run right to left; no paragraph
+    /// changes direction). `None` when it already has it.
+    pub fn try_set_section_direction_at(&self, pos: LogicalPos, rtl: bool) -> Option<Self> {
+        self.try_update_section_props_at(&pos, |props| {
+            props.bidi = rtl;
         })
     }
 
@@ -9928,24 +10162,40 @@ impl DocumentTree {
         based_on: Option<Option<String>>,
         display_name: Option<String>,
     ) -> Self {
-        if !self.styles.contains_key(style_id) {
-            return self.clone();
+        self.try_modify_style(style_id, para_patch, run_patch, based_on, display_name)
+            .unwrap_or_else(|| self.clone())
+    }
+
+    /// Issue #812 — [`Self::modify_style`], `None` when the patch leaves
+    /// the DEFINITION as it is (or no style has that id): what the command
+    /// touches is the definition, everything else follows from it.
+    pub fn try_modify_style(
+        &self,
+        style_id: &str,
+        para_patch: Option<ParaProperties>,
+        run_patch: Option<SpanStyle>,
+        based_on: Option<Option<String>>,
+        display_name: Option<String>,
+    ) -> Option<Self> {
+        let current = self.styles.get(style_id)?;
+        let mut def = current.clone();
+        if let Some(pp) = para_patch {
+            def.para = def.para.clone().merged_with(pp);
+        }
+        if let Some(rp) = run_patch {
+            def.run = def.run.clone().merged_with(rp);
+        }
+        if let Some(b) = based_on {
+            def.based_on = b;
+        }
+        if let Some(n) = display_name {
+            def.name = n;
+        }
+        if def == *current {
+            return None;
         }
         let mut styles = self.styles.clone();
-        if let Some(def) = styles.get_mut(style_id) {
-            if let Some(pp) = para_patch {
-                def.para = def.para.clone().merged_with(pp);
-            }
-            if let Some(rp) = run_patch {
-                def.run = def.run.clone().merged_with(rp);
-            }
-            if let Some(b) = based_on {
-                def.based_on = b;
-            }
-            if let Some(n) = display_name {
-                def.name = n;
-            }
-        }
+        styles.insert(style_id.to_string(), def);
         /* Re-resolve every paragraph's cascaded para props against the
         mutated table (the run half folds at span-materialize time, so
         it re-cascades for free). Recomputing unstyled paragraphs too
@@ -9992,40 +10242,17 @@ impl DocumentTree {
                 recompute_block(b, &cascade, &self.style_defaults);
             }
         }
-        Self {
+        let next = Self {
             blocks,
-            body_section: self.body_section.clone(),
             headers,
             footers,
-            media: self.media.clone(),
-            footnote_stories: self.footnote_stories.clone(),
-            endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
-            notes_dirty: self.notes_dirty.clone(),
-            comment_defs: self.comment_defs.clone(),
-            comment_ranges: self.comment_ranges.clone(),
-            deleted_comments: self.deleted_comments.clone(),
-            settings: self.settings.clone(),
             styles,
-            table_styles: self.table_styles.clone(),
-            style_defaults: self.style_defaults.clone(),
-            style_run_defaults: self.style_run_defaults.clone(),
-            line_number_style: self.line_number_style.clone(),
-            default_char_style: self.default_char_style.clone(),
             styles_dirty: true,
-            numbering: self.numbering.clone(),
-            hf_dirty: self.hf_dirty.clone(),
-            settings_dirty: self.settings_dirty,
-            document_root_attrs: self.document_root_attrs.clone(),
-            part_root_attrs: self.part_root_attrs.clone(),
-            document_envelope: self.document_envelope.clone(),
-            source_package: self.source_package.clone(),
-            theme: self.theme.clone(),
-        }
+            ..self.clone()
+        };
         /* Issue #630 — a re-cascade can bind / unbind lists (a style's
         `<w:numPr>`): re-stamp the markers. */
-        .with_list_markers_refreshed()
+        Some(next.with_list_markers_refreshed())
     }
 
     /// Sprint 11 (#13) — replace `<w:pPr><w:tabs>` on every paragraph
@@ -10527,7 +10754,7 @@ impl DocumentTree {
 
     /// Sprint 4 (UI Edition) — set `<w:pgMar>` (top/right/bottom/left
     /// in points) on the section containing the top-level block step
-    /// at `pos`. Header/footer offsets are preserved.
+    /// at `pos`. Header/footer offsets and the gutter are preserved.
     pub fn set_section_margins_at(
         &self,
         pos: LogicalPos,
@@ -10536,11 +10763,25 @@ impl DocumentTree {
         bottom_pt: f32,
         left_pt: f32,
     ) -> Self {
-        self.update_section_props_at(&pos, |props| {
-            props.geometry.margin_top = top_pt.max(0.0);
-            props.geometry.margin_right = right_pt.max(0.0);
-            props.geometry.margin_bottom = bottom_pt.max(0.0);
-            props.geometry.margin_left = left_pt.max(0.0);
+        self.try_set_section_margins_at(pos, top_pt, right_pt, bottom_pt, left_pt)
+            .unwrap_or_else(|| self.clone())
+    }
+
+    /// Issue #812 — [`Self::set_section_margins_at`], `None` when the
+    /// section already has these margins.
+    pub fn try_set_section_margins_at(
+        &self,
+        pos: LogicalPos,
+        top_pt: f32,
+        right_pt: f32,
+        bottom_pt: f32,
+        left_pt: f32,
+    ) -> Option<Self> {
+        self.try_set_section_page_at(pos, |g| {
+            g.margin_top = top_pt.max(0.0);
+            g.margin_right = right_pt.max(0.0);
+            g.margin_bottom = bottom_pt.max(0.0);
+            g.margin_left = left_pt.max(0.0);
         })
     }
 
@@ -10550,12 +10791,36 @@ impl DocumentTree {
     /// way. Margins are NOT rotated — Word treats `<w:pgMar>` as
     /// edge-labelled, not paper-relative.
     pub fn set_section_orientation_at(&self, pos: LogicalPos, landscape: bool) -> Self {
-        self.update_section_props_at(&pos, |props| {
-            let is_landscape = props.geometry.width > props.geometry.height;
-            if landscape != is_landscape {
-                let (w, h) = (props.geometry.width, props.geometry.height);
-                props.geometry.width = h;
-                props.geometry.height = w;
+        self.try_set_section_orientation_at(pos, landscape)
+            .unwrap_or_else(|| self.clone())
+    }
+
+    /// Issue #812 — [`Self::set_section_orientation_at`], `None` when the
+    /// page already lies that way.
+    pub fn try_set_section_orientation_at(&self, pos: LogicalPos, landscape: bool) -> Option<Self> {
+        self.try_set_section_page_at(pos, |g| {
+            if landscape != (g.width > g.height) {
+                std::mem::swap(&mut g.width, &mut g.height);
+            }
+        })
+    }
+
+    /// A page-setup change of the section covering `pos`. Issue #705 — when
+    /// it moves the text area's width, the section's explicit column widths
+    /// are stored rescaled to it ([`ColumnSpec::fit_to`]): the columns keep
+    /// their proportions on screen (THE resolution has always fitted them)
+    /// and the saved `<w:col w:w>` list keeps adding up to the text width.
+    fn try_set_section_page_at(
+        &self,
+        pos: LogicalPos,
+        f: impl FnOnce(&mut PageGeometry),
+    ) -> Option<Self> {
+        self.try_update_section_props_at(&pos, |props| {
+            let before = self.text_width_of(props.geometry);
+            f(&mut props.geometry);
+            let after = self.text_width_of(props.geometry);
+            if after.to_bits() != before.to_bits() {
+                props.columns.fit_to(after);
             }
         })
     }
@@ -10659,53 +10924,57 @@ impl DocumentTree {
         width_emu: i64,
         height_emu: i64,
     ) -> Self {
+        self.try_resize_inline_image_at(path, at, width_emu, height_emu)
+            .unwrap_or_else(|| self.clone())
+    }
+
+    /// Issue #812 — [`Self::resize_inline_image_at`], `None` when the
+    /// picture already has that extent (or the offset holds none).
+    pub fn try_resize_inline_image_at(
+        &self,
+        path: &BlockPath,
+        at: u32,
+        width_emu: i64,
+        height_emu: i64,
+    ) -> Option<Self> {
+        /* Issue #459 - never past Word's 22 in, whoever calls. */
+        let extent = (clamp_extent_emu(width_emu), clamp_extent_emu(height_emu));
+        self.try_edit_picture_at(path, at, |io| {
+            if let InlineKind::Image {
+                width_emu: w,
+                height_emu: h,
+                ..
+            } = &mut io.kind
+                && (*w, *h) != extent
+            {
+                (*w, *h) = extent;
+                return true;
+            }
+            false
+        })
+    }
+
+    /// Issue #812 — run `f` on the picture anchored at `(path, at)`; `f`
+    /// answers whether it changed it. `None` when it did not (or there is
+    /// no picture): the paragraph keeps its source bytes and the caller
+    /// pushes no undo step.
+    fn try_edit_picture_at(
+        &self,
+        path: &BlockPath,
+        at: u32,
+        f: impl Fn(&mut InlineObject) -> bool,
+    ) -> Option<Self> {
         let mut blocks = self.blocks.clone();
-        let _ = mutate_paragraph_in_top(&mut blocks, path, |para| {
+        mutate_changed_paragraphs_in_top(&mut blocks, std::slice::from_ref(path), |_, para| {
+            let mut changed = false;
             for io in &mut para.inline_objects {
-                if io.at == at
-                    && let InlineKind::Image {
-                        width_emu: w,
-                        height_emu: h,
-                        ..
-                    } = &mut io.kind
-                {
-                    /* Issue #459 - never past Word's 22 in, whoever calls. */
-                    *w = clamp_extent_emu(width_emu);
-                    *h = clamp_extent_emu(height_emu);
+                if io.at == at && matches!(io.kind, InlineKind::Image { .. }) {
+                    changed |= f(io);
                 }
             }
-        });
-        Self {
-            blocks,
-            body_section: self.body_section.clone(),
-            headers: self.headers.clone(),
-            footers: self.footers.clone(),
-            media: self.media.clone(),
-            footnote_stories: self.footnote_stories.clone(),
-            endnote_stories: self.endnote_stories.clone(),
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
-            notes_dirty: self.notes_dirty.clone(),
-            comment_defs: self.comment_defs.clone(),
-            comment_ranges: self.comment_ranges.clone(),
-            deleted_comments: self.deleted_comments.clone(),
-            settings: self.settings.clone(),
-            styles: self.styles.clone(),
-            table_styles: self.table_styles.clone(),
-            style_defaults: self.style_defaults.clone(),
-            style_run_defaults: self.style_run_defaults.clone(),
-            line_number_style: self.line_number_style.clone(),
-            default_char_style: self.default_char_style.clone(),
-            styles_dirty: self.styles_dirty,
-            numbering: self.numbering.clone(),
-            hf_dirty: self.hf_dirty.clone(),
-            settings_dirty: self.settings_dirty,
-            document_root_attrs: self.document_root_attrs.clone(),
-            part_root_attrs: self.part_root_attrs.clone(),
-            document_envelope: self.document_envelope.clone(),
-            source_package: self.source_package.clone(),
-            theme: self.theme.clone(),
-        }
+            changed
+        })
+        .then(|| self.with_blocks(blocks))
     }
 
     /// Issue #69 — reposition the FLOATING image anchored at `(path, at)`
@@ -10727,27 +10996,31 @@ impl DocumentTree {
         offset_h_emu: i64,
         offset_v_emu: i64,
     ) -> Self {
-        let mut blocks = self.blocks.clone();
-        let _ = mutate_paragraph_in_top(&mut blocks, path, |para| {
-            for io in &mut para.inline_objects {
-                if io.at == at
-                    && matches!(io.kind, InlineKind::Image { .. })
-                    && let Some(anchor) = io.anchor.as_mut()
-                {
-                    if anchor.simple_pos {
-                        anchor.position_h.relative_from = HRelativeFrom::Page;
-                        anchor.position_v.relative_from = VRelativeFrom::Page;
-                    }
-                    anchor.position_h.offset = FloatOffset::Emu(clamp_offset_emu(offset_h_emu));
-                    anchor.position_v.offset = FloatOffset::Emu(clamp_offset_emu(offset_v_emu));
-                    anchor.simple_pos = false;
+        self.try_move_floating_image_at(path, at, offset_h_emu, offset_v_emu)
+            .unwrap_or_else(|| self.clone())
+    }
+
+    /// Issue #812 — [`Self::move_floating_image_at`], `None` when the
+    /// picture already sits at exactly these offsets (dropped where it was
+    /// picked up).
+    pub fn try_move_floating_image_at(
+        &self,
+        path: &BlockPath,
+        at: u32,
+        offset_h_emu: i64,
+        offset_v_emu: i64,
+    ) -> Option<Self> {
+        self.try_edit_picture_at(path, at, |io| {
+            edit_anchor(io, |anchor| {
+                if anchor.simple_pos {
+                    anchor.position_h.relative_from = HRelativeFrom::Page;
+                    anchor.position_v.relative_from = VRelativeFrom::Page;
                 }
-            }
-        });
-        Self {
-            blocks,
-            ..self.clone()
-        }
+                anchor.position_h.offset = FloatOffset::Emu(clamp_offset_emu(offset_h_emu));
+                anchor.position_v.offset = FloatOffset::Emu(clamp_offset_emu(offset_v_emu));
+                anchor.simple_pos = false;
+            })
+        })
     }
 
     /// Issue #82 — set the wrap mode of the FLOATING image anchored at
@@ -10766,25 +11039,28 @@ impl DocumentTree {
         wrap: WrapKind,
         behind_doc: bool,
     ) -> Self {
-        let mut blocks = self.blocks.clone();
-        let _ = mutate_paragraph_in_top(&mut blocks, path, |para| {
-            for io in &mut para.inline_objects {
-                if io.at == at
-                    && matches!(io.kind, InlineKind::Image { .. })
-                    && let Some(anchor) = io.anchor.as_mut()
-                {
-                    if anchor.wrap != wrap {
-                        anchor.wrap = wrap;
-                        anchor.wrap_xml = None;
-                    }
-                    anchor.behind_doc = matches!(wrap, WrapKind::None) && behind_doc;
+        self.try_set_floating_image_wrap_at(path, at, wrap, behind_doc)
+            .unwrap_or_else(|| self.clone())
+    }
+
+    /// Issue #812 — [`Self::set_floating_image_wrap_at`], `None` when the
+    /// picture already wraps that way.
+    pub fn try_set_floating_image_wrap_at(
+        &self,
+        path: &BlockPath,
+        at: u32,
+        wrap: WrapKind,
+        behind_doc: bool,
+    ) -> Option<Self> {
+        self.try_edit_picture_at(path, at, |io| {
+            edit_anchor(io, |anchor| {
+                if anchor.wrap != wrap {
+                    anchor.wrap = wrap;
+                    anchor.wrap_xml = None;
                 }
-            }
-        });
-        Self {
-            blocks,
-            ..self.clone()
-        }
+                anchor.behind_doc = matches!(wrap, WrapKind::None) && behind_doc;
+            })
+        })
     }
 
     /// Issue #83 — the text box anchored at byte `at` of the paragraph
@@ -13958,6 +14234,17 @@ where
     f(p);
     top.set(n, block);
     Some(())
+}
+
+/// Issue #812 — run `f` on the float anchor of `io` (`false` for an inline
+/// object); answers whether it changed it.
+fn edit_anchor(io: &mut InlineObject, f: impl FnOnce(&mut FloatAnchor)) -> bool {
+    let Some(anchor) = io.anchor.as_mut() else {
+        return false;
+    };
+    let before = anchor.clone();
+    f(anchor);
+    *anchor != before
 }
 
 /// Mutate the paragraph addressed by `path` in `top` (the

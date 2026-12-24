@@ -248,6 +248,67 @@ fn line_numbers_count_body_lines_and_skip_suppressed_paragraphs_and_tables() {
 /// `0x526587202909f420`.
 const LINE_NUMBERS_FINGERPRINT: &str = "0xf865d0cd18ea417a";
 
+/// Issue #487 — a right-to-left section numbers its lines in the RIGHT
+/// margin: each number starts `w:distance` past the text column's right edge
+/// (measured in Word's own page rendering: 18 pt, as on the left of a
+/// left-to-right section), on the line's baseline, the same lines counted.
+/// With several columns the edge is that of the line's own column.
+#[test]
+fn a_right_to_left_section_numbers_its_lines_on_the_right() {
+    let mut engine = decor_engine(&format_docx::test_fixtures::line_numbers_docx());
+    let ltr: Vec<(String, f32)> = pages_of(&engine)[0]
+        .decor
+        .line_numbers
+        .iter()
+        .map(|n| (n.text.clone(), n.origin.y))
+        .collect();
+    let mut doc = engine.undo.current().clone();
+    doc.body_section.bidi = true;
+    engine.undo.push(doc.clone());
+    let pages = pages_of(&engine);
+    let page = &pages[0];
+    let text_right = page.size.width - page.margins.right;
+    let got: Vec<(String, f32)> = page
+        .decor
+        .line_numbers
+        .iter()
+        .map(|n| (n.text.clone(), n.origin.y))
+        .collect();
+    assert_eq!(got, ltr, "the same lines, the same count");
+    for n in &page.decor.line_numbers {
+        assert!(
+            (n.origin.x - (text_right + 18.0)).abs() < 0.01,
+            "{} at {}, the text ends at {text_right}",
+            n.text,
+            n.origin.x
+        );
+    }
+
+    /* Two columns: the first one is the rightmost, its numbers in the right
+    margin; those of the second lie in the gap between the two. */
+    doc.body_section.columns = engine::ColumnSpec::equal(2, 48.0);
+    for _ in 0..12 {
+        let more = doc.blocks[0].clone();
+        doc.blocks.push_front(more);
+    }
+    engine.undo.push(doc);
+    let pages = pages_of(&engine);
+    let page = &pages[0];
+    let mut edges: Vec<f32> = Vec::new();
+    for n in &page.decor.line_numbers {
+        let edge = n.origin.x - 18.0 - page.margins.left;
+        if !edges.iter().any(|e| (e - edge).abs() < 0.01) {
+            edges.push(edge);
+        }
+    }
+    let layout = &page.decor.columns[0].layout;
+    let want: Vec<f32> = layout.bands().iter().map(|b| b.right()).collect();
+    assert_eq!(edges.len(), want.len(), "{edges:?}, want {want:?}");
+    for (got, want) in edges.iter().zip(&want) {
+        assert!((got - want).abs() < 0.01, "{edges:?}, want {want:?}");
+    }
+}
+
 /// Issue #487 — `w:suppressLineNumbers` on a paragraph STYLE is read
 /// into the style table (and through the `basedOn` chain into the
 /// paragraph's resolved properties), and the paragraph's own element

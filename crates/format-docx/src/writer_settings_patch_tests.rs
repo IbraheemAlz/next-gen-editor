@@ -200,3 +200,21 @@ fn a_new_part_carries_only_the_toggles_that_are_on() {
     let back = parse_settings_xml(xml.as_bytes()).unwrap();
     assert!(back.track_revisions && back.even_and_odd_headers && !back.mirror_margins);
 }
+
+/// Issue #639 — a document's own tab grid is in the tree (a snapshot keeps
+/// it when the package is lost), so a minted part carries it, at its rank.
+#[test]
+fn a_new_part_carries_the_documents_tab_grid() {
+    let grid = |toggles: DocumentSettings| DocumentSettings {
+        default_tab_stop: Some(360),
+        ..toggles
+    };
+    let xml = build_settings_xml(&grid(settings(false, false, false))).expect("minted");
+    assert!(xml.ends_with("main\"><w:defaultTabStop w:val=\"360\"/></w:settings>"));
+    let xml = build_settings_xml(&grid(settings(true, true, false))).expect("minted");
+    assert!(xml.ends_with(
+        "<w:trackRevisions/><w:defaultTabStop w:val=\"360\"/><w:evenAndOddHeaders/></w:settings>"
+    ));
+    let back = parse_settings_xml(xml.as_bytes()).unwrap();
+    assert_eq!(back.default_tab_stop_twips, Some(360));
+}
