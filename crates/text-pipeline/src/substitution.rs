@@ -186,16 +186,6 @@ pub fn substitution_for(family: &str, class: ScriptClass) -> Option<&'static Sub
         .find(|row| row.class == class && family_key(row.family) == key)
 }
 
-/// The families whose letters Word never joins, whatever `<w14:ligatures>`
-/// asks for (its own PDF, 24 December 2026; Calibri joins them). The faces
-/// that stand in for them have `fi` and `fl`.
-const WITHOUT_LIGATURES: [&str; 3] = ["arial", "cambria", "times-new-roman"];
-
-/// Issue #912 — whether text in `family` may join its letters.
-pub fn has_ligatures(family: &str) -> bool {
-    !WITHOUT_LIGATURES.contains(&family_key(family).as_str())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -4602,9 +4602,6 @@ fn materialize_span(
     — text without a colour takes the one that shows on what it stands on. */
     let named = style.resolve_color(sctx.theme);
     let ground = sctx.on(style.fill()).ground;
-    let family = face.family.as_deref();
-    let joins =
-        style.typography.joins() && family.is_none_or(text_pipeline::substitution::has_ligatures);
     let span = StyleSpan {
         start,
         end,
@@ -4627,7 +4624,7 @@ fn materialize_span(
             order: Some(style.run_order()),
             automatic: named.is_none(),
             unkerned: !style.typography.kerns(size),
-            unjoined: !joins,
+            unjoined: !style.typography.joins(),
             ..Default::default()
         },
     };

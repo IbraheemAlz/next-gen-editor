@@ -89,8 +89,8 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   with alef). A FILE that says nothing means neither
   (`Typography::OF_SILENCE`, laid under its styles by
   `word_defaults::complete_run_defaults`); text no file speaks for has both.
-  What stands in for Arial, Times New Roman or Cambria joins nothing, as they
-  do in Word (`text_pipeline::substitution::has_ligatures`).
+  Word's Arial, Times New Roman and Cambria have no ligatures: a face that
+  stands in for them must have none in `liga` either (tested).
 - **Kashida sites are cluster JUNCTIONS (issue #700).**
   `distribute_to_kashida_points` walks `line_clusters` (glyphs sharing a
   cluster value), reads each cluster's joining off ALL its characters

@@ -68,21 +68,23 @@ fn text_is_kerned_where_the_file_says_so() {
     assert!(near(kerned[0], w[1]) && near(kerned[1], w[0]), "{kerned:?}");
 }
 
-/// Word's Arial, Times New Roman and Cambria have no ligatures; the face that
-/// stands in for all of these here has them.
+/// Where a run asks for ligatures, Word joins the `ffi` of its Calibri; its
+/// Arial, Times New Roman and Cambria have none. Nor have the faces that stand
+/// in for them here, or a line would end elsewhere.
 #[test]
-fn a_stand_in_joins_no_letters_its_font_keeps_apart() {
+fn a_font_without_ligatures_has_none_here() {
     let glyphs = |font: &str| -> usize {
         let look = format!(
             r#"<w:rPr><w:rFonts w:ascii="{font}" w:hAnsi="{font}"/><w14:ligatures xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" w14:val="standardContextual"/></w:rPr>"#
         );
         let body = format!("<w:p><w:r>{look}<w:t>office</w:t></w:r></w:p>");
-        let e = open(&docx_with_styles(&body, ""));
+        let read = format_docx::read_docx(&docx_with_styles(&body, "")).expect("read");
+        let e = crate::font_substitution_tests::engine_with_editor_faces(read.document);
         let (pages, ..) = e.build_pages(1.0, false, None).expect("layout");
         let paragraph = pages[0].blocks[0].as_paragraph().expect("text");
         paragraph.lines[0].runs.iter().map(|r| r.glyphs.len()).sum()
     };
-    assert_eq!(glyphs("Calibri"), 5);
+    assert_eq!(glyphs("Calibri"), 4);
     for font in ["Arial", "Times New Roman", "Cambria"] {
         assert_eq!(glyphs(font), 6, "{font}");
     }
