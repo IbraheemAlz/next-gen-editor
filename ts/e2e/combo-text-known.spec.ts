@@ -136,6 +136,16 @@ test('an empty line is not bold after Reject All (#1158)', async ({ page }) => {
     expect(await said(page)).toEqual(before);
 });
 
+test('nor when only the last word in front of the Enter was bold (#1158)', async ({ page }) => {
+    await boot(page);
+    await openBody(page, para('') + para('text'));
+    const before = await said(page);
+    await review(page);
+    await keys('"one ', 'Control+b', '"two', 'Enter', '"three')(page);
+    await decideAll(page, 'Reject');
+    expect(await said(page)).toEqual(before);
+});
+
 test('a changed indent and line spacing, saved and rejected, leave nothing of the style on the lines (#1204)', async ({
     page,
 }) => {

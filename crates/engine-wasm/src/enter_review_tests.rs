@@ -114,6 +114,14 @@ fn an_empty_line_is_as_it_was_after_reject_all() {
         Key::Type("two"),
     ];
     comes_and_goes("<w:p/>", 0, &off, &["ONE", "two"]);
+    let last_word = [
+        Key::Type("one "),
+        Key::Bold,
+        Key::Type("two"),
+        Key::Enter,
+        Key::Type("three"),
+    ];
+    comes_and_goes("<w:p/>", 0, &last_word, &["one TWO", "THREE"]);
     let own = "<w:p><w:pPr><w:rPr><w:i/><w:iCs/><w:sz w:val=\"40\"/></w:rPr></w:pPr></w:p>";
     comes_and_goes(own, 0, &title, &["ONE", "TWO"]);
 }
