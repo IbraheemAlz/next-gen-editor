@@ -1,5 +1,7 @@
 //! Issue #1297 — a table inserted at the end of a control that holds text
-//! alone stands behind the control, with review mode as without it.
+//! alone stands behind the control, with review mode as without it. Issue
+//! #1373 — in one that holds more it is the last thing in the control: the
+//! empty line behind the table stands behind the control.
 
 use super::review_record_tests::{
     A4, assert_reads_the_same, done, open, p, parts, save, track, without_unused_styles,
@@ -141,11 +143,7 @@ fn a_table_stands_behind_a_control_that_holds_text_alone() {
                 let what = format!("{part}, {path:?}, review {tracking}: {content}");
                 assert_eq!(table_in_control(&mut e, part), inside, "{what}");
             }
-            /* In a rich one the line behind the table is in it as well when it
-            is recorded: the split gave it the end of the control. */
-            if !inside {
-                check(&source, &edit);
-            }
+            check(&source, &edit);
         }
     }
 }

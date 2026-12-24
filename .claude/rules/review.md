@@ -98,7 +98,9 @@ paths:
 - **A content control (#1120, #1121):** text over a control's first words is the
   control's, in front of what is struck there (`text_in_its_control`); a
   decision that empties a control puts its prompt back in the same step, in
-  every story (`Engine::with_prompts_back`).
+  every story (`Engine::with_prompts_back`). A table put in behind the text of
+  a control leaves the control's end where it is without review mode, not
+  behind the new empty line (#1373, `keep_ends_with_text`).
 - **A change keeps its id** while others that are alike are decided (#383,
   `decided_revision_ids`): a click that comes late decides nothing else. The
   marks of a move between two paragraphs go with the decision

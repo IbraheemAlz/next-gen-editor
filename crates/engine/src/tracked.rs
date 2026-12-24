@@ -1226,7 +1226,7 @@ impl DocumentTree {
                 let mut out = self
                     .tracked_split_paragraph(end, author, date)
                     .insert_table_seeded(path_at(idx), rows, cols, seed);
-                out.keep_ends_with_text(self, &path_at(idx - 1), &path_at(idx + 1));
+                out.keep_ends_with_text(&path_at(idx - 1), &path_at(idx + 1));
                 out
             }
             (true, None) => {
