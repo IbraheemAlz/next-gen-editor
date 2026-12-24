@@ -91,6 +91,8 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   with alef). A FILE that says nothing means neither
   (`Typography::OF_SILENCE`, laid under its styles by
   `word_defaults::complete_run_defaults`); text no file speaks for has both.
+  The number of a note follows its text (`shape_mark`), the numbers of lines in
+  the margin (`decor.rs`) do not yet.
   Word's Arial, Times New Roman and Cambria have no ligatures: a face that
   stands in for them must have none in `liga` either (tested).
 - **Kashida sites are cluster JUNCTIONS (issue #700).**

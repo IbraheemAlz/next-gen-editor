@@ -158,7 +158,8 @@ paths:
 - **A property of letters without a field in the model** (an effect, a double
   strike: `props::EFFECTS`) goes into the run's grab bag as a `.docx` has it.
   So do the size from which on pairs are kerned (laid out too, #912) and the
-  emphasis mark.
+  emphasis mark. A style has no grab bag: `writer::emit_style_rpr` writes its
+  kerning from the model, its effects and its emphasis mark are lost.
 - **Nothing trusts a number of the file.** `le.rs`, `plc.rs` and
   `officeart::records` answer `None` past the end, an allocation follows bytes
   that are there, and what one import may cost in characters, paragraphs,
