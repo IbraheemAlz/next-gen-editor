@@ -19145,22 +19145,32 @@ impl Engine {
                 .map(|t| t.path)
                 .collect()
         };
-        /* The value every paragraph has. */
-        fn same<T: PartialEq>(mut of: impl Iterator<Item = Option<T>>) -> Option<T> {
-            let first = of.next()??;
-            of.all(|v| v.as_ref() == Some(&first)).then_some(first)
+        let pt = |twips: i32| Some(twips as f32 / 20.0);
+        let mut each = paths.iter().filter_map(|path| {
+            let shown = doc.paragraph_measures_at(path)?;
+            Some(bridge::BridgeParagraphSpacing {
+                before_pt: pt(shown.gaps.before_twips),
+                after_pt: pt(shown.gaps.after_twips),
+                line: shown.line.map(|twips| twips as f32 / 240.0),
+                start_pt: pt(shown.indent.start_twips),
+                end_pt: pt(shown.indent.end_twips),
+            })
+        });
+        let mut shared = each.next().unwrap_or_default();
+        for next in each {
+            let same = |a: Option<f32>, b: Option<f32>| a.filter(|_| a == b);
+            shared = bridge::BridgeParagraphSpacing {
+                before_pt: same(shared.before_pt, next.before_pt),
+                after_pt: same(shared.after_pt, next.after_pt),
+                line: same(shared.line, next.line),
+                start_pt: same(shared.start_pt, next.start_pt),
+                end_pt: same(shared.end_pt, next.end_pt),
+            };
+            if shared == bridge::BridgeParagraphSpacing::default() {
+                break;
+            }
         }
-        let gaps = |p: &EngineBlockPath| doc.paragraph_gaps_at(p);
-        let indent = |p: &EngineBlockPath| Some(doc.paragraph_at_path(p)?.shown_indent());
-        let pt = |twips: i32| twips as f32 / 20.0;
-        bridge::BridgeParagraphSpacing {
-            before_pt: same(paths.iter().map(|p| Some(gaps(p)?.before_twips))).map(pt),
-            after_pt: same(paths.iter().map(|p| Some(gaps(p)?.after_twips))).map(pt),
-            line: same(paths.iter().map(|p| doc.paragraph_line_multiple_at(p)))
-                .map(|twips| twips as f32 / 240.0),
-            start_pt: same(paths.iter().map(|p| Some(indent(p)?.start_twips))).map(pt),
-            end_pt: same(paths.iter().map(|p| Some(indent(p)?.end_twips))).map(pt),
-        }
+        shared
     }
 
     /// Tri-state paragraph direction across the selection: `Some(dir)`

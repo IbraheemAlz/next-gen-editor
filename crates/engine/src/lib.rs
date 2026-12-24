@@ -122,6 +122,7 @@ pub use columns::{
 };
 /// Issue #815 — setting / reading a paragraph's space before / after.
 mod paragraph_spacing;
+pub use paragraph_spacing::ParagraphMeasures;
 mod point_bounds;
 pub use point_bounds::{
     MAX_LINE_SPACING_MULTIPLE, MAX_POINT_FIELD_PT, MAX_POINT_FIELD_TWIPS, MAX_TAB_STOPS,

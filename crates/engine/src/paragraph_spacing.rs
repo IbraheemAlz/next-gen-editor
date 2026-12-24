@@ -9,9 +9,21 @@
 use std::borrow::Cow;
 
 use crate::{
-    BlockPath, DocumentTree, LineHeight, LogicalPos, ParaProperties, Paragraph, PathStep, Spacing,
-    mutate_format_in_top, order_positions,
+    BlockPath, DocumentTree, Indent, LineHeight, LogicalPos, ParaProperties, Paragraph, PathStep,
+    Spacing, mutate_format_in_top, order_positions,
 };
+
+/// Issue #863 — what Word's paragraph boxes show of one paragraph, as it lays
+/// out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ParagraphMeasures {
+    /// See [`DocumentTree::paragraph_gaps_at`].
+    pub gaps: Spacing,
+    /// The line spacing in 240ths of a single line; `None` for an exact or a
+    /// least height.
+    pub line: Option<i32>,
+    pub indent: Indent,
+}
 
 /// Points to twips.
 fn twips(pt: f32) -> i32 {
@@ -74,16 +86,19 @@ impl DocumentTree {
         Some(self.gaps_of(path, self.paragraph_at_path(path)?))
     }
 
-    /// Issue #863 — the line spacing of the paragraph at `path` as it lays
-    /// out, in 240ths of a single line; `None` for an exact or a least
-    /// height.
-    pub fn paragraph_line_multiple_at(&self, path: &BlockPath) -> Option<i32> {
+    /// What the paragraph boxes show of the paragraph at `path`, read once.
+    pub fn paragraph_measures_at(&self, path: &BlockPath) -> Option<ParagraphMeasures> {
         let para = self.paragraph_at_path(path)?;
-        match self.props_as_laid_out(path, para).line_height {
-            None => Some(240),
-            Some(LineHeight::Auto { twips }) => Some(twips),
-            Some(LineHeight::Exact { .. } | LineHeight::AtLeast { .. }) => None,
-        }
+        let props = self.props_as_laid_out(path, para);
+        Some(ParagraphMeasures {
+            gaps: props.gaps_twips(self.settings.no_html_auto_spacing),
+            line: match props.line_height {
+                None => Some(240),
+                Some(LineHeight::Auto { twips }) => Some(twips),
+                Some(LineHeight::Exact { .. } | LineHeight::AtLeast { .. }) => None,
+            },
+            indent: para.shown_indent(),
+        })
     }
 
     /// [`Self::paragraph_gaps_at`] for `para`, the paragraph at `path`.
