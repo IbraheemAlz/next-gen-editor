@@ -44,11 +44,12 @@
 use engine::html::{
     CellContent, CellText, InlineWriter, OpenLists, PageLook, PagePlace, TableHtml, WrittenText,
     escape_attr_into, escape_text_into, list_room, list_tag, number_attributes,
-    paragraph_direction, push_attr, push_inline, push_table, push_text, safe_link_target,
+    paragraph_direction, picture_place, push_attr, push_inline, push_table, push_text,
+    safe_link_target,
 };
 use engine::{
-    Block, BlockPath, DocumentTree, InlineKind, InlineObject, Paragraph, ParagraphLink, PathStep,
-    Table, TextDirection,
+    Band, Block, BlockPath, DocumentTree, HeaderFooterRole, InlineKind, InlineObject, Paragraph,
+    ParagraphLink, PathStep, Table, TextDirection,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -120,10 +121,11 @@ pub fn to_html_fragment_with_note_markers(
 }
 
 /// Shared body for [`to_html_with_note_markers`] /
-/// [`to_html_fragment_with_note_markers`]: header band, body blocks,
-/// trailing notes, footer band. Issue #857 — the document a reader sees:
-/// hidden text never leaves it this way. `rtl`: the markup around it runs from
-/// the right.
+/// [`to_html_fragment_with_note_markers`]: the blocks of the body with the
+/// headers and footers of their sections around them (issue #279,
+/// [`DocumentTree::banded_sections`]), the notes behind the last of them.
+/// Issue #857 — the document a reader sees: hidden text never leaves it this
+/// way. `rtl`: the markup around it runs from the right.
 fn emit_document_body(
     doc: &DocumentTree,
     note_markers: &HashMap<engine::NoteAnchor, String>,
@@ -133,10 +135,32 @@ fn emit_document_body(
     let shown = doc.without_hidden_text();
     let doc = &*shown;
     let media = Media::new(doc, note_markers, rtl);
-    emit_hf_band("header", doc, &doc.headers, |s| &s.header_refs, &media, out);
-    media.story(&doc.blocks_slice(), out);
-    emit_trailing_notes(doc, &media, out);
-    emit_hf_band("footer", doc, &doc.footers, |s| &s.footer_refs, &media, out);
+    let blocks = doc.blocks_slice();
+    let sections = doc.banded_sections();
+    let mut from = 0;
+    /* What no band parts is written at once: a list goes on, boxes touch. */
+    let mut up_to = |end: usize, out: &mut String| {
+        let end = end.clamp(from, blocks.len());
+        emit_blocks(&blocks[from..end], from, &media, out);
+        from = end;
+    };
+    media.with_places(&blocks, || {
+        for (i, section) in sections.iter().enumerate() {
+            if !section.headers.is_empty() {
+                up_to(section.blocks.start, out);
+                emit_bands("header", i, &section.headers, &media, out);
+            }
+            let last = i + 1 == sections.len();
+            if last {
+                up_to(blocks.len(), out);
+                emit_trailing_notes(doc, &media, out);
+            }
+            if !section.footers.is_empty() {
+                up_to(section.blocks.end, out);
+                emit_bands("footer", i, &section.footers, &media, out);
+            }
+        }
+    });
 }
 
 /* --------------------------------------------------------------------- */
@@ -206,6 +230,11 @@ impl<'a> Media<'a> {
 
     /// Write `blocks`, the text of a story or of an object in one.
     fn story(&self, blocks: &[Block], out: &mut String) {
+        self.with_places(blocks, || emit_blocks(blocks, 0, self, out));
+    }
+
+    /// `write`, which writes the story `blocks`, with its bookmarks at hand.
+    fn with_places(&self, blocks: &[Block], write: impl FnOnce()) {
         let mut places = Places::default();
         for b in engine::bookmarks_of(blocks) {
             if self.named.borrow_mut().insert(b.name.clone()) {
@@ -214,7 +243,7 @@ impl<'a> Media<'a> {
             }
         }
         let around = self.places.replace(places);
-        emit_blocks(blocks, self, out);
+        write();
         self.places.replace(around);
     }
 
@@ -237,52 +266,48 @@ fn note_dom_id(anchor: engine::NoteAnchor) -> String {
     }
 }
 
-/// Issue #226 — the first section's default header/footer band, emitted
-/// once as a landmark `<header>` / `<footer>` (browsers assign these the
-/// implicit `banner` / `contentinfo` ARIA role already). A section with
-/// no `default` slot — or whose `default` rid does not resolve to a
-/// parsed part — emits nothing. `First` / `Even` variants have no
-/// flattened-document equivalent (a static export has no page concept to
-/// switch bands on), so their part ids ride as `data-{tag}-first-rid` /
-/// `data-{tag}-even-rid` attributes instead of a second element — lossy
-/// for round-trip, but at least discoverable, never silently dropped.
-fn emit_hf_band(
-    tag: &str,
-    doc: &DocumentTree,
-    parts: &HashMap<String, Vec<Block>>,
-    refs_of: impl Fn(&engine::Section) -> &engine::HeaderFooterRefs,
-    media: &Media<'_>,
-    out: &mut String,
-) {
-    let Some(section) = doc.effective_sections().into_iter().next() else {
-        return;
-    };
-    let refs = refs_of(&section);
-    let Some(default_rid) = refs.default.as_deref() else {
-        return;
-    };
-    let Some(blocks) = parts.get(default_rid) else {
-        return;
-    };
-    out.push('<');
-    out.push_str(tag);
-    for (attr, rid) in [
-        (format!("data-{tag}-first-rid"), refs.first.as_deref()),
-        (format!("data-{tag}-even-rid"), refs.even.as_deref()),
-    ] {
-        if let Some(rid) = rid {
-            out.push(' ');
-            out.push_str(&attr);
-            out.push_str("=\"");
-            escape_attr_into(rid, out);
-            out.push('"');
+/// Issues #226 / #279 — the headers or the footers (`tag`) a file has around
+/// the section with this `index`, each a landmark `<header>` / `<footer>`
+/// (the implicit `banner` / `contentinfo` role). The first section's are the
+/// ones of the file; any other, and one for the first or the even pages, has
+/// a name that says whose it is. A first or an even one that is declared and
+/// that no page shows stays an attribute of the default one: discoverable,
+/// never silently dropped.
+fn emit_bands(tag: &str, index: usize, bands: &[Band<'_>], media: &Media<'_>, out: &mut String) {
+    for band in bands {
+        out.push('<');
+        out.push_str(tag);
+        let pages = match band.role {
+            HeaderFooterRole::Default => "",
+            HeaderFooterRole::First => "first page ",
+            HeaderFooterRole::Even => "even page ",
+        };
+        if index > 0 {
+            let name = format!("Section {}, {pages}{tag}", index + 1);
+            push_attr(out, "aria-label", &name);
+        } else if let Some(first) = pages.chars().next() {
+            let name = format!("{}{}{tag}", first.to_ascii_uppercase(), &pages[1..]);
+            push_attr(out, "aria-label", &name);
+        } else if let Some(section) = media.doc.effective_sections().first() {
+            let refs = match tag {
+                "footer" => &section.footer_refs,
+                _ => &section.header_refs,
+            };
+            let first = refs.first.as_ref().filter(|_| !section.title_pg);
+            let two_sided = media.doc.settings.even_and_odd_headers;
+            let even = refs.even.as_ref().filter(|_| !two_sided);
+            for (role, rid) in [("first", first), ("even", even)] {
+                if let Some(rid) = rid {
+                    push_attr(out, &format!("data-{tag}-{role}-rid"), rid);
+                }
+            }
         }
+        out.push('>');
+        media.story(band.blocks, out);
+        out.push_str("</");
+        out.push_str(tag);
+        out.push('>');
     }
-    out.push('>');
-    media.story(blocks, out);
-    out.push_str("</");
-    out.push_str(tag);
-    out.push('>');
 }
 
 /// Issue #226 (mirrors #203's a11y structure) — footnotes/endnotes as a
@@ -345,11 +370,16 @@ fn push_note_marker(marker: &str, out: &mut String) {
     out.push_str("</sup> ");
 }
 
-fn emit_blocks(blocks: &[Block], media: &Media<'_>, out: &mut String) {
+/// `blocks`, neighbours in a story: its blocks from the one with the index
+/// `first`.
+fn emit_blocks(blocks: &[Block], first: usize, media: &Media<'_>, out: &mut String) {
     let mut lists = OpenLists::new(media.rtl.get());
     for (i, b) in blocks.iter().enumerate() {
-        let around = [i.checked_sub(1).and_then(|i| blocks.get(i)), blocks.get(i + 1)];
-        media.within(PathStep::Block(i as u32), || match b {
+        let around = [
+            i.checked_sub(1).and_then(|i| blocks.get(i)),
+            blocks.get(i + 1),
+        ];
+        media.within(PathStep::Block((first + i) as u32), || match b {
             Block::Paragraph(p) => emit_paragraph(p, around, &mut lists, media, out),
             Block::Table(t) => {
                 lists.close(out);
@@ -586,30 +616,10 @@ fn emit_inline_object(obj: &InlineObject, media: &Media<'_>, out: &mut String) {
             media_key,
             framing,
         } => {
-            /* Issue #191 — a cropped / turned picture exports as an `<img>`
-            of the whole picture inside the frame that clips and turns it. */
+            let key = media_key.as_deref().unwrap_or(rel_id);
             let framed = engine::FramedImg::new(framing, *width_emu, *height_emu);
-            if let Some(f) = &framed {
-                out.push_str(&f.open);
-            }
-            /* Issue #896 — its description; a decorative one has none here,
-            whatever text it keeps for the day the mark goes. */
-            let alt = obj
-                .alt_text()
-                .filter(|a| a.decorative != Some(true))
-                .unwrap_or_default();
-            emit_image(
-                media_key.as_deref().unwrap_or(rel_id),
-                &alt.text,
-                *width_emu,
-                *height_emu,
-                framed.as_ref(),
-                media,
-                out,
-            );
-            if let Some(f) = &framed {
-                out.push_str(f.close);
-            }
+            let emu = [*width_emu, *height_emu];
+            emit_image(obj, key, emu, framed.as_ref(), media, out);
         }
         InlineKind::FootnoteRef { id, .. } | InlineKind::EndnoteRef { id, .. } => {
             /* Issue #80 — the displayed number is derived in document
@@ -675,39 +685,47 @@ fn emit_inline_object(obj: &InlineObject, media: &Media<'_>, out: &mut String) {
     }
 }
 
-/// One `<img>`: the frame's size, or — `framed`, issue #191 — the whole
-/// picture's, placed by the frame's own style.
+/// The picture `obj`, whose bytes are `key`: an `<img>` as large as its frame.
+/// A cropped or turned one (`framed`, issue #191) is an `<img>` of the whole
+/// picture inside the frame that clips and turns it. Where it stands beside
+/// the text and its border: issue #1089.
 fn emit_image(
-    rel_id: &str,
-    alt: &str,
-    width_emu: i64,
-    height_emu: i64,
+    obj: &InlineObject,
+    key: &str,
+    emu: [i64; 2],
     framed: Option<&engine::FramedImg>,
     media: &Media<'_>,
     out: &mut String,
 ) {
-    let (w_px, h_px) = match framed {
-        Some(f) => (f.width_px, f.height_px),
-        None => (emu_to_css_px(width_emu), emu_to_css_px(height_emu)),
+    let [w_px, h_px] = match framed {
+        Some(f) => [f.width_px, f.height_px],
+        None => emu.map(emu_to_css_px),
     };
-    out.push_str("<img alt=\"");
-    escape_attr_into(alt, out);
-    out.push('"');
+    let place = picture_place(obj, Some(media.doc));
+    if let Some(f) = framed {
+        out.push_str(&place.open_around());
+        out.push_str(&f.open);
+    }
+    /* Issue #896 — its description; a decorative one has none here, whatever
+    text it keeps for the day the mark goes. */
+    let alt = obj.alt_text().filter(|a| a.decorative != Some(true));
+    out.push_str("<img");
+    push_attr(out, "alt", &alt.unwrap_or_default().text);
+    if let Some(align) = place.align.filter(|_| framed.is_none()) {
+        push_attr(out, "align", align);
+    }
+    let blob = media.blobs.get(key);
+    let own = match framed {
+        Some(f) => f.style.as_str(),
+        None => place.css.as_str(),
+    };
     /* Issue #1097 — a browser turns a photo by itself; what is shown here is
     the stored picture in its frame. */
-    let as_stored = media
-        .blobs
-        .get(rel_id)
-        .and_then(|blob| engine::browser_style(&blob.data));
-    let style: Vec<&str> = framed
-        .iter()
-        .map(|f| f.style.as_str())
-        .chain(as_stored)
-        .collect();
+    let as_stored = blob.and_then(|blob| engine::browser_style(&blob.data));
+    let style = [own, as_stored.unwrap_or_default()];
+    let style: Vec<&str> = style.into_iter().filter(|css| !css.is_empty()).collect();
     if !style.is_empty() {
-        out.push_str(" style=\"");
-        escape_attr_into(&style.join(";"), out);
-        out.push('"');
+        push_attr(out, "style", &style.join(";"));
     }
     if w_px > 0 {
         out.push_str(&format!(" width=\"{w_px}\""));
@@ -716,7 +734,7 @@ fn emit_image(
         out.push_str(&format!(" height=\"{h_px}\""));
     }
     out.push_str(" src=\"");
-    match media.blobs.get(rel_id) {
+    match blob {
         Some(blob) if !blob.data.is_empty() => {
             out.push_str("data:");
             escape_attr_into(&blob.content_type, out);
@@ -727,10 +745,14 @@ fn emit_image(
             /* No blob — emit a placeholder rel ref so the export is not
             silently lossy; a downstream pipeline can swap in real bytes. */
             out.push_str("cid:");
-            escape_attr_into(rel_id, out);
+            escape_attr_into(key, out);
         }
     }
     out.push_str("\"/>");
+    if let Some(f) = framed {
+        out.push_str(f.close);
+        out.push_str(place.close_around());
+    }
 }
 
 fn emu_to_css_px(emu: i64) -> i64 {
@@ -759,7 +781,7 @@ fn emit_table(t: &Table, media: &Media<'_>, out: &mut String) {
         media.ground.set(cell.shading.or(outside));
         let (row, col) = (cell.at.0 as u32, cell.at.1 as u32);
         media.within(PathStep::Cell { row, col }, || {
-            emit_blocks(cell.blocks, media, out);
+            emit_blocks(cell.blocks, 0, media, out);
         });
         media.ground.set(outside);
     };
@@ -804,6 +826,8 @@ impl DocBlocksSlice for DocumentTree {
 mod link_tests;
 #[cfg(test)]
 mod look_tests;
+#[cfg(test)]
+mod section_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1094,10 +1118,7 @@ mod tests {
         );
         assert_eq!(html.matches("<table dir=\"rtl\" ").count(), 1, "{html}");
         /* Nothing gives the paragraph a direction: it runs from the left. */
-        assert!(
-            html.contains("<p dir=\"ltr\">inner</p>"),
-            "{html}"
-        );
+        assert!(html.contains("<p dir=\"ltr\">inner</p>"), "{html}");
     }
 
     /* ---- BiDi: Arabic + English paragraph emits dir="rtl" ------------- */

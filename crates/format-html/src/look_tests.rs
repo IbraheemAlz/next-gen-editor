@@ -5,9 +5,10 @@
 use crate::{to_html, to_html_fragment};
 use engine::{
     Alignment, AutoSpacing, Block, BorderStroke, BorderStyle, CellBorders, DocumentTree,
-    FontFamily, Indent, InlineKind, InlineObject, Lang, LineHeight, ListItem, NoteStory,
-    ParaProperties, Paragraph, ParagraphStyle, Spacing, SpanStyle, StyleRun, Table, TableCell,
-    TableRow, TextBoxStory, TextDirection, UnderlineStyle,
+    FloatAlign, FloatAnchor, FloatOffset, FontFamily, HPosition, Indent, InlineKind, InlineObject,
+    Lang, LineHeight, ListItem, NoteStory, ParaProperties, Paragraph, ParagraphStyle, Spacing,
+    SpanStyle, StyleRun, Table, TableCell, TableRow, TextBoxStory, TextDirection, UnderlineStyle,
+    WrapKind,
 };
 
 fn style(id: &str, para: ParaProperties, run: SpanStyle) -> ParagraphStyle {
@@ -124,7 +125,9 @@ fn with(mut doc: DocumentTree, blocks: Vec<Paragraph>) -> DocumentTree {
 
 /// The CSS of the element `text` opens.
 fn css_of(html: &str, text: &str) -> String {
-    let at = html.find(text).unwrap_or_else(|| panic!("{text} in {html}"));
+    let at = html
+        .find(text)
+        .unwrap_or_else(|| panic!("{text} in {html}"));
     let open = html[..at].rfind('<').expect("an element");
     let tag = &html[open..at];
     let Some((_, css)) = tag.split_once("style=\"") else {
@@ -173,7 +176,10 @@ fn the_defaults_are_said_once_and_a_paragraph_says_what_differs() {
     let html = to_html(&with(doc, vec![title, one, quote]));
     assert!(html.starts_with("<!DOCTYPE html>\n<html lang=\"en-GB\" dir=\"ltr\"><head>"));
     let text = rule(&html, &format!("body,{PARAGRAPHS}"));
-    assert!(text.contains("font-family:\"Calibri\",sans-serif;"), "{text}");
+    assert!(
+        text.contains("font-family:\"Calibri\",sans-serif;"),
+        "{text}"
+    );
     assert!(text.contains("font-size:11pt;"), "{text}");
     assert!(text.contains("color:windowtext;"), "{text}");
     let block = rule(&html, &format!("\n{PARAGRAPHS}"));
@@ -293,7 +299,12 @@ fn lines_and_grounds_stand_outside_the_text_and_touching_boxes_are_one() {
     let one = |text: &str| para(&doc, "", text, boxed());
     let html = to_html_fragment(&with(
         doc.clone(),
-        vec![one("first"), one("second"), one("third"), plain(&doc, "after")],
+        vec![
+            one("first"),
+            one("second"),
+            one("third"),
+            plain(&doc, "after"),
+        ],
     ));
     let first = css_of(&html, "first");
     /* 4 pt of room and 1 pt of line outside; the gap below lies inside. */
@@ -351,7 +362,12 @@ fn a_look_is_shown_in_a_cell_a_note_and_a_box() {
         drawing: None,
     };
     let title = |text: &str| Block::Paragraph(para(&doc, "Title", text, ParaProperties::default()));
-    let mut host = para(&doc, "Title", "\u{fffc}see\u{fffc}", ParaProperties::default());
+    let mut host = para(
+        &doc,
+        "Title",
+        "\u{fffc}see\u{fffc}",
+        ParaProperties::default(),
+    );
     let story = TextBoxStory {
         body: vec![title("in a box"), Block::Paragraph(plain(&doc, "small"))],
         ..TextBoxStory::default()
@@ -473,7 +489,10 @@ fn an_item_stands_where_its_list_puts_it() {
         html.starts_with(&format!("<ol style=\"padding-inline-start:{outer}pt\">")),
         "{html}"
     );
-    let deeper = format!("<ol type=\"a\" style=\"padding-inline-start:{}pt\">", inner - outer);
+    let deeper = format!(
+        "<ol type=\"a\" style=\"padding-inline-start:{}pt\">",
+        inner - outer
+    );
     assert!(html.contains(&deeper), "{html}");
     /* The gap under "one" is between it and "two", which stands in it. */
     let one = css_of(&html, "one");
@@ -540,7 +559,10 @@ fn a_file_holds_nothing_of_ours_and_nothing_of_words_paragraphs() {
         },
     }];
     let html = to_html(&with(doc, vec![p]));
-    assert!(!html.contains("data-nge") && !html.contains("mso-"), "{html}");
+    assert!(
+        !html.contains("data-nge") && !html.contains("mso-"),
+        "{html}"
+    );
     assert!(html.contains("line-height:15pt;"), "{html}");
 }
 
@@ -555,4 +577,54 @@ fn the_page_has_its_colour() {
     let text = rule(&html, &format!("body,{PARAGRAPHS}"));
     assert!(text.contains("color:#ffffff;"), "{text}");
     assert!(html.contains("<p>one</p>"), "{html}");
+}
+
+/// Issue #1089.
+#[test]
+fn a_picture_stands_beside_the_text_with_its_border() {
+    let line = "<w:drawing><pic:spPr><a:ln w=\"19050\"><a:solidFill><a:srgbClr val=\"C00000\"/>\
+                </a:solidFill></a:ln></pic:spPr></w:drawing>";
+    let anchor = FloatAnchor {
+        wrap: WrapKind::Square,
+        position_h: HPosition {
+            offset: FloatOffset::Align(FloatAlign::Right),
+            ..HPosition::default()
+        },
+        dist_left_emu: 114_300,
+        ..FloatAnchor::default()
+    };
+    let mut picture = InlineObject {
+        at: 0,
+        kind: InlineKind::Image {
+            rel_id: "rId7".into(),
+            width_emu: 95_250,
+            height_emu: 95_250,
+            media_key: None,
+            framing: Default::default(),
+        },
+        anchor: Some(Box::new(anchor)),
+        source_xml: Some(line.into()),
+        drawing: None,
+    };
+    let exported = |picture: &InlineObject| {
+        let paragraph = Paragraph {
+            text: "\u{FFFC}text".into(),
+            inline_objects: vec![picture.clone()],
+            ..Paragraph::default()
+        };
+        to_html_fragment(&DocumentTree::from_blocks([Block::Paragraph(paragraph)]))
+    };
+    let html = exported(&picture);
+    let css = "float:right;margin:0 0 0 9pt;border:2px solid #c00000";
+    let whole = format!("<img alt=\"\" align=\"right\" style=\"{css}\" width=\"10\"");
+    assert!(html.contains(&whole), "{html}");
+    /* Turned, it is in a frame, and that stands there. */
+    if let InlineKind::Image { framing, .. } = &mut picture.kind {
+        framing.rotation = 5_400_000;
+    }
+    let html = exported(&picture);
+    let frame = format!("<span style=\"display:inline-block;{css}\"><span ");
+    assert!(html.contains(&frame), "{html}");
+    assert!(html.contains("</span></span>text"), "{html}");
+    assert!(!html.contains("data-nge"), "{html}");
 }

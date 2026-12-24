@@ -387,6 +387,9 @@ mod revisions;
 mod revisions_since_tests;
 /// Issue #852 — which runs are marked right-to-left, and who marks them.
 mod run_direction;
+/// Issue #279 — the headers and footers of an exported page.
+mod section_bands;
+pub use section_bands::{Band, BandedSection};
 /// Issue #967 — a tracked change of a section's page setup.
 mod section_change;
 #[cfg(test)]
