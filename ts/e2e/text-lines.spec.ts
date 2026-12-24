@@ -46,6 +46,7 @@ test('the line under a text is thin and black under every line, at every zoom', 
         await page.keyboard.type('n            n', { delay: 5 });
     }
     const at100 = await pxPerPt(page);
+    const size = Number(await page.getByLabel('Font size (pt)').inputValue());
 
     for (const zoom of ['1', '1.25', '1.5', '2']) {
         await page.locator('.nge-zoom__select').first().selectOption(zoom);
@@ -69,7 +70,7 @@ test('the line under a text is thin and black under every line, at every zoom', 
             else if (level === 0) lines.push(1);
             above = level === 0;
         }
-        const thick = Math.max(1, Math.round(12 * 0.06 * s));
+        const thick = Math.max(1, Math.round(size * 0.06 * s));
         expect(lines, `the lines at ${zoom}`).toEqual(Array(LINES).fill(thick));
     }
 });
