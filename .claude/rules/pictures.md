@@ -110,6 +110,16 @@ Nothing here is measured in Word for the web; it is Word's documented behaviour.
 - Specs list boxes with `textBoxes(page)`; `images(page)` are the pictures and shapes. e2e:
   `text-box-{object,fit,places}.spec.ts`; native: `text_box_{object,fit,places}_tests.rs`, `band_boxes_tests.rs`.
 
+## An object behind the text (#123)
+
+- **A press on a letter over it is the text's, beside the letters it takes the object.** Where letters stand is ONE
+  module, `engine-wasm/src/text_over.rs`: each line from its first letter to its last (the spaces between them too, not
+  measured in Word), of the body with its notes, of a box's own text, of the header or footer while it is edited.
+- The shell decides on a press at once, so it is told the lines (`ImageRect.text_over`, only for an object behind the
+  text): `imageAtPoint` passes the object by there, and the overlay of a selected one has holes there
+  (`ts/src/input/text-over.ts`). The way into a text box asks the module itself (`text_box_at_point`).
+- e2e: `text-around-objects.spec.ts`; native: `text_over_tests.rs`.
+
 ## Rules that stood in CLAUDE.md until 2026-12-24
 
 - **Pictures paint from bitmaps the WORKER decodes, after every command that can add a blob (issue #506).** The renderer draws a grey placeholder for a picture whose `ImageBitmap` the engine's `image_cache` lacks, and the worker used to decode only after `OPEN_DOCUMENT` / a recovery — an `INSERT_IMAGE` painted grey for the rest of the session. Now `handleClientCommand` runs `mediaDecodePlan(commandMeta(cmd), reply)` (`ts/src/engine/media-decode.ts`, unit-tested: any `mutates_doc` / `new_document` command that did not answer `ERROR`, or changed the document all the same, #674), asks `Engine::pending_media_entries()` (only the blobs with no bitmap or a STALE one — `engine-wasm/src/media_registry.rs` fingerprints the bytes each bitmap was decoded from, because the engine re-mints `nge_img_<n>` after an undone insert and a key-only check would paint the old picture), decodes them with `createImageBitmap`, registers them, and repaints once (`runMediaPass` → `repaintAllPages`). Issue #574 — a NEW document repaints too: its page canvases are re-registered (and paint) only when the open changes the page count, so skipping the repaint left an opened one-page document's pictures grey until the next edit (e2e: `open-pictures-paint.spec.ts`). A blob that does not decode is reported once and keeps the placeholder. Vello still draws the placeholder for every picture (`vello_backend.rs`, issue #1); the registration itself is renderer-agnostic. Dev-only test hook `EngineClient.probePagePixels(page, points)` reads single pixels back worker-side (the grey placeholder is opaque non-white, so `probePageInk` cannot tell a bitmap from it).

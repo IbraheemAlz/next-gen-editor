@@ -349,6 +349,12 @@ pub struct ImageRect {
     /// until its text can turn (#166), no turn.
     #[serde(default)]
     pub text_box: bool,
+    /// Issue #123 — of an object behind the text: the lines of text over it,
+    /// each from its first letter to its last, in the space of
+    /// [`Self::rect`]. A press on one is the text's, beside them the object is
+    /// taken. Empty for every other object.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub text_over: Vec<Rect>,
 }
 
 /// Issue #853 — how a picture sits in its frame (`<a:srcRect>`, `<a:xfrm rot

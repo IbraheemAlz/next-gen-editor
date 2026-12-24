@@ -199,6 +199,8 @@ mod table_widths;
 /// Issue #467 — the command-boundary text guard (control characters,
 /// noncharacters) every text-bearing command passes through.
 mod text_input_guard;
+/// Issue #123 — the letters over an object behind the text.
+mod text_over;
 /// Issue #921 — paragraphs as records with fields: Sort.
 mod text_table_commands;
 mod turned_lines;
@@ -3945,6 +3947,10 @@ fn nested_text_box_at(f: &layout::FloatBox, at: BridgePoint) -> Option<(EngineBl
     let (origin, _) = f.text_box_content_rect()?;
     let at = (at.x - origin.x, at.y - origin.y);
     let nf = picture_rects::text_box_under(&tb.floats, at, |_| true)?;
+    let at = BridgePoint { x: at.0, y: at.1 };
+    if nf.behind_doc && text_over::letter_in_box(&tb.blocks, at) {
+        return None;
+    }
     /* The nested boxes resolved against the story's pseudo page, whose
     block `i` is story block `i`. */
     let story_paths: Vec<EngineBlockPath> = (0..tb.blocks.len() as u32)
@@ -8979,6 +8985,7 @@ fn collect_paragraph_image_rects(
                         band: None,
                         line: false,
                         text_box: false,
+                        text_over: Vec::new(),
                     });
                 }
                 pen += g.x_advance;
@@ -9028,6 +9035,7 @@ fn float_image_rect(
         band: None,
         line: false,
         text_box: false,
+        text_over: Vec::new(),
     }
 }
 
@@ -9067,6 +9075,7 @@ fn collect_band_image_rects(
         }
     };
     list(true, out);
+    text_over::stamp(&mut out[start..], page, Some(part), page_top);
     for (i, block) in band.blocks.iter().enumerate() {
         match block {
             LayoutBlock::Paragraph(p) => {
@@ -9157,7 +9166,9 @@ fn collect_text_box_image_rects(
             stamp(out.get_mut(start..start + 1).unwrap_or_default());
         }
     };
+    let behind = out.len();
     list(true, out);
+    text_over::stamp_text(&mut out[behind..], &tb.blocks, (cx, cy));
     let start = out.len();
     for (i, block) in tb.blocks.iter().enumerate() {
         match block {
@@ -18123,7 +18134,9 @@ impl Engine {
                     }
                 }
             };
+            let behind = out.len();
             list(true, &mut out);
+            text_over::stamp(&mut out[behind..], page, None, page_top);
             for (i, layout_block) in page.blocks.iter().enumerate() {
                 let Some(path) = paths.get(i) else {
                     continue;
@@ -21138,6 +21151,10 @@ impl Engine {
         let part = band.as_ref().map(|b| &b.part);
         let host = |f: &layout::FloatBox| band_boxes::host_path_in(paths, f, part);
         let f = picture_rects::text_box_under(&page.floats, (at.x, at.y), |f| host(f).is_some())?;
+        /* Issue #123 — a letter over a box behind the text is the text's. */
+        if f.behind_doc && text_over::letter_at(page, part, at) {
+            return None;
+        }
         Some((host(f)?, f.at, nested_text_box_at(f, at)))
     }
 
@@ -38090,6 +38107,9 @@ mod text_box_object_tests;
 /// entered, edited.
 #[cfg(test)]
 mod text_box_places_tests;
+/// Issue #123 — a press on the letters over an object behind the text.
+#[cfg(test)]
+mod text_over_tests;
 /// Issue #804 — a picture inserted or deleted in review mode.
 #[cfg(test)]
 mod tracked_picture_tests;

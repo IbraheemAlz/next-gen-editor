@@ -44,6 +44,7 @@ import {
     turnedTo,
     type FrameRect,
 } from '../input/picture-frame';
+import { holdBeside } from '../input/text-over';
 import { sameImageAddr, type EngineStore, type ImageRectCss } from '../state/engine-store';
 import type { CropMode } from '../state/picture-crop-mode';
 import { onGrab } from '../state/object-grab';
@@ -167,6 +168,13 @@ export function ImageHandlesOverlay(props: {
         return beside <= last
             ? { x: beside, y: seen.y }
             : { x: last, y: seen.y - OPTIONS - OPTIONS_GAP };
+    };
+
+    /** Issue #123 — the letters over an object behind the text stay the
+     *  text's while it is selected. A text box has its border's own shape. */
+    const hold = (): string | undefined => {
+        const im = selected();
+        return im && !im.textBox ? holdBeside(im.rect, im.rotationDeg, im.textOver) : undefined;
     };
 
     /** `slop`: the travel that is still no drag. */
@@ -340,6 +348,7 @@ export function ImageHandlesOverlay(props: {
                                             ? 'Drag to move the text box'
                                             : 'Drag to reposition the floating image')
                                     }
+                                    style={{ 'clip-path': hold() }}
                                     onPointerDown={(e) => {
                                         own(e);
                                         startMove(e);

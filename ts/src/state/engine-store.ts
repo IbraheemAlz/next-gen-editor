@@ -322,6 +322,9 @@ export interface ImageRectCss {
     /** Issue #167 — a text box: its border takes hold of it, a press inside
      *  it is for its text. */
     textBox: boolean;
+    /** Issue #123 — of an object behind the text: the lines of text over it,
+     *  CSS px, document-absolute. A press on one is the text's. */
+    textOver: Rect[];
 }
 export interface ImageAddr {
     path: BlockPath;
@@ -387,7 +390,8 @@ export const sameImageAddr = (a: ImageAddr, b: ImageAddr): boolean =>
  *  the active story's drawings when a header / footer is edited, never a
  *  header / footer picture otherwise), if any. No side effect. The list is in
  *  the order of painting, what stands in a box behind the box, so the last hit
- *  is on top. Issue #167 — a text box is hit by its border; its inside is its
+ *  is on top. Issue #123 — the letters over an object behind the text are the
+ *  text's. Issue #167 — a text box is hit by its border; its inside is its
  *  text's, whatever lies under it. `only` narrows the candidates further. */
 export function imageAtPoint(
     cssX: number,
@@ -398,6 +402,7 @@ export function imageAtPoint(
     let hit: ImageRectCss | undefined;
     for (const im of imageRectsSig()) {
         if (!pictureHittable(im, active) || !only(im)) continue;
+        if (im.textOver.some((line) => onFrame(line, 0, cssX, cssY))) continue;
         if (im.textBox) {
             const part = boxPart(im.rect, cssX, cssY);
             if (part) hit = part === 'border' ? im : undefined;
@@ -737,6 +742,7 @@ export function createEngineStore(client: EngineClient) {
                 rtl: im.rtl ?? false,
                 line: im.line ?? false,
                 textBox: im.text_box ?? false,
+                textOver: (im.text_over ?? []).map((line) => toCssRect(line, dpr)),
             }));
             batch(() => {
                 setImageRectsSig(rects);
