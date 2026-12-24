@@ -376,3 +376,42 @@ fn a_fresh_name_and_a_fresh_id_meet_none_in_use() {
          <w:bookmarkStart w:id=\"1\" w:name=\"Next\"/><w:bookmarkEnd w:id=\"1\"/>"
     );
 }
+
+/// Issue #1402 — the bookmark of a cross-reference begins with its line. The
+/// line is copied by itself, among others, down to the next one, or in part.
+#[test]
+fn a_bookmark_that_begins_with_a_copied_line_goes_along_whole() {
+    let doc = text_doc(&["See it.", "Figure 1 - Sales", "end"]);
+    let caption = mark(&doc, "_Ref1", at(1, 0), at(1, 8));
+    let heading = mark(&doc, "_Ref1", at(1, 0), at(1, 16));
+    let with_its_mark = mark(&doc, "_Ref1", at(1, 0), at(2, 0));
+    let (number, line) = (vec![(1, 0), (1, 8)], vec![(1, 0), (1, 16)]);
+    for (doc, from, to, end_mark, wanted) in [
+        (&caption, at(1, 0), at(1, 16), false, &number),
+        (&caption, at(1, 0), at(1, 16), true, &number),
+        (&caption, at(0, 0), at(1, 16), false, &number),
+        (&caption, at(0, 3), at(2, 0), false, &number),
+        (&caption, at(1, 5), at(1, 16), false, &vec![]),
+        (&caption, at(0, 0), at(1, 0), false, &vec![]),
+        (&heading, at(1, 0), at(1, 16), true, &line),
+        (&heading, at(1, 0), at(2, 0), false, &line),
+        (&with_its_mark, at(1, 0), at(1, 16), true, &line),
+        (&with_its_mark, at(1, 0), at(1, 16), false, &vec![]),
+        (&with_its_mark, at(1, 0), at(2, 0), false, &line),
+        (
+            &with_its_mark,
+            at(1, 0),
+            at(2, 3),
+            false,
+            &vec![(1, 0), (2, 0)],
+        ),
+    ] {
+        let targets = doc.range_targets_with_end_mark(&from, &to, end_mark);
+        let covered = Covered::by(doc, &targets);
+        let ends = covered.ends.iter();
+        let ends = ends.map(|(at, _)| (at.path.top_block_index(), at.offset));
+        let ends: Vec<_> = ends.collect();
+        assert_eq!(ends, *wanted, "{:?}: {from:?} to {to:?}", list(doc));
+        assert_eq!(covered.names.len(), wanted.len() / 2);
+    }
+}

@@ -1,6 +1,7 @@
 //! Pictures and text boxes (issues #581, #578), over files built in memory.
 //! Every document is saved as a `.docx` and read again too.
 
+use engine::drawing::{LineStripes, ShapeFill};
 use engine::{
     DocumentTree, FloatAlign, FloatAnchor, FloatOffset, HRelativeFrom, ImageCrop, InlineKind,
     InlineObject, Paragraph, TextBoxStory, TextBoxVAlign, VRelativeFrom, WrapKind, WrapText,
@@ -91,6 +92,95 @@ fn a_picture_in_the_line_keeps_its_size_and_its_cut() {
     assert_eq!((framing.rotation, framing.flip_h), (5_400_000, true));
     let blob = &d.media[rel_id];
     assert_eq!((&blob.content_type[..], &blob.data[..]), ("image/png", PNG));
+}
+
+/// A `Brc80` (2.9.17): eighths of a point, the kind of line, one of 16 colors.
+fn with_borders(mut data: Vec<u8>, sides: [[u8; 4]; 4]) -> Vec<u8> {
+    data[46..62].copy_from_slice(sides.as_flattened());
+    data
+}
+
+fn border(o: &InlineObject) -> Option<(i64, ShapeFill, LineStripes)> {
+    let line = o.look.as_ref()?.line.as_ref()?;
+    Some((line.width_emu, line.paint.clone(), line.stripes))
+}
+
+/// Issue #1376 — a picture in the line has the borders of its four sides (Word
+/// 97 to 2003), whose exact color its shape says, or the line of its shape.
+#[test]
+fn a_picture_in_the_line_keeps_its_border() {
+    const RED: i32 = 0x0000_00C0;
+    let plain = ShapeSpec::default();
+    let colored = ShapeSpec {
+        props: vec![(0x039B, RED)],
+        ..ShapeSpec::default()
+    };
+    let lined = ShapeSpec {
+        props: vec![(0x01C0, RED), (0x01CB, 38_100), (0x01FF, 0x0008_0008)],
+        ..ShapeSpec::default()
+    };
+    let (single, double, none) = ([12, 1, 6, 0], [6, 3, 0, 0], [0; 4]);
+    let red = || ShapeFill::Solid([0xC0, 0, 0, 255]);
+    let pure = ShapeFill::Solid([255, 0, 0, 255]);
+    let black = ShapeFill::Solid([0, 0, 0, 255]);
+    for (shape, sides, wanted) in [
+        (&plain, [single; 4], Some((19_050, pure, LineStripes::One))),
+        (
+            &plain,
+            [double; 4],
+            Some((28_575, black, LineStripes::Double)),
+        ),
+        (
+            &colored,
+            [single; 4],
+            Some((19_050, red(), LineStripes::One)),
+        ),
+        (&lined, [none; 4], Some((38_100, red(), LineStripes::One))),
+        (&plain, [none; 4], None),
+        (&plain, [[0xFF; 4]; 4], None),
+    ] {
+        let png = picture(0xF01E, PNG);
+        let data = inline_picture((2000, 1000), (1000, 1000), shape, &png);
+        let d = import(&with_picture(with_borders(data, sides)));
+        assert_eq!(border(&first(&d).inline_objects[0]), wanted, "{sides:?}");
+    }
+}
+
+/// The model has one line for all four sides: a picture with a border on some
+/// of them has none, and the reader is told.
+#[test]
+fn a_border_on_some_sides_only_is_reported() {
+    let shape = ShapeSpec::default();
+    let data = inline_picture((100, 100), (1000, 1000), &shape, &picture(0xF01E, PNG));
+    let under = [[0; 4], [0; 4], [12, 1, 6, 0], [0; 4]];
+    let spec = with_picture(with_borders(data, under));
+    assert_eq!(left_out(&spec), [(LegacyContent::PictureBorders, 1)]);
+    let d = read_doc(&build(&spec)).expect("opens").document;
+    assert_eq!(border(&first(&d).inline_objects[0]), None);
+}
+
+/// Issue #1376 — a picture beside the text has the line of its shape, which a
+/// picture has only when it says so.
+#[test]
+fn a_picture_beside_the_text_keeps_its_border() {
+    let shape = |props: &[(u16, i32)]| ShapeSpec {
+        id: 1025,
+        props: [&[(0x4104, 1)], props].concat(),
+        rect: [0, 0, 1000, 500],
+        place: 2 << 1 | 2 << 3 | 2 << 5,
+        ..ShapeSpec::default()
+    };
+    let lined = [
+        (0x01C0, 0x00FF_0000),
+        (0x01CB, 12_700),
+        (0x01FF, 0x0008_0008),
+    ];
+    let d = import(&with_shape(shape(&lined)));
+    let blue = ShapeFill::Solid([0, 0, 255, 255]);
+    let wanted = Some((12_700, blue, LineStripes::One));
+    assert_eq!(border(&first(&d).inline_objects[0]), wanted);
+    let d = import(&with_shape(shape(&[(0x01CB, 12_700)])));
+    assert_eq!(border(&first(&d).inline_objects[0]), None);
 }
 
 /// The stand-in for a shape that is there itself says nothing; what cannot be

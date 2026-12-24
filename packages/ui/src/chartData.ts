@@ -4,6 +4,7 @@
  * DOM (`ChartDataDialog` draws it).
  */
 import type { ChartData, ChartKind, ChartSeriesData } from '@nge/core';
+import { plainNumber } from './typedNumber';
 
 /** One series: a column of the sheet. */
 export interface SheetSeries {
@@ -24,27 +25,27 @@ export interface Sheet {
 export const MAX_ROWS = 4096;
 export const MAX_SERIES = 255;
 
-/** Digits of Arabic and Persian writing. */
-const DIGITS = '٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹';
+/** Thousands set apart by commas: "1,234.5", in India "12,34,567". */
+const COMMAS = /^[+-]?[1-9]\d{0,2}(,\d{2,3})*,\d{3}(\.\d*)?(e[+-]?\d+)?$/i;
+/** By points, as in German: "1.234,5", "1.234.567". */
+const POINTS = /^[+-]?[1-9]\d{0,2}((\.\d{3})+,\d*|(\.\d{3}){2,})$/;
 
 /** The number a cell says: `null` for an empty one, `undefined` for a text
  *  that is no number. Thousands may be set apart, a percent sign divides by a
- *  hundred, Arabic digits and separators count like the others. */
+ *  hundred, Arabic digits and separators count like the others. A comma that
+ *  sets no thousands apart is a decimal point, as in every other box: "1,5" is
+ *  not 15. */
 export function cellNumber(text: string): number | null | undefined {
-    const plain = [...text]
-        .map((c) => {
-            const digit = DIGITS.indexOf(c);
-            if (digit >= 0) return String(digit % 10);
-            if (c === '\u066b') return '.';
-            if (c === '\u2212') return '-';
-            /* Signs that say nothing about the number: spaces, separators,
-               marks of direction. */
-            return /[\s,\u066c\u00a0\u202f\u200e\u200f\u061c]/.test(c) ? '' : c;
-        })
-        .join('');
+    /* Signs that say nothing about the number: spaces, the Arabic mark between
+       thousands, marks of direction. */
+    const plain = plainNumber(text)
+        .replaceAll('\u2212', '-')
+        .replace(/[\s\u066c\u200e\u200f\u061c]/g, '');
     if (plain === '') return null;
     const percent = /[%\u066a]$/.test(plain);
-    const digits = percent ? plain.slice(0, -1) : plain;
+    const written = percent ? plain.slice(0, -1) : plain;
+    const apart = COMMAS.test(written) ? ',' : POINTS.test(written) ? '.' : undefined;
+    const digits = (apart ? written.replaceAll(apart, '') : written).replace(',', '.');
     if (!/^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(digits)) return undefined;
     const value = Number(digits) / (percent ? 100 : 1);
     /* 0.07 and not 0.07000000000000001. */

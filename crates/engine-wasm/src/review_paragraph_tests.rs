@@ -157,11 +157,21 @@ fn an_indent_key_in_a_list_changes_nothing_unrecorded() {
     done(apply(&mut e, Command::ToggleList { range, kind }));
     let source = save(&mut e);
     let before = parts(&source);
-    for op in [SelectionFormat::IndentMore, SelectionFormat::IndentLess] {
+    let indent = |op| Command::FormatSelection { op };
+    for (key, level) in [
+        (indent(SelectionFormat::IndentMore), 1),
+        (indent(SelectionFormat::IndentLess), 0),
+        (Command::TabKey { shift: false }, 1),
+    ] {
         let mut e = open(&source);
         track(&mut e, true);
         caret(&mut e, 0, 0);
-        done(apply(&mut e, Command::FormatSelection { op }));
+        let lists = e.undo.current().numbering.clone();
+        done(apply(&mut e, key.clone()));
+        let doc = e.undo.current();
+        assert_eq!(doc.numbering, lists, "{key:?}");
+        let item = doc.blocks[0].as_paragraph().and_then(|p| p.list_item);
+        assert_eq!(item.map(|i| i.ilvl), Some(level), "{key:?}");
         track(&mut e, false);
         done(apply(&mut e, Command::RejectAllRevisions));
         assert_same_package(&before, &parts(&save(&mut e)), "rejected");

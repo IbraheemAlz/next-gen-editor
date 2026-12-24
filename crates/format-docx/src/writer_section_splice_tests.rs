@@ -239,15 +239,27 @@ fn only_the_references_change() {
     );
 }
 
+/// Issue #1295 - an element that says nothing gets what changed and no page
+/// size beside it.
 #[test]
-fn an_empty_or_broken_element_is_written_anew() {
-    for src in [
-        "<w:sectPr/>",
-        "<w:sectPr w:rsidR=\"1\"/>",
-        "<w:sectPr></w:sectPr>",
-        "<w:sectPr><w:pgSz></w:sectPr>",
-        "",
+fn an_empty_element_gets_what_changed() {
+    let page = "<w:pgSz w:w=\"11906\" w:h=\"16838\"/>";
+    for (src, open) in [
+        ("<w:sectPr/>", "<w:sectPr>"),
+        ("<w:sectPr w:rsidR=\"1\"/>", "<w:sectPr w:rsidR=\"1\">"),
+        ("<w:sectPr></w:sectPr>", "<w:sectPr>"),
     ] {
+        assert_eq!(
+            with_reference(src, &[page], &[NEW, page]),
+            Some(format!("{open}{NEW}</w:sectPr>")),
+            "{src}"
+        );
+    }
+}
+
+#[test]
+fn a_broken_element_is_written_anew() {
+    for src in ["<w:sectPr><w:pgSz></w:sectPr>", ""] {
         assert_eq!(with_reference(src, &[], &[NEW]), None, "{src}");
     }
 }

@@ -40,6 +40,60 @@ describe('paste() without a `paste` event', () => {
     });
 });
 
+/* The keys typed meanwhile wait for data that is on its way, not for somebody
+ * who does not answer (`post-order.ts`). */
+describe('paste() says when what is pasted is on its way', () => {
+    const items = [{ types: ['text/plain'], getType: async () => new Blob(['abc']) }];
+    const browser = (state: PermissionState | undefined) => {
+        let answer = (): void => {};
+        const read = () => new Promise((done) => (answer = () => done(items)));
+        const query =
+            state === undefined
+                ? () => Promise.reject(new TypeError('no such permission'))
+                : async () => ({ state });
+        vi.stubGlobal('navigator', { clipboard: { read }, permissions: { query } });
+        return () => answer();
+    };
+    const turns = () => new Promise((done) => setTimeout(done, 0));
+
+    it.each(['prompt', undefined] as const)(
+        'permission %s: only when the browser has answered',
+        async (state) => {
+            const answer = browser(state);
+            const onComing = vi.fn();
+            const sent: Command[] = [];
+            const pasted = paste(client(sent), { onComing });
+            await turns();
+            expect(onComing).not.toHaveBeenCalled();
+            answer();
+            await pasted;
+            expect(onComing).toHaveBeenCalled();
+            expect(sent).toEqual([{ type: 'PASTE_PLAIN', text: 'abc' }]);
+        },
+    );
+
+    it('permission granted: while the browser still reads', async () => {
+        const answer = browser('granted');
+        const onComing = vi.fn();
+        const pasted = paste(client(), { onComing });
+        await turns();
+        expect(onComing).toHaveBeenCalled();
+        answer();
+        await pasted;
+    });
+
+    it('a `paste` event: at once, its data is here', () => {
+        const onComing = vi.fn();
+        const data = {
+            types: ['text/plain'],
+            items: [],
+            getData: () => 'abc',
+        } as unknown as DataTransfer;
+        void paste(client(), { data, onComing });
+        expect(onComing).toHaveBeenCalledOnce();
+    });
+});
+
 it('a plain paste whose event has no text asks the browser for nothing', async () => {
     const read = vi.fn(denied);
     clipboard(read, read);

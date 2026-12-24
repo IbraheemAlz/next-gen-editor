@@ -22,7 +22,9 @@ mod tests;
 #[path = "new_chart_tests.rs"]
 mod new_chart_tests;
 
-pub(crate) use files::{WORKBOOK_CONTENT_TYPE, own_workbooks, rels_to_workbook, saved_file};
+pub(crate) use files::{
+    WORKBOOK_CONTENT_TYPE, own_workbooks, rels_to_workbook, rows_of, saved_file,
+};
 pub use files::{chart_of, with_chart};
 pub use new::new_chart;
 

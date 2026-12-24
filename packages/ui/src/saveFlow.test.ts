@@ -88,6 +88,8 @@ function fakeFile(
 function rig(over: { pickers?: boolean; place?: () => Promise<DiskFile> } = {}) {
     const doc = { text: 'one', unsaved: true };
     const downloads: string[] = [];
+    /** What each download was to be called, when it says so. */
+    const calledFor: (string | undefined)[] = [];
     let answer: (() => Promise<void>) | undefined;
     let refuse: Event | undefined;
     const place = vi.fn(over.place ?? (() => Promise.reject(failure('AbortError'))));
@@ -107,7 +109,8 @@ function rig(over: { pickers?: boolean; place?: () => Promise<DiskFile> } = {}) 
     const flow = createSaveFlow({
         forFile,
         ...(over.pickers === false ? {} : { askPlace: place }),
-        download: async () => {
+        download: async (name) => {
+            calledFor.push(name);
             const evt = refuse ?? ({ type: 'DOCUMENT_SAVED', bytes: new Uint8Array(4) } as Event);
             if (evt.type === 'DOCUMENT_SAVED') {
                 downloads.push(doc.text);
@@ -130,6 +133,7 @@ function rig(over: { pickers?: boolean; place?: () => Promise<DiskFile> } = {}) 
         questions,
         conflict: () => conflict,
         downloads,
+        calledFor,
         names,
         held,
         place,
@@ -593,6 +597,106 @@ describe('a file that somebody else changed (#1058)', () => {
         r.file.getFile = () => Promise.reject(failure('NotAllowedError'));
         expect(why(await r.flow.save())).toMatch(/may not change it/);
         expect(r.file.disk.history).toEqual([]);
+    });
+});
+
+describe('a file that could not be read as it is (#1209)', () => {
+    const half = (now: 'in-part' | 'nothing' = 'nothing') => {
+        const file = fakeFile('Report.docx');
+        const copy = fakeFile('Report (2).docx');
+        const page = rig({ place: async () => copy });
+        page.flow.replacedInPart({ name: file.name, now, beside: file });
+        return { file, copy, ...page };
+    };
+
+    it.each(['in-part', 'nothing'] as const)('%s: the first Save says why, before the box', async (now) => {
+        const { flow, conflict, place, forFile, file } = half(now);
+        const saved = flow.save();
+        await vi.waitFor(() => expect(conflict()).toMatchObject({ name: 'Report.docx', now }));
+        expect(place).not.toHaveBeenCalled();
+        expect(forFile).not.toHaveBeenCalled();
+        flow.answer('copy');
+        expect(await saved).toEqual({ kind: 'saved', file: 'Report (2).docx', repaired: false });
+        expect(conflict()).toBeUndefined();
+        expect(place, 'another name, in the same folder').toHaveBeenCalledWith('Report (2).docx', file);
+        expect(file.disk.history, 'the file is never written').toEqual([]);
+    });
+
+    it('the new file is the document’s own: no question any more', async () => {
+        const { flow, questions, copy, type, place } = half();
+        const saved = flow.save();
+        await vi.waitFor(() => expect(questions).toHaveLength(1));
+        flow.answer('copy');
+        await saved;
+        type(' two');
+        expect(await flow.save()).toMatchObject({ kind: 'saved', file: 'Report (2).docx' });
+        expect(copy.disk.history).toEqual(['one', 'one two']);
+        expect(questions).toHaveLength(1);
+        expect(place).toHaveBeenCalledTimes(1);
+    });
+
+    it('Cancel saves nothing, and the next Save asks again', async () => {
+        const { flow, questions, doc, place } = half();
+        for (const asked of [1, 2]) {
+            const saved = flow.save();
+            await vi.waitFor(() => expect(questions).toHaveLength(asked));
+            flow.answer('cancel');
+            expect(await saved).toEqual({
+                kind: 'not-saved',
+                why: 'The document is not saved, and “Report.docx” is as it was.',
+                elsewhere: true,
+            });
+        }
+        expect(doc.unsaved).toBe(true);
+        expect(place).not.toHaveBeenCalled();
+    });
+
+    it('Save as goes to the box at once, with another name', async () => {
+        const { flow, questions, place, file } = half();
+        await flow.saveAs();
+        expect(questions).toEqual([]);
+        expect(place).toHaveBeenCalledWith('Report (2).docx', file);
+    });
+
+    it('a crash that lost something forgets the file, not what it was', async () => {
+        const { flow, questions } = half();
+        flow.forgetFile();
+        const saved = flow.save();
+        await vi.waitFor(() => expect(questions).toHaveLength(1));
+        flow.answer('cancel');
+        await saved;
+        /* A document that was all there has nothing to say. */
+        const { flow: other, questions: none, place } = rig();
+        other.replaced(fakeFile('Whole.docx'));
+        other.forgetFile();
+        await other.save();
+        expect(none).toEqual([]);
+        expect(place).toHaveBeenCalledWith('Report.docx', undefined);
+    });
+
+    it('another document closes the question and knows nothing of the file', async () => {
+        const { flow, questions, conflict, place } = half();
+        const saved = flow.save();
+        await vi.waitFor(() => expect(questions).toHaveLength(1));
+        flow.replaced();
+        expect(conflict()).toBeUndefined();
+        expect(await saved).toMatchObject({ kind: 'not-saved' });
+        await flow.save();
+        expect(questions).toHaveLength(1);
+        expect(place).toHaveBeenCalledWith('Report.docx', undefined);
+    });
+
+    it('where there are no boxes, the download has another name, once asked', async () => {
+        const { flow, questions, calledFor } = rig({ pickers: false });
+        flow.replacedInPart({ name: 'REPORT.docx', now: 'in-part' });
+        const saved = flow.save();
+        await vi.waitFor(() => expect(questions).toHaveLength(1));
+        expect(calledFor).toEqual([]);
+        flow.answer('copy');
+        expect(await saved).toEqual({ kind: 'saved', repaired: false });
+        await flow.save();
+        expect(calledFor).toEqual(['Report (2).docx', undefined]);
+        expect(questions).toHaveLength(1);
     });
 });
 

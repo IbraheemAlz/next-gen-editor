@@ -28,6 +28,9 @@ test.beforeEach(async ({ page }) => {
     await expect(mirror(page)).toContainText('Note item');
 });
 
+/** The row of colours with this name. */
+const colors = (dialog: Locator, row: string): Locator => dialog.getByRole('group', { name: row });
+
 /** "Edit style <name>", `change` made, applied. */
 async function editStyle(
     page: Page,
@@ -83,7 +86,7 @@ test('the header, the footnote and the text box follow an edited style at once',
 }) => {
     expect(await inks(page)).toEqual(all('black'));
     await editStyle(page, 'Normal', (dialog) =>
-        dialog.getByRole('button', { name: '#ff0000' }).click(),
+        colors(dialog, 'Text colour').getByRole('button', { name: '#ff0000' }).click(),
     );
     expect(await inks(page)).toEqual(all('red'));
     await page.keyboard.press('Control+z');
@@ -194,10 +197,11 @@ test('the dialog shows what a style has, and OK without a change writes nothing'
     await expect(field('ComplexScript', 'size')).toHaveValue('18');
     await expect(field('Latin', 'italic')).toBeChecked();
     await expect(field('Latin', 'bold')).not.toBeChecked();
-    await expect(dialog.getByRole('button', { name: '#2f5496' })).toHaveAttribute(
-        'aria-pressed',
-        'true',
-    );
+    const pressed = (row: string): Locator =>
+        colors(dialog, row).locator('button[aria-pressed="true"]');
+    await expect(pressed('Text colour')).toHaveAttribute('aria-label', '#2f5496');
+    await expect(pressed('Highlight colour')).toHaveText('No colour');
+    await expect(chosen('Underline')).toHaveText('None');
     await expect(chosen('Spacing')).toHaveText('Expanded');
     await expect(box('Spacing: by (pt)')).toHaveValue('1.5');
     await expect(chosen('Alignment')).toHaveText('Centered');
@@ -290,6 +294,123 @@ test('a style gets another base, name and follower, and goes again', async ({ pa
     /* Word's own styles stay in every document. */
     await styleTool(page, 'Heading 1', 'Edit style…');
     await expect(page.getByRole('menuitem', { name: 'Delete Heading 1' })).toHaveCount(0);
+});
+
+/* Issue #1375 - "Shout" is a style on another one, which has the lines, the
+ * capitals and the colour. */
+test('a style shows and takes lines, capitals, height and a colour behind', async ({ page }) => {
+    test.setTimeout(90_000);
+    const styles =
+        '<w:style w:type="paragraph" w:customStyle="1" w:styleId="Loud"><w:name w:val="Loud"/><w:qFormat/><w:rPr><w:caps/><w:strike/><w:highlight w:val="yellow"/><w:u w:val="double"/></w:rPr></w:style>' +
+        '<w:style w:type="paragraph" w:customStyle="1" w:styleId="Shout"><w:name w:val="Shout"/><w:basedOn w:val="Loud"/><w:qFormat/></w:style>' +
+        '<w:style w:type="character" w:customStyle="1" w:styleId="Soft"><w:name w:val="Soft"/><w:qFormat/></w:style>';
+    const file = stylesXml(styles);
+    await openThroughFileMenu(
+        page,
+        storedDocx(
+            documentXml(
+                '<w:p><w:pPr><w:pStyle w:val="Shout"/></w:pPr><w:r><w:t>Loud text</w:t></w:r></w:p>',
+            ),
+            file,
+        ),
+    );
+    await expect(mirror(page)).toContainText('Loud text');
+    await watchDocument(page);
+    const start = await documentState(page);
+    const dialog = page.getByRole('dialog', { name: /Edit style/ });
+    const tick = (name: string): Locator => dialog.getByRole('checkbox', { name, exact: true });
+    const line = dialog.getByLabel('Underline', { exact: true });
+    const behind = colors(dialog, 'Highlight colour');
+    const apply = dialog.getByRole('button', { name: 'Apply' });
+    const undecided = (name: string): Promise<boolean> =>
+        tick(name).evaluate((el: HTMLInputElement) => el.indeterminate);
+
+    await (await styleTool(page, 'Shout', 'Edit style…')).click();
+    await expect(line).toHaveValue('Double');
+    await expect(tick('Strikethrough')).toBeChecked();
+    await expect(tick('All caps')).toBeChecked();
+    await expect(tick('Small caps')).not.toBeChecked();
+    expect(await undecided('Superscript')).toBe(false);
+    await expect(behind.locator('button[aria-pressed="true"]')).toHaveAttribute(
+        'aria-label',
+        '#ffff00',
+    );
+    await apply.click();
+    await expect(dialog).toHaveCount(0);
+    await (await styleTool(page, 'Soft', 'Edit style…')).click();
+    await expect(line.locator('option:checked')).toHaveText('As in the paragraph');
+    for (const name of ['Strikethrough', 'All caps', 'Subscript']) {
+        expect(await undecided(name)).toBe(true);
+    }
+    await expect(behind.locator('button[aria-pressed="true"]')).toHaveCount(0);
+    await apply.click();
+    await expect(dialog).toHaveCount(0);
+    expect(await documentState(page)).toEqual(start);
+    expect(partXml(await saveThroughFileMenu(page), 'word/styles.xml')).toBe(file);
+
+    /* One of the two kinds of capitals, one height; all in one step. */
+    await editStyle(page, 'Shout', async () => {
+        await tick('Small caps').check();
+        await expect(tick('All caps')).not.toBeChecked();
+        await tick('Subscript').check();
+        await tick('Superscript').check();
+        await expect(tick('Subscript')).not.toBeChecked();
+        await tick('Strikethrough').uncheck();
+        await line.selectOption({ label: 'None' });
+        await behind.getByRole('button', { name: 'No colour' }).click();
+    });
+    expect((await documentState(page)).undoSteps).toBe(start.undoSteps + 1);
+    const saved = partXml(await saveThroughFileMenu(page), 'word/styles.xml');
+    const shout = /<w:style [^>]*w:styleId="Shout".*?<\/w:style>/s.exec(saved)?.[0] ?? '';
+    for (const part of [
+        '<w:caps w:val="0"/>',
+        '<w:smallCaps/>',
+        '<w:strike w:val="0"/>',
+        '<w:u w:val="none"/>',
+        '<w:highlight w:val="none"/>',
+        '<w:vertAlign w:val="superscript"/>',
+    ]) {
+        expect(shout).toContain(part);
+    }
+    await (await styleTool(page, 'Shout', 'Edit style…')).click();
+    await expect(tick('Superscript')).toBeChecked();
+    await expect(tick('Small caps')).toBeChecked();
+    await expect(line).toHaveValue('None');
+    await expect(behind.getByRole('button', { name: 'No colour' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+    );
+});
+
+/* Issue #1377 - nobody opens the menu, and typing asks for no list. */
+test('the box names a style as Undo and Redo leave it', async ({ page }) => {
+    await openThroughFileMenu(page, BOOK);
+    await expect(mirror(page)).toContainText('The first chapter');
+    await editStyle(page, 'Chapter', (dialog) =>
+        dialog.getByLabel('Display name', { exact: true }).fill('Part'),
+    );
+    const trigger = page.locator('.nge-styles__trigger');
+    await expect(trigger).toContainText('Part');
+    await page.keyboard.press('Control+z');
+    await expect(trigger).toContainText('Chapter');
+    await page.keyboard.press('Control+y');
+    await expect(trigger).toContainText('Part');
+
+    await page.evaluate(() => {
+        const asked: string[] = ((window as any).__asked = []);
+        const client = (window as any).__engineClient;
+        const { dispatch } = client;
+        client.dispatch = (cmd: { type: string }, ...rest: unknown[]) => {
+            asked.push(cmd.type);
+            return dispatch.call(client, cmd, ...rest);
+        };
+    });
+    await page.keyboard.type('New ');
+    await expect(mirror(page)).toContainText('New ');
+    await settle(page);
+    const asked: string[] = await page.evaluate(() => (window as any).__asked);
+    expect(asked).toContain('INSERT_TEXT');
+    expect(asked).not.toContain('GET_STYLE_GALLERY');
 });
 
 /* Issue #1349 - the style has it at once, as text from the ribbon does; the bar

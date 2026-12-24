@@ -842,6 +842,10 @@ export const ARABIC: Words = {
     'Add a missing picture with Insert → Image.': 'أضف الصورة الناقصة من إدراج ← صورة.',
     'Some values in this file could not be read as written and were corrected or ignored.':
         'تعذّرت قراءة بعض القيم في هذا الملف كما كُتبت، فصُحّحت أو أُهملت.',
+    'Nothing in this file could be read: it is not a Word document, whatever its name says. The document here is empty, and the file itself was not changed.':
+        'تعذّرت قراءة أي شيء في هذا الملف: فهو ليس مستند Word مهما كان اسمه. المستند هنا فارغ، ولم يتغيّر الملف نفسه.',
+    'Some of this file could not be read as it was written, and was corrected or left out. The file itself was not changed: a save makes a new one.':
+        'تعذّرت قراءة جزء من هذا الملف كما كُتب، فصُحّح أو أُهمل. لم يتغيّر الملف نفسه، والحفظ ينشئ ملفًا جديدًا.',
 
     /* Text no font here has */
     Japanese: 'اليابانية',
@@ -2344,6 +2348,15 @@ export const ARABIC: Words = {
         'غيّر برنامج آخر أو علامة تبويب أخرى الملف «{file}» بعد أن فتحته أو حفظته هنا آخر مرة ({when}). إذا استبدلته فستُفقد تلك التغييرات. أما حفظ نسخة فيُبقي على الاثنين.',
     'Save a copy…': 'حفظ نسخة…',
     'Replace the file': 'استبدال الملف',
+    'The file could not be read': 'تعذّرت قراءة الملف',
+    'Nothing of “{file}” could be read, so this document began empty. The file stays as it is: what you write here is saved as a new one.':
+        'تعذّرت قراءة أي شيء من الملف «{file}»، لذلك بدأ هذا المستند فارغًا. يبقى الملف كما هو، ويُحفظ ما تكتبه هنا في ملف جديد.',
+    'Not all of the file could be read': 'تعذّرت قراءة الملف كاملًا',
+    'Some of “{file}” could not be read as it was written, and was corrected or left out here. The file stays as it is: what you see is saved as a new one.':
+        'تعذّرت قراءة جزء من الملف «{file}» كما كُتب، فصُحّح هنا أو أُهمل. يبقى الملف كما هو، ويُحفظ ما تراه في ملف جديد.',
+    'Save as a new file': 'حفظ كملف جديد',
+    'The document is not saved, and “{file}” is as it was.':
+        'المستند غير محفوظ، والملف «{file}» كما كان.',
     'The document is not saved: “{file}” is gone, and you chose no other place.':
         'المستند غير محفوظ: الملف «{file}» لم يعد موجودًا، ولم تختر مكانًا آخر.',
     'The document is not saved: “{file}” stays as it was changed elsewhere.':
@@ -3082,6 +3095,8 @@ export const ENGINE_ARABIC: Words = {
         'قوائم تالفة: استُوردت بعض الفقرات بلا رقمها أو علامتها النقطية',
     'pictures and drawn shapes that are damaged or not in the file':
         'صور وأشكال مرسومة تالفة أو غير موجودة في الملف',
+    'the borders of pictures that have one on some of their sides only':
+        'حدود الصور التي لها حد على بعض جوانبها فقط',
     'headers and footers, which are damaged': 'رؤوس وتذييلات صفحات تالفة',
     'footnotes or endnotes, which are damaged': 'حواشٍ سفلية أو تعليقات ختامية تالفة',
     'comments, which are damaged: some are missing, or mark no text':

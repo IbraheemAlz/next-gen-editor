@@ -68,6 +68,10 @@ paths:
 - **Picture files are read in ONE place, `@nge/core` `readPictures`:** the BYTES say what a file is, every file that
   stays out is named (`reportPasteNotes`), its bounds are the engine's (`the_shell_knows_the_bounds`). Toolbar,
   paste and drop differ only in where the caret goes first. Read first, then post caret and insert in one task.
+- **The size of a picture file comes out of the file (#1368, `pictureSize.ts`), and only of one the browser will
+  decode:** whole to its end, a JPEG's tables possible and there, a PNG's checksums right (up to 4 MiB). Anything
+  else, and every GIF and WebP, is decoded as before, which is what names a damaged file. A new shortcut is compared
+  with `createImageBitmap` on DAMAGED files first: believing whatever looked whole put grey fields into the document.
 - **A drop** goes to `<FileMenu onDropPictures>`: a document among the files opens, else pictures go in at the
   pointer (`picture-drop.ts` `wayTo`: a header being edited gives way to the text that was dropped on).
 - **A photo stands the way it was held (#1097).** What every part means are the STORED pixels: a browser gets a JPEG
@@ -84,6 +88,11 @@ paths:
   its outline, the border AROUND it (measured: 40 pt and 12 pt of border are 64 pt), as a drawing in the picture's own
   turn. The picture keeps its size; the line of text gives the border no room yet (#1276). HTML reads the same look
   (`border_of`; `corners_of` for the shapes CSS knows). A new wrap, size or crop leaves the look alone (roundtrip 268d).
+  Of VML and of a `.doc` it is the border alone (#1376): the stroke of the shape, only when the shape or its type says
+  `stroked` (`shape_vml::picture_look`), else the borders of the four sides, as Word 97 to 2003 put them around a picture
+  in the line (`parts/picture_border.rs`, for both formats). The model has ONE line for all four sides: a picture with a
+  border on some of them has none, which a `.doc` reports (`LegacyContent::PictureBorders`); a `.docx` keeps its bytes.
+  Left of the look: the shadow in HTML, the turned border there, the smooth edge of a cut metafile (#1410).
   An `<a:fillRect>` is read as a crop (`schema::drawing::stretched`); a new crop takes its place. The canvas puts a cut
   picture together beside the page (`canvas2d_cut.rs`): the clip of a worker's canvas has no smooth edge.
 - **A metafile is played (`layout::metafile`):** `wmf.rs` and `emf.rs` read the records, `canvas.rs` is the ONE device

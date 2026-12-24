@@ -69,7 +69,7 @@ export const DropCapDialog: Component<DropCapDialogProps> = (props) => {
         } else if (n !== draft().lines) {
             edit({ lines: n });
         }
-        input.value = String(draft().lines);
+        showNumber(input, String(draft().lines));
     };
     const distance = () => measureText(draft().distancePt, 'in');
     const onDistance = (input: HTMLInputElement) => {
@@ -204,6 +204,7 @@ export const DropCapDialog: Component<DropCapDialogProps> = (props) => {
                         id={`${id}-lines`}
                         class="nge-form__input"
                         type="number"
+                        data-nge-typed=""
                         min={LINES_TO_DROP.min}
                         max={LINES_TO_DROP.max}
                         step={1}

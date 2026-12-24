@@ -5,21 +5,33 @@ import {
     AUTOMATIC,
     basesOf,
     fontsPicked,
+    isTicked,
+    LETTER_BOXES,
+    NO_COLOR,
     openStyle,
     styleChange,
+    tick,
+    type LetterBox,
     type StyleForm,
 } from './styleForm';
 
 const slot = (font_size: number, bold: boolean): BridgeSlotFormat =>
     ({ font_family: 'liberation', font_size, bold, italic: false }) as BridgeSlotFormat;
 
-/** A heading: 16 and 18 pt, blue, letters 1 pt apart, 12 pt above, centred. */
+/** A heading: 16 and 18 pt, blue on yellow, in small capitals over two lines,
+ *  letters 1 pt apart, 12 pt above, centred. */
 const heading = {
     id: 'Heading1',
     name: 'Heading 1',
     attrs: {
         color: { r: 0x2f, g: 0x54, b: 0x96, a: 255 },
         color_automatic: false,
+        bg_color: { r: 255, g: 255, b: 0, a: 255 },
+        underline: 'Double',
+        strike: false,
+        caps: false,
+        small_caps: true,
+        script: 'Normal',
         effects: { hidden: false, spacing_pt: 1, scale_pct: 100, position_pt: 0 },
     },
     slot_formats: { latin: slot(16, true), complex_script: slot(18, false) },
@@ -61,7 +73,19 @@ const strong = {
     based_on: undefined,
     next: undefined,
     heirs: [],
-    silent: { color: true, hidden: true, spacing: true, scale: true, position: true },
+    silent: {
+        color: true,
+        hidden: true,
+        spacing: true,
+        scale: true,
+        position: true,
+        underline: true,
+        strike: true,
+        caps: true,
+        small_caps: true,
+        script: true,
+        behind: true,
+    },
 } as unknown as StyleReport;
 
 const change = (style: StyleReport, patch: Partial<StyleForm> = {}) => {
@@ -137,6 +161,44 @@ describe('the boxes of "Edit style" (issue #1348)', () => {
         expect(sent(heading, { color: '#ff0000' })).toEqual({
             run_props: { color: { r: 255, g: 0, b: 0, a: 255 }, font_slot: 'Both' },
         });
+    });
+
+    /** Which of the boxes for the letters are ticked. */
+    const ticks = (form: StyleForm): (boolean | undefined)[] =>
+        LETTER_BOXES.map(({ box }) => isTicked(form, box));
+
+    it('say lines, capitals, height and the colour behind (issue #1375)', () => {
+        const form = openStyle(heading);
+        expect([form.behind, form.underline]).toEqual(['#ffff00', 'Double']);
+        expect(ticks(form)).toEqual([false, false, false, true, false]);
+        const bare = { ...heading, attrs: { ...heading.attrs, bg_color: undefined } };
+        expect(openStyle(bare as StyleReport).behind).toBe(NO_COLOR);
+        /* A character style that says nothing of them. */
+        const silent = openStyle(strong);
+        expect([silent.behind, silent.underline]).toEqual([undefined, undefined]);
+        expect(ticks(silent)).toEqual(Array(5).fill(undefined));
+
+        const click = (style: StyleReport, box: LetterBox, on: boolean) =>
+            sent(style, tick(openStyle(style), box, on));
+        const only = (said: object) => ({ run_props: { ...said, font_slot: 'Both' } });
+        expect(click(heading, 'caps', true)).toEqual(only({ caps: true, small_caps: false }));
+        expect(click(heading, 'small_caps', false)).toEqual(only({ small_caps: false }));
+        expect(click(heading, 'Superscript', true)).toEqual(only({ script: 'Superscript' }));
+        /* What the paragraph has stays the paragraph's. */
+        expect(click(strong, 'caps', true)).toEqual(only({ caps: true }));
+        expect(click(strong, 'Subscript', false)).toEqual(only({ script: 'Normal' }));
+        expect(click(strong, 'strike', false)).toEqual(only({ strike: false }));
+        const raised = { ...form, ...tick(form, 'Superscript', true) };
+        expect(ticks({ ...raised, ...tick(raised, 'Subscript', true) })).toEqual([
+            false, false, true, true, false,
+        ]);
+
+        expect(sent(heading, { behind: NO_COLOR, underline: 'None' })).toEqual(
+            only({ bg_color: { r: 0, g: 0, b: 0, a: 0 }, underline: 'None' }),
+        );
+        expect(sent(strong, { behind: '#00ff00', underline: 'Wavy' })).toEqual(
+            only({ bg_color: { r: 0, g: 255, b: 0, a: 255 }, underline: 'Wavy' }),
+        );
     });
 
     it('name a font by its name, in both sets with one value', () => {

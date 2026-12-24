@@ -9,6 +9,7 @@
  * is copied.
  */
 import type { LeftOutReason, PictureLeftOut } from './pasteNotes';
+import { pictureSizeOf, type PixelSize } from './pictureSize';
 import type { Command, ImageBlob, ImageFit } from './types';
 
 /** What the engine takes (`engine-wasm` `picture_insert.rs`, pinned by its
@@ -77,14 +78,21 @@ export async function readPicture(file: Blob): Promise<ImageBlob | LeftOutReason
         const bytes = new Uint8Array(await file.arrayBuffer());
         const mime = pictureTypeOf(bytes);
         if (mime === undefined) return bytes.length === 0 ? 'NO_DATA' : 'UNSUPPORTED_FORMAT';
-        const bitmap = await createImageBitmap(new Blob([bytes as BlobPart], { type: mime }));
-        const { width, height } = bitmap;
-        bitmap.close();
-        return { bytes, mime, width, height };
+        const size = pictureSizeOf(bytes, mime) ?? (await decodedSize(bytes, mime));
+        return { bytes, mime, ...size };
     } catch {
         /* A folder, a file that is gone, a picture that does not decode. */
         return 'NO_DATA';
     }
+}
+
+/** What the browser says of a picture whose file does not say it itself. It
+ *  decodes the whole picture for that, and throws when it cannot. */
+async function decodedSize(bytes: Uint8Array, mime: string): Promise<PixelSize> {
+    const bitmap = await createImageBitmap(new Blob([bytes as BlobPart], { type: mime }));
+    const { width, height } = bitmap;
+    bitmap.close();
+    return { width, height };
 }
 
 /** `INSERT_IMAGE` for `pictures`, one behind the other at the engine's own

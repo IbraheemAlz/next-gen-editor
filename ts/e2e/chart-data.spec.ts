@@ -1,8 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { test, expect, type Page } from '@playwright/test';
-import { boot, rightToLeftHost, settle } from './helpers/editor';
+import { boot, openTab, ribbonTool, rightToLeftHost, settle } from './helpers/editor';
 import { readZipEntry } from './helpers/docx';
+import { crash } from './helpers/event-log';
 import { openFile, saveFile } from './helpers/files';
 import { clickRect, dispatch, images } from './helpers/images';
 import { tool, undoButton } from './helpers/picture-tools';
@@ -96,6 +97,43 @@ test('numbers are typed like in a spreadsheet, one undo step for all of them', a
     await page.keyboard.press('Control+y');
     await settle(page);
     expect((await values(page))[0]).toEqual(['Sales', 8.5, 12.5, 3.5, 4.5]);
+});
+
+test('a restart leaves the sheet open with what is typed, and OK puts it into the chart', async ({
+    page,
+}) => {
+    test.setTimeout(90_000);
+    await boot(page);
+    await openChart(page);
+    await page.keyboard.type('7');
+    await crash(page);
+    await expect(cell(page, 'Sales, Q1')).toHaveValue('7');
+    await expect(cell(page, 'Sales, Q1')).toBeFocused();
+    await page.keyboard.press('Control+Enter');
+    await expect(dialog(page)).toHaveCount(0);
+    await settle(page);
+    expect((await values(page))[0]).toEqual(['Sales', 7, 2.5, 3.5, 4.5]);
+});
+
+test('from a shape to a chart with one click: "Edit Data…" comes on the open tab', async ({ page }) => {
+    test.setTimeout(60_000);
+    await boot(page);
+    await openFile(page, file('chart_data.docx'));
+    const [chart] = await images(page);
+    await (await ribbonTool(page, 'Insert', 'Shapes')).click();
+    await page.getByRole('menuitem', { name: 'Oval', exact: true }).click();
+    await settle(page);
+    await openTab(page, 'Shape');
+    const row = page.getByRole('tabpanel', { name: 'Shape', exact: true });
+    const edit = row.getByRole('button', { name: 'Edit Data…', exact: true });
+    await expect(row.getByRole('button', { name: 'Shape Fill' })).toBeEnabled();
+    await expect(edit).toHaveCount(0);
+
+    /* Its corner: the oval may stand in front of the rest. */
+    const { x, y, w, h } = chart!.rect;
+    await clickRect(page, { ...chart!.rect, x: x + w - 24, y: y + h - 24, w: 16, h: 16 });
+    await expect(edit).toBeVisible();
+    await expect(edit).toBeEnabled();
 });
 
 test('rows and series come and go, a block is pasted from a spreadsheet', async ({

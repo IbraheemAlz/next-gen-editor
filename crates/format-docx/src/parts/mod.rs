@@ -21,6 +21,7 @@ pub mod header;
 pub mod numbering;
 pub(crate) mod omml;
 pub(crate) mod page_vml;
+pub(crate) mod picture_border;
 pub mod rels;
 pub(crate) mod row_exceptions;
 pub mod settings;

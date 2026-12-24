@@ -3530,6 +3530,10 @@ pub struct BridgeSpanStylePatch {
     #[serde(default)]
     #[tsify(optional)]
     pub effects: Option<TextEffectsPatch>,
+    /// Issue #1375 — as [`TextAttrsPatch::script`].
+    #[serde(default)]
+    #[tsify(optional)]
+    pub script: Option<VerticalScript>,
 }
 
 /// Issue #21 — the `ModifyStyle` payload. `based_on` re-parents when

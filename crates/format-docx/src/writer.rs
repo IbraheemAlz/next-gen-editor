@@ -967,8 +967,8 @@ fn emit_character_style(def: &CharacterStyle, out: &mut String) {
 }
 
 /// The `<w:rPr>` of a style. A run brings the bytes of what is only read of it
-/// along; a style keeps none, so its kerning is written from what was read
-/// (issue #912: the styles of a `.doc`).
+/// along, and so does a style of a `.doc` (issue #1365); one that was read from
+/// a `.docx` keeps none, so its kerning is written from what was read (#912).
 fn emit_style_rpr(run: &SpanStyle, out: &mut String) {
     let mut run = run.clone();
     let kept = engine::GrabBag::fragments_of(&run.grab_bag);
@@ -4870,51 +4870,39 @@ fn known_roots(doc: &DocumentTree) -> Vec<&RootAttrs> {
         .collect()
 }
 
-/// The trailing body-level `<w:sectPr>` (see the comment inside).
+/// The body-level `<w:sectPr>` at the end: the BODY's section, also when the
+/// last paragraph ends one of its own and this one has no content (issue
+/// #1278). The sections before it stand in the `<w:pPr>` of the paragraph that
+/// ends them (`emit_ppr`).
+///
+/// Issue #1295 - a document made here says its page, or every program takes one
+/// of its own and breaks lines and pages somewhere else. One that was opened
+/// says what its file says: where that has no element, or an empty one, nobody
+/// told it about a page, and only what somebody changed goes into it.
 fn emit_trailing_sect_pr(doc: &DocumentTree, captured: bool, out: &mut String) {
-    /* Phase 3 (#40, closing bug B3) — the trailing body-level
-    `<w:sectPr>` now emits the final section's FULL payload (geometry,
-    header/footer references, titlePg, cols, pgNumType, type) via
-    `emit_sect_pr`. The bare `<w:sectPr/>` form survives only for the
-    all-stock case so plain-document roundtrip fixtures stay
-    byte-identical. Interior sections emit through their marker
-    paragraph's `<w:pPr>` (see `emit_ppr`). Issue #112 — a section whose
-    source bytes still describe it is written from those bytes
-    (`emit_sect_pr`'s verified passthrough), which also covers the source
-    `<w:sectPr/>`; a captured document that never had a body sectPr gets
-    none back. Issue #1278 — it is the BODY's section, also when the last
-    paragraph ends one of its own and this one has no content. */
     let trailing = &doc.body_section;
-    let needs_full = !trailing.header_refs.is_empty()
-        || !trailing.footer_refs.is_empty()
-        || trailing.title_pg
-        || !trailing.columns.is_implicit()
-        || trailing.bidi
-        || trailing.page_num != engine::PageNumType::default()
-        || trailing.section_type != engine::SectionType::default()
-        || !trailing.footnote_props.is_empty()
-        || !trailing.endnote_props.is_empty()
-        || trailing.page_borders.is_some()
-        || trailing.line_numbering.is_some()
-        || !trailing.v_align.is_top()
-        || trailing.note_columns != 0
-        || trailing.change.is_some()
-        || !geometry_is_stock_a4(&trailing.geometry);
-    /* Issue #865 — a section the file spelled out stays spelled out: taking
-    a page border off a stock A4 section used to write `<w:sectPr/>` and with
-    it drop the page's size. */
-    if trailing.source_xml.is_some() || needs_full && !(captured && is_unsaid(trailing)) {
+    let opened = captured || doc.source_package.is_some();
+    if !opened || trailing.source_xml.is_some() {
         emit_sect_pr(trailing, out);
+    } else if !is_unsaid(trailing) {
+        let changed = engine::SectionProps {
+            source_xml: Some(NO_SECT_PR.to_vec()),
+            ..trailing.clone()
+        };
+        emit_sect_pr(&changed, out);
     } else if !captured {
-        out.push_str("<w:sectPr/>");
+        push_utf8(NO_SECT_PR, out);
     }
 }
+
+/// The section of a body that says nothing about it.
+const NO_SECT_PR: &[u8] = b"<w:sectPr/>";
 
 /// Whether `section` is what a body reads as that has no `<w:sectPr>`: the
 /// page of the host's default, and nothing else.
 fn is_unsaid(section: &engine::SectionProps) -> bool {
     let geometry = WRITE_DEFAULT_GEOMETRY.with(|g| g.get());
-    same_section_props(section, &parse_sect_pr_fragment(b"<w:sectPr/>", geometry))
+    same_section_props(section, &parse_sect_pr_fragment(NO_SECT_PR, geometry))
 }
 
 /// Append raw source bytes. They are sliced out of a part quick-xml
@@ -5392,27 +5380,6 @@ fn sect_pr_children(props: &engine::SectionProps) -> Vec<(u16, String)> {
     children
 }
 
-/// Phase 3 (#40) — exact-compare against the stock A4 constructor. The
-/// bit-compare is deliberate: an untouched geometry derives from the
-/// same `from_twips` integer division as `a4()`, so it is bit-identical;
-/// any mutation (margins dialog, orientation swap, imported non-A4 page)
-/// diverges and forces full trailing-sectPr emission. Keeps the bare
-/// `<w:sectPr/>` footer — and with it byte-stable round-trips — for the
-/// plain-document fixtures.
-fn geometry_is_stock_a4(g: &engine::PageGeometry) -> bool {
-    let a4 = engine::PageGeometry::a4();
-    g.width.to_bits() == a4.width.to_bits()
-        && g.height.to_bits() == a4.height.to_bits()
-        && g.margin_top.to_bits() == a4.margin_top.to_bits()
-        && g.margin_right.to_bits() == a4.margin_right.to_bits()
-        && g.margin_bottom.to_bits() == a4.margin_bottom.to_bits()
-        && g.margin_left.to_bits() == a4.margin_left.to_bits()
-        && g.header_offset.to_bits() == a4.header_offset.to_bits()
-        && g.footer_offset.to_bits() == a4.footer_offset.to_bits()
-        && g.gutter.to_bits() == a4.gutter.to_bits()
-        && !g.rtl_gutter
-}
-
 /// Repack `archive`'s sibling entries verbatim + a freshly serialized
 /// `word/document.xml` from `doc`. Returns the assembled `.docx` bytes.
 pub fn write_docx(archive: &DocxArchive, doc: &DocumentTree) -> Result<Vec<u8>, DocxError> {
@@ -5690,7 +5657,6 @@ fn write_docx_parts(
         let synth_settings = !settings_already_present && settings_bytes.is_some();
         let synth_footnotes = !footnotes_present && footnotes_bytes.is_some();
         let synth_endnotes = !endnotes_present && endnotes_bytes.is_some();
-        let mut comment_parts = comments::plan(archive, doc, &mut part_rels)?;
         let synth_styles = !styles_already_present && styles_bytes.is_some();
         let synth_numbering = existing_numbering.is_none() && numbering_bytes.is_some();
 
@@ -5713,64 +5679,6 @@ fn write_docx_parts(
                 .chain(media_plan.minted_ids())
                 .chain(doc.headers.keys().chain(doc.footers.keys()).cloned()),
         );
-        /* Issue #636 — the parts this save creates that the main part
-        reaches by relationship TYPE (nothing in the content names their
-        id): each needs its row in the main part's rels and its content
-        type, or a consumer that follows relationships never finds it — a
-        new list's `numbering.xml` and an edited `styles.xml` were written
-        with neither, reachable only through our own reader's fixed-name
-        fallback. */
-        let of_comments =
-            (comment_parts.new.iter()).map(|p| (true, p.name.as_str(), p.rel_type, p.content_type));
-        let others = [
-            /* Issue #74 (design review M2) / #354. */
-            (
-                synth_settings,
-                names.settings.as_str(),
-                SETTINGS_REL_TYPE,
-                SETTINGS_CONTENT_TYPE,
-            ),
-            /* Issue #80. */
-            (
-                synth_footnotes,
-                names.footnotes.as_str(),
-                FOOTNOTES_REL_TYPE,
-                FOOTNOTES_CONTENT_TYPE,
-            ),
-            (
-                synth_endnotes,
-                names.endnotes.as_str(),
-                ENDNOTES_REL_TYPE,
-                ENDNOTES_CONTENT_TYPE,
-            ),
-            (
-                synth_styles,
-                names.styles.as_str(),
-                STYLES_REL_TYPE,
-                STYLES_CONTENT_TYPE,
-            ),
-            (
-                synth_numbering,
-                names.numbering.as_str(),
-                NUMBERING_REL_TYPE,
-                NUMBERING_CONTENT_TYPE,
-            ),
-        ];
-        let implicit_parts: Vec<(String, &str, &str, &str)> = (of_comments.chain(others))
-            .filter(|(new, ..)| *new)
-            .map(|(_, part, rel_type, content_type)| (rel_ids.mint(), part, rel_type, content_type))
-            .collect();
-
-        /* Issue #60 — resolve the links of every paragraph the body
-        regenerates to an `r:id` of the main part. */
-        let comment_plan = (!doc.comment_ranges.is_empty())
-            .then(|| comment_anchors::CommentPlan::for_document(doc, &[]));
-        let (body_link_ids, new_body_links) = links::link_ids(
-            &links::regenerated_links(&doc.blocks, comment_plan.as_ref()),
-            &existing_rels,
-            || rel_ids.mint(),
-        );
-
         /* Phase 3 (#39) — regenerate every DIRTY header/footer part.
         A dirty rid with an existing rels entry replaces that part's
         bytes in the passthrough loop below (an edited imported
@@ -5904,6 +5812,82 @@ fn write_docx_parts(
                 }
             }
         }
+        let source_of = |part: &str| {
+            let mut entries = archive.other_entries.iter();
+            entries.find(|(n, _)| n == part).map(|(_, b)| b.as_slice())
+        };
+        /* Issue #1286 — a comment goes with the text it was on. */
+        let notes = [
+            (&names.footnotes, &footnotes_bytes),
+            (&names.endnotes, &endnotes_bytes),
+        ];
+        let notes = notes.map(|(part, written)| (source_of(part), written.as_deref()));
+        let bands = (hf_replacements.iter())
+            .map(|(part, written)| (source_of(part), Some(written.as_slice())))
+            .chain(
+                (hf_new_parts.iter()).map(|(_, _, written, ..)| (None, Some(written.as_slice()))),
+            );
+        let stories: Vec<comments::StoryPart<'_>> = notes.into_iter().chain(bands).collect();
+        let commented = comments::with_their_text(doc, &stories);
+        let mut comment_parts = comments::plan(archive, &commented, &mut part_rels)?;
+        /* Issue #636 — the parts this save creates that the main part
+        reaches by relationship TYPE (nothing in the content names their
+        id): each needs its row in the main part's rels and its content
+        type, or a consumer that follows relationships never finds it — a
+        new list's `numbering.xml` and an edited `styles.xml` were written
+        with neither, reachable only through our own reader's fixed-name
+        fallback. */
+        let of_comments =
+            (comment_parts.new.iter()).map(|p| (true, p.name.as_str(), p.rel_type, p.content_type));
+        let others = [
+            /* Issue #74 (design review M2) / #354. */
+            (
+                synth_settings,
+                names.settings.as_str(),
+                SETTINGS_REL_TYPE,
+                SETTINGS_CONTENT_TYPE,
+            ),
+            /* Issue #80. */
+            (
+                synth_footnotes,
+                names.footnotes.as_str(),
+                FOOTNOTES_REL_TYPE,
+                FOOTNOTES_CONTENT_TYPE,
+            ),
+            (
+                synth_endnotes,
+                names.endnotes.as_str(),
+                ENDNOTES_REL_TYPE,
+                ENDNOTES_CONTENT_TYPE,
+            ),
+            (
+                synth_styles,
+                names.styles.as_str(),
+                STYLES_REL_TYPE,
+                STYLES_CONTENT_TYPE,
+            ),
+            (
+                synth_numbering,
+                names.numbering.as_str(),
+                NUMBERING_REL_TYPE,
+                NUMBERING_CONTENT_TYPE,
+            ),
+        ];
+        let implicit_parts: Vec<(String, &str, &str, &str)> = (of_comments.chain(others))
+            .filter(|(new, ..)| *new)
+            .map(|(_, part, rel_type, content_type)| (rel_ids.mint(), part, rel_type, content_type))
+            .collect();
+
+        /* Issue #60 — resolve the links of every paragraph the body
+        regenerates to an `r:id` of the main part. */
+        let comment_plan = (!doc.comment_ranges.is_empty())
+            .then(|| comment_anchors::CommentPlan::for_document(doc, &[]));
+        let (body_link_ids, new_body_links) = links::link_ids(
+            &links::regenerated_links(&doc.blocks, comment_plan.as_ref()),
+            &existing_rels,
+            || rel_ids.mint(),
+        );
+
         /* Issue #135 — the `<Relationship>` rows of what each story part
         shows, keyed by the part's rels entry name. */
         let mut media_rels_rows: BTreeMap<String, Vec<NewRel<'_>>> = BTreeMap::new();
@@ -6024,10 +6008,6 @@ fn write_docx_parts(
         }
 
         /* Issue #1117 — what a deleted note showed goes with it. */
-        let source_of = |part: &str| {
-            let mut entries = archive.other_entries.iter();
-            entries.find(|(n, _)| n == part).map(|(_, b)| b.as_slice())
-        };
         let mut rewritten: Vec<Rewritten<'_>> = [
             (&names.footnotes, &footnotes_bytes),
             (&names.endnotes, &endnotes_bytes),
@@ -8063,9 +8043,15 @@ mod tests {
     /* ================================================================
     Phase 3 (#40) — full sectPr emission (bug B3). Interior sections
     emit through their marker paragraph's <w:pPr>; the trailing body
-    section emits its complete payload; the bare <w:sectPr/> footer
-    survives only for the all-stock case.
+    section emits its complete payload.
     ================================================================ */
+
+    /// The page of a new document, as a save says it (issue #1295).
+    const A4_SECT_PR: &str = concat!(
+        r#"<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>"#,
+        r#"<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>"#,
+        "</w:sectPr>",
+    );
 
     #[test]
     fn authored_mid_document_section_break_round_trips() {
@@ -8198,15 +8184,14 @@ mod tests {
         assert!(r < s, "headerReference must precede pgSz");
     }
 
+    /// Issue #1295 - a document made here says its page.
     #[test]
-    fn stock_document_keeps_bare_trailing_sectpr() {
-        /* Byte-stability: an untouched default-A4 document keeps the
-        legacy bare footer so plain roundtrip fixtures see no drift. */
+    fn a_document_made_here_says_its_page() {
         let doc = DocumentTree::from_text("hello");
         let xml = build_document_xml(&doc, &HashMap::new());
         assert!(
-            xml.ends_with("<w:sectPr/></w:body></w:document>"),
-            "stock doc must stay on the bare footer: {xml}"
+            xml.ends_with(&format!("{A4_SECT_PR}</w:body></w:document>")),
+            "{xml}"
         );
     }
 
@@ -8417,9 +8402,7 @@ mod tests {
     /// Audit gap A.H2 — `<w:cols w:num w:space/>` round-trip. Reader
     /// produces a multi-column `ColumnSpec`; writer re-emits the
     /// element inside the trailing body `<w:sectPr>` for a multi-column
-    /// document. Single-column sections (no `<w:cols>` at all) stay on
-    /// the legacy empty `<w:sectPr/>` path so existing fixtures don't
-    /// drift.
+    /// document.
     #[test]
     fn section_round_trips_multi_column_descriptor() {
         let document_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -11806,7 +11789,7 @@ mod tests {
         let fresh = build_minimal_docx(&DocumentTree::from_text("x")).expect("fresh");
         let out = String::from_utf8(document_xml_bytes(&fresh)).unwrap();
         assert!(out.starts_with(DOC_XML_HEADER));
-        assert!(out.ends_with("<w:sectPr/></w:body></w:document>"));
+        assert!(out.ends_with(&format!("{A4_SECT_PR}</w:body></w:document>")));
     }
 
     /// A root that never declared the DrawingML prefixes gets them added

@@ -17,7 +17,8 @@
  * then "More styles". Each row previews its name in the style's size /
  * weight / slant / colour. The list is asked for when the menu opens, when
  * a document arrives (the shared signal is cleared), when the caret's
- * style is one the list does not name yet, and after a style edit.
+ * style is one the list does not name yet, and when the styles changed: by an
+ * edit, its undo or its redo (issue #1377).
  *
  * **Issue #801** — the "Character styles" section between the two lists the
  * document's character styles (Emphasis, Strong, Subtle Reference, its own)
@@ -135,6 +136,15 @@ export const StylesDropdown: Component = () => {
     createEffect(() => {
         if (outdated()) refresh();
     });
+    createEffect(
+        on(
+            state.stylesRevision,
+            () => {
+                if (state.styleGallery() !== undefined) refresh();
+            },
+            { defer: true },
+        ),
+    );
     createEffect(
         on(
             menu.open,
@@ -324,21 +334,11 @@ export const StylesDropdown: Component = () => {
                 open={creating()}
                 paragraphStyle={model().paragraphLabel}
                 characterStyle={model().characterLabel}
-                onClose={() => {
-                    setCreating(false);
-                    refresh();
-                }}
+                onClose={() => setCreating(false)}
             />
             <Show when={edited()}>
                 {(style) => (
-                    <StyleEditDialog
-                        style={style()}
-                        onClose={() => {
-                            setEdited(undefined);
-                            /* A rename / restyle changes the list. */
-                            refresh();
-                        }}
-                    />
+                    <StyleEditDialog style={style()} onClose={() => setEdited(undefined)} />
                 )}
             </Show>
         </div>

@@ -568,13 +568,19 @@ pub(crate) fn plan_new_media(
 ) -> MediaPlan {
     let mut plan = MediaPlan::default();
     let referring = references_by_part(doc);
-    if referring.iter().all(|(_, found)| found.is_empty()) {
+    let nothing_named = referring.iter().all(|(_, found)| found.is_empty());
+    let mut charts = BTreeSet::new();
+    doc.chart_parts(&mut charts);
+    if nothing_named && charts.is_empty() {
         return plan;
     }
     let package = Package::of_entries(entries);
-    /* Issue #947 — the workbooks only the document has, once each. */
+    /* Issue #947 — the workbooks only the document has, once each. A chart
+    that came with the file is in no reference, its object says an id of the
+    package; an edit may have given it a workbook of its own all the same
+    (issue #1396). */
     let shown = referring.iter().flat_map(|(_, found)| found);
-    let shown: BTreeSet<&String> = shown.map(Reference::part_or_key).collect();
+    let shown: BTreeSet<&String> = shown.map(Reference::part_or_key).chain(&charts).collect();
     let books = shown.into_iter().flat_map(|part| own_workbooks(doc, part));
     let books: BTreeMap<String, &ImageBlob> = books.filter(|(n, _)| !package.holds(n)).collect();
     plan.parts
@@ -583,6 +589,9 @@ pub(crate) fn plan_new_media(
             kind: PartKind::Workbook,
             data: blob.data.clone(),
         }));
+    if nothing_named {
+        return plan;
+    }
     let main_rows = package.rows_of(&names.main);
 
     /* Every id already declared by ANY rels part, and every name one points

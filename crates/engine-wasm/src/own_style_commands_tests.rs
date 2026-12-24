@@ -549,6 +549,122 @@ fn a_deleted_character_style_is_in_no_part_of_the_file_either() {
     assert!(text.spans.iter().all(in_quiet), "{text:?}");
 }
 
+/// Issue #1378 — the bytes that go back into the file as they were read: around
+/// a field's result, a run without text, the openers of controls around words, a
+/// paragraph, a row and a cell.
+#[test]
+fn the_bytes_a_file_gets_back_name_a_deleted_style_no_more() {
+    let styles = "<w:style w:type=\"character\" w:customStyle=\"1\" w:styleId=\"Quiet\">\
+         <w:name w:val=\"Quiet\"/><w:rPr><w:i/></w:rPr></w:style>\
+         <w:style w:type=\"character\" w:customStyle=\"1\" w:styleId=\"Loud\">\
+         <w:name w:val=\"Loud\"/><w:basedOn w:val=\"Quiet\"/><w:rPr><w:b/></w:rPr></w:style>";
+    let look = "<w:rPr><w:rStyle w:val=\"Loud\"/></w:rPr>";
+    let run = |inside: &str| format!("<w:r>{look}{inside}</w:r>");
+    let mark = |kind: &str| run(&format!("<w:fldChar w:fldCharType=\"{kind}\"/>"));
+    let field = mark("begin")
+        + &run("<w:instrText xml:space=\"preserve\"> AUTHOR </w:instrText>")
+        + &mark("separate")
+        + &run("<w:t>x</w:t>")
+        + &mark("end");
+    let control = |id: u32, inside: &str| {
+        format!(
+            "<w:sdt><w:sdtPr>{look}<w:id w:val=\"{id}\"/></w:sdtPr>\
+             <w:sdtContent>{inside}</w:sdtContent></w:sdt>"
+        )
+    };
+    let words = run("<w:t>word</w:t>");
+    let line = format!("<w:p>{words}</w:p>");
+    let cell = format!("<w:tc><w:tcPr><w:tcW w:w=\"4000\" w:type=\"dxa\"/></w:tcPr>{line}</w:tc>");
+    let row = control(4, &format!("<w:tr>{}</w:tr>", control(3, &cell)));
+    let table = format!(
+        "<w:tbl><w:tblPr><w:tblW w:w=\"4000\" w:type=\"dxa\"/></w:tblPr>\
+         <w:tblGrid><w:gridCol w:w=\"4000\"/></w:tblGrid>{row}</w:tbl>"
+    );
+    let body = format!(
+        "<w:p>{}</w:p><w:p>{field}</w:p><w:p>{}{words}</w:p>{}{table}<w:p/>",
+        control(1, &words),
+        run("<w:lastRenderedPageBreak/>"),
+        control(2, &line),
+    );
+    let file = format_docx::test_fixtures::package_with_styles(&body, "", styles);
+    let mut e = open(&file);
+    let before = parts(&save(&mut e));
+    let document = |parts: &Parts| parts["word/document.xml"].clone();
+    assert!(
+        document(&before).contains(&body),
+        "read and written as it is"
+    );
+    done(apply(&mut e, delete("Loud")));
+    let written = gone_from_the_file(&mut e, "Loud", &before);
+    let same = document(&before).replace("\"Loud\"", "\"Quiet\"");
+    assert_eq!(document(&written), same, "and nothing else is another");
+
+    /* What is typed into the emptied control has the look its opener says. */
+    select(&mut e, (0, 0), (0, 4));
+    for cmd in [
+        Command::DeleteAtCaret {
+            forward: true,
+            by_word: false,
+        },
+        Command::InsertText {
+            at: None,
+            text: "new".into(),
+        },
+    ] {
+        done(apply(&mut e, cmd));
+    }
+    let typed = paragraph(&e, 0);
+    assert!(typed.text.contains("new"), "{typed:?}");
+    for run in &typed.spans {
+        assert_eq!(run.style.char_style.as_deref(), Some("Quiet"), "{typed:?}");
+    }
+}
+
+/// Issue #1377 — a list of the styles is asked for again when this number moves.
+#[test]
+fn undo_of_a_style_edit_says_that_the_styles_changed() {
+    let told = |e: &mut Engine| match e.selection_changed() {
+        Event::SelectionChanged {
+            styles_revision, ..
+        } => styles_revision,
+        other => panic!("{other:?}"),
+    };
+    let mut e = open(&family());
+    select(&mut e, (0, 0), (0, 0));
+    let opened = told(&mut e);
+    let text = Command::InsertText {
+        at: None,
+        text: "x".into(),
+    };
+    done(apply(&mut e, text));
+    paint_red(&mut e);
+    assert_eq!(told(&mut e), opened, "text is no style");
+
+    let rename = Command::ModifyStyle {
+        style_id: "A".into(),
+        properties: bridge::BridgeStyleProperties {
+            display_name: Some("Part".into()),
+            ..Default::default()
+        },
+    };
+    let renamed = apply(&mut e, rename);
+    let Event::SelectionChanged {
+        styles_revision, ..
+    } = renamed
+    else {
+        panic!("{renamed:?}");
+    };
+    assert_ne!(styles_revision, opened, "the answer itself says it");
+    let mut last = styles_revision;
+    for (step, name) in [(Command::Undo, "A"), (Command::Redo, "Part")] {
+        done(apply(&mut e, step));
+        assert_ne!(told(&mut e), last, "{name}");
+        last = told(&mut e);
+        assert!(gallery(&mut e).0.contains(&name.to_owned()), "{name}");
+        assert_eq!(told(&mut e), last, "a question changes nothing");
+    }
+}
+
 #[test]
 fn nothing_is_typed_in_a_style_that_is_gone() {
     let mut e = open(&letter());

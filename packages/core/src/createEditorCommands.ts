@@ -596,6 +596,9 @@ export interface EditorCommands {
     /** Issue #149 — the link under a page-local device-px point, without
      *  moving the caret (`LINK_TARGET`). */
     resolveLinkAtPoint(page: number, at: Point): Promise<Event>;
+    /** The place of the text nearest to such a point, without moving the caret
+     *  (`HIT_RESULT`). */
+    hitTestInPage(page: number, at: Point): Promise<Event>;
     /** Issues #149 / #850 / #866 — put the caret at a bookmark or heading,
      *  whatever story it is in, and reveal it, also on a page that is not
      *  laid out yet. `select` selects what the bookmark covers. */
@@ -1536,6 +1539,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         removeLink: () => dispatch({ type: 'REMOVE_LINK' }),
         getLinkContext: () => dispatch({ type: 'GET_LINK_CONTEXT' }),
         resolveLinkAtPoint: (page, at) => dispatch({ type: 'RESOLVE_LINK_AT_POINT', page, at }),
+        hitTestInPage: (page, at) => dispatch({ type: 'HIT_TEST_IN_PAGE', page, at }),
         goToPlace: (place, select = false) => dispatch({ type: 'GO_TO_PLACE', place, select }),
 
         getFindSeed: () => dispatch({ type: 'GET_FIND_SEED' }),

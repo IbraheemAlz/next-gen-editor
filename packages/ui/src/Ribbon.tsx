@@ -640,6 +640,10 @@ export interface RibbonGroupProps {
     more?: JSX.Element;
     /** No line between this group and the one before it. */
     joined?: boolean;
+    /** For some objects of a contextual tab only. Out of sight the group stays
+     *  mounted, like its tab: a restart empties the selection for a moment, and
+     *  a dialog that went with the button took along what was typed in it. */
+    when?: boolean;
 }
 
 /** Is `target` a plain command, after which the popover has done its work? A
@@ -660,6 +664,8 @@ function endsPopover(target: EventTarget | null): boolean {
 
 export const RibbonGroup: ParentComponent<RibbonGroupProps> = (props) => {
     const row = inside(useContext(RowContext), 'RibbonGroup');
+    const tab = useContext(PopupHost);
+    const inSight = () => tab?.() !== false && props.when !== false;
     const id = createUniqueId();
     const [fit, setFit] = createSignal<GroupFit>('all');
     const hasMore = 'more' in props;
@@ -681,8 +687,10 @@ export const RibbonGroup: ParentComponent<RibbonGroupProps> = (props) => {
         },
         measure() {
             const gap = parseFloat(getComputedStyle(body).columnGap) || 0;
-            const main = widthOf(items);
-            const rest = widthOf(more);
+            /* Asked here, so the row is measured anew when the group comes. */
+            const shown = props.when !== false;
+            const main = shown ? widthOf(items) : 0;
+            const rest = shown ? widthOf(more) : 0;
             /* Nothing in it at the moment: no separator, no button. */
             root.toggleAttribute('data-empty', main + rest === 0);
             root.toggleAttribute('data-rest', rest > 0);
@@ -757,6 +765,7 @@ export const RibbonGroup: ParentComponent<RibbonGroupProps> = (props) => {
             data-fit={fit()}
             data-open={open() ? '' : undefined}
             data-joined={props.joined ? '' : undefined}
+            hidden={props.when === false}
         >
             <button
                 ref={fold}
@@ -773,7 +782,7 @@ export const RibbonGroup: ParentComponent<RibbonGroupProps> = (props) => {
             </button>
             <div ref={body} class="nge-ribbon__body" id={`${id}-body`}>
                 <div ref={items} class="nge-ribbon__items">
-                    {props.children}
+                    <PopupHost.Provider value={inSight}>{props.children}</PopupHost.Provider>
                 </div>
                 <Show when={hasMore}>
                     <button
@@ -789,7 +798,7 @@ export const RibbonGroup: ParentComponent<RibbonGroupProps> = (props) => {
                         <Icon name="more" />
                     </button>
                     <div ref={(el) => (more = el)} class="nge-ribbon__more" id={`${id}-more`}>
-                        {props.more}
+                        <PopupHost.Provider value={inSight}>{props.more}</PopupHost.Provider>
                     </div>
                 </Show>
             </div>

@@ -113,7 +113,7 @@ fn a_rejected_caption_leaves_the_section_break_in_front_of_it() {
 
 /// A list of contents behind a paragraph that a table follows: nothing it
 /// could join, so the mark in front counts as the new one, unless that ends a
-/// section.
+/// section: then the list stands in front of the break (issue #1381).
 #[test]
 fn a_rejected_list_of_contents_leaves_the_mark_in_front_of_it() {
     let table = doc(&["wide", "after"]).insert_table(top(1), 1, 1);
@@ -126,7 +126,8 @@ fn a_rejected_list_of_contents_leaves_the_mark_in_front_of_it() {
             .insert_toc_at(&at(0, 4), &TocSwitches::default())
             .expect("a place");
         let (built, _) = stub.regenerate_tocs(&|_| Some("1".to_string()));
-        let out = built.toc_recorded(first, false, ME);
+        let split = stub.blocks.len() > before.blocks.len() + 1;
+        let out = built.toc_recorded(first, split, ME);
         let theirs = para(before, 0).mark_revisions.len();
         let hers = |doc: &DocumentTree| {
             let entries = doc.revision_entries();

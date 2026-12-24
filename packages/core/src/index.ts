@@ -286,7 +286,8 @@ export {
     openWarningCount,
     openWarningSummary,
     describeReadWarning,
-    readAsWritten,
+    fileRead,
+    type FileRead,
     type OpenFact,
 } from './openWarnings';
 
@@ -480,6 +481,7 @@ export type {
     CellVerticalAlignment,
     StylePreview,
     StyleReport,
+    StyleSilence,
     CaptionChapter,
     CaptionLabel,
     CaptionNumber,

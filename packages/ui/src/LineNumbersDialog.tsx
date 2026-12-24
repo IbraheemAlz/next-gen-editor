@@ -83,7 +83,7 @@ export const LineNumbersDialog: Component<LineNumbersDialogProps> = (props) => {
         const n = readCount(input.value, limits);
         if (n === undefined) refuse(t(wanted, limits));
         else if (n !== draft()[field]) edit({ [field]: n });
-        input.value = String(draft()[field]);
+        showNumber(input, String(draft()[field]));
     };
 
     /* Empty is Word's "Auto", and so is 0. */
@@ -175,6 +175,7 @@ export const LineNumbersDialog: Component<LineNumbersDialogProps> = (props) => {
                         id={`${id}-start`}
                         class="nge-form__input"
                         type="number"
+                        data-nge-typed=""
                         min={START_AT.min}
                         max={START_AT.max}
                         step={1}
@@ -210,6 +211,7 @@ export const LineNumbersDialog: Component<LineNumbersDialogProps> = (props) => {
                         id={`${id}-by`}
                         class="nge-form__input"
                         type="number"
+                        data-nge-typed=""
                         min={COUNT_BY.min}
                         max={COUNT_BY.max}
                         step={1}

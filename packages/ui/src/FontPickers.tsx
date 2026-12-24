@@ -66,8 +66,10 @@ import { FontOptions } from './FontOptions';
 import { Icon } from './icons';
 import { t } from './language';
 import { leaveOnPress } from './leaveOnPress';
+import { showNumber } from './numberKeys';
 import { OwnFontsDialog } from './OwnFontsDialog';
 import { protectionGate } from './protectionGate';
+import { typedDecimal } from './typedNumber';
 import './FontPickers.css';
 
 /** Word's list — the sizes Ctrl+Shift+> / < walk (`engine::FONT_SIZE_LIST`,
@@ -182,11 +184,11 @@ export const FontPickers: Component = () => {
        editing. Sizes go in half points, as `<w:sz>` and the Font dialog do. */
     let sizeEl: HTMLInputElement | undefined;
     const sizeDraft = createDraftInput((raw) =>
-        applySize(Math.round(Number.parseFloat(raw) * 2) / 2),
+        applySize(Math.round(typedDecimal(raw) * 2) / 2),
     );
     createEffect(() => {
         const engineSize = String(currentSize());
-        if (!sizeDraft.editing() && sizeEl) sizeEl.value = engineSize;
+        if (!sizeDraft.editing() && sizeEl) showNumber(sizeEl, engineSize);
     });
     leaveOnPress(() => sizeEl, sizeDraft.editing);
     /* Enter and Escape give the focus back themselves. The `change` that
@@ -292,6 +294,7 @@ export const FontPickers: Component = () => {
                 ref={sizeEl}
                 class="nge-font__size"
                 type="number"
+                data-nge-typed=""
                 min="4"
                 max="400"
                 step="any"

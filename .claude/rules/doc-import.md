@@ -47,7 +47,8 @@ paths:
   during the walk (`report.rs`) and rides `DocumentLoaded.warnings` as
   `ReadWarningKind::LegacyContentNotImported` (one entry per class); a newly
   modelled class drops its counter, a newly skipped one adds one — never
-  drop content silently.
+  drop content silently. Its sentence has an Arabic one (`@nge/core`
+  `arabic.ts`).
 - **Tables (issue #576, [MS-DOC] 2.4.3 / 2.6.3).** Every paragraph mark
   records its table depth (`sprmPFInTable` / `sprmPItap` / `sprmPDtap`) and
   what it ends (`table::Membership::mark`: 0x07 = a cell mark, + `sprmPFTtp`
@@ -134,7 +135,9 @@ paths:
   text. The rectangle of a `Spa` is what the TURNED shape covers once it is
   turned nearer to a quarter (`art::own_box`); what the shape says about its
   place wins over the anchor. A shape's name and
-  alternative text go into `doc_pr_xml`, escaped.
+  alternative text go into `doc_pr_xml`, escaped. A picture's border is
+  `InlineObject::look` (#1376): the line of its shape, else the four `Brc80` of
+  its PICF, whose exact color the shape names (0x039B).
 - **Every other shape is an `engine::Drawing` (`drawing.rs`).** What follows
   from its numbers (a preset's name and adjust values, a gradient, a dash, an
   outline computed from formulas) is asked of `format_docx::shapes`, never
@@ -158,8 +161,8 @@ paths:
 - **A property of letters without a field in the model** (an effect, a double
   strike: `props::EFFECTS`) goes into the run's grab bag as a `.docx` has it.
   So do the size from which on pairs are kerned (laid out too, #912) and the
-  emphasis mark. A style has no grab bag: `writer::emit_style_rpr` writes its
-  kerning from the model, its effects and its emphasis mark are lost.
+  emphasis mark. A style of a `.doc` has them in the bag of its `run` (#1365),
+  which only the writer reads; `describe::saved_style` shows a test the element.
 - **Nothing trusts a number of the file.** `le.rs`, `plc.rs` and
   `officeart::records` answer `None` past the end, an allocation follows bytes
   that are there, and what one import may cost in characters, paragraphs,

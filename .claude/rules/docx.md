@@ -18,7 +18,9 @@ paths:
 - XML escapes: `&` → `&amp;`, `<` → `&lt;`, `>` → `&gt;`. Quotes don't matter inside character data.
 - **Forbidden characters (issue #467).** Every text writer goes through `writer::push_escaped` / `push_escaped_attr` (the comments and numbering writers share them — no private copies): a character XML 1.0 cannot carry (`engine::text_input::is_xml_char` is false: C0 other than TAB / LF / CR, `U+FFFE`, `U+FFFF`) is written as `U+FFFD`, never raw, and counted into `WriteNote::ForbiddenCharactersReplaced` on the save report (`save_docx_with_notes` / `write_docx_with_notes`). The input boundary (`engine::text_input`) keeps them out of the model; this only catches a text door that bypassed it, so a note on a real save is a bug to chase. Issue #485 — the save report is no longer dropped: `Engine::save_docx_bytes` lowers it (`engine-wasm/src/save_report.rs`) onto `Event::DocumentSaved.notes`, and the shell shows it. `format_docx::first_forbidden_character` scans every XML part of a package (the fuzz / unit invariant "no saved package holds one").
 - Header: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` + `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">`.
-- Footer: `<w:sectPr/></w:body></w:document>`.
+- Footer: `<w:sectPr>…</w:sectPr></w:body></w:document>`. **A document made here says its page (issue #1295):** without a
+  size Word takes its own paper. One opened from a file says what its file says and what was changed, never the page we
+  assumed for it (`emit_trailing_sect_pr`).
 
 ## Parser (`quick-xml`)
 - `Reader::config_mut().trim_text(false)` — preserve whitespace inside `<w:t>`.
@@ -826,7 +828,8 @@ The `tools/roundtrip/` harness asserts:
   predicate *and* emit it through the `PrChildren` sink in `writer.rs`
   at its rank — never both bag it and emit it (duplicate child).
 - Bags never cascade (`merged_with` keeps the patch's bag, else the
-  receiver's); style definitions carry none. Adjacent spans coalesce only
+  receiver's); style definitions carry none, but for those of a `.doc`, which
+  has no `styles.xml` to leave them in (#1365). Adjacent spans coalesce only
   when the whole `SpanStyle` — bag included — is equal.
 - **A part written again keeps what is around its blocks (issues #112 /
   #136):** prolog, start tag, end tag, tail (`DocumentEnvelope`; of a header or
@@ -931,8 +934,7 @@ the writer replays:
   HAD: it is read into `SectionProps::change` (`engine/src/section_change.rs`:
   one record per section, listed, accepted and rejected like a paragraph's)
   and is the last child `sect_pr_children` writes. Harness: `tools/roundtrip`
-  steps 285 / 286. A section the file spelled out stays spelled out: `emit_trailing_sect_pr` never writes the bare
-  `<w:sectPr/>` in its place.
+  steps 285 / 286. A section the file spelled out stays spelled out.
 - **Page borders, line numbers and drop caps by command (issue #865).** A page
   border is for PAGES (`PageBorderScope`: the document, its first page, all
   but it); only the sections it changes are written, and what a command does
@@ -1103,7 +1105,10 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   paragraph and written where they stand (no plan there).
   `engine/src/comment_stories.rs` reads them (`story_comments`,
   `comment_place`: ask this one where ANY comment is) and gives a reply marks of
-  its own.
+  its own. A comment goes with the text it was on, a deleted note's or that of a
+  box in a header, and its answers go along (#1286, `with_their_text`): the SAVE
+  sees that a part it writes anew had the marks and has them no more. Not so for
+  a text box in the body yet: what `document.xml` said is not kept.
 - **The comments parts are edited, never rebuilt (issues #1181 / #386 / #385 /
   #1141 / #1180; `writer_comments.rs::plan`, `parts/comments.rs`).** The plan
   reads the source parts as the reader does and changes only what differs from
@@ -2023,8 +2028,10 @@ replayed by `writer::regenerate_table` / `emit_table_row` /
   DOCUMENT (`DocumentTree::media`, under its name in the package,
   `chart_edit/files.rs`): undo and recovery hold it like a picture, a save puts
   it in the place of the package's (`saved_file`). So every reader of a chart
-  file asks the media FIRST. Two charts over one workbook (a copy): the edited
-  one gets its own.
+  file asks the media FIRST, its relationships through `chart_edit::rows_of`.
+  Two charts over one workbook (a copy): the edited one gets its own, the
+  original or the copy, and a save asks EVERY chart shown for such a workbook
+  (#1396): one that came with the file stands in no `Reference`.
 - **A new chart is an edited one** (`chart_edit/new.rs`, `Command::InsertChart`,
   `@nge/ui` `ChartsMenu`): the smallest chart and the smallest workbook are made
   in code and go through the edit of "Edit Data", so how a kind is written stays
@@ -2099,7 +2106,8 @@ Moved to `.claude/rules/doc-import.md`.
   `start`. Text and Enter go behind the ends and in front of the first beginning
   (`slot_for_text`); `split_beside_end` parts a paragraph between two of them.
 - A new table builds only itself (`regenerate_tocs_at`); the others wait for F9,
-  as in Word (#1218).
+  as in Word (#1218). At the end of a section it stands in front of the break
+  (#1381), like Insert Table.
 - **A table of figures is a `TOC` with `\c`** (or `\a`: without label and
   number): `TocSwitches::captions`. Same collector, builder and resolver as the
   table of contents; entries in `table of figures` (`TableofFigures`). Captions

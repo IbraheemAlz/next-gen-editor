@@ -14,7 +14,7 @@
 
 use super::filter::{Markup, Place, filtered};
 use super::{CONTROL_END, LISTS, MAIN, is_chart, is_picture, note_of, package, shown_picture};
-use crate::chart_edit::rels_to_workbook;
+use crate::chart_edit::{rels_to_workbook, rows_of};
 use crate::media_plan::{
     CHART_CONTENT_TYPE, CHART_REL_TYPE, IMAGE_REL_TYPE, Package, StoryPart, is_linked_picture,
     media_extension_and_type,
@@ -315,10 +315,11 @@ impl Arriving<'_, '_> {
             return Some(entry.to_string());
         }
         let mut data = ChartData {
-            rows: if own {
-                self.paster.source.package.rows_of(entry)
-            } else {
-                Vec::new()
+            /* As the document has them: an edit may have led the chart to
+            another workbook, and a new one is in no package (issue #1396). */
+            rows: match own {
+                true => rows_of(self.paster.target, entry),
+                false => Vec::new(),
             },
             workbook: None,
         };

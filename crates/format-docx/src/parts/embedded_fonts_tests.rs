@@ -97,6 +97,36 @@ fn what_is_not_there_or_too_much_is_left_out_by_name() {
     assert_eq!(read.fonts.len(), MAX_EMBEDDED_FONTS);
 }
 
+/// Issue #1395 — each file carries all names of its font, and every row was
+/// compared with all before it.
+#[test]
+fn a_table_without_end_is_read_so_far() {
+    let others: String = (0..100).map(|i| format!(", O{i}")).collect();
+    let long = "x".repeat(MAX_NAME_CHARS + 1);
+    let file = r#"<w:embedRegular r:id="rId1"/>"#;
+    let row = format!(
+        r#"<w:font w:name="A{long}"><w:altName w:val="{long}{others}"/><w:altName w:val="More"/>{file}{file}</w:font>"#
+    );
+    let (rels, parts) = (
+        rel("rId1", "fonts/a.ttf"),
+        [("word/fonts/a.ttf", vec![1; 10])],
+    );
+    let read = embedded_fonts(&package(&row, &rels, &parts));
+    let [font] = &read.fonts[..] else {
+        panic!("one file for a place: {}", read.fonts.len());
+    };
+    assert_eq!(font.names[0].len(), MAX_NAME_CHARS);
+    assert_eq!(font.names[1..3], ["O0", "O1"]);
+    assert_eq!(font.names.len(), 1 + MAX_OTHER_NAMES);
+
+    let rows: String = (0..2 * MAX_LISTED_FONTS)
+        .map(|i| format!(r#"<w:font w:name="F{i}">{file}</w:font>"#))
+        .collect();
+    let read = embedded_fonts(&package(&rows, "", &[]));
+    assert_eq!(read.listed.len(), MAX_LISTED_FONTS);
+    assert_eq!(read.left_out, read.listed, "each is told of, once");
+}
+
 #[test]
 fn a_document_without_fonts_and_a_damaged_table_bring_none() {
     let none = |listed: &[&str]| EmbeddedFonts {

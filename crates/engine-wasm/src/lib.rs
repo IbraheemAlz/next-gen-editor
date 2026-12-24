@@ -261,6 +261,7 @@ mod split_table;
 mod style_report;
 #[cfg(test)]
 mod style_report_tests;
+mod style_tables;
 mod table_cache;
 /// Issue #864 — table styles, Table Properties, distribute, AutoFit, sort.
 mod table_commands;
@@ -1119,6 +1120,9 @@ thread_local! {
     /// Issue #347 — see [`ForcedWrapBandCap`].
     static WRAP_BAND_CAP_OVERRIDE: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
+    /// Issue #1383 — how many paragraphs of headers and footers were laid out,
+    /// not taken out of the cache.
+    static BAND_PARAGRAPHS_SET: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Issue #347 — test-only: while alive, the paragraph float-wrap
@@ -1993,6 +1997,7 @@ pub struct Engine {
     /// carries it) and re-broadcasts on a move, independent of whether
     /// the document itself changed.
     paint_geometry_seq: u64,
+    style_tables: style_tables::StyleTables,
     /// Issue #489 — the ordered `(start, end)` of a live selection that
     /// INCLUDES the paragraph mark of its last paragraph: Select All, a
     /// triple-click paragraph selection, a quadruple-click cell selection
@@ -2123,6 +2128,7 @@ fn assemble_engine(
         pending_zoom: None,
         pending_base_scale: None,
         paint_geometry_seq: 0,
+        style_tables: Default::default(),
         mark_selection: None,
         layout_audit: std::rc::Rc::default(),
         placed_ends: None,
@@ -3433,6 +3439,14 @@ fn compute_page_break_lines(text: &str, para_box: &ParagraphBox) -> Vec<usize> {
     out.sort_unstable();
     out.dedup();
     out
+}
+
+fn vert_align_of(script: bridge::VerticalScript) -> engine::VertAlign {
+    match script {
+        bridge::VerticalScript::Superscript => engine::VertAlign::Superscript,
+        bridge::VerticalScript::Subscript => engine::VertAlign::Subscript,
+        bridge::VerticalScript::Normal => engine::VertAlign::Baseline,
+    }
 }
 
 fn bridge_to_engine_underline(b: UnderlineStyle) -> engine::UnderlineStyle {
@@ -6050,49 +6064,17 @@ fn lay_out_band_blocks(
                     ));
                     continue;
                 }
-                let base_direction = resolve_base_direction(para, cfg, sctx);
-                let (ind_s, ind_e, ind_fl, ind_h) = effective_layout_indents(para, scale);
-                let (mut lh_px, lh_exact, font_line) =
-                    paragraph_line_rule(para, cfg, scale, sctx, fonts);
-                /* Issue #370 — an empty band paragraph is sized by its
-                mark, like the body's. */
-                let (spans, mark_lh) = paragraph_layout_spans(para, sctx, fonts, cfg, scale, lh_px);
-                /* Issue #329 — Word's font pitch sizes the mark's line from
-                its face already. */
-                if font_line.is_none() {
-                    lh_px = mark_lh;
-                }
-                /* Issue #78 / #188 — band pictures (and every other inline
-                object) ride the body's inline-object path; their media
-                keys were resolved against the part's own rels at read
-                time. */
-                let inline_infos =
-                    build_inline_object_infos(para, fonts, cfg, scale, content_width, sctx);
                 let cuts = plan.get(&(block_idx as u32)).map_or(&[][..], Vec::as_slice);
-                let clearing = para.clearing_breaks();
-                let line_cfg = ParagraphConfig {
-                    text: &para.text,
+                let mut p = band_paragraph_cached(
+                    para,
                     fonts,
-                    spans: &spans,
-                    base_direction,
-                    max_width: content_width,
-                    line_height: lh_px,
-                    line_height_exact: lh_exact,
-                    alignment: para.props.alignment.map_or(cfg.alignment, layout_align),
-                    indent_start_px: ind_s,
-                    indent_end_px: ind_e,
-                    first_line_indent_px: ind_fl,
-                    hanging_indent_px: ind_h,
-                    marker_text: list_marker::list_marker(para, cfg, scale, sctx),
-                    px_size_for_marker: cfg.px_size * scale,
-                    inline_objects: &inline_infos,
-                    tab_stops_px: &tab_stops_to_layout_px(para, scale, sctx),
-                    default_tab_px: sctx.default_tab_px(scale),
-                    font_line,
-                    hyphenation: None,
-                    breaks: sctx.break_rules(&clearing),
-                };
-                let mut p = lay_out_wrapped(line_cfg, cuts);
+                    cfg,
+                    scale,
+                    content_width,
+                    sctx,
+                    cuts,
+                    cache,
+                );
                 /* Phase 2 audit (gap D.1) — propagate field overlays so
                 the paginator can re-evaluate PAGE / NUMPAGES per page.
                 Identical plumbing to the body-paragraph path. */
@@ -7817,6 +7799,57 @@ fn layout_paragraph_cached(
 ) -> ParagraphBox {
     let key = paragraph_layout_key(para, cfg, scale, max_width, sctx);
     let key = text_box_fit::keyed(key, para, fonts, cfg, scale, sctx);
+    out_of_cache(key, para, max_width, cache, || {
+        layout_paragraph_wrapped_uncached(para, fonts, cfg, scale, max_width, sctx, &[])
+    })
+}
+
+/// Issue #1383 — [`layout_paragraph_cached`] for a paragraph of a header or
+/// footer beside `cuts`. Each page shows its own, with its number in it, and
+/// every pass over the pages asks for all of them, once for each round in which
+/// the text settles beside a logo. What depends on the place on the page is in
+/// the cuts, so they are part of the key. A band is never hyphenated.
+#[allow(clippy::too_many_arguments)]
+fn band_paragraph_cached(
+    para: &engine::Paragraph,
+    fonts: &FontStack,
+    cfg: &RenderConfig,
+    scale: f32,
+    max_width: f32,
+    sctx: StyleContext,
+    cuts: &[layout::WrapCutout],
+    cache: &mut paragraph_cache::ParagraphCache,
+) -> ParagraphBox {
+    use std::hash::{Hash, Hasher};
+    let key = paragraph_layout_key(para, cfg, scale, max_width, sctx);
+    let key = text_box_fit::keyed(key, para, fonts, cfg, scale, sctx);
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    ("band", key).hash(&mut h);
+    for &layout::WrapCutout { x0, x1, y0, y1 } in cuts {
+        [x0, x1, y0, y1].map(f32::to_bits).hash(&mut h);
+    }
+    out_of_cache(h.finish(), para, max_width, cache, || {
+        #[cfg(test)]
+        BAND_PARAGRAPHS_SET.with(|n| n.set(n.get() + 1));
+        with_paragraph_config(para, fonts, cfg, scale, max_width, sctx, |line_cfg| {
+            let line_cfg = ParagraphConfig {
+                hyphenation: None,
+                ..line_cfg
+            };
+            lay_out_wrapped(line_cfg, cuts)
+        })
+    })
+}
+
+/// The box kept under `key`, which names `para` and everything it is laid out
+/// from; laid out by `lay` when there is none.
+fn out_of_cache(
+    key: u64,
+    para: &engine::Paragraph,
+    max_width: f32,
+    cache: &mut paragraph_cache::ParagraphCache,
+    lay: impl FnOnce() -> ParagraphBox,
+) -> ParagraphBox {
     if let Some((cached, note)) = cache.get(&key) {
         /* Issue #87 — verified fast path at the paragraph tier. A cache
         hit predicts "this paragraph's layout is what it was"; check the
@@ -7834,9 +7867,7 @@ fn layout_paragraph_cached(
         cache.pop(&key);
         note_layout_degradation(LayoutDegradeReason::CacheMismatch);
     }
-    let (laid, notes) = table_cache::with_captured_notes(|| {
-        layout_paragraph_wrapped_uncached(para, fonts, cfg, scale, max_width, sctx, &[])
-    });
+    let (laid, notes) = table_cache::with_captured_notes(lay);
     cache.put_noted(key, laid.clone(), notes.first().copied());
     laid
 }
@@ -10894,6 +10925,13 @@ fn apply_host_defaults(
     doc.settings.widow_control_default = widow_control;
 }
 
+/// The document of File > New, on the host's page.
+fn empty_document(defaults: Option<DocumentDefaults>) -> DocumentTree {
+    let mut doc = in_word_2013_mode(DocumentTree::new_document());
+    apply_host_defaults(&mut doc, defaults, true);
+    doc
+}
+
 /// Issue #348 — the reader's resource limits under the host's
 /// `OpenDocument.limits` overrides; every unset bound keeps
 /// `format_docx::PackageLimits::DEFAULT`.
@@ -11743,11 +11781,7 @@ fn patch_to_latin_span_style(
         existing `script: Option<VerticalScript>` patch field. The
         bridge enum's `Normal` variant ⇒ explicit `Baseline`
         (defeats an inherited super/subscript from the style chain). */
-        vert_align: attrs.script.map(|s| match s {
-            bridge::VerticalScript::Superscript => engine::VertAlign::Superscript,
-            bridge::VerticalScript::Subscript => engine::VertAlign::Subscript,
-            bridge::VerticalScript::Normal => engine::VertAlign::Baseline,
-        }),
+        vert_align: attrs.script.map(vert_align_of),
         /* Audit gap A.M2 — interactive toolbar doesn't surface
         raw-font / theme overrides yet; the open-font path is
         file-round-trip only. */
@@ -11861,14 +11895,16 @@ impl Engine {
         }
         /* Issue #47 — by what the page shows; the command it becomes edits
         the stored document. */
+        let recorded = self.tracking_changes;
         self.decide_on_page(
-            |e| e.tab_key_command(cmd),
+            |e| e.tab_key_command(cmd, recorded),
             |_, way, cmd| way.level_command(cmd),
         )
     }
 
-    /// [`Self::resolve_tab_key`] in the document in front.
-    fn tab_key_command(&self, cmd: Command) -> Command {
+    /// [`Self::resolve_tab_key`] in the document in front. `recorded`: what the
+    /// key changes has to be on the record.
+    fn tab_key_command(&self, cmd: Command, recorded: bool) -> Command {
         let Command::TabKey { shift } = cmd else {
             return cmd;
         };
@@ -11922,7 +11958,10 @@ impl Engine {
         };
         if at_item_start {
             if !shift {
+                /* What a list says of its levels is on no record (#1403), so
+                under review the item goes a level on, as with Ctrl+M. */
                 let first = collapsed
+                    && !recorded
                     && self.with_selection_doc(|d| {
                         d.level_key_moves_list(&bridge_to_engine_path(start.path.clone()))
                     });
@@ -12116,6 +12155,7 @@ impl Engine {
         if self.mutation_seq == seq_before && self.undo.revision() != revision_before {
             self.mutation_seq += 1;
         }
+        self.style_tables.look_at(self.undo.current());
         self.settle_caret_in_result(meta.moves_selection, erased, in_result, revision_before);
         /* Issue #489 — "this selection includes its last mark" outlives
         only the commands that leave that very selection in place. */
@@ -12143,11 +12183,13 @@ impl Engine {
         if let Event::SelectionChanged {
             document_revision,
             page_revision,
+            styles_revision,
             ..
         } = evt
         {
             *document_revision = self.mutation_seq;
             *page_revision = self.page_revision();
+            *styles_revision = self.style_tables.revision;
         }
     }
 
@@ -19457,6 +19499,7 @@ impl Engine {
             markup_view: self.markup_view(),
             has_changes: self.has_changes(),
             page_revision: self.page_revision(),
+            styles_revision: self.style_tables.revision,
             equation: self.equation_state(&geom, &start, &end),
         }
     }
@@ -24881,9 +24924,7 @@ impl Engine {
         at the commit point (the gate no longer exits for us). */
         self.exit_story_to_body();
         self.document_name = None;
-        let mut doc = in_word_2013_mode(DocumentTree::new_document());
-        apply_host_defaults(&mut doc, defaults, true);
-        if let Err(e) = self.install_new_document(doc) {
+        if let Err(e) = self.install_new_document(empty_document(defaults)) {
             return *e;
         }
         /* The start of the program is this command too, sent before
@@ -24957,7 +24998,6 @@ impl Engine {
             &limits,
         ) {
             Ok(archive) => {
-                let paragraph_count = archive.document.paragraph_count();
                 /* Issue #341 — everything below only runs for a package
                 that parsed: a refused one (`Err` arm) must not have
                 closed the open header/footer / note / text-box story,
@@ -24978,14 +25018,25 @@ impl Engine {
                 is visibly degraded, never indistinguishable from a clean
                 one. */
                 let warnings = read_report::bridge_read_warnings(&archive.warnings);
-                /* Issue #1190 — a control shows what its data part says. */
-                let document = bound_data::with_data_shown(archive.document);
+                /* Issue #1209 — nothing of a file that is no Word document is
+                in the window, so nothing of it is kept: a save would put the
+                text into the workbook's own part, and nobody could open that. */
+                let is_word_file =
+                    !(archive.warnings).contains(&format_docx::DocxWarning::NotWordprocessingMl);
+                let document = match is_word_file {
+                    /* Issue #1190 — a control shows what its data part says. */
+                    true => bound_data::with_data_shown(archive.document),
+                    false => empty_document(defaults),
+                };
+                let paragraph_count = document.paragraph_count();
                 let installed = self.install_new_document(document);
-                self.file_password = file_password::FilePassword::of_opened(
-                    password,
-                    format_docx::sniff_compound_file(bytes)
-                        == Some(format_docx::CompoundFileKind::EncryptedPackage),
-                );
+                if is_word_file {
+                    self.file_password = file_password::FilePassword::of_opened(
+                        password,
+                        format_docx::sniff_compound_file(bytes)
+                            == Some(format_docx::CompoundFileKind::EncryptedPackage),
+                    );
+                }
                 if let Err(e) = installed {
                     return *e;
                 }
@@ -26586,6 +26637,7 @@ mod tests {
             pending_zoom: None,
             pending_base_scale: None,
             paint_geometry_seq: 0,
+            style_tables: Default::default(),
             mark_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
@@ -27460,6 +27512,7 @@ mod tests {
             pending_zoom: None,
             pending_base_scale: None,
             paint_geometry_seq: 0,
+            style_tables: Default::default(),
             mark_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
@@ -27545,6 +27598,7 @@ mod tests {
             pending_zoom: None,
             pending_base_scale: None,
             paint_geometry_seq: 0,
+            style_tables: Default::default(),
             mark_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
@@ -27621,6 +27675,7 @@ mod tests {
             pending_zoom: None,
             pending_base_scale: None,
             paint_geometry_seq: 0,
+            style_tables: Default::default(),
             mark_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
@@ -27785,6 +27840,7 @@ mod tests {
             pending_zoom: None,
             pending_base_scale: None,
             paint_geometry_seq: 0,
+            style_tables: Default::default(),
             mark_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
@@ -28530,6 +28586,7 @@ mod tests {
                 pending_zoom: None,
                 pending_base_scale: None,
                 paint_geometry_seq: 0,
+                style_tables: Default::default(),
                 mark_selection: None,
                 layout_audit: std::rc::Rc::default(),
                 placed_ends: None,
@@ -32378,6 +32435,7 @@ mod tests {
             pending_zoom: None,
             pending_base_scale: None,
             paint_geometry_seq: 0,
+            style_tables: Default::default(),
             mark_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
@@ -37956,6 +38014,9 @@ mod page_decor_tests;
 #[cfg(test)]
 mod paragraph_border_tests;
 
+/// Issue #1295 — the page of a document made here, in its file (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod page_said_tests;
 /// Issues #705 / #610 — columns of their own widths and the section
 /// direction set by command, the binding gutter in layout, the section
 /// read-back.
@@ -38514,6 +38575,9 @@ mod early_open_tests;
 /// Issues #190 / #849 — `EXPORT_PDF`'s notes, and the plain PDF a print is.
 #[cfg(test)]
 mod export_report_tests;
+/// Issue #1209 — a file that is no Word document at all.
+#[cfg(test)]
+mod no_word_file_tests;
 #[cfg(all(test, feature = "fuzz-native"))]
 mod odd_files_open_tests;
 #[cfg(all(test, feature = "fuzz-native"))]
@@ -39849,6 +39913,8 @@ mod photo_upright_tests;
 mod alt_text_tests;
 #[cfg(test)]
 mod chart_commands_tests;
+#[cfg(test)]
+mod chart_copies_tests;
 #[cfg(test)]
 mod insert_chart_tests;
 

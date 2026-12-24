@@ -176,6 +176,10 @@
     padding-inline: 6px;
 }
 
+.nge-ribbon__group[hidden] {
+    display: none;
+}
+
 /* The line between two groups; none before the first there is. */
 .nge-ribbon__group:not([data-empty]) ~ .nge-ribbon__group:not([data-joined])::before {
     position: absolute;

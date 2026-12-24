@@ -457,17 +457,14 @@ pub(super) fn splice_rpr(
 /// Issue #102 — a `<w:sectPr>` (`source`, as the file spells it) of a
 /// section whose page setup, type, headers or footers changed: every child
 /// that says what it said keeps its bytes, and so does what the model does
-/// not know (the line grid, the paper tray). `None` for an element without
-/// children (there is nothing to keep) or one that cannot be split.
+/// not know (the line grid, the paper tray); one that says nothing gets only
+/// what changed (issue #1295). `None` for an element that cannot be split.
 pub(super) fn splice_sect_pr(
     source: &str,
     rec: &[(u16, String)],
     live: &[(u16, String)],
 ) -> Option<String> {
     let el = parse_element(source, by_name_and_role)?;
-    if el.children.is_empty() {
-        return None;
-    }
     let gens = |items: &[(u16, String)]| -> Option<Vec<Gen>> {
         items
             .iter()

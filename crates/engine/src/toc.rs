@@ -1145,9 +1145,10 @@ impl DocumentTree {
     /// Issue #81 — insert an empty TOC stub (Head + Tail on one empty
     /// paragraph carrying `switches`' instruction) at `at`: before the
     /// caret's paragraph when the caret is at its start, after it at its
-    /// end, else the paragraph is split and the stub goes between.
-    /// Top-level body only. Returns the tree and the stub's block index;
-    /// the caller regenerates (with page numbers) afterwards.
+    /// end, else (or where it ends a section) the paragraph is split and
+    /// the stub goes between. Top-level body only. Returns the tree and the
+    /// stub's block index; the caller regenerates (with page numbers)
+    /// afterwards.
     pub fn insert_toc_at(&self, at: &LogicalPos, switches: &TocSwitches) -> Option<(Self, u32)> {
         let [PathStep::Block(idx)] = at.path.steps.as_slice() else {
             return None;
@@ -1173,9 +1174,12 @@ impl DocumentTree {
         let here = |(i, f): (usize, &Field)| (f.place() == Some(off)).then_some(i < slot);
         let ends: Vec<bool> = p.fields.iter().enumerate().filter_map(here).collect();
         let (above, below) = (ends.contains(&true), ends.contains(&false));
-        let (mut doc, insert_at) = if off == 0 && !above && (len > 0 || below) {
+        /* Issue #1381 - the list is of the section one stands in, as a table
+        is (#754): the break at the end of its last paragraph stays behind. */
+        let ends_section = p.section_end.is_some();
+        let (mut doc, insert_at) = if off == 0 && !above && (len > 0 || below || ends_section) {
             (self.clone(), idx)
-        } else if off >= len && !below {
+        } else if off >= len && !below && !ends_section {
             (self.clone(), idx + 1)
         } else {
             let mut parted = self.split_paragraph(LogicalPos::new(at.path.clone(), off));

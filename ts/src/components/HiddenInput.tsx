@@ -37,7 +37,7 @@ import {
 import { followLinkAtCaret } from '../input/link-follow';
 import { editShortcut } from '../input/edit-shortcuts';
 import { planInput } from '../input/input-types';
-import { createPostOrder, type Place } from '../input/post-order';
+import { createPostOrder, type PastePlace } from '../input/post-order';
 import {
     pictureSelection,
     planImageKey,
@@ -636,7 +636,7 @@ export function HiddenInput(props: {
        picture: for a replacement the picture's place is selected as text in
        the task of the insert, so nothing can come between the two. */
     const pasteAt = async (
-        place: Place,
+        place: PastePlace,
         opts: Pick<PasteOptions, 'data' | 'forcePlain'>,
     ): Promise<void> => {
         const picture = selectedImageForKeys();
@@ -652,6 +652,7 @@ export function HiddenInput(props: {
         };
         const reply = await paste(client, {
             ...opts,
+            onComing: place.coming,
             onUnformatted: () =>
                 props.store.setUiError(
                     t('Only the text was pasted — the copy is too large to keep its formatting.'),
@@ -676,7 +677,7 @@ export function HiddenInput(props: {
        is read, and the keys pressed meanwhile come behind it. */
     const pasteHere = (
         opts: Pick<PasteOptions, 'data' | 'forcePlain'>,
-        place: Place = order.place(),
+        place: PastePlace = order.place(),
     ): void => {
         pasteAt(place, opts)
             .catch((err: unknown) => {
@@ -700,7 +701,7 @@ export function HiddenInput(props: {
        text along, asks for no permission and comes before the next key. So the
        key only says what the event that follows it is. Where none follows, the
        clipboard is read by hand, in the place the key took. */
-    const plainPastes: Array<{ place: Place; byHand: ReturnType<typeof setTimeout> }> = [];
+    const plainPastes: Array<{ place: PastePlace; byHand: ReturnType<typeof setTimeout> }> = [];
     const onPlainPasteKey = (): void => {
         const place = order.place();
         const byHand = setTimeout(() => {

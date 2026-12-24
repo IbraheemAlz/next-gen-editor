@@ -476,6 +476,31 @@ describe('the Original view (#47)', () => {
 });
 
 describe('createEditorState: the page, not the document (#47)', () => {
+    it('stylesRevision moves with the styles, a new document or engine (#1377)', async () => {
+        const { createEditorState } = await import('./createEditorState');
+        createRoot((dispose) => {
+            const state = createEditorState();
+            emit(selectionChanged({ styles_revision: 3 }));
+            let last = state.stylesRevision();
+            const moved = (): boolean => {
+                const was = last;
+                last = state.stylesRevision();
+                return last !== was;
+            };
+            emit(selectionChanged({ styles_revision: 3, document_revision: 9 }));
+            expect(moved()).toBe(false);
+            emit(selectionChanged({ styles_revision: 4 }));
+            expect(moved()).toBe(true);
+            /* An engine that is new may count to the same number. */
+            for (const type of ['DOCUMENT_LOADED', 'RECOVERED']) {
+                emit({ type } as unknown as Event);
+                emit(selectionChanged({ styles_revision: 4 }));
+                expect(moved()).toBe(true);
+            }
+            dispose();
+        });
+    });
+
     it('documentRevision moves with the view, changeBars are kept by page', async () => {
         const { createEditorState } = await import('./createEditorState');
         createRoot((dispose) => {

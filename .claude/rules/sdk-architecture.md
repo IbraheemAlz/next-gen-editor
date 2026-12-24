@@ -204,6 +204,12 @@ discipline.
   there, entered at the chosen one (#1371). e2e: `ts/e2e/menu-keyboard.spec.ts`.
   A press beside a `Dialog` closes it only until something was entered in it
   (issue #1164).
+- **A number is typed into one of four boxes (issues #979 / #1346):**
+  `NumberField` (the dialog hears every number), `CountField` (a whole number
+  as text, read at OK), `MeasureField` (a length, read when the box is left),
+  `ToolbarNumber` (the ribbon). What is typed stays as it is until it is read,
+  and what is none gets a sentence: never `value` with `onInput` on a number
+  box, and always `data-nge-typed` (`ts/src/number-boxes.test.ts`).
 - **The menu of the page (issues #1185 / #1167)** is `PageMenu.tsx`: the right
   button, the Menu key, Shift+F10 and a held finger. Which rows a place has is
   the pure `pageMenuModel.ts`; a row is a `MenuRow` whose `why()` is the reason it is
@@ -212,7 +218,9 @@ discipline.
   are replayed into it, not into the document, and a press elsewhere takes it
   back. Outside a page and in every box one types into the browser's own menu
   stays. A new kind of place is a name in `PageMenuRow`, a row, and a case in
-  `ts/e2e/page-menu.spec.ts`.
+  `ts/e2e/page-menu.spec.ts`. The rows about a note ask for the marks beside the
+  caret (`marksBesideCaret.ts`), as their commands do; a press on the second of
+  two marks puts the caret behind it (#1340).
 - **Colour tokens that carry text are text-grade (issue #684).**
   `--nge-color-warning` / `-success` / `-accent-ins` are fill and border
   colours (about 3.2 : 1 on white). Text uses `--nge-color-warning-text` /

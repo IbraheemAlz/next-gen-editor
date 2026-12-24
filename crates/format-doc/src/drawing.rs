@@ -75,7 +75,7 @@ const SIDE: i64 = 21_600;
 const FULL: i64 = 100_000;
 
 const WHITE: [u8; 4] = [255; 4];
-const BLACK: [u8; 4] = [0, 0, 0, 255];
+pub(crate) const BLACK: [u8; 4] = [0, 0, 0, 255];
 
 impl<'a> Walk<'a> {
     /// The object `found` becomes in a story of `part`, with what is painted
@@ -385,7 +385,7 @@ pub(crate) fn is_lined(form: u16) -> bool {
 
 /// The color of property `id` (2.2.2 `OfficeArtCOLORREF`): red, green, blue,
 /// and what kind of number it is.
-fn color(props: &Props<'_>, id: u16, usual: [u8; 4]) -> [u8; 4] {
+pub(crate) fn color(props: &Props<'_>, id: u16, usual: [u8; 4]) -> [u8; 4] {
     let Some(value) = props.get(id) else {
         return usual;
     };
@@ -425,7 +425,7 @@ pub(crate) fn seen(props: &Props<'_>, id: u16, opacity: u16, usual: [u8; 4]) -> 
 }
 
 /// The line around a shape, or the one it is.
-fn line(node: &Node<'_>) -> Option<ShapeLine> {
+pub(crate) fn line(node: &Node<'_>) -> Option<ShapeLine> {
     let props = &node.props;
     if !props.flag(prop::LINE, 3).unwrap_or(is_lined(node.form)) {
         return None;

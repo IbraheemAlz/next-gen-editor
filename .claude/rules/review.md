@@ -22,6 +22,14 @@ paths:
   find, copy) runs whole inside the view; an edit runs on the stored document
   (`decide_on_page`). Caches ask `Engine::page_revision()`, never
   `mutation_seq` alone.
+- **What an edit has to know about a line it asks the page** in No Markup and
+  Simple Markup (`decide_on_page`), where one line can be several stored
+  paragraphs: the look typed text takes, where a word typed over ends, whether a
+  list item is empty, which paragraphs a command holds, what a key that switches
+  (Ctrl+E, the list keys) does. All Markup goes by the stored text. Change Case
+  and Clear Formatting do not ask yet (#1336).
+- **An indent key in the first item of a list moves that item, not the whole list,
+  while changes are recorded:** what a list says of its levels is on no record.
 - A view is no edit: no undo step, never in a `.docx`; PDF and print follow it
   (HTML and text exports too, but never with struck text: #1102,
   `clipboard-and-links.md`). Original is read-only (`ErrorKind::OriginalView`);
@@ -90,7 +98,9 @@ paths:
 - **A content control (#1120, #1121):** text over a control's first words is the
   control's, in front of what is struck there (`text_in_its_control`); a
   decision that empties a control puts its prompt back in the same step, in
-  every story (`Engine::with_prompts_back`).
+  every story (`Engine::with_prompts_back`). A table put in behind the text of
+  a control leaves the control's end where it is without review mode, not
+  behind the new empty line (#1373, `keep_ends_with_text`).
 - **A change keeps its id** while others that are alike are decided (#383,
   `decided_revision_ids`): a click that comes late decides nothing else. The
   marks of a move between two paragraphs go with the decision

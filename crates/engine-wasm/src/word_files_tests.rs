@@ -6,7 +6,7 @@ use bridge::{ReadWarningKind, SaveNote};
 use format_docx::test_fixtures::{docx_with_body, signed_docx, word_file};
 use std::collections::BTreeMap;
 
-fn apply(e: &mut Engine, cmd: Command) -> Event {
+pub(super) fn apply(e: &mut Engine, cmd: Command) -> Event {
     use std::task::{Context, Poll, Waker};
     let mut applied = Box::pin(e.apply(cmd));
     match applied
@@ -19,7 +19,7 @@ fn apply(e: &mut Engine, cmd: Command) -> Event {
 }
 
 /// `bytes` open in an editor, and what its bar says about them.
-fn open(bytes: &[u8], format: DocFormat) -> (Engine, Vec<ReadWarningKind>) {
+pub(super) fn open(bytes: &[u8], format: DocFormat) -> (Engine, Vec<ReadWarningKind>) {
     let mut e = assemble_engine(None, None);
     let open = Command::OpenDocument {
         bytes: bytes.to_vec(),
@@ -47,7 +47,10 @@ fn parts(bytes: &[u8]) -> BTreeMap<String, Vec<u8>> {
     (0..count).map(part).collect()
 }
 
-fn save(e: &mut Engine, format: DocFormat) -> (BTreeMap<String, Vec<u8>>, Vec<SaveNote>) {
+pub(super) fn save(
+    e: &mut Engine,
+    format: DocFormat,
+) -> (BTreeMap<String, Vec<u8>>, Vec<SaveNote>) {
     match apply(e, Command::SaveDocument { format }) {
         Event::DocumentSaved {
             bytes,
@@ -62,7 +65,7 @@ fn save(e: &mut Engine, format: DocFormat) -> (BTreeMap<String, Vec<u8>>, Vec<Sa
     }
 }
 
-fn type_at_start(e: &mut Engine, text: &str) {
+pub(super) fn type_at_start(e: &mut Engine, text: &str) {
     let caret = bpos_top(0, 0);
     let range = BridgeLogicalRange {
         start: caret.clone(),
