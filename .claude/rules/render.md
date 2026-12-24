@@ -753,7 +753,12 @@ hard failure so CI catches a new loop instead of a silent recovery.
   its columns together when each asks for a width; it is not stretched to the
   margins otherwise. A surplus or shortage goes to the columns that asked for
   nothing first. A table that states nothing keeps the older solve. Both
-  properties are layout inputs of the #379 table key.
+  properties are layout inputs of the #379 table key. What takes the room its
+  line has left asks for no width (`table_widths::asked_line_width`: a
+  horizontal line, a positional tab, the empty part of a display formula),
+  and a column's own room is what `TableRooms` takes from it, never the cell
+  margins alone. A row height shown or evened out is the one `<w:trHeight>`
+  would say, without the borders' room (`Engine::measure_table`).
 - **Paragraph decorations are stamped by ONE helper (issue #455).**
   `pBdr` borders, `shd` shading and the tracked-mark pilcrow colour are
   not inputs of the TEXT layout, so `paragraph_layout_key` leaves them out

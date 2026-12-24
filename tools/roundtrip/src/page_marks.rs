@@ -2,7 +2,8 @@
 //!
 //! What each command changes in the package is only its own markup:
 //! `<w:background>` and `<w:displayBackgroundShape/>`, the watermark's run in
-//! the header parts, one run with the line's `<w:pict>`.
+//! the header parts (with one for each kind of page a section has none for),
+//! one run with the line's `<w:pict>`.
 
 use super::{assert_document_xml_well_formed, read_docx, zip_entries};
 use anyhow::{Context, Result, bail, ensure};

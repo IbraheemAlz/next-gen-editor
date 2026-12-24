@@ -163,6 +163,39 @@ fn a_line_of_the_header_is_resized() {
     assert!((width - 100.0).abs() < 0.5, "{width}");
 }
 
+/// The same for a line in a text box.
+#[test]
+fn a_line_of_a_text_box_is_resized() {
+    let mut e = crate::tests::test_engine_with_doc(DocumentTree::from_text("Body"));
+    let text_box = Command::InsertTextBox {
+        at: bpos_top(0, 0),
+        width_emu: 200 * engine::EMU_PER_PT,
+        height_emu: 100 * engine::EMU_PER_PT,
+    };
+    let _ = apply(&mut e, text_box);
+    assert!(e.story_active(), "in the text box");
+    let _ = apply(&mut e, Command::InsertHorizontalLine);
+    let line = |e: &Engine| {
+        let mut rects = e.image_geometry().expect("geometry");
+        rects.retain(|r| !r.story.is_empty());
+        assert_eq!(rects.len(), 1, "{rects:?}");
+        rects.remove(0)
+    };
+    let before = line(&e);
+    let resize = Command::ResizeImage {
+        path: before.path.clone(),
+        at: before.at,
+        width_emu: 40 * engine::EMU_PER_PT,
+        height_emu: 3 * engine::EMU_PER_PT,
+        story: before.story.clone(),
+    };
+    let evt = apply(&mut e, resize);
+    let sized = line(&e);
+    assert_eq!(sized.height_emu, 3 * engine::EMU_PER_PT, "{evt:?}");
+    let width = engine::emu_to_pt(sized.width_emu);
+    assert!((width - 40.0).abs() < 0.5, "{width}");
+}
+
 /// Issue #1007 — what is inserted right behind a field stays behind it: a
 /// field's result is replaced as a whole when it is updated or saved, and the
 /// line or the note reference would go with it.
