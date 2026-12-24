@@ -1,0 +1,355 @@
+//! Issues #922 / #829 — the screen reader's mirror after an edit.
+//!
+//! What a block reads as depends on the block, on the rules of the document
+//! ([`same_rules`]) and on the numbers of its notes. So an edit reads only the
+//! blocks again that it changed, and compares only those with what the mirror
+//! holds. The nodes behind them stay: where blocks came or went, one
+//! [`A11yPatch::Shift`] moves the block numbers they name.
+
+use super::*;
+use incremental_layout::{common_ends, same_rules};
+use std::collections::HashSet;
+
+/// The nodes of the mirror, and what they were read from.
+pub(super) struct A11yMemory {
+    doc: DocumentTree,
+    /// The document's direction and the layout's.
+    directions: (ShapingDirection, ShapingDirection),
+    markers: HashMap<engine::NoteAnchor, String>,
+    /// Footnotes are numbered by the page, which only the layout knows.
+    numbered_by_page: bool,
+    nodes: Vec<A11yNode>,
+    /// The first node of every body block, and of what follows the body.
+    starts: Vec<usize>,
+    /// How many blocks the last delta read.
+    #[cfg(test)]
+    pub(super) read: usize,
+}
+
+/// What the notes and the sections of a block are to the rest of the document.
+#[derive(PartialEq)]
+enum Mark<'a> {
+    Note(engine::NoteAnchor, bool),
+    SectionEnd(&'a engine::SectionProps),
+}
+
+fn marks<'a>(
+    doc: &'a DocumentTree,
+    blocks: std::ops::Range<usize>,
+) -> impl Iterator<Item = Mark<'a>> {
+    doc.blocks
+        .iter()
+        .skip(blocks.start)
+        .take(blocks.len())
+        .flat_map(|b| {
+            let end = match b {
+                engine::Block::Paragraph(p) => p.section_end.as_deref(),
+                engine::Block::Table(_) => None,
+            };
+            doc.note_references_in(b)
+                .into_iter()
+                .map(|r| Mark::Note(r.anchor, r.custom_mark))
+                .chain(end.map(Mark::SectionEnd))
+        })
+}
+
+/// Whether text of the last section stands behind the last section break.
+fn ends_open(doc: &DocumentTree) -> bool {
+    !matches!(
+        doc.blocks.last(),
+        Some(engine::Block::Paragraph(p)) if p.section_end.is_some()
+    )
+}
+
+/// The footnotes whose text stands among `nodes`.
+fn footnotes_among(nodes: &[A11yNode], out: &mut HashSet<engine::NoteAnchor>) {
+    for node in nodes {
+        match node {
+            A11yNode::Note(n) => {
+                if n.note_kind == bridge::A11yNoteKind::Footnote {
+                    out.insert(engine::NoteAnchor {
+                        kind: engine::NoteKind::Footnote,
+                        id: n.note_id,
+                    });
+                }
+            }
+            A11yNode::TextBox(b) => footnotes_among(&b.nodes, out),
+            A11yNode::Table(t) => {
+                for cell in t.rows.iter().flat_map(|r| &r.cells) {
+                    footnotes_among(&cell.nodes, out);
+                }
+            }
+            A11yNode::Paragraph(_) | A11yNode::Story(_) => {}
+        }
+    }
+}
+
+/// The address of a text box, its body block moved by `by`; `false` when the
+/// address does not begin with one (a box in a note or a header).
+fn shift_address(id: &mut String, by: i64) -> bool {
+    let digits = id.bytes().take_while(u8::is_ascii_digit).count();
+    let Ok(block) = id[..digits].parse::<i64>() else {
+        return false;
+    };
+    id.replace_range(..digits, &(block + by).to_string());
+    true
+}
+
+/// Move the block numbers `node` names by `by`; whether it names any.
+fn shift_node(node: &mut A11yNode, by: i64) -> bool {
+    fn shift_boxes(nodes: &mut [A11yNode], by: i64) -> bool {
+        let mut any = false;
+        for node in nodes {
+            any |= match node {
+                A11yNode::Paragraph(p) => {
+                    let mut named = false;
+                    for object in p.runs.iter_mut().filter_map(|r| r.object.as_mut()) {
+                        named |= object.kind == bridge::A11yObjectKind::TextBox
+                            && shift_address(&mut object.id, by);
+                    }
+                    named
+                }
+                A11yNode::TextBox(b) => {
+                    let named = shift_address(&mut b.id, by);
+                    shift_boxes(&mut b.nodes, by) || named
+                }
+                /* The number of a table in a text box is one of the box. */
+                A11yNode::Table(t) => {
+                    let mut named = false;
+                    for cell in t.rows.iter_mut().flat_map(|r| &mut r.cells) {
+                        named |= shift_boxes(&mut cell.nodes, by);
+                    }
+                    named
+                }
+                /* Their boxes are addressed by the note, by the part. */
+                A11yNode::Note(_) | A11yNode::Story(_) => false,
+            };
+        }
+        any
+    }
+    let named = shift_boxes(std::slice::from_mut(node), by);
+    if let A11yNode::Table(t) = node {
+        t.block_index = (i64::from(t.block_index) + by) as u32;
+        return true;
+    }
+    named
+}
+
+impl A11yMemory {
+    /// Issue #829 — `by` blocks came (or went) in front of the nodes `from..`
+    /// of the body.
+    fn shift(&mut self, from: usize, by: i64) -> Option<A11yPatch> {
+        let body = self.starts.last().copied().unwrap_or(0);
+        if by == 0 {
+            return None;
+        }
+        let mut named = (from..body).filter(|&i| shift_node(&mut self.nodes[i], by));
+        let first = named.next()?;
+        let last = named.last().unwrap_or(first);
+        Some(A11yPatch::Shift {
+            index: first as u32,
+            count: (last + 1 - first) as u32,
+            by: by as i32,
+        })
+    }
+}
+
+impl Engine {
+    fn a11y_directions(&self) -> (ShapingDirection, ShapingDirection) {
+        (self.document_direction(), self.layout_base_direction())
+    }
+
+    /// Run `read` with what every node of the mirror is read with: the note
+    /// `markers` and the footnotes `told` already.
+    fn read_a11y<R>(
+        &self,
+        markers: &HashMap<engine::NoteAnchor, String>,
+        told: HashSet<engine::NoteAnchor>,
+        read: impl FnOnce(A11yDirs<'_>, A11yScope<'_>, &A11yNotes<'_>) -> R,
+    ) -> R {
+        let doc = self.undo.current();
+        /* Issues #552 / #731 — the DOCUMENT's default direction, and what
+        each paragraph resolves its own from. */
+        let headings = engine::toc::HeadingLevels::of(doc);
+        let (document, base) = self.a11y_directions();
+        let dirs = A11yDirs {
+            headings: &headings,
+            document: match document {
+                ShapingDirection::Rtl => Direction::Rtl,
+                ShapingDirection::Ltr => Direction::Ltr,
+            },
+            styles: doc.style_cascade(),
+            base,
+            charts: doc.charts.as_deref(),
+        };
+        /* Issue #203 — the body walk carries the note context: reference
+        marks read as their document-order markers, and each footnote's
+        region follows the paragraph of its first reference. */
+        let notes = A11yNotes {
+            doc,
+            markers,
+            emitted: RefCell::new(told),
+        };
+        let scope = A11yScope {
+            notes: Some(&notes),
+            /* Issue #356 — runs read the formatting the renderer paints. */
+            sctx: Some(StyleContext::of(doc)),
+            ..A11yScope::BODY
+        };
+        read(dirs, scope, &notes)
+    }
+
+    #[cfg(test)]
+    pub(super) fn build_a11y_nodes(&self) -> Vec<A11yNode> {
+        self.read_a11y_in_full().nodes
+    }
+
+    /// The mirror's node list for the document as it is: the body's blocks,
+    /// the referenced header and footer parts, the endnotes
+    /// (PHASE_4_HEADLESS_UI.md §10).
+    fn read_a11y_in_full(&self) -> A11yMemory {
+        let doc = self.undo.current();
+        let markers = if doc.footnote_stories.is_empty() && doc.endnote_stories.is_empty() {
+            HashMap::new()
+        } else {
+            self.painted_note_markers(doc)
+        };
+        let mut starts = Vec::with_capacity(doc.blocks.len() + 1);
+        let nodes = self.read_a11y(&markers, HashSet::new(), |dirs, scope, notes| {
+            let mut nodes = Vec::new();
+            for (i, b) in doc.blocks.iter().enumerate() {
+                starts.push(nodes.len());
+                push_a11y_block(&mut nodes, i, b, dirs, scope);
+            }
+            starts.push(nodes.len());
+            /* Issue #73 — mirror every REFERENCED header/footer part so
+            screen readers can reach band text (deduped by rid, stable
+            body → headers → footers order; the delta differ handles the
+            rest). Issue #278 — their references are numbered with the
+            document's notes: marks read as their markers, and a footnote
+            not already mirrored after a body reference gets its region
+            after the band paragraph. */
+            doc.for_each_referenced_story(&mut |is_header, rid, blocks| {
+                let id_prefix = format!("{rid}:");
+                let scope = A11yScope {
+                    id_prefix: &id_prefix,
+                    ..scope
+                };
+                nodes.push(A11yNode::Story(bridge::A11yStory {
+                    header: is_header,
+                    rid: rid.to_string(),
+                    nodes: build_a11y_nodes_of(blocks, dirs, scope),
+                }));
+            });
+            /* Issue #203 — endnotes: one region each, in first-reference
+            order, as the contiguous tail of the tree (the mirror wraps it in
+            a `role="doc-endnotes"` section). */
+            if !doc.endnote_stories.is_empty() {
+                let mut seen = HashSet::new();
+                for r in doc.note_references() {
+                    if r.anchor.kind != engine::NoteKind::Endnote || !seen.insert(r.anchor) {
+                        continue;
+                    }
+                    let marker = notes.markers.get(&r.anchor).cloned().unwrap_or_default();
+                    nodes.extend(build_a11y_note(doc, r.anchor, &marker, dirs));
+                }
+            }
+            nodes
+        });
+        A11yMemory {
+            doc: doc.clone(),
+            directions: self.a11y_directions(),
+            numbered_by_page: !doc.each_page_note_numbering().is_empty(),
+            markers,
+            nodes,
+            starts,
+            #[cfg(test)]
+            read: doc.blocks.len(),
+        }
+    }
+
+    /// Build an incremental accessibility delta (Backlog #10). The first call
+    /// on an engine instance emits a single `Replace` — there is no prior tree
+    /// to diff, and a post-recovery engine must hand the UI a clean rebuild.
+    /// Every later call goes on from what the mirror holds, so a keystroke that
+    /// touches one paragraph emits exactly one `Update`.
+    pub(super) fn build_a11y_delta(&mut self) -> Vec<A11yPatch> {
+        let (memory, patches) = match self.a11y_cache.take() {
+            Some(last) => self.a11y_since(last),
+            None => {
+                let now = self.read_a11y_in_full();
+                let nodes = now.nodes.clone();
+                let tree = A11yTree { nodes };
+                (now, vec![A11yPatch::Replace { tree }])
+            }
+        };
+        self.a11y_cache = Some(memory);
+        patches
+    }
+
+    fn a11y_since(&self, mut last: A11yMemory) -> (A11yMemory, Vec<A11yPatch>) {
+        let doc = self.undo.current();
+        let (old_len, new_len) = (last.doc.blocks.len(), doc.blocks.len());
+        let (first, back) = common_ends(&last.doc.blocks, &doc.blocks);
+        let back = back.min(old_len - first).min(new_len - first);
+        let (old_end, new_end) = (old_len - back, new_len - back);
+
+        /* The first node behind the change, in the mirror's list. */
+        let behind = last.starts[old_end];
+        let shift = last.shift(behind, new_len as i64 - old_len as i64);
+
+        /* The same notes in the same sections: the numbers of the notes, the
+        parts of the bands and the endnotes are what they were. */
+        let goes_on = !last.numbered_by_page
+            && last.directions == self.a11y_directions()
+            && same_rules(&last.doc, doc)
+            && last.doc.body_section == doc.body_section
+            && ends_open(&last.doc) == ends_open(doc)
+            && marks(&last.doc, first..old_end).eq(marks(doc, first..new_end));
+        if !goes_on {
+            let now = self.read_a11y_in_full();
+            let changed = a11y_delta::diff_a11y(&last.nodes, &now.nodes);
+            return (now, shift.into_iter().chain(changed).collect());
+        }
+
+        let from = last.starts[first];
+        /* A footnote reads after its first reference. One the changed blocks
+        refer to and did not hold was told in front of them. */
+        let mut told: HashSet<engine::NoteAnchor> = marks(doc, first..new_end)
+            .filter_map(|m| match m {
+                Mark::Note(anchor, _) => Some(anchor),
+                Mark::SectionEnd(_) => None,
+            })
+            .collect();
+        if !told.is_empty() {
+            let mut here = HashSet::new();
+            footnotes_among(&last.nodes[from..behind], &mut here);
+            told.retain(|a| !here.contains(a));
+        }
+        let mut starts = Vec::with_capacity(new_end - first);
+        let nodes = self.read_a11y(&last.markers, told, |dirs, scope, _| {
+            let mut nodes = Vec::new();
+            let blocks = doc.blocks.iter().enumerate();
+            for (i, b) in blocks.skip(first).take(new_end - first) {
+                starts.push(from + nodes.len());
+                push_a11y_block(&mut nodes, i, b, dirs, scope);
+            }
+            nodes
+        });
+        let changed = a11y_delta::diff_a11y_behind(from, &last.nodes[from..behind], &nodes);
+        let patches = shift.into_iter().chain(changed).collect();
+
+        let grown = nodes.len() as i64 - (behind - from) as i64;
+        for start in &mut last.starts[old_end..] {
+            *start = (*start as i64 + grown) as usize;
+        }
+        last.starts.splice(first..old_end, starts);
+        last.nodes.splice(from..behind, nodes);
+        last.doc = doc.clone();
+        #[cfg(test)]
+        {
+            last.read = new_end - first;
+        }
+        (last, patches)
+    }
+}

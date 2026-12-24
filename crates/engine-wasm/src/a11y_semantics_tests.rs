@@ -328,38 +328,206 @@ fn an_enter_at_the_top_relabels_the_rest_of_a_numbered_list() {
     );
 }
 
-/// An Enter above a table: the table (and a text box behind it) names its
-/// new block index, but the paragraphs in between did not change and are
-/// not sent again — each used to be paired with its neighbour.
+/// Issue #829 — an Enter above a table: the table, the text box behind it and
+/// the item that is anchored in get their new block number, and nothing but
+/// that number.
 #[test]
-fn an_enter_above_a_table_sends_nothing_in_between() {
+fn an_enter_above_a_table_moves_only_its_number() {
     let mut e = fixture();
-    e.build_a11y_delta();
+    let mut mirror = Vec::new();
+    apply_patches(&mut mirror, e.build_a11y_delta());
     caret(&mut e, 0, 0);
     apply(&mut e, Command::SplitParagraph { at: None });
     let delta = e.build_a11y_delta();
-    let sent: Vec<(&str, u32)> = delta
-        .iter()
-        .map(|p| match p {
-            A11yPatch::Update { index, node } => match node {
-                A11yNode::Table(t) => ("table", t.block_index),
-                A11yNode::TextBox(_) => ("text box", *index),
-                _ => ("update", *index),
-            },
-            A11yPatch::Insert { index, .. } => ("insert", *index),
-            other => panic!("{other:?}"),
-        })
-        .collect();
-    assert_eq!(
-        sent,
-        [
-            ("table", 12),
-            ("update", 12),
-            ("text box", 13),
-            ("insert", 0)
-        ],
-        "12: the item the text box is anchored in"
+    assert!(
+        matches!(
+            delta.as_slice(),
+            [
+                A11yPatch::Shift {
+                    index: 11,
+                    count: 3,
+                    by: 1
+                },
+                A11yPatch::Insert { index: 0, .. }
+            ]
+        ),
+        "{delta:?}"
     );
+    apply_patches(&mut mirror, delta);
+    assert_eq!(mirror, e.build_a11y_nodes());
+}
+
+/// Issue #829 — text goes in, out and back in above a table of 500 cells, and
+/// a text box with a table and a box in it stands behind that: no table is
+/// sent again, whatever the edit.
+#[test]
+fn an_edit_above_a_large_table_sends_no_table() {
+    let e = fixture();
+    let mut doc = e.undo.current().clone();
+    let boxed = doc.blocks.iter().find_map(|b| match b {
+        engine::Block::Paragraph(p) => p.inline_objects.first().cloned(),
+        engine::Block::Table(_) => None,
+    });
+    let mut boxed = boxed.expect("the fixture's text box");
+    let host = |object: engine::InlineObject| {
+        engine::Block::Paragraph(engine::Paragraph {
+            text: format!("\u{FFFC}{}", "x".repeat(4)),
+            inline_objects: vec![engine::InlineObject { at: 0, ..object }],
+            ..Default::default()
+        })
+    };
+    let inner = host(boxed.clone());
+    let engine::InlineKind::TextBox { story, .. } = &mut boxed.kind else {
+        panic!("a text box");
+    };
+    let cell = || engine::TableCell {
+        blocks: vec![inner.clone()].into(),
+        ..Default::default()
+    };
+    let row = |cells: Vec<engine::TableCell>| engine::TableRow {
+        cells: cells.into(),
+        ..Default::default()
+    };
+    let table = |rows: Vec<engine::TableRow>| {
+        engine::Block::Table(engine::Table {
+            rows: rows.into(),
+            ..Default::default()
+        })
+    };
+    story.body = vec![table(vec![row(vec![cell()])]), inner.clone()].into();
+    let plain = || engine::TableCell {
+        blocks: vec![engine::Block::Paragraph(engine::Paragraph {
+            text: "one cell of five hundred".into(),
+            ..Default::default()
+        })]
+        .into(),
+        ..Default::default()
+    };
+    doc.blocks.push_back(table(
+        (0..50)
+            .map(|_| row((0..10).map(|_| plain()).collect()))
+            .collect(),
+    ));
+    doc.blocks.push_back(host(boxed));
+    let mut e = tests::test_engine_with_doc(doc);
+    let mut mirror = Vec::new();
+    apply_patches(&mut mirror, e.build_a11y_delta());
+
+    caret(&mut e, 0, 3);
+    let paste = Command::PastePlain {
+        text: "one\ntwo\nthree".into(),
+    };
+    for cmd in [
+        Command::SplitParagraph { at: None },
+        Command::DeleteAtCaret {
+            forward: false,
+            by_word: false,
+        },
+        paste,
+        Command::Undo,
+        Command::Redo,
+        Command::Undo,
+    ] {
+        let what = format!("{cmd:?}");
+        apply(&mut e, cmd);
+        let delta = e.build_a11y_delta();
+        let kinds: Vec<&A11yPatch> = delta
+            .iter()
+            .filter(|p| !matches!(p, A11yPatch::Shift { .. }))
+            .collect();
+        assert_eq!(kinds.len() + 1, delta.len(), "{what}: one shift: {delta:?}");
+        assert!(
+            kinds.iter().all(|p| match p {
+                A11yPatch::Update { node, .. } | A11yPatch::Insert { node, .. } =>
+                    matches!(node, A11yNode::Paragraph(_)),
+                _ => true,
+            }),
+            "{what}: {delta:?}"
+        );
+        assert!(wire(&delta) < 1_200, "{what}: {} bytes", wire(&delta));
+        apply_patches(&mut mirror, delta);
+        assert_eq!(mirror, e.build_a11y_nodes(), "{what}");
+    }
+}
+
+/// Issue #922 — an edit reads the blocks it changed, not the document.
+#[test]
+fn an_edit_reads_its_own_blocks() {
+    let mut e = long_list(200, bridge::ListKind::Bullet);
+    let read = |e: &mut Engine, cmd: Command| {
+        apply(e, cmd);
+        e.build_a11y_delta();
+        e.a11y_cache.as_ref().expect("a mirror").read
+    };
+    caret(&mut e, 100, 4);
+    let letter = Command::InsertText {
+        at: None,
+        text: "x".into(),
+    };
+    assert_eq!(read(&mut e, letter), 1);
+    assert_eq!(read(&mut e, Command::SplitParagraph { at: None }), 2);
+    caret(&mut e, 100, 5);
+    let join = Command::DeleteAtCaret {
+        forward: true,
+        by_word: false,
+    };
+    assert_eq!(read(&mut e, join), 1);
+    assert_eq!(read(&mut e, Command::Undo), 2);
+}
+
+/// A mirror that does what the patches say.
+pub(super) fn apply_patches(mirror: &mut Vec<A11yNode>, patches: Vec<A11yPatch>) {
+    for patch in patches {
+        match patch {
+            A11yPatch::Replace { tree } => *mirror = tree.nodes,
+            A11yPatch::Shift { index, count, by } => {
+                for node in &mut mirror[index as usize..][..count as usize] {
+                    *node = shifted(node, by.into());
+                }
+            }
+            A11yPatch::Update { index, node } => mirror[index as usize] = node,
+            A11yPatch::Insert { index, node } => mirror.insert(index as usize, node),
+            A11yPatch::Remove { index } => drop(mirror.remove(index as usize)),
+            A11yPatch::Relabel { index, markers } => {
+                for (i, marker) in markers.into_iter().enumerate() {
+                    let A11yNode::Paragraph(p) = &mut mirror[index as usize + i] else {
+                        panic!("a Relabel addresses paragraphs");
+                    };
+                    p.list.as_mut().expect("of a list").marker = marker;
+                }
+            }
+        }
+    }
+}
+
+/// `node` with its block numbers moved, read off what goes over the wire.
+fn shifted(node: &A11yNode, by: i64) -> A11yNode {
+    use serde_json::Value;
+    fn walk(v: &mut Value, by: i64) {
+        match v {
+            Value::Object(o) => {
+                let kind = o.get("kind").and_then(Value::as_str).unwrap_or_default();
+                if ["NOTE", "IMAGE"].contains(&kind) {
+                    return;
+                }
+                if let Some(Value::String(id)) = o.get_mut("id")
+                    && let Some(end) = id.find(|c: char| !c.is_ascii_digit())
+                    && let Ok(block) = id[..end].parse::<i64>()
+                {
+                    *id = format!("{}{}", block + by, &id[end..]);
+                }
+                o.values_mut().for_each(|v| walk(v, by));
+            }
+            Value::Array(a) => a.iter_mut().for_each(|v| walk(v, by)),
+            _ => {}
+        }
+    }
+    let mut v = serde_json::to_value(node).unwrap();
+    walk(&mut v, by);
+    if let Some(block) = v.get("block_index").and_then(Value::as_i64) {
+        v["block_index"] = (block + by).into();
+    }
+    serde_json::from_value(v).unwrap()
 }
 
 /// The delta stream reproduces the tree: a mirror that applies every patch
@@ -368,24 +536,6 @@ fn an_enter_above_a_table_sends_nothing_in_between() {
 /// switched off in the middle and on again, and undo / redo of all of it.
 #[test]
 fn applying_the_deltas_rebuilds_the_tree() {
-    fn apply_patches(mirror: &mut Vec<A11yNode>, patches: Vec<A11yPatch>) {
-        for patch in patches {
-            match patch {
-                A11yPatch::Replace { tree } => *mirror = tree.nodes,
-                A11yPatch::Update { index, node } => mirror[index as usize] = node,
-                A11yPatch::Insert { index, node } => mirror.insert(index as usize, node),
-                A11yPatch::Remove { index } => drop(mirror.remove(index as usize)),
-                A11yPatch::Relabel { index, markers } => {
-                    for (i, marker) in markers.into_iter().enumerate() {
-                        let A11yNode::Paragraph(p) = &mut mirror[index as usize + i] else {
-                            panic!("a Relabel addresses paragraphs");
-                        };
-                        p.list.as_mut().expect("of a list").marker = marker;
-                    }
-                }
-            }
-        }
-    }
     let mut e = fixture();
     let mut mirror = Vec::new();
     apply_patches(&mut mirror, e.build_a11y_delta());

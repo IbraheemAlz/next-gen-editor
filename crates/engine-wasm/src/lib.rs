@@ -53,6 +53,7 @@ use web_sys::OffscreenCanvasRenderingContext2d;
 /// Issue #758 — the accessibility mirror's list items and the diff behind
 /// its deltas.
 mod a11y_delta;
+mod a11y_memory;
 /// Issue #866 — bookmarks: adding and deleting.
 mod bookmarks;
 mod captions;
@@ -1514,7 +1515,7 @@ pub struct Engine {
     /// keystroke emits only the changed paragraph. `None` until the first
     /// delta — that one is a full `Replace`, so a fresh engine after crash
     /// recovery hands the mirror a clean rebuild.
-    a11y_cache: Option<Vec<A11yNode>>,
+    a11y_cache: Option<a11y_memory::A11yMemory>,
     /// Phase 7 — decoded inline-image cache keyed by archive relationship
     /// id. The TS shell decodes every `word/media/*` blob into an
     /// `ImageBitmap` after the document loads and installs the result
@@ -1926,6 +1927,16 @@ impl Engine {
         /* Issue #497 — a fresh surface has nothing painted on it. */
         self.page_ctxs[target] = Some(PageCanvas::new(ctx));
         Ok(())
+    }
+
+    /// Issue #922 — the shell took page `idx`'s canvas out of the document.
+    /// Page 0's is the boot canvas, which stays.
+    pub fn release_page_canvas(&mut self, idx: u32) {
+        if idx > 0
+            && let Some(slot) = self.page_ctxs.get_mut(idx as usize)
+        {
+            *slot = None;
+        }
     }
 
     /// Issue #502 - forget what page `idx`'s canvas shows, so the next
@@ -10710,7 +10721,7 @@ struct A11ySentinelMark {
 /// first reference).
 struct A11yNotes<'d> {
     doc: &'d DocumentTree,
-    markers: HashMap<engine::NoteAnchor, String>,
+    markers: &'d HashMap<engine::NoteAnchor, String>,
     emitted: RefCell<std::collections::HashSet<engine::NoteAnchor>>,
 }
 
@@ -11001,17 +11012,26 @@ fn build_a11y_nodes_of<'b>(
 ) -> Vec<A11yNode> {
     let mut out = Vec::new();
     for (i, b) in blocks.into_iter().enumerate() {
-        let path = format!("{}{i}", scope.path_prefix);
-        match b {
-            engine::Block::Paragraph(p) => {
-                push_a11y_paragraph(&mut out, p, dirs, scope, &path);
-            }
-            engine::Block::Table(t) => out.push(A11yNode::Table(build_a11y_table(
-                t, i as u32, dirs, scope, &path,
-            ))),
-        }
+        push_a11y_block(&mut out, i, b, dirs, scope);
     }
     out
+}
+
+/// The nodes of block `i` of its list.
+fn push_a11y_block(
+    out: &mut Vec<A11yNode>,
+    i: usize,
+    b: &engine::Block,
+    dirs: A11yDirs<'_>,
+    scope: A11yScope<'_>,
+) {
+    let path = format!("{}{i}", scope.path_prefix);
+    match b {
+        engine::Block::Paragraph(p) => push_a11y_paragraph(out, p, dirs, scope, &path),
+        engine::Block::Table(t) => out.push(A11yNode::Table(build_a11y_table(
+            t, i as u32, dirs, scope, &path,
+        ))),
+    }
 }
 
 /// One paragraph node, then its text-box regions (issue #165). `path` is
@@ -22398,94 +22418,6 @@ impl Engine {
         }
     }
 
-    /// Build the accessibility node list for the current document — one node
-    /// per top-level block (PHASE_4_HEADLESS_UI.md §10). Paragraphs emit
-    /// `A11yNode::Paragraph`; tables emit `A11yNode::Table` with resolved
-    /// `rowSpan` / `colSpan` per cell so the DOM can stamp ARIA spans
-    /// directly. Phase 5 PR 3b: nested tables inside cells stay flat — the
-    /// recursive `nodes` slot is empty for nested tables until PR 4.
-    fn build_a11y_nodes(&self) -> Vec<A11yNode> {
-        let doc = self.undo.current();
-        /* Issues #552 / #731 — the DOCUMENT's default direction, and what
-        each paragraph resolves its own from. */
-        let headings = engine::toc::HeadingLevels::of(doc);
-        let direction = A11yDirs {
-            headings: &headings,
-            document: match self.document_direction() {
-                ShapingDirection::Rtl => Direction::Rtl,
-                ShapingDirection::Ltr => Direction::Ltr,
-            },
-            styles: doc.style_cascade(),
-            base: self.layout_base_direction(),
-            charts: doc.charts.as_deref(),
-        };
-        /* Issue #203 — the body walk carries the note context: reference
-        marks read as their document-order markers, and each footnote's
-        region follows the paragraph of its first reference. */
-        let notes = A11yNotes {
-            doc,
-            markers: if doc.footnote_stories.is_empty() && doc.endnote_stories.is_empty() {
-                HashMap::new()
-            } else {
-                self.painted_note_markers(doc)
-            },
-            emitted: RefCell::new(std::collections::HashSet::new()),
-        };
-        /* Issue #356 — runs read the formatting the renderer paints. */
-        let sctx = StyleContext::of(doc);
-        let mut nodes = build_a11y_nodes_of(
-            doc.blocks.iter(),
-            direction,
-            A11yScope {
-                notes: Some(&notes),
-                sctx: Some(sctx),
-                ..A11yScope::BODY
-            },
-        );
-        /* Issue #73 — mirror every REFERENCED header/footer part so
-        screen readers can reach band text (deduped by rid, stable
-        body → headers → footers order; the delta differ handles the
-        rest). */
-        doc.for_each_referenced_story(&mut |is_header, rid, blocks| {
-            let id_prefix = format!("{rid}:");
-            nodes.push(A11yNode::Story(bridge::A11yStory {
-                header: is_header,
-                rid: rid.to_string(),
-                nodes: build_a11y_nodes_of(
-                    blocks,
-                    direction,
-                    A11yScope {
-                        id_prefix: &id_prefix,
-                        /* Issue #278 — header / footer references are
-                        numbered with the document's notes: marks read
-                        as their markers and a footnote not already
-                        mirrored after a body reference gets its region
-                        after the band paragraph. */
-                        notes: Some(&notes),
-                        sctx: Some(sctx),
-                        ..A11yScope::BODY
-                    },
-                ),
-            }));
-        });
-        /* Issue #203 — endnotes: one region each, in first-reference
-        order, as the contiguous tail of the tree (the mirror wraps it in
-        a `role="doc-endnotes"` section). */
-        if !doc.endnote_stories.is_empty() {
-            let mut seen = std::collections::HashSet::new();
-            for r in doc.note_references() {
-                if r.anchor.kind != engine::NoteKind::Endnote || !seen.insert(r.anchor) {
-                    continue;
-                }
-                let marker = notes.markers.get(&r.anchor).cloned().unwrap_or_default();
-                if let Some(node) = build_a11y_note(doc, r.anchor, &marker, direction) {
-                    nodes.push(node);
-                }
-            }
-        }
-        nodes
-    }
-
     /// Issue #129 — the note labels as PAINTED: the document-order
     /// markers, with every `eachPage` footnote relabelled from the head
     /// entry of the current layout snapshot (the label its band entry and
@@ -22515,25 +22447,6 @@ impl Engine {
             }
         }
         markers
-    }
-
-    /// Build an incremental accessibility delta (Backlog #10). The first call
-    /// on an engine instance emits a single `Replace` — there is no prior tree
-    /// to diff, and a post-recovery engine must hand the UI a clean rebuild.
-    /// Every later call diffs against the cached tree, so a keystroke that
-    /// touches one paragraph emits exactly one `Update`.
-    fn build_a11y_delta(&mut self) -> Vec<A11yPatch> {
-        let next = self.build_a11y_nodes();
-        let patches = match &self.a11y_cache {
-            None => vec![A11yPatch::Replace {
-                tree: A11yTree {
-                    nodes: next.clone(),
-                },
-            }],
-            Some(prev) => a11y_delta::diff_a11y(prev, &next),
-        };
-        self.a11y_cache = Some(next);
-        patches
     }
 
     /// `Command::GetSelectionAsClipboard` — snapshot the selection as the

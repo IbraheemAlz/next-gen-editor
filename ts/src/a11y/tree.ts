@@ -50,9 +50,11 @@
  *
  * The reconciler owns `root`'s children outright — Solid renders `root` as a
  * bare `ref` host and never touches what is inside it. Patches are positional:
- * the engine's prefix/suffix diff emits Updates first, then either Inserts
- * (ascending index) or Removes, then the Relabels (a list marker's text alone,
- * by final index), so applying them in array order is correct. */
+ * the engine sends a Shift first (issue #829: the block numbers of what stands
+ * behind an Enter, in place, so a table keeps its element and the reader its
+ * cell), then the Updates, then either Inserts (ascending index) or Removes,
+ * then the Relabels (a list marker's text alone, by final index), so applying
+ * them in array order is correct. */
 import type {
     A11yCell,
     A11yNode,
@@ -338,6 +340,44 @@ interface Slot {
     marker: HTMLElement | null;
     /** The paragraph inside a list item's `<li>`; `null` for the rest. */
     para: HTMLElement | null;
+    /** Issue #829 — it names body blocks by number: a table, a text box, the
+     *  paragraph one is anchored in. */
+    numbered: boolean;
+}
+
+/** Issue #829 — whether `node` may name a body block by its number. */
+function isNumbered(node: A11yNode): boolean {
+    if (node.kind === 'PARAGRAPH') return node.runs.some((r) => r.object?.kind === 'TEXT_BOX');
+    return node.kind === 'TABLE' || node.kind === 'TEXT_BOX';
+}
+
+/** A text box's address with its body block moved by `by`; unchanged when the
+ *  address begins with a note or a header part. */
+function movedAddress(id: string, by: number): string {
+    return id.replace(/^\d+/, (block) => String(Number(block) + by));
+}
+
+/** Issue #829 — move every block number `slot` names, in place. */
+function shiftSlot(slot: Slot, by: number): void {
+    /* An item's own paragraph: its regions and nested lists are other slots. */
+    const el = slot.para ?? slot.el;
+    if (el.dataset.blockIndex !== undefined) {
+        el.dataset.blockIndex = String(Number(el.dataset.blockIndex) + by);
+    }
+    const inside = el.querySelectorAll<HTMLElement>('[data-story-id], [data-object-ref]');
+    for (const named of [el, ...inside]) {
+        const { storyId, objectRef } = named.dataset;
+        if (storyId !== undefined && named.dataset.noteKind === undefined) {
+            const id = movedAddress(storyId, by);
+            named.dataset.storyId = id;
+            named.id = textBoxDomId(id);
+        }
+        if (objectRef !== undefined) {
+            const id = movedAddress(objectRef, by);
+            named.dataset.objectRef = id;
+            named.setAttribute('href', `#${textBoxDomId(id)}`);
+        }
+    }
 }
 
 /** Issue #758 — what `node` is to the list structure around it. */
@@ -370,10 +410,11 @@ function setAttr(el: HTMLElement, name: string, value: string | null): void {
 function buildSlot(node: A11yNode, reuse?: Slot): Slot {
     const shape = shapeOf(node);
     const built = buildNode(node);
+    const numbered = isNumbered(node);
     if (shape.kind !== 'item') {
-        const numbered = shape.kind === 'other' && shape.list !== undefined;
-        const marker = numbered ? built.querySelector<HTMLElement>(':scope > .a11y-marker') : null;
-        return { el: built, shape, marker, para: null };
+        const counted = shape.kind === 'other' && shape.list !== undefined;
+        const marker = counted ? built.querySelector<HTMLElement>(':scope > .a11y-marker') : null;
+        return { el: built, shape, marker, para: null, numbered };
     }
     const { list } = shape;
     let el: HTMLElement;
@@ -390,7 +431,7 @@ function buildSlot(node: A11yNode, reuse?: Slot): Slot {
     }
     setAttr(el, 'dir', built.dir);
     setAttr(el, 'aria-level', String(list.level));
-    return { el, shape, marker, para: built };
+    return { el, shape, marker, para: built, numbered };
 }
 
 /** Put every slot where the document order and the list structure want it,
@@ -547,6 +588,12 @@ export function createA11yReconciler(root: HTMLElement): A11yReconciler {
                     lists = new Set();
                     slots = patch.tree.nodes.map((n) => buildSlot(n));
                     moved = true;
+                    break;
+                }
+                case 'SHIFT': {
+                    for (const slot of slots.slice(patch.index, patch.index + patch.count)) {
+                        if (slot.numbered) shiftSlot(slot, patch.by);
+                    }
                     break;
                 }
                 case 'UPDATE': {

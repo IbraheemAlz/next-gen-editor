@@ -8,8 +8,6 @@
 import { batch, createSignal, getOwner, onCleanup } from 'solid-js';
 import type { EngineClient } from '../engine/engine-client';
 import type {
-    A11yNode,
-    A11yTable,
     Alignment,
     AttrsMixed,
     BlockPath,
@@ -141,18 +139,37 @@ export function enginePageTopDevice(idx: number): number | null {
     return latestPageTops?.[idx] ?? null;
 }
 
+/** A top and a bottom edge per page (page-local device px). */
+interface PageEdges {
+    tops: number[];
+    bottoms: number[];
+}
+
+/** Whether `a` and `b` hold the same numbers in each of `keys`. */
+function sameColumns<K extends string>(
+    a: Record<K, number[]> | null,
+    b: Record<K, number[]> | null,
+    keys: readonly K[],
+): boolean {
+    if (!a || !b) return a === b;
+    return keys.every((k) => {
+        const [x, y] = [a[k], b[k]];
+        return x.length === y.length && x.every((v, i) => v === y[i]);
+    });
+}
+
 /* Phase 3 (#39) — per-page margins + heights (device px) mirrored for
  * the non-reactive pointer path's header/footer zone gate, and the
  * active story ref for its already-in-this-story exemption. Margins
  * ride every `Painted` (real + synthetic), so the gate stays exact for
  * mixed-geometry sections without a mid-gesture worker round-trip. */
-let latestPageMargins: { tops: number[]; bottoms: number[] } | null = null;
+let latestPageMargins: PageEdges | null = null;
 let latestPageHeights: number[] | null = null;
 /* Issue #71 — per-page EFFECTIVE body extents (page-local device px).
  * Once a band spills past its margin the paginator pushes the body
  * edge, and the whole painted band must stay double-clickable — these
  * supersede the raw margins for the zone gate when present. */
-let latestContentExtents: { tops: number[]; bottoms: number[] } | null = null;
+let latestContentExtents: PageEdges | null = null;
 
 const [editingStorySig, setEditingStorySig] = createSignal<
     BridgeStoryRef | undefined
@@ -597,12 +614,6 @@ export function createEngineStore(client: EngineClient) {
     const [uiError, setUiError] = createSignal<string | null>(null, {
         equals: false,
     });
-    /* Mirror of every table in the document — extracted from the a11y
-       delta stream so the Table panel can list/target tables by
-       BlockPath::top(block_index). The current paragraph-flat
-       LogicalPos can't address a cell, so PR 3b targets tables by
-       block index rather than by caret position. */
-    const [tables, setTables] = createSignal<A11yTable[]>([]);
     /* PR 4 — selection flavour. Linear by default; `TableCells` when the
        drag stayed inside a single table and covered multiple cells. */
     const [selectionKind, setSelectionKind] = createSignal<SelectionKind>({ kind: 'LINEAR' });
@@ -623,31 +634,25 @@ export function createEngineStore(client: EngineClient) {
        block; gates the shell's scroll-driven EXPAND_LAYOUT dispatches
        (an expand past a fully-laid-out tail would repaint for nothing). */
     const [isFullLayout, setIsFullLayout] = createSignal(false);
-    const [pageGeometry, setPageGeometry] = createSignal<PageGeometry | null>(null);
+    /* Issue #922 — the geometry signals move only with the numbers: every
+       keystroke paints, and each page card reads them. */
+    const [pageGeometry, setPageGeometry] = createSignal<PageGeometry | null>(null, {
+        equals: (a, b) => a?.ratio === b?.ratio && sameColumns(a, b, ['tops', 'heights', 'widths']),
+    });
+    const sameEdges = {
+        equals: (a: PageEdges | null, b: PageEdges | null) => sameColumns(a, b, ['tops', 'bottoms']),
+    };
     /* Phase 3 (#39) — reactive per-page margins (device px) for the
        StoryModeOverlay's dim + band-outline geometry. */
-    const [marginGeometry, setMarginGeometry] = createSignal<{
-        tops: number[];
-        bottoms: number[];
-    } | null>(null);
+    const [marginGeometry, setMarginGeometry] = createSignal<PageEdges | null>(null, sameEdges);
     /* Issue #505 — reactive twin of `latestContentExtents` (page-local
        device px of each page's EFFECTIVE body top / bottom edge: the
        margins pushed inward by a band that overflows them). The story
        overlay outlines the band the zone gate tests against, so the
        band you double-click, the band that lights up and the band the
        entry caret sits in are one region. */
-    const [contentGeometry, setContentGeometry] = createSignal<{
-        tops: number[];
-        bottoms: number[];
-    } | null>(null);
-    let nodes: A11yNode[] = [];
+    const [contentGeometry, setContentGeometry] = createSignal<PageEdges | null>(null, sameEdges);
     let announced = false;
-
-    const recomputeTables = (): void => {
-        const out: A11yTable[] = [];
-        for (const n of nodes) if (n.kind === 'TABLE') out.push(n);
-        setTables(out);
-    };
 
     /** `PAINTED.image_count`: every picture of the body and its text boxes,
      *  laid out or not. */
@@ -909,22 +914,6 @@ export function createEngineStore(client: EngineClient) {
                 void refreshImageRects();
             }
         } else if (ev.type === 'ACCESSIBILITY_TREE_DELTA') {
-            /* Mirror the patch stream into the local `nodes` array so the
-               Table panel sees the same view the reconciler renders. */
-            for (const patch of ev.patches) {
-                if (patch.type === 'REPLACE') {
-                    nodes = [...patch.tree.nodes];
-                } else if (patch.type === 'UPDATE') {
-                    nodes[patch.index] = patch.node;
-                } else if (patch.type === 'INSERT') {
-                    nodes.splice(patch.index, 0, patch.node);
-                } else if (patch.type === 'REMOVE') {
-                    nodes.splice(patch.index, 1);
-                }
-                /* `RELABEL` (issue #758) moves no node and names paragraphs
-                   only: nothing here reads their list markers. */
-            }
-            recomputeTables();
             /* The first delta from a fresh engine is a single REPLACE; use its
                node count for the one-time "document loaded" announcement. */
             if (!announced) {
@@ -974,7 +963,6 @@ export function createEngineStore(client: EngineClient) {
         assertiveAnnouncement,
         uiError,
         setUiError,
-        tables,
         selectionKind,
         documentHeight,
         estimatedDocumentHeight,

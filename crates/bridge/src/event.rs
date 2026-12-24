@@ -2479,9 +2479,9 @@ pub struct A11yCell {
 
 /// One incremental patch to the mirrored accessibility tree (Backlog #10).
 ///
-/// Patches in a delta apply in order against the current node list:
-/// every `Update` first, then either the `Insert`s (ascending index) or the
-/// `Remove`s — a prefix/suffix diff only ever grows or shrinks one contiguous
+/// Patches in a delta apply in order against the current node list: a
+/// `Shift` first, then every `Update`, then either the `Insert`s (ascending
+/// index) or the `Remove`s — a prefix/suffix diff only ever grows or shrinks one contiguous
 /// region, so a single delta never mixes inserts and removes — and last the
 /// `Relabel`s, whose indices are therefore those of the final list.
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
@@ -2504,6 +2504,14 @@ pub enum A11yPatch {
     /// every later item: this says so in a few bytes per item instead of
     /// re-sending their text.
     Relabel { index: u32, markers: Vec<String> },
+    /// Issue #829 — body blocks came or went in front of the `count` nodes
+    /// from `index` on, and nothing else about them changed: every block
+    /// number they name moves by `by`. That is the `block_index` of a table
+    /// that is one of these nodes, and the leading number of a text box's
+    /// address ([`A11yTextBox::id`], the `object.id` of the run it is anchored
+    /// in), wherever it stands inside them. An address that does not begin
+    /// with a number (a box in a note, `footnote-1:0@5`) stays.
+    Shift { index: u32, count: u32, by: i32 },
 }
 
 #[cfg(test)]
