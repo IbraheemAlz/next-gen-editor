@@ -233,6 +233,7 @@ export type {
     DocumentDefaults,
     DefaultPageSize,
     ErrorKind,
+    FilePasswordState,
     ReadWarning,
     ReadWarningKind,
     SaveNote,

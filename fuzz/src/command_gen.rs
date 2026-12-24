@@ -2506,6 +2506,7 @@ classify_variants! {
     SortParagraphs { .. } => true, // gen_table_command (#921)
     GetTextFields { .. } => false,
     GoToNote => true, // gen_note_command (#133)
+    SetDocumentPassword { .. } => false,
 }
 
 thread_local! {

@@ -61,6 +61,17 @@ pub enum DocxError {
     /// non-AES cipher, a non-SHA hash) or its descriptor is malformed.
     #[error("the document is encrypted with an unsupported scheme: {0}")]
     UnsupportedEncryption(String),
+    /// Issue #445 — the password is right, but the encrypted package is not
+    /// the one its own HMAC was made of ([MS-OFFCRYPTO] `dataIntegrity`).
+    #[error(
+        "the encrypted content does not match its checksum: the file was damaged or changed \
+         after it was saved"
+    )]
+    IntegrityFailed,
+    /// Issue #445 — the platform gave no random numbers, so no key can be
+    /// made and nothing was encrypted.
+    #[error("the document could not be encrypted: no random numbers are available")]
+    NoRandomNumbers,
 }
 
 /// Issue #564 — what a walk that keeps a subtree it cannot type as OPAQUE

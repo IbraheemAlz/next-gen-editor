@@ -74,6 +74,7 @@ pub use opc::archive::{
     read_docx_with_settings,
 };
 pub use opc::cfb::{CompoundFileKind, sniff_compound_file};
+pub use opc::encrypt::encrypt_package;
 pub use opc::limits::{PackageLimit, PackageLimits};
 pub use opc::word_file::WordFile;
 pub use parts::omml::{pasted_formula, read_formula};

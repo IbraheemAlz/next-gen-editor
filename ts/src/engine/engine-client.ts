@@ -16,6 +16,7 @@ import type {
     DocFormat,
     DocumentDefaults,
     Event,
+    FilePasswordState,
     RendererDowngrade,
 } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
 import type { FileSave, RevisionSnapshot, SessionAside } from '@nge/core';
@@ -41,6 +42,8 @@ import {
     type RendererStreak,
 } from './event-log';
 import { foldDownload, foldReply, foldWritten, type CleanMark } from './clean-state';
+import { KnownPasswords } from './file-passwords';
+import { setRowKey, tabRowKey, type RowKey } from './sealed-rows';
 import { claimTabSession } from './tab-session';
 import { devHooksEnabled } from '../dev-hooks';
 
@@ -407,6 +410,10 @@ type Resolver = (v: WorkerReply) => void;
  *  set (which had drifted from the worker's log filter on GET_IMAGE_RECTS). */
 const isWrite = (cmd: Command): boolean => !commandMeta(cmd.type).read_only;
 
+/** Whether a recovery from `log` has anything to start from. */
+const bringsBack = (log: RecoveryLog): boolean =>
+    log.commands.length > 0 || log.candidates.some((c) => c.snapshot.length > 0);
+
 export class EngineClient {
     private worker!: Worker;
     private nextId = 1;
@@ -479,6 +486,10 @@ export class EngineClient {
     private mark: CleanMark = { clean: true };
     /** Issue #895 - the replies of `saveForFile`. */
     private fileReplies = new WeakSet<Event>();
+    /** Issue #446 - the passwords sent, for the worker that takes over after a
+     *  crash. In this page's memory only. */
+    private passwords = new KnownPasswords();
+    private passwordState: FilePasswordState = 'None';
     /** Issue #388 - a reload that carries the document was prepared: the
      *  document is not at risk, so the unload guard stays quiet. */
     private carryOverPrepared = false;
@@ -489,6 +500,9 @@ export class EngineClient {
     /** Issue #426 - the event-log database this tab owns
      *  (`tab-session.ts`); sent to every worker generation. */
     private logDb: string = PRIMARY_DB;
+    /** Issue #446 - what this tab encrypts its rows with; sent like `logDb`.
+     *  `undefined`: the browser gives none, and such rows are not written. */
+    private rowKey: RowKey | undefined;
     /** Issue #330 — set from the moment the shell is asked to remount a
      *  canvas and call `recover()` until that recovery settles. Lets
      *  "Reload engine" join a recovery already under way instead of
@@ -621,6 +635,13 @@ export class EngineClient {
     }
 
     private async start(canvas: OffscreenCanvas): Promise<void> {
+        /* Issue #446 - before anything reads or writes a log: what this tab
+           encrypts the rows of a document with a password with. */
+        this.rowKey = await tabRowKey().catch((e: unknown) => {
+            console.warn('[event-log] a document with a password cannot be stored here', e);
+            return undefined;
+        });
+        setRowKey(this.rowKey);
         /* Issue #426 - which event-log database is this tab's? Taken
            before anything reads or clears a log. Storage trouble falls
            back to the primary (the pre-#426 behaviour). */
@@ -658,10 +679,7 @@ export class EngineClient {
            log actually holds something; an empty one is a normal boot. */
         if (takeCarryOver(this.documentId)) {
             const log = await loadRecoveryLog().catch(() => undefined);
-            if (
-                log &&
-                (log.commands.length > 0 || log.candidates.some((c) => c.snapshot.length > 0))
-            ) {
+            if (log && bringsBack(log)) {
                 /* Issue #388 - the carried log keeps its own marker. */
                 this.mark = { clean: (await loadCleanMarker().catch(() => undefined)) !== false };
                 this.setPrevious(await listArchive().catch(() => []));
@@ -692,6 +710,7 @@ export class EngineClient {
                 canvas,
                 documentId: this.documentId,
                 logDb: this.logDb,
+                ...(this.rowKey ? { rowKey: this.rowKey } : {}),
                 ...(this.mockBackend ? { mockBackend: this.mockBackend } : {}),
                 ...(this.probesGpu ? { probeGpu: true } : {}),
             },
@@ -730,11 +749,17 @@ export class EngineClient {
             try {
                 await archiveLog();
             } catch (e: unknown) {
+                /* Issue #446 - what only another tab can read is nothing that
+                   could be reopened here. */
+                setAside = await loadRecoveryLog().then(
+                    (log) => !bringsBack(log),
+                    () => false,
+                );
                 console.error(
-                    '[recovery] the previous unsaved session could not be set aside; reopening it',
+                    '[recovery] the previous unsaved session could not be set aside' +
+                        (setAside ? '' : '; reopening it'),
                     e,
                 );
-                setAside = false;
             }
         }
         this.setPrevious(
@@ -1403,11 +1428,13 @@ export class EngineClient {
                 type: 'RECOVER',
                 canvas,
                 logDb: this.logDb,
+                ...(this.rowKey ? { rowKey: this.rowKey } : {}),
                 candidates: recoveryLog.candidates,
                 commands: recoveryLog.commands,
                 lastSeq: recoveryLog.lastSeq,
                 logComplete: recoveryLog.logComplete,
                 journalGapSeqs: recoveryLog.journalGapSeqs,
+                passwords: this.passwords.all(),
                 ...(this.mockBackend ? { mockBackend: this.mockBackend } : {}),
                 ...(this.probesGpu ? { probeGpu: true } : {}),
                 ...(this.downgrade ? { rendererDowngrade: this.downgrade } : {}),
@@ -1501,9 +1528,8 @@ export class EngineClient {
     /**
      * Issue #85 fault injection (test hook, ts/e2e/crash-recovery.spec.ts):
      * make the worker trap the wasm instance for real after its next
-     * `afterCommands` logged commands, flushing the event log first. Unlike
-     * `forceTrap()` this exercises the genuine `RuntimeError` → close →
-     * respawn → `RECOVER` path.
+     * `afterCommands` logged commands. Unlike `forceTrap()` this exercises
+     * the genuine `RuntimeError` → close → respawn → `RECOVER` path.
      */
     async armTrap(afterCommands = 1): Promise<void> {
         const r = await this.send({ type: 'ARM_TRAP', after_commands: afterCommands });
@@ -1593,6 +1619,11 @@ export class EngineClient {
         return this.fileReplies.has(evt);
     }
 
+    /** Issue #445 - what the engine last said about the document's password. */
+    get filePassword(): FilePasswordState {
+        return this.passwordState;
+    }
+
     private async post(
         cmd: Command,
         transfer: Transferable[],
@@ -1614,15 +1645,20 @@ export class EngineClient {
             /* Issues #793 / #751 - a command that evaluates DATE / TIME
                fields is stamped with the time it is issued. */
             const clock = clockFor(cmd);
+            const passwordId = this.passwords.sent(cmd);
             r = await this.send(
                 {
                     cmd,
                     ...(clock === undefined ? {} : { clock }),
                     ...(forFile ? { forFile } : {}),
+                    ...(passwordId === undefined ? {} : { passwordId }),
                 },
                 transfer,
                 write,
             );
+            if (passwordId !== undefined && r.evt?.type === 'ERROR') {
+                this.passwords.refused(passwordId);
+            }
             if (settleOpen && r.ok && r.evt?.type !== 'ERROR') this.documentHeld = true;
         } finally {
             if (write) this.pendingWrites -= 1;
@@ -1884,6 +1920,7 @@ export class EngineClient {
         if (msg.evt?.type === 'CHECKPOINT_STATE' && msg.id === undefined) {
             this.onCheckpointState(msg.evt);
         }
+        if (msg.evt?.type === 'DOCUMENT_PASSWORD') this.passwordState = msg.evt.state;
         /* Issue #260 — the epoch moves before subscribers see the reply. */
         if (this.writeIds.delete(msg.id)) this.writeEpochCounter += 1;
         const cb = this.pending.get(msg.id);

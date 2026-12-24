@@ -13,6 +13,7 @@ vi.mock('./tab-session', () => ({
 
 import { EngineClient, VELLO_TRAP_LIMIT, type RecoveryInfo } from './engine-client';
 import * as eventLog from './event-log';
+import { setRowKey, tabRowKey } from './sealed-rows';
 
 interface Sent {
     id: number;
@@ -588,6 +589,20 @@ describe('a previous session that cannot be set aside (#646)', () => {
         await p;
         expect(client.previousSessions).toHaveLength(1);
         expect(client.previousSessions[0]!.commandCount).toBe(1);
+    });
+
+    it('is not reopened when only another tab can read it (#446)', async () => {
+        setRowKey(await tabRowKey());
+        await eventLog.appendCommand(1, insertText('of a closed tab'), { sealed: true });
+        await eventLog.writeCleanMarker(false);
+        failArchiveWrites();
+        const p = client.init(canvas());
+        const init = await posted('INIT');
+        worker().reply(init.id, { renderer: 'canvas2d' });
+        await p;
+        expect(FakeWorker.instances.some((w) => w.byType('RECOVER'))).toBe(false);
+        expect(client.previousSessions).toEqual([]);
+        expect(client.hasUnsavedChanges).toBe(false);
     });
 
     it('a clean log is neither archived nor reopened', async () => {

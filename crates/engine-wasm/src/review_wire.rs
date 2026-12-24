@@ -214,7 +214,8 @@ impl Engine {
             | Event::CheckpointState { .. }
             | Event::CanvasContext { .. }
             | Event::MissingGlyphs { .. }
-            | Event::MathFontWanted => {}
+            | Event::MathFontWanted
+            | Event::DocumentPassword { .. } => {}
         }
     }
 

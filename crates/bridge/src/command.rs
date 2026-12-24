@@ -9,6 +9,7 @@ use crate::common::{
     PictureFraming, PictureOffset, PictureSize, Point, Rect, RendererDowngrade, TextBoxHop,
     UnderlineStyle, VerticalScript,
 };
+use crate::password::Password;
 use crate::review::{ChangeTarget, MarkupView};
 use crate::table::{
     CellMarginSides, ParagraphSortKey, TableAlignment, TableAutoFit, TableAxis, TableCellsPatch,
@@ -219,17 +220,17 @@ pub enum Command {
         #[serde(default)]
         #[tsify(optional)]
         limits: Option<PackageLimitsOverride>,
-        /// Issue #345 — the password of an encrypted (MS-OFFCRYPTO agile or
-        /// standard) `.docx`. Without one an encrypted package answers
-        /// `Event::Error { kind: EncryptedDocument }`; a wrong one `kind:
-        /// WrongPassword`. Ignored for a plain package and the text
-        /// formats. Additive (`None` = the pre-#345 shape) and NEVER
+        /// Issue #345 — the password of an encrypted `.docx` (MS-OFFCRYPTO
+        /// agile or standard) or `.doc` (issue #582). Without one such a file
+        /// answers `Event::Error { kind: EncryptedDocument }`; a wrong one
+        /// `kind: WrongPassword`. Ignored for a file without a password and
+        /// the text formats. Additive (`None` = the pre-#345 shape) and NEVER
         /// journaled: the worker strips it before the command reaches the
-        /// event log. Opening decrypts in memory only — a later save writes
-        /// an unencrypted package.
+        /// event log. A later save writes the file with it again (issue
+        /// #445, [`crate::Event::DocumentPassword`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
-        password: Option<String>,
+        password: Option<Password>,
     },
     SaveDocument {
         format: DocFormat,
@@ -1971,6 +1972,22 @@ pub enum Command {
     /// its note, and from a note back behind its reference; the view follows.
     /// Answers `SelectionChanged`; anywhere else nothing moves.
     GoToNote,
+    /// Issue #445 — Word's "Encrypt with Password": the next save writes the
+    /// file with this password, with none (or an empty one) a file everybody
+    /// can read. The document has unsaved changes until then; no undo step.
+    /// Replies [`crate::Event::DocumentPassword`]; `OutOfRange` for one that
+    /// is too long.
+    SetDocumentPassword {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        password: Option<Password>,
+        /// A password was given and is not told here: what the journal keeps
+        /// of this command. The engine knows from it that the file must not
+        /// be written without one ([`crate::FilePasswordState::Forgotten`]).
+        #[serde(default)]
+        #[tsify(optional)]
+        withheld: bool,
+    },
 }
 
 /// Issue #1050 — where in a header or footer the page number stands.

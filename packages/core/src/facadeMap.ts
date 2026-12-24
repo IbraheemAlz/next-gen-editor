@@ -222,6 +222,8 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     SET_MARKUP_VIEW: 'setMarkupView',
     GO_TO_CHANGE: 'goToChange',
     RESOLVE_SELECTED_CHANGES: 'resolveSelectedChanges',
+    /* ---- The file's password (#445) ------------------------------------- */
+    SET_DOCUMENT_PASSWORD: 'setDocumentPassword',
 };
 
 /** What a facade member dispatches: live command types, `'host'` (a host
@@ -396,6 +398,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         exportPdf: ['EXPORT_PDF'],
         exportHtml: ['SAVE_DOCUMENT'],
         exportPlainText: ['SAVE_DOCUMENT'],
+        setDocumentPassword: ['SET_DOCUMENT_PASSWORD'],
         closeDocument: ['CLOSE_DOCUMENT'],
         goToPage: ['GO_TO_PAGE'],
         getSelectionAsClipboard: ['GET_SELECTION_AS_CLIPBOARD'],

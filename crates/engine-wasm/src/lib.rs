@@ -75,6 +75,8 @@ mod export_report;
 /// Issues #126 / #782 — field overlays on laid-out paragraphs, cells
 /// included: the one builder and the box ↔ model walks.
 mod field_layout;
+/// Issue #445 — the password of the open document's file.
+mod file_password;
 /// Issue #922 — line geometry of the pages a question is about.
 mod geometry_window;
 /// Epic #555 row 2 — caret stops on grapheme cluster boundaries only.
@@ -487,6 +489,10 @@ struct EngineSnapshotV1 {
     /// takes the character the user saw. Absent while all are shown.
     #[serde(skip_serializing_if = "bridge::MarkupView::is_default")]
     markup_view: bridge::MarkupView,
+    /// Issue #445 — the document's file has a password. Which one is never
+    /// written down ([`file_password`]).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    file_has_password: bool,
 }
 
 /// Issue #212 — the cached detached package (see `Engine::detached_package`).
@@ -1805,6 +1811,8 @@ pub struct Engine {
     /// Issues #47 / #67 — how the page shows tracked changes
     /// ([`review_view`]). A view: no history, nothing a save writes.
     review: review_view::ReviewPage,
+    /// Issue #445 — what a save protects the file with ([`file_password`]).
+    file_password: file_password::FilePassword,
 }
 
 /// Issue #615 — see [`Engine::placed_ends`].
@@ -1884,6 +1892,7 @@ fn assemble_engine(
         layout_audit: std::rc::Rc::default(),
         placed_ends: None,
         review: Default::default(),
+        file_password: Default::default(),
     }
 }
 
@@ -2175,6 +2184,13 @@ impl Engine {
     pub fn selection_event(&mut self) -> Result<JsValue, JsValue> {
         serde_wasm_bindgen::to_value(&self.selection_changed())
             .map_err(|e| JsValue::from_str(&format!("encode selection: {e}")))
+    }
+
+    /// Issue #445 — whether the open document's file has a password, as the
+    /// `Event::DocumentPassword` the worker broadcasts when it changed.
+    pub fn password_event(&self) -> Result<JsValue, JsValue> {
+        serde_wasm_bindgen::to_value(&self.password_state_event())
+            .map_err(|e| JsValue::from_str(&format!("encode password state: {e}")))
     }
 
     /// Sprint 10 — drain queued `aria-live` announcements as
@@ -11731,10 +11747,12 @@ impl Engine {
 
     /// Issue #194 — replace the whole undo stack (load / reset / restore).
     /// A fresh stack restarts its revision at 0, which `apply`'s revision
-    /// comparison cannot see, so the swap is itself a mutation.
+    /// comparison cannot see, so the swap is itself a mutation. Another
+    /// document has no password until its opener says so (issue #445).
     fn install_undo_stack(&mut self, stack: UndoStack) {
         self.undo = stack;
         self.mutation_seq += 1;
+        self.file_password = Default::default();
     }
 
     async fn apply_command(&mut self, mut cmd: Command) -> Event {
@@ -11960,7 +11978,7 @@ impl Engine {
                         defaults,
                         limits,
                         new_name,
-                        password.as_deref(),
+                        password.as_ref().map(bridge::Password::as_str),
                     )
                 }
                 /* Issue #339 — `.txt` / `.html` open through the engine's
@@ -12286,6 +12304,9 @@ impl Engine {
                 header,
             } => self.do_sort_paragraphs(keys, separator, header),
             Command::GetTextFields { other } => self.do_get_text_fields(other),
+            Command::SetDocumentPassword { password, withheld } => {
+                self.do_set_document_password(password, withheld)
+            }
             Command::MergeCells {
                 table_path,
                 from_row,
@@ -13707,6 +13728,7 @@ impl Engine {
             mark_selection: self.live_mark_selection().cloned(),
             undo_carets,
             markup_view: self.markup_view(),
+            file_has_password: self.file_password != file_password::FilePassword::None,
         }
     }
 
@@ -13983,6 +14005,7 @@ impl Engine {
         self.review_author = s.review_author;
         self.review_date = s.review_date;
         self.document_name = s.document_name;
+        self.file_password = file_password::FilePassword::of_snapshot(s.file_has_password);
         self.composition = None;
         self.composition_flushed = false;
         /* The fresh stack restarts its revision counter at 0 — every
@@ -24172,7 +24195,8 @@ impl Engine {
     /// name says so: `x.doc` → `x.docx`). What the importer does not model
     /// yet rides `DocumentLoaded.warnings` as `LegacyContentNotImported`;
     /// a refusal goes through `open_error::doc_open_error_event` and
-    /// changes nothing (issue #341).
+    /// changes nothing (issue #341). The `.docx` keeps the password of a
+    /// document that had one (issue #582).
     fn load_doc_bytes(
         &mut self,
         bytes: &[u8],
@@ -24180,13 +24204,14 @@ impl Engine {
         defaults: Option<DocumentDefaults>,
         limits: Option<bridge::PackageLimitsOverride>,
         new_name: Option<String>,
+        password: Option<&str>,
     ) -> Event {
         /* A compound file is read in place (nothing inflates): the file
         itself is bounded like one package part. */
         if let Some(refused) = text_file_over_limits(bytes.len(), limits) {
             return refused;
         }
-        let import = match format_doc::read_doc(bytes) {
+        let import = match format_doc::read_doc_with_password(bytes, password) {
             Ok(import) => import,
             Err(e) => return open_error::doc_open_error_event(origin, &e),
         };
@@ -24194,13 +24219,15 @@ impl Engine {
         self.exit_story_to_body();
         self.document_name = new_name.map(|n| docx_name_for_legacy(&n));
         let warnings = read_report::legacy_not_imported_warnings(&import.not_imported);
-        self.open_built_document(
+        let opened = self.open_built_document(
             import.document,
             defaults,
             !import.has_page_setup,
             false,
             warnings,
-        )
+        );
+        self.file_password = file_password::FilePassword::of_opened(password, import.had_password);
+        opened
     }
 
     /// Issue #338 — `Command::CloseDocument` (File > New and File >
@@ -24262,9 +24289,10 @@ impl Engine {
     /// `Event::Error { kind: PackageTooLarge }`; the open document, the
     /// undo stack and every per-document cache stay untouched.
     ///
-    /// Issue #345 — `password` opens an encrypted (MS-OFFCRYPTO) package;
+    /// Issues #345 / #582 — `password` opens an encrypted package or `.doc`;
     /// without it one answers `kind: EncryptedDocument` (also for a scheme
-    /// the reader does not decrypt), a wrong one `kind: WrongPassword`.
+    /// the reader does not decrypt), a wrong one `kind: WrongPassword`. The
+    /// document keeps it for its saves ([`file_password`]).
     fn load_docx_bytes_with_limits(
         &mut self,
         bytes: &[u8],
@@ -24278,11 +24306,9 @@ impl Engine {
         (`D0 CF 11 E0 A1 B1 1A E1`) that is not an MS-OFFCRYPTO encrypted
         OOXML package is a legacy binary document — the `.doc` importer
         reads it (and names an `.xls` / Word 95 file for what it is);
-        a ZIP (or anything else) goes to the `.docx` reader as before. A
-        password is ignored for a `.doc` (an encrypted one is refused as
-        `EncryptedDocument`: decryption is not implemented). */
+        a ZIP (or anything else) goes to the `.docx` reader as before. */
         if format_doc::is_legacy_compound_file(bytes) {
-            return self.load_doc_bytes(bytes, origin, defaults, limits, new_name);
+            return self.load_doc_bytes(bytes, origin, defaults, limits, new_name, password);
         }
         let (default_page_size, widow_control_default) = host_defaults(defaults);
         let limits = package_limits(limits);
@@ -24315,7 +24341,13 @@ impl Engine {
                 is visibly degraded, never indistinguishable from a clean
                 one. */
                 let warnings = read_report::bridge_read_warnings(&archive.warnings);
-                if let Err(e) = self.install_new_document(archive.document) {
+                let installed = self.install_new_document(archive.document);
+                self.file_password = file_password::FilePassword::of_opened(
+                    password,
+                    format_docx::sniff_compound_file(bytes)
+                        == Some(format_docx::CompoundFileKind::EncryptedPackage),
+                );
+                if let Err(e) = installed {
                     return *e;
                 }
                 /* Issue #329 — what the layout substitutes for the
@@ -24350,6 +24382,9 @@ impl Engine {
     /// Sprint 3 (UI Edition) — shared body for the legacy `SaveDocx`
     /// and the new `SaveDocument { format: Docx }` commands.
     fn save_docx_bytes(&self, origin: &'static str) -> Event {
+        if let Some(refused) = self.refuse_unprotected_save(origin) {
+            return refused;
+        }
         /* Issue #77 — restamp every field's cached result with its live
         value before serializing (Word does the same at save), so a
         reader that never evaluates fields still shows current text.
@@ -24369,7 +24404,9 @@ impl Engine {
         retained source package (`write_docx`: every sibling part
         byte-identical); an engine-authored one through the minimal-package
         writer. */
-        match format_docx::save_docx_with_notes(&doc) {
+        let written = format_docx::save_docx_with_notes(&doc)
+            .and_then(|(package, notes)| Ok((self.file_password.seal(package)?, notes)));
+        match written {
             Ok((bytes, notes)) => {
                 let size = bytes.len() as u32;
                 /* Issue #485 - the writer's repairs ride the reply: a
@@ -26042,6 +26079,7 @@ mod tests {
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
             review: Default::default(),
+            file_password: Default::default(),
         };
         let cmd_js = serde_wasm_bindgen::to_value(&Command::Ping).expect("encode ping");
         let evt_js = engine
@@ -26927,6 +26965,7 @@ mod tests {
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
             review: Default::default(),
+            file_password: Default::default(),
         };
         e.do_move_caret(MoveDirection::DocHome, false);
         assert_eq!(e.selection.as_ref().unwrap().caret.offset, 0);
@@ -27002,6 +27041,7 @@ mod tests {
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
             review: Default::default(),
+            file_password: Default::default(),
         };
         e.do_move_caret(MoveDirection::Right, false);
         /* RTL flip: visual-Right is logical-backward, so 4 → 2. */
@@ -27068,6 +27108,7 @@ mod tests {
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
             review: Default::default(),
+            file_password: Default::default(),
         };
         e.do_move_caret(MoveDirection::Left, false);
         /* RTL flip: visual-Left is logical-forward, so 4 → 6. */
@@ -27216,6 +27257,7 @@ mod tests {
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
             review: Default::default(),
+            file_password: Default::default(),
         };
         e.do_delete_at_caret(false, true);
         /* "done" deleted → "isn't " remains. The whitespace-classifier
@@ -27945,6 +27987,7 @@ mod tests {
                 layout_audit: std::rc::Rc::default(),
                 placed_ends: None,
                 review: Default::default(),
+                file_password: Default::default(),
             }
         }
 
@@ -31779,6 +31822,7 @@ mod tests {
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
             review: Default::default(),
+            file_password: Default::default(),
         }
     }
 
@@ -37574,6 +37618,9 @@ mod export_report_tests;
 /// Issue #345 — encrypted packages + document protection enforcement.
 #[cfg(test)]
 mod document_protection_tests;
+/// Issue #445 — a document opened with a password is saved with it.
+#[cfg(test)]
+mod file_password_tests;
 
 /// Issue #491 — a damaged package answers the typed `DocumentUnreadable`
 /// with the open document untouched (the dispatcher path needs `fuzz-native`).
