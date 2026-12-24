@@ -1869,9 +1869,11 @@ Moved to `.claude/rules/doc-import.md`.
 - **A field over several paragraphs is whole, or it is text** (#1177): ONE rule,
   `engine/src/whole_fields.rs`, asked by `push_edit` and by a decided revision,
   so no command looks for itself. What lost an end, or all between its ends,
-  loses the rest of its marks; an end exactly at the edge of a deletion stays;
-  what a file brought half stays half. In a table cell such a field is two runs
-  of markup (`keep_open_fields`), which the same rule reads.
+  loses the rest of its marks; an end exactly at the edge of a deletion stays
+  (an accepted one: `drop_ends_inside`); what a file brought half stays half,
+  and an empty list of contents that a rejected update leaves is one still. In a
+  table cell such a field is two runs of markup (`keep_open_fields`), which the
+  same rule reads.
 - **A table of figures is a `TOC` with `\c`** (or `\a`: without label and
   number): `TocSwitches::captions`. Same collector, builder and resolver as the
   table of contents; entries in `table of figures` (`TableofFigures`). Captions

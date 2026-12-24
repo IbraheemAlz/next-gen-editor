@@ -487,6 +487,8 @@ fn a_table_of_figures_brought_up_to_date_is_recorded() {
             true => body,
             false => body.replace("<w:pStyle w:val=\"TableofFigures\"/>", ""),
         };
+        /* The marks its page numbers look for are there. */
+        let body = body.replace("_Ref", "_Toc");
         check(
             &fixtures::docx_with_styles(&format!("{body}{A4}"), &styles),
             &update,
@@ -516,6 +518,40 @@ fn a_deleted_table_of_contents_goes_whole() {
                 assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
             });
         }
+    }
+}
+
+/// What is deleted above a list that was brought up to date does not take the
+/// beginning of the field along.
+#[test]
+fn a_list_stays_one_when_the_line_above_it_goes_too() {
+    let headings = [(1, "Boats"), (2, "Ships")];
+    let edit = |e: &mut Engine| {
+        let above = BridgeLogicalRange {
+            start: bpos_top(0, 0),
+            end: bpos_top(1, 0),
+        };
+        let evt = apply(e, Command::DeleteRange { range: above });
+        assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
+        update(e);
+    };
+    for end in [End::Behind, End::InFrontOf, End::Inside] {
+        let source = contents(&[(1, "Rafts", "1"), (2, "Ships", "1")], &headings, end);
+        let mut plain = open(&source);
+        edit(&mut plain);
+        let mut e = open(&source);
+        let first = e.undo.stored().to_plain_text();
+        track(&mut e, true);
+        edit(&mut e);
+        apply(&mut e, Command::AcceptAllRevisions);
+        let (is, wanted) = (e.undo.stored(), plain.undo.stored());
+        assert_eq!(is.to_plain_text(), wanted.to_plain_text(), "{end:?}");
+        assert_eq!(wanted.toc_regions().len(), 1, "{end:?}");
+        assert_eq!(is.toc_regions().len(), 1, "{end:?}");
+        apply(&mut e, Command::Undo);
+        apply(&mut e, Command::RejectAllRevisions);
+        assert_eq!(e.undo.stored().to_plain_text(), first, "{end:?}");
+        assert_eq!(e.undo.stored().toc_regions().len(), 1, "{end:?}");
     }
 }
 
