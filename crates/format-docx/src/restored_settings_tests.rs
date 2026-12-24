@@ -237,6 +237,32 @@ fn an_older_sessions_styles_are_the_files() {
     }
 }
 
+/// Issue #935 — a session of a build that did not read what lies over the page
+/// colour: it comes from the file, unless the page got another colour since, and
+/// a save keeps it.
+#[test]
+fn an_older_sessions_page_keeps_its_fill() {
+    use crate::test_fixtures::{flag_png, page_fill_docx};
+    let docx = page_fill_docx("r:id=\"rId4\" type=\"tile\"", &flag_png());
+    let doc = read_docx(&docx).expect("read").document;
+    assert!(doc.settings.page_fill.as_ref().is_some_and(|f| f.tiled));
+    let mut old = doc.clone();
+    old.settings.page_fill = None;
+    let mut white = old.clone();
+    white.settings.page_color = None;
+    let mut history = [old, white];
+    complete_restored_settings(&mut history, 8);
+    assert_eq!(history[0].settings.page_fill, doc.settings.page_fill);
+    assert_eq!(history[1].settings.page_fill, None);
+    let saved = save_docx(&history[0]).expect("save");
+    let name = "word/document.xml";
+    assert!(part(&saved, name) == part(&docx, name));
+    /* In a snapshot of this build it means that it was taken away. */
+    history[0].settings.page_fill = None;
+    complete_restored_settings(&mut history, engine::snapshot::FORMAT_VERSION);
+    assert_eq!(history[0].settings.page_fill, None);
+}
+
 /// Issue #1182 — what the session changed in a style stays changed.
 #[test]
 fn a_style_the_session_changed_stays_changed() {

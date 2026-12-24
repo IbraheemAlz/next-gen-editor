@@ -262,8 +262,11 @@ paths:
   colour is two facts in two parts,
   `<w:background w:color>` (`page_background.rs`; a `w:themeColor` beside it is
   `DocumentSettings::page_color_theme` and wins over the cached RGB, #938) and
-  the `displayBackgroundShape` toggle; a `<v:background>` fill (picture, gradient)
-  is kept in the file and not drawn (#935). A floating VML picture
+  the `displayBackgroundShape` toggle. A `<v:background>` fill (gradient, picture,
+  texture) is `page_fill` (#935): never changed, and gone with any colour chosen
+  for the page. The model has one exactly while the element has, also where
+  nothing is drawn (a pattern, a missing picture): so a save knows which was
+  taken away. A floating VML picture
   (`v:imagedata` in an absolutely placed shape: Word's picture watermark) is a
   picture with an anchor (`page_vml::picture_anchor`), its washout
   (`gain` / `blacklevel`, `<a:lum>`) is `ImageFraming::washout` (#934); any
