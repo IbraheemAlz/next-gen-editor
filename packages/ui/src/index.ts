@@ -36,7 +36,14 @@ export { DevHud } from './DevHud';
 export type { DevHudProps } from './DevHud';
 
 export { FullSizeButton, ZoomControls, ZoomMenu } from './ZoomControls';
-export { RulerButton, rulerShown, startRuler, ThemeMenu } from './ViewControls';
+export {
+    FormattingMarksButton,
+    RulerButton,
+    rulerShown,
+    startRuler,
+    ThemeMenu,
+} from './ViewControls';
+export { breakNames, formattingMarksShown, startFormattingMarks } from './formattingMarks';
 export { WordCountButton } from './WordCountButton';
 export { ClipboardButton } from './ClipboardButton';
 
@@ -158,6 +165,7 @@ export type { SizeMenuProps } from './SizeMenu';
 
 export { StylesDropdown } from './StylesDropdown';
 export { ListButtons, RemoveListButton } from './ListButtons';
+export { HeadingNumbersMenu } from './HeadingNumbersMenu';
 export {
     IndentBoxes,
     IndentButtons,

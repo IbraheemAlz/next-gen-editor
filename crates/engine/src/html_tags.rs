@@ -9,6 +9,8 @@
 
 use std::borrow::Cow;
 
+use crate::text_encoding::windows_1252;
+
 /// Elements that hold nothing and have no end tag.
 const VOID: [&str; 11] = [
     "br", "hr", "img", "meta", "link", "input", "col", "wbr", "base", "area", "embed",
@@ -245,13 +247,6 @@ const INVISIBLE: [(&str, char); 7] = [
     ("rlm", '\u{200F}'),
 ];
 
-/// What a reference to 0x80 to 0x9F means: the characters Windows has there
-/// (HTML's "numeric character reference end state"). `\0`: none.
-const WINDOWS_1252: [char; 32] = [
-    '€', '\0', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\0', 'Ž', '\0', '\0', '‘',
-    '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\0', 'ž', 'Ÿ',
-];
-
 fn named_char(name: &str) -> Option<char> {
     /* The first of LATIN_1 is by far the most frequent. */
     let latin = |name| LATIN_1.split_ascii_whitespace().position(|n| n == name);
@@ -276,10 +271,9 @@ fn numbered_char(number: &str) -> Option<char> {
         None => number.parse().ok()?,
     };
     match code {
-        0x80..=0x9F => match WINDOWS_1252[code as usize - 0x80] {
-            '\0' => char::from_u32(code),
-            c => Some(c),
-        },
+        /* What Windows has there (HTML's "numeric character reference end
+        state"). */
+        0x80..=0x9F => windows_1252(code as u8).or(char::from_u32(code)),
         _ => char::from_u32(code),
     }
 }

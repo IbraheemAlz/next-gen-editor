@@ -47,6 +47,7 @@ import {
     FontPickers,
     FontStepButtons,
     FormatPainterButton,
+    FormattingMarksButton,
     FullSizeButton,
     HeaderFooterButtons,
     HeaderFooterTools,
@@ -60,6 +61,7 @@ import {
     LineNumbersMenu,
     LineSpacingMenu,
     LinkButton,
+    HeadingNumbersMenu,
     ListButtons,
     MarkupViewMenu,
     NavigationButton,
@@ -187,6 +189,7 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                             <LineSpacingMenu />
                             <ParagraphBordersButton />
                             <ParagraphShadingButton />
+                            <HeadingNumbersMenu />
                             <RemoveListButton />
                             <SortButton />
                         </>
@@ -332,6 +335,7 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                 </RibbonGroup>
                 <RibbonGroup label="Show" icon={<Icon name="ruler" />}>
                     <RulerButton />
+                    <FormattingMarksButton />
                     <NavigationButton />
                 </RibbonGroup>
                 <RibbonGroup label="Header and footer" icon={<Icon name="header-footer" />}>

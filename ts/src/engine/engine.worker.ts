@@ -2424,7 +2424,11 @@ function broadcastSelection(): void {
 function broadcastCommentHighlights(): void {
     if (!engine) return;
     try {
-        const evt = engine.comment_highlights() as Event | undefined;
+        const evt = engine.comment_highlights() as Event | null | undefined;
+        if (evt === null) {
+            /* Issue #1163 — every range is where it was posted last. */
+            return;
+        }
         if (evt) {
             self.postMessage({ evt });
             broadcastHadHighlights = true;
