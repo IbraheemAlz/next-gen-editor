@@ -170,3 +170,12 @@ is an unmodified file of the Noto project,
 <https://github.com/googlefonts/noto-emoji>, under the SIL Open Font License 1.1.
 The license text ships beside it:
 `ts/public/fonts/licenses/NotoColorEmoji-OFL.txt`.
+
+## DejaVu Math TeX Gyre (font)
+
+`ts/public/fonts/DejaVuMathTeXGyre.ttf` (version 2.37, unmodified) is the face
+formulas are set in (issue #858). Copyright (c) 2003 by Bitstream, Inc. All
+Rights Reserved. Bitstream Vera is a trademark of Bitstream, Inc. The DejaVu
+changes and the math extensions are in the public domain. The license, which
+asks for this notice in every copy and forbids selling the font by itself, is
+in `ts/public/fonts/licenses/DejaVuMath-LICENSE.txt`.

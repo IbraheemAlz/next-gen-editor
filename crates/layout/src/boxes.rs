@@ -616,6 +616,10 @@ pub struct VisualRun {
     /// `ParagraphBox` (whose marker holds a whole run inline) under the
     /// `large_enum_variant` threshold of `LayoutBlock`.
     pub reads_as: Option<char>,
+    /// Issue #858 — the formula the run is: one glyph that draws nothing and
+    /// is as wide as the box, whose own glyphs and rules stand around the
+    /// run's baseline.
+    pub math: Option<std::sync::Arc<crate::math::MathBox>>,
 }
 
 /// One laid-out line. `origin` is relative to the parent [`ParagraphBox`];

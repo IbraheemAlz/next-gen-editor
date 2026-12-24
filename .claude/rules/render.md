@@ -796,6 +796,50 @@ hard failure so CI catches a new loop instead of a silent recovery.
   (`ImageRect.rotation_deg`), reads a drag along the frame's own axes and
   hit-tests the turned shape (`ts/src/input/picture-frame.ts`).
 
+## Formulas (issue #858)
+
+- **A formula is one box in the line.** `layout::math::layout_formula` sets an
+  `engine::math::MathFormula` into a `MathBox` (glyph runs, filled rules,
+  ascent / descent about the text's baseline); the paragraph gives it one
+  glyph (`InlineObjectInfoKind::Math`, `VisualRun::math`) as wide as the box,
+  so line breaking, carets and alignment need no rule of their own. A display
+  formula (`m:oMathPara`) is as wide as its line and places its content by
+  `m:jc` inside; the empty part is `MathBox::slack`, which autofit columns take
+  off (`engine-wasm` `formula::line_slack`).
+- **The rules are the published ones, one module each** (`crates/layout/src/
+  math/`): `atoms.rs` — classes and the spacing table of The TeXbook
+  (Knuth, ch. 18); `setter.rs` — styles D / T / S / SS, fractions, scripts,
+  roots, limits (App. G; [MathML Core](https://w3c.github.io/mathml-core/)
+  §3.2.4.3, §3.3.2, §3.3.3, §3.4); `glyphs.rs` — letters, grown glyphs (a
+  variant, else an assembly, §5.3), words. Every distance is a constant of the
+  face's OpenType [`MATH`](https://learn.microsoft.com/en-us/typography/opentype/spec/math)
+  table (`text_pipeline::math_font`); a face without the table answers from its
+  metrics. Never put a literal distance into the setter where the table has one.
+- Inline, a sum and an integral keep their limits beside them whatever
+  `m:limLoc` says, and a fraction is script size; `m:limLow` stays below. That
+  is Word's picture (reading view, 2026-12-24).
+- **The face for formulas is no text face.** A face with a `MATH` table is out
+  of the per-script tables and of every fallback walk
+  (`FontStack::math_face`); `fonts.json` names it under `math`. It loads when
+  the first formula shows: the engine sets the formula in the text faces and
+  notes it (`Engine::take_math_font_wanted`), the worker posts
+  `MATH_FONT_WANTED`, the shell calls `FontRegistry.loadMathFont`, and the
+  worker paints again after the `LOAD_FONT` (`settleMathFont`).
+- **Glyphs of a formula stand inside each other's boxes** (a root's degree, a
+  limit), and `put_image_data` replaces every pixel of a glyph's box: a formula
+  run has `GlyphRun::overlaps`, and Canvas2D fills its outlines. Ordinary text
+  still blits (#900).
+- Letters outside the mathematical alphabets (words, Arabic) shape as text,
+  joined, upright, in the paragraph's families.
+- PDF: a formula is one `/Span << /ActualText >>` with its linear text, in a
+  tagged export a `Formula` element with `/Alt`; its rules are artifacts
+  (`format-pdf/src/formula.rs`).
+- The setter recurses at most `2 x MAX_MATH_DEPTH + 2` deep: the tree is
+  bounded where it is built (`docx.md`, "Formulas"), and the parts of grown
+  brackets where they are made (`MAX_FORMULA_PARTS`). What Word does beyond
+  this (breaking a long formula, `m:mathPr`) is #899.
+- Golden `formulas`; `engine-wasm` `formula_tests.rs`; e2e `formulas.spec.ts`.
+
 ## PDF export
 
 - PDF user space has its origin **bottom-left, y-up**; the layout engine is

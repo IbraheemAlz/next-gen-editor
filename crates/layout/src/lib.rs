@@ -21,6 +21,7 @@ mod line_fill;
 #[cfg(test)]
 mod line_width_tests;
 pub mod mark;
+pub mod math;
 mod missing_text;
 #[cfg(test)]
 mod nbsp_tests;

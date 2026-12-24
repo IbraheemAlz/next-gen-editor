@@ -527,6 +527,7 @@ mod tests {
                 attrs: attrs(),
                 metrics_font: None,
                 reads_as: None,
+                math: None,
             }],
             alignment: Alignment::Start,
             source_start: 0,

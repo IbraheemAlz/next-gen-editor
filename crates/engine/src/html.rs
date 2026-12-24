@@ -783,6 +783,9 @@ fn emit_inline_object(obj: &InlineObject, w: &mut Writer<'_>, out: &mut String) 
         }
         /* Issue #357 — a positional tab copies as a tab. */
         InlineKind::PositionalTab { .. } => out.push('\t'),
+        InlineKind::Math { formula } => {
+            crate::html_math::formula_html(formula, obj.source_xml.as_deref(), out);
+        }
     }
 }
 
@@ -1869,6 +1872,9 @@ fn picture_skip(body: &str, src: Option<&str>, refusal: Option<DataUriRefusal>) 
 /// name).
 pub struct HtmlTarget<'a> {
     media: HtmlMedia<'a>,
+    /// Issue #858 — what reads a formula our own copy carries; `None`: its
+    /// linear text is pasted.
+    formulas: Option<crate::html_math::FormulaReader>,
     /// The document adopted into: its styles cascade the parsed paragraphs.
     doc: Option<&'a crate::DocumentTree>,
     /// The target's numbering, as list adoption grows it; `None`: no lists.
@@ -1946,12 +1952,20 @@ impl<'a> HtmlTarget<'a> {
                 added: Vec::new(),
                 skipped: Vec::new(),
             },
+            formulas: None,
             doc: Some(doc),
             numbering: Some(doc.numbering.clone()),
             lists: Vec::new(),
             numbering_grew: false,
             mso_lists: HashMap::new(),
         }
+    }
+
+    /// Read the formulas a copy of ours carries through `reader` (issue
+    /// #858).
+    pub fn with_formula_reader(mut self, reader: crate::html_math::FormulaReader) -> Self {
+        self.formulas = Some(reader);
+        self
     }
 
     /// Adopt pictures only, into a document whose media map is `existing`
@@ -1963,6 +1977,7 @@ impl<'a> HtmlTarget<'a> {
                 added: Vec::new(),
                 skipped: Vec::new(),
             },
+            formulas: None,
             doc: None,
             numbering: None,
             lists: Vec::new(),
@@ -1979,6 +1994,7 @@ impl<'a> HtmlTarget<'a> {
                 added: Vec::new(),
                 skipped: Vec::new(),
             },
+            formulas: None,
             doc: None,
             numbering: None,
             lists: Vec::new(),
@@ -3021,6 +3037,21 @@ fn from_html_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Paragraph> {
                     continue;
                 }
                 if VOID_TAGS.contains(&name.as_str()) {
+                    continue;
+                }
+                /* Issue #858 — a formula of our own copy: the object, and
+                none of the text that stands for it. */
+                if let Some(obj) = target
+                    .formulas
+                    .filter(|_| ignoring == 0 && !raw.ends_with('/'))
+                    .and_then(|read| {
+                        let payload = extract_attr_raw(tag_body, crate::html_math::PAYLOAD)?;
+                        crate::html_math::pasted_formula(payload, read)
+                    })
+                    && let Some(next) = skip_past_close(html, i, &name)
+                {
+                    cur.push_object(obj);
+                    i = next;
                     continue;
                 }
                 if name == "a" && !raw.ends_with('/') {

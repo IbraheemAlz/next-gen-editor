@@ -57,7 +57,8 @@ function canvasSizeForCase(testCase: string): { w: number; h: number } {
         testCase === 'run-content' ||
         testCase === 'hyphenation' ||
         testCase === 'hyphenation-off' ||
-        testCase === 'font-substitution'
+        testCase === 'font-substitution' ||
+        testCase === 'formulas'
     ) {
         return { w: 1190, h: 1684 };
     }

@@ -50,6 +50,7 @@ pub use opc::archive::{
 };
 pub use opc::cfb::{CompoundFileKind, sniff_compound_file};
 pub use opc::limits::{PackageLimit, PackageLimits};
+pub use parts::omml::{pasted_formula, read_formula};
 pub use writer::{
     build_minimal_docx, save_docx, save_docx_with_notes, write_docx, write_docx_with_notes,
 };

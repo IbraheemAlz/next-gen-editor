@@ -112,6 +112,7 @@ mod tests {
             faux_bold: false,
             faux_italic: false,
             bg_color: None,
+            overlaps: false,
         };
         let mut list = DisplayList::default();
         list.cmds.push(DisplayCmd::DrawGlyphRun(run));

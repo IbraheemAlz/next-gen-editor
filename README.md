@@ -213,3 +213,4 @@ Bundled fonts under `ts/public/fonts/` ship under their own licenses:
 | Liberation Sans | SIL Open Font License 1.1 |
 | Noto Sans Symbols, Noto Sans Symbols 2 | SIL Open Font License 1.1 |
 | Noto Color Emoji | SIL Open Font License 1.1 |
+| DejaVu Math TeX Gyre (formulas) | Bitstream Vera license ([text](ts/public/fonts/licenses/DejaVuMath-LICENSE.txt)) |

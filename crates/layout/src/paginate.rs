@@ -4146,6 +4146,7 @@ mod tests {
             },
             metrics_font: None,
             reads_as: None,
+            math: None,
         });
         p
     }
@@ -5752,6 +5753,7 @@ mod tests {
             },
             metrics_font: None,
             reads_as: None,
+            math: None,
         });
         p
     }

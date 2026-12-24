@@ -68,6 +68,11 @@ pub struct GlyphRun {
     /// over it, since `put_image_data` would otherwise punch holes through a
     /// background rect (Backlog #1).
     pub bg_color: Option<[u8; 4]>,
+    /// Issue #858 — the glyphs stand inside each other's boxes, as in a
+    /// formula (a root's degree, a limit, an accent): the outlines are
+    /// filled. `put_image_data` replaces every pixel of a glyph's box, so a
+    /// mask would wipe the ink the formula already has there.
+    pub overlaps: bool,
 }
 
 /// One backend-agnostic drawing command. Batch 1 freezes this set; paths,
@@ -794,6 +799,7 @@ fn paint_marker(marker: &layout::MarkerBox, base_x: f32, base_y: f32, cmds: &mut
             faux_bold: marker.run.attrs.faux_bold,
             faux_italic: marker.run.attrs.faux_italic,
             bg_color: marker.run.attrs.bg_color,
+            overlaps: false,
         }));
     }
 }
@@ -933,6 +939,9 @@ fn paint_paragraph(para: &ParagraphBox, base_x: f32, base_y: f32, cmds: &mut Vec
                         paint: Paint::solid(Color::from_rgba8(br, bgc, bb, ba)),
                     });
                 }
+                if let Some(math) = &run.math {
+                    push_formula(cmds, math, run_x0, run_baseline);
+                }
                 if !glyphs.is_empty() {
                     cmds.push(DisplayCmd::DrawGlyphRun(GlyphRun {
                         font: run.font.clone(),
@@ -942,6 +951,7 @@ fn paint_paragraph(para: &ParagraphBox, base_x: f32, base_y: f32, cmds: &mut Vec
                         faux_bold: run.attrs.faux_bold,
                         faux_italic: run.attrs.faux_italic,
                         bg_color: run.attrs.bg_color,
+                        overlaps: false,
                     }));
                 }
                 /* Decoration strokes — thin `FillRect`s drawn over the glyphs.
@@ -1001,6 +1011,39 @@ fn paint_paragraph(para: &ParagraphBox, base_x: f32, base_y: f32, cmds: &mut Vec
                 color,
             );
         }
+    }
+}
+
+/// Issue #858 — a formula: its glyph runs and its rules, around the baseline.
+fn push_formula(cmds: &mut Vec<DisplayCmd>, math: &layout::math::MathBox, x: f64, baseline: f64) {
+    let solid = |[r, g, b, a]: [u8; 4]| Paint::solid(Color::from_rgba8(r, g, b, a));
+    for run in &math.runs {
+        cmds.push(DisplayCmd::DrawGlyphRun(GlyphRun {
+            font: run.font.clone(),
+            px_size: run.px_size,
+            paint: solid(run.color),
+            glyphs: run
+                .glyphs
+                .iter()
+                .filter(|g| g.id != 0)
+                .map(|g| RunGlyph {
+                    glyph_id: g.id,
+                    x: x + f64::from(g.x),
+                    y: baseline + f64::from(g.y),
+                })
+                .collect(),
+            faux_bold: run.faux_bold,
+            faux_italic: run.faux_italic,
+            bg_color: None,
+            overlaps: true,
+        }));
+    }
+    for rule in &math.rules {
+        let (x, y) = (x + f64::from(rule.x), baseline + f64::from(rule.y));
+        cmds.push(DisplayCmd::FillRect {
+            rect: Rect::new(x, y, x + f64::from(rule.width), y + f64::from(rule.height)),
+            paint: solid(rule.color),
+        });
     }
 }
 

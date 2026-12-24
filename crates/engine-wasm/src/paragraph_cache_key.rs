@@ -222,6 +222,11 @@ fn hash_inline_object<H: Hasher>(io: &engine::InlineObject, h: &mut H) {
             relative_to.hash(h);
             leader.hash(h);
         }
+        /* Issue #858 — what it is set from, and nothing else. */
+        engine::InlineKind::Math { formula } => {
+            8u8.hash(h);
+            formula.hash(h);
+        }
     }
     match anchor.as_deref() {
         None => 0u8.hash(h),
@@ -524,7 +529,8 @@ pub(crate) fn paragraph_layout_key(
             }
             engine::InlineKind::Image { .. }
             | engine::InlineKind::Symbol { .. }
-            | engine::InlineKind::PositionalTab { .. } => {}
+            | engine::InlineKind::PositionalTab { .. }
+            | engine::InlineKind::Math { .. } => {}
         }
     }
 

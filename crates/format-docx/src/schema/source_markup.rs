@@ -619,6 +619,15 @@ impl MarkupCapture {
         }
     }
 
+    /// Issue #858 — an object standing between the runs (a formula) is the
+    /// text at `at`: like a run with content, it ends the boundary stretch.
+    pub fn object(&mut self, at: u32) {
+        if self.open && self.run.is_none() {
+            self.content(at);
+            self.boundary_barrier();
+        }
+    }
+
     /// Issue #246 — how many markers the paragraph captured so far.
     pub fn markers_len(&self) -> usize {
         self.markers.len()

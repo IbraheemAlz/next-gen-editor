@@ -196,8 +196,9 @@ pub fn render_canvas2d(
                     None
                 };
                 /* Issue #436 — past the mask rasterizer's cap the glyph is
-                filled from its outline instead of being skipped. */
-                if crate::outline::use_outline(run.px_size) {
+                filled from its outline instead of being skipped. Issue #858 —
+                so is one that stands in another's box. */
+                if run.overlaps || crate::outline::use_outline(run.px_size) {
                     for g in &run.glyphs {
                         match crate::outline::glyph_path(
                             &font,

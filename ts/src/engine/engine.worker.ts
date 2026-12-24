@@ -61,6 +61,9 @@ import CELL_DECOR_DOCX_URL from '../../../crates/format-docx/tests/fixtures/cell
 import BORDER_STYLES_DOCX_URL from '../../../crates/format-docx/tests/fixtures/border_styles.docx?url';
 /* Issue #191 — the `picture-framing` golden. */
 import FRAMED_PICTURES_DOCX_URL from '../../../crates/format-docx/tests/fixtures/framed_pictures.docx?url';
+/* Issue #858 — the `formulas` golden (its document part, as text). */
+import FORMULAS_XML from '../../../crates/format-docx/tests/fixtures/formulas_document.xml?raw';
+import { storedDocx } from '../harness/stored-docx';
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -463,6 +466,27 @@ async function repaintAllPages(): Promise<void> {
     self.postMessage({ evt });
 }
 
+/* Issue #858 — the face formulas are set in is loaded when the first one is
+   laid out: until then the engine sets it in the text faces and says so. The
+   shell is told (`MATH_FONT_WANTED`), and the page is laid out and painted
+   again when a face arrives; one that was not made for formulas leaves the
+   engine asking, so nothing is missed. */
+let mathFontWanted = false;
+
+async function settleMathFont(command: Command['type'], reply: Event['type']): Promise<void> {
+    if (!engine) return;
+    if (mathFontWanted && command === 'LOAD_FONT' && reply !== 'ERROR') {
+        mathFontWanted = false;
+        await repaintAllPages();
+        broadcastPaintDims();
+        broadcastSelection();
+    }
+    if (engine.take_math_font_wanted() && !mathFontWanted) {
+        mathFontWanted = true;
+        self.postMessage({ evt: { type: 'MATH_FONT_WANTED' } satisfies Event });
+    }
+}
+
 async function fetchBytes(url: string): Promise<Uint8Array> {
     const r = await fetch(url);
     if (!r.ok) throw new Error(`fetch ${url}: HTTP ${r.status}`);
@@ -576,6 +600,19 @@ async function handleInit(msg: InitMsg): Promise<void> {
             ['noto-naskh', ARABIC_URL],
             ['noto-symbols2', `${import.meta.env.BASE_URL}fonts/NotoSansSymbols2-Regular.ttf`],
             ['noto-emoji', `${import.meta.env.BASE_URL}fonts/NotoColorEmoji.ttf`],
+        ] as const) {
+            const e = await dispatch({
+                type: 'LOAD_FONT',
+                id,
+                bytes: await fetchBytes(url),
+            } as Command);
+            self.postMessage({ type: 'FONT_LOADED_RESULT', event: e });
+        }
+    } else if (testCase === 'formulas') {
+        for (const [id, url] of [
+            ['liberation', LATIN_URL],
+            ['noto-naskh', ARABIC_URL],
+            ['dejavu-math', `${import.meta.env.BASE_URL}fonts/DejaVuMathTeXGyre.ttf`],
         ] as const) {
             const e = await dispatch({
                 type: 'LOAD_FONT',
@@ -1280,6 +1317,26 @@ async function handleInit(msg: InitMsg): Promise<void> {
             break;
         }
 
+        case 'formulas': {
+            /* Issue #858 — one line per kind of formula, inline and
+               displayed, Latin and Arabic. Zoom 2: a script is 7 pt. */
+            await dispatch({ type: 'SET_ZOOM', scale: 2 } as Command);
+            await dispatch({
+                type: 'RENDER_PAGE',
+                text: '',
+                font_id: 'liberation',
+                base_direction: 'LTR',
+                px_size: 15,
+                line_height: 22,
+                align: 'START',
+            } as Command);
+            paintEvt = await dispatch({
+                type: 'LOAD_DOCX',
+                bytes: storedDocx(FORMULAS_XML),
+            } as Command);
+            break;
+        }
+
         case 'font-substitution': {
             /* Issue #329 — a document naming Calibri (Latin) and
                Simplified Arabic (complex script), neither shipped: the
@@ -1799,6 +1856,7 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
             facesChanged = false;
             broadcastSelection();
         }
+        await settleMathFont(msg.cmd.type, evt.type);
         /* Sprint 10 — drain queued aria-live announcements (queued by
            the engine's mutation handlers via `Engine::announce`). Each
            one rides the subscribe path (no `id`) so the

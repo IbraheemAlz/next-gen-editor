@@ -198,6 +198,7 @@ mod cff_test_font;
 mod color_glyphs;
 mod font_descriptor;
 mod font_program;
+mod formula;
 mod image;
 #[cfg(test)]
 mod image_export_tests;
@@ -716,10 +717,11 @@ pub fn export_pdf_document(
     let mut used: Vec<String> = Vec::new();
     for page in pages {
         color_glyphs::for_each_run(page, &mut |run| {
-            if let Some(font) = color_glyphs::text_font(run, fonts)
-                && !used.iter().any(|u| u == font)
-            {
-                used.push(font.to_string());
+            let text = color_glyphs::text_font(run, fonts).into_iter();
+            for font in text.chain(formula::fonts(run).map(String::as_str)) {
+                if !used.iter().any(|u| u == font) {
+                    used.push(font.to_string());
+                }
             }
         });
     }
@@ -2174,6 +2176,13 @@ fn emit_paragraph_text(
         let baseline = para_y + line.origin.y + line.baseline;
         let mut pen = 0.0_f32;
         for run in &line.runs {
+            if let Some(math) = &run.math {
+                let at = [line_x + pen, baseline - run.attrs.baseline_shift_px];
+                let byte = run.source_range.start;
+                formula::show(content, page_h, math, id, byte, at, res);
+                pen += run_advance(run);
+                continue;
+            }
             let src = RunSource::body(para, text, line, run, res.stack);
             pen += show_run(content, page_h, run, &src, line_x + pen, baseline, res);
         }
@@ -2182,6 +2191,7 @@ fn emit_paragraph_text(
         sem.text_end(content);
     }
     content.end_text();
+    formula::rules(content, page_h, para, para_x, para_y, res);
 
     /* Issue #861 — colour emoji: their pictures, over their text layer. */
     decoration_pass(content, res, |c| {
@@ -5087,6 +5097,7 @@ mod tests {
             },
             metrics_font: None,
             reads_as: None,
+            math: None,
         };
         let para = ParagraphBox {
             origin: Point { x: 36.0, y: 0.0 },

@@ -34,6 +34,7 @@ mod complex_script;
 mod default_char_style;
 mod default_style;
 mod field_updates;
+mod formulas;
 mod inline_spans;
 mod list_style;
 mod malformed;
@@ -485,6 +486,8 @@ fn run_default() -> Result<()> {
     numbering_part::run_numbering_patch_roundtrip()?;
     numbering_part::run_unused_nums_roundtrip()?;
     numbering_part::run_counter_formats_roundtrip()?;
+    /* Step 155 — issue #858: formulas keep their bytes. */
+    formulas::run_formulas_roundtrip()?;
 
     println!("\nPASS");
     Ok(())

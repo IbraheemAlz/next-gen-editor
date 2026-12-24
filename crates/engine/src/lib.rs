@@ -293,8 +293,15 @@ pub use border_line::{BorderGap, BorderLine};
 pub mod date_language;
 pub use date_language::{ArabicMonths, DateLanguage};
 pub mod html;
+/// Issue #858 — a formula across the HTML clipboard.
+pub mod html_math;
 /// Issue #617 — a table's own formatting across the HTML clipboard.
 mod html_table;
+/// Issue #858 — Office Math formulas: the bounded, flat tree an
+/// [`InlineKind::Math`] object holds, and its one-line text form.
+pub mod math;
+pub mod math_letters;
+mod math_linear;
 /// Issue #579 — picture blobs across the clipboard boundary (key minting,
 /// the size bound, the content fingerprint, the `data:` URI gate).
 pub mod media;
@@ -3099,6 +3106,15 @@ pub enum InlineKind {
         relative_to: run_content::PTabRelativeTo,
         leader: run_content::PTabLeader,
     },
+    /// Issue #858 — an Office Math formula (`<m:oMath>` /
+    /// `<m:oMathPara>`): what layout typesets and a screen reader reads.
+    /// The object's `source_xml` is the formula as the file spells it, and
+    /// the only thing a save writes (see [`math`]). Shared, so a paragraph
+    /// clone never copies the tree.
+    Math {
+        #[serde(with = "math::shared")]
+        formula: std::sync::Arc<math::MathFormula>,
+    },
 }
 
 impl InlineKind {
@@ -5396,10 +5412,11 @@ impl Paragraph {
 
     /// Issue #730 — [`Self::displayed_slice`] with every `<w:sym>` anchor
     /// in the range read as its Unicode character too (a clipboard's plain
-    /// text). Issue #579 — a picture's U+FFFC sentinel is left out unless
-    /// `keep_pictures` (the other objects' sentinels stay as stored). ONE
-    /// pass: both edits move bytes, so they cannot be applied one after
-    /// the other over stored offsets.
+    /// text), and (issue #858) every formula as its linear text. Issue #579
+    /// — a picture's U+FFFC sentinel is left out unless `keep_pictures`
+    /// (the other objects' sentinels stay as stored). ONE pass: the edits
+    /// move bytes, so they cannot be applied one after the other over
+    /// stored offsets.
     pub fn displayed_slice_with_symbols(
         &self,
         lo: usize,
@@ -5407,16 +5424,17 @@ impl Paragraph {
         keep_pictures: bool,
     ) -> std::borrow::Cow<'_, str> {
         const SENTINEL: char = '\u{FFFC}';
-        let mut edits: Vec<(usize, Option<char>)> = self
+        let mut edits: Vec<(usize, String)> = self
             .inline_objects
             .iter()
             .filter_map(|o| {
                 let at = snap_offset(&self.text, o.at) as usize;
                 match &o.kind {
                     InlineKind::Symbol { font, char } => {
-                        Some((at, Some(run_content::symbol_char(font, char))))
+                        Some((at, run_content::symbol_char(font, char).to_string()))
                     }
-                    InlineKind::Image { .. } if !keep_pictures => Some((at, None)),
+                    InlineKind::Math { formula } => Some((at, formula.linear_text())),
+                    InlineKind::Image { .. } if !keep_pictures => Some((at, String::new())),
                     _ => None,
                 }
             })
@@ -5439,7 +5457,7 @@ impl Paragraph {
                 continue;
             }
             out.push_str(&self.displayed_slice(cursor, at));
-            out.extend(replacement);
+            out.push_str(&replacement);
             cursor = at + SENTINEL.len_utf8();
         }
         if cursor < hi {
@@ -13580,6 +13598,7 @@ fn push_paragraph_plain(p: &Paragraph, out: &mut String) {
             positional tab to a tab. */
             InlineKind::Symbol { font, char } => out.push(run_content::symbol_char(font, char)),
             InlineKind::PositionalTab { .. } => out.push('\t'),
+            InlineKind::Math { formula } => out.push_str(&formula.linear_text()),
         }
         /* Skip the 3-byte U+FFFC sentinel. Snapped (issue #115): an
         object offset that does not sit on its sentinel must not leave the
@@ -14376,7 +14395,8 @@ fn walk_block_note_refs(
                     InlineKind::Image { .. }
                     | InlineKind::NoteSelfRef { .. }
                     | InlineKind::Symbol { .. }
-                    | InlineKind::PositionalTab { .. } => continue,
+                    | InlineKind::PositionalTab { .. }
+                    | InlineKind::Math { .. } => continue,
                 };
                 out.push(NoteReference {
                     top_block: top,

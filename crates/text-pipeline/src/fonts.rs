@@ -329,6 +329,10 @@ impl LoadedFont {
         &self.id
     }
 
+    pub fn units_per_em(&self) -> u16 {
+        self.units_per_em
+    }
+
     /// The raw font-file bytes — used to embed the full face in a PDF.
     pub fn data(&self) -> &[u8] {
         self.data
@@ -612,6 +616,8 @@ pub struct FontStack {
     /// has none), itself included, sorted. A bold or italic run takes the
     /// closest weight / slant among these, never a face of another family.
     families: HashMap<FontId, Vec<FontId>>,
+    /// Issue #858 — the first (by id) face with a `MATH` table.
+    math: Option<FontId>,
 }
 
 impl FontStack {
@@ -619,8 +625,23 @@ impl FontStack {
     /// covers (probed against a representative codepoint). `primary` seeds the
     /// fallback chain so a script with no dedicated face still resolves.
     pub fn from_faces(faces: HashMap<FontId, Arc<LoadedFont>>, primary: &str) -> Self {
+        /* Issue #858 — a font for formulas is loaded when a document has
+        one: it must never change what ordinary text falls back to. */
+        let text_faces = |ids: Vec<FontId>| {
+            let (math, text): (Vec<_>, Vec<_>) = ids
+                .into_iter()
+                .partition(|id| id != primary && faces[id].has_math_table());
+            if text.is_empty() { math } else { text }
+        };
+        let mut math: Vec<FontId> = faces
+            .iter()
+            .filter(|(_, f)| f.has_math_table())
+            .map(|(id, _)| id.clone())
+            .collect();
+        math.sort();
         let mut by_script: HashMap<Script, Vec<FontId>> = HashMap::new();
-        for (id, face) in &faces {
+        for id in text_faces(faces.keys().cloned().collect()) {
+            let (id, face) = (&id, &faces[&id]);
             if face.covers('\u{0628}') {
                 by_script
                     .entry(Script::Arabic)
@@ -640,10 +661,9 @@ impl FontStack {
         if faces.contains_key(primary) {
             fallback_chain.push(primary.to_string());
         }
-        let mut others: Vec<FontId> = faces
-            .keys()
-            .filter(|k| k.as_str() != primary)
-            .cloned()
+        let mut others: Vec<FontId> = text_faces(faces.keys().cloned().collect())
+            .into_iter()
+            .filter(|k| k != primary)
             .collect();
         others.sort();
         fallback_chain.extend(others);
@@ -694,7 +714,14 @@ impl FontStack {
             by_family,
             priority: HashMap::new(),
             families,
+            math: math.into_iter().next(),
         }
+    }
+
+    /// Issue #858 — the loaded face made for formulas, if there is one.
+    pub fn math_face(&self) -> Option<(&FontId, &LoadedFont)> {
+        let (id, face) = self.faces.get_key_value(self.math.as_ref()?)?;
+        Some((id, face.as_ref()))
     }
 
     /// Issue #472 — declare the default faces for `script`, in preference

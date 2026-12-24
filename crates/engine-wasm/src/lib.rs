@@ -90,6 +90,7 @@ mod font_size_guard;
 /// Issues #847 / #848 — Clear Formatting, Format Painter, Change Case and
 /// the formatting keys.
 mod format_commands;
+mod formula;
 /// Issue #503 - the command-boundary range guard for the page / paragraph
 /// point fields (margins, indents, column gutter, tab stops, line-spacing
 /// multiples stay inside Word's limits).
@@ -1850,6 +1851,13 @@ impl Engine {
         }
     }
 
+    /// Issue #858 — whether a formula was laid out in the text faces since
+    /// the last call: no loaded face has a `MATH` table
+    /// (`Event::MathFontWanted`).
+    pub fn take_math_font_wanted(&self) -> bool {
+        formula::take_face_wanted()
+    }
+
     /// Last `render_document` output dimensions, exposed so the worker
     /// can side-channel a synthetic `Painted` event after every mutating
     /// command. Returns `{document_height, page_count}` (device px). The
@@ -3214,11 +3222,12 @@ fn inline_picture_bounds(size: layout::Size, framing: &engine::ImageFraming) -> 
 /// and the renderer's image-paint command.
 fn build_inline_object_infos(
     para: &engine::Paragraph,
+    fonts: &FontStack,
     cfg: &RenderConfig,
     scale: f32,
+    max_width: f32,
     sctx: StyleContext,
 ) -> Vec<layout::paragraph::InlineObjectInfo> {
-    let _ = cfg;
     para.inline_objects
         .iter()
         .map(|obj| match &obj.kind {
@@ -3392,6 +3401,15 @@ fn build_inline_object_infos(
                     leader: *leader,
                 },
             },
+            engine::InlineKind::Math { formula } => {
+                let set = formula::set_formula(formula, para, fonts, cfg, scale, max_width, sctx);
+                layout::paragraph::InlineObjectInfo {
+                    at: obj.at,
+                    width_px: set.width,
+                    height_px: set.ascent + set.descent,
+                    kind: layout::paragraph::InlineObjectInfoKind::Math(set),
+                }
+            }
         })
         .collect()
 }
@@ -4660,7 +4678,7 @@ fn layout_note_paragraph_with_composition(
         scale,
     );
     let (text, spans) = (preview.text, preview.spans);
-    let mut infos = build_inline_object_infos(&preview.base, cfg, scale, sctx);
+    let mut infos = build_inline_object_infos(&preview.base, fonts, cfg, scale, max_width, sctx);
     for info in &mut infos {
         if info.at >= off {
             info.at += ins;
@@ -5342,8 +5360,10 @@ fn lay_out_header_footer_box(
                 time. A composition preview shifts the anchors after it. */
                 let mut inline_infos = build_inline_object_infos(
                     preview.as_ref().map_or(para, |p| &p.base),
+                    fonts,
                     cfg,
                     scale,
+                    content_width,
                     sctx,
                 );
                 if let Some(c) = comp {
@@ -6788,7 +6808,7 @@ fn cell_natural_width(
                 )
                 .lines
                 .iter()
-                .map(|l| l.width)
+                .map(|l| l.width - formula::line_slack(l))
                 .fold(0.0_f32, f32::max)
             }
             engine::Block::Table(t) if depth >= MAX_TABLE_LAYOUT_DEPTH => {
@@ -7149,7 +7169,7 @@ fn with_paragraph_config<R>(
 ) -> R {
     let base_direction = resolve_base_direction(para, cfg, sctx);
     let (ind_s, ind_e, ind_fl, ind_h) = effective_layout_indents(para, scale);
-    let inline_infos = build_inline_object_infos(para, cfg, scale, sctx);
+    let inline_infos = build_inline_object_infos(para, fonts, cfg, scale, max_width, sctx);
     let (lh_px, lh_exact, font_line) =
         paragraph_line_rule(para, cfg, scale, sctx, fonts, base_direction);
     let (spans, mark_lh) =
@@ -10244,6 +10264,16 @@ fn a11y_inline_marks(
                 text: "\t".to_string(),
                 note_ref: None,
                 object: None,
+            }),
+            engine::InlineKind::Math { formula } => marks.push(A11ySentinelMark {
+                at: io.at,
+                text: String::new(),
+                note_ref: None,
+                object: Some(bridge::A11yObjectRef {
+                    kind: bridge::A11yObjectKind::Math,
+                    id: String::new(),
+                    alt: Some(formula.linear_text()),
+                }),
             }),
             _ => {
                 if let Some(notes) = scope.notes
@@ -21667,7 +21697,8 @@ impl Engine {
         else a new one), and every paragraph is formatted through this
         document's style cascade. */
         let (blocks_in, mut adopted) = {
-            let mut target = engine::html::HtmlTarget::new(self.undo.current());
+            let mut target = engine::html::HtmlTarget::new(self.undo.current())
+                .with_formula_reader(format_docx::pasted_formula);
             let blocks = engine::html::from_html_blocks_into(&html, &mut target);
             (blocks, target.finish())
         };
@@ -25394,6 +25425,7 @@ mod tests {
             attrs,
             metrics_font: None,
             reads_as: None,
+            math: None,
         };
         let line = LineBox {
             origin: Point { x: 0.0, y: 0.0 },
@@ -37433,6 +37465,11 @@ mod field_cell_tests;
 /// Issues #751 / #793 — the clock a field update read is replayed with it.
 #[cfg(all(test, feature = "fuzz-native"))]
 mod field_clock_tests;
+
+/// Issue #858 — formulas: drawn, one step for the caret, kept in the PDF, the
+/// clipboard and the accessibility tree.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod formula_tests;
 
 /* Issues #639 / #807 / #808 - tab stops: the document's own automatic
 grid, where a tab starts, and the breaker that knows its advance, against
