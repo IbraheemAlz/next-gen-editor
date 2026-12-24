@@ -299,7 +299,7 @@ The flavours are read from the `paste` event's own `clipboardData` (every flavou
 
 ### V.2a — Pictures a paste leaves behind
 
-`[INVARIANT]` (Honest UX, issue #616) — a paste never drops a picture in silence. The reply to `PASTE_HTML` counts the pictures that did not come across per reason (`SELECTION_CHANGED.pictures_not_pasted`): over the clipboard budget, an unsupported format (EMF / WMF / TIFF / BMP / SVG), only a web address, only a linked file (`file:`, `cid:`, `blob:`, a relative path), no picture data. A picture the shell refuses itself (V.2 item 1) is reported the same way (`EngineClient.reportPasteNotes`). `@nge/core` `lastPasteNotes()` holds the last such report and `@nge/ui` `RecoveryBanner` shows it (`data-kind="paste-notes"`, one line per reason) until dismissed or the next one.
+`[INVARIANT]` (Honest UX, issue #616) — a paste never drops a picture in silence. The reply to `PASTE_HTML` counts the pictures that did not come across per reason (`SELECTION_CHANGED.pictures_not_pasted`): over the clipboard budget, an unsupported format (EMF / WMF / TIFF / BMP / SVG), only a web address, only a linked file (`file:`, `cid:`, `blob:`, a relative path; a picture the copied document itself only links to, #225), no picture data. A picture the shell refuses itself (V.2 item 1) is reported the same way (`EngineClient.reportPasteNotes`). `@nge/core` `lastPasteNotes()` holds the last such report and `@nge/ui` `RecoveryBanner` shows it (`data-kind="paste-notes"`, one line per reason) until dismissed or the next one.
 
 **Web pictures are not downloaded (decision, issue #614).** The editor is cross-origin isolated (`Cross-Origin-Embedder-Policy: require-corp`): a cross-origin picture whose server sends no CORS / CORP headers cannot be read at all, and a paste must not reach out to the network on the user's behalf (it would also reveal the user's address to whoever hosts the picture). COOP / COEP are never weakened for it. An `https:` picture is reported (`WEB_ADDRESS`); the user saves it and inserts it with Insert → Image. A browser's "Copy image" carries the picture's bytes as well and pastes as a picture (V.2 item 1).
 
@@ -565,6 +565,8 @@ Reference: Word for the web, measured 2026-12-24 (issues #846 / #149).
 - A pointer that rests on a link for half a second gets a tip: the document's own tip for it, where it leads in full, and how to follow it. A key, a press, a scroll or leaving the link takes it away.
 - An address from a file that no editor opens (`javascript:`, `file:`, a relative path) is shown in full and stays closed. The exported PDF makes no such address clickable either.
 - Remove keeps the text and takes the link's look off.
+- A picture, a shape or a chart with a link of its own is followed the same way (issue #894); its card stands at the frame while it is selected. Of a linked picture inside linked text the text's link counts.
+- A cross-reference is followed the same way (issue #1035). Its card has no tools: what it says and where it leads is the field's.
 
 ---
 
