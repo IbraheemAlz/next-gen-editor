@@ -13,14 +13,13 @@
  *     Count.
  *   - Issue #345 — the document's enforced editing restriction
  *     (`ProtectionBadge`), when it has one.
- *   - BCP-47 language of the selected text, `Command::ApplyFormatting
- *     { patch.language }`.
+ *   - Issue #1154 — the language of the text at the caret, and the one to
+ *     give the selected text or what is typed next (`LanguageList`).
  *   - The settings menu, and at the very end the one zoom control.
  */
 import {
     createEffect,
     createMemo,
-    createSignal,
     on,
     onCleanup,
     Show,
@@ -28,27 +27,12 @@ import {
     type Component,
 } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
-import { choiceList } from './choiceList';
+import { LanguageList } from './LanguageList';
 import { PageCounter } from './PageCounter';
 import { ZoomControls } from './ZoomControls';
-import { Icon } from './icons';
 import { SettingsMenu } from './SettingsMenu';
 import { ProtectionBadge } from './ProtectionBadge';
-import { protectionGate } from './protectionGate';
 import './StatusBar.css';
-
-const LANGUAGES: { value: string; label: string }[] = [
-    { value: 'en-US', label: 'English (US)' },
-    { value: 'en-GB', label: 'English (UK)' },
-    { value: 'ar-EG', label: 'Arabic (EG)' },
-    { value: 'ar-SA', label: 'Arabic (SA)' },
-    { value: 'fr-FR', label: 'French' },
-    { value: 'de-DE', label: 'German' },
-    { value: 'es-ES', label: 'Spanish' },
-    { value: 'zh-CN', label: 'Chinese (Simplified)' },
-    { value: 'ja-JP', label: 'Japanese' },
-    { value: 'he-IL', label: 'Hebrew' },
-];
 
 export interface StatusBarProps {
     /** Stats polling cadence in ms. Default 1500. */
@@ -61,10 +45,6 @@ export interface StatusBarProps {
 export const StatusBar: Component<StatusBarProps> = (props) => {
     const cmd = createEditorCommands();
     const state = createEditorState();
-    /* Issue #449 - the language is character formatting (APPLY_FORMATTING),
-       refused by read-only / comments-only / forms protection. */
-    const languageGate = protectionGate(state, 'applyAttrs');
-    const [lang, setLang] = createSignal('en-US');
 
     const refresh = async (): Promise<void> => {
         try {
@@ -102,12 +82,6 @@ export const StatusBar: Component<StatusBarProps> = (props) => {
         return selected ? `${selected} of ${total} ${unit}` : `${total} ${unit}`;
     };
 
-    const applyLanguage = async (v: string) => {
-        setLang(v);
-        if (!state.selection() || languageGate.locked()) return;
-        await cmd.applyAttrs({ language: v });
-    };
-
     return (
         <div class="nge-statusbar" role="status">
             <div class="nge-statusbar__group">
@@ -131,21 +105,7 @@ export const StatusBar: Component<StatusBarProps> = (props) => {
             </div>
 
             <div class="nge-statusbar__group nge-statusbar__group--end">
-                <label class="nge-statusbar__field">
-                    <Icon name="language" size={16} />
-                    <select
-                        class="nge-select nge-statusbar__select"
-                        aria-label="Language"
-                        disabled={languageGate.locked()}
-                        title={languageGate.title('Language of the selected text')}
-                        value={lang()}
-                        {...choiceList((value) => void applyLanguage(value))}
-                    >
-                        {LANGUAGES.map((l) => (
-                            <option value={l.value}>{l.label}</option>
-                        ))}
-                    </select>
-                </label>
+                <LanguageList />
                 <SettingsMenu />
                 <ZoomControls />
             </div>

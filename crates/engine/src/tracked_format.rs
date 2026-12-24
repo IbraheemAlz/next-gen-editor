@@ -183,7 +183,7 @@ impl Paragraph {
     /// into the emptied paragraph).
     pub(crate) fn patch_mark(&mut self, patch: &SpanStyle) {
         let mark = self.mark_style.as_deref().cloned().unwrap_or_default();
-        self.mark_style = Some(Box::new(mark.merged_with(patch.clone())));
+        self.mark_style = Some(Box::new(mark.formatted_with(patch.clone())));
     }
 
     /// Issue #372 — after the mark's formatting changed (tracked or not):

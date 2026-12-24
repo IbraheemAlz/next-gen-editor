@@ -152,6 +152,8 @@ mod shape_layout;
 mod text_box_fit;
 mod text_box_object;
 mod text_effects;
+/// Issue #1154 — which language a command gives to text, and the caret's.
+mod text_language;
 pub(crate) use paragraph_cache_key::paragraph_layout_key;
 /// Issue #503 (residue) - the command-boundary border stroke width guard
 /// (`2..=96` eighths of a point, Word's 1/4 pt ..= 12 pt).
@@ -10077,6 +10079,8 @@ struct CaretStyle {
     script_hint: &'static str,
     /// Issue #1019 — the colour of its text where nothing names one.
     automatic_color: [u8; 4],
+    /// Issue #1154 — the language its text is in.
+    language: String,
 }
 
 /// Issues #423 / #420 — `Engine::font_slots_of`'s result: the per-slot
@@ -11801,7 +11805,7 @@ fn patch_to_latin_span_style(
         (`SpanStyle::merged_with`). */
         font_bindings: None,
         color_theme: None,
-        lang: None,
+        lang: attrs.language.as_deref().and_then(text_language::named),
         rtl: None,
         /* Issues #359 / #104 / #249 — the complex-script twins and the
         character style are filled by the slot routing
@@ -13449,6 +13453,7 @@ impl Engine {
         targets: &[engine::RangeTarget],
         mut patch: SpanStyle,
     ) -> Option<DocumentTree> {
+        text_language::for_text(doc, targets, &mut patch);
         let doc = char_style::defined_for(doc, &mut patch);
         let changed = if self.tracking_changes {
             let date = self.current_review_date();
@@ -20134,12 +20139,15 @@ impl Engine {
         values the renderer paints (Heading 1 reports bold even with
         zero direct formatting). Phase 3 (#39) — story-aware doc. */
         let pending = self.pending_format.clone().filter(|_| collapsed);
+        let armed_language = pending.as_ref().and_then(text_language::armed);
+        let mut speaks = None;
         let (full, direct, char_style, complex, script_hint, around) =
             self.with_selection_doc(|doc| {
                 let Some(p) = doc.paragraph_at_path(&engine_path) else {
                     let armed = pending.unwrap_or_default().patch;
                     return (armed.clone(), armed, None, false, "Arab", None);
                 };
+                speaks = text_language::slot_at(p, pos.offset, collapsed);
                 /* Backlog #11 — formatting armed for typing is the next text's
                 own; issue #801 — the character style among it brings its look. */
                 let mut styles = std::borrow::Cow::Borrowed(doc);
@@ -20187,7 +20195,12 @@ impl Engine {
         let ground = full.fill(doc.theme.as_deref()).or(around).or(box_ground);
         let automatic_color =
             box_color.unwrap_or_else(|| automatic_text_color(ground.or_else(|| page_ground(doc))));
+        let slot = armed_language
+            .or(complex.then_some(engine::LangSlot::ComplexScript))
+            .or(speaks)
+            .unwrap_or(engine::LangSlot::Latin);
         CaretStyle {
+            language: full.language(slot, doc.theme.as_deref().map(|t| &t.font_lang)),
             full,
             direct,
             char_style,
@@ -20239,7 +20252,7 @@ impl Engine {
                 Some(engine::VertAlign::Subscript) => VerticalScript::Subscript,
                 _ => VerticalScript::Normal,
             },
-            language: String::new(),
+            language: caret.language.clone(),
             caps: style.caps.unwrap_or(false),
             small_caps: style.small_caps.unwrap_or(false),
             effects: text_effects::of(&style),

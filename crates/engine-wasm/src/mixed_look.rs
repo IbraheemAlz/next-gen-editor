@@ -66,6 +66,8 @@ struct Seen {
     /// Latin and complex-script: of the runs whose text shows the slot, of all.
     shown: [Slot; 2],
     all: [Slot; 2],
+    /// Issue #1154 — the language of the first run of each, as `shown`.
+    languages: [Option<Option<String>>; 2],
 }
 
 impl Seen {
@@ -83,6 +85,12 @@ impl Seen {
         self.mixed.underline |= first.2 != toggles.2;
         self.mixed.strike |= first.3 != toggles.3;
         self.shown[shows].read(&faces[shows]);
+        let slot = [engine::LangSlot::Latin, engine::LangSlot::ComplexScript][shows];
+        let language = full.lang.as_deref().and_then(|l| l.of(slot));
+        let first = self.languages[shows].get_or_insert_with(|| language.map(str::to_owned));
+        if first.as_deref() != language {
+            self.mixed.language = Some(true);
+        }
         self.all[0].read(&faces[0]);
         self.all[1].read(&faces[1]);
     }

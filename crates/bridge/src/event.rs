@@ -2176,6 +2176,11 @@ pub struct AttrsMixed {
     #[serde(default)]
     #[tsify(optional)]
     pub hidden: Option<bool>,
+    /// Issue #1154 — the selection holds text in more than one language of
+    /// one script: the language list shows blank.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub language: Option<bool>,
 }
 
 /// Issue #423 — where a script slot's resolved family came from (the

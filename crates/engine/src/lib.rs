@@ -502,7 +502,9 @@ pub use table_style::{
 };
 /// Issue #1073 — how the tab stops of the styles and the paragraph add up.
 pub mod tab_stops;
+mod text_language;
 mod text_remap;
+pub use text_language::{LangSlot, is_language_tag};
 mod tracked;
 mod tracked_format;
 #[cfg(test)]
@@ -5971,7 +5973,7 @@ impl Paragraph {
     /// merges the patch's set fields. Adjacent equal spans are coalesced and
     /// default-only spans dropped, so the representation stays minimal.
     pub fn apply_style(&self, start: u32, end: u32, patch: SpanStyle) -> Paragraph {
-        self.restyle_with(start, end, |style| style.merged_with(patch.clone()))
+        self.restyle_with(start, end, |style| style.formatted_with(patch.clone()))
     }
 
     /// Issue #276 — the style typing at byte `at` produces (before any

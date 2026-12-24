@@ -387,7 +387,7 @@ fn hebrew_text_names_its_language_and_arabic_takes_it_off() {
 #[test]
 fn the_language_element_keeps_what_else_it_says() {
     let named = |f: &str| {
-        let out = with_bidi_language(f.as_bytes(), "he-IL")?;
+        let out = with_language(f.as_bytes(), LangSlot::ComplexScript, "he-IL")?;
         Some(String::from_utf8(out).unwrap())
     };
     let out = |f: &str| Some(f.to_owned());
