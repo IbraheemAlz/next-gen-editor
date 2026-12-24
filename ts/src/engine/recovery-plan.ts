@@ -16,7 +16,13 @@ export interface RecoverAttempt {
 }
 
 /** The log's rows, as far as they say how good a base is. */
-export type TailRows = Pick<RecoveryLog, 'commands'> & Partial<Pick<RecoveryLog, 'journalGapSeqs'>>;
+export type TailRows = Pick<RecoveryLog, 'commands'> &
+    Partial<Pick<RecoveryLog, 'journalGapSeqs'>> & {
+        /** The base the engine that died came from, when it was brought back itself.
+         *  It could undo no more than that one gives: an Undo that found nothing
+         *  there would find something behind an older base. */
+        recoveredFrom?: number;
+    };
 
 /** Issue #268 - how good a recovery base is, best first:
  *  4 - full tail, package present (or none needed);
@@ -104,7 +110,9 @@ export async function pickRecoveryBase<E extends RecoverAttempt>(
     const packageLostAttempts: RecoveryCandidate[] = [];
     const attempted: number[] = [];
     for (const candidate of candidates) {
-        if (bestRank >= 4 || (bestRank === 3.5 && base && !undoes(base, rows))) break;
+        if (bestRank >= 4) break;
+        const before = candidate.seq < (rows.recoveredFrom ?? 0);
+        if (bestRank === 3.5 && base && (before || !undoes(base, rows))) break;
         const missing = countJournalGap(candidate, rows.commands, rows.journalGapSeqs);
         if (recoveryRankCeiling(candidate, missing) <= bestRank) continue;
         const result = await attempt(candidate);

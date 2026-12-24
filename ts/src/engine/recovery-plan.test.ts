@@ -173,6 +173,36 @@ describe('pickRecoveryBase (#241 / #268)', () => {
         expect(choice.attempted).toEqual([30, 20, 0, 20]);
     });
 
+    it('goes for an Undo no further back than the engine that died could (#1427)', async () => {
+        const behind = (left: number) => restored({ layout_dependent_commands: left });
+        /* It had come back from @20 itself, so its last Ctrl+Z took back nothing. */
+        const log: TailRows = { commands: rows(1, 41), recoveredFrom: 20 };
+        const same = await pickRecoveryBase(
+            [snap(20), snap(10), logBase()],
+            script({ 20: behind(1) }),
+            undefined,
+            log,
+        );
+        expect(same.attempted).toEqual([20]);
+        /* A later snapshot holds less to undo than @20 gives. */
+        const later = await pickRecoveryBase(
+            [snap(40), snap(20), snap(10), logBase()],
+            script({ 40: behind(3), 20: behind(1) }),
+            undefined,
+            log,
+        );
+        expect(later.base.seq).toBe(20);
+        expect(later.attempted).toEqual([40, 20]);
+        /* But any base is better than none. */
+        const unreadable = await pickRecoveryBase(
+            [snap(20), snap(10), logBase()],
+            script({ 20: { type: 'ERROR' }, 10: restored() }),
+            undefined,
+            log,
+        );
+        expect(unreadable.base.seq).toBe(10);
+    });
+
     it('tries no older base for a row that comes out the same from each of them', async () => {
         const click = { type: 'PLACE_CARET_AT_POINT', page: 0, at: { x: 1, y: 2 } } as Command;
         /* The Undo @28 is in the snapshot. */

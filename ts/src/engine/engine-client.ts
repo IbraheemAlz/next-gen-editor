@@ -128,6 +128,8 @@ type WorkerReply = LogNote & {
     tailDropped?: boolean;
     /** Issue #315 — RECOVER reply: see `RecoveryInfo.baseSnapshotAt`. */
     baseTakenAt?: number;
+    /** Issue #1427 — RECOVER reply: the row its base stands at. */
+    baseSeq?: number;
     /** Issue #390 — RECOVER reply: see `RecoveryInfo.journalGap`. */
     journalGap?: number;
     /** Issue #503 — RECOVER reply: see `RecoveryInfo.boundsRepaired`. */
@@ -1852,6 +1854,7 @@ export class EngineClient {
                 journalGapSeqs: recoveryLog.journalGapSeqs,
                 passwords: this.passwords.all(),
                 unstored: tail.unstored,
+                ...(tail.recoveredFrom === undefined ? {} : { recoveredFrom: tail.recoveredFrom }),
                 ...(tail.unsaved || !this.mark.clean ? { unsaved: true } : {}),
                 ...(this.mockBackend ? { mockBackend: this.mockBackend } : {}),
                 ...(this.probesGpu ? { probeGpu: true } : {}),
@@ -1878,7 +1881,7 @@ export class EngineClient {
         /* Issue #98 - no engine writes them now, and the user may load the page anew. */
         if (!r.ok && !this.engineUp) void this.storeTail();
         if (!r.ok) throw new Error(r.error);
-        this.tail.handedOver(tail);
+        this.tail.handedOver(tail, r.baseSeq);
         if (tail.unsaved) this.mark = { clean: false };
         this.activeRenderer = r.renderer ?? 'canvas2d';
         if (r.crossOriginIsolated !== undefined) this.workerIsolated = r.crossOriginIsolated;
