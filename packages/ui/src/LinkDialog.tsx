@@ -10,17 +10,18 @@
 import { For, Show, createEffect, createMemo, createSignal, on, type Component } from 'solid-js';
 import {
     createEditorCommands,
-    createEditorState,
     normalizeLinkAddress,
     shownAddress,
     type DocumentPlace,
+    type ErrorKind,
     type LinkAddress,
     type LinkInfo,
     type OutlineBookmark,
     type OutlineHeading,
 } from '@nge/core';
 import { Dialog } from './Dialog';
-import { refusalText } from './ErrorToast';
+import { createAnswer, createQuestion } from './dialogAnswer';
+import { saysItself } from './errorOwners';
 import { focusEditorInput } from './focus';
 import { t } from './language';
 import './LinkDialog.css';
@@ -32,15 +33,25 @@ export interface LinkDialogProps {
 
 type Tab = 'address' | 'place';
 
+/** What the engine can have against a target, in the words of this dialog. */
+const NO_TARGET: Partial<Record<ErrorKind, string>> = {
+    InvalidArgument: 'This address cannot be used for a link.',
+    NoSuchTarget: 'This place is no longer in the document.',
+};
+
 const samePlace = (a: DocumentPlace | undefined, b: DocumentPlace): boolean =>
     a !== undefined && JSON.stringify(a) === JSON.stringify(b);
 
 export const LinkDialog: Component<LinkDialogProps> = (props) => {
     const cmd = createEditorCommands();
-    const state = createEditorState();
+    const close = (): void => {
+        props.onClose();
+        focusEditorInput();
+    };
+    const { problem, say, send } = createAnswer(close);
     const [tab, showTab] = createSignal<Tab>('address');
     const setTab = (id: Tab): void => {
-        setRefusal('');
+        say('');
         showTab(id);
     };
     const [link, setLink] = createSignal<LinkInfo>();
@@ -55,12 +66,7 @@ export const LinkDialog: Component<LinkDialogProps> = (props) => {
     const [place, setPlace] = createSignal<DocumentPlace>();
     const [headings, setHeadings] = createSignal<OutlineHeading[]>([]);
     const [bookmarks, setBookmarks] = createSignal<OutlineBookmark[]>([]);
-    const [refusal, setRefusal] = createSignal('');
 
-    /* What the engine said the dialog is about; Insert waits for it, or a
-       quick Enter would take a link's or a selection's text for missing. */
-    let loaded: Promise<void> = Promise.resolve();
-    let sending = false;
     const load = async (): Promise<void> => {
         const evt = await cmd.getLinkContext();
         if (!props.open || evt.type !== 'LINK_CONTEXT') return;
@@ -76,12 +82,6 @@ export const LinkDialog: Component<LinkDialogProps> = (props) => {
         /* Word offers the body's, and never its own hidden ones. */
         setBookmarks(evt.bookmarks.filter((b) => !b.hidden && b.area === undefined));
     };
-    /* An engine that stops answers neither. Insert works all the same, and
-       the recovered one is asked again. */
-    const ask = (): void => {
-        loaded = load().catch(() => undefined);
-        void loadPlaces().catch(() => undefined);
-    };
 
     createEffect(
         on(
@@ -96,13 +96,13 @@ export const LinkDialog: Component<LinkDialogProps> = (props) => {
                 setTextTouched(false);
                 setAddressTouched(false);
                 setPlace(undefined);
-                setRefusal('');
-                sending = false;
-                ask();
             },
         ),
     );
-    createEffect(on(state.lastRecovery, () => props.open && ask(), { defer: true }));
+    /* What the engine said the dialog is about; Insert waits for it, or a
+       quick Enter would take a link's or a selection's text for missing. */
+    const loaded = createQuestion(() => props.open, load);
+    createQuestion(() => props.open, loadPlaces);
 
     const typed = createMemo(() => normalizeLinkAddress(address()));
     const ready = createMemo(() => {
@@ -110,11 +110,6 @@ export const LinkDialog: Component<LinkDialogProps> = (props) => {
         const got = typed();
         return got.ok || !got.empty;
     });
-
-    const close = (): void => {
-        props.onClose();
-        focusEditorInput();
-    };
 
     /** The new target; `undefined` keeps the edited link's address. */
     const target = (): LinkAddress | undefined | 'refused' => {
@@ -125,46 +120,33 @@ export const LinkDialog: Component<LinkDialogProps> = (props) => {
         if (link() !== undefined && address() === stored()) return undefined;
         const got = typed();
         if (got.ok) return got.target;
-        setRefusal(got.reason);
+        say(got.reason);
         return 'refused';
     };
 
-    const submit = async (): Promise<void> => {
-        if (!ready() || sending) return;
-        sending = true;
-        try {
-            await loaded;
-            if (props.open) await send();
-        } catch {
-            setRefusal(t('The link was not made because the editor restarted. Try again.'));
-        } finally {
-            sending = false;
-        }
-    };
-
-    const send = async (): Promise<void> => {
-        const to = target();
-        if (to === 'refused') return;
-        let shown = textShown() && textTouched() && text() !== '' ? text() : undefined;
-        /* A new link nobody named shows the address as it was typed. */
-        if (shown === undefined && link() === undefined && tab() === 'address' && text() === '') {
-            shown = address().trim();
-        }
-        const evt = await cmd.setLink(to, textShown() ? shown : undefined);
-        if (evt.type !== 'ERROR') {
-            close();
-        } else if (evt.kind === 'InvalidArgument') {
-            setRefusal(t('This address cannot be used for a link.'));
-        } else if (evt.kind === 'NoSuchTarget') {
-            setRefusal(t('This place is no longer in the document.'));
-        } else {
-            setRefusal(refusalText(evt));
-        }
-    };
-
-    const remove = async (): Promise<void> => {
-        await cmd.removeLink();
-        close();
+    const submit = (): void => {
+        if (!ready()) return;
+        void send(async () => {
+            await loaded();
+            const to = props.open ? target() : 'refused';
+            if (to === 'refused') return false;
+            let shown = textShown() && textTouched() && text() !== '' ? text() : undefined;
+            /* A new link nobody named shows the address as it was typed. */
+            if (
+                shown === undefined &&
+                link() === undefined &&
+                tab() === 'address' &&
+                text() === ''
+            ) {
+                shown = address().trim();
+            }
+            const evt = await cmd.setLink(to, textShown() ? shown : undefined);
+            const why = evt.type === 'ERROR' && evt.kind && NO_TARGET[evt.kind];
+            if (!why) return evt;
+            saysItself(evt);
+            say(t(why));
+            return false;
+        });
     };
 
     const Place = (entry: { to: DocumentPlace; label: string; level: number }) => (
@@ -174,7 +156,7 @@ export const LinkDialog: Component<LinkDialogProps> = (props) => {
             style={{ 'padding-inline-start': `${8 + 14 * (entry.level - 1)}px` }}
             aria-pressed={samePlace(place(), entry.to)}
             onClick={() => setPlace(entry.to)}
-            onDblClick={() => void submit()}
+            onDblClick={submit}
         >
             {entry.label}
         </button>
@@ -213,7 +195,7 @@ export const LinkDialog: Component<LinkDialogProps> = (props) => {
                         <button
                             class="nge-btn nge-link__remove"
                             type="button"
-                            onClick={() => void remove()}
+                            onClick={() => void send(cmd.removeLink)}
                         >
                             {t('Remove link')}
                         </button>
@@ -238,7 +220,7 @@ export const LinkDialog: Component<LinkDialogProps> = (props) => {
                 class="nge-link"
                 onSubmit={(e) => {
                     e.preventDefault();
-                    void submit();
+                    submit();
                 }}
             >
                 <Show when={textShown()}>
@@ -319,19 +301,19 @@ export const LinkDialog: Component<LinkDialogProps> = (props) => {
                             autocomplete="off"
                             spellcheck={false}
                             aria-label={t('Address')}
-                            aria-invalid={refusal() !== ''}
+                            aria-invalid={problem() !== ''}
                             placeholder={t('Paste or type a link')}
                             value={address()}
                             onInput={(e) => {
                                 setAddressTouched(true);
-                                setRefusal('');
+                                say('');
                                 setAddress(e.currentTarget.value);
                             }}
                         />
                     </Show>
                 </div>
                 <p class="nge-link__refusal" role="alert">
-                    {refusal()}
+                    {problem()}
                 </p>
             </form>
         </Dialog>
