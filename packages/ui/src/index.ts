@@ -214,8 +214,9 @@ export { TableDesignButton } from './TableDesignButton';
 export { TableCellButtons, TableLayoutButton } from './TableLayoutButton';
 export { TablePropertiesDialog } from './TablePropertiesDialog';
 export type { TablePropertiesDialogProps } from './TablePropertiesDialog';
-export { SortTableDialog } from './SortTableDialog';
-export type { SortTableDialogProps } from './SortTableDialog';
+export { SortButton } from './SortButton';
+export { SortDialog } from './SortDialog';
+export type { SortDialogProps } from './SortDialog';
 export {
     CloseHeaderFooterButton,
     editedBand,

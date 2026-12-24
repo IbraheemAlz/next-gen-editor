@@ -609,7 +609,7 @@ command_meta! {
     SetParagraphAlign { .. } => M::FORMAT ; (),
     SetParagraphDirection { .. } => M::FORMAT ; (),
     // ---- Backlog sprint 7 ------------------------------------------------------
-    PasteHtml { .. } => M::EDIT.body_only().protection(P::Text) ; (html: T::Exempt("repaired by the HTML parser (engine::html), not here")),
+    PasteHtml { .. } => M::EDIT.protection(P::Text) ; (html: T::Exempt("repaired by the HTML parser (engine::html), not here")),
     // ---- Phase 5 PR 3 — tables ------------------------------------------------
     InsertTable { .. } => M::EDIT ; (),
     DeleteTable { .. } => M::EDIT ; (),
@@ -788,6 +788,11 @@ command_meta! {
     // Issue #896 - the description may have several lines; the engine writes
     // them as character references (`engine::object_props`).
     SetImageAltText { .. } => M::FORMAT ; (text: T::Body),
+    // Issue #1064 - DeleteRow / DeleteColumn over the engine's live selection.
+    DeleteTableSelection { .. } => M::EDIT ; (),
+    // Issue #921 - over the live selection, like the row sort.
+    SortParagraphs { .. } => M::EDIT ; (),
+    GetTextFields { .. } => M::QUERY ; (),
     StepOut => M::SELECT.no_reveal().stored() ; (),
     StepIn => M::SELECT.stored() ; (),
 }
@@ -1080,7 +1085,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 172;
+    const EXPECTED_VARIANT_COUNT: usize = 175;
 
     #[test]
     fn command_meta_is_exhaustive() {

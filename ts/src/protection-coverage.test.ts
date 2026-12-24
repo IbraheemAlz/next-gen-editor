@@ -36,7 +36,7 @@ const OPENED_BY: Record<string, string> = {
     'PageNumberingDialog.tsx': 'PageNumbersMenu.tsx',
     'PageSetupDialog.tsx': 'LayoutControls.tsx',
     'ParagraphBordersDialog.tsx': 'LayoutControls.tsx',
-    'SortTableDialog.tsx': 'TableLayoutButton.tsx',
+    'SortDialog.tsx': 'SortButton.tsx',
     'StyleEditDialog.tsx': 'StylesDropdown.tsx',
     'TablePropertiesDialog.tsx': 'TableLayoutButton.tsx',
 };

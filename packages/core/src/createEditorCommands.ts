@@ -64,11 +64,14 @@ import type {
     TablePropertiesPatch,
     TableAutoFit,
     TableAxis,
+    ParagraphSortKey,
     TableSortKey,
+    TextSeparator,
     BridgeTabStop,
     InsertSide,
     PageOrientation,
     PageSetupScope,
+    PageVerticalAlignment,
     SectionBreakKind,
     HeaderFooterArea,
     FieldKind,
@@ -198,6 +201,9 @@ export interface PageSetupPatch {
      *  other parts are those of sections. Read back on
      *  `sectionGeometry().mirror_margins`. */
     mirrorMargins?: boolean;
+    /** Issue #1080 — Word's Layout > "Vertical alignment": where the text
+     *  stands between the top and the bottom margin of a page. */
+    verticalAlignment?: PageVerticalAlignment;
     /** Issue #998 — Word's "Apply to": the sections the selection touches
      *  (default), or the whole document. */
     applyTo?: PageSetupScope;
@@ -211,7 +217,8 @@ const over = (range?: LogicalRange): { range?: LogicalRange } =>
 
 /** Only the parts `setup` names go on the wire. */
 function pageSetupCommand(setup: PageSetupPatch, at?: LogicalPos): Command {
-    const { paper, orientation, direction, margins, mirrorMargins, applyTo } = setup;
+    const { paper, orientation, direction, margins, mirrorMargins, verticalAlignment, applyTo } =
+        setup;
     return {
         type: 'SET_PAGE_SETUP',
         ...placed(at),
@@ -229,6 +236,7 @@ function pageSetupCommand(setup: PageSetupPatch, at?: LogicalPos): Command {
         }),
         ...(paper && { paper: { width_pt: paper.width, height_pt: paper.height } }),
         ...(mirrorMargins !== undefined && { mirror_margins: mirrorMargins }),
+        ...(verticalAlignment !== undefined && { vertical_alignment: verticalAlignment }),
     };
 }
 
@@ -619,6 +627,20 @@ export interface EditorCommands {
         keys: TableSortKey[],
         header: boolean,
     ): Promise<Event>;
+    /** Issue #1064 — delete every row / column the selection touches, one
+     *  undo step; the engine knows the selection. Columns are refused,
+     *  `CannotTrackChange`, while Track Changes is on. */
+    deleteTableSelection(axis: TableAxis): Promise<Event>;
+    /** Issue #921 — sort the paragraphs the selection reaches, by one to
+     *  three keys: the whole paragraph, or a field between two separators. */
+    sortParagraphs(
+        keys: ParagraphSortKey[],
+        separator: TextSeparator,
+        header: boolean,
+    ): Promise<Event>;
+    /** Issue #921 — how many paragraphs the selection reaches and how many
+     *  fields they have; answers `TEXT_FIELDS`. */
+    getTextFields(other?: string): Promise<Event>;
 
     /* Layout authoring (Sprint 2 UI Edition — shipped with the
      * matching Rust bridge additions in `crates/bridge/src/command.rs`
@@ -839,8 +861,9 @@ export interface EditorCommands {
      *  it is; a view that hides the changes gives way to All Markup. */
     goToChange(to: ChangeTarget): Promise<Event>;
     /** Accepts (or rejects) the tracked changes the selection touches, or the
-     *  one the caret is in: one undo step. */
-    resolveSelectedChanges(accept: boolean): Promise<Event>;
+     *  one the caret is in; with `changes` those records (`revision_id`s)
+     *  instead, wherever they are. One undo step. */
+    resolveSelectedChanges(accept: boolean, changes?: number[]): Promise<Event>;
     insertComment(
         text: string,
         author: string,
@@ -1309,6 +1332,11 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
             dispatch({ type: 'AUTO_FIT_TABLE', table_path, mode }),
         sortTable: (table_path, from, to, keys, header) =>
             dispatch({ type: 'SORT_TABLE', table_path, from, to, keys, header }),
+        deleteTableSelection: (axis) => dispatch({ type: 'DELETE_TABLE_SELECTION', axis }),
+        sortParagraphs: (keys, separator, header) =>
+            dispatch({ type: 'SORT_PARAGRAPHS', keys, separator, header }),
+        getTextFields: (other) =>
+            dispatch({ type: 'GET_TEXT_FIELDS', ...(other === undefined ? {} : { other }) }),
 
         setColumns: (at, count, gutter_pt, options) =>
             dispatch({ type: 'SET_COLUMNS', at, count, gutter_pt, ...options }),
@@ -1475,8 +1503,12 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         rejectAllRevisions: () => dispatch({ type: 'REJECT_ALL_REVISIONS' }),
         setMarkupView: (view) => dispatch({ type: 'SET_MARKUP_VIEW', view }),
         goToChange: (to) => dispatch({ type: 'GO_TO_CHANGE', to }),
-        resolveSelectedChanges: (accept) =>
-            dispatch({ type: 'RESOLVE_SELECTED_CHANGES', accept }),
+        resolveSelectedChanges: (accept, changes) =>
+            dispatch({
+                type: 'RESOLVE_SELECTED_CHANGES',
+                accept,
+                ...(changes === undefined ? {} : { changes }),
+            }),
         insertComment: (text, author, range) =>
             dispatch({
                 type: 'INSERT_COMMENT',

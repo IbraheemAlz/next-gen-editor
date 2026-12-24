@@ -37,6 +37,7 @@ impl<'r> Paginator<'r> {
             title_pg,
             next_geometry,
             next_bands,
+            page_align,
             even_and_odd_headers,
             mirror_margins,
             scale,
@@ -99,6 +100,7 @@ impl<'r> Paginator<'r> {
                 title_pg: *title_pg,
                 next_geometry: *next_geometry,
                 next_bands: next_bands.clone(),
+                page_align: *page_align,
                 even_and_odd_headers: *even_and_odd_headers,
                 mirror_margins: *mirror_margins,
                 scale: *scale,
@@ -234,6 +236,7 @@ impl FlowPoint {
             title_pg,
             next_geometry,
             next_bands,
+            page_align,
             even_and_odd_headers,
             mirror_margins,
             scale,
@@ -307,6 +310,7 @@ impl FlowPoint {
             && *geometry == b.geometry
             && *title_pg == b.title_pg
             && *next_geometry == b.next_geometry
+            && *page_align == b.page_align
             && *even_and_odd_headers == b.even_and_odd_headers
             && *mirror_margins == b.mirror_margins
             && *scale == b.scale

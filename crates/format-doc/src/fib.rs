@@ -90,6 +90,8 @@ pub(crate) mod pair {
     pub(crate) const PLC_SPA_HDR: usize = 41;
     /// `fcDggInfo` — the drawings, and the pictures in them.
     pub(crate) const DGG_INFO: usize = 50;
+    /// `fcSttbfRMark` — who made the tracked changes.
+    pub(crate) const STTBF_RMARK: usize = 51;
     /// `fcPlcftxbxTxt`, `fcPlcfHdrtxbxTxt` — whose text a text box's is.
     pub(crate) const PLCF_TXBX_TXT: usize = 56;
     pub(crate) const PLCF_HDR_TXBX_TXT: usize = 58;
