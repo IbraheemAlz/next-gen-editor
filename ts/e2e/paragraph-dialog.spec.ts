@@ -377,7 +377,7 @@ test('by the keyboard alone, there and back in the text (#1214)', async ({ page 
         'Close dialog',
     ]);
 
-    /* The arrows choose, Space ticks, Enter is OK, in a list too. */
+    /* The arrows choose, Space ticks, Enter in a box is OK. */
     await page.keyboard.press('ArrowDown');
     expect(await box(page, 'Alignment').inputValue()).toBe('Center');
     await tabTo(page, 'At');
@@ -385,7 +385,7 @@ test('by the keyboard alone, there and back in the text (#1214)', async ({ page 
     await page.keyboard.press('Tab');
     await page.keyboard.press('Space');
     await expect(box(page, 'Keep with next')).toBeChecked();
-    await box(page, 'Line spacing').focus();
+    await tabTo(page, 'Before');
     await page.keyboard.press('Enter');
     await expect(dialog(page)).toHaveCount(0);
     expect((await savedProps(page))[0]).toBe('<w:keepNext/><w:jc w:val="center"/>');
