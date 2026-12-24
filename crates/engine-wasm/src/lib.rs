@@ -6167,14 +6167,22 @@ fn is_no_text(c: char) -> bool {
 
 /// [`holds_no_text`] of what stays of `p` from byte `from` on: text that is
 /// marked as deleted is on its way out, so a paragraph typed over in review
-/// mode turns as it does without.
+/// mode turns as it does without. One pass over the text and the deletions: a
+/// file may hold any number of both.
 fn keeps_no_text(p: &engine::Paragraph, from: usize) -> bool {
-    let gone = |at: usize| {
-        let mut deletions = p.revisions.iter().filter(|r| r.kind.removes_on_accept());
-        deletions.any(|r| (r.start as usize..r.end as usize).contains(&at))
-    };
-    let mut kept = p.text.char_indices().filter(|(at, _)| *at >= from);
-    kept.all(|(at, c)| is_no_text(c) || gone(at))
+    let deletions = p.revisions.iter().filter(|r| r.kind.removes_on_accept());
+    let mut deletions: Vec<_> = deletions
+        .map(|r| (r.start as usize, r.end as usize))
+        .collect();
+    deletions.sort_unstable();
+    let mut deletions = deletions.into_iter().peekable();
+    let mut gone_to = 0;
+    p.text.char_indices().all(|(at, c)| {
+        while let Some((_, end)) = deletions.next_if(|(start, _)| *start <= at) {
+            gone_to = gone_to.max(end);
+        }
+        at < from || at < gone_to || is_no_text(c)
+    })
 }
 
 /// [`typed_text_direction`] for `text` landing in the paragraph at `at`

@@ -315,3 +315,44 @@ fn a_deleted_enter_at_the_start_leaves_the_mark_alone() {
     done(apply(&mut e, Command::RejectAllRevisions));
     assert_reads_the_same(&before, &parts(&save(&mut e)), "taken back");
 }
+
+/// Text marked as deleted is no text a paragraph keeps, however the deletions
+/// lie: apart, over each other, in any order, any number of them.
+#[test]
+fn deleted_text_is_no_text_a_paragraph_keeps() {
+    let deleted = |text: &str, stretches: &[(u32, u32)]| engine::Paragraph {
+        text: text.into(),
+        revisions: stretches
+            .iter()
+            .map(|&(start, end)| engine::Revision {
+                start,
+                end,
+                kind: RevisionKind::Delete,
+                author: "a".into(),
+                date: String::new(),
+                id: None,
+                prev_attrs: None,
+                move_name: None,
+            })
+            .collect(),
+        ..Default::default()
+    };
+    type Stretches = &'static [(u32, u32)];
+    let cases: [(Stretches, usize, bool); 8] = [
+        (&[], 0, false),
+        (&[(0, 8)], 0, true),
+        (&[(0, 7)], 0, false),
+        (&[(6, 8), (0, 2), (3, 5)], 0, true),
+        (&[(0, 8), (1, 2)], 0, true),
+        (&[(3, 4), (0, 2)], 0, false),
+        (&[(6, 8)], 5, true),
+        (&[(6, 8)], 4, false),
+    ];
+    for (stretches, from, none_left) in cases {
+        let para = deleted("ab cd ef", stretches);
+        assert_eq!(keeps_no_text(&para, from), none_left, "{stretches:?}");
+    }
+    let many: Vec<(u32, u32)> = (0..100_000).map(|i| (i, i + 1)).collect();
+    let long = "a".repeat(many.len());
+    assert!(keeps_no_text(&deleted(&long, &many), 0));
+}
