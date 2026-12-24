@@ -315,7 +315,12 @@ fn collect<'a>(blocks: impl Iterator<Item = &'a Block>, out: &mut BTreeSet<Refer
                     if let Some(drawing) = minted_drawing(io) {
                         out.extend(drawing.media_keys().map(|key| Reference::Key(key.into())));
                     }
-                    named(io.source_xml.as_deref().unwrap_or_default(), out);
+                    /* Issue #1237 — the markup that names the file another
+                    picture took the place of names the old file, which the
+                    writer swaps out: only what it says after the swap counts. */
+                    let swapped = crate::schema::picture_swap::naming_its_file(io);
+                    let markup = swapped.as_ref().unwrap_or(io);
+                    named(markup.source_xml.as_deref().unwrap_or_default(), out);
                 }
             }
             Block::Table(t) => {
