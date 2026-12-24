@@ -174,6 +174,7 @@ export {
     ShowCommentsButton,
     TrackChangesButton,
 } from './ReviewControls';
+export { CaretReading, switchCaretReading } from './caretReading';
 export { MarkupViewMenu } from './MarkupViewMenu';
 export { ChangeButtons } from './ChangeButtons';
 export { ChangeBars } from './ChangeBars';

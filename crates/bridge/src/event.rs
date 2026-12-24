@@ -980,6 +980,12 @@ pub enum Event {
     Announcement {
         priority: AnnouncementPriority,
         message: String,
+        /// Issue #1322 — what the caret met ([`crate::Command::SetCaretReading`]):
+        /// the pieces of `message`, the engine's words apart from the text of
+        /// the document. The newest such message is the only one worth saying.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[tsify(optional)]
+        spoken: Vec<SpokenPart>,
     },
 
     /// Issue #387 — the on-canvas highlight of every commented range, as
@@ -1867,6 +1873,17 @@ impl Event {
 pub enum AnnouncementPriority {
     Polite,
     Assertive,
+}
+
+/// Issue #1322 — a piece of what is said about the place of the caret.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum SpokenPart {
+    /// Words of the engine, in English: the shell says them in the language
+    /// of the interface.
+    Words { text: String },
+    /// Text of the document, said as it stands and in its own language.
+    Text { text: String },
 }
 
 /// Sprint 10 — lightweight wire shape for the page geometry of the

@@ -68,6 +68,8 @@ mod bookmarks;
 mod border_wire;
 mod break_commands;
 mod captions;
+/// Issue #1322 — what the caret meets, said aloud.
+mod caret_reading;
 /// Issue #256 — a page break in a table cell does nothing.
 mod cell_breaks;
 mod change_bars;
@@ -1883,6 +1885,9 @@ pub struct Engine {
     equation_builds: Option<(String, usize)>,
     /// Issue #445 — what a save protects the file with ([`file_password`]).
     file_password: file_password::FilePassword,
+    /// Issue #1322 — what the caret meets is said aloud ([`caret_reading`]),
+    /// while somebody has it on.
+    caret_reading: Option<caret_reading::Reading>,
 }
 
 /// Issue #615 — see [`Engine::placed_ends`].
@@ -1965,6 +1970,7 @@ fn assemble_engine(
         review: Default::default(),
         equation_builds: None,
         file_password: Default::default(),
+        caret_reading: None,
     }
 }
 
@@ -2281,12 +2287,7 @@ impl Engine {
     /// actions in dispatch order. Returns an array of events; empty
     /// when no announcement was queued.
     pub fn drain_announcements(&mut self) -> Result<JsValue, JsValue> {
-        let drained: Vec<Event> = self
-            .pending_announcements
-            .drain(..)
-            .map(|(priority, message)| Event::Announcement { priority, message })
-            .collect();
-        serde_wasm_bindgen::to_value(&drained)
+        serde_wasm_bindgen::to_value(&self.announcements())
             .map_err(|e| JsValue::from_str(&format!("encode announcements: {e}")))
     }
 
@@ -11978,6 +11979,16 @@ impl Engine {
     /// `push` / `undo` / `redo` / `replace_current`) or a new stack was
     /// installed ([`Engine::install_undo_stack`] bumps the seq itself).
     async fn apply(&mut self, cmd: Command) -> Event {
+        /* Issue #1322 — what the command leaves the caret at is said. */
+        let heard = self.listen(&cmd);
+        let evt = self.apply_whole(cmd).await;
+        if let Some(heard) = heard {
+            self.say(heard, &evt);
+        }
+        evt
+    }
+
+    async fn apply_whole(&mut self, cmd: Command) -> Event {
         /* Issue #664 — the Tab key becomes the command it means HERE,
         against the live selection, before anything reads its metadata:
         the gates, the line-hint reset, the caret reveal and the error
@@ -12830,6 +12841,7 @@ impl Engine {
             Command::SetEvenOddHeaders { enabled } => self.do_set_even_odd_headers(enabled),
             Command::SetPageColor { color, theme } => self.do_set_page_color(color, theme),
             Command::SetWatermark { watermark } => self.do_set_watermark(watermark),
+            Command::SetCaretReading { on, passed } => self.do_set_caret_reading(on, passed),
             Command::SetPictureWatermark {
                 image,
                 scale,
@@ -13860,6 +13872,7 @@ impl Engine {
         self.caret_line_hint = LineHint::default();
         self.mark_selection = None;
         self.pending_announcements.clear();
+        self.caret_reading = None;
         self.forget_reported_glyphs();
         self.tracking_changes = false;
         self.review_author = "You".to_string();
@@ -19157,6 +19170,19 @@ impl Engine {
     /// to compute ARIA semantics from event payloads.
     fn announce(&mut self, priority: AnnouncementPriority, message: impl Into<String>) {
         self.pending_announcements.push((priority, message.into()));
+    }
+
+    /// Everything that waits to be said, in order.
+    fn announcements(&mut self) -> Vec<Event> {
+        let told = self.pending_announcements.drain(..);
+        let told = told.map(|(priority, message)| Event::Announcement {
+            priority,
+            message,
+            spoken: Vec::new(),
+        });
+        let mut told: Vec<Event> = told.collect();
+        told.extend(self.drain_caret_reading());
+        told
     }
 
     /// Assemble a `SelectionChanged` event from the current selection.
@@ -26355,6 +26381,7 @@ mod tests {
             review: Default::default(),
             equation_builds: None,
             file_password: Default::default(),
+            caret_reading: None,
         };
         let cmd_js = serde_wasm_bindgen::to_value(&Command::Ping).expect("encode ping");
         let evt_js = engine
@@ -27249,6 +27276,7 @@ mod tests {
             review: Default::default(),
             equation_builds: None,
             file_password: Default::default(),
+            caret_reading: None,
         };
         e.do_move_caret(MoveDirection::DocHome, false);
         assert_eq!(e.selection.as_ref().unwrap().caret.offset, 0);
@@ -27327,6 +27355,7 @@ mod tests {
             review: Default::default(),
             equation_builds: None,
             file_password: Default::default(),
+            caret_reading: None,
         };
         e.do_move_caret(MoveDirection::Right, false);
         /* RTL flip: visual-Right is logical-backward, so 4 → 2. */
@@ -27396,6 +27425,7 @@ mod tests {
             review: Default::default(),
             equation_builds: None,
             file_password: Default::default(),
+            caret_reading: None,
         };
         e.do_move_caret(MoveDirection::Left, false);
         /* RTL flip: visual-Left is logical-forward, so 4 → 6. */
@@ -27548,6 +27578,7 @@ mod tests {
             review: Default::default(),
             equation_builds: None,
             file_password: Default::default(),
+            caret_reading: None,
         };
         e.do_delete_at_caret(false, true);
         /* "done" deleted → "isn't " remains. The whitespace-classifier
@@ -28286,6 +28317,7 @@ mod tests {
                 review: Default::default(),
                 equation_builds: None,
                 file_password: Default::default(),
+                caret_reading: None,
             }
         }
 
@@ -32126,6 +32158,7 @@ mod tests {
             review: Default::default(),
             equation_builds: None,
             file_password: Default::default(),
+            caret_reading: None,
         }
     }
 
@@ -39207,6 +39240,9 @@ mod long_document_perf_tests;
 /// mixed-direction paragraphs.
 #[cfg(test)]
 mod word_select_tests;
+
+#[cfg(test)]
+mod caret_reading_tests;
 
 /// Epic #555 — the navigation rows of the cursor matrix: selection
 /// collapse, the wrap-point line hint, the column-true vertical probe,

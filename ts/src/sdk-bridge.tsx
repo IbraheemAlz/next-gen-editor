@@ -26,6 +26,7 @@ import {
     type TelemetryConfig,
 } from '@nge/core';
 import {
+    CaretReading,
     CommentConnectors,
     CommentsRail,
     DevHud,
@@ -143,6 +144,7 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
                 </footer>
                 {/* Issue #863 - what the ribbon's buttons ask for. */}
                 <ReviewIdentity />
+                <CaretReading />
                 <ReferenceDialogs />
                 {/* Issue #1185 - the right mouse button and the Menu key. */}
                 <PageMenu

@@ -67,6 +67,7 @@ export type {
     SelectionKind,
     SelectionModifier,
     SelectionUnit,
+    SpokenPart,
     TextAttrs,
     TextAttrsPatch,
     UnderlineStyle,

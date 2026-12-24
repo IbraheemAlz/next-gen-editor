@@ -113,6 +113,7 @@ export type {
     A11yObjectKind,
     A11yObjectRef,
     AnnouncementPriority,
+    SpokenPart,
     BridgePageMarks,
     BridgeSectionGeometry,
     SectionPart,

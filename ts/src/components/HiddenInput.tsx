@@ -16,7 +16,7 @@ import {
     t,
     type EngineHandle,
 } from '@nge/core';
-import { linkDialogFor, pictureToolsFor } from '@nge/ui';
+import { linkDialogFor, pictureToolsFor, switchCaretReading } from '@nge/ui';
 import { nudgedOffset } from '@nge/ui/picture-model';
 import type { EngineClient } from '../engine/engine-client';
 import type { Command, Event, MoveDirection } from '../engine/types';
@@ -274,6 +274,11 @@ export function HiddenInput(props: {
         if (shortcut === 'link') {
             e.preventDefault();
             linkDialog.show();
+            return;
+        }
+        if (shortcut === 'screen-reader') {
+            e.preventDefault();
+            switchCaretReading();
             return;
         }
         if (shortcut === 'follow-link') {

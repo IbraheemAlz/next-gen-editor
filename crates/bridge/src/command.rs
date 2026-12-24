@@ -2072,6 +2072,21 @@ pub enum Command {
         /// Pale, so that the text on it can be read.
         washout: bool,
     },
+    /// Issue #1322 — whether the engine says what the caret meets (letters,
+    /// words, lines, what was selected, headings, cells, links, tracked
+    /// changes) in [`crate::Event::Announcement`]s with `spoken` parts, one
+    /// per command. Off until it is sent, again after a recovery: a choice of
+    /// this browser, no part of the document. Replies
+    /// [`crate::Event::SelectionChanged`].
+    SetCaretReading {
+        on: bool,
+        /// Forward, the letter or word the caret went over is said, as
+        /// VoiceOver does on a Mac; absent: the one it stands in front of
+        /// now, as every screen reader on Windows and Linux does.
+        #[serde(default)]
+        #[tsify(optional)]
+        passed: bool,
+    },
 }
 
 /// Issue #1050 — where in a header or footer the page number stands.
