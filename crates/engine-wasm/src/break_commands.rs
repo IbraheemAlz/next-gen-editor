@@ -3,16 +3,18 @@
 //! last are characters of the text (`engine::text_input`): they replace what
 //! is selected, are recorded in review mode, and are one undo step.
 //!
-//! Body only, but for the text wrapping break, which goes where Shift+Enter
-//! goes: a break in a table cell does nothing on Word's page (issue #256), and
-//! Word for the web puts none there. The Breaks menu greys the entries in a
-//! table; the refusals here are what a key press gets. Header / footer, note
-//! and text-box stories are refused before, by `story_gate`.
+//! The text wrapping break goes where Shift+Enter goes, a section break into
+//! the body alone, a page and a column break into an open header or footer too
+//! (issue #1302, as in Word): there they end their line and start no page. In a
+//! table cell a break does nothing on Word's page (issue #256), and Word for
+//! the web puts none there. The Breaks menu greys what does not go; the
+//! refusals here are what a key press gets. Notes and text boxes are refused
+//! before, by `story_gate`.
 
 use crate::{BridgeLogicalPos, Engine, SplitParagraph, clamp_pos, ordered, to_engine_pos};
 use crate::{bridge_to_engine_path, engine_to_bridge_path};
 use bridge::{AnnouncementPriority, ErrorKind, Event, SectionBreakKind};
-use engine::text_input::{COLUMN_BREAK, LINE_BREAK};
+use engine::text_input::{COLUMN_BREAK, LINE_BREAK, PAGE_BREAK};
 
 impl Engine {
     /// What a break replaces, in document order: the selection, else the
@@ -36,8 +38,8 @@ impl Engine {
         }
     }
 
-    /// [`Self::break_range`] in the body's text.
-    fn body_break_range(
+    /// [`Self::break_range`] outside a table.
+    fn break_range_in_text(
         &self,
         command: &str,
         at: Option<BridgeLogicalPos>,
@@ -55,18 +57,23 @@ impl Engine {
     /// `Command::InsertPageBreak` (issue #1041, Word's rule): Enter at the
     /// caret, and a paragraph that holds only the break between the halves
     /// ([`engine::DocumentTree::insert_page_break_behind`]). So formatting the
-    /// new page leaves the old one alone.
+    /// new page leaves the old one alone. In a header or footer there is no new
+    /// page, and it is typed like a column break (issue #1302).
     pub(crate) fn do_insert_page_break(&mut self, at: Option<BridgeLogicalPos>) -> Event {
-        let evt = match self.page_broken(at) {
-            Ok(split) => self.commit_split(split),
-            Err(e) => *e,
+        let evt = if self.story_active() {
+            self.typed_break("InsertPageBreak", at, PAGE_BREAK)
+        } else {
+            match self.page_broken(at) {
+                Ok(split) => self.commit_split(split),
+                Err(e) => *e,
+            }
         };
         self.break_inserted(evt, "Page break inserted")
     }
 
     /// The paragraph split, the page break in front of its second half.
     fn page_broken(&self, at: Option<BridgeLogicalPos>) -> Result<SplitParagraph, Box<Event>> {
-        let (start, end) = self.body_break_range("InsertPageBreak", at)?;
+        let (start, end) = self.break_range_in_text("InsertPageBreak", at)?;
         let (base, at) = self.paste_base("InsertPageBreak", &start, end)?;
         let split = self.split_paragraph_of(&base, &at);
         let head = bridge_to_engine_path(at.path);
@@ -82,24 +89,31 @@ impl Engine {
     /// `Command::InsertColumnBreak` (issue #871): typed like a character, the
     /// text behind it goes on in the next column, in the same paragraph.
     pub(crate) fn do_insert_column_break(&mut self) -> Event {
-        let text = String::from(COLUMN_BREAK);
+        let evt = self.typed_break("InsertColumnBreak", None, COLUMN_BREAK);
+        self.break_inserted(evt, "Column break inserted")
+    }
+
+    /// `sign` typed over what is selected, in the body or the story that is
+    /// open.
+    fn typed_break(&mut self, command: &str, at: Option<BridgeLogicalPos>, sign: char) -> Event {
+        let text = String::from(sign);
         let armed = self.pending_format.clone();
         let typed = self
-            .body_break_range("InsertColumnBreak", None)
+            .break_range_in_text(command, at)
             .and_then(|(start, end)| {
-                self.typed_over(self.undo.current(), &start, end, &text, armed)
+                self.with_selection_doc(|doc| self.typed_over(doc, &start, end, &text, armed))
             });
-        let evt = match typed {
-            Ok((doc, at)) => {
-                let behind = BridgeLogicalPos {
-                    offset: at.offset + text.len() as u32,
-                    path: at.path,
-                };
-                self.commit_edit(doc, behind)
-            }
-            Err(e) => *e,
+        let (doc, at) = match typed {
+            Ok(typed) => typed,
+            Err(e) => return *e,
         };
-        self.break_inserted(evt, "Column break inserted")
+        let offset = at.offset + text.len() as u32;
+        let behind = BridgeLogicalPos { offset, ..at };
+        if self.story_active() {
+            self.commit_story_edit(&doc, behind)
+        } else {
+            self.commit_edit(doc, behind)
+        }
     }
 
     /// `Command::InsertTextWrappingBreak` (issue #1077): Shift+Enter, and the

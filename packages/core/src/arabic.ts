@@ -2084,8 +2084,12 @@ export const ARABIC: Words = {
     'Insert a page, column or section break': 'إدراج فاصل صفحات أو أعمدة أو مقاطع',
     'Insert a page break at the caret — the text after it starts a new page':
         'إدراج فاصل صفحات عند المؤشر — يبدأ النص الذي يليه في صفحة جديدة',
+    'Insert a page break at the caret — in a header or footer it starts a new line':
+        'إدراج فاصل صفحات عند المؤشر — يبدأ سطرًا جديدًا في رأس الصفحة أو تذييلها',
     'Insert a column break at the caret — the text after it goes on in the next column':
         'إدراج فاصل أعمدة عند المؤشر — يستمر النص الذي يليه في العمود التالي',
+    'Insert a column break at the caret — in a header or footer it starts a new line':
+        'إدراج فاصل أعمدة عند المؤشر — يبدأ سطرًا جديدًا في رأس الصفحة أو تذييلها',
     'Insert a text wrapping break at the caret — the text after it goes on below the pictures beside the line':
         'إدراج فاصل التفاف النص عند المؤشر — يستمر النص الذي يليه أسفل الصور المجاورة للسطر',
     'Page breaks cannot be inserted inside a table': 'لا يمكن إدراج فواصل الصفحات داخل جدول',

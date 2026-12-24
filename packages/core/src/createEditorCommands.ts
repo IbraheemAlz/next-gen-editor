@@ -780,8 +780,9 @@ export interface EditorCommands {
     /** Issue #75 — Word's Ctrl+Enter: insert a manual page break
      *  (`<w:br w:type="page"/>`), replacing any selection; the text behind it
      *  starts a new paragraph on the next page (issue #1041). Without `at`
-     *  the engine puts it at its own caret. Rejected with `Event::Error`
-     *  inside a table cell. */
+     *  the engine puts it at its own caret. In an open header or footer it
+     *  only starts a line (issue #1302). Rejected with `Event::Error` inside
+     *  a table cell, a note and a text box. */
     insertPageBreak(at?: LogicalPos): Promise<Event>;
     /** Issue #871 — Word's Ctrl+Shift+Enter: the text behind the caret goes
      *  on in the next column (`<w:br w:type="column"/>`). Rejected like

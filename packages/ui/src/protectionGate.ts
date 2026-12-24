@@ -10,7 +10,7 @@
  * wraps the answer in the two things a control reads — whether it is
  * locked, and what its tooltip says.
  *
- * Issue #1113 — page breaks are commands of the body, and paper and margins
+ * Issue #1113 — section breaks are commands of the body, and paper and margins
  * of the body, a header and a footer (whose page says which section they are
  * for): a control that sends nothing else is closed while something else is
  * edited, and its tooltip says what to close first.
