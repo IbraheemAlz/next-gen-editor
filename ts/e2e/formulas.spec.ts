@@ -166,9 +166,8 @@ test('a formula travels through the clipboard as a formula', async ({ page }) =>
     await expect(math(page).nth(FORMULAS)).toHaveAttribute('aria-label', FIRST);
 });
 
-/* The key is planned by the engine, never from the shell's last known caret:
- * a letter typed in the same task as the step over the formula lands behind
- * it. */
+/* A letter typed in the same task as the step over the formula lands behind
+ * it (fails with the arrow key's dispatch deferred by one task). */
 test('typing right after stepping over a formula lands behind it', async ({ page }) => {
     test.setTimeout(60_000);
     await boot(page);
