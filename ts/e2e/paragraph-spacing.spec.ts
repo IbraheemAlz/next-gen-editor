@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import { boot, documentText, openTab, settle } from './helpers/editor';
 import { docxPackage, NS, REL, type Rel, sectPr, XML } from './helpers/picture-docx';
-import { block, caretRectAt, client, drag, openDocx, selectionBoxes } from './helpers/tables';
+import { block, caretRectAt, client, drag, inCell, openDocx, selectionBoxes } from './helpers/tables';
 
 /* Paragraph spacing and indents by Word's rules, through the REAL UI.
  *
@@ -208,7 +208,16 @@ test('a row cut between two paragraphs opens the next page with the rest of thei
     await expect.poll(() => documentText(page), { timeout: 15_000 }).toContain('below 3');
     const dpr = await page.evaluate(() => window.devicePixelRatio || 1);
     const ptPx = (await caretRectAt(page, block(0))).x / dpr / 20;
-    await page.keyboard.press('ControlOrMeta+a');
+    /* The five lines of the cell, selected with the keys from a real click:
+       inside one cell the overlay has one box per line. */
+    const start = await caretRectAt(page, inCell(block(1), 0, 0));
+    await caretRectAt(page, block(0));
+    const at = await client(page, start.x + 1, start.y + start.h / 2);
+    await page.mouse.click(at.x, at.y);
+    await settle(page);
+    await page.keyboard.press('Home');
+    for (let i = 0; i < 4; i++) await page.keyboard.press('Shift+ArrowDown');
+    await page.keyboard.press('Shift+End');
     await settle(page);
     const tops = await page.evaluate(() =>
         ['0', '1'].map((i) => {
@@ -221,11 +230,11 @@ test('a row cut between two paragraphs opens the next page with the rest of thei
     );
     expectAll(
         tops[0]!.map((px) => px / ptPx),
-        [20, 40, 60, 80, 100, 120, 140],
-        'first page',
+        [120, 140],
+        'first page, under the five lines of the body',
     );
     expectAll(
-        tops[1]!.slice(0, 3).map((px) => px / ptPx),
+        tops[1]!.map((px) => px / ptPx),
         [30, 50, 70],
         'second page',
     );

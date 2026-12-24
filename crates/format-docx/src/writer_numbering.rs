@@ -373,7 +373,7 @@ fn level_children(l: &LvlDef) -> Vec<Gen> {
         look => open_up("<w:rPr/>", look),
     };
     out.push(child_of("w:rPr".into(), rpr));
-    out.sort_by_key(|c| c.rank);
+    engine::sort::by_key(&mut out, |c| c.rank);
     out
 }
 
@@ -428,7 +428,7 @@ fn look(l: &LvlDef) -> Vec<(u16, String)> {
             format!("<w:rFonts w:ascii=\"{name}\" w:hAnsi=\"{name}\" w:hint=\"default\"/>"),
         ));
     }
-    out.sort_by_key(|(rank, _)| *rank);
+    engine::sort::by_key(&mut out, |(rank, _)| *rank);
     out
 }
 
