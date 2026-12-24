@@ -440,9 +440,19 @@ pub(crate) fn split_row_in_cells(
             tail: None,
         });
     }
+    /* Issue #1357 — together the parts are as high as the row is at least; the
+    room around each of them comes on top of that. */
+    let mut left = 0.0;
+    if row.at_least > 0.0 {
+        let around = row.closing() + row.beside;
+        left = (row.at_least - (head_h - around)).max(0.0);
+        tail_h = tail_h.max(left + around);
+    }
+    let mut tail = build(tail_cells, tail_h);
+    tail.at_least = left;
     Some(RowSplit {
         head: closed(build(head_cells, head_h)),
-        tail: Some(build(tail_cells, tail_h)),
+        tail: Some(tail),
     })
 }
 

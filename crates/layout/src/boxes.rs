@@ -1569,6 +1569,16 @@ pub struct TableRowBox {
     /// for `atLeast` / `auto` rows, which grow to fit (nothing to clip).
     /// Exact rows are also `cant_split` (issue #155).
     pub exact_height: bool,
+    /// Issue #1357 — how high the row is at least ([`Self::own_height`]), as its
+    /// `<w:trHeight>` says. Of a row that a page break cuts, the part below has
+    /// what the part above left of it. `0`: the row says nothing, or an exact
+    /// height, which no break cuts.
+    pub at_least: f32,
+    /// Issue #875 — how much of the row's height its `<w:trHeight>` does not
+    /// count, the room that closes the table aside: the line above it, or all
+    /// the lines and the space around cells that stand apart (issue #877). None
+    /// of an exact height, but for the frame above such cells.
+    pub beside: f32,
     /// Issue #875 — the room of the line the row begins with, part of its
     /// height (an `exact` height holds it) and of its cells' `padding_top`:
     /// the thicker one of its own top border and the bottom border of the
@@ -1681,6 +1691,11 @@ impl TableRowBox {
     /// shows may stand in front of it.
     pub fn opens_table(&self) -> bool {
         self.source_row == 0 || self.first_shown
+    }
+
+    /// How high the row is, or this part of it, as `<w:trHeight>` would say it.
+    pub fn own_height(&self) -> f32 {
+        self.size.height - self.closing() - self.beside
     }
 
     /// The model cell (row, cell index) whose content the box of the row's

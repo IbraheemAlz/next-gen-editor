@@ -7072,11 +7072,12 @@ impl<'t> TablePlan<'t> {
         content height (nothing clipped away to zero). What of the row's
         borders either counts is `TableRooms::beside_height`'s. */
         let mut exact_height = false;
+        let mut at_least = 0.0;
         if let Some(rh) = props.height {
             match rh {
                 engine::RowHeight::AtLeast { twips } => {
-                    let floor = rooms.beside_height(ri, false) + twips_to_layout_px(twips, scale);
-                    row_height = row_height.max(floor);
+                    at_least = twips_to_layout_px(twips, scale);
+                    row_height = row_height.max(rooms.beside_height(ri, false) + at_least);
                 }
                 engine::RowHeight::Exact { twips } if twips > 0 => {
                     row_height = rooms.beside_height(ri, true) + twips_to_layout_px(twips, scale);
@@ -7105,6 +7106,8 @@ impl<'t> TablePlan<'t> {
             first_shown: false,
             first_paragraph: 0,
             exact_height,
+            at_least,
+            beside: rooms.beside_height(ri, exact_height),
             border_above: rooms.above(ri),
             border_below: rooms.below(ri),
             border_opening,
