@@ -23,7 +23,7 @@ use std::collections::HashSet;
 use crate::nesting::{MAX_TABLE_NESTING, for_each_paragraph_nested};
 use crate::resolve_map::{BlockFate, ResolveMap, StoryMap};
 use crate::revision_refs::RevisionPick;
-use crate::stories::StoryRef;
+use crate::stories::{StoryRef, push_story};
 use crate::text_remap::TextEdit;
 use crate::{
     Block, BlockPath, CellMove, DocumentTree, Paragraph, PathStep, Revision, RevisionKind,
@@ -694,6 +694,16 @@ fn blocks_have_revisions(blocks: &[&Block]) -> bool {
             || p.section_change().is_some();
     });
     any || blocks.iter().any(|b| block_has_row_revisions(b))
+}
+
+/// Whether `block`, or a text box in it, carries a tracked change: a body
+/// has one where one of its blocks has ([`crate::ChangeTally`]).
+pub(crate) fn block_has_revisions(block: &Block) -> bool {
+    let mut stories = Vec::new();
+    push_story(StoryRef::body(), vec![block], &mut stories);
+    stories
+        .iter()
+        .any(|(_, blocks)| blocks_have_revisions(blocks))
 }
 
 /// Issue #365 — `block` is (or holds, down to [`MAX_TABLE_NESTING`]

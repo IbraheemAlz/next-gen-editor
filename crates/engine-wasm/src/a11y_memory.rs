@@ -7,7 +7,7 @@
 //! [`A11yPatch::Shift`] moves the block numbers they name.
 
 use super::*;
-use incremental_layout::{common_ends, same_rules};
+use incremental_layout::same_rules;
 use std::collections::HashSet;
 
 /// The nodes of the mirror, and what they were read from.
@@ -294,7 +294,7 @@ impl Engine {
     fn a11y_since(&self, mut last: A11yMemory) -> (A11yMemory, Vec<A11yPatch>) {
         let doc = self.undo.current();
         let (old_len, new_len) = (last.doc.blocks.len(), doc.blocks.len());
-        let (first, back) = common_ends(&last.doc.blocks, &doc.blocks);
+        let (first, back) = last.doc.blocks.common_ends(&doc.blocks);
         let back = back.min(old_len - first).min(new_len - first);
         let (old_end, new_end) = (old_len - back, new_len - back);
 

@@ -315,18 +315,6 @@ fn shift_path(path: &mut EngineBlockPath, by: i64) {
     }
 }
 
-/// How many blocks two bodies share at their front and at their back, each
-/// counted on its own: in two equal bodies all of them, twice.
-pub(super) fn common_ends(
-    a: &engine::Vector<engine::Block>,
-    b: &engine::Vector<engine::Block>,
-) -> (usize, usize) {
-    let same = |(x, y): &(&Arc<engine::Block>, &Arc<engine::Block>)| Arc::ptr_eq(x, y);
-    let front = a.iter_shared().zip(b.iter_shared()).take_while(same);
-    let back = a.iter_shared().rev().zip(b.iter_shared().rev());
-    (front.count(), back.take_while(same).count())
-}
-
 /// Whether two documents lay the same blocks out alike: everything the layout
 /// reads beside the blocks and the sections. Exhaustive, so a new field of the
 /// tree is classified here.
@@ -451,7 +439,7 @@ impl Inputs {
     fn change_from(&self, old: &Self) -> Change {
         let (a, b) = (&old.doc.blocks, &self.doc.blocks);
         let (len_a, len_b) = (a.len(), b.len());
-        let (mut first, back) = common_ends(a, b);
+        let (mut first, back) = a.common_ends(b);
         for composed in [old.composed, self.composed].into_iter().flatten() {
             first = first.min(composed as usize);
         }

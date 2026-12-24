@@ -63,11 +63,15 @@ mod persistent;
 pub use persistent::Vector;
 mod shared;
 pub use shared::Shared;
+mod block_tally;
+pub use block_tally::{BlockTally, ChangeTally};
 /// Issue #776 — a Backspace takes one combining mark, not its letter.
 mod backspace;
 #[cfg(test)]
 mod backspace_tests;
 mod block_remap;
+#[cfg(test)]
+mod block_tally_tests;
 pub mod chart;
 pub mod content_control;
 pub mod control_date;
@@ -607,7 +611,7 @@ pub use toc::{TocEntry, TocHeading, TocPlace};
 /// snapshots anyway). Allowing the lint here is the documented
 /// pragmatic choice.
 #[allow(clippy::large_enum_variant)]
-#[derive(Serialize, Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub enum Block {
     Paragraph(Paragraph),
     Table(Table),
@@ -1915,7 +1919,7 @@ pub enum NoteType {
 /// is the raw `<w:footnote …>…</w:footnote>` element for the passthrough
 /// writer; `dirty` flips on the first engine mutation and forces a
 /// regenerate of THIS entry only.
-#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
 #[serde(default)]
 pub struct NoteStory {
     pub id: i32,
@@ -5458,7 +5462,7 @@ impl NumPr {
     }
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
 #[serde(default)]
 pub struct Paragraph {
     pub text: String,
@@ -7088,7 +7092,7 @@ pub struct TableProperties {
     pub cell_spacing: Option<CellWidth>,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
 #[serde(default)]
 pub struct TableCell {
     pub props: CellProperties,
@@ -7103,7 +7107,7 @@ pub struct TableCell {
     pub source_markup: Option<Box<CellSourceMarkup>>,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
 #[serde(default)]
 pub struct TableRow {
     pub props: RowProperties,
@@ -7114,7 +7118,7 @@ pub struct TableRow {
     pub source_markup: Option<Box<RowSourceMarkup>>,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
 #[serde(default)]
 pub struct Table {
     /// `<w:tblGrid>` — column template widths in twips. Length is the
@@ -9567,22 +9571,8 @@ impl DocumentTree {
     /// included ([`walk_paragraphs`]). Issue #860 — a horizontal line is
     /// selected like a picture and counts.
     pub fn count_inline_images(&self) -> u32 {
-        fn count(p: &Paragraph, n: &mut u32) {
-            for io in &p.inline_objects {
-                match &io.kind {
-                    InlineKind::Image { .. } | InlineKind::HorizontalLine(_) => {
-                        *n = n.saturating_add(1);
-                    }
-                    InlineKind::TextBox { story, .. } => {
-                        walk_paragraphs(&story.body, &mut |sp: &Paragraph| count(sp, n));
-                    }
-                    _ => {}
-                }
-            }
-        }
-        let mut n = 0u32;
-        walk_paragraphs(&self.blocks, &mut |p| count(p, &mut n));
-        n
+        let counts = self.blocks.iter().map(inline_images_in);
+        counts.fold(0, u32::saturating_add)
     }
 
     /// Issue #73 — every header/footer part REFERENCED by some
@@ -14987,6 +14977,26 @@ fn walk_paragraphs<'a, F: FnMut(&'a Paragraph)>(
     f: &mut F,
 ) {
     visit_rendered_paragraphs(blocks, &mut Vec::new(), 0, &mut |_, p| f(p));
+}
+
+/// What `block` adds to [`DocumentTree::count_inline_images`].
+fn inline_images_in(block: &Block) -> u32 {
+    fn count(p: &Paragraph, n: &mut u32) {
+        for io in &p.inline_objects {
+            match &io.kind {
+                InlineKind::Image { .. } | InlineKind::HorizontalLine(_) => {
+                    *n = n.saturating_add(1);
+                }
+                InlineKind::TextBox { story, .. } => {
+                    walk_paragraphs(&story.body, &mut |sp: &Paragraph| count(sp, n));
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut n = 0;
+    walk_paragraphs([block], &mut |p| count(p, &mut n));
+    n
 }
 
 /// Phase 3 (#40) — clipboard fragments are never section-marker
