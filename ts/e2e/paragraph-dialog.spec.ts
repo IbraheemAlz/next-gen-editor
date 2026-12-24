@@ -302,12 +302,15 @@ test('Cancel, Escape, the cross and a click beside the dialog change nothing (#1
         (d) => d.getByRole('button', { name: 'Cancel' }).click(),
         () => page.keyboard.press('Escape'),
         (d) => d.getByRole('button', { name: 'Close dialog' }).click(),
-        () => page.mouse.click(5, 500),
     ];
+    const beside = () => page.mouse.click(5, 500);
     for (const leave of ways) {
         const d = await openDialog(page);
         await box(page, 'Before').fill('30');
         await box(page, 'Line spacing').selectOption('Double');
+        /* A slip of the mouse throws away nothing that was typed (#1164). */
+        await beside();
+        await expect(box(page, 'Before')).toHaveValue('30');
         await leave(d);
         await expect(d).toHaveCount(0);
         /* What was typed is gone with it. */
@@ -316,6 +319,9 @@ test('Cancel, Escape, the cross and a click beside the dialog change nothing (#1
         await page.keyboard.press('Escape');
         await expect(page.locator(INPUT)).toBeFocused();
     }
+    const untouched = await openDialog(page);
+    await beside();
+    await expect(untouched).toHaveCount(0);
     await expect(undoButton(page)).toBeDisabled();
     expect(await savedXml(page)).toBe(before);
 });
