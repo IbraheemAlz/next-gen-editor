@@ -29,9 +29,10 @@ use crate::schema::mce;
 use crate::schema::measure::{
     PAGE_SIZE, SIGNED_TWIPS, TWIPS, attr_column_count, attr_measure_pt, attr_measure_twips,
 };
+use crate::schema::ruby;
 use crate::schema::source_markup::{
-    MarkupCapture, is_balanced_fragment, is_inline_marker, is_modeled_empty_run_child,
-    is_modeled_textless_run_child,
+    MarkupCapture, forget_start, is_balanced_fragment, is_inline_marker,
+    is_modeled_empty_run_child, is_modeled_textless_run_child, is_unread_run_child,
 };
 use crate::style_resolver::StyleResolver;
 use engine::{
@@ -134,6 +135,26 @@ struct FieldBuilder {
     /// Issue #246 — `(start, end, markers_len)` of the verbatim prologue
     /// (begin run … separate run), once the separate run closed cleanly.
     prologue: Option<(usize, usize, usize)>,
+    /// Issue #466 — how many markers the paragraph had at the `separate`,
+    /// when that counts as a start (`MarkupCapture::field_separate`), and
+    /// when its run closed: the markers up to there are the field's code.
+    counted_from: Option<usize>,
+    code_end: Option<usize>,
+}
+
+impl FieldBuilder {
+    /// Issue #466 — nothing of the model says that this field starts in the
+    /// paragraph of its `separate`, one of `blocks`: its code stays among the
+    /// markers there, and is no start the others count.
+    fn stays_code(&self, blocks: &mut [Block]) {
+        if let (Some(from), Some(at)) = (self.counted_from, self.cached_start)
+            && let Some((block, _)) = self.cached_block
+            && let Some(Block::Paragraph(p)) = blocks.get_mut(block)
+            && let Some(m) = p.source_markup.as_deref_mut()
+        {
+            forget_start(&mut m.markers, from, at);
+        }
+    }
 }
 
 /// Issue #246 — the source form of the fields of the paragraph being
@@ -148,6 +169,9 @@ struct FieldSourceTracker {
     /// `(index in the paragraph's fields, run start byte)`: the run
     /// holding the `end` of a field that got a source prologue.
     end_pending: Option<(usize, usize)>,
+    /// Issue #466 — the stack depth of a field whose `separate` the open run
+    /// holds.
+    code_pending: Option<usize>,
 }
 
 impl FieldSourceTracker {
@@ -158,6 +182,7 @@ impl FieldSourceTracker {
         at: u32,
         markers_len: usize,
     ) {
+        self.code_pending = None;
         if let Some(top) = stack.last_mut() {
             top.begin_run = run_start;
             top.begin_at = at;
@@ -165,7 +190,18 @@ impl FieldSourceTracker {
         }
     }
 
-    fn separate(&mut self, stack: &[FieldBuilder], at: u32, run_text_len: usize) {
+    fn separate(
+        &mut self,
+        stack: &mut [FieldBuilder],
+        at: u32,
+        run_text_len: usize,
+        markers_len: usize,
+    ) {
+        self.code_pending = (!stack.is_empty()).then_some(stack.len());
+        if let Some((top, enclosing)) = stack.split_last_mut() {
+            let counted = enclosing.iter().all(|f| f.cached_start.is_some());
+            top.counted_from = counted.then_some(markers_len);
+        }
         self.sep_pending = stack
             .last()
             .filter(|top| top.begin_run.is_some() && top.begin_at == at)
@@ -186,18 +222,22 @@ impl FieldSourceTracker {
         run_start: Option<usize>,
     ) {
         self.sep_pending = None;
+        self.code_pending = None;
         let (Some(b), Some(idx)) = (ending, idx) else {
             return;
         };
+        let code = b.marker_mark..b.code_end.unwrap_or(markup.markers_len());
         let Some((ps, pe, mend)) = b.prologue else {
+            markup.drop_field_code(code);
             return;
         };
-        let Some(open) = xml.get(ps..pe) else {
+        let Some(open) = xml
+            .get(ps..pe)
+            .filter(|o| is_balanced_fragment(o) && bound_by_root(o, ns))
+        else {
+            markup.drop_field_code(code);
             return;
         };
-        if !(is_balanced_fragment(open) && bound_by_root(open, ns)) {
-            return;
-        }
         let Some(f) = fields.get_mut(idx) else {
             return;
         };
@@ -237,19 +277,35 @@ impl FieldSourceTracker {
         let Some(b) = ending else {
             return;
         };
-        if n <= fields_before || !is_span(&fields[n - 1], engine::FieldSpan::Tail) {
+        if n <= fields_before {
+            b.stays_code(out_blocks);
+            return;
+        }
+        if !is_span(&fields[n - 1], engine::FieldSpan::Tail) {
             return;
         }
         let tail = n - 1;
         fields[tail].source = Some(Box::new(engine::FieldSource::default()));
         self.end_pending = run_start.map(|r| (tail, r));
-        let Some((ps, pe, mend)) = b.prologue else {
-            return;
-        };
-        let Some(open) = xml
-            .get(ps..pe)
-            .filter(|o| is_balanced_fragment(o) && bound_by_root(o, ns))
-        else {
+        let one_paragraph =
+            n >= fields_before + 2 && is_span(&fields[n - 2], engine::FieldSpan::Head);
+        let code = b.marker_mark..b.code_end.unwrap_or(usize::MAX);
+        let prologue = b.prologue.and_then(|(ps, pe, mend)| {
+            let open = xml
+                .get(ps..pe)
+                .filter(|o| is_balanced_fragment(o) && bound_by_root(o, ns))?;
+            Some((open, mend))
+        });
+        let Some((open, mend)) = prologue else {
+            /* Issue #466 — the writer spells the start of this field. */
+            if one_paragraph {
+                markup.drop_field_code(code);
+            } else if let Some((block, false)) = b.cached_block
+                && let Some(Block::Paragraph(p)) = out_blocks.get_mut(block)
+                && let Some(m) = p.source_markup.as_deref_mut()
+            {
+                drop_field_code(&mut m.markers, code);
+            }
             return;
         };
         let source = |f: &engine::Field| {
@@ -259,7 +315,7 @@ impl FieldSourceTracker {
                 close: Vec::new(),
             }))
         };
-        if n >= fields_before + 2 && is_span(&fields[n - 2], engine::FieldSpan::Head) {
+        if one_paragraph {
             /* A one-paragraph TOC: the prologue's markers ride its bytes. */
             let head = &mut fields[n - 2];
             head.source = source(head);
@@ -290,6 +346,7 @@ impl FieldSourceTracker {
         };
         let range = b.marker_mark..mend;
         if mend > m.markers.len() || m.markers[range.clone()].iter().any(|mk| mk.at != at) {
+            drop_field_code(&mut m.markers, code);
             return;
         }
         m.markers.drain(range);
@@ -309,6 +366,11 @@ impl FieldSourceTracker {
         markers_len: usize,
         ns: &NamespaceScope,
     ) {
+        if let Some(depth) = self.code_pending.take()
+            && let Some(b) = stack.get_mut(depth.wrapping_sub(1))
+        {
+            b.code_end = Some(markers_len);
+        }
         if let Some((depth, rtl)) = self.sep_pending.take()
             && run_text_len == rtl
             && let Some(b) = stack.get_mut(depth.wrapping_sub(1))
@@ -327,6 +389,16 @@ impl FieldSourceTracker {
             src.close = frag.to_vec();
         }
     }
+}
+
+/// Issue #466 — the runs in `code` spell the start of a field the writer
+/// spells itself.
+fn drop_field_code(markers: &mut Vec<engine::SourceMarker>, code: std::ops::Range<usize>) {
+    let mut i = 0;
+    markers.retain(|m| {
+        i += 1;
+        !(code.contains(&(i - 1)) && m.is_run())
+    });
 }
 
 /// Issue #1051 — what a page number without a result reads as: the overlay
@@ -633,6 +705,7 @@ fn track_field_span(e: &BytesStart<'_>, markup: &mut MarkupCapture, cx: FieldSpa
             let enclosing = &cx.stack[..cx.stack.len() - 1];
             markup.field_separate(
                 cx.stack.len(),
+                cx.here,
                 enclosing.iter().all(|f| f.cached_start.is_some()),
             );
         }
@@ -1909,6 +1982,8 @@ pub(crate) fn parse_document_xml_with_events(
     /* Issue #351 — block- / paragraph-level `mc:AlternateContent` open at
     the cursor, innermost last. */
     let mut alt_stack: Vec<AltFrame> = Vec::new();
+    /* Issue #450 — the phonetic guides open at the cursor, innermost last. */
+    let mut rubies: Vec<ruby::Open> = Vec::new();
     let mut in_block_container = false;
     let mut root_is_document = false;
     let mut root_end: usize = 0;
@@ -2241,6 +2316,65 @@ pub(crate) fn parse_document_xml_with_events(
                         let end = reader.buffer_position() as usize;
                         markup.sdt_content_start(xml, end, para_text.len() as u32, &ns, false);
                         prev_pos = end;
+                        buf.clear();
+                        continue;
+                    }
+                    /* Issue #450 — a phonetic guide: the word it stands over
+                    is text of the paragraph, the small text is not. */
+                    b"w:ruby" if in_run && !in_rpr && p_start_byte.is_some() => {
+                        let beside = |r: &ruby::Open| matches!(r, ruby::Open::Beside { .. });
+                        if run_text.is_empty()
+                            && !rubies.iter().any(beside)
+                            && ruby::is_alone(xml, prev_pos)
+                            && markup.ruby_start()
+                        {
+                            in_run = false;
+                            rubies.push(ruby::Open::Alone);
+                        } else {
+                            rubies.push(ruby::Open::Beside { runs: 0 });
+                        }
+                    }
+                    b"w:rubyPr" | b"w:rt" if !rubies.is_empty() => {
+                        let _ = capture_subtree(xml, prev_pos, &mut reader, &e)?;
+                        prev_pos = reader.buffer_position() as usize;
+                        buf.clear();
+                        continue;
+                    }
+                    b"w:rubyBase" if rubies.last() == Some(&ruby::Open::Alone) && !in_run => {
+                        let end = reader.buffer_position() as usize;
+                        let at = para_text.len() as u32;
+                        markup.wrapper_content_start(xml, end, at, &ns, false, ruby::CLOSE);
+                    }
+                    /* A run of a base that is text of the run around it. */
+                    b"w:r"
+                        if in_run && matches!(rubies.last(), Some(ruby::Open::Beside { .. })) =>
+                    {
+                        if let Some(ruby::Open::Beside { runs }) = rubies.last_mut() {
+                            *runs += 1;
+                        }
+                        prev_pos = reader.buffer_position() as usize;
+                        buf.clear();
+                        continue;
+                    }
+                    b"w:rPr"
+                        if in_run && matches!(rubies.last(), Some(ruby::Open::Beside { .. })) =>
+                    {
+                        let _ = capture_subtree(xml, prev_pos, &mut reader, &e)?;
+                        prev_pos = reader.buffer_position() as usize;
+                        buf.clear();
+                        continue;
+                    }
+                    /* Issue #450 — run content the model does not read (or
+                    the root says to ignore, issue #351): its bytes stay in
+                    the run, nothing in it is walked. */
+                    n if in_run && !in_rpr && (is_unread_run_child(n) || ns.ignores_element(n)) => {
+                        if let Some(frag) = capture_subtree(xml, prev_pos, &mut reader, &e)?
+                            && !field_code_hidden(&field_stack, &field_cap)
+                        {
+                            markup.run_content(&frag, run_text.len() as u32, &ns);
+                        }
+                        markup.run_child_end();
+                        prev_pos = reader.buffer_position() as usize;
                         buf.clear();
                         continue;
                     }
@@ -2585,17 +2719,21 @@ pub(crate) fn parse_document_xml_with_events(
                     never re-emits such character data) could not
                     reproduce. Its own text never reached a run either
                     (`run_text` restarts at every `<w:r>`). */
-                    b"w:t" if in_run => {
-                        in_text_elt = true;
-                        markup.run_text_elt(&e, &ns);
-                    }
-                    b"w:delText" if in_run => {
-                        in_del_text_elt = true;
-                        markup.run_text_elt(&e, &ns);
+                    n @ (b"w:t" | b"w:delText") if in_run => {
+                        if n == b"w:t" {
+                            in_text_elt = true;
+                        } else {
+                            in_del_text_elt = true;
+                        }
+                        let tag = (prev_pos, reader.buffer_position() as usize);
+                        markup.run_text_start(&e, &ns, xml, tag, run_text.len() as u32);
                     }
                     /* Issue #384 — a field inside a tracked deletion spells
                     its code `<w:delInstrText>`: the same instruction. */
-                    b"w:instrText" | b"w:delInstrText" => in_instr_text = true,
+                    b"w:instrText" | b"w:delInstrText" => {
+                        in_instr_text = true;
+                        markup.run_field_code();
+                    }
                     /* Issue #350 — a field character past the nesting cap,
                     or one with no open field: not modeled, its run is kept
                     verbatim. */
@@ -2661,7 +2799,12 @@ pub(crate) fn parse_document_xml_with_events(
                                 );
                             }
                             "separate" => {
-                                field_sources.separate(&field_stack, here, run_text.len());
+                                field_sources.separate(
+                                    &mut field_stack,
+                                    here,
+                                    run_text.len(),
+                                    markup.markers_len(),
+                                );
                             }
                             "end" => {
                                 let local = (para_fields.len() == fields_before + 1
@@ -2884,9 +3027,17 @@ pub(crate) fn parse_document_xml_with_events(
                             markup.run_rpr_empty(frag);
                         }
                     }
-                    b"w:lastRenderedPageBreak" if in_para && in_run => {
-                        if let Some(frag) = xml.get(prev_pos..here) {
-                            markup.run_lead(frag, run_text.is_empty());
+                    n if in_para
+                        && in_run
+                        && !in_rpr
+                        && (is_unread_run_child(n)
+                            || matches!(n, b"w:t" | b"w:delText")
+                            || ns.ignores_element(n)) =>
+                    {
+                        if let Some(frag) = xml.get(prev_pos..here)
+                            && !field_code_hidden(&field_stack, &field_cap)
+                        {
+                            markup.run_content(frag, run_text.len() as u32, &ns);
                         }
                     }
                     b"w:bookmarkEnd" if in_para && !in_run && !in_ppr => {
@@ -3092,13 +3243,15 @@ pub(crate) fn parse_document_xml_with_events(
                     breaks) enter the text as U+00AD SOFT HYPHEN / U+2011
                     NON-BREAKING HYPHEN. The writer turns both characters
                     back into the elements (never the raw characters). */
-                    b"w:softHyphen" if in_run => {
-                        run_text.push(engine::run_content::SOFT_HYPHEN);
-                        markup.run_hyphen_element();
-                    }
-                    b"w:noBreakHyphen" if in_run => {
-                        run_text.push(engine::run_content::NON_BREAKING_HYPHEN);
-                        markup.run_hyphen_element();
+                    n @ (b"w:softHyphen" | b"w:noBreakHyphen") if in_run => {
+                        if let Some(xml) = slice_fragment(xml, prev_pos, here) {
+                            markup.run_hyphen_element(run_text.len() as u32, xml, &ns);
+                        }
+                        run_text.push(if n == b"w:softHyphen" {
+                            engine::run_content::SOFT_HYPHEN
+                        } else {
+                            engine::run_content::NON_BREAKING_HYPHEN
+                        });
                     }
                     b"w:tab" if in_run => {
                         /* Audit gap A.M5 — `<w:tab/>` inside a `<w:r>`.
@@ -3387,7 +3540,12 @@ pub(crate) fn parse_document_xml_with_events(
                                 );
                             }
                             "separate" => {
-                                field_sources.separate(&field_stack, here, run_text.len());
+                                field_sources.separate(
+                                    &mut field_stack,
+                                    here,
+                                    run_text.len(),
+                                    markup.markers_len(),
+                                );
                             }
                             "end" => {
                                 let local = (para_fields.len() == fields_before + 1
@@ -3685,8 +3843,17 @@ pub(crate) fn parse_document_xml_with_events(
                             &ns,
                         );
                     }
-                    b"w:t" => in_text_elt = false,
-                    b"w:delText" => in_del_text_elt = false,
+                    n @ (b"w:t" | b"w:delText") => {
+                        if n == b"w:t" {
+                            in_text_elt = false;
+                        } else {
+                            in_del_text_elt = false;
+                        }
+                        if in_run && !field_code_hidden(&field_stack, &field_cap) {
+                            let end = reader.buffer_position() as usize;
+                            markup.run_text_end(xml, end, &run_text, &ns);
+                        }
+                    }
                     b"w:instrText" | b"w:delInstrText" => in_instr_text = false,
                     b"w:ins" | b"w:del" | b"w:moveFrom" | b"w:moveTo" => {
                         if let Some(open) = revision_stack.pop() {
@@ -3851,6 +4018,29 @@ pub(crate) fn parse_document_xml_with_events(
                             }
                         }
                     }
+                    /* Issue #450 — the parts of a phonetic guide end, and
+                    the run that was the guide's. */
+                    b"w:rubyBase" if rubies.last() == Some(&ruby::Open::Alone) && !in_run => {
+                        markup.sdt_content_end(prev_pos);
+                    }
+                    b"w:ruby" if !rubies.is_empty() => match rubies.last_mut() {
+                        Some(guide @ ruby::Open::Alone) if !in_run => {
+                            *guide = ruby::Open::AloneEnded;
+                        }
+                        _ => {
+                            rubies.pop();
+                        }
+                    },
+                    b"w:r" if !in_run && rubies.last() == Some(&ruby::Open::AloneEnded) => {
+                        rubies.pop();
+                        let end = reader.buffer_position() as usize;
+                        markup.sdt_end(xml, end, para_text.len() as u32, &ns);
+                    }
+                    b"w:r" if matches!(rubies.last(), Some(ruby::Open::Beside { runs }) if *runs > 0) => {
+                        if let Some(ruby::Open::Beside { runs }) = rubies.last_mut() {
+                            *runs -= 1;
+                        }
+                    }
                     b"w:r" => {
                         /* Issue #719 — a run with content and no open
                         paragraph (see `misplaced_run`). */
@@ -3858,15 +4048,18 @@ pub(crate) fn parse_document_xml_with_events(
                             return Err(misplaced_run(run_start_byte, in_sect_pr));
                         }
                         in_run = false;
-                        field_sources.run_closed(
-                            &mut field_stack,
-                            &mut para_fields,
-                            xml,
-                            reader.buffer_position() as usize,
-                            run_text.len(),
-                            markup.markers_len(),
-                            &ns,
-                        );
+                        let run_text_len = run_text.len();
+                        let mut run_closed = |markup: &MarkupCapture, end| {
+                            field_sources.run_closed(
+                                &mut field_stack,
+                                &mut para_fields,
+                                xml,
+                                end,
+                                run_text_len,
+                                markup.markers_len(),
+                                &ns,
+                            );
+                        };
                         let start = para_text.len() as u32;
                         para_text.push_str(&run_text);
                         let end = para_text.len() as u32;
@@ -3885,13 +4078,12 @@ pub(crate) fn parse_document_xml_with_events(
                         if start == end {
                             /* Issues #199 / #106 — a text-less run with only
                             unmodeled content survives as a marker. */
-                            markup.close_textless_run(
-                                xml,
-                                reader.buffer_position() as usize,
-                                start,
-                                &ns,
-                            );
-                            if let Some((field, source)) = markup.take_form_field(start) {
+                            let run_end = reader.buffer_position() as usize;
+                            let whole_field = markup.close_textless_run(xml, run_end, start, &ns);
+                            run_closed(&markup, run_end);
+                            if whole_field
+                                && let Some((field, source)) = markup.take_form_field(start)
+                            {
                                 let mut style =
                                     SpanStyle::default().merged_with(direct_rpr.clone());
                                 style.char_style = r_style_id.clone();
@@ -3931,6 +4123,7 @@ pub(crate) fn parse_document_xml_with_events(
                             &style,
                             &para_text[start as usize..end as usize],
                         );
+                        run_closed(&markup, reader.buffer_position() as usize);
                         /* Issue #295 — the run's tracked formatting change
                         covers the run's text. */
                         if let Some(change) = run_format_change.take() {
@@ -3953,6 +4146,7 @@ pub(crate) fn parse_document_xml_with_events(
                         /* Issue #351 — an `mc:AlternateContent` never spans
                         a paragraph end. */
                         alt_stack.retain(|f| f.level != AltLevel::Paragraph);
+                        rubies.clear();
                         /* Issue #350 — unbalanced field code ends here. */
                         close_open_field_code(
                             &mut field_stack,
@@ -4080,6 +4274,11 @@ pub(crate) fn parse_document_xml_with_events(
         }
         prev_pos = reader.buffer_position() as usize;
         buf.clear();
+    }
+
+    /* Issue #466 — fields that never ended. */
+    for field in &field_stack {
+        field.stays_code(&mut out_blocks);
     }
 
     /* Phase 6 — close out any unsectioned trailing blocks. A document with

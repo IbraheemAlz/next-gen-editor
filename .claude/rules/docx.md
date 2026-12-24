@@ -984,6 +984,18 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   permission / move ranges, an empty `<w:fldSimple/>`, text-less runs with
   only unmodeled content, pretty-print whitespace) re-emit at their
   (remapped) text offset between runs.
+- **What a run holds behind its text stays in the run (issues #450 / #458):**
+  `MarkerRole::Inside`, the start tag of a further `<w:t>` or an element the
+  reader does not know (`<w:pgNum/>`). Only the writer of that run writes it
+  (`run_content`); whoever walks markers BETWEEN runs asks
+  `MarkerRole::stands_between_runs`. A hyphen keeps its spelling, letter or
+  element, one by one (`MarkerRole::Break`, #871); a typed one is always an
+  element. A phonetic guide (`<w:ruby>`,
+  `schema/ruby.rs`) is a wrapper around its word: the word is the paragraph's
+  text, the small text only bytes (#1189); it goes with the last letter of the
+  word, and a link over a part of the word ends it. Harness:
+  `tools/roundtrip` steps 331 to 334 (`kept_markup.rs`), engine-wasm
+  `kept_markup_tests`.
 - **Comment anchors (issue #243)** are *verified* markers
   (`SourceMarker::comment`, `schema::comment_anchors`): a
   `<w:commentRangeStart/End/>` replays verbatim only where the tree-level
@@ -1063,7 +1075,12 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   end` run range (balanced, root-bound), replacing the markers captured
   inside it (name bookmark, text-less runs). Kept out of the field model.
   A field nested in another field's *instruction* is never a span of its
-  own (only the enclosing field's span may keep it). Content markers are
+  own (only the enclosing field's span may keep it). Issue #466: field code
+  that no field of the model writes (it goes on behind a cell paragraph, lies
+  across an `mc:AlternateContent`, has no name, never ends) is kept run by run
+  in the same way: `run_field_code` keeps every such run at once,
+  `drop_field_code` takes it back when a field that writes it is made.
+  Content markers are
   Tier 3: when the offsets go stale they are still written, at the offset
   clamped to the text, and `write_docx_with_notes` reports
   `WriteNote::StaleMarkupClamped` (verbatim markers stay dropped).
@@ -1105,13 +1122,16 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   its runs as paragraph content; its wrapper rides as a marker pair —
   `MarkerRole::Open { id, close_xml }` (`<w:sdt>…<w:sdtContent>`, the
   `sdtPr` subtree skipped whole by the parser) and `MarkerRole::Close
-  { id }` (`</w:sdtContent>…</w:sdt>`), `id` = the source byte offset. An
-  insertion at the closer's offset lands inside the control. The writer
+  { id }` (`</w:sdtContent>…</w:sdt>`), `id` = the source byte offset. Text
+  typed at the closer's offset lands inside a content control and outside any
+  other wrapper (`content_control::markers_before_insertion`), which goes with
+  the last of its text (custom XML stays, empty). The writer
   (`positioned_markers`) pairs them with a stack (an orphaned closer is
   dropped, an opener that lost its closer — a split — closes with
   `close_xml` at the paragraph end) and checks every pair against the
-  wrappers it regenerates (hyperlinks, `ins` / `del`, local fields,
-  `nests_with`): a pair that would cross one is widened to a fixpoint and
+  wrappers it regenerates (`writer_wrapper_sides.rs`, #272 / #458): a tracked
+  change that crosses it is cut in two at its edge; one that would cross a link
+  or a local field is widened to a fixpoint and
   the markers are emitted in a constructed order, noted as
   `WriteNote::InlineWrapperWidened`. Row / cell-level `sdt` inside a
   regenerated table ride the table markup (#248, below).
@@ -1499,7 +1519,8 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
     interleaves the markers by slot (`emit_boundaries`), clamped to what
     is there — a `<w:proofErr/>` before `</w:hyperlink>` stays inside the
     link, an edit that moved a marker can never make it cross a wrapper.
-    Content-control openers / closers always sit between.
+    The openers and closers of wrappers have slots too: one that begins or
+    ends where a link, a change or a field does stays on its side of it.
   - `_Toc*` bookmarks keep their source position as *verified* markers
     (`SourceMarker::toc_bookmark`): replayed while the paragraph still owns
     the bookmark (then it does not wrap the content there), dropped

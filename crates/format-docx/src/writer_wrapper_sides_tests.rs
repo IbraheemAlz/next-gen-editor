@@ -30,6 +30,7 @@ fn start(pair: usize, start: usize, end: usize, opens_before: u8) -> OutMarker<'
         pair,
         start,
         end,
+        guide: false,
         opens: true,
     };
     mark(Some(p), 0, opens_before)
@@ -40,6 +41,7 @@ fn end(pair: usize, start: usize, end: usize) -> OutMarker<'static> {
         pair,
         start,
         end,
+        guide: false,
         opens: false,
     };
     mark(Some(p), 0, 0)

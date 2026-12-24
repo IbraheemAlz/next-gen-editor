@@ -1626,7 +1626,8 @@ fn wrapper_pairs(markers: &[SourceMarker]) -> Vec<(usize, usize)> {
 ///
 /// - an EMPTY control at `off` takes the text in (its opener stays);
 /// - behind a control whose content cannot be continued there
-///   ([`ContentControl::continues_at_end`]) its closer stays;
+///   ([`ContentControl::continues_at_end`]) and behind a phonetic guide,
+///   which belongs to one word, the closer stays;
 /// - what stands in a link, a tracked change or a field that ends at `off`
 ///   stays in it, for the text goes behind that end (issue #272).
 ///
@@ -1647,7 +1648,8 @@ fn before_an_end(markers: &[SourceMarker], off: u32) -> usize {
             .is_some_and(|c| c.continues_at_end())
     };
     let mut stay = 0;
-    for (i, m) in markers.iter().enumerate().filter(|(_, m)| m.at == off) {
+    let beside = |m: &SourceMarker| m.at == off && m.role.stands_between_runs();
+    for (i, m) in markers.iter().enumerate().filter(|(_, m)| beside(m)) {
         let closer = matches!(m.role, MarkerRole::Close { .. });
         if m.closes_after == 0 || (closer && goes_on(i)) {
             break;
@@ -1666,11 +1668,15 @@ fn before_control_text(markers: &[SourceMarker], off: u32) -> usize {
     {
         return 0;
     }
-    let at_off: Vec<(usize, usize)> = pairs(markers)
+    let at_off: Vec<(usize, usize)> = wrapper_pairs(markers)
         .into_iter()
         .filter(|&(_, c)| markers[c].at == off)
         .collect();
-    let parsed = |o: usize| ContentControl::parse(&markers[o].xml);
+    let parsed = |o: usize| {
+        Some(&markers[o].xml)
+            .filter(|xml| is_control(xml))
+            .and_then(|xml| ContentControl::parse(xml))
+    };
     if let Some(o) = at_off
         .iter()
         .filter(|&&(o, _)| markers[o].at == off)
@@ -1682,17 +1688,28 @@ fn before_control_text(markers: &[SourceMarker], off: u32) -> usize {
     }
     at_off
         .iter()
-        .filter(|&&(o, _)| parsed(o).is_some_and(|c| !c.continues_at_end()))
+        .filter(|&&(o, _)| {
+            is_phonetic_guide(&markers[o].xml) || parsed(o).is_some_and(|c| !c.continues_at_end())
+        })
         .map(|&(_, c)| c + 1)
         .max()
         .unwrap_or(0)
 }
 
+/// Whether `open_xml` starts a phonetic guide (issue #450): the run that
+/// holds the `<w:ruby>`, the only wrapper that is a run.
+pub fn is_phonetic_guide(open_xml: &[u8]) -> bool {
+    open_xml.starts_with(b"<w:r")
+        && open_xml
+            .get(4)
+            .is_some_and(|&c| c == b'>' || is_xml_space(c))
+}
+
 /// Whether the wrapper that starts with `open_xml` goes with the last of its
 /// text. A control stays and shows its placeholder; a custom XML element
 /// stays, its document type may ask for one without a value. Of a smart tag
-/// nothing is left to say, and an `mc:AlternateContent` would keep the text
-/// in the branch for older readers.
+/// or a phonetic guide nothing is left to say, and an `mc:AlternateContent`
+/// would keep the text in the branch for older readers.
 fn goes_with_its_text(open_xml: &[u8]) -> bool {
     if is_control(open_xml) {
         return ContentControl::parse(open_xml)

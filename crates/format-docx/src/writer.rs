@@ -590,25 +590,65 @@ fn open_source_run(style: &SpanStyle, src: Option<RunSource<'_>>, out: &mut Stri
     }
 }
 
+/// How the source spells the text element a piece of text lies in: what its
+/// start tag says behind the name, and whether the run it is in has text
+/// with white space at an end without saying `xml:space`.
+struct TextSpelling<'a> {
+    attrs: Cow<'a, str>,
+    bare_edge_ws: bool,
+}
+
+impl<'a> TextSpelling<'a> {
+    /// `own`: the attributes of the element when it is not the run's first
+    /// (issue #450); `None`: the source run has no text element.
+    fn of(run: &SourceRun, own: Option<&'a str>) -> Option<Self> {
+        let attrs = match (own, run.t_attrs.as_deref()) {
+            (Some(own), _) => Cow::Borrowed(own),
+            (None, Some(first)) => {
+                let mut xml = String::new();
+                attrs_xml(first, &mut xml);
+                Cow::Owned(xml)
+            }
+            (None, None) => return None,
+        };
+        Some(Self {
+            attrs,
+            bare_edge_ws: run.bare_edge_ws,
+        })
+    }
+
+    /// The attributes in the start tag `tag` of a text element, when it is
+    /// one.
+    fn attrs_of(tag: &'a [u8]) -> Option<&'a str> {
+        let tag = std::str::from_utf8(tag).ok()?;
+        let rest = tag
+            .strip_prefix("<w:t")
+            .or_else(|| tag.strip_prefix("<w:delText"))?;
+        let attrs = rest.strip_suffix('>')?;
+        (attrs.is_empty() || attrs.starts_with(|c: char| c.is_ascii_whitespace())).then_some(attrs)
+    }
+}
+
 /// One `<w:t>` (`<w:delText>` inside a deletion) element. Inside a source
 /// run it keeps the source `<w:t>`'s attributes; a source `<w:t>` that had
 /// no `xml:space` gains `preserve` only when the text now has edge
 /// whitespace (the invariant the unconditional `preserve` protects).
 /// Engine-authored runs keep the unconditional `xml:space="preserve"`.
-fn push_text_element(text: &str, delete_kind: bool, src: Option<&SourceRun>, out: &mut String) {
+fn push_text_element(
+    text: &str,
+    delete_kind: bool,
+    src: Option<TextSpelling<'_>>,
+    out: &mut String,
+) {
     let tag = if delete_kind { "w:delText" } else { "w:t" };
     out.push('<');
     out.push_str(tag);
-    match src.and_then(|r| r.t_attrs.as_deref()) {
-        Some(attrs) => {
-            let bare_source = src.is_some_and(|r| r.bare_edge_ws);
-            if text_needs_preserve(text)
-                && !bare_source
-                && !attrs.iter().any(|a| a.name == "xml:space")
-            {
+    match src {
+        Some(src) => {
+            if text_needs_preserve(text) && !src.bare_edge_ws && !src.attrs.contains("xml:space") {
                 out.push_str(" xml:space=\"preserve\"");
             }
-            attrs_xml(attrs, out);
+            out.push_str(&src.attrs);
         }
         None => out.push_str(" xml:space=\"preserve\""),
     }
@@ -2062,14 +2102,14 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
     the file, never the bare character, which Word would draw as a
     "missing-glyph" box. Issue #871 — a break the source spelled with more
     than its kind (`w:clear`) keeps its own element. */
-    let source_breaks: std::collections::HashMap<usize, &[u8]> = markup
+    let source_elements: std::collections::HashMap<usize, &[u8]> = markup
         .map_or(&[][..], |m| m.markers.as_slice())
         .iter()
         .filter(|mk| mk.role == engine::MarkerRole::Break)
         .map(|mk| (mk.at as usize, mk.xml.as_slice()))
         .collect();
     let break_element = |at: usize, kind: BreakKind| -> &str {
-        source_breaks
+        source_elements
             .get(&at)
             .filter(|xml| kind.is_spelled_by(xml))
             .and_then(|xml| std::str::from_utf8(xml).ok())
@@ -2079,7 +2119,32 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
     mechanic: each is its own leaf (`<w:softHyphen/>` /
     `<w:noBreakHyphen/>`), never the raw character inside a `<w:t>` —
     except inside a source run that spelled them literally
-    ([`SourceRun::literal_hyphens`]), which keeps its spelling. */
+    ([`SourceRun::literal_hyphens`]), which keeps its spelling, element by
+    element where it has both (issue #458). */
+    let hyphen_element = |at: usize, leaf: &str| -> Option<&str> {
+        let name = leaf.strip_suffix("/>")?;
+        let xml = std::str::from_utf8(source_elements.get(&at)?).ok()?;
+        let rest = xml.strip_prefix(name)?;
+        (rest.ends_with("/>") && !rest.contains('<')).then_some(xml)
+    };
+    /* Issue #450 — what the source runs hold behind their text: where a
+    further `<w:t>` of a run begins, with its attributes, and the children
+    the model does not read. */
+    let mut text_starts: BTreeMap<usize, &str> = BTreeMap::new();
+    let mut run_content: BTreeMap<usize, Vec<&[u8]>> = BTreeMap::new();
+    for mk in markup.map_or(&[][..], |m| m.markers.as_slice()) {
+        let at = mk.at as usize;
+        if mk.role != engine::MarkerRole::Inside || !para.text.is_char_boundary(at) {
+            continue;
+        }
+        cuts.insert(at);
+        match TextSpelling::attrs_of(&mk.xml).filter(|_| mk.starts_text()) {
+            Some(attrs) => {
+                text_starts.insert(at, attrs);
+            }
+            None => run_content.entry(at).or_default().push(&mk.xml),
+        }
+    }
     let mut leaf_at: std::collections::HashMap<usize, &str> = std::collections::HashMap::new();
     let mut bidi_ctrl_at: std::collections::HashSet<usize> = std::collections::HashSet::new();
     for (idx, ch) in para.text.char_indices() {
@@ -2088,10 +2153,13 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
             cuts.insert(idx);
             cuts.insert(idx + ch.len_utf8());
         }
-        if let Some(leaf) = run_leaf_element(ch)
-            && !(engine::run_content::is_hyphen_character(ch)
-                && run_source(idx).is_some_and(|s| s.run.literal_hyphens))
-        {
+        let literal = || {
+            engine::run_content::is_hyphen_character(ch)
+                && run_source(idx).is_some_and(|s| s.run.literal_hyphens)
+        };
+        let leaf = run_leaf_element(ch)
+            .and_then(|leaf| hyphen_element(idx, leaf).or_else(|| (!literal()).then_some(leaf)));
+        if let Some(leaf) = leaf {
             leaf_at.insert(idx, leaf);
             cuts.insert(idx);
             cuts.insert(idx + ch.len_utf8());
@@ -2364,13 +2432,11 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
             let style = style_at(lo);
             let key = (src.run as *const SourceRun, style, in_del);
             let continues = window.is_empty() && open_run.as_ref() == Some(&key);
+            /* Issue #384 — the source whitespace between the run's content
+            children. */
+            let inner_pad = src.run.pad.as_ref().map_or(&[][..], |p| &p.inner);
             if continues {
-                /* Issue #384 — the source whitespace between the run's
-                content children. */
-                push_utf8(
-                    src.run.pad.as_ref().map_or(&[], |p| p.inner.as_slice()),
-                    sink,
-                );
+                push_utf8(inner_pad, sink);
             } else {
                 close_open_run(&mut open_run, open_run_pad, sink);
                 sink.push_str(&window);
@@ -2383,7 +2449,16 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
             } else if let Some(leaf) = &object_leaf {
                 sink.push_str(leaf);
             } else {
-                push_text_element(&para.text[lo..hi], in_del, Some(src.run), sink);
+                let begun = text_starts.range(..=lo).next_back();
+                let own = begun
+                    .filter(|(at, _)| **at > src.run.start as usize)
+                    .map(|(_, attrs)| *attrs);
+                let spelling = TextSpelling::of(src.run, own);
+                push_text_element(&para.text[lo..hi], in_del, spelling, sink);
+            }
+            for xml in run_content.get(&hi).into_iter().flatten() {
+                push_utf8(inner_pad, sink);
+                push_utf8(xml, sink);
             }
             continue;
         } else if let Some(leaf) = leaf_at.get(&lo) {
@@ -2539,7 +2614,13 @@ fn emit_boundaries(
 /// writes one that covers a link and the text around it as one wrapper per
 /// side; uncut, a change that ended or began inside a link closed its wrapper
 /// on the wrong side of `</w:hyperlink>` and the part was not well-formed.
+/// One that ends or begins inside a wrapper of the source, a content control
+/// say, is cut where it leaves that (issue #272): the control stays around
+/// its own text.
 fn wrapping_revisions(para: &Paragraph) -> Vec<Revision> {
+    if !para.revisions.iter().any(|r| r.kind.wraps_text()) {
+        return Vec::new();
+    }
     let mut edges: Vec<u32> = para
         .hyperlinks
         .iter()
@@ -2548,10 +2629,17 @@ fn wrapping_revisions(para: &Paragraph) -> Vec<Revision> {
         .collect();
     edges.sort_unstable();
     edges.dedup();
+    let crossed = wrapper_sides::Crossed::of(para);
     let mut out = Vec::new();
     for r in para.revisions.iter().filter(|r| r.kind.wraps_text()) {
         let mut start = r.start;
-        for &edge in edges.iter().filter(|e| r.start < **e && **e < r.end) {
+        let from = edges.partition_point(|&e| e <= r.start);
+        let to = edges.partition_point(|&e| e < r.end).max(from);
+        let mut cuts = edges[from..to].to_vec();
+        crossed.by(r.start, r.end, &mut cuts);
+        cuts.sort_unstable();
+        cuts.dedup();
+        for edge in cuts {
             out.push(Revision {
                 start,
                 end: edge,
@@ -2615,23 +2703,38 @@ struct OutMarker<'a> {
     pair: Option<PairEnd>,
 }
 
-/// One end of source wrapper `pair`, which covers `[start, end)`.
+/// A source wrapper around `[start, end)` whose two ends were paired.
+#[derive(Clone, Copy)]
+struct Pair {
+    /// The id its marks have in the source markup.
+    id: u32,
+    start: usize,
+    end: usize,
+    /// Issue #450 — a phonetic guide, in which no link may stand.
+    guide: bool,
+}
+
+/// One end of source wrapper number `pair`.
 #[derive(Clone, Copy)]
 struct PairEnd {
     pair: usize,
     start: usize,
     end: usize,
+    guide: bool,
     opens: bool,
 }
 
 impl<'a> OutMarker<'a> {
-    fn new(p: PlacedMarker<'a>, pairs: &[(u32, usize, usize)]) -> Self {
+    fn new(p: PlacedMarker<'a>, pairs: &[Pair]) -> Self {
         let end_of = |pair: usize, opens| {
-            let (_, start, end) = pairs[pair];
+            let Pair {
+                start, end, guide, ..
+            } = pairs[pair];
             Some(PairEnd {
                 pair,
                 start,
                 end,
+                guide,
                 opens,
             })
         };
@@ -2772,15 +2875,17 @@ fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> V
         at
     };
     let mut kept: Vec<MarkIn<'a>> = Vec::new();
+    let cut_guides = wrapper_sides::guides_cut_by_links(para);
     if let Some(m) = para.source_markup.as_deref() {
         let valid = m.offsets_valid(len);
         kept.extend(
             m.markers
                 .iter()
                 .filter(|mk| valid || mk.role.must_survive())
-                /* Issue #871 — a break's element is written with its
-                character. */
-                .filter(|mk| mk.role != engine::MarkerRole::Break)
+                /* Issues #871 / #450 — a break's element is written with
+                its character, what stands in a run with the run. */
+                .filter(|mk| mk.role.stands_between_runs())
+                .filter(|mk| !wrapper_sides::is_end_of(mk, &cut_guides))
                 /* Issue #243 — a comment anchor only while the tree agrees. */
                 .filter(|mk| comment_anchors::keep_marker(para, mk))
                 /* Issue #384 — a `_Toc*` bookmark end only while the
@@ -2835,14 +2940,18 @@ fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> V
     let mut placed: Vec<PlacedMarker<'a>> = Vec::with_capacity(kept.len());
     /* (opener id, close_xml, pair index) */
     let mut stack: Vec<(u32, &'a [u8], usize)> = Vec::new();
-    /* Per pair: (id, [start, end)). */
-    let mut pairs: Vec<(u32, usize, usize)> = Vec::new();
+    let mut pairs: Vec<Pair> = Vec::new();
     for mk in kept {
         let (at, slot) = (mk.at, mk.slot);
         match mk.role {
             MarkInRole::Open { id, close_xml } => {
                 stack.push((id, close_xml, pairs.len()));
-                pairs.push((id, at, len));
+                pairs.push(Pair {
+                    id,
+                    start: at,
+                    end: len,
+                    guide: engine::content_control::is_phonetic_guide(mk.xml),
+                });
                 placed.push(PlacedMarker {
                     at,
                     xml: mk.xml,
@@ -2856,7 +2965,7 @@ fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> V
                     continue;
                 }
                 while let Some((sid, close_xml, pi)) = stack.pop() {
-                    pairs[pi].2 = at;
+                    pairs[pi].end = at;
                     let own = sid == id;
                     placed.push(PlacedMarker {
                         at,
@@ -2888,10 +2997,10 @@ fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> V
             slot: (0, 0),
         });
     }
-    let conflict = |pairs: &[(u32, usize, usize)]| {
+    let conflict = |pairs: &[Pair]| {
         pairs
             .iter()
-            .any(|&(_, s, e)| s < e && wrappers.iter().any(|&w| !nests_with(s, e, w)))
+            .any(|p| p.start < p.end && wrappers.iter().any(|&w| !nests_with(p.start, p.end, w)))
     };
     if !conflict(&pairs) {
         /* Natural source order: stack-balanced, and monotone in offset. */
@@ -2909,7 +3018,7 @@ fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> V
     for _ in 0..64 {
         let mut changed = false;
         for i in 0..pairs.len() {
-            let (_, mut s, mut e) = pairs[i];
+            let (mut s, mut e) = (pairs[i].start, pairs[i].end);
             if s >= e {
                 continue;
             }
@@ -2919,7 +3028,8 @@ fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> V
                     e = e.max(we);
                 }
             }
-            for (j, &(_, qs, qe)) in pairs.iter().enumerate() {
+            for (j, q) in pairs.iter().enumerate() {
+                let (qs, qe) = (q.start, q.end);
                 let partial = j != i
                     && qs < qe
                     && ((s < qs && qs < e && e < qe) || (qs < s && s < qe && qe < e));
@@ -2928,9 +3038,9 @@ fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> V
                     e = e.max(qe);
                 }
             }
-            if (s, e) != (pairs[i].1, pairs[i].2) {
-                pairs[i].1 = s;
-                pairs[i].2 = e;
+            if (s, e) != (pairs[i].start, pairs[i].end) {
+                pairs[i].start = s;
+                pairs[i].end = e;
                 changed = true;
             }
         }
@@ -2940,14 +3050,14 @@ fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> V
         }
     }
     if !settled {
-        for p in pairs.iter_mut().filter(|p| p.1 < p.2) {
-            p.1 = 0;
-            p.2 = len;
+        for p in pairs.iter_mut().filter(|p| p.start < p.end) {
+            p.start = 0;
+            p.end = len;
         }
     }
     for (p, o) in pairs.iter().zip(&original) {
-        if (p.1, p.2) != (o.1, o.2) {
-            note(WriteNote::InlineWrapperWidened { id: p.0 });
+        if (p.start, p.end) != (o.start, o.end) {
+            note(WriteNote::InlineWrapperWidened { id: p.id });
         }
     }
     /* Constructed order. Key: (offset, class, tie-break). An empty pair
@@ -2964,12 +3074,12 @@ fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> V
         .map(|(seq, p)| {
             let key = match p.kind {
                 PlacedKind::Plain => (p.at, 1, seq as i64, 0),
-                PlacedKind::Open(i) | PlacedKind::Close(i) if pairs[i].1 >= pairs[i].2 => {
+                PlacedKind::Open(i) | PlacedKind::Close(i) if pairs[i].start >= pairs[i].end => {
                     let second = matches!(p.kind, PlacedKind::Close(_)) as i64;
-                    (pairs[i].1, 1, open_seq[i], second)
+                    (pairs[i].start, 1, open_seq[i], second)
                 }
-                PlacedKind::Close(i) => (pairs[i].2, 0, -(pairs[i].1 as i64), -(i as i64)),
-                PlacedKind::Open(i) => (pairs[i].1, 2, -(pairs[i].2 as i64), i as i64),
+                PlacedKind::Close(i) => (pairs[i].end, 0, -(pairs[i].start as i64), -(i as i64)),
+                PlacedKind::Open(i) => (pairs[i].start, 2, -(pairs[i].end as i64), i as i64),
             };
             let at = key.0;
             (key, PlacedMarker { at, ..p })

@@ -87,9 +87,17 @@ fn tokens(xml: &str) -> Vec<&str> {
 }
 
 /// Whether `out` is `source` in another order with one more run, "X", as
-/// the last one of a content control.
+/// the last one of a content control. A tracked change that ends in there
+/// ends in front of the "X", as a change of its own.
 fn in_the_control(source: &str, out: &str) -> bool {
     let mut left = tokens(out);
+    let cut = left.iter().position(|t| t.starts_with("w:ins w:id=\"2\""));
+    if let Some(i) = cut {
+        left.remove(i);
+        left.retain(|t| *t != "/w:ins>");
+        left.push("/w:ins>");
+        left.sort_unstable();
+    }
     for t in ["/w:r>", "/w:t>", "w:r>", "w:t>X"] {
         let Some(i) = left.iter().position(|l| *l == t) else {
             return false;
@@ -429,5 +437,246 @@ fn a_bookmark_outlives_enter_and_backspace() {
             place.body(&format!("<w:p>{inner}</w:p>")),
             "{place:?}"
         );
+    }
+}
+
+/// A run keeps its text elements and everything between them (issue #450).
+#[test]
+fn a_run_keeps_its_text_elements_and_what_is_between_them() {
+    let pr = "<w:rPr><w:b/></w:rPr>";
+    for content in [
+        "<w:t>one</w:t><w:t>two</w:t>",
+        "<w:t>one </w:t><w:t>two</w:t>",
+        "<w:t xml:space=\"preserve\">one </w:t><w:t>two</w:t>",
+        "<w:t>one</w:t><w:t xml:space=\"preserve\"> two</w:t><w:t>six</w:t>",
+        "<w:t xml:space=\"preserve\">one </w:t><w:t>two</w:t><w:tab/><w:t xml:space=\"preserve\">six</w:t>",
+        "<w:t>one</w:t><w:tab/><w:t xml:space=\"preserve\">two</w:t>",
+        "<w:t>one</w:t><w:br w:clear=\"all\"/><w:t>two</w:t><w:t>six</w:t>",
+        "<w:t>one</w:t><w:lastRenderedPageBreak/><w:t>two</w:t>",
+        "<w:lastRenderedPageBreak/><w:t>one</w:t><w:t>two</w:t>",
+        "<w:t>one</w:t><w:pgNum/>",
+        "<w:pgNum/><w:t>one</w:t><w:pgNum/><w:dayShort/><w:t>two</w:t>",
+        "<w:t>one</w:t><w:t/><w:t>two</w:t>",
+        "<w:t>one</w:t><w:t></w:t><w:t>two</w:t>",
+        "<w:t></w:t><w:t>one</w:t>",
+        "<w:t>one</w:t>\n  <w:t>two</w:t>\n  <w:t>six</w:t>\n",
+        "<w:t>one</w:t><w:t  xml:space = 'preserve'>two</w:t>",
+    ] {
+        let mut text = String::new();
+        let mut rest = content;
+        while let Some(i) = rest.find('<') {
+            rest = &rest[i..];
+            if rest.starts_with("<w:tab/>") {
+                text.push('\t');
+            } else if rest.starts_with("<w:br ") {
+                text.push('\u{2028}');
+            }
+            let end = rest.find('>').expect("a tag") + 1;
+            let words = &rest[end..];
+            let words = &words[..words.find('<').unwrap_or(words.len())];
+            if rest.starts_with("<w:t>") || rest.starts_with("<w:t ") {
+                text.push_str(words);
+            }
+            rest = &rest[end..];
+        }
+        typing_keeps(content, &format!("<w:r>{pr}{content}</w:r>"), &text);
+        let inner = format!("{}<w:r>{content}</w:r>{}", run("AB"), run("CD"));
+        typing_keeps(content, &inner, &format!("AB{text}CD"));
+        let deleted = content
+            .replace("<w:t", "<w:delText")
+            .replace("/w:t>", "/w:delText>");
+        if !deleted.contains("<w:delTextab") {
+            let del = INS.replace("w:ins", "w:del");
+            let inner = format!(
+                "{}{del}<w:r>{deleted}</w:r></w:del>{}",
+                run("AB"),
+                run("CD")
+            );
+            let mut e = opened(Place::Body, &inner);
+            type_at(&mut e, Place::Body.at(0), "X");
+            let out = body_of(&save(&mut e));
+            assert_eq!(
+                out,
+                format!("<w:p>{inner}</w:p>").replacen(">AB<", ">XAB<", 1)
+            );
+        }
+    }
+}
+
+/// A run with hyphens as letters and as elements keeps each as it is
+/// written (issue #458).
+#[test]
+fn hyphens_keep_their_spelling_one_by_one() {
+    for content in [
+        "<w:t>a\u{AD}b</w:t><w:softHyphen/><w:t>c</w:t>",
+        "<w:softHyphen/><w:t>a\u{AD}b\u{2011}c</w:t><w:noBreakHyphen/>",
+        "<w:t>a</w:t><w:softHyphen /><w:t>b</w:t><w:noBreakHyphen/><w:t>c</w:t>",
+        "<w:t>a\u{2011}\u{AD}b</w:t>",
+    ] {
+        let text = content
+            .replace("<w:softHyphen/>", "\u{AD}")
+            .replace("<w:softHyphen />", "\u{AD}")
+            .replace("<w:noBreakHyphen/>", "\u{2011}")
+            .replace("<w:t>", "")
+            .replace("</w:t>", "");
+        let inner = format!("<w:r>{content}</w:r>");
+        typing_keeps(content, &inner, &text);
+        /* One that is typed is an element, whatever the others are. */
+        for (typed, element) in [
+            ("\u{AD}", "<w:softHyphen/>"),
+            ("\u{2011}", "<w:noBreakHyphen/>"),
+        ] {
+            let mut e = opened(Place::Body, &inner);
+            type_at(&mut e, Place::Body.at(text.len() as u32), typed);
+            let expected = format!("<w:p><w:r>{content}{element}</w:r></w:p>");
+            assert_eq!(body_of(&save(&mut e)), expected, "{content}");
+            let mut e = opened(Place::Body, &inner);
+            type_at(
+                &mut e,
+                Place::Body.at(text.len() as u32),
+                &format!("x{typed}y"),
+            );
+            let out = body_of(&save(&mut e));
+            assert!(
+                out.contains(&format!("{element}<w:t>y</w:t></w:r>")),
+                "{out}"
+            );
+        }
+    }
+}
+
+/// A phonetic guide over the word `base`, as Word writes one.
+fn guide(base: &str) -> String {
+    format!(
+        "<w:r><w:rPr><w:rFonts w:hint=\"eastAsia\"/></w:rPr><w:ruby><w:rubyPr>\
+         <w:rubyAlign w:val=\"distributeSpace\"/><w:hps w:val=\"10\"/><w:hpsRaise w:val=\"18\"/>\
+         <w:hpsBaseText w:val=\"21\"/><w:lid w:val=\"ja-JP\"/></w:rubyPr>\
+         <w:rt><w:r w:rsidR=\"00A1\"><w:rPr><w:sz w:val=\"10\"/></w:rPr><w:t>up</w:t></w:r></w:rt>\
+         <w:rubyBase><w:r w:rsidR=\"00A2\"><w:rPr><w:b/></w:rPr><w:t>{base}</w:t></w:r></w:rubyBase>\
+         </w:ruby></w:r>"
+    )
+}
+
+/// The word under a phonetic guide is the paragraph's text, the small text
+/// is not, and an edit beside it keeps both (issue #450).
+#[test]
+fn a_phonetic_guide_stays_over_its_word() {
+    let (one, six) = (run("one"), run("six"));
+    let word = guide("two");
+    typing_keeps("a guide", &format!("{one}{word}{six}"), "onetwosix");
+    typing_keeps("only a guide", &word, "two");
+    typing_keeps("two guides", &format!("{word}{}", guide("six")), "twosix");
+    for (open_tag, close_tag) in [
+        ("<w:hyperlink w:anchor=\"x\">", "</w:hyperlink>"),
+        (INS, "</w:ins>"),
+        ("<w:fldSimple w:instr=\" AUTHOR \">", "</w:fldSimple>"),
+        (
+            "<w:smartTag w:uri=\"urn:x\" w:element=\"place\">",
+            "</w:smartTag>",
+        ),
+    ] {
+        let inner = format!("{one}{open_tag}{word}{close_tag}{six}");
+        typing_keeps("a guide in it", &inner, "onetwosix");
+        let more = format!("{one}{open_tag}{word}{six}{close_tag}");
+        typing_keeps("a guide at its start", &more, "onetwosix");
+    }
+    let base = run("two");
+    let marked = word.replace(
+        "<w:rubyBase><w:r ",
+        "<w:rubyBase><w:bookmarkStart w:id=\"1\" w:name=\"b\"/><w:bookmarkEnd w:id=\"1\"/><w:r ",
+    );
+    typing_keeps("a mark in it", &format!("{marked}{base}"), "twotwo");
+    let pretty = word.replace("><", ">\n<");
+    typing_keeps("pretty", &format!("{one}{pretty}{six}"), "onetwosix");
+}
+
+/// A guide beside other text of its run, as nobody writes one: none of the
+/// run's text is lost, nor does the small text show.
+#[test]
+fn a_guide_inside_a_run_of_text_leaves_the_text() {
+    for (inner, text) in [
+        ("<w:t>a</w:t>{}<w:t>b</w:t>", "atwob"),
+        ("{}<w:t>b</w:t>", "twob"),
+        ("<w:t>a</w:t>{}", "atwo"),
+        ("<w:tab/>{}", "\ttwo"),
+    ] {
+        let word = guide("two");
+        let from = word.find("<w:ruby>").expect("a guide");
+        let to = word.rfind("</w:r>").expect("its run");
+        let content = inner.replace("{}", &word[from..to]);
+        for place in [Place::Body, Place::Cell] {
+            let mut e = opened(place, &format!("{}<w:r>{content}</w:r>", run("x")));
+            assert_eq!(place.text(&e), format!("x{text}"), "{inner}, {place:?}");
+            type_at(&mut e, place.at(1), "X");
+            let again = open(save(&mut e));
+            assert_eq!(
+                place.text(&again),
+                format!("xX{text}"),
+                "{inner}, {place:?}"
+            );
+        }
+    }
+}
+
+/// What Word hides as the code of a field stays hidden and in its place when
+/// the model holds no such field (issue #466): the field goes on behind the
+/// paragraph, lies across the end of an element, never ends, has no name.
+#[test]
+fn field_code_stays_where_it_is() {
+    let mark = |kind: &str| format!("<w:r><w:fldChar w:fldCharType=\"{kind}\"/></w:r>");
+    let (begin, separate, end) = (mark("begin"), mark("separate"), mark("end"));
+    let code = "<w:r><w:instrText xml:space=\"preserve\"> AUTHOR </w:instrText></w:r>";
+    let block = |inner: &str| {
+        format!(
+            "<mc:AlternateContent><mc:Choice Requires=\"w14\">{inner}</mc:Choice>\
+             <mc:Fallback>{}</mc:Fallback></mc:AlternateContent>",
+            run("old")
+        )
+    };
+    let (one, two, six) = (run("one"), run("two"), run("six"));
+    let link = format!("<w:hyperlink w:anchor=\"x\">{two}</w:hyperlink>");
+    let place = "<w:bookmarkStart w:id=\"3\" w:name=\"Here\"/><w:bookmarkEnd w:id=\"3\"/>";
+    for (inner, text) in [
+        (
+            format!("{one}{}{six}", block(&format!("{begin}{code}"))),
+            "one",
+        ),
+        (block(&format!("{begin}{code}")), ""),
+        (format!("{one}{begin}{code}"), "one"),
+        (format!("{one}{begin}{code}{separate}{two}"), "onetwo"),
+        (
+            format!("{one}{begin}{code}{separate}{place}{link}"),
+            "onetwo",
+        ),
+        (
+            format!("{one}{begin}{separate}{place}{link}{end}{six}"),
+            "onetwosix",
+        ),
+        (format!("{one}{begin}{separate}{end}{six}"), "onesix"),
+        (
+            format!(
+                "{one}{}{six}",
+                block(&format!("{begin}{code}{separate}{two}"))
+            ),
+            "onetwosix",
+        ),
+        (
+            format!(
+                "{one}{}{end}{six}",
+                block(&format!("{begin}{code}{separate}"))
+            ),
+            "onesix",
+        ),
+        (
+            format!(
+                "{one}{}{separate}{end}{six}",
+                block(&format!("{begin}{code}"))
+            ),
+            "onesix",
+        ),
+    ] {
+        typing_keeps(&inner, &inner, text);
+        let on = format!("{inner}</w:p><w:p>{six}{end}{one}");
+        typing_keeps("a second paragraph", &on, text);
     }
 }

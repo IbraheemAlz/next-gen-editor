@@ -2475,16 +2475,15 @@ pub struct SourceRun {
     /// `xml:space="preserve"` to text it did not change the meaning of.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub bare_edge_ws: bool,
-    /// Issue #335 — the source spelled this run's U+00AD / U+2011 as
+    /// Issue #335 — the source spelled U+00AD / U+2011 of this run as
     /// literal characters inside its `<w:t>` (not as `<w:softHyphen/>` /
     /// `<w:noBreakHyphen/>` elements, which the reader maps onto the same
     /// characters): a regenerated piece of the run keeps them as text, so
-    /// an edit elsewhere does not respell them. Set only when the run held
-    /// no hyphen element (a mixed run writes elements). Text typed into the
-    /// run travels with it and is spelled the same way (Word reads a
-    /// literal U+00AD / U+2011 in `<w:t>` as the same optional /
-    /// non-breaking hyphen). Skipped when `false`, so a pre-#335 snapshot
-    /// encodes unchanged.
+    /// an edit elsewhere does not respell them. In a run that has both, the
+    /// elements are the ones a [`MarkerRole::Break`] names (issue #458).
+    /// So is one that is typed into the run
+    /// (`Paragraph::splice_text`). Skipped when `false`, so a pre-#335
+    /// snapshot encodes unchanged.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub literal_hyphens: bool,
 }
@@ -2592,6 +2591,25 @@ impl SourceMarker {
             placeholder: None,
         }
     }
+
+    /// Whether this is one whole `<w:r>`, or several.
+    pub fn is_run(&self) -> bool {
+        matches!(self.role, MarkerRole::Verbatim | MarkerRole::Content)
+            && self.xml.starts_with(b"<w:r")
+            && self
+                .xml
+                .get(4)
+                .is_some_and(|c| *c == b'>' || c.is_ascii_whitespace())
+    }
+
+    /// Issue #450 — whether this [`MarkerRole::Inside`] is the start tag of a
+    /// text element, not a whole element.
+    pub fn starts_text(&self) -> bool {
+        self.role == MarkerRole::Inside
+            && self.xml.first() == Some(&b'<')
+            && !self.xml[1..].contains(&b'<')
+            && !self.xml.ends_with(b"/>")
+    }
 }
 
 /// Issue #244 — how the writer treats a [`SourceMarker`].
@@ -2618,10 +2636,17 @@ impl SourceMarker {
 ///   closer without an opener is skipped, and a range that would cross a
 ///   regenerated wrapper (hyperlink, revision, field) is widened to
 ///   enclose it. Tier 3 like [`Self::Content`].
-/// - [`Self::Break`] (issue #871): the `<w:br …/>` the break character AT the
-///   offset was read from, kept when it says more than its kind (`w:clear`).
-///   It belongs to that character: it goes where the character goes, and with
-///   it.
+/// - [`Self::Break`] (issue #871): the element the character AT the offset
+///   was read from, kept when a save would spell it another way: a
+///   `<w:br …/>` that says more than its kind (`w:clear`), a hyphen element
+///   in a run that has literal hyphens too (issue #458). It belongs to that
+///   character: it goes where the character goes, and with it.
+/// - [`Self::Inside`] (issue #450): what a run holds behind its text up to
+///   the offset. Either the start tag of a further `<w:t>`
+///   ([`SourceMarker::starts_text`]: the text from here on is an element of
+///   its own, with these attributes), or a child the model reads nothing
+///   from (`<w:pgNum/>`, a `<w:lastRenderedPageBreak/>` in the middle of a
+///   run). It belongs to the run that has text in front of it.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
 pub enum MarkerRole {
     #[default]
@@ -2636,6 +2661,7 @@ pub enum MarkerRole {
     Close {
         id: u32,
     },
+    Inside,
 }
 
 impl MarkerRole {
@@ -2646,14 +2672,14 @@ impl MarkerRole {
     /// `true` for markup that stands beside the runs, `false` for what
     /// belongs into one.
     pub fn stands_between_runs(&self) -> bool {
-        !matches!(self, Self::Break)
+        !matches!(self, Self::Break | Self::Inside)
     }
 
     /// `true` for markup that must survive stale offsets.
     pub fn must_survive(&self) -> bool {
         match self {
             Self::Content | Self::Open { .. } | Self::Close { .. } => true,
-            Self::Verbatim | Self::Break => false,
+            Self::Verbatim | Self::Break | Self::Inside => false,
         }
     }
 }
@@ -2790,7 +2816,7 @@ impl SourceMarkup {
             r.end = map(r.end);
         }
         m.runs.retain(|r| r.start < r.end);
-        m.drop_breaks(s, e);
+        m.drop_run_content(s, e);
         bookmarks::drop_emptied(&mut m.markers, s, e);
         /* Issue #862 — a content control removed with its surroundings. */
         content_control::drop_covered_wrappers(&mut m.markers, s, e);
@@ -2800,11 +2826,16 @@ impl SourceMarkup {
         m.text_len -= gap;
     }
 
-    /// Issue #871 — the break characters of `[s, e)` leave the text, and
-    /// their source elements with them.
-    pub(crate) fn drop_breaks(&mut self, s: u32, e: u32) {
-        self.markers
-            .retain(|mk| mk.role != MarkerRole::Break || mk.at < s || mk.at >= e);
+    /// The characters `[s, e)` leave the text, and what their runs said
+    /// about them goes too: the elements of breaks and hyphens (issue #871)
+    /// and unread content between two of them (issue #450). Where a text
+    /// element began, the text that is left still begins one.
+    pub(crate) fn drop_run_content(&mut self, s: u32, e: u32) {
+        self.markers.retain(|mk| match mk.role {
+            MarkerRole::Break => mk.at < s || mk.at >= e,
+            MarkerRole::Inside => mk.at <= s || mk.at >= e || mk.starts_text(),
+            _ => true,
+        });
     }
 
     /// Split for [`Paragraph::split_at`] at byte `at` of a text `old_len`
@@ -2926,8 +2957,13 @@ impl SourceMarkup {
         }
         out.runs.extend(h.runs.iter().cloned());
         out.markers.extend(h.markers.iter().cloned());
-        let nothing_between =
-            out.markers.iter().all(|mk| mk.at < head_len) && t.markers.iter().all(|mk| mk.at > 0);
+        let between = |mk: &&SourceMarker| mk.role.stands_between_runs();
+        let nothing_between = out
+            .markers
+            .iter()
+            .filter(between)
+            .all(|mk| mk.at < head_len)
+            && t.markers.iter().filter(between).all(|mk| mk.at > 0);
         for r in &t.runs {
             let r = SourceRun {
                 start: r.start + head_len,

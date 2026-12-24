@@ -41,6 +41,7 @@ mod default_style;
 mod field_updates;
 mod formulas;
 mod inline_spans;
+mod kept_markup;
 mod links;
 mod list_numbers;
 mod list_style;
@@ -553,6 +554,12 @@ fn run_default() -> Result<()> {
     /* Step 330 — issues #217 / #431 / #1073: a stop, a line or a colour
     beside those of the style. */
     own_format::run_own_parts_roundtrip()?;
+    /* Steps 331 to 334 — issues #151 / #272 / #450 / #458 / #466: what stands
+    around and between the words of a paragraph outlives an edit beside it. */
+    kept_markup::run_wrapper_roundtrip()?;
+    kept_markup::run_run_content_roundtrip()?;
+    kept_markup::run_phonetic_guide_roundtrip()?;
+    kept_markup::run_field_code_roundtrip()?;
     /* Step 242 — issue #872: exact margins keep their sign beside another
     page-setup change. */
     page_setup::run_exact_margins_roundtrip()?;
