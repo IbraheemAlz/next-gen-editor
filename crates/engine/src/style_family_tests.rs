@@ -215,6 +215,48 @@ fn the_bytes_of_a_recorded_change_name_a_deleted_style_no_more() {
     assert_eq!(bags, [&[kept.clone()][..], &[kept.clone(), bytes("Calm")]]);
 }
 
+/// Issue #1378 — in bytes too the name is the element's value, however a file
+/// spells it, and never a word of the text.
+#[test]
+fn the_name_of_a_style_is_changed_in_bytes_where_it_stands() {
+    let lead = |to: Option<&str>, element: &str, xml: &str| {
+        let gone = Gone {
+            id: "R&D".into(),
+            to: to.map(str::to_owned),
+        };
+        let mut bytes = xml.as_bytes().to_vec();
+        let left = gone.lead_in(element.as_bytes(), &mut bytes);
+        assert_eq!(left, bytes != xml.as_bytes(), "{xml}");
+        String::from_utf8(bytes).expect("still text")
+    };
+    let xml = "<w:r><w:rPr><w:rStyle w:val='R&amp;D' /><w:b/></w:rPr><w:t>R&amp;D rStyle</w:t></w:r>\
+               <x:r><x:rPr><x:rStyle x:val=\"R&amp;D\"></x:rStyle></x:rPr></x:r>\
+               <w:r><w:rPr><w:rStyle w:val=\"R\"/></w:rPr></w:r><w:pStyle w:val=\"R&amp;D\"/>";
+    assert_eq!(
+        lead(Some("A<B"), "rStyle", xml),
+        "<w:r><w:rPr><w:rStyle w:val='A&lt;B' /><w:b/></w:rPr><w:t>R&amp;D rStyle</w:t></w:r>\
+         <x:r><x:rPr><x:rStyle x:val=\"A&lt;B\"></x:rStyle></x:rPr></x:r>\
+         <w:r><w:rPr><w:rStyle w:val=\"R\"/></w:rPr></w:r><w:pStyle w:val=\"R&amp;D\"/>"
+    );
+    assert_eq!(
+        lead(None, "rStyle", xml),
+        "<w:r><w:rPr><w:b/></w:rPr><w:t>R&amp;D rStyle</w:t></w:r>\
+         <x:r><x:rPr></x:rPr></x:r>\
+         <w:r><w:rPr><w:rStyle w:val=\"R\"/></w:rPr></w:r><w:pStyle w:val=\"R&amp;D\"/>"
+    );
+    assert!(lead(None, "pStyle", xml).ends_with("<w:rStyle w:val=\"R\"/></w:rPr></w:r>"));
+    /* Its own name is no way out, and broken bytes stay as they are. */
+    assert!(!lead(Some("R&D"), "rStyle", xml).contains("rStyle w:val='"));
+    for odd in [
+        "<w:rStyle",
+        "<w:rStyle w:val=\"R&amp;D",
+        "rStyle",
+        "</w:rStyle>",
+    ] {
+        lead(Some("A"), "rStyle", odd);
+    }
+}
+
 #[test]
 fn word_s_own_styles_stay() {
     let d = doc();

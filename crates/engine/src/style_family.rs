@@ -6,13 +6,20 @@
 //! the styles based on it and those it was the next paragraph of. Word calls
 //! that "Revert to" the style beneath; only a style of one's own goes, Word's
 //! own ones stay in every document.
+//!
+//! Some of what names a style is bytes that are written back as they were read
+//! (issue #1378): the runs around the result of a field, a run without text, the
+//! opener of a content control, an object. The name in them is changed where it
+//! stands, the rest of them is the file's.
 
-use crate::nesting::for_each_paragraph_nested;
+use crate::content_control::{Head, encode, find};
+use crate::nesting::{MAX_TABLE_NESTING, for_each_paragraph_nested};
 use crate::numbering::LvlDef;
 use crate::style_gallery::{is_builtin_name, style_display_name};
 use crate::{
-    BlockPath, CharacterStyle, DocumentTree, Paragraph, SpanStyle, StoryRef, StyleChange,
-    StyleRefusal, mutate_format_in_top,
+    Block, BlockPath, BodyFragment, BodyPassthrough, CharacterStyle, DocumentTree, Paragraph,
+    SpanStyle, StoryRef, StyleChange, StyleRefusal, Table, TableRow,
+    mutate_changed_paragraphs_in_top,
 };
 
 /// A deleted style with the one its text is in from then on; `None`: in none
@@ -36,6 +43,37 @@ impl Gone {
     fn lead(&self, named: &mut Option<String>) -> bool {
         self.hand_over(named, self.to.as_ref())
     }
+
+    /// [`Self::lead`] for the elements `<w:rStyle>` or `<w:pStyle>` of `xml`.
+    fn lead_in(&self, element: &[u8], xml: &mut Vec<u8>) -> bool {
+        /* Hardly any bytes name a style. */
+        if find(xml, 0, element).is_none() {
+            return false;
+        }
+        let to = self.to.as_deref().filter(|to| *to != self.id).map(encode);
+        let head = Head::of_field(xml);
+        let (mut out, mut done) = (Vec::with_capacity(xml.len()), 0);
+        for (i, node) in head.nodes.iter().enumerate() {
+            if head.name(i) != element || head.val(i).as_ref() != Some(&self.id) {
+                continue;
+            }
+            let cut = match &to {
+                Some(_) => head.val_range(i),
+                None => Some(node.tag.start..node.end),
+            };
+            if let Some(cut) = cut.filter(|cut| cut.start >= done) {
+                out.extend_from_slice(&xml[done..cut.start]);
+                out.extend_from_slice(to.as_deref().unwrap_or_default().as_bytes());
+                done = cut.end;
+            }
+        }
+        if done == 0 {
+            return false;
+        }
+        out.extend_from_slice(&xml[done..]);
+        *xml = out;
+        true
+    }
 }
 
 /// What goes together: the halves of a linked style are one style.
@@ -50,10 +88,92 @@ impl Leaving {
         gone.is_some_and(|gone| gone.lead(&mut style.char_style))
     }
 
+    /// Bytes that are written back as they were read; whether they named the
+    /// style.
+    fn bytes(&self, xml: &mut Vec<u8>) -> bool {
+        let halves = [
+            (&b"rStyle"[..], &self.character),
+            (b"pStyle", &self.paragraph),
+        ];
+        halves.into_iter().fold(false, |left, (element, gone)| {
+            let gone = gone.as_ref();
+            gone.is_some_and(|gone| gone.lead_in(element, xml)) || left
+        })
+    }
+
+    /// The openers around a block, a row or a cell.
+    fn around(&self, markup: &mut Option<Box<BodyPassthrough>>) -> bool {
+        let Some(markup) = markup.as_deref_mut() else {
+            return false;
+        };
+        let fragments = markup.before.iter_mut().chain(&mut markup.after);
+        fragments.fold(false, |left, fragment| match fragment {
+            BodyFragment::Verbatim { xml } | BodyFragment::Open { open_xml: xml, .. } => {
+                self.bytes(xml) || left
+            }
+            BodyFragment::Close { .. } => left,
+        })
+    }
+
+    /// The bytes of `para`: around the results of its fields, between its runs,
+    /// of its objects.
+    fn bytes_of(&self, para: &mut Paragraph) -> bool {
+        let mut left = self.around(&mut para.body_xml);
+        for source in para.fields.iter_mut().filter_map(|f| f.source.as_mut()) {
+            left |= self.bytes(&mut source.open);
+            left |= self.bytes(&mut source.close);
+        }
+        for marker in para.source_markup.iter_mut().flat_map(|m| &mut m.markers) {
+            left |= self.bytes(&mut marker.xml);
+        }
+        for xml in para
+            .inline_objects
+            .iter_mut()
+            .filter_map(|o| o.source_xml.as_mut())
+        {
+            left |= self.bytes(xml);
+        }
+        left
+    }
+
+    /// The openers around `table`, its rows and its cells, and of the tables in
+    /// them; its paragraphs are [`Self::paragraph`]'s.
+    fn table(&self, table: &mut Table, depth: u32) -> bool {
+        let mut left = self.around(&mut table.body_xml);
+        for i in 0..table.rows.len() {
+            if is_bare(&table.rows[i]) {
+                continue;
+            }
+            let mut row = table.rows[i].clone();
+            let markup = row.source_markup.as_deref_mut();
+            let mut of_row = markup.is_some_and(|m| self.around(&mut m.body_xml));
+            for cell in &mut row.cells {
+                let markup = cell.source_markup.as_deref_mut();
+                of_row |= markup.is_some_and(|m| self.around(&mut m.body_xml));
+                for block in &mut cell.blocks {
+                    if let Block::Table(inner) = block
+                        && depth < MAX_TABLE_NESTING
+                    {
+                        of_row |= self.table(inner, depth + 1);
+                    }
+                }
+            }
+            if of_row {
+                table.rows.set(i, row);
+                left = true;
+            }
+        }
+        if left {
+            table.dirty = true;
+            table.source_xml = None;
+        }
+        left
+    }
+
     /// `para` out of the deleted style, its text, its mark and what review mode
     /// remembers of them too; whether anything of it named the style.
     fn paragraph(&self, para: &mut Paragraph) -> bool {
-        let mut left = false;
+        let mut left = self.bytes_of(para);
         if let Some(gone) = &self.paragraph {
             left |= gone.lead(&mut para.style_id);
             for props in [&mut para.direct_overrides, &mut para.props] {
@@ -102,6 +222,17 @@ impl Leaving {
         }
         left
     }
+}
+
+/// Nothing stands around `row` or its cells, and no table in them.
+fn is_bare(row: &TableRow) -> bool {
+    let markup = row.source_markup.as_deref();
+    markup.is_none_or(|m| m.body_xml.is_none())
+        && row.cells.iter().all(|cell| {
+            let markup = cell.source_markup.as_deref();
+            markup.is_none_or(|m| m.body_xml.is_none())
+                && !cell.blocks.iter().any(|b| matches!(b, Block::Table(_)))
+        })
 }
 
 impl DocumentTree {
@@ -230,24 +361,36 @@ impl DocumentTree {
             }),
         };
 
-        let mut places: Vec<(StoryRef, Vec<BlockPath>)> = Vec::new();
+        /* Of each story its paragraphs and its tables that name the style. */
+        let mut places: Vec<(StoryRef, Vec<BlockPath>, Vec<usize>)> = Vec::new();
         for (at, blocks) in self.stories() {
+            let tables = (0..blocks.len()).filter(|&i| match blocks[i] {
+                Block::Table(table) => leaving.table(&mut table.clone(), 0),
+                Block::Paragraph(_) => false,
+            });
+            let tables: Vec<usize> = tables.collect();
             let mut paths = Vec::new();
             for_each_paragraph_nested(blocks, &mut |path, para| {
                 if leaving.paragraph(&mut para.clone()) {
                     paths.push(path);
                 }
             });
-            if !paths.is_empty() {
-                places.push((at, paths));
+            if !paths.is_empty() || !tables.is_empty() {
+                places.push((at, paths, tables));
             }
         }
         let mut doc = self.clone();
-        for (at, paths) in &places {
+        for (at, paths, tables) in &places {
             doc.edit_story(at, |blocks| {
-                mutate_format_in_top(blocks, paths, |_, para| {
-                    leaving.paragraph(para);
+                for &i in tables {
+                    if let Some(Block::Table(table)) = blocks.get_mut(i) {
+                        leaving.table(table, 0);
+                    }
+                }
+                mutate_changed_paragraphs_in_top(blocks, paths, |_, para| {
+                    let left = leaving.paragraph(para);
                     cascade.recompute(para, &self.style_defaults);
+                    left
                 })
             });
         }

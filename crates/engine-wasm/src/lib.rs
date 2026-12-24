@@ -261,6 +261,7 @@ mod split_table;
 mod style_report;
 #[cfg(test)]
 mod style_report_tests;
+mod style_tables;
 mod table_cache;
 /// Issue #864 — table styles, Table Properties, distribute, AutoFit, sort.
 mod table_commands;
@@ -1993,6 +1994,7 @@ pub struct Engine {
     /// carries it) and re-broadcasts on a move, independent of whether
     /// the document itself changed.
     paint_geometry_seq: u64,
+    style_tables: style_tables::StyleTables,
     /// Issue #489 — the ordered `(start, end)` of a live selection that
     /// INCLUDES the paragraph mark of its last paragraph: Select All, a
     /// triple-click paragraph selection, a quadruple-click cell selection
@@ -2123,6 +2125,7 @@ fn assemble_engine(
         pending_zoom: None,
         pending_base_scale: None,
         paint_geometry_seq: 0,
+        style_tables: Default::default(),
         mark_selection: None,
         layout_audit: std::rc::Rc::default(),
         placed_ends: None,
@@ -3433,6 +3436,14 @@ fn compute_page_break_lines(text: &str, para_box: &ParagraphBox) -> Vec<usize> {
     out.sort_unstable();
     out.dedup();
     out
+}
+
+fn vert_align_of(script: bridge::VerticalScript) -> engine::VertAlign {
+    match script {
+        bridge::VerticalScript::Superscript => engine::VertAlign::Superscript,
+        bridge::VerticalScript::Subscript => engine::VertAlign::Subscript,
+        bridge::VerticalScript::Normal => engine::VertAlign::Baseline,
+    }
 }
 
 fn bridge_to_engine_underline(b: UnderlineStyle) -> engine::UnderlineStyle {
@@ -11743,11 +11754,7 @@ fn patch_to_latin_span_style(
         existing `script: Option<VerticalScript>` patch field. The
         bridge enum's `Normal` variant ⇒ explicit `Baseline`
         (defeats an inherited super/subscript from the style chain). */
-        vert_align: attrs.script.map(|s| match s {
-            bridge::VerticalScript::Superscript => engine::VertAlign::Superscript,
-            bridge::VerticalScript::Subscript => engine::VertAlign::Subscript,
-            bridge::VerticalScript::Normal => engine::VertAlign::Baseline,
-        }),
+        vert_align: attrs.script.map(vert_align_of),
         /* Audit gap A.M2 — interactive toolbar doesn't surface
         raw-font / theme overrides yet; the open-font path is
         file-round-trip only. */
@@ -12116,6 +12123,7 @@ impl Engine {
         if self.mutation_seq == seq_before && self.undo.revision() != revision_before {
             self.mutation_seq += 1;
         }
+        self.style_tables.look_at(self.undo.current());
         self.settle_caret_in_result(meta.moves_selection, erased, in_result, revision_before);
         /* Issue #489 — "this selection includes its last mark" outlives
         only the commands that leave that very selection in place. */
@@ -12143,11 +12151,13 @@ impl Engine {
         if let Event::SelectionChanged {
             document_revision,
             page_revision,
+            styles_revision,
             ..
         } = evt
         {
             *document_revision = self.mutation_seq;
             *page_revision = self.page_revision();
+            *styles_revision = self.style_tables.revision;
         }
     }
 
@@ -19457,6 +19467,7 @@ impl Engine {
             markup_view: self.markup_view(),
             has_changes: self.has_changes(),
             page_revision: self.page_revision(),
+            styles_revision: self.style_tables.revision,
             equation: self.equation_state(&geom, &start, &end),
         }
     }
@@ -26586,6 +26597,7 @@ mod tests {
             pending_zoom: None,
             pending_base_scale: None,
             paint_geometry_seq: 0,
+            style_tables: Default::default(),
             mark_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
@@ -27460,6 +27472,7 @@ mod tests {
             pending_zoom: None,
             pending_base_scale: None,
             paint_geometry_seq: 0,
+            style_tables: Default::default(),
             mark_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
@@ -27545,6 +27558,7 @@ mod tests {
             pending_zoom: None,
             pending_base_scale: None,
             paint_geometry_seq: 0,
+            style_tables: Default::default(),
             mark_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
@@ -27621,6 +27635,7 @@ mod tests {
             pending_zoom: None,
             pending_base_scale: None,
             paint_geometry_seq: 0,
+            style_tables: Default::default(),
             mark_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
@@ -27785,6 +27800,7 @@ mod tests {
             pending_zoom: None,
             pending_base_scale: None,
             paint_geometry_seq: 0,
+            style_tables: Default::default(),
             mark_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,
@@ -28530,6 +28546,7 @@ mod tests {
                 pending_zoom: None,
                 pending_base_scale: None,
                 paint_geometry_seq: 0,
+                style_tables: Default::default(),
                 mark_selection: None,
                 layout_audit: std::rc::Rc::default(),
                 placed_ends: None,
@@ -32378,6 +32395,7 @@ mod tests {
             pending_zoom: None,
             pending_base_scale: None,
             paint_geometry_seq: 0,
+            style_tables: Default::default(),
             mark_selection: None,
             layout_audit: std::rc::Rc::default(),
             placed_ends: None,

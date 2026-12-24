@@ -709,6 +709,11 @@ pub enum Event {
         #[serde(default)]
         #[tsify(optional)]
         page_revision: u64,
+        /// Issue #1377 — moves when the definitions of the styles changed,
+        /// by Undo and Redo too: a list of them is asked for again then.
+        #[serde(default)]
+        #[tsify(optional)]
+        styles_revision: u64,
         /// Issue #898 — the equation the selection is in or covers alone.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
@@ -1488,6 +1493,14 @@ pub struct StyleSilence {
     pub spacing: bool,
     pub scale: bool,
     pub position: bool,
+    /// Issue #1375 — the line under the text, the line through it, both kinds
+    /// of capitals, superscript and subscript, the colour behind it.
+    pub underline: bool,
+    pub strike: bool,
+    pub caps: bool,
+    pub small_caps: bool,
+    pub script: bool,
+    pub behind: bool,
 }
 
 /// Issue #658 — what a style menu row previews: the style's text
