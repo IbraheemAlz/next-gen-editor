@@ -22,9 +22,9 @@ const PAGE = '.editor-page[data-page-index="0"]';
 const PAGE_PT = 595.3;
 const MARGIN_PT = 72;
 const COLUMN_PT = PAGE_PT - 2 * MARGIN_PT;
-/** Liberation Sans' advances at 12 pt, the size of a new document's text. */
-const DIGIT_PT = 0.55615 * 12;
-const SIGN_PT = 0.27783 * 12;
+/** Liberation Sans' advances at 24 pt, the size of a document that names none. */
+const DIGIT_PT = 0.55615 * 24;
+const SIGN_PT = 0.27783 * 24;
 
 test.use({ viewport: { width: 1280, height: 1000 } });
 
@@ -100,7 +100,7 @@ test('#884: a word too long for any line still takes its tab to the next one', a
     await page.keyboard.press('End');
     const line1 = await caret(page);
     expect(line1.y, 'line 1').toBeCloseTo(first.y, 0);
-    expect(line1.at, 'holds the text in front of the tab only').toBeLessThan(20);
+    expectAt(line1, 2 * DIGIT_PT, 'holds `ab` only');
     await page.keyboard.press('ArrowDown');
     await page.keyboard.press('Home');
     const line2 = await caret(page);
@@ -123,9 +123,10 @@ test('#881: a decimal tab made on the ruler takes `1,234.50` at the decimal poin
     expectAt(await caret(page), 200, 'behind the tab');
     for (const typed of ['1', ',', '2', '3', '4']) {
         await page.keyboard.type(typed);
-        /* The integer part grows to the left: the caret stays at the stop
-           (it moved on behind the comma). */
-        expectAt(await caret(page), 200, `after ${typed}`);
+        /* The integer part grows to the left, the caret stays at the stop. A
+           comma nothing follows yet stands behind the number; the next digit
+           makes it part of it (the tab used to align the comma instead). */
+        expectAt(await caret(page), typed === ',' ? 200 + SIGN_PT : 200, `after ${typed}`);
     }
     await page.keyboard.type('.50');
     expectAt(await caret(page), 200 + SIGN_PT + 2 * DIGIT_PT, 'behind the fraction');
@@ -186,11 +187,10 @@ test('#882: a number typed into a cell with a decimal tab stop stands at it with
     }
     await page.keyboard.type('.50');
     const end = await here();
-    expect(end, `behind the fraction: ${end}`).toBeGreaterThan(60 + 10);
+    expect(Math.abs(end - (60 + SIGN_PT + 2 * DIGIT_PT)), `the end: ${end}`).toBeLessThan(0.9);
     await page.keyboard.press('Home');
     const start = await here();
-    expect(start, `the first digit: ${start}`).toBeLessThan(60 - 8);
-    expect(start).toBeGreaterThan(60 - 20);
+    expect(Math.abs(start - (60 - 2 * DIGIT_PT)), `the first digit: ${start}`).toBeLessThan(0.9);
 
     /* The next row lines its point up with it: Tab walks to the cell (in a
        cell it is no tab character), a longer number starts further left. */
@@ -202,7 +202,7 @@ test('#882: a number typed into a cell with a decimal tab stop stands at it with
     await page.keyboard.type('.5');
     await page.keyboard.press('Home');
     const longer = await here();
-    expect(longer, `one digit more: ${longer} against ${start}`).toBeLessThan(start - 4);
+    expect(Math.abs(start - longer - DIGIT_PT), `one digit more: ${longer}`).toBeLessThan(0.9);
 });
 
 /** How dark the darkest page-0 pixel is around `pt` points from the margin at
