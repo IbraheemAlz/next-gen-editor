@@ -1,13 +1,13 @@
 //! Word's Page Setup as ONE change of the document (issues #874 / #610 /
-//! #998): the paper, orientation, direction and margins of the sections it is
-//! for ([`SectionScope`]) and the document's mirrored margins, changed
-//! together or not at all. The commands that change one of them
-//! (`SetPageMargins`, `SetPageOrientation`, `SetSectionDirection`) are a
-//! visit that changed one thing, so the rules below hold for them too.
+//! #998 / #1080): the paper, orientation, direction, margins and vertical
+//! alignment of the sections it is for ([`SectionScope`]) and the document's
+//! mirrored margins, changed together or not at all. The commands that change
+//! one of them (`SetPageMargins`, `SetPageOrientation`, `SetSectionDirection`)
+//! are a visit that changed one thing, so the rules below hold for them too.
 
 use crate::{
     Block, BlockPath, DocumentSettings, DocumentTree, GutterSide, MIN_TEXT_AREA_PT, PageGeometry,
-    Section, SectionProps, SectionScope, TextAreaAxis, margins_leave_text_area,
+    PageVAlign, Section, SectionProps, SectionScope, TextAreaAxis, margins_leave_text_area,
     mutate_paragraph_in_top,
 };
 
@@ -56,6 +56,9 @@ pub struct PageSetupChange {
     pub rtl: Option<bool>,
     /// The margins of the page as it lies in the end.
     pub margins: PageMargins,
+    /// Issue #1080 — where the text stands between the top and the bottom
+    /// margin.
+    pub v_align: Option<PageVAlign>,
     /// `<w:mirrorMargins/>`: of the DOCUMENT, not of the section.
     pub mirror_margins: Option<bool>,
 }
@@ -121,6 +124,7 @@ impl PageSetupChange {
             landscape,
             rtl: _,
             margins,
+            v_align: _,
             mirror_margins,
         } = self;
         paper.is_some()
@@ -264,6 +268,9 @@ impl DocumentTree {
             change.page(&mut props.geometry);
             if let Some(rtl) = change.rtl {
                 props.bidi = rtl;
+            }
+            if let Some(v_align) = change.v_align {
+                props.v_align = v_align;
             }
             let after = doc.text_width_of(props.geometry);
             if after.to_bits() != before.to_bits() {

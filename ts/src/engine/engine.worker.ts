@@ -105,9 +105,9 @@ type ClientInitMsg = {
     logDb?: string;
     /** Issue #99 — DEV-only backend mock (see `probeBackend`). */
     mockBackend?: 'vello';
-    /** Issue #240 — a crash loop on the GPU backend persisted across
-     *  reloads: boot on Canvas2D without probing it. */
-    forceRenderer?: 'canvas2d';
+    /** Issue #233 — somebody chose the GPU renderer: probe for it. Absent
+     *  (every ordinary boot, and after a crash loop on it) = Canvas2D. */
+    probeGpu?: true;
 };
 type ClientRecoverMsg = {
     id: number;
@@ -128,9 +128,9 @@ type ClientRecoverMsg = {
     journalGapSeqs?: number[];
     /** Issue #99 — DEV-only backend mock (see `probeBackend`). */
     mockBackend?: 'vello';
-    /** Issue #99 — crash-loop fallback: boot this generation on Canvas2D
-     *  without re-probing the GPU backend that kept trapping. */
-    forceRenderer?: 'canvas2d';
+    /** Issue #233 — see `ClientInitMsg.probeGpu`; never set after a crash
+     *  loop on the GPU renderer (#99). */
+    probeGpu?: true;
     /** Issue #99 — the downgrade record, echoed by the engine on
      *  `Event::Recovered.renderer_downgrade`. */
     rendererDowngrade?: RendererDowngrade;
@@ -1585,13 +1585,12 @@ async function handleClientInit(msg: ClientInitMsg): Promise<void> {
                 import.meta.url,
             ),
         });
-        /* Pick the renderer once, before the canvas takes a context: Vello
-           (WebGPU) when a GPU device is available, else the Canvas2D fallback.
+        /* Pick the renderer once, before the canvas takes a context:
            transferControlToOffscreen is one-shot, so this choice is permanent
-           for the canvas (Backlog #4). */
-        /* Issue #240 — unless the client forces Canvas2D after a crash
-           loop that spanned reloads: then no probe at all. */
-        const probed = msg.forceRenderer !== 'canvas2d';
+           for the canvas (Backlog #4). Issue #233 — Canvas2D, unless the
+           client asks for the GPU: Vello draws the first page only and no
+           pictures, so what a computer's browser offers must not decide it. */
+        const probed = msg.probeGpu === true;
         const probe = probed
             ? await probeBackend(msg.mockBackend)
             : { renderer: 'canvas2d', mocked: false };
@@ -1636,19 +1635,19 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
             ),
         });
         if (msg.logDb) setActiveLogDb(msg.logDb);
-        /* Issue #66 — re-probe the backend exactly as INIT does. The fresh
+        /* Issue #66 — pick the backend exactly as INIT does. The fresh
            canvas has taken no context yet, so Vello is available again
            whenever the GPU is. The engine reports what it ACTUALLY paints
            with on `Event::Recovered.renderer`; that value — never a
            remembered INIT-time one — is what the reply and the shell's
            `__renderer` carry. */
-        /* Issue #99 — after a crash loop on the GPU backend the client
-           forces Canvas2D: no probe, so a failing WebGPU driver / shader
-           path cannot be re-selected and trap this generation too. */
+        /* Issue #99 — after a crash loop on the GPU backend the client asks
+           for no probe, so a failing WebGPU driver / shader path cannot be
+           re-selected and trap this generation too. */
         const probe =
-            msg.forceRenderer === 'canvas2d'
-                ? { renderer: 'canvas2d', mocked: false }
-                : await probeBackend(msg.mockBackend);
+            msg.probeGpu === true
+                ? await probeBackend(msg.mockBackend)
+                : { renderer: 'canvas2d', mocked: false };
         const probed = probe.renderer;
         engine = await constructEngine(msg.canvas, probe);
         pageSurfaces.set(0, msg.canvas);

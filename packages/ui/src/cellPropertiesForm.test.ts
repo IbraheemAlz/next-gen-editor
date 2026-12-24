@@ -2,7 +2,7 @@
 import { createRoot, createSignal } from 'solid-js';
 import { describe, expect, it } from 'vitest';
 import type { BridgeCellBorders, BridgeCellProperties } from '@nge/core';
-import { createCellPropertiesForm, type GridCell } from './cellPropertiesForm';
+import { createCellPropertiesForm, type CellRange } from './cellPropertiesForm';
 
 const NONE: BridgeCellBorders = {
     top: undefined,
@@ -37,34 +37,29 @@ function opened(cell: Partial<BridgeCellProperties> = {}) {
     };
 }
 
-/** What Apply sends, with an answer after every command. */
-function applied({ form, reply }: ReturnType<typeof opened>, cells: GridCell[]) {
-    const edits = form.edits(cells);
-    if ('error' in edits) throw new Error(edits.error);
-    return edits.map((edit) => {
-        reply();
-        return edit;
-    });
+/** What Apply sends. */
+function applied({ form }: ReturnType<typeof opened>, cells: CellRange) {
+    const answer = form.patch(cells);
+    if ('error' in answer) throw new Error(answer.error);
+    return answer.patch;
 }
 
-const ONE = [{ row: 0, col: 0 }];
-const TWO = [{ row: 0, col: 0 }, { row: 1, col: 0 }];
+const ONE: CellRange = { from_row: 0, from_col: 0, to_row: 0, to_col: 0 };
+const TWO: CellRange = { ...ONE, to_row: 1 };
 
 describe('Cell Properties', () => {
     it('gives every selected cell the chosen borders', () => {
         const dialog = opened();
         dialog.form.setBorders(ALL);
-        expect(applied(dialog, TWO)).toEqual(TWO.map((cell) => ({ ...cell, borders: ALL })));
+        expect(applied(dialog, TWO)).toEqual({ ...TWO, borders: ALL });
     });
 
     it('applies a fill and borders together', () => {
         const dialog = opened();
         dialog.form.setShading('#FFFF00');
         dialog.form.setBorders(ALL);
-        expect(applied(dialog, ONE)).toEqual([
-            { ...ONE[0], shading: YELLOW },
-            { ...ONE[0], borders: ALL },
-        ]);
+        const fill = { kind: 'COLOR', color: YELLOW };
+        expect(applied(dialog, ONE)).toEqual({ ...ONE, fill, borders: ALL });
     });
 
     it('keeps what the user typed when an answer of the engine arrives', () => {
@@ -82,15 +77,15 @@ describe('Cell Properties', () => {
     it('sends only what the user changed', () => {
         const dialog = opened({ shading: YELLOW, borders: ALL });
         expect(dialog.form.shading()).toBe('#ffff00');
-        expect(applied(dialog, TWO)).toEqual([]);
+        expect(applied(dialog, TWO)).toBeUndefined();
         /* The value it has already: nothing for one cell, for several cells
            the others may differ. */
         dialog.form.setShading('FFFF00');
-        expect(applied(dialog, TWO)).toEqual(TWO.map((cell) => ({ ...cell, shading: YELLOW })));
+        expect(applied(dialog, TWO)).toEqual({ ...TWO, fill: { kind: 'COLOR', color: YELLOW } });
         dialog.form.setShading('#FFFF00');
-        expect(applied(dialog, ONE)).toEqual([]);
+        expect(applied(dialog, ONE)).toBeUndefined();
         dialog.form.setShading('');
-        expect(applied(dialog, ONE)).toEqual([{ ...ONE[0], shading: undefined }]);
+        expect(applied(dialog, ONE)).toEqual({ ...ONE, fill: { kind: 'NONE' } });
     });
 
     it('speaks of the edges one sees in a right-to-left table (#1116)', () => {
@@ -98,18 +93,16 @@ describe('Cell Properties', () => {
         const dialog = opened({ table_bidi_visual: true, borders: leading });
         expect(dialog.form.borders()).toEqual({ ...NONE, right: line });
         dialog.form.setBorders({ ...NONE, left: line });
-        expect(applied(dialog, ONE)).toEqual([
-            { ...ONE[0], borders: { ...NONE, right: line } },
-        ]);
+        expect(applied(dialog, ONE)).toEqual({ ...ONE, borders: { ...NONE, right: line } });
         /* Back to what the cell has: nothing to send. */
         dialog.form.setBorders({ ...NONE, right: line });
-        expect(applied(dialog, ONE)).toEqual([]);
+        expect(applied(dialog, ONE)).toBeUndefined();
     });
 
     it('says what is wrong with a colour', () => {
         const { form } = opened();
         form.setShading('yellow');
-        expect(form.edits(ONE)).toEqual({
+        expect(form.patch(ONE)).toEqual({
             error: 'Invalid shading hex: "yellow". Use #RRGGBB or RRGGBB.',
         });
     });

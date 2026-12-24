@@ -229,6 +229,21 @@ impl Paragraph {
     }
 }
 
+impl Paragraph {
+    /// Issue #1085 — [`Self::settle_props_change`] where a paste gave the
+    /// mark of `was` the properties of another paragraph: what was recorded
+    /// of that mark before is still what it had first.
+    pub(crate) fn settle_replaced_props(&mut self, was: &Paragraph, stamp: ReviewStamp<'_>) {
+        if self.props_change().is_none()
+            && let Some(first) = &was.direct_overrides.change
+        {
+            self.props.change = Some(first.clone());
+            self.direct_overrides.change = Some(first.clone());
+        }
+        self.settle_props_change(was, Some(stamp));
+    }
+}
+
 /// Issue #662 × #747 — did the edit change the character formatting of
 /// the paragraph's runs or of its mark (`ApplyStyle`'s reset)?
 fn runs_moved(now: &Paragraph, was: &Paragraph) -> bool {

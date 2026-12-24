@@ -72,6 +72,8 @@ interface DragState {
     kind: 'first-line' | 'left-indent' | 'end-indent' | 'tab-move' | 'tab-add';
     /** Tab-stop index in the local copy, when kind is `tab-move`. */
     tabIndex?: number;
+    /** Where the pointer took hold of it, client px. */
+    fromX?: number;
     /** Live position in pt relative to content-area leading edge. */
     livePt: number;
     /** Whether the drag is below the ruler strip — triggers remove on release. */
@@ -530,31 +532,31 @@ export const Ruler: Component<RulerProps> = (props) => {
         setDrag({
             kind: 'tab-move',
             tabIndex: index,
+            fromX: e.clientX,
             livePt: stop.position_pt,
             discard: false,
         });
     };
 
-    /* Click vs drag — onpointerup synthesises a click when the marker
-     * hasn't moved enough; cycle the kind instead. We piggyback on
-     * `commitDrag`'s pointerup hook by checking the live pt against
-     * the original. Cleaner: do it here, BEFORE commitDrag fires
-     * `cmd.setTabStops`. */
-    const onTabPointerUp = (e: PointerEvent, index: number, stop: BridgeTabStop) => {
+    /* Click vs drag — a press that went nowhere cycles the kind, BEFORE
+     * `commitDrag` (the window's pointerup) sends the list. The pointer's
+     * own way decides: the marker is drawn anew at every step of a drag, so
+     * it always stands under the pointer that lets it go. */
+    const onTabPointerUp = (e: PointerEvent, index: number) => {
         const d = drag();
         if (!d || d.kind !== 'tab-move') return;
-        const moved = Math.abs(d.livePt - stop.position_pt) * pxPerPt() > 4;
+        const moved = Math.abs(e.clientX - (d.fromX ?? e.clientX)) > 4;
         /* `moved` is HORIZONTAL only. A drag straight DOWN to remove the stop
          * has no horizontal delta, so without the `d.discard` guard it would
          * be mistaken for a click (kind-cycle) and cancel the removal. When
          * the pointer left the strip vertically, let `commitDrag` run its
          * discard/splice branch instead. */
         if (moved || d.discard) return;
-        /* Pure click — cycle kind. Replace the drag intent with an
-         * in-place kind change; cancel commitDrag's tab-move branch
-         * by short-circuiting via the local stops list. */
+        /* Pure click — cycle kind, where it stands. Replace the drag intent
+         * with an in-place kind change; cancel commitDrag's tab-move branch
+         * by short-circuiting. */
         e.stopPropagation();
-        const stops = (localStops() ?? state.tabStops()).slice();
+        const stops = state.tabStops().slice();
         const existing = stops[index];
         if (existing) {
             stops[index] = { ...existing, kind: nextKind(existing.kind) };
@@ -701,7 +703,7 @@ export const Ruler: Component<RulerProps> = (props) => {
                                 } — click to cycle kind, drag off ruler to remove`,
                             )}
                             onPointerDown={(e) => onTabPointerDown(e, i(), stop)}
-                            onPointerUp={(e) => onTabPointerUp(e, i(), stop)}
+                            onPointerUp={(e) => onTabPointerUp(e, i())}
                         >
                             {tabLabel(stop.kind)}
                         </button>

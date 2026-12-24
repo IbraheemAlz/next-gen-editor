@@ -7,11 +7,11 @@ import { clickRect, images } from './helpers/images';
 import { saveFile } from './helpers/files';
 import { drawings, openFixture, select } from './helpers/framed-pictures';
 import { PLACES, open, pictureOf, selectIn } from './helpers/picture-places';
-import { bar, tool, undoButton } from './helpers/picture-tools';
+import { tool, undoButton } from './helpers/picture-tools';
 import { docxOfDocumentXml } from '../src/harness/stored-zip';
 
 /* Issue #896 — what a picture says to somebody who cannot see it: the "Alt
- * Text" box above the picture, the screen-reader mirror, one undo step, and
+ * Text" of the Picture tab, the screen-reader mirror, one undo step, and
  * the saved markup Word reads. */
 
 test.use({ viewport: { width: 1280, height: 1600 } });
@@ -26,8 +26,8 @@ const cancel = (page: Page) => dialog(page).getByRole('button', { name: 'Cancel'
 const spoken = (page: Page): Promise<string[]> =>
     page.locator('.a11y-mirror [role="img"]').evaluateAll((all) => all.map((e) => (e as HTMLImageElement).alt));
 
-async function describe(page: Page): Promise<void> {
-    await tool(page, 'Alt text…').click();
+async function describe(page: Page, tab?: 'Shape'): Promise<void> {
+    await (await tool(page, 'Alt Text', tab)).click();
     await expect(dialog(page)).toBeVisible();
 }
 
@@ -189,7 +189,7 @@ test('a shape is described like a picture; a horizontal line has nothing to say'
     const all = await images(page);
 
     await clickRect(page, all[0]!.rect);
-    await describe(page);
+    await describe(page, 'Shape');
     await box(page).fill('A blue rectangle');
     await ok(page).click();
     await expect.poll(() => spoken(page)).toContain('A blue rectangle');
@@ -198,6 +198,7 @@ test('a shape is described like a picture; a horizontal line has nothing to say'
 
     const rule = (all as Array<(typeof all)[number] & { line?: boolean }>).find((i) => i.line)!;
     await clickRect(page, rule.rect);
-    await expect(tool(page, 'Size…')).toBeVisible();
-    await expect(bar(page).getByRole('button', { name: 'Alt text…' })).toHaveCount(0);
+    await expect(await tool(page, 'Size and Position…', 'Shape')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Alt Text', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Wrap Text', exact: true })).toHaveCount(0);
 });

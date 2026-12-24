@@ -108,7 +108,7 @@ test('a picture at the foot of a full page takes its line along, and a turned on
     const flat = await below();
     await clickRect(page, put!.rect);
     await oneStep(page, async () => {
-        await tool(page, 'Rotate right 90°').click();
+        await (await tool(page, 'Rotate right 90°')).click();
         await settle(page);
     });
     expect((await below()) - flat, 'the row is as high as the turned picture').toBeCloseTo(40, 0);

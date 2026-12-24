@@ -130,6 +130,33 @@ fn every_drawing_of_a_page_is_the_same_in_another_document() {
     }
 }
 
+/// A footnote holds nothing that floats (issue #1084): what is pasted there
+/// stands in the line, the same drawing otherwise.
+#[test]
+fn what_floats_is_put_in_the_line_where_nothing_floats() {
+    let source = read(&shapes_docx());
+    let target = doc_of("<w:r><w:t>There</w:t></w:r>");
+    let mut floated = 0;
+    for object in &objects(&source) {
+        let bytes = payload(&source, object);
+        let paster = ObjectPaster::new(&target).in_line(true);
+        let pasted = paster.object(&bytes, &|_| false).expect("pasted");
+        /* VML says where it stands in its style: the paste leaves it out. */
+        if pasted.object.anchor.is_some() {
+            let source = pasted.object.source_xml.as_deref().expect("its bytes");
+            assert!(!source.windows(9).any(|w| w == b"wp:anchor"));
+            continue;
+        }
+        floated += usize::from(object.anchor.is_some());
+        let mut there = object.clone();
+        there.anchor = None;
+        assert_eq!(look(&pasted.object), look(&there));
+        let saved = reopened(&with_object(&target, pasted));
+        assert_eq!(look(&objects(&saved)[0]), look(&there));
+    }
+    assert!(floated > 0);
+}
+
 #[test]
 fn a_shape_type_defined_by_another_object_comes_along() {
     let first = "<w:r><w:pict><v:shapetype id=\"_x0000_t999\" coordsize=\"100,100\" \

@@ -22,13 +22,19 @@ const PROPS: [u16; 34] = [
 
 /// Property modifiers of paragraphs, runs and rows that the importer reads,
 /// of every size of operand.
-const SPRMS: [u16; 58] = [
+const SPRMS: [u16; 71] = [
     0x2403, 0x2461, 0x2405, 0x2406, 0x2407, 0x2431, 0x240C, 0x242A, 0x2416, 0x2417, 0x2441, 0x246D,
     0x245B, 0x245C, 0x2640, 0x260A, 0x460B, 0x4600, 0x840E, 0x840F, 0x8411, 0x845D, 0x845E, 0x8460,
     0x6412, 0xA413, 0xA414, 0x6424, 0x6425, 0x6426, 0x6427, 0x6428, 0xC64E, 0xC64F, 0xC650, 0xC651,
     0xC652, 0xC64D, 0x442D, 0xC60D, 0xC615, 0x0835, 0x083C, 0x2A3E, 0x4A43, 0x4A4F, 0x4A30, 0x6870,
     0x6A03, 0x6A09, 0x0855, 0x0806, 0xCA71, 0x4866, 0x8840, 0x4852, 0x4845, 0xD608,
+    /* Issue #1081 — who inserted, deleted and formatted what. */
+    0x0800, 0x0801, 0x4804, 0x4863, 0x6805, 0x6864, 0x2A83, 0xCA89, 0xCA57, 0x2664, 0xC66F, 0x3668,
+    0xD667,
 ];
+
+/// The modifiers among them whose operand names an author, seven bytes long.
+const PROPERTY_MARKS: [u16; 4] = [0xCA89, 0xCA57, 0xC66F, 0xD667];
 
 impl Choice<'_, '_> {
     fn below(&mut self, n: u32) -> u32 {
@@ -61,7 +67,10 @@ impl Choice<'_, '_> {
             0 | 1 => 1,
             3 => 4,
             6 => {
-                let cb = self.byte() % 24;
+                let cb = match PROPERTY_MARKS.contains(&op) {
+                    true => 7,
+                    false => self.byte() % 24,
+                };
                 b.push(cb);
                 usize::from(cb)
             }
@@ -154,6 +163,7 @@ pub(super) fn beside(u: &mut Unstructured<'_>, which: u8, paragraphs: Vec<Para>)
     if has(7) {
         for p in &mut paragraphs {
             p.papx.extend(u.formatting());
+            p.mark_chpx.extend(u.formatting());
         }
     }
     if has(5) {
@@ -173,6 +183,9 @@ pub(super) fn beside(u: &mut Unstructured<'_>, which: u8, paragraphs: Vec<Para>)
         paragraphs.insert(0, Para::new(runs, Vec::new()));
     }
     let mut spec = DocSpec::new(paragraphs);
+    if has(7) {
+        spec.reviewers = ["Unknown", "Someone", "\u{1}<&>"].map(String::from).into();
+    }
     if has(0) {
         for (cp, notes) in [&mut spec.footnotes, &mut spec.endnotes]
             .into_iter()
