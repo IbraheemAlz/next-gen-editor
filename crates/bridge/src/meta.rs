@@ -898,6 +898,9 @@ command_meta! {
     // Issue #1304 - like every picture command: the story is named.
     SetShapeLook { .. } => M::FORMAT.reach(R::Object) ; (),
     InsertShape { .. } => M::EDIT.inserts().reach(R::Insertion) ; (),
+    // Issues #1298 / #1299 - like ApplyStyle and ModifyStyle.
+    NewStyle { .. } => M::FORMAT.reach(R::Paragraphs) ; (name: T::Line, based_on: T::Line, next: T::Line),
+    UpdateStyle { .. } => M::FORMAT.reach(R::Paragraphs) ; (style_id: T::Line),
     // Issues #447 / #1343 - the journal keeps both without the password: that
     // it was right, and the hash the file has.
     StopProtection { .. } => M::FORMAT.protection(P::Exempt).journal_resolved() ; (),
@@ -1226,7 +1229,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 196;
+    const EXPECTED_VARIANT_COUNT: usize = 198;
 
     #[test]
     fn command_meta_is_exhaustive() {

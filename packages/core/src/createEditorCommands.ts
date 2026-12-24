@@ -90,6 +90,7 @@ import type {
     ListFormat,
     ListNumbering,
     BridgeStyleProperties,
+    StyleKind,
     BridgeColumn,
     PageBordersPatch,
     PageBorderPages,
@@ -1006,6 +1007,20 @@ export interface EditorCommands {
      *  and regenerates styles.xml on the next save. Issue #801 — a
      *  character style's too (it has no paragraph properties). */
     modifyStyle(styleId: ParagraphStyleId, properties: BridgeStyleProperties): Promise<Event>;
+    /** Issue #1298 — a style made from the formatting of the selection (a bare
+     *  caret: its paragraph, for a character style its word), which is put into
+     *  it. `basedOn` omitted = the style the text is in, `next` omitted = the
+     *  style itself. A name it cannot have is an `ERROR` of the kind
+     *  `StyleNameInvalid` or `StyleNameTaken`. */
+    newStyle(style: {
+        name: string;
+        kind: StyleKind;
+        basedOn?: string;
+        next?: string;
+    }): Promise<Event>;
+    /** Issue #1299 — the style takes the look of the selection; all text in it
+     *  follows, and the selection is put into it. */
+    updateStyle(styleId: string): Promise<Event>;
     /** Issue #658 — the styles a style menu lists, in order
      *  (`GET_STYLE_GALLERY` → `STYLE_GALLERY`): the document's own, quick
      *  styles first, hidden ones left out, plus the latent Word built-ins
@@ -1107,7 +1122,12 @@ export interface EditorCommands {
      *  `.doc`: without it such a file answers `ERROR { kind:
      *  'EncryptedDocument' }`, with a wrong one `kind: 'WrongPassword'`.
      *  `bytes` is TRANSFERRED to the worker — keep the source (`File`) to
-     *  retry with a password. A save writes the file with it again (#445). */
+     *  retry with a password. A save writes the file with it again (#445).
+     *
+     *  Issue #496 — `opts.repair` opens what can be read of a `.docx` that was
+     *  refused as damaged (`kind: 'DocumentUnreadable'`); `openWarnings()` then
+     *  says what is missing. Only when the user asked for it, and with another
+     *  `name`: what it saves is not the damaged file. */
     openDocument(
         bytes: Uint8Array,
         name?: string,
@@ -1116,6 +1136,7 @@ export interface EditorCommands {
             defaults?: DocumentDefaults;
             format?: DocFormat;
             password?: string;
+            repair?: boolean;
         },
     ): Promise<Event>;
     saveDocument(format: DocFormat): Promise<Event>;
@@ -1737,6 +1758,15 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
             dispatch({ type: 'APPLY_CHARACTER_STYLE', range, style_id: styleId }),
         modifyStyle: (styleId, properties) =>
             dispatch({ type: 'MODIFY_STYLE', style_id: styleId, properties }),
+        newStyle: ({ name, kind, basedOn, next }) =>
+            dispatch({
+                type: 'NEW_STYLE',
+                name,
+                kind,
+                ...(basedOn === undefined ? {} : { based_on: basedOn }),
+                ...(next === undefined ? {} : { next }),
+            }),
+        updateStyle: (styleId) => dispatch({ type: 'UPDATE_STYLE', style_id: styleId }),
         getStyleGallery: () => dispatch({ type: 'GET_STYLE_GALLERY' }),
         getThemeColors: () => dispatch({ type: 'GET_THEME_COLORS' }),
 
@@ -1831,6 +1861,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 ...(defaults !== undefined ? { defaults } : {}),
                 /* Issue #345 — omitted, never `undefined`, when absent. */
                 ...(opts?.password !== undefined ? { password: opts.password } : {}),
+                ...(opts?.repair === true ? { limits: { repair: true } } : {}),
             };
             return dispatch(open, [bytes.buffer as ArrayBuffer]);
         },

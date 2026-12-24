@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, documentText, ribbonTool, settle } from './helpers/editor';
+import { boot, documentText, ribbonTool, settle, styleTool } from './helpers/editor';
 import { documentXml, storedDocx, stylesXml } from './helpers/docx';
 import {
     decideAll,
@@ -151,8 +151,7 @@ test('it is one undo step, and a reviewer’s change is taken back exactly', asy
 test('a style can be made automatic', async ({ page }) => {
     await open(page);
     await selectParagraph(page, HEADLINE);
-    await page.locator('.nge-styles__trigger').click();
-    await page.getByRole('menuitem', { name: 'Edit style Red' }).click();
+    await (await styleTool(page, 'Red', 'Edit style…')).click();
     const dialog = page.getByRole('dialog', { name: /Edit style/ });
     const automatic = dialog.getByRole('button', { name: 'Automatic' });
     await automatic.click();

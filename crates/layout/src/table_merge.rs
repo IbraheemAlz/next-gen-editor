@@ -150,11 +150,14 @@ pub fn align_cells(
                 engine::VerticalAlign::Bottom => 1.0,
             };
             /* Turned lines follow each other across the cell. */
-            let room = match cell.turn {
-                Some(_) => cell.inner_width(),
-                None => cell.size.height - cell.padding_top - cell.padding_bottom,
+            let (room, taken) = match cell.turn {
+                Some(_) => (cell.inner_width(), stacked_height(&cell.content)),
+                None => (
+                    cell.size.height - cell.padding_top - cell.padding_bottom,
+                    cell.content_height(),
+                ),
             };
-            let shift = (room - stacked_height(&cell.content)) * part;
+            let shift = (room - taken) * part;
             if shift <= 0.0 || cell.v_merge == VMergeRole::Continue {
                 continue;
             }
@@ -213,7 +216,7 @@ pub(crate) fn part_merged_cells(
             first = start.content.len();
             rest.content = Vec::new();
             rest.turn = None;
-        } else if stacked_height(&start.content) > room {
+        } else if start.content_height() > room {
             (start.content, rest.content, first) = split_content(&start.content, room, rule, gap);
         }
         rest.padding_top += lower;

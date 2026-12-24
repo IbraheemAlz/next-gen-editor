@@ -144,7 +144,7 @@ fn spread(blocks: &mut [LayoutBlock], columns: Option<&ColumnLayout>, foot: f32)
                     b.origin().y >= bottom && para_border::border_join(above, b) == BorderJoin::None
                 };
                 count += usize::from(above.is_some_and(apart));
-                bottom = bottom.max(b.origin().y + b.size().height);
+                bottom = bottom.max(b.origin().y + b.depth());
                 above = Some(b);
             }
             rooms.push(count);

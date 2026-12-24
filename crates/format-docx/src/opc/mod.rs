@@ -18,6 +18,7 @@ pub mod cfb_write;
 pub mod content_types;
 pub(crate) mod encrypt;
 pub mod limits;
+pub(crate) mod mend;
 pub mod offcrypto;
 pub mod old_password;
 pub mod part_names;
@@ -25,6 +26,9 @@ pub mod protection_password;
 pub mod relationships;
 pub(crate) mod row_edit;
 pub(crate) mod rows;
+pub(crate) mod salvage;
+#[cfg(test)]
+mod salvage_tests;
 pub(crate) mod signature;
 pub mod splice;
 pub(crate) mod well_formed;
