@@ -392,13 +392,15 @@ fn plan<'f>(
                 continue;
             }
         }
-        if let Some(face) = ctx.fonts.resolve_cluster(&whole, ctx.bold, ctx.italic) {
+        let face = ctx.fonts.resolve_cluster(&whole, ctx.bold, ctx.italic);
+        if !gap.emoji && face.is_none_or(|f| f.face.is_color()) {
+            /* The shell may have a text face for what is missing (issue
+            #763); a colour face shows it as a picture until then. */
+            note_text(&whole, |c| own.covers(c));
+        }
+        if let Some(face) = face {
             cut(&mut own_from, gap.cluster.clone(), Painter::Face(face));
             continue;
-        }
-        if !gap.emoji {
-            /* The shell may have a face for what is missing (issue #763). */
-            note_text(&whole, |c| own.covers(c));
         }
         if gap.drawn_end > gap.cluster.start {
             cut(

@@ -2,6 +2,7 @@
  * draws, and that the registry fetches each once, repaints once and tells a
  * PDF export when it is done. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createEffect, createRoot } from 'solid-js';
 import { createFontRegistry } from './createFontRegistry';
 import { parseUnicodeRanges, planOnDemand, type OnDemandFont } from './onDemandFonts';
 import type { Command, Event } from './types';
@@ -37,6 +38,17 @@ describe('planOnDemand (#763)', () => {
             unavailable: '\u20e3',
         });
         expect(planOnDemand({ text: '中文中', emoji: '' }, FACES, new Set()).unavailable).toBe('中文');
+    });
+
+    it('asks for the text look of a picture, and calls no picture missing', () => {
+        const emoji = new Set(['emoji']);
+        const check = { text: '✔', emoji: '' };
+        expect(planOnDemand(check, FACES, emoji, emoji).load).toEqual(['symbols']);
+        /* No text face has the smile: it stays a picture ... */
+        const smile = { text: '😀', emoji: '' };
+        expect(planOnDemand(smile, FACES, emoji, emoji)).toEqual({ load: [], unavailable: '' });
+        /* ... or a box, when the colour face could not be fetched. */
+        expect(planOnDemand(smile, FACES, emoji).unavailable).toBe('😀');
     });
 });
 
@@ -93,15 +105,16 @@ describe('FontRegistry on demand (#763)', () => {
 
     it('asks for a face once, whether it helped or failed', async () => {
         const { registry, miss, asked } = harness(['s.ttf']);
+        const keycap = '\u20e3';
         /* The symbols face cannot be fetched: the next one is asked. */
-        miss('✔');
+        miss(keycap);
         expect(await registry.settled()).toBe(true);
-        expect(asked()).toEqual(['emoji', 'REQUEST_PAINT']);
+        expect(asked()).toEqual(['more', 'REQUEST_PAINT']);
         expect(registry.unavailable()).toBe('');
         /* The engine still misses it: that face did not help either. */
-        miss('✔');
+        miss(keycap);
         expect(await registry.settled()).toBe(false);
-        expect(registry.unavailable()).toBe('✔');
+        expect(registry.unavailable()).toBe(keycap);
     });
 
     it('says what no face has when the last one cannot be fetched', async () => {
@@ -127,6 +140,23 @@ describe('FontRegistry on demand (#763)', () => {
         emit(other);
         emit({ type: 'FONT_LOADED' } as Event);
         expect(registry.unavailable()).toBe('');
+    });
+
+    it('tells the list of another document anew, also when it is the same', async () => {
+        const { registry, miss, emit } = harness();
+        const told: string[] = [];
+        const stop = createRoot((dispose) => {
+            createEffect(() => told.push(registry.unavailable()));
+            return dispose;
+        });
+        miss('中');
+        await registry.settled();
+        emit({ type: 'PONG' } as Event);
+        miss('中');
+        await registry.settled();
+        emit({ type: 'DOCUMENT_LOADED' } as Event);
+        expect(told).toEqual(['', '中', '', '中']);
+        stop();
     });
 
     it('does not cry wolf while the boot faces are on their way', async () => {

@@ -275,7 +275,14 @@ fn dingbat_bullets_paint_once_the_symbols_face_is_loaded() {
         text.contains('\u{2714}') && text.contains('\u{27A2}'),
         "{text:?}"
     );
+    /* The emoji face has the check mark too, as a picture: not a bullet in
+    the text's colour, so it is still asked for. */
+    load_emoji(&mut e);
+    assert!(pictures(&e) > 0);
+    let (text, _) = reported(&mut e).expect("a report");
+    assert!(text.contains('\u{2714}'), "{text:?}");
     load_symbols(&mut e);
+    assert_eq!(pictures(&e), 0);
     let drawn = painted(&e);
     for bullet in ['\u{2714}', '\u{27A2}'] {
         let glyph = (
@@ -395,4 +402,16 @@ fn text_symbols_and_digits_do_not_become_pictures() {
     );
     let digit = ("test-latin".to_string(), glyph_of(&e, "test-latin", '1'));
     assert!(painted(&e).contains(&digit));
+
+    /* Beside an emoji a plain check mark is a picture only until the symbols
+    face it still asks for is there. */
+    let mut e = engine_typed("\u{1F600}");
+    load_emoji(&mut e);
+    assert_eq!(reported(&mut e), None);
+    type_text(&mut e, "\u{2714}");
+    assert_eq!(pictures(&e), 2);
+    assert_eq!(reported(&mut e), Some(("\u{2714}".into(), String::new())));
+    load_symbols(&mut e);
+    assert_eq!(pictures(&e), 1);
+    assert_eq!(reported(&mut e), None);
 }
