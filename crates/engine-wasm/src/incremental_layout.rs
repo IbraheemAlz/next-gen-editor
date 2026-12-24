@@ -665,7 +665,7 @@ impl Reuse {
             reuse.stale_notes = changed.notes;
             reuse.stale_parts = changed.parts;
             reuse.was = Some(last.inputs.doc);
-            reuse.kept_tables = last.kept_tables;
+            reuse.kept_tables = last.kept_tables.next_layout();
             reuse.old = last.passes.into_iter().map(Some).collect();
         }
         reuse

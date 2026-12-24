@@ -21,7 +21,7 @@
 //! #87): when it differs, something is missing from this list, and the table
 //! is laid out in full.
 
-use super::table_cache::with_captured_notes;
+use super::table_cache::{row_box_bytes, with_captured_notes};
 use super::*;
 use std::ops::Range;
 use std::rc::Rc;
@@ -31,9 +31,24 @@ use std::sync::Arc;
 const KEPT_ROWS: usize = 32;
 /// So many tables are kept, those laid out last.
 const KEPT_TABLES: usize = 16;
+/// And so much they weigh together (issue #1411): a command that changes every
+/// row finds nothing to take over, and leaves the whole last version behind.
+const KEPT_BYTES: usize = 128 * 1024 * 1024;
 
-#[derive(Default)]
-pub(crate) struct KeptTables(Vec<KeptTable>);
+pub(crate) struct KeptTables {
+    /// The one laid out last comes first.
+    tables: Vec<KeptTable>,
+    /// Which layout is being made ([`Self::next_layout`]).
+    layout: u64,
+    /// See [`KEPT_BYTES`].
+    most_bytes: usize,
+}
+
+impl Default for KeptTables {
+    fn default() -> Self {
+        Self::weighing(KEPT_BYTES)
+    }
+}
 
 struct KeptTable {
     table: engine::Table,
@@ -47,6 +62,11 @@ struct KeptTable {
     rows: Vec<TableRowBox>,
     /// How many paragraphs each of them has.
     paragraphs: Vec<u32>,
+    /// What each of them weighs, and all together ([`row_box_bytes`]).
+    weights: Vec<usize>,
+    bytes: usize,
+    /// The layout it was made in, or taken over by.
+    layout: u64,
 }
 
 /// What the cells of each row ask of their columns (issue #62), so that an
@@ -155,6 +175,39 @@ pub(crate) fn number_rows(table: &mut TableBox, next_id: &mut u32) {
 }
 
 impl KeptTables {
+    /// None so far; together they are to weigh `most_bytes` at most.
+    pub(crate) fn weighing(most_bytes: usize) -> Self {
+        Self {
+            tables: Vec::new(),
+            layout: 0,
+            most_bytes,
+        }
+    }
+
+    /// The same tables, for another layout.
+    pub(crate) fn next_layout(mut self) -> Self {
+        self.layout += 1;
+        self
+    }
+
+    /// What they weigh. What two of them share counts twice.
+    pub(crate) fn bytes(&self) -> usize {
+        self.tables.iter().map(|t| t.bytes).sum()
+    }
+
+    /// Keep `table`, and let the oldest go while all weigh too much. Those of
+    /// the layout being made stay, whatever they weigh: their cells are those
+    /// on the pages, and the next key takes its rows from them.
+    fn keep(&mut self, mut table: KeptTable) {
+        table.layout = self.layout;
+        self.tables.insert(0, table);
+        self.tables.truncate(KEPT_TABLES);
+        let old = |t: &KeptTable| t.layout != self.layout;
+        while self.bytes() > self.most_bytes && self.tables.last().is_some_and(old) {
+            self.tables.pop();
+        }
+    }
+
     /// Whether `table` is long enough to be kept.
     pub(crate) fn wants(table: &engine::Table) -> bool {
         table.rows.len() >= kept_rows()
@@ -189,8 +242,7 @@ impl KeptTables {
         } else if notes.is_empty() {
             /* What a layout has to say is said by every one of them: such a
             table is laid out in full. */
-            self.0.insert(0, kept);
-            self.0.truncate(KEPT_TABLES);
+            self.keep(kept);
         }
         laid
     }
@@ -202,14 +254,14 @@ impl KeptTables {
             Some((Arc::clone(rows.next()?), rows.next_back().map(Arc::clone)))
         };
         let (first, last) = ends(table)?;
-        let at = self.0.iter().position(|k| {
+        let at = self.tables.iter().position(|k| {
             k.available_width_px.to_bits() == available_width_px.to_bits()
                 && ends(&k.table).is_some_and(|(f, l)| {
                     let same = |(a, b): (&Arc<_>, &Arc<_>)| Arc::ptr_eq(a, b);
                     same((&f, &first)) || l.as_ref().zip(last.as_ref()).is_some_and(same)
                 })
         })?;
-        Some(self.0.remove(at))
+        Some(self.tables.remove(at))
     }
 }
 
@@ -224,6 +276,7 @@ impl KeptTable {
         let asks = tl.asks.take().unwrap_or_default();
         let mut rows = plan.lay_out(tl, 0..table.rows.len());
         plan.settle(tl, &mut rows, 0);
+        let weights: Vec<usize> = rows.iter().map(row_box_bytes).collect();
         let kept = Self {
             table: table.clone(),
             available_width_px,
@@ -233,6 +286,9 @@ impl KeptTable {
             width: plan.width,
             paragraphs: rows.iter_mut().map(number_row).collect(),
             rows,
+            bytes: weights.iter().sum(),
+            weights,
+            layout: 0,
         };
         let laid = plan.table_box(kept.rows.clone());
         (kept, laid)
@@ -292,8 +348,10 @@ impl KeptTable {
         let plan = TablePlan::new(tl, table, self.available_width_px, 0);
         let asks = tl.asks.take().unwrap_or_default();
         let (mut rows, mut paragraphs) = (self.rows, self.paragraphs);
+        let mut weights = self.weights;
         let (changed, any) = (head..old.len() - tail, rows[0].clone());
         rows.splice(changed.clone(), std::iter::repeat_n(any, more));
+        weights.splice(changed.clone(), std::iter::repeat_n(0, more));
         paragraphs.splice(changed, std::iter::repeat_n(0, more));
 
         /* The rows to lay out: the changed ones, a last row that was not the
@@ -347,6 +405,7 @@ impl KeptTable {
             plan.settle(tl, &mut fresh, from);
             for (i, mut row) in (from..run).zip(fresh) {
                 paragraphs[i] = number_row(&mut row);
+                weights[i] = row_box_bytes(&row);
                 rows[i] = row;
             }
             let next = stale[run..].iter().position(|&s| s);
@@ -364,6 +423,9 @@ impl KeptTable {
             width: plan.width,
             rows,
             paragraphs,
+            bytes: weights.iter().sum(),
+            weights,
+            layout: 0,
         };
         let laid = plan.table_box(kept.rows.clone());
         Some((kept, laid))

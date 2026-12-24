@@ -926,17 +926,21 @@ fn cell_content_is_consistent(
 /// `MAX_TABLE_LAYOUT_DEPTH` deep.
 pub(crate) fn table_box_bytes(table: &TableBox) -> usize {
     use std::mem::size_of;
-    let mut bytes = size_of::<TableBox>() + table.columns.len() * size_of::<f32>();
-    for row in &table.rows {
-        bytes += size_of::<TableRowBox>();
-        for cell in &row.cells {
-            bytes += size_of::<TableCellBox>();
-            for block in &cell.content {
-                bytes += match block {
-                    LayoutBlock::Paragraph(p) => paragraph_box_bytes(p),
-                    LayoutBlock::Table(t) => table_box_bytes(t),
-                };
-            }
+    let bytes = size_of::<TableBox>() + table.columns.len() * size_of::<f32>();
+    bytes + table.rows.iter().map(row_box_bytes).sum::<usize>()
+}
+
+/// The same of one row.
+pub(crate) fn row_box_bytes(row: &TableRowBox) -> usize {
+    use std::mem::size_of;
+    let mut bytes = size_of::<TableRowBox>();
+    for cell in &row.cells {
+        bytes += size_of::<TableCellBox>();
+        for block in &cell.content {
+            bytes += match block {
+                LayoutBlock::Paragraph(p) => paragraph_box_bytes(p),
+                LayoutBlock::Table(t) => table_box_bytes(t),
+            };
         }
     }
     bytes

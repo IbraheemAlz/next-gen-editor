@@ -321,3 +321,61 @@ fn a_letter_lays_its_own_row_out() {
         }
     }
 }
+
+/// Issue #1411 — a command that changes every row leaves a whole version
+/// behind. The old ones go once all weigh too much; the one on the pages
+/// stays, whatever it weighs.
+#[test]
+fn the_versions_of_a_long_table_weigh_no_more_than_they_may() {
+    let bench = Bench::new();
+    let version = |n: usize| engine::Table {
+        rows: (0..40)
+            .map(|r| engine::TableRow {
+                cells: vec![engine::TableCell {
+                    blocks: vec![engine::Block::Paragraph(engine::Paragraph {
+                        text: format!("version {n:02} row {r:02}"),
+                        ..Default::default()
+                    })],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let cache = new_layout_cache();
+    let mut alone = KeptTables::default();
+    let (laid, _) = bench.lay_out(&mut alone, &cache, &version(0));
+    let one = alone.bytes();
+    let rows: usize = laid.rows.iter().map(table_cache::row_box_bytes).sum();
+    assert_eq!(one, rows);
+
+    let most = 3 * one + one / 2;
+    let mut kept = KeptTables::weighing(most);
+    for n in 0..16 {
+        kept = kept.next_layout();
+        bench.lay_out(&mut kept, &cache, &version(n));
+        let bytes = kept.bytes();
+        assert!(
+            (one..=most).contains(&bytes),
+            "version {n}: {bytes}, one: {one}"
+        );
+    }
+    assert!(kept.bytes() > 2 * one, "there is room for more than one");
+
+    /* Too heavy by itself: a letter costs its row and the one checked all the
+    same, and the weight follows it. */
+    let mut kept = KeptTables::weighing(0);
+    let mut table = version(0);
+    bench.lay_out(&mut kept, &cache, &table);
+    for letters in 1..4 {
+        kept = kept.next_layout();
+        if let engine::Block::Paragraph(p) = &mut table.rows[20].cells[0].blocks[0] {
+            p.text.push('x');
+        }
+        let (laid, rows) = bench.lay_out(&mut kept, &cache, &table);
+        assert_eq!(rows, 2, "{letters} letters");
+        let all: usize = laid.rows.iter().map(table_cache::row_box_bytes).sum();
+        assert_eq!(kept.bytes(), all, "{letters} letters");
+    }
+}
