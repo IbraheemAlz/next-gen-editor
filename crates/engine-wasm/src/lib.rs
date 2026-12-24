@@ -37691,7 +37691,7 @@ mod note_column_count_tests;
 #[cfg(test)]
 mod note_separator_tests;
 
-/// Issue #1263 — which separators show.
+/// Issues #1263 / #1269 — which separators show, and on which side.
 #[cfg(test)]
 mod separator_side_tests;
 

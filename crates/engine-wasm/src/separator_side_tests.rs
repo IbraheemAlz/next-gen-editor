@@ -1,9 +1,12 @@
-//! Issue #1263 — a separator of the file that its settings do not name is not
-//! shown.
+//! Issue #1269 — in an Arabic document the line above the notes stands at the
+//! right, where the notes begin; issue #1263 — a separator of the file that
+//! its settings do not name is not shown.
 
-use super::shared_page_tests::at_scale_1;
+use super::shared_page_tests::{apply, at_scale_1};
 use super::*;
-use format_docx::test_fixtures::{note_reference, note_separators, note_xml, unnamed_notes_docx};
+use format_docx::test_fixtures::{
+    note_reference, note_separators, note_xml, notes_docx, unnamed_notes_docx,
+};
 
 /// Arial 10: a line, in points.
 const LINE: f32 = 11.5;
@@ -14,6 +17,9 @@ const SECT: &str = "<w:sectPr><w:pgSz w:w=\"8000\" w:h=\"5000\"/><w:pgMar w:top=
 const LEFT: f32 = 30.0;
 const RIGHT: f32 = 370.0;
 const RULE: f32 = 144.0;
+
+const ARABIC: &str = "هذه جملة لها حاشية";
+const ENGLISH: &str = "A sentence with a note";
 
 fn pages(doc: &DocumentTree) -> Vec<PageBox> {
     let e = at_scale_1(doc.clone());
@@ -29,12 +35,124 @@ fn band(page: &PageBox, kind: engine::NoteKind) -> &layout::NoteBand {
     }
 }
 
+/// The line over the notes of `kind` on the first page, `(left, width)`.
+fn line(doc: &DocumentTree, kind: engine::NoteKind) -> (f32, f32) {
+    let pages = pages(doc);
+    let (x, _, width, _) = band(&pages[0], kind)
+        .separator_rule(&pages[0])
+        .expect("a line");
+    (x, width)
+}
+
 #[track_caller]
 fn near(got: f32, want: f32, what: &str) {
     assert!((got - want).abs() < 0.02, "{what}: {got}, not {want}");
 }
 
 const KINDS: [engine::NoteKind; 2] = [engine::NoteKind::Footnote, engine::NoteKind::Endnote];
+
+fn type_text(e: &mut Engine, text: &str) {
+    let text = text.to_string();
+    apply(e, Command::InsertText { at: None, text });
+}
+
+fn put_note(e: &mut Engine, kind: engine::NoteKind, text: &str) {
+    apply(
+        e,
+        match kind {
+            engine::NoteKind::Footnote => Command::InsertFootnote { at: None },
+            engine::NoteKind::Endnote => Command::InsertEndnote { at: None },
+        },
+    );
+    type_text(e, text);
+    apply(e, Command::ExitHeaderFooter);
+}
+
+/// An empty document with these margins, `text` typed into it.
+fn typed(text: &str) -> (format_docx::DocxArchive, Engine) {
+    let docx = notes_docx(&format!("<w:p/>{SECT}"), "", "", "", "");
+    let archive = format_docx::read_docx(&docx).expect("read");
+    let mut e = at_scale_1(archive.document.clone());
+    let at = BridgeLogicalPos {
+        path: BridgeBlockPath::top(0),
+        offset: 0,
+    };
+    let range = BridgeLogicalRange {
+        start: at.clone(),
+        end: at.clone(),
+    };
+    apply(&mut e, Command::SetSelection { range, caret: at });
+    type_text(&mut e, text);
+    (archive, e)
+}
+
+/// The steps of the issue, for footnotes and for endnotes, and the file.
+#[test]
+fn the_first_note_of_an_arabic_page_has_its_line_on_the_right() {
+    for kind in KINDS {
+        for (first, second, left) in [(ARABIC, ENGLISH, RIGHT - RULE), (ENGLISH, ARABIC, LEFT)] {
+            let (archive, mut e) = typed(first);
+            put_note(&mut e, kind, first);
+            let (x, width) = line(e.undo.current(), kind);
+            near(width, RULE, first);
+            near(x, left, first);
+
+            /* The next note does not move it. */
+            apply(&mut e, Command::InsertParagraph { at: None });
+            type_text(&mut e, second);
+            put_note(&mut e, kind, second);
+            near(line(e.undo.current(), kind).0, left, second);
+
+            let saved = format_docx::write_docx(&archive, e.undo.current()).expect("write");
+            let again = format_docx::read_docx(&saved).expect("read").document;
+            near(line(&again, kind).0, left, "reopened");
+            let there = pages(e.undo.current());
+            let (one, other) = (band(&there[0], kind), &pages(&again)[0]);
+            assert_eq!(one.separator, band(other, kind).separator);
+            near(
+                one.y,
+                band(other, kind).y,
+                "the notes stand where they stood",
+            );
+        }
+    }
+}
+
+/// The side goes and comes with the note, in one step.
+#[test]
+fn the_side_is_undone_with_the_note() {
+    let kind = engine::NoteKind::Footnote;
+    let (_, mut e) = typed(ARABIC);
+    let steps = e.undo.revision();
+    apply(&mut e, Command::InsertFootnote { at: None });
+    assert_ne!(e.undo.revision(), steps);
+    let turned = |e: &Engine| e.undo.current().settings.separators(kind).on_the_right;
+    assert!(turned(&e));
+    apply(&mut e, Command::Undo);
+    assert!(!turned(&e));
+    apply(&mut e, Command::Redo);
+    assert!(turned(&e));
+}
+
+/// A pasted note is a first note like any other.
+#[test]
+fn a_pasted_first_note_decides_as_well() {
+    let kind = engine::NoteKind::Footnote;
+    let (_, mut from) = typed(ARABIC);
+    put_note(&mut from, kind, ARABIC);
+    apply(&mut from, Command::SelectAll);
+    let include_docx = Some(true);
+    let copied = apply(&mut from, Command::GetSelectionAsClipboard { include_docx });
+    let Event::ClipboardPayload { html, .. } = copied else {
+        panic!("{copied:?}");
+    };
+    let (_, mut to) = typed("x");
+    apply(&mut to, Command::SelectAll);
+    apply(&mut to, Command::PasteHtml { html });
+    let doc = to.undo.current();
+    assert_eq!(doc.note_references().len(), 1);
+    near(line(doc, kind).0, RIGHT - RULE, "pasted");
+}
 
 /// One note under centred separators of 20 pt more: the settings name none of
 /// them, both, or one.

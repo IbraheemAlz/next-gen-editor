@@ -1,4 +1,4 @@
-//! Issue #1263 — the separators over the notes: which ones
+//! Issues #1263 / #1269 — the separators over the notes: which ones
 //! `settings.xml` names, and what a save adds.
 
 use super::*;
@@ -30,10 +30,12 @@ fn part_of(docx: &[u8], name: &str) -> String {
 /// `doc` with a first note of `kind` behind its word, as an edit.
 fn noted(doc: &DocumentTree, kind: NoteKind) -> DocumentTree {
     let at = LogicalPos::new(BlockPath::top(0), 4);
-    doc.insert_note_at(at, kind).0
+    doc.insert_note_at(at, kind).0.with_side_of_first_notes(doc)
 }
 
 const WORD: &str = "<w:p><w:r><w:t>word</w:t></w:r></w:p><w:sectPr/>";
+const WORD_ARABIC: &str =
+    "<w:p><w:pPr><w:bidi/></w:pPr><w:r><w:t>word</w:t></w:r></w:p><w:sectPr/>";
 
 /// A text with one note, `notes` its part.
 fn with_note(part: &str, notes: &str, name: bool, settings: &str) -> Vec<u8> {
@@ -175,6 +177,29 @@ fn a_separator_of_the_file_gets_no_name() {
     let saved = save_docx(&gone).expect("save");
     for name in [settings, "word/footnotes.xml"] {
         assert_eq!(part_of(&saved, name), part_of(&docx, name), "{name}");
+    }
+}
+
+/// The side the first note chose is in the file, of both separators, and only
+/// of the notes it is one of.
+#[test]
+fn an_arabic_first_note_turns_the_pair() {
+    for (kind, part) in KINDS {
+        for (body, turned) in [(WORD, false), (WORD_ARABIC, true)] {
+            let doc = read(&notes_docx(body, "", "", "", ""));
+            let saved = save_docx(&noted(&doc, kind)).expect("save");
+            let notes = part_of(&saved, &format!("word/{part}s.xml"));
+            for line in ["separator", "continuationSeparator"] {
+                let (_, story) = notes.split_once(&format!("w:type=\"{line}\"")).expect(line);
+                let (story, _) = story.split_once(&format!("</w:{part}>")).expect("closed");
+                assert!(story.contains(&format!("<w:{line}/>")), "{story}");
+                assert_eq!(story.contains("<w:pPr><w:bidi/><w:spacing "), turned);
+            }
+            let again = read(&saved);
+            let line = again.special_note(kind, NoteType::Separator).expect("one");
+            let p = line.body[0].as_paragraph().expect("a paragraph");
+            assert_eq!(p.props, noted(&doc, kind).own_separator(kind).props);
+        }
     }
 }
 

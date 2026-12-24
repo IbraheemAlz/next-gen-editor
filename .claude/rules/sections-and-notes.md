@@ -67,7 +67,9 @@ paths:
   is the room, the side and the indent of the line. 2 inches long, a fixed way above the baseline of its paragraph
   (`layout::note_rule_rise`). The space in front of the first note counts whole, below the separator's own (#931).
 - **A file's own separator counts only when `settings.xml` names it (#1263, measured);** else the page shows ours,
-  `DocumentTree::own_separator`, and that is what a save writes and names.
+  `DocumentTree::own_separator`, and that is what a save writes and names. The side of ours is said by the FIRST note of
+  its kind (#1269; not measured, in Word one turns that paragraph by hand): `push_edit` takes the direction of its
+  paragraph, no later note and no later change of direction moves it.
 - **Endnotes stand below the text of their section, `paginate/endnote_bands.rs` (#1183).** Text in columns above them is
   evened out first, whatever break follows (measured), and a page laid out only so far there is provisional. Where
   sections share a page a band opens wherever text stands above the next note: one `NoteBand`, the later separators in

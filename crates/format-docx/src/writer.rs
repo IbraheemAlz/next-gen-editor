@@ -6499,7 +6499,7 @@ fn build_hf_xml(
 /// reference addresses any more are dropped — Word would otherwise show
 /// orphaned notes — while the special separator stories always survive;
 /// a part synthesized from scratch gets Word's two stock separators
-/// ([`own_separators`]).
+/// ([`own_separators`]), on the side its first note put them (issue #1269).
 ///
 /// `written` is [`written_notes`], `link_ids` the note part's own link ids
 /// (issue #285).
@@ -6543,9 +6543,13 @@ fn build_notes_xml(
     let extra = extra_root_attrs(&out, root_attrs);
     out.push_str(&extra);
     out.push('>');
+    let bidi = match doc.settings.separators(kind).on_the_right {
+        true => "<w:bidi/>",
+        false => "",
+    };
     for (id, line) in own_separators(kind, doc) {
         out.push_str(&format!(
-            "<{entry} w:type=\"{line}\" w:id=\"{id}\"><w:p><w:pPr><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr><w:r><w:{line}/></w:r></w:p></{entry}>"
+            "<{entry} w:type=\"{line}\" w:id=\"{id}\"><w:p><w:pPr>{bidi}<w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr><w:r><w:{line}/></w:r></w:p></{entry}>"
         ));
     }
     for &(id, story) in written {
@@ -12516,7 +12520,7 @@ mod note_tests;
 #[cfg(test)]
 #[path = "writer_own_values_tests.rs"]
 mod own_values_tests;
-/// Issue #1263 — the separators over the notes.
+/// Issues #1263 / #1269 — the separators over the notes.
 #[cfg(test)]
 #[path = "separator_name_tests.rs"]
 mod separator_name_tests;
