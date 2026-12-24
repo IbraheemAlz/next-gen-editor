@@ -462,8 +462,9 @@ impl Engine {
         })
     }
 
-    /// Up or Down between the rows of the formula: to the place nearest to
-    /// the caret's column.
+    /// Up or Down between the rows of the formula, and between the lines of
+    /// one that was too wide for the column: to the place nearest to the
+    /// caret's column.
     fn row_beside(
         &self,
         place: &EquationCaret,
@@ -472,9 +473,7 @@ impl Engine {
         direction: MoveDirection,
         extend: bool,
     ) -> bool {
-        let Some(path) = editor.row_beside(direction == MoveDirection::Up) else {
-            return false;
-        };
+        let up = direction == MoveDirection::Up;
         let Ok(geom) = self.geometry_at_caret(&place.edge(false)) else {
             return false;
         };
@@ -482,14 +481,31 @@ impl Engine {
             return false;
         };
         let caret = &editor.selection().caret;
-        let x = tree
+        let Some(here) = tree
             .row_node(&caret.path)
             .and_then(|node| frame.math.place(node, caret.at))
-            .map_or(0.0, |p| p.x);
-        let Some(at) = tree
-            .row_node(&path)
-            .and_then(|node| frame.math.nearest_in(node, x))
         else {
+            return false;
+        };
+        /* Out of the line of the formula only from the last line it goes
+        over. */
+        let line = caret.path.get(..1).unwrap_or_default();
+        let over = |path: Option<Vec<u32>>| {
+            let item = caret.path.get(1).copied().unwrap_or(caret.at);
+            match path {
+                Some(path) if path.starts_with(line) => Some((path, None)),
+                other => tree
+                    .row_node(line)
+                    .and_then(|node| frame.math.line_beside(node, item, here.x, up))
+                    .map(|at| (line.to_vec(), Some(at)))
+                    .or(other.map(|path| (path, None))),
+            }
+        };
+        let Some((path, at)) = over(editor.row_beside(up)) else {
+            return false;
+        };
+        let nearest = || frame.math.nearest_in(tree.row_node(&path)?, here.x, here.y);
+        let Some(at) = at.or_else(nearest) else {
             return false;
         };
         let caret = MathPos { path, at };

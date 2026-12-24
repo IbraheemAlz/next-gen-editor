@@ -3253,12 +3253,17 @@ const REVISION_MOVE_COLOR: [u8; 4] = [0x6A, 0x1B, 0x9A, 0xFF];
 /// as deleted). Issue #372 — a mark FORMATTING change tints nothing,
 /// like a text one (the overlay below skips `FormatChange`).
 fn review_mark_color(para: &engine::Paragraph) -> Option<[u8; 4]> {
-    para.mark_revisions.iter().rev().find_map(|r| match r.kind {
+    let mut latest = para.mark_revisions.iter().rev();
+    latest.find_map(|r| revision_color(r.kind))
+}
+
+fn revision_color(kind: engine::RevisionKind) -> Option<[u8; 4]> {
+    match kind {
         engine::RevisionKind::Insert => Some(REVISION_INSERT_COLOR),
         engine::RevisionKind::Delete => Some(REVISION_DELETE_COLOR),
         engine::RevisionKind::MoveFrom | engine::RevisionKind::MoveTo => Some(REVISION_MOVE_COLOR),
         engine::RevisionKind::FormatChange => None,
-    })
+    }
 }
 
 /// Give `span` the colour of an overlay, unless its run names one of its own;
@@ -38886,6 +38891,10 @@ mod formula_edit_tests;
 /// Issue #1027 — a formula has the size and colour of its text.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod formula_look_tests;
+
+/// Issue #899 — a formula in review mode, and one too wide for its column.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod formula_change_tests;
 
 /// What review mode records of a command, and what a decision makes of it.
 #[cfg(test)]

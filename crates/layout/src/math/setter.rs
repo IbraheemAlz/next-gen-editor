@@ -15,6 +15,9 @@ use text_pipeline::{FontStack, KernCorner, is_complex_script};
 /// everything below it, so an endless pile would take for ever.
 const MAX_TYPED_ACCENTS: usize = 8;
 
+/// Between two lines of a formula, in em.
+pub(super) const LINE_GAP: f32 = 0.3;
+
 /// The text of a formula that says where to type it.
 const PLACEHOLDER_GREY: [u8; 4] = [0x80, 0x80, 0x80, 255];
 
@@ -178,6 +181,8 @@ enum Mark {
     Align,
     /// What follows is the number of the equation.
     Number,
+    /// What follows is on a further line: the whole was too wide for one.
+    Break,
 }
 
 /// What `&` and `#` are in a row.
@@ -211,6 +216,79 @@ impl<'a> Setter<'a> {
         }
     }
 
+    /// How far the further lines of a formula that is too wide stand in from
+    /// its first: an inch in a formula of its own line (§22.1.2.122,
+    /// `<m:wrapIndent>`), but never most of the column; nothing in a text.
+    fn wrap_indent(&self) -> f32 {
+        const INCH: f32 = 72.0;
+        match self.formula.is_display() {
+            true => (INCH * self.base.scale).min(self.base.width / 4.0),
+            false => 0.0,
+        }
+    }
+
+    /// Issue #899 — the atoms of a line of the formula that a further line
+    /// starts with, because all of them do not go side by side into the
+    /// column. As in Word a line breaks in front of an operator that stands
+    /// free, never in a bracket or a fraction: as full as it gets, but rather
+    /// at a relation than at another operator when that leaves it half full
+    /// (*The TeXbook*, chapter 14). What has no operator stays too wide.
+    fn breaks(&self, atoms: &[Atom], style: Style) -> Vec<usize> {
+        let mut out = Vec::new();
+        let column = self.base.width;
+        if !(column > 0.0 && column.is_finite()) {
+            return out;
+        }
+        let mut classes = settled(atoms).into_iter();
+        let quad = self.px(style);
+        /* The operators of the line so far: which atom, where, a relation? */
+        let mut operators: Vec<(usize, f32, bool)> = Vec::new();
+        let (mut line_start, mut x) = (0.0, 0.0);
+        let mut previous: Option<Class> = None;
+        for (i, atom) in atoms.iter().enumerate() {
+            let class = atom.class.and_then(|_| classes.next());
+            if let Some((left, right)) = class {
+                x += previous.map_or(0.0, |p| space_between(p, left, false) * quad);
+                let relation = left == Class::Rel;
+                if (relation || left == Class::Bin) && previous.is_some_and(|p| p != Class::Rel) {
+                    operators.push((i, x, relation));
+                }
+                previous = Some(right);
+            }
+            let end = x + atom.piece.width;
+            loop {
+                let room = match out.is_empty() {
+                    true => column,
+                    false => column - self.wrap_indent(),
+                };
+                if end - line_start <= room {
+                    break;
+                }
+                operators.retain(|o| o.1 > line_start);
+                let filled = |o: &&(usize, f32, bool)| o.2 && o.1 - line_start >= room / 2.0;
+                let Some(&(at, start, _)) = operators.iter().rfind(filled).or(operators.last())
+                else {
+                    break;
+                };
+                out.push(at);
+                line_start = start;
+            }
+            x = end;
+        }
+        out
+    }
+
+    /// The lines of one line that was too wide, under each other.
+    fn under_each_other(&self, lines: Vec<Piece>) -> Piece {
+        let mut lines = lines.into_iter();
+        let mut out = lines.next().unwrap_or_default();
+        for line in lines {
+            let y = out.descent + LINE_GAP * self.base.px_size + line.ascent;
+            out.place(line, self.wrap_indent(), y);
+        }
+        out
+    }
+
     /// The white space the line leaves above the formula.
     pub(super) fn leading(&self) -> f32 {
         self.faces.constants.leading * self.base.px_size
@@ -223,14 +301,23 @@ impl<'a> Setter<'a> {
             cramped: false,
         };
         let atoms = self.atoms(at, style, Marks::Text);
-        let mut segments = self.segments(at, atoms, style);
-        let align_at = (segments.len() > 1).then(|| segments[0].1.width);
-        let mut piece = Piece::default();
-        for (_, segment) in segments.drain(..) {
-            piece = beside(piece, segment, 0.0);
+        let breaks = self.breaks(&atoms.0, style);
+        let segments = self.segments(at, atoms, style, &breaks);
+        let mut align_at = None;
+        let mut lines = vec![Piece::default()];
+        for (mark, segment) in segments {
+            let line = lines.pop().unwrap_or_default();
+            if mark == Some(Mark::Align) && lines.is_empty() && align_at.is_none() {
+                align_at = Some(line.width);
+            }
+            if mark == Some(Mark::Break) {
+                lines.extend([line, segment]);
+            } else {
+                lines.push(beside(line, segment, 0.0));
+            }
         }
         Line {
-            piece,
+            piece: self.under_each_other(lines),
             indent: 0.0,
             align_at,
         }
@@ -281,7 +368,7 @@ impl<'a> Setter<'a> {
         let style = self.arg_style(at, style);
         let atoms = self.atoms(at, style, Marks::Text);
         let mut out = Piece::default();
-        for (_, segment) in self.segments(at, atoms, style) {
+        for (_, segment) in self.segments(at, atoms, style, &[]) {
             out = beside(out, segment, 0.0);
         }
         if self.formula.node(at).len() == 1 {
@@ -475,30 +562,39 @@ impl<'a> Setter<'a> {
     }
 
     /// The atoms of the row at node `at` put side by side with the space
-    /// their classes ask for, cut at every mark; the mark is the one in front
-    /// of the piece. Each piece knows where the row's items stand in it.
+    /// their classes ask for, cut at every mark and in front of the atoms
+    /// `breaks` names; the mark is the one in front of the piece. Each piece
+    /// knows where the row's items stand in it.
     fn segments(
         &self,
         at: usize,
         (atoms, items): (Vec<Atom>, u32),
         style: Style,
+        breaks: &[usize],
     ) -> Vec<(Option<Mark>, Piece)> {
-        let mut classes: Vec<(Class, Class)> = atoms.iter().filter_map(|a| a.class).collect();
-        settle_binary(&mut classes);
         let quad = self.px(style);
         let mut out: Vec<(Option<Mark>, Piece)> = vec![(None, Piece::default())];
-        let mut rows = vec![MathRow::new(at, quad)];
-        let mut classes = classes.into_iter();
+        let is_line = self.formula.node(at).kind == MathKind::Line;
+        let mut rows = vec![MathRow::new(at, is_line, quad)];
+        let mut classes = settled(&atoms).into_iter();
+        let mut breaks = breaks.iter().peekable();
         let mut previous: Option<Class> = None;
-        for atom in atoms {
+        for (i, atom) in atoms.into_iter().enumerate() {
             /* Behind what stands before it, not in front of the space it
             keeps: where the next character would appear. */
             if let (Some((_, before)), Some(row)) = (out.last(), rows.last_mut()) {
                 row.stop(atom.item, before.width);
             }
+            if breaks.next_if_eq(&&i).is_some() {
+                out.push((Some(Mark::Break), Piece::default()));
+                let mut row = MathRow::new(at, is_line, quad);
+                row.stop(atom.item, 0.0);
+                rows.push(row);
+                previous = None;
+            }
             if let Some(mark) = atom.mark {
                 out.push((Some(mark), Piece::default()));
-                rows.push(MathRow::new(at, quad));
+                rows.push(MathRow::new(at, is_line, quad));
                 continue;
             }
             let Some((_, row)) = out.last_mut() else {
@@ -1123,7 +1219,7 @@ impl<'a> Setter<'a> {
             let mut number = None;
             let mut segments = Vec::new();
             let empty = formula.node(row).len() == 1;
-            for (mark, mut piece) in self.segments(row, atoms, style) {
+            for (mark, mut piece) in self.segments(row, atoms, style, &[]) {
                 if empty {
                     piece = self.nothing_yet(piece, style);
                 }
@@ -1344,6 +1440,13 @@ impl<'a> Setter<'a> {
         (out.left, out.right) = class;
         out
     }
+}
+
+/// The classes of a row's atoms, an operator with nothing beside it as a sign.
+fn settled(atoms: &[Atom]) -> Vec<(Class, Class)> {
+    let mut classes: Vec<(Class, Class)> = atoms.iter().filter_map(|a| a.class).collect();
+    settle_binary(&mut classes);
+    classes
 }
 
 /// `right` behind `left`, `space` between them.

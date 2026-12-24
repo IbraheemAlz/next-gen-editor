@@ -112,7 +112,7 @@ fn a_click_goes_into_the_nearest_argument() {
         assert_eq!(at, Some((numerator, 0)));
         let at = set.place_at(&formula, below.x + 1.0, below.y);
         assert_eq!(at, Some((denominator, 1)));
-        assert_eq!(set.nearest_in(denominator, above.x), Some(1));
+        assert_eq!(set.nearest_in(denominator, above.x, below.y), Some(1));
         /* In front of the formula and behind it. */
         let line = formula.row_node(&[0]).unwrap();
         assert_eq!(set.place_at(&formula, -50.0, 0.0), Some((line, 0)));

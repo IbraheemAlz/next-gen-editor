@@ -2591,6 +2591,12 @@ fn emit_paragraph_text(
                 f32::from(g) / 255.0,
                 f32::from(b) / 255.0,
             );
+            /* Issue #899 — those of a formula follow its lines and parts. */
+            if let Some(math) = &run.math {
+                let baseline = baseline - run.attrs.baseline_shift_px;
+                formula::decorate(content, page_h, math, [x0, baseline], &run.attrs);
+                continue;
+            }
             if underline_visible {
                 let top = baseline + px * 0.10;
                 emit_underline_pattern(

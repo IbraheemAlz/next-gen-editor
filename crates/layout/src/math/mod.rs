@@ -21,6 +21,8 @@
 //! formula's own bounds.
 
 mod atoms;
+#[cfg(test)]
+mod break_tests;
 mod glyphs;
 #[cfg(test)]
 mod line_tests;
@@ -31,7 +33,7 @@ mod setter;
 #[cfg(test)]
 mod tests;
 
-pub use places::{MathPlace, MathRow};
+pub use places::{MathPlace, MathRow, MathStroke};
 
 use engine::math::{MathFormula, MathJustify};
 use text_pipeline::{FontId, FontStack};
@@ -176,7 +178,7 @@ pub fn layout_formula(formula: &MathFormula, fonts: &FontStack, base: &MathBase<
             MathJustify::Center => mark.is_some(),
             justify => justify == MathJustify::CenterGroup,
         };
-    let (gap, leading) = (0.3 * base.px_size, set.leading());
+    let (gap, leading) = (setter::LINE_GAP * base.px_size, set.leading());
     let mut out = setter::Piece::default();
     let mut previous: Option<(f32, f32)> = None;
     for line in lines {
