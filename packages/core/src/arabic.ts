@@ -750,6 +750,18 @@ export const ARABIC: Words = {
         'جزء من الملف ليس بصيغة XML سليمة؛ أُصلح ما أمكن إصلاحه، وستُعاد كتابة الجزء المُصلَح عند الحفظ.',
     'Not imported from this Word 97-2003 (.doc) file': 'لم يُستورد من ملف Word 97-2003 (.doc) هذا',
     'A picture was not loaded': 'لم تُحمَّل إحدى الصور',
+    'Open what can be read': 'فتح ما يمكن قراءته',
+    repaired: 'نسخة مصلحة',
+    'This file is damaged. What could be read is open as a new document, and the file itself was not changed. What is missing is listed below.':
+        'هذا الملف تالف. فُتح ما أمكنت قراءته كمستند جديد، ولم يتغيّر الملف نفسه. وترد أدناه الأجزاء المفقودة.',
+    'Some of the text is missing or has changed': 'جزء من النص مفقود أو تغيّر',
+    'Headers, footers or notes are missing or have changed':
+        'رؤوس صفحات أو تذييلات أو حواشٍ مفقودة أو تغيّرت',
+    'Pictures are missing or damaged; a grey box stands in for a missing one':
+        'صور مفقودة أو تالفة؛ ويظهر مربع رمادي مكان الصورة المفقودة',
+    'Styles, lists or settings are missing: the document may look different':
+        'أنماط أو قوائم أو إعدادات مفقودة: قد يختلف شكل المستند',
+    'Other parts of the file are missing or damaged': 'أجزاء أخرى من الملف مفقودة أو تالفة',
     'This document was imported from the Word 97-2003 (.doc) format. Content that is not supported yet is listed below; saving writes a .docx file.':
         'استُورد هذا المستند من تنسيق Word 97-2003 (.doc). المحتوى غير المدعوم بعد مدرج أدناه؛ وعند الحفظ يُكتب ملف .docx.',
     '{n} pictures were not loaded; the text is complete.': {
@@ -2831,6 +2843,8 @@ export const ENGINE_ARABIC: Words = {
     'a Word 6.0/95 or older binary document ({name}); only Word 97-2003 .doc files can be opened':
         'هذا مستند من Word 6.0/95 أو إصدار أقدم ({name})، ولا يمكن فتح سوى المستندات من Word 97-2003 والإصدارات الأحدث',
     'the compound-file container is damaged ({name})': 'الملف المركب تالف ({name})',
+    'a package part cannot be unpacked': 'لا يمكن فك ضغط أحد أجزاء الحزمة',
+    "nothing of the document's text can be read": 'لا يمكن قراءة أي جزء من نص المستند',
 
     /* What a Word 97-2003 file could not give (`format-doc`, `report.rs`) */
     "tables nested too deeply: the innermost tables' cell text was imported as plain paragraphs":

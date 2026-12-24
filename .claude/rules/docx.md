@@ -114,6 +114,24 @@ paths:
   Internal }` with no bytes and the document untouched. Cost on the 12.6 MB
   corpus part: ~ the scan itself (≈ 17 % of save time, half of it quick-xml
   tokenization) — item 6 of #468 (fold it into `check_xml_part`) is the fix.
+- **"Open what can be read" (issue #496): a repair on request, never by
+  itself.** `OpenDocument.limits.repair` (absent = refused as before) →
+  `read_docx_repaired`: `opc::salvage` makes a sound list of parts out of the
+  damaged bytes and hands it to the SAME reader; `opc::mend` closes a part's
+  markup. The main part is tried as it is, mended, then as its words alone.
+  What a lost part leaves behind is made good, or Word refuses the saved file: a
+  grey picture, an empty header or note, no relationship that leads nowhere.
+  The limits hold as in any open. Each kind of loss is ONE warning
+  (`DocxWarning::Damaged`, `DamagedPart`) that names the parts; a file without
+  any text left is refused. The shell opens the result under a new name
+  ("Report (repaired).docx") and forgets the file's handle, so Save never writes
+  over the damaged one (`@nge/ui` `repairOffer.ts`). e2e:
+  `open-repaired.spec.ts`.
+- **A U+FFFC among a file's letters is left out (issue #619)**, in `.docx` and
+  `.doc`, as at every text door: in the model it is the mark of an object.
+  `engine::check_object_marks` is the rule (one mark, one object), asserted
+  after every command by the `rpc_command` fuzz target. Harness for this and
+  the next odd shapes: `odd_files_tests.rs`.
 - **Block placement (issues #536 / #530).** The body walk
   (`parts::document`) takes a `<w:p>` (start or self-closing) or a
   `<w:tbl>` for a block ONLY at block level — directly in a block container
@@ -940,8 +958,14 @@ the writer replays:
   does not understand (`NamespaceScope::ignores_element`) is never walked
   for content — kept verbatim between blocks / between runs; re-rooted
   parses (cells, text-box stories) re-declare `mc:Ignorable`.
-- Known exception: a part with two `<w:body>` elements (POI's
-  `MultipleBodyBug.docx`) gets the synthesized header.
+- **Several `<w:body>` elements are read and saved as one (issue #200):** one
+  behind the other, the envelope is the first one's, the tail the last one's
+  (`document::join_bodies`); reported as a corrected part.
+- **The last paragraph may end a section with nothing behind it (issue #1278):**
+  `Paragraph::section_end` and `body_section` both stay, so the file's empty
+  last section is kept and makes no page. `emit_trailing_sect_pr` writes
+  `body_section`, never the last of `effective_sections()`. Comments and
+  processing instructions around `</w:body>` belong to the tail (#1315).
 
 ## Attribute-level grab bag + in-paragraph source markup (issues #199 / #106)
 
@@ -1588,7 +1612,10 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   (`close_open_field_code`) — a stray `begin` can no longer hide every
   later paragraph — with the broken code kept as one content marker
   (`MarkupCapture::close_field_spans`). Result-part fields still span
-  paragraphs (TOC). Each case is a `DocxWarning`.
+  paragraphs (TOC). Each case is a `DocxWarning`. Written
+  from the model, `{ CODE }` in an instruction is a field again
+  (`writer_nested_code.rs`, #408); a picture or a note mark in field code is no
+  object.
 - Offsets are remapped by `delete_text`, `split_at`, `concat` and — for
   every in-place text change — `Paragraph::splice_text` (`engine::
   text_remap`, issues #250 / #252), which returns the `TextEdit` the

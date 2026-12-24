@@ -3108,6 +3108,14 @@ pub struct PackageLimitsOverride {
     #[serde(default)]
     #[tsify(optional)]
     pub max_xml_elements: Option<u64>,
+    /// Issue #496 — "Open what can be read": a `.docx` the reader refuses as
+    /// damaged is read as far as it goes, and
+    /// [`crate::Event::DocumentLoaded`]'s `warnings` say what is lost. Only
+    /// when the user asked for it, and under a new name: the shell never
+    /// writes over the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub repair: Option<bool>,
 }
 
 /// A sparse patch of inline text attributes — `None` fields are left

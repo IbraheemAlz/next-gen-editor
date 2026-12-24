@@ -603,7 +603,7 @@ pub use tracked::{TrackedDeletion, TrackedEditError};
 /// offset tables (spans, inline objects, revisions, hyperlinks, fields)
 /// and the tree's comment anchors.
 mod offset_repair;
-pub use offset_repair::check_text_offsets;
+pub use offset_repair::{check_object_marks, check_text_offsets};
 /// Issue #579 — the ONE base64 codec (clipboard `data:` URIs, the HTML
 /// export, MS-OFFCRYPTO key material).
 pub mod base64;

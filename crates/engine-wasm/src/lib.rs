@@ -24344,8 +24344,14 @@ impl Engine {
             return self.load_doc_bytes(bytes, origin, defaults, limits, new_name, password);
         }
         let (default_page_size, widow_control_default) = host_defaults(defaults);
+        /* Issue #496 — "Open what can be read". */
+        let read = if limits.and_then(|l| l.repair) == Some(true) {
+            format_docx::read_docx_repaired
+        } else {
+            format_docx::read_docx_with_password
+        };
         let limits = package_limits(limits);
-        match format_docx::read_docx_with_password(
+        match read(
             bytes,
             password,
             default_page_size,
@@ -25455,6 +25461,12 @@ impl Engine {
             }
         }
         Ok(())
+    }
+
+    /// Issue #619 — no text without its object: [`engine::check_object_marks`]
+    /// on the current document.
+    pub fn check_object_marks_for_fuzzing(&self) -> Result<(), String> {
+        engine::check_object_marks(self.undo.current())
     }
 
     /// Issue #459 - no picture the session holds may pass Word's 22 in:
@@ -37678,6 +37690,10 @@ mod early_open_tests;
 /// Issues #190 / #849 — `EXPORT_PDF`'s notes, and the plain PDF a print is.
 #[cfg(test)]
 mod export_report_tests;
+#[cfg(all(test, feature = "fuzz-native"))]
+mod odd_files_open_tests;
+#[cfg(all(test, feature = "fuzz-native"))]
+mod open_repaired_tests;
 /// Issues #1193 / #1197 — templates, macro files and signed files.
 #[cfg(test)]
 mod word_files_tests;
