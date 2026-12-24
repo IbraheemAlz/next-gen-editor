@@ -192,6 +192,7 @@ impl Engine {
             .is_some_and(|at| paragraph_is_empty(&tree, at));
         let date = self.tracking_changes.then(|| self.current_review_date());
         let review = self.review_stamp(date.as_deref());
+        let look = look.map(engine::TypingFormat::from);
         let edit = engine::LinkEdit {
             address: address.as_deref(),
             text: text.as_deref(),
@@ -424,7 +425,7 @@ impl Engine {
             above.map(|p| p.size.height + gap).sum::<f32>()
         };
         let (x, y) = (at.x, at.y + page_top);
-        let geom = self.document_geometry()?;
+        let geom = self.geometry_at_point(BridgePoint { x, y })?;
         let Some(line) = nearest_line(&geom, x, y).filter(|l| on_line(l, y)) else {
             return Ok(None);
         };

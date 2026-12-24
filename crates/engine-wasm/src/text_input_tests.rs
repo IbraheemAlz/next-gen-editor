@@ -306,10 +306,10 @@ fn comment_and_review_identity_text_is_cleaned() {
     let evt = apply(
         &mut e,
         Command::InsertComment {
-            range: BridgeLogicalRange {
+            range: Some(BridgeLogicalRange {
                 start: bpos_top(0, 0),
                 end: bpos_top(0, 4),
-            },
+            }),
             text: "see\u{2} this".into(),
             author: "B\u{1}ob".into(),
         },
@@ -469,7 +469,7 @@ fn an_image_mime_type_is_cleaned_like_any_one_line_value() {
     let evt = apply(
         &mut e,
         Command::InsertImage {
-            at: bpos_top(0, 1),
+            at: Some(bpos_top(0, 1)),
             image: bridge::ImageBlob {
                 bytes: vec![0x89, b'P', b'N', b'G'],
                 mime: "image/png\u{1}".into(),

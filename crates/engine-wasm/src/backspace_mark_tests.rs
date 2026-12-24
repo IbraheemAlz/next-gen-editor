@@ -118,7 +118,12 @@ fn in_a_header_and_in_its_table() {
 #[test]
 fn in_a_footnote() {
     let mut e = engine_with(DocumentTree::from_text("body"));
-    ok(&mut e, Command::InsertFootnote { at: bpos_top(0, 4) });
+    ok(
+        &mut e,
+        Command::InsertFootnote {
+            at: Some(bpos_top(0, 4)),
+        },
+    );
     assert!(e.story_active());
     takes_the_mark_then_the_letter(&mut e, "footnote");
 }
@@ -129,7 +134,7 @@ fn in_a_text_box() {
     ok(
         &mut e,
         Command::InsertTextBox {
-            at: bpos_top(0, 4),
+            at: Some(bpos_top(0, 4)),
             width_emu: 1_828_800,
             height_emu: 914_400,
         },

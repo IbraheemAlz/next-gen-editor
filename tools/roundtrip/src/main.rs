@@ -50,6 +50,7 @@ mod package_families;
 mod package_rows;
 mod page_decor;
 mod page_marks;
+mod page_numbers;
 mod page_setup;
 mod paragraph_format;
 mod paragraph_spacing;
@@ -63,6 +64,7 @@ mod regen;
 mod revision_ids;
 mod revisions;
 mod run_content;
+mod sections_and_notes;
 mod settings_toggles;
 mod shapes;
 mod styles_patch;
@@ -542,7 +544,12 @@ fn run_default() -> Result<()> {
     /* Steps 247 - 249 — issue #801: a run names its character style,
     `styles.xml` changes only where one is first used or edited. */
     char_styles::run_character_styles_roundtrip()?;
+    /* Steps 270 - 279 — breaks, columns, sections and notes. */
+    sections_and_notes::run_breaks_roundtrip()?;
+    sections_and_notes::run_page_setup_over_sections()?;
 
+    /* Step 317 — issues #1050 / #1051: page numbers. */
+    page_numbers::run_page_numbers_roundtrip()?;
     /* Step 220 — issue #862: content controls and their values. */
     content_controls::run_content_controls_roundtrip()?;
 
@@ -2575,7 +2582,7 @@ fn run_ui_save_root_bindings() -> Result<()> {
 
     let fixture_bytes = build_w14_paraid_docx();
     let archive_a = read_docx(&fixture_bytes).context("read w14 fixture")?;
-    if archive_a.document.document_root_attrs != archive_a.document_root_attrs {
+    if *archive_a.document.document_root_attrs != archive_a.document_root_attrs {
         bail!(
             "DocumentTree must carry the source root attrs: tree {:?} vs archive {:?}",
             archive_a.document.document_root_attrs,
@@ -2629,7 +2636,7 @@ fn run_ui_save_root_bindings() -> Result<()> {
             reread.document.paragraph_text(0)
         );
     }
-    if reread.document.document_root_attrs != archive_a.document_root_attrs {
+    if *reread.document.document_root_attrs != archive_a.document_root_attrs {
         bail!("root attrs did not survive the UI save");
     }
     println!("[roundtrip] step 12 OK — UI save path re-declares the source root bindings");

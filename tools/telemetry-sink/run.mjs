@@ -19,20 +19,23 @@
  * Usage:
  *   node run.mjs                      — port 4319, ./telemetry.jsonl
  *   node run.mjs --port 4500 --out /tmp/x.jsonl
+ *   node run.mjs --port 4500,4501     — the first of them that is free
  *
  * Endpoints:
- *   POST /telemetry  — ingest one TelemetryBatch (JSON body; `sendBeacon`'s
- *                      Blob body and a plain `fetch` JSON body both work).
- *   GET  /received    — JSON array of every batch received since boot (or
- *                      the last /reset) — lets a test assert without
- *                      re-reading the JSONL file from disk.
- *   POST /reset        — clear the in-memory `/received` list. The on-disk
- *                      JSONL file is append-only and untouched by this.
+ *   POST /telemetry[/<box>] — ingest one TelemetryBatch (JSON body;
+ *                      `sendBeacon`'s Blob body and a plain `fetch` JSON body
+ *                      both work). A test names a box of its own, so what
+ *                      other tests send at the same time never lands in it.
+ *   GET  /received[/<box>]  — JSON array of every batch that box received
+ *                      since boot — lets a test assert without re-reading the
+ *                      JSONL file from disk, which holds all of them.
  *   GET  /health       — 200 "ok", for readiness polling.
  */
 import { createServer } from 'node:http';
 import { appendFile, mkdir } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
+import { listenOnFirstFree } from '../lib/listen.mjs';
+import { parsePort } from '../lib/port.mjs';
 
 const argv = process.argv.slice(2);
 const argValue = (flag, fallback) => {
@@ -40,13 +43,20 @@ const argValue = (flag, fallback) => {
     return i >= 0 && i + 1 < argv.length ? argv[i + 1] : fallback;
 };
 
-const port = Number.parseInt(argValue('--port', '4319'), 10);
+const ports = argValue('--port', '4319').split(',').map((p) => parsePort(p, '--port'));
 const outPath = resolve(argValue('--out', './telemetry.jsonl'));
 const ingestPath = argValue('--path', '/telemetry');
 
-/** In-memory mirror of every batch received since boot/reset — cheap and
+/** In-memory mirror of every batch received since boot, by box — cheap and
  *  avoids every e2e assertion needing filesystem access. */
-let received = [];
+const received = new Map();
+
+/** The box a request names under `path` (`''` for none); `undefined` when the
+ *  request is for something else. */
+function boxUnder(path, pathname) {
+    if (pathname === path) return '';
+    return pathname.startsWith(`${path}/`) ? pathname.slice(path.length + 1) : undefined;
+}
 
 async function readBody(req) {
     const chunks = [];
@@ -84,7 +94,7 @@ const server = createServer((req, res) => {
         return;
     }
 
-    const url = new URL(req.url ?? '/', `http://localhost:${port}`);
+    const url = new URL(req.url ?? '/', 'http://localhost');
 
     if (req.method === 'GET' && url.pathname === '/health') {
         res.writeHead(200, { 'Content-Type': 'text/plain' });
@@ -92,24 +102,20 @@ const server = createServer((req, res) => {
         return;
     }
 
-    if (req.method === 'GET' && url.pathname === '/received') {
-        json(res, 200, received);
+    const asked = boxUnder('/received', url.pathname);
+    if (req.method === 'GET' && asked !== undefined) {
+        json(res, 200, received.get(asked) ?? []);
         return;
     }
 
-    if (req.method === 'POST' && url.pathname === '/reset') {
-        received = [];
-        json(res, 200, { ok: true });
-        return;
-    }
-
-    if (req.method === 'POST' && url.pathname === ingestPath) {
+    const box = boxUnder(ingestPath, url.pathname);
+    if (req.method === 'POST' && box !== undefined) {
         void (async () => {
             try {
                 const raw = await readBody(req);
                 const batch = raw.length ? JSON.parse(raw) : null;
                 if (batch && typeof batch === 'object') {
-                    received.push(batch);
+                    received.set(box, [...(received.get(box) ?? []), batch]);
                     await mkdir(dirname(outPath), { recursive: true });
                     await appendFile(outPath, `${JSON.stringify(batch)}\n`, 'utf8');
                 }
@@ -129,7 +135,16 @@ const server = createServer((req, res) => {
     res.end();
 });
 
-server.listen(port, () => {
-    console.log(`[telemetry-sink] listening on http://localhost:${port}${ingestPath}`);
-    console.log(`[telemetry-sink] writing JSONL to ${outPath}`);
-});
+const port = await listenOnFirstFree(
+    ports,
+    (port) =>
+        new Promise((done, failed) => {
+            server.once('error', failed);
+            server.listen(port, () => {
+                server.off('error', failed);
+                done();
+            });
+        }),
+);
+console.log(`[telemetry-sink] writing JSONL to ${outPath}`);
+console.log(`[telemetry-sink] listening on http://localhost:${port}${ingestPath}`);

@@ -34,6 +34,8 @@ ts/probe-renderer.mjs
 
 # Visual-diff golden backups (kept locally for human inspection only)
 tools/visual-diff/golden.*.bak/
+# What a failing page-image case looks like
+tools/visual-diff/diff/
 
 # tools/telemetry-sink runtime output (Issue #86, D5.7) — the dev/e2e
 # receiver's on-disk JSONL, never committed.

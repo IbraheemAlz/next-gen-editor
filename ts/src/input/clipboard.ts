@@ -29,9 +29,13 @@
  * the picture out — a picture-only copy has an EMPTY plain text and is
  * still a copy (`isEmptyPayload`) — and a lone PNG picture also goes on
  * the clipboard as `image/png` (`pictureFlavour`) for applications that
- * take an image but no HTML. */
+ * take an image but no HTML.
+ *
+ * Issue #914 — hidden text is on no flavour; the paste of a cut brings it
+ * back in the same page (`own-copy.ts`). */
 import type { EngineClient, SentWrites } from '../engine/engine-client';
 import { topBlockPath, type ClipboardMedia, type LogicalPos, type LogicalRange } from '../engine/types';
+import { keepBack, wholeCopy } from './own-copy';
 import { planPaste, type PasteFlavours } from './paste-plan';
 
 /** What `copy()` / `cut()` need from the engine client. */
@@ -43,6 +47,8 @@ export interface ClipboardFlavours {
     html: string;
     /** Issue #579 — the picture blobs `html` embeds (absent: none). */
     media?: ClipboardMedia[] | undefined;
+    /** Issue #914 — `html` with the hidden text no flavour has. */
+    own_html?: string | undefined;
 }
 
 /** Issue #579 — nothing to copy. A selection of pictures alone has an
@@ -150,7 +156,8 @@ function refocusHiddenInput(): void {
  *  plain-text-only success (acceptable degradation); rejects with
  *  `ClipboardWriteError` only when every tier failed. */
 export async function writeRich(p: ClipboardFlavours): Promise<void> {
-    const { plain, html } = p;
+    const { plain } = p;
+    const html = keepBack(p.html, p.own_html);
     const text = (): Record<string, Blob> => ({
         'text/plain': new Blob([plain], { type: 'text/plain' }),
         'text/html': new Blob([html], { type: 'text/html' }),
@@ -210,12 +217,12 @@ export async function writeRich(p: ClipboardFlavours): Promise<void> {
  *  path. Never awaits. */
 export function writeSync(
     e: Pick<ClipboardEvent, 'clipboardData'>,
-    payload: { plain: string; html: string },
+    payload: Pick<ClipboardFlavours, 'plain' | 'html' | 'own_html'>,
 ): boolean {
     const data = e.clipboardData;
     if (!data) return false;
     data.setData('text/plain', payload.plain);
-    data.setData('text/html', payload.html);
+    data.setData('text/html', keepBack(payload.html, payload.own_html));
     return true;
 }
 
@@ -394,7 +401,7 @@ export async function paste(client: PasteClient, opts: PasteOptions = {}): Promi
     switch (plan.kind) {
         case 'html':
             opts.replacing?.();
-            await client.dispatch({ type: 'PASTE_HTML', html: plan.html });
+            await client.dispatch({ type: 'PASTE_HTML', html: wholeCopy(plan.html) });
             return;
         case 'plain':
             opts.replacing?.();

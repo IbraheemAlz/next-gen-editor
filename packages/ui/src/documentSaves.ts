@@ -7,24 +7,22 @@
  * here remembers "the format asked for last":
  *
  * - An export is the answer to its own request, as a PDF is.
- * - A Word file is saved whoever asked for it: the menu, Ctrl+S, the box before
- *   New / Close / Open, the host. Its first bytes tell it: those of a ZIP
- *   archive, which no HTML or text export starts with.
+ * - A Word file is downloaded whoever asked for it: the menu, Ctrl+S, the box
+ *   before New / Close / Open, the host. Its first bytes tell it: those of a
+ *   ZIP archive, which no HTML or text export starts with. Bytes that go into
+ *   a file of the user's own (`saveFlow.ts`, issue #895) never come here.
  *
  * Without a DOM or an engine, so that it is unit-tested.
  */
 import type { DocFormat, Event } from '@nge/core';
+import { isZip, WORD_MIME } from './fileAccess';
 
 export type ExportFormat = Extract<DocFormat, 'html' | 'plain_text'>;
-
-const WORD_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
 const EXPORTS: Record<ExportFormat, { mime: string; extension: string }> = {
     html: { mime: 'text/html;charset=utf-8', extension: 'html' },
     plain_text: { mime: 'text/plain;charset=utf-8', extension: 'txt' },
 };
-
-const ZIP_SIGNATURE = [0x50, 0x4b, 0x03, 0x04];
 
 export interface DocumentSavesDeps {
     save(format: DocFormat): Promise<Event>;
@@ -34,24 +32,26 @@ export interface DocumentSavesDeps {
 }
 
 export interface DocumentSaves {
-    /** The bytes of any `DOCUMENT_SAVED`: a Word file is handed to the user. */
-    onSaved(bytes: Uint8Array): void;
-    /** Export > HTML / Plain Text. Rejects when the editor restarts under it;
-     *  a refusal reaches every listener by itself. */
-    exportAs(format: ExportFormat): Promise<void>;
+    /** The bytes of a `DOCUMENT_SAVED`: a Word file is downloaded (`true`). */
+    onSaved(bytes: Uint8Array): boolean;
+    /** Export > HTML / Plain Text: the engine's answer, downloaded unless it is
+     *  a refusal. Rejects when the editor restarts under it. */
+    exportAs(format: ExportFormat): Promise<Event>;
 }
 
 export function createDocumentSaves(deps: DocumentSavesDeps): DocumentSaves {
     return {
         onSaved(bytes) {
-            if (!ZIP_SIGNATURE.every((byte, i) => bytes[i] === byte)) return;
+            if (!isZip(bytes)) return false;
             deps.download(bytes, WORD_MIME, `${deps.stem()}.docx`);
+            return true;
         },
         async exportAs(format) {
             const { mime, extension } = EXPORTS[format];
             const filename = `${deps.stem()}.${extension}`;
             const evt = await deps.save(format);
             if (evt.type === 'DOCUMENT_SAVED') deps.download(evt.bytes, mime, filename);
+            return evt;
         },
     };
 }

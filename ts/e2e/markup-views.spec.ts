@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { copied } from './helpers/clipboard';
 import { boot, settle } from './helpers/editor';
 import {
     decideAll,
@@ -20,12 +21,11 @@ test.use({ viewport: { width: 1280, height: 1400 } });
 const paragraphs = (page: Page) => page.locator('.a11y-mirror > p');
 
 /** What Ctrl+A, Ctrl+C puts on the clipboard. */
-async function copied(page: Page): Promise<string> {
+async function copyAll(page: Page): Promise<string> {
     await page.locator('textarea[data-nge-hidden-input]').focus();
     await page.keyboard.press('Control+a');
-    await page.keyboard.press('Control+c');
-    await settle(page);
-    return page.evaluate(() => navigator.clipboard.readText());
+    const clip = await copied(page, () => page.keyboard.press('Control+c'));
+    return String(clip['text/plain']);
 }
 
 /** Three paragraphs; then, with Track Changes on: `quick ` deleted, ` dog`
@@ -62,12 +62,12 @@ test('each view shows its text, and the document stays as it is', async ({ page 
 
     await showMarkup(page, 'No Markup');
     await expect(paragraphs(page)).toHaveText(['The brown fox dog', 'second third']);
-    expect(await copied(page)).toBe('The brown fox dog\nsecond third');
+    expect(await copyAll(page)).toBe('The brown fox dog\nsecond third');
     await expect(page.locator('.nge-change-bar')).toHaveCount(0);
 
     await showMarkup(page, 'Original');
     await expect(paragraphs(page)).toHaveText(['The quick brown fox', 'second', ' third']);
-    expect(await copied(page)).toBe('The quick brown fox\nsecond\n third');
+    expect(await copyAll(page)).toBe('The quick brown fox\nsecond\n third');
 
     await showMarkup(page, 'Simple Markup');
     await expect(paragraphs(page)).toHaveText(['The brown fox dog', 'second third']);

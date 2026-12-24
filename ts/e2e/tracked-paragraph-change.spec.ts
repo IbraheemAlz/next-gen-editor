@@ -1,7 +1,7 @@
-import { readFileSync } from 'node:fs';
 import { test, expect, type Page } from '@playwright/test';
 import { boot } from './helpers/editor';
 import { documentXml, readZipEntry, storedDocx } from './helpers/docx';
+import { openFile, saveFile } from './helpers/files';
 
 /* Issue #382 — a paragraph-property change tracked in Word
  * (`<w:pPrChange>`: the paragraph was right-aligned, a reviewer centred
@@ -27,7 +27,7 @@ const DOCX = storedDocx(
 
 async function openThroughFileMenu(page: Page): Promise<void> {
     await page.locator('.nge-fm__trigger').click();
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name: 'paragraph-change.docx',
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         buffer: Buffer.from(DOCX),
@@ -39,10 +39,7 @@ async function openThroughFileMenu(page: Page): Promise<void> {
 
 /** File → Save; the downloaded `word/document.xml`. */
 async function savedDocumentXml(page: Page): Promise<string> {
-    const download = page.waitForEvent('download');
-    await page.locator('.nge-fm__trigger').click();
-    await page.locator('.nge-fm__item[data-nge-command="SAVE_DOCUMENT"]').first().click();
-    const bytes = readFileSync(await (await download).path());
+    const bytes = await saveFile(page);
     return readZipEntry(new Uint8Array(bytes), 'word/document.xml');
 }
 

@@ -168,7 +168,7 @@ fn a_line_of_the_header_is_resized() {
 fn a_line_of_a_text_box_is_resized() {
     let mut e = crate::tests::test_engine_with_doc(DocumentTree::from_text("Body"));
     let text_box = Command::InsertTextBox {
-        at: bpos_top(0, 0),
+        at: Some(bpos_top(0, 0)),
         width_emu: 200 * engine::EMU_PER_PT,
         height_emu: 100 * engine::EMU_PER_PT,
     };
@@ -205,7 +205,9 @@ fn an_object_behind_a_field_is_not_part_of_it() {
 <w:fldSimple w:instr=\" DATE \\@ &quot;yyyy&quot; \"><w:r><w:t>1999</w:t></w:r></w:fldSimple></w:p>";
     let docx = format_docx::test_fixtures::docx_with_body(body);
     let end = bpos_top(0, "Of 1999".len() as u32);
-    let note = Command::InsertFootnote { at: end.clone() };
+    let note = Command::InsertFootnote {
+        at: Some(end.clone()),
+    };
     for insert in [Command::InsertHorizontalLine, note] {
         let mut e = open(&docx);
         let clock = Command::SetRenderDate {

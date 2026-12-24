@@ -3,7 +3,7 @@
 //! and are measured as they are built.
 
 use super::*;
-use crate::boxes::StyleSpan;
+use crate::boxes::{ReadsAs, StyleSpan};
 use crate::check_box::CheckMark;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -132,7 +132,7 @@ fn a_box_character_without_a_glyph_is_drawn() {
             .iter()
             .find(|r| r.source_range == (1..4))
             .expect("the box is a run of its own");
-        assert_eq!(run.reads_as, Some(ch));
+        assert_eq!(run.reads_as, Some(ReadsAs::Symbol(ch)));
         assert_eq!(run.glyphs.len(), 1, "one caret stop on each side");
         let shape = run.check_box_at(100.0, 50.0).expect("drawn");
         assert_eq!(shape.mark, mark);

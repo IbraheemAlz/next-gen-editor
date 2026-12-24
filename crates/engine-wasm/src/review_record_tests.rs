@@ -153,6 +153,12 @@ fn run(e: &mut Engine, edit: &dyn Fn(&mut Engine)) {
 /// The whole life of one recorded edit.
 #[track_caller]
 pub(super) fn check(source: &[u8], edit: &dyn Fn(&mut Engine)) {
+    check_rejected(source, edit, assert_same_package);
+}
+
+/// [`check`] of an edit that is `as_before` once it is rejected.
+#[track_caller]
+fn check_rejected(source: &[u8], edit: &dyn Fn(&mut Engine), as_before: fn(&Parts, &Parts, &str)) {
     let mut plain = open(source);
     let before = parts(&save(&mut plain));
     run(&mut plain, edit);
@@ -185,7 +191,7 @@ pub(super) fn check(source: &[u8], edit: &dyn Fn(&mut Engine)) {
 
     decide(&mut e, false);
     let rejected = parts(&save(&mut e));
-    assert_same_package(&before, &rejected, "rejected");
+    as_before(&before, &rejected, "rejected");
     undo(&mut e);
     assert_eq!(records(&e), made);
     decide(&mut e, true);
@@ -241,8 +247,8 @@ fn a_note_is_recorded_with_its_reference() {
             done(apply(
                 e,
                 match endnote {
-                    true => Command::InsertEndnote { at },
-                    false => Command::InsertFootnote { at },
+                    true => Command::InsertEndnote { at: Some(at) },
+                    false => Command::InsertFootnote { at: Some(at) },
                 },
             ));
         });
@@ -251,7 +257,7 @@ fn a_note_is_recorded_with_its_reference() {
     let source = include_bytes!("../../format-docx/tests/fixtures/footnotes_endnotes.docx");
     check(source, &|e| {
         let at = caret(e, 0, 2);
-        done(apply(e, Command::InsertFootnote { at }));
+        done(apply(e, Command::InsertFootnote { at: Some(at) }));
     });
 }
 
@@ -263,7 +269,7 @@ fn a_text_box_is_recorded() {
         done(apply(
             e,
             Command::InsertTextBox {
-                at,
+                at: Some(at),
                 width_emu,
                 height_emu,
             },
@@ -276,7 +282,7 @@ fn a_field_is_recorded_in_the_body_and_in_a_header() {
     for kind in [bridge::FieldKind::Page, bridge::FieldKind::Author] {
         check(&letter(), &|e| {
             let at = caret(e, 1, 2);
-            done(apply(e, Command::InsertField { at, kind }));
+            done(apply(e, Command::InsertField { at: Some(at), kind }));
         });
     }
     let source = fixtures::page_margins_docx(1440, 1440, 2, 0);
@@ -286,16 +292,19 @@ fn a_field_is_recorded_in_the_body_and_in_a_header() {
         done(apply(e, Command::EnterHeaderFooter { page, area, slot }));
         let at = caret(e, 1, 3);
         let kind = bridge::FieldKind::Page;
-        done(apply(e, Command::InsertField { at, kind }));
+        done(apply(e, Command::InsertField { at: Some(at), kind }));
     });
 }
 
+/// A page break is two paragraph marks and a break (issue #1041): the run it
+/// cut stays in two halves when they go, as for an Enter taken back.
 #[test]
 fn a_page_break_is_recorded() {
-    check(&letter(), &|e| {
+    let edit = |e: &mut Engine| {
         let at = caret(e, 1, 9);
-        done(apply(e, Command::InsertPageBreak { at }));
-    });
+        done(apply(e, Command::InsertPageBreak { at: Some(at) }));
+    };
+    check_rejected(&letter(), &edit, assert_reads_the_same);
 }
 
 #[test]

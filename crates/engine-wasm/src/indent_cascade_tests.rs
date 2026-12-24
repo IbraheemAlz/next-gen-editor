@@ -184,15 +184,15 @@ fn a_zero_from_the_ruler_holds_the_styles_indent_off() {
     apply(
         &mut e,
         Command::ToggleList {
-            range: at(2),
+            range: Some(at(2)),
             kind: bridge::ListKind::Bullet,
         },
     );
     let set = |start_pt, first_line_pt| Command::SetParagraphIndent {
-        range: BridgeLogicalRange {
+        range: Some(BridgeLogicalRange {
             start: bpos_top(0, 0),
-            end: bpos_top(2, 0),
-        },
+            end: bpos_top(2, 1),
+        }),
         start_pt,
         end_pt: 0.0,
         first_line_pt,

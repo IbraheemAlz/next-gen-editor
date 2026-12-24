@@ -1,0 +1,341 @@
+//! Issue #922 — the state of a flow between two blocks.
+//!
+//! A [`FlowPoint`] is everything a [`Paginator`] goes on from, its finished
+//! pages aside. A caller that lays a changed document out again starts from
+//! one in front of the change ([`Paginator::resumed`]) and is done as soon as
+//! it stands where the last layout stood ([`FlowPoint::is_where`]): the same
+//! blocks behind it make the same pages.
+//!
+//! Every field of the paginator is named here once per function, so a new one
+//! does not compile until it is part of the state.
+
+use super::*;
+
+/// Where a flow stands between two blocks.
+#[derive(Clone)]
+pub struct FlowPoint {
+    /// A paginator without its pages.
+    state: Box<Paginator<'static>>,
+    /// How many it had finished, and how high they are together.
+    finished: usize,
+}
+
+impl<'r> Paginator<'r> {
+    /// Nothing that is placed from here on changes a finished page. (The
+    /// first block of a page may still: a border box that goes on across the
+    /// break is cut on both sides, #823.)
+    pub fn pages_are_final(&self) -> bool {
+        !self.opens_column
+    }
+
+    /// Where the flow stands now.
+    pub fn flow_point(&self) -> FlowPoint {
+        let Self {
+            geometry,
+            headers,
+            footers,
+            title_pg,
+            next_geometry,
+            next_bands,
+            even_and_odd_headers,
+            mirror_margins,
+            scale,
+            section_first_page_pending,
+            column_spec,
+            column_scale,
+            column_rtl,
+            columns,
+            cur_regions,
+            reflow: _,
+            cur_column_index,
+            opens_column,
+            cur_blocks,
+            cur_section_start_idx,
+            cur_section_top,
+            cur_y,
+            cur_below,
+            cur_column_start_idx,
+            gap_rule,
+            cur_follows_break,
+            column_broken,
+            page_break_before_gap,
+            pages,
+            pages_height,
+            pages_kept: _,
+            note_bodies,
+            continuation_notice,
+            footnote_position,
+            cur_notes,
+            cur_footnote_height,
+            footnote_carry,
+            cur_endnotes,
+            cur_endnote_band_y,
+            cur_endnote_band_continuation,
+            page_num,
+            doc_page_offset,
+            numbered_from,
+            next_page_num,
+            number_in_front,
+            field_env,
+            fields_frozen,
+            watchdog,
+            fingerprint_base,
+            page_cap,
+            capped,
+            band_notes_seeded,
+            band_notes_placed,
+        } = self;
+        FlowPoint {
+            finished: pages.len(),
+            state: Box::new(Paginator {
+                geometry: *geometry,
+                headers: Arc::clone(headers),
+                footers: Arc::clone(footers),
+                title_pg: *title_pg,
+                next_geometry: *next_geometry,
+                next_bands: next_bands.clone(),
+                even_and_odd_headers: *even_and_odd_headers,
+                mirror_margins: *mirror_margins,
+                scale: *scale,
+                section_first_page_pending: *section_first_page_pending,
+                column_spec: column_spec.clone(),
+                column_scale: *column_scale,
+                column_rtl: *column_rtl,
+                columns: columns.clone(),
+                cur_regions: cur_regions.clone(),
+                reflow: None,
+                cur_column_index: *cur_column_index,
+                opens_column: *opens_column,
+                cur_blocks: cur_blocks.clone(),
+                cur_section_start_idx: *cur_section_start_idx,
+                cur_section_top: *cur_section_top,
+                cur_y: *cur_y,
+                cur_below: *cur_below,
+                cur_column_start_idx: *cur_column_start_idx,
+                gap_rule: *gap_rule,
+                cur_follows_break: *cur_follows_break,
+                column_broken: *column_broken,
+                page_break_before_gap: *page_break_before_gap,
+                pages: Vec::new(),
+                pages_height: *pages_height,
+                pages_kept: 0,
+                note_bodies: Arc::clone(note_bodies),
+                continuation_notice: continuation_notice.clone(),
+                footnote_position: *footnote_position,
+                cur_notes: cur_notes.clone(),
+                cur_footnote_height: *cur_footnote_height,
+                footnote_carry: footnote_carry.clone(),
+                cur_endnotes: cur_endnotes.clone(),
+                cur_endnote_band_y: *cur_endnote_band_y,
+                cur_endnote_band_continuation: *cur_endnote_band_continuation,
+                page_num: *page_num,
+                doc_page_offset: *doc_page_offset,
+                numbered_from: *numbered_from,
+                next_page_num: *next_page_num,
+                number_in_front: *number_in_front,
+                field_env: field_env.clone(),
+                fields_frozen: *fields_frozen,
+                watchdog: watchdog.clone(),
+                fingerprint_base: *fingerprint_base,
+                page_cap: *page_cap,
+                capped: *capped,
+                band_notes_seeded: *band_notes_seeded,
+                band_notes_placed: band_notes_placed.clone(),
+            }),
+        }
+    }
+
+    /// The flow that stood at `point` behind `pages`, its finished pages.
+    pub fn resumed(
+        point: &FlowPoint,
+        pages: Vec<PageBox>,
+        reflow: Option<&'r dyn ColumnReflow>,
+    ) -> Self {
+        debug_assert_eq!(pages.len(), point.finished);
+        let state: Paginator<'static> = (*point.state).clone();
+        Paginator {
+            pages_kept: pages.len(),
+            pages,
+            reflow,
+            ..state
+        }
+    }
+
+    /// The finished pages alone: what is on the page being filled is dropped.
+    pub fn into_finished(self) -> Vec<PageBox> {
+        self.pages
+    }
+
+    /// The notes recorded since the last time.
+    pub fn take_notes(&mut self) -> Vec<LayoutDegradation> {
+        self.watchdog.take_notes()
+    }
+}
+
+/// The same table, or an equal one laid out anew.
+fn same<T: PartialEq>(a: &Arc<T>, b: &Arc<T>) -> bool {
+    Arc::ptr_eq(a, b) || a == b
+}
+
+impl FlowPoint {
+    /// How many pages the flow had finished.
+    pub fn finished(&self) -> usize {
+        self.finished
+    }
+
+    /// The blocks on the page being filled.
+    pub fn blocks(&self) -> &[LayoutBlock] {
+        &self.state.cur_blocks
+    }
+
+    /// The point of the same flow in a document whose paragraphs from here on
+    /// have ids that are larger by `by`.
+    pub fn renumber(&mut self, by: i64) {
+        for block in &mut self.state.cur_blocks {
+            renumber_paragraphs(block, by);
+        }
+    }
+
+    /// Whether two flows stand at the same place: from here on equal blocks
+    /// make equal pages.
+    ///
+    /// Not part of it: the pages themselves (their number is), the notes
+    /// about them, the churn counters (every block starts them anew).
+    pub fn is_where(&self, other: &Self) -> bool {
+        let Self {
+            state: a,
+            finished: finished_a,
+        } = self;
+        let Self {
+            state: b,
+            finished: finished_b,
+        } = other;
+        let Paginator {
+            geometry,
+            headers,
+            footers,
+            title_pg,
+            next_geometry,
+            next_bands,
+            even_and_odd_headers,
+            mirror_margins,
+            scale,
+            section_first_page_pending,
+            column_spec,
+            column_scale,
+            column_rtl,
+            columns,
+            cur_regions,
+            reflow: _,
+            cur_column_index,
+            opens_column,
+            cur_blocks,
+            cur_section_start_idx,
+            cur_section_top,
+            cur_y,
+            cur_below,
+            cur_column_start_idx,
+            gap_rule,
+            cur_follows_break,
+            column_broken,
+            page_break_before_gap,
+            pages: _,
+            pages_height,
+            pages_kept: _,
+            note_bodies,
+            continuation_notice,
+            footnote_position,
+            cur_notes,
+            cur_footnote_height,
+            footnote_carry,
+            cur_endnotes,
+            cur_endnote_band_y,
+            cur_endnote_band_continuation,
+            page_num,
+            doc_page_offset,
+            numbered_from,
+            next_page_num,
+            number_in_front,
+            field_env,
+            fields_frozen,
+            watchdog: _,
+            fingerprint_base,
+            page_cap,
+            capped,
+            band_notes_seeded,
+            band_notes_placed,
+        } = &**a;
+        finished_a == finished_b
+            && pages_height.to_bits() == b.pages_height.to_bits()
+            && *cur_y == b.cur_y
+            && *cur_below == b.cur_below
+            && *cur_column_index == b.cur_column_index
+            && *cur_column_start_idx == b.cur_column_start_idx
+            && *cur_section_start_idx == b.cur_section_start_idx
+            && *cur_section_top == b.cur_section_top
+            && *opens_column == b.opens_column
+            && *cur_follows_break == b.cur_follows_break
+            && *column_broken == b.column_broken
+            && *cur_footnote_height == b.cur_footnote_height
+            && *cur_endnote_band_y == b.cur_endnote_band_y
+            && *cur_endnote_band_continuation == b.cur_endnote_band_continuation
+            && *geometry == b.geometry
+            && *title_pg == b.title_pg
+            && *next_geometry == b.next_geometry
+            && *even_and_odd_headers == b.even_and_odd_headers
+            && *mirror_margins == b.mirror_margins
+            && *scale == b.scale
+            && *section_first_page_pending == b.section_first_page_pending
+            && *column_spec == b.column_spec
+            && *column_scale == b.column_scale
+            && *column_rtl == b.column_rtl
+            && *columns == b.columns
+            && *cur_regions == b.cur_regions
+            && *gap_rule == b.gap_rule
+            && *page_break_before_gap == b.page_break_before_gap
+            && *footnote_position == b.footnote_position
+            && *page_num == b.page_num
+            && *doc_page_offset == b.doc_page_offset
+            && *numbered_from == b.numbered_from
+            && *next_page_num == b.next_page_num
+            && *number_in_front == b.number_in_front
+            && *fields_frozen == b.fields_frozen
+            && *fingerprint_base == b.fingerprint_base
+            && *page_cap == b.page_cap
+            && *capped == b.capped
+            && *band_notes_seeded == b.band_notes_seeded
+            && *field_env == b.field_env
+            && *band_notes_placed == b.band_notes_placed
+            && *cur_notes == b.cur_notes
+            && *footnote_carry == b.footnote_carry
+            && *cur_endnotes == b.cur_endnotes
+            && *cur_blocks == b.cur_blocks
+            && same(headers, &b.headers)
+            && same(footers, &b.footers)
+            && same(note_bodies, &b.note_bodies)
+            && match (next_bands, &b.next_bands) {
+                (Some((header, footer, title)), Some((h, f, t))) => {
+                    title == t && same(header, h) && same(footer, f)
+                }
+                (None, None) => true,
+                _ => false,
+            }
+            && match (continuation_notice, &b.continuation_notice) {
+                (Some(a), Some(b)) => same(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
+/// Give every paragraph of `block` that has an id the one `by` further on.
+pub fn renumber_paragraphs(block: &mut LayoutBlock, by: i64) {
+    if by == 0 {
+        return;
+    }
+    Paginator::for_each_paragraph_in_block(block, &mut |p| {
+        if p.source_paragraph_id != ParagraphBox::NO_SOURCE_ID {
+            p.source_paragraph_id = (i64::from(p.source_paragraph_id) + by) as u32;
+        }
+    });
+}

@@ -226,19 +226,19 @@ fn an_automatic_space_before_never_opens_a_column() {
 
 /// Issue #842 — a block that opened a column in the flow, so without its
 /// automatic gap, has it again where the column balance puts it under
-/// another one: 300 + 300 fill the first column and the third block opens the
+/// another one: 300 + 390 fill the first column and the third block opens the
 /// second; balanced, it follows the second block there.
 #[test]
 fn a_rebalanced_block_has_its_automatic_gap_again() {
     let mut pag = paginator(GapRule::Larger);
     pag.set_columns(2, 12.0);
-    for before in [0.0, 0.0, 14.0] {
-        let mut p = fake_paragraph(1, 300.0);
+    for (height, before) in [(300.0, 0.0), (390.0, 0.0), (100.0, 14.0)] {
+        let mut p = fake_paragraph(1, height);
         p.flow.auto_before = before > 0.0;
         pag.push_block(LayoutBlock::Paragraph(p), before, 0.0);
     }
     pag.balance_current_section_columns();
-    assert_eq!(tops(&pag.finish()[0].blocks), vec![0.0, 0.0, 314.0]);
+    assert_eq!(tops(&pag.finish()[0].blocks), vec![0.0, 0.0, 404.0]);
 }
 
 /// A section that starts below a balanced one weighs its first space-before
@@ -400,8 +400,9 @@ fn a_cut_note_leaves_its_box_open_and_keeps_its_gaps() {
 
 /// Balanced columns: one box over both columns, open between them (#823),
 /// with the rule's gap inside; the next section weighs its space-before
-/// against the space under them. Both columns end 47 down: the first one
-/// has no room for a bottom line, which is not drawn there.
+/// against the space under them. Both columns hold 47: the first one has no
+/// room for a bottom line, which is not drawn there, and stands under the
+/// space before the section's first paragraph.
 #[test]
 fn a_balanced_box_keeps_the_rules_gap_inside() {
     let mut pag = paginator(GapRule::Larger);
@@ -415,7 +416,7 @@ fn a_balanced_box_keeps_the_rules_gap_inside() {
     pag.push_block(spaced(1, 0.0, 0.0), 20.0, 0.0);
     let pages = pag.finish();
     let blocks = &pages[0].blocks;
-    assert_eq!(tops(blocks), vec![6.0, 37.0, 6.0, 32.0, 6.0 + 47.0 + 20.0]);
+    assert_eq!(tops(blocks), vec![6.0, 37.0, 0.0, 26.0, 6.0 + 47.0 + 20.0]);
     assert_eq!(
         rooms(&blocks[..4]),
         [(5.0, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 5.0)]

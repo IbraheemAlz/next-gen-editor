@@ -283,6 +283,14 @@ fn block_bytes(b: &LayoutBlock) -> usize {
 fn run_heap_bytes(run: &layout::VisualRun) -> usize {
     alloc_bytes::<layout::PositionedGlyph>(run.glyphs.len())
         + run.glyphs.iter().map(glyph_heap_bytes).sum::<usize>()
+        + match &run.reads_as {
+            Some(layout::ReadsAs::Live(l)) => {
+                alloc_bytes::<layout::LiveText>(1)
+                    + str_bytes(&l.text)
+                    + alloc_bytes::<u32>(l.clusters.len())
+            }
+            Some(layout::ReadsAs::Symbol(_)) | None => 0,
+        }
         + run.math.as_ref().map_or(0, |m| {
             alloc_bytes::<layout::math::MathBox>(1) + m.heap_bytes()
         })
@@ -296,7 +304,9 @@ fn run_heap_bytes(run: &layout::VisualRun) -> usize {
 pub(crate) fn paragraph_box_bytes(p: &ParagraphBox) -> usize {
     let mut bytes = size_of::<ParagraphBox>() + alloc_bytes::<LineBox>(p.lines.len());
     for line in &p.lines {
-        bytes += alloc_bytes::<layout::VisualRun>(line.runs.len())
+        /* The runs stand behind the shared pointer of `layout::LineRuns`. */
+        bytes += alloc_bytes::<Vec<layout::VisualRun>>(1)
+            + alloc_bytes::<layout::VisualRun>(line.runs.len())
             + alloc_bytes::<layout::LineSegment>(line.segments.len());
         for run in &line.runs {
             bytes += run_heap_bytes(run);

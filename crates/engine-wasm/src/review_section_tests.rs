@@ -32,16 +32,28 @@ fn two_sections() -> Vec<u8> {
 }
 
 fn margins(left_pt: f32) -> BridgePageMargins {
+    let inch = Some(72.0);
     BridgePageMargins {
-        top_pt: 72.0,
-        right_pt: 72.0,
-        bottom_pt: 72.0,
+        top_pt: inch,
+        right_pt: inch,
+        bottom_pt: inch,
+        left_pt: Some(left_pt),
+    }
+}
+
+fn set_margins(at: Option<BridgeLogicalPos>, left_pt: f32) -> Command {
+    let inch = 72.0;
+    Command::SetPageMargins {
+        at,
+        top_pt: inch,
+        right_pt: inch,
+        bottom_pt: inch,
         left_pt,
     }
 }
 
 /// Every command that changes the section at `at`.
-fn commands(at: BridgeLogicalPos) -> Vec<Command> {
+fn commands(at: Option<BridgeLogicalPos>) -> Vec<Command> {
     let columns = |count, separator| Command::SetColumns {
         at: at.clone(),
         count,
@@ -49,20 +61,8 @@ fn commands(at: BridgeLogicalPos) -> Vec<Command> {
         cols: Vec::new(),
         separator,
     };
-    let BridgePageMargins {
-        top_pt,
-        right_pt,
-        bottom_pt,
-        left_pt,
-    } = margins(36.0);
     vec![
-        Command::SetPageMargins {
-            at: at.clone(),
-            top_pt,
-            right_pt,
-            bottom_pt,
-            left_pt,
-        },
+        set_margins(at.clone(), 36.0),
         Command::SetPageOrientation {
             at: at.clone(),
             orientation: PageOrientation::Landscape,
@@ -96,6 +96,8 @@ fn commands(at: BridgeLogicalPos) -> Vec<Command> {
         },
         Command::SetPageSetup {
             at,
+            apply_to: Default::default(),
+            paper: None,
             orientation: Some(PageOrientation::Landscape),
             direction: Some(Direction::Rtl),
             margins: Some(margins(36.0)),
@@ -124,12 +126,35 @@ fn sections(e: &Engine) -> Vec<engine::SectionProps> {
 #[test]
 fn every_change_of_a_section_is_recorded() {
     for block in [1, 2] {
-        for cmd in commands(bpos_top(block, 0)) {
+        for cmd in commands(Some(bpos_top(block, 0))) {
             check(&two_sections(), &|e| done(apply(e, cmd.clone())));
         }
+        let numbering = Command::SetPageNumbering {
+            format: "lowerRoman".into(),
+            start_at: Some(4),
+        };
+        for cmd in [Command::SetTitlePage { enabled: true }, numbering] {
+            check(&two_sections(), &|e| {
+                caret(e, block);
+                done(apply(e, cmd.clone()));
+            });
+        }
+    }
+}
+
+/// A command for every section the selection touches (issue #998): a record
+/// each, and one undo step.
+#[test]
+fn a_change_of_two_sections_is_two_records_and_one_step() {
+    for cmd in commands(None) {
         check(&two_sections(), &|e| {
-            caret(e, block);
-            done(apply(e, Command::SetTitlePage { enabled: true }));
+            let (start, end) = (bpos_top(1, 2), bpos_top(2, 5));
+            let caret = end.clone();
+            let range = BridgeLogicalRange { start, end };
+            done(apply(e, Command::SetSelection { range, caret }));
+            done(apply(e, cmd.clone()));
+            let made = e.undo.stored().revision_entries().len();
+            assert_eq!(made, if e.tracking_changes { 2 } else { 0 }, "{cmd:?}");
         });
     }
 }
@@ -139,7 +164,7 @@ fn every_change_of_a_section_is_recorded() {
 fn a_section_has_one_record() {
     let source = two_sections();
     let all = |e: &mut Engine| {
-        for cmd in commands(bpos_top(1, 0)) {
+        for cmd in commands(Some(bpos_top(1, 0))) {
             done(apply(e, cmd));
         }
     };
@@ -169,7 +194,9 @@ fn a_page_setup_with_mirrored_margins_records_the_section_alone() {
     track(&mut e);
     let was = sections(&e);
     let setup = |margins, mirror_margins| Command::SetPageSetup {
-        at: bpos_top(2, 0),
+        at: Some(bpos_top(2, 0)),
+        apply_to: Default::default(),
+        paper: None,
         orientation: None,
         direction: None,
         margins,
@@ -232,18 +259,12 @@ fn a_change_taken_back_leaves_no_record() {
     let before = parts(&save(&mut e));
     for tracked_back in [true, false] {
         track(&mut e);
-        let set = |m: BridgePageMargins| Command::SetPageMargins {
-            at: bpos_top(0, 0),
-            top_pt: m.top_pt,
-            right_pt: m.right_pt,
-            bottom_pt: m.bottom_pt,
-            left_pt: m.left_pt,
-        };
-        done(apply(&mut e, set(margins(36.0))));
+        let at = Some(bpos_top(0, 0));
+        done(apply(&mut e, set_margins(at.clone(), 36.0)));
         assert!(e.undo.stored().has_revisions());
         let enabled = tracked_back;
         done(apply(&mut e, Command::ToggleTrackChanges { enabled }));
-        done(apply(&mut e, set(margins(72.0))));
+        done(apply(&mut e, set_margins(at, 72.0)));
         assert!(!e.undo.stored().has_revisions());
         let enabled = false;
         done(apply(&mut e, Command::ToggleTrackChanges { enabled }));

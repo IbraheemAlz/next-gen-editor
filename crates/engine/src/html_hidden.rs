@@ -13,6 +13,9 @@
 //! (`SpanStyle::vanish`, issue #857). `mso-hide:all` alone hides from Word
 //! what every browser shows (the button of a mail): it shows here too.
 
+use crate::html_css::{Sheet, declarations};
+use crate::html_reader::is_block;
+use crate::html_tags::{Tag, next_tag, raw_attr};
 use std::borrow::Cow;
 
 /// How a start tag hides its element.
@@ -25,110 +28,24 @@ pub(crate) enum Hiding {
     Gone,
 }
 
-/// Elements nothing closes: they are dropped on their own.
-const VOID: [&str; 8] = ["br", "hr", "img", "meta", "link", "input", "col", "wbr"];
-
 /// Elements that nothing closed before we give up on the rest of the markup:
 /// each one costs a look at everything behind it.
 const MAX_UNCLOSED: usize = 8;
 
-/// One tag of the markup.
-struct Tag<'h> {
-    /// Its `<`, and the byte behind its `>`.
-    at: usize,
-    after: usize,
-    /// Lower case.
-    name: String,
-    end: bool,
-    closed: bool,
-    body: &'h str,
-}
-
-/// The first tag at or behind `from`; comments and the text of scripts and
-/// style sheets hold none, and a `<` no letter follows is text.
-fn next_tag(html: &str, mut from: usize) -> Option<Tag<'_>> {
-    loop {
-        let at = from + html.get(from..)?.find('<')?;
-        let rest = &html[at..];
-        if let Some(comment) = rest.strip_prefix("<!--") {
-            from = at + 4 + comment.find("-->")? + 3;
-            continue;
-        }
-        let end = rest[1..].starts_with('/');
-        let open = at + 1 + usize::from(end);
-        if !html[open..].starts_with(|c: char| c.is_ascii_alphabetic()) {
-            from = open;
-            continue;
-        }
-        let after = at + rest.find('>')? + 1;
-        let body = html[open..after - 1].trim();
-        let name = body
-            .split(|c: char| c.is_ascii_whitespace() || c == '/')
-            .next()
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if !end && matches!(name.as_str(), "script" | "style") {
-            from = crate::html::skip_past_close(html, after, &name)?;
-            continue;
-        }
-        return Some(Tag {
-            at,
-            after,
-            end,
-            closed: body.ends_with('/') || VOID.contains(&name.as_str()),
-            name,
-            body,
-        });
+/// How the tag `body` (`div class="x" style="…"`), for which `css` is
+/// declared, hides its element.
+pub(crate) fn hides(body: &str, css: &str) -> Hiding {
+    if raw_attr(body, "hidden").is_some() {
+        return Hiding::Gone;
     }
-}
-
-/// The attributes of a tag: `(name, value)`, a value without its quotes.
-fn attributes(body: &str) -> impl Iterator<Item = (&str, &str)> {
-    let mut rest = body
-        .split_once(|c: char| c.is_ascii_whitespace())
-        .map_or("", |(_, r)| r);
-    std::iter::from_fn(move || {
-        rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '/');
-        if rest.is_empty() {
-            return None;
-        }
-        /* A `=` in front of a name belongs to it, as in HTML. */
-        let stop = |c: char| c.is_ascii_whitespace() || c == '=' || c == '/';
-        let mut behind_first = rest.char_indices().skip(1);
-        let len = behind_first
-            .find(|&(_, c)| stop(c))
-            .map_or(rest.len(), |(at, _)| at);
-        let (name, behind) = rest.split_at(len);
-        let Some(value) = behind.trim_start().strip_prefix('=') else {
-            rest = behind;
-            return Some((name, ""));
-        };
-        let value = value.trim_start();
-        let quoted = value.strip_prefix(['"', '\'']).and_then(|v| {
-            let quote = value.chars().next()?;
-            v.split_once(quote)
-        });
-        let (value, behind) = quoted.unwrap_or_else(|| {
-            value
-                .split_once(|c: char| c.is_ascii_whitespace())
-                .unwrap_or((value, ""))
-        });
-        rest = behind;
-        Some((name, value))
-    })
-}
-
-/// How the declarations of a `style` attribute hide the element.
-fn style_hides(css: &str) -> Hiding {
     let (mut gone, mut word) = (false, false);
-    for decl in css.split(';') {
-        let Some((k, v)) = decl.split_once(':') else {
-            continue;
-        };
-        let v = v.split('!').next().unwrap_or("").trim();
-        match k.trim() {
-            k if k.eq_ignore_ascii_case("display") => gone = v.eq_ignore_ascii_case("none"),
-            k if k.eq_ignore_ascii_case("mso-hide") => word = v.eq_ignore_ascii_case("all"),
+    for (name, v) in declarations(css) {
+        match name.as_ref() {
+            "display" => gone = v.eq_ignore_ascii_case("none"),
+            "mso-hide" => word = v.eq_ignore_ascii_case("all"),
+            /* The comments of a Word document, behind its text: a browser
+            shows them as if they were a part of it. */
+            "mso-element" if v.eq_ignore_ascii_case("comment-list") => return Hiding::Gone,
             _ => {}
         }
     }
@@ -139,26 +56,12 @@ fn style_hides(css: &str) -> Hiding {
     }
 }
 
-/// How the tag `body` (`div class="x" style="…"`) hides its element.
-pub(crate) fn tag_hides(body: &str) -> Hiding {
-    let mut out = Hiding::No;
-    for (name, value) in attributes(body) {
-        if name.eq_ignore_ascii_case("hidden") {
-            return Hiding::Gone;
-        }
-        if name.eq_ignore_ascii_case("style") {
-            out = style_hides(value);
-        }
-    }
-    out
-}
-
 /// Whether `tag` ends an open `name` that has no end tag of its own.
 fn implies_end(name: &str, tag: &Tag<'_>) -> bool {
-    let t = tag.name.as_str();
+    let t = tag.name.as_ref();
     let section = matches!(t, "tbody" | "thead" | "tfoot");
     match name {
-        "p" => (t != "br" && crate::html::is_dir_container(t)) || matches!(t, "table" | "hr"),
+        "p" => is_block(t),
         "li" => t == "li" && !tag.end,
         "td" | "th" => t == "tr" || section || (matches!(t, "td" | "th") && !tag.end),
         "tr" => section || (t == "tr" && !tag.end),
@@ -183,7 +86,7 @@ fn element_end(html: &str, from: usize, name: &str) -> Option<usize> {
     while let Some(tag) = next_tag(html, at) {
         at = tag.after;
         let own = tag.name == name;
-        if nests.contains(&tag.name.as_str()) {
+        if nests.contains(&tag.name.as_ref()) {
             match (tag.end, depth) {
                 (false, _) => depth += usize::from(!tag.closed),
                 (true, 0) => return Some(if own { tag.after } else { tag.at }),
@@ -201,20 +104,23 @@ fn element_end(html: &str, from: usize, name: &str) -> Option<usize> {
     may_stay_open.then_some(html.len())
 }
 
-/// `html` without the elements it does not display ([`Hiding::Gone`]). An
-/// element nothing closes stays: broken markup must not cost the text behind
-/// it.
-pub(crate) fn displayed(html: &str) -> Cow<'_, str> {
+/// `html` without the elements it does not display ([`Hiding::Gone`]), by
+/// their own word or by a class rule of its `sheet`. An element nothing
+/// closes stays: broken markup must not cost the text behind it.
+pub(crate) fn displayed<'h>(html: &'h str, sheet: &Sheet) -> Cow<'h, str> {
     let says = |word| crate::html::find_ci(html, word).is_some();
-    if !says("hidden") && !says("display") {
+    if !says("hidden") && !says("display") && !says("comment-list") {
         return Cow::Borrowed(html);
     }
     let mut out = String::new();
     let (mut kept, mut at, mut unclosed) = (0, 0, 0);
     while let Some(tag) = next_tag(html, at) {
         at = tag.after;
-        let page = matches!(tag.name.as_str(), "html" | "body");
-        if tag.end || page || tag_hides(tag.body) != Hiding::Gone {
+        let page = matches!(tag.name.as_ref(), "html" | "body");
+        if tag.end || page {
+            continue;
+        }
+        if hides(tag.body, &sheet.declared(&tag.name, tag.body)) != Hiding::Gone {
             continue;
         }
         let end = if tag.closed {

@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { firePaste } from './helpers/clipboard';
 import { boot, documentText } from './helpers/editor';
 import { readZipEntry } from './helpers/docx';
 
@@ -74,16 +75,7 @@ async function paste(
         },
         [payload, UNIT_TOKEN.source] as const,
     );
-    await page.locator('textarea[data-nge-hidden-input]').focus();
-    await page.evaluate(() => {
-        document
-            .querySelector('textarea[data-nge-hidden-input]')!
-            .dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true }));
-    });
-    /* `paste()` is fire-and-forget in the handler: wait for the worker. */
-    await page.evaluate(async () => {
-        await (window as any).__dispatch({ type: 'GET_SELECTION_AS_CLIPBOARD' });
-    });
+    await firePaste(page);
 }
 
 /** Save through the engine; the reply must be `DOCUMENT_SAVED`. */

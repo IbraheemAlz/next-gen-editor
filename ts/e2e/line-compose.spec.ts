@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, burst, documentText, settle } from './helpers/editor';
+import { block, caretRectAt, caretRectsAt, type Rect } from './helpers/tables';
 
 /* The greedy line composer and its per-line BiDi, end to end: text typed
  * through the REAL hidden textarea (`beforeinput` insertText, Shift+Enter,
@@ -21,36 +22,19 @@ import { boot, burst, documentText, settle } from './helpers/editor';
  * a geometry READ after the text is typed, never the input under test.
  * The canvas is never screenshotted (headless Chrome, see CLAUDE.md). */
 
-declare global {
-    interface Window {
-        __dispatch: (cmd: unknown) => Promise<any>;
-    }
-}
-
 const INPUT = 'textarea[data-nge-hidden-input]';
 
 test.use({ viewport: { width: 1280, height: 1000 } });
 
-interface Caret {
-    x: number;
-    y: number;
-    h: number;
-}
+/** READ: the caret rectangles of byte `offsets` in top-level paragraph 0. */
+const caretsAt = (page: Page, offsets: number[]): Promise<Rect[]> =>
+    caretRectsAt(
+        page,
+        offsets.map((offset) => ({ steps: block(0), offset })),
+    );
 
 /** READ: the caret rectangle of byte `offset` in top-level paragraph 0. */
-async function caretAt(page: Page, offset: number): Promise<Caret> {
-    return page.evaluate(async (off) => {
-        const p = { path: { steps: [{ kind: 'BLOCK', idx: 0 }] }, offset: off };
-        const sel = await window.__dispatch({
-            type: 'SET_SELECTION',
-            range: { start: p, end: p },
-            caret: p,
-        });
-        if (sel.type !== 'SELECTION_CHANGED') throw new Error(sel.type);
-        const c = sel.caret as { x: number; y: number; h: number };
-        return { x: c.x, y: c.y, h: c.h };
-    }, offset);
-}
+const caretAt = (page: Page, offset: number): Promise<Rect> => caretRectAt(page, block(0), offset);
 
 const bytes = (s: string): number => new TextEncoder().encode(s).length;
 
@@ -116,8 +100,7 @@ async function inkRightEdges(page: Page, text: string): Promise<number[]> {
     for (let i = 0; i < text.length; i++) if (text[i] === ' ') ends.push(bytes(text.slice(0, i)));
     ends.push(bytes(text));
     const byLine = new Map<number, number>();
-    for (const off of ends) {
-        const c = await caretAt(page, off);
+    for (const c of await caretsAt(page, ends)) {
         byLine.set(c.y, Math.max(byLine.get(c.y) ?? -Infinity, c.x));
     }
     return [...byLine.entries()].sort((a, b) => a[0] - b[0]).map(([, x]) => x);

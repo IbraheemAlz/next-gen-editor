@@ -756,6 +756,13 @@ command_meta! {
     SetPageColor { .. } => M::FORMAT ; (),
     SetWatermark { .. } => M::FORMAT ; (watermark: T::Nested),
     InsertHorizontalLine => M::EDIT ; (),
+    // Issue #1050 - which kind of page the caret is on needs the layout, so
+    // the journal keeps the answer.
+    InsertPageNumbers { .. } => M::FORMAT.journal_resolved() ; (),
+    RemovePageNumbers => M::FORMAT ; (),
+    SetPageNumbering { .. } => M::FORMAT ; (format: T::Exempt("a w:fmt value, looked up in the table of formats")),
+    // Issue #871 - the body only, like the page break.
+    InsertColumnBreak => M::EDIT.body_only() ; (),
     // Issue #47 - a view: no undo step, nothing a save writes. The page
     // changes under the reader, who looks at the page, not at the caret.
     SetMarkupView { .. } => M::SELECT.stored().no_reveal() ; (),
@@ -1054,7 +1061,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 162;
+    const EXPECTED_VARIANT_COUNT: usize = 166;
 
     #[test]
     fn command_meta_is_exhaustive() {
@@ -1267,6 +1274,7 @@ mod tests {
                 K::GoToPage,
                 K::GoToMatch,
                 K::GoToPlace,
+                K::InsertPageNumbers,
                 K::GoToChange,
                 K::ResolveSelectedChanges,
             ],
@@ -1275,13 +1283,16 @@ mod tests {
         );
         for k in &resolved {
             let m = k.meta();
-            /* Issue #864 — the table commands carry what they measured; issue
-            #47 — a decision the change it was about. */
-            let measured = matches!(
+            /* Issues #864 / #1050 — these carry what they read off the
+            layout; issue #47 — a decision the change it was about. */
+            let carries = matches!(
                 k,
-                K::DistributeTable | K::AutoFitTable | K::ResolveSelectedChanges
+                K::DistributeTable
+                    | K::AutoFitTable
+                    | K::InsertPageNumbers
+                    | K::ResolveSelectedChanges
             );
-            assert!(m.logged && (m.moves_selection || measured), "{k:?}");
+            assert!(m.logged && (m.moves_selection || carries), "{k:?}");
         }
         let restore = K::RestoreSelection.meta();
         assert_eq!(restore.journal, JournalForm::AsSent);

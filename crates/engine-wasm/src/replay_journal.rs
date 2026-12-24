@@ -43,7 +43,7 @@ pub(crate) struct SelectionSession {
     selection: Option<SelectionState>,
     stashed_body_selection: Option<SelectionState>,
     active_story: StoryTarget,
-    pending_format: Option<SpanStyle>,
+    pending_format: Option<TypingFormat>,
     mark_selection: Option<(BridgeLogicalPos, BridgeLogicalPos)>,
     caret_affinity: CaretAffinity,
     caret_line_hint: LineHint,
@@ -250,7 +250,8 @@ impl Engine {
     ///   (`EnterHeaderFooter.slot`: the replay must materialize a blank
     ///   chain's part exactly as the live entry did, which a selection
     ///   alone cannot); a drop cap (issue #865) with the size its letter
-    ///   came to (the replay has no fonts to measure);
+    ///   came to (the replay has no fonts to measure); page numbers (issue
+    ///   #1050) with the kind of page they went to;
     ///   every other one — and a refused one, whose state
     ///   is unchanged — as the selection session it left
     ///   (`Command::RestoreSelection`).
@@ -270,6 +271,21 @@ impl Engine {
         }
         if ok && let Some(measured) = self.measured_drop_cap(cmd) {
             return measured;
+        }
+        if ok
+            && let Command::InsertPageNumbers {
+                area,
+                place,
+                with_count,
+                ..
+            } = *cmd
+        {
+            return Command::InsertPageNumbers {
+                area,
+                place,
+                with_count,
+                role: Some(hf_role_to_bridge(self.numbered_role)),
+            };
         }
         /* Issue #47 — the change that was at hand. */
         if ok && let Some(decided) = self.decided_changes(cmd) {
@@ -317,11 +333,7 @@ impl Engine {
         };
         Some(bridge::HeaderFooterSlot {
             section_block,
-            role: match role {
-                engine::HeaderFooterRole::Default => bridge::BridgeHfRole::Default,
-                engine::HeaderFooterRole::First => bridge::BridgeHfRole::First,
-                engine::HeaderFooterRole::Even => bridge::BridgeHfRole::Even,
-            },
+            role: hf_role_to_bridge(role),
         })
     }
 
@@ -346,7 +358,7 @@ impl Engine {
             }
         };
         if let Some(pending) = session.pending_format.as_mut() {
-            engine::repair_span_style_sizes(pending);
+            engine::repair_span_style_sizes(&mut pending.patch);
         }
         /* Issue #728 — the live command switched the edited story while a
         composition was open (a click into a text box / note band or back

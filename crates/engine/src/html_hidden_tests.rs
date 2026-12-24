@@ -1,9 +1,20 @@
 //! Issue #981 — what the source of a paste or of a `.html` file hides. Each
 //! input is markup as the named application writes it, built here.
 
-use super::{Hiding, displayed, tag_hides};
+use super::{Hiding, hides};
 use crate::html::{from_html, from_html_blocks, from_html_document};
+use crate::html_css::Sheet;
 use crate::{Block, Paragraph, SpanStyle};
+
+fn displayed(html: &str) -> String {
+    super::displayed(html, &Sheet::default()).into_owned()
+}
+
+/// What an element with the tag `body` does, without a style sheet.
+fn tag_hides(body: &str) -> Hiding {
+    let css = Sheet::default().declared("p", body).into_owned();
+    hides(body, &css)
+}
 
 fn texts(html: &str) -> Vec<String> {
     from_html(html).into_iter().map(|p| p.text).collect()

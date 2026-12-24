@@ -15,7 +15,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::border_line::BorderLine;
-use crate::{BorderStroke, BorderStyle, GrabBag};
+use crate::{BorderStroke, BorderStyle, GrabBag, SectionScope};
 
 /// `<w:pgBorders w:offsetFrom>` — what the `w:space` of each edge is
 /// measured from.
@@ -301,25 +301,29 @@ impl PageBorders {
 }
 
 impl crate::DocumentTree {
-    /// Issue #865 — Word's Page Borders: `patch` the borders at `pos`
-    /// ([`PageBorders::in_scope`]) and give the result to the pages `scope`
-    /// names. The distances stay each section's own
-    /// ([`PageBorders::at_distances_of`]).
+    /// Issue #865 — Word's Page Borders: `patch` the borders a caret in the
+    /// first section of `at` sees ([`PageBorders::in_scope`]) and give the
+    /// result to the pages `scope` names; "this section" is every section of
+    /// `at` with a patch of its own borders (issue #998). The distances stay
+    /// each section's own ([`PageBorders::at_distances_of`]).
     /// `None` when every page has them already.
     pub fn try_set_page_borders_at(
         &self,
-        pos: &crate::LogicalPos,
+        at: impl Into<SectionScope>,
         patch: &PageBordersPatch,
         scope: PageBorderScope,
     ) -> Option<Self> {
         use PageBorderDisplay as Display;
+        let at = at.into();
+        let (first, _) = self.blocks_of_scope(&at);
+        let own = self.section_props_at(&crate::LogicalPos::new(crate::BlockPath::top(first), 0));
         let here = PageBorders::in_scope(
-            self.section_props_at(pos).1.page_borders.as_ref(),
+            own.1.page_borders.as_ref(),
             self.section_props().map(|s| s.page_borders.as_ref()),
             scope,
         );
         let lines = PageBorders::patched(here, patch);
-        self.try_update_sections(pos, |section, props| {
+        self.try_update_sections(&at, |section, props| {
             let display = match scope {
                 PageBorderScope::Document => Display::AllPages,
                 PageBorderScope::FirstPage if section.index > 0 => {
@@ -328,32 +332,36 @@ impl crate::DocumentTree {
                 PageBorderScope::FirstPage => Display::FirstPage,
                 PageBorderScope::AllButFirstPage if section.index == 0 => Display::NotFirstPage,
                 PageBorderScope::AllButFirstPage => Display::AllPages,
-                PageBorderScope::Section if !section.covers_pos => return,
+                PageBorderScope::Section if !section.selected => return,
                 PageBorderScope::Section => props
                     .page_borders
                     .as_ref()
                     .map_or(Display::AllPages, |b| b.display),
             };
-            let Some(lines) = &lines else {
+            let own = props.page_borders.as_ref().filter(|b| b.is_visible());
+            let lines = match scope {
+                PageBorderScope::Section => PageBorders::patched(own, patch),
+                _ => lines.clone(),
+            };
+            let Some(lines) = lines else {
                 return clear_page_borders(&mut props.page_borders);
             };
-            let own = props.page_borders.as_ref().filter(|b| b.is_visible());
             props.page_borders = Some(PageBorders {
                 display,
-                ..lines.clone().at_distances_of(own.or(here))
+                ..lines.at_distances_of(own.or(here))
             });
         })
     }
 
-    /// Issue #865 — number the lines of the section covering `pos`
-    /// (`<w:lnNumType>`), or stop (`None`). `None` when it already is like
-    /// that.
+    /// Issue #865 — number the lines of the sections of `at`
+    /// (`<w:lnNumType>`), or stop (`None`). `None` when they already are
+    /// like that.
     pub fn try_set_line_numbering_at(
         &self,
-        pos: &crate::LogicalPos,
+        at: impl Into<SectionScope>,
         patch: Option<LineNumberingPatch>,
     ) -> Option<Self> {
-        self.try_update_section_props_at(pos, |props| {
+        self.try_update_sections_in(&at.into(), |props| {
             props.line_numbering = patch.map(|p| p.applied_to(props.line_numbering));
         })
     }

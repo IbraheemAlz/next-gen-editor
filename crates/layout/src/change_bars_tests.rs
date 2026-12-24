@@ -25,7 +25,7 @@ fn para(y: f32, lines: u32, changed: &[(u32, u32)]) -> ParagraphBox {
         baseline: 8.0,
         height: 10.0,
         width: 100.0,
-        runs: Vec::new(),
+        runs: Vec::new().into(),
         alignment: text_pipeline::Alignment::Start,
         source_start: i * 10,
         segments: Vec::new(),

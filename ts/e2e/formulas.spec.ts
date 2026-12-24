@@ -2,6 +2,8 @@ import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { boot, burst, documentText, settle } from './helpers/editor';
 import { readZipEntry, storedDocx } from './helpers/docx';
+import { firePaste } from './helpers/clipboard';
+import { openFile, saveFile } from './helpers/files';
 
 /* Issue #858 — a formula used to be invisible: the text around it closed up,
  * a displayed one was an empty line. The document (one paragraph per kind of
@@ -22,7 +24,7 @@ const math = (page: Page) => page.locator('.a11y-mirror [role="math"]');
 
 async function openFormulas(page: Page): Promise<void> {
     await page.locator('.nge-fm__trigger').click();
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name: 'formulas.docx',
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         buffer: Buffer.from(storedDocx(SOURCE)),
@@ -35,10 +37,7 @@ async function openFormulas(page: Page): Promise<void> {
 
 /** File > Save: the downloaded `word/document.xml`. */
 async function savedXml(page: Page): Promise<string> {
-    const download = page.waitForEvent('download', { timeout: 20_000 });
-    await page.locator('.nge-fm__trigger').click();
-    await page.locator('.nge-fm__item[data-nge-command="SAVE_DOCUMENT"]').first().click();
-    const bytes = readFileSync(await (await download).path());
+    const bytes = await saveFile(page);
     return readZipEntry(new Uint8Array(bytes), 'word/document.xml');
 }
 
@@ -161,7 +160,7 @@ test('an export asked for right after opening has a far formula in its own face'
     const line = '<w:p><w:r><w:t>line</w:t></w:r></w:p>';
     const formula = SOURCE.slice(SOURCE.indexOf('<m:oMath>'), SOURCE.indexOf('</m:oMath>') + 10);
     const xml = `${SOURCE.slice(0, head)}${line.repeat(400)}<w:p>${formula}</w:p>${SOURCE.slice(sect)}`;
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name: 'far.docx',
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         buffer: Buffer.from(storedDocx(xml)),
@@ -192,15 +191,7 @@ test('a formula travels through the clipboard as a formula', async ({ page }) =>
     });
     expect(copied.plain).toContain(`The roots are ${FIRST} in a line of text.`);
     await page.keyboard.press('Control+End');
-    await page.evaluate((html) => {
-        const clipboardData = new DataTransfer();
-        clipboardData.setData('text/html', html);
-        document
-            .querySelector('textarea[data-nge-hidden-input]')!
-            .dispatchEvent(
-                new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }),
-            );
-    }, copied.html as string);
+    await firePaste(page, { 'text/html': copied.html });
     await expect(math(page)).toHaveCount(2 * FORMULAS);
     await expect(math(page).nth(FORMULAS)).toHaveAttribute('aria-label', FIRST);
 });

@@ -133,16 +133,16 @@ impl<'a> Way<'a> {
     pub(crate) fn level_command(&self, cmd: Command) -> Command {
         match cmd {
             Command::ShiftListIndent { at, delta } => Command::ShiftListIndent {
-                at: self.pos(&at, Reach::Caret),
+                at: at.map(|at| self.pos(&at, Reach::Caret)),
                 delta,
             },
-            Command::ChangeListLevel { range, delta } => {
-                let (start, end) = self.range(&range.start, &range.end);
-                Command::ChangeListLevel {
-                    range: BridgeLogicalRange { start, end },
-                    delta,
-                }
-            }
+            Command::ChangeListLevel { range, delta } => Command::ChangeListLevel {
+                range: range.map(|range| {
+                    let (start, end) = self.range(&range.start, &range.end);
+                    BridgeLogicalRange { start, end }
+                }),
+                delta,
+            },
             other => other,
         }
     }

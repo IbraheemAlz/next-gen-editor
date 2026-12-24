@@ -427,7 +427,7 @@ impl<'a> HiddenText<'a> {
     /// These rules for the paragraph at `path` of `doc` — the tree they
     /// were built from — handed to `f`: a table cell's paragraph reads its
     /// table style's layer too.
-    fn at<R>(
+    pub(crate) fn at<R>(
         &self,
         doc: &DocumentTree,
         path: &BlockPath,
@@ -511,7 +511,7 @@ impl<'a> HiddenText<'a> {
     /// it takes for the run to show: its own `vanish` goes; where a style
     /// (its character style too) hides it then, it says that it is not
     /// hidden.
-    fn unhidden(&self, p: &Paragraph, style: SpanStyle) -> SpanStyle {
+    pub(crate) fn unhidden(&self, p: &Paragraph, style: SpanStyle) -> SpanStyle {
         let base = self.cascade.run(self.run_defaults, p.style_id.as_deref());
         let hides = |own: &SpanStyle| self.hides(&self.cascade.text_style(&base, Some(own)));
         if !hides(&style) {

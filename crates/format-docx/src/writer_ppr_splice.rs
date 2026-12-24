@@ -176,11 +176,7 @@ pub(super) fn parse_element(xml: &str, key: KeyFn) -> Option<SrcElement<'_>> {
 
 /// The children of one generated element (`<w:pBdr>…</w:pBdr>`) as
 /// [`Gen`]s ranked by `rank`.
-pub(super) fn generated_children(
-    xml: &str,
-    key: KeyFn,
-    rank: fn(&SrcChild) -> i64,
-) -> Option<Vec<Gen>> {
+fn generated_children(xml: &str, key: KeyFn, rank: fn(&SrcChild) -> i64) -> Option<Vec<Gen>> {
     let el = parse_element(xml, key)?;
     Some(
         el.children
@@ -404,6 +400,11 @@ pub(super) fn splice_ppr(
         &src_rank,
         &changed_child,
     );
+    /* The change took its last child: an element made for what is gone
+    (the tracked change of a paragraph mark, once it is decided) goes too. */
+    if children.trim().is_empty() && !el.children.is_empty() {
+        return Some(String::new());
+    }
     let mut out = String::new();
     rewrap(&el, &children, &mut out);
     Some(out)
@@ -448,6 +449,86 @@ pub(super) fn splice_rpr(
     let mut out = String::new();
     rewrap(&el, &children, &mut out);
     Some(out)
+}
+
+/// Issue #102 — a `<w:sectPr>` (`source`, as the file spells it) of a
+/// section whose page setup, type, headers or footers changed: every child
+/// that says what it said keeps its bytes, and so does what the model does
+/// not know (the line grid, the paper tray, a cover page's vertical
+/// alignment, a tracked section change). `None` for an element without
+/// children (there is nothing to keep) or one that cannot be split.
+pub(super) fn splice_sect_pr(
+    source: &str,
+    rec: &[(u16, String)],
+    live: &[(u16, String)],
+) -> Option<String> {
+    let el = parse_element(source, by_name_and_role)?;
+    if el.children.is_empty() {
+        return None;
+    }
+    let gens = |items: &[(u16, String)]| -> Option<Vec<Gen>> {
+        items
+            .iter()
+            .map(|(rank, xml)| {
+                Some(Gen {
+                    rank: i64::from(*rank),
+                    key: key_of(xml, by_name_and_role)?,
+                    xml: xml.clone(),
+                })
+            })
+            .collect()
+    };
+    let (mut rec, live) = (gens(rec)?, gens(live)?);
+    /* A page that changed says its size AND its margins: Word fills in an
+    absent one its own way. */
+    const PAGE: [&[u8]; 2] = [b"w:pgSz", b"w:pgMar"];
+    let said = |list: &[Gen]| -> Vec<Option<String>> {
+        PAGE.iter()
+            .map(|k| list.iter().find(|g| g.key == *k).map(|g| g.xml.clone()))
+            .collect()
+    };
+    if said(&rec) != said(&live) {
+        rec.retain(|g| {
+            !PAGE.contains(&g.key.as_slice()) || el.children.iter().any(|c| c.key == g.key)
+        });
+    }
+    /* A child nobody knows holds no place in the sequence. */
+    let src_rank = |c: &SrcChild<'_>| match crate::schema::ct_sectpr::sect_pr_child_rank(&c.qname) {
+        rank if rank == u16::MAX - 1 => -1,
+        rank => i64::from(rank),
+    };
+    let mut children = String::new();
+    splice_children(
+        &mut children,
+        &el.children,
+        &rec,
+        &live,
+        &src_rank,
+        &changed_child,
+    );
+    let mut out = String::new();
+    rewrap(&el, &children, &mut out);
+    Some(out)
+}
+
+/// A section's header / footer reference is known by its name and its role
+/// (one each for the first, the even and every other page).
+fn by_name_and_role(qname: &[u8], e: &BytesStart) -> Vec<u8> {
+    let mut key = qname.to_vec();
+    if matches!(qname, b"w:headerReference" | b"w:footerReference") {
+        let role = crate::schema::ct_rpr::attr_val(e, b"w:type");
+        let role = crate::parts::document::parse_header_footer_role(role.as_deref());
+        key.extend_from_slice(format!("@{role:?}").as_bytes());
+    }
+    key
+}
+
+/// The key of a generated child.
+fn key_of(xml: &str, key: KeyFn) -> Option<Vec<u8>> {
+    match Reader::from_str(xml).read_event().ok()? {
+        Event::Start(e) | Event::Empty(e) => Some(key(e.name().as_ref(), &e)),
+        _ => None,
+    }
 }
 
 /// A changed `<w:pPr>` child: a container splices its own children, an
@@ -559,7 +640,7 @@ fn empty_element(xml: &str) -> Option<(Vec<u8>, Attrs)> {
 /// change either (`rec`: the recorded state's child) stays with the cascade
 /// ([`leave_to_cascade`]). `None` when either is not one empty element of
 /// the same name.
-pub(super) fn carry_attrs(c: &SrcChild<'_>, rec: Option<&Gen>, live: &str) -> Option<String> {
+fn carry_attrs(c: &SrcChild<'_>, rec: Option<&Gen>, live: &str) -> Option<String> {
     let (name, mut attrs) = empty_element(live)?;
     let (src_name, src_attrs) = empty_element(c.xml)?;
     if name != src_name {
@@ -594,7 +675,9 @@ pub(super) fn carry_attrs(c: &SrcChild<'_>, rec: Option<&Gen>, live: &str) -> Op
 /// after; the automatic gaps are modeled, issue #818); `<w:ind>` keeps a
 /// `*Chars` value only while its twips twin is unchanged, and an explicit
 /// zero where the live value is zero too (it holds an inherited indent off,
-/// #819); a section's `<w:pgSz>` keeps the printer's number of its paper;
+/// #819); of a section's children `<w:pgSz>` keeps the printer's paper
+/// `w:code` while the paper is the same, turned or not, `<w:pgMar>` a gutter
+/// of nothing and `<w:pgNumType>` the chapter numbers in front of the page's;
 /// every other element keeps nothing (its attributes are all owned).
 fn carried(elem: &[u8], k: &[u8], src: &Attrs, live: &Attrs) -> bool {
     if k.starts_with(b"w:theme") {
@@ -620,15 +703,16 @@ fn carried(elem: &[u8], k: &[u8], src: &Attrs, live: &Attrs) -> bool {
             b"w:hangingChars" => same(b"w:hanging"),
             _ => get(src, k).is_some_and(|v| v == b"0"),
         },
-        /* Which paper it is, while it is that one, upright or turned. */
         b"w:pgSz" => {
-            let sides = |list: &Attrs| {
+            let paper = |list| {
                 let mut sides = [get(list, b"w:w"), get(list, b"w:h")];
                 sides.sort();
                 sides
             };
-            k == b"w:code" && sides(src) == sides(live)
+            k == b"w:code" && paper(src) == paper(live)
         }
+        b"w:pgMar" => k == b"w:gutter" && get(src, k).is_some_and(|v| v == b"0"),
+        b"w:pgNumType" => matches!(k, b"w:chapStyle" | b"w:chapSep"),
         _ => false,
     }
 }

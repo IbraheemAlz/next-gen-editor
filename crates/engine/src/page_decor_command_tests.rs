@@ -64,7 +64,7 @@ fn stroke(size: u16, space: Option<u16>) -> Option<BorderStroke> {
 fn a_box_is_words_one_point_line_24_points_from_the_page_edge() {
     let doc = sections(1)
         .try_set_page_borders_at(
-            &at(0),
+            at(0),
             &sides(true, true, true, true),
             PageBorderScope::Document,
         )
@@ -93,7 +93,7 @@ fn a_line_choice_draws_the_box_or_changes_the_lines_that_are_there() {
         ..Default::default()
     };
     let doc = sections(1)
-        .try_set_page_borders_at(&at(0), &width, PageBorderScope::Document)
+        .try_set_page_borders_at(at(0), &width, PageBorderScope::Document)
         .expect("the box");
     assert_eq!(
         borders_of(&doc, 0).expect("borders").sides(),
@@ -102,13 +102,13 @@ fn a_line_choice_draws_the_box_or_changes_the_lines_that_are_there() {
 
     let doc = sections(1)
         .try_set_page_borders_at(
-            &at(0),
+            at(0),
             &sides(false, false, true, false),
             PageBorderScope::Document,
         )
         .expect("the bottom line");
     let doc = doc
-        .try_set_page_borders_at(&at(0), &width, PageBorderScope::Document)
+        .try_set_page_borders_at(at(0), &width, PageBorderScope::Document)
         .expect("thicker");
     let b = borders_of(&doc, 0).expect("borders");
     assert_eq!(b.bottom.as_ref().map(|s| s.size_eighth_pt), Some(24));
@@ -116,7 +116,7 @@ fn a_line_choice_draws_the_box_or_changes_the_lines_that_are_there() {
     /* A side switched on takes the line the page has. */
     let doc = doc
         .try_set_page_borders_at(
-            &at(0),
+            at(0),
             &sides(true, false, true, false),
             PageBorderScope::Document,
         )
@@ -140,7 +140,7 @@ fn the_distances_of_the_file_stay() {
     });
     let doc = doc
         .try_set_page_borders_at(
-            &at(0),
+            at(0),
             &PageBordersPatch {
                 style: Some(BorderStyle::Dashed),
                 ..sides(true, true, false, true)
@@ -179,7 +179,7 @@ fn an_unwritten_distance_stays_unwritten_and_art_ends_with_a_line_style() {
     });
     let wider = doc
         .try_set_page_borders_at(
-            &at(0),
+            at(0),
             &PageBordersPatch {
                 color: Some(Some([9, 9, 9, 255])),
                 ..Default::default()
@@ -192,7 +192,7 @@ fn an_unwritten_distance_stays_unwritten_and_art_ends_with_a_line_style() {
     assert_eq!(b.top.as_ref().and_then(|s| s.space_pt), None);
     let line = wider
         .try_set_page_borders_at(
-            &at(0),
+            at(0),
             &PageBordersPatch {
                 style: Some(BorderStyle::Single),
                 ..Default::default()
@@ -230,7 +230,7 @@ fn apply_to_names_the_pages_of_the_document() {
         ),
     ] {
         let next = doc
-            .try_set_page_borders_at(&at(1), &on, scope)
+            .try_set_page_borders_at(at(1), &on, scope)
             .expect("borders");
         let got: Vec<_> = (0..3)
             .map(|i| borders_of(&next, i).map(|b| b.display))
@@ -239,18 +239,18 @@ fn apply_to_names_the_pages_of_the_document() {
         assert_eq!(scope_of(&next), scope, "and it reads back");
         /* The same again changes nothing. */
         assert!(
-            next.try_set_page_borders_at(&at(1), &on, scope).is_none(),
+            next.try_set_page_borders_at(at(1), &on, scope).is_none(),
             "{scope:?} twice"
         );
         assert!(
-            next.try_set_page_borders_at(&at(1), &PageBordersPatch::default(), scope)
+            next.try_set_page_borders_at(at(1), &PageBordersPatch::default(), scope)
                 .is_none(),
             "{scope:?}: nothing to change"
         );
         /* Removing takes them off every page. */
         let none = next
             .try_set_page_borders_at(
-                &at(1),
+                at(1),
                 &sides(false, false, false, false),
                 PageBorderScope::Document,
             )
@@ -269,11 +269,11 @@ fn a_change_from_a_section_without_borders_starts_from_the_documents() {
         ..sides(true, false, true, false)
     };
     let doc = sections(2)
-        .try_set_page_borders_at(&at(0), &double, PageBorderScope::FirstPage)
+        .try_set_page_borders_at(at(0), &double, PageBorderScope::FirstPage)
         .expect("page 1");
     let all = doc
         .try_set_page_borders_at(
-            &at(1),
+            at(1),
             &PageBordersPatch::default(),
             PageBorderScope::Document,
         )
@@ -286,7 +286,7 @@ fn a_change_from_a_section_without_borders_starts_from_the_documents() {
     }
     let own = doc
         .try_set_page_borders_at(
-            &at(1),
+            at(1),
             &PageBordersPatch::default(),
             PageBorderScope::Section,
         )
@@ -310,7 +310,7 @@ fn a_section_that_does_not_change_is_not_written() {
     }
     let next = doc
         .try_set_page_borders_at(
-            &at(1),
+            at(1),
             &sides(true, true, true, true),
             PageBorderScope::Section,
         )
@@ -336,7 +336,7 @@ fn a_section_that_does_not_change_is_not_written() {
     assert!(
         silent
             .try_set_page_borders_at(
-                &at(0),
+                at(0),
                 &sides(false, false, false, false),
                 PageBorderScope::Document
             )
@@ -353,7 +353,7 @@ fn line_numbers_go_to_the_section_of_the_caret_and_keep_what_is_not_named() {
         })
     };
     let doc = sections(2)
-        .try_set_line_numbering_at(&at(1), restart(LineNumberRestart::Continuous))
+        .try_set_line_numbering_at(at(1), restart(LineNumberRestart::Continuous))
         .expect("numbered");
     assert!(doc.effective_sections()[0].line_numbering.is_none());
     assert_eq!(
@@ -367,7 +367,7 @@ fn line_numbers_go_to_the_section_of_the_caret_and_keep_what_is_not_named() {
     );
     let doc = doc
         .try_set_line_numbering_at(
-            &at(1),
+            at(1),
             Some(LineNumberingPatch {
                 restart: None,
                 count_by: Some(5),
@@ -377,7 +377,7 @@ fn line_numbers_go_to_the_section_of_the_caret_and_keep_what_is_not_named() {
         )
         .expect("options");
     let doc = doc
-        .try_set_line_numbering_at(&at(1), restart(LineNumberRestart::NewPage))
+        .try_set_line_numbering_at(at(1), restart(LineNumberRestart::NewPage))
         .expect("restart");
     let n = doc.body_section.line_numbering.expect("numbered");
     assert_eq!(
@@ -385,13 +385,13 @@ fn line_numbers_go_to_the_section_of_the_caret_and_keep_what_is_not_named() {
         (5, 10, Some(12.0), LineNumberRestart::NewPage)
     );
     assert!(
-        doc.try_set_line_numbering_at(&at(1), restart(LineNumberRestart::NewPage))
+        doc.try_set_line_numbering_at(at(1), restart(LineNumberRestart::NewPage))
             .is_none(),
         "the same again"
     );
     let auto = doc
         .try_set_line_numbering_at(
-            &at(1),
+            at(1),
             Some(LineNumberingPatch {
                 distance_pt: Some(0.0),
                 ..Default::default()
@@ -402,9 +402,9 @@ fn line_numbers_go_to_the_section_of_the_caret_and_keep_what_is_not_named() {
         auto.body_section.line_numbering.and_then(|n| n.distance_pt),
         None
     );
-    let none = doc.try_set_line_numbering_at(&at(1), None).expect("off");
+    let none = doc.try_set_line_numbering_at(at(1), None).expect("off");
     assert!(none.body_section.line_numbering.is_none());
-    assert!(none.try_set_line_numbering_at(&at(1), None).is_none());
+    assert!(none.try_set_line_numbering_at(at(1), None).is_none());
 }
 
 fn suppressed(doc: &DocumentTree, block: usize) -> (bool, Vec<String>) {

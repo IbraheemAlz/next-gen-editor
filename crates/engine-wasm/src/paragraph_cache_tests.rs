@@ -288,7 +288,7 @@ Manual harnesses (issue #457). Not correctness gates:
 /// Sans for Latin, Amiri then Noto Naskh Arabic for Arabic, declared the way
 /// `ts/public/fonts.json` `defaults_by_script` does — so the fixtures'
 /// mixed Latin / Arabic text shapes with the glyphs the product shapes.
-fn shell_font_engine(doc: DocumentTree) -> Engine {
+pub(crate) fn shell_font_engine(doc: DocumentTree) -> Engine {
     let mut engine = test_engine_with_doc(doc);
     engine.fonts.clear();
     for (id, bytes) in [
@@ -333,7 +333,7 @@ const FIXTURE_FILLER: &str = "The quick brown fox jumps over the lazy dog. \
 /// the committed `500p` is 3 000 paragraphs and fits even the old 4096-entry
 /// cache; a real 500-page document (a dozen paragraphs a page and up) does
 /// not, so the dense documents keep that scenario measurable.
-fn perf_fixture(label: &str) -> DocumentTree {
+pub(crate) fn perf_fixture(label: &str) -> DocumentTree {
     if let Some(n) = label.strip_prefix("dense-") {
         let n: usize = n.parse().expect("dense-<paragraph count>");
         return DocumentTree::from_paragraphs(

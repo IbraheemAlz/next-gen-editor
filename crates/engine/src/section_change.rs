@@ -213,9 +213,9 @@ impl DocumentTree {
 
     /// Change the section the top-level block `block` is in; one `f` leaves
     /// as it was keeps its source bytes.
-    pub(crate) fn change_section_at(&mut self, block: u32, f: impl FnOnce(&mut SectionProps)) {
+    pub(crate) fn change_section_at(&mut self, block: u32, f: impl FnMut(&mut SectionProps)) {
         let at = LogicalPos::new(BlockPath::top(block), 0);
-        if let Some(next) = self.try_update_section_props_at(&at, f) {
+        if let Some(next) = self.try_update_sections_in(&at.into(), f) {
             *self = next;
         }
     }

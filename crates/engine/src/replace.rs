@@ -16,7 +16,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use im::Vector;
+use crate::Vector;
 
 use crate::char_styles::CharacterStyles;
 use crate::find::{FindResults, Reader};
