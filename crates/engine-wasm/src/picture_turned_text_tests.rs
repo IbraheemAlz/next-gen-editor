@@ -58,7 +58,8 @@ fn turned_text_turns_a_picture_whatever_it_is_painted_as() {
         for (i, im) in images.iter().enumerate() {
             assert!((im.rotation_deg - seen).abs() < 1e-3, "{way} {i}: {im:?}");
             assert_eq!(im.framing.rotation, 30 * 60_000, "{way} {i}: its own");
-            assert!((im.rect.w - 144.0).abs() < 0.1, "{way} {i}: {:?}", im.rect);
+            /* Two inches, two pixels to the point in the engine of the tests. */
+            assert!((im.rect.w - 288.0).abs() < 0.1, "{way} {i}: {:?}", im.rect);
         }
     }
 }
