@@ -474,25 +474,35 @@ pub(crate) fn table_content_key(
             let (key, inner_capped) = cell_blocks_key(tl, blocks, depth + 1);
             key.hash(&mut h);
             capped |= inner_capped;
-            /* Issue #356 — a styled cell's own paragraphs, laid out under
-            its layer (`layout_cell_blocks`; a nested table resolves its
-            own style, a flattened one none). */
             if let Some(layer) = styled.as_ref().and_then(|f| f.layer(ri, ci)) {
-                let sctx = tl.sctx.in_cell(Some(layer));
-                let at = |i: usize| blocks.get(i);
-                for (i, b) in blocks.iter().enumerate() {
-                    if let engine::Block::Paragraph(p) = b {
-                        let laid = sctx.cell_paragraph(p);
-                        let place = Place::in_cell(&at, i);
-                        layered_paragraph_key(tl.cfg, tl.scale, sctx, &laid, place).hash(&mut h);
-                    }
-                }
+                layer_key(tl, blocks, layer).hash(&mut h);
             }
         }
     }
     let out = (h.finish(), capped);
     tl.content_keys.insert(memo, out);
     out
+}
+
+/// Issue #356 — the key of a styled cell's own paragraphs as they lay out
+/// under its `layer` (`layout_cell_blocks`; a nested table resolves its own
+/// style, a flattened one none).
+fn layer_key(
+    tl: &TableLayout<'_, '_>,
+    blocks: &[engine::Block],
+    layer: &engine::TableCellLayer,
+) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let sctx = tl.sctx.in_cell(Some(layer));
+    let at = |i: usize| blocks.get(i);
+    for (i, b) in blocks.iter().enumerate() {
+        if let engine::Block::Paragraph(p) = b {
+            let laid = sctx.cell_paragraph(p);
+            let place = Place::in_cell(&at, i);
+            layered_paragraph_key(tl.cfg, tl.scale, sctx, &laid, place).hash(&mut h);
+        }
+    }
+    h.finish()
 }
 
 /// Issue #379 — content fingerprint of one cell's `blocks`, where a
@@ -550,12 +560,14 @@ fn box_key(content: u64, available_width_px: f32, depth: u32) -> u64 {
     h.finish()
 }
 
-/// Intrinsic-cache key: a cell's blocks at a depth (width-independent).
-fn intrinsic_key(content: u64, depth: u32) -> u64 {
+/// Intrinsic-cache key: a cell's blocks at a depth, and the key of its
+/// table-style layer (width-independent).
+fn intrinsic_key(content: u64, depth: u32, layer: Option<u64>) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     b"cell-intrinsic".hash(&mut h);
     content.hash(&mut h);
     depth.hash(&mut h);
+    layer.hash(&mut h);
     h.finish()
 }
 
@@ -642,18 +654,20 @@ pub(crate) fn layout_table_box_persistent(
 
 /// Issue #379 — a cell's `(min_content, max_content)` through the
 /// content-keyed cache (width-independent; `depth` is the level a table
-/// among `blocks` sits at). A hit must be a finite, ordered pair.
+/// among `blocks` sits at, `layer` what the cell's table style adds). A hit
+/// must be a finite, ordered pair.
 pub(crate) fn measure_unbreakable_width_persistent(
     tl: &mut TableLayout<'_, '_>,
     blocks: &[engine::Block],
     depth: u32,
+    layer: Option<&engine::TableCellLayer>,
 ) -> (f32, f32) {
     #[cfg(test)]
     if TABLE_CACHE_BYPASS.with(std::cell::Cell::get) {
-        return measure_unbreakable_width_uncached(tl, blocks, depth);
+        return measure_unbreakable_width_uncached(tl, blocks, depth, layer);
     }
     let (content, capped) = cell_blocks_key(tl, blocks, depth);
-    let key = intrinsic_key(content, depth);
+    let key = intrinsic_key(content, depth, layer.map(|l| layer_key(tl, blocks, l)));
     if let Some(hit) = tl.cache.tables.intrinsic.get(&key).cloned() {
         let (lo, hi) = hit.widths;
         if lo.is_finite() && hi.is_finite() && lo >= 0.0 && hi >= 0.0 {
@@ -667,7 +681,7 @@ pub(crate) fn measure_unbreakable_width_persistent(
         note_layout_degradation(LayoutDegradeReason::TableCacheMismatch);
     }
     let (widths, notes) =
-        with_captured_notes(|| measure_unbreakable_width_uncached(tl, blocks, depth));
+        with_captured_notes(|| measure_unbreakable_width_uncached(tl, blocks, depth, layer));
     tl.cache
         .tables
         .intrinsic

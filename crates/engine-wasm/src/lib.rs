@@ -6731,11 +6731,13 @@ fn layout_table_box_uncached(
 ///   * **Overflow** — `Σ col_floor > available`. Return `col_floor`
 ///     as-is; the table grows past the page margin rather than
 ///     clipping a URL or token mid-character. Word does the same.
-///     Issue #607 — a NESTED table (`GridRole::Yields`) first drops the
-///     grid hints from its floors: a column narrows down to its longest
-///     atom before the table leaves its host cell. An autofit host is at
-///     least that wide; a fixed-layout one may not be, and then the table
-///     overflows it rather than break its words.
+///     Issues #607 / #820 — the grid hints are dropped from the floors
+///     first: a column narrows down to its longest atom before the table
+///     leaves its host cell or the page. Only a grid that is wider than the
+///     page by itself stays (never a nested table's, `GridRole::Yields`). An
+///     autofit host is as wide as its nested tables' atoms; a fixed-layout
+///     one may not be, and then the table overflows it rather than break
+///     its words.
 ///   * **Fit** — `Σ col_natural <= available`. Scale columns
 ///     proportionally up to fill the available band (Word's "Autofit
 ///     Window" behaviour). No floor violations possible since
@@ -6772,6 +6774,9 @@ fn autofit_distribute_uncached(
         return Vec::new();
     }
     const MIN_COL_WIDTH_PT: f32 = 30.0;
+    /// Grid columns are whole twips: a grid as wide as the page may add up
+    /// to a little more than it.
+    const GRID_SLACK_PX: f32 = 0.5;
     let probe_width = (available_width_px / n_cols as f32).max(MIN_COL_WIDTH_PT * scale);
 
     let mut col_natural: Vec<f32> = vec![MIN_COL_WIDTH_PT * scale; n_cols];
@@ -6813,8 +6818,12 @@ fn autofit_distribute_uncached(
             `icu_segmenter`; the resulting max line width is the
             longest atom that cannot be split. Padding is folded into
             the floor on the same basis as the natural measure. */
-            let (cell_min_content, _cell_max_content) =
-                measure_unbreakable_width_at(tl, &cell.blocks, depth + 1);
+            let (cell_min_content, _cell_max_content) = measure_unbreakable_width_at(
+                tl,
+                &cell.blocks,
+                depth + 1,
+                styled.format.layer(ri, ci),
+            );
             let min_share = (cell_min_content + pad) / span as f32;
             for i in 0..span {
                 let ci = col_cursor + i;
@@ -6846,8 +6855,12 @@ fn autofit_distribute_uncached(
     natural widths (the columns keep its proportions) but no longer holds
     a column above its content. The host cell is at least as wide as that
     content ([`measure_unbreakable_width_uncached`]), so an autofit host
-    always contains the table. */
-    if role == GridRole::Yields && floor_total > available_width_px {
+    always contains the table. Issue #820 — a table of the page gives way
+    the same when a word outgrew its column; a grid that is wider than the
+    page by itself is the author's. */
+    let grid_total: f32 = grid_hint.iter().fold(0.0, |sum, w| sum + w.max(0.0));
+    let grid_yields = role == GridRole::Yields || grid_total <= available_width_px + GRID_SLACK_PX;
+    if grid_yields && floor_total > available_width_px {
         col_floor = col_min_content;
         floor_total = col_floor.iter().sum();
     }
@@ -7002,7 +7015,7 @@ fn measure_unbreakable_width(
     cache: &mut LayoutCache,
 ) -> (f32, f32) {
     let mut tl = TableLayout::new(fonts, cfg, scale, sctx, cache);
-    measure_unbreakable_width_at(&mut tl, blocks, 1)
+    measure_unbreakable_width_at(&mut tl, blocks, 1, None)
 }
 
 /// Issue #318 — [`measure_unbreakable_width_uncached`] once per cell per
@@ -7013,6 +7026,7 @@ fn measure_unbreakable_width_at(
     tl: &mut TableLayout<'_, '_>,
     blocks: &[engine::Block],
     depth: u32,
+    layer: Option<&engine::TableCellLayer>,
 ) -> (f32, f32) {
     let key = (blocks.as_ptr() as usize, blocks.len());
     if let Some(&(lo, hi)) = tl.intrinsic.get(&key) {
@@ -7023,25 +7037,22 @@ fn measure_unbreakable_width_at(
         note_layout_degradation(LayoutDegradeReason::TableCacheMismatch);
     }
     /* Issue #379 — a memo miss asks the content-keyed cache first. */
-    let measured = table_cache::measure_unbreakable_width_persistent(tl, blocks, depth);
+    let measured = table_cache::measure_unbreakable_width_persistent(tl, blocks, depth, layer);
     tl.intrinsic.insert(key, measured);
     measured
 }
 
 /// L2.2 (#7) — measure a cell's `(min_content, max_content)` widths.
 ///
-/// `min_content` is the pixel width of the longest contiguous segment
-/// between adjacent break opportunities reported by `icu_segmenter`
-/// (UAX #14). For pure-letter text "aaa..." there is one segment
-/// covering the whole string, so min_content equals the string's
+/// `min_content` is the width of the longest stretch between adjacent
+/// break opportunities (UAX #14). For pure-letter text "aaa..." there is
+/// one covering the whole string, so min_content equals the string's
 /// shaped advance; for URLs / hyphenated tokens, ICU breaks at `/`,
-/// `-`, `:` and similar characters, so the segment widths are
-/// individually smaller. This bypasses the layout's `compose_lines`
-/// force-break path (which would otherwise wrap mid-character when
-/// probed at width = 1.0, reducing min_content to a single glyph).
-///
-/// `max_content` is the sum of every segment's advance — equivalent
-/// to shaping the entire text on one line.
+/// `-`, `:` and similar characters, so the stretches are individually
+/// smaller. `max_content` is the widest line when nothing wraps. Issue
+/// #883 — both are read off the paragraph laid out with its own
+/// formatting and the table style's `layer`
+/// ([`table_widths::paragraph_widths`]).
 ///
 /// Nested tables recurse through `autofit_distribute` at width = 1.0
 /// so the inner table's min-content sum bubbles up to its parent
@@ -7049,36 +7060,20 @@ fn measure_unbreakable_width_at(
 /// offered (issue #607). Issue #318 — `depth` is the nesting level a
 /// table among `blocks` sits at; one past [`MAX_TABLE_LAYOUT_DEPTH`] is
 /// measured as the paragraphs it flattens to, like it lays out.
-///
-/// Cost: one extra `shape_text` call per segment per paragraph. The
-/// probe-width [`cell_natural_width`] pass continues to drive the
-/// natural-width measurement.
 fn measure_unbreakable_width_uncached(
     tl: &mut TableLayout<'_, '_>,
     blocks: &[engine::Block],
     depth: u32,
+    layer: Option<&engine::TableCellLayer>,
 ) -> (f32, f32) {
-    let (fonts, cfg, scale) = (tl.fonts, tl.cfg, tl.scale);
     let mut min_content = 0.0_f32;
     let mut max_content = 0.0_f32;
     for block in blocks {
-        match block {
-            engine::Block::Paragraph(para) => {
-                /* Issue #857 — hidden text needs no room in the column. */
-                let seen = tl.sctx.hidden.visible(para);
-                let (mc, xc) = paragraph_min_max_advance(&seen.text, fonts, cfg, scale);
-                if mc > min_content {
-                    min_content = mc;
-                }
-                if xc > max_content {
-                    max_content = xc;
-                }
-            }
+        let (word, line) = match block {
+            engine::Block::Paragraph(para) => table_widths::paragraph_widths(tl, para, layer),
             engine::Block::Table(t) if depth >= MAX_TABLE_LAYOUT_DEPTH => {
                 tl.nesting_capped = true;
-                let (mc, xc) = flattened_intrinsic_width(tl, t);
-                min_content = min_content.max(mc);
-                max_content = max_content.max(xc);
+                flattened_intrinsic_width(tl, t)
             }
             engine::Block::Table(t) => {
                 /* Nested table — recurse. Sum of inner column min-content
@@ -7095,68 +7090,13 @@ fn measure_unbreakable_width_uncached(
                 };
                 let sub_sum: f32 =
                     sub_widths.iter().sum::<f32>() + tl.styled(t).rooms.outside_width();
-                if sub_sum > min_content {
-                    min_content = sub_sum;
-                }
-                if sub_sum > max_content {
-                    max_content = sub_sum;
-                }
-            } /* `engine::Block` is exhaustive at Paragraph + Table; the
-              non-exhaustive marker is `#[allow(clippy::large_enum_variant)]`
-              only. New variants land here as separate arms. */
-        }
+                (sub_sum, sub_sum)
+            }
+        };
+        min_content = min_content.max(word);
+        max_content = max_content.max(line);
     }
     (min_content, max_content)
-}
-
-/// L2.2 (#7) — per-paragraph helper for `measure_unbreakable_width`.
-/// Walks `break_opportunities` returned by `icu_segmenter`; for each
-/// adjacent pair, measures the segment's shaped advance via
-/// `shape_text`. Returns `(longest_segment, sum_of_segments)`.
-fn paragraph_min_max_advance(
-    text: &str,
-    fonts: &FontStack,
-    cfg: &RenderConfig,
-    scale: f32,
-) -> (f32, f32) {
-    use text_pipeline::break_opportunities;
-    let text = cell_breaks::read(text);
-    if text.is_empty() {
-        return (0.0, 0.0);
-    }
-    let breaks = break_opportunities(&text);
-    let mut longest = 0.0_f32;
-    let mut total = 0.0_f32;
-    for window in breaks.windows(2) {
-        let a = window[0];
-        let b = window[1];
-        if a >= b {
-            continue;
-        }
-        let seg = &text[a..b];
-        let seg_w = measure_segment_advance(seg, fonts, cfg, scale);
-        if seg_w > longest {
-            longest = seg_w;
-        }
-        total += seg_w;
-    }
-    (longest, total)
-}
-
-/// L2.2 (#7) — shape `text` against the resolved font for each
-/// script segment at `cfg.px_size * scale`; sum the per-segment
-/// `total_advance` to get the natural pixel width.
-fn measure_segment_advance(text: &str, fonts: &FontStack, cfg: &RenderConfig, scale: f32) -> f32 {
-    use text_pipeline::{segment_by_script, shape_text};
-    let mut total = 0.0_f32;
-    for (range, script) in segment_by_script(text) {
-        let Some((_, face, _)) = fonts.resolve(script, None, false, false) else {
-            continue;
-        };
-        let shaped = shape_text(face, &text[range], cfg.base_direction, cfg.px_size * scale);
-        total += shaped.total_advance;
-    }
-    total
 }
 
 /// The autofit probe's natural width of one cell's `blocks` at
@@ -7249,7 +7189,8 @@ fn table_asked_width(tl: &mut TableLayout<'_, '_>, table: &engine::Table, depth:
             if !matches!(cell.props.v_merge, engine::VMergeRole::Continue) {
                 let pad = styled.rooms.padding(table, (ri, ci), scale);
                 let pad = pad.start + pad.end;
-                let content = measure_unbreakable_width_at(tl, &cell.blocks, depth + 1)
+                let layer = styled.format.layer(ri, ci);
+                let content = measure_unbreakable_width_at(tl, &cell.blocks, depth + 1, layer)
                     .0
                     .max(nested_asked_width(tl, &cell.blocks, depth + 1));
                 let share = (content + pad) / span as f32;
@@ -7297,8 +7238,7 @@ fn flattened_intrinsic_width(tl: &mut TableLayout<'_, '_>, table: &engine::Table
     }
     let (mut lo, mut hi) = (0.0_f32, 0.0_f32);
     for para in flatten_table_paragraphs(table) {
-        let seen = tl.sctx.hidden.visible(para);
-        let (mc, xc) = paragraph_min_max_advance(&seen.text, tl.fonts, tl.cfg, tl.scale);
+        let (mc, xc) = table_widths::paragraph_widths(tl, para, None);
         lo = lo.max(mc);
         hi = hi.max(xc);
     }

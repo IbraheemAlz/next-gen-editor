@@ -224,3 +224,73 @@ fn the_frame_closes_and_opens_at_a_page_break() {
         }
     }
 }
+
+/// The lines of the first paragraph of row 1's cell `c`.
+fn lines(t: &TableBox, c: usize) -> usize {
+    let first = t.rows[0].cells[c].content[0].as_paragraph();
+    first.expect("a paragraph").lines.len()
+}
+
+/// Issue #820 — a word that outgrows its column takes the room of the other
+/// columns before the table leaves the page; a grid that is wider than the
+/// page by itself is the author's.
+#[test]
+fn a_long_word_takes_its_room_from_the_other_columns() {
+    let long = "a".repeat(45);
+    let row = |first: &str| {
+        look_row(
+            "",
+            &[look_cell("", first), look_cell("", "b"), look_cell("", "c")],
+        )
+    };
+    let page = 451.3_f32;
+    let t = table(&look_table("", &[3000; 3], &[row(&long)]));
+    assert!((t.size.width - page).abs() < 0.1, "{}", t.size.width);
+    assert_eq!(lines(&t, 0), 1);
+    let widths: Vec<f32> = t.rows[0].cells.iter().map(|c| c.size.width).collect();
+    assert!(widths[0] > 280.0 && widths[1] < 84.0, "{widths:?}");
+    assert_eq!(widths[1], widths[2]);
+    /* Nothing outgrows its column: the grid. */
+    let t = table(&look_table("", &[3000; 3], &[row("a")]));
+    assert_eq!(t.size.width.round(), page.round());
+    let wide = table(&look_table("", &[4000; 3], &[row(&long)]));
+    assert!(wide.size.width > 680.0, "{}", wide.size.width);
+}
+
+/// Issue #883 — a column is never narrower than its longest word AS IT IS
+/// SET: its size and weight, wherever they come from.
+#[test]
+fn a_large_word_is_measured_as_it_is_set() {
+    let style = "<w:style w:type=\"paragraph\" w:styleId=\"Big\"><w:name w:val=\"Big\"/>\
+         <w:rPr><w:sz w:val=\"48\"/></w:rPr></w:style>\
+         <w:style w:type=\"table\" w:styleId=\"BigRow\"><w:name w:val=\"BigRow\"/>\
+         <w:tblStylePr w:type=\"firstRow\"><w:rPr><w:b/><w:sz w:val=\"48\"/></w:rPr></w:tblStylePr>\
+         </w:style>";
+    let cell = |p_pr: &str, r_pr: &str, text: &str| {
+        format!("<w:tc><w:p>{p_pr}<w:r>{r_pr}<w:t>{text}</w:t></w:r></w:p></w:tc>")
+    };
+    let text = "many short words that can wrap at every one of their spaces ".repeat(3);
+    let word = "Internationalization";
+    let big = "<w:pPr><w:pStyle w:val=\"Big\"/></w:pPr>";
+    let run = |r_pr: &str| cell("", &format!("<w:rPr>{r_pr}</w:rPr>"), word);
+    let cases = [
+        ("", run("<w:sz w:val=\"48\"/>")),
+        ("", run("<w:b/><w:sz w:val=\"48\"/>")),
+        ("", run("<w:w w:val=\"200\"/>")),
+        ("", cell(big, "", word)),
+        (
+            "<w:tblStyle w:val=\"BigRow\"/><w:tblLook w:val=\"0020\" w:firstRow=\"1\"/>",
+            cell("", "", word),
+        ),
+    ];
+    for (tbl_pr, first) in cases {
+        let cells = [first.clone(), cell("", "", &text), cell("", "", &text)];
+        let body = look_table(tbl_pr, &[], &[look_row("", &cells)]);
+        let e = open(&table_look_docx(&body, style, 15));
+        for scale in [1.0, 2.0] {
+            let t = tables(&pages_at(&e, scale))[0].clone();
+            assert_eq!(lines(&t, 0), 1, "{first}");
+            assert!((t.size.width - 451.3 * scale).abs() < 0.2, "{first}");
+        }
+    }
+}

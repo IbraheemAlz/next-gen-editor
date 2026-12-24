@@ -305,48 +305,54 @@ fn content_widths(
     depth: u32,
     layer: Option<&engine::TableCellLayer>,
 ) -> (f32, f32) {
-    /// Wider than any page (22 in): nothing wraps.
-    const UNWRAPPED_TWIPS: i32 = 8 * 1584 * 20;
-    let (mut word, mut line) = (0.0_f32, 0.0_f32);
-    for block in blocks {
-        match block {
-            engine::Block::Paragraph(p) => {
-                let sctx = tl.sctx.in_cell(layer).measuring();
-                let p = sctx.cell_paragraph(p);
-                let (start, end, first, hanging) = effective_layout_indents(&p, tl.scale);
-                let indent = start.max(0.0) + end.max(0.0);
-                let first = first.max(0.0) - hanging.max(0.0);
-                let laid = layout_paragraph_cached(
-                    &p,
-                    tl.fonts,
-                    tl.cfg,
-                    tl.scale,
-                    twips_to_layout_px(UNWRAPPED_TWIPS, tl.scale),
-                    sctx,
-                    tl.cache,
-                );
-                let (w, l) = unwrapped_widths(&p, &sctx.hidden.visible(&p), &laid);
-                if l > 0.0 {
-                    word = word.max(w + indent);
-                    line = line.max(l + indent + first.max(0.0));
-                }
-            }
-            engine::Block::Table(t) => {
-                word = word
-                    .max(measure_unbreakable_width_at(tl, std::slice::from_ref(block), depth).0);
-                if depth < MAX_TABLE_LAYOUT_DEPTH {
-                    let columns = table_columns(tl, t, band, depth, GridRole::Floor);
-                    let styled = tl.styled(t);
-                    let grid = table_width_of(&columns, styled.rooms.inside(band));
-                    line = line
-                        .max(grid + styled.rooms.outside_width())
-                        .max(table_asked_width(tl, t, depth));
-                }
-                line = line.max(word);
-            }
+    let (word, mut line) = measure_unbreakable_width_at(tl, blocks, depth, layer);
+    if depth < MAX_TABLE_LAYOUT_DEPTH {
+        for t in blocks.iter().filter_map(engine::Block::as_table) {
+            let columns = table_columns(tl, t, band, depth, GridRole::Floor);
+            let styled = tl.styled(t);
+            let grid = table_width_of(&columns, styled.rooms.inside(band));
+            line = line
+                .max(grid + styled.rooms.outside_width())
+                .max(table_asked_width(tl, t, depth));
         }
     }
-    (word, line)
+    (word, line.max(word))
+}
+
+/// `(longest word, widest unbroken line)` of paragraph `p`, indents
+/// included, as it is formatted in a cell its table style gives `layer`: the
+/// ONE measure of what the text of a column needs (issue #883).
+///
+/// A tab and a first-line indent do not count for the word: whether Word
+/// keeps room for them in front of it was not measured, and a column its
+/// author made just wide enough must not grow.
+pub(crate) fn paragraph_widths(
+    tl: &mut TableLayout<'_, '_>,
+    p: &engine::Paragraph,
+    layer: Option<&engine::TableCellLayer>,
+) -> (f32, f32) {
+    /// Wider than any page (22 in): nothing wraps.
+    const UNWRAPPED_TWIPS: i32 = 8 * 1584 * 20;
+    let sctx = tl.sctx.in_cell(layer).measuring();
+    let p = sctx.cell_paragraph(p);
+    let (start, end, first, hanging) = effective_layout_indents(&p, tl.scale);
+    let indent = start.max(0.0) + end.max(0.0);
+    let first = first.max(0.0) - hanging.max(0.0);
+    let laid = layout_paragraph_cached(
+        &p,
+        tl.fonts,
+        tl.cfg,
+        tl.scale,
+        twips_to_layout_px(UNWRAPPED_TWIPS, tl.scale),
+        sctx,
+        tl.cache,
+    );
+    let (word, line) = unwrapped_widths(&p, &sctx.hidden.visible(&p), &laid);
+    if line > 0.0 {
+        (word + indent, line + indent + first.max(0.0))
+    } else {
+        (0.0, 0.0)
+    }
 }
 
 /// How much of the advance of `run`'s glyph at byte `at` of `p` is room its
