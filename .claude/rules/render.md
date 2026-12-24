@@ -630,6 +630,13 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   row, telemetry `ERROR / CANVAS_CONTEXT_LOST`). Not a `Command`: it is a
   worker-side canvas fact, never document state. A new path that draws on
   a page canvas outside `render_document` must clear its memo the same way.
+- **A page that is painted may not be shown (issue #1458).** A browser that
+  starts cold can take a canvas into a store that it reads back and never puts
+  on the screen: its graphics process was not up at the first letter. No event
+  says so and the worker cannot see it, so the document looks at its canvases
+  once the first page is painted (`ts/src/engine/page-shown.ts`, one pixel of
+  each: painted paper is opaque) and sends `RESHOW_PAGES` until it is there. A
+  canvas given a size, be it the one it has, gets a new store.
 - A clip covering the whole page is a no-op: every run intersects it, nothing
   is culled, so a full repaint is byte-identical to the unclipped path. Pure
   render refactors must keep the visual-diff goldens at 0.000 %.
