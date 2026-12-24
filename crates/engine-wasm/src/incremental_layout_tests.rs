@@ -690,11 +690,15 @@ fn a_page_with_an_edited_note_is_laid_out_as_in_full() {
 #[test]
 fn notes_of_a_shared_page_are_laid_out_as_in_full() {
     for margins in [[20.0, 100.0], [100.0, 20.0]] {
-        let lines = [&[&[1][..]][..], &[&[2], &[], &[3], &[]]];
-        let doc = page_note_width_tests::document(margins, lines, &[30, 260, 12]);
+        let mut behind = vec![page_note_width_tests::PLAIN; 40];
+        behind[0] = &[2];
+        behind[2] = &[3];
+        behind[30] = &[4];
+        let notes = [30, 260, 12, 12];
+        let doc = page_note_width_tests::document(margins, [&[&[1]], &behind], &notes);
         let mut twins = Twins::new(doc.clone(), 1.0e9);
         twins.compare("opened");
-        for block in [0, 1, 4] {
+        for block in [0, 1, 4, 35] {
             for text in ["a", "words "] {
                 let at = Some(bpos_top(block, 0));
                 let text = text.repeat(20);
@@ -715,8 +719,9 @@ fn notes_of_a_shared_page_are_laid_out_as_in_full() {
             }
         }
     }
-    assert_eq!(tally().lost, 0, "a rule is missing");
-    assert!(tally().kept > 0, "{:?}", tally());
+    let tally = tally();
+    assert_eq!(tally.lost, 0, "a rule is missing");
+    assert!(tally.kept > 0 && tally.joined > 0, "{tally:?}");
 }
 
 /// A document of some forty pages; notes on two of them.
