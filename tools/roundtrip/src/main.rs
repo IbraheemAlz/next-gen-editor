@@ -450,6 +450,8 @@ fn run_default() -> Result<()> {
     /* Step 76 — issue #732: a page-number restart at the top of its range
     survives every save. */
     reader_hardening::run_page_number_range_roundtrip()?;
+    /* Step 155 — issue #858: formulas keep their bytes. */
+    formulas::run_formulas_roundtrip()?;
     /* Step 80 — issue #782: DATE / TIME results saved in the language of
     their run (72 .. 79 belong to other branches). */
     field_updates::run_field_language_roundtrip()?;
@@ -464,8 +466,6 @@ fn run_default() -> Result<()> {
     /* Step 95 — issue #191: cropped / padded / turned / mirrored pictures;
     a resize or a drag changes its own numbers only. */
     picture_framing::run_picture_framing_roundtrip()?;
-    /* Step 155 — issue #858: formulas keep their bytes. */
-    formulas::run_formulas_roundtrip()?;
 
     println!("\nPASS");
     Ok(())
