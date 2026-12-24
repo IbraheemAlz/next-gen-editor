@@ -51,6 +51,7 @@ fn drawn(shapes: Vec<Shape>) -> InlineObject {
         anchor: None,
         source_xml: None,
         drawing: Some(Arc::new(drawing)),
+        look: None,
     }
 }
 

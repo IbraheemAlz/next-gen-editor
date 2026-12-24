@@ -500,6 +500,7 @@ fn every_named_list_is_found() {
             anchor: None,
             source_xml: None,
             drawing: None,
+            look: None,
         }],
         ..Default::default()
     });

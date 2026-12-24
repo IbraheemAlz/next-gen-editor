@@ -16,6 +16,7 @@ fn paragraph(text: &str, kinds: Vec<InlineKind>) -> Paragraph {
         anchor: None,
         source_xml: None,
         drawing: None,
+        look: None,
     };
     Paragraph {
         text: text.into(),

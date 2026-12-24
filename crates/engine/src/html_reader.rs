@@ -671,6 +671,7 @@ impl<'h> Reader<'h, '_, '_> {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             };
             let look = Rc::new(look.of_note_number(of, self.target));
             self.cur.push_object(number, &look);
@@ -760,6 +761,7 @@ impl<'h> Reader<'h, '_, '_> {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             },
             &Rc::new(look.bare()),
         );

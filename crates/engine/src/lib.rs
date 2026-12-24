@@ -4346,6 +4346,18 @@ pub struct InlineObject {
         skip_serializing_if = "Option::is_none"
     )]
     pub drawing: Option<std::sync::Arc<drawing::Drawing>>,
+    /// Issue #1338 — how a PICTURE is shown, read from its `<pic:spPr>`: the
+    /// outline it is cut to, what lies behind it and its border. Its frame
+    /// says nothing: size, crop and turn are the picture's own
+    /// ([`InlineKind::Image`]). `None` for a plain picture and for every other
+    /// object. A read-only view like [`Self::drawing`]: a save writes
+    /// [`Self::source_xml`].
+    #[serde(
+        default,
+        with = "drawing::arc_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub look: Option<std::sync::Arc<drawing::Shape>>,
 }
 
 impl InlineObject {
@@ -6744,6 +6756,7 @@ impl Paragraph {
                         anchor: o.anchor.clone(),
                         source_xml: o.source_xml.clone(),
                         drawing: o.drawing.clone(),
+                        look: o.look.clone(),
                     })
                 } else {
                     None
@@ -6918,6 +6931,7 @@ impl Paragraph {
                     anchor: o.anchor.clone(),
                     source_xml: o.source_xml.clone(),
                     drawing: o.drawing.clone(),
+                    look: o.look.clone(),
                 });
             }
         }
@@ -7102,6 +7116,7 @@ impl Paragraph {
                 anchor: o.anchor.clone(),
                 source_xml: o.source_xml.clone(),
                 drawing: o.drawing.clone(),
+                look: o.look.clone(),
             });
         }
         /* Issue #292 — the tail's range overlays through the edit the merge
@@ -7297,6 +7312,7 @@ impl Paragraph {
                 anchor: o.anchor.clone(),
                 source_xml: o.source_xml.clone(),
                 drawing: o.drawing.clone(),
+                look: o.look.clone(),
             })
             .collect();
         out
@@ -9827,6 +9843,7 @@ impl DocumentTree {
             anchor: None,
             source_xml: None,
             drawing: None,
+            look: None,
         });
         let next = next.with_updated_note_story(kind, id as i32, vec![Block::Paragraph(body_para)]);
         (next, id)
@@ -15135,6 +15152,7 @@ fn splice_inline_object(para: &mut Paragraph, offset: u32, kind: InlineKind) -> 
         anchor: None,
         source_xml: None,
         drawing: None,
+        look: None,
     });
     crate::sort::by_key(&mut para.inline_objects, |i| i.at);
     para.dirty = true;
@@ -17103,6 +17121,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             }],
             ..Default::default()
         }));
@@ -17126,6 +17145,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             }],
             ..Default::default()
         }));
@@ -17158,6 +17178,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             }],
             ..Default::default()
         }));
@@ -17197,6 +17218,7 @@ mod tests {
                 anchor: Some(Box::new(anchor)),
                 source_xml: None,
                 drawing: None,
+                look: None,
             }],
             ..Default::default()
         }));
@@ -17283,6 +17305,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             }],
             ..Default::default()
         }));
@@ -17397,6 +17420,7 @@ mod tests {
             })),
             source_xml: None,
             drawing: None,
+            look: None,
         };
         let bytes = rmp_serde::to_vec_named(&obj).expect("encode");
         let back: InlineObject = rmp_serde::from_slice(&bytes).expect("decode");
@@ -17422,6 +17446,7 @@ mod tests {
                     anchor: None,
                     source_xml: None,
                     drawing: None,
+                    look: None,
                 },
                 InlineObject {
                     at: 3,
@@ -17435,6 +17460,7 @@ mod tests {
                     anchor: None,
                     source_xml: None,
                     drawing: None,
+                    look: None,
                 },
             ],
             ..Default::default()
@@ -17463,6 +17489,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             });
         }
         let boxed = boxed.with_updated_text_box(&host, at, story.blocks.iter().cloned().collect());
@@ -17492,6 +17519,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             }];
             p.spans = vec![StyleRun {
                 start: 2,
@@ -17540,6 +17568,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             }];
             p.spans = vec![StyleRun {
                 start: 2,
@@ -17639,6 +17668,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             },
             InlineObject {
                 at: 7,
@@ -17649,6 +17679,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             },
         ];
         let after = d.insert_text(
@@ -18127,6 +18158,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             });
         }
         let mut with_overlays = inserted;
@@ -21351,6 +21383,7 @@ mod text_box_label_tests {
             }),
             source_xml: None,
             drawing: None,
+            look: None,
         }
     }
 
@@ -21392,6 +21425,7 @@ mod text_box_label_tests {
             anchor: None,
             source_xml: None,
             drawing: None,
+            look: None,
         };
         assert_eq!(pic.text_box_label(), None);
     }
@@ -21419,6 +21453,7 @@ mod image_label_tests {
             }),
             source_xml: source.map(|s| s.as_bytes().to_vec()),
             drawing: None,
+            look: None,
         }
     }
 
@@ -21463,6 +21498,7 @@ mod image_label_tests {
             anchor: None,
             source_xml: None,
             drawing: None,
+            look: None,
         };
         assert_eq!(tb.image_label(), None);
     }

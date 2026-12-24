@@ -175,6 +175,7 @@ fn a_note_of_a_later_header_is_led_to() {
         anchor: None,
         source_xml: None,
         drawing: None,
+        look: None,
     };
     if let Some(Block::Paragraph(p)) = d.headers.get_mut("h2").and_then(|part| part.first_mut()) {
         p.inline_objects = vec![mark];

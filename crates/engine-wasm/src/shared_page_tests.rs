@@ -272,6 +272,7 @@ fn a_float_is_placed_from_its_own_sections_margin() {
         })),
         source_xml: None,
         drawing: None,
+        look: None,
     };
     for (block, align) in [
         (0, engine::FloatAlign::Right),

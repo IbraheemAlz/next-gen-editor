@@ -9942,6 +9942,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             }],
             hyperlinks: Vec::new(),
             revisions: Vec::new(),
@@ -10012,6 +10013,7 @@ mod tests {
                 anchor: Some(Box::new(anchor)),
                 source_xml: None,
                 drawing: None,
+                look: None,
             }],
             ..Default::default()
         }

@@ -234,6 +234,7 @@ mod page_decor_commands;
 mod page_number_commands;
 /// Issue #998 — page setup by command, and the sections it is for.
 mod page_setup_commands;
+mod picture_look;
 mod played_metafile;
 /// Issue #503 - the command-boundary range guard for the page / paragraph
 /// point fields (margins, indents, column gutter, tab stops, line-spacing
@@ -3892,13 +3893,7 @@ fn build_inline_object_infos(
                     .or_else(|| drawing.map(layout::InlinePicture::Drawing))
                     .unwrap_or_else(|| {
                         let key = kind.image_media_key().unwrap_or_default();
-                        /* Issue #1082 — a format no browser decodes. */
-                        match shapes.picture(key, size, &framing) {
-                            Some(d) => {
-                                layout::InlinePicture::drawn(key.to_string(), size, framing, d)
-                            }
-                            None => layout::InlinePicture::new(key.to_string(), size, framing),
-                        }
+                        shapes.shown_picture(key, size, framing, obj.look.as_deref())
                     });
                 let (reserved, kind) = match obj.anchor.as_deref() {
                     Some(anchor) => (
@@ -30001,6 +29996,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             });
         }
         let engine = test_engine_with_doc(doc);
@@ -30051,6 +30047,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             });
         }
         let mut engine = test_engine_with_doc(doc);
@@ -30084,6 +30081,7 @@ mod tests {
                 anchor: Some(Box::new(anchor)),
                 source_xml: None,
                 drawing: None,
+                look: None,
             });
         }
         doc
@@ -30104,6 +30102,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             });
         }
         doc
@@ -30133,6 +30132,7 @@ mod tests {
                 anchor,
                 source_xml: None,
                 drawing: None,
+                look: None,
             };
         let behind = engine::FloatAnchor {
             behind_doc: true,
@@ -30300,6 +30300,7 @@ mod tests {
                 })),
                 source_xml: None,
                 drawing: None,
+                look: None,
             });
         }
         doc
@@ -30746,6 +30747,7 @@ mod tests {
             })),
             source_xml: None,
             drawing: None,
+            look: None,
         }
     }
 
@@ -31228,6 +31230,7 @@ mod tests {
                     anchor: None,
                     source_xml: None,
                     drawing: None,
+                    look: None,
                 });
             }
             let mut blocks: Vec<engine::Block> = story.blocks.iter().cloned().collect();
@@ -31747,6 +31750,7 @@ mod tests {
                 anchor: None,
                 source_xml: None,
                 drawing: None,
+                look: None,
             });
         }
         let inline = test_engine_with_doc(inline_doc);
