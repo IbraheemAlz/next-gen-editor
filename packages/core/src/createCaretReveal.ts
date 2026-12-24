@@ -20,6 +20,10 @@
  *    re-checks only when the layout settled late (a repaint that grew the
  *    document resized the host's DOM, or the first write was clamped);
  *  - when it cannot place the caret yet, that frame pass places it;
+ *  - when it can only estimate the place (issue #845: a jump past the
+ *    pages laid out so far is answered before their cards are mounted, and
+ *    the estimate is off by the rounding of every card in between), the
+ *    pass is repeated after each paint until the caret's page is there;
  *  - either way the reveal stands down if a user scroll intent arrived
  *    after the command was sent (`revealIntent.ts`): `wheel`, `touchmove`,
  *    a press on the scrollbar, a key pressed on the scroller itself, or a
@@ -62,6 +66,8 @@ export function createCaretReveal(opts: CaretRevealOptions): void {
     /** The reveal waiting for its verification pass (the newest event wins:
      *  a burst of keystrokes is one pass per frame). */
     let pending: RevealRequest | undefined;
+    /** The reveal that was placed by estimate, until its page is there. */
+    let estimated: RevealRequest | undefined;
 
     /* ---- user scroll intent: listeners on the current viewport ---- */
     let watched: HTMLElement | undefined;
@@ -149,8 +155,32 @@ export function createCaretReveal(opts: CaretRevealOptions): void {
         watch(viewport);
         if (!viewport) return;
         const box = boxFor(viewport);
-        if (decideVerify(ledger, req, box !== undefined) === 'reveal' && box) apply(viewport, box);
+        if (decideVerify(ledger, req, box !== undefined) === 'reveal' && box) {
+            apply(viewport, box);
+            if (box.estimated) estimated = req;
+        }
     };
+
+    /** One verification pass per frame; the timeout covers a hidden tab,
+     *  where rAF is paused. */
+    const verifySoon = (req: RevealRequest): void => {
+        pending = req;
+        if (frame === undefined) frame = requestAnimationFrame(verify);
+        if (fallback === undefined) fallback = setTimeout(verify, 120);
+    };
+
+    createEffect(
+        on(
+            state.pageGeometry,
+            () => {
+                if (estimated === undefined || pending !== undefined) return;
+                const req = estimated;
+                estimated = undefined;
+                verifySoon(req);
+            },
+            { defer: true },
+        ),
+    );
 
     createEffect(
         on(
@@ -163,6 +193,7 @@ export function createCaretReveal(opts: CaretRevealOptions): void {
                    that does not say falls back to "the reply arrived". */
                 const sentAt = Math.min(engine.lastSelectionMoveSentAt ?? eventAt, eventAt);
                 const req: RevealRequest = { sentAt, eventAt };
+                estimated = undefined;
                 const viewport = opts.viewport();
                 watch(viewport);
                 if (!viewport) return;
@@ -174,11 +205,7 @@ export function createCaretReveal(opts: CaretRevealOptions): void {
                     return;
                 }
                 if (verdict === 'now' && box) apply(viewport, box);
-                /* Verification: coalesces a burst into one pass per frame;
-                   the timeout covers a hidden tab, where rAF is paused. */
-                pending = req;
-                if (frame === undefined) frame = requestAnimationFrame(verify);
-                if (fallback === undefined) fallback = setTimeout(verify, 120);
+                verifySoon(req);
             },
             { defer: true },
         ),
@@ -186,6 +213,7 @@ export function createCaretReveal(opts: CaretRevealOptions): void {
     onCleanup(() => {
         cancelTimers();
         pending = undefined;
+        estimated = undefined;
         unwatch?.();
         unwatch = undefined;
         watched = undefined;

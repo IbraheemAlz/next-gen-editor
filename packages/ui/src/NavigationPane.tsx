@@ -386,7 +386,18 @@ export const NavigationPane: Component<NavigationPaneProps> = (props) => {
                                         data-active={optionsLine(find.options()) !== ''}
                                         {...menu.trigger}
                                     >
-                                        <span aria-hidden="true">☰</span>
+                                        <svg
+                                            aria-hidden="true"
+                                            width="14"
+                                            height="14"
+                                            viewBox="0 0 16 16"
+                                            fill="none"
+                                            stroke="currentColor"
+                                            stroke-width="1.5"
+                                            stroke-linejoin="round"
+                                        >
+                                            <path d="M2 3h12L9.7 8.4v4.8l-3.4-1.6V8.4z" />
+                                        </svg>
                                     </button>
                                     <Show when={menu.open()}>
                                         <ul class="nge-navigation__menu" {...menu.list}>

@@ -722,7 +722,7 @@ fn a_highlight_behind_a_live_page_number_is_on_its_word() {
         let drawn = highlights(e, q("cat"), (page, page));
         assert_eq!(drawn.len(), 1, "page {page}");
         assert_eq!(drawn[0].1.len(), 1);
-        drawn[0].1[0].clone()
+        drawn[0].1[0]
     };
     let (one, two) = (rect(&mut e, 0), rect(&mut e, 9));
     let digit = 16.0 * 0.556;

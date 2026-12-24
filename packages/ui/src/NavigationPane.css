@@ -3,6 +3,8 @@
     flex: 0 0 var(--nge-sidebar-width);
     display: flex;
     flex-direction: column;
+    /* One width on every tab: the page beside it must not move. */
+    min-width: 0;
     min-height: 0;
     background: var(--nge-color-bg);
     border-inline-end: 1px solid var(--nge-color-border);

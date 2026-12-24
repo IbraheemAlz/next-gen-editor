@@ -2,6 +2,7 @@ import { test, expect, type Locator, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { boot, burst, documentText, settle } from './helpers/editor';
+import { decideAll, reviewRows, setTracking } from './helpers/review';
 
 /* Issue #845 — find and replace through the Navigation pane and real keys:
  * what is found, what is highlighted and where, what gets selected, and what
@@ -205,6 +206,21 @@ test('Replace takes one match, Replace All the rest as one step', async ({ page 
     expect(await documentText(page)).toBe('zcat one\nZCAT two\nZcat three\nzcat four');
 });
 
+test('review mode records what is replaced', async ({ page }) => {
+    await boot(page);
+    await open(page, 'zcat one\nzcat two\nzcat three');
+    await setTracking(page, true);
+    await page.keyboard.press('Control+h');
+    await page.keyboard.type('zcat');
+    await expect(count(page)).toHaveText('Result 1 of 3');
+    await page.getByRole('textbox', { name: 'Replace with' }).fill('zdog');
+    await page.getByRole('button', { name: 'Replace All' }).click();
+    await expect(page.locator('.nge-navigation__done')).toContainText('in 3 places.');
+    await expect(reviewRows(page), 'an insertion and a deletion each').toHaveCount(6);
+    await decideAll(page, 'Reject');
+    expect(await documentText(page)).toBe('zcat one\nzcat two\nzcat three');
+});
+
 test('Arabic: the kashida and the harakat do not hide a word', async ({ page }) => {
     await boot(page);
     await open(page, 'كتاب جديد\nالكتاب هنا\nكِتَاب\nكتـــاب\nأحمد');
@@ -270,8 +286,12 @@ test('a match in a header or a footnote is entered', async ({ page }) => {
     expect(await story(), 'back in the text').toBeUndefined();
 });
 
+/* The reply comes before the cards of the new pages: the main thread is
+ * slowed down so that it always does, and the view must still end with the
+ * whole match in it (the first scroll goes by an estimate, 34 px off here and
+ * a page off in a long book). */
 test('a match far below the pages laid out is reached and shown', async ({ page }) => {
-    test.setTimeout(60_000);
+    test.setTimeout(90_000);
     await boot(page);
     const lines = Array.from({ length: 2000 }, (_, i) => `Line ${i + 1} of a long text`);
     lines[1900] = 'Here is the needle';
@@ -279,15 +299,19 @@ test('a match far below the pages laid out is reached and shown', async ({ page 
     const pages = page.locator('.editor-page');
     expect(await pages.count(), 'laid out as far as the window').toBeLessThan(20);
     await page.keyboard.press('Control+f');
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Emulation.setCPUThrottlingRate', { rate: 20 });
     await page.keyboard.type('needle');
-    await expect(count(page)).toHaveText('Result 1 of 1');
+    await expect(count(page)).toHaveText('Result 1 of 1', { timeout: 60_000 });
+    await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
     expect(await pages.count()).toBeGreaterThan(38);
     const view = await page.locator('.editor-viewport').boundingBox();
+    const bottom = view!.y + view!.height;
     await expect
         .poll(async () => {
             const [at] = await boxes(page.locator('.selection-rect'));
-            return at !== undefined && at.y > view!.y && at.y + at.height < view!.y + view!.height;
-        }, 'the match is in view')
+            return at === undefined ? undefined : at.y > view!.y && at.y + at.height < bottom - 16;
+        }, 'the match is in view, not at its very edge')
         .toBe(true);
 });
 
@@ -359,6 +383,7 @@ test('the Headings tab lists the headings and goes to them', async ({ page }) =>
     await page.getByRole('button', { name: 'Find', exact: true }).click();
     await page.getByRole('tab', { name: 'Headings' }).click();
     const list = page.getByRole('list', { name: 'Headings' }).getByRole('button');
+    const wide = (await pane(page).boundingBox())!.width;
     await expect(list).toHaveText(['Introduction', 'Scope', 'The end']);
     await expect(list.nth(0)).toHaveAttribute('aria-current', 'location');
     const [one, two] = await boxes(list.locator('span'));
@@ -379,6 +404,10 @@ test('the Headings tab lists the headings and goes to them', async ({ page }) =>
 
     await page.getByRole('textbox', { name: 'Search headings' }).fill('SCO');
     await expect(list).toHaveText(['Scope']);
+    await page.getByRole('tab', { name: 'Find' }).click();
+    await expect(count(page)).toHaveText('1 result');
+    expect((await pane(page).boundingBox())!.width, 'the page stays put').toBe(wide);
+    await page.getByRole('tab', { name: 'Headings' }).click();
     /* The document's own keys go on at the heading. */
     await list.first().click();
     await page.keyboard.press('Escape');
