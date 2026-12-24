@@ -83,12 +83,27 @@ fn arrow(direction: MoveDirection) -> Command {
     }
 }
 
-/// Letter, arrow, Enter, Backspace, undo where the caret is, and a letter
-/// more of a word an input method composes: the median of each, as
-/// (command + broadcasts).
-fn rows_of(e: &mut Engine, rounds: usize) -> String {
-    let mut rows: [Vec<(f64, f64)>; 6] = Default::default();
-    for _ in 0..rounds {
+/// What [`rows_of`] measures.
+const KEYS: [&str; 8] = [
+    "letter",
+    "arrow",
+    "Enter",
+    "Backspace",
+    "undo",
+    "click",
+    "drag",
+    "composing",
+];
+
+/// Letter, arrow, Enter, Backspace, undo where the caret is, then a click on
+/// page `page` and one step of a drag from there (issue #1144), and a letter
+/// more of a word an input method composes: the median of each, as (command +
+/// broadcasts).
+fn rows_of(e: &mut Engine, rounds: usize, page: usize) -> String {
+    let page = page as u32;
+    let mut rows: [Vec<(f64, f64)>; KEYS.len()] = Default::default();
+    for round in 0..rounds {
+        let caret = e.selection.clone();
         rows[0].push(keystroke(e, insert("x")));
         rows[1].push(keystroke(e, arrow(MoveDirection::Right)));
         rows[2].push(keystroke(e, Command::SplitParagraph { at: None }));
@@ -104,9 +119,18 @@ fn rows_of(e: &mut Engine, rounds: usize) -> String {
         for text in ["k", "ka"] {
             let (text, target_range) = (text.to_string(), None);
             let update = Command::UpdateComposition { text, target_range };
-            rows[5].push(keystroke(e, update));
+            rows[7].push(keystroke(e, update));
         }
         keystroke(e, Command::EndComposition { commit: false });
+        let at = |down: f32| bridge::Point {
+            x: 200.0,
+            y: 160.0 + 20.0 * round as f32 + down,
+        };
+        let click = Command::PlaceCaretAtPoint { page, at: at(0.0) };
+        rows[5].push(keystroke(e, click));
+        let drag = Command::ExtendSelectionToPoint { page, at: at(90.0) };
+        rows[6].push(keystroke(e, drag));
+        e.selection = caret;
     }
     let cells = rows.iter().map(|r| {
         let cmd = median(r.iter().map(|x| x.0).collect());
@@ -145,41 +169,42 @@ fn profile_long_table() {
             if let Some(s) = e.selection.as_mut() {
                 (s.anchor, s.caret) = (caret.clone(), caret);
             }
-            let cells = rows_of(&mut e, 5);
             let pages = e.layout_snapshot.borrow().as_ref().map(|s| s.pages.len());
+            let cells = rows_of(&mut e, 5, 0);
             eprintln!("whole={whole:<5} row={row:?} pages={pages:?}  {cells}");
         }
     }
 }
 
-/// The rows of the report table ([`rows_of`]), at
-/// the middle of what is laid out, with the first pages only and with every
-/// page laid out.
+/// The rows of the report table ([`KEYS`]) on a page behind the middle of
+/// what is laid out, with the first pages only and with every page laid out:
+/// of plain text, and of the same text with a picture, 300 comments and a
+/// tracked change on its first and on its last page, in two views.
 #[test]
 #[ignore = "manual timing harness, not a correctness gate"]
 fn profile_long_document() {
     const ROUNDS: usize = 9;
+    use bridge::MarkupView::{AllMarkup, SimpleMarkup};
+    let head = KEYS.map(|k| format!("{k:>18}")).join(" ");
     eprintln!(
-        "{:<8} {:<12} {:>6}  {:>18} {:>18} {:>18} {:>18} {:>18} {:>18}",
-        "fixture",
-        "laid out",
-        "pages",
-        "letter",
-        "arrow",
-        "Enter",
-        "Backspace",
-        "undo",
-        "composing"
+        "{:<24} {:<12} {:>6}  {head}",
+        "fixture", "laid out", "pages"
     );
-    for label in ["50p", "500p"] {
+    for (label, view) in [
+        ("50p", AllMarkup),
+        ("500p", AllMarkup),
+        ("review-500p", AllMarkup),
+        ("review-500p", SimpleMarkup),
+    ] {
         for whole in [false, true] {
             let mut e = shell_engine(label);
             if whole {
                 e.lazy_layout.min_target_y = 1.0e9;
             }
+            block_on(e.apply(Command::SetMarkupView { view }));
             block_on(e.apply(arrow(MoveDirection::Right)));
             e.build_a11y_delta();
-            let (pages, at) = {
+            let (pages, page, at) = {
                 let snap = e.layout_snapshot.borrow();
                 let s = snap.as_ref().expect("laid out");
                 let page = s.page_paths.len() * 4 / 5;
@@ -187,14 +212,17 @@ fn profile_long_document() {
                     .first()
                     .and_then(EngineBlockPath::last_block_index)
                     .unwrap_or(0);
-                (s.pages.len(), top)
+                (s.pages.len(), page, top)
             };
             place_caret(&mut e, at, 5);
-            let cells = rows_of(&mut e, ROUNDS);
+            let cells = rows_of(&mut e, ROUNDS, page);
             eprintln!(
-                "{label:<8} {:<12} {pages:>6}  {}",
+                "{:<24} {:<12} {pages:>6}  {cells}",
+                format!(
+                    "{label} {}",
+                    if view == SimpleMarkup { "simple" } else { "" }
+                ),
                 if whole { "all pages" } else { "first pages" },
-                cells
             );
         }
     }

@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import type { Event } from '@nge/core';
+import type { DocFormat, Event } from '@nge/core';
 import { createDocumentSaves } from './documentSaves';
 
 /* Issue #976 - a save and an export under way at once: each answer becomes its
  * own file. */
 
-const WORD = 'PK\u0003\u0004 the Word file';
+const WORD = 'the Word file';
 const HTML = '<!DOCTYPE html><p>text</p>';
 
 interface SavedFile {
@@ -34,11 +34,13 @@ function rig() {
         /** Ctrl+S: the answer is only heard by the listener. */
         ctrlS: () => void save().catch(() => {}),
         rename: (to: string) => (name = to),
-        answer: async (text: string) => {
+        answer: async (text: string, format: DocFormat = 'docx') => {
             const bytes = new TextEncoder().encode(text);
-            waiting.shift()!.resolve({ type: 'DOCUMENT_SAVED', bytes, size: bytes.length } as Event);
-            saves.onSaved(bytes);
+            const evt = { type: 'DOCUMENT_SAVED', bytes, size: bytes.length, format } as const;
+            waiting.shift()!.resolve(evt);
+            const taken = saves.onSaved(evt);
             await Promise.resolve();
+            return taken;
         },
         restart: () => waiting.shift()!.reject(new Error('the worker restarted')),
         refuse: () => waiting.shift()!.resolve({ type: 'ERROR', message: 'no' } as Event),
@@ -50,8 +52,8 @@ describe('createDocumentSaves', () => {
         const r = rig();
         r.ctrlS();
         const exported = r.saves.exportAs('html');
-        await r.answer(WORD);
-        await r.answer(HTML);
+        expect(await r.answer(WORD)).toBe(true);
+        expect(await r.answer(HTML, 'html'), 'its own request takes it').toBe(false);
         await exported;
         expect(r.files.map((f) => [f.name, f.text])).toEqual([
             ['report.docx', WORD],
@@ -80,10 +82,26 @@ describe('createDocumentSaves', () => {
 
         const exported = r.saves.exportAs('plain_text');
         r.rename('another');
-        await r.answer('plain text');
+        await r.answer('plain text', 'plain_text');
         await exported;
         expect(r.files).toEqual([
             { name: 'report.txt', mime: 'text/plain;charset=utf-8', text: 'plain text' },
         ]);
+    });
+
+    it('a Word file has the ending of what it is (#1193)', async () => {
+        const r = rig();
+        for (const format of ['docx', 'dotx', 'docm', 'dotm'] as const) {
+            r.ctrlS();
+            await r.answer(WORD, format);
+        }
+        expect(r.files.map((f) => f.name)).toEqual([
+            'report.docx',
+            'report.dotx',
+            'report.docm',
+            'report.dotm',
+        ]);
+        expect(r.files[1]?.mime).toContain('wordprocessingml.template');
+        expect(new Set(r.files.map((f) => f.mime)).size).toBe(4);
     });
 });

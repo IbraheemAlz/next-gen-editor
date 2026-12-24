@@ -4,6 +4,7 @@
 
 use super::{revision_ids, source_bytes_trusted};
 use crate::schema::change_tag;
+use crate::schema::personal_info::signature_of;
 use engine::{Paragraph, Revision, RevisionKind};
 use std::collections::HashMap;
 
@@ -39,12 +40,10 @@ impl<'a> ChangeTags<'a> {
         let change = (rev.kind, rev.id, rev.author.as_str(), rev.date.as_str());
         match self.0.get(&change) {
             Some(tag) => revision_ids::with_token(tag, rev.id),
-            None => change_tag::made(
-                rev.kind,
-                &revision_ids::token(rev.id),
-                &rev.author,
-                &rev.date,
-            ),
+            None => {
+                let (author, date) = signature_of(rev);
+                change_tag::made(rev.kind, &revision_ids::token(rev.id), author, date)
+            }
         }
     }
 }

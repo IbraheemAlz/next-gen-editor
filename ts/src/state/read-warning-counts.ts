@@ -25,6 +25,8 @@ const KIND_RANK: Record<ReadWarningKind, number> = {
     MalformedPart: 10,
     LegacyContentNotImported: 11,
     PictureNotLoaded: 12,
+    DigitallySigned: 13,
+    MacrosNotRun: 14,
 };
 
 /** Issue #406 — `bridge::read_warning_counts`: fold an open's coalesced

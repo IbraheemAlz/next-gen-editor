@@ -13,6 +13,7 @@ import type {
     TablePropertiesReport,
 } from '@nge/core';
 import { DEFAULT_BORDER_EIGHTH_PT } from './borderPen';
+import { t } from './language';
 import { fromHex, toHex } from './pagePalette';
 
 export type CellLine = Exclude<keyof BridgeCellBorders, 'between'>;
@@ -31,6 +32,14 @@ export const LINE_NAMES: Record<CellLine, string> = {
     left: 'Left',
     tl2br: 'Diagonal down',
     tr2bl: 'Diagonal up',
+};
+export const BORDER_NAMES: Record<CellLine, string> = {
+    top: 'Top border',
+    right: 'Right border',
+    bottom: 'Bottom border',
+    left: 'Left border',
+    tl2br: 'Diagonal down border',
+    tr2bl: 'Diagonal up border',
 };
 
 /** Word's line of a new border: single, 1/2 pt, automatic colour. */
@@ -94,22 +103,24 @@ const same = (a: BridgeBorderStroke | undefined, b: BridgeBorderStroke | undefin
 export function cellPatch(
     opened: CellPropertiesForm,
     form: CellPropertiesForm,
-    t: TablePropertiesReport,
+    table: TablePropertiesReport,
 ): { patch: TablePropertiesPatch | undefined } | { error: string } {
-    const cells = selected(t);
+    const cells = selected(table);
     const hex = form.shading?.trim();
     if (hex === '' && opened.shading !== '') {
         cells.fill = { kind: 'NONE' };
     } else if (hex) {
         const color = fromHex(hex);
-        if (!color) return { error: `Invalid shading hex: "${hex}". Use #RRGGBB or RRGGBB.` };
+        if (!color) {
+            return { error: t('Invalid shading hex: "{hex}". Use #RRGGBB or RRGGBB.', { hex }) };
+        }
         if (toHex(color) !== opened.shading) cells.fill = { kind: 'COLOR', color };
     }
     const changed: CellLines = {};
     for (const line of LINES) {
         if (!same(form.borders[line], opened.borders[line])) changed[line] = form.borders[line];
     }
-    const { borders } = linesPatch(changed, t).cells ?? {};
+    const { borders } = linesPatch(changed, table).cells ?? {};
     if (borders && Object.keys(borders).length > 0) cells.borders = borders;
     return { patch: cells.fill || cells.borders ? { cells } : undefined };
 }

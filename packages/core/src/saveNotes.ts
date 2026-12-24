@@ -11,6 +11,7 @@
  * Headless and pure (no DOM, no engine): `@nge/ui`'s `RecoveryBanner`
  * renders the notice, a host with its own chrome can word it differently.
  */
+import { t, tn } from './i18n';
 import type { RecoveryNotice } from './recovery';
 import type { SaveNote, SaveNoteKind } from './types';
 
@@ -28,13 +29,14 @@ function noteCount(n: SaveNote): number {
         case 'STALE_MARKUP_CLAMPED':
             return n.markers;
         case 'INLINE_WRAPPER_WIDENED':
+        case 'BINDINGS_REMOVED':
             return n.count;
+        case 'MACROS_LEFT_OUT':
+        case 'SIGNATURE_REMOVED':
+            return 1;
     }
 }
 
-function plural(n: number, one: string, many: string): string {
-    return n === 1 ? one : many;
-}
 
 /** The PascalCase class of a note (the telemetry code). A `Record`, so a
  *  new bridge variant fails `tsc` until it is classified here. */
@@ -42,6 +44,9 @@ const NOTE_KIND: Record<SaveNote['type'], SaveNoteKind> = {
     FORBIDDEN_CHARACTERS_REPLACED: 'ForbiddenCharactersReplaced',
     STALE_MARKUP_CLAMPED: 'StaleMarkupClamped',
     INLINE_WRAPPER_WIDENED: 'InlineWrapperWidened',
+    MACROS_LEFT_OUT: 'MacrosLeftOut',
+    SIGNATURE_REMOVED: 'SignatureRemoved',
+    BINDINGS_REMOVED: 'BindingsRemoved',
 };
 
 export function saveNoteKind(n: SaveNote): SaveNoteKind {
@@ -52,37 +57,85 @@ export function saveNoteKind(n: SaveNote): SaveNoteKind {
 export function describeSaveNote(n: SaveNote): string {
     switch (n.type) {
         case 'FORBIDDEN_CHARACTERS_REPLACED':
-            return (
-                `${n.count} ${plural(n.count, 'character', 'characters')} could not be saved ` +
-                `and ${plural(n.count, 'was', 'were')} replaced.`
+            return tn(
+                n.count,
+                '1 character could not be saved and was replaced.',
+                '{n} characters could not be saved and were replaced.',
             );
         case 'STALE_MARKUP_CLAMPED':
-            return (
-                `${n.markers} form-field or content-control ` +
-                `${plural(n.markers, 'marker', 'markers')} could not be placed exactly and ` +
-                `${plural(n.markers, 'was', 'were')} moved to the nearest valid position.`
+            return tn(
+                n.markers,
+                '1 form-field or content-control marker could not be placed exactly and was ' +
+                    'moved to the nearest valid position.',
+                '{n} form-field or content-control markers could not be placed exactly and were ' +
+                    'moved to the nearest valid position.',
             );
         case 'INLINE_WRAPPER_WIDENED':
-            return (
-                `${n.count} content ${plural(n.count, 'control', 'controls')} ` +
-                `${plural(n.count, 'was', 'were')} widened to keep the file valid.`
+            return tn(
+                n.count,
+                '1 content control was widened to keep the file valid.',
+                '{n} content controls were widened to keep the file valid.',
+            );
+        case 'MACROS_LEFT_OUT':
+            return t('The macros are not in the saved copy.');
+        case 'SIGNATURE_REMOVED':
+            return t('The digital signature was removed because the document was changed.');
+        case 'BINDINGS_REMOVED':
+            return tn(
+                n.count,
+                '1 field you changed is no longer filled in from the document’s properties or data.',
+                '{n} fields you changed are no longer filled in from the document’s properties or data.',
             );
     }
 }
 
+/** What a changed file cannot keep, and why (issues #1190, #1193, #1197).
+ *  Nothing is wrong with the text, so there is nothing to review. `undefined`
+ *  for a repair. */
+function leftOut(n: SaveNote): RecoveryNotice | undefined {
+    const notice = (detail: string): RecoveryNotice => ({
+        kind: 'save-notes',
+        title: describeSaveNote(n),
+        detail,
+    });
+    switch (n.type) {
+        case 'MACROS_LEFT_OUT':
+            return notice(
+                t('A .docx or .dotx file cannot hold macros. The file you opened still has them.'),
+            );
+        case 'SIGNATURE_REMOVED':
+            return notice(t('It vouched for the document as it was signed.'));
+        case 'BINDINGS_REMOVED':
+            return notice(
+                t('What you typed is saved. Word would have put the old text back.'),
+            );
+        case 'FORBIDDEN_CHARACTERS_REPLACED':
+        case 'STALE_MARKUP_CLAMPED':
+        case 'INLINE_WRAPPER_WIDENED':
+            return undefined;
+    }
+}
+
+/** The file is not quite the document on the screen: the user should look. */
+export const isSaveRepair = (n: SaveNote): boolean => leftOut(n) === undefined;
+
 /**
- * The notice a save report warrants; `[]` for a clean save (and for an
- * empty report). One line per note kind, in the order the engine sent.
+ * The notices a save report warrants; `[]` for a clean save (and for an
+ * empty report): one for the repairs, a line per kind in the order the engine
+ * sent, and one for each thing the file could not keep.
  */
 export function saveNotices(notes: readonly SaveNote[]): RecoveryNotice[] {
-    if (notes.length === 0) return [];
+    const repairs = notes.filter(isSaveRepair);
+    const notices = notes.map(leftOut).filter((n) => n !== undefined);
+    if (repairs.length === 0) return notices;
     return [
         {
             kind: 'save-notes',
-            title: 'Your file was saved with repairs',
-            detail: 'The saved file differs from the document on screen:',
-            lines: notes.map(describeSaveNote),
-            action: 'Review the affected text, then save again.',
+            title: t('Your file was saved with repairs'),
+            detail: t('The saved file differs from the document on screen:'),
+            lines: repairs.map(describeSaveNote),
+            action: t('Review the affected text, then save again.'),
         },
+        ...notices,
     ];
 }

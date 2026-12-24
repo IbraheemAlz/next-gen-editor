@@ -10,10 +10,12 @@
  */
 import { createMemo, For, type Component } from 'solid-js';
 import { createThemeColors } from '@nge/core';
+import { t } from './language';
 import {
     gridStep,
     PALETTE_COLUMNS,
     STANDARD_COLORS,
+    swatchName,
     themePalette,
     type PaletteColor,
 } from './pagePalette';
@@ -68,8 +70,8 @@ export const ColorPalette: Component<ColorPaletteProps> = (props) => {
                                 type="button"
                                 role={props.inMenu ? 'menuitemradio' : 'radio'}
                                 aria-checked={c === checked()}
-                                aria-label={c.name}
-                                title={c.name}
+                                aria-label={swatchName(c)}
+                                title={swatchName(c)}
                                 tabIndex={props.inMenu || c === stop() ? 0 : -1}
                                 style={{ 'background-color': c.hex }}
                                 onClick={() => props.onPick(c)}
@@ -83,8 +85,8 @@ export const ColorPalette: Component<ColorPaletteProps> = (props) => {
 
     return (
         <>
-            <Group label="Theme Colors" colors={theme()} />
-            <Group label="Standard Colors" colors={STANDARD_COLORS} />
+            <Group label={t('Theme Colors')} colors={theme()} />
+            <Group label={t('Standard Colors')} colors={STANDARD_COLORS} />
         </>
     );
 };

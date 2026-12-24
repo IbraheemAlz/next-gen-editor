@@ -990,6 +990,9 @@ pub struct ParagraphBox {
     /// What tracked changes show beside the text ([`ReviewMarks`]).
     /// Paint-only — it never moves geometry (not part of any fingerprint).
     pub review_mark: Option<Box<ReviewMarks>>,
+    /// Issue #1261 — the text the box was laid out from, for the formatting
+    /// marks ([`crate::format_marks`]). Paint-only like the above.
+    pub source: Option<std::sync::Arc<crate::ParagraphSource>>,
 }
 
 /// What a paragraph's tracked changes show beside its own text.
@@ -1063,6 +1066,9 @@ pub struct ParaFlow {
     /// on, and nothing but where that line stands depends on the width
     /// ([`ParagraphBox::move_to_width`]).
     pub fits_from: Option<f32>,
+    /// Issue #1261 — the last paragraph of a table cell: its end is the
+    /// cell's.
+    pub ends_cell: bool,
 }
 
 impl ParagraphBox {
@@ -1089,6 +1095,7 @@ impl ParagraphBox {
             keep_next: false,
             flow: ParaFlow::default(),
             review_mark: None,
+            source: None,
         }
     }
 
@@ -1760,6 +1767,20 @@ pub struct ColumnRegion {
     pub bottom: f32,
 }
 
+/// The column a block of a page flows in ([`PageBox::column_of`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PageColumn {
+    /// Its place in the order the text runs in: the part of the page (one per
+    /// section on it), then the column, which counts from the right in a
+    /// right-to-left section.
+    pub order: (usize, usize),
+    /// Where it stands, content-relative.
+    pub band: engine::ColumnBand,
+    /// How far its leading edge (the right one in a right-to-left section)
+    /// stands from that of the section's text area: 0 for the first column.
+    pub inset: f32,
+}
+
 /// Issue #460 — stroke width of the `w:sep` line between columns (the
 /// footnote separator's weight), in POINTS: a painter multiplies it by
 /// [`PageBox::scale`] (issue #647). Paint and PDF share it.
@@ -1789,18 +1810,44 @@ impl PageBox {
     /// flows across the whole text area. THE lookup the float resolver and
     /// engine-wasm's hit-test click bands share.
     pub fn column_band_of(&self, block_idx: usize) -> engine::ColumnBand {
-        match (self.region_of(block_idx), self.blocks.get(block_idx)) {
-            (Some(region), Some(block)) => region.layout.column(block.column_in(&region.layout)),
-            _ => engine::ColumnBand {
-                x: 0.0,
-                width: self.size.width - self.margins.left - self.margins.right,
+        self.column_of(block_idx).band
+    }
+
+    /// Epic #555 row 40 — [`Self::column_band_of`] with the column's place
+    /// among the page's columns.
+    pub fn column_of(&self, block_idx: usize) -> PageColumn {
+        let part = self.part_of(block_idx);
+        let region = part.map(|i| (i, &self.decor.columns[i].layout));
+        let (Some((part, layout)), Some(block)) = (region, self.blocks.get(block_idx)) else {
+            return PageColumn {
+                order: (0, 0),
+                band: engine::ColumnBand {
+                    x: 0.0,
+                    width: self.size.width - self.margins.left - self.margins.right,
+                },
+                inset: 0.0,
+            };
+        };
+        let column = block.column_in(layout);
+        let (band, area) = (layout.column(column), layout.text_area());
+        PageColumn {
+            order: (part + 1, column),
+            band,
+            inset: match layout.is_rtl() {
+                true => band.right() - area.right(),
+                false => band.x - area.x,
             },
         }
     }
 
+    /// Which of the page's column regions block `block_idx` is in.
+    fn part_of(&self, block_idx: usize) -> Option<usize> {
+        let regions = &self.decor.columns;
+        regions.iter().rposition(|r| r.first_block <= block_idx)
+    }
+
     fn region_of(&self, block_idx: usize) -> Option<&ColumnRegion> {
-        let regions = self.decor.columns.iter().rev();
-        regions.into_iter().find(|r| r.first_block <= block_idx)
+        self.part_of(block_idx).map(|i| &self.decor.columns[i])
     }
 
     /// Issue #1003 — the left and right margins of the section block
@@ -1901,6 +1948,10 @@ pub struct NoteBand {
     /// text: `first_block` is the first entry in them, `top` and `bottom` count
     /// from the band's top.
     pub columns: Vec<ColumnRegion>,
+    /// Issue #1183 — the entries with text of the page above them, each with
+    /// the separator over it: sections that share the page have endnotes of
+    /// their own there.
+    pub reopened: Vec<(usize, NoteSeparator)>,
 }
 
 impl NoteBand {
@@ -1913,11 +1964,28 @@ impl NoteBand {
     /// line. Paint and PDF share it. It stands over the first note, so over
     /// the first column of notes in columns (measured, issue #722).
     pub fn separator_rule(&self, page: &PageBox) -> Option<(f32, f32, f32, f32)> {
-        let first = self.entries.first()?;
-        let (x, top, width, height) =
-            self.separator
-                .rule(first.width, self.y, self.continuation, page.scale)?;
-        Some((page.margins.left + first.origin.x + x, top, width, height))
+        self.rule_over(0, &self.separator, self.continuation, page)
+    }
+
+    /// Every separator line of the band: that one, and those over the notes
+    /// that follow text (issue #1183).
+    pub fn separator_rules(&self, page: &PageBox) -> Vec<(f32, f32, f32, f32)> {
+        let again = self.reopened.iter();
+        let again = again.filter_map(|(i, separator)| self.rule_over(*i, separator, false, page));
+        self.separator_rule(page).into_iter().chain(again).collect()
+    }
+
+    fn rule_over(
+        &self,
+        entry: usize,
+        separator: &NoteSeparator,
+        continued: bool,
+        page: &PageBox,
+    ) -> Option<(f32, f32, f32, f32)> {
+        let note = self.entries.get(entry)?;
+        let y = self.y + note.origin.y;
+        let (x, top, width, height) = separator.rule(note.width, y, continued, page.scale)?;
+        Some((page.margins.left + note.origin.x + x, top, width, height))
     }
 
     /// Issue #722 — the lines between columns of notes, as page-relative
