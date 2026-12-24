@@ -29,15 +29,20 @@
 //! Word writes it.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 use text_pipeline::{ShapingDirection, TypedKind, TypedMark, first_strong_direction, typed_marks};
 
 use crate::tracked_format::Look;
 use crate::{
     Block, DocumentTree, GrabBag, InlineKind, Lang, NoteKind, NoteStory, Paragraph, ReviewStamp,
-    RevisionKind, SpanStyle, StyleCascade, Table, TableCellLayer, TableStyle, TextBoxStory,
+    RevisionKind, Shared, SpanStyle, StyleCascade, Table, TableCellLayer, TableStyle, TextBoxStory,
     TextDirection, Vector, resolve_cell_layer,
 };
+
+#[cfg(test)]
+thread_local! {
+    /// How many stories beside the body were compared.
+    pub(crate) static STORIES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// Stands for the end of a paragraph among its characters.
 const END: char = '\u{2029}';
@@ -68,7 +73,12 @@ impl DocumentTree {
             review,
         };
         let blocks = edit.body(&before.blocks, &self.blocks);
-        let parts = |was: &HashMap<String, Vec<Block>>, now: &HashMap<String, Vec<Block>>| {
+        /* A table of parts the edit shares is not read (issue #922). */
+        type Bands = Shared<HashMap<String, Vec<Block>>>;
+        let parts = |was: &Bands, now: &Bands| {
+            if was.same(now) {
+                return Vec::new();
+            }
             let part = |(rid, now): (&String, &Vec<Block>)| {
                 let was = was.get(rid).map_or(&[][..], Vec::as_slice);
                 Some((rid.clone(), edit.story(was, now)?))
@@ -77,7 +87,11 @@ impl DocumentTree {
         };
         let headers = parts(&before.headers, &self.headers);
         let footers = parts(&before.footers, &self.footers);
-        let notes = |was: &HashMap<i32, NoteStory>, now: &HashMap<i32, NoteStory>| {
+        type Notes = Shared<HashMap<i32, NoteStory>>;
+        let notes = |was: &Notes, now: &Notes| {
+            if was.same(now) {
+                return Vec::new();
+            }
             let note = |(id, now): (&i32, &NoteStory)| {
                 let was = was.get(id).map_or(&[][..], |n| n.body.as_slice());
                 Some((*id, edit.story(was, &now.body)?))
@@ -326,11 +340,7 @@ impl Edit<'_> {
         if was.ptr_eq(now) {
             return None;
         }
-        let same = |(a, b): &(&Arc<Block>, &Arc<Block>)| Arc::ptr_eq(a, b);
-        let front = was.iter_shared().zip(now.iter_shared());
-        let head = front.take_while(same).count();
-        let back = was.iter_shared().rev().zip(now.iter_shared().rev());
-        let tail = back.take_while(same).count();
+        let (head, tail) = was.common_ends(now);
         let tail = tail.min(was.len().min(now.len()) - head);
         let middle = |blocks: &Vector<Block>| (head, blocks.len() - head - tail);
         let (skip, take) = middle(was);
@@ -353,6 +363,8 @@ impl Edit<'_> {
 
     /// The blocks of a story that is not the body, where they change.
     fn story(&self, was: &[Block], now: &[Block]) -> Option<Vec<Block>> {
+        #[cfg(test)]
+        STORIES_READ.set(STORIES_READ.get() + 1);
         let plan = self.list(was, now);
         (!plan.is_empty()).then(|| {
             let mut out = now.to_vec();

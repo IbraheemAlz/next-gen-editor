@@ -503,6 +503,42 @@ fn cells_text_boxes_notes_headers_and_footers_go_through_the_door() {
     assert_eq!(runs(blocks[0].as_paragraph().unwrap()), "@ @");
 }
 
+/// Every key asks here: what the edit shares with the document before it is
+/// not compared, however many notes there are.
+#[test]
+fn a_letter_compares_only_the_parts_it_changed() {
+    let mut d = doc(vec![marked("word", LTR)]);
+    let text = || vec![Block::Paragraph(marked("a note", LTR))];
+    for id in 1..50 {
+        for kind in [NoteKind::Footnote, NoteKind::Endnote] {
+            let note = NoteStory {
+                id,
+                kind,
+                body: text(),
+                ..Default::default()
+            };
+            d.note_stories_mut(kind).insert(id, note);
+        }
+        d.headers.insert(format!("h{id}"), text());
+        d.footers.insert(format!("f{id}"), text());
+    }
+    let compared = |edit: DocumentTree| {
+        STORIES_READ.set(0);
+        let now = edit.with_run_marks(&d, None);
+        (STORIES_READ.get(), now)
+    };
+    assert_eq!(compared(d.insert_text(pos(0, 4), "s")).0, 0);
+    let mut edit = d.clone();
+    let note = edit
+        .note_stories_mut(NoteKind::Endnote)
+        .get_mut(&7)
+        .unwrap();
+    note.body = vec![Block::Paragraph(marked(&format!("a {A} note"), LTR))];
+    let (n, now) = compared(edit);
+    assert_eq!(n, 49, "the endnotes");
+    assert!(runs(now.endnote_stories[&7].body[0].as_paragraph().unwrap()).contains("[@]"));
+}
+
 /// A cell's table style may mark its text.
 #[test]
 fn a_cell_reads_its_table_style() {

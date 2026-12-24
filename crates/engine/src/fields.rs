@@ -1406,10 +1406,13 @@ impl DocumentTree {
             /* From the tree edited so far: a text box inside this story may
             have changed. */
             let base = out.as_ref().unwrap_or(self);
-            let Some(blocks) = base.story_blocks(&story) else {
-                continue;
+            let blocks: Vector<Block> = match story.is_body() {
+                true => base.blocks.clone(),
+                false => match base.story_blocks(&story) {
+                    Some(blocks) => blocks.into(),
+                    None => continue,
+                },
             };
-            let blocks: Vector<Block> = blocks.into_iter().collect();
             let mut edits = Vec::new();
             let Some(changed) = restamp_blocks(
                 &blocks,
@@ -1426,16 +1429,16 @@ impl DocumentTree {
             ) else {
                 continue;
             };
-            let Some(mut next) = base.with_story_blocks(&story, changed.into_iter().collect())
-            else {
-                continue;
-            };
             if story.is_body() {
+                let mut next = base.with_blocks(changed);
                 for (path, edit) in &edits {
                     next.remap_text_edit_record(path, *edit);
                 }
+                out = Some(next);
+            } else if let Some(next) = base.with_story_blocks(&story, changed.into_iter().collect())
+            {
+                out = Some(next);
             }
-            out = Some(next);
         }
         out
     }
@@ -1463,22 +1466,29 @@ fn restamp_blocks(
     resolve: &mut impl FnMut(&BlockPath, usize, &Field, &Paragraph) -> Option<String>,
     edits: &mut Vec<(BlockPath, TextEdit)>,
 ) -> Option<Vector<Block>> {
-    let mut steps = Vec::new();
-    restamp_block_list(blocks.iter(), &mut steps, 0, resolve, edits)
-        .map(|v| v.into_iter().collect())
+    let changed = restamp_block_list(blocks.iter(), &mut Vec::new(), 0, resolve, edits);
+    if changed.is_empty() {
+        return None;
+    }
+    /* The others stay the very same blocks. */
+    let mut out = blocks.clone();
+    for (at, block) in changed {
+        out.set(at, block);
+    }
+    Some(out)
 }
 
-/// [`restamp_blocks`] over one block list (`steps` = the path into it).
+/// The blocks of one block list that change, with their places (`steps` = the
+/// path into it).
 fn restamp_block_list<'a>(
     blocks: impl Iterator<Item = &'a Block>,
     steps: &mut Vec<PathStep>,
     depth: u32,
     resolve: &mut impl FnMut(&BlockPath, usize, &Field, &Paragraph) -> Option<String>,
     edits: &mut Vec<(BlockPath, TextEdit)>,
-) -> Option<Vec<Block>> {
-    let blocks: Vec<&Block> = blocks.collect();
-    let mut out: Option<Vec<Block>> = None;
-    for (bi, block) in blocks.iter().enumerate() {
+) -> Vec<(usize, Block)> {
+    let mut out = Vec::new();
+    for (bi, block) in blocks.enumerate() {
         steps.push(PathStep::Block(bi as u32));
         let changed = match block {
             Block::Paragraph(p) => {
@@ -1493,10 +1503,7 @@ fn restamp_block_list<'a>(
             Block::Table(_) => None,
         };
         steps.pop();
-        if let Some(nb) = changed {
-            let v = out.get_or_insert_with(|| blocks.iter().map(|b| (*b).clone()).collect());
-            v[bi] = nb;
-        }
+        out.extend(changed.map(|block| (bi, block)));
     }
     out
 }
@@ -1519,8 +1526,8 @@ fn restamp_table(
             });
             let changed = restamp_block_list(cell.blocks.iter(), steps, depth + 1, resolve, edits);
             steps.pop();
-            if let Some(blocks) = changed {
-                table.get_or_insert_with(|| t.clone()).rows[ri].cells[ci].blocks = blocks;
+            for (at, block) in changed {
+                table.get_or_insert_with(|| t.clone()).rows[ri].cells[ci].blocks[at] = block;
             }
         }
     }
