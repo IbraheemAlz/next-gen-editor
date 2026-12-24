@@ -166,7 +166,11 @@ impl DocumentTree {
 
     /// [`Self::resolve_revisions_mapped`] over this tree's own blocks — the
     /// body, or the story the tree is rooted in.
-    fn resolve_own_revisions(&self, accept: bool, pick: &RevisionPick) -> (Self, StoryMap) {
+    pub(crate) fn resolve_own_revisions(
+        &self,
+        accept: bool,
+        pick: &RevisionPick,
+    ) -> (Self, StoryMap) {
         let mut out = self.clone();
         let mut map = StoryMap::default();
         let mut moves = ResolvedMoves::default();

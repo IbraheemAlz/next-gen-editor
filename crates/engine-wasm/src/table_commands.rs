@@ -755,8 +755,12 @@ impl Engine {
                 descending: k.descending,
             })
             .collect();
-        let sorted =
-            self.with_selection_doc(|d| d.try_sort_rows(&epath, (from, to), &keys, header));
+        let date = self.tracking_changes.then(|| self.current_review_date());
+        let review = self.review_stamp(date.as_deref());
+        let sorted = self.with_selection_doc(|d| match review {
+            Some(review) => d.tracked_sort_rows(&epath, (from, to), &keys, header, review),
+            None => d.try_sort_rows(&epath, (from, to), &keys, header),
+        });
         match sorted {
             Ok(sorted) => self.apply_table_edit(move |_| sorted, "Table sorted", true),
             Err(engine::SortRefusal::VerticalMerge) => Event::error_kind(
@@ -766,6 +770,11 @@ impl Engine {
             Err(engine::SortRefusal::BadKeys) => Event::error_kind(
                 bridge::ErrorKind::InvalidArgument,
                 "SortTable: one to three columns of the table are needed to sort by",
+            ),
+            Err(engine::SortRefusal::Untrackable) => Event::error_kind(
+                bridge::ErrorKind::CannotTrackChange,
+                "SortTable: a row with a comment, a bookmark, a note or a content control would \
+                 have to change its place, which cannot be tracked; turn off Track Changes to sort",
             ),
             Err(engine::SortRefusal::NoTable) => Event::error_kind(
                 bridge::ErrorKind::NoSuchTarget,

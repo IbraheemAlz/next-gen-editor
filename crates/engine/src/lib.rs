@@ -414,6 +414,7 @@ mod tracked_format;
 mod tracked_format_tests;
 #[cfg(test)]
 mod tracked_paste_tests;
+mod tracked_sort;
 #[cfg(test)]
 mod tracked_table_tests;
 #[cfg(test)]

@@ -48,6 +48,11 @@ pub enum SortRefusal {
     VerticalMerge,
     /// No key, more than three, or a column the table does not have.
     BadKeys,
+    /// Issue #1095 — with review mode on: two rows would have to pass each
+    /// other that hold what a document has once (a comment, a bookmark, a
+    /// note, a content control), so neither can be in its old and its new
+    /// place.
+    Untrackable,
 }
 
 /// Word's dialog has three lines.
@@ -339,7 +344,7 @@ fn markup_around(row: &TableRow) -> Option<&BodyPassthrough> {
 
 /// The envelopes around SEVERAL rows (a content control that holds rows two
 /// to five): they stay around those places while the rows in them move.
-fn shared_envelopes(rows: &[TableRow]) -> HashSet<u32> {
+pub(crate) fn shared_envelopes(rows: &[TableRow]) -> HashSet<u32> {
     let around = |r| markup_around(r).map(|b| (&b.before, &b.after));
     let mut opened = HashSet::new();
     for (before, after) in rows.iter().filter_map(around) {
@@ -394,16 +399,61 @@ fn take_envelopes(row: &mut TableRow, was: &TableRow, shared: &HashSet<u32>) {
     }
 }
 
+/// Which rows a sort moves, and where.
+pub(crate) struct SortedRows {
+    /// The rows the sort is about.
+    pub(crate) range: std::ops::RangeInclusive<usize>,
+    /// The rows of `range` that take part, by their index now, in their new
+    /// order.
+    pub(crate) order: Vec<usize>,
+}
+
 impl DocumentTree {
     /// Issue #864 — sort rows `from ..= to` of the table at `table_path`
     /// (module docs). `Ok(None)` when they are in that order already.
     pub fn try_sort_rows(
         &self,
         table_path: &BlockPath,
-        (from, to): (u32, u32),
+        rows: (u32, u32),
         keys: &[SortKey],
         header: bool,
     ) -> Result<Option<Self>, SortRefusal> {
+        let sorted = self.sorted_rows(table_path, rows, keys, header, |_| true)?;
+        let Some((t, SortedRows { range, order })) = sorted else {
+            return Ok(None);
+        };
+        let mut moved: Vec<u32> = (0..t.rows.len() as u32).collect();
+        for (now, was) in range.clone().zip(&order) {
+            moved[*was] = now as u32;
+        }
+        let Some(mut out) = self.try_mutate_table(table_path.clone(), |t| {
+            let mut sorted: Vec<_> = order.iter().map(|r| t.rows[*r].clone()).collect();
+            let shared = shared_envelopes(&t.rows);
+            if !shared.is_empty() {
+                for (row, was) in sorted.iter_mut().zip(&t.rows[range.clone()]) {
+                    take_envelopes(row, was, &shared);
+                }
+            }
+            t.rows.splice(range, sorted);
+            true
+        }) else {
+            return Ok(None);
+        };
+        out.move_comments_with_rows(table_path, &moved);
+        /* List items renumber in the new order. */
+        Ok(Some(out.with_list_markers_refreshed()))
+    }
+
+    /// The table at `table_path` and the order its rows `from ..= to` that
+    /// `takes_part` get. `None` when they stand in it already.
+    pub(crate) fn sorted_rows(
+        &self,
+        table_path: &BlockPath,
+        (from, to): (u32, u32),
+        keys: &[SortKey],
+        header: bool,
+        takes_part: impl Fn(&TableRow) -> bool,
+    ) -> Result<Option<(&Table, SortedRows)>, SortRefusal> {
         let t = self.table_at_path(table_path).ok_or(SortRefusal::NoTable)?;
         if keys.is_empty()
             || keys.len() > MAX_SORT_KEYS
@@ -426,6 +476,7 @@ impl DocumentTree {
             return Ok(None);
         }
         let mut rows: Vec<(usize, Vec<Value>)> = (first..=last)
+            .filter(|r| takes_part(&t.rows[*r]))
             .map(|r| {
                 let values = keys
                     .iter()
@@ -444,35 +495,18 @@ impl DocumentTree {
                 .find(|o| *o != Ordering::Equal)
                 .unwrap_or(Ordering::Equal)
         });
-        if rows.iter().enumerate().all(|(i, (r, _))| first + i == *r) {
+        if rows.is_sorted_by_key(|(r, _)| *r) {
             return Ok(None);
         }
-        let mut moved: Vec<u32> = (0..t.rows.len() as u32).collect();
-        for (i, (was, _)) in rows.iter().enumerate() {
-            moved[*was] = (first + i) as u32;
-        }
-        let Some(mut out) = self.try_mutate_table(table_path.clone(), |t| {
-            let mut sorted: Vec<_> = rows.iter().map(|(r, _)| t.rows[*r].clone()).collect();
-            let shared = shared_envelopes(&t.rows);
-            if !shared.is_empty() {
-                for (row, was) in sorted.iter_mut().zip(&t.rows[first..=last]) {
-                    take_envelopes(row, was, &shared);
-                }
-            }
-            t.rows.splice(first..=last, sorted);
-            true
-        }) else {
-            return Ok(None);
-        };
-        out.move_comments_with_rows(table_path, &moved);
-        /* List items renumber in the new order. */
-        Ok(Some(out.with_list_markers_refreshed()))
+        let order = rows.into_iter().map(|(r, _)| r).collect();
+        let range = first..=last;
+        Ok(Some((t, SortedRows { range, order })))
     }
 
     /// Comments follow the rows of the table at `table`, whose row `r` is
     /// row `moved[r]` now. One over several rows covers them wherever they
     /// went, from the first to the last.
-    fn move_comments_with_rows(&mut self, table: &BlockPath, moved: &[u32]) {
+    pub(crate) fn move_comments_with_rows(&mut self, table: &BlockPath, moved: &[u32]) {
         let d = table.steps.len();
         let row_of = |p: &LogicalPos| match p.path.steps.get(d) {
             Some(PathStep::Cell { row, .. }) if p.path.steps[..d] == table.steps[..] => {
