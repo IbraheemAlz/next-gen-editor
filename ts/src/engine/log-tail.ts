@@ -20,11 +20,16 @@
  *
  * After a crash `recover()` hands over what the storage does not have
  * (`handOver`): the rows, and behind them the commands the engine never came
- * to. Only the one it died in is not run again.
+ * to. Only the one it died in is not run again, and what hangs on it (`without`).
  *
  * Issue #1370 - a page that goes away takes the same along. It leaves its tail to
  * the next page (`leave`, `page-note.ts`), which goes on with it as if its own
  * engine had died (`takeUp`).
+ *
+ * Issue #1386 - a replay has no pages, so it ends in front of the first click. What
+ * was typed behind one belongs where the click went: it waits here (`later`) until the
+ * next engine has the pages that were clicked on, and is posted then like anything
+ * else somebody does (`EngineClient.pagesStand`).
  *
  * Pure (no wasm, no DOM, no storage): both sides import it, vitest covers it. */
 import { commandMeta } from '@nge/core/command-meta';
@@ -180,25 +185,93 @@ export const withoutContent = ({ cmd, clock }: SentCommand): SentCommand => ({
     moved: true,
 });
 
-/** What of `queue` a replay can run. It has no layout, so it ends at the first
- *  command that needs one: what is typed behind a click belongs where the click
- *  went. `lost`: the changes among the others. */
-function resumable(queue: readonly SentCommand[]): { run: SentCommand[]; lost: number } {
+/** What of `queue` can still be done. `run`: by a replay. It has no layout, so it
+ *  ends at the first command that needs one, and does not know the pictures a paste
+ *  only names. `later`: the rest, once there are pages. `lost`: the changes among
+ *  what is left: another document takes everything behind it along. */
+function resumable(queue: readonly SentCommand[]): {
+    run: SentCommand[];
+    later: SentCommand[];
+    lost: number;
+} {
     const run: SentCommand[] = [];
+    const later: SentCommand[] = [];
     let lost = 0;
+    let paged = false;
     for (const [i, sent] of queue.entries()) {
         const { journal, new_document } = commandMeta(sent.cmd.type);
+        if (new_document) {
+            lost += queue.slice(i).filter(changesDocument).length;
+            break;
+        }
         /* Of what is gone there is nothing left to look into (`withoutContent`). */
         const gone = sent.moved === true;
-        if (journal === 'resolved' || new_document || (!gone && namesPictures(sent.cmd))) {
-            return { run, lost: lost + queue.slice(i).filter(changesDocument).length };
-        }
+        paged ||= journal === 'resolved' || (!gone && namesPictures(sent.cmd));
         /* A picture whose bytes the dead worker took, a paste too large for a note.
            What is typed behind it goes where the caret is without it, too. */
         if (gone) lost += changesDocument(sent) ? 1 : 0;
-        else if (isJournalled(sent.cmd)) run.push(sent);
+        else if (isJournalled(sent.cmd)) (paged ? later : run).push(sent);
     }
-    return { run, lost };
+    return { run, later, lost };
+}
+
+/** They move the selection, but not to another place for what is typed. */
+const STAYS_PUT: ReadonlySet<Command['type']> = new Set([
+    'BEGIN_COMPOSITION',
+    'UPDATE_COMPOSITION',
+    'SET_FIELD_CODE_VIEW',
+    'SET_MARKUP_VIEW',
+]);
+
+/** They go where they point to, whatever was in front of them. */
+const PRESSES: ReadonlySet<Command['type']> = new Set([
+    'PLACE_CARET_AT_POINT',
+    'SELECT_WORD_AT',
+    'SELECT_PARAGRAPH_AT',
+    'SELECT_CELL_AT',
+    'SELECT_UNITS_IN_PAGE',
+]);
+
+/** They stay in the text that is open. Behind any other move it may be a header or a
+ *  note, and there a click goes to another place. */
+const STAYS_IN_TEXT: ReadonlySet<Command['type']> = new Set([
+    ...PRESSES,
+    'MOVE_CARET',
+    'EXTEND_SELECTION',
+    'EXTEND_SELECTION_TO_POINT',
+    'SELECT_ALL',
+    'BEGIN_COMPOSITION',
+    'UPDATE_COMPOSITION',
+]);
+
+/** What is left of `queue` when `gone`, the command in front of it, is not run
+ *  again, and how many changes are lost with that one. Without the document that was
+ *  opened it is nothing. Without the click nobody knows where the words behind it
+ *  belong, or from where a drag selects: both go, up to the next click. */
+function without(
+    gone: SentCommand,
+    queue: readonly SentCommand[],
+): { queue: SentCommand[]; lost: number } {
+    const { mutates_doc, moves_selection, new_document } = commandMeta(gone.cmd.type);
+    if (new_document) return { queue: [], lost: 1 + queue.filter(changesDocument).length };
+    if (mutates_doc || !moves_selection || STAYS_PUT.has(gone.cmd.type)) {
+        return { queue: [...queue], lost: mutates_doc ? 1 : 0 };
+    }
+    const left: SentCommand[] = [];
+    let lost = 0;
+    let sameText = STAYS_IN_TEXT.has(gone.cmd.type);
+    for (const [i, sent] of queue.entries()) {
+        const { type } = sent.cmd;
+        const { mutates_doc, moves_selection, new_document } = commandMeta(type);
+        if (new_document || (sameText && PRESSES.has(type))) {
+            left.push(...queue.slice(i));
+            break;
+        }
+        if (mutates_doc) lost += 1;
+        else if (moves_selection) sameText &&= STAYS_IN_TEXT.has(type);
+        else left.push(sent);
+    }
+    return { queue: left, lost };
 }
 
 /** Issue #1370 - a page's tail, as the next page gets it. */
@@ -211,7 +284,8 @@ export interface LeftTail {
     unrun: SentCommand[];
     firstIsFatal?: true;
     lost: number;
-    /** How many engines were given `unrun` and did not come to its end. */
+    /** How many engines that were up had `unrun` and did not come to its end; of
+     *  what waited for the pages, not to the end of its first command. */
     tries: number;
 }
 
@@ -228,6 +302,8 @@ export interface Handover {
     unstored: number[];
     /** Of these, the commands the dead engine never came to. */
     resumed: LoggedCommand[];
+    /** Issue #1386 - and what of them needs the pages. */
+    later: SentCommand[];
     /** Changes to the document that are gone: the one the engine died in, and
      *  what cannot be run again behind it. */
     lost: number;
@@ -251,8 +327,14 @@ export class LogTail {
     /** The first of them may be the one the engine died in: nobody said. */
     private firstIsFatal = false;
     private lost = 0;
-    /** These three as they were before the last hand-over. */
-    private before: { unrun: SentCommand[]; firstIsFatal: boolean; lost: number } | undefined;
+    /** These three, and `tries`, as they were before the last hand-over. */
+    private before:
+        | { unrun: SentCommand[]; firstIsFatal: boolean; lost: number; tries: number }
+        | undefined;
+    /** Issue #1386 - what the engine that is up now still has to be given. */
+    private later: SentCommand[] = [];
+    /** ... and the first of it, once it was. */
+    private given: Command | undefined;
     /** See {@link LeftTail.tries}. */
     private tries = 0;
     /** See {@link Handover.recoveredFrom}. */
@@ -270,9 +352,9 @@ export class LogTail {
         this.bytes = this.newest = this.lost = this.tries = 0;
         this.whole = fresh;
         this.unrun = [];
+        this.later = [];
         this.firstIsFatal = false;
-        this.before = undefined;
-        this.from = undefined;
+        this.before = this.given = this.from = undefined;
     }
 
     /** Nothing of this session was ever stored: the page has it all. */
@@ -301,6 +383,7 @@ export class LogTail {
         keeping: Pick<RowKeeping, 'sealed'> = {},
         recorded?: string,
     ): void {
+        if (sent.cmd === this.given) this.tries = 0;
         /* One row, or two: the clock the engine took goes in front. */
         const rows = rowsOf(sent, recorded).slice(this.newest - row);
         rows.forEach((spelled, i) => {
@@ -320,18 +403,27 @@ export class LogTail {
     }
 
     /** Issue #1370 - the page goes, and its worker with it: what is left to the next
-     *  one. `waiting`: as in {@link died}. Nothing changes here, the page may stay.
-     *  A hand-over that is under way is handed on, but not without end. No password
-     *  is named, and nothing the worker took; of what is meant for another document,
-     *  which may be a secret one, only the number. */
-    leave(waiting: Iterable<SentCommand>): LeftTail {
-        const { unrun, firstIsFatal, lost } = this.before ?? {
+     *  one. `waiting`, `ran`: as in {@link died}; `typed`: what was not even posted.
+     *  Nothing changes here, the page may stay. A hand-over that is under way is handed
+     *  on, but not without end, and so is a command in which the engine hangs again. No
+     *  password is named, and nothing the worker took; of what is meant for another
+     *  document, which may be a secret one, only the number. */
+    leave(
+        waiting: Iterable<SentCommand>,
+        typed: readonly SentCommand[] = [],
+        ran = true,
+    ): LeftTail {
+        const asked = this.before ?? {
             unrun: this.unrun,
             firstIsFatal: this.firstIsFatal,
             lost: this.lost,
+            tries: this.tries,
         };
-        const again = this.before === undefined || this.tries < TRIES_MAX;
-        const queue = [...(again ? unrun : []), ...waiting];
+        const { unrun, firstIsFatal, lost } = asked;
+        const tries = ran ? this.tries : asked.tries;
+        const again = this.before === undefined || tries < TRIES_MAX;
+        const queue = [...(again ? unrun : []), ...waiting, ...this.later, ...typed];
+        const stuck = tries >= TRIES_MAX && queue[0] && queue[0].cmd === this.given;
         const opens = queue.findIndex(({ cmd }) => commandMeta(cmd.type).new_document);
         return {
             newest: this.newest,
@@ -341,9 +433,10 @@ export class LogTail {
                     ? withoutContent(sent)
                     : { ...sent, cmd: journalSafe(sent.cmd) },
             ),
-            ...(again && firstIsFatal ? { firstIsFatal } : {}),
+            ...((again && firstIsFatal) || stuck ? { firstIsFatal: true } : {}),
             lost: lost + (again ? 0 : unrun.filter(changesDocument).length),
-            tries: this.tries,
+            /* What still waits for the pages this engine has not tried. */
+            tries: !again || stuck ? 0 : tries - (this.waits ? 1 : 0),
         };
     }
 
@@ -374,16 +467,23 @@ export class LogTail {
             this.unrun = this.before.unrun;
             this.firstIsFatal = this.before.firstIsFatal;
             this.lost = this.before.lost;
+            this.tries = this.before.tries;
         }
         this.before = undefined;
         if (!ran) {
             this.unrun.push(...waiting);
             return;
         }
-        this.unrun = [...waiting];
+        this.unrun = [...waiting, ...this.later.splice(0)];
         this.tries = 0;
         this.firstIsFatal = fatal === 'first';
-        if (typeof fatal === 'object' && changesDocument(fatal)) this.lost += 1;
+        if (typeof fatal === 'object') this.unrun = this.goOnWithout(fatal, this.unrun);
+    }
+
+    private goOnWithout(gone: SentCommand, behind: readonly SentCommand[]): SentCommand[] {
+        const { queue, lost } = without(gone, behind);
+        this.lost += lost;
+        return queue;
     }
 
     /** What the next worker gets, with what the storage has. The commands the
@@ -391,8 +491,13 @@ export class LogTail {
      *  next one goes without. `readable`: `log` is what is stored, and does not
      *  stand in for a storage that cannot be read. */
     handOver(log: RecoveryLog, readable = true): Handover {
-        const queue = this.unrun.splice(0);
-        this.before = { unrun: [...queue], firstIsFatal: this.firstIsFatal, lost: this.lost };
+        let queue = this.unrun.splice(0);
+        this.before = {
+            unrun: [...queue],
+            firstIsFatal: this.firstIsFatal,
+            lost: this.lost,
+            tries: this.tries,
+        };
         if (queue.length > 0) this.tries += 1;
         let unsaved = false;
         if (readable) {
@@ -401,9 +506,8 @@ export class LogTail {
             const ran = queue.splice(0, this.countRan(queue, log.lastSeq));
             unsaved = ran.some(changesDocument);
         }
-        if (this.firstIsFatal && queue.length > 0) {
-            if (changesDocument(queue.shift()!)) this.lost += 1;
-        }
+        const [first, ...behind] = queue;
+        if (this.firstIsFatal && first) queue = this.goOnWithout(first, behind);
         this.firstIsFatal = false;
 
         const rows = new Map(log.commands.map((row) => [row.seq, row]));
@@ -432,13 +536,13 @@ export class LogTail {
 
         /* The rest is run by the replay, as far as it can. */
         const rest = blind
-            ? { run: [], lost: queue.filter(changesDocument).length }
+            ? { run: [], later: [], lost: queue.filter(changesDocument).length }
             : resumable(queue);
         let lastSeq = Math.max(log.lastSeq, this.newest);
         const resumed = rest.run
             .flatMap((sent) => rowsOf(sent))
             .map((row): LoggedCommand => ({ ...row, seq: ++lastSeq }));
-        const changes = rest.run.filter(changesDocument).length;
+        const changes = [...rest.run, ...rest.later].filter(changesDocument).length;
         this.lost += rest.lost;
         const lost = this.lost + unspelled;
         this.lost += changes; // Until `handedOver` says that it went well.
@@ -447,6 +551,7 @@ export class LogTail {
             lastSeq,
             unstored: unstored.concat(resumed.map((row) => row.seq)),
             resumed,
+            later: rest.later,
             lost,
             unsaved: unsaved || changes > 0,
             whole: this.whole && !gone,
@@ -457,14 +562,35 @@ export class LogTail {
     /** The next worker has it all, and writes what is not stored. A row that
      *  could not be handed over is gone: what is typed now does not hang on it.
      *  `from`: the base it chose. */
-    handedOver({ commands, lastSeq, resumed }: Handover, from?: number): void {
+    handedOver({ commands, lastSeq, resumed, later }: Handover, from?: number): void {
         this.before = undefined;
         this.from = from;
-        this.lost = this.tries = 0;
+        this.lost = 0;
         this.newest = lastSeq;
         const there = new Set(commands.map((row) => row.seq));
         for (const seq of this.rows.keys()) if (!there.has(seq)) this.drop(seq);
         for (const row of resumed) this.hold(row.seq, row);
+        this.later = later;
+        if (later.length === 0) this.tries = 0;
+    }
+
+    /** Issue #1386 - whether something waits for the pages. */
+    get waits(): boolean {
+        return this.later.length > 0;
+    }
+
+    /** The pages are there: this is posted now, in this order. */
+    give(): Command[] {
+        const cmds = this.later.splice(0).map(({ cmd }) => cmd);
+        this.given = cmds[0];
+        return cmds;
+    }
+
+    /** They are not, or are others: nobody knows any more where it belongs. How many
+     *  changes are lost with it. */
+    giveUp(): number {
+        this.tries = 0;
+        return this.later.splice(0).filter(changesDocument).length;
     }
 
     /** How many of `queue` have run: their rows are in a log that ends at `last`. */
@@ -501,6 +627,8 @@ export class LogTail {
 
 /** Issue #1370 - the changes in `left` that cannot be brought back, as far as the
  *  page can say: the log may know more by then. */
-export function missingIn({ unrun, lost }: LeftTail): number {
-    return lost + resumable(unrun).lost;
+export function missingIn({ unrun, firstIsFatal, lost }: LeftTail): number {
+    const [first, ...behind] = unrun;
+    const next = firstIsFatal && first ? without(first, behind) : { queue: unrun, lost: 0 };
+    return lost + next.lost + resumable(next.queue).lost;
 }
