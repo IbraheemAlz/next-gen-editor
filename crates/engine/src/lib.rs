@@ -620,6 +620,15 @@ pub use png_file::png_file;
 #[cfg(test)]
 mod media_sharing_tests;
 mod msgpack;
+mod note_marks;
+#[cfg(test)]
+mod note_marks_tests;
+mod note_numbers;
+#[cfg(test)]
+mod note_numbers_tests;
+mod note_orphans;
+#[cfg(test)]
+mod note_orphans_tests;
 pub mod numbering;
 pub mod package;
 mod page_breaks;
@@ -2090,6 +2099,10 @@ pub struct ResolvedNoteProps {
 pub struct NotesDirty {
     pub footnotes: bool,
     pub endnotes: bool,
+    /// Issue #1117 — the notes nothing referred to when the file was read.
+    /// Any other note without a reference was deleted in the editor.
+    #[serde(skip_serializing_if = "note_orphans::none")]
+    pub orphans: Shared<std::collections::HashSet<NoteAnchor>>,
 }
 
 impl NotesDirty {
@@ -9305,31 +9318,6 @@ impl DocumentTree {
         out
     }
 
-    /// Issue #278 — every note any story of the document references,
-    /// painted or not: [`Self::note_references`] plus the references in
-    /// header / footer parts no painted role shows (an unreferenced part,
-    /// a `first` slot without `titlePg`) and the hidden ones (issue #857).
-    /// The writer's "referenced notes
-    /// only" filter keeps exactly these — a part that survives the save
-    /// must never lose the note it points at.
-    pub fn all_note_reference_anchors(&self) -> std::collections::HashSet<NoteAnchor> {
-        let mut out: Vec<NoteReference> = Vec::new();
-        for (idx, b) in self.blocks.iter().enumerate() {
-            walk_block_note_refs(b, idx as u32, NoteContainer::Body, None, &mut out);
-        }
-        for (parts, container) in [
-            (&self.headers, NoteContainer::Header),
-            (&self.footers, NoteContainer::Footer),
-        ] {
-            for blocks in parts.values() {
-                for b in blocks {
-                    walk_block_note_refs(b, 0, container, None, &mut out);
-                }
-            }
-        }
-        out.into_iter().map(|r| r.anchor).collect()
-    }
-
     /// Resolved `<w:footnotePr>` / `<w:endnotePr>` for `kind`: the
     /// section's own overrides over the document-level `settings.xml`
     /// props over Word's defaults (footnotes: page bottom, `1`; endnotes:
@@ -9367,14 +9355,12 @@ impl DocumentTree {
         }
     }
 
-    /// Display marker per referenced note, derived in document order:
-    /// each kind runs its own sequence from `numStart`, restarting at
-    /// every section boundary under `eachSect`, formatted per `numFmt`.
-    /// A custom-marked reference contributes no number and maps to an
-    /// empty string (its mark is the author's following run). `eachPage`
-    /// numbers as `continuous` HERE (see [`NoteNumRestart`]); the layout
-    /// relabels those footnotes per page after pagination (issue #129,
-    /// driven by [`Self::each_page_note_numbering`]).
+    /// Display marker per note a reader sees, in document order
+    /// ([`Self::number_notes`]). `eachPage` numbers as `continuous` HERE (see
+    /// [`NoteNumRestart`]); the layout relabels those footnotes per page after
+    /// pagination (issue #129, driven by [`Self::each_page_note_numbering`]),
+    /// and numbers a document whose headers or footers refer to notes off its
+    /// pages (issue #319).
     pub fn note_markers(&self) -> std::collections::HashMap<NoteAnchor, String> {
         self.note_markers_under(self.hidden_text())
     }
@@ -9384,36 +9370,7 @@ impl DocumentTree {
         &self,
         hidden: HiddenText<'_>,
     ) -> std::collections::HashMap<NoteAnchor, String> {
-        let sections = self.effective_sections();
-        let refs = self.note_references_under(hidden);
-        let language = self.text_language();
-        let mut out = std::collections::HashMap::with_capacity(refs.len());
-        for kind in [NoteKind::Footnote, NoteKind::Endnote] {
-            let mut counter: Option<u32> = None;
-            let mut section_idx: Option<usize> = None;
-            for r in refs.iter().filter(|r| r.anchor.kind == kind) {
-                let si = sections
-                    .iter()
-                    .position(|s| r.top_block >= s.start_block && r.top_block < s.end_block)
-                    .unwrap_or(sections.len().saturating_sub(1));
-                let props = self.resolved_note_props(kind, sections.get(si));
-                let restart_here = counter.is_none()
-                    || (props.num_restart == NoteNumRestart::EachSect && section_idx != Some(si));
-                if restart_here {
-                    counter = Some(props.num_start);
-                }
-                section_idx = Some(si);
-                if r.custom_mark {
-                    out.entry(r.anchor).or_insert_with(String::new);
-                    continue;
-                }
-                let n = counter.unwrap_or(1);
-                out.entry(r.anchor)
-                    .or_insert_with(|| props.num_format.render(n, language));
-                counter = Some(n.saturating_add(1));
-            }
-        }
-        out
+        self.number_notes(&self.notes_in_order(hidden, &[]))
     }
 
     /// Issue #129 — the restart rule layout needs for per-page footnote
@@ -9518,10 +9475,13 @@ impl DocumentTree {
     /// (U+FFFC + [`InlineKind::FootnoteRef`] / [`InlineKind::EndnoteRef`])
     /// is spliced into the paragraph at `pos` and a fresh story — one
     /// paragraph opening with the self-mark and a space, Word's empty-note
-    /// shape — is created. Returns the new tree and the minted id. `pos`
-    /// must address a paragraph, in a table cell too.
+    /// shape — is created. Both marks are text in the style of their kind
+    /// ([`NoteKind::mark_style`]), the reference over the formatting it stands
+    /// in. Returns the new tree and the minted id. `pos` must address a
+    /// paragraph, in a table cell too.
     pub fn insert_note_at(&self, pos: LogicalPos, kind: NoteKind) -> (Self, u32) {
         let id = self.fresh_note_id(kind);
+        let (mut next, mark) = self.with_char_style_for(kind.mark_style());
         let mut blocks = self.blocks.clone();
         let target = if self.paragraph_at_path(&pos.path).is_some() {
             pos.path.clone()
@@ -9541,23 +9501,29 @@ impl DocumentTree {
         };
         let mut edit = None;
         let _ = mutate_paragraph_in_top(&mut blocks, &target, |para| {
-            edit = Some(splice_inline_object(para, pos.offset, reference));
+            let e = splice_inline_object(para, pos.offset, reference);
+            let style = SpanStyle {
+                char_style: Some(mark.clone()),
+                vert_align: None,
+                ..para.style_at(e.at).for_typing()
+            };
+            *para = para.set_style(e.at, e.at + e.inserted, style);
+            edit = Some(e);
         });
-        let mut next = self.clone();
         next.blocks = blocks;
         if let Some(e) = edit {
             next.remap_text_edit_record(&target, e);
         }
-        /* Word styles note bodies `FootnoteText` / `EndnoteText`. Issue
-        #560 — through the cascade: the body lays out with the style's
-        paragraph properties now, not only after save + reopen. */
-        let style_id = match kind {
-            NoteKind::Footnote => "FootnoteText",
-            NoteKind::Endnote => "EndnoteText",
-        };
-        let (next, empty) = next.with_paragraph_styled(style_id);
+        /* Issue #560 — through the cascade: the body lays out with the
+        style's paragraph properties now, not only after save + reopen. */
+        let (next, empty) = next.with_paragraph_styled(kind.text_style());
         let mut body_para = Paragraph {
             text: format!("{}{}", '\u{FFFC}', ' '),
+            spans: vec![StyleRun {
+                start: 0,
+                end: '\u{FFFC}'.len_utf8() as u32,
+                style: SpanStyle::char_style_patch(Some(&mark)),
+            }],
             dirty: true,
             ..empty
         };

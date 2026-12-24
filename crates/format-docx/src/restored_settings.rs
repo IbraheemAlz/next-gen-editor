@@ -42,6 +42,9 @@ const RECORDS_SECTION_CHANGES: u8 = 4;
 /// The first one that records where the text of a page stands.
 const RECORDS_VERTICAL_ALIGNMENT: u8 = 5;
 
+/// The first one whose note marks look as their runs say.
+const RECORDS_NOTE_MARKS: u8 = 6;
+
 /// Give every entry of a restored undo history, its source package attached,
 /// the settings its snapshot lacks. `format` is the version the snapshot was
 /// written with (`engine::snapshot::Decoded::version`).
@@ -86,6 +89,9 @@ pub fn complete_restored_settings(history: &mut [DocumentTree], format: u8) {
         if format < RECORDS_VERTICAL_ALIGNMENT {
             let page = doc.settings.default_page_size.geometry();
             doc.complete_sections(|section| complete_section(section, page, format));
+        }
+        if format < RECORDS_NOTE_MARKS {
+            doc.complete_note_marks();
         }
     }
 }

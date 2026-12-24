@@ -75,8 +75,6 @@ impl<'r> Paginator<'r> {
             cur_footnote_height,
             footnote_carry,
             cur_endnotes,
-            cur_endnote_band_y,
-            cur_endnote_band_continuation,
             page_num,
             doc_page_offset,
             numbered_from,
@@ -91,6 +89,9 @@ impl<'r> Paginator<'r> {
             page_cap,
             capped,
             band_notes_seeded,
+            note_once,
+            footer_notes,
+            footer_room,
             band_notes_placed,
         } = self;
         FlowPoint {
@@ -140,8 +141,6 @@ impl<'r> Paginator<'r> {
                 cur_footnote_height: *cur_footnote_height,
                 footnote_carry: footnote_carry.clone(),
                 cur_endnotes: cur_endnotes.clone(),
-                cur_endnote_band_y: *cur_endnote_band_y,
-                cur_endnote_band_continuation: *cur_endnote_band_continuation,
                 page_num: *page_num,
                 doc_page_offset: *doc_page_offset,
                 numbered_from: *numbered_from,
@@ -155,6 +154,9 @@ impl<'r> Paginator<'r> {
                 page_cap: *page_cap,
                 capped: *capped,
                 band_notes_seeded: *band_notes_seeded,
+                note_once: Arc::clone(note_once),
+                footer_notes: footer_notes.clone(),
+                footer_room: *footer_room,
                 band_notes_placed: band_notes_placed.clone(),
             }),
         }
@@ -277,8 +279,6 @@ impl FlowPoint {
             cur_footnote_height,
             footnote_carry,
             cur_endnotes,
-            cur_endnote_band_y,
-            cur_endnote_band_continuation,
             page_num,
             doc_page_offset,
             numbered_from,
@@ -292,6 +292,9 @@ impl FlowPoint {
             page_cap,
             capped,
             band_notes_seeded,
+            note_once,
+            footer_notes,
+            footer_room,
             band_notes_placed,
         } = &**a;
         finished_a == finished_b
@@ -309,8 +312,6 @@ impl FlowPoint {
             && *keeps_cut_blocks == b.keeps_cut_blocks
             && *note_separators == b.note_separators
             && *cur_footnote_height == b.cur_footnote_height
-            && *cur_endnote_band_y == b.cur_endnote_band_y
-            && *cur_endnote_band_continuation == b.cur_endnote_band_continuation
             && *geometry == b.geometry
             && *title_pg == b.title_pg
             && *next_geometry == b.next_geometry
@@ -337,6 +338,9 @@ impl FlowPoint {
             && *page_cap == b.page_cap
             && *capped == b.capped
             && *band_notes_seeded == b.band_notes_seeded
+            && *footer_notes == b.footer_notes
+            && *footer_room == b.footer_room
+            && same(note_once, &b.note_once)
             && *field_env == b.field_env
             && *band_notes_placed == b.band_notes_placed
             && *cur_notes == b.cur_notes
