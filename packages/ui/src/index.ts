@@ -46,6 +46,8 @@ export type { CommentsRailProps } from './CommentsRail';
 
 export { CommentHighlights } from './CommentHighlights';
 export type { CommentHighlightsProps } from './CommentHighlights';
+export { ContentControls } from './ContentControls';
+export type { ContentControlsProps } from './ContentControls';
 export { CommentConnectors } from './CommentConnectors';
 export { commentFocusFor } from './commentFocus';
 export type { CommentFocus } from './commentFocus';

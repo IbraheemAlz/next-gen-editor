@@ -10,7 +10,7 @@
  * answers with SELECTION_CHANGED, which engine-store fans out to the
  * overlays. */
 import type { EngineClient } from '../engine/engine-client';
-import type { Point, SelectionUnit } from '../engine/types';
+import type { Event as EngineEvent, Point, SelectionUnit } from '../engine/types';
 import {
     PAGE_GAP_PT,
     PAGE_H_PT,
@@ -27,6 +27,10 @@ import {
     selectionViewForPointer,
 } from '../state/engine-store';
 import { storyMatches, storyOfImage } from './image-keys';
+
+/** Pointer travel (CSS px) past which a press and its release are a drag, not
+ *  a click. */
+const CLICK_SLOP_PX = 4;
 
 /** Issue #80 — footnote / endnote stories ride the header/footer story
  *  protocol (`editing_story`) but live in the body's page flow. Issue
@@ -117,12 +121,33 @@ export function attachPointer(
        gesture-staleness guard here; single-hop placements are ordered
        by the queue itself (two single clicks always resolve before the
        dblclick's SELECT_WORD_AT that follows them). */
-    const placeCaret = (at: Point): void => {
-        void client
+    const placeCaret = (at: Point): Promise<EngineEvent | undefined> =>
+        client
             .dispatch({ type: 'PLACE_CARET_AT_POINT', page: pageIdx, at })
             .catch((e: unknown) => {
                 console.error('placeCaret failed', e);
+                return undefined;
             });
+
+    /* Issue #862 — a click on a check box ticks it. The press only selects
+       the box and its reply says so; the tick is the engine's own command,
+       sent when the click completes (a drag that starts on a box does not
+       tick it). It names the box, so whatever was typed in between cannot
+       send it astray. */
+    let press: { reply: Promise<EngineEvent | undefined>; x: number; y: number } | undefined;
+    const tickPressedBox = (e: MouseEvent): void => {
+        const p = press;
+        press = undefined;
+        if (!p || Math.hypot(e.clientX - p.x, e.clientY - p.y) > CLICK_SLOP_PX) return;
+        void p.reply.then((evt) => {
+            const box = evt?.type === 'SELECTION_CHANGED' ? evt.control : undefined;
+            if (!box?.clicked || box.kind.type !== 'CHECK_BOX') return undefined;
+            return client.dispatch({
+                type: 'SET_CONTROL_VALUE',
+                at: box.range.start,
+                value: { type: 'CHECK' },
+            });
+        });
     };
 
     /* Issue #64 — drag / shift-click extension, posted SYNCHRONOUSLY
@@ -151,6 +176,7 @@ export function attachPointer(
 
     const onPointerDown = (e: PointerEvent): void => {
         unitGesture = undefined;
+        press = undefined;
         /* Non-primary buttons never start a drag (issue #36) — treating a
            right-click like a left-click collapsed the active TABLE_CELLS
            selection before TableContextMenu could read it, leaving "Merge
@@ -180,7 +206,7 @@ export function attachPointer(
                     );
                     if (!inside) {
                         gesture += 1;
-                        placeCaret(toLocal(e));
+                        void placeCaret(toLocal(e));
                     }
                 }
             }
@@ -317,7 +343,7 @@ export function attachPointer(
             extendTo(toLocal(e));
             return;
         }
-        placeCaret(toLocal(e));
+        press = { reply: placeCaret(toLocal(e)), x: e.clientX, y: e.clientY };
     };
 
     const onPointerMove = (e: PointerEvent): void => {
@@ -446,6 +472,7 @@ export function attachPointer(
        resolves the click's owning cell engine-side and falls back to
        `SELECT_ALL` when the hit lands outside any cell. */
     const onClick = (e: MouseEvent): void => {
+        tickPressedBox(e);
         if (e.detail === 3) {
             gesture += 1;
             /* Issue #598 — the triple press already selected (and its drag

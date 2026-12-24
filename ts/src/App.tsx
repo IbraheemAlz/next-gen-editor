@@ -16,7 +16,7 @@ import { StoryModeOverlay } from './components/StoryModeOverlay';
 import { HiddenInput } from './components/HiddenInput';
 import { CaretReveal } from './components/CaretReveal';
 import { ZoomAnchor } from './components/ZoomAnchor';
-import { CommentHighlights } from '@nge/ui';
+import { CommentHighlights, ContentControls } from '@nge/ui';
 import { SdkShelf } from './sdk-bridge';
 import { AccessibilityTree } from './components/AccessibilityTree';
 import { Announcements } from './components/Announcements';
@@ -436,6 +436,8 @@ export function App() {
                             </For>
                             {/* Issue #387 — commented text, tinted. */}
                             <CommentHighlights pageIdx={0} />
+                            {/* Issue #862 — the control the caret is in. */}
+                            <ContentControls pageIdx={0} />
                             <PageSelectionOverlay store={store} pageIdx={0} />
                             <CaretOverlay store={store} pageIdx={0} />
                             <ImageHandlesOverlay
