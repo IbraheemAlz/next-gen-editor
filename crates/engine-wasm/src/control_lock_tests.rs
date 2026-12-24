@@ -364,6 +364,9 @@ fn on_paragraphs(at: Place) -> Vec<Value> {
         json!({"type": "FORMAT_SELECTION", "op": "SpacingDouble"}),
         json!({"type": "SORT_PARAGRAPHS", "keys": [{"kind": "Text", "descending": true}],
                "separator": {"kind": "PARAGRAPH"}, "header": false}),
+        json!({"type": "SET_PARAGRAPH_PROPERTIES",
+               "patch": {"set": {"outline_level": 2}, "from_style": []}}),
+        json!({"type": "CONVERT_TEXT_TO_TABLE", "separator": {"kind": "COMMA"}, "columns": 2}),
     ];
     if at.cell.is_none() {
         out.push(json!({"type": "SUPPRESS_LINE_NUMBERS", "suppress": true}));
@@ -415,6 +418,7 @@ fn put_in(at: Place) -> Vec<Value> {
         json!({"type": "INSERT_EQUATION", "linear": "x", "replace": false}),
         json!({"type": "INSERT_FIELD", "kind": "Page"}),
         json!({"type": "INSERT_TABLE_AT_CARET", "rows": 2, "cols": 2}),
+        json!({"type": "INSERT_SHAPE", "shape": "ellipse", "width_emu": 914400, "height_emu": 457200}),
         json!({"type": "INSERT_REFERENCE", "bookmark": "Place", "content": "Text", "link": true}),
         json!({"type": "SET_LINK", "target": link, "text": null}),
         picture(),
@@ -464,6 +468,7 @@ fn on_table(block: u32, row: u32, col: u32) -> Vec<Value> {
         json!({"type": "DELETE_COLUMN", "table_path": t, "col": col}),
         json!({"type": "DELETE_TABLE_SELECTION", "axis": "Rows"}),
         json!({"type": "DELETE_TABLE_SELECTION", "axis": "Columns"}),
+        json!({"type": "CONVERT_TABLE_TO_TEXT", "separator": {"kind": "TAB"}}),
         json!({"type": "MERGE_CELLS", "table_path": t, "from_row": row, "from_col": col,
                "to_row": row, "to_col": next_col}),
         json!({"type": "MERGE_CELLS", "table_path": t, "from_row": row, "from_col": col,
@@ -518,6 +523,7 @@ fn on_picture(at: Place) -> Vec<Value> {
         json!({"type": "SET_IMAGE_WRAP", "path": path, "at": at.from, "wrap": "square"}),
         json!({"type": "SET_IMAGE_FRAMING", "path": path, "at": at.from, "framing": framing}),
         json!({"type": "SET_IMAGE_ALT_TEXT", "path": path, "at": at.from, "text": "A picture"}),
+        json!({"type": "SET_SHAPE_LOOK", "path": path, "at": at.from, "look": {"fill": {"kind": "none"}}}),
     ]
 }
 
