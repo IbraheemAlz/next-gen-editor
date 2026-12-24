@@ -204,8 +204,10 @@ export interface PageSetupPatch {
     /** Issue #1080 — Word's Layout > "Vertical alignment": where the text
      *  stands between the top and the bottom margin of a page. */
     verticalAlignment?: PageVerticalAlignment;
-    /** Issue #998 — Word's "Apply to": the sections the selection touches
-     *  (default), or the whole document. */
+    /** Issues #998 / #1076 — Word's "Apply to": the sections the selection
+     *  touches (default), the whole document, all from the caret on, or the
+     *  selected text. The last two get the section breaks they need in the
+     *  same undo step. */
     applyTo?: PageSetupScope;
 }
 

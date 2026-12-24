@@ -187,16 +187,66 @@ function shownParts(setup: PageSetup): PageSetupPatch {
     };
 }
 
-/** What Apply sends. The whole document gets what the user changed, and each
- *  section keeps the rest of its own; with nothing changed "Whole document"
- *  can only mean what the dialog shows. */
+/** What Apply sends. The whole document, or the part of it that is chosen,
+ *  gets what the user changed, and each section keeps the rest of its own;
+ *  with nothing changed the choice can only mean what the dialog shows. */
 export function pageSetupPatch(
     found: PageSetup,
     draft: PageSetup,
     applyTo: PageSetupScope,
 ): PageSetupPatch | undefined {
     const changed = changedParts(found, draft);
-    return applyTo === 'WholeDocument'
-        ? { ...(changed ?? shownParts(draft)), applyTo }
-        : changed;
+    return applyTo === 'Selection' ? changed : { ...(changed ?? shownParts(draft)), applyTo };
+}
+
+/** Where the dialog was opened. */
+export interface ApplyPlace {
+    /** The sections of the document, and those the selection touches. */
+    sections: number;
+    touched: number;
+    /** Something is selected. */
+    selected: boolean;
+    inTable: boolean;
+}
+
+export interface ApplyChoice {
+    scope: PageSetupScope;
+    label: string;
+    disabled?: boolean;
+}
+
+/** Word's "Apply to" (issues #998 / #1076): the sections there are, a part of
+ *  the text, all of it. With one section the first is the last. */
+export function applyChoices(place: ApplyPlace): ApplyChoice[] {
+    const { sections, touched, selected, inTable } = place;
+    const some = touched > 1 ? 'Selected sections' : 'This section';
+    const here: ApplyChoice = { scope: 'ThisPointForward', label: 'This point forward' };
+    return [
+        { scope: 'Selection', label: sections > 1 ? some : 'Whole document' },
+        selected
+            ? { scope: 'SelectedText', label: 'Selected text' }
+            : inTable
+              ? { ...here, label: `${here.label} (not inside a table)`, disabled: true }
+              : here,
+        ...(sections > 1 ? [{ scope: 'WholeDocument', label: 'Whole document' } as const] : []),
+    ];
+}
+
+/** What the choice does, in words. */
+export function applyHint(
+    scope: PageSetupScope,
+    sections: number,
+    changed: boolean,
+): string | undefined {
+    const setup = changed ? 'what you changed here' : 'the page setup shown here';
+    switch (scope) {
+        case 'Selection':
+            return undefined;
+        case 'WholeDocument':
+            return `All ${sections} sections get ${setup}${changed ? ' and keep the rest' : ''}.`;
+        case 'ThisPointForward':
+            return `Everything from the cursor on gets ${setup}. It starts on a new page.`;
+        case 'SelectedText':
+            return `The selected text gets ${setup}. It is put on pages of its own.`;
+    }
 }

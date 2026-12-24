@@ -12,9 +12,9 @@ use bridge::{
     DefaultPageSize as BridgeDefaultPageSize, Direction, DocFormat, DocumentDefaults, EngineStats,
     Event, FontMetrics as BridgeMetrics, ImageBlob as BridgeImageBlob, LayoutDegradeReason,
     LayoutDegraded, LogicalPos as BridgeLogicalPos, LogicalRange as BridgeLogicalRange,
-    MoveDirection, PageOrientation as BridgePageOrientation, PageSetupScope,
-    PathStep as BridgePathStep, PdfConformance, Point as BridgePoint, Rect as BridgeRect,
-    SelectionKind, SelectionUnit, TextAttrs, TextAttrsPatch, UnderlineStyle, VerticalScript,
+    MoveDirection, PageOrientation as BridgePageOrientation, PathStep as BridgePathStep,
+    PdfConformance, Point as BridgePoint, Rect as BridgeRect, SelectionKind, SelectionUnit,
+    TextAttrs, TextAttrsPatch, UnderlineStyle, VerticalScript,
 };
 use engine::snapshot::SnapshotError;
 /* Issue #598 — the ONE word model (Ctrl+arrows, Ctrl+Backspace / Delete;
@@ -12432,12 +12432,9 @@ impl Engine {
                 vertical_alignment,
             } => {
                 let margins = margins.unwrap_or_default();
-                self.do_set_page_setup(
-                    "SetPageSetup",
-                    match apply_to {
-                        PageSetupScope::Selection => self.section_scope("SetPageSetup", at),
-                        PageSetupScope::WholeDocument => Ok(engine::SectionScope::Document),
-                    },
+                self.do_apply_page_setup(
+                    at,
+                    apply_to,
                     engine::PageSetupChange {
                         paper: paper.map(|p| engine::PaperSize {
                             width: p.width_pt,
@@ -37202,6 +37199,9 @@ mod paper_size_tests;
 mod export_link_tests;
 #[cfg(test)]
 mod page_setup_scope_tests;
+/* Issue #1076 - pages for a part of the document. */
+#[cfg(test)]
+mod page_part_command_tests;
 /* Issue #1080 - the text of a page in the middle, at the foot, spread. */
 #[cfg(all(test, feature = "fuzz-native"))]
 mod page_valign_tests;

@@ -3,11 +3,15 @@
 //! commands that set one of them alone), columns, and which sections they all
 //! are for (issue #998).
 
-use crate::{Engine, ordered, to_engine_pos};
+use crate::{Engine, full_page_rect, ordered, to_bridge_pos, to_engine_pos};
 use bridge::{
-    BridgeColumn, ErrorKind, Event, LogicalPos, PageVerticalAlignment as Vertical, SectionPart,
+    AnnouncementPriority, BridgeColumn, ErrorKind, Event, LogicalPos, PageSetupScope,
+    PageVerticalAlignment as Vertical, SectionPart, SelectionKind,
 };
-use engine::{PageVAlign, Section, SectionScope, same_page_length as same};
+use engine::{
+    PagePart, PageSetupChange, PageVAlign, PartPages, PartRefusal, Section, SectionScope,
+    same_page_length as same,
+};
 use std::ops::RangeInclusive;
 
 /// Issue #1080 — what Word's dialog calls each value.
@@ -82,6 +86,123 @@ impl Engine {
         }
     }
 
+    /// `Command::SetPageSetup`: for sections there are, or for a part of the
+    /// document that becomes sections of its own.
+    pub(crate) fn do_apply_page_setup(
+        &mut self,
+        at: Option<LogicalPos>,
+        apply_to: PageSetupScope,
+        change: PageSetupChange,
+    ) -> Event {
+        const NAME: &str = "SetPageSetup";
+        let scope = match apply_to {
+            PageSetupScope::Selection => self.section_scope(NAME, at),
+            PageSetupScope::WholeDocument => Ok(SectionScope::Document),
+            PageSetupScope::ThisPointForward => {
+                let from = match at {
+                    Some(at) => Self::resolve_edit_pos_in(self.undo.current(), NAME, at),
+                    None => self.live_range(NAME).map(|(from, _)| from),
+                };
+                let part = from.map(|from| PagePart::From(to_engine_pos(from)));
+                return self.do_set_part_page_setup(NAME, part, &change);
+            }
+            PageSetupScope::SelectedText => {
+                let part = self.live_range(NAME).map(|(from, to)| PagePart::Text {
+                    from: to_engine_pos(from),
+                    to: to_engine_pos(to),
+                    with_end_mark: self.live_mark_selection().is_some(),
+                });
+                return self.do_set_part_page_setup(NAME, part, &change);
+            }
+        };
+        self.do_set_page_setup(NAME, scope, change)
+    }
+
+    /// The two ends of the live selection, in document order.
+    fn live_range(&self, command: &str) -> Result<(LogicalPos, LogicalPos), Box<Event>> {
+        let selection = self.settled_selection();
+        let range = selection.map(|s| ordered(s.anchor, s.caret));
+        range.ok_or_else(|| {
+            Box::new(Event::error_kind(
+                ErrorKind::NoSelection,
+                format!("{command}: no caret (pass `at` or set a selection first)"),
+            ))
+        })
+    }
+
+    /// Issue #1076 — the page setup of a part of the document, the breaks it
+    /// needs included ([`engine::DocumentTree::try_set_page_setup_of`]), as
+    /// one undo step.
+    fn do_set_part_page_setup(
+        &mut self,
+        command: &str,
+        part: Result<PagePart, Box<Event>>,
+        change: &PageSetupChange,
+    ) -> Event {
+        let part = match part {
+            Ok(part) => part,
+            Err(e) => return *e,
+        };
+        let date = self.tracking_changes.then(|| self.current_review_date());
+        let review = self.review_stamp(date.as_deref());
+        let doc = self.undo.current();
+        let (kind, text) = match doc.try_set_page_setup_of(&part, change, review) {
+            Ok(None) => return self.selection_changed(),
+            Ok(Some(pages)) => return self.commit_part_pages(pages),
+            Err(PartRefusal::Nothing) => (ErrorKind::NoSelection, "no text is selected".into()),
+            Err(PartRefusal::InTable) => (
+                ErrorKind::InTableCell,
+                "no section begins inside a table; place the caret outside it".into(),
+            ),
+            Err(PartRefusal::NoTextArea(room)) => (ErrorKind::OutOfRange, room.to_string()),
+            Err(PartRefusal::Control(why)) => return self.refuse_control_edit(command, None, why),
+        };
+        Event::error_kind(kind, format!("{command}: {text}"))
+    }
+
+    /// Make `pages` the document; what is selected stays selected.
+    fn commit_part_pages(&mut self, pages: PartPages) -> Event {
+        let moved = |pos: &LogicalPos, ends: bool| {
+            to_bridge_pos(pages.moved(&to_engine_pos(pos.clone()), ends))
+        };
+        let marked = self.live_mark_selection().is_some();
+        let selection = self.selection.clone().map(|mut s| {
+            let (from, to) = ordered(s.anchor.clone(), s.caret.clone());
+            let ends = |pos: &LogicalPos| from != to && *pos == to;
+            (s.anchor, s.caret) = (
+                moved(&s.anchor, ends(&s.anchor)),
+                moved(&s.caret, ends(&s.caret)),
+            );
+            if let SelectionKind::TableCells { table_path, .. } = &mut s.kind {
+                let path = std::mem::take(table_path);
+                *table_path = moved(&LogicalPos { path, offset: 0 }, false).path;
+            }
+            s
+        });
+        let breaks = pages.break_count();
+        self.push_edit(pages.doc);
+        self.selection = selection;
+        if marked {
+            self.note_selection_includes_its_mark();
+        }
+        match breaks {
+            0 => {}
+            1 => self.announce(
+                AnnouncementPriority::Polite,
+                "Section break (next page) inserted",
+            ),
+            _ => self.announce(
+                AnnouncementPriority::Polite,
+                "Section breaks (next page) inserted",
+            ),
+        }
+        self.dirty.invalidate(full_page_rect(self.scale()));
+        if let Err(e) = self.maybe_repaint_result() {
+            return *e;
+        }
+        self.selection_changed()
+    }
+
     /// Issues #874 / #610 — `Command::SetPageSetup`, and the commands that
     /// set one part of it alone (`SetPageMargins`, `SetPageOrientation`,
     /// `SetSectionDirection`): every part named is made together, or none.
@@ -95,7 +216,7 @@ impl Engine {
         &mut self,
         command: &str,
         scope: Result<SectionScope, Box<Event>>,
-        change: engine::PageSetupChange,
+        change: PageSetupChange,
     ) -> Event {
         let scope = match scope {
             Ok(scope) => scope,

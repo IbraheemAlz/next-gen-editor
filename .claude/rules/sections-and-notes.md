@@ -1,7 +1,7 @@
 ---
 description: Page and column breaks, page setup of several sections, sections that share a page, balanced columns, the footnote area.
 paths:
-  - "crates/engine/src/{page_breaks,section_scope,page_setup}*.rs"
+  - "crates/engine/src/{page_breaks,page_part,section_scope,page_setup}*.rs"
   - "crates/engine-wasm/src/{break_commands,page_setup_commands,block_paths,note_separators}*.rs"
   - "crates/layout/src/{column_balance,note_separator,note_columns_tests,shared_page_tests}*.rs"
   - "crates/layout/src/paginate/**"
@@ -18,6 +18,11 @@ paths:
 - **Which sections a page-setup command is for has ONE reading, `engine::SectionScope`** (#998): the position
   named, every section the live selection touches, or all. A new one goes through `Engine::section_scope`.
   Turning the page turns its margins, top to side (#974); "exactly" stays with top and bottom.
+- **Pages of their own for a part of the text (#1076; not measured in Word): `engine/src/page_part.rs`.** "This point
+  forward" reaches to the end of the document. `try_set_page_setup_of` puts next-page breaks in only where no section
+  begins AND the pages on the two sides will differ, then the change is `try_set_page_setup_at` over whole sections.
+  Inside a paragraph the break splits it as Layout > Breaks does, elsewhere it is an empty paragraph of its own; a table
+  goes along whole.
 - **Sections that share a page (#1003).** The page keeps the size, bands, vertical margins and number of the
   section at its top. The next one stands `section_shift()` further in, in its own columns; its geometry
   waits (`next_geometry`) for the next page. A continuous section on other paper starts a page.

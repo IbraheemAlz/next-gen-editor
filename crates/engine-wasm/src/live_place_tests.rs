@@ -6,7 +6,8 @@ use super::story_tab_tests::{apply, engine_with};
 use super::*;
 use bridge::{
     BridgeDropCap, BridgePageMargins, DropCapKind, FieldKind, ImageBlob, LineNumberingPatch,
-    ListKind, ListNumbering, PageBorderPages, PageBordersPatch, PageOrientation, TocSwitches,
+    ListKind, ListNumbering, PageBorderPages, PageBordersPatch, PageOrientation, PageSetupScope,
+    TocSwitches,
 };
 
 fn ok(e: &mut Engine, cmd: Command) -> Event {

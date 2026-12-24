@@ -1097,7 +1097,9 @@ pub enum Command {
     ///
     /// Issue #998 — which sections every page setup command changes: with
     /// `at` the one containing it, else every one the live selection touches
-    /// (a caret: its own), in one undo step.
+    /// (a caret: its own), in one undo step. `apply_to` can name a part of the
+    /// document instead (issue #1076): it gets the section breaks it needs in
+    /// the same step, tracked in review mode.
     SetPageSetup {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
@@ -2262,6 +2264,13 @@ pub enum PageSetupScope {
     #[default]
     Selection,
     WholeDocument,
+    /// Issue #1076 — from `at`, else from the caret or the start of the
+    /// selection, to the end of the document. Refused in a table cell
+    /// (`ErrorKind::InTableCell`): no section begins there.
+    ThisPointForward,
+    /// Issue #1076 — the selected text; a table it reaches goes along whole.
+    /// Refused without one (`ErrorKind::NoSelection`).
+    SelectedText,
 }
 
 impl PageSetupScope {

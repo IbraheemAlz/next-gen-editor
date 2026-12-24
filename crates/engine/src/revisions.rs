@@ -60,8 +60,8 @@ impl DocumentTree {
     ///    the paragraph with the next one; otherwise the mark just loses
     ///    its revision. A mark in front of a table or at the end of its
     ///    container cannot merge and only loses its revision (issue #755:
-    ///    an accepted deleted mark of a paragraph left EMPTY in front of a
-    ///    table removes the paragraph, as the untracked deletion does —
+    ///    one of a paragraph left EMPTY in front of a table takes the
+    ///    paragraph with it, as the untracked deletion does —
     ///    [`Self::remove_emptied_before_table`]); a mark
     ///    carrying a section break merges by Word's rule (issue #367 —
     ///    [`Self::merge_paragraph_with_next`]: the text joins the
@@ -385,7 +385,7 @@ impl DocumentTree {
                 BlockFate::RunsOn { len }
             };
         }
-        if removes && self.remove_emptied_before_table(container, i) {
+        if removes && self.remove_emptied_before_table(container, i, accept) {
             return BlockFate::Goes;
         }
         let _ = mutate_paragraph_in_top(&mut self.blocks, &path, |p| {
@@ -559,13 +559,18 @@ impl DocumentTree {
 
     /// Issue #755 — a mark of paragraph `i` of `container` that goes but
     /// cannot merge because a table follows it: when its paragraph is left
-    /// empty ([`vanishes_whole`]) and its mark ends no section, the
-    /// paragraph goes. Accepting a deletion then leaves what the untracked
-    /// deletion of a range from a paragraph's start into a table does
-    /// (#615, `range_delete.rs`); rejecting an insertion (#866, a caption
-    /// above a table) leaves the document as it was. `false` — nothing
-    /// done — otherwise (the mark just loses its revision).
-    fn remove_emptied_before_table(&mut self, container: &[PathStep], i: u32) -> bool {
+    /// empty ([`vanishes_whole`]), the paragraph goes. Accepting a deletion
+    /// then leaves what the untracked deletion of a range from a paragraph's
+    /// start into a table does (#615, `range_delete.rs`); rejecting an
+    /// insertion (#866, a caption above a table; #1076, a section break)
+    /// leaves the document as it was. `false` — nothing done — otherwise
+    /// (the mark just loses its revision).
+    fn remove_emptied_before_table(
+        &mut self,
+        container: &[PathStep],
+        i: u32,
+        accept: bool,
+    ) -> bool {
         let path = child(container, i);
         let (Some(Block::Paragraph(head)), Some(Block::Table(_))) = (
             self.block_at(&path),
@@ -573,13 +578,22 @@ impl DocumentTree {
         ) else {
             return false;
         };
-        if !vanishes_whole(head) || head.section_end.is_some() {
+        if !vanishes_whole(head) {
             return false;
         }
+        let ended = head.section_end.clone();
         if delete_block_at_path(&mut self.blocks, &path).is_none() {
             return false;
         }
         self.remap_block_splice(container, i, 1, 0);
+        /* A break goes here as it does in front of a paragraph
+        ([`Self::merge_paragraph_with_next`], [`Self::take_back_mark`]). */
+        if let Some(section) = ended.filter(|_| container.is_empty()) {
+            self.backfill_dropped_refs(i, &section.header_refs, &section.footer_refs);
+            if !accept {
+                self.change_section_at(i, |s| s.begin_with(section.section_type));
+            }
+        }
         true
     }
 
@@ -729,8 +743,9 @@ fn child(container: &[PathStep], i: u32) -> BlockPath {
     BlockPath { steps }
 }
 
-/// An empty paragraph with nothing positioned in it: merging it away
-/// leaves the next paragraph exactly as it was.
+/// An empty paragraph with nothing positioned in it but runs without a
+/// letter, as they are written into an empty paragraph: merging it away leaves
+/// the next paragraph exactly as it was.
 fn vanishes_whole(p: &Paragraph) -> bool {
     p.text.is_empty()
         && p.inline_objects.is_empty()
@@ -738,7 +753,27 @@ fn vanishes_whole(p: &Paragraph) -> bool {
         && p.body_xml.is_none()
         && p.source_markup
             .as_deref()
-            .is_none_or(|m| m.markers.is_empty())
+            .is_none_or(|m| m.markers.iter().all(|mk| is_blank_run(&mk.xml)))
+}
+
+/// `<w:r>` with nothing but its properties and `<w:t>`s without text.
+fn is_blank_run(xml: &[u8]) -> bool {
+    let Ok(mut rest) = std::str::from_utf8(xml) else {
+        return false;
+    };
+    let mut in_properties = false;
+    while let Some((tag, behind)) = rest.strip_prefix('<').and_then(|t| t.split_once('>')) {
+        let (closes, empty) = (tag.starts_with('/'), tag.ends_with('/'));
+        let name = tag.trim_matches('/').split_ascii_whitespace().next();
+        match name {
+            Some("w:rPr") => in_properties = !closes && !empty,
+            Some("w:r" | "w:t") => {}
+            _ if in_properties => {}
+            _ => return false,
+        }
+        rest = behind;
+    }
+    rest.is_empty()
 }
 
 /// `head` + `tail` for a resolved paragraph-mark revision: the head's
