@@ -207,7 +207,7 @@ pub(super) fn shown_insertion(
     len: usize,
 ) -> DocumentTree {
     let path = bridge_to_engine_path(at.path.clone());
-    let end = at.offset + len as u32;
+    let end = at.offset.saturating_add(len as u32);
     let style = doc.paragraph_at_path(&path).and_then(|p| {
         let walk = CaretWalk::of(&doc);
         let hides = walk

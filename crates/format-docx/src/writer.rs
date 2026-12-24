@@ -11940,6 +11940,11 @@ mod revision_id_tests;
 #[path = "writer_comment_patch_tests.rs"]
 mod comment_patch_tests;
 
+/// Issues #857 / #855 — hidden text, character spacing / scale / position.
+#[cfg(test)]
+#[path = "writer_char_effects_tests.rs"]
+mod char_effects_tests;
+
 /// Issues #359 / #104 / #249 — complex-script run properties.
 #[cfg(test)]
 #[path = "writer_complex_script_tests.rs"]
