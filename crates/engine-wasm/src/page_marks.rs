@@ -308,7 +308,9 @@ impl Engine {
                 "SetWatermark: the watermark has no text",
             );
         }
-        let changed = self.undo.current().try_set_watermark(mark.as_ref());
+        let doc = self.undo.current();
+        let mark = mark.map(|m| doc.as_the_watermark_there(m));
+        let changed = doc.try_set_watermark(mark.as_ref());
         self.push_watermark(changed)
     }
 

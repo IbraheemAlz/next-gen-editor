@@ -172,6 +172,79 @@ fn a_document_without_headers_gets_one() {
 }
 
 /// A watermark of nothing is refused, and nothing changes.
+/// Issue #1412 — what the dialog does not show stays as Word wrote it: the
+/// weight, how far it shows through, the angle, the size of the letters.
+#[test]
+fn a_changed_watermark_keeps_what_the_dialog_does_not_show() {
+    use engine::watermark::{WATERMARK_DIAGONAL, Watermark, WatermarkRef};
+    let there = Watermark {
+        text: "DRAFT".into(),
+        font: "Calibri".into(),
+        bold: true,
+        color: [0xC0, 0, 0, 77],
+        width_emu: 200 * engine::EMU_PER_PT,
+        height_emu: 54 * engine::EMU_PER_PT,
+        rotation: 330 * 60_000,
+        ..Default::default()
+    };
+    let after = |spec: BridgeWatermark| {
+        let mut e = two_sections();
+        let doc = e.undo.current().try_set_watermark(Some(&there));
+        e.push_edit(doc.expect("a watermark"));
+        run(
+            &mut e,
+            Command::SetWatermark {
+                watermark: Some(spec),
+            },
+        );
+        match e.undo.current().shown_watermark() {
+            Some(WatermarkRef::Text(w)) => w.clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    let silver = Color {
+        r: 0xC0,
+        g: 0xC0,
+        b: 0xC0,
+        a: 255,
+    };
+    let recoloured = after(BridgeWatermark {
+        color: silver,
+        ..watermark("DRAFT")
+    });
+    let want = Watermark {
+        color: [0xC0, 0xC0, 0xC0, 77],
+        ..there.clone()
+    };
+    assert_eq!(recoloured, want);
+    /* Twice as many letters of the same size. */
+    let want = Watermark {
+        text: "DRAFT COPY".into(),
+        width_emu: 400 * engine::EMU_PER_PT,
+        ..there.clone()
+    };
+    assert_eq!(after(watermark("DRAFT COPY")), want);
+    let level = after(BridgeWatermark {
+        diagonal: false,
+        semitransparent: false,
+        ..watermark("DRAFT")
+    });
+    let want = Watermark {
+        color: [0xC0, 0, 0, 255],
+        rotation: 0,
+        ..there.clone()
+    };
+    assert_eq!(level, want);
+    /* A stock one of the menu has its own look, and fills the margins. */
+    let stock = after(BridgeWatermark {
+        color: silver,
+        ..watermark("CONFIDENTIAL")
+    });
+    assert!(!stock.bold);
+    assert_eq!((stock.color[3], stock.rotation), (128, WATERMARK_DIAGONAL));
+    assert_ne!(stock.height_emu, there.height_emu);
+}
+
 #[test]
 fn an_empty_watermark_is_refused() {
     let mut e = two_sections();

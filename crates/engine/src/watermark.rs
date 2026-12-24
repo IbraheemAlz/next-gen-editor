@@ -342,6 +342,48 @@ impl DocumentTree {
         Some(mark)
     }
 
+    /// Issue #1412 — `new`, what a dialog says of the watermark, with what the
+    /// dialog does not show as the one that is there has it: its weight, how
+    /// far it shows through, its angle and the size of its letters. One with
+    /// another text AND another font or colour is a new one, as a stock
+    /// watermark of the menu is.
+    pub fn as_the_watermark_there(&self, new: Watermark) -> Watermark {
+        let sections = self.effective_sections();
+        let Some((WatermarkRef::Text(old), section)) = self.shown_with_its_section(&sections)
+        else {
+            return new;
+        };
+        let same_font = old.font.is_empty() || new.font == old.font;
+        let same_look = same_font && new.color[..3] == old.color[..3];
+        if new.text != old.text.trim() && !same_look {
+            return new;
+        }
+        let mut next = Watermark {
+            bold: old.bold,
+            italic: old.italic,
+            ..new
+        };
+        if (next.color[3] < 255) == (old.color[3] < 255) {
+            next.color[3] = old.color[3];
+        }
+        if (next.rotation == 0) == (old.rotation == 0) {
+            next.rotation = old.rotation;
+        }
+        /* One that fills the margins (Word's "Auto") goes on doing so, in every
+        section: it gets no size here. Each program rounds in its way. */
+        let g = section.geometry;
+        let area = (g.content_width(), g.height - g.margin_top - g.margin_bottom);
+        let auto = old.clone().sized_for(area.0, area.1);
+        let near = |a: i64, b: i64| (a as f64 - b as f64).abs() * 50.0 <= b as f64;
+        if !near(old.width_emu, auto.width_emu) || !near(old.height_emu, auto.height_emu) {
+            let letters = |text: &str| text.trim().chars().count().max(1) as f64;
+            let width = old.width_emu as f64 * letters(&next.text) / letters(&old.text);
+            next.width_emu = width.round().min(MAX_DRAWING_EMU as f64) as i64;
+            next.height_emu = old.height_emu;
+        }
+        next
+    }
+
     /// Put `watermark` behind every page (or take the one there is away,
     /// `None`), as Word does: it goes into the default, the first-page and
     /// the even-page header of every section, also into one no page uses yet
