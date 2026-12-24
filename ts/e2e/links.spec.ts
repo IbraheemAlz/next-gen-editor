@@ -100,6 +100,25 @@ test('keys typed right behind Ctrl+K land in the address box (#846)', async ({ p
     /* The engine's answer fills the text, never the box being typed in. */
     await expect(shown(page)).toHaveValue('Some');
     await expect(address(page)).toHaveValue('example.com');
+    await page.keyboard.press('Escape');
+
+    /* Enter in the same task too: the selected text is linked, not replaced
+       by the address. */
+    await select(page, 0, 0, 4);
+    await page.evaluate(() => {
+        const ta = document.querySelector<HTMLTextAreaElement>('textarea[data-nge-hidden-input]')!;
+        const press = { key: 'k', code: 'KeyK', ctrlKey: true, bubbles: true, cancelable: true };
+        ta.dispatchEvent(new KeyboardEvent('keydown', press));
+        const box = document.activeElement as HTMLInputElement;
+        box.value = 'example.com';
+        box.dispatchEvent(new InputEvent('input', { bubbles: true }));
+        box.form!.requestSubmit();
+        box.form?.requestSubmit();
+    });
+    await expect(modal(page)).toHaveCount(0);
+    expect(await documentText(page)).toBe('Some text');
+    const xml = partXml(await saveThroughFileMenu(page), 'word/document.xml');
+    expect(/<w:hyperlink [^>]*>(.*?)<\/w:hyperlink>/.exec(xml)?.[1]).toContain('Some</w:t>');
 });
 
 test('an address no editor opens is refused with a message; Escape leaves the text alone (#846)', async ({
@@ -285,8 +304,19 @@ test('a link in a header is written into the header part (#846, #285)', async ({
     await page.keyboard.type('https://example.com/h');
     await page.keyboard.press('Enter');
     await expect(modal(page)).toHaveCount(0);
+
+    /* Its card is closed by Escape; the header stays open. */
+    const caret = await page.locator('.caret').first().boundingBox();
+    await page.mouse.click(caret!.x - 5, caret!.y + caret!.height / 2);
+    await expect(card(page)).toContainText('https://example.com/h');
+    await page.keyboard.press('Escape');
+    await expect(card(page)).toHaveCount(0);
+    await page.keyboard.press('End');
+    await page.keyboard.type('!');
     const saved = await saveThroughFileMenu(page);
-    expect(partXml(saved, 'word/header1.xml')).toMatch(/<w:hyperlink [^>]*r:id="[^"]+"/);
+    expect(partXml(saved, 'word/header1.xml')).toMatch(
+        /<w:hyperlink [^>]*r:id="[^"]+".*<\/w:hyperlink>.*!<\/w:t>/,
+    );
     expect(partXml(saved, 'word/_rels/header1.xml.rels')).toContain('https://example.com/h');
     expect(partXml(saved, 'word/_rels/document.xml.rels')).not.toContain('https://example.com/h');
 });

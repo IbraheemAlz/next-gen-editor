@@ -116,7 +116,6 @@ export { LinkButton } from './LinkButton';
 export { LinkDialog } from './LinkDialog';
 export type { LinkDialogProps } from './LinkDialog';
 export { LinkCard } from './LinkCard';
-export type { LinkCardProps } from './LinkCard';
 export { linkDialogFor } from './linkDialogState';
 export type { LinkDialogState } from './linkDialogState';
 export { NoteButtons } from './NoteButtons';

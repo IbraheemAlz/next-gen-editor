@@ -46,6 +46,10 @@ export const LinkDialog: Component<LinkDialogProps> = (props) => {
     const [bookmarks, setBookmarks] = createSignal<OutlineBookmark[]>([]);
     const [refusal, setRefusal] = createSignal('');
 
+    /* What the engine said the dialog is about; Insert waits for it, or a
+       quick Enter would take a link's or a selection's text for missing. */
+    let loaded: Promise<void> = Promise.resolve();
+    let sending = false;
     const load = async (): Promise<void> => {
         const evt = await cmd.getLinkContext();
         if (!props.open || evt.type !== 'LINK_CONTEXT') return;
@@ -75,7 +79,8 @@ export const LinkDialog: Component<LinkDialogProps> = (props) => {
                 setAddressTouched(false);
                 setPlace(undefined);
                 setRefusal('');
-                void load();
+                sending = false;
+                loaded = load();
                 void loadPlaces();
             },
         ),
@@ -107,7 +112,17 @@ export const LinkDialog: Component<LinkDialogProps> = (props) => {
     };
 
     const submit = async (): Promise<void> => {
-        if (!ready()) return;
+        if (!ready() || sending) return;
+        sending = true;
+        try {
+            await loaded;
+            if (props.open) await send();
+        } finally {
+            sending = false;
+        }
+    };
+
+    const send = async (): Promise<void> => {
         const to = target();
         if (to === 'refused') return;
         let shown = textShown() && textTouched() && text() !== '' ? text() : undefined;

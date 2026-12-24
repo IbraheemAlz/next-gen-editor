@@ -50,7 +50,7 @@ export function attachLinkFollow(
             .catch(failed);
     };
 
-    let over: Point | undefined;
+    let over: MouseEvent | undefined;
     let held = false;
     let asking = false;
     const look = async (): Promise<void> => {
@@ -62,20 +62,17 @@ export function attachLinkFollow(
         if (asking) return;
         asking = true;
         const at = over;
-        const to = await leadsTo(at).finally(() => (asking = false));
+        const to = await leadsTo(toLocal(at)).finally(() => (asking = false));
         if (held && over !== at) return look();
         canvas.style.cursor = held && to ? 'pointer' : '';
     };
-    const update = (at: Point | undefined, key: boolean): void => {
-        if (!key && !held) {
-            over = at;
-            return;
-        }
+    const update = (at: MouseEvent | undefined, key: boolean): void => {
+        const idle = !key && !held;
         over = at;
         held = key;
-        void look().catch(failed);
+        if (!idle) void look().catch(failed);
     };
-    const onMove = (e: PointerEvent): void => update(toLocal(e), followKey(e) && e.buttons === 0);
+    const onMove = (e: PointerEvent): void => update(e, followKey(e) && e.buttons === 0);
     const onLeave = (): void => update(undefined, false);
     const onKey = (e: KeyboardEvent): void => {
         if (over !== undefined && followKey(e) !== held) update(over, followKey(e));
