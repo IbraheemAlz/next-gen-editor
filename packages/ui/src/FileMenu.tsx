@@ -477,12 +477,15 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
     };
 
     /** Open a file (with `pw` when given); the reply, or what to tell the
-     *  user when there is none. */
+     *  user when there is none. `undefined`: `mayGo` said, once the file was
+     *  read, that the document stays (issue #1436). */
     const openFile = (
         { file, onDisk, repair = false }: PickedFile,
         pw?: string,
-    ): Promise<Event | string> =>
+        mayGo?: () => Promise<boolean>,
+    ): Promise<Event | string | undefined> =>
         openPickedFile(file, async (bytes) => {
+            if (mayGo !== undefined && !(await mayGo())) return undefined;
             /* Issue #496 - what is read of a damaged file is a new document. */
             const name = repair ? repairedName(file.name) : file.name;
             /* Now: the open takes the bytes away. */
@@ -530,9 +533,11 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         /* First, like every other entry (issue #1044): a large file takes a
          * while, and a menu opened meanwhile is not this one's to close. */
         closeAll();
-        const evt = await bringing(() => openFile(picked));
+        const mayGo = leave.turn(picked);
+        const evt = await bringing(() => openFile(picked, undefined, mayGo));
         /* Else picking the same file again would be no change. */
         if (fileInput) fileInput.value = '';
+        if (evt === undefined) return;
         if (typeof evt === 'string') {
             showError(evt);
             return;
@@ -589,6 +594,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         setUnlocking(true);
         const evt = await bringing(() => openFile(picked, password()));
         setUnlocking(false);
+        if (evt === undefined) return;
         if (typeof evt === 'string') {
             setPasswordError(evt);
             return;

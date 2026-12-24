@@ -6,14 +6,14 @@
  * until it is read, a file can be gone or changed since it was picked, and the
  * editor can restart under the open.
  */
-import type { Event } from '@nge/core';
 import { t } from './language';
 
-/** The engine's reply, or the sentence for the user when there is none. */
-export async function openPickedFile(
+/** What `open` answers (the engine's reply), or the sentence for the user when
+ *  there is none. */
+export async function openPickedFile<T>(
     file: Pick<File, 'name' | 'arrayBuffer'>,
-    open: (bytes: Uint8Array) => Promise<Event>,
-): Promise<Event | string> {
+    open: (bytes: Uint8Array) => Promise<T>,
+): Promise<T | string> {
     let bytes: Uint8Array;
     try {
         bytes = new Uint8Array(await file.arrayBuffer());

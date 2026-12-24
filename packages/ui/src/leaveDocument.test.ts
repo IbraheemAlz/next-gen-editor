@@ -203,6 +203,42 @@ describe('createLeaveFlow', () => {
     });
 });
 
+/* Issue #1436 - reading a file takes its time (a share, a stick, a cloud drive). */
+describe('a file that is still being read', () => {
+    const OTHER: PickedFile = { file: { name: 'c.docx' } as File };
+
+    it('the file picked last wins, however long the first one takes', async () => {
+        const r = leaveRig({ mustAsk: () => Promise.resolve(false) });
+        const first = r.flow.turn(DROPPED);
+        const second = r.flow.turn(OTHER);
+        expect(await second()).toBe(true);
+        expect(await first()).toBe(false);
+        expect(r.shown()).toBeUndefined();
+    });
+
+    it('File > New meanwhile wins too', async () => {
+        const r = leaveRig({ mustAsk: () => Promise.resolve(false) });
+        const first = r.flow.turn(DROPPED);
+        await r.flow.request('new');
+        expect(await first()).toBe(false);
+    });
+
+    it('what changed meanwhile is asked about, and the file waits for the answer', async () => {
+        let changed = false;
+        const r = leaveRig({ mustAsk: () => Promise.resolve(changed) });
+        await r.flow.request('open', DROPPED);
+        const mayGo = r.flow.turn(DROPPED);
+        changed = true;
+        expect(await mayGo()).toBe(false);
+        expect(r.shown()).toEqual({ reason: 'open', saving: false });
+        await r.flow.discard();
+        expect(r.replace).toHaveBeenLastCalledWith('open', DROPPED);
+        /* Answered: nobody is asked twice about the same document. */
+        expect(await r.flow.turn(DROPPED)()).toBe(true);
+        expect(r.shown()).toBeUndefined();
+    });
+});
+
 describe('leaveQuestion', () => {
     it('names the document and what happens to it', () => {
         expect(leaveQuestion('new', 'report.docx')).toBe(

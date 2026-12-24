@@ -93,6 +93,11 @@ export interface LeaveFlow {
     save(as?: boolean): Promise<void>;
     discard(): Promise<void>;
     cancel(): void;
+    /** Issue #1436 - `file` was picked and is read now, which may take a while.
+     *  What this returns is asked right before it takes the document's place:
+     *  `false` when another one was picked meanwhile, or when the document has
+     *  changes by now that nobody was asked about (the question is open then). */
+    turn(file: PickedFile): () => Promise<boolean>;
 }
 
 export function createLeaveFlow(deps: LeaveFlowDeps): LeaveFlow {
@@ -101,19 +106,46 @@ export function createLeaveFlow(deps: LeaveFlowDeps): LeaveFlow {
      * that answer is about the first question, whatever the second one is. */
     let open: { question: LeaveQuestion; readonly file: PickedFile | undefined } | undefined;
 
+    /* Issue #1436 - the latest document that is on its way, and whether the user
+     * has just answered for the one that goes. */
+    let newest = 0;
+    let answered = false;
+
     const close = () => {
         open = undefined;
         deps.onQuestion(undefined);
     };
+    const ask = (reason: LeaveReason, file: PickedFile | undefined) => {
+        open = { question: { reason, saving: false }, file };
+        deps.onQuestion(open.question);
+    };
+    const replace = (reason: LeaveReason, file: PickedFile | undefined) => {
+        /* An Open counts from the file on: the box for it may be cancelled. */
+        if (reason !== 'open') newest += 1;
+        return deps.replace(reason, file);
+    };
 
     return {
         async request(reason, file) {
+            answered = false;
             if (!(await deps.mustAsk())) {
-                await deps.replace(reason, file);
+                await replace(reason, file);
                 return;
             }
-            open = { question: { reason, saving: false }, file };
-            deps.onQuestion(open.question);
+            ask(reason, file);
+        },
+        turn(file) {
+            const mine = ++newest;
+            const settled = answered;
+            answered = false;
+            return async () => {
+                if (mine !== newest) return false;
+                if (settled) return true;
+                const must = await deps.mustAsk();
+                if (mine !== newest) return false;
+                if (must) ask('open', file);
+                return !must;
+            };
         },
         async save(as = false) {
             const asked = open;
@@ -146,13 +178,15 @@ export function createLeaveFlow(deps: LeaveFlowDeps): LeaveFlow {
              * quite the document: stay, so that the banner saying so is read.
              * The next New / Close / Open does not ask again, it is saved. */
             if (outcome.repaired) return;
-            await deps.replace(reason, asked.file);
+            answered = true;
+            await replace(reason, asked.file);
         },
         async discard() {
             const asked = open;
             if (asked === undefined) return;
             close();
-            await deps.replace(asked.question.reason, asked.file);
+            answered = true;
+            await replace(asked.question.reason, asked.file);
         },
         cancel: close,
     };
