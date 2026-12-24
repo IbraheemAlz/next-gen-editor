@@ -13,6 +13,7 @@ const PICTURE: ToolPicture = {
     at: 3,
     hasFile: true,
     canTurn: true,
+    canReplace: true,
     textBox: false,
     look: undefined,
     chart: false,

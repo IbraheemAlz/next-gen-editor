@@ -97,5 +97,23 @@ test('a picture from this device stands pale behind the text', async ({ page }) 
     await openTab(page, 'Layout');
     await page.getByRole('button', { name: 'Watermark', exact: true }).click();
     await page.getByRole('menuitem', { name: 'Custom Watermark…' }).click();
-    await expect(page.getByRole('dialog', { name: 'Watermark' }).getByLabel('Picture watermark')).toBeChecked();
+    await expect(dialog.getByLabel('Picture watermark')).toBeChecked();
+
+    /* Issue #1347 - and how it stands, which changes without the file. */
+    const size = dialog.getByLabel('Scale').locator('option:checked');
+    const washout = dialog.getByLabel('Washout');
+    await expect(size).toHaveText('Auto');
+    await expect(washout).toBeChecked();
+    await dialog.getByLabel('Scale').selectOption('200%');
+    await washout.uncheck();
+    await ok().click();
+    await expect.poll(() => beside(page, 35)).toEqual([0xc0, 0, 0]);
+    expect(await beside(page, 45)).toEqual(WHITE);
+    await customWatermark(page);
+    await expect(size).toHaveText('200%');
+    await expect(washout).not.toBeChecked();
+    await page.keyboard.press('Escape');
+    await page.locator(INPUT).focus();
+    await page.keyboard.press('Control+z');
+    await expect.poll(() => beside(page, 290)).toEqual(PALE);
 });

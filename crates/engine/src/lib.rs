@@ -107,7 +107,7 @@ mod block_move;
 mod captions;
 /// Issue #1249 — where places stand after an edit that moved blocks or cells.
 mod carried_places;
-pub use captions::{Caption, CaptionChapter, CaptionLabel, ChapterSeparator, NumberLook};
+pub use captions::{Caption, CaptionLabel, ChapterSeparator, InChapter, NumberLook};
 /// Issue #1077 — the "Text Wrapping" break.
 mod clearing_break;
 pub use clearing_break::BreakClear;
@@ -163,11 +163,13 @@ mod image_orientation;
 pub use image_orientation::{browser_style, stored_pixels, upright_framing};
 /// Issue #853 — crop, turn, mirror, size and place of a picture, in one edit.
 mod picture_edit;
+mod picture_replace;
 /* Issue #896 — alternative text, the decorative mark: what an object's own
 markup says about it. */
 mod object_props;
 pub use object_props::{AltText, with_link_row};
 pub use picture_edit::{PictureFrameChange, PictureWrap};
+pub use picture_replace::NewPicture;
 /// Issue #825 — how a counter is spelled (letters, Roman numerals, words), once.
 mod counter_format;
 /// Issue #1305 — a new object that floats: its place, its number, its mark.
@@ -181,6 +183,9 @@ pub use columns::{
     ColumnBand, ColumnDef, ColumnLayout, ColumnSpec, DEFAULT_COLUMN_SPACE_PT, MAX_COLUMNS,
     NOTE_COLUMN_SPACE_PT, clamp_column_count, column_count_in_bound,
 };
+/// Issue #935 — what lies over the page colour.
+mod page_fill;
+pub use page_fill::PageFill;
 /* Issues #920 / #921 — paragraphs as records with fields. */
 mod paragraph_run;
 /// Issues #1094 / #309 — plain text of several lines, pasted.
@@ -515,6 +520,10 @@ mod own_styles;
 #[cfg(test)]
 mod own_styles_tests;
 pub use own_styles::{NewStyle, StyleKind, StyleRefusal};
+/// What a style says, and a change of it (issue #1348).
+mod style_change;
+mod style_family;
+pub use style_change::StyleChange;
 mod style_reset;
 #[cfg(test)]
 mod style_reset_tests;
@@ -1652,11 +1661,15 @@ pub struct Section {
 /// section_first_page + n)` instead of the absolute count. `None`
 /// keeps doc-wide numbering. `format` is how the number is written
 /// ([`PageNumFormat`]; a `w:fmt` that is no format reads as decimal).
+/// `chapter` puts the number of the page's chapter in front of it (issue
+/// #1194, `w:chapStyle` / `w:chapSep`); which one that is only the layout
+/// knows ([`PageTexts::chapter`]).
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(default)]
 pub struct PageNumType {
     pub start: Option<u32>,
     pub format: PageNumFormat,
+    pub chapter: Option<InChapter>,
 }
 
 impl PageNumType {
@@ -2038,6 +2051,12 @@ pub struct DocumentSettings {
     /// element). Absent from snapshots while unset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page_color_theme: Option<ThemeColorRef>,
+    /// Issue #935 — the gradient or picture of the same element, over the
+    /// colour. Read-only ingest, but a colour chosen for the page takes it
+    /// away. What the pages show is [`Self::shown_page_fill`]. Absent from
+    /// snapshots while unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_fill: Option<Box<PageFill>>,
     /// Issue #879 — `<w:compatSetting w:name="compatibilityMode">`
     /// ([MS-DOCX] 2.4.1): the Word version whose layout the document asks
     /// for (15 = Word 2013 and later). `None` = the element is absent. Read
@@ -2105,6 +2124,13 @@ impl DocumentSettings {
         self.page_color.filter(|_| self.display_background)
     }
 
+    /// Issue #935 — what lies over that colour, under the same condition.
+    pub fn shown_page_fill(&self) -> Option<&PageFill> {
+        self.page_fill
+            .as_deref()
+            .filter(|_| self.display_background)
+    }
+
     /// Issue #326 — the effective hyphenation zone, in twips.
     pub fn hyphenation_zone_twips(&self) -> u32 {
         self.hyphenation_zone
@@ -2152,6 +2178,7 @@ impl Default for DocumentSettings {
             display_background: false,
             page_color: None,
             page_color_theme: None,
+            page_fill: None,
             compatibility_mode: None,
             footnote_separators: SeparatorSettings::default(),
             endnote_separators: SeparatorSettings::default(),
@@ -10855,13 +10882,15 @@ impl DocumentTree {
     /// Issue #860 — set (or clear) the page colour. Word turns
     /// `<w:displayBackgroundShape/>` on with the colour, and white paper
     /// needs neither. Issue #938 — `theme` is the theme colour it is the
-    /// value of. `None` when the pages already look like that.
+    /// value of. Issue #935 — a gradient or picture goes with it. `None` when
+    /// the pages already look like that.
     pub fn try_set_page_color(
         &self,
         color: Option<[u8; 3]>,
         theme: Option<ThemeColorRef>,
     ) -> Option<Self> {
-        if self.settings.shown_page_color() == color
+        if self.settings.page_fill.is_none()
+            && self.settings.shown_page_color() == color
             && (color.is_some() || self.settings.page_color.is_none())
             && (theme.is_none() || self.settings.page_color_theme == theme)
         {
@@ -10870,6 +10899,7 @@ impl DocumentTree {
         let mut next = self.clone();
         next.settings.page_color = color;
         next.settings.page_color_theme = theme.filter(|_| color.is_some());
+        next.settings.page_fill = None;
         next.settings.display_background = color.is_some();
         next.settings_dirty = true;
         Some(next)
@@ -11468,40 +11498,14 @@ impl DocumentTree {
         based_on: Option<Option<String>>,
         display_name: Option<String>,
     ) -> Option<Self> {
-        let current = self.styles.get(style_id)?;
-        let mut def = current.clone();
-        if let Some(pp) = para_patch {
-            def.para = def.para.clone().merged_with(pp);
-        }
-        let linked_run_patch = run_patch.clone();
-        if let Some(rp) = run_patch {
-            def.run = def.run.clone().merged_with(rp);
-        }
-        if let Some(b) = based_on {
-            def.based_on = b;
-        }
-        if let Some(n) = display_name {
-            def.name = n;
-        }
-        if def == *current {
-            return None;
-        }
-        /* Issue #801 — the two halves of a linked style have the same run
-        formatting: the character half takes the change too. */
-        let mut char_styles = self.char_styles.clone();
-        if let (Some(patch), Some(half)) = (
-            linked_run_patch,
-            def.link.as_deref().and_then(|l| char_styles.get_mut(l)),
-        ) {
-            half.run = half.run.clone().merged_with(patch);
-        }
-        let mut next = Self {
-            char_styles,
-            styles_dirty: true,
-            ..self.clone()
+        let change = StyleChange {
+            para: para_patch,
+            run: run_patch,
+            based_on,
+            name: display_name,
+            ..StyleChange::default()
         };
-        next.styles.insert(style_id.to_string(), def);
-        Some(next.with_styles_applied())
+        self.try_change_style(style_id, change).ok().flatten()
     }
 
     /// Every paragraph of every story (issue #1073: the notes and the text

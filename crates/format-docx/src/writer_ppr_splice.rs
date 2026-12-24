@@ -673,8 +673,8 @@ fn carry_attrs(c: &SrcChild<'_>, rec: Option<&Gen>, live: &str) -> Option<String
 /// not a side the live one names in the other spelling (#1203), nor a part
 /// the recorded one (`rec`) names and the live one does not, which was given
 /// back to the style (#1214); of a section's children `<w:pgSz>` keeps the printer's paper `w:code`
-/// while the paper is the same, turned or not, and `<w:pgNumType>` the
-/// chapter numbers in front of the page's;
+/// while the paper is the same, turned or not, and `<w:pgNumType>` what it says
+/// of the chapter in front of the number while that is the same;
 /// every other element keeps nothing (its attributes are all owned).
 fn carried(elem: &[u8], k: &[u8], src: &Attrs, rec: &Attrs, live: &Attrs) -> bool {
     if k.starts_with(b"w:theme") {
@@ -715,7 +715,10 @@ fn carried(elem: &[u8], k: &[u8], src: &Attrs, rec: &Attrs, live: &Attrs) -> boo
             };
             k == b"w:code" && paper(src) == paper(live)
         }
-        b"w:pgNumType" => matches!(k, b"w:chapStyle" | b"w:chapSep"),
+        b"w:pgNumType" => {
+            let chapter: [&[u8]; 2] = [b"w:chapStyle", b"w:chapSep"];
+            chapter.contains(&k) && chapter.iter().all(|k| get(rec, k) == get(live, k))
+        }
         _ => false,
     }
 }

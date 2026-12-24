@@ -195,10 +195,16 @@ fn in_a_header_and_in_a_note() {
             },
         );
         let (page, story) = (body(&e), read(&e));
-        assert!(story.ends_with("first|second"), "{story}");
+        let mut lines: Vec<&str> = story.split('|').collect();
+        let [.., first, second] = &mut lines[..] else {
+            panic!("{story}");
+        };
+        /* In a note its number stands in front of the first word. */
+        assert!(first.ends_with("first") && *second == "second", "{story}");
+        std::mem::swap(first, second);
         go(&mut e, true);
-        assert!(read(&e).ends_with("second|first") || read(&e).ends_with("|first"));
-        assert_ne!(read(&e), story);
+        assert_eq!(read(&e), lines.join("|"));
+        assert_eq!(ends(&e).1, bpos_top(lines.len() as u32 - 2, 6));
         assert_eq!(body(&e), page, "the page behind it");
         run(&mut e, Command::Undo);
         assert_eq!(read(&e), story);

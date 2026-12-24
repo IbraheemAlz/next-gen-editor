@@ -1955,6 +1955,11 @@ pub enum Command {
     SetPageNumbering {
         format: String,
         start_at: Option<u32>,
+        /// Issue #1194 — the number of the page's chapter in front of its own:
+        /// "2-14". Absent: the page's alone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        chapter: Option<CaptionChapter>,
     },
     /// Issue #853 — crop, turn and mirror the picture anchored at `(path,
     /// at)`, addressed as [`Command::ResizeImage`] does. `size` and `offset`
@@ -2142,7 +2147,11 @@ pub enum Command {
     /// step, none for the picture that is there already. Replies
     /// [`crate::Event::SelectionChanged`], `page_marks` with it.
     SetPictureWatermark {
-        image: ImageBlob,
+        /// Absent (issue #1347): the picture that is there, for another size
+        /// or colour; `InvalidArgument` when there is none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        image: Option<ImageBlob>,
         /// How large it stands, 1 being its own size (0.01 to 10); absent: as
         /// large as the page's margins allow.
         #[serde(default)]
@@ -2424,8 +2433,9 @@ pub enum Command {
     /// step, none where there is no such note. In review mode the old
     /// reference is struck and the new one inserted. Answers
     /// `SelectionChanged`; an open note stays open as what it is now. Refused
-    /// with `NoSuchTarget`: `This` with no note at the caret; with
-    /// `ControlContentLocked`: only notes whose reference a control locks.
+    /// with `NoSuchTarget`: `This` with no note at the caret, or only notes
+    /// whose reference is struck already; with `ControlContentLocked`: only
+    /// notes whose reference a control locks.
     ConvertNotes {
         notes: NotesToConvert,
     },
@@ -2439,6 +2449,31 @@ pub enum Command {
     /// for paragraphs and for a row that cannot be recorded.
     MoveParagraphs {
         up: bool,
+    },
+    /// Issue #1237 — Change Picture: `image` takes the place of the picture at
+    /// `(path, at)` of `story`, or of the frame of one that is only linked.
+    /// Its place in the text, wrap, turn, link, title, border and width stay,
+    /// the height follows the new file's proportions; its crop and its
+    /// description go. One undo step.
+    ReplacePicture {
+        path: BlockPath,
+        at: u32,
+        image: ImageBlob,
+        #[serde(default)]
+        story: Vec<TextBoxHop>,
+    },
+    /// Issue #1348 — what the paragraph or character style `style_id` says,
+    /// what it has from the styles it is based on included, for the dialog
+    /// that edits it. A pure read; replies [`crate::Event::StyleProperties`],
+    /// an id that names no style of the document `NoSuchTarget`.
+    GetStyleProperties {
+        style_id: String,
+    },
+    /// Issue #1300 — deletes the user's own paragraph or character style
+    /// `style_id`: its text goes to the style it was based on, and so do the
+    /// styles based on it. Word's own ones stay (`InvalidArgument`).
+    DeleteStyle {
+        style_id: String,
     },
 }
 
@@ -2508,7 +2543,8 @@ pub enum ReferenceContent {
     NoteMark,
 }
 
-/// Issue #1035 — the number of the chapter in front of a caption's own.
+/// Issue #1035 — the number of the chapter in front of a caption's own; issue
+/// #1194 — of a page's.
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub struct CaptionChapter {
@@ -3468,6 +3504,9 @@ pub struct BridgeSpanStylePatch {
 /// `Some`; `clear_based_on: Some(true)` detaches the parent (two fields
 /// because three states matter and `Option<Option<T>>` has no stable
 /// JSON encoding through tsify); both absent leaves the parent alone.
+/// Issue #1300 — a base that is based on the style itself is refused
+/// (`InvalidArgument`), and so is a `display_name` that is taken
+/// (`StyleNameTaken`) or none (`StyleNameInvalid`).
 #[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[tsify(into_wasm_abi, from_wasm_abi)]
@@ -3477,6 +3516,22 @@ pub struct BridgeStyleProperties {
     pub based_on: Option<String>,
     pub clear_based_on: Option<bool>,
     pub display_name: Option<String>,
+    /// Issue #1348 — `run_props` for the complex-script set alone (font, size,
+    /// bold, italic), so that both sets change in one step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub complex_script: Option<BridgeSpanStylePatch>,
+    /// Issue #1348 — the settings of the Paragraph dialog, laid over
+    /// `para_props`: a value the style shows already is not written, one the
+    /// style it is based on gives is left to that one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub paragraph: Option<ParagraphPropertiesPatch>,
+    /// Issue #1300 — the style of the paragraph behind one of its own; of a
+    /// paragraph style alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub next: Option<String>,
 }
 
 /// Issue #286 — the attribute a [`Command::ToggleFormatting`] flips.

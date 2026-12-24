@@ -351,6 +351,9 @@ pub struct GalleryEntry {
     /// no style is formatted with (or, when the table has none, the latent
     /// `Normal`); of the character styles, the default one of those.
     pub is_default: bool,
+    /// Issue #1300 — one of the user's own, which can be deleted
+    /// ([`DocumentTree::is_own_style`]).
+    pub own: bool,
     /// Issue #801 — the id of a paragraph style's character half
     /// (`<w:link>`): what text this style was applied to alone names.
     pub character_half: Option<String>,
@@ -422,6 +425,7 @@ impl DocumentTree {
                     quick,
                     latent: false,
                     is_default: default_id == Some(style.id.as_str()),
+                    own: self.is_own_style(&style.id),
                     character_half: self.character_half(&style.id).map(|h| h.id.clone()),
                     builtin_id: None,
                     preview: Some(preview),
@@ -464,6 +468,7 @@ impl DocumentTree {
                     quick,
                     latent: true,
                     is_default: id == "Normal" && default_id.is_none(),
+                    own: false,
                     character_half: None,
                     builtin_id: Some(id),
                     preview: Some(preview),
@@ -516,6 +521,7 @@ impl DocumentTree {
                     quick: g.q_format || !any_quick && builtin.is_some_and(|(_, quick)| quick),
                     latent: !self.char_styles.contains_key(&style.id),
                     is_default: style.is_default,
+                    own: self.is_own_style(&style.id),
                     character_half: None,
                     builtin_id: None,
                     preview: Some(cascade.text_style(&body, Some(&own))),

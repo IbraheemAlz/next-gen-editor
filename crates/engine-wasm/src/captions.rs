@@ -3,7 +3,7 @@
 
 use super::*;
 use bridge::{CaptionNumber, CaptionSubject, ErrorKind};
-use engine::{Caption, ChapterSeparator, PageNumFormat};
+use engine::{Caption, ChapterSeparator, InChapter, PageNumFormat};
 
 const NUMBERS: [CaptionNumber; 7] = [
     CaptionNumber::Arabic,
@@ -248,16 +248,33 @@ pub(crate) fn caption_from_wire(
         format: number_format(number),
         above,
         without_label,
-        chapter: chapter.map(|c| engine::CaptionChapter {
-            level: c.level,
-            separator: match c.separator {
-                bridge::ChapterSeparator::Hyphen => ChapterSeparator::Hyphen,
-                bridge::ChapterSeparator::Period => ChapterSeparator::Period,
-                bridge::ChapterSeparator::Colon => ChapterSeparator::Colon,
-                bridge::ChapterSeparator::EmDash => ChapterSeparator::EmDash,
-                bridge::ChapterSeparator::EnDash => ChapterSeparator::EnDash,
-            },
-        }),
+        chapter: chapter.map(chapter_from_wire),
+    }
+}
+
+pub(crate) fn chapter_from_wire(c: bridge::CaptionChapter) -> InChapter {
+    InChapter {
+        level: c.level,
+        separator: match c.separator {
+            bridge::ChapterSeparator::Hyphen => ChapterSeparator::Hyphen,
+            bridge::ChapterSeparator::Period => ChapterSeparator::Period,
+            bridge::ChapterSeparator::Colon => ChapterSeparator::Colon,
+            bridge::ChapterSeparator::EmDash => ChapterSeparator::EmDash,
+            bridge::ChapterSeparator::EnDash => ChapterSeparator::EnDash,
+        },
+    }
+}
+
+pub(crate) fn chapter_to_wire(c: InChapter) -> bridge::CaptionChapter {
+    bridge::CaptionChapter {
+        level: c.level,
+        separator: match c.separator {
+            ChapterSeparator::Hyphen => bridge::ChapterSeparator::Hyphen,
+            ChapterSeparator::Period => bridge::ChapterSeparator::Period,
+            ChapterSeparator::Colon => bridge::ChapterSeparator::Colon,
+            ChapterSeparator::EmDash => bridge::ChapterSeparator::EmDash,
+            ChapterSeparator::EnDash => bridge::ChapterSeparator::EnDash,
+        },
     }
 }
 

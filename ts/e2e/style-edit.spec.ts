@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { test, expect, type Locator, type Page } from '@playwright/test';
+import { documentState, watchDocument } from './helpers/dialogs';
+import { documentXml, storedDocx, stylesXml } from './helpers/docx';
 import { boot, settle, styleTool } from './helpers/editor';
 import { openThroughFileMenu, partXml, saveThroughFileMenu } from './helpers/review';
 import { block, caretRectAt } from './helpers/tables';
@@ -8,7 +10,9 @@ import { block, caretRectAt } from './helpers/tables';
 /* "Edit style" on a German document with a header, a footnote and a text box:
  * the page follows at once wherever the style is used (#966), a style can
  * space and hide its text (#917), and the row of a heading names its key
- * whatever the heading's id is (#844). */
+ * whatever the heading's id is (#844). The dialog shows what the style has, and
+ * writes what was changed alone (#1348). A style gets another base, another name
+ * and another follower there, and one of one's own can go (#1300). */
 
 const GERMAN = readFileSync(
     fileURLToPath(
@@ -96,7 +100,7 @@ test('a style expands its text, on the page and in the file', async ({ page }) =
     const before = await width();
     await editStyle(page, 'Heading 1', async (dialog) => {
         const spacing = dialog.getByLabel('Spacing', { exact: true });
-        await expect(spacing.locator('option:checked')).toHaveText('Leave unchanged');
+        await expect(spacing.locator('option:checked')).toHaveText('Normal');
         await spacing.selectOption({ label: 'Expanded' });
         await expect(dialog.getByLabel('Spacing: by (pt)')).toHaveValue('1');
     });
@@ -116,8 +120,8 @@ test('a style hides its text and shows it again', async ({ page }) => {
     const hide = (on: boolean) =>
         editStyle(page, 'Kapitel', async (dialog) => {
             const box = dialog.getByRole('checkbox', { name: 'Hidden' });
-            expect(await box.evaluate((el: HTMLInputElement) => el.indeterminate)).toBe(true);
-            await box.setChecked(true);
+            expect(await box.evaluate((el: HTMLInputElement) => el.indeterminate)).toBe(false);
+            await expect(box).toBeChecked({ checked: !on });
             await box.setChecked(on);
         });
     await expect(mirror(page)).toContainText('Maintenance');
@@ -151,4 +155,156 @@ test('the heading of a German document names its key, and the key applies it', a
     await expect(row('Standard')).toHaveAttribute('aria-keyshortcuts', 'Control+Alt+0');
     await expect(row('Heading2')).toHaveAttribute('aria-keyshortcuts', 'Control+Alt+2');
     expect(await row('Kapitel').getAttribute('aria-keyshortcuts')).toBeNull();
+});
+
+/* "Chapter" says italics alone: the rest it has from "Heading 1". "Key word"
+ * says bold and leaves all else to its paragraph. */
+const OWN = stylesXml(
+    '<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial"/><w:sz w:val="22"/><w:szCs w:val="24"/></w:rPr></w:rPrDefault></w:docDefaults>' +
+        '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>' +
+        '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:uiPriority w:val="9"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="240" w:after="80" w:line="360" w:lineRule="auto"/><w:ind w:left="720" w:hanging="360"/><w:jc w:val="center"/><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:color w:val="2F5496" w:themeColor="accent1"/><w:spacing w:val="30"/><w:sz w:val="32"/><w:szCs w:val="36"/></w:rPr></w:style>' +
+        '<w:style w:type="paragraph" w:customStyle="1" w:styleId="Chapter"><w:name w:val="Chapter"/><w:basedOn w:val="Heading1"/><w:qFormat/><w:rPr><w:i/><w:iCs/></w:rPr></w:style>' +
+        '<w:style w:type="character" w:customStyle="1" w:styleId="Keyword"><w:name w:val="Key word"/><w:qFormat/><w:rPr><w:b/><w:bCs/></w:rPr></w:style>',
+);
+const BOOK = storedDocx(
+    documentXml(
+        '<w:p><w:pPr><w:pStyle w:val="Chapter"/></w:pPr><w:r><w:t>The first chapter</w:t></w:r></w:p>' +
+            '<w:p><w:r><w:rPr><w:rStyle w:val="Keyword"/></w:rPr><w:t>Water</w:t></w:r></w:p>',
+    ),
+    OWN,
+);
+
+test('the dialog shows what a style has, and OK without a change writes nothing', async ({
+    page,
+}) => {
+    test.setTimeout(90_000);
+    await openThroughFileMenu(page, BOOK);
+    await expect(mirror(page)).toContainText('The first chapter');
+    await watchDocument(page);
+    const start = await documentState(page);
+    const dialog = page.getByRole('dialog', { name: /Edit style/ });
+    const field = (slot: string, name: string): Locator =>
+        dialog.locator(`[data-nge-font-slot="${slot}"][data-nge-field="${name}"]`);
+    const box = (label: string): Locator => dialog.getByLabel(label, { exact: true });
+    const chosen = (label: string): Locator => box(label).locator('option:checked');
+
+    await (await styleTool(page, 'Chapter', 'Edit style…')).click();
+    await expect(box('Display name')).toHaveValue('Chapter');
+    await expect(field('Latin', 'size')).toHaveValue('16');
+    await expect(field('ComplexScript', 'size')).toHaveValue('18');
+    await expect(field('Latin', 'italic')).toBeChecked();
+    await expect(field('Latin', 'bold')).not.toBeChecked();
+    await expect(dialog.getByRole('button', { name: '#2f5496' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+    );
+    await expect(chosen('Spacing')).toHaveText('Expanded');
+    await expect(box('Spacing: by (pt)')).toHaveValue('1.5');
+    await expect(chosen('Alignment')).toHaveText('Centered');
+    await expect(chosen('Outline level')).toHaveText('Level 1');
+    await expect(box('Before')).toHaveValue('12');
+    await expect(box('After')).toHaveValue('4');
+    await expect(chosen('Line spacing')).toHaveText('1.5 lines');
+    await expect(chosen('Special')).toHaveText('Hanging');
+    await expect(box('Keep with next')).toBeChecked();
+    await dialog.getByRole('button', { name: 'Apply' }).click();
+    await expect(dialog).toHaveCount(0);
+
+    await (await styleTool(page, 'Key word', 'Edit style…')).click();
+    await expect(field('Latin', 'bold')).toBeChecked();
+    await expect(field('Latin', 'size')).toHaveValue('');
+    await expect(chosen('Spacing')).toHaveText('As in the paragraph');
+    await dialog.getByRole('button', { name: 'Apply' }).click();
+    await expect(dialog).toHaveCount(0);
+
+    expect(await documentState(page)).toEqual(start);
+    expect(partXml(await saveThroughFileMenu(page), 'word/styles.xml')).toBe(OWN);
+
+    /* One change is one line of the style; the rest stays its base's. */
+    await (await styleTool(page, 'Chapter', 'Edit style…')).click();
+    await box('After').fill('10');
+    await field('ComplexScript', 'size').fill('20');
+    await dialog.getByRole('button', { name: 'Apply' }).click();
+    await expect(dialog).toHaveCount(0);
+    expect((await documentState(page)).undoSteps).toBe(start.undoSteps + 1);
+    const styles = partXml(await saveThroughFileMenu(page), 'word/styles.xml');
+    const chapter = /<w:style [^>]*w:styleId="Chapter".*?<\/w:style>/s.exec(styles)?.[0] ?? '';
+    expect(chapter).toContain(
+        '<w:pPr><w:spacing w:after="200"/></w:pPr><w:rPr><w:i/><w:iCs/><w:szCs w:val="40"/></w:rPr>',
+    );
+    expect(styles.replace(chapter, '')).toBe(
+        OWN.replace(/<w:style [^>]*w:styleId="Chapter".*?<\/w:style>/s, ''),
+    );
+});
+
+test('a style gets another base, name and follower, and goes again', async ({ page }) => {
+    test.setTimeout(90_000);
+    await openThroughFileMenu(page, BOOK);
+    await expect(mirror(page)).toContainText('The first chapter');
+    await watchDocument(page);
+    const start = await documentState(page);
+    const dialog = page.getByRole('dialog', { name: /Edit style/ });
+    const box = (label: string): Locator => dialog.getByLabel(label, { exact: true });
+    const chosen = (label: string): Locator => box(label).locator('option:checked');
+    const apply = dialog.getByRole('button', { name: 'Apply' });
+
+    /* What is based on a style, or is that style, cannot be its base. */
+    await (await styleTool(page, 'Heading 1', 'Edit style…')).click();
+    await expect(chosen('Based on')).toHaveText('Normal');
+    const bases = await box('Based on').locator('option').allTextContents();
+    expect(bases).toEqual(expect.arrayContaining(['(no style)', 'Normal', 'Title']));
+    expect(bases.filter((name) => ['Heading 1', 'Chapter'].includes(name))).toEqual([]);
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+
+    await (await styleTool(page, 'Chapter', 'Edit style…')).click();
+    await expect(chosen('Based on')).toHaveText('Heading 1');
+    await expect(chosen('Next paragraph')).toHaveText('Chapter');
+    await box('Display name').fill('heading 1');
+    await apply.click();
+    await expect(dialog.getByRole('alert')).toContainText('There is a style with this name');
+    expect(await documentState(page)).toEqual(start);
+    await box('Display name').fill('Part');
+    await box('Based on').selectOption({ label: 'Title' });
+    await box('Next paragraph').selectOption({ label: 'Normal' });
+    await apply.click();
+    await expect(dialog).toHaveCount(0);
+    const styles = async (): Promise<string> =>
+        partXml(await saveThroughFileMenu(page), 'word/styles.xml');
+    expect(await styles()).toContain(
+        '<w:name w:val="Part"/><w:basedOn w:val="Title"/><w:next w:val="Normal"/>',
+    );
+    await expect(page.locator('.nge-styles__trigger')).toContainText('Part');
+
+    /* Its text falls back to the style beneath, and Undo brings it back. */
+    await (await styleTool(page, 'Part', 'Delete Part')).click();
+    await expect(page.locator('.nge-styles__trigger')).toContainText('Title');
+    const saved = await saveThroughFileMenu(page);
+    for (const part of ['word/styles.xml', 'word/document.xml']) {
+        expect(partXml(saved, part)).not.toContain('"Chapter"');
+    }
+    expect((await documentState(page)).undoSteps).toBe(start.undoSteps + 2);
+    await page.keyboard.press('Control+z');
+    await expect(page.locator('.nge-styles__trigger')).toContainText('Part');
+    expect(await styles()).toContain('w:styleId="Chapter"');
+
+    /* Word's own styles stay in every document. */
+    await styleTool(page, 'Heading 1', 'Edit style…');
+    await expect(page.getByRole('menuitem', { name: 'Delete Heading 1' })).toHaveCount(0);
+});
+
+/* Issue #1349 - the style has it at once, as text from the ribbon does; the bar
+ * under the ribbon names it. */
+test('a style takes a font whose file does not come', async ({ page }) => {
+    await page.route('**/Cairo-Regular.ttf', (route) => route.abort());
+    await openThroughFileMenu(page, BOOK);
+    await expect(mirror(page)).toContainText('The first chapter');
+    await editStyle(page, 'Chapter', async (dialog) => {
+        const family = dialog.locator('[data-nge-font-slot="Latin"][data-nge-field="family"]');
+        await family.selectOption('cairo');
+    });
+    const styles = partXml(await saveThroughFileMenu(page), 'word/styles.xml');
+    const chapter = /<w:style [^>]*w:styleId="Chapter".*?<\/w:style>/s.exec(styles)?.[0];
+    expect(chapter).toContain('w:ascii="Cairo"');
+    const notice = page.locator('.nge-recovery-banner__notice[data-kind="awaited-font"]');
+    await expect(notice).toContainText('The font “Cairo” could not be loaded');
 });

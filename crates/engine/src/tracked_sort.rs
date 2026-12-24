@@ -4,15 +4,18 @@
 //! inserted, deleted or its properties changed), so a row that changes its
 //! place among the others is deleted where it stood, contents and all, and
 //! inserted where it goes. As few rows as possible go that way
-//! ([`rows_that_stay`]); the others are not touched. A row the reviewer
-//! inserted before is theirs to move, and a row that is deleted already is no
-//! row of the table any more: it stays with what it stood beside.
+//! ([`rows_that_stay`]), or those the reviewer took (`block_move`); the others
+//! are not touched. A row the reviewer inserted before is theirs to move, and a
+//! row that is deleted already is no row of the table any more: it stays with
+//! what it stood beside.
 //!
 //! What a document has once (a comment's anchor, a bookmark, a note, a
 //! content control) cannot be in the row that goes AND in the one that comes.
 //! A row that holds such a thing stays, the others move around it; where two
 //! of them would have to pass each other the sort is refused
 //! ([`SortRefusal::Untrackable`]).
+
+use std::ops::Range;
 
 use crate::table_sort::{SortedRows, shared_envelopes};
 use crate::tracked::stamp_inserted;
@@ -52,17 +55,19 @@ impl DocumentTree {
         let Some((_, sorted)) = sorted else {
             return Ok(None);
         };
-        let (out, _) = self.tracked_rows_in_order(table_path, sorted, review)?;
+        let (out, _) = self.tracked_rows_in_order(table_path, sorted, 0..0, review)?;
         Ok(Some(out))
     }
 
     /// The rows of the table at `table_path` in the order `sorted` says (it
     /// leaves out those that are deleted already), recorded as `review`'s, and
-    /// where each row stands now: the new one of a row that went.
+    /// where each row stands now: the new one of a row that went. The rows
+    /// somebody `took` go, not those they are taken past.
     pub(crate) fn tracked_rows_in_order(
         &self,
         table_path: &BlockPath,
         SortedRows { range, order }: SortedRows,
+        took: Range<usize>,
         review: ReviewStamp<'_>,
     ) -> Result<(Self, Vec<u32>), SortRefusal> {
         let t = self.table_at_path(table_path).ok_or(SortRefusal::NoTable)?;
@@ -85,7 +90,7 @@ impl DocumentTree {
             .copied()
             .filter(|r| !own(&t.rows[*r]))
             .collect();
-        let stays = rows_that_stay(&recorded, &once);
+        let stays = rows_that_stay(&recorded, &once, &took);
         if recorded.iter().any(|r| once[*r] && !stays[*r]) {
             return Err(SortRefusal::Untrackable);
         }
@@ -231,9 +236,17 @@ fn for_each_paragraph_of(block: &mut Block, depth: u32, edit: &mut impl FnMut(&m
 
 /// Per row of the table: whether it stays, of the rows in `order` (their new
 /// order, by their index now). They are the longest run of rows that is in
-/// order already, one with the most of the rows that exist `once`.
-fn rows_that_stay(order: &[usize], once: &[bool]) -> Vec<bool> {
+/// order already, one with the most of the rows that exist `once`, then of
+/// those nobody `took`.
+fn rows_that_stay(order: &[usize], once: &[bool], took: &Range<usize>) -> Vec<bool> {
     const NONE: usize = usize::MAX;
+    /* One of these is worth more than all of the next kind. */
+    let all = order.len() as u64 + 1;
+    let weight = |r: usize| match once[r] {
+        true => all * all,
+        false if took.contains(&r) => 1,
+        false => all,
+    };
     /* A Fenwick tree over the rows: the heaviest chain that ends in one of
     the first k rows, and where in `order` its last row is. */
     let mut best = vec![(0u64, NONE); once.len() + 1];
@@ -246,8 +259,7 @@ fn rows_that_stay(order: &[usize], once: &[bool]) -> Vec<bool> {
             k &= k - 1;
         }
         before[i] = chain.1;
-        let weight = if once[r] { order.len() as u64 + 1 } else { 1 };
-        let chain = (chain.0 + weight, i);
+        let chain = (chain.0 + weight(r), i);
         let mut k = r + 1;
         while let Some(slot) = best.get_mut(k) {
             if slot.0 < chain.0 {

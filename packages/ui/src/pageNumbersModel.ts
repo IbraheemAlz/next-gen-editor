@@ -2,7 +2,12 @@
  * pageNumbersModel — what Insert > Page Numbers offers and the draft behind
  * its settings (issue #1050). Pure and DOM-free.
  */
-import type { BridgeSectionGeometry, HeaderFooterArea, PageNumberPlace } from '@nge/core';
+import type {
+    BridgeSectionGeometry,
+    CaptionChapter,
+    HeaderFooterArea,
+    PageNumberPlace,
+} from '@nge/core';
 import { t } from './language';
 import { readCount } from './lineNumbersModel';
 import { toWesternDigits } from './typedNumber';
@@ -41,21 +46,34 @@ export interface NumberingDraft {
     restarts: boolean;
     /** What the box holds. */
     start: string;
+    /** The number of the page's chapter in front of its own: "2-14". */
+    inChapter: boolean;
+    /** What a chapter begins with, and what stands between the two. */
+    chapter: CaptionChapter;
 }
 
 export function numberingDraft(
-    g: Pick<BridgeSectionGeometry, 'page_number_format' | 'page_number_start'> | undefined,
+    g:
+        | Pick<
+              BridgeSectionGeometry,
+              'page_number_format' | 'page_number_start' | 'page_number_chapter'
+          >
+        | undefined,
 ): NumberingDraft {
     return {
         format: g?.page_number_format || 'decimal',
         restarts: g?.page_number_start !== undefined,
         start: String(g?.page_number_start ?? 1),
+        inChapter: g?.page_number_chapter !== undefined,
+        chapter: g?.page_number_chapter ?? { level: 1, separator: 'Hyphen' },
     };
 }
 
 /** The first number the draft asks for (none: the count goes on), or why
  *  what the box holds is none. */
-export function firstNumber(d: NumberingDraft): { startAt?: number } | { refusal: string } {
+export function firstNumber(
+    d: Pick<NumberingDraft, 'restarts' | 'start'>,
+): { startAt?: number } | { refusal: string } {
     if (!d.restarts) return {};
     const startAt = readCount(toWesternDigits(d.start), START_AT);
     if (startAt !== undefined) return { startAt };
