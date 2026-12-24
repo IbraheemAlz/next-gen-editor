@@ -373,6 +373,60 @@ fn gradients_are_shading_patterns_in_page_space() {
     }
 }
 
+/// Issue #1021 — a watermark stands behind the text on bare paper: mixed with
+/// the paper it looks as on the page, so nothing is missing. Over another
+/// object, or in front of the text, something is.
+#[test]
+fn a_see_through_paint_on_bare_paper_is_not_reported() {
+    let float_at = |x: f32, behind: bool, alpha: u8| {
+        let fill = PathItem::filled(rect(), [255, 0, 0, alpha]);
+        let mut f = float(Some(drawing(vec![path(fill)], SIZE)));
+        f.origin.x = x;
+        f.behind_doc = behind;
+        f
+    };
+    let picture = || {
+        let mut f = float(None);
+        f.behind_doc = true;
+        f.z_order = 0;
+        f
+    };
+    for profile in [PdfProfile::A1b, PdfProfile::X3] {
+        let lost = |floats: Vec<FloatBox>| {
+            /* Every page starts on bare paper again. */
+            let pages = [0, 1].map(|_| {
+                let mut p = page(Vec::new());
+                p.floats = floats.clone();
+                p
+            });
+            let warnings = export(&pages, profile).1.warnings;
+            warnings.iter().find_map(|w| match w {
+                PdfWarning::TransparencyFlattened { count } => Some(*count),
+                _ => None,
+            })
+        };
+        let mark = || float_at(100.0, true, 128);
+        assert_eq!(lost(vec![mark()]), None, "alone");
+        assert_eq!(
+            lost(vec![mark(), float_at(200.0, true, 128)]),
+            None,
+            "side by side"
+        );
+        assert_eq!(
+            lost(vec![mark(), float_at(120.0, true, 128)]),
+            Some(2),
+            "over another"
+        );
+        assert_eq!(lost(vec![picture(), mark()]), Some(2), "over a picture");
+        assert_eq!(lost(vec![float_at(100.0, false, 128)]), Some(2), "in front");
+        assert_eq!(
+            lost(vec![float_at(100.0, false, 255)]),
+            None,
+            "nothing to see through"
+        );
+    }
+}
+
 /// A gradient that fades out blends through a soft mask, and is mixed with
 /// paper where nothing may blend.
 #[test]

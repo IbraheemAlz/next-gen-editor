@@ -1161,7 +1161,7 @@ fn lower_shapes(
     numbering: &engine::numbering::NumberingDefinitions,
 ) {
     use crate::parts::shape::{DiagramPart, MAX_READ_AGAIN, PartScope, lower_part};
-    /* What each part is read for the first time, and as much again. */
+    /* What every part costs the first time, and what may be read again. */
     let package: usize = entries.iter().map(|(_, b)| b.len()).sum();
     let again = std::cell::Cell::new(MAX_READ_AGAIN + package);
     let bytes_of = |name: &str| {

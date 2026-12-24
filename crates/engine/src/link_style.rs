@@ -217,7 +217,9 @@ impl Paragraph {
         known here: a span holds both folded together. A style the text beside
         the link is in as well is not what makes a link of it. Without the
         style everything else it gave stays, as the text's own formatting. */
-        let char_style = text.char_style.filter(|s| beside.char_style.as_ref() == Some(s));
+        let char_style = text
+            .char_style
+            .filter(|s| beside.char_style.as_ref() == Some(s));
         SpanStyle {
             color: beside.color,
             color_theme: beside.color_theme,

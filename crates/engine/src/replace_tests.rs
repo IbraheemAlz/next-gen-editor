@@ -483,3 +483,306 @@ fn a_place_moves_with_the_text_around_it() {
     }
     assert_eq!(out.moved(1, 7), 7, "another paragraph");
 }
+
+/* ---- hidden text (#857) ---- */
+
+fn hidden() -> SpanStyle {
+    SpanStyle {
+        vanish: Some(true),
+        ..Default::default()
+    }
+}
+
+/// The text with its hidden runs in braces.
+fn braced(p: &Paragraph) -> String {
+    let mut out = marked(p);
+    let hides = |r: &&StyleRun| r.style.vanish == Some(true);
+    for r in p.spans.iter().filter(hides) {
+        let run = &p.text[r.start as usize..r.end as usize];
+        out = out.replacen(run, &format!("{{{run}}}"), 1);
+    }
+    out
+}
+
+#[test]
+fn hidden_text_stays_when_what_is_around_it_is_replaced() {
+    let around = || doc_of(para("x ABsecretCD y").apply_style(4, 10, hidden()));
+    assert_eq!(braced(first(&replaced(&around(), "abcd", "Z"))), "x Z{secret} y");
+    assert_eq!(braced(first(&replaced(&around(), "abcd", ""))), "x {secret} y");
+    assert_eq!(braced(first(&replaced(&around(), "bc", "-"))), "x A-{secret}D y");
+    assert_eq!(
+        braced(first(&reviewed(&around(), "abcd", "Z"))),
+        "x [+Z][-AB]{secret}[-CD] y"
+    );
+    /* `Price: 100` with a hidden `cost 100` beside it. */
+    let price = para("cost 100, price: 100").apply_style(0, 8, hidden());
+    let doc = replaced(&doc_of(price), "100", "200");
+    assert_eq!(braced(first(&doc)), "{cost 100}, price: 200");
+    /* A hidden picture inside a match keeps its place in the text. */
+    let mut p = para("AB\u{FFFC}CD").apply_style(2, 5, hidden());
+    p.inline_objects = vec![InlineObject {
+        at: 2,
+        kind: InlineKind::NoteSelfRef {
+            kind: NoteKind::Footnote,
+        },
+        anchor: None,
+        source_xml: None,
+        drawing: None,
+    }];
+    let doc = replaced(&doc_of(p), "abcd", "longer");
+    assert_eq!(first(&doc).text, "longer\u{FFFC}");
+    assert_eq!(first(&doc).inline_objects[0].at, 6);
+}
+
+/* ---- review mode keeps what the text belongs to ---- */
+
+#[test]
+fn review_mode_keeps_the_field_and_the_link_of_what_it_replaces() {
+    let with = |instruction: &str, start, end| {
+        let mut p = para("see zcat now");
+        p.fields = vec![Field {
+            start,
+            end,
+            instruction: instruction.into(),
+            span: None,
+            source: None,
+        }];
+        doc_of(p)
+    };
+    let result = |doc: &DocumentTree| {
+        let p = first(doc);
+        p.fields
+            .iter()
+            .map(|f| p.text[f.start as usize..f.end as usize].to_string())
+            .collect::<Vec<_>>()
+    };
+    for instruction in ["HYPERLINK \"https://example.org\"", "FORMTEXT"] {
+        let doc = reviewed(&with(instruction, 4, 8), "zcat", "zebra");
+        assert_eq!(result(&doc), ["zebrazcat"], "{instruction}");
+        let kept = doc.resolve_all_revisions(true);
+        assert_eq!(first(&kept).text, "see zebra now");
+        assert_eq!(result(&kept), ["zebra"], "{instruction}: accepted");
+        let back = doc.resolve_all_revisions(false);
+        assert_eq!(first(&back).text, "see zcat now");
+        assert_eq!(result(&back), ["zcat"], "{instruction}: rejected");
+    }
+    /* A field that begins behind the first replaced character stays there. */
+    let doc = reviewed(&with("REF x", 5, 8), "zcat", "zebra");
+    assert_eq!(result(&doc), ["cat"]);
+    /* The reviewer's own pending link: its text changes in place. */
+    let mut p = para("see zcat now");
+    p.hyperlinks = vec![Hyperlink {
+        start: 4,
+        end: 8,
+        target: "https://example.org".into(),
+        ..Default::default()
+    }];
+    p.revisions = vec![revision(RevisionKind::Insert, 4, 8, "Me")];
+    let doc = reviewed(&doc_of(p), "zcat", "zebra");
+    let p = first(&doc);
+    assert_eq!(marked(p), "see [+zebra] now");
+    assert_eq!((p.hyperlinks[0].start, p.hyperlinks[0].end), (4, 9));
+}
+
+/* ---- one pass over a paragraph ---- */
+
+/// The replacements of a paragraph made one at a time with the paragraph's
+/// own edits, back to front: what one pass over it must come to.
+fn one_by_one(p: &Paragraph, matches: &[(u32, u32)], text: &str) -> Paragraph {
+    let mut p = p.clone();
+    for &(start, end) in matches.iter().rev() {
+        p.fields.retain(|f| {
+            !f.is_local() || f.end <= start || end <= f.start || (f.start <= start && end <= f.end)
+        });
+        let first = p.text[start as usize..].chars().next().expect("a character");
+        let first = start + first.len_utf8() as u32;
+        if text.is_empty() {
+            p = p.delete_text(start, end);
+            continue;
+        }
+        if first < end {
+            p = p.delete_text(first, end);
+        }
+        let len = p.text.len() as u32;
+        let mut next = p.with_spliced_range(start, first, text);
+        let new = text.len() as u32;
+        SourceMarkup::note_replace(&mut next.source_markup, len, start, first, new);
+        p = next;
+    }
+    p
+}
+
+/// A paragraph of `words` with every kind of range laid over it, at places
+/// `next` picks.
+fn overlaid(words: usize, next: &mut impl FnMut(usize) -> usize) -> Paragraph {
+    let pool = ["cat", "ca", "t", "قطة", " ", "cat", "é", "dog "];
+    let text: String = (0..words).map(|_| pool[next(pool.len())]).collect();
+    let mut p = para(&text);
+    let stops: Vec<u32> = (text.char_indices().map(|(i, _)| i as u32))
+        .chain([text.len() as u32])
+        .collect();
+    let range = |next: &mut dyn FnMut(usize) -> usize| {
+        let (a, b) = (stops[next(stops.len())], stops[next(stops.len())]);
+        (a.min(b), a.max(b))
+    };
+    let mut at = 0;
+    while at + 1 < stops.len() {
+        let to = (at + 1 + next(6)).min(stops.len() - 1);
+        let style = if next(2) == 0 { bold() } else { italic() };
+        p.spans.push(StyleRun {
+            start: stops[at],
+            end: stops[to],
+            style,
+        });
+        at = to + next(2);
+    }
+    let mut markup = SourceMarkup {
+        text_len: text.len() as u32,
+        ..Default::default()
+    };
+    for _ in 0..words / 3 {
+        let mut some = || loop {
+            let (s, e) = range(next);
+            if s < e {
+                return (s, e);
+            }
+        };
+        let (start, end) = some();
+        p.hyperlinks.push(Hyperlink {
+            start,
+            end,
+            target: "#a".into(),
+            ..Default::default()
+        });
+        let (s, e) = some();
+        p.revisions
+            .push(revision(RevisionKind::Insert, s, e, "Other"));
+        let (start, end) = some();
+        p.fields.push(Field {
+            start,
+            end,
+            instruction: "HYPERLINK x".into(),
+            span: None,
+            source: None,
+        });
+        let (start, end) = some();
+        markup.runs.push(SourceRun {
+            start,
+            end,
+            ..Default::default()
+        });
+        markup.markers.push(SourceMarker {
+            at: start,
+            ..Default::default()
+        });
+    }
+    p.source_markup = Some(Box::new(markup));
+    p
+}
+
+#[test]
+fn one_pass_comes_to_what_one_replacement_at_a_time_does() {
+    let mut seed = 0x2545_F491_4F6C_DD1D_u64;
+    let mut next = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    let mut made = 0;
+    for round in 0..400 {
+        let p = overlaid(3 + round % 25, &mut next);
+        let doc = doc_of(p.clone());
+        for (query, text) in [("cat", "x"), ("ca", "longer"), ("t", ""), ("قطة", "cat cat")] {
+            let r = find(&doc, query);
+            let at: Vec<(u32, u32)> = r.matches.iter().map(|m| (m.start, m.end)).collect();
+            made += at.len();
+            let out = doc.replace_matches(&r, &all(&r, text), None).doc;
+            let mut got = first(&out).clone();
+            let mut want = one_by_one(&p, &at, text);
+            (got.dirty, want.dirty) = (true, true);
+            assert_eq!(
+                format!("{got:#?}"),
+                format!("{want:#?}"),
+                "{query:?} -> {text:?} in {:?}",
+                p.text
+            );
+        }
+    }
+    assert!(made > 1000, "{made} replacements");
+}
+
+#[test]
+fn a_hundred_thousand_matches_in_one_paragraph_are_one_pass() {
+    const N: usize = 100_000;
+    let doc = DocumentTree::from_text(&"a ".repeat(N));
+    let r = find(&doc, " ");
+    assert_eq!(r.matches.len(), N);
+    let out = doc.replace_matches(&r, &all(&r, "_"), None);
+    assert_eq!(first(&out.doc).text, "a_".repeat(N));
+    assert_eq!(out.moved(0, 2 * N as u32), 2 * N as u32);
+}
+
+/* ---- many stories ---- */
+
+#[test]
+fn a_thousand_notes_are_edited_where_they_are() {
+    let mut doc = DocumentTree::from_text("text");
+    for i in 0..1000 {
+        let at = LogicalPos::new(BlockPath::top(0), 4);
+        let id = doc.fresh_note_id(NoteKind::Footnote) as i32;
+        let (next, _) = doc.insert_note_at(at, NoteKind::Footnote);
+        doc = next;
+        let note = doc.footnote_stories.get_mut(&id).expect("the note");
+        let text = if i % 2 == 0 { "a cat" } else { "nothing" };
+        note.body = vec![block(text)];
+        note.dirty = false;
+        note.source_xml = Some(b"<w:footnote/>".to_vec());
+    }
+    doc.notes_dirty = Default::default();
+    let out = replaced(&doc, "cat", "horse");
+    let changed = |n: &&NoteStory| {
+        let text = &n.body[0].as_paragraph().expect("a paragraph").text;
+        assert_eq!(n.dirty, text == "a horse", "{text}");
+        assert_eq!(n.source_xml.is_none(), n.dirty);
+        n.dirty
+    };
+    assert_eq!(out.footnote_stories.values().filter(changed).count(), 500);
+    assert!(out.notes_dirty.footnotes && !out.notes_dirty.endnotes);
+}
+
+#[test]
+fn a_box_in_a_box_in_a_header_is_edited() {
+    let at = |o| LogicalPos::new(BlockPath::top(0), o);
+    let boxed = |outer: &str, inner: Vec<Block>| {
+        let doc = DocumentTree::from_text(outer);
+        let (doc, host, at) = doc.insert_text_box_at(at(3), 914_400, 914_400);
+        let doc = doc.with_updated_text_box(&host, at, inner);
+        doc.blocks.into_iter().collect::<Vec<_>>()
+    };
+    let mut doc = DocumentTree::from_text("no match");
+    let header = boxed("cat 1", boxed("cat 2", vec![block("cat 3")]));
+    doc.headers.insert("h1".into(), header);
+    doc.body_section.header_refs.default = Some("h1".into());
+    let out = replaced(&doc, "cat", "horse");
+    assert_eq!(find(&out, "cat").matches.len(), 0);
+    let r = find(&out, "horse");
+    let depths: Vec<usize> = r.stories.iter().map(|s| s.boxes.len()).collect();
+    assert_eq!((r.matches.len(), depths), (3, vec![0, 1, 2]));
+    assert!(out.hf_dirty.headers.contains("h1"));
+}
+
+#[test]
+fn a_paragraph_takes_the_direction_that_comes_with_its_text() {
+    let doc = DocumentTree::from_blocks(vec![block("cat"), block("a cat")]);
+    let r = find(&doc, "cat");
+    let mut edits = all(&r, "قطة");
+    edits[0].direction = Some(TextDirection::Rtl);
+    let out = doc.replace_matches(&r, &edits, None).doc;
+    let directions: Vec<_> = (out.blocks.iter())
+        .filter_map(Block::as_paragraph)
+        .map(|p| (p.props.direction, p.direct_overrides.direction))
+        .collect();
+    let rtl = Some(TextDirection::Rtl);
+    assert_eq!(directions, [(rtl, rtl), (None, None)]);
+}

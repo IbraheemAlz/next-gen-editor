@@ -1595,6 +1595,7 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
     /* Issue #83 / #121 — the behind-text float group (pictures + text
     boxes, z-ordered) paints first (scene.rs order). */
     emit_floats(&mut content, page, true, res);
+    res.drawings.borrow_mut().begin_text();
     /* Issue #328 — a `w:zOrder="back"` page border under everything. */
     if let Some(b) = page.decor.borders.as_ref().filter(|b| b.behind) {
         decoration_pass(&mut content, res, |c| emit_page_borders(c, page_h, b));
@@ -1877,6 +1878,13 @@ fn emit_float_group(
         };
         if let Some(kind) = band {
             artifact_begin(content, res, kind);
+        }
+        /* A drawing says itself what its parts paint over. */
+        if f.text_box.is_some() || f.drawing.is_none() {
+            let (at, size) = f.painted_rect();
+            let (x, y) = (base_x + at.x, page_h - (base_y + at.y));
+            let rect = [x, y - size.height, x + size.width, y];
+            res.drawings.borrow_mut().cover(rect);
         }
         match (f.text_box.as_deref(), f.drawing.as_deref()) {
             (Some(tb), _) => emit_text_box(content, page_h, f, tb, base_x, base_y, res),

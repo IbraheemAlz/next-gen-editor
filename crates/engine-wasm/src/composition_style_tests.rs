@@ -151,6 +151,10 @@ fn read(blocks: &[LayoutBlock], out: &mut Vec<String>) {
             for r in &l.runs {
                 let look = layout::TextAttrs {
                     underline: engine::UnderlineStyle::None,
+                    fx: layout::SpanFx {
+                        seam: false,
+                        ..r.attrs.fx
+                    },
                     ..r.attrs
                 };
                 out.extend(r.glyphs.iter().map(|g| {
@@ -292,18 +296,18 @@ fn arm_hidden(e: &mut Engine) {
 fn a_composition_in_a_table_cell_shows() {
     let mut e = document(vec![paragraph("Some text", None, None)]);
     let table = Command::InsertTableAtCaret { rows: 2, cols: 2 };
-
     park(&mut e, 0, 9);
     apply(&mut e, table.clone());
     commits_unchanged(&mut e, "\u{645}\u{631}", "Arabic in an empty cell");
     apply(&mut e, Command::TabKey { shift: false });
     commits_unchanged(&mut e, "One", "in an empty cell");
     commits_unchanged(&mut e, " two", "at the end of a cell's text");
-    let caret = end_of_cell(&e);
-    let mut start = caret.clone();
-    start.offset = 4;
+    let caret = e.selection.as_ref().expect("a caret").caret.clone();
     let range = BridgeLogicalRange {
-        start,
+        start: BridgeLogicalPos {
+            offset: 4,
+            ..caret.clone()
+        },
         end: caret.clone(),
     };
     apply(&mut e, Command::SetSelection { range, caret });

@@ -165,6 +165,16 @@ fn the_page_colour_changes_two_elements() {
     assert_eq!(open(&out).settings.shown_page_color(), Some([1, 2, 0xAB]));
 }
 
+/// `xml` without the elements that name the headers of a section.
+fn without_header_references(xml: &str) -> String {
+    let mut pieces = xml.split("<w:headerReference ");
+    let mut out = pieces.next().unwrap_or_default().to_string();
+    for piece in pieces {
+        out.push_str(piece.split_once("/>").map_or("", |(_, rest)| rest));
+    }
+    out
+}
+
 #[test]
 fn a_new_watermark_is_the_shape_word_writes() {
     let docx = page_marks_docx();
@@ -178,7 +188,14 @@ fn a_new_watermark_is_the_shape_word_writes() {
     };
     let doc = doc.try_set_watermark(Some(&mark)).expect("a change");
     let out = saved(&doc);
-    assert_eq!(part(&out, "word/document.xml"), page_marks_document_xml());
+    /* The first section had no header for a first page: it gets one, and
+    nothing else of the body changes. */
+    let xml = part(&out, "word/document.xml");
+    assert_eq!(xml.matches("w:type=\"first\"").count(), 2, "{xml}");
+    assert_eq!(
+        without_header_references(&xml),
+        without_header_references(&page_marks_document_xml())
+    );
     let back = open(&out);
     let refs = engine::resolve_hf_inheritance(&back.effective_sections());
     let h = &refs[1].0;
@@ -214,7 +231,7 @@ fn a_new_watermark_is_the_shape_word_writes() {
     }
     ids.dedup();
     assert_eq!(ids.len(), 3, "shape ids are apart");
-    assert_eq!(names(&out), names(&docx), "no part is added");
+    assert_eq!(names(&out).len(), names(&docx).len() + 1, "one header");
 
     /* And away again: the text of the headers stays. */
     let gone = back.try_set_watermark(None).expect("a change");

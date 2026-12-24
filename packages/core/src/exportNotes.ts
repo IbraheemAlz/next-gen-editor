@@ -124,8 +124,7 @@ const TEXT_ACTION =
     'Try another font for that text, or save the document as a Word file and ' +
     'print it from an application that has the font.';
 
-const DRAWING_ACTION =
-    'This kind of PDF has no transparency. Export as PDF or PDF/A-2u to keep it.';
+const DRAWING_ACTION = 'This kind of PDF has no transparency. Export as PDF/A-2u to keep it.';
 
 /**
  * The notice an export report warrants; `[]` for a complete PDF. ONE

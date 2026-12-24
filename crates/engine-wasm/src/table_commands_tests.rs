@@ -596,7 +596,10 @@ fn stated_widths_decide_an_autofit_table() {
         },
     );
     let wide = report(&mut e).width_shown_pt.unwrap();
-    assert!((wide - 451.3).abs() < 0.5, "the text width: {wide}");
+    /* The table's outer lines stand at the margins, so its columns share
+    the text width less half a line at each side: Word's own A4 table is
+    9016 twips wide in 9026 (issue #875). */
+    assert!((wide - 450.8).abs() < 0.1, "the text width: {wide}");
     run(
         &mut e,
         Command::SetTableProperties {
