@@ -45,6 +45,14 @@ describe('recoveryRank (#268)', () => {
         expect(recoveryRank(logBase({ tailComplete: false }), evt)).toBe(0);
     });
 
+    it('ranks a base whose replay could not do everything again 3.5 (#1427)', () => {
+        const evt = restored({ layout_dependent_commands: 1 });
+        expect(recoveryRank(snap(5), evt)).toBe(3.5);
+        expect(recoveryRank(logBase(), evt)).toBe(3.5);
+        expect(recoveryRank(snap(5), { ...evt, package_lost: true })).toBe(3);
+        expect(recoveryRank(snap(1, { tailComplete: false }), evt)).toBe(2);
+    });
+
     it('ranks a snapshot that did not restore, or a non-RECOVERED reply, -1', () => {
         expect(recoveryRank(snap(5), restored({ snapshot_restored: false }))).toBe(-1);
         expect(recoveryRank(snap(5), { type: 'ERROR' })).toBe(-1);
@@ -96,6 +104,27 @@ describe('pickRecoveryBase (#241 / #268)', () => {
         expect(choice.attempted).toEqual([30]);
         expect(calls).toEqual([30]);
         expect(choice.snapshotFallbacks).toBe(0);
+    });
+
+    it('takes an older base that can do the Undo again the newest cannot (#1427)', async () => {
+        const behind = restored({ layout_dependent_commands: 1 });
+        const choice = await pickRecoveryBase(
+            [snap(30), snap(20), logBase()],
+            script({ 30: behind, 20: restored() }),
+        );
+        expect(choice.base.seq).toBe(20);
+        expect(choice.attempted).toEqual([30, 20]);
+        expect(choice.snapshotFallbacks).toBe(0);
+    });
+
+    it('stays with the newest base when no older one does better (#1427)', async () => {
+        const behind = restored({ layout_dependent_commands: 1 });
+        const choice = await pickRecoveryBase(
+            [snap(30), snap(20), logBase()],
+            script({ 30: behind, 20: behind, 0: behind }),
+        );
+        expect(choice.base.seq).toBe(30);
+        expect(choice.attempted).toEqual([30, 20, 0, 30]);
     });
 
     it('falls back to an older snapshot when the newest does not restore', async () => {

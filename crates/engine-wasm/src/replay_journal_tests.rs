@@ -1166,3 +1166,64 @@ fn an_undo_that_moves_the_open_text_box_replays_into_it() {
         assert_eq!(live, replayed, "{part}");
     }
 }
+
+/// Recover a cold engine from the snapshot `base` and the rows behind it.
+fn recover_from(base: &[u8], tail: &[Command]) -> (Engine, Event) {
+    let mut b = tests::test_engine_with_doc(DocumentTree::from_text("stale engine"));
+    let evt = apply(
+        &mut b,
+        Command::Recover {
+            snapshot: base.to_vec(),
+            log_tail: tail.to_vec(),
+            renderer_downgrade: None,
+            package: None,
+        },
+    );
+    (b, evt)
+}
+
+/// Issue #1427 — the snapshot of a long document holds its last step or two:
+/// an Undo that went behind them live takes nothing back in the replay, and
+/// what it had brought back is gone. It is counted, so an older base is tried
+/// (`recovery-plan.ts`), whose longer tail makes the step again.
+#[test]
+fn an_undo_behind_the_steps_of_the_base_is_counted() {
+    let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
+    s.run(open_text(&["line"; 1_300].join("\n")));
+    let older = s.e.snapshot_bytes().expect("the older snapshot");
+    let behind_older = s.journal.len();
+    s.run(Command::DeleteRange {
+        range: BridgeLogicalRange {
+            start: bpos_top(3, 0),
+            end: bpos_top(9, 0),
+        },
+    });
+    let newest = s.e.snapshot_bytes().expect("the newest snapshot");
+    let behind_newest = s.journal.len();
+    let deleted = s.text();
+    s.run(Command::Undo);
+    let whole = s.text();
+    assert_ne!(deleted, whole);
+
+    let (cold, evt) = recover_from(&newest, &s.journal[behind_newest..]);
+    assert_eq!(counts(&evt), (0, 0, 1, 0), "{evt:?}");
+    assert_eq!(cold.undo.current().to_plain_text(), deleted);
+
+    let (cold, evt) = recover_from(&older, &s.journal[behind_older..]);
+    assert_eq!(counts(&evt), (2, 0, 0, 0), "{evt:?}");
+    assert_eq!(cold.undo.current().to_plain_text(), whole);
+}
+
+/// Issue #1427 — Ctrl+Z with nothing to take back is journalled too. Where
+/// the base holds every step there was, it is no loss and nobody is told.
+#[test]
+fn an_undo_with_nothing_to_take_back_is_no_loss() {
+    let mut s = Session::new(tests::test_engine_with_doc(DocumentTree::from_text("")));
+    s.run(open_text("line"));
+    let base = s.e.snapshot_bytes().expect("a snapshot");
+    let behind = s.journal.len();
+    s.run(Command::Undo);
+    let (_, evt) = recover_from(&base, &s.journal[behind..]);
+    let (_, refused, layout_dependent, _) = counts(&evt);
+    assert_eq!((refused, layout_dependent), (0, 0), "{evt:?}");
+}

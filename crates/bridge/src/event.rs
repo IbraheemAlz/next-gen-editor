@@ -252,7 +252,9 @@ pub enum Event {
         /// replayed result may differ from the live session's (the caret
         /// where they left it, page numbers), so the shell reports a
         /// degraded recovery. `0` on an ordinary recovery: the journal
-        /// records layout-dependent selection moves resolved.
+        /// records layout-dependent selection moves resolved. Issue #1427 —
+        /// an Undo that took back a step the base snapshot no longer holds
+        /// counts here too: the replay has nothing to take back.
         #[serde(default)]
         layout_dependent_commands: u32,
         /// Issue #712 — replayed commands that answered an error and

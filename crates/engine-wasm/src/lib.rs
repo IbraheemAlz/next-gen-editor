@@ -519,6 +519,8 @@ struct RestoreReport {
     /// restore clamped (`DocumentTree::repair_bounds` on the current
     /// document, the sticky and the copied format and the layout config).
     bounds_repaired: u32,
+    /// Issue #1427 — [`EngineSnapshotV1::history_cut`].
+    history_cut: bool,
 }
 
 /// Issue #85 — everything a recovered engine needs besides its rendering
@@ -539,6 +541,11 @@ struct EngineSnapshotV1 {
     /// current document. Entries past the cursor are the redo branch.
     doc_history: Vec<DocumentTree>,
     undo_cursor: u32,
+    /// Issue #1427 — the session had older steps than the window holds: a
+    /// replayed Undo that finds nothing to take back took one of them back
+    /// live. Absent when the window holds them all (and in older snapshots).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    history_cut: bool,
     selection: Option<SelectionState>,
     stashed_body_selection: Option<SelectionState>,
     active_story: StoryTarget,
@@ -14176,6 +14183,8 @@ impl Engine {
         let mut base_package_lost = false;
         /* Issue #503 - values the restore clamped into Word's bounds. */
         let mut bounds_repaired = 0u32;
+        /* Issue #1427 — whether the session had steps in front of the base's. */
+        let mut history_cut = false;
         let snapshot_restored = if snapshot.is_empty() {
             false
         } else {
@@ -14183,6 +14192,7 @@ impl Engine {
                 Ok((_, report)) => {
                     base_package_lost = report.package_lost;
                     bounds_repaired = report.bounds_repaired;
+                    history_cut = report.history_cut;
                     true
                 }
                 Err(e) => {
@@ -14231,6 +14241,12 @@ impl Engine {
             let keeps_zoom = matches!(cmd, Command::SetLayoutConfig { .. });
             let state_before = self.replay_state_key();
             let audit_before = self.layout_audit.counts();
+            /* Issue #1427 — this Undo took a step back live that the base
+            does not hold: here it takes nothing back. */
+            let behind_history = history_cut
+                && !tail_replaced_document
+                && matches!(cmd, Command::Undo)
+                && !self.undo.can_undo();
             let reply = Box::pin(self.apply(cmd)).await;
             let audit = self.layout_audit.counts();
             /* Issue #503 - the replay goes through the same guards as a
@@ -14243,13 +14259,17 @@ impl Engine {
             have is counted apart: the shell reports the recovery as
             degraded. Issue #712 - a refused command is not "applied". */
             let changed = state_before != self.replay_state_key();
-            let outcome = replay_journal::classify_replay(
-                meta,
-                &reply,
-                audit.effect - audit_before.effect,
-                audit.display - audit_before.display,
-                changed,
-            );
+            let outcome = if behind_history {
+                replay_journal::ReplayOutcome::LayoutDependent
+            } else {
+                replay_journal::classify_replay(
+                    meta,
+                    &reply,
+                    audit.effect - audit_before.effect,
+                    audit.display - audit_before.display,
+                    changed,
+                )
+            };
             match outcome {
                 replay_journal::ReplayOutcome::Applied => applied_commands += 1,
                 replay_journal::ReplayOutcome::Refused => refused_commands += 1,
@@ -14367,6 +14387,7 @@ impl Engine {
     fn capture_session(&self) -> EngineSnapshotV1 {
         let window = self.snapshot_undo_entries();
         let (mut doc_history, undo_cursor) = self.undo.history_window(window);
+        let history_cut = self.undo.depth() as usize > doc_history.len();
         let undo_carets = self.window_undo_carets(window);
         let current = doc_history.get(undo_cursor);
         if let Some(pkg) = current.and_then(|d| d.source_package.clone()) {
@@ -14395,6 +14416,7 @@ impl Engine {
             source_package: None,
             doc_history,
             undo_cursor: undo_cursor as u32,
+            history_cut,
             selection: self.selection.clone(),
             stashed_body_selection: self.stashed_body_selection.clone(),
             active_story: self.active_story.clone(),
@@ -14643,6 +14665,7 @@ impl Engine {
         RestoreReport {
             package_lost,
             bounds_repaired,
+            history_cut: s.history_cut,
         }
     }
 

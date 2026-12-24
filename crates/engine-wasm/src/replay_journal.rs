@@ -133,7 +133,9 @@ pub(crate) enum ReplayOutcome {
     Refused,
     /// It may change the document or the selection and its effect needed
     /// the layout the replay does not have (`layout_dependent_commands`):
-    /// its replayed result may differ from the live one.
+    /// its replayed result may differ from the live one. An Undo that goes
+    /// behind the steps the base holds counts here too (issue #1427, decided
+    /// by the replay itself).
     LayoutDependent,
     /// It answered an error and changed nothing (`skipped_commands`): the
     /// live session got the same refusal, or a view-only command found no

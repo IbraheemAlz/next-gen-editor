@@ -12,10 +12,14 @@ export interface RecoverAttempt {
     type: string;
     snapshot_restored?: boolean;
     package_lost?: boolean;
+    layout_dependent_commands?: number;
 }
 
 /** Issue #268 - how good a recovery base is, best first:
  *  4 - full tail, package present (or none needed);
+ *  3.5 - the same, but the replay could not do again what a command did (issue
+ *      #1427: an Undo of a step the base does not hold any more). An older base
+ *      with a longer tail may; among equals the newest stays;
  *  3 - full tail, but the snapshot's source package was lost (the session
  *      saves through the minimal writer - sibling parts gone);
  *  2 - a pinned base whose tail pruning has passed (restored alone: edits
@@ -28,8 +32,10 @@ export function recoveryRank(candidate: RecoveryCandidate, evt: RecoverAttempt):
     const isLogBase = candidate.snapshot.length === 0;
     if (!evt.snapshot_restored && !isLogBase) return -1;
     const tailComplete = candidate.tailComplete !== false;
-    if (isLogBase) return tailComplete ? 4 : 0;
-    return (tailComplete ? 3 : 1) + (evt.package_lost ? 0 : 1);
+    const whole = (evt.layout_dependent_commands ?? 0) > 0 ? 3.5 : 4;
+    if (isLogBase) return tailComplete ? whole : 0;
+    if (tailComplete) return evt.package_lost ? 3 : whole;
+    return evt.package_lost ? 1 : 2;
 }
 
 /** Issue #268 - the best rank a candidate could reach, before trying it:
