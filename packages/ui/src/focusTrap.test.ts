@@ -1,5 +1,12 @@
-import { describe, expect, it } from 'vitest';
-import { entrance, getsKeysBack, type Choice, type Holder } from './focusTrap';
+import { createRoot } from 'solid-js';
+import { describe, expect, it, vi } from 'vitest';
+import {
+    createFocusTrap,
+    entrance,
+    getsKeysBack,
+    type Choice,
+    type Holder,
+} from './focusTrap';
 
 const form = {};
 const choice = (name: string, checked = false, of: unknown = form): Choice => ({
@@ -63,5 +70,29 @@ describe('getsKeysBack (issue #1444)', () => {
 
     it('is yes for a button of a dialog that stands below', () => {
         expect(getsKeysBack(holder('BUTTON', { type: 'button', below: true }))).toBe(true);
+    });
+});
+
+/* The document's text input stands at the caret. A dialog opened from the ribbon
+ * finds the focus on it, also while one looks at another page (issue #510). */
+describe('a dialog that closes', () => {
+    it('gives the keys back and leaves the view where it is', () => {
+        class Box {
+            tagName = 'TEXTAREA';
+            isContentEditable = false;
+            closest = (): null => null;
+            focus = vi.fn();
+        }
+        const input = new Box();
+        vi.stubGlobal('HTMLElement', Box);
+        vi.stubGlobal('window', new EventTarget());
+        vi.stubGlobal('document', { activeElement: input, querySelector: () => null });
+        const close = createRoot((dispose) => {
+            createFocusTrap({ active: () => true, container: () => undefined });
+            return dispose;
+        });
+        expect(input.focus).not.toHaveBeenCalled();
+        close();
+        expect(input.focus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
     });
 });

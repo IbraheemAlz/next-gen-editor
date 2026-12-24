@@ -43,7 +43,7 @@ pub(super) fn stack() -> FontStack {
     FontStack::from_faces(faces, "liberation")
 }
 
-fn span(text: &str, family: &str) -> StyleSpan {
+pub(super) fn span(text: &str, family: &str) -> StyleSpan {
     StyleSpan {
         start: 0,
         end: text.len() as u32,
@@ -95,13 +95,22 @@ impl<'a> Para<'a> {
 
 /// One A4 page holding `paras`, stacked; paragraph `i` has source id `i`.
 pub(super) fn page(stack: &FontStack, paras: &[Para<'_>]) -> PageBox {
+    page_with(stack, paras, |p| vec![span(p.text, p.face)])
+}
+
+/// [`page`] with each paragraph in the `spans` of its own.
+pub(super) fn page_with(
+    stack: &FontStack,
+    paras: &[Para<'_>],
+    spans: impl Fn(&Para<'_>) -> Vec<StyleSpan>,
+) -> PageBox {
     let mut blocks = Vec::new();
     let mut y = 0.0_f32;
     for (i, p) in paras.iter().enumerate() {
         let mut para = layout_paragraph(ParagraphConfig {
             text: p.text,
             fonts: stack,
-            spans: &[span(p.text, p.face)],
+            spans: &spans(p),
             base_direction: if p.rtl {
                 ShapingDirection::Rtl
             } else {

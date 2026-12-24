@@ -1,7 +1,9 @@
 //! Issue #127 — what a saved file says of itself.
 
 use super::*;
+use crate::incremental_layout_tests::Twins;
 use engine::file_record::{FileRecord, Moment};
+use format_doc::test_builder::{DocSpec, Para, build};
 use format_docx::parts::core_props::{CoreProps, parse_core_props_xml};
 use format_docx::test_fixtures::bound::{bound_docx, core_xml};
 use format_docx::test_fixtures::{docx_with_body, package_with_body, zip_entries};
@@ -72,11 +74,15 @@ fn save(e: &mut Engine) -> Vec<u8> {
 
 /// Opened at 9:30:05 PM.
 fn open(bytes: &[u8]) -> Engine {
+    open_as(DocFormat::Docx, bytes)
+}
+
+fn open_as(format: DocFormat, bytes: &[u8]) -> Engine {
     let mut e = tests::test_engine_with_doc(DocumentTree::from_text(""));
     ok(&mut e, clock(21));
     let open = Command::OpenDocument {
         bytes: bytes.to_vec(),
-        format: DocFormat::Docx,
+        format,
         name: None,
         defaults: None,
         limits: None,
@@ -280,6 +286,7 @@ fn a_clock_without_its_distance_from_utc_dates_nothing() {
     };
     let mut e = tests::test_engine_with_doc(DocumentTree::from_text("words"));
     ok(&mut e, set(None));
+    ok(&mut e, Command::CloseDocument { defaults: None });
     assert!(!parts(&save(&mut e)).contains_key(CORE));
     for wrong in [1440, -1440, i32::MIN, i32::MAX] {
         let reply = apply(&mut e, set(Some(wrong)));
@@ -317,19 +324,56 @@ fn a_file_that_keeps_no_names_gets_none() {
     assert!(xml.contains("<cp:revision>4</cp:revision>"), "{xml}");
 }
 
+/// An old `.doc`, a page of HTML and a text are not by whoever saves them as a
+/// Word file, and they were not made then: about both the new file is silent,
+/// and AUTHOR keeps the name it shows.
+#[test]
+fn a_file_of_another_format_was_not_made_here() {
+    let doc = build(&DocSpec::new(vec![Para::plain("text")]));
+    for (format, bytes) in [
+        (DocFormat::Docx, doc.as_slice()),
+        (DocFormat::Html, "<p>text</p>".as_bytes()),
+        (DocFormat::PlainText, "text".as_bytes()),
+    ] {
+        let mut e = open_as(format, bytes);
+        called(&mut e, "Test Writer");
+        assert!(!parts(&save(&mut e)).contains_key(CORE), "nothing changed");
+        for crashed in [false, true] {
+            if crashed {
+                e = crash(&e);
+            }
+            assert_eq!(e.field_env().author, None);
+            assert_eq!(e.pdf_metadata(e.undo.current()).author, None);
+            typed(&mut e, "new ");
+        }
+        let saved = said(&save(&mut e));
+        assert_eq!(saved.creator, None);
+        let record = FileRecord {
+            saved: at("2026-12-24T19:30:05Z"),
+            saved_by: Some("Test Writer".into()),
+            revision: Some(1),
+            ..FileRecord::default()
+        };
+        assert_eq!(saved.record, record);
+        assert_eq!(e.field_env().file.created, None);
+    }
+}
+
+/// Another engine with the crash snapshot of `e`, at 10:30:05 PM.
+fn crash(e: &Engine) -> Engine {
+    let mut again = tests::test_engine_with_doc(DocumentTree::from_text(""));
+    let bytes = e.snapshot_bytes().expect("a snapshot");
+    again.restore_from_bytes(&bytes).expect("restores");
+    ok(&mut again, clock(22));
+    again
+}
+
 #[test]
 fn a_crash_loses_nothing_of_it() {
     let mut e = new_document();
     called(&mut e, "Test Writer");
     typed(&mut e, "words");
     save(&mut e);
-    let crash = |e: &Engine| {
-        let mut again = tests::test_engine_with_doc(DocumentTree::from_text(""));
-        let bytes = e.snapshot_bytes().expect("a snapshot");
-        again.restore_from_bytes(&bytes).expect("restores");
-        ok(&mut again, clock(22));
-        again
-    };
     /* Saved, and nothing since: the same file. */
     assert_eq!(parts(&save(&mut crash(&e))), parts(&save(&mut e)));
     typed(&mut e, " more");
@@ -344,6 +388,146 @@ fn a_crash_loses_nothing_of_it() {
     assert_eq!(parts(&save(&mut crash(&e))), parts(&source));
     typed(&mut e, "new ");
     assert_eq!(said(&save(&mut crash(&e))).record.revision, Some(4));
+    /* Also where nothing can be undone any more, as in the snapshot of a long
+    document, which holds the text as it is and no step before it. */
+    e.undo.forget_history();
+    assert_eq!(said(&save(&mut crash(&e))).record.revision, Some(4));
+}
+
+/// Right behind a crash no font is there yet, and the page cannot be painted
+/// with the new date: the user gets the file all the same.
+#[test]
+fn a_page_that_cannot_be_painted_does_not_cost_the_file() {
+    let mut e = open(&with_core(
+        &docx_with_body(&hour_field("SAVEDATE")),
+        &core_xml("T"),
+    ));
+    typed(&mut e, "new ");
+    let mut e = crash(&e);
+    e.fonts.clear();
+    assert_eq!(said(&save(&mut e)).record.revision, Some(4));
+    ok(&mut e, clock(22));
+}
+
+/// A paragraph with a field that shows an hour and a minute.
+fn hour_field(code: &str) -> String {
+    format!(
+        "<w:p><w:fldSimple w:instr=\" {code} \\@ &quot;HH:mm&quot; \">\
+         <w:r><w:t>old</w:t></w:r></w:fldSimple></w:p>"
+    )
+}
+
+/// Every save has a new time for the file. Where no field shows one, the pages
+/// are those they were: the next letter lays out its own.
+#[test]
+fn a_letter_behind_a_save_lays_out_its_own_page() {
+    let text = "Some words of a paragraph.\n".repeat(400);
+    let mut e = open_as(DocFormat::PlainText, text.as_bytes());
+    e.lazy_layout.min_target_y = 1.0e9;
+    typed(&mut e, "a");
+    ok(&mut e, clock(22));
+    save(&mut e);
+    ok(&mut e, clock(21));
+    let before = incremental_layout::tally();
+    typed(&mut e, "b");
+    let after = incremental_layout::tally();
+    let pages = after.pages - before.pages;
+    let fresh = after.fresh_pages - before.fresh_pages;
+    assert!(pages > 5 && fresh <= 3, "{fresh} of {pages}");
+}
+
+/// So a layout goes on from places that are older than the save: a date put in
+/// behind it, into the text or into the header, is this save's all the same.
+#[test]
+fn a_date_put_in_behind_a_save_is_laid_out_as_in_full() {
+    let body = "<w:p><w:r><w:t>Some words.</w:t></w:r></w:p>".repeat(300);
+    let bytes = with_core(&docx_with_body(&body), &core_xml("T"));
+    let format = DocFormat::Docx;
+    let insert = |text: &str| Command::InsertText {
+        at: None,
+        text: text.into(),
+    };
+    let caret_to = |block| Command::SetSelection {
+        range: BridgeLogicalRange {
+            start: bpos_top(block, 4),
+            end: bpos_top(block, 4),
+        },
+        caret: bpos_top(block, 4),
+    };
+    let date = |block: u32, offset: u32| {
+        let kind = bridge::FieldKind::Date;
+        let instruction = "SAVEDATE \\@ \"HH:mm\"".into();
+        let at = Some(bpos_top(block, offset + 2));
+        [
+            Command::InsertField { at: None, kind },
+            Command::SetFieldInstruction { at, instruction },
+        ]
+    };
+    for in_header in [false, true] {
+        let mut steps = vec![
+            clock(21),
+            Command::OpenDocument {
+                bytes: bytes.clone(),
+                format,
+                name: None,
+                defaults: None,
+                limits: None,
+                password: None,
+            },
+            insert("a"),
+            clock(22),
+            Command::SaveDocument { format },
+            clock(21),
+            insert("b"),
+        ];
+        if in_header {
+            let area = bridge::HeaderFooterArea::Header;
+            let (page, slot) = (0, None);
+            steps.push(Command::EnterHeaderFooter { page, area, slot });
+            steps.extend(date(0, 0));
+            steps.extend([Command::ExitHeaderFooter, caret_to(150)]);
+        } else {
+            steps.push(caret_to(150));
+            steps.extend(date(150, 4));
+        }
+        steps.push(insert("c"));
+        let mut twins = Twins::new(DocumentTree::from_text(""), 1.0e9);
+        for (step, cmd) in steps.iter().enumerate() {
+            twins.apply(cmd, &format!("in the header: {in_header}, step {step}"));
+        }
+        assert!(twins.quick.undo.current().shows_file_times());
+        let pages = live_field_tests::painted(&twins.quick).concat();
+        let line = if in_header {
+            "Somec words."
+        } else {
+            "Some22:30c words."
+        };
+        assert!(pages.contains(&format!("\n{line}\n")), "{pages}");
+    }
+}
+
+/// The clock of a save is not that of the page: the shell puts the page's back
+/// behind it. TIME shows what it showed, SAVEDATE the save.
+#[test]
+fn a_save_leaves_the_time_on_the_page_alone() {
+    let text = "<w:p><w:r><w:t>text</w:t></w:r></w:p>".to_owned();
+    let body = [text, hour_field("TIME"), hour_field("SAVEDATE")].concat();
+    let mut e = open(&with_core(&docx_with_body(&body), &core_xml("T")));
+    typed(&mut e, "new ");
+    let painted = e.paint_geometry_seq;
+    ok(&mut e, clock(22));
+    save(&mut e);
+    assert_eq!(e.paint_geometry_seq, painted, "not with the save's clock");
+    ok(&mut e, clock(21));
+    assert_eq!(e.paint_geometry_seq, painted + 1);
+    let page = live_field_tests::painted(&e).concat();
+    assert!(page.ends_with("\n21:30\n22:30\n"), "{page}");
+
+    /* A save with nothing new in it has nothing new to show. */
+    ok(&mut e, clock(23));
+    save(&mut e);
+    ok(&mut e, clock(21));
+    assert_eq!(e.paint_geometry_seq, painted + 1);
 }
 
 #[test]

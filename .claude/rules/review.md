@@ -18,6 +18,11 @@ paths:
   save, the snapshot and the undo stack are the STORED one. Two views may show
   the same text (No Markup and Simple Markup) and still are two pages: the bars
   beside changed lines belong to one of them (#1126).
+- **A page knows how its bars look, not where they stand** (#1389): that is looked
+  up by whoever shows the page (`PageBox::change_bars`: the painter, the PDF, the
+  event for the pages with a canvas). Two pages are equal whatever their bars look
+  like, or the first change of a document would lay all of it out; whether a page
+  is painted again (`same_page`) asks `PageBox::same_change_bars` too.
 - A command that reads the page (`CommandMeta::reads_page`: clicks, arrows,
   find, copy) runs whole inside the view; an edit runs on the stored document
   (`decide_on_page`). Caches ask `Engine::page_revision()`, never

@@ -151,6 +151,7 @@ impl TableRowBox {
         let holds = self.exact_height && !self.spaced;
         let grows = if holds { 0.0 } else { more };
         self.size.height += grows;
+        self.beside += grows;
         for c in &mut self.cells {
             c.size.height += grows;
             c.padding_top += more;

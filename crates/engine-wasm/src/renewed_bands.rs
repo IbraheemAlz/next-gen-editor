@@ -243,7 +243,6 @@ impl NewBands<'_> {
             if !shows_one {
                 continue;
             }
-            page.decor.change_bars = Default::default();
             if let Some(facts) = pass.facts.get_mut(i) {
                 facts.rename();
             }
@@ -251,11 +250,6 @@ impl NewBands<'_> {
             if pass.page_notes.iter().any(|(page, _)| *page == i) {
                 return None;
             }
-        }
-        /* As the last layout did it (`build_pages_with`). */
-        if pass.framed {
-            self.engine
-                .mark_changed_lines(&mut pass.pages, &pass.paths, &self.was);
         }
         let mut known: Vec<(Arc<HeaderBands>, Arc<HeaderBands>)> = Vec::new();
         for point in &mut pass.points {
