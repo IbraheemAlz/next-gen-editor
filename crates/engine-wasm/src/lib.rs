@@ -13266,6 +13266,8 @@ impl Engine {
             cfg.zoom = current.zoom;
         }
         self.install_layout_config(cfg);
+        /* The keys hold the config; what was laid out under the old one is
+        not asked for again and would only take up the caches' room. */
         self.layout_cache.get_mut().clear();
         self.invalidate_layout_snapshot();
         self.dirty.invalidate(full_page_rect(self.scale()));
@@ -22270,7 +22272,6 @@ impl Engine {
         let collapsed = self.selection.as_ref().is_none_or(|s| s.anchor == s.caret);
         let exited = |d: &DocumentTree| self.with_review(|r| empty_list_item_exit(d, &at, r));
         if collapsed && let Some(exited) = self.with_selection_doc(exited) {
-            self.layout_cache.get_mut().clear();
             if self.story_active() {
                 return self.commit_story_edit(&exited, at);
             }
@@ -22386,13 +22387,7 @@ impl Engine {
                 }
             }
             CollapsedDelete::Outdent(para) => match self.outdented(self.undo.current(), &para) {
-                Some(new_doc) => {
-                    /* The marker / indent moved: the layout caches key
-                    paragraphs by content, but a renumbered tail is
-                    cheaper to re-lay out whole (as the list commands do). */
-                    self.layout_cache.get_mut().clear();
-                    self.commit_edit(new_doc, sel.caret)
-                }
+                Some(new_doc) => self.commit_edit(new_doc, sel.caret),
                 None => self.selection_changed(),
             },
             CollapsedDelete::PutLetterBack(_) => {
@@ -23897,7 +23892,6 @@ impl Engine {
         self.undo.push(shown);
         self.settle_story_after_resolution(&before, history.as_ref());
         self.reclamp_selection();
-        self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -23954,7 +23948,6 @@ impl Engine {
             date,
         );
         self.push_edit(new_doc);
-        self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -23977,7 +23970,6 @@ impl Engine {
         }
         let new_doc = self.undo.current().delete_comment(id);
         self.push_edit(new_doc);
-        self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -24033,7 +24025,6 @@ impl Engine {
             );
         };
         self.push_edit(new_doc);
-        self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -24059,7 +24050,6 @@ impl Engine {
         if !self.push_edit_if_changed(new_doc) {
             return self.selection_changed();
         }
-        self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -24116,7 +24106,6 @@ impl Engine {
         if !self.push_edit_if_changed(new_doc) {
             return self.selection_changed();
         }
-        self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -24150,7 +24139,6 @@ impl Engine {
         if !self.push_edit_if_changed(new_doc) {
             return self.selection_changed();
         }
-        self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -24284,7 +24272,6 @@ impl Engine {
         if !self.push_edit_if_changed(new_doc) {
             return self.selection_changed();
         }
-        self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -24309,7 +24296,6 @@ impl Engine {
         if !self.push_edit_if_changed(new_doc) {
             return self.selection_changed();
         }
-        self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -24360,7 +24346,6 @@ impl Engine {
         if !self.push_edit_if_changed(new_doc) {
             return self.selection_changed();
         }
-        self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -24402,7 +24387,6 @@ impl Engine {
         if !self.push_edit_if_changed(new_doc) {
             return self.selection_changed();
         }
-        self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -24434,7 +24418,6 @@ impl Engine {
         if !self.push_edit_if_changed(new_doc) {
             return self.selection_changed();
         }
-        self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -24475,7 +24458,6 @@ impl Engine {
         if !self.push_edit_if_changed(new_doc) {
             return self.selection_changed();
         }
-        self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
@@ -24981,6 +24963,8 @@ impl Engine {
         };
         cfg.zoom = zoom;
         cfg.scale = compose_paint_scale(cfg.base_scale, zoom);
+        /* For their room: the keys hold the scale, nothing laid out at the
+        old one is asked for again. */
         self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -25015,6 +24999,7 @@ impl Engine {
         };
         cfg.base_scale = base;
         cfg.scale = compose_paint_scale(base, cfg.zoom);
+        /* For their room, as in `do_set_zoom`. */
         self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -25117,9 +25102,9 @@ impl Engine {
     }
 
     /// Issue #206 — push `edit` (run inside the story the hops address,
-    /// the body for none) as ONE undo step and re-lay-out: the paragraph
-    /// layout LRU is cleared (the image spec rides the sentinel glyph; a
-    /// story edit re-keys its box) and the pages re-paginate + repaint.
+    /// the body for none) as ONE undo step and re-lay-out: the paragraph of
+    /// the picture has another key (`hash_inline_object`), and so has the host
+    /// of an edited story; the pages re-paginate + repaint.
     /// Issues #573 / #162 — while a header, footer or note is edited the hops
     /// start in that part; for an object of the story being edited itself the
     /// selection is kept.
@@ -25135,7 +25120,6 @@ impl Engine {
             boxes: hops.to_vec(),
         };
         if hops.is_empty() && self.active_story.part().as_ref() == Some(&part) {
-            self.layout_cache.get_mut().clear();
             self.invalidate_layout_snapshot();
             let caret = self
                 .selection
@@ -25158,7 +25142,6 @@ impl Engine {
         if !self.push_edit_if_changed(changed) {
             return self.selection_changed();
         }
-        self.layout_cache.get_mut().clear();
         self.invalidate_layout_snapshot();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
@@ -39716,6 +39699,10 @@ mod format_marks_tests;
 
 #[cfg(test)]
 mod incremental_layout_tests;
+
+/// Issue #1319 — what the layout caches hand out behind any command.
+#[cfg(test)]
+mod cache_after_commands_tests;
 
 #[cfg(test)]
 mod float_cache_tests;
