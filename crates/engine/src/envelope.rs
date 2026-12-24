@@ -298,24 +298,20 @@ impl<'a> Blocks<'a> {
     }
 
     /// How many pieces of the markup behind block `k` stay with its text when
-    /// something is put in behind the text: those up to the end of the last
-    /// control there that holds text alone (issue #1297).
+    /// something is put in behind the text: all of them where the control the
+    /// text is in holds text alone (issue #1297), in others that end there too.
     fn ends_with_text(self, k: usize) -> usize {
         let Some(markup) = self.markup(k) else {
             return 0;
         };
-        let text_alone = |f: &BodyFragment| match f {
-            BodyFragment::Close { id } => {
-                let control = self.opener_at(k, *id).and_then(ContentControl::parse);
-                control.is_some_and(|c| !c.holds_blocks())
-            }
-            _ => false,
-        };
-        markup
-            .after
-            .iter()
-            .rposition(text_alone)
-            .map_or(0, |i| i + 1)
+        let control = markup.after.iter().find_map(|f| match f {
+            BodyFragment::Close { id } => self.opener_at(k, *id).and_then(ContentControl::parse),
+            _ => None,
+        });
+        match control {
+            Some(c) if !c.holds_blocks() => markup.after.len(),
+            _ => 0,
+        }
     }
 }
 

@@ -8,7 +8,8 @@ paths:
   - "crates/engine-wasm/src/box_field_tests.rs"
   - "crates/engine-wasm/src/page_texts*.rs"
   - "crates/engine/src/style_ref*.rs"
-  - "ts/e2e/chapter-headers.spec.ts"
+  - "crates/engine-wasm/src/chapter_page_tests.rs"
+  - "ts/e2e/chapter-*.spec.ts"
   - "packages/ui/src/PageNumb*"
   - "packages/ui/src/pageNumbersModel*"
   - "ts/e2e/page-number*.spec.ts"
@@ -84,7 +85,17 @@ paths:
   (`Asked::moves_text`). A header's longer title moves no text of the body.
 - A style with no text in it shows Word's error text; a style the document does
   not have leaves the stored text.
+- **"2-14" (#1194, `w:chapStyle` / `w:chapSep`):** `PageNumType::chapter` says
+  the heading a chapter begins with and the sign, `PageTexts::chapter` the
+  number and the sign of ONE page, `PageTexts::numbered` puts them in front of
+  its number: PAGE wherever it stands, and `page_labels` (contents, PAGEREF).
+  Which heading that is, is the rule of a STYLEREF in the header (not measured
+  in Word); without one, or where it has no number, the page's number stands
+  alone. A page that says its number in its TEXT is laid out again when its
+  chapter gets another one.
 - Insert > Field > Chapter Title writes `STYLEREF 1`: a heading by its number,
   because its name is another one in every language of Word.
 - F9 stores the first page's text, a save stores nothing.
-- Specs: `style_ref_tests.rs`, `page_texts_tests.rs`, `chapter-headers.spec.ts`.
+- Specs: `style_ref_tests.rs`, `page_texts_tests.rs`, `chapter_page_tests.rs`
+  (engine-wasm, format-docx, format-doc), `chapter-headers.spec.ts`,
+  `chapter-page-numbers.spec.ts`.

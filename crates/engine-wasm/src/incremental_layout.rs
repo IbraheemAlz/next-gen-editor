@@ -1381,7 +1381,8 @@ impl Engine {
             let last = self.layout_memory.borrow();
             let last = last.as_ref().map(|memory| &memory.inputs);
             let last = last.filter(|last| same_rules(&last.doc, &doc));
-            page_texts::Asked::of(&doc, last.map(|last| (&last.doc, &last.asked)))
+            let last = last.map(|last| (&last.doc, &last.asked));
+            page_texts::Asked::of(&doc, &sections, last)
         };
         Some(Inputs {
             bands: engine::resolve_hf_inheritance(&sections),

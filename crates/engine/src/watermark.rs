@@ -15,8 +15,8 @@ use crate::media::mint_media_key;
 use crate::{
     Block, BlockPath, DocumentTree, FloatAlign, FloatAnchor, FloatOffset, HPosition, HRelativeFrom,
     HeaderFooterRole, ImageBlob, ImageFraming, InlineKind, InlineObject, LogicalPos,
-    MAX_DRAWING_EMU, Paragraph, Section, VPosition, VRelativeFrom, resolve_hf_inheritance,
-    splice_inline_object, upright_framing,
+    MAX_DRAWING_EMU, Paragraph, Section, VPosition, VRelativeFrom, natural_extent_emu, pixel_size,
+    resolve_hf_inheritance, splice_inline_object, upright_framing,
 };
 use serde::{Deserialize, Serialize};
 
@@ -125,13 +125,8 @@ pub struct PictureWatermark {
 }
 
 impl PictureWatermark {
-    /// The object behind a text area of `w` x `h` points; its picture is `key`
-    /// in [`DocumentTree::media`]. A photo stands upright, as anywhere.
-    fn object(&self, key: &str, w: f32, h: f32) -> (InlineKind, FloatAnchor) {
-        let framing = ImageFraming {
-            washout: self.washout,
-            ..upright_framing(&self.picture.data)
-        };
+    /// The frame, before its turn, behind a text area of `w` x `h` points.
+    fn frame(&self, framing: &ImageFraming, w: f32, h: f32) -> (i64, i64) {
         let (width, height) = framing.seen_sides(self.size);
         let (width, height) = (width.max(1) as f64, height.max(1) as f64);
         let room = |pt: f32| f64::from(pt.max(36.0)) * crate::EMU_PER_PT as f64;
@@ -142,7 +137,17 @@ impl PictureWatermark {
         /* In hundredths of a point, as the file says it: opened again the
         picture has the same size. */
         let side = |v: f64| (v * scale / 127.0).round().max(1.0) as i64 * 127;
-        let (width_emu, height_emu) = framing.seen_sides((side(width), side(height)));
+        framing.seen_sides((side(width), side(height)))
+    }
+
+    /// The object behind a text area of `w` x `h` points; its picture is `key`
+    /// in [`DocumentTree::media`]. A photo stands upright, as anywhere.
+    fn object(&self, key: &str, w: f32, h: f32) -> (InlineKind, FloatAnchor) {
+        let framing = ImageFraming {
+            washout: self.washout,
+            ..upright_framing(&self.picture.data)
+        };
+        let (width_emu, height_emu) = self.frame(&framing, w, h);
         let kind = InlineKind::Image {
             rel_id: key.to_string(),
             width_emu,
@@ -283,16 +288,58 @@ impl DocumentTree {
     /// [`Self::shown_watermark`] over the sections the caller has: deriving
     /// them walks the whole body, and the menus ask after every key.
     pub fn shown_watermark_in(&self, sections: &[Section]) -> Option<WatermarkRef<'_>> {
+        self.shown_with_its_section(sections).map(|(mark, _)| mark)
+    }
+
+    fn shown_with_its_section<'a>(
+        &self,
+        sections: &'a [Section],
+    ) -> Option<(WatermarkRef<'_>, &'a Section)> {
         if self.headers.values().all(|b| watermarks_of(b).is_empty()) {
             return None;
         }
         let refs = resolve_hf_inheritance(sections);
         sections.iter().zip(&refs).find_map(|(s, (h, _))| {
-            header_roles(s.title_pg, self.settings.even_and_odd_headers)
+            let mark = header_roles(s.title_pg, self.settings.even_and_odd_headers)
                 .into_iter()
                 .filter_map(|role| h.resolve(role))
-                .find_map(|rid| watermarks_of(self.headers.get(rid)?).into_iter().next())
+                .find_map(|rid| watermarks_of(self.headers.get(rid)?).into_iter().next())?;
+            Some((mark, s))
         })
+    }
+
+    /// Issue #1347 - the picture watermark the pages of `sections` show, told
+    /// as [`Self::try_set_picture_watermark`] takes it. A picture whose own
+    /// size its bytes do not say counts as standing in it.
+    pub fn picture_watermark_in(&self, sections: &[Section]) -> Option<PictureWatermark> {
+        let (WatermarkRef::Picture(o), section) = self.shown_with_its_section(sections)? else {
+            return None;
+        };
+        let InlineKind::Image {
+            width_emu,
+            height_emu,
+            framing,
+            ..
+        } = &o.kind
+        else {
+            return None;
+        };
+        let picture = self.media.get(o.kind.image_media_key()?)?.clone();
+        let own = pixel_size(&picture.data).map(|(w, h)| natural_extent_emu(&picture.data, w, h));
+        let mut mark = PictureWatermark {
+            picture,
+            size: own.unwrap_or((*width_emu, *height_emu)),
+            scale: None,
+            washout: framing.washout,
+        };
+        let g = section.geometry;
+        let area = (g.content_width(), g.height - g.margin_top - g.margin_bottom);
+        let (auto, _) = mark.frame(framing, area.0, area.1);
+        /* Files round their sizes, each program in its way. */
+        if (auto - width_emu).abs() * 200 > auto {
+            mark.scale = Some(*width_emu as f64 / mark.size.0.max(1) as f64);
+        }
+        Some(mark)
     }
 
     /// Put `watermark` behind every page (or take the one there is away,

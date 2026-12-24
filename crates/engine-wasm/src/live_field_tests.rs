@@ -56,7 +56,7 @@ pub(super) fn painted_lines(pb: &ParagraphBox, source: &engine::Paragraph) -> Ve
 }
 
 /// What every page of the screen paints of the body's paragraphs.
-fn painted(e: &Engine) -> Vec<String> {
+pub(super) fn painted(e: &Engine) -> Vec<String> {
     let doc = e.undo.current();
     let (pages, _, paths, info) = e.build_pages(1.0, false, None).expect("layout");
     assert!(info.degradations.is_empty(), "{:?}", info.degradations);

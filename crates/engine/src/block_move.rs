@@ -224,8 +224,10 @@ impl DocumentTree {
     }
 
     /// [`Self::try_move_rows`] with review mode on, recorded as a sort is
-    /// (`tracked_sort`): the new tree, and where each row stands in it. A row
-    /// that is deleted already is no neighbour.
+    /// (`tracked_sort`): the new tree, and where each row stands in it. The
+    /// rows that move are struck and come anew, not those they go past, so the
+    /// next step of the same rows leaves no second trace. A row that is
+    /// deleted already is no neighbour.
     pub fn tracked_move_rows(
         &self,
         table: &BlockPath,
@@ -241,8 +243,12 @@ impl DocumentTree {
             return Err(SortRefusal::VerticalMerge);
         }
         let order = pass.order().filter(|r| !gone(&t.rows[*r])).collect();
+        let took = match up {
+            true => pass.lower..pass.places.end() + 1,
+            false => *pass.places.start()..pass.lower,
+        };
         let range = pass.places;
-        self.tracked_rows_in_order(table, SortedRows { range, order }, review)
+        self.tracked_rows_in_order(table, SortedRows { range, order }, took, review)
             .map(Some)
     }
 }

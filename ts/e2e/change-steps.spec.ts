@@ -198,8 +198,8 @@ test('a row of the review pane goes to its change', async ({ page }) => {
     await page.keyboard.type(' two');
     await page.keyboard.press('Home');
     await page.keyboard.type('zero ');
-    await expect(reviewRows(page)).toHaveCount(2);
     /* Listed as they stand in the document, not as they were made. */
+    await expect(reviewRows(page)).toContainText(['zero', 'two']);
     await reviewRows(page).nth(0).getByTitle('Go to this change').click();
     expect(await selected(page)).toBe('zero ');
     await reviewRows(page).nth(1).getByTitle('Go to this change').click();
