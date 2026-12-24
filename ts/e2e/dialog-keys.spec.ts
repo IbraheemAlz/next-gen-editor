@@ -205,20 +205,33 @@ test('the digits of an Arabic keyboard count in the boxes of the ribbon and of a
     await expectBackInText(page);
 });
 
-test('OK pressed twice at once makes one table', async ({ page }) => {
+test('OK pressed twice at once converts once and makes one table', async ({ page }) => {
     await openText(page, 'a line');
     const before = await documentState(page);
+    const twice = () =>
+        modal(page)
+            .locator('form')
+            .evaluate((form: HTMLFormElement) => {
+                form.requestSubmit();
+                form.requestSubmit();
+            });
+    /* The text becomes a table of one cell. */
+    await page.keyboard.press('Control+a');
+    await (await ribbonTool(page, 'Insert', 'Insert table')).click();
+    await page.getByRole('menuitem', { name: 'Convert Text to Table...' }).click();
+    await expect(modal(page).getByLabel('Number of columns')).toHaveValue('1');
+    await twice();
+    await expectBackInText(page);
+    expect((await documentState(page)).undoSteps).toBe(before.undoSteps + 1);
+
+    await page.keyboard.press('Control+End');
     await (await ribbonTool(page, 'Insert', 'Insert table')).click();
     await page.getByRole('menuitem', { name: 'Insert Table...' }).click();
     await expect(modal(page).getByLabel('Columns')).toHaveValue('5');
-    await modal(page)
-        .locator('form')
-        .evaluate((form: HTMLFormElement) => {
-            form.requestSubmit();
-            form.requestSubmit();
-        });
+    await twice();
     await expectBackInText(page);
-    expect((await documentState(page)).undoSteps).toBe(before.undoSteps + 1);
+    expect((await documentState(page)).undoSteps).toBe(before.undoSteps + 2);
+    await page.keyboard.press('Control+z');
     await page.keyboard.press('Control+z');
     await settle(page);
     expect(await documentText(page)).toBe('a line');
