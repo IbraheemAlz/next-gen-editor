@@ -18687,10 +18687,7 @@ impl Engine {
     fn go_to_selection(&mut self, range: BridgeLogicalRange, caret: BridgeLogicalPos) -> Event {
         let laid_out = self.lazy_layout.min_target_y;
         let reply = self.do_set_selection(range, caret);
-        match self.selection.as_ref().map(|s| s.caret.clone()) {
-            Some(caret) => self.arrived(&caret, laid_out, reply),
-            None => reply,
-        }
+        self.caret_arrived(laid_out, reply)
     }
 
     /// `Command::ExtendSelection` — keep the anchor, move the caret to `to`.
@@ -20670,6 +20667,29 @@ impl Engine {
         self.selection_changed()
     }
 
+    /// `new` is what a deletion, or a text in the place of another one, made
+    /// of `doc`, the tree the selection is in (the body, or the open story's),
+    /// and `caret` where the caret goes.
+    /// Issue #1446 — in review mode all of it can be struck already: then
+    /// `new` is `doc` itself and the caret goes over it. It may go far: struck
+    /// text stays, and the page behind a long passage is not laid out yet.
+    fn commit_deletion(
+        &mut self,
+        doc: &DocumentTree,
+        new: DocumentTree,
+        caret: BridgeLogicalPos,
+    ) -> Event {
+        let laid_out = self.lazy_layout.min_target_y;
+        let reply = if new.blocks.ptr_eq(&doc.blocks) {
+            self.caret_goes_over(caret)
+        } else if self.story_active() {
+            self.commit_story_edit(&new, caret)
+        } else {
+            self.commit_edit(new, caret)
+        };
+        self.caret_arrived(laid_out, reply)
+    }
+
     /* ===========================================================
     Phase 3 (#39) — story mutation path. Each handler mirrors its
     body twin: mutate the synthetic story tree with the existing pure
@@ -20774,7 +20794,7 @@ impl Engine {
             Backspace removes them, and (#757) a table selected whole;
             issue #368 — recorded, in review mode, like the body's. */
             return match self.delete_selection_or_mark(&temp, &start, &end, forward) {
-                Ok((new_doc, caret)) => self.commit_story_edit(&new_doc, caret),
+                Ok((new_doc, caret)) => self.commit_deletion(&temp, new_doc, caret),
                 Err(e) => *e,
             };
         }
@@ -20804,7 +20824,7 @@ impl Engine {
             CollapsedDelete::SelectField(lo, hi) => self.select_for_field_delete(lo, hi, forward),
             CollapsedDelete::Range(del_start, del_end) => {
                 match self.delete_seen(&temp, &del_start, &del_end, !forward) {
-                    Ok((new_doc, caret)) => self.commit_story_edit(&new_doc, caret),
+                    Ok((new_doc, caret)) => self.commit_deletion(&temp, new_doc, caret),
                     Err(e) => *e,
                 }
             }
@@ -22590,7 +22610,7 @@ impl Engine {
         } else {
             base.insert_text(at.clone(), &text)
         };
-        let doc = self.undo.current();
+        let doc = self.undo.current().clone();
         let new_doc = doc.text_in_its_control(new_doc, (&from, &to), &at, text.len() as u32);
         let new_doc = restyle_replacement(new_doc, replaced, &start, text.len());
         /* Issue #512 audit: `start` came out of `resolve_edit_range`, i.e.
@@ -22599,7 +22619,7 @@ impl Engine {
             path: start.path,
             offset: start.offset + text.len() as u32,
         };
-        self.commit_edit(new_doc, caret)
+        self.commit_deletion(&doc, new_doc, caret)
     }
 
     /// Sprint 14 (#14) — when track-changes is on, mark the range as
@@ -22609,21 +22629,21 @@ impl Engine {
             Ok(r) => r,
             Err(e) => return *e,
         };
+        let doc = self.undo.current().clone();
         let (new_doc, caret) = if self.tracking_changes {
             /* Marker-only tracked delete keeps text; caret lands at
             the end of the marked range (where the reviewer's own
             removed insertions moved it) so further typing extends
             past. Issue #298 — across paragraphs too; a refused range
             answers an error. */
-            let doc = self.undo.current();
-            match self.tracked_delete_rows("DeleteRange", doc, &start, &end, RowDelete::Remove) {
+            match self.tracked_delete_rows("DeleteRange", &doc, &start, &end, RowDelete::Remove) {
                 Ok(t) => (t.doc, to_bridge_pos(t.end)),
                 Err(e) => return *e,
             }
         } else {
-            self.delete_range_in(self.undo.current(), &start, &end, RowDelete::Remove)
+            self.delete_range_in(&doc, &start, &end, RowDelete::Remove)
         };
-        self.commit_edit(new_doc, caret)
+        self.commit_deletion(&doc, new_doc, caret)
     }
 
     /// `Command::SplitParagraph` — break the paragraph at the caret (replacing
@@ -22802,9 +22822,9 @@ impl Engine {
             /* Issue #615 — Delete clears the whole rows a selection
             entered, Backspace (and Cut, which dispatches it) removes them;
             issue #757 — a table selected whole goes with Backspace. */
-            let doc = self.undo.current();
-            return match self.delete_selection_or_mark(doc, &start, &end, forward) {
-                Ok((new_doc, caret)) => self.commit_edit(new_doc, caret),
+            let doc = self.undo.current().clone();
+            return match self.delete_selection_or_mark(&doc, &start, &end, forward) {
+                Ok((new_doc, caret)) => self.commit_deletion(&doc, new_doc, caret),
                 Err(e) => *e,
             };
         }
@@ -22829,9 +22849,9 @@ impl Engine {
             /* Issue #570 — the first press next to a field selects it. */
             CollapsedDelete::SelectField(lo, hi) => self.select_for_field_delete(lo, hi, forward),
             CollapsedDelete::Range(del_start, del_end) => {
-                let doc = self.undo.current();
-                match self.delete_seen(doc, &del_start, &del_end, !forward) {
-                    Ok((new_doc, caret)) => self.commit_edit(new_doc, caret),
+                let doc = self.undo.current().clone();
+                match self.delete_seen(&doc, &del_start, &del_end, !forward) {
+                    Ok((new_doc, caret)) => self.commit_deletion(&doc, new_doc, caret),
                     Err(e) => *e,
                 }
             }
@@ -40270,6 +40290,9 @@ mod review_control_tests;
 /* Issue #1320 — a list item whose text is deleted with review mode on. */
 #[cfg(test)]
 mod review_list_tests;
+/* Issue #1446 — a key over text that is struck already. */
+#[cfg(test)]
+mod review_struck_tests;
 #[cfg(test)]
 mod table_behind_control_tests;
 /* Issue #302 — the marks of a moved passage between two paragraphs. */

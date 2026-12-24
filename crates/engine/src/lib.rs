@@ -16668,6 +16668,12 @@ impl UndoStack {
         self.coalesce = false;
     }
 
+    /// Whether the command at work continues the current step
+    /// ([`Self::coalesce_next_push`]) and has pushed nothing yet.
+    pub fn is_coalescing(&self) -> bool {
+        self.coalesce
+    }
+
     /// Issues #690 / #672 — the ONE commit for a mutation that may
     /// change nothing: `Some(doc)` is pushed like [`Self::push`] (one undo
     /// step, the redo branch dropped); `None` — the command left the
