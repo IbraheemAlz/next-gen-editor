@@ -120,7 +120,10 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   and the float-wrap composer both fill their lines through it (never add a
   second accumulation loop), so these rules hold for both. Where a line may
   end says `layout::line_opportunities` alone (table columns ask it too):
-  UAX #14, but the number of a note stays with the word in front of it.
+  UAX #14 and behind every ordinary space, also in front of a mark ("word !",
+  #1311: Word's rule, `text_pipeline::break_opportunities`; a no-break space
+  holds the two together), but the number of a note stays with the word in
+  front of it.
   (1) White space a line ends with HANGS (#702): a segment fits when its
   INK does (`segment_fits`), the alignment offset and the justify target
   use the ink (`hanging_advance` → `alignment_origin_x(.., hang, ..)`,

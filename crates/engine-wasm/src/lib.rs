@@ -39892,6 +39892,10 @@ mod caret_step_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod full_stop_tests;
 
+/// Issue #1311 — a mark behind a space, in a table.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod mark_behind_space_tests;
+
 /// Issue #893 — typed addresses become links.
 #[cfg(test)]
 mod typed_links_tests;
