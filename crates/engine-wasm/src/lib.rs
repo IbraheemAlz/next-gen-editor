@@ -10905,7 +10905,8 @@ fn in_ranges(ranges: &[(u32, u32)], at: u32) -> bool {
 }
 
 /// Issue #165 — the text-box regions anchored in paragraph `p`, outside
-/// its `hidden` ranges (issue #857).
+/// its `hidden` ranges (issue #857); a drawing with several texts (#856) has
+/// one for each of them.
 fn push_a11y_text_boxes(
     out: &mut Vec<A11yNode>,
     p: &engine::Paragraph,
@@ -10917,19 +10918,20 @@ fn push_a11y_text_boxes(
     if scope.depth >= MAX_TEXT_BOX_LAYOUT_DEPTH {
         return;
     }
-    let mut boxes: Vec<&engine::InlineObject> = p
+    let mut boxes: Vec<(&engine::InlineObject, usize, &engine::TextBoxStory)> = p
         .inline_objects
         .iter()
-        .filter(|io| matches!(io.kind, engine::InlineKind::TextBox { .. }))
         .filter(|io| !in_ranges(hidden, io.at))
+        .flat_map(|io| io.stories().enumerate().map(move |(i, s)| (io, i, s)))
         .collect();
-    boxes.sort_by_key(|io| io.at);
-    for io in boxes {
-        let engine::InlineKind::TextBox { story, .. } = &io.kind else {
-            continue;
-        };
-        let (name, description) = io.text_box_label().unwrap_or((None, None));
-        let id = format!("{}{path}@{}", scope.id_prefix, io.at);
+    boxes.sort_by_key(|(io, i, _)| (io.at, *i));
+    for (io, i, story) in boxes {
+        let label = io.text_box_label().or_else(|| io.image_label());
+        let (name, description) = label.unwrap_or((None, None));
+        let mut id = format!("{}{path}@{}", scope.id_prefix, io.at);
+        if i > 0 {
+            id.push_str(&format!(".{i}"));
+        }
         let inner_prefix = format!("{id}/");
         let nodes = build_a11y_nodes_of(
             &story.body,

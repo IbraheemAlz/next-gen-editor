@@ -645,6 +645,13 @@ fn a_line_takes_its_corners_and_dashes_from_the_first_that_names_them() {
         line(b"<a:ln><a:prstDash val=\"solid\"/><a:round/></a:ln>"),
         (ShapeLineJoin::Round, vec![])
     );
+    /* A VML shape with dashes keeps the sharp corners of its type. */
+    let vml = "<v:shapetype id=\"_x0000_t202\" path=\"m,l,1000e\"><v:stroke joinstyle=\"miter\"/>\
+        </v:shapetype><v:shape type=\"#_x0000_t202\" style=\"width:9pt;height:9pt\">\
+        <v:stroke dashstyle=\"dash\"/></v:shape>";
+    let all = objects_of(&pict(vml));
+    let line = drawing_of(&all[0]).shapes[0].line.clone().expect("a line");
+    assert_eq!((line.join, line.dash), (ShapeLineJoin::Miter, vec![4_000, 3_000]));
 }
 
 /// In a drawing's text left and right are sides of the box; the model's start

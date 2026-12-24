@@ -385,14 +385,18 @@ impl Vml<'_> {
     fn line(&self, s: &Node, kind: Option<&Node>) -> Option<ShapeLine> {
         let both = [Some(s), kind];
         let attr = |k: &str| both.iter().flatten().find_map(|n| n.attr(k));
-        let details = both.iter().flatten().find_map(|n| n.child("stroke"));
-        let detail = |k: &str| details.and_then(|d| d.attr(k));
+        /* Word's shape types say that their corners are sharp; a shape with
+        a stroke of its own (dashes) still has them. */
+        let strokes = || both.iter().flatten().filter_map(|n| n.child("stroke"));
+        let detail = |k: &str| strokes().find_map(|d| d.attr(k));
         let on = both
             .iter()
             .flatten()
             .find(|n| n.attr("stroked").is_some())
             .is_none_or(|n| n.on_vml("stroked", true))
-            && details.is_none_or(|d| d.on_vml("on", true));
+            && strokes()
+                .find(|d| d.attr("on").is_some())
+                .is_none_or(|d| d.on_vml("on", true));
         if !on {
             return None;
         }

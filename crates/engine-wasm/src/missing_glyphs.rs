@@ -15,6 +15,7 @@
 use crate::Engine;
 use bridge::Event;
 use engine::InlineKind;
+use engine::math::{MathFormula, MathKind};
 use std::collections::HashSet;
 use text_pipeline::FontStack;
 
@@ -99,19 +100,33 @@ fn note_paragraph(para: &engine::Paragraph, fonts: &FontStack, seen: &mut HashSe
 
 /// A formula is set in the math face, which no other text may use: until it
 /// is loaded it is all a formula asks for, and then only what neither it nor
-/// a text face has is missing.
-fn note_formula(
-    formula: &engine::math::MathFormula,
-    fonts: &FontStack,
-    seen: &mut HashSet<char>,
-) {
+/// a text face has is missing. Never read `linear_text` for this: it spells
+/// `∛` where the page shows a root and a 3.
+fn note_formula(formula: &MathFormula, fonts: &FontStack, seen: &mut HashSet<char>) {
     let Some((_, math)) = fonts.math_face() else {
         crate::formula::want_face();
         return;
     };
-    let mut rest = formula.linear_text();
-    rest.retain(|c| !math.covers(c));
-    layout::note_unseen_text(&rest, fonts, seen);
+    let mut shown = String::new();
+    for node in formula.nodes() {
+        match &node.kind {
+            MathKind::Run(run) => shown.push_str(&run.text),
+            MathKind::Nary { operator, .. } => shown.extend(operator),
+            MathKind::Delimiters {
+                open,
+                separator,
+                close,
+                ..
+            } => shown.extend([open, separator, close].into_iter().flatten()),
+            MathKind::Accent { mark } | MathKind::GroupCharacter { mark, .. } => shown.extend(mark),
+            /* What the others draw is a rule, or the sign of a root: that is
+            the math face's own. */
+            _ => {}
+        }
+        shown.push('\n');
+    }
+    shown.retain(|c| !math.covers(c));
+    layout::note_unseen_text(&shown, fonts, seen);
 }
 
 #[cfg(test)]

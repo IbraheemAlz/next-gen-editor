@@ -120,20 +120,16 @@ fn a_formula_reports_what_no_face_has() {
 /// not see asks for nothing.
 #[test]
 fn far_text_boxes_are_read_and_hidden_text_is_not() {
-    let lines = "line\n".repeat(400);
-    let mut doc = DocumentTree::from_text(&format!("{lines}\u{FFFC}\u{4E2D}"));
-    let story = TextBoxStory {
-        body: vec![Block::Paragraph(engine::Paragraph {
-            text: "\u{265E}".into(),
-            ..Default::default()
-        })],
+    let para = |text: &str| engine::Paragraph {
+        text: text.into(),
         ..Default::default()
     };
-    let last = doc.blocks.len() - 1;
-    let Block::Paragraph(p) = &mut doc.blocks[last] else {
-        panic!("a paragraph");
+    let story = TextBoxStory {
+        body: vec![Block::Paragraph(para("\u{265E}"))],
+        ..Default::default()
     };
-    p.inline_objects.push(engine::InlineObject {
+    let mut last = para("\u{FFFC}\u{4E2D}");
+    last.inline_objects.push(engine::InlineObject {
         at: 0,
         kind: InlineKind::TextBox {
             story: Box::new(story),
@@ -144,7 +140,7 @@ fn far_text_boxes_are_read_and_hidden_text_is_not() {
         source_xml: None,
         drawing: None,
     });
-    p.spans.push(engine::StyleRun {
+    last.spans.push(engine::StyleRun {
         start: 3,
         end: 6,
         style: SpanStyle {
@@ -152,6 +148,8 @@ fn far_text_boxes_are_read_and_hidden_text_is_not() {
             ..Default::default()
         },
     });
+    let lines = (0..400).map(|_| para("line"));
+    let doc = DocumentTree::from_blocks(lines.chain([last]).map(Block::Paragraph));
     let mut e = blank();
     open(&mut e, saved(&doc));
     assert_eq!(reported(&mut e), Some(("\u{265E}".into(), String::new())));
