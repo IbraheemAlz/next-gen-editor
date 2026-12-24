@@ -976,6 +976,88 @@ fn the_character_half_stands_on_the_half_of_the_parent() {
     assert!(made.character_half("Middle").is_none());
 }
 
+/// Issue #1399 — the heading of a file from another program has no character
+/// half: a style based on it holds a copy of its look for some words. The copy
+/// goes with the heading, whatever changes that.
+#[test]
+fn the_character_half_goes_with_a_parent_that_has_none() {
+    let mut d = doc(&["Title", "Title", "some words"]);
+    for block in [0, 1] {
+        let mut p = paragraph(&d, block).clone();
+        p.style_id = Some("Heading1".into());
+        d.blocks.set(block as usize, Block::Paragraph(p));
+    }
+    let d = d.with_styles_applied();
+    let d = make(&d, &[whole(&d, 0)], "Own");
+    let in_own = SpanStyle::char_style_patch(Some("OwnChar"));
+    let d = format(&d, part(2, 0, 4), in_own);
+    /* A whole paragraph in the style, and some words in it. */
+    let look = |d: &DocumentTree| {
+        let shown = looks(d);
+        let [title, words] = [0, 2].map(|block: usize| {
+            let first = &shown[block].0[0];
+            (first.font_size, first.color, first.italic)
+        });
+        assert_eq!(title, words);
+        words
+    };
+    assert_eq!(look(&d), (Some(20.0), Some(BLUE), Some(false)));
+
+    let edit = |d: &DocumentTree, id: &str, change: StyleChange| {
+        d.try_change_style(id, change).unwrap().unwrap()
+    };
+    let slanted = SpanStyle {
+        italic: Some(true),
+        italic_cs: Some(true),
+        ..Default::default()
+    };
+    let change = StyleChange {
+        run: Some(slanted),
+        ..Default::default()
+    };
+    let edited = edit(&d, "Heading1", change);
+    assert_eq!(look(&edited), (Some(20.0), Some(BLUE), Some(true)));
+
+    let louder = format(&d, whole(&d, 1), loud());
+    let one = [whole(&louder, 1)];
+    let updated = louder.try_update_style(&one, "Heading1", None, &defaults(), None);
+    let updated = updated.unwrap();
+    assert_eq!(look(&updated), (Some(16.0), Some(RED), Some(false)));
+
+    /* One between them comes and goes. */
+    let mut between = d.clone();
+    let red = ParagraphStyle {
+        id: "Between".into(),
+        name: "Between".into(),
+        based_on: Some("Heading1".into()),
+        run: SpanStyle {
+            color: Some(RED),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    between.styles.insert("Between".into(), red);
+    let change = StyleChange {
+        based_on: Some(Some("Between".into())),
+        ..Default::default()
+    };
+    let over = edit(&between, "Own", change);
+    assert_eq!(look(&over), (Some(20.0), Some(RED), Some(false)));
+    let gone = over.try_delete_style("Between").unwrap();
+    assert_eq!(look(&gone), look(&d));
+
+    /* What a half says by itself stays. */
+    let mut odd = d.clone();
+    let half = odd.char_styles.get_mut("OwnChar").unwrap();
+    half.run.font_size = Some(30.0);
+    let change = StyleChange {
+        run: Some(loud()),
+        ..Default::default()
+    };
+    let edited = edit(&odd, "Heading1", change);
+    assert_eq!(edited.char_styles["OwnChar"], odd.char_styles["OwnChar"]);
+}
+
 #[test]
 fn tabs_borders_and_unmodeled_children() {
     let stop = |pt: f32, kind| TabStop {

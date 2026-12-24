@@ -989,6 +989,7 @@ impl DocumentTree {
         if let Some(half) = half {
             doc.char_styles.insert(half.id.clone(), half);
         }
+        doc.renew_halves_over(id, self);
         let mut changed = !self.styles.same(&before.styles) || doc.styles[id] != *current;
         if changed {
             doc.styles_dirty = true;
