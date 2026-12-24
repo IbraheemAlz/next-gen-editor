@@ -994,6 +994,9 @@ error_kinds! {
     /// Issue #862 — typing into a content control that takes none: a
     /// drop-down list, a check box, a picture.
     ControlNotTypable,
+    /// Issue #448 — a text form field already holds as many characters as
+    /// its `<w:maxLength>` allows.
+    FormFieldFull,
 }
 
 /// Issue #345 — an enforced editing restriction (`w:documentProtection`

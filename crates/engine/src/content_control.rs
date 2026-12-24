@@ -37,17 +37,17 @@ The head of a control as a small element list.
 =========================================================== */
 
 /// One element of a control's head, in document order.
-struct Node {
+pub(crate) struct Node {
     parent: Option<usize>,
     /// The local name (no prefix).
     name: Range<usize>,
     /// The start tag, `<` to `>`.
-    tag: Range<usize>,
+    pub(crate) tag: Range<usize>,
     /// One past the element's end tag (the end of the bytes for the two
     /// elements the opener leaves open).
-    end: usize,
+    pub(crate) end: usize,
     /// `<x/>`.
-    empty: bool,
+    pub(crate) empty: bool,
 }
 
 /// First occurrence of `needle` in `xml` at or after `from`.
@@ -219,9 +219,9 @@ fn encode(text: &str) -> String {
 }
 
 /// The parsed head: the bytes and their elements.
-struct Head<'a> {
+pub(crate) struct Head<'a> {
     xml: &'a [u8],
-    nodes: Vec<Node>,
+    pub(crate) nodes: Vec<Node>,
     /// Index of `<w:sdtPr>`.
     pr: Option<usize>,
 }
@@ -240,15 +240,25 @@ impl<'a> Head<'a> {
         Some(Self { xml, nodes, pr })
     }
 
-    fn name(&self, i: usize) -> &[u8] {
+    /// The bytes of a legacy form field (`crate::form_field`): the same
+    /// element list, no `<w:sdtPr>`.
+    pub(crate) fn of_field(xml: &'a [u8]) -> Self {
+        Self {
+            xml,
+            nodes: nodes(xml),
+            pr: None,
+        }
+    }
+
+    pub(crate) fn name(&self, i: usize) -> &[u8] {
         &self.xml[self.nodes[i].name.clone()]
     }
 
-    fn children(&self, of: usize) -> impl Iterator<Item = usize> + '_ {
+    pub(crate) fn children(&self, of: usize) -> impl Iterator<Item = usize> + '_ {
         (0..self.nodes.len()).filter(move |&i| self.nodes[i].parent == Some(of))
     }
 
-    fn child(&self, of: usize, name: &[u8]) -> Option<usize> {
+    pub(crate) fn child(&self, of: usize, name: &[u8]) -> Option<usize> {
         self.children(of).find(|&i| self.name(i) == name)
     }
 
@@ -261,12 +271,12 @@ impl<'a> Head<'a> {
         attr_range(self.xml, &self.nodes[i].tag, name).map(|r| decode(&self.xml[r]))
     }
 
-    fn val(&self, i: usize) -> Option<String> {
+    pub(crate) fn val(&self, i: usize) -> Option<String> {
         self.attr(i, b"val")
     }
 
     /// `ST_OnOff`: an element without a value is on.
-    fn on(&self, i: usize) -> bool {
+    pub(crate) fn on(&self, i: usize) -> bool {
         !matches!(self.val(i).as_deref(), Some("0" | "false" | "off"))
     }
 
@@ -287,7 +297,7 @@ impl<'a> Head<'a> {
     }
 
     /// The bytes with `range` replaced by `with`.
-    fn splice(&self, range: Range<usize>, with: &[u8]) -> Vec<u8> {
+    pub(crate) fn splice(&self, range: Range<usize>, with: &[u8]) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.xml.len() + with.len());
         out.extend_from_slice(&self.xml[..range.start]);
         out.extend_from_slice(with);
@@ -298,7 +308,7 @@ impl<'a> Head<'a> {
     /// Attribute `name` of element `i` set to `value` (`None` removes it):
     /// the value alone is rewritten, a missing attribute is added at the
     /// end of the tag with the element's own prefix.
-    fn with_attr(&self, i: usize, name: &str, value: Option<&str>) -> Vec<u8> {
+    pub(crate) fn with_attr(&self, i: usize, name: &str, value: Option<&str>) -> Vec<u8> {
         let tag = self.nodes[i].tag.clone();
         match (attr_range(self.xml, &tag, name.as_bytes()), value) {
             (Some(r), Some(v)) => self.splice(r, encode(v).as_bytes()),

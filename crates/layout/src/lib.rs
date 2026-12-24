@@ -6,6 +6,7 @@
 
 pub mod border_paint;
 pub mod boxes;
+pub mod check_box;
 pub mod column_flow;
 #[cfg(test)]
 mod column_flow_tests;
@@ -51,6 +52,7 @@ pub use boxes::{
     SpanFace, StyleSpan, TabLeaderKind, TableBox, TableCellBox, TableRowBox, TextAttrs,
     TextBoxFrame, TextBoxGlyph, VisualRun, WrapSide, stacked_height,
 };
+pub use check_box::{CheckBoxShape, CheckMark, check_mark};
 pub use column_flow::{ColumnReflow, refit_fragment};
 pub use engine::{ColumnBand, ColumnLayout};
 pub use floats::{resolve_page_floats, story_frame_page};

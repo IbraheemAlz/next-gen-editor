@@ -184,6 +184,11 @@ impl Engine {
             TextIntent::Unknown => return Some(self.protection_refusal(mode, cmd, refuse_why)),
             TextIntent::Edit(t) => t,
         };
+        /* Issue #448 — Space on a selected old check box ticks it: the
+        control gate, right behind this one. */
+        if target.text == " " && self.space_ticks(&target.start, &target.end) {
+            return None;
+        }
         let doc = self.undo.current().clone();
         /* A collapsed Backspace / Delete inside a text form field edits
         one character of its result (the generic path widens to the
@@ -272,6 +277,13 @@ impl Engine {
     ) -> Event {
         let path = bridge_to_engine_path(start.path.clone());
         match doc.fill_form_text_field(&path, field, start.offset, end.offset, text) {
+            /* Issue #448 — `<w:maxLength>`. */
+            Some((new_doc, _)) if !text.is_empty() && new_doc.form_text_overflows(&path, field) => {
+                Event::error_kind(
+                    bridge::ErrorKind::FormFieldFull,
+                    "form field edit: the field takes no more characters",
+                )
+            }
             Some((new_doc, caret)) => {
                 let caret = BridgeLogicalPos {
                     path: start.path.clone(),

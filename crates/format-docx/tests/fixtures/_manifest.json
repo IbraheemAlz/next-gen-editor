@@ -237,6 +237,25 @@
         "document_xml_drift_bytes": 0
       }
     },
+    "form_fields.docx": {
+      "generator": "handcrafted",
+      "phase_introduced": 12,
+      "asserts": {
+        "paragraph_count": 7,
+        "paragraph_texts": [
+          "Old form fields.",
+          "Agree: ￼ yes",
+          "Big: ￼ on",
+          "Region: ￼ side",
+          "City:       end",
+          "Off: ￼ no",
+          "The end."
+        ]
+      },
+      "roundtrip": {
+        "document_xml_drift_bytes": 0
+      }
+    },
     "framed_pictures.docx": {
       "generator": "handcrafted",
       "phase_introduced": 12,

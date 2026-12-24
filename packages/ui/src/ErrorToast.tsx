@@ -65,6 +65,7 @@ export const ERROR_TOAST_COPY: Partial<Record<ErrorKind, string>> = {
         'This control is locked and cannot be deleted. Its content can still be changed.',
     ControlNotTypable:
         'Nothing can be typed here — choose a value from the list, or tick the box with Space.',
+    FormFieldFull: 'This field is full: it takes no more characters.',
 };
 
 /** Kinds the toast deliberately does not cover: a surface of their own
@@ -103,6 +104,7 @@ export const ERROR_KIND_PRESENTATION: Record<ErrorKind, 'toast' | 'own'> = {
     ControlContentLocked: 'toast',
     ControlLocked: 'toast',
     ControlNotTypable: 'toast',
+    FormFieldFull: 'toast',
     PackageTooLarge: 'own',
     EncryptedDocument: 'own',
     WrongPassword: 'own',

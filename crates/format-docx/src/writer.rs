@@ -3103,6 +3103,12 @@ fn emit_inline_object(
             out.push_str(elem);
             out.push_str("/></w:r>");
         }
+        /* Issue #275 — a legacy form field: its own runs, `begin` to `end`.
+        Its bytes always travel with it; what it shows is the last resort. */
+        InlineKind::FormField { field } => match obj.source_xml.as_deref() {
+            Some(bytes) => out.push_str(&String::from_utf8_lossy(bytes)),
+            None => serialize_run_kind(&field.shown_text(), style, false, out),
+        },
         /* Issue #357 — run-content leaves (the window walk normally
         writes them inside their source run, see `object_leaf_xml`). */
         InlineKind::Symbol { .. } | InlineKind::PositionalTab { .. } => {
@@ -11956,7 +11962,7 @@ mod tests {
 
     /// Issues #243 × #244 / #245 — comment anchors and hyperlinks compose
     /// with the inline verbatim spans: a comment start captured inside a
-    /// legacy form field's `begin … end` content span rides the span's
+    /// legacy form field's `begin … end` runs rides the field's
     /// bytes (never duplicated by synthesis), and a hyperlink inside a
     /// run-level content control keeps its own `r:id` and attributes. The
     /// edited save is exactly source + the inserted bytes.
@@ -11992,11 +11998,13 @@ mod tests {
         assert_eq!(p.hyperlinks.len(), 1);
         let m = p.source_markup.as_deref().expect("markup");
         assert!(
-            m.markers
+            p.inline_objects
                 .iter()
-                .any(|mk| mk.role == engine::MarkerRole::Content
-                    && String::from_utf8_lossy(&mk.xml).contains("<w:commentRangeStart")),
-            "the comment start rides the form field's content span"
+                .any(|o| matches!(o.kind, InlineKind::FormField { .. })
+                    && o.source_xml.as_deref().is_some_and(
+                        |x| String::from_utf8_lossy(x).contains("<w:commentRangeStart")
+                    )),
+            "the comment start rides the form field's bytes"
         );
         assert!(
             m.markers

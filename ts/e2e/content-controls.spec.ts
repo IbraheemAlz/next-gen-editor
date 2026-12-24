@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { drawnBox } from './helpers/check-box';
 import { boot, burst, documentText, setClock, settle } from './helpers/editor';
 import { partXml, saveThroughFileMenu } from './helpers/review';
 import { block, caretRectAt, client, openDocx } from './helpers/tables';
@@ -60,6 +61,8 @@ test('a click ticks the check box, Space clears it, undo and the file follow', a
     await expect(line(page, LINE.check)).toHaveText('Agree: ☒ yes');
     await expect(title(page)).toHaveText('Agree');
     await expect(status(page)).toHaveText('Agree, check box, ticked. Space changes it.');
+    /* No shipped face has the two characters: the page draws them. */
+    expect(await drawnBox(page, LINE.check, 7)).toBe('crossed');
     const saved = await saveThroughFileMenu(page);
     expect(partXml(saved, 'word/document.xml')).toContain('<w14:checked w14:val="1"/>');
 
@@ -71,6 +74,7 @@ test('a click ticks the check box, Space clears it, undo and the file follow', a
     await expect(status(page)).toHaveText('Agree, check box, ticked. Space changes it.');
     await page.keyboard.press('Space');
     await expect(line(page, LINE.check)).toHaveText('Agree: ☐ yes');
+    expect(await drawnBox(page, LINE.check, 7)).toBe('empty');
     await page.keyboard.press('ControlOrMeta+z');
     await expect(line(page, LINE.check)).toHaveText('Agree: ☒ yes');
 });

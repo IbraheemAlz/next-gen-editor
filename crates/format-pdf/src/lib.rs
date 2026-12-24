@@ -2183,7 +2183,10 @@ fn emit_paragraph_text(
     viewer copies out of Word); heavy / middleDot — and any font that
     can't shape the fill character — fall back to a plain filled rule,
     the PDF twin of `render/scene.rs::push_tab_leader`. */
-    let leaders = tagging && runs().any(|r| r.glyphs.iter().any(|g| g.leader.is_some()));
+    let leaders = tagging
+        && runs().any(|r| {
+            r.glyphs.iter().any(|g| g.leader.is_some()) || r.check_box_at(0.0, 0.0).is_some()
+        });
     if leaders {
         artifact_begin(content, res, ArtifactKind::Decoration);
     }
@@ -2192,6 +2195,11 @@ fn emit_paragraph_text(
         let baseline = para_y + line.origin.y + line.baseline;
         let mut pen = 0.0_f32;
         for run in &line.runs {
+            if let Some(shape) =
+                run.check_box_at(line_x + pen, baseline - run.attrs.baseline_shift_px)
+            {
+                emit_check_box(content, page_h, &shape, run.attrs.color);
+            }
             for glyph in &run.glyphs {
                 let x0 = line_x + pen;
                 let x1 = x0 + glyph.x_advance;
@@ -2359,6 +2367,9 @@ fn show_run(
         0.0
     };
     let decodes = res.to_unicode.get(&run.font);
+    /* Issues #862 / #275 — a drawn check box is no missing glyph:
+    `emit_check_box` paints it once the text object is closed. */
+    let drawn = run.check_box_at(0.0, 0.0).is_some();
     let mut pen = 0.0_f32;
     for cluster in text_map::run_clusters(run, src) {
         let actual = text_map::actual_text(run, &cluster, decodes);
@@ -2420,6 +2431,7 @@ fn show_run(
         }
         /* Issue #681 — a character no face covers leaves a gap; say so. */
         if notdef
+            && !drawn
             && cluster
                 .source_text()
                 .is_some_and(text_map::has_visible_char)
@@ -2432,6 +2444,37 @@ fn show_run(
         content.set_text_rendering_mode(TextRenderingMode::Fill);
     }
     pen
+}
+
+/// Issues #862 / #275 — the lines of a drawn check box, the PDF twin of
+/// `render/scene.rs::push_check_box`. Outside any text object.
+fn emit_check_box(
+    content: &mut Content,
+    page_h: f32,
+    shape: &layout::CheckBoxShape,
+    [r, g, b, _]: [u8; 4],
+) {
+    let strokes = shape.strokes();
+    if !strokes
+        .iter()
+        .flatten()
+        .all(|p| p.x.is_finite() && p.y.is_finite())
+    {
+        return;
+    }
+    content.save_state();
+    content.set_stroke_rgb(
+        f32::from(r) / 255.0,
+        f32::from(g) / 255.0,
+        f32::from(b) / 255.0,
+    );
+    content.set_line_width(shape.stroke);
+    for [a, b] in strokes {
+        content.move_to(a.x, page_h - a.y);
+        content.line_to(b.x, page_h - b.y);
+    }
+    content.stroke();
+    content.restore_state();
 }
 
 /// Issue #144 — the Unicode character a "repeated glyph" tab leader tiles.

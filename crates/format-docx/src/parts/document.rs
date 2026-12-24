@@ -889,6 +889,31 @@ pub(crate) fn misplaced_block(block: &str, at: usize, place: BlockPlace) -> Docx
     ))
 }
 
+/// Issue #275 — a legacy check box or drop-down list joins the paragraph's
+/// text as one object, in the formatting of its last run. Out of line: the
+/// walk's frame recurses once per nested table.
+#[inline(never)]
+fn push_form_field(
+    (field, source): (engine::form_field::FormField, Vec<u8>),
+    style: SpanStyle,
+    para_text: &mut String,
+    objects: &mut Vec<engine::InlineObject>,
+    spans: &mut Vec<StyleRun>,
+) {
+    let start = para_text.len() as u32;
+    para_text.push('\u{FFFC}');
+    let end = para_text.len() as u32;
+    objects.push(engine::InlineObject {
+        at: start,
+        kind: engine::InlineKind::FormField { field },
+        anchor: None,
+        source_xml: Some(source),
+    });
+    if style != SpanStyle::default() {
+        spans.push(StyleRun { start, end, style });
+    }
+}
+
 /// Issue #719 — the placement rule for a run, the paragraph-content half of
 /// [`misplaced_block`]. A `<w:r>` is paragraph content: the text it carries
 /// (a `<w:t>`, a `<w:br/>`, a tab, a picture or note-reference anchor) joins
@@ -3650,6 +3675,23 @@ pub(crate) fn parse_document_xml_with_events(
                                 start,
                                 &ns,
                             );
+                            if let Some((field, source)) = markup.take_form_field(start) {
+                                let style = resolver.resolve_run(
+                                    SpanStyle::default(),
+                                    r_style_id.as_deref(),
+                                    direct_rpr.clone(),
+                                );
+                                push_form_field(
+                                    (field, source),
+                                    SpanStyle {
+                                        char_style: r_style_id.clone(),
+                                        ..style
+                                    },
+                                    &mut para_text,
+                                    &mut para_inline_objects,
+                                    &mut spans,
+                                );
+                            }
                             /* Issue #120 — keep `prev_pos` current (the
                             loop's tail is skipped): the next event may be
                             a captured element whose slice starts here. */

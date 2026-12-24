@@ -290,6 +290,15 @@ impl CommentPlan {
                     }
                     return;
                 }
+                /* Issue #275 — so may the runs of a legacy form field. */
+                for o in &p.inline_objects {
+                    if matches!(o.kind, engine::InlineKind::FormField { .. })
+                        && let Some(src) = o.source_xml.as_deref()
+                        && mentions_comment(src)
+                    {
+                        scan_fragment(src, present);
+                    }
+                }
                 let Some(m) = p.source_markup.as_deref() else {
                     return;
                 };

@@ -265,7 +265,8 @@ pub struct PositionedGlyph {
     /// marker's digits are shaped into real glyphs at layout time (this
     /// glyph plus `synthetic` continuation glyphs sharing its cluster), so
     /// the renderer paints them like any run; the field is metadata for
-    /// the paginator and hit-testing.
+    /// the paginator and hit-testing. Issue #275 — the entry a legacy
+    /// drop-down shows is set the same way.
     pub inline_footnote_marker: Option<String>,
     /// Issue #80 — the note this marker REFERENCES (body text only). `None`
     /// on the self-mark heading a note body and on every non-marker glyph.
@@ -296,6 +297,29 @@ pub struct PositionedGlyph {
     /// leader pattern (TOC dot leaders). Geometry-neutral — the
     /// advance is the tab's own, so fingerprints never see it.
     pub leader: Option<TabLeaderKind>,
+}
+
+impl PositionedGlyph {
+    /// A glyph that draws nothing and takes no room: what an object without
+    /// ink of its own hangs on.
+    pub fn placeholder() -> Self {
+        Self {
+            id: 0,
+            cluster: 0,
+            x_advance: 0.0,
+            y_advance: 0.0,
+            x_offset: 0.0,
+            y_offset: 0.0,
+            synthetic: false,
+            inline_image_rel_id: None,
+            inline_footnote_marker: None,
+            inline_note_anchor: None,
+            inline_object_height: 0.0,
+            inline_picture: None,
+            float: None,
+            leader: None,
+        }
+    }
 }
 
 /// Issue #191 — the frame of a cropped, turned or mirrored inline picture.

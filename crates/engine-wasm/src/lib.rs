@@ -3347,6 +3347,27 @@ fn build_inline_object_infos(
                     text: engine::run_content::symbol_char(font, char).to_string(),
                 },
             },
+            /* Issue #275 — a legacy form field: a drawn box, or the text of
+            the chosen entry. */
+            engine::InlineKind::FormField { field } => layout::paragraph::InlineObjectInfo {
+                at: obj.at,
+                width_px: 0.0,
+                height_px: 0.0,
+                kind: match field {
+                    engine::form_field::FormField::CheckBox {
+                        checked,
+                        size_half_pt,
+                    } => layout::paragraph::InlineObjectInfoKind::FormBox {
+                        checked: *checked,
+                        size_px: size_half_pt.map(|h| h as f32 / 2.0 * scale),
+                    },
+                    engine::form_field::FormField::DropDown { .. } => {
+                        layout::paragraph::InlineObjectInfoKind::FormText {
+                            text: field.shown_text(),
+                        }
+                    }
+                },
+            },
             engine::InlineKind::PositionalTab {
                 alignment,
                 relative_to,
@@ -10286,6 +10307,12 @@ fn a11y_inline_marks(
                 note_ref: None,
                 object: None,
             }),
+            engine::InlineKind::FormField { field } => marks.push(A11ySentinelMark {
+                at: io.at,
+                text: field.shown_text(),
+                note_ref: None,
+                object: None,
+            }),
             _ => {
                 if let Some(notes) = scope.notes
                     && let Some(anchor) = note_ref_anchor(&io.kind)
@@ -10783,6 +10810,13 @@ impl Engine {
         let Some(sel) = self.selection.as_ref() else {
             return cmd;
         };
+        /* Issue #448 — in a protected form it goes to the next field. */
+        if let Some(range) = self.next_form_stop(!shift) {
+            return Command::SetSelection {
+                caret: range.end.clone(),
+                range,
+            };
+        }
         let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
         let collapsed = start == end;
         let in_cell = sel

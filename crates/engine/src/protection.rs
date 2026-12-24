@@ -233,6 +233,11 @@ fn form_field_disabled(f: &crate::Field) -> bool {
     )
 }
 
+/// Whether `f` is a text form field that takes a value (#345).
+pub(crate) fn takes_text(f: &crate::Field) -> bool {
+    f.is_local() && f.keyword() == "FORMTEXT" && !form_field_disabled(f)
+}
+
 /// Key of one open envelope: the container it lives in (a path prefix +
 /// a level tag — body/cell blocks, rows, cells) and its id.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -466,12 +471,7 @@ impl DocumentTree {
         /* Legacy text form fields: an edit inside the result, boundaries
         included. */
         for (i, f) in p.fields.iter().enumerate() {
-            if f.is_local()
-                && f.keyword() == "FORMTEXT"
-                && !form_field_disabled(f)
-                && f.start <= s
-                && e <= f.end
-            {
+            if takes_text(f) && f.start <= s && e <= f.end {
                 return Some(FormRegion::TextField { field: i });
             }
         }
@@ -486,6 +486,23 @@ impl DocumentTree {
                 }
             })
             .map(|(open, close)| FormRegion::RunSdt { open, close })
+    }
+
+    /// Issue #448 — whether the result of the text form field `field` of the
+    /// paragraph at `path` is longer than its `<w:maxLength>`.
+    pub fn form_text_overflows(&self, path: &BlockPath, field: usize) -> bool {
+        self.paragraph_at_path(path).is_some_and(|p| {
+            let Some(f) = p.fields.get(field) else {
+                return false;
+            };
+            let max = f
+                .source
+                .as_deref()
+                .and_then(|s| crate::form_field::max_length(&s.open));
+            let result = p.text.get(f.start as usize..f.end as usize);
+            max.zip(result)
+                .is_some_and(|(max, r)| r.chars().count() as u64 > u64::from(max))
+        })
     }
 
     /// Issue #345 — fill in a legacy text form field: within the result of

@@ -212,6 +212,104 @@ pub fn content_controls_body() -> String {
 /// See the module docs. `protection` is a `<w:documentProtection …/>`
 /// element, or empty.
 pub fn content_controls_docx(protection: &str) -> Vec<u8> {
+    package(&content_controls_body(), protection)
+}
+
+/// Issues #275 / #448 — the paragraph texts of [`form_fields_docx`]: a check
+/// box and a list are one U+FFFC, a text field its result.
+pub const FORM_FIELD_TEXTS: [&str; 7] = [
+    "Old form fields.",
+    "Agree: \u{FFFC} yes",
+    "Big: \u{FFFC} on",
+    "Region: \u{FFFC} side",
+    "City: \u{2002}\u{2002}\u{2002}\u{2002}\u{2002} end",
+    "Off: \u{FFFC} no",
+    "The end.",
+];
+
+/// Issues #275 / #448 — the form fields of Word before content controls, in
+/// Word's own markup: a check box, a ticked one with a size of its own
+/// (20 pt), a list, a text field for at most eight characters and a check
+/// box that takes no value (`form_fields.docx`).
+pub fn form_fields_docx(protection: &str) -> Vec<u8> {
+    let field = |name: &str, enabled: &str, data: &str, keyword: &str, result: &str| {
+        format!(
+            "<w:r><w:fldChar w:fldCharType=\"begin\"><w:ffData><w:name w:val=\"{name}\"/>\
+             {enabled}<w:calcOnExit w:val=\"0\"/>{data}</w:ffData></w:fldChar></w:r>\
+             <w:r><w:instrText xml:space=\"preserve\"> {keyword} </w:instrText></w:r>{result}\
+             <w:r><w:fldChar w:fldCharType=\"end\"/></w:r>"
+        )
+    };
+    let on = "<w:enabled/>";
+    let separate = "<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>";
+    let line = |before: &str, field: String, after: &str| {
+        format!("<w:p>{}{field}{}</w:p>", run(before), run(after))
+    };
+    let body = [
+        format!("<w:p>{}</w:p>", run(FORM_FIELD_TEXTS[0])),
+        line(
+            "Agree: ",
+            field(
+                "Agree",
+                on,
+                "<w:checkBox><w:sizeAuto/><w:default w:val=\"0\"/></w:checkBox>",
+                "FORMCHECKBOX",
+                "",
+            ),
+            " yes",
+        ),
+        line(
+            "Big: ",
+            field(
+                "Big",
+                on,
+                "<w:checkBox><w:size w:val=\"40\"/><w:default w:val=\"0\"/><w:checked/></w:checkBox>",
+                "FORMCHECKBOX",
+                separate,
+            ),
+            " on",
+        ),
+        line(
+            "Region: ",
+            field(
+                "Region",
+                on,
+                "<w:ddList><w:listEntry w:val=\"North\"/><w:listEntry w:val=\"South\"/>\
+                 <w:listEntry w:val=\"East\"/></w:ddList>",
+                "FORMDROPDOWN",
+                "",
+            ),
+            " side",
+        ),
+        line(
+            "City: ",
+            field(
+                "City",
+                on,
+                "<w:textInput><w:maxLength w:val=\"8\"/></w:textInput>",
+                "FORMTEXT",
+                &format!("{separate}{}", run(&"\u{2002}".repeat(5))),
+            ),
+            " end",
+        ),
+        line(
+            "Off: ",
+            field(
+                "Off",
+                "<w:enabled w:val=\"0\"/>",
+                "<w:checkBox><w:sizeAuto/><w:default w:val=\"0\"/></w:checkBox>",
+                "FORMCHECKBOX",
+                "",
+            ),
+            " no",
+        ),
+        format!("<w:p>{}</w:p>", run(FORM_FIELD_TEXTS[6])),
+    ];
+    package(&body.concat(), protection)
+}
+
+/// `body` in the package the module docs describe.
+fn package(body: &str, protection: &str) -> Vec<u8> {
     let w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
     let office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
     let types = "application/vnd.openxmlformats-officedocument.wordprocessingml";
@@ -221,11 +319,10 @@ pub fn content_controls_docx(protection: &str) -> Vec<u8> {
          xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" \
          xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\" \
          xmlns:w15=\"http://schemas.microsoft.com/office/word/2012/wordml\" \
-         mc:Ignorable=\"w14 w15\"><w:body>{}\
+         mc:Ignorable=\"w14 w15\"><w:body>{body}\
          <w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/>\
          <w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" \
-         w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr></w:body></w:document>",
-        content_controls_body()
+         w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr></w:body></w:document>"
     );
     let styles = format!(
         "{xml}<w:styles xmlns:w=\"{w}\"><w:docDefaults><w:rPrDefault><w:rPr>\

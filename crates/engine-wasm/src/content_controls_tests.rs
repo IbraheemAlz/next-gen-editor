@@ -22,9 +22,13 @@ fn apply(e: &mut Engine, cmd: Command) -> Event {
 }
 
 fn open(protection: &str) -> Engine {
+    open_docx(content_controls_docx(protection))
+}
+
+fn open_docx(bytes: Vec<u8>) -> Engine {
     let mut e = assemble_engine(None, None);
-    let bytes = include_bytes!("../../../ts/fonts/LiberationSans-Regular.ttf").to_vec();
-    let font = LoadedFont::parse("test-latin".to_string(), bytes).expect("parse test font");
+    let face = include_bytes!("../../../ts/fonts/LiberationSans-Regular.ttf").to_vec();
+    let font = LoadedFont::parse("test-latin".to_string(), face).expect("parse test font");
     e.fonts.insert("test-latin".to_string(), Arc::new(font));
     e.layout_cfg = Some(RenderConfig {
         font_id: "test-latin".to_string(),
@@ -39,7 +43,7 @@ fn open(protection: &str) -> Engine {
     let opened = apply(
         &mut e,
         Command::OpenDocument {
-            bytes: content_controls_docx(protection),
+            bytes,
             format: DocFormat::Docx,
             name: Some("controls.docx".into()),
             defaults: None,
@@ -665,3 +669,7 @@ fn the_values_replay_from_the_journal() {
     assert!(matches!(evt, Event::Recovered { .. }), "{evt:?}");
     assert_eq!(saved(&mut back), want);
 }
+
+/// Issues #275 / #448 — the old form fields.
+#[path = "form_field_tests.rs"]
+mod form_fields;

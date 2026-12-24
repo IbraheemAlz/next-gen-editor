@@ -5685,6 +5685,21 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
                     .collect(),
             ),
         },
+        /* Issues #275 / #448 — the legacy form fields: a check box, one
+        with a size of its own, a list, a text field (the e2e
+        `form-fields.spec.ts` opens it). Zero-edit drift 0. */
+        PrebuiltFixture {
+            name: "form_fields.docx",
+            bytes: format_docx::test_fixtures::form_fields_docx(
+                "<w:documentProtection w:edit=\"forms\" w:enforcement=\"1\"/>",
+            ),
+            entry: page_decor_fixture_entry(
+                format_docx::test_fixtures::FORM_FIELD_TEXTS
+                    .iter()
+                    .map(|t| t.to_string())
+                    .collect(),
+            ),
+        },
         PrebuiltFixture {
             name: "word_tabs.docx",
             bytes: format_docx::test_fixtures::word_tabs_docx(),

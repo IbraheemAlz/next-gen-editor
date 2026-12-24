@@ -22,6 +22,13 @@
 //!   the protection gate). Word says nothing there; a visible reason is
 //!   the rule here.
 //! - A **temporary** control goes with its first edit, the text stays.
+//! - **The old form fields** (issues #275 / #448) — a check box and a list
+//!   are one object of the text. Only where the document is protected for
+//!   filling in forms do they take values (desktop Word's rule), and there
+//!   they answer to the same click, Space, list and
+//!   [`bridge::Command::SetControlValue`] as a control
+//!   ([`Engine::form_field_between`]); Tab goes from one field or control
+//!   to the next ([`Engine::next_form_stop`]).
 
 use super::*;
 use bridge::{
@@ -32,6 +39,7 @@ use engine::content_control::{
     self as cc, ControlCalendar, ControlContent, ControlKind, ControlRefusal, PlacedControl,
 };
 use engine::control_date::control_date_text;
+use engine::form_field::{self, FormField, PlacedField};
 use format_docx::parts::glossary;
 
 use crate::protection_gate::{TextIntent, TextTarget};
@@ -179,8 +187,116 @@ impl Engine {
             .find(|c| holds(c, &start, &end))
     }
 
+    /// Issue #448 — whether the old form fields take values: in a document
+    /// protected for filling in forms, outside its unprotected sections.
+    fn form_fields_live(&self, at: &EnginePos) -> bool {
+        if self.protection_mode() != Some(engine::ProtectionEdit::Forms) {
+            return false;
+        }
+        self.story_active()
+            || !matches!(
+                self.undo.current().form_region_for_edit(
+                    at,
+                    at,
+                    engine::FormEdit::Text { inserts: true }
+                ),
+                Some(engine::FormRegion::UnprotectedSection)
+            )
+    }
+
+    /// Issue #448 — the old check box or list that takes values and is
+    /// exactly `[start, end)`.
+    pub(crate) fn form_field_between(
+        &self,
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
+    ) -> Option<PlacedField> {
+        let (s, e) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
+        let f = self.with_selection_doc(|d| d.form_field_at(&s))?;
+        (f.end == e && self.form_fields_live(&s)).then_some(f)
+    }
+
+    /// `SelectionChanged.control` for a selected old form field: a control
+    /// without a frame.
+    fn form_field_state(&self, geom: &[LineGeom]) -> Option<ControlState> {
+        let sel = self.selection.as_ref()?;
+        let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
+        let f = self.form_field_between(&start, &end)?;
+        Some(ControlState {
+            kind: match &f.field {
+                FormField::CheckBox { checked, .. } => {
+                    BridgeControlKind::CheckBox { checked: *checked }
+                }
+                FormField::DropDown { entries, selected } => BridgeControlKind::DropDownList {
+                    items: entries
+                        .iter()
+                        .map(|e| ControlItem {
+                            text: e.clone(),
+                            value: e.clone(),
+                        })
+                        .collect(),
+                    selected: Some(*selected),
+                },
+            },
+            title: f.name,
+            tag: String::new(),
+            rects: self.control_rects(geom, &start, &end, false),
+            rtl: self.paragraph_direction_at(&start.path) == ShapingDirection::Rtl,
+            range: BridgeLogicalRange { start, end },
+            block: false,
+            placeholder: false,
+            content_locked: !f.enabled,
+            control_locked: true,
+            appearance: ControlAppearance::Hidden,
+            color: None,
+            clicked: false,
+        })
+    }
+
+    /// Issue #448 — what Tab selects in a protected form: the next field or
+    /// control that takes a value, the first one again behind the last.
+    /// `None` where Tab keeps its ordinary meaning.
+    pub(crate) fn next_form_stop(&self, forward: bool) -> Option<BridgeLogicalRange> {
+        let sel = self.selection.as_ref()?;
+        let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
+        let (start, end) = (to_engine_pos(start), to_engine_pos(end));
+        if self.story_active() || !self.form_fields_live(&end) {
+            return None;
+        }
+        let stops = self.undo.current().form_stops();
+        let cmp = |a: &EnginePos, b: &EnginePos| {
+            a.path.cmp_doc_order(&b.path).then(a.offset.cmp(&b.offset))
+        };
+        /* In front of a field the caret is not in it yet. */
+        let here = stops.iter().rposition(|(s, e)| {
+            cmp(s, &start).is_le()
+                && cmp(&end, e).is_le()
+                && !(start == end && cmp(s, &start).is_eq() && s != e)
+        });
+        let i = match (here, forward) {
+            (Some(i), true) => i + 1,
+            (Some(i), false) => i.checked_sub(1).unwrap_or(stops.len() - 1),
+            (None, true) => stops
+                .iter()
+                .position(|(s, _)| cmp(s, &end).is_ge())
+                .unwrap_or(0),
+            (None, false) => stops
+                .iter()
+                .rposition(|(s, _)| cmp(s, &start).is_lt())
+                .unwrap_or(stops.len().saturating_sub(1)),
+        };
+        let (s, e) = stops.get(i).or(stops.first())?.clone();
+        Some(BridgeLogicalRange {
+            start: to_bridge_pos(s),
+            end: to_bridge_pos(e),
+        })
+    }
+
     /// `SelectionChanged.control`.
     pub(crate) fn control_state(&self, geom: &[LineGeom]) -> Option<ControlState> {
+        if let Some(field) = self.form_field_state(geom) {
+            return Some(field);
+        }
         let c = self.control_at_selection()?;
         let text = self.with_selection_doc(|d| control_text(d, &c));
         let shown = text.as_deref().filter(|_| !c.control.placeholder);
@@ -316,6 +432,19 @@ impl Engine {
         point: BridgePoint,
     ) -> Option<(BridgeLogicalPos, BridgeLogicalPos)> {
         let at = to_engine_pos(pos.clone());
+        let hit = |s: &EnginePos, e: &EnginePos| {
+            selection_rects_geom(geom, &to_bridge_pos(s.clone()), &to_bridge_pos(e.clone()))
+                .iter()
+                .any(|r| contains(r, point))
+        };
+        /* Issue #448 — an old check box or list of a protected form. */
+        let field = self
+            .with_selection_doc(|d| d.form_fields_beside(&at))
+            .into_iter()
+            .find(|f| hit(&f.start, &f.end) && self.form_fields_live(&f.start));
+        if let Some(f) = field {
+            return Some((to_bridge_pos(f.start), to_bridge_pos(f.end)));
+        }
         self.with_selection_doc(|d| {
             d.content_controls_at(&at, &at).into_iter().find(|c| {
                 let object =
@@ -323,15 +452,11 @@ impl Engine {
                 if !object || c.is_empty() || !c.is_inline() {
                     return false;
                 }
-                let (s, e) = (to_bridge_pos(c.start.clone()), to_bridge_pos(c.end.clone()));
                 let ends_paragraph = c.control.placeholder
                     && c.end == at
                     && d.paragraph_at_path(&at.path)
                         .is_some_and(|p| p.text.len() as u32 == at.offset);
-                ends_paragraph
-                    || selection_rects_geom(geom, &s, &e)
-                        .iter()
-                        .any(|r| contains(r, point))
+                ends_paragraph || hit(&c.start, &c.end)
             })
         })
         .map(|c| (to_bridge_pos(c.start), to_bridge_pos(c.end)))
@@ -370,15 +495,24 @@ impl Engine {
         reply
     }
 
-    /// The check box an arrow step from `a` to `b` crosses: the caret stops
-    /// ON it, so Space can tick it.
+    /// The check box (or the old field) an arrow step from `a` to `b`
+    /// crosses: the caret stops ON it, so Space can tick it.
     pub(crate) fn check_box_between(
         &self,
         a: &BridgeLogicalPos,
         b: &BridgeLogicalPos,
     ) -> Option<(BridgeLogicalPos, BridgeLogicalPos)> {
         let (lo, hi) = ordered(a.clone(), b.clone());
-        self.check_box_at(&lo, &hi).map(|_| (lo, hi))
+        (self.check_box_at(&lo, &hi).is_some() || self.form_field_between(&lo, &hi).is_some())
+            .then_some((lo, hi))
+    }
+
+    /// Whether Space ticks `[start, end)`.
+    pub(crate) fn space_ticks(&self, start: &BridgeLogicalPos, end: &BridgeLogicalPos) -> bool {
+        self.check_box_at(start, end).is_some()
+            || self
+                .form_field_between(start, end)
+                .is_some_and(|f| matches!(f.field, FormField::CheckBox { .. }))
     }
 
     /// The check box whose content is exactly `[start, end)`.
@@ -501,9 +635,7 @@ impl Engine {
             .as_ref()
             .is_some_and(|sel| sel.anchor != sel.caret);
         match cmd {
-            Command::InsertText { text, .. }
-                if text == " " && self.check_box_at(&start, &end).is_some() =>
-            {
+            Command::InsertText { text, .. } if text == " " && self.space_ticks(&start, &end) => {
                 return Some(
                     self.do_set_control_value(start, ControlValue::Check { checked: None }),
                 );
@@ -683,6 +815,51 @@ impl Engine {
         (new, None)
     }
 
+    /// Issue #448 — tick an old check box or choose an entry of an old list.
+    fn set_form_field(
+        &mut self,
+        doc: &DocumentTree,
+        f: PlacedField,
+        value: &ControlValue,
+    ) -> Event {
+        const NAME: &str = "SetControlValue";
+        if !f.enabled {
+            return self.refuse_control_edit(NAME, None, ControlRefusal::ContentLocked);
+        }
+        let changed = match (&f.field, value) {
+            (FormField::CheckBox { checked, .. }, ControlValue::Check { checked: want }) => {
+                let want = want.unwrap_or(!*checked);
+                if want == *checked {
+                    return self.selection_changed();
+                }
+                doc.with_form_field(&f.start, |xml| form_field::with_checked(xml, want))
+            }
+            (FormField::DropDown { entries, selected }, ControlValue::Item { index }) => {
+                if *index as usize >= entries.len() {
+                    return Event::error_kind(
+                        bridge::ErrorKind::InvalidArgument,
+                        format!("{NAME}: the list has no item {index}"),
+                    );
+                }
+                if index == selected {
+                    return self.selection_changed();
+                }
+                doc.with_form_field(&f.start, |xml| form_field::with_selected(xml, *index))
+            }
+            _ => None,
+        };
+        match changed {
+            Some(out) => {
+                self.pending_format = None;
+                self.commit_in_selection_doc(out, to_bridge_pos(f.start), to_bridge_pos(f.end))
+            }
+            None => Event::error_kind(
+                bridge::ErrorKind::NoSuchTarget,
+                format!("{NAME}: the field takes no such value"),
+            ),
+        }
+    }
+
     /// `Command::SetControlValue`.
     pub(crate) fn do_set_control_value(
         &mut self,
@@ -692,6 +869,11 @@ impl Engine {
         const NAME: &str = "SetControlValue";
         let doc = self.selection_doc();
         let pos = to_engine_pos(clamp_pos(&doc, at));
+        if let Some(f) = doc.form_field_at(&pos)
+            && self.form_fields_live(&pos)
+        {
+            return self.set_form_field(&doc, f, &value);
+        }
         let fits = |k: &ControlKind| {
             matches!(
                 (k, &value),

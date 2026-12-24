@@ -123,6 +123,7 @@ mod direct_borders;
 #[cfg(test)]
 mod direct_borders_tests;
 pub mod fields;
+pub mod form_field;
 /// Issue #630 — the list a paragraph is in: its own `<w:numPr>`, else
 /// its style's.
 #[cfg(test)]
@@ -3187,6 +3188,10 @@ pub enum InlineKind {
         relative_to: run_content::PTabRelativeTo,
         leader: run_content::PTabLeader,
     },
+    /// Issue #275 — a legacy form field with no text of its own: a check
+    /// box or a drop-down list. The field's runs are
+    /// [`InlineObject::source_xml`].
+    FormField { field: form_field::FormField },
 }
 
 impl InlineKind {
@@ -5249,7 +5254,7 @@ impl Paragraph {
 
     /// Issue #730 — [`Self::displayed_slice`] with every `<w:sym>` anchor
     /// in the range read as its Unicode character too (a clipboard's plain
-    /// text). Issue #579 — a picture's U+FFFC sentinel is left out unless
+    /// text), and every form field as what it shows (#275). Issue #579 — a picture's U+FFFC sentinel is left out unless
     /// `keep_pictures` (the other objects' sentinels stay as stored). ONE
     /// pass: both edits move bytes, so they cannot be applied one after
     /// the other over stored offsets.
@@ -5260,16 +5265,17 @@ impl Paragraph {
         keep_pictures: bool,
     ) -> std::borrow::Cow<'_, str> {
         const SENTINEL: char = '\u{FFFC}';
-        let mut edits: Vec<(usize, Option<char>)> = self
+        let mut edits: Vec<(usize, String)> = self
             .inline_objects
             .iter()
             .filter_map(|o| {
                 let at = snap_offset(&self.text, o.at) as usize;
                 match &o.kind {
                     InlineKind::Symbol { font, char } => {
-                        Some((at, Some(run_content::symbol_char(font, char))))
+                        Some((at, run_content::symbol_char(font, char).to_string()))
                     }
-                    InlineKind::Image { .. } if !keep_pictures => Some((at, None)),
+                    InlineKind::FormField { field } => Some((at, field.shown_text())),
+                    InlineKind::Image { .. } if !keep_pictures => Some((at, String::new())),
                     _ => None,
                 }
             })
@@ -5292,7 +5298,7 @@ impl Paragraph {
                 continue;
             }
             out.push_str(&self.displayed_slice(cursor, at));
-            out.extend(replacement);
+            out.push_str(&replacement);
             cursor = at + SENTINEL.len_utf8();
         }
         if cursor < hi {
@@ -13438,6 +13444,7 @@ fn push_paragraph_plain(p: &Paragraph, out: &mut String) {
             positional tab to a tab. */
             InlineKind::Symbol { font, char } => out.push(run_content::symbol_char(font, char)),
             InlineKind::PositionalTab { .. } => out.push('\t'),
+            InlineKind::FormField { field } => out.push_str(&field.shown_text()),
         }
         /* Skip the 3-byte U+FFFC sentinel. Snapped (issue #115): an
         object offset that does not sit on its sentinel must not leave the
@@ -14227,6 +14234,7 @@ fn walk_block_note_refs(
                     InlineKind::Image { .. }
                     | InlineKind::NoteSelfRef { .. }
                     | InlineKind::Symbol { .. }
+                    | InlineKind::FormField { .. }
                     | InlineKind::PositionalTab { .. } => continue,
                 };
                 out.push(NoteReference {
