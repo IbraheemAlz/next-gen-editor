@@ -11476,11 +11476,9 @@ impl Engine {
         if in_cell {
             return next_cell;
         }
-        /* Issue #1109 — whole paragraphs (several, or one with its mark)
-        are moved by the key; a tab character would take their place. */
-        if !collapsed
-            && (start.path != level_range.end.path || self.live_mark_selection().is_some())
-        {
+        /* Issue #1109 — whole paragraphs are moved by the key; a tab
+        character would take their place. */
+        if !collapsed && self.selects_paragraphs(&start, &level_range.end) {
             let op = if shift {
                 bridge::SelectionFormat::IndentLess
             } else {
@@ -11502,6 +11500,23 @@ impl Engine {
             at: None,
             text: "\t".into(),
         }
+    }
+
+    /// Whether the selection `[start, end]` is one of whole paragraphs for
+    /// the Tab key (issue #1109): several, or one with its mark or with all
+    /// the text a reader sees of it. Google Docs draws the line at the text,
+    /// Word for the web at the mark, which its Shift+End takes along. A
+    /// picture alone in its paragraph is the picture.
+    fn selects_paragraphs(&self, start: &BridgeLogicalPos, end: &BridgeLogicalPos) -> bool {
+        if start.path != end.path || self.live_mark_selection().is_some() {
+            return true;
+        }
+        self.with_selection_doc(|d| {
+            let walk = hidden_view::CaretWalk::of(d);
+            walk.at_start(start)
+                && walk.at_end(end)
+                && !object_selection::is_one_object(d, start, end)
+        })
     }
 
     /// The production dispatcher: [`Engine::apply_command`] plus the

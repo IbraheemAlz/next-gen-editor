@@ -73,21 +73,31 @@ fn the_paragraph_behind_the_selection_stays() {
     assert_eq!(starts(&e), [STEP, 0, 0]);
 }
 
-/// A triple-click selects the paragraph with its mark: it moves. Its text
-/// alone is text, and the character takes its place.
+/// One paragraph moves when all its text is selected, with its mark (a
+/// triple-click) or without (Home, Shift+End). A part of it is text, and the
+/// character takes its place.
 #[test]
-fn one_paragraph_moves_with_its_mark_only() {
-    let mut e = three();
-    select(&mut e, (1, 0), (1, 6));
-    e.note_selection_includes_its_mark();
-    tab(&mut e, false);
-    assert_eq!(e.undo.current().to_plain_text(), TEXT);
-    assert_eq!(starts(&e), [0, STEP, 0]);
+fn one_whole_paragraph_moves_and_a_part_of_it_gives_way() {
+    for with_mark in [true, false] {
+        for (anchor, caret) in [((1, 0), (1, 6)), ((1, 6), (1, 0))] {
+            let mut e = three();
+            select(&mut e, anchor, caret);
+            if with_mark {
+                e.note_selection_includes_its_mark();
+            }
+            tab(&mut e, false);
+            assert_eq!(e.undo.current().to_plain_text(), TEXT);
+            assert_eq!(starts(&e), [0, STEP, 0]);
+            tab(&mut e, true);
+            assert_eq!(starts(&e), [0, 0, 0]);
+            assert_eq!(e.undo.current().to_plain_text(), TEXT);
+        }
+    }
 
     let mut e = three();
-    select(&mut e, (1, 0), (1, 6));
+    select(&mut e, (1, 0), (1, 5));
     tab(&mut e, false);
-    assert_eq!(e.undo.current().to_plain_text(), "First\n\t\nThird");
+    assert_eq!(e.undo.current().to_plain_text(), "First\n\td\nThird");
     assert_eq!(starts(&e), [0, 0, 0]);
 
     /* Nothing is selected in an empty document, whatever Select All says. */
@@ -95,6 +105,45 @@ fn one_paragraph_moves_with_its_mark_only() {
     ok(&mut e, Command::SelectAll);
     tab(&mut e, false);
     assert_eq!(e.undo.current().to_plain_text(), "\t");
+}
+
+/// What a reader sees of it decides: a paragraph that ends in hidden text is
+/// whole without it. A picture alone in its paragraph is selected as itself.
+#[test]
+fn whole_is_what_a_reader_sees() {
+    let hidden = "<w:p><w:r><w:t>seen</w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr>\
+        <w:t>secret</w:t></w:r></w:p>";
+    let body = format!("{hidden}{}{A4}", p("next"));
+    let mut e = open(&fx::package_with_document_xml(
+        &fx::document_xml_with_body(&body),
+        &[],
+    ));
+    select(&mut e, (0, 0), (0, 4));
+    tab(&mut e, false);
+    assert_eq!(starts(&e), [STEP, 0]);
+    let first = e.undo.current().nth_paragraph(0).expect("a paragraph");
+    assert_eq!(first.text, "seensecret");
+
+    let mut doc = DocumentTree::from_paragraphs(["\u{FFFC}".into(), "next".into()]);
+    let picture = engine::InlineObject {
+        at: 0,
+        kind: engine::InlineKind::Image {
+            rel_id: "nge_inline_1".into(),
+            width_emu: 914_400,
+            height_emu: 457_200,
+            media_key: None,
+            framing: Default::default(),
+        },
+        anchor: None,
+        source_xml: None,
+        drawing: None,
+    };
+    let first = doc.blocks[0].as_paragraph_mut().expect("a paragraph");
+    first.inline_objects.push(picture);
+    let mut e = engine_with(doc);
+    select(&mut e, (0, 0), (0, 3));
+    tab(&mut e, false);
+    assert_eq!(starts(&e), [0, 0], "a picture is no paragraph");
 }
 
 /// Out of the body into a table: the cells' paragraphs move too, no row is

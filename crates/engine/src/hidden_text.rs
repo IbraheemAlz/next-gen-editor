@@ -163,13 +163,18 @@ impl<'p> VisibleText<'p> {
         self.to_visible(at) == 0
     }
 
+    /// Whether nothing a reader sees stands behind the stored offset `at`:
+    /// for them it is the paragraph's end.
+    pub fn at_end(&self, at: u32) -> bool {
+        self.to_visible(at) as usize == self.text.len()
+    }
+
     /// The stored offset `at`, behind the hidden text that ends the
     /// paragraph when nothing else follows: at the end of what a reader sees
     /// they are at the end of the paragraph.
     pub fn past_hidden_tail(&self, at: u32) -> u32 {
-        let seen = self.to_visible(at);
-        if seen as usize == self.text.len() {
-            self.to_stored(seen, SeamSide::After)
+        if self.at_end(at) {
+            self.to_stored(self.to_visible(at), SeamSide::After)
         } else {
             at
         }
