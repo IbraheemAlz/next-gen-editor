@@ -330,8 +330,11 @@ test('#682 / #685 Settings menu: haspopup, menu semantics, disabled items skippe
     await expect(menu).toBeVisible();
     await expect(menu).toHaveAttribute('role', 'menu');
 
-    /* The first focusable item takes focus; with the Canvas2D renderer the
+    /* The language in force has the focus. With the Canvas2D renderer the
        "Switch to Canvas2D" item is disabled and is never a stop. */
+    const english = page.getByRole('menuitemradio', { name: 'English' });
+    await expect(english, await focusedName(page)).toBeFocused();
+    await page.keyboard.press('Home');
     const renderer = await page.evaluate(() => (window as any).__renderer as string);
     const toVello = page.getByRole('menuitem', { name: /Switch to Vello/ });
     const toCanvas = page.getByRole('menuitem', { name: /Switch to Canvas2D/ });
@@ -349,6 +352,8 @@ test('#682 / #685 Settings menu: haspopup, menu semantics, disabled items skippe
         await expect(hud).toBeFocused();
     }
     await page.keyboard.press('ArrowDown');
+    await expect(english).toBeFocused();
+    await page.keyboard.press('End');
     await expect(telemetry).toBeFocused();
     await expect(telemetry).toHaveAttribute('aria-checked', 'false');
 

@@ -109,6 +109,38 @@ test('Settings turns everything around the page to Arabic and back; the page sta
     expect(await onThePage(page)).toEqual(before);
 });
 
+test('left and right stay where they are, whatever the interface speaks', async ({ page }) => {
+    await page.setViewportSize({ width: 1475, height: 900 });
+    await startIn(page, 'ar');
+    await tab(page, ar('Layout')).click();
+    const turned = async (name: string): Promise<boolean> => {
+        const icon = page.locator(`[data-icon="${name}"]`).filter({ visible: true }).first();
+        return icon.evaluate((svg) => getComputedStyle(svg).transform !== 'none');
+    };
+    expect(await turned('undo')).toBe(true);
+    expect(await turned('indent-left')).toBe(false);
+    expect(await turned('indent-right')).toBe(false);
+
+    await tab(page, ar('Insert')).click();
+    await button(page, ar('Insert table')).click();
+    await page.getByRole('menuitem', { name: 'جدول 2 × 2', exact: true }).click();
+    await tab(page, ar('Table')).click();
+    /* From the square for "start" to the one for "end". */
+    const goes = async (): Promise<'right' | 'left'> => {
+        await button(page, ar('Table Layout')).click();
+        const square = (name: string) => page.getByRole('menuitemradio', { name: ar(name) });
+        const from = (await square('Align Top Start').boundingBox())!;
+        const to = (await square('Align Top End').boundingBox())!;
+        await page.keyboard.press('Escape');
+        return from.x < to.x ? 'right' : 'left';
+    };
+    expect(await goes()).toBe('right');
+    await input(page).focus();
+    await page.keyboard.insertText('كلمة');
+    await settle(page);
+    expect(await goes()).toBe('left');
+});
+
 test.describe('a browser that asks for Arabic', () => {
     test.use({ locale: 'ar-SA' });
 
