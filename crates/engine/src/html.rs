@@ -632,6 +632,8 @@ fn emit_inline_object(obj: &InlineObject, w: &mut Writer<'_>, out: &mut String) 
         }
         /* Issue #357 — a positional tab copies as a tab. */
         InlineKind::PositionalTab { .. } => push_text("\t", 0, 1, out),
+        /* Issue #275 — a form field copies as what it shows. */
+        InlineKind::FormField { field } => escape_text_into(&field.shown_text(), out),
         InlineKind::Math { formula } => {
             crate::html_math::formula_html(formula, obj.source_xml.as_deref(), out);
         }
