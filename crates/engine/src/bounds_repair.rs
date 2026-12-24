@@ -161,6 +161,8 @@ fn repair_indent(i: &mut Indent) -> u32 {
         end_twips,
         first_line_twips,
         hanging_twips,
+        /* Issue #819 — flags beside a value; any combination is valid. */
+        zero: _,
     } = i;
     clamp_i32(start_twips, -MAX_TWIPS, MAX_TWIPS)
         + clamp_i32(end_twips, -MAX_TWIPS, MAX_TWIPS)
@@ -179,6 +181,9 @@ fn repair_para_props(p: &mut ParaProperties) -> u32 {
         },
         /* Issue #623 — flags beside a value; any combination is valid. */
         spacing_zero: _,
+        /* Issue #818 — switches, not measures. */
+        auto_spacing: _,
+        contextual_spacing: _,
         direction: _,
         line_height,
         keep_next: _,

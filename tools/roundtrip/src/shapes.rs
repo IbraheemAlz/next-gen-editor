@@ -116,8 +116,10 @@ pub(crate) fn run_shapes_roundtrip() -> Result<()> {
     for (i, p) in doc.blocks.iter().enumerate() {
         let Some(p) = p.as_paragraph() else { continue };
         for (k, o) in p.inline_objects.iter().enumerate() {
+            /* Word wraps a shape in an `mc:AlternateContent`; VML has no
+            extent to patch. */
             let drawn = o.source_xml.as_deref().unwrap_or_default();
-            if !drawn.starts_with(b"<w:drawing") {
+            if !drawn.starts_with(b"<w:drawing") && !drawn.starts_with(b"<mc:AlternateContent") {
                 continue;
             }
             let at = BlockPath::top(i as u32);
@@ -139,6 +141,9 @@ pub(crate) fn run_shapes_roundtrip() -> Result<()> {
             }
             resized += 1;
         }
+    }
+    if resized == 0 {
+        bail!("step 165d: nothing was resized");
     }
     println!("[roundtrip] step 165d OK — {resized} resized shapes are saved in their numbers");
     Ok(())

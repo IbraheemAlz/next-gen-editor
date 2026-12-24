@@ -3,7 +3,7 @@
 //!
 //! The chart parts are siblings of `word/document.xml`: every save keeps them
 //! byte for byte, and the `<w:drawing>` that shows one is written from its
-//! own source markup.
+//! own source markup, with the numbers of a new size in it.
 
 use super::{assert_document_xml_well_formed, read_docx, zip_entries};
 use anyhow::{Context, Result, bail};
@@ -96,6 +96,7 @@ fn check_saves(
 ///      byte-identical.
 /// 206. Typing beside and between charts is a pure insertion.
 /// 207. A chart whose part is damaged keeps its bytes too.
+/// 208. A resized chart is saved in its numbers (issue #949).
 pub(crate) fn run_charts_roundtrip() -> Result<()> {
     let bytes = charts_docx();
     let archive = read_docx(&bytes).context("step 205: read")?;
@@ -148,5 +149,47 @@ pub(crate) fn run_charts_roundtrip() -> Result<()> {
         "",
     )?;
     println!("[roundtrip] step 207 OK — a damaged chart part keeps its bytes");
+
+    let archive = read_docx(&charts_docx()).context("step 208: read")?;
+    let row = BlockPath::top(1);
+    let small = archive
+        .document
+        .resize_inline_image_at(&row, 0, 1_400_000, 825_000);
+    let words = |xml: &[u8]| -> Vec<u8> {
+        let kept = xml.iter().filter(|b| !b.is_ascii_digit());
+        kept.copied().collect()
+    };
+    for bytes in [
+        format_docx::write_docx(&archive, &small)?,
+        format_docx::save_docx(&small)?,
+    ] {
+        for ((name, got), (_, want)) in sorted(&bytes)?.iter().zip(&source) {
+            let kept = if name == "word/document.xml" {
+                got != want && words(got) == words(want)
+            } else {
+                got == want
+            };
+            if !kept {
+                bail!("step 208: {name} is not the source with a new size");
+            }
+        }
+        let again = read_docx(&bytes).context("step 208: re-read")?.document;
+        let engine::Block::Paragraph(p) = &again.blocks[1] else {
+            bail!("step 208: no paragraph");
+        };
+        let size_of = |io: &engine::InlineObject| match io.kind {
+            engine::InlineKind::Image {
+                width_emu,
+                height_emu,
+                ..
+            } => (width_emu, height_emu),
+            _ => (0, 0),
+        };
+        let sizes: Vec<_> = p.inline_objects.iter().map(size_of).collect();
+        if sizes != [(1_400_000, 825_000), (2_800_000, 1_650_000)] {
+            bail!("step 208: the sizes read back are {sizes:?}");
+        }
+    }
+    println!("[roundtrip] step 208 OK — a resized chart is saved in its numbers");
     Ok(())
 }

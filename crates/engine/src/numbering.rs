@@ -389,7 +389,7 @@ impl NumberingDefinitions {
             abs_id
         };
         let moved = |indent: &mut Indent| {
-            indent.start_twips = (indent.start_twips + shift).clamp(-max, max);
+            indent.set_start((indent.start_twips + shift).clamp(-max, max));
         };
         if let Some(abs) = self.abstract_nums.get_mut(&target) {
             for lvl in &mut abs.levels {
@@ -472,6 +472,7 @@ fn stock_bullet_levels() -> Vec<LvlDef> {
                 end_twips: 0,
                 first_line_twips: 0,
                 hanging_twips: 360,
+                ..Default::default()
             },
             marker_font: None,
         })
@@ -507,6 +508,7 @@ fn stock_number_levels() -> Vec<LvlDef> {
                 end_twips: 0,
                 first_line_twips: 0,
                 hanging_twips: 360,
+                ..Default::default()
             },
             marker_font: None,
         })

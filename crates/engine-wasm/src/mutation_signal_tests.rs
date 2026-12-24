@@ -266,6 +266,16 @@ fn mutating_cases() -> Vec<Case> {
             },
         ),
         case(
+            "paragraph: space before / after",
+            text_doc,
+            vec![],
+            Command::SetParagraphSpacing {
+                range: range(0, 0, 0),
+                before_pt: Some(12.0),
+                after_pt: None,
+            },
+        ),
+        case(
             "paragraph: shading",
             text_doc,
             vec![],
