@@ -539,7 +539,8 @@ export class EngineClient {
      *  the message that starts the engine (`undefined`: not preparing). */
     private heldCommands: Array<() => void> | undefined;
     private documentId: string;
-    private onCrash: (cause: RecoveryCause) => void;
+    /** See the constructor; `EditorSurface` sets its own (issue #1272). */
+    onCrash: (cause: RecoveryCause) => void;
     private recovering = false;
     private workerIsolated = false;
     private activeRenderer = 'canvas2d';
@@ -629,6 +630,8 @@ export class EngineClient {
     private unstarted: string | undefined;
     /** Issue #1135 - see `restartable`. */
     private logIsOurs = false;
+    /** Issue #1272 - `init()` failed: the next one gets a worker of its own. */
+    private startFailed = false;
     /** Issue #1135 - `recover()` calls: the newest one has the live canvas. */
     private recoveryTurn = 0;
     /** Issue #240 — the persisted streak currently marks a live Vello
@@ -820,11 +823,20 @@ export class EngineClient {
      *  event log this tab owns and what the previous session left in it,
      *  while the worker is already listening: a command dispatched in that
      *  time waits for the engine instead of being answered "engine not
-     *  initialized" (a host that opens a file right after mounting). */
+     *  initialized" (a host that opens a file right after mounting).
+     *  Issue #1272 — after one that failed it can be called again. */
     async init(canvas: OffscreenCanvas): Promise<void> {
+        if (this.startFailed) {
+            this.worker.terminate();
+            this.spawn();
+        }
+        this.startFailed = false;
         this.heldCommands = [];
         try {
             await this.start(canvas);
+        } catch (e: unknown) {
+            this.startFailed = true;
+            throw e;
         } finally {
             this.releaseHeldCommands();
         }
@@ -853,15 +865,21 @@ export class EngineClient {
         setRowKey(this.rowKey);
         /* Issue #426 - which event-log database is this tab's? Taken
            before anything reads or clears a log. Storage trouble falls
-           back to the primary (the pre-#426 behaviour). */
-        const session = await claimTabSession().catch((e: unknown) => {
-            console.warn('[event-log] tab session not claimed; using the shared log', e);
-            return undefined;
-        });
+           back to the primary (the pre-#426 behaviour). A start before this
+           one has claimed it: a second claim would take this tab for another. */
+        const claimed = this.tab;
+        const session =
+            claimed ??
+            (await claimTabSession().catch((e: unknown) => {
+                console.warn('[event-log] tab session not claimed; using the shared log', e);
+                return undefined;
+            }));
         this.logDb = session?.db ?? PRIMARY_DB;
         setActiveLogDb(this.logDb);
         this.tab = session;
-        if (session) this.sweeper = keepSweeping(session, () => this.publishArchive());
+        if (session && !claimed) {
+            this.sweeper = keepSweeping(session, () => this.publishArchive());
+        }
         /* Issue #240 — honour a crash loop that spanned reloads / tab
            deaths: resume its count, and once it reached the limit boot on
            Canvas2D without probing the GPU. An unreadable log is no
