@@ -157,6 +157,9 @@ export interface FontRegistry {
     /** Issue #763 — resolves when no on-demand load is under way: `true`
      *  when one that was brought a new face (and repainted). */
     settled: () => Promise<boolean>;
+    /** An on-demand load is under way: whether there is anything
+     *  {@link FontRegistry.settled} would wait for. */
+    loading: () => boolean;
     /** Issue #861 — the open document's characters no font here has. */
     unavailable: Accessor<string>;
     /** Issue #858 — load the manifest's `math` face, once: a face that
@@ -454,6 +457,7 @@ export function createFontRegistry(
         applyScriptDefaults,
         loadSubstitutes,
         settled,
+        loading: () => loads !== undefined,
         unavailable,
         loadMathFont,
         reset,
