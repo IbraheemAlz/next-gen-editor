@@ -197,6 +197,6 @@
     transform: rotate(45deg);
 }
 
-[dir='rtl'] .nge-menu__more {
+.nge-menu__more:dir(rtl) {
     transform: rotate(-45deg);
 }

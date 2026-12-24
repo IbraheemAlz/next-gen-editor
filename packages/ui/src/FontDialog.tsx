@@ -47,6 +47,7 @@ import { Dialog } from './Dialog';
 import { effectsPatch, effectsProblem, effectsSeed, NO_EFFECTS } from './fontEffects';
 import { FontEffectsSection } from './FontEffectsSection';
 import { slotFromTheme } from './fontSourceMarkers';
+import { t } from './language';
 import { NumberField } from './NumberField';
 import './FontDialog.css';
 
@@ -69,6 +70,8 @@ const SLOTS: ReadonlyArray<{
     key: SlotKey;
     slot: FontSlot;
     legend: string;
+    /** The name of its Bold and Italic boxes. */
+    style: string;
     hint: string;
     /** Element-id stem. */
     id: string;
@@ -77,6 +80,7 @@ const SLOTS: ReadonlyArray<{
         key: 'latin',
         slot: 'Latin',
         legend: 'Latin text',
+        style: 'Latin text style',
         hint: 'Latin, Greek, Cyrillic and other non-complex scripts.',
         id: 'nge-font-dialog-latin',
     },
@@ -84,6 +88,7 @@ const SLOTS: ReadonlyArray<{
         key: 'complex_script',
         slot: 'ComplexScript',
         legend: 'Complex scripts',
+        style: 'Complex scripts style',
         hint: 'Arabic, Hebrew, Thai and other complex scripts.',
         id: 'nge-font-dialog-cs',
     },
@@ -182,7 +187,13 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
         for (const { key, legend } of SLOTS) {
             const pt = drafts[key].size;
             if (!Number.isFinite(pt) || pt < MIN_PT || pt > MAX_PT) {
-                setError(`${legend}: size must be between ${MIN_PT} and ${MAX_PT} pt.`);
+                setError(
+                    t('{text}: size must be between {min} and {max} pt.', {
+                        text: t(legend),
+                        min: MIN_PT,
+                        max: MAX_PT,
+                    }),
+                );
                 return;
             }
         }
@@ -212,14 +223,16 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
     return (
         <Dialog
             open={props.open}
-            title="Font"
-            description="Format Latin text and complex-script text (Arabic, Hebrew, …) separately. The toolbar changes both."
+            title={t('Font')}
+            description={t(
+                'Format Latin text and complex-script text (Arabic, Hebrew, …) separately. The toolbar changes both.',
+            )}
             onClose={props.onClose}
             size="lg"
             footer={
                 <>
                     <button class="nge-btn" type="button" onClick={props.onClose}>
-                        Cancel
+                        {t('Cancel')}
                     </button>
                     <button
                         class="nge-btn nge-btn--primary"
@@ -228,7 +241,7 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
                         data-nge-command="APPLY_FORMATTING"
                         onClick={() => void apply()}
                     >
-                        Apply
+                        {t('Apply')}
                     </button>
                 </>
             }
@@ -245,6 +258,7 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
                         {(s) => (
                             <SlotSection
                                 legend={s.legend}
+                                style={s.style}
                                 hint={s.hint}
                                 id={s.id}
                                 slot={s.slot}
@@ -276,6 +290,7 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
 
 const SlotSection: Component<{
     legend: string;
+    style: string;
     hint: string;
     id: string;
     slot: FontSlot;
@@ -303,11 +318,11 @@ const SlotSection: Component<{
     const themeMarker = () => props.draft.family === props.seed.family && props.seed.fromTheme;
     return (
         <fieldset class="nge-font-dialog__slot" data-nge-font-slot={props.slot}>
-            <legend class="nge-font-dialog__legend">{props.legend}</legend>
-            <p class="nge-form__hint nge-font-dialog__hint">{props.hint}</p>
+            <legend class="nge-font-dialog__legend">{t(props.legend)}</legend>
+            <p class="nge-form__hint nge-font-dialog__hint">{t(props.hint)}</p>
             <div class="nge-font-dialog__field">
                 <label class="nge-form__label" for={`${props.id}-family`}>
-                    Font
+                    {t('Font')}
                 </label>
                 <div class="nge-font-dialog__family">
                     <select
@@ -331,16 +346,16 @@ const SlotSection: Component<{
                     <Show when={themeMarker()}>
                         <span
                             class="nge-font-dialog__source"
-                            title="This font comes from the document theme"
+                            title={t('This font comes from the document theme')}
                         >
-                            (theme)
+                            {t('(theme)')}
                         </span>
                     </Show>
                 </div>
             </div>
             <div class="nge-font-dialog__field">
                 <label class="nge-form__label" for={`${props.id}-size`}>
-                    Size (pt)
+                    {t('Size (pt)')}
                 </label>
                 <NumberField
                     id={`${props.id}-size`}
@@ -355,7 +370,7 @@ const SlotSection: Component<{
                     onNumber={(pt) => props.onSize(roundPt(pt))}
                 />
             </div>
-            <div class="nge-font-dialog__styles" role="group" aria-label={`${props.legend} style`}>
+            <div class="nge-font-dialog__styles" role="group" aria-label={t(props.style)}>
                 <label class="nge-font-dialog__check">
                     <input
                         type="checkbox"
@@ -366,7 +381,7 @@ const SlotSection: Component<{
                         onChange={(e) => props.onBold(e.currentTarget.checked)}
                     />
                     <span class="nge-font-dialog__check-label nge-font-dialog__check-label--bold">
-                        Bold
+                        {t('Bold')}
                     </span>
                 </label>
                 <label class="nge-font-dialog__check">
@@ -379,7 +394,7 @@ const SlotSection: Component<{
                         onChange={(e) => props.onItalic(e.currentTarget.checked)}
                     />
                     <span class="nge-font-dialog__check-label nge-font-dialog__check-label--italic">
-                        Italic
+                        {t('Italic')}
                     </span>
                 </label>
             </div>

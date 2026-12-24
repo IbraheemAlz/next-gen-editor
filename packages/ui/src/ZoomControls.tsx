@@ -68,6 +68,7 @@ import {
 import { createMenu } from './createMenu';
 import { clampZoom, fitZoomFor, FitRequestLedger } from './fitWidth';
 import { Chevron, Icon, Tick } from './icons';
+import { t } from './language';
 import './ZoomControls.css';
 
 const PRESETS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0] as const;
@@ -216,12 +217,12 @@ export const ZoomControls: Component = () => {
     });
 
     return (
-        <div class="nge-zoom" role="group" aria-label="Zoom">
+        <div class="nge-zoom" role="group" aria-label={t('Zoom')}>
             <button
                 class="nge-btn nge-btn--icon"
                 type="button"
-                aria-label="Zoom out"
-                title="Zoom out"
+                aria-label={t('Zoom out')}
+                title={t('Zoom out')}
                 onClick={() => void apply(step(scale(), -0.1))}
             >
                 <Icon name="minus" size={16} />
@@ -229,8 +230,8 @@ export const ZoomControls: Component = () => {
             <select
                 ref={selectEl}
                 class="nge-select nge-zoom__select"
-                aria-label="Zoom level"
-                title="Zoom level"
+                aria-label={t('Zoom level')}
+                title={t('Zoom level')}
                 value={scale().toString()}
                 onChange={(e) => void apply(parseFloat(e.currentTarget.value))}
             >
@@ -245,8 +246,8 @@ export const ZoomControls: Component = () => {
             <button
                 class="nge-btn nge-btn--icon"
                 type="button"
-                aria-label="Zoom in"
-                title="Zoom in"
+                aria-label={t('Zoom in')}
+                title={t('Zoom in')}
                 onClick={() => void apply(step(scale(), 0.1))}
             >
                 <Icon name="plus" size={16} />
@@ -254,10 +255,10 @@ export const ZoomControls: Component = () => {
             <button
                 class="nge-btn nge-btn--icon nge-zoom__fit"
                 type="button"
-                aria-label="Fit page width"
+                aria-label={t('Fit page width')}
                 aria-pressed={zoom.fits()}
                 data-active={zoom.fits()}
-                title="Fit page width to the window"
+                title={t('Fit page width to the window')}
                 onClick={zoom.toggleFit}
             >
                 <Icon name="fit-width" size={16} />
@@ -276,9 +277,9 @@ export const ZoomMenu: Component = () => {
     };
     return (
         <div class="nge-menu-button">
-            <button class="nge-btn" type="button" title="How large the page is" {...menu.trigger}>
+            <button class="nge-btn" type="button" title={t('How large the page is')} {...menu.trigger}>
                 <Icon name="zoom-in" />
-                <span class="nge-btn__word">Zoom</span>
+                <span class="nge-btn__word">{t('Zoom')}</span>
                 <Chevron />
             </button>
             <Show when={menu.open()}>
@@ -309,11 +310,11 @@ export const ZoomMenu: Component = () => {
                             aria-checked={zoom.fits()}
                             class="nge-menu__item"
                             type="button"
-                            title="Keep the page as wide as the window"
+                            title={t('Keep the page as wide as the window')}
                             onClick={() => choose(zoom.toggleFit)}
                         >
                             <Tick on={zoom.fits()} />
-                            Page width
+                            {t('Page width')}
                         </button>
                     </li>
                 </ul>
@@ -328,7 +329,7 @@ export const FullSizeButton: Component = () => {
         <button
             class="nge-btn"
             type="button"
-            title="Zoom to 100%"
+            title={t('Zoom to 100%')}
             onClick={() => void zoom.apply(1)}
         >
             <Icon name="page-size" />

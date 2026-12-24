@@ -8,19 +8,20 @@ import type { ParentComponent } from 'solid-js';
 import { useEngine } from '@nge/core';
 import { focusEditorInput } from './focus';
 import { Icon } from './icons';
+import { t } from './language';
 import { reviewPaneFor } from './reviewPane';
 
 export const ReviewColumn: ParentComponent = (props) => {
     const pane = reviewPaneFor(useEngine());
     return (
-        <aside class="nge-shell__rails" aria-label="Review" hidden={!pane.open()}>
+        <aside class="nge-shell__rails" aria-label={t('Review')} hidden={!pane.open()}>
             <div class="nge-shell__rails-head">
-                <h2>Review</h2>
+                <h2>{t('Review')}</h2>
                 <button
                     class="nge-btn nge-btn--icon"
                     type="button"
-                    aria-label="Close the review column"
-                    title="Close the review column"
+                    aria-label={t('Close the review column')}
+                    title={t('Close the review column')}
                     onClick={() => {
                         pane.toggle();
                         focusEditorInput();

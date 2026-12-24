@@ -40,6 +40,7 @@ import { createMenu } from './createMenu';
 import { createPopover } from './createPopover';
 import { focusEditorInput } from './focus';
 import { Chevron, Icon, Tick } from './icons';
+import { t } from './language';
 import { protectionGate } from './protectionGate';
 import { reviewPaneFor } from './reviewPane';
 import './ReviewControls.css';
@@ -86,7 +87,9 @@ function createTracking() {
         title: (label: string) =>
             gate.refusal()?.title ??
             (locked()
-                ? 'Track Changes is required by this document’s protection (tracked changes only)'
+                ? t(
+                      'Track Changes is required by this document’s protection (tracked changes only)',
+                  )
                 : label),
         set: (on: boolean) => {
             if (on === state.isTrackingChanges()) return;
@@ -103,17 +106,17 @@ export const TrackChangesButton: Component = () => {
         <button
             class="nge-btn nge-review__btn--track"
             type="button"
-            aria-label="Track changes"
+            aria-label={t('Track changes')}
             aria-pressed={tracking.on()}
             data-active={tracking.on()}
             title={tracking.title(
-                tracking.on() ? 'Track Changes — recording' : 'Track Changes — off',
+                t(tracking.on() ? 'Track Changes — recording' : 'Track Changes — off'),
             )}
             disabled={tracking.locked()}
             onClick={() => tracking.set(!tracking.on())}
         >
             <Icon name="track-changes" />
-            <span class="nge-btn__word">Track Changes</span>
+            <span class="nge-btn__word">{t('Track Changes')}</span>
         </button>
     );
 };
@@ -133,12 +136,12 @@ export const EditingModeMenu: Component = () => {
             <button
                 class="nge-btn"
                 type="button"
-                title={tracking.title('How your changes reach the document')}
+                title={tracking.title(t('How your changes reach the document'))}
                 disabled={state.selection() === undefined || tracking.locked()}
                 {...menu.trigger}
             >
                 <Icon name={now().icon} />
-                <span class="nge-btn__word">{now().word}</span>
+                <span class="nge-btn__word">{t(now().word)}</span>
                 <Chevron />
             </button>
             <Show when={menu.open()}>
@@ -158,8 +161,8 @@ export const EditingModeMenu: Component = () => {
                                 <Tick on={tracking.on() === mode.on} />
                                 <Icon name={mode.icon} />
                                 <span>
-                                    {mode.word}
-                                    <span class="nge-menu__hint">{mode.hint}</span>
+                                    {t(mode.word)}
+                                    <span class="nge-menu__hint">{t(mode.hint)}</span>
                                 </span>
                             </button>
                         </li>
@@ -204,18 +207,18 @@ export const NewCommentButton: Component = () => {
             <button
                 class="nge-btn"
                 type="button"
-                aria-label="New comment"
-                title={blocked() ?? 'New comment on selected range'}
+                aria-label={t('New comment')}
+                title={blocked() ?? t('New comment on selected range')}
                 disabled={state.selection() === undefined || blocked() !== undefined}
                 {...draft.trigger}
             >
                 <Icon name="comment-add" />
-                <span class="nge-btn__word">New Comment</span>
+                <span class="nge-btn__word">{t('New Comment')}</span>
             </button>
             <Show when={draft.open()}>
                 <form
                     class="nge-popover nge-review__draft"
-                    aria-label="New comment"
+                    aria-label={t('New comment')}
                     {...draft.box}
                     onSubmit={(e) => {
                         e.preventDefault();
@@ -225,8 +228,8 @@ export const NewCommentButton: Component = () => {
                     <input
                         class="nge-review__input"
                         type="text"
-                        aria-label="Author"
-                        placeholder="Author"
+                        aria-label={t('Author')}
+                        placeholder={t('Author')}
                         value={author()}
                         onInput={(e) => setAuthor(e.currentTarget.value)}
                     />
@@ -234,22 +237,22 @@ export const NewCommentButton: Component = () => {
                         ref={box}
                         class="nge-review__textarea"
                         dir={text() === '' ? undefined : 'auto'}
-                        aria-label="Comment text"
-                        placeholder="Comment text…"
+                        aria-label={t('Comment text')}
+                        placeholder={t('Comment text…')}
                         value={text()}
                         rows={3}
                         onInput={(e) => setText(e.currentTarget.value)}
                     />
                     <div class="nge-review__draft-actions">
                         <button class="nge-btn" type="button" onClick={() => draft.close()}>
-                            Cancel
+                            {t('Cancel')}
                         </button>
                         <button
                             class="nge-btn nge-btn--primary"
                             type="submit"
                             disabled={text().trim() === ''}
                         >
-                            Comment
+                            {t('Comment')}
                         </button>
                     </div>
                 </form>
@@ -274,11 +277,11 @@ export const CommentTools: Component = () => {
             <button
                 class="nge-btn"
                 type="button"
-                aria-label="Delete this comment"
+                aria-label={t('Delete this comment')}
                 title={gate.title(
-                    focus.activeId() === null
+                    t(focus.activeId() === null
                         ? 'Put the caret into a commented text to delete its comment'
-                        : 'Delete the comment at the caret, with its replies',
+                        : 'Delete the comment at the caret, with its replies'),
                 )}
                 disabled={focus.activeId() === null || gate.locked()}
                 onClick={() => {
@@ -287,14 +290,14 @@ export const CommentTools: Component = () => {
                 }}
             >
                 <Icon name="comment-delete" />
-                <span class="nge-btn__word">Delete</span>
+                <span class="nge-btn__word">{t('Delete')}</span>
             </button>
             <button
                 class="nge-btn nge-btn--icon"
                 type="button"
                 data-nge-again
-                aria-label="Previous comment"
-                title={threads().length === 0 ? 'No comments in this document' : 'Previous comment'}
+                aria-label={t('Previous comment')}
+                title={t(threads().length === 0 ? 'No comments in this document' : 'Previous comment')}
                 disabled={threads().length === 0}
                 onClick={() => go(false)}
             >
@@ -304,8 +307,8 @@ export const CommentTools: Component = () => {
                 class="nge-btn nge-btn--icon"
                 type="button"
                 data-nge-again
-                aria-label="Next comment"
-                title={threads().length === 0 ? 'No comments in this document' : 'Next comment'}
+                aria-label={t('Next comment')}
+                title={t(threads().length === 0 ? 'No comments in this document' : 'Next comment')}
                 disabled={threads().length === 0}
                 onClick={() => go(true)}
             >
@@ -326,14 +329,14 @@ export const ShowCommentsButton: Component<{ word?: string }> = (props) => {
             aria-pressed={pane.open()}
             data-active={pane.open()}
             title={
-                pane.open()
+                t(pane.open()
                     ? 'Hide the comments and the recorded changes'
-                    : 'Show the comments and the recorded changes beside the page'
+                    : 'Show the comments and the recorded changes beside the page')
             }
             onClick={() => pane.toggle()}
         >
             <Icon name="comments" />
-            <span class="nge-btn__word">{props.word ?? 'Show Comments'}</span>
+            <span class="nge-btn__word">{t(props.word ?? 'Show Comments')}</span>
         </button>
     );
 };
@@ -349,24 +352,24 @@ export const AllRevisionsButtons: Component = () => {
             <button
                 class="nge-btn"
                 type="button"
-                aria-label="Accept all revisions"
-                title={gate.title('Accept all tracked changes')}
+                aria-label={t('Accept all revisions')}
+                title={gate.title(t('Accept all tracked changes'))}
                 disabled={disabled()}
                 onClick={() => void cmd.acceptAllRevisions()}
             >
                 <Icon name="accept-all" />
-                <span class="nge-btn__word">Accept All</span>
+                <span class="nge-btn__word">{t('Accept All')}</span>
             </button>
             <button
                 class="nge-btn"
                 type="button"
-                aria-label="Reject all revisions"
-                title={gate.title('Reject all tracked changes')}
+                aria-label={t('Reject all revisions')}
+                title={gate.title(t('Reject all tracked changes'))}
                 disabled={disabled()}
                 onClick={() => void cmd.rejectAllRevisions()}
             >
                 <Icon name="reject-all" />
-                <span class="nge-btn__word">Reject All</span>
+                <span class="nge-btn__word">{t('Reject All')}</span>
             </button>
         </>
     );

@@ -119,6 +119,20 @@ export type {
 export { FontRegistryProvider, useFontRegistry } from './FontRegistryProvider';
 export type { FontRegistryProviderProps } from './FontRegistryProvider';
 
+/* Issue #454 - the words of the interface, in its language. */
+export {
+    interfaceDirection,
+    interfaceLanguage,
+    interfaceLocale,
+    tList,
+    setInterfaceLanguage,
+    t,
+    tEngine,
+    tn,
+    tParts,
+} from './i18n';
+export type { InterfaceLanguage, TextValues } from './i18n';
+
 export { createTelemetryConfig } from './createTelemetryConfig';
 export type { TelemetryConfig } from './createTelemetryConfig';
 

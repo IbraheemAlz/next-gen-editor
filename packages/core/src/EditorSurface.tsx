@@ -27,6 +27,7 @@ import { useEngine } from './EngineProvider';
 import { createCaretReveal } from './createCaretReveal';
 import { createEditorState } from './createEditorState';
 import { deviceRatioFor, offsetInViewport } from './caretReveal';
+import { t } from './i18n';
 
 export interface EditorSurfaceProps {
     /** Logical canvas size in CSS pixels. Backing store sizes itself
@@ -161,7 +162,7 @@ export const EditorSurface: Component<EditorSurfaceProps> = (props) => {
                 }}
                 spellcheck={false}
                 autocomplete="off"
-                aria-label="Editor input"
+                aria-label={t('Editor input')}
             />
             {props.overlays}
         </div>

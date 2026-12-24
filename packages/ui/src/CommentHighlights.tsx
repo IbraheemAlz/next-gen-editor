@@ -21,6 +21,7 @@
 import { createMemo, createSignal, For, onCleanup, onMount, Show, type Component } from 'solid-js';
 import { createEditorState, deviceRatioFor, useEngine, type CommentHighlight } from '@nge/core';
 import { commentFocusFor } from './commentFocus';
+import { t } from './language';
 import './CommentHighlights.css';
 
 export interface CommentHighlightsProps {
@@ -174,7 +175,7 @@ export const CommentHighlights: Component<CommentHighlightsProps> = (props) => {
                         data-comment-id={h().id}
                         style={{ left: `${h().x}px`, top: `${h().y}px` }}
                     >
-                        {h().author || 'Anonymous'}
+                        {h().author || t('Anonymous')}
                     </div>
                 )}
             </Show>

@@ -66,8 +66,18 @@ import type {
     A11yRun,
 } from '../engine/types';
 
-import { shownAddress } from '@nge/core';
+import { shownAddress, t } from '@nge/core';
 import { planLists, type NodeShape } from './lists';
+
+/** What the attributes of an element say in the language of the interface:
+ *  they are said again when it changes (`A11yReconciler.relabel`). */
+const spoken = new WeakMap<Element, Map<string, () => string>>();
+
+function say(el: Element, attribute: string, words: () => string): void {
+    el.setAttribute(attribute, words());
+    const all = spoken.get(el) ?? new Map<string, () => string>();
+    spoken.set(el, all.set(attribute, words));
+}
 
 /** Inline CSS for a run, so a screen reader can announce its formatting. */
 function runStyle(r: A11yRun): string {
@@ -92,8 +102,8 @@ export function textBoxDomId(id: string): string {
 
 /** Issue #203 — "Footnote 3" / "Endnote iv" (bare kind for a custom mark). */
 function noteLabel(kind: A11yNoteKind, marker: string): string {
-    const word = kind === 'Endnote' ? 'Endnote' : 'Footnote';
-    return marker ? `${word} ${marker}` : word;
+    if (!marker) return t(kind === 'Endnote' ? 'Endnote' : 'Footnote');
+    return t(kind === 'Endnote' ? 'Endnote {marker}' : 'Footnote {marker}', { marker });
 }
 
 /** The objects that only stand between two parts of the text, with their name
@@ -117,26 +127,28 @@ function buildObjectRun(object: A11yObjectRef): HTMLElement {
     if (object.kind === 'IMAGE') {
         const img = document.createElement('img');
         img.setAttribute('role', 'img');
-        img.alt = object.alt ?? 'Image';
+        say(img, 'alt', () => object.alt ?? t('Image'));
         return img;
     }
     if (object.kind === 'MATH') {
         const math = document.createElement('span');
         math.setAttribute('role', 'math');
-        math.setAttribute('aria-label', object.alt ?? 'Formula');
+        say(math, 'aria-label', () => object.alt ?? t('Formula'));
         return math;
     }
     const separator = SEPARATORS[object.kind];
     if (separator !== undefined) {
         const line = document.createElement('span');
         line.setAttribute('role', 'separator');
-        if (separator !== '') line.setAttribute('aria-label', separator);
+        if (separator !== '') say(line, 'aria-label', () => t(separator));
         return line;
     }
     const a = document.createElement('a');
     a.href = `#${textBoxDomId(object.id)}`;
     a.tabIndex = -1;
-    a.setAttribute('aria-label', object.alt ? `Text box: ${object.alt}` : 'Text box');
+    say(a, 'aria-label', () =>
+        object.alt ? t('Text box: {name}', { name: object.alt }) : t('Text box'),
+    );
     a.dataset.objectRef = object.id;
     return a;
 }
@@ -154,7 +166,8 @@ function buildRun(run: A11yRun): HTMLElement {
         a.setAttribute('role', 'doc-noteref');
         a.href = `#${noteDomId(run.note_ref.id)}`;
         a.tabIndex = -1;
-        a.setAttribute('aria-label', noteLabel(run.note_ref.kind, run.text));
+        const { kind } = run.note_ref;
+        say(a, 'aria-label', () => noteLabel(kind, run.text));
         a.dataset.noteRef = run.note_ref.id;
         el = a;
     } else {
@@ -180,11 +193,16 @@ function buildLink(link: A11yLink): HTMLElement {
     } else if (link.type === 'PLACE') {
         a.dataset.ngePlace = link.name;
         const named = link.name !== '' && !link.name.startsWith('_');
-        const where = named ? `the place ${link.name}` : 'a place';
-        a.setAttribute('aria-description', `Leads to ${where} in this document`);
+        say(a, 'aria-description', () =>
+            named
+                ? t('Leads to the place {name} in this document', { name: link.name })
+                : t('Leads to a place in this document'),
+        );
     } else {
         a.setAttribute('aria-disabled', 'true');
-        a.setAttribute('aria-description', `Cannot be opened: ${shownAddress(link.address)}`);
+        say(a, 'aria-description', () =>
+            t('Cannot be opened: {address}', { address: shownAddress(link.address) }),
+        );
     }
     return a;
 }
@@ -332,10 +350,7 @@ function buildTable(node: Extract<A11yNode, { kind: 'TABLE' }>): HTMLTableElemen
 function buildStory(node: Extract<A11yNode, { kind: 'STORY' }>): HTMLElement {
     const el = document.createElement('div');
     el.setAttribute('role', node.header ? 'banner' : 'contentinfo');
-    el.setAttribute(
-        'aria-label',
-        node.header ? 'Page header' : 'Page footer',
-    );
+    say(el, 'aria-label', () => t(node.header ? 'Page header' : 'Page footer'));
     el.dataset.rid = node.rid;
     fill(el, node.nodes);
     return el;
@@ -350,7 +365,7 @@ function buildStory(node: Extract<A11yNode, { kind: 'STORY' }>): HTMLElement {
 function buildTextBox(node: Extract<A11yNode, { kind: 'TEXT_BOX' }>): HTMLElement {
     const el = document.createElement('div');
     el.setAttribute('role', 'group');
-    el.setAttribute('aria-label', node.name ?? 'Text box');
+    say(el, 'aria-label', () => node.name ?? t('Text box'));
     if (node.description !== undefined) el.setAttribute('aria-description', node.description);
     el.id = textBoxDomId(node.id);
     el.dataset.storyId = node.id;
@@ -367,7 +382,7 @@ function buildNote(node: Extract<A11yNode, { kind: 'NOTE' }>): HTMLElement {
     const el = document.createElement(endnote ? 'li' : 'aside');
     if (!endnote) el.setAttribute('role', 'doc-footnote');
     el.id = noteDomId(node.id);
-    el.setAttribute('aria-label', noteLabel(node.note_kind, node.marker));
+    say(el, 'aria-label', () => noteLabel(node.note_kind, node.marker));
     el.dataset.storyId = node.id;
     el.dataset.noteKind = endnote ? 'endnote' : 'footnote';
     fill(el, node.nodes);
@@ -573,6 +588,8 @@ export interface A11yReconciler {
      *  the active story (`aria-current="true"`); `null` clears it.
      *  Survives later patches (a rebuilt region is re-marked). */
     setActiveStory(id: string | null): void;
+    /** Issue #454 — the interface speaks another language now. */
+    relabel(): void;
 }
 
 /**
@@ -592,7 +609,7 @@ export function createA11yReconciler(root: HTMLElement): A11yReconciler {
         if (endnotes === null) {
             const section = document.createElement('section');
             section.setAttribute('role', 'doc-endnotes');
-            section.setAttribute('aria-label', 'Endnotes');
+            say(section, 'aria-label', () => t('Endnotes'));
             const list = document.createElement('ol');
             section.appendChild(list);
             root.appendChild(section);
@@ -701,5 +718,11 @@ export function createA11yReconciler(root: HTMLElement): A11yReconciler {
         if (activeStory !== null) markActive();
     };
 
-    return { apply, setActiveStory };
+    const relabel = (): void => {
+        for (const el of root.querySelectorAll('[aria-label], [aria-description], [alt]')) {
+            spoken.get(el)?.forEach((words, attribute) => el.setAttribute(attribute, words()));
+        }
+    };
+
+    return { apply, setActiveStory, relabel };
 }

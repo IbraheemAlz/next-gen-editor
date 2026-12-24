@@ -21,7 +21,9 @@ import {
 } from '@nge/core';
 import { createMenu, type MenuController } from './createMenu';
 import { Chevron } from './icons';
+import { t } from './language';
 import { PageBordersIcon } from './layoutIcons';
+import { measureLabel } from './measure';
 import {
     AUTOMATIC,
     BORDER_COLORS,
@@ -104,21 +106,21 @@ export const PageBordersMenu: Component = () => {
                 {...menu.trigger}
             >
                 <PageBordersIcon sides={BOX} size={20} />
-                <span class="nge-btn__word">Page Borders</span>
+                <span class="nge-btn__word">{t('Page Borders')}</span>
                 <Chevron />
             </button>
             <Show when={menu.open() ? view() : undefined}>
                 {(v) => (
                     <ul class="nge-menu" {...menu.list}>
                         <li role="none">
-                            <div class="nge-layout-menu__row" role="group" aria-label="Sides">
+                            <div class="nge-layout-menu__row" role="group" aria-label={t('Sides')}>
                                 <button
                                     role="menuitemcheckbox"
                                     aria-checked={isBox(v().sides)}
                                     class="nge-layout-menu__tile"
                                     type="button"
-                                    aria-label="Box"
-                                    title="Box"
+                                    aria-label={t('Box')}
+                                    title={t('Box')}
                                     onClick={() =>
                                         void send({ sides: isBox(v().sides) ? NO_SIDES : BOX })
                                     }
@@ -132,8 +134,8 @@ export const PageBordersMenu: Component = () => {
                                             aria-checked={v().sides[side.id]}
                                             class="nge-layout-menu__tile"
                                             type="button"
-                                            aria-label={side.label}
-                                            title={side.label}
+                                            aria-label={t(side.label)}
+                                            title={t(side.label)}
                                             onClick={() =>
                                                 void send({
                                                     sides: {
@@ -151,7 +153,7 @@ export const PageBordersMenu: Component = () => {
                                 </For>
                             </div>
                         </li>
-                        <Submenu label="Weight" menu={weights}>
+                        <Submenu label={t('Weight')} menu={weights}>
                             <For each={BORDER_WEIGHTS}>
                                 {(w) => (
                                     <li role="none">
@@ -162,14 +164,14 @@ export const PageBordersMenu: Component = () => {
                                             type="button"
                                             onClick={() => void send({ size_eighth_pt: w.id })}
                                         >
-                                            <bdi>{w.label}</bdi>
+                                            <bdi>{measureLabel(w.id / 8, 'pt')}</bdi>
                                             <LineSample style="solid" pt={w.id / 8} />
                                         </button>
                                     </li>
                                 )}
                             </For>
                         </Submenu>
-                        <Submenu label="Style" menu={styles}>
+                        <Submenu label={t('Style')} menu={styles}>
                             <For each={BORDER_STYLES}>
                                 {(s) => (
                                     <li role="none">
@@ -180,14 +182,14 @@ export const PageBordersMenu: Component = () => {
                                             type="button"
                                             onClick={() => void send({ style: s.id })}
                                         >
-                                            <span>{s.label}</span>
+                                            <span>{t(s.label)}</span>
                                             <LineSample style={s.label} pt={2.25} />
                                         </button>
                                     </li>
                                 )}
                             </For>
                         </Submenu>
-                        <Submenu label="Color" menu={colors}>
+                        <Submenu label={t('Color')} menu={colors}>
                             <li role="none">
                                 <button
                                     role="menuitemradio"
@@ -196,11 +198,11 @@ export const PageBordersMenu: Component = () => {
                                     type="button"
                                     onClick={() => void send({ color: borderColor(AUTOMATIC) })}
                                 >
-                                    <span>Automatic</span>
+                                    <span>{t('Automatic')}</span>
                                 </button>
                             </li>
                             <li role="none">
-                                <div class="nge-layout-menu__swatches" role="group" aria-label="Colors">
+                                <div class="nge-layout-menu__swatches" role="group" aria-label={t('Colors')}>
                                     <For each={BORDER_COLORS}>
                                         {(c) => (
                                             <button
@@ -208,8 +210,8 @@ export const PageBordersMenu: Component = () => {
                                                 aria-checked={v().color === c.id}
                                                 class="nge-layout-menu__swatch"
                                                 type="button"
-                                                aria-label={c.label}
-                                                title={c.label}
+                                                aria-label={t(c.label)}
+                                                title={t(c.label)}
                                                 style={{ '--nge-swatch': c.id }}
                                                 onClick={() =>
                                                     void send({ color: borderColor(c.id) })
@@ -223,9 +225,9 @@ export const PageBordersMenu: Component = () => {
                         <li role="separator" class="nge-menu__separator" />
                         <li role="none">
                             <div class="nge-menu__heading" aria-hidden="true">
-                                Apply to
+                                {t('Apply to')}
                             </div>
-                            <div role="group" aria-label="Apply to">
+                            <div role="group" aria-label={t('Apply to')}>
                                 <For each={pageChoices(section()?.section_count ?? 1)}>
                                     {(p) => (
                                         <button
@@ -235,7 +237,7 @@ export const PageBordersMenu: Component = () => {
                                             type="button"
                                             onClick={() => void send({}, p.id)}
                                         >
-                                            <span>{p.label}</span>
+                                            <span>{t(p.label)}</span>
                                         </button>
                                     )}
                                 </For>
@@ -248,7 +250,7 @@ export const PageBordersMenu: Component = () => {
                                 class="nge-menu__item"
                                 type="button"
                                 disabled={!v().any}
-                                title={v().any ? undefined : 'There is no page border here'}
+                                title={v().any ? undefined : t('There is no page border here')}
                                 onClick={() =>
                                     void send(
                                         { sides: NO_SIDES },
@@ -258,7 +260,7 @@ export const PageBordersMenu: Component = () => {
                                     )
                                 }
                             >
-                                <span>Remove Page Border</span>
+                                <span>{t('Remove Page Border')}</span>
                             </button>
                         </li>
                     </ul>

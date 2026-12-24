@@ -15,6 +15,7 @@ export { Ribbon, RibbonGroup, RibbonTab } from './Ribbon';
 export type { RibbonGroupProps, RibbonProps, RibbonTabProps } from './Ribbon';
 export { Chevron, Icon, ICON_NAMES, Tick } from './icons';
 export type { IconName, IconProps } from './icons';
+export { chooseLanguage, startLanguage } from './language';
 export { chooseTheme, startTheme, themeChoice } from './theme';
 export type { ThemeChoice } from './theme';
 export { createPopover } from './createPopover';

@@ -1,7 +1,8 @@
 /**
  * SettingsMenu — the gear at the end of the status bar.
  *
- * Every user finds the telemetry opt-in here (issue #86). What only somebody
+ * Every user finds the language of the interface (issue #454) and the
+ * telemetry opt-in here (issue #86). What only somebody
  * working on the editor needs is behind the host's `debugSurfaces` (issue
  * #863): which renderer is active and - issue #428 - the switch to the other
  * one IN PLACE when the engine offers `setRenderer` (`cmd.canSetRenderer`): the
@@ -20,12 +21,14 @@ import { createSignal, createUniqueId, Show, type Component } from 'solid-js';
 import {
     createEditorCommands,
     createEditorState,
+    interfaceLanguage,
     useDebugSurfaces,
     useEngine,
     useTelemetryConfig,
 } from '@nge/core';
 import { createMenu } from './createMenu';
 import { Icon, Tick } from './icons';
+import { chooseLanguage, t } from './language';
 import './SettingsMenu.css';
 
 export const SettingsMenu: Component = () => {
@@ -39,8 +42,8 @@ export const SettingsMenu: Component = () => {
             <button
                 class="nge-btn nge-btn--icon"
                 type="button"
-                aria-label="Settings"
-                title="Settings"
+                aria-label={t('Settings')}
+                title={t('Settings')}
                 {...menu.trigger}
             >
                 <Icon name="settings" size={16} />
@@ -65,6 +68,26 @@ export const SettingsMenu: Component = () => {
                         </button>
                         <div class="nge-menu__separator" role="separator" />
                     </Show>
+                    <div role="group" aria-labelledby={`${hint}-language`}>
+                        <div class="nge-menu__heading" id={`${hint}-language`}>
+                            {t('Language of the interface')}
+                        </div>
+                        {LANGUAGES.map((language) => (
+                            <button
+                                class="nge-menu__item"
+                                type="button"
+                                role="menuitemradio"
+                                aria-checked={interfaceLanguage() === language.id}
+                                onClick={() => chooseLanguage(language.id)}
+                            >
+                                <Tick on={interfaceLanguage() === language.id} />
+                                <span lang={language.id} dir="auto">
+                                    {language.name}
+                                </span>
+                            </button>
+                        ))}
+                    </div>
+                    <div class="nge-menu__separator" role="separator" />
                     <button
                         class="nge-menu__item"
                         type="button"
@@ -77,11 +100,12 @@ export const SettingsMenu: Component = () => {
                         <Tick on={telemetry.enabled()} />
                         <span>
                             <span id={`${hint}-name`}>
-                                Share anonymous performance telemetry
+                                {t('Share anonymous performance telemetry')}
                             </span>
                             <span class="nge-menu__hint" id={hint}>
-                                Off until you switch it on. It never carries the text of a
-                                document or personal data.
+                                {t(
+                                    'Off until you switch it on. It never carries the text of a document or personal data.',
+                                )}
                             </span>
                         </span>
                     </button>
@@ -90,6 +114,12 @@ export const SettingsMenu: Component = () => {
         </div>
     );
 };
+
+/** Each in its own words, so everybody finds theirs. */
+const LANGUAGES = [
+    { id: 'en', name: 'English' },
+    { id: 'ar', name: 'العربية' },
+] as const;
 
 const RENDERERS = [
     { target: 'vello', name: 'Vello' },

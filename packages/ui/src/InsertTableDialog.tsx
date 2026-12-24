@@ -7,6 +7,7 @@ import { createEditorCommands } from '@nge/core';
 import { Dialog } from './Dialog';
 import { refusalText } from './ErrorToast';
 import { focusEditorInput } from './focus';
+import { t } from './language';
 import { LIMITS, typedSize } from './tableSizeModel';
 import './OptionsForm.css';
 
@@ -52,7 +53,7 @@ export const InsertTableDialog: Component<InsertTableDialogProps> = (props) => {
     const field = (label: string, max: number, value: () => string, set: (v: string) => void) => (
         <>
             <label class="nge-form__label" for={`${id}-${label}`}>
-                {label}
+                {t(label)}
             </label>
             <input
                 id={`${id}-${label}`}
@@ -73,13 +74,13 @@ export const InsertTableDialog: Component<InsertTableDialogProps> = (props) => {
     return (
         <Dialog
             open={props.open}
-            title="Insert Table"
+            title={t('Insert Table')}
             onClose={close}
             size="sm"
             footer={
                 <>
                     <button class="nge-btn" type="button" onClick={close}>
-                        Cancel
+                        {t('Cancel')}
                     </button>
                     <button
                         class="nge-btn nge-btn--primary"
@@ -87,7 +88,7 @@ export const InsertTableDialog: Component<InsertTableDialogProps> = (props) => {
                         form={`${id}-form`}
                         data-nge-command="INSERT_TABLE_AT_CARET"
                     >
-                        OK
+                        {t('OK')}
                     </button>
                 </>
             }

@@ -23,6 +23,7 @@ import {
 } from 'solid-js';
 import { Portal } from 'solid-js/web';
 import { createFocusTrap } from './focusTrap';
+import { t } from './language';
 import './Dialog.css';
 
 export interface DialogProps {
@@ -113,7 +114,7 @@ export const Dialog: ParentComponent<DialogProps> = (props) => {
                             <button
                                 class="nge-dialog__close"
                                 type="button"
-                                aria-label="Close dialog"
+                                aria-label={t('Close dialog')}
                                 onClick={props.onClose}
                             >
                                 ×

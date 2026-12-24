@@ -14,7 +14,8 @@
  * Issue #203 — footnote / endnote regions get it the same way.
  * Issue #892 — a link a screen reader activates is followed as Ctrl+click
  * follows it on the page. */
-import { onCleanup, onMount } from 'solid-js';
+import { interfaceLanguage, t } from '@nge/core';
+import { createEffect, on, onCleanup, onMount } from 'solid-js';
 import { followLink } from '../input/link-follow';
 import { createA11yReconciler } from '../a11y/tree';
 import type { EngineClient } from '../engine/engine-client';
@@ -47,6 +48,7 @@ export function AccessibilityTree(props: { client: EngineClient }) {
                 reconciler.setActiveStory(activeRegionId(ev.editing_story));
             }
         });
+        createEffect(on(interfaceLanguage, reconciler.relabel, { defer: true }));
     });
     onCleanup(() => unsubscribe?.());
 
@@ -67,7 +69,7 @@ export function AccessibilityTree(props: { client: EngineClient }) {
         <div
             role="document"
             class="a11y-mirror"
-            aria-label="Document"
+            aria-label={t('Document')}
             ref={mirror}
             onClick={onClick}
         />

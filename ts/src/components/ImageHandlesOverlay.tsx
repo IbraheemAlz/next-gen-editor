@@ -46,6 +46,7 @@ import type { CropMode } from '../state/picture-crop-mode';
 import { emuPerPx, pictureKey } from '../state/picture-desk';
 import { CropOverlay } from './CropOverlay';
 import { boxStyle, onPage } from './overlay-box';
+import { t } from '@nge/core';
 
 interface HandleDef {
     id: string;
@@ -317,7 +318,7 @@ export function ImageHandlesOverlay(props: {
                                     class="image-body-drag"
                                     title={
                                         refusal()?.title ??
-                                        'Drag to reposition the floating image'
+                                        t('Drag to reposition the floating image')
                                     }
                                     onPointerDown={startMove}
                                 />
@@ -325,7 +326,7 @@ export function ImageHandlesOverlay(props: {
                             <Show when={selected()?.mediaKey !== '' && refusal() === undefined}>
                                 <div
                                     class="image-rotate"
-                                    title="Drag to rotate. Hold Shift for steps of 15°."
+                                    title={t('Drag to rotate. Hold Shift for steps of 15°.')}
                                     onPointerDown={startTurn}
                                 />
                             </Show>
