@@ -16,6 +16,8 @@
  *     needs an "Engine pending" badge. Issue #567 — so is a legacy `.doc`
  *     (a read-only import; what it does not carry over is listed by the
  *     open-warnings banner, and a save writes a new `.docx`).
+ *     **Recent files** (issue #1188, `RecentFilesMenu.tsx`): the last ten
+ *     files, where the browser hands out handles to them.
  *   - **Save** (`Ctrl/Cmd+S`) → `Command::SaveDocument { format: Docx }`,
  *     into the file the document came from (issue #895, `saveFlow.ts`): in
  *     Chrome and Edge the document counts as saved once that file is
@@ -103,6 +105,7 @@ import { downloadBlob, triggerDownload } from './download';
 import { isShownByItsControl } from './errorOwners';
 import { toastMessageFor } from './ErrorToast';
 import {
+    asItIsNow,
     droppedFile,
     fileBoxes,
     isOpenable,
@@ -129,7 +132,9 @@ import { createPdfMaker } from './pdfMaker';
 import { createPrintFlow, type PrintState } from './printFlow';
 import { PrintMessage } from './PrintMessage';
 import { createPrintSurface } from './printSurface';
-import { createSaveFlow, type SaveOutcome } from './saveFlow';
+import { browserRecentStore, createRecentFiles, readRecent, type RecentFile } from './recentFiles';
+import { RecentFilesMenu } from './RecentFilesMenu';
+import { createSaveFlow, type DiskFile, type SaveOutcome } from './saveFlow';
 import { UnsavedChangesDialog } from './UnsavedChangesDialog';
 import './FileMenu.css';
 
@@ -180,6 +185,8 @@ const MESSAGE_MS = 6000;
 interface Banner {
     readonly text: string;
     readonly stays: boolean;
+    /** What can be done about it. */
+    readonly offer?: { readonly label: string; readonly run: () => void };
 }
 
 /* The banner text for an engine `ERROR` lives in `openErrorCopy.ts`
@@ -247,8 +254,13 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
      * the client can tell when one is written. */
     const boxes: FileBoxes =
         engine.saveForFile === undefined ? {} : fileBoxes(window as BoxHost);
+    /* Issue #1188 - the last files of this browser. */
+    const recent = createRecentFiles(browserRecentStore());
+    if (boxes.askFile) void recent.refresh();
+    /** Chosen for a save, and not written yet. */
+    let place: DiskFile | undefined;
     const askPlace: FileBoxes['askPlace'] = async (...asked) => {
-        const place = await boxes.askPlace!(...asked);
+        place = await boxes.askPlace!(...asked);
         names.choose(place.name);
         return place;
     };
@@ -257,7 +269,11 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         askPlace: boxes.askPlace && askPlace,
         download: () => cmd.saveDocument('docx'),
         suggestedName: () => `${stem()}.docx`,
-        onFile: setDocName,
+        onFile: (name) => {
+            setDocName(name);
+            if (place?.name === name) void recent.add(place);
+            place = undefined;
+        },
         onSlow: setSlowSave,
     });
     /** Another document is in the window: nothing of the last one's file. */
@@ -425,6 +441,9 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                 if (evt.type !== 'ERROR') {
                     setDocName(file.name);
                     saving.replaced(ours);
+                    /* Issue #1188 - that there is a file with a password is
+                     * for nobody else to read. */
+                    if (onDisk) void (pw === undefined ? recent.add(onDisk) : recent.forget(onDisk));
                 }
                 return evt;
             } finally {
@@ -447,6 +466,9 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
             setPasswordError(null);
             setLocked(picked);
         }
+        /* What is typed next is for the document, also when the file was chosen
+         * with the keys. */
+        if (evt.type !== 'ERROR') focusEditorInput();
     };
 
     const [oneMoreClick, setOneMoreClick] = createSignal(false);
@@ -498,7 +520,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
      * changes are saved or given up. */
     const replaceDocument = async (reason: LeaveReason, file: PickedFile | undefined) => {
         if (reason === 'open') {
-            await (file === undefined ? chooseFile() : onPickFile(file));
+            await (file === undefined ? chooseFile() : onPickFile(await asItIsNow(file)));
             return;
         }
         let evt: Event;
@@ -538,6 +560,32 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         setOneMoreClick(false);
         await leave.request(reason, file);
     };
+
+    /* Issue #1188 - the browser's question first: it is asked only right behind
+     * a click or a key, and one about unsaved changes may take long. */
+    const openRecent = async (asked: RecentFile) => {
+        closeAll();
+        const file = await readRecent(asked.handle);
+        if (typeof file !== 'string') {
+            await leaveDocument('open', { file, onDisk: asked.handle });
+            return;
+        }
+        const { name } = asked;
+        const text =
+            file === 'gone'
+                ? t('“{name}” is not there any more. It was moved, renamed or deleted.', { name })
+                : file === 'refused'
+                  ? t(
+                        '“{name}” was not opened: the browser may not read it. Choose it again and allow that.',
+                        { name },
+                    )
+                  : t('“{name}” could not be read. Another program may be using it.', { name });
+        const offer = { label: t('Remove from the list'), run: () => void recent.remove(asked) };
+        say({ error: { text, stays: true, ...(file === 'refused' ? {} : { offer }) } });
+    };
+    createEffect(() => {
+        if (boxes.askFile && fileMenu.open()) void recent.refresh();
+    });
 
     /* The whole page takes a dropped file: without the `preventDefault` the
      * browser would leave the editor and show the file itself. */
@@ -643,6 +691,13 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                                 </span>
                             </button>
                         </li>
+                        <Show when={boxes.askFile}>
+                            <RecentFilesMenu
+                                parent={fileMenu}
+                                recent={recent}
+                                onOpen={(file) => void openRecent(file)}
+                            />
+                        </Show>
                         <li role="none">
                             <button
                                 class="nge-menu__item nge-fm__item"
@@ -826,6 +881,20 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                     {(shown) => (
                         <div class="nge-fm__error" role="alert">
                             <span>{shown().text}</span>
+                            <Show when={shown().offer}>
+                                {(offer) => (
+                                    <button
+                                        class="nge-btn"
+                                        type="button"
+                                        onClick={() => {
+                                            offer().run();
+                                            say({});
+                                        }}
+                                    >
+                                        {offer().label}
+                                    </button>
+                                )}
+                            </Show>
                             <Show when={shown().stays}>
                                 <button class="nge-btn" type="button" onClick={() => say({})}>
                                     {t('Dismiss')}

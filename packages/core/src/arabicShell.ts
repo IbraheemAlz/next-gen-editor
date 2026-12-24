@@ -1,7 +1,7 @@
 /**
  * Arabic words of the shell around the text (issue #454), a part of the table
  * in `arabic.ts`: the menu of the page (#1185), the document's name (#1186),
- * the list of the keys (#1187).
+ * the list of the keys (#1187), the recent files (#1188).
  */
 import type { ArabicPlural } from './arabic';
 
@@ -87,4 +87,18 @@ export const SHELL_ARABIC: Readonly<Record<string, string | ArabicPlural>> = {
     'To the ribbon and back': 'إلى الشريط والعودة منه',
     'Close a box, or leave a header, note or text box':
         'إغلاق مربع، أو مغادرة رأس الصفحة أو الحاشية أو مربع النص',
+
+    /* The recent files */
+    'Recent files': 'الملفات الأخيرة',
+    'Files you open or save appear here': 'تظهر هنا الملفات التي تفتحها أو تحفظها',
+    'Remove from the list': 'إزالة من القائمة',
+    'Clear the list': 'مسح القائمة',
+    'Delete takes a file off this list. The file itself stays.':
+        'يزيل المفتاح Delete الملف من هذه القائمة فقط، ويبقى الملف نفسه في مكانه.',
+    '“{name}” is not there any more. It was moved, renamed or deleted.':
+        'لم يعد الملف «{name}» موجودًا: نُقل أو أُعيدت تسميته أو حُذف.',
+    '“{name}” was not opened: the browser may not read it. Choose it again and allow that.':
+        'لم يُفتح الملف «{name}»: لا يُسمح للمتصفح بقراءته. اختره مرة أخرى واسمح بذلك.',
+    '“{name}” could not be read. Another program may be using it.':
+        'تعذرت قراءة الملف «{name}». ربما يستخدمه برنامج آخر.',
 };
