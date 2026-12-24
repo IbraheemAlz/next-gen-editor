@@ -93,7 +93,7 @@ pub use line_runs::LineRuns;
 pub use mark::{empty_line_extents, empty_mark_pitch, mark_line_ratio};
 pub use marker::ListMarker;
 pub use missing_text::{MissingText, note_unseen_text, take_missing_text};
-pub use note_separator::{NOTE_RULE_RISE_PT, NoteSeparator, NoteSeparators};
+pub use note_separator::{NoteSeparator, NoteSeparators, note_rule_rise};
 pub use page::{A4Page, Margins};
 pub use paginate::{
     FOOTNOTE_SEPARATOR_HEIGHT_PT, FlowPoint, HeaderBands, HeaderRole, NoteBody,
