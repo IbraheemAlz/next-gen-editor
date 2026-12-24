@@ -2116,10 +2116,9 @@ pub(crate) fn parse_document_xml_with_events(
                             if let Some(v) = page_vml {
                                 use crate::parts::page_vml::PageVml;
                                 let (kind, anchor) = match v {
-                                    PageVml::Watermark(w, a) => (
-                                        engine::InlineKind::Watermark(Box::new(w)),
-                                        Some(Box::new(a)),
-                                    ),
+                                    PageVml::Watermark(w, a) => {
+                                        (engine::InlineKind::Watermark(Box::new(w)), Some(a))
+                                    }
                                     PageVml::Line(l) => {
                                         (engine::InlineKind::HorizontalLine(l), None)
                                     }

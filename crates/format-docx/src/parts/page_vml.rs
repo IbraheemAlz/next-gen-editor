@@ -29,7 +29,7 @@ use quick_xml::reader::Reader;
 /// What a `<w:pict>` read as.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum PageVml {
-    Watermark(Watermark, FloatAnchor),
+    Watermark(Watermark, Box<FloatAnchor>),
     Line(HorizontalLine),
 }
 
@@ -155,7 +155,7 @@ fn watermark(s: &Shape, text: &str, font: &[(String, String)]) -> Option<PageVml
             .map(|v| vml_angle(v, || "v:shape/@style rotation".to_string()))
             .unwrap_or(0),
     };
-    Some(PageVml::Watermark(w, anchor(&s.style)))
+    Some(PageVml::Watermark(w, Box::new(anchor(&s.style))))
 }
 
 fn anchor(style: &[(String, String)]) -> FloatAnchor {
@@ -229,7 +229,7 @@ fn line(e: &BytesStart<'_>) -> HorizontalLine {
 pub(crate) fn is_current(obj: &InlineObject, source: &[u8]) -> bool {
     match (read(source), &obj.kind) {
         (Some(PageVml::Watermark(w, a)), InlineKind::Watermark(live)) => {
-            w == **live && obj.anchor.as_deref() == Some(&a)
+            w == **live && obj.anchor.as_deref() == Some(&*a)
         }
         (Some(PageVml::Line(l)), InlineKind::HorizontalLine(live)) => l == *live,
         _ => false,
