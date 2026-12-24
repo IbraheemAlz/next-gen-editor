@@ -413,7 +413,10 @@ pub(crate) fn table_content_key(
         row_band_size,
         col_band_size,
         cell_spacing,
+        /* Issue #660 — a bar stands beside what changed. */
+        change,
     } = props;
+    change.is_some().hash(&mut h);
     /* Issue #356 — the style the id resolves to (folded `basedOn`
     chain, the default table style when it names none): a change to the
     style table must never serve a box laid out under the old one. */
@@ -460,12 +463,14 @@ pub(crate) fn table_content_key(
                     width_before,
                     width_after,
                     cell_spacing,
+                    change,
                     exceptions,
                     alignment,
                 },
             cells,
             source_markup: _,
         } = row;
+        change.is_some().hash(&mut h);
         hash_debug(height, &mut h);
         (grid_before, grid_after).hash(&mut h);
         hash_debug(width_before, &mut h);
@@ -479,6 +484,7 @@ pub(crate) fn table_content_key(
         hash_debug(revisions, &mut h);
         (header, header_off).hash(&mut h);
         (cant_split, cant_split_off).hash(&mut h);
+        keeps_with_next(row).hash(&mut h);
         cells.len().hash(&mut h);
         for (ci, cell) in cells.iter().enumerate() {
             let engine::TableCell {
@@ -495,10 +501,12 @@ pub(crate) fn table_content_key(
                         text,
                         cell_margins,
                         grab_bag: _,
+                        change,
                     },
                 blocks,
                 source_markup: _,
             } = cell;
+            change.is_some().hash(&mut h);
             grid_span.hash(&mut h);
             hash_debug(v_merge, &mut h);
             hash_debug(cell_width, &mut h);
@@ -770,6 +778,7 @@ pub(crate) fn cached_table_tree_is_consistent(
         let exact = matches!(props.height, Some(engine::RowHeight::Exact { twips }) if twips > 0);
         if row_box.header != props.header
             || row_box.cant_split != stays_whole(&props)
+            || row_box.keep_next != keeps_with_next(row)
             || row_box.exact_height != exact
             || row_box.border_below.to_bits() != styled.rooms.below(ri).to_bits()
             || [row_box.border_opening, row_box.border_closing] != styled.rooms.part(ri)

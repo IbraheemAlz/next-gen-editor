@@ -10,7 +10,7 @@
 //! file.
 
 use super::filter::{Markup, Place, filtered};
-use super::{LISTS, MAIN, is_chart, is_picture, note_of, package};
+use super::{CONTROL_END, LISTS, MAIN, is_chart, is_picture, note_of, package, shown_picture};
 use crate::media_plan::{
     CHART_CONTENT_TYPE, CHART_REL_TYPE, IMAGE_REL_TYPE, Package, RELS_CONTENT_TYPE, StoryPart,
     media_extension_and_type,
@@ -25,7 +25,7 @@ use crate::schema::family::{NsFamily, to_family};
 use crate::writer::doc_family;
 use engine::html_object::{ObjectReader, PastedObject, travels_whole};
 use engine::media::{MAX_CLIPBOARD_MEDIA_BYTES, sniff_image_type};
-use engine::{Block, DocumentTree, FieldSource, ImageBlob, Paragraph};
+use engine::{Block, DocumentTree, FieldSource, ImageBlob, InlineKind, InlineObject, Paragraph};
 use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -104,11 +104,13 @@ impl<'a> ObjectPaster<'a> {
     }
 
     /// The document in the package `there`, read for this one, and its parts
-    /// that are new here.
+    /// that are new here. `shown`: the picture that stayed behind, and what it
+    /// is called here.
     fn arrived(
         &self,
         there: &Package<'_>,
         taken: &dyn Fn(&str) -> bool,
+        shown: Option<(&str, &ImageBlob)>,
     ) -> Option<(DocumentTree, Vec<(String, ImageBlob)>)> {
         let lists = there.part(LISTS).unwrap_or_default();
         let mut place = Arriving {
@@ -116,6 +118,7 @@ impl<'a> ObjectPaster<'a> {
             rows: there.rows_of(MAIN),
             lists: listed(&String::from_utf8_lossy(lists)),
             taken,
+            shown,
             names: BTreeMap::new(),
             out: Brought::default(),
             new: Vec::new(),
@@ -157,7 +160,7 @@ impl<'a> ObjectPaster<'a> {
 impl ObjectReader for ObjectPaster<'_> {
     fn object(&self, bytes: &[u8], taken: &dyn Fn(&str) -> bool) -> Option<PastedObject> {
         let entries = self.unpacked(bytes)?;
-        let (read, parts) = self.arrived(&Package::of_entries(&entries), taken)?;
+        let (read, parts) = self.arrived(&Package::of_entries(&entries), taken, None)?;
         let p = only_paragraph(&read)?;
         let [object] = p.inline_objects.as_slice() else {
             return None;
@@ -173,15 +176,64 @@ impl ObjectReader for ObjectPaster<'_> {
         })
     }
 
+    fn picture(&self, bytes: &[u8], key: &str, blob: &ImageBlob) -> Option<InlineObject> {
+        let entries = self.unpacked(bytes)?;
+        let there = Package::of_entries(&entries);
+        let (read, parts) = self.arrived(&there, &|_| false, Some((key, blob)))?;
+        let p = only_paragraph(&read)?;
+        let [object] = p.inline_objects.as_slice() else {
+            return None;
+        };
+        let mut object = object.clone();
+        let InlineKind::Image {
+            rel_id, media_key, ..
+        } = &mut object.kind
+        else {
+            return None;
+        };
+        if *rel_id != named(key) || p.text != "\u{FFFC}" || !parts.is_empty() {
+            return None;
+        }
+        *media_key = Some(key.to_string());
+        Some(object)
+    }
+
     fn form(&self, bytes: &[u8]) -> Option<FieldSource> {
         let main = [(MAIN.to_string(), bytes.to_vec())];
-        let (read, _) = self.arrived(&Package::of_entries(&main), &|_| false)?;
+        let (read, _) = self.arrived(&Package::of_entries(&main), &|_| false, None)?;
         let [field] = only_paragraph(&read)?.fields.as_slice() else {
             return None;
         };
         let source = field.source.as_deref().filter(|_| field.is_local())?;
         (field.keyword() == "FORMTEXT").then(|| source.clone())
     }
+
+    fn control(&self, bytes: &[u8]) -> Option<Vec<u8>> {
+        const CONTENT: &str = "<w:sdtContent>";
+        let mut place = Arriving {
+            paster: self,
+            rows: Vec::new(),
+            lists: HashMap::new(),
+            taken: &|_| true,
+            shown: None,
+            names: BTreeMap::new(),
+            out: Brought::default(),
+            new: Vec::new(),
+            there: &Package::of_entries(&[]),
+        };
+        let main = filtered(bytes, Markup::Control, &mut place)?;
+        let main = std::str::from_utf8(&main).ok()?;
+        /* One control, and nothing in it. */
+        let control = &main[main.find("<w:sdt")?..];
+        let (open, rest) = control.split_at(control.find(CONTENT)? + CONTENT.len());
+        let nothing_else = rest.strip_prefix(CONTROL_END)? == "</w:p></w:body></w:document>";
+        nothing_else.then(|| open.as_bytes().to_vec())
+    }
+}
+
+/// What stands for a relationship id where a part is meant by its name.
+fn named(part: &str) -> String {
+    format!("/{part}")
 }
 
 /// The paragraph that is all of `doc`.
@@ -209,6 +261,7 @@ struct Arriving<'p, 'a> {
     rows: Vec<(Relationship, Option<String>)>,
     lists: HashMap<String, u32>,
     taken: &'p dyn Fn(&str) -> bool,
+    shown: Option<(&'p str, &'p ImageBlob)>,
     /// What a relationship of the payload has become.
     names: BTreeMap<String, String>,
     /// The parts of the object, for the reader.
@@ -318,6 +371,23 @@ impl Place for Arriving<'_, '_> {
         }
         let (rel_type, entry) = self.row(id)?;
         let bytes = self.there.part(&entry)?;
+        if let Some((key, blob)) = self.shown
+            && is_picture(&rel_type)
+            && bytes == shown_picture(&blob.data)
+        {
+            /* The reader wants a part of the right kind, not what is in it. */
+            let (extension, content_type) = media_extension_and_type(&blob.content_type);
+            let entry = format!("word/media/shown.{extension}");
+            self.out.add(&entry, bytes.to_vec(), Some(content_type));
+            self.names.insert(id.to_string(), named(key));
+            self.out.rows.push(Row {
+                id: named(key),
+                rel_type: IMAGE_REL_TYPE.to_string(),
+                entry: Some(entry),
+                address: String::new(),
+            });
+            return Some(named(key));
+        }
         let (name, rel_type) = if is_picture(&rel_type) {
             (self.picture(&entry, bytes)?, IMAGE_REL_TYPE.to_string())
         } else if is_chart(&rel_type) {
@@ -339,7 +409,7 @@ impl Place for Arriving<'_, '_> {
                 address: String::new(),
             });
         }
-        let id_here = format!("/{name}");
+        let id_here = named(&name);
         self.names.insert(id.to_string(), id_here.clone());
         if !self.out.has_id(&id_here) {
             self.out.rows.push(Row {

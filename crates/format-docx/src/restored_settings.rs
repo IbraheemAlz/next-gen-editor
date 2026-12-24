@@ -50,7 +50,7 @@ const RECORDS_VERTICAL_ALIGNMENT: u8 = 5;
 const RECORDS_NOTE_MARKS: u8 = 6;
 
 /// The first one that records how notes are numbered as this build reads it.
-const RECORDS_NOTE_NUMBERING: u8 = 7;
+const RECORDS_NOTE_NUMBERING: u8 = 8;
 
 /// Give every entry of a restored undo history, its source package attached,
 /// the settings its snapshot lacks. `format` is the version the snapshot was
@@ -88,7 +88,9 @@ pub fn complete_restored_settings(history: &mut [DocumentTree], format: u8) {
         });
         if let Some(part) = &part {
             fill_absent(&mut doc.settings, part);
+            /* A build of that time knew no command for hyphenation either. */
             doc.settings.display_background |= !knows_color && part.display_background;
+            doc.settings.auto_hyphenation |= !knows_color && part.auto_hyphenation;
             if format < RECORDS_NOTE_NUMBERING {
                 doc.footnote_props = part.footnote_props.clone();
                 doc.endnote_props = part.endnote_props.clone();
@@ -201,7 +203,6 @@ fn fill_absent(settings: &mut DocumentSettings, part: &SettingsPart) {
         no_html_auto_spacing,
         gutter_at_top,
         compatibility_mode,
-        auto_hyphenation,
         hyphenation_zone,
         consecutive_hyphen_limit,
         do_not_hyphenate_caps,
@@ -212,6 +213,7 @@ fn fill_absent(settings: &mut DocumentSettings, part: &SettingsPart) {
         track_revisions: _,
         mirror_margins: _,
         display_background: _,
+        auto_hyphenation: _,
         /* Kept in the model outside `DocumentSettings`. */
         footnote_props: _,
         endnote_props: _,
@@ -228,7 +230,6 @@ fn fill_absent(settings: &mut DocumentSettings, part: &SettingsPart) {
     s.no_html_auto_spacing |= no_html_auto_spacing;
     s.gutter_at_top |= gutter_at_top;
     s.compatibility_mode = s.compatibility_mode.or(*compatibility_mode);
-    s.auto_hyphenation |= auto_hyphenation;
     s.hyphenation_zone = s.hyphenation_zone.or(*hyphenation_zone);
     s.consecutive_hyphen_limit = s.consecutive_hyphen_limit.or(*consecutive_hyphen_limit);
     s.do_not_hyphenate_caps |= do_not_hyphenate_caps;

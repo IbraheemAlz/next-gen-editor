@@ -1,6 +1,12 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { boot, openTab, ribbonTool, settle } from './helpers/editor';
+import { boot, openTab, settle } from './helpers/editor';
 import { documentXml, storedDocx } from './helpers/docx';
+import {
+    applyPageSetup as apply,
+    applyToEntries,
+    openPageSetup as openDialog,
+    pageSetupDialog as dialog,
+} from './helpers/page-setup';
 import { partXml, saveThroughFileMenu } from './helpers/review';
 import { openDocx, p } from './helpers/tables';
 
@@ -109,14 +115,6 @@ async function caret(page: Page): Promise<{ page: number; x: number; card: [numb
     });
 }
 
-const dialog = (page: Page): Locator => page.getByRole('dialog', { name: 'Page Setup' });
-
-async function openDialog(page: Page): Promise<Locator> {
-    await (await ribbonTool(page, 'Layout', 'Page setup')).click();
-    await expect(dialog(page)).toBeVisible();
-    return dialog(page);
-}
-
 /** What the fields say: width, height, then top, right, bottom, left. */
 const fields = (d: Locator): Promise<string[]> =>
     Promise.all(
@@ -124,12 +122,6 @@ const fields = (d: Locator): Promise<string[]> =>
             d.getByLabel(name, { exact: true }).inputValue(),
         ),
     );
-
-async function apply(page: Page): Promise<void> {
-    await dialog(page).getByRole('button', { name: 'Apply' }).click();
-    await expect(dialog(page)).toHaveCount(0);
-    await settle(page);
-}
 
 test('Ctrl+A, then Narrow: every section gets it, and one Undo takes it back (#998)', async ({
     page,
@@ -279,8 +271,9 @@ test('Page Setup for sections that differ: empty fields stay out of it, "Whole d
     expect(await fields(d)).toEqual(['8.5', '11', '', '', '', '']);
     await expect(d.getByLabel('Top', { exact: true })).toHaveAttribute('placeholder', 'Mixed');
     const applyTo = d.getByLabel('Apply to');
-    expect(await applyTo.locator('option').allTextContents()).toEqual([
+    expect(await applyToEntries(d)).toEqual([
         'Selected sections',
+        'Selected text',
         'Whole document',
     ]);
 
@@ -321,8 +314,9 @@ test('Page Setup for sections that differ: empty fields stay out of it, "Whole d
     /* With nothing changed it is the page setup the dialog shows. */
     await press(page, 'Control+Home');
     await openDialog(page);
-    expect(await applyTo.locator('option').allTextContents()).toEqual([
+    expect(await applyToEntries(d)).toEqual([
         'This section',
+        'This point forward',
         'Whole document',
     ]);
     await applyTo.selectOption({ label: 'Whole document' });

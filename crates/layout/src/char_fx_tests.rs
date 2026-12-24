@@ -221,6 +221,82 @@ fn spaced_arabic_keeps_its_ligatures() {
     assert_eq!(ids(&of(spaced(3.0))), ids(&of(SpanFx::default())));
 }
 
+/// What `<w:kern>` and `<w14:ligatures>` ask for.
+fn asks(kerning: bool, ligatures: bool) -> SpanFx {
+    SpanFx {
+        unkerned: !kerning,
+        unjoined: !ligatures,
+        ..SpanFx::default()
+    }
+}
+
+/// Issue #912 — the widths Word sets, in points at 11 pt (its PDF of
+/// `tools/layout-compare`, probe `kern`; it rounds every place to a quarter
+/// point): the plain widths of the letters where the document asks for nothing,
+/// less where it asks for ligatures. The pairs a face kerns are its own: our
+/// faces have the letter widths of Word's, not its pairs.
+#[test]
+fn pairs_are_kerned_and_letters_joined_only_on_demand() {
+    const GRID: f32 = 0.4;
+    let sans = include_bytes!("../../../ts/fonts/LiberationSans-Regular.ttf");
+    let serif = include_bytes!("../../../ts/public/fonts/LiberationSerif-Regular.ttf");
+    let pairs = "AVAVAV To Ty We LT P. 11 Ta Yo r. v,";
+    let joined = "office ffi fi fl ft tt ti affluent";
+    for (face, text, kerning, ligatures, word, off) in [
+        (&sans[..], pairs, false, false, 193.215, GRID),
+        (&sans[..], joined, false, false, 121.187, GRID),
+        (&sans[..], pairs, true, false, 179.289, 2.5),
+        (&serif[..], pairs, false, false, 188.100, GRID),
+        (&serif[..], joined, false, false, 121.979, GRID),
+        (&serif[..], pairs, true, false, 170.753, 2.5),
+        (CARLITO, pairs, false, false, 164.912, GRID),
+        (CARLITO, joined, false, false, 119.075, GRID),
+        (CARLITO, pairs, true, false, 154.726, 2.5),
+        (CARLITO, joined, false, true, 117.645, GRID),
+    ] {
+        let (text, spans) = styled(&[(text, asks(kerning, ligatures))]);
+        let laid = lay_out_spans(&only(face), &text, &spans, WIDE, Alignment::Start);
+        let got = width(&laid.lines[0]) * 11.0 / PX;
+        assert!((got - word).abs() < off, "{text}: {got}, Word {word}");
+    }
+}
+
+/// Each run by its own rule, and what the line filler measures is what is
+/// painted: words measured one by one add up to the line.
+#[test]
+fn kerning_is_a_property_of_the_run() {
+    let of = |parts: &[(&str, SpanFx)]| lay_out(parts, WIDE, Alignment::Start).lines[0].clone();
+    let (on, off) = (asks(true, true), asks(false, false));
+    let gain = width(&of(&[("AVA ", off)])) - width(&of(&[("AVA ", on)]));
+    assert!(gain > 1.0, "{gain}");
+    let both = of(&[("AVA ", off), ("AVA ", on)]);
+    let plain = of(&[("AVA AVA ", off)]);
+    assert!(near(width(&plain) - width(&both), gain), "{gain}");
+    let words = ["To ", "AV ", "11 ", ". "].map(|w| width(&of(&[(w, off)])));
+    let line = width(&of(&[("To AV 11 . ", off)]));
+    assert!(near(words.iter().sum(), line), "{words:?}, {line}");
+}
+
+/// A complex script keeps what it is read by: its joined forms, lam-alef and
+/// the ligatures its faces hold in `liga`.
+#[test]
+fn arabic_is_joined_whatever_the_document_asks() {
+    let naskh = include_bytes!("../../../ts/public/fonts/ScheherazadeNew-Regular.ttf");
+    for text in [
+        ARABIC,
+        "\u{0644}\u{0627}",
+        "\u{0628}\u{0651}\u{0650}\u{0628}",
+    ] {
+        let of = |fx| {
+            let (text, spans) = styled(&[(text, fx)]);
+            lay_out_spans(&only(naskh), &text, &spans, WIDE, Alignment::Start).lines[0].clone()
+        };
+        let (plain, asked) = (of(asks(false, false)), of(asks(true, true)));
+        assert_eq!(ids(&plain), ids(&asked), "{text}");
+        assert!(near(width(&plain), width(&asked)), "{text}");
+    }
+}
+
 #[test]
 fn arabic_letters_stay_joined_and_part_with_real_gaps() {
     let plain = line(ARABIC, SpanFx::default());

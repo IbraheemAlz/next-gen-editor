@@ -14,9 +14,10 @@
 //!   (plus an assertive `aria-live` announcement); nothing changes.
 //! - admitted classes are refined:
 //!   - `trackedChanges` forces review mode on: `ToggleTrackChanges
-//!     { enabled: false }` is refused, and only text edits the engine
-//!     records as revisions pass (typing, deletion, Enter, plain and rich
-//!     paste and IME commits — issue #366 — and run formatting);
+//!     { enabled: false }` is refused, and only what the engine records as
+//!     a revision passes: text edits (typing, deletion, Enter, pastes, IME
+//!     commits: issue #366), run formatting, and the commands of the class
+//!     `Recorded` (issue #814);
 //!   - `forms` admits a text edit only inside form-field content
 //!     (`DocumentTree::form_region_for_edit`): a block- or run-level
 //!     content control, a legacy text form field, an unprotected
@@ -25,11 +26,10 @@
 //!     the generic path would type outside the caret-atomic field).
 //!   - while a header / footer / note / text-box story is active, a class
 //!     passes only by [`bridge::ProtectionClass::admitted_in_story_by`]:
-//!     `trackedChanges` admits text edits and run formatting (recorded there
-//!     too, issue #368), and a comment answers to the mode as in the body
-//!     (it is named by its id, issue #1166; a NEW one is refused by the
-//!     story gate). Everything else non-exempt is refused: story content is
-//!     never form content.
+//!     `trackedChanges` admits what is recorded there too (issue #368), and a
+//!     comment answers to the mode as in the body (it is named by its id,
+//!     issue #1166; a NEW one is refused by the story gate). Everything else
+//!     non-exempt is refused: story content is never form content.
 //!
 //! The gate is the engine-side truth; the shell badges the mode
 //! (`SelectionChanged.protection`) and toasts the refusal.
@@ -94,42 +94,18 @@ impl Engine {
         }
     }
 
-    /// What `cmd` needs the protection to allow: its class in
-    /// `bridge::meta`, except for the one selection move that may be an
-    /// edit. Issue #745 — `MoveCaret { NextCell }` (what Tab becomes in a
-    /// cell) appends a row when it leaves a table's last cell, and is then
-    /// held to `InsertRow`'s class; every other cell step stays exempt.
-    pub(crate) fn protection_class(&self, cmd: &Command) -> ProtectionClass {
-        let appends_row = matches!(
-            cmd,
-            Command::MoveCaret {
-                direction: MoveDirection::NextCell,
-                ..
-            }
-        ) && self.selection.as_ref().is_some_and(|sel| {
-            let step = self.with_selection_doc(|d| cell_tab_step(d, &sel.anchor, &sel.caret, true));
-            matches!(step, CellTabStep::AppendRowAndMoveTo { .. })
-        });
-        if appends_row {
-            return bridge::CommandKind::InsertRow.meta().protection;
-        }
-        /* Issues #847 / #848 — what touches characters only is run
-        formatting, like Bold. */
-        use bridge::SelectionFormat as F;
-        let characters_only = match cmd {
-            Command::ClearFormatting { scope } => *scope == bridge::ClearFormattingScope::Character,
-            Command::PasteFormatting => !self.paints_paragraphs(),
-            Command::FormatSelection { op } => matches!(
-                op,
-                F::FontLarger | F::FontSmaller | F::FontPointUp | F::FontPointDown
-            ),
-            _ => false,
-        };
-        if characters_only {
-            ProtectionClass::Formatting
-        } else {
-            cmd.meta().protection
-        }
+    /// Issue #447 — why a page without a header gets no empty one from a double
+    /// click on its margin. One that is there can be entered: it is read there.
+    pub(crate) fn new_band_refusal(
+        &mut self,
+        page: u32,
+        area: bridge::HeaderFooterArea,
+    ) -> Option<Event> {
+        let mode = bridge_protection_mode(self.protection_mode()?);
+        let slot = None;
+        let cmd = Command::EnterHeaderFooter { page, area, slot };
+        let why = "this page has no header or footer here, and none can be added.";
+        (mode != ProtectionMode::TrackedChanges).then(|| self.protection_refusal(mode, &cmd, why))
     }
 
     /// Issue #47 — the page of the Original view is what the document was
@@ -208,6 +184,18 @@ impl Engine {
                     Command::ToggleTrackChanges { enabled: false } => Some(
                         self.protection_refusal(mode, cmd, "Track Changes cannot be turned off."),
                     ),
+                    /* Mirrored margins are a setting of the document, which no
+                    section's record holds. */
+                    Command::SetPageSetup {
+                        mirror_margins: Some(on),
+                        ..
+                    } if *on != self.undo.current().settings.mirror_margins => {
+                        Some(self.protection_refusal(
+                            mode,
+                            cmd,
+                            "mirrored margins cannot be recorded as a tracked change.",
+                        ))
+                    }
                     /* Issue #862 — a control's value is replaced, not marked. */
                     Command::SetControlValue { .. } => Some(self.protection_refusal(
                         mode,
@@ -324,6 +312,35 @@ impl Engine {
             return self.commit_composition_with(c, edit);
         }
         edit(self)
+    }
+
+    /// `doc` (the body) with `text` typed over `[start, end)`, and where the
+    /// text starts, while the document is protected for filling in forms and
+    /// that is in a text form field: the edit [`Self::fill_text_field`]
+    /// commits. `None` anywhere else.
+    pub(crate) fn typed_into_form_field(
+        &self,
+        doc: &DocumentTree,
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
+        text: &str,
+    ) -> Option<(DocumentTree, BridgeLogicalPos)> {
+        if self.protection_mode() != Some(engine::ProtectionEdit::Forms) {
+            return None;
+        }
+        let edit = FormEdit::Text {
+            inserts: !text.is_empty(),
+        };
+        let (s, e) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
+        let FormRegion::TextField { field } = doc.form_region_for_edit(&s, &e, edit)? else {
+            return None;
+        };
+        let (out, behind) = doc.fill_form_text_field(&s.path, field, s.offset, e.offset, text)?;
+        let start = BridgeLogicalPos {
+            path: start.path.clone(),
+            offset: behind.saturating_sub(text.len() as u32),
+        };
+        Some((out, start))
     }
 
     /// Fill in the text form field `field` of the paragraph `start` sits in

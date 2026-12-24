@@ -45,6 +45,13 @@ pub fn rpr_child_is_modeled(name: &[u8]) -> bool {
     )
 }
 
+/// The unmodeled children that are read too: [`apply_rpr`] keeps a copy for
+/// layout (hyphenation, issue #326; kerning and ligatures, issue #912), the
+/// bytes ride the grab bag and are the writer's only source.
+pub fn rpr_child_is_read(name: &[u8]) -> bool {
+    matches!(name, b"w:lang" | b"w:kern" | b"w14:ligatures")
+}
+
 /// Issue #84 — rank of a `<w:rPr>` child in the `EG_RPrBase` listing
 /// (ECMA-376 §17.3.2). The Transitional schema declares the group as an
 /// unbounded choice, so any order validates; Word nonetheless writes the
@@ -244,11 +251,12 @@ pub fn family_from_docx(name: &str) -> Option<FontFamily> {
 
 /// `<w:sz>` / `<w:szCs>` `w:val` (half-points) as points.
 ///
-/// Issue #501 - clamped into Word's `1..=1638` pt
-/// ([`engine::MAX_FONT_SIZE_PT`]: `w:val` 2..=3276) so a hostile
-/// `w:val="4294967295"` (2.1 billion pt) never reaches layout; a clamped
-/// value is reported as [`DocxWarning::MeasureClamped`] (in twips, like
-/// every measure; the source bytes are kept).
+/// Issue #501 - clamped into what Word shows, `0.5..=1638` pt
+/// ([`engine::clamp_font_size_pt`]: `w:val` 1..=3276, and 0 is shown like 1,
+/// issue #1039) so a hostile `w:val="4294967295"` (2.1 billion pt) never
+/// reaches layout; a clamped value is reported as
+/// [`DocxWarning::MeasureClamped`] (in twips, like every measure; the source
+/// bytes are kept).
 fn half_points(e: &BytesStart) -> Option<f32> {
     let raw = attr_val(e, b"w:val")?;
     let half_pts = match raw.trim().parse::<u32>() {
@@ -343,11 +351,9 @@ pub fn apply_rpr(name: &[u8], e: &BytesStart, style: &mut SpanStyle) {
             let raw = attr_val(e, b"w:val");
             let pct = raw
                 .as_deref()
-                .and_then(|v| v.trim().trim_end_matches('%').parse::<f64>().ok())
-                .filter(|v| v.is_finite());
-            if let Some(v) = pct {
-                let max = f64::from(engine::MAX_CHAR_SCALE_PCT);
-                style.advanced.scale_pct = Some(v.round().clamp(1.0, max) as u16);
+                .and_then(|v| v.trim().trim_end_matches('%').parse::<f64>().ok());
+            if let Some(v) = pct.and_then(engine::said_char_scale) {
+                style.advanced.scale_pct = Some(v);
             }
         }
         b"w:vertAlign" => {
@@ -468,6 +474,16 @@ pub fn apply_rpr(name: &[u8], e: &BytesStart, style: &mut SpanStyle) {
             };
             style.lang = (lang != engine::Lang::default()).then(|| Box::new(lang));
         }
+        /* Issue #912 — READ-ONLY, the same way. */
+        b"w:kern" => {
+            if let Some(from) = char_measure(e, 2.0) {
+                style.typography.kern_from_half_pt = Some(from.max(0) as u16);
+            }
+        }
+        b"w14:ligatures" => {
+            let kinds = attr_val(e, b"w14:val").unwrap_or_default();
+            style.typography.ligatures = Some(engine::Typography::ligatures_of(kinds.trim()));
+        }
         _ => {}
     }
 }
@@ -508,7 +524,9 @@ mod tests {
         assert!(rpr_child_is_modeled(b"w:rStyle"));
         assert!(rpr_child_is_modeled(b"w:bCs"));
         assert!(rpr_child_is_modeled(b"w:iCs"));
-        assert!(!rpr_child_is_modeled(b"w:lang"));
+        for read in [&b"w:lang"[..], b"w:kern", b"w14:ligatures"] {
+            assert!(rpr_child_is_read(read) && !rpr_child_is_modeled(read));
+        }
     }
 
     /// Issue #84 — folding a captured paragraph-mark `<w:rPr>` applies

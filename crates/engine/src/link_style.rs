@@ -102,6 +102,7 @@ impl LinkLook {
             font_bindings: _,
             color_theme,
             lang: _,
+            typography: _,
             vanish: _,
             advanced,
             /* No character style says it (issue #852). */

@@ -14,15 +14,13 @@
 //! the row as a whole; the table assembly ([`crate::table`]) takes the
 //! table-wide ones from the first row of a table.
 //!
-//! Not modelled (no engine counterpart yet, issue #624): the leading /
-//! trailing row offsets (`sprmTWidthBefore` / `sprmTWidthAfter`),
-//! absolute table positioning (sprmTPc / sprmTDxaAbs / …), cell spacing,
-//! text flow, fit-text / no-wrap, the table style (`sprmTIstd` only
+//! Not modelled (issue #624): absolute table positioning (sprmTPc /
+//! sprmTDxaAbs / …), the table style (`sprmTIstd` only
 //! separates tables, 2.4.3), the `sprmTInsert` / `sprmTDelete` /
 //! `sprmTDxaCol` cell operations Word writes only inside `sprmPTableProps`
 //! (which is not processed: Word also writes `sprmTDefTable` for every
 //! row, 2.4.3). A tracked change of the formatting (`sprmTPropRMark`) is only
-//! noticed (issue #660): the row shows what the modifiers behind its wall say.
+//! noticed (issue #1285): the row shows what the modifiers behind its wall say.
 
 use engine::{
     Alignment, BorderStroke, CellBorders, CellMargins, CellTextDirection, CellTextFlow, CellWidth,
@@ -58,9 +56,13 @@ const T_VERT_ALIGN: u16 = 0xD62C;
 const T_SET_SHD: u16 = 0xD62D;
 const T_SET_SHD_ODD: u16 = 0xD62E;
 const T_SET_BRC: u16 = 0xD62F;
+const T_TEXT_FLOW: u16 = 0x7629;
 const T_CELL_PADDING: u16 = 0xD632;
+const T_CELL_SPACING_DEFAULT: u16 = 0xD633;
 const T_CELL_PADDING_DEFAULT: u16 = 0xD634;
 const T_CELL_WIDTH: u16 = 0xD635;
+const T_FIT_TEXT: u16 = 0xF636;
+const T_F_CELL_NO_WRAP: u16 = 0xD639;
 const T_ISTD: u16 = 0x563A;
 const T_F_BIDI90: u16 = 0x5664;
 const T_F_CANT_SPLIT: u16 = 0x3466;
@@ -162,6 +164,9 @@ pub(crate) struct Tap {
     pub(crate) autofit: bool,
     /// `sprmTCellPaddingDefault`: the table's default cell margins.
     pub(crate) padding: CellMargins,
+    /// `sprmTCellSpacingDefault`: how far the cells of the row stand from
+    /// each other.
+    pub(crate) spacing: Option<CellWidth>,
     /// `sprmTIstd`: the table style (only compared: two rows with
     /// different styles belong to different tables, 2.4.3).
     pub(crate) istd: Option<u16>,
@@ -356,6 +361,30 @@ impl Tap {
                     }
                 }
             }
+            /* CellRangeTextFlow and CellRangeFitText: an ItcFirstLim, then a
+            TextFlow or a Bool8; CellRangeNoWrap has its size in front. */
+            T_TEXT_FLOW => {
+                if let (Some(&first), Some(&lim), Some(flow)) =
+                    (op.first(), op.get(1), u16_at(op, 2))
+                {
+                    for cell in self.range(first, lim) {
+                        cell.text.direction = text_flow(flow);
+                    }
+                }
+            }
+            T_FIT_TEXT | T_F_CELL_NO_WRAP => {
+                let fit = p.op == T_FIT_TEXT;
+                let op = op.get(usize::from(!fit)..).unwrap_or_default();
+                if let [first, lim, on, ..] = *op {
+                    for cell in self.range(first, lim) {
+                        let slot = match fit {
+                            true => &mut cell.text.fit,
+                            false => &mut cell.text.no_wrap,
+                        };
+                        *slot = (on != 0).then_some(true);
+                    }
+                }
+            }
             /* An ItcFirstLim: sprmTMerge makes the range one merged set
             (its first cell owns the region), sprmTSplit undoes it. */
             T_MERGE | T_SPLIT => {
@@ -385,16 +414,24 @@ impl Tap {
             /* CSSAOperand: cb 6, then a CSSA — ItcFirstLim, grfbrc (0x01
             top, 0x02 left, 0x04 bottom, 0x08 right), ftsWidth (ftsNil or
             ftsDxa), wWidth. */
-            T_CELL_PADDING_DEFAULT | T_CELL_PADDING => {
+            T_CELL_PADDING_DEFAULT | T_CELL_PADDING | T_CELL_SPACING_DEFAULT => {
                 let (Some(&first), Some(&lim), Some(&sides), Some(&fts), Some(w)) =
                     (op.get(1), op.get(2), op.get(3), op.get(4), u16_at(op, 5))
                 else {
                     return;
                 };
+                /* 0x13: the same measure, set by Word itself (a page from
+                the web). */
+                let w = i32::from(w).min(MAX_POINT_FIELD_TWIPS);
+                if p.op == T_CELL_SPACING_DEFAULT {
+                    if matches!(fts, 3 | 0x13) {
+                        self.spacing = (w > 0).then_some(CellWidth::Dxa(w));
+                    }
+                    return;
+                }
                 if fts != 3 {
                     return;
                 }
-                let w = i32::from(w).min(MAX_POINT_FIELD_TWIPS);
                 if p.op == T_CELL_PADDING_DEFAULT {
                     set_margins(&mut self.padding, sides, w);
                 } else {
@@ -453,6 +490,17 @@ fn set_margins(m: &mut CellMargins, sides: u8, w: i32) {
     }
 }
 
+/// How the lines of a cell run (2.9.325 `TextFlow`); `None` = across.
+fn text_flow(flow: u16) -> Option<CellTextDirection> {
+    match flow {
+        1 => Some(CellTextDirection::TbRl),
+        3 => Some(CellTextDirection::BtLr),
+        4 => Some(CellTextDirection::LrTbV),
+        5 => Some(CellTextDirection::TbRlV),
+        _ => None,
+    }
+}
+
 /// The six table border edges, in the operand order.
 fn six_edges(e: impl Fn(usize) -> Option<BorderStroke>) -> CellBorders {
     CellBorders {
@@ -479,14 +527,7 @@ fn tc80(tc: &[u8]) -> CellDef {
         vert_merge: ((grf >> 5) & 3) as u8,
         v_align: ((grf >> 7) & 3) as u8,
         text: CellTextFlow {
-            /* TextFlow (2.9.325). */
-            direction: match (grf >> 2) & 7 {
-                1 => Some(CellTextDirection::TbRl),
-                3 => Some(CellTextDirection::BtLr),
-                4 => Some(CellTextDirection::LrTbV),
-                5 => Some(CellTextDirection::TbRlV),
-                _ => None,
-            },
+            direction: text_flow(grf >> 2 & 7),
             fit: (grf & 1 << 12 != 0).then_some(true),
             no_wrap: (grf & 1 << 13 != 0).then_some(true),
         },

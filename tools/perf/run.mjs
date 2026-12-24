@@ -23,7 +23,8 @@
  * from the pages on screen, never from the length of the document: --strict
  * gates both the time (`PINS`) and the ratio of the two states
  * (`LONG_DOC_GROWTH`), which does not depend on the machine. So do a click
- * and one step of a drag on that page (issue #1144). The same keys
+ * and one step of a drag on that page (issue #1144), and a letter in a
+ * footnote of the first page (issue #1337), by the ratio alone. The same keys
  * (issue #1071) in a table of 5,000 rows (`table-5000r.docx`), which is one
  * block, and in the paragraph above it, with the wasm heap a hundred undo
  * steps leave behind. Its columns state no width, so a letter in the widest
@@ -33,6 +34,10 @@
  *   node run.mjs                    — report only, Tier-2 budgets
  *   node run.mjs --hardware tier-1  — Tier-1 (stricter) budgets
  *   node run.mjs --strict           — a budget breach exits non-zero
+ *   node run.mjs --book             - a book of 300 pages worked in, near its
+ *                                     beginning and near page 200 (`book.mjs`);
+ *                                     printed, never a gate, and nothing else
+ *                                     (`--lang ar`: the same book in Arabic)
  *
  * Issue #470 — needs the Vite dev server (the `window.__dispatch` hooks), and
  * finds it the way `ts/playwright.config.ts` does (`tools/lib/port.mjs`): the
@@ -167,6 +172,8 @@ const LONG_KEYS = {
 /* Issue #1071 - above the table: neither key that moves the caret, which
    would end up in it. */
 const { arrow: _arrow, down: _down, ...EDIT_KEYS } = LONG_KEYS;
+/* Issue #1337 - in a note, which stays as long as it is. */
+const NOTE_KEYS = { letter: LONG_KEYS.letter, Backspace: LONG_KEYS.Backspace };
 /* Issue #1144 - and with the pointer: one step of a drag from the caret, then
    a click, which leaves a caret for the next letter. Held to the ratio alone:
    no pin has been measured. `page` counts from 1. */
@@ -257,6 +264,12 @@ console.log(
     `[perf] origin=${devServer.describe()} hardware=${hardware} mode=${strict ? 'strict' : 'report'}`,
 );
 
+if (argv.includes('--book')) {
+    const { measureBook } = await import('./book.mjs');
+    await measureBook(ORIGIN, { lang: argValue('--lang', 'en') });
+    process.exit(0);
+}
+
 const browser = await chromium.launch({ headless: true, channel: 'chrome' });
 let coldStartMs = 0;
 let workerBootMs = null;
@@ -267,6 +280,7 @@ let openDocMs = null;
 let openDocPages = null;
 let tables = null;
 let longDoc = null;
+let longNote = null;
 let longTable = null;
 try {
     /* A server this run just booted has transformed nothing yet: its first
@@ -421,6 +435,18 @@ try {
             keys: pointerToo,
         }),
     };
+    const inANote = {
+        caret: () => ({
+            type: 'INSERT_FOOTNOTE',
+            at: { path: { steps: [{ kind: 'BLOCK', idx: 1 }] }, offset: 0 },
+        }),
+        rounds: LONG_ROUNDS,
+        keys: () => NOTE_KEYS,
+    };
+    longNote = {
+        first: await keysInLongDocument(browser, ORIGIN, LONG_DOC, { whole: false, ...inANote }),
+        all: await keysInLongDocument(browser, ORIGIN, LONG_DOC, { whole: true, ...inANote }),
+    };
     longTable = {
         inside: await keysInLongDocument(browser, ORIGIN, LONG_TABLE, {
             whole: true,
@@ -497,6 +523,8 @@ const keyTimes = (samples) =>
 for (const [name, run] of [
     ['500p, first pages (#922)  ', longDoc?.first],
     ['500p, all pages (#922)    ', longDoc?.all],
+    ['a note, first pages (#1337)', longNote?.first],
+    ['a note, all pages (#1337)  ', longNote?.all],
     ['5,000-row table (#1071)   ', longTable?.inside],
     ['above that table (#1071)  ', longTable?.above],
 ]) {
@@ -562,30 +590,38 @@ if (tables !== null && tables.openMs >= 0) {
 }
 
 /* Issue #922 - a key in a long document: against its pin, and against the
-   same key with only the first pages laid out. */
-if (longDoc !== null) {
-    const { first, all } = longDoc;
-    if (first.samples === null || all.samples === null) {
-        breaches.push('500p.docx did not open or did not lay out as asked');
-    } else {
-        for (const [key, pin] of [
+   same key with only the first pages laid out. Issue #1337 - and in a note. */
+for (const [where, states, keys] of [
+    [
+        '500p',
+        longDoc,
+        [
             ['letter', PINS.longDocLetterP50Ms],
             ['arrow', PINS.longDocArrowP50Ms],
             ['drag', Infinity],
             ['click', Infinity],
-        ]) {
-            const few = percentile(first.samples[key], 50);
-            const whole = percentile(all.samples[key], 50);
-            const most = few * LONG_DOC_GROWTH.factor + LONG_DOC_GROWTH.plusMs;
-            const shown = `500p ${key} p50 ${whole.toFixed(1)}ms`;
-            if (whole >= pin) breaches.push(`${shown} (pin ${pin}ms)`);
-            if (whole >= most) {
-                breaches.push(`${shown} against ${few.toFixed(1)}ms with the first pages only`);
-            }
+        ],
+    ],
+    ['500p, in a note:', longNote, Object.keys(NOTE_KEYS).map((key) => [key, Infinity])],
+]) {
+    if (states === null) continue;
+    const { first, all } = states;
+    if (first.samples === null || all.samples === null) {
+        breaches.push(`${where} did not open or did not lay out as asked`);
+        continue;
+    }
+    for (const [key, pin] of keys) {
+        const few = percentile(first.samples[key], 50);
+        const whole = percentile(all.samples[key], 50);
+        const most = few * LONG_DOC_GROWTH.factor + LONG_DOC_GROWTH.plusMs;
+        const shown = `${where} ${key} p50 ${whole.toFixed(1)}ms`;
+        if (whole >= pin) breaches.push(`${shown} (pin ${pin}ms)`);
+        if (whole >= most) {
+            breaches.push(`${shown} against ${few.toFixed(1)}ms with the first pages only`);
         }
-        if (Math.abs(all.pages - NOMINAL_LONG_PAGES) > NOMINAL_LONG_PAGES * NOMINAL_PAGE_TOLERANCE) {
-            breaches.push(`500p.docx lays out to ${all.pages} pages, not ~${NOMINAL_LONG_PAGES}`);
-        }
+    }
+    if (Math.abs(all.pages - NOMINAL_LONG_PAGES) > NOMINAL_LONG_PAGES * NOMINAL_PAGE_TOLERANCE) {
+        breaches.push(`${where} lays out to ${all.pages} pages, not ~${NOMINAL_LONG_PAGES}`);
     }
 }
 

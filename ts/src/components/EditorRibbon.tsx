@@ -53,6 +53,7 @@ import {
     HeaderFooterTools,
     HistoryButtons,
     HorizontalLineButton,
+    HyphenationMenu,
     Icon,
     IndentBoxes,
     IndentButtons,
@@ -76,16 +77,21 @@ import {
     PageSetupButton,
     PageSetupMenus,
     ParagraphBordersButton,
+    ParagraphDialogButton,
     ParagraphShadingButton,
     PictureSizeBoxes,
     PictureSizeButton,
     RemoveListButton,
     ResetPictureButton,
+    RestrictEditingButton,
     Ribbon,
     RibbonGroup,
     RibbonTab,
     RotateMenu,
     RulerButton,
+    ShapeFillMenu,
+    ShapeOutlineMenu,
+    ShapesMenu,
     ShowCommentsButton,
     SortButton,
     SpacingBoxes,
@@ -98,6 +104,7 @@ import {
     TableLayoutButton,
     TextBoxButton,
     TextDirectionButton,
+    TextMarginsButton,
     ThemeMenu,
     TocButton,
     TrackChangesButton,
@@ -193,6 +200,7 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                             <HeadingNumbersMenu />
                             <RemoveListButton />
                             <SortButton />
+                            <ParagraphDialogButton />
                         </>
                     }
                 >
@@ -254,6 +262,7 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                     }
                 >
                     <TextBoxButton />
+                    <ShapesMenu />
                     <DropCapMenu />
                 </RibbonGroup>
             </RibbonTab>
@@ -266,6 +275,7 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                     more={
                         <>
                             <LineNumbersMenu />
+                            <HyphenationMenu />
                             <PageSetupButton />
                         </>
                     }
@@ -332,6 +342,9 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                 >
                     <ChangeButtons />
                 </RibbonGroup>
+                <RibbonGroup label="Protect" icon={<Icon name="lock" />}>
+                    <RestrictEditingButton />
+                </RibbonGroup>
             </RibbonTab>
 
             <RibbonTab label="View">
@@ -397,6 +410,13 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
 
             <RibbonTab label="Shape" when={isShape()}>
                 <Show when={isDrawing()}>
+                    <RibbonGroup label="Shape styles" icon={<Icon name="shape-fill" />} keep={4}>
+                        <ShapeFillMenu />
+                        <ShapeOutlineMenu />
+                    </RibbonGroup>
+                    <RibbonGroup label="Text" icon={<Icon name="text-margins" />} keep={0}>
+                        <TextMarginsButton />
+                    </RibbonGroup>
                     <RibbonGroup label="Accessibility" icon={<Icon name="alt-text" />} keep={1}>
                         <AltTextButton />
                     </RibbonGroup>

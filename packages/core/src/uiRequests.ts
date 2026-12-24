@@ -9,6 +9,7 @@ import type { EngineHandle } from './EngineProvider';
 
 export type UiRequest =
     | 'font-dialog'
+    | 'paragraph-dialog'
     | 'formatting-marks'
     | 'new-comment'
     /* The card of the link at the caret (issue #891). */
@@ -18,6 +19,7 @@ export type UiRequest =
     | 'cross-reference'
     | 'table-of-figures'
     | 'bookmark'
+    | 'restrict-editing'
     /* Answered by the host's text input. */
     | 'cut'
     | 'copy'

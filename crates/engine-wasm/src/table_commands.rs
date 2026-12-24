@@ -8,9 +8,9 @@
 //! crash-recovery journal ([`Engine::table_journal_entry`]), because a
 //! replay has no layout.
 //!
-//! With Track Changes on, Word records table property changes as
-//! `tblPrChange` / `trPrChange` / `tcPrChange`; the model does not hold
-//! those yet (#660), so the commands apply untracked. The paragraph
+//! With Track Changes on, what a table, its rows and its cells were is
+//! recorded (issue #660, `engine::PropsChange`): every handler that sets them
+//! another way goes through `Engine::apply_table_format`. The paragraph
 //! alignment of the nine-button grid is recorded like any other.
 
 use super::*;
@@ -211,7 +211,7 @@ fn align_cells(
     doc: &DocumentTree,
     table: &EngineBlockPath,
     rect: engine::GridRect,
-    align: engine::Alignment,
+    align: bridge::Alignment,
     review: Option<engine::ReviewStamp<'_>>,
 ) -> Option<DocumentTree> {
     let mut out: Option<DocumentTree> = None;
@@ -234,9 +234,8 @@ fn align_cells(
             path: last,
             offset: end as u32,
         };
-        let next = base.paragraph_command(start, end, review, |d, s, e| {
-            d.try_set_alignment(s, e, align)
-        });
+        let next =
+            base.paragraph_command(start, end, review, |d, s, e| align_range(d, s, e, align));
         out = next.or(out);
     }
     out
@@ -279,10 +278,10 @@ impl Engine {
             Some(id) => format!("Table style {}", self.table_style_name(id)),
             None => "Table style cleared".to_owned(),
         };
-        self.apply_table_edit(
+        self.apply_table_format(
+            &epath,
             |d| d.try_apply_table_style(&epath, style_id.as_deref()),
             &done,
-            true,
         )
     }
 
@@ -363,7 +362,7 @@ impl Engine {
     /// The innermost table the selection is in and the grid rectangle of it
     /// that is selected: the cell rectangle, the cells a text selection
     /// runs through, or the caret's cell.
-    fn selected_cells(&self) -> Option<(bridge::BlockPath, engine::GridRect)> {
+    pub(crate) fn selected_cells(&self) -> Option<(bridge::BlockPath, engine::GridRect)> {
         let sel = self.selection.as_ref()?;
         if let SelectionKind::TableCells {
             table_path,
@@ -408,6 +407,15 @@ impl Engine {
             }
         };
         Some((table, rect))
+    }
+
+    /// Whether nothing but text of one cell is selected, or nothing at all.
+    pub(crate) fn selection_in_one_cell(&self) -> bool {
+        self.selection.as_ref().is_some_and(|s| {
+            s.kind == SelectionKind::Linear
+                && innermost_cell_path(&s.caret.path)
+                    .is_some_and(|cell| s.anchor.path.steps.starts_with(&cell.steps))
+        })
     }
 
     /// [`Self::selected_cells`] when both ends of the selection are in that
@@ -483,7 +491,7 @@ impl Engine {
         table: &engine::Table,
     ) -> Option<(Twips, Twips)> {
         let cfg = self.layout_cfg.as_ref()?;
-        if self.fonts.is_empty() {
+        if !self.has_faces() {
             return None;
         }
         let scale = self.scale();
@@ -662,7 +670,7 @@ impl Engine {
             bottom: c.from_row.max(c.to_row),
             right: c.from_col.max(c.to_col),
         });
-        let horizontal = cells.as_ref().and_then(|c| c.horizontal).map(engine_align);
+        let horizontal = cells.as_ref().and_then(|c| c.horizontal);
         let edit = engine::TablePropsEdit {
             bidi_visual,
             alignment: alignment.map(|a| match a {
@@ -712,7 +720,8 @@ impl Engine {
         let epath = bridge_to_engine_path(path);
         let date = self.tracking_changes.then(|| self.current_review_date());
         let author = self.review_author.clone();
-        self.apply_table_edit(
+        self.apply_table_format(
+            &epath,
             |d| {
                 let edited = d.try_edit_table_props(&epath, &edit);
                 let (Some(align), Some(rect)) = (horizontal, rect) else {
@@ -726,7 +735,6 @@ impl Engine {
                 align_cells(base, &epath, rect, align, review).or(edited)
             },
             done,
-            true,
         )
     }
 
@@ -758,7 +766,8 @@ impl Engine {
                 )
                 .unwrap_or_default(),
         };
-        self.apply_table_edit(
+        self.apply_table_format(
+            &epath,
             |d| match axis {
                 TableAxis::Rows => d.try_distribute_rows(&epath, (from, to), &measured),
                 TableAxis::Columns => d.try_distribute_columns(&epath, (from, to), &measured),
@@ -767,7 +776,6 @@ impl Engine {
                 TableAxis::Rows => "Rows distributed evenly",
                 TableAxis::Columns => "Columns distributed evenly",
             },
-            true,
         )
     }
 
@@ -804,7 +812,11 @@ impl Engine {
             }
             bridge::TableAutoFit::Fixed => (engine::AutoFit::Fixed, "Column widths fixed"),
         };
-        self.apply_table_edit(|d| d.try_autofit_table(&epath, mode, &measured), done, true)
+        self.apply_table_format(
+            &epath,
+            |d| d.try_autofit_table(&epath, mode, &measured),
+            done,
+        )
     }
 
     /// The laid-out column widths; none without a layout.
@@ -864,22 +876,16 @@ impl Engine {
         }
     }
 
-    /// `Command::DeleteTableSelection` (issue #1064): the rows or columns the
-    /// selection touches. A caret in a merged cell stands for the first row
-    /// (column) it spans, as `DeleteRow` has it; several cells for all of
-    /// theirs.
-    pub(crate) fn do_delete_table_selection(&mut self, axis: TableAxis) -> Event {
-        let Some((path, rect)) = self.selected_cells() else {
-            return Event::error_kind(
-                bridge::ErrorKind::NoSuchTarget,
-                "DeleteTableSelection: the selection is in no table",
-            );
-        };
-        let in_one_cell = self.selection.as_ref().is_some_and(|s| {
-            s.kind == SelectionKind::Linear
-                && innermost_cell_path(&s.caret.path)
-                    .is_some_and(|cell| s.anchor.path.steps.starts_with(&cell.steps))
-        });
+    /// The rows or columns the selection touches, with their table and the
+    /// column the selection begins in. A caret in a merged cell stands for
+    /// the first row (column) it spans, as `DeleteRow` has it; several cells
+    /// for all of theirs.
+    pub(crate) fn selected_lines(
+        &self,
+        axis: TableAxis,
+    ) -> Option<(bridge::BlockPath, engine::TableLines, u32)> {
+        let (path, rect) = self.selected_cells()?;
+        let in_one_cell = self.selection_in_one_cell();
         let last = |from: u32, to: u32| if in_one_cell { from } else { to };
         let lines = match axis {
             TableAxis::Rows => engine::TableLines::Rows(rect.top, last(rect.top, rect.bottom)),
@@ -887,7 +893,18 @@ impl Engine {
                 engine::TableLines::Columns(rect.left, last(rect.left, rect.right))
             }
         };
-        self.delete_table_lines("DeleteTableSelection", path, lines, rect.left)
+        Some((path, lines, rect.left))
+    }
+
+    /// `Command::DeleteTableSelection` (issue #1064).
+    pub(crate) fn do_delete_table_selection(&mut self, axis: TableAxis) -> Event {
+        let Some((table, lines, col)) = self.selected_lines(axis) else {
+            return Event::error_kind(
+                bridge::ErrorKind::NoSuchTarget,
+                "DeleteTableSelection: the selection is in no table",
+            );
+        };
+        self.delete_table_lines("DeleteTableSelection", table, lines, col)
     }
 
     /// `Command::DeleteTable`, and with `line` `DeleteRow` / `DeleteColumn`:
@@ -932,24 +949,6 @@ impl Engine {
             return refused;
         }
         let epath = bridge_to_engine_path(table.clone());
-        let going = match lines {
-            engine::TableLines::Rows(top, bottom) => engine::GridRect {
-                top,
-                left: 0,
-                bottom,
-                right: engine::MAX_TABLE_COLS,
-            },
-            engine::TableLines::Columns(left, right) => engine::GridRect {
-                top: 0,
-                left,
-                bottom: engine::MAX_TABLE_ROWS,
-                right,
-            },
-        };
-        let locked = self.with_selection_doc(|d| cell_paste::locked_in_cells(d, &epath, going));
-        if let Some(why) = locked {
-            return self.refuse_control_edit(command, None, why);
-        }
         let date = self.tracking_changes.then(|| self.current_review_date());
         let review = self.review_stamp(date.as_deref());
         let Some((doc, place, whole)) = self.with_selection_page(|d| {
@@ -1027,10 +1026,6 @@ impl Engine {
         keys: Vec<bridge::TableSortKey>,
         header: bool,
     ) -> Event {
-        /* Issue #1095 — rows that changed places leave no tracked change. */
-        if let Some(refused) = self.refuse_untracked("SortTable: a sort") {
-            return refused;
-        }
         if let Err(e) =
             self.validate_table_cmd("SortTable", &path, Some(from.max(to)), None, |_| Ok(()))
         {
@@ -1045,8 +1040,12 @@ impl Engine {
                 descending: k.descending,
             })
             .collect();
-        let sorted =
-            self.with_selection_doc(|d| d.try_sort_rows(&epath, (from, to), &keys, header));
+        let date = self.tracking_changes.then(|| self.current_review_date());
+        let review = self.review_stamp(date.as_deref());
+        let sorted = self.with_selection_doc(|d| match review {
+            Some(review) => d.tracked_sort_rows(&epath, (from, to), &keys, header, review),
+            None => d.try_sort_rows(&epath, (from, to), &keys, header),
+        });
         match sorted {
             Ok(sorted) => self.apply_table_edit(move |_| sorted, "Table sorted", true),
             Err(engine::SortRefusal::VerticalMerge) => Event::error_kind(
@@ -1056,6 +1055,11 @@ impl Engine {
             Err(engine::SortRefusal::BadKeys) => Event::error_kind(
                 bridge::ErrorKind::InvalidArgument,
                 "SortTable: one to three columns of the table are needed to sort by",
+            ),
+            Err(engine::SortRefusal::Untrackable) => Event::error_kind(
+                bridge::ErrorKind::CannotTrackChange,
+                "SortTable: a row with a comment, a bookmark, a note or a content control would \
+                 have to change its place, which cannot be tracked; turn off Track Changes to sort",
             ),
             Err(engine::SortRefusal::NoTable) => Event::error_kind(
                 bridge::ErrorKind::NoSuchTarget,

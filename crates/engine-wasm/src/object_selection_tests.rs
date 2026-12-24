@@ -270,6 +270,13 @@ fn inserts() -> Vec<Command> {
             linear: "x/y".into(),
             replace: false,
         },
+        Command::InsertShape {
+            at: None,
+            shape: bridge::ShapePreset::Arrow,
+            width_emu: 914_400,
+            height_emu: 914_400,
+        },
+        Command::InsertTextWrappingBreak,
     ]
 }
 
@@ -303,7 +310,7 @@ fn what_is_put_in_goes_behind_the_selected_picture() {
         }
     }
     /* What goes into a cell or a story at all. */
-    let everywhere = [0, 1, 2, 5, 10, 12, 13, 15].map(|i| inserts()[i].kind().name());
+    let everywhere = [0, 1, 2, 5, 10, 12, 13, 15, 16].map(|i| inserts()[i].kind().name());
     for (name, insert) in refused {
         assert!(name != "body" && !everywhere.contains(&insert), "{insert}");
     }

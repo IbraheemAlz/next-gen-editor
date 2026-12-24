@@ -27,6 +27,9 @@ paths:
 - **Cells that stand apart (#877, measured)** have a box each with four lines inside it, the table's outer borders frame them all. Between two cells lie two spacings, between a cell and the frame one more.
 - **A page cut (#923, measured)** closes with the table's bottom border and opens with its top one, each with its room (`TableRowBox::{close, stand_under}`); a cell's own border stays, under a repeated header row the inner line does.
 - **Merged cells: `layout::table_merge` (#1053).** The LAST row of the merge takes what the text needs beyond its rows; vertical alignment is over all of them; the part below a cut goes on with the start's look.
+- **Where a table breaks at the end of a page is `layout/src/paginate/table_cut.rs`.** The first unit without room (a row, or the rows a merged cell ties together: #168) is cut inside where every cell keeps a line above; rows whose first paragraph keeps with the next one (#156, `TableRowBox::keep_next`) go on with it as long as a page holds them together. A row that fits only without the copies of the heading rows gets a page without them (#157), a table in a cell is cut like one of the body, without copies (#159, `split_nested`). No page shows a table part without a line to read (`table_rest_tests::shows_its_rows`).
+- **The copies of a heading row are a picture of it (#1072).** `TableBox::own_rows` are the rows without them: whoever builds a place out of the boxes (caret lines, cell boxes, pictures, controls, page facts) walks those, painters walk `rows`. A click on a copy lands in the row below it. Word locks the copies too; where its caret goes on such a click is not measured.
+- **Below a cut stands text of rows that are not on the page:** of the merged cells that go on there (`TableCellBox::content_of`). Which rows a part shows is `page_facts::rows_shown`, never the numbers of its rows.
 - **Lines across a cell (#988)** are its `CellBorders::{tl2br, tr2bl}`, drawn by the border routine in a turned system, clipped to the box; left and right are the page's.
 - **A line is at most 12 pt (#926, measured):** `MAX_BORDER_EIGHTH_PT`, the one bound of reader, commands and dialog.
 - **Lines and fills cover whole device pixels (#989, #953):** `BorderUnits::screen` rounds a stroke's bands and its place as ONE, `BorderUnits::fill` sends a fill's edge to the same pixels. The layout, the room of a line and the PDF stay exact, so a scene test compares within a pixel or lays out at a scale where the numbers are whole.
@@ -68,9 +71,11 @@ paths:
   `<w:tblGrid>` and every `<w:tcW>` in step (`engine/src/table_props.rs`).
   `SortTable` (`engine/src/table_sort.rs`: the documented collation, numbers,
   dates; repeating header rows never move) refuses cells merged across rows;
-  comments go with their rows, and one over several covers them afterwards too.
-  Table property changes are not tracked in review mode yet (#660). e2e:
-  `table-tools.spec.ts`.
+  comments and bookmarks go with their rows, and one over several covers them
+  afterwards too. Where rows or columns are deleted or cells pasted over, both
+  stay around what is left (`set_down_cell_bookmarks`, `around_cells_left`,
+  #1134); one that lay wholly inside goes. In review mode all of it is recorded
+  (#660, `review.md`). e2e: `table-tools.spec.ts`, `tracked-table-format.spec.ts`.
 - **Selected cells are highlighted whole (#1130):** `CellBoxes` gives each cell's box once per page, in whole device
   pixels, for a cell rectangle and for a table the selection crosses alike. Never a union of its lines.
 - **Rows and columns go by the selection (#1064):** `DeleteTableSelection` takes
@@ -112,9 +117,15 @@ paths:
   of the row (`engine/src/row_exceptions.rs`) < regions of the style < cell.
 - **A row nothing of which shows (#915)** is left out of the layout
   (`HiddenText::shown_table`): find a row by `TableRowBox::source_row`, never by
-  the place of its box.
+  the place of its box. A head (or last) row that its table style hides takes
+  that part of the look along, or the next row would be hidden in turn (#1039).
 - **Sort of paragraphs and of rows share `table_sort.rs` (#921);**
   `paragraph_run.rs` says which paragraphs a selection reaches and what their
   fields are. Whether a table has a heading row is asked of what its style draws
-  (`draws_heading_row`), never of the style's name. In review mode both sorts and
-  a change of the columns are refused: nothing could record them (#1095, #488).
+  (`draws_heading_row`), never of the style's name. In review mode a sort of rows
+  is recorded; one of paragraphs and a change of the columns are refused (#488).
+- **Text made a table, and back (#920, `engine/src/table_convert.rs`; not measured in Word for the web).** The fields are
+  those of `paragraph_run.rs`, the table is Insert Table's (`fresh_table`). A cell keeps the formatting of the paragraph it
+  came from, list number included; only the separators go. The rows beside the converted ones stay tables. A content
+  control that would be cut is refused, custom XML (nobody sees it) grows around the table. Review mode refuses both.
+  Every dialog takes its separator from `SeparatorSelect`.

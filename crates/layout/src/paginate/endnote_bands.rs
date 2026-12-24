@@ -46,8 +46,7 @@ impl Paginator<'_> {
         if queue.is_empty() {
             return;
         }
-        self.even_out_columns();
-        self.cur_column_index = 0;
+        self.leave_columns();
         let notice_h = self.notice().map_or(0.0, blocks_height);
         while let Some(c) = queue.pop_front() {
             /* Issue #278 — a page the endnotes open still shows its
@@ -83,9 +82,12 @@ impl Paginator<'_> {
                 let fresh = self.page_is_empty() && !self.band_is_open();
                 if !fresh {
                     /* Nothing of it fits here: close the page and retry on
-                    a fresh one (the fresh page always makes progress). */
+                    a fresh one (the fresh page always makes progress), below
+                    the text that had no room either (issue #1056). */
                     queue.push_front(c);
                     self.flush_page();
+                    self.flow(Vec::new());
+                    self.leave_columns();
                     continue;
                 }
                 let (h0, t0, f0) = first_note_slice(&c.blocks, self.gap_rule);
@@ -123,6 +125,14 @@ impl Paginator<'_> {
                 self.flush_page();
             }
         }
+    }
+
+    /// What comes next stands below the text of the active section, which ends
+    /// here, and below a letter that reaches further down (issue #983).
+    fn leave_columns(&mut self) {
+        self.even_out_columns();
+        self.cur_column_index = 0;
+        self.go_below_letters();
     }
 
     /// The last thing on the page being filled is an endnote: the next one

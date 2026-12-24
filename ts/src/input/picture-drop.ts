@@ -13,7 +13,7 @@ import { deviceRatio, editingStoryForPointer, headerFooterZoneAt } from '../stat
 export interface PagePoint {
     page: number;
     at: { x: number; y: number };
-    /** The margin band it is in (`headerFooterZoneAt`). */
+    /** The margin band it belongs to (`headerFooterZoneAt`). */
     band: 'Header' | 'Footer' | null;
 }
 

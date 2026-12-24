@@ -45,7 +45,11 @@ export type {
     CellFill,
     CellTextDirection,
     CellMarginSides,
+    LineDistance,
+    ParagraphPropertiesPatch,
+    ParagraphSetting,
     ParagraphSortKey,
+    ParagraphValues,
     TextFieldsReport,
     TextSeparator,
     TableCellsPatch,
@@ -90,6 +94,13 @@ export type {
     PictureOffset,
     PictureDetails,
     PictureData,
+    ShapeDash,
+    ShapeInsets,
+    ShapeLook,
+    ShapeLookPatch,
+    ShapePaint,
+    ShapePreset,
+    TextBoxFit,
     Color,
     Script,
     FontPriority,
@@ -99,6 +110,8 @@ export type {
     FontSource,
     FontSubstitution,
     MissingStyle,
+    RefusedFont,
+    FontRefusal,
     BridgeFontSources,
     BridgeSlotFormat,
     BridgeSlotFormats,
@@ -143,6 +156,7 @@ export type {
     BridgeParaPropertiesPatch,
     BridgeSpanStylePatch,
     BridgeStyleProperties,
+    StyleKind,
     BridgeTabStop,
     BridgeTabKind,
     BridgeTabLeader,
@@ -216,6 +230,13 @@ import type {
  * and will migrate into this package in a follow-up. Any implementation
  * matching this shape can be passed to `EngineProvider`.
  */
+/** See `EngineClientLike.observeCommands`. */
+export interface CommandObserver {
+    posted(cmd: Command): void;
+    /** No event: the command could not be run. */
+    answered(cmd: Command, evt: Event | undefined): void;
+}
+
 export interface EngineClientLike {
     dispatch(cmd: Command, transfer?: Transferable[]): Promise<Event>;
     subscribe(fn: (e: Event) => void): () => void;
@@ -308,6 +329,13 @@ export interface EngineClientLike {
      * (`@nge/ui` `mustAskBeforeLeaving`).
      */
     readonly writesInFlight?: number;
+    /**
+     * Optional: tells of every command when it goes to the engine and when it
+     * is answered, in the task of either. After a restart (`RECOVERED`) what
+     * was on its way is answered no more. `createEditorState().working` is made
+     * of it.
+     */
+    observeCommands?(observer: CommandObserver): () => void;
     /**
      * Issue #895 - a save into a FILE of the kind `format` (issue #1193; a
      * `.docx` without one). Any other save of the document counts as done
@@ -576,9 +604,9 @@ export interface RevisionSnapshot {
     /** Issue #262 — a paragraph-MARK revision (a tracked paragraph split
      *  or merge), addressed by the empty range at the paragraph end. */
     mark?: boolean;
-    /** Issue #365 — a tracked table-ROW insertion / deletion: the row's
-     *  index in the top-level table at `block` (`start == end == 0`;
-     *  address it by `revision_id`). */
+    /** Issue #365 — a tracked table-ROW insertion / deletion, or (issue
+     *  #660, `formatted`) the row that was set another way: its index in the
+     *  table (`start == end == 0`; address it by `revision_id`). */
     row?: number;
     /** Issue #382 — a tracked PARAGRAPH-PROPERTY change (`<w:pPrChange>`,
      *  kind `format`) over the whole paragraph (`start` 0, `end` its
@@ -586,9 +614,11 @@ export interface RevisionSnapshot {
     para_props?: boolean;
     /** Issue #967 — what was formatted when it is neither text nor a
      *  paragraph: a SECTION (`<w:sectPrChange>`, kind `format`: its margins,
-     *  columns, page borders ...). `start == end` is the section's end;
-     *  address it by `revision_id`. */
-    formatted?: 'section';
+     *  columns, page borders ...; `start == end` is the section's end), or,
+     *  issue #660, a TABLE (`<w:tblPrChange>`: its style, borders, widths),
+     *  one of its rows (`<w:trPrChange>`, `row` names it) or a cell of that
+     *  row (`<w:tcPrChange>`). Address it by `revision_id`. */
+    formatted?: 'section' | 'table';
     /** Issue #304 — the revision's stable id: unique per row, unchanged
      *  by edits elsewhere (two wrappers over one range are two ids).
      *  Pass it to `acceptRevision` / `rejectRevision`. Optional so

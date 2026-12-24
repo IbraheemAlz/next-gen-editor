@@ -45,26 +45,33 @@ use crate::parts::shape_vml::Turn;
 use crate::parts::textbox::VML_BOX;
 
 /// The replacements to make in the source, and the source.
-struct Edits<'a> {
+pub(crate) struct Edits<'a> {
     text: &'a str,
     /// Bytes `range` become `text`; an empty range inserts.
     list: Vec<(Range<usize>, String)>,
 }
 
-impl Edits<'_> {
+impl<'a> Edits<'a> {
+    pub fn of(text: &'a str) -> Self {
+        Edits {
+            text,
+            list: Vec::new(),
+        }
+    }
+
     /// The bytes at `at` become `new`, when that is a change.
-    fn set(&mut self, at: &Range<usize>, new: String) {
+    pub fn set(&mut self, at: &Range<usize>, new: String) {
         if self.text.get(at.clone()) != Some(new.as_str()) {
             self.list.push((at.clone(), new));
         }
     }
 
-    fn insert(&mut self, at: usize, new: String) {
+    pub fn insert(&mut self, at: usize, new: String) {
         self.list.push((at..at, new));
     }
 
     /// The source with every edit made; `None` when two of them overlap.
-    fn apply(mut self) -> Option<String> {
+    pub fn apply(mut self) -> Option<String> {
         /* Stable: two insertions at one place stay in the order made. */
         engine::sort::by_key(&mut self.list, |(at, _)| (at.start, at.end));
         let mut out = String::with_capacity(self.text.len() + 64);
@@ -81,7 +88,7 @@ impl Edits<'_> {
 
 /// The bytes a reader takes of an object: the selected branch of an
 /// `<mc:AlternateContent>`, else all of them.
-fn taken(src: &[u8]) -> Option<Range<usize>> {
+pub(crate) fn taken(src: &[u8]) -> Option<Range<usize>> {
     if !src.starts_with(b"<mc:AlternateContent") {
         return Some(0..src.len());
     }
@@ -90,7 +97,7 @@ fn taken(src: &[u8]) -> Option<Range<usize>> {
 }
 
 /// `at` without the white space at its two ends.
-fn trimmed(src: &[u8], at: Range<usize>) -> Range<usize> {
+pub(crate) fn trimmed(src: &[u8], at: Range<usize>) -> Range<usize> {
     let whole = src.get(at.clone()).unwrap_or_default();
     let front = whole.len() - whole.trim_ascii_start().len();
     let from = at.start + front;
@@ -244,10 +251,7 @@ pub fn patch_drawing(obj: &InlineObject, src: &[u8]) -> Option<String> {
     if whole {
         return Some(patched);
     }
-    let mut edits = Edits {
-        text,
-        list: Vec::new(),
-    };
+    let mut edits = Edits::of(text);
     /* The twin says what the drawing says. One that cannot keeps its bytes:
     only Word 2007 reads them. */
     if !is_vml(inner) {
@@ -306,16 +310,12 @@ fn patch_element(obj: &InlineObject, src: &[u8]) -> Option<String> {
     let (_, old_w, old_h) = scan.image_fields();
     let plan = Plan {
         scan: &scan,
-        picture: obj.is_picture(),
         now: &framing,
         old: (old_w, old_h),
         new,
         at: &at,
     };
-    let mut edits = Edits {
-        text,
-        list: Vec::new(),
-    };
+    let mut edits = Edits::of(text);
     plan.size(&mut edits);
     plan.framing(&mut edits);
     match (scan.anchor.as_deref(), obj.anchor.as_deref()) {
@@ -341,8 +341,6 @@ fn is_relative(element: &str) -> bool {
 struct Plan<'a> {
     /// What the source says.
     scan: &'a DrawingScan,
-    /// It shows a picture: a shape's own size is no sign of how it is turned.
-    picture: bool,
     /// The framing it is to say.
     now: &'a ImageFraming,
     old: (i64, i64),
@@ -371,32 +369,19 @@ impl Plan<'_> {
 
     fn size(&self, edits: &mut Edits) {
         let (text, at) = (edits.text, self.at);
-        if !self.resized() && !self.turned() {
-            return;
+        if !self.resized() {
+            return self.effect_extent(edits);
         }
         if let Some(c) = at.child(text, "wp:extent") {
-            /* What `<wp:extent>` says: the frame, or the turned frame's box
-            for a producer that spelled that. */
-            let says = |framing: &ImageFraming, (w, h): (i64, i64)| {
-                if self.scan.extent_is_bounds {
-                    framing.bounds_emu(w, h)
-                } else {
-                    (w, h)
-                }
-            };
-            let new = says(self.now, self.new);
-            if new != says(&self.scan.framing, self.old) {
-                edits.set(&c.tag, sized(&text[c.tag.clone()], new));
-            }
+            edits.set(&c.tag, sized(&text[c.tag.clone()], self.new));
         }
         if let Some(tag) = &at.extent {
             /* The two extents agree in Word's files; elsewhere the picture's
             own keeps its proportion to the drawing's, inside the bound every
-            drawing measure has. A turned frame is told from its bounding box
-            by the two being equal, so a new turn writes the size itself. */
+            drawing measure has. */
             let source = &text[tag.clone()];
             let scaled = |name: &str, old: i64, new: i64| match int_attr(source, name) {
-                Some(v) if v != old && old > 0 && !(self.picture && self.turned()) => {
+                Some(v) if v != old && old > 0 => {
                     let v = i128::from(v) * i128::from(new) / i128::from(old);
                     v.clamp(0, i128::from(engine::MAX_DRAWING_EMU)) as i64
                 }
@@ -410,7 +395,6 @@ impl Plan<'_> {
             /* The members of a group that names no space for them stand in one
             of its size: named now, or they would not grow with it. */
             if at.group
-                && self.resized()
                 && let Some(end) = at.member_space
             {
                 let was = (int_attr(source, "cx"), int_attr(source, "cy"));
@@ -792,10 +776,11 @@ pub(in crate::schema) mod tests {
         assert!(got.contains(rel_h), "{got}");
     }
 
-    /// A producer that spells the bounding box in `<wp:extent>` gets the new
-    /// bounding box back, and its `effectExtent` zeros stay zeros.
+    /// Issue #868 — the extent is the frame also where it looks like the turned
+    /// one's bounding box: the size goes there, the picture's own keeps its
+    /// proportion to it and the `effectExtent` zeros stay zeros.
     #[test]
-    fn a_bounding_box_extent_stays_one() {
+    fn a_turned_pictures_extent_is_its_frame() {
         let zero = r#"<wp:effectExtent l="0" t="0" r="0" b="0"/>"#;
         let src = drawing(
             r#"<wp:inline distT="0" distB="0" distL="0" distR="0">"#,
@@ -808,12 +793,8 @@ pub(in crate::schema) mod tests {
             1,
         );
         let mut obj = object(&src);
-        assert_eq!(
-            scan_drawing(src.as_bytes()).image_fields().1,
-            1_828_800,
-            "the frame is the picture's own extent"
-        );
-        resize(&mut obj, 914_400, 457_200);
+        assert_eq!(scan_drawing(src.as_bytes()).image_fields().1, 914_400);
+        resize(&mut obj, 457_200, 914_400);
         let got = patch_drawing(&obj, src.as_bytes()).expect("patched");
         assert!(
             got.contains(r#"<wp:extent cx="457200" cy="914400"/>"#),
@@ -821,7 +802,7 @@ pub(in crate::schema) mod tests {
         );
         assert!(got.contains(r#"<a:ext cx="914400" cy="457200"/>"#), "{got}");
         assert!(got.contains(zero), "{got}");
-        assert_eq!(scan_drawing(got.as_bytes()).image_fields().1, 914_400);
+        assert_eq!(scan_drawing(got.as_bytes()).image_fields().1, 457_200);
     }
 
     /// An extent no reader can use is replaced like any other, and hostile

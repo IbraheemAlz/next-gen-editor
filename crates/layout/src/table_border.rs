@@ -226,6 +226,67 @@ pub fn close_last_row(rows: &mut [TableRowBox], outer: &CellBorders) {
     }
 }
 
+/// Between which heights a line inside `cell` of row `r` is seen, the table's
+/// top standing at `y`: the lines above and below the cell are painted over
+/// what it holds, and they cover whole units where the room they have in the
+/// layout is not rounded. The box around a cell's first paragraph lost its top
+/// line there.
+pub fn seen_in_cell(
+    t: &TableBox,
+    r: usize,
+    cell: &TableCellBox,
+    y: f32,
+    units: BorderUnits,
+) -> [f64; 2] {
+    let mut seen = [f64::NEG_INFINITY, f64::INFINITY];
+    let (Some(row), None) = (t.rows.get(r), &cell.turn) else {
+        return seen;
+    };
+    let room = |edge: &Option<BorderStroke>| border_room(edge, units.per_pt as f32);
+    let painted = |edge: &Option<BorderStroke>| {
+        let width = edge.as_ref().map(|s| border_thickness(s, units));
+        width.filter(|w| *w > 0.0)
+    };
+    let edges = &cell.borders;
+    if row.spaced {
+        /* Lines of its own, inside its box. */
+        let (at, size) = cell.frame();
+        let top = y + row.origin.y + at.y;
+        if let Some(w) = painted(&edges.top) {
+            seen[0] = units.start(f64::from(top + room(&edges.top) / 2.0), w) + w;
+        }
+        if let Some(w) = painted(&edges.bottom) {
+            let centre = top + size.height - room(&edges.bottom) / 2.0;
+            seen[1] = units.start(f64::from(centre), w);
+        }
+        return seen;
+    }
+    /* The thickest line above the row, of which it has the room: one that its
+    own cells name, else one of the cells above. */
+    let line = row.border_above;
+    if line > 0.0 {
+        let thickest = |c: &&TableCellBox| room(&c.borders.top) + SAME_LINE > line;
+        let own = row.cells.iter().find(thickest);
+        let width = own.and_then(|c| painted(&c.borders.top));
+        let width = width.unwrap_or_else(|| units.thick(f64::from(line)));
+        seen[0] = units.at(f64::from(y + row.origin.y)) + width;
+    }
+    let bottom = row.origin.y + cell.size.height;
+    let next = t.rows[r + 1..]
+        .iter()
+        .find(|n| n.origin.y + SAME_LINE > bottom);
+    let (line, at) = match next {
+        Some(n) => (n.border_above, n.origin.y),
+        None => t.rows.last().map_or((0.0, bottom), |l| {
+            (l.closing(), l.origin.y + l.size.height - l.closing())
+        }),
+    };
+    if line > 0.0 {
+        seen[1] = units.at(f64::from(y + at));
+    }
+    seen
+}
+
 /// Two positions closer than this (layout units) are one grid line.
 const SAME_LINE: f32 = 0.05;
 

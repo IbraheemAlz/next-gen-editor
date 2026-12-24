@@ -6,7 +6,7 @@
 import { createEffect, createSignal, createUniqueId, For, on, type Component } from 'solid-js';
 import { createEditorCommands, createEditorState } from '@nge/core';
 import { Dialog } from './Dialog';
-import { refusalText } from './ErrorToast';
+import { createAnswer } from './dialogAnswer';
 import { focusEditorInput } from './focus';
 import { t } from './language';
 import {
@@ -28,7 +28,11 @@ export const PageNumberingDialog: Component<PageNumberingDialogProps> = (props) 
     const state = createEditorState();
     const id = createUniqueId();
     const [draft, setDraft] = createSignal<NumberingDraft>(numberingDraft(undefined));
-    const [message, setMessage] = createSignal('');
+    const close = () => {
+        props.onClose();
+        focusEditorInput();
+    };
+    const { problem, say, busy, send } = createAnswer(close);
 
     /* The section as the dialog opens; later selection events must not take
        the user's draft away. */
@@ -38,28 +42,19 @@ export const PageNumberingDialog: Component<PageNumberingDialogProps> = (props) 
             (open) => {
                 if (!open) return;
                 setDraft(numberingDraft(state.sectionGeometry()));
-                setMessage('');
+                say('');
             },
         ),
     );
 
     const edit = (change: Partial<NumberingDraft>) => {
         setDraft({ ...draft(), ...change });
-        setMessage('');
+        say('');
     };
-    const close = () => {
-        props.onClose();
-        focusEditorInput();
-    };
-    const apply = async () => {
+    const apply = () => {
         const first = firstNumber(draft());
-        if ('refusal' in first) {
-            setMessage(first.refusal);
-            return;
-        }
-        const evt = await cmd.setPageNumbering(draft().format, first.startAt);
-        if (evt.type === 'ERROR') setMessage(refusalText(evt));
-        else close();
+        if ('refusal' in first) say(first.refusal);
+        else void send(() => cmd.setPageNumbering(draft().format, first.startAt));
     };
 
     return (
@@ -77,6 +72,7 @@ export const PageNumberingDialog: Component<PageNumberingDialogProps> = (props) 
                         class="nge-btn nge-btn--primary"
                         type="submit"
                         form={`${id}-form`}
+                        disabled={busy()}
                         data-nge-command="SET_PAGE_NUMBERING"
                     >
                         {t('OK')}
@@ -90,7 +86,7 @@ export const PageNumberingDialog: Component<PageNumberingDialogProps> = (props) 
                 noValidate
                 onSubmit={(e) => {
                     e.preventDefault();
-                    void apply();
+                    apply();
                 }}
             >
                 <div class="nge-options__grid nge-options__grid--names">
@@ -148,7 +144,7 @@ export const PageNumberingDialog: Component<PageNumberingDialogProps> = (props) 
                     </div>
                 </div>
                 <p class="nge-form__message" role="alert">
-                    <bdi>{message()}</bdi>
+                    <bdi>{problem()}</bdi>
                 </p>
             </form>
         </Dialog>

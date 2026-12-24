@@ -34,6 +34,7 @@ const OPENED_BY: Record<string, string> = {
     'LineNumbersDialog.tsx': 'LineNumbersMenu.tsx',
     'LinkDialog.tsx': 'LinkButton.tsx',
     'ListStartBox.tsx': 'ListFormatMenus.tsx',
+    'NewStyleDialog.tsx': 'StylesDropdown.tsx',
     'NoteOptionsDialog.tsx': 'NoteOptionsButton.tsx',
     'PageNumberingDialog.tsx': 'PageNumbersMenu.tsx',
     'PageSetupDialog.tsx': 'LayoutControls.tsx',
@@ -41,6 +42,8 @@ const OPENED_BY: Record<string, string> = {
     'SortDialog.tsx': 'SortButton.tsx',
     'StyleEditDialog.tsx': 'StylesDropdown.tsx',
     'TablePropertiesDialog.tsx': 'TableLayoutButton.tsx',
+    'TableToTextDialog.tsx': 'TableLayoutButton.tsx',
+    'TextToTableDialog.tsx': 'InsertTableButton.tsx',
 };
 
 /** The facade members a component calls through `cmd.<member>(`. */

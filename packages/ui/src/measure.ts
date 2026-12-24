@@ -9,6 +9,7 @@
  * into the 0.98 in it was shown as, an edit nobody made (issue #812).
  */
 import { t } from './language';
+import { toWesternDigits, typedDecimal } from './typedNumber';
 
 /** The units the dialogs offer. */
 export type MeasureUnit = 'in' | 'pt';
@@ -62,6 +63,29 @@ export function readMeasure(
         return undefined;
     }
     return Math.min(max, Math.max(min, typed * PT_PER[unit]));
+}
+
+/** Points per unit a length may be typed in, as in Word's boxes; the Arabic
+ *  names are the Arabic Word's. */
+const TYPED_UNITS: Readonly<Record<string, number>> = {
+    pt: 1,
+    in: PT_PER_INCH,
+    '"': PT_PER_INCH,
+    cm: PT_PER_INCH / 2.54,
+    mm: PT_PER_INCH / 25.4,
+    'نقطة': 1,
+    'بوصة': PT_PER_INCH,
+    'سم': PT_PER_INCH / 2.54,
+    'مم': PT_PER_INCH / 25.4,
+};
+
+/** The points a person typed into a dialog's box: a bare number counts in
+ *  `unit`, "2 cm" and "12 pt" say their own; NaN when it is no length. */
+export function typedLength(text: string, unit: MeasureUnit): number {
+    const [, digits = '', suffix = ''] =
+        toWesternDigits(text.trim()).match(/^(-?[\d.,\u066B]+)\s*(\D*)$/) ?? [];
+    const factor = suffix === '' ? PT_PER[unit] : TYPED_UNITS[suffix.toLowerCase()];
+    return typedDecimal(digits) * (factor ?? NaN);
 }
 
 /** The points a text typed into a box of the ribbon stands for, held inside

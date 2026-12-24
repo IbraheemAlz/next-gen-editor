@@ -4,14 +4,19 @@
 //! ([`OBJECT`]) in base64; a text form field is a field, and its element
 //! carries what is set for it ([`FORM`]). What is in either only the file
 //! format knows: whoever copies or pastes hands in what writes or reads it.
+//!
+//! Issue #1089 — a picture is an `<img>`, which has no word for its place, its
+//! border, its effects. The element carries the picture's own markup too,
+//! without the picture: that is what the `<img>` shows.
 
 use crate::chart::ChartSpec;
 use crate::html::{HtmlTarget, PictureSkip, escape_text_into, push_attr};
+use crate::html_control::CopiedControl;
 use crate::html_tags::attr;
 use crate::html_text::push_text;
 use crate::{Block, DocumentTree, Field, FieldSource, ImageBlob};
 use crate::{InlineKind, InlineObject, NoteKind, Paragraph};
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::sync::Arc;
 
 /// The object an element stands for; empty for one that cannot travel.
@@ -35,13 +40,23 @@ const MAX_OBJECTS: usize = 500;
 /// The most bytes the settings of a form field are.
 const MAX_FORM: usize = 64 << 10;
 
+/// The most bytes the markup of a picture is, which holds no picture.
+const MAX_MARKUP: usize = 64 << 10;
+
 /// Writes for the clipboard what HTML has no element for; `None` for what
 /// cannot travel.
 pub trait ObjectWriter {
+    /// Of a picture with an `<img>` of its own: its markup alone.
     fn object(&self, object: &InlineObject) -> Option<Vec<u8>>;
 
-    /// What `field`, a text form field, was read from.
-    fn form(&self, field: &FieldSource) -> Option<Vec<u8>>;
+    /// What `field`, a text form field, was read from, its code as it is now.
+    fn form(&self, field: &Field) -> Option<Vec<u8>>;
+
+    /// The content control that begins with the markup `open`, without what
+    /// is in it ([`crate::html_control`]).
+    fn control(&self, _open: &[u8]) -> Option<CopiedControl> {
+        None
+    }
 
     /// Writes what stands in the notes of `kind`, a part of their own.
     fn in_notes(&self, kind: NoteKind) -> Box<dyn ObjectWriter + '_>;
@@ -54,7 +69,17 @@ pub trait ObjectReader {
     /// are not.
     fn object(&self, bytes: &[u8], taken: &dyn Fn(&str) -> bool) -> Option<PastedObject>;
 
+    /// The markup of a picture that shows `blob`, which is `key` in the
+    /// document it goes to ([`DocumentTree::media`]). `None` too when it is
+    /// the markup of another picture.
+    fn picture(&self, bytes: &[u8], key: &str, blob: &ImageBlob) -> Option<InlineObject>;
+
     fn form(&self, bytes: &[u8]) -> Option<FieldSource>;
+
+    /// The markup the content control in `bytes` begins with.
+    fn control(&self, _bytes: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
 }
 
 /// An object to put into a document, and what it needs there.
@@ -70,14 +95,22 @@ pub struct PastedObject {
 
 /// What the writer of a copy knows of its objects.
 pub(crate) struct Objects<'a> {
-    write: Option<&'a dyn ObjectWriter>,
+    pub(crate) write: Option<&'a dyn ObjectWriter>,
     written: Cell<usize>,
+    /// How many pictures took their markup along.
+    pictures: Cell<usize>,
+    /// Which parts of its file a control may name, asked once.
+    pub(crate) parts: OnceCell<Option<String>>,
 }
 
 impl<'a> Objects<'a> {
     pub(crate) fn new(write: Option<&'a dyn ObjectWriter>) -> Self {
-        let written = Cell::new(0);
-        Objects { write, written }
+        Objects {
+            write,
+            written: Cell::new(0),
+            pictures: Cell::new(0),
+            parts: OnceCell::new(),
+        }
     }
 
     /// From here on `write` writes them.
@@ -86,7 +119,7 @@ impl<'a> Objects<'a> {
     }
 
     /// Whether one more may travel.
-    fn one_more(&self) -> bool {
+    pub(crate) fn one_more(&self) -> bool {
         let written = self.written.get();
         self.written.set(written + 1);
         written < MAX_OBJECTS
@@ -121,13 +154,35 @@ impl<'a> Objects<'a> {
         true
     }
 
+    /// The attribute with the markup of the picture `object`, as long as it
+    /// fits into `budget` bytes; empty where an `<img>` says all of it.
+    pub(crate) fn picture(&self, object: &InlineObject, budget: &mut usize) -> String {
+        let mut out = String::new();
+        let says_more = object.anchor.is_some() || object.source_xml.is_some();
+        let Some(write) = self.write.filter(|_| says_more) else {
+            return out;
+        };
+        let before = self.pictures.get();
+        if before == MAX_OBJECTS {
+            return out;
+        }
+        let most = MAX_MARKUP.min(*budget);
+        if let Some(bytes) = write.object(object).filter(|bytes| bytes.len() <= most) {
+            self.pictures.set(before + 1);
+            *budget -= bytes.len();
+            push_attr(&mut out, OBJECT, &crate::base64::encode(&bytes));
+        }
+        out
+    }
+
     /// The attribute with what is set for `field`; empty for any other field.
     pub(crate) fn form(&self, field: &Field) -> String {
         let mut out = String::new();
         if field.keyword() == "FORMTEXT"
-            && let (Some(write), Some(source)) = (self.write, field.source.as_deref())
+            && field.source.is_some()
+            && let Some(write) = self.write
             && self.one_more()
-            && let Some(bytes) = write.form(source).filter(|bytes| bytes.len() <= MAX_FORM)
+            && let Some(bytes) = write.form(field).filter(|bytes| bytes.len() <= MAX_FORM)
         {
             push_attr(&mut out, FORM, &crate::base64::encode(&bytes));
         }
@@ -175,10 +230,13 @@ pub fn push_shown_text(object: &InlineObject, doc: Option<&DocumentTree>, out: &
     }
 }
 
-/// The paragraphs of a story inside an object, one line each.
+/// The paragraphs of a story inside an object, one line each, without struck
+/// text (issue #1102): no decision reaches what a shape only paints.
 pub(crate) fn push_story_text(body: &[Block], lines: &mut usize, out: &mut String) {
     crate::nesting::for_each_paragraph_nested(body, &mut |_, p| {
-        let text = p.text.replace('\u{FFFC}', "");
+        let live = p.live_ranges(0, p.text.len() as u32);
+        let pieces = live.iter().map(|&(a, b)| &p.text[a as usize..b as usize]);
+        let text = pieces.collect::<String>().replace('\u{FFFC}', "");
         if *lines > 0 {
             out.push_str("<br>");
         }
@@ -200,12 +258,32 @@ pub fn travels_whole(kind: &InlineKind) -> bool {
 impl HtmlTarget<'_> {
     /// What the attribute `payload` holds, `most` bytes of it; `None` when
     /// this paste has read as many as it may.
-    fn payload(&mut self, payload: &str, most: usize) -> Option<Vec<u8>> {
+    pub(crate) fn payload(&mut self, payload: &str, most: usize) -> Option<Vec<u8>> {
         self.carried += 1;
-        (self.carried <= MAX_OBJECTS && payload.len() / 4 * 3 <= most)
-            .then(|| crate::base64::decode(payload.trim()))
-            .flatten()
-            .filter(|bytes| !bytes.is_empty())
+        unpacked(payload, most).filter(|_| self.carried <= MAX_OBJECTS)
+    }
+
+    /// `picture`, which the `<img>` of the tag `body` shows, with what its
+    /// own markup says beyond that; as it is where there is none to be read.
+    pub(crate) fn with_own_markup(&mut self, body: &str, picture: InlineObject) -> InlineObject {
+        let Some(payload) = attr(body, OBJECT) else {
+            return picture;
+        };
+        let InlineKind::Image {
+            rel_id, media_key, ..
+        } = &picture.kind
+        else {
+            return picture;
+        };
+        self.carried_pictures += 1;
+        let key = media_key.as_deref().unwrap_or(rel_id);
+        let own = self
+            .objects
+            .filter(|_| self.carried_pictures <= MAX_OBJECTS)
+            .zip(self.media.blob(key))
+            .and_then(|(read, blob)| read.picture(&unpacked(&payload, MAX_MARKUP)?, key, blob))
+            .filter(|own| self.place.refuses(own).is_none());
+        own.unwrap_or(picture)
     }
 
     /// The object the element of the tag `body` carries. `None`: its text is
@@ -251,9 +329,17 @@ impl HtmlTarget<'_> {
     }
 }
 
-/// `f` over the paragraphs of an object's story, in table cells too: it was
-/// read from a file, which bounds how deep they nest.
-fn for_each_paragraph_mut(blocks: &mut [Block], f: &mut impl FnMut(&mut Paragraph)) {
+/// The bytes of the attribute `payload`, `most` of them.
+fn unpacked(payload: &str, most: usize) -> Option<Vec<u8>> {
+    (payload.len() / 4 * 3 <= most)
+        .then(|| crate::base64::decode(payload.trim()))
+        .flatten()
+        .filter(|bytes| !bytes.is_empty())
+}
+
+/// `f` over the paragraphs of a story, in table cells too: it was read from a
+/// file, which bounds how deep they nest.
+pub(crate) fn for_each_paragraph_mut(blocks: &mut [Block], f: &mut impl FnMut(&mut Paragraph)) {
     for block in blocks {
         match block {
             Block::Paragraph(p) => f(p),
@@ -275,6 +361,11 @@ mod tests {
 
     impl ObjectReader for Counts {
         fn object(&self, _: &[u8], _: &dyn Fn(&str) -> bool) -> Option<PastedObject> {
+            self.0.set(self.0.get() + 1);
+            None
+        }
+
+        fn picture(&self, _: &[u8], _: &str, _: &ImageBlob) -> Option<InlineObject> {
             self.0.set(self.0.get() + 1);
             None
         }

@@ -170,7 +170,7 @@ pub(crate) struct Assembled {
     /// Paragraphs of tables nested deeper than [`MAX_TABLE_DEPTH`]: kept
     /// as plain paragraphs of the deepest modelled cell.
     pub(crate) flattened: u32,
-    /// Tables with a tracked change of their formatting (issue #660): they
+    /// Tables with a tracked change of their formatting (issue #1285): they
     /// show the new one.
     pub(crate) changed: u32,
 }
@@ -460,6 +460,7 @@ fn cell(
             text: def.text,
             cell_margins: def.margins,
             grab_bag: None,
+            change: None,
         },
         blocks: cell_blocks(blocks),
         source_markup: None,
@@ -499,6 +500,7 @@ fn build_table(rows: Vec<RowIn>) -> Table {
     let col_of = |x: i32| grid_edges.binary_search(&x).unwrap_or_else(|i| i);
 
     let first_tap = rows.iter().find_map(|r| r.tap.as_deref()).cloned();
+    let spacing = first_tap.as_ref().and_then(|t| t.spacing);
     let mut out_rows: Vec<TableRow> = Vec::with_capacity(rows.len());
     let mut max_cells = 1usize;
     for (ri, row) in rows.into_iter().enumerate() {
@@ -554,6 +556,11 @@ fn build_table(rows: Vec<RowIn>) -> Table {
                 grid_after: after.0,
                 width_after: after.1,
                 revisions: row.revisions,
+                /* Every row says its own; the table's is the first one's. */
+                cell_spacing: tap
+                    .map(|t| t.spacing)
+                    .filter(|own| *own != spacing)
+                    .map(|own| own.unwrap_or(CellWidth::Dxa(0))),
                 ..RowProperties::default()
             },
             cells,
@@ -623,6 +630,7 @@ fn build_table(rows: Vec<RowIn>) -> Table {
                 TableLayout::Autofit
             },
             autofit_stated: false,
+            change: None,
             bidi_visual: tap.bidi(),
             /* Issue #786 — no table style to override. */
             bidi_visual_off: false,
@@ -632,7 +640,7 @@ fn build_table(rows: Vec<RowIn>) -> Table {
             look: None,
             row_band_size: None,
             col_band_size: None,
-            cell_spacing: None,
+            cell_spacing: spacing,
         },
         rows: out_rows.into(),
         /* Built by the importer: no source bytes to replay. */

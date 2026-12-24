@@ -21,8 +21,9 @@
 
 use std::fmt;
 
+use crate::section_change::all_inserted;
 use crate::text_remap::TextEdit;
-use crate::tracked_format::Look;
+use crate::tracked_format::Looks;
 use crate::{
     Block, BlockPath, DocumentTree, ImageBlob, LogicalPos, Paragraph, PathStep, ReviewStamp,
     Revision, RevisionKind, RowDelete, SourceMarkup, SpanStyle, bump_last_block_index,
@@ -173,13 +174,28 @@ pub(crate) fn record_insertion(
 
 /// Issue #847 — record that `stamp`'s author replaced bytes `[a, b)` of
 /// `para` by `text` (Change Case): the old text is marked deleted and the
-/// new one inserted behind it, formatted per `parts` (the offset in `text`
-/// each part starts at, and its formatting). The new text belongs to what
-/// the replaced text's last character belongs to — its source run, its
-/// link, its comment — but to no other tracked change. Nothing in `[a, b)`
-/// may be deleted already or the author's own insertion (that is edited,
-/// not recorded). Returns the edit for the caller's comment-anchor remap.
+/// new one inserted behind it ([`insert_behind`]). Nothing in `[a, b)` may be
+/// deleted already or the author's own insertion (that is edited, not
+/// recorded).
 pub(crate) fn record_replacement(
+    para: &mut Paragraph,
+    (a, b): (u32, u32),
+    text: &str,
+    parts: &[(u32, SpanStyle)],
+    stamp: ReviewStamp<'_>,
+) -> TextEdit {
+    let edit = insert_behind(para, (a, b), text, parts, stamp);
+    mark_deleted(para, a, b, stamp.author, stamp.date);
+    edit
+}
+
+/// Record `text` as `stamp`'s insertion behind the text `[a, b)` of `para` it
+/// replaces, formatted per `parts` (the offset in `text` each part starts at,
+/// and its formatting). It belongs to what the replaced text's last character
+/// belongs to (its source run, its link, its field, its comment) but to no
+/// older tracked change. Returns the edit for the caller's comment-anchor
+/// remap.
+pub(crate) fn insert_behind(
     para: &mut Paragraph,
     (a, b): (u32, u32),
     text: &str,
@@ -216,7 +232,6 @@ pub(crate) fn record_replacement(
         ..r
     }));
     para.revisions = revisions;
-    mark_deleted(para, a, b, stamp.author, stamp.date);
     para.revisions.push(Revision {
         start: b,
         end,
@@ -305,22 +320,39 @@ impl DocumentTree {
             None
         };
         let original = self.paragraph_at_path(&at.path).cloned();
+        /* Issue #1110 — struck text is no text: what Enter makes of the
+        paragraph without it. */
+        let halves = self.halves_when_accepted(&at);
         let mut out = self.split_paragraph_at(at, true);
         if let Some(path) = target {
             /* Issue #677 — the original mark's paragraph (the right half)
-            records the next-style switch, if any; the one half of an empty
-            paragraph that a rejection leaves, what its mark lost too (issue
-            #294: a size, a superscript). */
+            records the next-style switch, if any. Of an empty paragraph, and of
+            one that is all new, a rejection leaves this mark alone: it records
+            what it lost to that switch (issue #294: a size, a superscript) and
+            to the look of the text in front of it (issue #1158). */
             let right_path = bump_last_block_index(&path);
             let review = ReviewStamp { author, date };
-            let cascade = self.style_cascade();
+            let new_line = out
+                .paragraph_at_path(&path)
+                .is_some_and(|p| p.text.is_empty());
             let right = original.as_ref().and_then(|original| {
                 let mut right = out.paragraph_at_path(&right_path)?.clone();
-                let style = right.style_id.clone();
-                let look = Look::new(&cascade, &self.style_run_defaults, style.as_deref());
-                let props = right.settle_props_change(original, Some(review));
-                let mark = right.settle_run_changes(original, review, &look);
-                (props || mark).then_some(right)
+                if let Some((_, like)) = &halves {
+                    /* A rejection takes the look of the mark from the text in
+                    front of it, or from here: then it is on the record. */
+                    match right.text.is_empty() && !new_line {
+                        true => right.set_mark_look(like.mark_look()),
+                        false => right.mark_style = original.mark_style.clone(),
+                    }
+                }
+                let mut changed = right.settle_props_change(original, Some(review));
+                if all_inserted(original) && right.mark_style != original.mark_style {
+                    let mut looks = Looks::of(self);
+                    let look = looks.at(&path, right.style_id.as_deref());
+                    right.settle_mark_change(original, Some(review), &look);
+                    changed = true;
+                }
+                (changed || halves.is_some()).then_some(right)
             });
             /* The new mark looks like the old one, and what is pending about
             that look is pending here too: a rejection finds the first one
@@ -337,12 +369,19 @@ impl DocumentTree {
             let mut blocks = out.blocks.clone();
             let _ = mutate_paragraph_in_top(&mut blocks, &path, |p| {
                 p.mark_revisions = new_mark;
+                if let Some((like, _)) = halves.as_ref().filter(|_| new_line) {
+                    p.set_mark_look(like.mark_look());
+                }
                 p.dirty = true;
             });
             if let Some(right) = right {
                 let _ = mutate_paragraph_in_top(&mut blocks, &right_path, |p| *p = right);
             }
             out.blocks = blocks;
+            if let Some((left, right)) = &halves {
+                let like = [Some(left), Some(right)];
+                out = out.with_parts_set_like(&path, like, ReviewStamp { author, date });
+            }
         }
         out
     }
@@ -451,9 +490,12 @@ impl DocumentTree {
         {
             return Err(TrackedEditError::NoParagraph);
         }
+        /* Issue #1110 — what is left looks as without review mode. */
+        let like = self.look_behind_deletion(&start, &end);
         let mut out = self.clone();
         let (start, end) = out.tracked_delete_between(&start, &end, author, date, rows)?;
         let (start, end) = (out.settle_pos(start), out.settle_pos(end));
+        let out = out.with_look_behind_deletion(&start, like, ReviewStamp { author, date });
         Ok(TrackedDeletion {
             doc: out.with_list_markers_refreshed(),
             start,
@@ -739,7 +781,13 @@ impl DocumentTree {
     /// deletion: `author`'s own inserted mark is removed (the paragraph
     /// merges with the next one — `true`), any other one is marked
     /// `Delete` unless already deleted.
-    fn delete_mark(&mut self, container: &[PathStep], i: u32, author: &str, date: &str) -> bool {
+    pub(crate) fn delete_mark(
+        &mut self,
+        container: &[PathStep],
+        i: u32,
+        author: &str,
+        date: &str,
+    ) -> bool {
         let path = child(container, i);
         let Some(head) = self.paragraph_at_path(&path) else {
             return false;
@@ -752,7 +800,22 @@ impl DocumentTree {
             .mark_revisions
             .iter()
             .any(|r| matches!(r.kind, RevisionKind::Delete | RevisionKind::MoveFrom));
-        if own && self.delete_own_mark(container, i, ReviewStamp { author, date }) {
+        /* Issue #1219 — the mark that stays was there before: how its paragraph
+        was set is recorded where that runs on in one that is set otherwise. */
+        let stays = self
+            .paragraph_at_path(&child(container, i + 1))
+            .filter(|p| {
+                let new = |r: &Revision| r.kind == RevisionKind::Insert && r.author == author;
+                own && !p.mark_revisions.iter().any(new)
+            })
+            .cloned();
+        let stamp = ReviewStamp { author, date };
+        if own && self.delete_own_mark(container, i, stamp) {
+            if let Some(was) = stays {
+                let _ = mutate_paragraph_in_top(&mut self.blocks, &path, |p| {
+                    p.settle_joined_props(&was, stamp);
+                });
+            }
             return true;
         }
         if !dead {

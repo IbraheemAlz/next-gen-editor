@@ -120,7 +120,7 @@ fn page_borders_frame_every_page_inside_the_page_edge() {
 /// #702 — a word that fits only without its trailing space no longer
 /// wraps; was `0xee4f7dac36d45f51`. Issue #644 — the border box moved in
 /// by half its line; was `0xb03ff86d3f42044c`.
-const PAGE_BORDERS_FINGERPRINT: &str = "0x2bdfb2743ebf72fa";
+const PAGE_BORDERS_FINGERPRINT: &str = "0x46a7ffdcdc8653ca";
 
 #[test]
 fn page_border_display_and_z_order_follow_the_section() {
@@ -249,7 +249,7 @@ fn line_numbers_count_body_lines_and_skip_suppressed_paragraphs_and_tables() {
 /// wide as its cell's `<w:tcW>` (200 pt), not stretched to the margins; was
 /// `0xf865d0cd18ea417a`. Issue #925 — no style of the fixture names a cell
 /// margin, so the cell's text stands at its edge; was `0x41597f5816d56947`.
-const LINE_NUMBERS_FINGERPRINT: &str = "0xcf34d58ebc7cedf0";
+const LINE_NUMBERS_FINGERPRINT: &str = "0x749a37c19511c954";
 
 /// Issue #487 — a right-to-left section numbers its lines in the RIGHT
 /// margin: each number starts `w:distance` past the text column's right edge
@@ -659,7 +659,7 @@ fn a_lowered_letter_stands_on_its_line() {
 /// Pinned geometry of `drop_cap_docx`. Issue #702 — a word that fits
 /// only without its trailing space no longer wraps; was
 /// `0xff4a28c0d2fa2602`.
-const DROP_CAP_FINGERPRINT: &str = "0x21c7c9fe54c9e0ce";
+const DROP_CAP_FINGERPRINT: &str = "0x8df738d264621040";
 
 /// veraPDF probe: the three decoration fixtures exported as PDF/A-1b
 /// (untagged) and PDF/UA-1 (tagged — the borders and numbers must be
@@ -927,7 +927,7 @@ fn styled_borders_stroke_their_pattern_in_the_pdf_as_artifacts() {
 /// Issue #644 — Word's own band widths (the thin lines of a compound
 /// border are 0.75 pt whatever `w:sz` says), and the page border's inner
 /// side at its distance; was `0xa8f926777d486954`.
-const BORDER_STYLES_FINGERPRINT: &str = "0x1707530b038df954";
+const BORDER_STYLES_FINGERPRINT: &str = "0x1c4b5241c287f1fe";
 
 #[test]
 fn border_styles_geometry_is_pinned() {

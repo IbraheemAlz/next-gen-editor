@@ -4,6 +4,7 @@ import { boot, openTab, settle } from './helpers/editor';
 import { pdfPagePieces } from './helpers/pdf-text';
 import {
     decide,
+    decideAll,
     openThroughFileMenu,
     partXml,
     reviewRows,
@@ -129,7 +130,7 @@ test('Page Number Settings: Roman numbers from a first page of its own', async (
     expect(await pages(page)).toEqual(['A1', 'B2', 'C3']);
 });
 
-test('the menu works by keys; while changes are tracked only the settings do', async ({ page }) => {
+test('the menu works by keys, and its settings are recorded with the section', async ({ page }) => {
     await start(page);
     const menu = await openMenu(page);
     await expect(item(menu, 'Header, left')).toBeFocused();
@@ -144,13 +145,8 @@ test('the menu works by keys; while changes are tracked only the settings do', a
     await setTracking(page, true);
     await openTab(page, 'Insert');
     const tracked = await openMenu(page);
-    for (const name of ['Header, left', 'Footer, right', 'Remove Page Numbers']) {
-        await expect(item(tracked, name)).toBeDisabled();
-        await expect(item(tracked, name)).toHaveAttribute('title', /track/i);
-    }
     /* How the pages count is the section's, which is recorded (#967). */
-    await expect(item(tracked, 'Page Number Settings...')).toBeFocused();
-    await page.keyboard.press('Enter');
+    await item(tracked, 'Page Number Settings...').click();
     const dialog = page.getByRole('dialog', { name: 'Page Number Settings' });
     await dialog.getByLabel('Number format').selectOption({ label: 'i, ii, iii, …' });
     await dialog.getByRole('button', { name: 'OK' }).click();
@@ -159,5 +155,55 @@ test('the menu works by keys; while changes are tracked only the settings do', a
     await expect(reviewRows(page)).toHaveCount(1);
     await decide(reviewRows(page).first(), 'Reject');
     await expect(reviewRows(page)).toHaveCount(0);
+    expect(await pages(page)).toEqual(['A1', 'B2', 'C3']);
+});
+
+test('with Track changes on a page number is put in, moved and taken out as a change', async ({
+    page,
+}) => {
+    test.setTimeout(90_000);
+    await start(page);
+    const footer = async () => {
+        const saved = await saveThroughFileMenu(page);
+        const names = ['word/footer1.xml', 'word/footer2.xml'];
+        const parts = names.map((name) => {
+            try {
+                return partXml(saved, name);
+            } catch {
+                return '';
+            }
+        });
+        return parts.join('');
+    };
+    const choose = async (name: string) => {
+        await item(await openMenu(page), name).click();
+        await settle(page);
+    };
+    await setTracking(page, true);
+    await choose('Footer, center');
+    expect(await pages(page)).toEqual(['A1', 'B2', 'C3']);
+    await expect(reviewRows(page)).toHaveCount(1);
+    expect(await footer()).toMatch(/<w:ins\b/);
+
+    /* At another place its line looks different, which is a change too; taken
+       out again there is none. */
+    await choose('Footer, right');
+    expect(await pages(page)).toEqual(['A1', 'B2', 'C3']);
+    await expect(reviewRows(page)).not.toHaveCount(0);
+    await choose('Remove Page Numbers');
+    await expect(reviewRows(page)).toHaveCount(0);
+    expect(await pages(page)).toEqual(['A', 'B', 'C']);
+    await page.keyboard.press('Control+z');
+    await expect(reviewRows(page)).not.toHaveCount(0);
+
+    /* A number everybody agreed on is struck, and stays when that is refused. */
+    await decideAll(page, 'Accept');
+    const agreed = await footer();
+    expect(agreed).not.toMatch(/<w:(ins|del)\b/);
+    await choose('Remove Page Numbers');
+    await expect(reviewRows(page)).not.toHaveCount(0);
+    expect(await footer()).toMatch(/<w:del\b/);
+    await decideAll(page, 'Reject');
+    expect(await footer()).toBe(agreed);
     expect(await pages(page)).toEqual(['A1', 'B2', 'C3']);
 });

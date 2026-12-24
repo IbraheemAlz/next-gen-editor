@@ -1,7 +1,7 @@
 /**
  * TableLayoutButton — issue #864: "Table layout": repeat header rows, row
- * breaks, distribute, AutoFit, the nine-button cell alignment, Sort and
- * Table Properties, for the table the selection is in.
+ * breaks, distribute, AutoFit, the nine-button cell alignment, Sort, Convert
+ * to Text (issue #920) and Table Properties, for the table the selection is in.
  * `TableCellButtons` — issue #863: rows and columns in and out, merge, split.
  */
 import { createEffect, createSignal, For, Show, type Component } from 'solid-js';
@@ -21,6 +21,7 @@ import { untrackedReason } from './reviewGate';
 import { SortDialog } from './SortDialog';
 import type { SortTarget } from './sortForm';
 import { TablePropertiesDialog } from './TablePropertiesDialog';
+import { TableToTextDialog } from './TableToTextDialog';
 import './TableLayoutButton.css';
 
 /** Three rows of three, as they stand in the menu. */
@@ -43,14 +44,15 @@ export const TableLayoutButton: Component = () => {
     const menu = createMenu();
     const [properties, setProperties] = createSignal<TablePropertiesReport>();
     const [sorting, setSorting] = createSignal<SortTarget>();
+    const [converting, setConverting] = createSignal(false);
 
-    /* Issue #449 — the protection modes refuse every table edit. */
     const gate = protectionGate(
         state,
         'setTableProperties',
         'distributeTable',
         'autoFitTable',
         'sortTable',
+        'convertTableToText',
     );
     const table = () => state.tableProperties();
 
@@ -191,25 +193,34 @@ export const TableLayoutButton: Component = () => {
                     <li role="separator" class="nge-menu__separator" />
                     <Item
                         label={t('Sort…')}
-                        disabled={
-                            table()?.sortable === false ||
-                            (table()?.row_count ?? 0) < 2 ||
-                            untrackedReason(state) !== undefined
-                        }
+                        disabled={table()?.sortable === false || (table()?.row_count ?? 0) < 2}
                         title={
                             table()?.sortable === false
                                 ? t('A table with cells merged across rows cannot be sorted')
-                                : (untrackedReason(state) ?? t('Sort the rows'))
+                                : t('Sort the rows')
                         }
                         onPick={() =>
                             void openWith((t) => setSorting(t && { of: 'rows', table: t }))
                         }
+                    />
+                    <Item
+                        label={t('Convert to Text…')}
+                        disabled={untrackedReason(state) !== undefined}
+                        title={
+                            untrackedReason(state) ??
+                            t('Turn the selected rows, or the whole table, into text')
+                        }
+                        onPick={() => {
+                            menu.close({ restoreFocus: false });
+                            setConverting(true);
+                        }}
                     />
                     <Item label={t('Table Properties…')} onPick={() => void openWith(setProperties)} />
                 </ul>
             </Show>
             <TablePropertiesDialog table={properties()} onClose={() => setProperties(undefined)} />
             <SortDialog target={sorting()} onClose={() => setSorting(undefined)} />
+            <TableToTextDialog open={converting()} onClose={() => setConverting(false)} />
         </div>
     );
 };
@@ -219,16 +230,11 @@ export const TableCellButtons: Component = () => {
     const state = createEditorState();
     const tools = createTableTools(cmd, state);
     const menu = createMenu();
-    /* Issue #449 — the protection modes refuse every table edit. */
-    const gate = protectionGate(
-        state,
-        'insertRow',
-        'insertColumn',
-        'deleteTableSelection',
-        'deleteTable',
-        'mergeCells',
-        'splitCell',
-    );
+    const gate = protectionGate(state, 'insertRow', 'deleteTableSelection', 'deleteTable');
+    /* Issue #488 — columns, merged and split cells cannot be tracked, so a
+       document for tracked changes keeps them closed too. */
+    const shapeGate = protectionGate(state, 'insertColumn', 'mergeCells', 'splitCell');
+    const shapeClosed = () => shapeGate.refusal()?.title ?? untrackedReason(state);
     const run = (action: () => Promise<void>) => {
         menu.close();
         void action();
@@ -240,14 +246,18 @@ export const TableCellButtons: Component = () => {
         title?: string;
         icon: IconName;
         disabled?: boolean;
+        /** Why it is closed for now. */
+        closed?: string | undefined;
         onPick: () => Promise<void>;
     }> = (p) => (
         <button
             class="nge-btn"
             type="button"
             aria-label={p.label}
-            title={gate.title(p.title ?? p.label)}
-            disabled={!tools.inTable() || gate.locked() || p.disabled === true}
+            title={gate.title(p.closed ?? p.title ?? p.label)}
+            disabled={
+                !tools.inTable() || gate.locked() || p.disabled === true || p.closed !== undefined
+            }
             onClick={() => void p.onPick()}
         >
             <Icon name={p.icon} />
@@ -291,12 +301,14 @@ export const TableCellButtons: Component = () => {
                 label={t('Insert column left')}
                 word={t('Left')}
                 icon="column-left"
+                closed={shapeClosed()}
                 onPick={() => tools.insertColumn('Left')}
             />
             <Button
                 label={t('Insert column right')}
                 word={t('Right')}
                 icon="column-right"
+                closed={shapeClosed()}
                 onPick={() => tools.insertColumn('Right')}
             />
             <div class="nge-menu-button">
@@ -316,7 +328,7 @@ export const TableCellButtons: Component = () => {
                         <Delete label={t('Delete row')} onPick={tools.deleteRow} />
                         <Delete
                             label={t('Delete column')}
-                            closed={untrackedReason(state)}
+                            closed={shapeClosed()}
                             onPick={tools.deleteColumn}
                         />
                         <Delete label={t('Delete table')} onPick={tools.deleteTable} />
@@ -329,6 +341,7 @@ export const TableCellButtons: Component = () => {
                 title={t(tools.canMerge() ? 'Merge the selected cells' : 'Select several cells to merge')}
                 icon="merge-cells"
                 disabled={!tools.canMerge()}
+                closed={shapeClosed()}
                 onPick={tools.merge}
             />
             <Button
@@ -337,6 +350,7 @@ export const TableCellButtons: Component = () => {
                 title={t(tools.canSplit() ? 'Split the merged cell' : 'Only a merged cell can be split')}
                 icon="split-cell"
                 disabled={!tools.canSplit()}
+                closed={shapeClosed()}
                 onPick={tools.split}
             />
         </>

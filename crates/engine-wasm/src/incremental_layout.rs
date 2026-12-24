@@ -14,16 +14,21 @@
 //!    of the last layout, and takes the pages behind it.
 //!
 //! What may differ besides the blocks is compared first ([`Inputs`]); a
-//! layout that is not covered (field codes, `eachPage` notes, line numbers, a
-//! composition in a header or a note) is made in full. Which blocks changed
-//! is read off their identity (`engine::Vector`), so whoever changed them
-//! need not say.
+//! layout that is not covered (field codes, `eachPage` notes, line numbers) is
+//! made in full. Which blocks changed is read off their identity
+//! (`engine::Vector`), so whoever changed them need not say. The page while an
+//! IME composes is the layout of one more edited document.
+//!
+//! Issue #1337 — a note whose text changed is laid out anew where the flow
+//! takes it from ([`Reuse::renew_notes`]), and a block that refers to it
+//! counts as changed.
 //!
 //! The rule that everything here keeps: the result is, box for box, the
 //! layout made in full (`incremental_layout_tests`).
 
 use super::*;
 use block_paths::BlockPaths;
+use changed_stories::{ChangedStories, in_a_band};
 use kept_table::KeptTables;
 use layout::FlowPoint;
 use page_facts::PageFacts;
@@ -49,8 +54,8 @@ struct Inputs {
     sections: Vec<engine::Section>,
     bands: Vec<(engine::HeaderFooterRefs, engine::HeaderFooterRefs)>,
     markers: HashMap<engine::NoteAnchor, String>,
-    /// The notes in the order of their references.
-    notes: Vec<engine::NoteAnchor>,
+    /// The references to the notes, in their order.
+    notes: Vec<engine::NoteReference>,
     /// Those that stand with the first of several references: the paginator
     /// asks this of the whole document (issue #319).
     notes_once: Arc<HashSet<engine::NoteAnchor>>,
@@ -59,8 +64,6 @@ struct Inputs {
     fonts: u64,
     fields: engine::FieldEnv,
     active_empty_part: Option<(String, bool)>,
-    /// The body block that shows a live composition.
-    composed: Option<u32>,
     /// A field shows the number of pages.
     counts_pages: bool,
 }
@@ -186,6 +189,8 @@ pub(super) struct Reuse {
     /// The document is the same: only the depth differs.
     unchanged: bool,
     note_tables: HashMap<u32, NoteTable>,
+    /// Those of their notes whose text is another one now.
+    stale_notes: Vec<engine::NoteAnchor>,
     kept_tables: KeptTables,
     passes: Vec<Pass>,
     run: Run,
@@ -321,8 +326,9 @@ fn shift_path(path: &mut EngineBlockPath, by: i64) {
 }
 
 /// Whether two documents lay the same blocks out alike: everything the layout
-/// reads beside the blocks and the sections. Exhaustive, so a new field of the
-/// tree is classified here.
+/// reads beside the blocks, the sections and the other stories
+/// ([`ChangedStories`]). Exhaustive, so a new field of the tree is classified
+/// here.
 pub(super) fn same_rules(a: &DocumentTree, b: &DocumentTree) -> bool {
     fn same_part<T>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
         match (a, b) {
@@ -334,11 +340,11 @@ pub(super) fn same_rules(a: &DocumentTree, b: &DocumentTree) -> bool {
     let DocumentTree {
         blocks: _,
         body_section: _,
-        headers,
-        footers,
+        headers: _,
+        footers: _,
+        footnote_stories: _,
+        endnote_stories: _,
         media,
-        footnote_stories,
-        endnote_stories,
         footnote_props,
         endnote_props,
         settings,
@@ -357,6 +363,7 @@ pub(super) fn same_rules(a: &DocumentTree, b: &DocumentTree) -> bool {
         comment_defs: _,
         comment_ranges: _,
         deleted_comments: _,
+        decided_revision_ids: _,
         styles_dirty: _,
         hf_dirty: _,
         hf_copied_from: _,
@@ -366,11 +373,7 @@ pub(super) fn same_rules(a: &DocumentTree, b: &DocumentTree) -> bool {
         document_envelope: _,
         source_package: _,
     } = a;
-    headers.same(&b.headers)
-        && footers.same(&b.footers)
-        && media.same(&b.media)
-        && footnote_stories.same(&b.footnote_stories)
-        && endnote_stories.same(&b.endnote_stories)
+    media.same(&b.media)
         && styles.same(&b.styles)
         && table_styles.same(&b.table_styles)
         && char_styles.same(&b.char_styles)
@@ -423,8 +426,7 @@ impl Inputs {
             fonts,
             fields,
             active_empty_part,
-            composed: _,
-            /* A field in a block or in one of the parts compared below. */
+            /* A field in a block or in a story: both are compared. */
             counts_pages: _,
         } = self;
         *scale == other.scale
@@ -443,6 +445,39 @@ impl Inputs {
         heights.fold(0.0, f32::max) * f32::from_bits(self.scale)
     }
 
+    /// The notes whose text differs from `old`'s, `None` when the change is
+    /// not one of its own pages: a header stands on all of them, and so does
+    /// a note it refers to.
+    fn notes_changed_since(&self, old: &Self) -> Option<Vec<engine::NoteAnchor>> {
+        let changed = ChangedStories::between(&old.doc, &self.doc)?;
+        let mut asked_for = old.notes.iter().chain(&self.notes);
+        let banded = asked_for.any(|r| in_a_band(r) && changed.notes.contains(&r.anchor));
+        (changed.parts.is_empty() && !banded).then_some(changed.notes)
+    }
+
+    /// The blocks at which the flow takes in what `notes` say: a footnote
+    /// with the line that refers to it, an endnote behind the last block of
+    /// its section or of the document.
+    fn blocks_with_notes<'a>(
+        &'a self,
+        notes: &'a [engine::NoteAnchor],
+    ) -> impl Iterator<Item = u32> + 'a {
+        let last = (self.doc.blocks.len() as u32).saturating_sub(1);
+        let asked_for = self.notes.iter().filter(|r| notes.contains(&r.anchor));
+        asked_for.map(move |r| match r.anchor.kind {
+            engine::NoteKind::Footnote => r.top_block,
+            engine::NoteKind::Endnote => {
+                let mut sections = self.sections.iter();
+                let section = sections.find(|s| r.top_block < s.end_block);
+                let at_its_end = section.filter(|s| {
+                    let props = self.doc.resolved_note_props(r.anchor.kind, Some(s));
+                    props.position == engine::NotePosition::SectEnd
+                });
+                at_its_end.map_or(last, |s| s.end_block.saturating_sub(1))
+            }
+        })
+    }
+
     /// Whether block `i` of the document ends a neighbour's search
     /// ([`paragraph_gap::is_neighbour`]).
     fn holds(&self, i: u32, sctx: StyleContext) -> bool {
@@ -452,19 +487,23 @@ impl Inputs {
             .is_some_and(|b| paragraph_gap::is_neighbour(b, sctx))
     }
 
-    /// What of `old` is the same in `self`.
-    fn change_from(&self, old: &Self) -> Change {
+    /// What of `old` is the same in `self`, where the text of `notes` differs.
+    fn change_from(&self, old: &Self, notes: &[engine::NoteAnchor]) -> Change {
         let (a, b) = (&old.doc.blocks, &self.doc.blocks);
         let (len_a, len_b) = (a.len(), b.len());
         let (mut first, back) = a.common_ends(b);
-        for composed in [old.composed, self.composed].into_iter().flatten() {
-            first = first.min(composed as usize);
+        /* Blocks that are the same and refer to a changed note. */
+        let mut others: Vec<(usize, usize)> = Vec::new();
+        for (inputs, len) in [(old, len_a), (self, len_b)] {
+            let with_notes = inputs.blocks_with_notes(notes);
+            others.extend(with_notes.map(|block| (block as usize, len)));
+        }
+        for (block, _) in &others {
+            first = first.min(*block);
         }
         let mut tail = back.min(len_a - first).min(len_b - first);
-        for (composed, len) in [(old.composed, len_a), (self.composed, len_b)] {
-            if let Some(c) = composed {
-                tail = tail.min(len.saturating_sub(c as usize + 1));
-            }
+        for (block, len) in others {
+            tail = tail.min(len.saturating_sub(block + 1));
         }
         let behind = len_b - tail;
         let sctx = StyleContext::of(&self.doc);
@@ -476,6 +515,8 @@ impl Inputs {
             .zip(&self.sections)
             .take_while(|(a, b)| a.start_block == b.start_block && same_section(a, b))
             .count();
+        let anchors = |inputs: &Self| inputs.notes.iter().map(|r| r.anchor).collect::<Vec<_>>();
+        let same_notes = anchors(old) == anchors(self);
         let tail_sections = old
             .sections
             .iter()
@@ -487,7 +528,7 @@ impl Inputs {
                     && bands_a == bands_b
                     && same_section(a, b)
             })
-            .take_while(|_| old.notes == self.notes)
+            .take_while(|_| same_notes)
             .count();
         Change {
             first,
@@ -585,6 +626,7 @@ impl Reuse {
             old_sections: 0,
             unchanged: false,
             note_tables: HashMap::new(),
+            stale_notes: Vec::new(),
             kept_tables: KeptTables::default(),
             passes: Vec::new(),
             run: Run::default(),
@@ -593,14 +635,16 @@ impl Reuse {
         };
         if let Some(last) = last
             && reuse.inputs.same_beside_blocks(&last.inputs)
+            && let Some(notes) = reuse.inputs.notes_changed_since(&last.inputs)
         {
-            let change = reuse.inputs.change_from(&last.inputs);
+            let change = reuse.inputs.change_from(&last.inputs, &notes);
             reuse.unchanged = change.blocks == 0
                 && change.first as usize == reuse.inputs.doc.blocks.len()
                 && last.inputs.sections == reuse.inputs.sections;
             reuse.old_sections = last.inputs.sections.len();
             reuse.change = Some(change);
             reuse.note_tables = last.note_tables;
+            reuse.stale_notes = notes;
             reuse.kept_tables = last.kept_tables;
             reuse.old = last.passes.into_iter().map(Some).collect();
         }
@@ -631,6 +675,45 @@ impl Reuse {
             self.lost = Some(Lost::Held);
         }
         self.is_lost()
+    }
+
+    /// Issue #1337 — lay the notes whose text changed out (`lay`, at a width),
+    /// in the tables and for every point that takes notes from them.
+    pub(super) fn renew_notes(
+        &mut self,
+        mut lay: impl FnMut(engine::NoteAnchor, f32) -> Option<layout::NoteBody>,
+    ) {
+        let stale = std::mem::take(&mut self.stale_notes);
+        if stale.is_empty() {
+            return;
+        }
+        let passes = self.old.iter_mut().flatten();
+        let mut points: Vec<&mut Point> = passes.flat_map(|pass| &mut pass.points).collect();
+        let none = Arc::default();
+        for (width, (bodies, _)) in &mut self.note_tables {
+            /* The points let go of the table first: it is changed, not
+            copied with all its notes. */
+            let table = Arc::as_ptr(bodies);
+            let mut held: Vec<&mut Arc<_>> = points
+                .iter_mut()
+                .map(|p| p.flow.note_bodies_mut())
+                .filter(|notes| std::ptr::eq(Arc::as_ptr(notes), table))
+                .collect();
+            for notes in &mut held {
+                **notes = Arc::clone(&none);
+            }
+            let known = Arc::make_mut(bodies);
+            for anchor in &stale {
+                if let Some(body) = known.get_mut(anchor)
+                    && let Some(now) = lay(*anchor, f32::from_bits(*width))
+                {
+                    *body = now;
+                }
+            }
+            for notes in held {
+                *notes = Arc::clone(bodies);
+            }
+        }
     }
 
     /// Open a pass against `plan` that goes `cull` deep. The notes laid out
@@ -1148,7 +1231,12 @@ impl Engine {
         with_composition: bool,
         target_y: Option<f32>,
     ) -> Result<Option<Laid>, Box<Event>> {
-        let Some(inputs) = self.layout_inputs(scale, with_composition) else {
+        let live = || {
+            let doc = self.layout_doc(with_composition);
+            self.live_fields.borrow().over(doc)
+        };
+        let live = (!self.field_code_view).then(live);
+        let Some(inputs) = live.and_then(|live| self.layout_inputs(scale, live)) else {
             self.layout_memory.take();
             return Ok(None);
         };
@@ -1164,7 +1252,6 @@ impl Engine {
             let built = self.build_pages_with(
                 &live,
                 scale,
-                with_composition,
                 target_y,
                 FieldMode::Resolved,
                 BandScope::Editing,
@@ -1175,11 +1262,9 @@ impl Engine {
                     Ok((mut laid, mut memory)) => {
                         /* Issue #1055 — once more, with the values these
                         pages ask for; only their paragraphs changed. */
-                        let settled =
-                            self.settle_live_fields(&live, &mut laid.info, with_composition, round);
-                        if settled.is_some()
-                            && let Some(inputs) = self.layout_inputs(scale, with_composition)
-                        {
+                        let settled = self.settle_live_fields(&live, &mut laid.info, round);
+                        let next = settled.and_then(|live| self.layout_inputs(scale, live));
+                        if let Some(inputs) = next {
                             if let Some(pass) = memory.as_mut().and_then(|m| m.passes.last_mut()) {
                                 pass.pages = laid.pages;
                                 pass.paths = laid.paths;
@@ -1215,21 +1300,13 @@ impl Engine {
         }
     }
 
-    /// What the screen layout is made of, `None` for one the module does not
-    /// cover.
-    fn layout_inputs(&self, scale: f32, with_composition: bool) -> Option<Inputs> {
-        let composition = self.composition.as_ref().filter(|_| with_composition);
-        let in_body = matches!(self.active_story, StoryTarget::Body);
-        if self.field_code_view || composition.is_some() && !in_body {
-            return None;
-        }
+    /// What the screen layout of `live` is made of, `None` for one the module
+    /// does not cover.
+    fn layout_inputs(&self, scale: f32, live: live_fields::LiveDoc) -> Option<Inputs> {
         let cfg = self.layout_cfg.clone()?;
         if !self.fonts.contains_key(&cfg.font_id) {
             return None;
         }
-        let composed = self.composed_block(with_composition);
-        let live = self.layout_doc(with_composition);
-        let live = self.live_fields.borrow().over(live, composed);
         let doc = live.laid.clone();
         let sections = doc.effective_sections();
         if sections.iter().any(|s| s.line_numbering.is_some()) || NumberedByPage::of(&doc).is_some()
@@ -1248,10 +1325,7 @@ impl Engine {
         Some(Inputs {
             bands: engine::resolve_hf_inheritance(&sections),
             markers: doc.note_markers(),
-            notes: {
-                let references = doc.note_references_under(doc.hidden_text());
-                references.iter().map(|r| r.anchor).collect()
-            },
+            notes: doc.note_references_under(doc.hidden_text()),
             notes_once: Arc::new(doc.notes_asked_for_again(doc.hidden_text())),
             scale: scale.to_bits(),
             fonts: self.font_stack(&cfg.font_id).fingerprint(),
@@ -1261,7 +1335,6 @@ impl Engine {
             live,
             sections,
             cfg,
-            composed,
             counts_pages,
         })
     }

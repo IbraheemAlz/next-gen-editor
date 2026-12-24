@@ -146,14 +146,16 @@ describe('a recovery whose files do not come (#1135)', () => {
     const recovering = async () => {
         await booted();
         newest().say({ ok: false, trap: true, error: 'unreachable' });
+        /* Its five seconds begin here, not when the test has the fake clock. */
+        const began = Date.now();
         const { done: recovery } = await recover();
-        return { recovery, worker: newest() };
+        return { recovery, worker: newest(), began };
     };
 
     it('is given up for a new one, once', async () => {
-        const { recovery, worker } = await recovering();
+        const { recovery, worker, began } = await recovering();
         const gaveUp = expect(recovery).rejects.toThrow();
-        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: began });
         const done = client.restartInPlace();
         await vi.advanceTimersByTimeAsync(4_900);
         expect(onCrash, 'the files may still come').toHaveBeenCalledTimes(1);

@@ -7,10 +7,13 @@ use crate::common::{
     Alignment, BlockPath, BridgeColumn, BridgePageMargins, BridgeWatermark, Color, ControlValue,
     Direction, DocFormat, FontPriority, FormattingMarkNames, ImageWrapMode, LogicalPos,
     LogicalRange, PaperSize, PictureFraming, PictureOffset, PictureSize, Point, Rect,
-    RendererDowngrade, TextBoxHop, ThemeColor, UnderlineStyle, VerticalScript,
+    RendererDowngrade, StyleKind, TextBoxHop, ThemeColor, UnderlineStyle, VerticalScript,
 };
-use crate::password::Password;
+use crate::event::ProtectionMode;
+use crate::paragraph::ParagraphPropertiesPatch;
+use crate::password::{Password, ProtectionSeal};
 use crate::review::{ChangeTarget, MarkupView};
+use crate::shape::{ShapeLookPatch, ShapePreset};
 use crate::table::{
     CellMarginSides, ParagraphSortKey, TableAlignment, TableAutoFit, TableAxis, TableCellsPatch,
     TableColumnsPatch, TableRowsPatch, TableSortKey, TableStyleOptions, TableWidth, TextSeparator,
@@ -40,7 +43,8 @@ pub enum Command {
     /// Liveness probe; engine replies with `Event::Pong`.
     Ping,
 
-    /// Parse and register a TTF/OTF font buffer under `id`.
+    /// Parse and register a TTF/OTF font buffer under `id`. No bytes: the font
+    /// `id` is taken away (issue #1307).
     LoadFont {
         id: String,
         #[serde(with = "serde_bytes")]
@@ -169,6 +173,15 @@ pub enum Command {
         #[serde(default)]
         #[tsify(optional)]
         known_package_hash: Option<String>,
+        /// Issue #1150 — leave the pictures and the package's larger parts
+        /// OUT of `bytes` (and out of the detached package) too: the reply
+        /// names them (`Event::Snapshot.parts`), and the caller stores each
+        /// once, by its name (`Engine::part_to_store`), and hands them back
+        /// before `Command::Recover` (`Engine::hand_over_part`).
+        /// `false`/absent: they are in `bytes`, each once.
+        #[serde(default)]
+        #[tsify(optional)]
+        detach_parts: Option<bool>,
     },
     /// Tear down the engine and release resources.
     Dispose,
@@ -237,6 +250,14 @@ pub enum Command {
     },
     ExportPdf {
         conformance: PdfConformance,
+        /// Issue #937 — whether the page colour goes into the file. `None` (a
+        /// caller that does not say) is yes: an exported document looks as on
+        /// the screen. File > Print says no unless the user wants it on paper;
+        /// text without a colour of its own is black there then, whatever the
+        /// page's colour is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        page_background: Option<bool>,
     },
     /// Issues #338 / #399 — leave the open document for a new blank one
     /// (File > New and File > Close are the same command): one empty
@@ -1120,7 +1141,9 @@ pub enum Command {
     /// Issue #998 — which sections every page setup command changes: with
     /// `at` the one containing it, else every one the live selection touches
     /// (a caret: its own), in one undo step. While a header or footer is
-    /// open it is the section of its page (issue #1113).
+    /// open it is the section of its page (issue #1113). `apply_to` can name a
+    /// part of the document instead (issue #1076): it gets the section breaks
+    /// it needs in the same step, tracked in review mode.
     SetPageSetup {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
@@ -1344,6 +1367,12 @@ pub enum Command {
     SetReviewIdentity {
         author: String,
         date: String,
+        /// Issue #831 — `date` is the time of the next command alone: what a
+        /// crash recovery sends in front of a command that recorded something,
+        /// so that the replay records it at the same time.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[tsify(optional)]
+        next_only: bool,
     },
     /// Sprint 12 (#11) — apply (or detach when `None`) a paragraph
     /// style on every paragraph the range spans. The engine sets
@@ -1890,9 +1919,9 @@ pub enum Command {
     /// Issue #1050 — Word's Insert > Page Numbers: the number of the page in
     /// a line of its own at the top of the header (footer), in every section
     /// that shows this kind of page. It replaces the number that band has;
-    /// the same number again changes nothing. One undo step; refused in
-    /// review mode (`CannotTrackChange`). The caret stays where it is, unless
-    /// that header is being edited: then it stands behind the number.
+    /// the same number again changes nothing. One undo step, recorded in
+    /// review mode (issue #1054). The caret stays where it is, unless that
+    /// header is being edited: then it stands behind the number.
     InsertPageNumbers {
         /// `Header` or `Footer`; anything else is an `InvalidArgument`.
         area: HeaderFooterArea,
@@ -2064,6 +2093,26 @@ pub enum Command {
         id: u32,
         text: String,
     },
+    /// Issue #1214 — what the paragraphs the live selection reaches show of
+    /// their settings, for the Paragraph dialog. A pure read; replies
+    /// [`crate::Event::ParagraphProperties`].
+    GetParagraphProperties,
+    /// Issue #1214 — change those settings: what the patch names and nothing
+    /// else, where a paragraph does not show it already. One undo step for
+    /// all of it, none when nothing changes; recorded in review mode.
+    SetParagraphProperties {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        range: Option<LogicalRange>,
+        patch: ParagraphPropertiesPatch,
+    },
+    /// Issue #1215 — divide words at the ends of the lines, in the whole
+    /// document (`<w:autoHyphenation/>`), or not. One undo step, none when it
+    /// is so already. Never tracked, as in Word. Replies `SelectionChanged`
+    /// (`auto_hyphenation`).
+    SetAutoHyphenation {
+        on: bool,
+    },
     /// Issue #445 — Word's "Encrypt with Password": the next save writes the
     /// file with this password, with none (or an empty one) a file everybody
     /// can read. The document has unsaved changes until then; no undo step.
@@ -2134,6 +2183,134 @@ pub enum Command {
         /// What the page calls the breaks, in the language of the shell.
         #[serde(default)]
         names: FormattingMarkNames,
+    },
+    /// Issue #920 — Word's Convert Text to Table: the paragraphs the live
+    /// selection reaches become the table Insert Table makes, with `columns`
+    /// columns. The fields of a paragraph, cut at `separator`, are the cells of
+    /// a row; short ones are filled up, what is too long goes on in the next
+    /// row; with `PARAGRAPH` the paragraphs themselves fill the cells row by
+    /// row. The separators go, everything else stays with its text, and the
+    /// table is selected. One undo step. Refused with `UnsupportedHere` when a
+    /// table, a section break, a field over several paragraphs, a tracked
+    /// paragraph mark or a part of a content control is among them,
+    /// `OutOfRange` when the table would be too large or nested too deep, and
+    /// in review mode (`CannotTrackChange`).
+    ConvertTextToTable {
+        separator: TextSeparator,
+        columns: u32,
+    },
+    /// Issue #920 — the way back: the rows the live selection touches, or the
+    /// whole table with only the caret in it, become paragraphs, a row's cells
+    /// with `separator` between them. The other rows stay a table, and so does
+    /// a table in a cell. The text is selected. One undo step. Refused with
+    /// `NoSuchTarget` outside a table, `UnsupportedHere` when rows are tracked
+    /// changes or a content control would be cut, and in review mode.
+    ConvertTableToText {
+        separator: TextSeparator,
+    },
+    /// Issue #1304 — paint the shape or the text box anchored at `(path, at)`:
+    /// its area, its outline, the space between its edge and its text, and
+    /// (#1254) whether it is as high as its text. What `look` leaves out stays
+    /// as the file has it. One undo step, none when it looks like that
+    /// already. Refused with `UnsupportedHere` for a group and for what the
+    /// shape has no place for (a line has no area), with `NoSuchTarget` where
+    /// no shape stands. [`crate::ImageRect::look`] reads it back.
+    SetShapeLook {
+        path: BlockPath,
+        at: u32,
+        look: ShapeLookPatch,
+        /// The story `path` is rooted in (`ImageRect.story`).
+        #[serde(default)]
+        story: Vec<TextBoxHop>,
+    },
+    /// Issue #1305 — Insert > Shapes: a new shape in Word's look (the theme's
+    /// first accent), in front of the text, held by the paragraph at `at`; the
+    /// caret's when absent, behind what is selected. It is selected then:
+    /// `SetShapeLook`, `SetImageWrap`, `ResizeImage` … take over, and Enter
+    /// (`SplitParagraph` without a place) gives it a text, all but a line. In
+    /// the body, a table cell, a header or a footer; refused with `InStory` in
+    /// a note and in a text box, with `InTableCell` in a table inside a table.
+    InsertShape {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        at: Option<LogicalPos>,
+        shape: ShapePreset,
+        width_emu: i64,
+        height_emu: i64,
+    },
+    /// Issue #1298 — a style of the user's own, made from the formatting of
+    /// the engine's LIVE selection (a bare caret: its paragraph) and put on it:
+    /// the text looks as before and has that formatting from the style. One
+    /// undo step; review mode records the change of the text. Replies
+    /// [`crate::Event::SelectionChanged`]; `StyleNameInvalid` or
+    /// `StyleNameTaken` for a name it cannot have, `NoSuchTarget` when
+    /// `based_on` or `next` names no style.
+    NewStyle {
+        name: String,
+        kind: StyleKind,
+        /// An id of [`crate::Event::StyleGallery`]; absent: the style the text
+        /// is in.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        based_on: Option<String>,
+        /// The style of the paragraph Enter makes after one in this style;
+        /// absent: the style itself.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        next: Option<String>,
+    },
+    /// Issue #1299 — "Update <style> to match selection": the paragraph or
+    /// character style `style_id` takes the look of the live selection, all
+    /// text in it follows, and the selection is put into it. One undo step,
+    /// none when it matches already. Replies
+    /// [`crate::Event::SelectionChanged`]; `NoSuchTarget` for an unknown id.
+    UpdateStyle {
+        style_id: String,
+    },
+    /// Issue #1077 — Word's Breaks > Text Wrapping: the line break of
+    /// Shift+Enter, saved as `<w:br w:type="textWrapping" w:clear="all"/>`.
+    /// The text behind it goes on below the pictures and shapes beside the
+    /// line, or on the next line where nothing stands beside it. Goes wherever
+    /// text does, table cells and headers too, and replaces what is selected.
+    InsertTextWrappingBreak,
+    /// Issue #447 — Word's "Stop Protection": the document may be edited
+    /// again, and a save writes it without `<w:documentProtection>`. No undo
+    /// step. Replies [`crate::Event::SelectionChanged`]. `WrongPassword` when
+    /// the protection has a password and this is not it (or none is given),
+    /// `UnsupportedHere` when the file does not say in a way that can be
+    /// checked what it is.
+    StopProtection {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        password: Option<Password>,
+        /// The password was right and is not told here: what the journal
+        /// keeps of this command. Believed only while a recovery replays the
+        /// journal.
+        #[serde(default)]
+        #[tsify(optional)]
+        proven: bool,
+    },
+    /// Issue #1343 — Word's "Restrict Editing": from now on the document takes
+    /// only what `mode` allows, here and in the saved file. With a password
+    /// it takes the password to end it. No undo step, and the history ends
+    /// here: Undo would change a document that is not to be changed. Replies
+    /// [`crate::Event::SelectionChanged`]; refused while the document is
+    /// protected already.
+    ProtectDocument {
+        mode: ProtectionMode,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        password: Option<Password>,
+        /// What became of a password that is not told here: what the journal
+        /// keeps of this command.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        seal: Option<ProtectionSeal>,
+        /// There was a password, and nobody can say what became of it: the
+        /// command does nothing, or anybody could end the protection.
+        #[serde(default)]
+        #[tsify(optional)]
+        withheld: bool,
     },
     /// Issue #1339 — number the footnotes, or the endnotes, of the sections
     /// the live selection touches (the one an open note belongs to), or of the
@@ -2465,6 +2642,14 @@ pub struct BridgeBorderStroke {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub space_pt: Option<u16>,
+    /// Issue #1170 — a paragraph's or a page's box has a shadow
+    /// (`w:shadow`). Absent in a command: the edge keeps what it has; said,
+    /// it is Word's "Box" or "Shadow", so not its "3-D" (`w:frame`). Absent
+    /// in an answer: the edge is 3-D, the selected paragraphs differ, or it
+    /// is a cell's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub shadow: Option<bool>,
 }
 
 /// Issue #998 — Word's "Apply to" in Page Setup
@@ -2477,6 +2662,13 @@ pub enum PageSetupScope {
     #[default]
     Selection,
     WholeDocument,
+    /// Issue #1076 — from `at`, else from the caret or the start of the
+    /// selection, to the end of the document. Refused in a table cell
+    /// (`ErrorKind::InTableCell`): no section begins there.
+    ThisPointForward,
+    /// Issue #1076 — the selected text; a table it reaches goes along whole.
+    /// Refused without one (`ErrorKind::NoSelection`).
+    SelectedText,
 }
 
 impl PageSetupScope {
@@ -2504,6 +2696,9 @@ pub struct PageBordersPatch {
     pub size_eighth_pt: Option<u16>,
     #[tsify(optional)]
     pub color: Option<BorderColor>,
+    /// Issue #1170 — Word's settings "Shadow" and "Box".
+    #[tsify(optional)]
+    pub shadow: Option<bool>,
 }
 
 /// Issue #865 — the sides of a page. Physical: Word's page borders do not
@@ -3042,6 +3237,14 @@ pub struct PackageLimitsOverride {
     #[serde(default)]
     #[tsify(optional)]
     pub max_xml_elements: Option<u64>,
+    /// Issue #496 — "Open what can be read": a `.docx` the reader refuses as
+    /// damaged is read as far as it goes, and
+    /// [`crate::Event::DocumentLoaded`]'s `warnings` say what is lost. Only
+    /// when the user asked for it, and under a new name: the shell never
+    /// writes over the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub repair: Option<bool>,
 }
 
 /// A sparse patch of inline text attributes — `None` fields are left
@@ -3511,7 +3714,22 @@ mod tests {
         assert!(matches!(
             print,
             Command::ExportPdf {
-                conformance: PdfConformance::Plain
+                conformance: PdfConformance::Plain,
+                page_background: None,
+            }
+        ));
+        /* Issue #937 — a print without the page colour. */
+        let white: Command = serde_json::from_value(serde_json::json!({
+            "type": "EXPORT_PDF",
+            "conformance": "Plain",
+            "page_background": false,
+        }))
+        .expect("decodes");
+        assert!(matches!(
+            white,
+            Command::ExportPdf {
+                page_background: Some(false),
+                ..
             }
         ));
         let go: Command =

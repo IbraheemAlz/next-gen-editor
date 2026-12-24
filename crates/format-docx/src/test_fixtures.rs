@@ -1098,8 +1098,8 @@ pub const TRACKED_ROWS_CELLS: [[&str; 2]; 3] = [
 
 /// Issue #365 — a table under review, in Word's shape (no corpus document
 /// with a tracked row was at hand; this is our own XML): row 0 untouched
-/// but carrying a `<w:trPrChange>` (and the table a `<w:tblPrChange>`) —
-/// property history the model keeps as verbatim grab-bag bytes; row 1 a
+/// but carrying a `<w:trPrChange>` (and the table a `<w:tblPrChange>`, issue
+/// #660); row 1 a
 /// tracked row DELETION (`<w:trPr><w:del/>`, its cells' text in `<w:del>`
 /// runs and their marks deleted); row 2 a tracked row INSERTION
 /// (`<w:trPr><w:ins/>`, inserted text and marks). Source of
@@ -1704,6 +1704,11 @@ pub use chart::*;
 #[path = "test_fixtures_notes.rs"]
 mod notes;
 pub use notes::*;
+
+/* Issue #1306 — documents that bring their fonts along. */
+#[path = "test_fixtures_embedded_fonts.rs"]
+mod embedded_fonts;
+pub use embedded_fonts::*;
 
 /* Issue #1190 — controls that show a value of a data part. */
 #[path = "test_fixtures_bound.rs"]

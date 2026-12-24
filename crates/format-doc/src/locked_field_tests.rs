@@ -70,6 +70,7 @@ fn everywhere() -> DocSpec {
     spec.headers.push(vec![dated(anchor(), "a header")]);
     let shape = ShapeSpec {
         id: 3,
+        form: Some(202),
         rect: [0, 0, 3000, 1500],
         ..ShapeSpec::default()
     };

@@ -114,7 +114,7 @@ struct CopiedParagraph {
 /// property as off, no underline, the baseline, the automatic colour, no
 /// highlight. Only the formatting: no character style, language or unmodeled
 /// child.
-fn spelled(defaults: &SpanStyle, style: SpanStyle) -> SpanStyle {
+pub(crate) fn spelled(defaults: &SpanStyle, style: SpanStyle) -> SpanStyle {
     let mut s = style;
     s.font_size = s.font_size.or(defaults.font_size);
     s.font_size_cs = s.font_size_cs.or(defaults.font_size_cs);
@@ -155,6 +155,7 @@ fn spelled(defaults: &SpanStyle, style: SpanStyle) -> SpanStyle {
     s.lang = None;
     s.rtl = None;
     s.grab_bag = None;
+    s.typography = Default::default();
     s
 }
 
@@ -235,6 +236,7 @@ fn direct_formatting(source: &CopiedText, base: &SpanStyle) -> SpanStyle {
             position_half_pt: field!(advanced.position_half_pt),
         },
         grab_bag: own.grab_bag.clone(),
+        typography: own.typography,
         lang: None,
         rtl: None,
     }
@@ -286,6 +288,22 @@ impl DocumentTree {
         })
     }
 
+    /// Which of `targets` a reader takes the selection's look from: the first
+    /// one with text of it they see selected, or whose empty line they see,
+    /// else the first.
+    pub(crate) fn first_seen(&self, targets: &[RangeTarget]) -> Option<usize> {
+        let hidden = self.hidden_text();
+        let seen = |t: &RangeTarget| {
+            self.paragraph_at_path(&t.path).is_some_and(|p| {
+                let shown = hidden.visible_at(self, &t.path, p);
+                !hidden.paragraph_at(self, &t.path, p)
+                    && (shown.text.is_empty() || shown.to_visible(t.lo) < shown.to_visible(t.hi))
+            })
+        };
+        let first = targets.iter().position(seen);
+        first.or((!targets.is_empty()).then_some(0))
+    }
+
     /// Issue #847 — the formatting of the selection `targets` (module docs):
     /// of its source paragraph's first selected character that shows and is
     /// no object, else of that paragraph's mark. `defaults`: what layout
@@ -297,15 +315,7 @@ impl DocumentTree {
         defaults: &SpanStyle,
     ) -> Option<CopiedFormat> {
         let hidden = self.hidden_text();
-        /* A reader sees text of it selected, or its empty line. */
-        let seen = |t: &&RangeTarget| {
-            self.paragraph_at_path(&t.path).is_some_and(|p| {
-                let shown = hidden.visible_at(self, &t.path, p);
-                !hidden.paragraph_at(self, &t.path, p)
-                    && (shown.text.is_empty() || shown.to_visible(t.lo) < shown.to_visible(t.hi))
-            })
-        };
-        let from = targets.iter().find(seen).or(targets.first())?;
+        let from = &targets[self.first_seen(targets)?];
         let para = self.paragraph_at_path(&from.path)?;
         let mut skipped = para.object_extents();
         skipped.extend(hidden.visible_at(self, &from.path, para).hidden());

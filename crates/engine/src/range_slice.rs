@@ -25,16 +25,17 @@
 //!   starts above the cut is an empty cell of its own.
 //! - A field over several paragraphs (a table of contents) is one when all
 //!   of it is covered, else its text (issue #1002).
+//! - A content control goes along where a cut would take it away, else its
+//!   text does (issue #1088, [`control_copy`]).
 //!
-//! The fragment is new content wherever it lands: no section break, block
-//! envelope, source markup or structural revision travels
-//! ([`strip_section_marker`]).
+//! The fragment is new content wherever it lands: no section break, structural
+//! revision or other source markup travels ([`strip_section_marker`]).
 
 use crate::html_note::CopiedNote;
 use crate::{
     Block, BlockPath, CellWidth, DocumentTree, HiddenText, InlineKind, InlineObject, LogicalPos,
-    Paragraph, PathStep, RangeTarget, SpanStyle, Table, TableCell, TableRow, VMergeRole,
-    for_each_image_mut, row_extents, strip_section_marker, whole_fields,
+    Paragraph, PathStep, RangeTarget, SpanStyle, Table, TableCell, TableRow, TrackedProps,
+    VMergeRole, control_copy, for_each_image_mut, row_extents, strip_section_marker, whole_fields,
 };
 use std::collections::HashMap;
 
@@ -51,13 +52,17 @@ fn push_clipped(
     target: &RangeTarget,
     out: &mut Vec<Block>,
 ) {
+    let len = p.text.len() as u32;
+    let ends = control_copy::ends_at(&p.body_xml, (target.lo == 0, target.hi >= len));
     if let Some(shown) = hidden.clip(doc, target, p) {
         if let Some(clip) = shown {
-            out.push(Block::Paragraph(strip_section_marker(clip)));
+            let mut clip = strip_section_marker(clip);
+            clip.body_xml = ends;
+            out.push(Block::Paragraph(clip));
         }
         return;
     }
-    let len = p.text.len() as u32;
+    let controls = control_copy::of_the_line(p, (target.lo, target.hi.min(len)));
     let mut clip = if hidden.is_shown() {
         saying_what_is_hidden(doc, hidden.shown(false), p, target)
     } else {
@@ -69,7 +74,9 @@ fn push_clipped(
     if target.lo > 0 {
         clip = clip.split_at(target.lo).1;
     }
-    out.push(Block::Paragraph(strip_section_marker(clip)));
+    let mut clip = strip_section_marker(clip);
+    (clip.source_markup, clip.body_xml) = (controls, ends);
+    out.push(Block::Paragraph(clip));
 }
 
 /// `p` with what a style hides of it hidden by its own formatting: where it
@@ -178,12 +185,13 @@ impl<'t> TableCutout<'t> {
     }
 }
 
-/// Push `row`'s formatting over `cells`; a tracked insertion or deletion
-/// of the row stays behind. Of the columns it skips (issue #986) those in
-/// the cutout are skipped there too.
+/// Push `row`'s formatting over `cells`; a tracked change of the row stays
+/// behind (issue #660: of a table and a cell too, `TrackedProps::to_record`).
+/// Of the columns it skips (issue #986) those in the cutout are skipped there
+/// too.
 #[inline(never)]
 fn push_row(row: &TableRow, cut: &TableCutout<'_>, cells: Vec<TableCell>, out: &mut Vec<TableRow>) {
-    let mut props = row.props.clone();
+    let mut props = row.props.to_record();
     props.revisions.clear();
     props.grid_before = cut.kept(0, usize::from(props.grid_before)) as u8;
     props.grid_after = cut.kept(row.cells_end(), usize::from(props.grid_after)) as u8;
@@ -206,7 +214,7 @@ fn push_table(t: &Table, cut: &TableCutout<'_>, rows: Vec<TableRow>, out: &mut V
         .filter(|&(g, _)| cut.kept(g, 1) > 0)
         .map(|(_, w)| *w)
         .collect();
-    let mut props = t.props.clone();
+    let mut props = t.props.to_record();
     if columns_cut && props.width.is_some() {
         /* The table's own width was for all its columns. */
         let width = grid.iter().fold(0i32, |sum, w| sum.saturating_add(*w));
@@ -230,7 +238,7 @@ fn push_table(t: &Table, cut: &TableCutout<'_>, rows: Vec<TableRow>, out: &mut V
         rows: rows.into(),
         dirty: true,
         source_xml: None,
-        body_xml: None,
+        body_xml: control_copy::ends_at(&t.body_xml, (cut.r0 == 0, cut.r1 + 1 >= t.rows.len())),
         source_markup: None,
     };
     if columns_cut || cut.r0 > 0 || cut.r1 + 1 < t.rows.len() {
@@ -271,7 +279,9 @@ impl DocumentTree {
     /// [`Self::range_targets`] or [`Self::cell_rect_targets`] resolved, in
     /// document order) as standalone blocks. Rules: the module docs.
     pub fn slice_targets(&self, targets: &[RangeTarget]) -> Vec<Block> {
-        self.slice(targets, self.hidden_text())
+        let mut out = self.slice(targets, self.hidden_text());
+        control_copy::drop_controls_around_all(&mut out);
+        out
     }
 
     /// Issue #914 — [`Self::slice_targets`] with the hidden text among it,
@@ -282,7 +292,8 @@ impl DocumentTree {
         targets: &[RangeTarget],
         slice: &[Block],
     ) -> Option<Vec<Block>> {
-        let whole = self.slice(targets, self.hidden_text().shown(true));
+        let mut whole = self.slice(targets, self.hidden_text().shown(true));
+        control_copy::drop_controls_around_all(&mut whole);
         (amount(&whole) != amount(slice)).then_some(whole)
     }
 
@@ -388,6 +399,7 @@ impl DocumentTree {
                 None => {}
             }
         }
+        control_copy::drop_cut_controls(out);
     }
 
     /// Push `cell` with `blocks` as its content — an empty paragraph when
@@ -402,7 +414,7 @@ impl DocumentTree {
         mut blocks: Vec<Block>,
         out: &mut Vec<TableCell>,
     ) {
-        let mut props = cell.props.clone();
+        let mut props = cell.props.to_record();
         if let Some(kept) = narrowed {
             props.grid_span = kept as u8;
             props.width = None;
@@ -430,6 +442,10 @@ impl DocumentTree {
     ) -> DocumentTree {
         if matches!(blocks.last(), Some(Block::Table(_))) {
             blocks.push(Block::Paragraph(self.new_paragraph()));
+        }
+        control_copy::name_no_parts(&mut blocks);
+        for note in &mut notes {
+            control_copy::name_no_parts(&mut note.body);
         }
         let mut media = HashMap::new();
         let mut bring = |kind: &mut InlineKind| {

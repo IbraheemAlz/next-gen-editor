@@ -47,10 +47,11 @@
 use crate::{
     Block, CellMargins, CellProperties, CellWidth, ColumnDef, ColumnSpec, DocumentTree,
     FloatAnchor, FloatOffset, HPosition, Indent, InlineKind, InlineObject, LineHeight,
-    PageGeometry, PageNumType, ParaProperties, Paragraph, RowHeight, RowProperties, SectionProps,
-    ShapeOutline, Spacing, SpanStyle, StyledRowProps, StyledTableProps, TabStop, Table, TableCell,
-    TableProperties, TableRow, TableStyle, TableStylePart, TextBoxStory, VPosition, border_bounds,
-    font_size_bounds, page_decor::LineNumbering, point_bounds,
+    PageGeometry, PageNumType, ParaProperties, Paragraph, PropsChange, RowHeight, RowProperties,
+    SectionProps, ShapeOutline, Spacing, SpanStyle, StyledRowProps, StyledTableProps, TabStop,
+    Table, TableCell, TableProperties, TableRow, TableStyle, TableStylePart, TextBoxStory,
+    TrackedProps, VPosition, border_bounds, font_size_bounds, page_decor::LineNumbering,
+    point_bounds,
 };
 
 /// Word's largest drawing extent / offset (issue #459), in EMU.
@@ -93,7 +94,7 @@ fn clamp_f32(v: &mut f32, lo: f32, hi: f32, nan_to: f32) -> u32 {
 
 fn repair_size(size: &mut Option<f32>) -> u32 {
     let Some(pt) = *size else { return 0 };
-    if font_size_bounds::font_size_in_bound(pt) {
+    if font_size_bounds::stored_size_in_bound(pt) {
         return 0;
     }
     *size = pt
@@ -102,7 +103,7 @@ fn repair_size(size: &mut Option<f32>) -> u32 {
     1
 }
 
-/// A run / mark / style size pair pulled into Word's `1..=1638` pt; the
+/// A run / mark / style size pair pulled into Word's `0.5..=1638` pt; the
 /// number of values moved.
 pub fn repair_span_style_sizes(style: &mut SpanStyle) -> u32 {
     /* Issue #852 — no repair, so not counted: an older snapshot holds the
@@ -132,6 +133,7 @@ pub fn repair_span_style_sizes(style: &mut SpanStyle) -> u32 {
         vert_align: _,
         vanish: _,
         advanced,
+        typography: _,
         rtl: _,
         raw_font_family: _,
         font_theme: _,
@@ -224,7 +226,6 @@ pub(crate) fn repair_para_props(p: &mut ParaProperties) -> u32 {
         keep_next: _,
         keep_lines: _,
         page_break_before: _,
-        page_break_before_off: _,
         borders,
         border_spelling: _,
         tab_stops,
@@ -714,117 +715,148 @@ fn repair_table<'a>(t: &'a mut Table, children: &mut Vec<&'a mut Block>) -> u32 
     a `SIGNED_TWIPS` indent). */
     let Table {
         grid,
-        props:
-            TableProperties {
-                width,
-                alignment: _,
-                indent_twips,
-                indent_stated: _,
-                autofit_stated: _,
-                borders,
-                cell_margins,
-                table_style_id: _,
-                layout: _,
-                bidi_visual: _,
-                bidi_visual_off: _,
-                grab_bag: _,
-                /* Issue #356 — `<w:tblLook>` is six flags. A band size
-                is a row / column COUNT, not a measure: the table-style
-                resolver caps it where it reads it (1000,
-                `table_style::TableStyleScope::new`). */
-                look: _,
-                row_band_size: _,
-                col_band_size: _,
-                cell_spacing,
-            },
+        props,
         rows,
         dirty: _,
         source_xml: _,
         body_xml: _,
         source_markup: _,
     } = t;
-    let mut n = border_bounds::repair_cell_borders(borders);
-    n += grid
-        .iter_mut()
-        .map(|w| clamp_i32(w, 0, MAX_TWIPS))
-        .sum::<u32>();
-    n += repair_width(width);
-    n += clamp_i32(indent_twips, -MAX_TWIPS, MAX_TWIPS);
-    n += repair_cell_margins(cell_margins);
-    n += repair_width(cell_spacing);
+    let mut n = repair_grid(grid) + repair_table_props(props);
     for TableRow {
-        props:
-            RowProperties {
-                height,
-                cant_split: _,
-                header: _,
-                grab_bag: _,
-                /* `start` / `end` unused on a row (issue #365). */
-                revisions: _,
-                grid_before,
-                grid_after,
-                width_before,
-                width_after,
-                cell_spacing,
-                cant_split_off: _,
-                header_off: _,
-                exceptions,
-                alignment: _,
-            },
+        props,
         cells,
         source_markup: _,
     } in rows.iter_mut()
     {
-        for skipped in [grid_before, grid_after] {
-            /* Issue #986 — no table has more columns to skip. */
-            if u32::from(*skipped) > crate::MAX_TABLE_COLS {
-                *skipped = crate::MAX_TABLE_COLS as u8;
-                n += 1;
-            }
-        }
-        n += repair_width(width_before);
-        n += repair_width(width_after);
-        n += repair_width(cell_spacing);
-        if let Some(own) = exceptions {
-            let props = &mut own.props;
-            if let Some(indent) = &mut props.indent_twips {
-                n += clamp_i32(indent, -MAX_TWIPS, MAX_TWIPS);
-            }
-            n += repair_cell_margins(&mut props.cell_margins);
-            n += repair_width(&mut props.cell_spacing);
-        }
-        n += repair_row_height(height);
+        n += repair_row_props(props);
         for TableCell {
-            props:
-                CellProperties {
-                    /* A `u8` every consumer reads through `.max(1)` (0 is
-                    the model's default and means 1); a span past the grid
-                    is a ragged row, which layout tolerates (#471). */
-                    grid_span: _,
-                    v_merge: _,
-                    width,
-                    borders,
-                    shading: _,
-                    shading_pattern: _,
-                    v_align: _,
-                    v_align_top: _,
-                    text: _,
-                    cell_margins,
-                    grab_bag: _,
-                },
+            props,
             blocks,
             source_markup: _,
         } in cells.iter_mut()
         {
-            n += repair_width(width);
-            n += border_bounds::repair_cell_borders(borders);
-            if let Some(m) = cell_margins.as_mut() {
-                n += repair_cell_margins(m);
-            }
+            n += repair_cell_props(props);
             children.extend(blocks.iter_mut());
         }
     }
     n
+}
+
+fn repair_grid(grid: &mut [i32]) -> u32 {
+    let columns = grid.iter_mut();
+    columns.map(|w| clamp_i32(w, 0, MAX_TWIPS)).sum()
+}
+
+/// Issue #660 — rejecting a change makes what it recorded live (one level: it
+/// holds no change of its own).
+fn repair_change<T: TrackedProps>(
+    change: &mut Option<Box<PropsChange<T>>>,
+    repair: fn(&mut T) -> u32,
+) -> u32 {
+    let Some(change) = change.as_deref_mut() else {
+        return 0;
+    };
+    *change.before.change_mut() = None;
+    repair_grid(&mut change.grid) + repair(&mut change.before)
+}
+
+fn repair_table_props(props: &mut TableProperties) -> u32 {
+    let TableProperties {
+        width,
+        alignment: _,
+        indent_twips,
+        indent_stated: _,
+        autofit_stated: _,
+        borders,
+        cell_margins,
+        table_style_id: _,
+        layout: _,
+        bidi_visual: _,
+        bidi_visual_off: _,
+        grab_bag: _,
+        /* Issue #356 — `<w:tblLook>` is six flags. A band size
+        is a row / column COUNT, not a measure: the table-style
+        resolver caps it where it reads it (1000,
+        `table_style::TableStyleScope::new`). */
+        look: _,
+        row_band_size: _,
+        col_band_size: _,
+        cell_spacing,
+        change,
+    } = props;
+    border_bounds::repair_cell_borders(borders)
+        + repair_width(width)
+        + clamp_i32(indent_twips, -MAX_TWIPS, MAX_TWIPS)
+        + repair_cell_margins(cell_margins)
+        + repair_width(cell_spacing)
+        + repair_change(change, repair_table_props)
+}
+
+fn repair_row_props(props: &mut RowProperties) -> u32 {
+    let RowProperties {
+        height,
+        cant_split: _,
+        header: _,
+        grab_bag: _,
+        /* `start` / `end` unused on a row (issue #365). */
+        revisions: _,
+        grid_before,
+        grid_after,
+        width_before,
+        width_after,
+        cell_spacing,
+        cant_split_off: _,
+        header_off: _,
+        exceptions,
+        alignment: _,
+        change,
+    } = props;
+    let mut n = 0;
+    if let Some(own) = exceptions {
+        let props = &mut own.props;
+        if let Some(indent) = &mut props.indent_twips {
+            n += clamp_i32(indent, -MAX_TWIPS, MAX_TWIPS);
+        }
+        n += repair_cell_margins(&mut props.cell_margins);
+        n += repair_width(&mut props.cell_spacing);
+    }
+    for skipped in [grid_before, grid_after] {
+        /* Issue #986 — no table has more columns to skip. */
+        if u32::from(*skipped) > crate::MAX_TABLE_COLS {
+            *skipped = crate::MAX_TABLE_COLS as u8;
+            n += 1;
+        }
+    }
+    n + repair_width(width_before)
+        + repair_width(width_after)
+        + repair_width(cell_spacing)
+        + repair_row_height(height)
+        + repair_change(change, repair_row_props)
+}
+
+fn repair_cell_props(props: &mut CellProperties) -> u32 {
+    let CellProperties {
+        /* A `u8` every consumer reads through `.max(1)` (0 is
+        the model's default and means 1); a span past the grid
+        is a ragged row, which layout tolerates (#471). */
+        grid_span: _,
+        v_merge: _,
+        width,
+        borders,
+        shading: _,
+        shading_pattern: _,
+        v_align: _,
+        v_align_top: _,
+        text: _,
+        cell_margins,
+        grab_bag: _,
+        change,
+    } = props;
+    repair_width(width)
+        + border_bounds::repair_cell_borders(borders)
+        + cell_margins.as_mut().map_or(0, repair_cell_margins)
+        + repair_change(change, repair_cell_props)
 }
 
 /// Issue #356 — one table style's measures: every part's paragraph
@@ -1027,7 +1059,7 @@ mod tests {
         assert_eq!(crate::first_point_field_beyond_bound(&doc), None);
         let p = doc.blocks[0].as_paragraph().expect("paragraph");
         assert_eq!(p.spans[0].style.font_size, Some(1638.0));
-        assert_eq!(p.mark_style.as_ref().and_then(|m| m.font_size), Some(1.0));
+        assert_eq!(p.mark_style.as_ref().and_then(|m| m.font_size), Some(0.5));
         assert_eq!(p.props.tab_stops[1].position_pt, 0.0, "NaN resets to 0");
         assert_eq!(doc.repair_bounds(), 0, "idempotent");
     }

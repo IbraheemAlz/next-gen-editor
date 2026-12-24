@@ -281,7 +281,7 @@ fn collect_table_floats(
 /// page-relative px (content area for body blocks, band top for header /
 /// footer paragraphs, cell content box for cell paragraphs).
 #[allow(clippy::too_many_arguments)]
-fn collect_paragraph_floats(
+pub(crate) fn collect_paragraph_floats(
     page: &PageBox,
     para: &ParagraphBox,
     base_x: f32,
@@ -345,6 +345,12 @@ fn place_float(
     };
     let mt = page.margins.top;
     let mb = page.margins.bottom;
+    /* Issue #1327 — the page and its margins as the text has them: moved
+    down with it. A band's objects stay. */
+    let top = match anchor {
+        FloatAnchorRef::Body { .. } => page.decor.text_down,
+        _ => 0.0,
+    };
 
     let (fx, fw) = match f.spec.h_frame {
         HRelativeFrom::Page => (0.0, pw),
@@ -369,15 +375,15 @@ fn place_float(
         HRelativeFrom::Character => (site.glyph_x, 0.0),
     };
     let (fy, fh) = match f.spec.v_frame {
-        VRelativeFrom::Page => (0.0, ph),
-        VRelativeFrom::Margin => (mt, ph - mt - mb),
-        VRelativeFrom::TopMargin => (0.0, mt),
-        VRelativeFrom::BottomMargin => (ph - mb, mb),
+        VRelativeFrom::Page => (top, ph),
+        VRelativeFrom::Margin => (top + mt, ph - mt - mb),
+        VRelativeFrom::TopMargin => (top, mt),
+        VRelativeFrom::BottomMargin => (top + ph - mb, mb),
         /* Vertical inside / outside: Word treats them as the top margin
         on the page side that binds and the bottom margin otherwise —
         approximated as top / bottom here. */
-        VRelativeFrom::InsideMargin => (0.0, mt),
-        VRelativeFrom::OutsideMargin => (ph - mb, mb),
+        VRelativeFrom::InsideMargin => (top, mt),
+        VRelativeFrom::OutsideMargin => (top + ph - mb, mb),
         VRelativeFrom::Paragraph => (site.para_top, site.para_height),
         VRelativeFrom::Line => (site.line_top, site.line_height),
     };
@@ -397,7 +403,7 @@ fn place_float(
     let x = place(fx, fw, f.width, bw, f.spec.h_offset);
     let y = place(fy, fh, f.height, bh, f.spec.v_offset);
     let (origin, frame_origin) = match f.spec.simple_pos {
-        Some(p) => (p, Point { x: 0.0, y: 0.0 }),
+        Some(Point { x, y }) => (Point { x, y: top + y }, Point { x: 0.0, y: top }),
         None => (Point { x, y }, Point { x: fx, y: fy }),
     };
     /* Issue #167 — a text box in the line of text stands at its character;
@@ -545,6 +551,7 @@ mod tests {
             origin: Point { x: 0.0, y: 0.0 },
             baseline: 12.0,
             height: 16.0,
+            spare: 0.0,
             width: 20.0,
             runs: vec![VisualRun {
                 glyphs: vec![
@@ -725,6 +732,53 @@ mod tests {
         let f = &resolve_page_floats(&pg)[0];
         assert_eq!(f.origin, Point { x: 12.0, y: 34.0 });
         assert_eq!(f.frame_origin, Point::default());
+    }
+
+    /// Issue #1327 — text that stands in the middle or at the foot of its
+    /// page takes along what is placed on the page (measured in Word), and the
+    /// frame the distance counts from; an object of a header stays.
+    #[test]
+    fn an_object_placed_on_the_page_moves_down_with_the_text() {
+        use VRelativeFrom as V;
+        let of = |v_frame, simple: bool, down: f32| {
+            let px = FloatOffsetPx::Px;
+            let mut s = spec(HRelativeFrom::Page, px(10.0), v_frame, px(20.0));
+            s.simple_pos = simple.then_some(Point { x: 1.0, y: 2.0 });
+            let p = || LayoutBlock::Paragraph(para_with_float(Point { x: 0.0, y: down }, s));
+            let mut pg = page(vec![p()], 1);
+            pg.header = Some(crate::boxes::HeaderFooterBox {
+                blocks: vec![p()],
+                source_rid: None,
+            });
+            pg.decor.text_down = down;
+            let [body, band] = resolve_page_floats(&pg).try_into().expect("two");
+            [
+                (body.origin.y, body.frame_origin.y),
+                (band.origin.y, band.frame_origin.y),
+            ]
+        };
+        for v in [
+            V::Page,
+            V::Margin,
+            V::TopMargin,
+            V::BottomMargin,
+            V::InsideMargin,
+            V::OutsideMargin,
+            V::Paragraph,
+            V::Line,
+        ] {
+            for simple in [false, true] {
+                let ([a, band], [b, moved]) = (of(v, simple, 0.0), of(v, simple, 59.0));
+                assert_eq!((b.0 - a.0, b.1 - a.1), (59.0, 59.0), "{v:?} {simple}");
+                let own = !simple && matches!(v, V::Paragraph | V::Line);
+                let by = if own { 59.0 } else { 0.0 };
+                assert_eq!(
+                    (moved.0 - band.0, moved.1 - band.1),
+                    (by, by),
+                    "{v:?} {simple}"
+                );
+            }
+        }
     }
 
     /// The page's column regions (issue #460) — what the paginator stamps.

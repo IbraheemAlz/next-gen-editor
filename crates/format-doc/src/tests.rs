@@ -1334,6 +1334,29 @@ fn hidden_text_and_character_spacing_come_across() {
     );
 }
 
+/// Issue #1039 — a width or a size out of range as in a `.docx`: 0 and 601 %
+/// are the letters' own width, a size of 0 is half a point.
+#[test]
+fn odd_widths_and_sizes_read_as_word_shows_them() {
+    let mut spec = styled_sample();
+    let widths = [(0, None), (1, Some(1)), (600, Some(600)), (601, None)];
+    let sizes = [(0, 0.5), (1, 0.5), (2, 1.0), (3276, 1638.0), (4000, 1638.0)];
+    let wide = widths.map(|(v, _)| run("w", sprm::char_scale(v)));
+    let tall = sizes.map(|(v, _)| run("s", sprm::size_half_points(v)));
+    spec.paragraphs = vec![
+        Para::new(wide.into(), Vec::new()),
+        Para::new(tall.into(), Vec::new()),
+    ];
+    let doc = import(&spec).document;
+    let ps = paragraphs(&doc);
+    for (i, (v, want)) in (0..).zip(widths) {
+        assert_eq!(style_at(ps[0], i).advanced.scale_pct, want, "width {v}");
+    }
+    for (i, (v, want)) in (0..).zip(sizes) {
+        assert_eq!(style_at(ps[1], i).font_size, Some(want), "size {v}");
+    }
+}
+
 /// Direct fonts name the font table's faces; an index past the table is
 /// ignored; the mark's own formatting becomes `mark_style`.
 #[test]
@@ -1393,18 +1416,42 @@ fn keep_page_break_widow_and_outline_sprms() {
             ]),
         )
         .styled(1),
-        Para::new(vec![run("restyled", Vec::new())], sprm::paragraph_style(1)),
+        Para::new(
+            vec![run("restyled", Vec::new())],
+            cat(&[sprm::paragraph_style(1), sprm::page_break_before(false)]),
+        ),
     ];
     let doc = import(&spec).document;
     let ps = paragraphs(&doc);
     let p = &ps[0].props;
     assert_eq!(p.keep_lines, Some(true));
     assert_eq!(p.keep_next, Some(false), "direct OFF beats the style's ON");
-    assert!(p.page_break_before);
+    assert_eq!(p.page_break_before, Some(true));
     assert_eq!(p.widow_control, Some(false));
     assert_eq!(p.outline_level, Some(9), "held to body text");
     assert_eq!(ps[1].style_id.as_deref(), Some("Heading1"));
     assert_eq!(ps[1].props.keep_next, Some(true));
+    assert_eq!(ps[1].props.page_break_before, Some(false), "said, and off");
+}
+
+/// Issue #1143 — a style that opens a page, switched off by a paragraph and
+/// by a style made from it.
+#[test]
+fn a_page_break_before_is_switched_off_over_a_style() {
+    let mut spec = styled_sample();
+    let sheet = spec.styles.as_mut().expect("a style sheet");
+    let heading = sheet.styles[1].as_mut().expect("heading 1");
+    heading.papx.extend(sprm::page_break_before(true));
+    spec.paragraphs = vec![
+        Para::plain("on").styled(1),
+        Para::new(vec![run("off", Vec::new())], sprm::page_break_before(false)).styled(1),
+    ];
+    let doc = import(&spec).document;
+    let on = paragraphs(&doc)
+        .iter()
+        .map(|p| p.props.page_break_before_on())
+        .collect::<Vec<_>>();
+    assert_eq!(on, [true, false]);
 }
 
 /// A physical justification (sprmPJc80) is read against the direction

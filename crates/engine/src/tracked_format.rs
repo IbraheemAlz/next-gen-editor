@@ -33,9 +33,11 @@
 //! mark `<w:rPr>`'s last child, and the resolver's mark walk accepts (drop
 //! the record) or rejects (restore `prev_attrs`) it.
 
+use crate::para_change::is_mark_rpr_fragment;
+use crate::table_style::CellCascades;
 use crate::text_ground::{AUTOMATIC, NO_COLOR};
 use crate::{
-    BlockPath, DocumentTree, Paragraph, RangeTarget, Revision, RevisionKind, SpanStyle,
+    BlockPath, DocumentTree, GrabBag, Paragraph, RangeTarget, Revision, RevisionKind, SpanStyle,
     StyleCascade, UnderlineStyle, VertAlign,
 };
 
@@ -47,28 +49,62 @@ use crate::{
 /// vertical alignment as the baseline, an unset colour as the automatic one
 /// and unset colours behind the text as none.
 pub(crate) struct Look<'a> {
-    cascade: &'a StyleCascade<'a>,
+    /// `None`: how it looks does not count ([`Self::as_written`]).
+    cascade: Option<StyleCascade<'a>>,
     base: SpanStyle,
+}
+
+/// The [`Look`]s of the paragraphs a command walks, each in its own place: a
+/// table's style belongs to the look of the text in its cells.
+pub(crate) struct Looks<'a> {
+    places: CellCascades<'a>,
+    run_defaults: &'a SpanStyle,
+}
+
+impl<'a> Looks<'a> {
+    pub(crate) fn of(doc: &'a DocumentTree) -> Self {
+        Self {
+            places: CellCascades::of(doc),
+            run_defaults: &doc.style_run_defaults,
+        }
+    }
+
+    /// The look of text in the paragraph at `path`, in the style `style_id`.
+    pub(crate) fn at(&mut self, path: &BlockPath, style_id: Option<&str>) -> Look<'_> {
+        Look::new(self.places.at(path), self.run_defaults, style_id)
+    }
 }
 
 impl<'a> Look<'a> {
     /// The look of text in a `style_id` paragraph of a document whose
     /// `<w:docDefaults>` run formatting is `run_defaults`.
     pub(crate) fn new(
-        cascade: &'a StyleCascade<'a>,
+        cascade: StyleCascade<'a>,
         run_defaults: &SpanStyle,
         style_id: Option<&str>,
     ) -> Self {
         Self {
-            cascade,
+            cascade: Some(cascade),
             base: cascade.run(run_defaults, style_id),
         }
     }
 
-    fn of(&self, style: &SpanStyle) -> SpanStyle {
-        let mut s = self
-            .cascade
-            .text_style(&self.base, Some(&style.for_typing()));
+    /// Issue #1298 — for a command that keeps how the text looks and moves
+    /// what makes it look so into a style: a record is of no change any more
+    /// only where the text SAYS what was recorded.
+    pub(crate) fn as_written() -> Self {
+        Self {
+            cascade: None,
+            base: SpanStyle::default(),
+        }
+    }
+
+    pub(crate) fn of(&self, style: &SpanStyle) -> SpanStyle {
+        let own = style.for_typing();
+        let Some(cascade) = self.cascade else {
+            return own;
+        };
+        let mut s = cascade.text_style(&self.base, Some(&own));
         for flag in [
             &mut s.bold,
             &mut s.bold_cs,
@@ -130,20 +166,20 @@ impl DocumentTree {
         }
         let paths: Vec<BlockPath> = live.iter().map(|t| t.path.clone()).collect();
         let mut blocks = self.blocks.clone();
-        let cascade = self.style_cascade();
+        let mut looks = Looks::of(self);
         let changed = crate::mutate_format_in_top(&mut blocks, &paths, |k, para| {
             let target = live[k];
-            let look = Look::new(&cascade, &self.style_run_defaults, para.style_id.as_deref());
+            let look = looks.at(&target.path, para.style_id.as_deref());
             let (lo, hi) = (para.snap_offset(target.lo), para.snap_offset(target.hi));
             if lo < hi {
                 para.record_format_change(lo, hi, author, date);
-                *para = para.apply_style(lo, hi, patch.clone());
+                *para = para.set_by_hand((lo, hi), &look, &patch);
                 para.drop_restored_format_changes(lo, hi, &look);
             }
             if target.mark {
                 /* Issue #372 — the mark records its change too. */
                 para.record_mark_format_change(author, date);
-                para.patch_mark(&patch);
+                para.patch_mark(&look, &patch);
                 para.drop_restored_mark_change(&look);
             }
         });
@@ -178,12 +214,26 @@ impl Paragraph {
         });
     }
 
+    /// What the paragraph mark says about its look.
+    pub(crate) fn mark_look(&self) -> SpanStyle {
+        self.mark_style.as_deref().cloned().unwrap_or_default()
+    }
+
+    /// The mark says `look` from now on. One that comes to say nothing says so
+    /// where its file spells something: `None` is the mark as the file has it.
+    pub(crate) fn set_mark_look(&mut self, look: SpanStyle) {
+        let mut spelled = GrabBag::fragments_of(&self.props.grab_bag).iter();
+        let spelled = spelled.any(|f| is_mark_rpr_fragment(f));
+        self.mark_style = (spelled || look != SpanStyle::default()).then(|| Box::new(look));
+    }
+
     /// Issue #489 — the covered mark takes the character formatting
     /// `patch` (`Paragraph::mark_style`; it sizes the last line and types
-    /// into the emptied paragraph).
-    pub(crate) fn patch_mark(&mut self, patch: &SpanStyle) {
-        let mark = self.mark_style.as_deref().cloned().unwrap_or_default();
-        self.mark_style = Some(Box::new(mark.merged_with(patch.clone())));
+    /// into the emptied paragraph), by the rule of text
+    /// ([`Look::set_by_hand`]).
+    pub(crate) fn patch_mark(&mut self, look: &Look<'_>, patch: &SpanStyle) {
+        let own = self.mark_style.as_deref().cloned().unwrap_or_default();
+        self.mark_style = self.mark_from(look.set_by_hand(own, patch));
     }
 
     /// Issue #372 — after the mark's formatting changed (tracked or not):

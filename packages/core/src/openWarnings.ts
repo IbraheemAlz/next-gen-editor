@@ -12,7 +12,7 @@
  * renders these, and a host with its own chrome can render them however
  * it likes.
  */
-import { t, tn } from './i18n';
+import { t, tEngine, tn } from './i18n';
 import type { Event, ReadWarning, ReadWarningKind } from './types';
 
 /** One sentence per warning class: what happened and what it means. */
@@ -36,7 +36,21 @@ export const READ_WARNING_LABELS: Record<ReadWarningKind, string> = {
     PictureNotLoaded: 'A picture was not loaded',
     DigitallySigned: 'This document is digitally signed',
     MacrosNotRun: 'This document has macros',
+    DamagedText: 'Some of the text is missing or has changed',
+    DamagedStory: 'Headers, footers or notes are missing or have changed',
+    DamagedPicture: 'Pictures are missing or damaged; a grey box stands in for a missing one',
+    DamagedLook: 'Styles, lists or settings are missing: the document may look different',
+    DamagedPart: 'Other parts of the file are missing or damaged',
 };
+
+/** Issue #496 — the user asked to open what can be read of a damaged file. */
+const DAMAGED_KINDS: ReadonlySet<ReadWarning['kind']> = new Set([
+    'DamagedText',
+    'DamagedStory',
+    'DamagedPicture',
+    'DamagedLook',
+    'DamagedPart',
+]);
 
 /** Issues #1193 / #1197 - what a file is, and what that means for the work on
  *  it: nothing went wrong, so these are no issues. */
@@ -72,7 +86,7 @@ export function openIssues(warnings: readonly ReadWarning[]): ReadWarning[] {
 export function readAsWritten(evt: Event): boolean {
     const lost: readonly ReadWarningKind[] = ['NotWordprocessingMl', 'MalformedPart'];
     const warnings = evt.type === 'DOCUMENT_LOADED' ? (evt.warnings ?? []) : [];
-    return !warnings.some(({ kind }) => lost.includes(kind));
+    return !warnings.some(({ kind }) => lost.includes(kind) || DAMAGED_KINDS.has(kind));
 }
 
 /** Issue #567 — a class of `.doc` content the importer does not model:
@@ -91,8 +105,15 @@ export function openWarningCount(warnings: readonly ReadWarning[]): number {
 
 /** The banner's one-sentence summary: a document imported from the legacy
  *  `.doc` format says so (and that a save writes `.docx`, issue #567);
- *  any other degraded open keeps the #406 wording. */
+ *  a damaged file says that it is one (issue #496); any other degraded open
+ *  keeps the #406 wording. */
 export function openWarningSummary(warnings: readonly ReadWarning[]): string {
+    if (warnings.some((w) => DAMAGED_KINDS.has(w.kind))) {
+        return t(
+            'This file is damaged. What could be read is open as a new document, and the ' +
+                'file itself was not changed. What is missing is listed below.',
+        );
+    }
     if (warnings.some((w) => w.kind === 'LegacyContentNotImported')) {
         return t(
             'This document was imported from the Word 97-2003 (.doc) format. ' +
@@ -120,7 +141,7 @@ export function openWarningSummary(warnings: readonly ReadWarning[]): string {
 export function describeReadWarning(w: ReadWarning): string {
     const label = t(READ_WARNING_LABELS[w.kind] ?? w.kind);
     const where = w.part ? ` [${w.part}]` : '';
-    const detail = w.detail ? ` (${w.detail})` : '';
+    const detail = w.detail ? ` (${tEngine(w.detail)})` : '';
     const times = (w.count ?? 1) > 1 ? ` ×${w.count}` : '';
     return `${label}${detail}${where}${times}`;
 }

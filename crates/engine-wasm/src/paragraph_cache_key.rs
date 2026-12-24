@@ -52,6 +52,7 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
         vert_align,
         vanish,
         advanced,
+        typography,
         rtl,
         raw_font_family,
         font_theme,
@@ -84,6 +85,7 @@ fn hash_span_style<H: Hasher>(style: &engine::SpanStyle, h: &mut H) {
     vert_align.as_ref().map(std::mem::discriminant).hash(h);
     vanish.hash(h);
     advanced.hash(h);
+    typography.hash(h);
     rtl.hash(h);
     let lang = lang.as_deref();
     lang.and_then(|l| l.bidi.as_deref()).hash(h);
@@ -355,7 +357,6 @@ pub(crate) fn paragraph_layout_key(
         keep_next: _,
         keep_lines: _,
         page_break_before: _,
-        page_break_before_off: _,
         // Border / shading rules are stamped onto the box after the lookup;
         // the room of a border (issue #648) is added there too, around text
         // lines that do not depend on it.
@@ -451,6 +452,7 @@ pub(crate) fn paragraph_layout_key(
         hash_span_style(&sctx.marker_look(para, &run_base), &mut h);
         let level = sctx.list_level(para);
         level.map(|l| (l.suffix, l.align)).hash(&mut h);
+        sctx.marker_symbol_font(para).hash(&mut h);
     }
     /* Issue #558 — the default character style sits between that base
     and every run naming no character style: what such text starts from.
@@ -686,9 +688,10 @@ pub(crate) fn paragraph_layout_key(
             (*hy as *const text_pipeline::Hyphenator as usize).hash(&mut h);
         }
     }
-    /* Issue #603 — what the break characters do to the lines. Mixed in only
-    where it is not the default, so every other key is unchanged. */
-    let breaks = sctx.break_rules();
+    /* Issues #603 / #1077 — what the break characters do to the lines. Mixed
+    in only where it is not the default, so every other key is unchanged. */
+    let clearing = para.clearing_breaks();
+    let breaks = sctx.break_rules(&clearing);
     if breaks != layout::BreakRules::default() {
         0x603_u16.hash(&mut h);
         breaks.hash(&mut h);

@@ -15,7 +15,7 @@ export type Insert = [string, RibbonTab, string[], (a: string, b: string) => str
 
 export const INSERTS: ReadonlyArray<Insert> = [
     ['a page break', 'Layout', [labelled('Insert break'), menuItem(1)], (a, b) => [a, '[page break]', b]],
-    ['a section break', 'Layout', [labelled('Insert break'), menuItem(4)], (a, b) => [`[section]${a}`, b]],
+    ['a section break', 'Layout', [labelled('Insert break'), menuItem(5)], (a, b) => [`[section]${a}`, b]],
     ['a page number', 'Insert', [FIELD, menuItem(1)], (a, b) => [`${a}[field]1${b}`]],
     [
         'a table of contents',
@@ -26,6 +26,12 @@ export const INSERTS: ReadonlyArray<Insert> = [
     ['a footnote', 'References', [labelled('Insert footnote')], (a, b) => [`${a}[footnote]${b}`]],
     ['an endnote', 'References', [labelled('Insert endnote')], (a, b) => [`${a}[endnote]${b}`]],
     ['a text box', 'Insert', [labelled('Insert text box')], (a, b) => [`${a}[text box]${b}`]],
+    [
+        'a shape',
+        'Insert',
+        ['button[title="Insert a shape at the caret"]', menuItem(5)],
+        (a, b) => [`${a}[shape]${b}`],
+    ],
     [
         'a table',
         'Insert',

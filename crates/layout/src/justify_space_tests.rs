@@ -32,7 +32,7 @@ fn cfg<'a>(
     fonts: &'a FontStack,
     spans: &'a [StyleSpan],
     dir: ShapingDirection,
-    breaks: BreakRules,
+    breaks: BreakRules<'a>,
 ) -> ParagraphConfig<'a> {
     ParagraphConfig {
         text,
@@ -83,6 +83,8 @@ fn lay(text: &str, dir: ShapingDirection, breaks: BreakRules) -> ParagraphBox {
 
 const KEEP: BreakRules = BreakRules {
     expand_soft_break: false,
+    squeeze_spaces: true,
+    clearing: &[],
 };
 
 /// The advances of every glyph of `line` that stands for `ch`.

@@ -28,8 +28,9 @@
 //! area; indents, spacing and tab positions at most 22 in (1584 pt).
 
 use crate::{
-    Block, CellMargins, CellWidth, DocumentTree, Indent, LineHeight, PageGeometry, ParaProperties,
-    Paragraph, RowHeight, SectionProps, Table, TableStyle,
+    Block, CellMargins, CellProperties, CellWidth, DocumentTree, Indent, LineHeight, PageGeometry,
+    ParaProperties, Paragraph, RowHeight, RowProperties, SectionProps, Table, TableProperties,
+    TableStyle, TrackedProps,
 };
 
 /// Word's longest page side, indent, paragraph spacing, margin, tab
@@ -102,6 +103,14 @@ pub fn column_width_in_bound(pt: f32) -> bool {
 pub fn line_spacing_multiple_in_bound(multiplier: f32) -> bool {
     multiplier <= 0.0
         || (MIN_LINE_SPACING_MULTIPLE..=MAX_LINE_SPACING_MULTIPLE).contains(&multiplier)
+}
+
+/// The lowest line an "Exactly" / "At least" spacing takes, Word's.
+pub const MIN_LINE_HEIGHT_PT: f32 = 0.7;
+
+/// A line height in points the command path accepts.
+pub fn line_height_in_bound(pt: f32) -> bool {
+    (MIN_LINE_HEIGHT_PT..=MAX_POINT_FIELD_PT).contains(&pt)
 }
 
 /// The axis on which a set of margins swallows the page.
@@ -392,41 +401,52 @@ fn scan_width(what: &str, w: Option<CellWidth>) -> Option<String> {
 /// widths, cell margins and row heights unsigned, the indent signed, all
 /// within 22 in (the `.docx` reader's `TWIPS` / `SIGNED_TWIPS`).
 fn scan_table(t: &Table) -> Option<String> {
-    if let Some(w) = t.grid.iter().find(|w| !unsigned_twips_in_bound(**w)) {
-        return Some(format!(
-            "table grid column {w} twips is outside 0..={MAX_POINT_FIELD_TWIPS}"
-        ));
-    }
-    if !twips_in_bound(t.props.indent_twips) {
+    let table = scan_grid(&t.grid).or_else(|| scan_with_change(&t.props, scan_table_props));
+    table.or_else(|| {
+        t.rows.iter().find_map(|row| {
+            let of_row = scan_with_change(&row.props, scan_row_props);
+            let mut cells = row.cells.iter();
+            of_row.or_else(|| cells.find_map(|c| scan_with_change(&c.props, scan_cell_props)))
+        })
+    })
+}
+
+fn scan_grid(grid: &[i32]) -> Option<String> {
+    let column = grid.iter().find(|w| !unsigned_twips_in_bound(**w))?;
+    Some(format!(
+        "table grid column {column} twips is outside 0..={MAX_POINT_FIELD_TWIPS}"
+    ))
+}
+
+/// Issue #660 — `scan` of the properties and, since rejecting a change makes
+/// them live, of the recorded ones.
+fn scan_with_change<T: TrackedProps>(props: &T, scan: fn(&T) -> Option<String>) -> Option<String> {
+    scan(props).or_else(|| {
+        let change = props.change()?;
+        let why = scan_grid(&change.grid).or_else(|| scan(&change.before))?;
+        Some(format!("tracked table change: {why}"))
+    })
+}
+
+fn scan_table_props(props: &TableProperties) -> Option<String> {
+    if !twips_in_bound(props.indent_twips) {
         return Some(format!(
             "table indent {} twips is outside +-{MAX_POINT_FIELD_TWIPS}",
-            t.props.indent_twips
+            props.indent_twips
         ));
     }
-    if let Some(why) = scan_width("table", t.props.width)
-        .or_else(|| scan_cell_margins("table cell", &t.props.cell_margins))
-        .or_else(|| scan_width("table cell spacing", t.props.cell_spacing))
-    {
-        return Some(why);
-    }
-    for row in &t.rows {
-        if let Some(why) = scan_width("row cell spacing", row.props.cell_spacing)
-            .or_else(|| scan_row_height(row.props.height))
-        {
-            return Some(why);
-        }
-        for cell in &row.cells {
-            if let Some(why) = scan_width("cell", cell.props.width).or_else(|| {
-                cell.props
-                    .cell_margins
-                    .as_ref()
-                    .and_then(|m| scan_cell_margins("cell", m))
-            }) {
-                return Some(why);
-            }
-        }
-    }
-    None
+    scan_width("table", props.width)
+        .or_else(|| scan_cell_margins("table cell", &props.cell_margins))
+        .or_else(|| scan_width("table cell spacing", props.cell_spacing))
+}
+
+fn scan_row_props(props: &RowProperties) -> Option<String> {
+    scan_width("row cell spacing", props.cell_spacing).or_else(|| scan_row_height(props.height))
+}
+
+fn scan_cell_props(props: &CellProperties) -> Option<String> {
+    let margins = props.cell_margins.as_ref();
+    scan_width("cell", props.width).or_else(|| margins.and_then(|m| scan_cell_margins("cell", m)))
 }
 
 fn scan_row_height(height: Option<RowHeight>) -> Option<String> {

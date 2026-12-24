@@ -84,7 +84,7 @@ fn arrow(direction: MoveDirection) -> Command {
 }
 
 /// What [`rows_of`] measures.
-const KEYS: [&str; 7] = [
+const KEYS: [&str; 8] = [
     "letter",
     "arrow",
     "Enter",
@@ -92,11 +92,13 @@ const KEYS: [&str; 7] = [
     "undo",
     "click",
     "drag",
+    "composing",
 ];
 
 /// Letter, arrow, Enter, Backspace, undo where the caret is, then a click on
-/// page `page` and one step of a drag from there (issue #1144): the median of
-/// each, as (command + broadcasts).
+/// page `page` and one step of a drag from there (issue #1144), and a letter
+/// more of a word an input method composes: the median of each, as (command +
+/// broadcasts).
 fn rows_of(e: &mut Engine, rounds: usize, page: usize) -> String {
     let page = page as u32;
     let mut rows: [Vec<(f64, f64)>; KEYS.len()] = Default::default();
@@ -113,6 +115,13 @@ fn rows_of(e: &mut Engine, rounds: usize, page: usize) -> String {
             },
         ));
         rows[4].push(keystroke(e, Command::Undo));
+        keystroke(e, Command::BeginComposition { at: None });
+        for text in ["k", "ka"] {
+            let (text, target_range) = (text.to_string(), None);
+            let update = Command::UpdateComposition { text, target_range };
+            rows[7].push(keystroke(e, update));
+        }
+        keystroke(e, Command::EndComposition { commit: false });
         let at = |down: f32| bridge::Point {
             x: 200.0,
             y: 160.0 + 20.0 * round as f32 + down,

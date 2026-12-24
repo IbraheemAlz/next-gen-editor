@@ -586,26 +586,30 @@ fn a_storys_changes_are_saved_and_read_back() {
 /// edits too, now that they are recorded. The other modes still refuse.
 #[test]
 fn tracked_changes_protection_lets_a_story_record() {
-    use engine::{DocumentProtection, ProtectionEdit};
+    use bridge::ProtectionMode;
     for (mode, admitted) in [
-        (ProtectionEdit::TrackedChanges, true),
-        (ProtectionEdit::Forms, false),
-        (ProtectionEdit::ReadOnly, false),
-        (ProtectionEdit::Comments, false),
+        (ProtectionMode::TrackedChanges, true),
+        (ProtectionMode::Forms, false),
+        (ProtectionMode::ReadOnly, false),
+        (ProtectionMode::Comments, false),
     ] {
-        let mut doc = DocumentTree::from_text("body text");
-        doc.settings.protection = Some(DocumentProtection {
-            edit: Some(mode),
-            enforcement: true,
-            ..Default::default()
-        });
-        let mut e = engine_with(doc);
+        let mut e = engine_with(DocumentTree::from_text("body text"));
         ok(
             &mut e,
             Command::EnterHeaderFooter {
                 page: 0,
                 area: Area::Header,
                 slot: None,
+            },
+        );
+        /* The header is there, and open, when the document is protected. */
+        ok(
+            &mut e,
+            Command::ProtectDocument {
+                mode,
+                password: None,
+                seal: None,
+                withheld: false,
             },
         );
         let evt = apply(

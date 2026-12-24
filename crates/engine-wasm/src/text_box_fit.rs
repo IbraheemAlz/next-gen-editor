@@ -150,7 +150,7 @@ fn text_height(
         fields: None,
     };
     /* What this layout could not do is said by the one that is shown. */
-    let (blocks, _) = flow_box_story(story, size, None, &ctx, &mut cache, None, &mut Vec::new());
+    let (blocks, _) = flow_box_story(story, size, None, &ctx, &mut cache, &mut Vec::new());
     let held = cache.observed();
     if held.paragraph_bytes + held.table_bytes <= MEASURED_BYTES {
         MEASURED.with_borrow_mut(|m| {

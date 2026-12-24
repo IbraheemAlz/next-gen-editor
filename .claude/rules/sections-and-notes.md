@@ -1,9 +1,9 @@
 ---
 description: Page and column breaks, page setup of several sections, sections that share a page, balanced columns, the footnote area.
 paths:
-  - "crates/engine/src/{page_breaks,section_scope,page_setup,note_marks,note_options,note_orphans}*.rs"
+  - "crates/engine/src/{page_breaks,page_part,section_scope,page_setup,note_marks,note_options,note_orphans}*.rs"
   - "crates/engine-wasm/src/{break_commands,page_setup_commands,block_paths,note_}*.rs"
-  - "crates/layout/src/{column_balance,note_separator,note_columns_tests,shared_page_tests}*.rs"
+  - "crates/layout/src/{column_balance,column_refill_tests,note_separator,note_columns_tests,band_note_tests,shared_page}*.rs"
   - "crates/layout/src/paginate/**"
   - "crates/format-docx/src/schema/{breaks,ct_sectpr}.rs"
   - "crates/format-docx/src/{gone_parts,writer_note_tests}.rs"
@@ -16,6 +16,13 @@ paths:
   need no rule of their own. The keys and the menu are `engine/src/page_breaks.rs`: a page break is a
   paragraph of its own (#1041, measured), a column break only the character (#871). In a cell, a note or a
   band neither is offered.
+- **The "Text Wrapping" break is a line break that says more (#1077, measured):** U+2028 and its source marker
+  (`<w:br w:clear>`, `engine::BreakClear`), so everything a line break can it can too, in a cell and in every story;
+  what types over it or takes it away takes the marker along. `ParagraphConfig::breaks.clearing` hands the places to
+  layout, the paragraph cache hashes them. Only a line that an object cuts asks (`layout/src/clear_break.rs`): `all`
+  goes on below the deepest object that touches the next line, again until none does; `left` / `right` count one
+  side, turned round in right-to-left text; of a line cut into parts `left` takes the next part (ECMA-376 §17.18.3,
+  not measured). Behind it nothing is cut: an ordinary line break.
 - **Which sections a page-setup command is for has ONE reading, `engine::SectionScope`** (#998): the position
   named, every section the live selection touches, or all. A new one goes through `Engine::section_scope`.
   Turning the page turns its margins, top to side (#974); "exactly" stays with top and bottom.
@@ -24,18 +31,36 @@ paths:
   page the header stands on now. A position sent with it would be one in the header and is not read.
 - **A document's first header belongs to the section where the chain begins (#1220), `engine::band_home`:** sections
   are linked before there is any header, so what is typed on a later page stands on all of them.
+- **Pages of their own for a part of the text (#1076; not measured in Word): `engine/src/page_part.rs`.** "This point
+  forward" reaches to the end of the document. `try_set_page_setup_of` puts next-page breaks in only where no section
+  begins AND the pages on the two sides will differ, then the change is `try_set_page_setup_at` over whole sections.
+  Inside a paragraph the break splits it as Layout > Breaks does, elsewhere it is an empty paragraph of its own; a table
+  goes along whole.
 - **Sections that share a page (#1003).** The page keeps the size, bands, vertical margins and number of the
   section at its top. The next one stands `section_shift()` further in, in its own columns; its geometry
   waits (`next_geometry`) for the next page. A continuous section on other paper starts a page.
 - **Where the text of a page stands (#1080, `<w:vAlign>`): `layout/src/paginate/page_valign.rs`.** `turn_page` moves
-  the finished page's blocks (`align_text`), before columns, footnotes or endnotes read where they stand. Sections that
-  share a page and differ leave it at the top ([MS-OI29500] 2.1.561); "Justified" (`both`) is for a page the text fills:
-  one that a break, the next section or the end of the document cuts short stays at the top. A page that is not full yet
-  is provisional (`Paginator::text_can_move` -> `open_from_page`). Not measured in Word: how it shares the room out for
-  "Justified" (here: evenly between the blocks of a column).
+  the finished page's blocks (`align_text`), before columns, footnotes or endnotes read where they stand. "Justified"
+  (`both`) puts the same room between any two blocks of a page the text fills; one that a break or the end of the
+  document cuts short stays at the top. Sections that share a page and differ leave it at the top ([MS-OI29500]
+  2.1.561), but one "Justified" among them spreads all of its text as one, full or not (#1327, measured; with columns
+  or endnotes it stays, not measured). An object placed on the PAGE goes down with centred text (#1327, measured):
+  `PageDecor::text_down`, read where a float gets its place. A page that is not full yet is provisional
+  (`Paginator::text_can_move` -> `open_from_page`).
 - **Balanced columns are a trial flow (#1056), `column_balance.rs`:** the same paginator in columns of the
   least height that holds the text. A rule of the flow (widows, keep-with-next, header rows) is never written
-  a second time for it. Part 2, a band that grows while the columns are filled, is open.
+  a second time for it.
+- **The text of a page in columns ends above the notes of ALL of them (#1056, measured, `paginate/column_refill.rs`).**
+  A note met in a later column rises over the end of an earlier one, so `turn_page` fills such a page again above the
+  notes whose references it still reaches then. The first line it does not opens the next page with its note, whole,
+  and the columns stay as high as without it. What loses its place is `moved_on`: `Paginator::flow` puts it in front
+  of everything that waits.
+  Whoever turns a page by hand uses `close_page`. A cut block's tail travels in `moved_on` too (`takes_tail`):
+  whoever holds it lets go of it. Text behind a column break by hand, and a block of more than four pages, stay as
+  the flow placed them, with a `ColumnBalanceFallback`. The page in progress is provisional (`text_can_move`).
+  At the page's end this comes BEFORE `place_footer_notes`: the notes of the text are put back at the end of the band,
+  and the footer's stand behind them; the room those may need is part of the band by then. Endnotes ask first too
+  (`leave_columns`): what the columns above them have no room for goes on, and the endnotes stand below it there.
 - **Block paths are read off the finished pages** (`block_paths.rs`, by paragraph id), never predicted while
   blocks are pushed.
 - **The separator over the notes is a paragraph of the document (#928, `note_separators.rs`):** its formatting

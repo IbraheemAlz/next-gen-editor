@@ -99,15 +99,36 @@ pub(super) fn assert_same_package(a: &Parts, b: &Parts, what: &str) {
     }
 }
 
+/// `xml` without the hidden bookmarks a cross-reference or a list of contents
+/// puts around the text it repeats: nobody sees them, no record can say them,
+/// and Word leaves them too.
+fn without_reference_marks(mut xml: String) -> String {
+    while let Some(i) = xml
+        .find(" w:name=\"_Ref")
+        .or_else(|| xml.find(" w:name=\"_Toc"))
+    {
+        let start = xml[..i].rfind('<').expect("a start tag");
+        let end = i + xml[i..].find("/>").expect("an end") + "/>".len();
+        let id = xml[start..end].split("w:id=\"").nth(1).expect("an id");
+        let id = id.split('"').next().expect("an id").to_owned();
+        xml.replace_range(start..end, "");
+        xml = xml.replacen(&format!("<w:bookmarkEnd w:id=\"{id}\"/>"), "", 1);
+    }
+    xml
+}
+
 /// `xml` without what a save spells anew for an unchanged document: the cut an
-/// insertion left between two halves of a run, the root's bindings,
-/// `xml:space`, and which word names the start side of an indent.
+/// insertion left between two halves of a run, the root's bindings and
+/// `xml:space`; and [`without_reference_marks`].
 fn plain_spelling(xml: &str) -> String {
     const END: &str = "</w:r>";
-    let body = xml
-        .find("<w:document ")
+    let root = ["<w:document ", "<w:hdr ", "<w:ftr "];
+    let body = root
+        .iter()
+        .find_map(|root| xml.find(root))
         .map_or(0, |i| i + xml[i..].find('>').expect("a root start tag") + 1);
     let mut out = xml[body..].replace(" xml:space=\"preserve\"", "");
+    out = without_reference_marks(out);
     let mut from = 0;
     while let Some(i) = out[from..].find(END).map(|i| from + i) {
         from = i + END.len();
@@ -190,7 +211,11 @@ pub(super) fn check(source: &[u8], edit: &dyn Fn(&mut Engine)) {
 
 /// [`check`] of an edit that is `as_before` once it is rejected.
 #[track_caller]
-fn check_rejected(source: &[u8], edit: &dyn Fn(&mut Engine), as_before: fn(&Parts, &Parts, &str)) {
+pub(super) fn check_rejected(
+    source: &[u8],
+    edit: &dyn Fn(&mut Engine),
+    as_before: fn(&Parts, &Parts, &str),
+) {
     let mut plain = open(source);
     let before = parts(&save(&mut plain));
     run(&mut plain, edit);

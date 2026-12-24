@@ -139,6 +139,26 @@ impl<'p> VisibleText<'p> {
         }
     }
 
+    /// This text of `p` without what is tracked as deleted either: what a
+    /// field that repeats it shows (issue #1095).
+    pub(crate) fn without_deleted(self, p: &'p Paragraph) -> Self {
+        let end = p.text.len() as u32;
+        let shown = visible_pieces(self.hidden(), 0, end);
+        let live = p.live_ranges(0, end);
+        if live == [(0, end)] || end == 0 {
+            return self;
+        }
+        let kept: Vec<(u32, u32)> = shown
+            .iter()
+            .flat_map(|&(a, b)| {
+                live.iter()
+                    .map(move |&(c, d)| (a.max(c), b.min(d)))
+                    .filter(|(s, e)| s < e)
+            })
+            .collect();
+        VisibleText::new(&p.text, crate::tracked::subtract(&[(0, end)], &kept))
+    }
+
     /// The hidden byte ranges of the stored text.
     pub fn hidden(&self) -> &[(u32, u32)] {
         self.hidden.ranges()
@@ -487,8 +507,36 @@ impl<'a> HiddenText<'a> {
             for row in rows.iter().filter_map(|&r| table.rows.shared(r as usize)) {
                 seen.rows.push_shared(std::sync::Arc::clone(row));
             }
+            self.without_the_look_that_hid(table, &rows, &mut seen);
             (seen, rows)
         })
+    }
+
+    /// Issue #1039 — what a table style gives the first or the last row goes
+    /// with the row it hides: the next one, first (last) in `seen`, would be
+    /// hidden by it in its turn. `rows`: which row of `table` each row of
+    /// `seen` is.
+    fn without_the_look_that_hid(&self, table: &Table, rows: &[u32], seen: &mut Table) {
+        let (Some(was), Some(now)) = (self.table_layers(table), self.table_layers(seen)) else {
+            return;
+        };
+        let hides = |format: &TableFormat, row: usize, cells: usize| {
+            let hidden = |l: &TableCellLayer| l.run.vanish == Some(true);
+            (0..cells).any(|c| format.layer(row, c).is_some_and(hidden))
+        };
+        let newly = |at: usize| {
+            let (Some(row), Some(&source)) = (seen.rows.get(at), rows.get(at)) else {
+                return false;
+            };
+            let cells = row.cells.len();
+            hides(&now, at, cells) && !hides(&was, source as usize, cells)
+        };
+        let mut look = seen.props.effective_look();
+        look.first_row &= !newly(0);
+        look.last_row &= !newly(rows.len().saturating_sub(1));
+        if look != seen.props.effective_look() {
+            seen.props.look = Some(look);
+        }
     }
 
     /// Whether row `row` of `table` is one of its [`Self::collapsed_rows`].
@@ -832,12 +880,14 @@ impl<'a> HiddenText<'a> {
             let mut clip = without_ranges(p, &ranges);
             let shown = VisibleText::new(&p.text, ranges);
             let (lo, hi) = (shown.to_visible(lo), shown.to_visible(hi));
+            let controls = crate::control_copy::of_the_line(&clip, (lo, hi));
             if (hi as usize) < clip.text.len() {
                 clip = clip.split_at(hi).0;
             }
             if lo > 0 {
                 clip = clip.split_at(lo).1;
             }
+            clip.source_markup = controls;
             Some(Some(h.strip_boxes(clip, 0)))
         })
     }

@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { boot, documentText, ribbonTool, settle } from './helpers/editor';
+import { boot, documentText, ribbonTool, settle, styleTool } from './helpers/editor';
 import { documentXml, storedDocx, stylesXml } from './helpers/docx';
 import {
     decideAll,
@@ -116,11 +116,12 @@ test('"Automatic" shows text in a dark cell again, and takes off a style’s col
     await expect(row).toHaveAttribute('aria-pressed', 'true');
     await page.keyboard.press('Escape');
 
-    /* The file says it, of two words and the marks of their paragraphs, and
-       says it again after a reopen. */
+    /* The file says it over the colour of a style, of the words and the mark
+       of their paragraph, and shows it again after a reopen. In the cell no
+       style says a colour: the black goes, nothing takes its place (#1199). */
     const saved = await saveThroughFileMenu(page);
     const xml = partXml(saved, 'word/document.xml');
-    expect(xml.match(/<w:color w:val="auto"\/>/g)).toHaveLength(4);
+    expect(xml.match(/<w:color w:val="auto"\/>/g)).toHaveLength(2);
     expect(xml).not.toContain('000000');
     await openThroughFileMenu(page, saved);
     await expect.poll(() => documentText(page)).toContain('unseen');
@@ -150,8 +151,7 @@ test('it is one undo step, and a reviewer’s change is taken back exactly', asy
 test('a style can be made automatic', async ({ page }) => {
     await open(page);
     await selectParagraph(page, HEADLINE);
-    await page.locator('.nge-styles__trigger').click();
-    await page.getByRole('menuitem', { name: 'Edit style Red' }).click();
+    await (await styleTool(page, 'Red', 'Edit style…')).click();
     const dialog = page.getByRole('dialog', { name: /Edit style/ });
     const automatic = dialog.getByRole('button', { name: 'Automatic' });
     await automatic.click();

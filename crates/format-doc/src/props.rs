@@ -36,6 +36,7 @@ use engine::{
 
 use crate::borders::{brc, brc80, shd, shd80};
 use crate::ffn::FontTable;
+use crate::frames::Frame;
 use crate::le::{u16_at, u32_at};
 use crate::revisions::{Change, Mark};
 use crate::sprm::Prl;
@@ -71,6 +72,10 @@ const C_F_SPEC: u16 = 0x0855;
 const C_F_DATA: u16 = 0x0806;
 const C_PIC_LOCATION: u16 = 0x6A03;
 const C_SYMBOL: u16 = 0x6A09;
+const C_F_OUTLINE: u16 = 0x0838;
+const C_F_SHADOW: u16 = 0x0839;
+const C_F_IMPRINT: u16 = 0x0854;
+const C_F_EMBOSS: u16 = 0x0858;
 const C_SHD80: u16 = 0x4866;
 const C_SHD: u16 = 0xCA71;
 const C_F_RMARK_INS: u16 = 0x0801;
@@ -248,7 +253,7 @@ fn toggled(s: &mut SpanStyle, i: usize) -> &mut Option<bool> {
 
 /// Half-points → points, held to Word's character size bounds.
 fn half_points(hps: u16) -> f32 {
-    (f32::from(hps) / 2.0).clamp(engine::MIN_FONT_SIZE_PT, engine::MAX_FONT_SIZE_PT)
+    engine::clamp_font_size_pt(f32::from(hps) / 2.0)
 }
 
 /// What a character stands for when it is no text (`sprmCFSpec` and the
@@ -266,6 +271,16 @@ pub(crate) struct Special {
     pub(crate) symbol: Option<(u16, u16)>,
 }
 
+/// What the model has no field for, and the child of `<w:rPr>` that says it:
+/// kept for the next save, as that of a `.docx`.
+const EFFECTS: [(u16, &str); 5] = [
+    (C_F_D_STRIKE, "dstrike"),
+    (C_F_OUTLINE, "outline"),
+    (C_F_SHADOW, "shadow"),
+    (C_F_EMBOSS, "emboss"),
+    (C_F_IMPRINT, "imprint"),
+];
+
 /// The character formatting of one level (a run's direct `Chpx` and its
 /// piece's `Prm`, or a style's `UpxChpx`) as read: plain values already
 /// on `style`; the toggles, the fonts and the character style still as
@@ -275,6 +290,7 @@ pub(crate) struct CharProps {
     style: SpanStyle,
     /// The last ToggleOperand of each toggled property ([`toggled`]).
     toggles: [Option<Toggle>; TOGGLED],
+    effects: [Option<Toggle>; EFFECTS.len()],
     /// `sprmCIstd`: the character style (an `istd` into the STSH).
     pub(crate) istd: Option<u16>,
     /// `sprmCRgFtc0` (ASCII) / `sprmCRgFtc2` (other, high-ANSI) /
@@ -302,6 +318,9 @@ impl CharProps {
     /// Apply one character sprm (any other sprm is ignored).
     pub(crate) fn apply(&mut self, p: &Prl) {
         let toggle = Toggle::of(p);
+        if let Some(i) = EFFECTS.iter().position(|(op, _)| *op == p.op) {
+            self.effects[i] = toggle;
+        }
         let s = &mut self.style;
         match p.op {
             C_F_BOLD => self.toggles[T_BOLD] = toggle,
@@ -380,18 +399,12 @@ impl CharProps {
                 }
             }
             C_CHAR_SCALE => {
-                if let Some(v) = u16_of(p) {
+                if let Some(v) = u16_of(p).and_then(|v| engine::said_char_scale(v.into())) {
                     s.advanced.scale_pct = Some(v);
-                    s.advanced = s.advanced.clamped();
                 }
             }
             C_SHD80 => self.shading = shd80(p.operand).flatten(),
-            /* No fill is "none" over what a style gives; nil says nothing
-            (as `<w:shd>`, issue #1026). */
-            C_SHD => {
-                let said = after_size(p).and_then(shd).flatten();
-                self.shading = said.map(|fill| fill.unwrap_or(NO_COLOR));
-            }
+            C_SHD => self.shading = fill_said(p),
             C_ISTD => {
                 self.reset();
                 self.istd = u16_of(p);
@@ -471,6 +484,14 @@ impl CharProps {
                 *toggled(&mut own, i) = t.resolve(style, on);
             }
         }
+        for ((_, name), effect) in EFFECTS.iter().zip(self.effects) {
+            let says = match effect {
+                Some(Toggle::On | Toggle::NotStyle) => format!("<w:{name}/>"),
+                Some(Toggle::Off) => format!("<w:{name} w:val=\"0\"/>"),
+                Some(Toggle::Style) | None => continue,
+            };
+            GrabBag::push_into(&mut own.grab_bag, says.into_bytes());
+        }
         /* The Latin slot: the ASCII font, else the high-ANSI one (the
         `.docx` reader's `w:ascii`, else `w:hAnsi`). */
         if let Some(fam) = self
@@ -510,6 +531,8 @@ pub(crate) struct ParaProps {
     edges: [Option<BorderStroke>; 5],
     /// What the level does to the tab stops under it.
     tabs: Vec<TabChange>,
+    /// The frame the paragraph stands in.
+    pub(crate) frame: Frame,
     /// The paragraph got other formatting.
     pub(crate) change: Change<ParaProps>,
 }
@@ -534,6 +557,14 @@ fn permuted(p: &Prl, istd: u16) -> Option<u16> {
     let (first, last) = (u16_at(b, 1)?, u16_at(b, 3)?);
     let i = istd.checked_sub(first).filter(|_| istd <= last)?;
     u16_at(b, 5 + 2 * usize::from(i))
+}
+
+/// The colour behind text a `Shd` says, a run's (issue #1026) or a paragraph's
+/// (#1146): no fill is "none" over what a style gives; nil says nothing (as
+/// `<w:shd>`).
+fn fill_said(p: &Prl<'_>) -> Option<[u8; 4]> {
+    let said = after_size(p).and_then(shd).flatten();
+    said.map(|fill| fill.unwrap_or(NO_COLOR))
 }
 
 /// The bytes behind the size byte of an operand of variable size.
@@ -682,10 +713,7 @@ impl ParaProps {
             P_JC => self.jc = p.operand.first().map(|&v| (v, false)),
             P_F_KEEP => props.keep_lines = bool8(p),
             P_F_KEEP_FOLLOW => props.keep_next = bool8(p),
-            P_F_PAGE_BREAK_BEFORE => {
-                props.page_break_before = bool8(p) == Some(true);
-                props.page_break_before_off = bool8(p) == Some(false);
-            }
+            P_F_PAGE_BREAK_BEFORE => props.page_break_before = bool8(p),
             P_F_WIDOW_CONTROL => props.widow_control = bool8(p),
             /* sprmPOutLvl: 0-8 an outline level, 9 body text — the values
             OOXML's `w:outlineLvl` takes. */
@@ -761,7 +789,7 @@ impl ParaProps {
             P_F_NO_LINE_NUMB => props.suppress_line_numbers = bool8(p),
             P_F_NO_AUTO_HYPH => props.suppress_auto_hyphens = bool8(p),
             P_SHD80 => props.shading = shd80(p.operand).flatten(),
-            P_SHD => props.shading = after_size(p).and_then(shd).flatten().flatten(),
+            P_SHD => props.shading = fill_said(p),
             P_BRC_TOP80..=P_BRC_BETWEEN80 => {
                 self.edges[usize::from(p.op - P_BRC_TOP80)] = brc80(p.operand, true);
             }
@@ -775,7 +803,9 @@ impl ParaProps {
                 }
             }
             _ => {
-                self.table.apply(p);
+                if !self.frame.apply(p) {
+                    self.table.apply(p);
+                }
             }
         }
     }
@@ -871,6 +901,9 @@ impl ParaProps {
         if let Some(level) = props.outline_level {
             let xml = format!("<w:outlineLvl w:val=\"{level}\"/>");
             GrabBag::push_into(bag, xml.into_bytes());
+        }
+        if let Some(frame) = self.frame.xml() {
+            GrabBag::push_into(bag, frame.into_bytes());
         }
         props
     }

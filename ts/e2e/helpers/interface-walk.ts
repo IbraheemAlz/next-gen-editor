@@ -31,7 +31,7 @@ async function faults(page: Page): Promise<string[]> {
                 '\\b(?:Ctrl|Shift|Alt|Esc|Escape|Tab|Enter|Delete|F\\d+)\\b',
                 '\\b(?:Word|Office|PDF|HTML|JIS|OMML|LaTeX|cm|mm|in|Toggle Dev HUD)\\b',
                 '\\b(?:https?|mailto|tel):\\S*',
-                'U\\+[\\dA-F]{4,}|#(?:[\\da-f]{6}|RRGGBB)\\b|\\.(?:docx?|txt|html)\\b',
+                'U\\+[\\dA-F]{4,}|#(?:[\\da-f]{6}|RRGGBB)\\b|\\.(?:docx?|txt|html|[ot]tf)\\b',
             ].join('|'),
             'gu',
         );
@@ -188,7 +188,6 @@ export class Walk {
                     async () => {
                         await inside();
                         await door.click();
-                        await told(this.page);
                     },
                     `${where} > ${name.trim()}`,
                 );
@@ -197,7 +196,13 @@ export class Walk {
         }
     }
 
-    async door(open: () => Promise<unknown>, where: string): Promise<void> {
+    async door(press: () => Promise<unknown>, where: string): Promise<void> {
+        /* What asks the engine first opens with its answer: the page's menu
+           would lie over what the walk clicks next. */
+        const open = async (): Promise<void> => {
+            await press();
+            await told(this.page);
+        };
         await open();
         this.opened++;
         const dialog = this.page.getByRole('dialog').filter({ visible: true });

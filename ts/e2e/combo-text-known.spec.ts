@@ -97,7 +97,7 @@ test('Reject All after a paste gives a heading, an item or a right-to-left line 
     }
 });
 
-test.fixme('text typed over the whole document: Accept All leaves what it is without review mode (#1110)', async ({
+test('text typed over the whole document: Accept All leaves what it is without review mode (#1110)', async ({
     page,
 }) => {
     await boot(page);
@@ -119,7 +119,7 @@ test('an empty line is not bold after Reject All (#1158)', async ({ page }) => {
     expect(await said(page)).toEqual(before);
 });
 
-test.fixme('nor when only the last word in front of the Enter was bold (#1158)', async ({ page }) => {
+test('nor when only the last word in front of the Enter was bold (#1158)', async ({ page }) => {
     await boot(page);
     await openBody(page, para('') + para('text'));
     const before = await said(page);
@@ -142,7 +142,7 @@ test('a changed indent and line spacing, saved and rejected, leave nothing of th
     expect(await said(page)).toEqual(before);
 });
 
-test.fixme('Ctrl+Enter in front of a heading, then Backspace, rejected: it is a heading again (#1219)', async ({
+test('Ctrl+Enter in front of a heading, then Backspace, rejected: it is a heading again (#1219)', async ({
     page,
 }) => {
     await boot(page);
@@ -155,7 +155,7 @@ test.fixme('Ctrl+Enter in front of a heading, then Backspace, rejected: it is a 
     expect(await said(page)).toEqual(before);
 });
 
-test.fixme('italic switched off again is no formatting, so a style can still make the words italic (#1199)', async ({
+test('italic switched off again is no formatting, so a style can still make the words italic (#1199)', async ({
     page,
 }) => {
     await boot(page);

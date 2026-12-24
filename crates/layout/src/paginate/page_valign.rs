@@ -5,12 +5,15 @@
 //! its place ([`Paginator::align_text`]) before anything asks where it stands:
 //! the floating objects anchored in it, the lines between its columns, the
 //! notes beneath it. Notes at the foot of the page keep theirs and take their
-//! room from the text's.
+//! room from the text's. An object placed on the page itself moves down with
+//! the text (issue #1327, measured: `PageDecor::text_down`).
 //!
 //! Which section says it (ECMA-376 §17.18.101 and [MS-OI29500] 2.1.561):
 //! sections that share a page and differ leave its text at the top. "Both"
-//! holds for a page that is full, so that its text goes on on the next one,
-//! and is one section's alone.
+//! holds for a page that is full, so that its text goes on on the next one.
+//! On a page that sections share, one that says it is enough: all of its text
+//! is spread as one, full or not (issue #1327, measured without columns and
+//! endnotes, so a page with those stays at the top).
 
 use super::*;
 use engine::PageVAlign;
@@ -32,7 +35,11 @@ pub(super) struct PageAlign {
 
 /// What two sections on one page make of it.
 fn both_say(a: PageVAlign, b: PageVAlign) -> PageVAlign {
-    if a == b { a } else { PageVAlign::Top }
+    match (a, b) {
+        (PageVAlign::Both, _) | (_, PageVAlign::Both) => PageVAlign::Both,
+        _ if a == b => a,
+        _ => PageVAlign::Top,
+    }
 }
 
 impl PageAlign {
@@ -50,8 +57,9 @@ impl PageAlign {
     }
 
     /// Leave the page: how its text stands. `here`: the active section has
-    /// text on it; `front_goes_on`: the next page is the front one's again.
-    pub(super) fn turn(&mut self, here: bool, front_goes_on: bool) -> PageVAlign {
+    /// text on it; `front_goes_on`: the next page is the front one's again;
+    /// `plain`: the text is one column without endnotes.
+    pub(super) fn turn(&mut self, here: bool, front_goes_on: bool, plain: bool) -> PageVAlign {
         let alone = self.in_front.is_none();
         let full = std::mem::take(&mut self.full);
         let said = match self.in_front {
@@ -63,8 +71,9 @@ impl PageAlign {
         if !front_goes_on {
             self.in_front = None;
         }
+        let spread = if alone { full } else { plain };
         match said {
-            PageVAlign::Both if !(alone && full) => PageVAlign::Top,
+            PageVAlign::Both if !spread => PageVAlign::Top,
             said => said,
         }
     }
@@ -78,43 +87,50 @@ impl Paginator<'_> {
     }
 
     /// What stands on the page being filled can still move on it when more
-    /// joins it.
+    /// joins it. So can the text of a column (issue #1056): a note that comes
+    /// with a later one takes room from all of them.
     pub fn text_can_move(&self) -> bool {
         let PageAlign {
             active, in_front, ..
         } = self.page_align;
-        !active.is_top() || in_front.is_some_and(|v| !v.is_top())
+        !active.is_top()
+            || in_front.is_some_and(|v| !v.is_top())
+            || self.columns.is_multi() && !self.note_bodies.is_empty()
     }
 
     /// Put `blocks`, the text of the page being left, and the endnotes below
     /// it where `v_align` says. `columns` are those of a page that has some.
+    /// How far all of it moved down.
     pub(super) fn align_text(
         &mut self,
         blocks: &mut [LayoutBlock],
         columns: Option<&ColumnLayout>,
         v_align: PageVAlign,
-    ) {
-        let foot = self.geometry.content_height()
-            - self.cur_footnote_height
-            - self.footer_intrusion(self.page_role());
+    ) -> f32 {
+        let foot = self.text_foot();
         let mut bottom = blocks_height(blocks);
         if !self.cur_endnotes.is_empty() {
             bottom = bottom.max(self.cur_y);
         }
         let down = match v_align {
-            PageVAlign::Top => return,
+            PageVAlign::Top => 0.0,
             PageVAlign::Center => (foot - bottom) / 2.0,
             PageVAlign::Bottom => foot - bottom,
-            PageVAlign::Both => return spread(blocks, columns, foot),
+            PageVAlign::Both => {
+                spread(blocks, columns, foot);
+                0.0
+            }
         };
-        if down > 0.0 {
-            for b in blocks {
-                lower(b, down);
-            }
-            for band in &mut self.cur_endnotes {
-                band.top += down;
-            }
+        if down <= 0.0 {
+            return 0.0;
         }
+        for b in blocks {
+            lower(b, down);
+        }
+        for band in &mut self.cur_endnotes {
+            band.top += down;
+        }
+        down
     }
 }
 
@@ -143,7 +159,7 @@ fn spread(blocks: &mut [LayoutBlock], columns: Option<&ColumnLayout>, foot: f32)
                     b.origin().y >= bottom && para_border::border_join(above, b) == BorderJoin::None
                 };
                 count += usize::from(above.is_some_and(apart));
-                bottom = bottom.max(b.origin().y + b.size().height);
+                bottom = bottom.max(b.origin().y + b.depth());
                 above = Some(b);
             }
             rooms.push(count);

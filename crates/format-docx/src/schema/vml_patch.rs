@@ -136,13 +136,13 @@ pub(crate) fn patch(src: &str, was: &Look, now: &Look) -> Option<String> {
 
 /// Where the start tag of a shape stands, and its end tag (none when the start
 /// tag closes itself).
-struct Tag {
-    open: Range<usize>,
-    close: Option<Range<usize>>,
+pub(crate) struct Tag {
+    pub open: Range<usize>,
+    pub close: Option<Range<usize>>,
 }
 
 impl Tag {
-    fn of(src: &str, shape: &Node) -> Option<Self> {
+    pub fn of(src: &str, shape: &Node) -> Option<Self> {
         let whole = src.get(shape.range.clone())?;
         /* A `>` may stand in a value. */
         let mut quote = None;
@@ -213,12 +213,12 @@ impl Out<'_> {
 }
 
 /// The entries of a `style`, in the order and the spelling of the file.
-struct Style {
+pub(crate) struct Style {
     entries: Vec<String>,
 }
 
 impl Style {
-    fn of(text: String) -> Self {
+    pub fn of(text: String) -> Self {
         let entries = match text.is_empty() {
             true => Vec::new(),
             false => text.split(';').map(str::to_string).collect(),
@@ -236,12 +236,12 @@ impl Style {
         self.entries.iter().any(|e| Self::is(e, key))
     }
 
-    fn drop(&mut self, key: &str) {
+    pub fn drop(&mut self, key: &str) {
         self.entries.retain(|e| !Self::is(e, key));
     }
 
     /// `key` says `value`: in its place, else behind the last entry.
-    fn set(&mut self, key: &str, value: &str) {
+    pub fn set(&mut self, key: &str, value: &str) {
         let new = format!("{key}:{value}");
         if !self.has(key) {
             /* An empty entry at the end is the semicolon there. */
@@ -268,13 +268,13 @@ impl Style {
         self.set(key, &length_in(emu, unit.unwrap_or(&UNITS[0])));
     }
 
-    fn text(&self) -> String {
+    pub fn text(&self) -> String {
         self.entries.join(";")
     }
 }
 
 /// `style` as the value of an attribute in either kind of quotes.
-fn escaped(style: &str) -> String {
+pub(crate) fn escaped(style: &str) -> String {
     let mut out = String::with_capacity(style.len());
     for c in style.chars() {
         match c {
@@ -313,7 +313,7 @@ fn length_in(emu: i64, (unit, per): &(&str, f64)) -> String {
     }
 }
 
-fn length(emu: i64) -> String {
+pub(crate) fn length(emu: i64) -> String {
     length_in(emu, &UNITS[0])
 }
 

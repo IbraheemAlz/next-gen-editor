@@ -154,6 +154,35 @@ pub(crate) fn remove_handing_over<R: Run>(run: &mut R, n: usize) -> Option<R::It
     Some(gone)
 }
 
+/// Item `new` was put in right beside item `old`, in front of it or behind it:
+/// the envelopes that begin or end with `old` on that side hold `new` too.
+pub(crate) fn put_in_with<R: Run>(run: &mut R, old: usize, new: usize) {
+    let front = new < old;
+    let Some(b) = run.at(old).and_then(|item| item.slot().as_deref_mut()) else {
+        return;
+    };
+    let edge = |f: &BodyFragment| !matches!(f, BodyFragment::Verbatim { .. });
+    let moved: Vec<BodyFragment> = if front {
+        let last = b.before.iter().rposition(edge);
+        last.map(|k| b.before.drain(..=k).collect())
+    } else {
+        let first = b.after.iter().position(edge);
+        first.map(|k| b.after.drain(k..).collect())
+    }
+    .unwrap_or_default();
+    let texts = b.placeholders.clone();
+    if front {
+        for f in &moved {
+            if let BodyFragment::Open { id, .. } = f {
+                b.set_placeholder(*id, None);
+            }
+        }
+        begin_on(run.at(new), &moved, &texts);
+    } else {
+        end_on(run.at(new), &moved);
+    }
+}
+
 /// What a deletion from inside one paragraph to inside a later one takes of
 /// the two.
 #[derive(Debug, Clone, Copy, Default)]
@@ -231,10 +260,17 @@ pub(crate) enum Blocks<'a> {
 }
 
 impl<'a> Blocks<'a> {
-    fn get(self, k: usize) -> Option<&'a Block> {
+    pub(crate) fn get(self, k: usize) -> Option<&'a Block> {
         match self {
             Self::Body(b) => b.get(k),
             Self::Slice(b) => b.get(k),
+        }
+    }
+
+    pub(crate) fn len(self) -> usize {
+        match self {
+            Self::Body(b) => b.len(),
+            Self::Slice(b) => b.len(),
         }
     }
 
@@ -244,7 +280,7 @@ impl<'a> Blocks<'a> {
 
     /// Whether envelope `id`, still open behind block `k`, is a content
     /// control.
-    fn is_control_open_at(self, k: usize, id: u32) -> bool {
+    pub(crate) fn is_control_open_at(self, k: usize, id: u32) -> bool {
         (0..=k)
             .rev()
             .filter_map(|k| self.markup(k))
@@ -557,6 +593,37 @@ impl DocumentTree {
         }
         out.with_list_markers_refreshed()
     }
+}
+
+/// Put the markup `around` around `items`: what it begins, on the first one,
+/// what it ends, on the last.
+pub(crate) fn wrap<T: Enveloped>(items: &mut [T], around: Option<&BodyPassthrough>) {
+    let Some(around) = around else { return };
+    begin_on(items.first_mut(), &around.before, &around.placeholders);
+    end_on(items.last_mut(), &around.after);
+}
+
+/// Every envelope that begins on one of `items` ends on one of them: they go
+/// where its lost end would take in what follows.
+pub(crate) fn close_all<T: Enveloped>(items: &mut [T]) {
+    let around = items.iter().filter_map(T::envelope);
+    let open = Halves::of(around.flat_map(|b| b.before.iter().chain(&b.after))).begins;
+    let ends = open.iter().rev().filter_map(|f| match f {
+        BodyFragment::Open { id, .. } => Some(BodyFragment::Close { id: *id }),
+        _ => None,
+    });
+    let ends: Vec<BodyFragment> = ends.collect();
+    end_on(items.last_mut(), &ends);
+}
+
+/// Whether the edge of a content control lies between block `k` of `blocks`
+/// and the one behind it.
+pub(crate) fn control_edge_behind(blocks: &[Block], k: usize) -> bool {
+    let blocks = Blocks::Slice(blocks);
+    let after = blocks.markup(k).into_iter().flat_map(|b| &b.after);
+    let before = blocks.markup(k + 1).into_iter().flat_map(|b| &b.before);
+    let at = edges(blocks, k, &Halves::of(after.chain(before)));
+    at.behind_a || at.before_b
 }
 
 /// [`remove_handing_over`] for the block at `path`, at any depth.

@@ -27,7 +27,7 @@
 
 use crate::envelope::Enveloped;
 use crate::paragraph_run::{live_text, text_fields};
-use crate::{Block, Table, VMergeRole, mutate_paragraph_in_top};
+use crate::{Block, Table, TableRow, VMergeRole, mutate_paragraph_in_top};
 use crate::{BlockPath, BodyFragment, BodyPassthrough, DocumentTree, LogicalPos, PathStep};
 use crate::{ParagraphRun, RunRefusal, StoryRef, TextSeparator};
 use std::cmp::Ordering;
@@ -67,6 +67,11 @@ pub enum SortRefusal {
     VerticalMerge,
     /// No key, more than three, or a column the table does not have.
     BadKeys,
+    /// Issue #1095 — with review mode on: two rows would have to pass each
+    /// other that hold what a document has once (a comment, a bookmark, a
+    /// note, a content control), so neither can be in its old and its new
+    /// place.
+    Untrackable,
 }
 
 /// Word's dialog has three lines.
@@ -375,7 +380,9 @@ fn sorted_order(values: Vec<Vec<Value>>, descending: &[bool]) -> Option<Vec<usiz
 
 /// The envelopes around SEVERAL units (a content control that holds rows two
 /// to five): they stay around those places while what is in them moves.
-fn shared_envelopes<'a, T: Enveloped + 'a>(units: impl Iterator<Item = &'a T>) -> HashSet<u32> {
+pub(crate) fn shared_envelopes<'a, T: Enveloped + 'a>(
+    units: impl Iterator<Item = &'a T>,
+) -> HashSet<u32> {
     let around = units.filter_map(|u| u.envelope().map(|b| (&b.before, &b.after)));
     let mut opened = HashSet::new();
     for (before, after) in around {
@@ -429,16 +436,63 @@ fn take_envelopes<T: Enveloped>(unit: &mut T, was: &T, shared: &HashSet<u32>) {
     }
 }
 
+/// Which rows a sort moves, and where.
+pub(crate) struct SortedRows {
+    /// The rows the sort is about.
+    pub(crate) range: std::ops::RangeInclusive<usize>,
+    /// The rows of `range` that take part, by their index now, in their new
+    /// order.
+    pub(crate) order: Vec<usize>,
+}
+
 impl DocumentTree {
     /// Issue #864 — sort rows `from ..= to` of the table at `table_path`
     /// (module docs). `Ok(None)` when they are in that order already.
     pub fn try_sort_rows(
         &self,
         table_path: &BlockPath,
-        (from, to): (u32, u32),
+        rows: (u32, u32),
         keys: &[SortKey],
         header: bool,
     ) -> Result<Option<Self>, SortRefusal> {
+        let sorted = self.sorted_rows(table_path, rows, keys, header, |_| true)?;
+        let Some((t, SortedRows { range, order })) = sorted else {
+            return Ok(None);
+        };
+        let moved = places_after(t.rows.len(), *range.start(), order.iter().copied());
+        let container = &table_path.steps;
+        let (free, marks) = self.take_up_bookmarks(container, &moved);
+        let Some(mut out) = free.try_mutate_table(table_path.clone(), |t| {
+            let mut sorted: Vec<_> = order.iter().map(|r| t.rows[*r].clone()).collect();
+            let shared = shared_envelopes(t.rows.iter());
+            if !shared.is_empty() {
+                for (row, was) in sorted.iter_mut().zip(t.rows.range(range.clone())) {
+                    take_envelopes(row, was, &shared);
+                }
+            }
+            t.rows.splice(range, sorted);
+            true
+        }) else {
+            return Ok(None);
+        };
+        out.move_comments_with_rows(table_path, &moved);
+        out = out.set_down_moved_bookmarks(container, &moved, marks, |doc, row, at_end| {
+            doc.row_edge(table_path, row, at_end)
+        });
+        /* List items renumber in the new order. */
+        Ok(Some(out.with_list_markers_refreshed()))
+    }
+
+    /// The table at `table_path` and the order its rows `from ..= to` that
+    /// `takes_part` get. `None` when they stand in it already.
+    pub(crate) fn sorted_rows(
+        &self,
+        table_path: &BlockPath,
+        (from, to): (u32, u32),
+        keys: &[SortKey],
+        header: bool,
+        takes_part: impl Fn(&TableRow) -> bool,
+    ) -> Result<Option<(&Table, SortedRows)>, SortRefusal> {
         let t = self.table_at_path(table_path).ok_or(SortRefusal::NoTable)?;
         if keys.is_empty()
             || keys.len() > MAX_SORT_KEYS
@@ -460,34 +514,28 @@ impl DocumentTree {
         if first >= last {
             return Ok(None);
         }
-        let values = (first..=last).map(|r| {
+        let range = first..=last;
+        let rows = range.clone().filter(|r| takes_part(&t.rows[*r]));
+        let rows: Vec<usize> = rows.collect();
+        let values = rows.iter().map(|r| {
             keys.iter()
-                .map(|k| Value::read(k.kind, &cell_text(t, r, k.column)))
+                .map(|k| Value::read(k.kind, &cell_text(t, *r, k.column)))
                 .collect()
         });
         let descending: Vec<bool> = keys.iter().map(|k| k.descending).collect();
-        let Some(order) = sorted_order(values.collect(), &descending) else {
-            return Ok(None);
-        };
-        let moved = places_after(t.rows.len(), first, &order);
-        let Some(mut out) = self.try_mutate_table(table_path.clone(), |t| {
-            let mut sorted: Vec<_> = order.iter().map(|r| t.rows[first + r].clone()).collect();
-            let shared = shared_envelopes(t.rows.iter());
-            if !shared.is_empty() {
-                for (row, was) in sorted.iter_mut().zip(t.rows.range(first..=last)) {
-                    take_envelopes(row, was, &shared);
-                }
-            }
-            t.rows.splice(first..=last, sorted);
-            true
-        }) else {
-            return Ok(None);
-        };
-        out.move_comments(&table_path.steps, &moved, |doc, row, at_end| {
-            doc.row_edge(table_path, row, at_end)
+        let order = sorted_order(values.collect(), &descending);
+        Ok(order.map(|order| {
+            let order = order.into_iter().map(|i| rows[i]).collect();
+            (t, SortedRows { range, order })
+        }))
+    }
+
+    /// Comments follow the rows of the table at `table`, whose row `r` is row
+    /// `moved[r]` now.
+    pub(crate) fn move_comments_with_rows(&mut self, table: &BlockPath, moved: &[u32]) {
+        self.move_comments(&table.steps, moved, |doc, row, at_end| {
+            doc.row_edge(table, row, at_end)
         });
-        /* List items renumber in the new order. */
-        Ok(Some(out.with_list_markers_refreshed()))
     }
 
     /// Issue #921 — sort the paragraphs of `run` (module docs), the first of
@@ -522,14 +570,8 @@ impl DocumentTree {
         };
         let count = self.run_container(run).map_or(0, |blocks| blocks.len());
         let first = run.from as usize + skipped;
-        let moved = places_after(count, first, &order);
-        /* A bookmark over several of them is taken up and set down again:
-        its two elements would change their order. */
-        let marks = self.bookmarks_over(run, &moved);
-        let mut out = self.clone();
-        for b in &marks {
-            out = out.without_bookmark(&b.name).unwrap_or(out);
-        }
+        let moved = places_after(count, first, order.iter().map(|was| first + was));
+        let (mut out, marks) = self.take_up_bookmarks(&run.container, &moved);
         let Some(blocks) = out.run_container(run) else {
             return Ok(None);
         };
@@ -555,25 +597,47 @@ impl DocumentTree {
             })
         };
         out.move_comments(&run.container, &moved, edge);
-        for b in marks {
-            let (start, end) =
-                Units::of(&run.container, &moved).range(&out, (&b.start, &b.end), edge);
-            out = out
-                .with_bookmark(&StoryRef::body(), &b.name, &start, &end)
-                .unwrap_or(out);
-        }
+        out = out.set_down_moved_bookmarks(&run.container, &moved, marks, edge);
         Ok(Some(out.with_list_markers_refreshed()))
     }
 
-    /// The bookmarks that begin in one paragraph and end in another, when
-    /// either of them moves.
-    fn bookmarks_over(&self, run: &ParagraphRun, moved: &[u32]) -> Vec<crate::BookmarkRange> {
-        let units = Units::of(&run.container, moved);
-        let moves = |p: &LogicalPos| units.at(p).is_some_and(|n| moved[n] != n as u32);
-        self.bookmarks()
-            .into_iter()
-            .filter(|b| b.start.path != b.end.path && (moves(&b.start) || moves(&b.end)))
-            .collect()
+    /// The tree without the bookmarks that begin in one unit (as
+    /// [`Self::move_comments`] has it) and end in another, when either of
+    /// them moves, and those: moved along with their units, their two
+    /// elements would change their order.
+    fn take_up_bookmarks(
+        &self,
+        container: &[PathStep],
+        moved: &[u32],
+    ) -> (Self, Vec<crate::BookmarkRange>) {
+        let units = Units::of(container, moved);
+        let moves = |unit: Option<usize>| unit.is_some_and(|n| moved[n] != n as u32);
+        let mut marks = self.bookmarks();
+        marks.retain(|b| {
+            let (from, to) = (units.at(&b.start), units.at(&b.end));
+            from != to && (moves(from) || moves(to))
+        });
+        let out = marks.iter().fold(self.clone(), |doc, b| {
+            doc.without_bookmark(&b.name).unwrap_or(doc)
+        });
+        (out, marks)
+    }
+
+    /// [`Self::take_up_bookmarks`]' bookmarks around the same units again,
+    /// from the first to the last of them.
+    fn set_down_moved_bookmarks(
+        self,
+        container: &[PathStep],
+        moved: &[u32],
+        marks: Vec<crate::BookmarkRange>,
+        edge: impl Fn(&Self, u32, bool) -> Option<LogicalPos> + Copy,
+    ) -> Self {
+        let units = Units::of(container, moved);
+        marks.into_iter().fold(self, |doc, b| {
+            let (start, end) = units.range(&doc, (&b.start, &b.end), edge);
+            doc.with_bookmark(&StoryRef::body(), &b.name, &start, &end)
+                .unwrap_or(doc)
+        })
     }
 
     /// Comments follow the units (rows of a table, blocks of a container)
@@ -609,11 +673,11 @@ impl DocumentTree {
 }
 
 /// Where each of `count` units stands once those from `first` on are in
-/// `order`.
-fn places_after(count: usize, first: usize, order: &[usize]) -> Vec<u32> {
+/// `order`, each by its index now.
+fn places_after(count: usize, first: usize, order: impl Iterator<Item = usize>) -> Vec<u32> {
     let mut moved: Vec<u32> = (0..count as u32).collect();
-    for (i, was) in order.iter().enumerate() {
-        moved[first + was] = (first + i) as u32;
+    for (now, was) in (first as u32..).zip(order) {
+        moved[was] = now;
     }
     moved
 }

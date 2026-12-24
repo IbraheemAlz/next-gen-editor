@@ -159,26 +159,6 @@ impl DocumentTree {
     }
 }
 
-impl StyleCascade<'_> {
-    /// `now`, a paragraph that was `was` before an edit, with its runs marked
-    /// as [`DocumentTree::with_run_marks`] marks them: for text that is shown
-    /// and not stored (what an IME is composing). `defaults`: the document's
-    /// run defaults.
-    pub fn paragraph_with_run_marks(
-        &self,
-        defaults: &SpanStyle,
-        was: &Paragraph,
-        now: Paragraph,
-    ) -> Paragraph {
-        let styles = Styles {
-            cascade: *self,
-            defaults,
-            tables: None,
-        };
-        marked(styles, &[was], now)
-    }
-}
-
 impl Paragraph {
     /// Every run marked by the rule, for text from a source that says the
     /// direction of a paragraph and not that of its runs (DrawingML).
@@ -759,7 +739,7 @@ impl Edit<'_> {
 
     fn mark(&self, p: &mut Paragraph, marks: &Marks) {
         let look =
-            |p: &Paragraph| Look::new(&self.now.cascade, self.now.defaults, p.style_id.as_deref());
+            |p: &Paragraph| Look::new(self.now.cascade, self.now.defaults, p.style_id.as_deref());
         if let (Some(first), Some(last)) = (marks.stretches.first(), marks.stretches.last()) {
             let (lo, hi) = (first.start, last.end);
             if let Some(review) = self.review {
@@ -801,9 +781,9 @@ impl Edit<'_> {
             {
                 p.record_mark_format_change(review.author, review.date);
             }
-            let mut mark = p.mark_style.take().map_or_else(Default::default, |m| *m);
+            let mut mark = p.mark_look();
             mark.rtl = own;
-            p.mark_style = (mark != SpanStyle::default()).then(|| Box::new(mark));
+            p.set_mark_look(mark);
             p.dirty = true;
             p.source_xml = None;
             p.drop_restored_mark_change(&look(p));

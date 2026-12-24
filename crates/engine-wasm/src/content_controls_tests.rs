@@ -162,7 +162,9 @@ fn sdt(xml: &str, id: u32) -> &str {
     let at = xml
         .find(&format!("<w:id w:val=\"{id}\"/>"))
         .expect("the control");
-    let from = xml[..at].rfind("<w:sdt>").expect("its start");
+    /* One that was pasted binds the prefixes it needs itself. */
+    let from = xml[..at].rfind("<w:sdt>").max(xml[..at].rfind("<w:sdt "));
+    let from = from.expect("its start");
     let to = at + xml[at..].find("</w:sdt>").expect("its end");
     &xml[from..to]
 }
@@ -737,6 +739,26 @@ fn the_values_replay_from_the_journal() {
 #[path = "form_field_tests.rs"]
 mod form_fields;
 
+/// Issue #274 — a field's code changed in the editor.
+#[path = "field_code_tests.rs"]
+mod field_code;
+
+/// Issue #273 — Enter inside a control.
+#[path = "control_split_tests.rs"]
+mod split;
+
+/// Issue #1088 — copied, cut and pasted.
+#[path = "control_copy_tests.rs"]
+mod copied;
+
+/// Issue #1014 — their formatting in the file and their text in a PDF.
+#[path = "form_field_look_tests.rs"]
+mod form_field_look;
+
+/// Issue #1083 — those of a Word 97-2003 `.doc`.
+#[path = "doc_form_tests.rs"]
+mod old_doc_forms;
+
 fn query(text: &str) -> bridge::FindQuery {
     bridge::FindQuery {
         text: text.into(),
@@ -1223,6 +1245,7 @@ fn a_selection_with_a_locked_control_is_not_replaced() {
         ("reference", reference("Place")),
         ("picture", picture(line::FIXED, len)),
         ("column break", Command::InsertColumnBreak),
+        ("text wrapping break", Command::InsertTextWrappingBreak),
         (
             "page break",
             Command::InsertPageBreak {

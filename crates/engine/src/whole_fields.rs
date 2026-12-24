@@ -17,10 +17,12 @@
 use std::collections::HashMap;
 
 use crate::content_control::Head;
+use crate::control_split::ControlCut;
 use crate::nesting::for_each_paragraph_nested;
 use crate::{
     Block, BlockPath, DocumentTree, Field, FieldSpan, InlineKind, MAX_TABLE_NESTING, NoteStory,
-    Paragraph, SourceMarker, StoryRef, Vector, mutate_paragraph_in_top, mutate_paragraph_in_vec,
+    Paragraph, PathStep, SourceMarker, StoryRef, Vector, mutate_paragraph_in_top,
+    mutate_paragraph_in_vec,
 };
 
 /// What a piece of a field is to it.
@@ -297,14 +299,14 @@ pub(crate) fn pieces_inside(
 /// What is left beside a gap from a byte of one paragraph to a byte of a later
 /// one. An end of a field right at the edge is not in the gap, as in
 /// [`Paragraph::delete_text`]: a list loses its first or its last entries and
-/// stays a list. [`Paragraph::split_at`] cuts between the ends at the edge, and
-/// gives all markup there to the first half.
+/// stays a list. [`Paragraph::split_at`] cuts between the ends at the edge; the
+/// markup there is in the half that is left ([`ControlCut`]).
 pub(crate) fn beside_gap(
     (first, from): (&Paragraph, u32),
     (last, to): (&Paragraph, u32),
 ) -> (Paragraph, Paragraph) {
-    let (mut head, behind) = first.split_at(from);
-    let (before, mut tail) = last.split_at(to);
+    let (mut head, behind) = first.split_controls_too(from, ControlCut::Closed);
+    let (before, mut tail) = last.split_controls_too(to, ControlCut::Rest);
     let (from, to) = (head.text.len() as u32, before.text.len() as u32);
 
     let ends = |p: &Paragraph, at: u32, place: u32| -> Vec<Field> {
@@ -313,20 +315,6 @@ pub(crate) fn beside_gap(
     };
     head.fields.extend(ends(&behind, 0, from));
     tail.fields.splice(0..0, ends(&before, to, 0));
-
-    let last_markup = last.source_markup.as_deref();
-    let here = pieces(last).into_iter().filter(|piece| piece.at == to);
-    let runs = here.filter_map(|piece| match piece.place {
-        Place::Marker(i) => Some(SourceMarker {
-            at: 0,
-            ..last_markup?.markers[i].clone()
-        }),
-        Place::Field(_) => None,
-    });
-    let runs: Vec<SourceMarker> = runs.collect();
-    if let Some(markup) = tail.source_markup.as_deref_mut() {
-        markup.markers.splice(0..0, runs);
-    }
     (head, tail)
 }
 
@@ -354,6 +342,17 @@ impl DocumentTree {
             };
             was.map(|piece| piece.left)
         };
+        /* A list that was empty until review mode filled it is that again. */
+        let was_empty = |n: usize| {
+            let piece = match n < front {
+                true => was.get(n),
+                false => (n + back >= now.len()).then(|| &was[n + was.len() - now.len()]),
+            };
+            piece.is_some_and(|f| match (f.story, f.piece.place, &f.path.steps[..]) {
+                (0, Place::Field(i), [PathStep::Block(b)]) => before.toc_came_empty(*b, i),
+                _ => false,
+            })
+        };
         let mut known: HashMap<(&[Part], &[u8]), usize> = HashMap::new();
         for piece in &was[front..was.len() - back] {
             if piece.left == Left::Half {
@@ -364,7 +363,7 @@ impl DocumentTree {
         for (n, piece) in now.iter().enumerate() {
             let stays = match (piece.left, old(n)) {
                 (Left::Whole, _) => true,
-                (Left::Ends(begin), _) => old(begin) != Some(Left::Whole),
+                (Left::Ends(begin), _) => old(begin) != Some(Left::Whole) || was_empty(begin),
                 (Left::Half, Some(left)) => left == Left::Half,
                 (Left::Half, None) => known.get_mut(&piece.key()).is_some_and(|n| {
                     let known = *n > 0;
