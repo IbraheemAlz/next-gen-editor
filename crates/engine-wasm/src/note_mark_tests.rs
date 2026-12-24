@@ -289,3 +289,61 @@ fn a_pdf_has_the_marks_in_the_same_size() {
     };
     assert_eq!(sizes_in(&bytes), [65, 78, 100, 120]);
 }
+
+/// Issue #1191 — a key takes the text beside the number of a note, never the
+/// number: from behind, from in front, by words, in review mode. A selection
+/// over it does take it, as in Word.
+#[test]
+fn a_delete_key_leaves_the_number_of_a_note() {
+    let note = |e: &Engine, kind: NoteKind| {
+        let body = &e.undo.current().note_stories(kind)[&1].body;
+        body[0].as_paragraph().expect("text").text.clone()
+    };
+    let number = '\u{FFFC}';
+    for kind in KINDS {
+        for by_word in [false, true] {
+            let mut e = at_scale_1(DocumentTree::from_text("text"));
+            caret_at(&mut e, &bpos_top(0, 4));
+            insert(&mut e, kind, "ab");
+            ok(&mut e, Command::GoToNote);
+            let text = note(&e, kind);
+            assert!(text.starts_with(number) && text.ends_with("ab"), "{text:?}");
+            let key = |e: &mut Engine, forward: bool| {
+                ok(e, Command::DeleteAtCaret { forward, by_word });
+            };
+
+            caret_at(&mut e, &bpos_top(0, text.len() as u32));
+            for _ in 0..5 {
+                key(&mut e, false);
+            }
+            assert_eq!(note(&e, kind), number.to_string(), "{kind:?} {by_word}");
+            let steps = e.undo.current_step();
+            key(&mut e, false);
+            assert_eq!(e.undo.current_step(), steps, "a key that does nothing");
+
+            /* In front of it: a letter goes, the number stays. */
+            typed(&mut e, "behind");
+            caret_at(&mut e, &bpos_top(0, 0));
+            typed(&mut e, "x");
+            assert_eq!(note(&e, kind), format!("x{number}behind"));
+            key(&mut e, true);
+            assert_eq!(note(&e, kind), format!("x{number}behind"));
+            caret_at(&mut e, &bpos_top(0, 0));
+            key(&mut e, true);
+            key(&mut e, true);
+            assert_eq!(note(&e, kind), format!("{number}behind"));
+
+            let (start, end) = (bpos_top(0, 0), bpos_top(0, 9));
+            let (range, caret) = (
+                BridgeLogicalRange {
+                    start,
+                    end: end.clone(),
+                },
+                end,
+            );
+            ok(&mut e, Command::SetSelection { range, caret });
+            key(&mut e, false);
+            assert_eq!(note(&e, kind), "");
+        }
+    }
+}

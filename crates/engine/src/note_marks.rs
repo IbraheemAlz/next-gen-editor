@@ -49,6 +49,24 @@ fn raise(p: &mut Paragraph, kind: NoteKind, name: &str) {
     }
 }
 
+impl Paragraph {
+    /// What of `from..to` a step with Backspace (`forward`: Delete) takes. The
+    /// number in front of a note stays, whichever side the caret comes from
+    /// (issue #1191, Word for the web): only a selection over it takes it.
+    pub fn step_beside_own_number(&self, from: u32, to: u32, forward: bool) -> Option<(u32, u32)> {
+        let own = |o: &&InlineObject| matches!(o.kind, InlineKind::NoteSelfRef { .. });
+        let numbers = self.inline_objects.iter().filter(own).map(|o| o.at);
+        let mut numbers = numbers.filter(|at| (from..to).contains(at));
+        let (from, to) = if forward {
+            (from, numbers.next().unwrap_or(to))
+        } else {
+            let behind = |at: u32| at + '\u{FFFC}'.len_utf8() as u32;
+            (numbers.next_back().map_or(from, behind), to)
+        };
+        (from < to).then_some((from, to))
+    }
+}
+
 impl DocumentTree {
     /// Complete a document of a build that drew every mark small and raised
     /// whatever its run said: the marks it made say nothing, and get their

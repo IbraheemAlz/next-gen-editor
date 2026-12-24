@@ -22387,6 +22387,7 @@ impl Engine {
                 } else {
                     para.next_offset(at)
                 };
+                let (at, to) = para.step_beside_own_number(at, to, true)?;
                 Some((on(at, SeamSide::After), on(to, SeamSide::Before)))
             } else if let Some((next_path, _)) = doc_paragraph_neighbor(doc, &engine_path, true) {
                 Some((
@@ -22410,6 +22411,7 @@ impl Engine {
                 over the whole cluster). */
                 para.backspace_offset(at)
             };
+            let (from, at) = para.step_beside_own_number(from, at, false)?;
             Some((on(from, SeamSide::After), on(at, SeamSide::Before)))
         } else if let Some((prev_path, prev_para)) =
             doc_paragraph_neighbor(doc, &engine_path, false)
