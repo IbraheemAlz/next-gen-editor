@@ -3,7 +3,7 @@
 
 use super::*;
 use bridge::{CaptionNumber, CaptionSubject, ErrorKind};
-use engine::{Caption, PageNumFormat};
+use engine::{Caption, ChapterSeparator, PageNumFormat};
 
 const NUMBERS: [CaptionNumber; 7] = [
     CaptionNumber::Arabic,
@@ -116,13 +116,24 @@ impl Engine {
     }
 
     /// `Command::GetCaptionContext`.
-    pub(crate) fn do_get_caption_context(&self, picture: Option<BridgeLogicalPos>) -> Event {
+    pub(crate) fn do_get_caption_context(
+        &self,
+        picture: Option<BridgeLogicalPos>,
+        chapter: Option<u8>,
+    ) -> Event {
         let subject = match self.caption_subject("GetCaptionContext", picture) {
             Ok(s) => s,
             Err(e) => return *e,
         };
         let doc = self.undo.current();
-        let labels = doc.caption_labels(&subject.beside);
+        let labels = doc.caption_labels(&subject.beside, chapter);
+        let chapter = chapter.and_then(|level| {
+            let number = |above| doc.caption_chapter(&subject.beside, above, level);
+            Some(bridge::ChapterNumber {
+                above: number(true)?,
+                below: number(false)?,
+            })
+        });
         let language = doc.text_language();
         let spelled = |n: u32| -> Vec<String> {
             NUMBERS
@@ -141,6 +152,7 @@ impl Engine {
                     below: spelled(l.below),
                 })
                 .collect(),
+            chapter,
         }
     }
 
@@ -154,6 +166,18 @@ impl Engine {
             Ok(s) => s,
             Err(e) => return *e,
         };
+        if let Some(chapter) = caption.chapter {
+            let doc = self.undo.current();
+            let known = (1..=9)
+                .contains(&chapter.level)
+                .then(|| doc.caption_chapter(&subject.beside, caption.above, chapter.level));
+            if known.flatten().is_none() {
+                return Event::error_kind(
+                    ErrorKind::UnsupportedHere,
+                    format!("InsertCaption: no Heading {} to count from", chapter.level),
+                );
+            }
+        }
         /* A label in Arabic makes its line right-to-left, as typing it would
         (issue #731). */
         let words = format!("{} {}", caption.label, caption.text);
@@ -210,13 +234,13 @@ impl Engine {
     }
 }
 
-/// The engine's caption for the wire's.
+/// The engine's caption for the wire's, its label left out or not.
 pub(crate) fn caption_from_wire(
-    label: String,
+    (label, without_label): (String, bool),
     text: String,
     number: CaptionNumber,
     above: bool,
-    without_label: bool,
+    chapter: Option<bridge::CaptionChapter>,
 ) -> Caption {
     Caption {
         label,
@@ -224,6 +248,16 @@ pub(crate) fn caption_from_wire(
         format: number_format(number),
         above,
         without_label,
+        chapter: chapter.map(|c| engine::CaptionChapter {
+            level: c.level,
+            separator: match c.separator {
+                bridge::ChapterSeparator::Hyphen => ChapterSeparator::Hyphen,
+                bridge::ChapterSeparator::Period => ChapterSeparator::Period,
+                bridge::ChapterSeparator::Colon => ChapterSeparator::Colon,
+                bridge::ChapterSeparator::EmDash => ChapterSeparator::EmDash,
+                bridge::ChapterSeparator::EnDash => ChapterSeparator::EnDash,
+            },
+        }),
     }
 }
 

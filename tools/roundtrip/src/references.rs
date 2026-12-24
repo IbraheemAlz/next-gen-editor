@@ -132,6 +132,7 @@ pub(super) fn run_caption_roundtrip() -> Result<()> {
         format: PageNumFormat::Decimal,
         above: false,
         without_label: false,
+        chapter: None,
     };
     let (doc, _) = archive
         .document
@@ -242,6 +243,7 @@ pub(super) fn run_figures_roundtrip() -> Result<()> {
             format: PageNumFormat::Decimal,
             above: false,
             without_label: false,
+            chapter: None,
         };
         let (more, _) = again
             .insert_caption(&BlockPath::top(2), &more, false, None)

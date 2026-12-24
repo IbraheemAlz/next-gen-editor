@@ -133,6 +133,30 @@ fn a_copied_control_is_a_second_one_and_a_cut_one_is_moved() {
     assert_eq!(shape(&mut e), "af|b<cxd>eend");
 }
 
+/// Issue #1035 — a bookmark over the same text goes along with it.
+#[test]
+fn a_bookmark_and_the_control_in_it_go_together() {
+    let marked = "<w:bookmarkStart w:id=\"1\" w:name=\"Both\"/>".to_owned()
+        + &control_of(7, NAMED, &r("cd"))
+        + &r("ef")
+        + "<w:bookmarkEnd w:id=\"1\"/>";
+    let mut e = open_body(&(p(&(r("ab") + &marked + &r("gh"))) + &p(&r("end"))));
+    select_from(&mut e, (0, 1), (0, 7));
+    let moved = cut(&mut e);
+    assert_eq!(e.undo.current().all_bookmarks(), []);
+    place(&mut e, 1, 1);
+    paste(&mut e, &moved.html);
+    assert_eq!(shape(&mut e), "ah|eb<cd>efgnd");
+    let there = e.undo.current().all_bookmarks();
+    assert_eq!(there.len(), 1, "{there:?}");
+    assert_eq!((there[0].1.start.offset, there[0].1.end.offset), (2, 6));
+    let xml = lasts(&mut e);
+    assert_eq!(ids(&xml), ["7"]);
+    let at = |what: &str| xml.find(what).expect("in the file");
+    let order = ["w:name=\"Both\"", "<w:sdt>", "</w:sdt>", "<w:bookmarkEnd"].map(at);
+    assert!(order.is_sorted(), "{xml}");
+}
+
 #[test]
 fn a_part_of_a_control_is_its_text() {
     let line = p(&(r("ab") + &rich(7, &r("cde")) + &r("f"))) + &p(&r("end"));
