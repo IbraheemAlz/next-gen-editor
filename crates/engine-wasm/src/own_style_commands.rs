@@ -185,15 +185,17 @@ impl Engine {
         let doc = self.undo.current();
         let of_paragraphs = doc.styles.get(id).map(|style| &style.name);
         let name = of_paragraphs.or_else(|| Some(&doc.char_styles.get(id)?.name));
-        let name = style_display_name(id, name.map_or("", |name| name));
+        let name = style_display_name(id, name.map_or("", String::as_str));
         let left = match doc.try_delete_style(id) {
             Ok(left) => left,
             Err(why) => return refused("DeleteStyle", why),
         };
         /* What is typed next is in no style that is gone. */
+        let gone =
+            |id: &str| doc.char_styles.contains_key(id) && !left.char_styles.contains_key(id);
         let armed = self.pending_format.as_ref();
-        let armed = armed.and_then(|armed| armed.char_style.as_deref());
-        if armed.is_some_and(|armed| !left.char_styles.contains_key(armed)) {
+        let armed = armed.and_then(|armed| armed.patch.char_style.as_deref());
+        if armed.is_some_and(gone) {
             self.pending_format = None;
         }
         self.commit_styles(Some(left), format!("Style {name} deleted"))
@@ -205,7 +207,6 @@ impl Engine {
         if !self.push_edit_if_changed(changed) {
             return self.selection_changed();
         }
-        self.layout_cache.get_mut().clear();
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;
