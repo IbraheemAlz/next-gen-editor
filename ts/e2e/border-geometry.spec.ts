@@ -12,6 +12,7 @@ import { client, openDocx, p, tbl } from './helpers/tables';
  *    no line at the bottom of the page, none at the top of the next one.
  *  - #822: a shaded paragraph is filled from indent to indent, 1.5 pt outside
  *    the text, and the spacing down to the next one of the same indents too.
+ *    Its letters stand on the colour, not in white boxes.
  *
  * The documents come in through the File menu; every edit is a real key, the
  * toolbar or a real click. Evidence is the caret the user sees and the
@@ -274,6 +275,15 @@ test('shading runs from indent to indent and over the gap (#822)', async ({ page
         { x: one.x + (396 + 5) * s, y: mid },
         { x: one.x + 60 * s, y: two.y + two.h + 10 * s },
     ]);
+    /* The text stands ON the colour: no pixel of the line is blank, the
+       letters' boxes included (they used to be white). */
+    const across = await pix(
+        page,
+        0,
+        Array.from({ length: Math.round(40 * s) }, (_, i) => ({ x: one.x + i, y: mid })),
+    );
+    expect(across.filter((c) => !c || c[3] !== 255 || white(c))).toHaveLength(0);
+
     expect(white(margin!), 'the indent stays white').toBe(true);
     expect(yellow(edge!), 'filled 1.5 pt outside the text').toBe(true);
     expect(yellow(text!)).toBe(true);

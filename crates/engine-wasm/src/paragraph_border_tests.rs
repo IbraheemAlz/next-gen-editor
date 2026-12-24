@@ -555,3 +555,55 @@ fn the_sides_of_a_right_to_left_paragraph_stay_physical() {
     assert!((blue.x0 - (right - 36.0 + 4.0)).abs() < 0.01, "{blue:?}");
     assert!((blue.width() - 3.0).abs() < 0.01);
 }
+
+/// The canvas blits a glyph's whole box, transparent pixels included: text
+/// over a fill has to carry the fill's colour, or every letter stands in a
+/// white box. The nearest fill counts: the paragraph's, else its cell's; a
+/// highlight goes over both.
+#[test]
+fn text_over_a_fill_carries_its_colour() {
+    const CELL: [u8; 4] = [0, 0, 128, 255];
+    const PARA: [u8; 4] = [255, 255, 0, 255];
+    const MARKER: [u8; 4] = [0, 255, 0, 255];
+    let shaded = |text: &str, rgba| {
+        let engine::Block::Paragraph(mut p) = para(text, None) else {
+            unreachable!();
+        };
+        p.props.shading = rgba;
+        p
+    };
+    let mut lit = shaded("lit", Some(PARA));
+    lit.spans = vec![engine::StyleRun {
+        start: 0,
+        end: 3,
+        style: engine::SpanStyle {
+            bg_color: Some(MARKER),
+            ..Default::default()
+        },
+    }];
+    let mut doc = cell_doc(vec![
+        engine::Block::Paragraph(shaded("cell", None)),
+        engine::Block::Paragraph(shaded("para", Some(PARA))),
+        engine::Block::Paragraph(lit),
+    ]);
+    let at = doc
+        .blocks
+        .iter()
+        .position(|b| matches!(b, engine::Block::Table(_)))
+        .expect("the table");
+    if let engine::Block::Table(t) = &mut doc.blocks[at] {
+        t.rows[0].cells[0].props.shading = Some(CELL);
+    }
+    let engine = tests::test_engine_with_doc(doc);
+    let pages = pages_at(&engine, 1.0);
+    let mut behind: Vec<Option<[u8; 4]>> = render::scene::build_document_scene(&pages, 0.0)
+        .cmds
+        .into_iter()
+        .filter_map(|c| match c {
+            DisplayCmd::DrawGlyphRun(run) => Some(run.bg_color),
+            _ => None,
+        })
+        .collect();
+    behind.retain(|b| b.is_some());
+    assert_eq!(behind, [Some(CELL), Some(PARA), Some(MARKER)]);
+}

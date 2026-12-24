@@ -673,7 +673,14 @@ hard failure so CI catches a new loop instead of a silent recovery.
 - **The box is painted by its FIRST member**: `layout::paragraph_decor(blocks,
   i, units, clip)` gives scene and PDF the same fills and edges; `clip` is
   the cell's box (`TableCellBox::decor_clip`: a side line past the cell edge
-  is dropped). Never stroke a `ParagraphBox` rect.
+  is dropped). Beside a float the outline and the fill follow the shortened
+  lines, no side line there (`para_border::Steps`, #823). Never stroke a
+  `ParagraphBox` rect.
+- **Text over a fill carries the fill's colour** (`GlyphRun::bg_color`: the
+  highlight, else the paragraph's shading, else its cell's, else the text
+  box's fill; `scene::Host::fill`). The glyph blit replaces a glyph's whole
+  box, so a new coloured background that does not hand its colour down shows
+  white boxes around the letters.
 
 ## Picture frames (issue #191)
 

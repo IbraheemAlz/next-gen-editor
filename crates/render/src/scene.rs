@@ -62,9 +62,10 @@ pub struct GlyphRun {
     /// (Backlog #1).
     pub faux_bold: bool,
     pub faux_italic: bool,
-    /// Highlight colour painted behind the run. The glyph blit composites
-    /// over it, since `put_image_data` would otherwise punch holes through a
-    /// background rect (Backlog #1).
+    /// The colour painted behind the run: its highlight, else the shading of
+    /// its paragraph or cell, else the fill of its text box. The glyph blit
+    /// composites over it, since `put_image_data` would otherwise punch
+    /// holes through a background rect (Backlog #1).
     pub bg_color: Option<[u8; 4]>,
 }
 
@@ -215,20 +216,12 @@ pub fn build_document_scene(pages: &[PageBox], gap: f32) -> DisplayList {
             let band_top = top + page.header_band_top();
             /* Issue #72 — bands are block lists now; `paint_blocks`
             dispatches tables through the same painter the body uses. */
-            paint_blocks(
-                &hf.blocks, content_x, band_top, None, None, units, &mut cmds,
-            );
+            let host = Host::default();
+            paint_blocks(&hf.blocks, content_x, band_top, host, units, &mut cmds);
         }
 
-        paint_blocks(
-            &page.blocks,
-            content_x,
-            content_y,
-            None,
-            None,
-            units,
-            &mut cmds,
-        );
+        let host = Host::default();
+        paint_blocks(&page.blocks, content_x, content_y, host, units, &mut cmds);
         /* Issue #460 — `<w:cols w:sep>`: a line down the middle of every
         gap between columns, over each column region's height (the
         paginator stamps the regions; PDF paints the same rules). */
@@ -249,7 +242,7 @@ pub fn build_document_scene(pages: &[PageBox], gap: f32) -> DisplayList {
         }
         /* Issue #328 — line numbers (page-relative gutter runs). */
         for n in &page.decor.line_numbers {
-            paint_marker(n, 0.0, top, &mut cmds);
+            paint_marker(n, 0.0, top, None, &mut cmds);
         }
 
         /* Issue #80 — note bands. The paginator owns placement
@@ -264,9 +257,8 @@ pub fn build_document_scene(pages: &[PageBox], gap: f32) -> DisplayList {
 
         if let Some(hf) = &page.footer {
             let band_top = top + page.footer_band_top();
-            paint_blocks(
-                &hf.blocks, content_x, band_top, None, None, units, &mut cmds,
-            );
+            let host = Host::default();
+            paint_blocks(&hf.blocks, content_x, band_top, host, units, &mut cmds);
         }
 
         /* Issue #69 — the in-front float group closes the page: every
@@ -311,7 +303,8 @@ fn paint_note_band(
     for entry in &band.entries {
         let entry_top = band_top + entry.origin.y;
         let entry_x = content_x + entry.origin.x;
-        paint_blocks(&entry.blocks, entry_x, entry_top, None, None, units, cmds);
+        let host = Host::default();
+        paint_blocks(&entry.blocks, entry_x, entry_top, host, units, cmds);
     }
 }
 
@@ -429,15 +422,12 @@ fn paint_text_box(
         let limit = f.origin.y + f.size.height - origin.y;
         cmds.push(DisplayCmd::PushClip { rect });
         paint_frame_floats(tb, content_x, content_y, true, units, cmds);
-        paint_blocks(
-            &tb.blocks,
-            content_x,
-            content_y,
-            Some(limit),
-            None,
-            units,
-            cmds,
-        );
+        let host = Host {
+            limit: Some(limit),
+            decor_clip: None,
+            fill: tb.source.fill,
+        };
+        paint_blocks(&tb.blocks, content_x, content_y, host, units, cmds);
         paint_frame_floats(tb, content_x, content_y, false, units, cmds);
         cmds.push(DisplayCmd::PopClip);
     }
@@ -489,6 +479,22 @@ fn paint_frame_floats(
     }
 }
 
+/// What a container tells the painter of its blocks.
+#[derive(Clone, Copy, Default)]
+struct Host {
+    /// Lines of a clipped container that start past this y are dropped
+    /// ([`LayoutBlock::clip_lines_at`]).
+    limit: Option<f32>,
+    /// The horizontal extent paragraph borders and shading may paint in (a
+    /// table cell's box).
+    decor_clip: Option<(f32, f32)>,
+    /// The colour painted behind the text: a cell's shading, a text box's
+    /// fill. The glyph blit replaces whole boxes ([`GlyphRun::bg_color`]),
+    /// so text over a fill has to know it, or every letter stands in a
+    /// white box.
+    fill: Option<[u8; 4]>,
+}
+
 /// Recursive dispatcher — the blocks of one container: a page's body, a
 /// band, a note, a text box, a table cell (Phase 5 PR 2: a cell can carry
 /// paragraphs + nested tables). `base_x` / `base_y` is the container's
@@ -497,19 +503,20 @@ fn paint_frame_floats(
 ///
 /// It takes the whole list because a run of identically bordered
 /// paragraphs paints ONE border box (issue #648): the first one paints it
-/// — with every member's shading — before its own text. `limit` drops the
-/// lines of a clipped container that start past it
-/// ([`LayoutBlock::clip_lines_at`]); `decor_clip` is the horizontal extent
-/// paragraph borders may paint in (a table cell's box).
+/// — with every member's shading — before its own text.
 fn paint_blocks(
     blocks: &[LayoutBlock],
     base_x: f32,
     base_y: f32,
-    limit: Option<f32>,
-    decor_clip: Option<(f32, f32)>,
+    host: Host,
     units: BorderUnits,
     cmds: &mut Vec<DisplayCmd>,
 ) {
+    let Host {
+        limit,
+        decor_clip,
+        fill,
+    } = host;
     for (i, block) in blocks.iter().enumerate() {
         let clipped = limit.and_then(|y| block.clip_lines_at(y));
         if clipped.is_none() && limit.is_some_and(|y| block.origin().y >= y) {
@@ -519,9 +526,10 @@ fn paint_blocks(
             LayoutBlock::Paragraph(p) => {
                 let decor = layout::paragraph_decor(blocks, i, units, decor_clip);
                 paint_paragraph_decor(&decor, base_x, base_y, units, cmds);
-                paint_paragraph(p, base_x, base_y, cmds);
+                let fill = p.shading.map(|f| f.rgba).or(fill);
+                paint_paragraph(p, base_x, base_y, fill, cmds);
             }
-            LayoutBlock::Table(t) => paint_table(t, base_x, base_y, units, cmds),
+            LayoutBlock::Table(t) => paint_table(t, base_x, base_y, fill, units, cmds),
         }
     }
 }
@@ -555,6 +563,7 @@ fn paint_table(
     t: &TableBox,
     base_x: f32,
     base_y: f32,
+    fill: Option<[u8; 4]>,
     units: BorderUnits,
     cmds: &mut Vec<DisplayCmd>,
 ) {
@@ -591,6 +600,11 @@ fn paint_table(
             doesn't render flush against the border. */
             let content_x = cell_x + cell.padding_left;
             let content_y = cell_y + cell.padding_top;
+            let mut host = Host {
+                limit: None,
+                decor_clip: cell.decor_clip(),
+                fill: cell.shading.or(fill),
+            };
             if row.exact_height {
                 /* Issue #169 — `<w:trHeight w:hRule="exact">`: the row
                 does not grow, so overflowing content is clipped to the
@@ -604,28 +618,12 @@ fn paint_table(
                     (cell_x + cell.size.width) as f64,
                     (cell_y + cell.size.height) as f64,
                 );
-                let limit = cell.size.height - cell.padding_top;
+                host.limit = Some(cell.size.height - cell.padding_top);
                 cmds.push(DisplayCmd::PushClip { rect });
-                paint_blocks(
-                    &cell.content,
-                    content_x,
-                    content_y,
-                    Some(limit),
-                    cell.decor_clip(),
-                    units,
-                    cmds,
-                );
+                paint_blocks(&cell.content, content_x, content_y, host, units, cmds);
                 cmds.push(DisplayCmd::PopClip);
             } else {
-                paint_blocks(
-                    &cell.content,
-                    content_x,
-                    content_y,
-                    None,
-                    cell.decor_clip(),
-                    units,
-                    cmds,
-                );
+                paint_blocks(&cell.content, content_x, content_y, host, units, cmds);
             }
         }
     }
@@ -648,7 +646,13 @@ fn push_border_piece(piece: layout::BorderPiece, cmds: &mut Vec<DisplayCmd>) {
 
 /// A gutter run ([`layout::MarkerBox`]: a list marker, a line number)
 /// whose origin is relative to `(base_x, base_y)`.
-fn paint_marker(marker: &layout::MarkerBox, base_x: f32, base_y: f32, cmds: &mut Vec<DisplayCmd>) {
+fn paint_marker(
+    marker: &layout::MarkerBox,
+    base_x: f32,
+    base_y: f32,
+    fill: Option<[u8; 4]>,
+    cmds: &mut Vec<DisplayCmd>,
+) {
     let m_x = base_x + marker.origin.x;
     let m_baseline = (base_y + marker.origin.y + marker.baseline) as f64;
     let mut pen = 0.0_f32;
@@ -672,7 +676,7 @@ fn paint_marker(marker: &layout::MarkerBox, base_x: f32, base_y: f32, cmds: &mut
             glyphs,
             faux_bold: marker.run.attrs.faux_bold,
             faux_italic: marker.run.attrs.faux_italic,
-            bg_color: marker.run.attrs.bg_color,
+            bg_color: marker.run.attrs.bg_color.or(fill),
         }));
     }
 }
@@ -689,7 +693,13 @@ fn paint_page_borders(
 
 /// One paragraph's list marker, lines and review mark (its shading and
 /// borders are [`paint_paragraph_decor`]'s).
-fn paint_paragraph(para: &ParagraphBox, base_x: f32, base_y: f32, cmds: &mut Vec<DisplayCmd>) {
+fn paint_paragraph(
+    para: &ParagraphBox,
+    base_x: f32,
+    base_y: f32,
+    fill: Option<[u8; 4]>,
+    cmds: &mut Vec<DisplayCmd>,
+) {
     let para_x = base_x + para.origin.x;
     let para_y = base_y + para.origin.y;
     {
@@ -698,7 +708,7 @@ fn paint_paragraph(para: &ParagraphBox, base_x: f32, base_y: f32, cmds: &mut Vec
         sits visually beside the body text — z-order doesn't matter here,
         but rendering first keeps the loop structure simple. */
         if let Some(marker) = &para.marker {
-            paint_marker(marker, para_x, para_y, cmds);
+            paint_marker(marker, para_x, para_y, fill, cmds);
         }
         for line in &para.lines {
             let line_x = para_x + line.origin.x;
@@ -812,7 +822,7 @@ fn paint_paragraph(para: &ParagraphBox, base_x: f32, base_y: f32, cmds: &mut Vec
                         glyphs,
                         faux_bold: run.attrs.faux_bold,
                         faux_italic: run.attrs.faux_italic,
-                        bg_color: run.attrs.bg_color,
+                        bg_color: run.attrs.bg_color.or(fill),
                     }));
                 }
                 /* Decoration strokes — thin `FillRect`s drawn over the glyphs.
