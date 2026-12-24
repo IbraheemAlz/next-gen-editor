@@ -46,7 +46,10 @@ discipline.
     `lastError` (every `Event::Error`, #364), `lastSaveNotes` (the writer's
     repairs on `Event::DocumentSaved.notes`, #485 — worded by
     `saveNotices()` / `describeSaveNote()`, shown by `RecoveryBanner` as a
-    `save-notes` notice, mirrored in the Dev HUD "Last save" row); and the font read-back
+    `save-notes` notice, mirrored in the Dev HUD "Last save" row),
+    `lastExportNotes` (what a PDF export or print left out, #190, worded by
+    `exportNotices()`); the page counter's `pageCount` (`laid`, and whether
+    that is all of them) + `caretPage` (#850); and the font read-back
     `resolvedFonts` / `fontSource` / `slotFormats` / `caretFontSlot`
     (#423, #420); `caretRevealSeq` (bumps on a keyboard / programmatic
     caret move — `SELECTION_CHANGED.reveal_caret`, classified by
