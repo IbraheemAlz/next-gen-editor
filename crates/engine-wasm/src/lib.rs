@@ -38464,6 +38464,10 @@ mod fuzz_finding_tests;
 #[cfg(test)]
 mod table_repaint_perf_tests;
 
+/// Issue #922 — what one keystroke costs in a long document.
+#[cfg(test)]
+mod long_document_perf_tests;
+
 /// Issue #553 — double-click word selection follows the LOGICAL offset in
 /// mixed-direction paragraphs.
 #[cfg(test)]
