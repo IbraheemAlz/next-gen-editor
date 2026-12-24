@@ -312,3 +312,116 @@ fn the_row_that_goes_on_has_its_heading_row() {
     let below = laid[1].blocks.last().and_then(LayoutBlock::as_paragraph);
     assert!(below.is_some_and(|p| p.origin.y >= parts[1].size.height - 0.01));
 }
+
+/// A cell with one paragraph of `n` lines, a line break at the end of each.
+fn cell_of_lines(n: usize, look: &str) -> String {
+    let lines = vec!["a"; n].join("</w:t><w:br/><w:t>");
+    look_cell("", &lines).replacen("<w:p>", &format!("<w:p><w:pPr>{look}</w:pPr>"), 1)
+}
+
+/// `above` lines of text, then a row with a cell for each of `cells`, of so many
+/// lines. How many lines of each cell stand on each page.
+fn lines_of_cells(above: usize, cells: &[usize], look: &str) -> Vec<Vec<usize>> {
+    let cells: Vec<String> = cells.iter().map(|&n| cell_of_lines(n, look)).collect();
+    let body = body(above, &[look_row("", &cells)]);
+    let laid = pages_at(&open(&table_look_docx(&body, "", 15)), 1.0);
+    let lines = |c: &TableCellBox| {
+        let text = c.content.iter().filter_map(LayoutBlock::as_paragraph);
+        text.map(|p| p.lines.len()).sum()
+    };
+    let on = |page: &PageBox| {
+        let tables = page.blocks.iter().filter_map(LayoutBlock::as_table);
+        let cells = tables.flat_map(|t| &t.rows).flat_map(|r| &r.cells);
+        cells.map(lines).collect()
+    };
+    laid.iter().map(on).collect()
+}
+
+/// Issue #172 — widow and orphan control holds in a cell. The first two are
+/// rows of Word's own page: one cell that cannot leave two lines on each side
+/// of the break holds the whole row back.
+#[test]
+fn a_page_leaves_two_lines_of_a_cells_paragraph_on_each_side() {
+    let parts = |room: usize, cells: &[usize]| lines_of_cells(58 - room, cells, "");
+    assert_eq!(parts(1, &[5, 4]), [vec![], vec![5, 4]]);
+    assert_eq!(parts(2, &[4, 3]), [vec![], vec![4, 3]]);
+    assert_eq!(parts(2, &[5, 4]), [[2, 2], [3, 2]]);
+    /* The last line takes the one above it along. */
+    assert_eq!(parts(4, &[5, 5]), [[3, 3], [2, 2]]);
+    /* A paragraph that says no is cut at any line. */
+    let off = |room: usize, cells: &[usize]| {
+        lines_of_cells(58 - room, cells, "<w:widowControl w:val=\"0\"/>")
+    };
+    assert_eq!(off(1, &[5, 4]), [[1, 1], [4, 3]]);
+    assert_eq!(off(4, &[5, 5]), [[4, 4], [1, 1]]);
+}
+
+/// Issue #1357 — a row "at least" so high keeps its height where a page break
+/// cuts it: the part below has what the one above left of it. Not measured in
+/// Word.
+#[test]
+fn the_rest_of_a_cut_row_keeps_what_is_left_of_its_height() {
+    let laid = |look: &str, rows: &[String]| {
+        let above: String = (0..48).map(|_| look_para("above")).collect();
+        let look = format!("<w:tblLayout w:type=\"fixed\"/>{look}");
+        let body = format!("{above}{}", look_table(&look, &[3000], rows));
+        pages_at(&open(&table_look_docx(&body, "", 15)), 1.0)
+    };
+    /* The lines above and below a part come on top of the height it states. */
+    let heights = |look: &str, rows: &[String]| -> Vec<f32> {
+        let laid = laid(look, rows);
+        let rows = tables(&laid).into_iter().flat_map(|t| &t.rows);
+        rows.map(|r| r.own_height().round()).collect()
+    };
+    let row = |height: &str, lines: usize| look_row(height, &[cell_of_lines(lines, "")]);
+    let at_least = |points: usize| format!("<w:trHeight w:val=\"{}\"/>", points * 20);
+    /* 20 lines, 240 pt; ten of them have room on the first page. */
+    assert_eq!(heights("", &[row("", 20)]), [120.0, 120.0]);
+    assert_eq!(heights("", &[row(&at_least(300), 20)]), [120.0, 180.0]);
+    /* The text asks for more than the row does. */
+    assert_eq!(heights("", &[row(&at_least(200), 20)]), [120.0, 120.0]);
+    /* Over three pages, and under a copy of the heading row. */
+    let over_three = [row(&at_least(1500), 100)];
+    assert_eq!(heights("", &over_three), [120.0, 696.0, 684.0]);
+    let headed = [row("<w:tblHeader/>", 1), row(&at_least(300), 20)];
+    assert_eq!(heights("", &headed), [12.0, 108.0, 12.0, 192.0]);
+    /* Lines of 3 pt around it leave room for nine of the ten. */
+    let line = |side: &str| format!("<w:{side} w:val=\"single\" w:sz=\"24\"/>");
+    let sides = ["top", "left", "bottom", "right"].map(line).concat();
+    let framed = format!("<w:tblBorders>{sides}</w:tblBorders>");
+    assert_eq!(heights(&framed, &[row(&at_least(300), 20)]), [108.0, 192.0]);
+    /* Cells that stand apart have their space around them in every part. */
+    let apart = format!("{framed}<w:tblCellSpacing w:w=\"60\" w:type=\"dxa\"/>");
+    assert_eq!(heights(&apart, &[row(&at_least(300), 20)]), [96.0, 204.0]);
+    /* An exact height is never cut. */
+    let exact = "<w:trHeight w:val=\"6000\" w:hRule=\"exact\"/>";
+    assert_eq!(heights("", &[row(exact, 20)]), [300.0]);
+    /* The text behind the table stands below the whole of it. */
+    let laid = laid("", &[row(&at_least(300), 20)]);
+    let behind = laid[1].blocks.last().and_then(LayoutBlock::as_paragraph);
+    assert_eq!(behind.map(|p| p.origin.y.round()), Some(180.0));
+}
+
+/// Issue #1357 — a row whose text ends on the page and whose height does not:
+/// it goes on whole, and one that is higher than any page ends with its page.
+#[test]
+fn a_row_too_high_for_the_page_shows_no_empty_part() {
+    let rows_at = |above: usize, points: usize| -> Vec<Vec<f32>> {
+        let height = format!("<w:trHeight w:val=\"{}\"/>", points * 20);
+        let body = body(above, &[look_row(&height, &[cell_of_lines(4, "")])]);
+        let (laid, ..) = open(&table_look_docx(&body, "", 15))
+            .build_pages(1.0, false, None)
+            .expect("lays out");
+        let on = |page: &PageBox| {
+            let tables = page.blocks.iter().filter_map(LayoutBlock::as_table);
+            let rows = tables.flat_map(|t| &t.rows);
+            rows.map(|r| r.size.height.round()).collect()
+        };
+        laid.iter().map(on).collect()
+    };
+    assert_eq!(rows_at(48, 300), [vec![], vec![300.0]]);
+    let high = rows_at(48, 1500);
+    assert!(high[0].is_empty() && high[1].len() == 1, "{high:?}");
+    assert!((690.0..=698.0).contains(&high[1][0]), "{high:?}");
+    assert!(high[2..].iter().all(Vec::is_empty), "{high:?}");
+}
