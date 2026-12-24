@@ -37192,6 +37192,9 @@ mod page_setup_layout_tests;
 #[cfg(test)]
 mod paper_size_tests;
 /* Issues #998 / #974 - the sections a page setup command is for. */
+/// Issue #1090 — and in an exported HTML file.
+#[cfg(test)]
+mod export_link_tests;
 #[cfg(test)]
 mod page_setup_scope_tests;
 /// Issues #1017 / #1018 — links in every story of a PDF, and to a bookmark in

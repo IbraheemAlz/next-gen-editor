@@ -76,7 +76,8 @@ paths:
   patch. The browser never follows an `<a>` of the mirror: `AccessibilityTree` does, as Ctrl+click (`followLink`).
 - **A link is followed by one rule** (`link-follow.ts`: Ctrl+click, Alt+Enter, the card); card and tip stand where
   `linkPlace.ts` puts them. The PDF's side table (`walk_story_semantics`) holds EVERY story, in the order of
-  `para_texts`, and `bookmarks_of` is the one reading of where a bookmark is.
+  `para_texts`, and `bookmarks_of` is the one reading of where a bookmark is, for an exported HTML file too: it asks
+  once per story and gives a name one `id` (`Media::story`).
 
 ## Rules that stood in CLAUDE.md until 2026-12-24
 

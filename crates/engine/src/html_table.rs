@@ -374,6 +374,8 @@ pub struct TableHtml<'d> {
 /// What stands in a cell.
 pub struct CellContent<'t> {
     pub blocks: &'t [Block],
+    /// Its row and its cell in the table.
+    pub at: (usize, usize),
     /// What the table's style gives its text (issue #836).
     pub text: Option<CellText>,
     /// The columns run from the right.
@@ -461,6 +463,7 @@ pub fn push_table(
             out.push('>');
             let inside = CellContent {
                 blocks: &cell.blocks,
+                at: (r, c),
                 text: CellText::new(painted.as_ref().and_then(|p| p.painted.layer(r, c)), t),
                 rtl,
                 shading: shown.shading.filter(|&[_, _, _, alpha]| alpha != 0),
