@@ -13,6 +13,7 @@ import { marginsFit, sectionMargins } from './marginPresets';
 import { differ, sectionWords } from './pageSetupModel';
 import { laid, PAGE_SIZES, pageSizeOf, paperLabel, type Paper } from './pageSizes';
 import { protectionGate } from './protectionGate';
+import { storyReason } from './storyGate';
 import './LayoutMenu.css';
 
 export interface SizeMenuProps {
@@ -46,7 +47,9 @@ export const SizeMenu: Component<SizeMenuProps> = (props) => {
             <button
                 class="nge-btn"
                 type="button"
-                title={gate.title(`Choose the paper size of ${sectionWords(section())}`)}
+                title={gate.title(
+                    storyReason(state) ?? `Choose the paper size of ${sectionWords(section())}`,
+                )}
                 disabled={section() === undefined || gate.locked()}
                 {...menu.trigger}
             >

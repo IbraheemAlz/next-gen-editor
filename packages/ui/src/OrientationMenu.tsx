@@ -12,6 +12,7 @@ import { PageIcon } from './layoutIcons';
 import { differ, sectionWords } from './pageSetupModel';
 import { laid, LETTER } from './pageSizes';
 import { protectionGate } from './protectionGate';
+import { storyReason } from './storyGate';
 
 const ORIENTATIONS: readonly PageOrientation[] = ['Portrait', 'Landscape'];
 
@@ -39,7 +40,9 @@ export const OrientationMenu: Component = () => {
             <button
                 class="nge-btn"
                 type="button"
-                title={gate.title(`Turn the page of ${sectionWords(section())}`)}
+                title={gate.title(
+                    storyReason(state) ?? `Turn the page of ${sectionWords(section())}`,
+                )}
                 disabled={section() === undefined || gate.locked()}
                 {...menu.trigger}
             >

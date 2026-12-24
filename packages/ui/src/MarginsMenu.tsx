@@ -23,6 +23,7 @@ import {
 import { measureLabel } from './measure';
 import { differ, sectionWords } from './pageSetupModel';
 import { protectionGate } from './protectionGate';
+import { storyReason } from './storyGate';
 import './LayoutMenu.css';
 
 export interface MarginsMenuProps {
@@ -61,7 +62,9 @@ export const MarginsMenu: Component<MarginsMenuProps> = (props) => {
             <button
                 class="nge-btn"
                 type="button"
-                title={gate.title(`Set the margins of ${sectionWords(section())}`)}
+                title={gate.title(
+                    storyReason(state) ?? `Set the margins of ${sectionWords(section())}`,
+                )}
                 disabled={section() === undefined || gate.locked()}
                 {...menu.trigger}
             >
