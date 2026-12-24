@@ -126,6 +126,7 @@ export const NavigationPane: Component<NavigationPaneProps> = (props) => {
         on(
             find.focusWanted,
             () => {
+                menu.close({ restoreFocus: false });
                 box?.focus();
                 box?.select();
                 untouched = true;

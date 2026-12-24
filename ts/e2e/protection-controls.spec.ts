@@ -134,10 +134,13 @@ test('read-only: no control is left enabled that only produces a refusal', async
     /* What a read-only document still lets the user do: open / save /
        export, look at a header or footer (entering a band is exempt - the
        edits in it are refused), toggle the field-code VIEW, zoom and the
-       renderer / settings menu. Anything else enabled here would answer a
-       click with a `Protected` toast. */
+       renderer / settings menu, search (Find opens the Navigation pane,
+       whose Replace buttons are locked themselves: `find-replace.spec.ts`).
+       Anything else enabled here would answer a click with a `Protected`
+       toast. */
     const allowed = [
         /^File/,
+        /^Find$/,
         /^Edit header$/,
         /^Edit footer$/,
         /Field$/,
