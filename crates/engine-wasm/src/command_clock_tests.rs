@@ -67,8 +67,10 @@ fn ids(e: &Engine) -> Vec<u32> {
 
 /// A cold engine at a later time.
 fn recovered(journal: &[Command]) -> Engine {
-    let crashed_at = now_iso8601();
-    while now_iso8601() == crashed_at {}
+    let crashed_at = review_clock();
+    while review_clock() == crashed_at {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
     let mut e = tests::test_engine_with_doc(DocumentTree::from_text("cold"));
     let evt = apply(
         &mut e,

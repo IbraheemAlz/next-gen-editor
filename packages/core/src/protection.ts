@@ -16,8 +16,10 @@
  *   control can see: while a header / footer / note / text-box story is
  *   being edited, only what the mode admits THERE passes (the generated
  *   `admitted_in_story_by` table): tracked-changes documents record a
- *   story's changes too (issue #368), every other mode refuses every
- *   non-exempt command.
+ *   story's changes too (issue #368), and a comment is named by its id, so
+ *   the open story changes nothing for it (issue #1166; a NEW comment needs
+ *   a place in the body: that is the story's own rule, not the
+ *   protection's). Every other non-exempt command is refused.
  *
  * What stays with the engine, on purpose: a `forms` document admits the
  * `text` class only inside form-field content, and `trackedChanges`

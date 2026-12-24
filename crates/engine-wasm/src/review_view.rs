@@ -45,7 +45,7 @@ pub(crate) struct ReviewPage {
     pub(crate) at_hand: Option<crate::review_nav::ChangeAtHand>,
     pub(crate) decided: Option<Vec<u32>>,
     /// What time the running command records at.
-    pub(crate) clock: crate::review_clock::CommandClock,
+    pub(crate) clock: crate::command_clock::CommandClock,
 }
 
 /// A state of the stored document: the undo step, and the revision in it.

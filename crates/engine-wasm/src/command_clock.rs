@@ -11,8 +11,6 @@
 
 use std::cell::RefCell;
 
-use super::now_iso8601;
-
 #[derive(Default)]
 pub(crate) struct CommandClock {
     /// The time of the running command, once it asked.
@@ -33,7 +31,7 @@ impl CommandClock {
 
     pub(crate) fn now(&self) -> String {
         let mut now = self.now.borrow_mut();
-        now.get_or_insert_with(now_iso8601).clone()
+        now.get_or_insert_with(crate::review_clock).clone()
     }
 
     /// The time the command read, if it did.

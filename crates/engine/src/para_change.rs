@@ -322,6 +322,37 @@ impl Paragraph {
             was.forget_identity();
         }
     }
+
+    /// Issue #1107 — [`Self::settle_replaced_props`] and the formatting of
+    /// the mark with it: all of a paragraph's look.
+    pub(crate) fn settle_replaced_look(
+        &mut self,
+        was: &Paragraph,
+        stamp: ReviewStamp<'_>,
+        look: &crate::tracked_format::Look<'_>,
+    ) {
+        self.settle_replaced_props(was, stamp);
+        self.settle_mark_change(was, Some(stamp), look);
+    }
+
+    /// The mark's half of [`Self::settle_run_changes`].
+    fn settle_mark_change(
+        &mut self,
+        was: &Paragraph,
+        stamp: Option<ReviewStamp<'_>>,
+        look: &crate::tracked_format::Look<'_>,
+    ) {
+        if self.mark_style == was.mark_style {
+            return;
+        }
+        if let Some(stamp) = stamp {
+            /* Record against the formatting the mark HAD. */
+            let now = std::mem::replace(&mut self.mark_style, was.mark_style.clone());
+            self.record_mark_format_change(stamp.author, stamp.date);
+            self.mark_style = now;
+        }
+        self.drop_restored_mark_change(look);
+    }
 }
 
 /// Issue #662 × #747 — did the edit change the character formatting of
@@ -379,14 +410,7 @@ impl Paragraph {
             }
             self.drop_restored_format_changes(lo, hi, look);
         }
-        if self.mark_style != was.mark_style {
-            if let Some(stamp) = stamp {
-                let now = std::mem::replace(&mut self.mark_style, was.mark_style.clone());
-                self.record_mark_format_change(stamp.author, stamp.date);
-                self.mark_style = now;
-            }
-            self.drop_restored_mark_change(look);
-        }
+        self.settle_mark_change(was, stamp, look);
         let changed = self.revisions != revisions || self.mark_revisions != mark_revisions;
         if changed {
             self.dirty = true;

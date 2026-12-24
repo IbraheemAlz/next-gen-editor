@@ -33,6 +33,7 @@
 //! mark `<w:rPr>`'s last child, and the resolver's mark walk accepts (drop
 //! the record) or rejects (restore `prev_attrs`) it.
 
+use crate::text_ground::{AUTOMATIC, NO_COLOR};
 use crate::{
     BlockPath, DocumentTree, Paragraph, RangeTarget, Revision, RevisionKind, SpanStyle,
     StyleCascade, UnderlineStyle, VertAlign,
@@ -42,8 +43,9 @@ use crate::{
 /// formatting folded over the paragraph's run baseline through the ONE
 /// text fold ([`StyleCascade::text_style`], issue #558 — the default
 /// character style included), revision records excluded, every unset
-/// on/off property read as off, an unset underline as none and an unset
-/// vertical alignment as the baseline.
+/// on/off property read as off, an unset underline as none, an unset
+/// vertical alignment as the baseline, an unset colour as the automatic one
+/// and unset colours behind the text as none.
 pub(crate) struct Look<'a> {
     cascade: &'a StyleCascade<'a>,
     base: SpanStyle,
@@ -85,6 +87,11 @@ impl<'a> Look<'a> {
         s.advanced.position_half_pt.get_or_insert(0);
         s.underline.get_or_insert(UnderlineStyle::None);
         s.vert_align.get_or_insert(VertAlign::Baseline);
+        s.highlight.get_or_insert(NO_COLOR);
+        s.bg_color.get_or_insert(NO_COLOR);
+        if !s.says_color() {
+            s.color = Some(AUTOMATIC);
+        }
         s
     }
 }

@@ -16,8 +16,10 @@ fn para(doc: &DocumentTree, block: u32) -> &Paragraph {
 }
 
 fn env(doc: &DocumentTree) -> ReferenceEnv {
+    let mut pages = PageLabels::default();
+    pages.add(&BlockPath::top(1), 0, "7");
     ReferenceEnv {
-        pages: HashMap::from([(BlockPath::top(1), "7".to_owned())]),
+        pages,
         notes: doc.note_markers(),
     }
 }

@@ -5,20 +5,24 @@
 //! the edit brought in on its runs, whatever command made it, through the one
 //! rule of the model ([`DocumentTree::with_run_marks`]). So no command has to
 //! know about it, and none can forget it.
+//!
+//! Issue #1177 — nor about a field over several paragraphs that lost one of
+//! its ends ([`DocumentTree::with_whole_fields`]): the same way, and that of
+//! the resolved revisions with it.
 
 use super::*;
 
 impl Engine {
     /// `doc`, an edit of the current document, as the next undo step.
     pub(crate) fn push_edit(&mut self, doc: DocumentTree) {
-        let doc = self.with_run_marks(self.undo.current(), doc);
-        self.undo.push(doc);
+        self.push_edit_if_changed(Some(doc));
     }
 
     /// [`Self::push_edit`] of an edit that may have changed nothing (`None`:
     /// no step). Answers whether there was one.
     pub(crate) fn push_edit_if_changed(&mut self, doc: Option<DocumentTree>) -> bool {
-        let doc = doc.map(|doc| self.with_run_marks(self.undo.current(), doc));
+        let before = self.undo.current();
+        let doc = doc.map(|doc| self.with_run_marks(before, doc.with_whole_fields(before)));
         self.undo.push_if_changed(doc)
     }
 

@@ -244,7 +244,7 @@ test('tracked-changes: what is recorded stays enabled (#814), the rest is locked
     );
 });
 
-test('tracked-changes: inside a header formatting and typing are recorded, comments lock (#368)', async ({
+test('tracked-changes: inside a header formatting and typing are recorded, no new comment (#368)', async ({
     page,
 }) => {
     test.setTimeout(60_000);
@@ -258,10 +258,11 @@ test('tracked-changes: inside a header formatting and typing are recorded, comme
 
     await expect(bold(page)).toBeEnabled();
     await expect(sizeBox(page)).toBeEnabled();
+    /* Comments are allowed, but none can be made here, as in Word. */
     await expect(newComment(page)).toBeDisabled();
     await expect(newComment(page)).toHaveAttribute(
         'title',
-        'Not available inside headers, footers, notes and text boxes: this document is protected (tracked changes only)',
+        'Not available while editing a header, footer, note or text box',
     );
 
     /* What is typed there is a tracked change of the header. */

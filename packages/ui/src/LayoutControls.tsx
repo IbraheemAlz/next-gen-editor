@@ -38,6 +38,7 @@ import { Chevron, Icon } from './icons';
 import { MarginsMenu } from './MarginsMenu';
 import { OrientationMenu } from './OrientationMenu';
 import { PageSetupDialog } from './PageSetupDialog';
+import { PARAGRAPH_EDGES } from './borderDraft';
 import { ParagraphBordersDialog } from './ParagraphBordersDialog';
 import { protectionGate } from './protectionGate';
 import { SizeMenu } from './SizeMenu';
@@ -203,14 +204,8 @@ export const ParagraphBordersButton: Component = () => {
     const gate = protectionGate(state, 'setParagraphBorders', 'clearParagraphBorders');
     /* Pressed whenever the caret's paragraph has any edge (issue #41). */
     const hasBorders = createMemo(() => {
-        const b = state.paragraphBorders();
-        return (
-            !!b &&
-            (b.top !== undefined ||
-                b.right !== undefined ||
-                b.bottom !== undefined ||
-                b.left !== undefined)
-        );
+        const borders = state.paragraphBorders();
+        return PARAGRAPH_EDGES.some((edge) => borders?.[edge] !== undefined);
     });
     return (
         <>
@@ -222,11 +217,7 @@ export const ParagraphBordersButton: Component = () => {
                 aria-pressed={hasBorders()}
                 data-active={hasBorders()}
                 title={gate.title('Paragraph borders…')}
-                disabled={
-                    state.selection() === undefined ||
-                    state.editingStory() !== undefined ||
-                    gate.locked()
-                }
+                disabled={state.selection() === undefined || gate.locked()}
                 onClick={() => setOpen(true)}
             >
                 <Icon name="borders" />

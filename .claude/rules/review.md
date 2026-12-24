@@ -53,7 +53,7 @@ paths:
   join follows or a section ends there: `Paragraph::take_over_mark` (#1216). A
   new paragraph that runs on in an old one takes nothing of its look away:
   `settle_joined_props`, in the join (#1219).
-- **One command, one time** (`review_clock.rs`, #831): the command's row of the
+- **One command, one time** (`command_clock.rs`, #831): the command's row of the
   journal says it (`recordedAt`), so a replay records at the same time and finds
   again what a decision of the same stretch was about.
 - **What Word does not record, we do not either:** a picture's size, place and

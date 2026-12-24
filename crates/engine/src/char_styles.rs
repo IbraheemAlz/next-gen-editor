@@ -47,6 +47,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
+use crate::builtin_styles::{ACCENT, GREY_QUOTE, GREY_REFERENCE, settle};
 use crate::link_style::LINK_COLOR;
 use crate::style_gallery::{StyleGallery, builtin_character_gallery, style_display_name};
 use crate::theme::ThemeColorRef;
@@ -99,8 +100,6 @@ pub const OFFERED_CHARACTER_STYLES: [&str; 7] = [
     "BookTitle",
 ];
 
-const ACCENT: [u8; 4] = [0x0F, 0x47, 0x61, 0xFF];
-
 /// Word's built-in definition of the character style `id`, based on the
 /// document's default character style `default` (`None`: Word has no such
 /// built-in, or it formats nothing the model holds). `CommentReference`,
@@ -108,26 +107,27 @@ const ACCENT: [u8; 4] = [0x0F, 0x47, 0x61, 0xFF];
 /// ([`OFFERED_CHARACTER_STYLES`]): they are the styles a saved document's
 /// reference runs name.
 pub fn builtin_character_style(id: &str, default: &str) -> Option<CharacterStyle> {
-    let run = |bold: bool, italic: bool, small_caps: bool, color: Option<[u8; 4]>| {
+    let run = |bold: bool, italic: bool, small_caps: bool| {
         SpanStyle {
             bold: bold.then_some(true),
             italic: italic.then_some(true),
             small_caps: small_caps.then_some(true),
-            color,
             ..SpanStyle::default()
         }
         .with_cs_twins()
     };
-    let grey = |v: u8| Some([v, v, v, 0xFF]);
     let (name, run) = match id {
         DEFAULT_CHARACTER_STYLE => ("Default Paragraph Font", SpanStyle::default()),
-        "SubtleEmphasis" => ("Subtle Emphasis", run(false, true, false, grey(0x40))),
-        "Emphasis" => ("Emphasis", run(false, true, false, None)),
-        "IntenseEmphasis" => ("Intense Emphasis", run(false, true, false, Some(ACCENT))),
-        "Strong" => ("Strong", run(true, false, false, None)),
-        "SubtleReference" => ("Subtle Reference", run(false, false, true, grey(0x5A))),
-        "IntenseReference" => ("Intense Reference", run(true, false, true, Some(ACCENT))),
-        "BookTitle" => ("Book Title", run(true, true, false, None)),
+        "SubtleEmphasis" => ("Subtle Emphasis", GREY_QUOTE.on(run(false, true, false))),
+        "Emphasis" => ("Emphasis", run(false, true, false)),
+        "IntenseEmphasis" => ("Intense Emphasis", ACCENT.on(run(false, true, false))),
+        "Strong" => ("Strong", run(true, false, false)),
+        "SubtleReference" => (
+            "Subtle Reference",
+            GREY_REFERENCE.on(run(false, false, true)),
+        ),
+        "IntenseReference" => ("Intense Reference", ACCENT.on(run(true, false, true))),
+        "BookTitle" => ("Book Title", run(true, true, false)),
         "FootnoteReference" => ("footnote reference", superscript()),
         "EndnoteReference" => ("endnote reference", superscript()),
         "CommentReference" => (
@@ -284,6 +284,14 @@ impl SpanStyle {
 }
 
 impl DocumentTree {
+    /// Word's definition of the character style `id` as THIS document gets it
+    /// ([`builtin_character_style`], [`settle`]).
+    pub fn builtin_char_style(&self, id: &str, default: &str) -> Option<CharacterStyle> {
+        let mut def = builtin_character_style(id, default)?;
+        settle(&mut def.run, self.theme.as_deref());
+        Some(def)
+    }
+
     /// Issue #801 — the character style the id `id` (what the style menu
     /// sends) names in THIS document, with the tree that defines it: the
     /// table's style of that id, else the one carrying Word's built-in NAME
@@ -307,7 +315,7 @@ impl DocumentTree {
             return (out, id);
         }
         let Some(mut def) =
-            builtin_character_style(id, default.as_deref().unwrap_or(DEFAULT_CHARACTER_STYLE))
+            self.builtin_char_style(id, default.as_deref().unwrap_or(DEFAULT_CHARACTER_STYLE))
         else {
             /* The character half of a built-in paragraph style the document
             does not hold yet (`Heading1Char`). */
@@ -326,9 +334,6 @@ impl DocumentTree {
         }
         let id = out.free_style_id(id);
         def.id.clone_from(&id);
-        /* `w:val` is what a reader without theme support shows: the colour
-        this document's theme gives. */
-        def.run.color = def.run.resolve_color(self.theme.as_deref());
         out.char_styles.insert(id.clone(), def);
         out.styles_dirty = true;
         (out, id)

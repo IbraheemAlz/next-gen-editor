@@ -99,6 +99,7 @@ fn borders(table: &[BridgePathStep], row: u32, col: u32) -> Command {
         style: bridge::BridgeBorderStyle::Double,
         size_eighth_pt: 12,
         color: Some(BLUE),
+        space_pt: None,
     };
     Command::SetCellBorders {
         table_path: at(table),

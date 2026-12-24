@@ -11,6 +11,7 @@
 //!   and a save + reopen (it is the paragraph's direct `<w:pBdr>` now).
 
 use super::*;
+use bridge::{BridgeBorderStroke, BridgeBorderStyle};
 use format_docx::test_fixtures::{LIST_STYLE_TEXTS, list_style_numbering_docx};
 
 fn top(idx: u32) -> BridgeBlockPath {
@@ -168,6 +169,7 @@ fn bottom_rule() -> BridgeCellBorders {
                 b: 0x79,
                 a: 0xFF,
             }),
+            ..Default::default()
         }),
         ..Default::default()
     }
@@ -181,6 +183,7 @@ fn a_command_border_survives_a_restyle_and_a_save() {
         Command::SetParagraphBorders {
             range: Some(range(4)),
             borders: bottom_rule(),
+            edges: None,
         },
     );
     apply_style(&mut e, 4, "Normal");
@@ -197,6 +200,7 @@ fn a_command_border_survives_a_restyle_and_a_save() {
         Command::SetParagraphBorders {
             range: Some(range(5)),
             borders: BridgeCellBorders::default(),
+            edges: None,
         },
     );
     let (after, ..) = shown(&e);
