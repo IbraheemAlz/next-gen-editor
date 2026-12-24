@@ -84,8 +84,12 @@ paths:
   a note anywhere else. Nothing stands below a note that goes on. One `FootnoteEntry` per note and column;
   whoever needs a note's place reads `origin.x` and `width`, never the page's text area. Notes of a section in
   one column take the older loops, bit for bit.
-- **How wide a note is says `Section::note_width`:** the layout asks it, and whoever puts a picture or a table into a
-  note (`story_page`, #1176).
+- **All footnotes of a page stand in the margins of the section it begins with (#235, measured), `paginate/page_notes.rs`.**
+  A section that joins a page has its notes laid out twice, for that page (`set_note_bodies`) and for its own ones
+  behind it (`set_own_note_bodies`). What goes on or waits is laid out anew there, from the word it was cut at (not
+  measured); a note cut inside a table keeps its rows. Endnotes keep to the text of their own section.
+- **How wide a note is says `Section::note_width`** (`note_width_over`, where the page is another section's): the layout
+  asks it, and whoever puts a picture or a table into a note (`story_page`, #1176; not yet about a page that is shared).
 - **A note that goes on has the page to itself (#1079, measured):** `turn_page` closes a page whose first notes go on
   again without a line of text, even where one is free; the text begins again on the page where the note ends. What finds
   no room below that end goes on to the next page (`page_is_fresh`), it is never clipped there. The last two lines of a

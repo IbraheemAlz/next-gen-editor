@@ -675,6 +675,40 @@ fn a_page_with_an_edited_note_is_laid_out_as_in_full() {
     nothing_was_lost();
 }
 
+/// Issue #235 — sections of other margins on one page: its notes are as wide
+/// as the page, what goes on behind it as the next one.
+#[test]
+fn notes_of_a_shared_page_are_laid_out_as_in_full() {
+    for margins in [[20.0, 100.0], [100.0, 20.0]] {
+        let lines = [&[&[1][..]][..], &[&[2], &[], &[3], &[]]];
+        let doc = page_note_width_tests::document(margins, lines, &[30, 260, 12]);
+        let mut twins = Twins::new(doc.clone(), 1.0e9);
+        twins.compare("opened");
+        for block in [0, 1, 4] {
+            for text in ["a", "words "] {
+                let at = Some(bpos_top(block, 0));
+                let text = text.repeat(20);
+                let cmd = Command::InsertText { at, text };
+                twins.apply(&cmd, &format!("{margins:?}: in line {block}"));
+            }
+        }
+        for note in notes_of(&doc) {
+            assert!(enter_note(&mut twins.quick, note));
+            assert!(twins.in_full(|e| enter_note(e, note)));
+            for cmd in [
+                type_text("a"),
+                type_text(&"more words ".repeat(40)),
+                Command::Undo,
+                Command::ExitHeaderFooter,
+            ] {
+                twins.apply(&cmd, &format!("{margins:?}: in {note:?}"));
+            }
+        }
+    }
+    assert_eq!(tally().lost, 0, "a rule is missing");
+    assert!(tally().kept > 0, "{:?}", tally());
+}
+
 /// A document of some forty pages; notes on two of them.
 fn pages_with_notes() -> DocumentTree {
     let text = "many words that fill a line of the page ".repeat(12);

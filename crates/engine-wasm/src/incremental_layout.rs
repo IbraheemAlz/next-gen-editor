@@ -111,7 +111,6 @@ struct Point {
     /// The height the cull counts for the finished pages.
     depth: f32,
     next_para_id: u32,
-    note_width: f32,
     endnotes_placed: Rc<HashSet<engine::NoteAnchor>>,
     /// Of the page being filled: where its blocks come from, and which may be
     /// laid out anew in a column of another width.
@@ -137,7 +136,6 @@ pub(super) struct Flow<'a, 'r> {
     pub(super) number_in_front: &'a mut u32,
     pub(super) blank_sheets: &'a mut Vec<usize>,
     pub(super) next_para_id: &'a mut u32,
-    pub(super) note_width: &'a mut f32,
     pub(super) endnotes_placed: &'a mut HashSet<engine::NoteAnchor>,
     pub(super) processed_blocks: &'a mut u32,
     pub(super) after_keep_next: &'a mut bool,
@@ -571,7 +569,6 @@ impl Point {
             emitted,
             depth,
             next_para_id,
-            note_width,
             endnotes_placed,
             paths,
             reflow,
@@ -589,7 +586,6 @@ impl Point {
             && *emitted == other.emitted
             && depth.to_bits() == other.depth.to_bits()
             && *next_para_id == other.next_para_id
-            && note_width.to_bits() == other.note_width.to_bits()
             && *number_in_front == other.number_in_front
             && *blank_sheets == other.blank_sheets
             && *processed == other.processed
@@ -699,7 +695,7 @@ impl Reuse {
             let table = Arc::as_ptr(bodies);
             let mut held: Vec<&mut Arc<_>> = points
                 .iter_mut()
-                .map(|p| p.flow.note_bodies_mut())
+                .flat_map(|p| p.flow.note_tables_mut())
                 .filter(|notes| std::ptr::eq(Arc::as_ptr(notes), table))
                 .collect();
             for notes in &mut held {
@@ -804,7 +800,6 @@ impl Reuse {
         *flow.number_in_front = p.number_in_front;
         *flow.blank_sheets = old.blank_sheets[..p.blank_sheets].to_vec();
         *flow.next_para_id = p.next_para_id;
-        *flow.note_width = p.note_width;
         *flow.endnotes_placed = (*p.endnotes_placed).clone();
         *flow.processed_blocks = p.processed;
         *flow.after_keep_next = p.after_keep_next;
@@ -867,7 +862,6 @@ impl Reuse {
             emitted: flow.emitted_pages.len(),
             depth: depth(flow.emitted_pages, pag),
             next_para_id: *flow.next_para_id,
-            note_width: *flow.note_width,
             endnotes_placed: Rc::clone(&run.endnotes),
             paths: flow.block_paths.of_blocks(state.blocks()),
             reflow,
