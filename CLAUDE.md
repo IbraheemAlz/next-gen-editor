@@ -343,7 +343,8 @@ Engine backlog" references a real issue.
   above; 30 min cap), `wasm` (build + size
   budget + `wasm-pack test` + the `engine-wasm-pkg` artifact upload),
   `e2e` (this suite, issue #230). Non-blocking (`continue-on-error: true`):
-  `qa-harness` runs `tools/visual-diff --tier A` (capped at 3 min) then
+  `qa-harness` runs `tools/visual-diff --tier A` (capped at 3 min), then
+  `first-paint.spec.ts` in a window under `xvfb-run` (issue #699), then
   `tools/pdf-validate --corpus tier-a --profile 1b --strict` (issue #258,
   capped at 1 min; real veraPDF 1.30.2 since issue #393) then
   `tools/pdf-validate --native --strict` (issue #393, browserless Rust

@@ -403,6 +403,26 @@ jobs:
           path: tools/visual-diff/diff
           if-no-files-found: ignore
 
+      # Issue #699 - the guard of #54 asks whether the page is really on the
+      # screen, which a headless Chrome cannot answer (the spec skips itself
+      # there): a window on a virtual screen can.
+      - name: First paint in a window
+        id: first-paint
+        continue-on-error: true
+        env:
+          HEADFUL: '1'
+        run: |
+          set +e -u -o pipefail
+          LOG="$RUNNER_TEMP/first-paint.log"
+          timeout 180 xvfb-run --auto-servernum pnpm --dir ts exec playwright test first-paint \
+            --headed --retries=0 --reporter=line 2>&1 | tee "$LOG"
+          FP=${PIPESTATUS[0]}
+          echo "first-paint exit=$FP"
+          if [ "$FP" -ne 0 ]; then
+            node tools/lib/ci-report.mjs failed first-paint "ten fresh loads in a window, exit $FP" "$LOG"
+            exit 1
+          fi
+
       # Issue #393 (resolves the open half of #322) — veraPDF on the runner,
       # so both pdf-validate steps run the REAL PDF/A conformance checks
       # instead of the structural-only fallback. The CLI is the official
@@ -511,15 +531,17 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           VISUAL_DIFF: ${{ steps.visual-diff.outcome }}
+          FIRST_PAINT: ${{ steps.first-paint.outcome }}
           PDF_VALIDATE: ${{ steps.pdf-validate.outcome }}
           PDF_VALIDATE_NATIVE: ${{ steps.pdf-validate-native.outcome }}
         run: |
           set -u
           bad=()
           [ "$VISUAL_DIFF" = failure ] && bad+=(visual-diff)
+          [ "$FIRST_PAINT" = failure ] && bad+=(first-paint)
           [ "$PDF_VALIDATE" = failure ] && bad+=(pdf-validate)
           [ "$PDF_VALIDATE_NATIVE" = failure ] && bad+=(pdf-validate-native)
-          echo "visual-diff=$VISUAL_DIFF pdf-validate=$PDF_VALIDATE pdf-validate-native=$PDF_VALIDATE_NATIVE"
+          echo "visual-diff=$VISUAL_DIFF first-paint=$FIRST_PAINT pdf-validate=$PDF_VALIDATE pdf-validate-native=$PDF_VALIDATE_NATIVE"
           if [ "${#bad[@]}" -gt 0 ]; then
             node tools/lib/ci-report.mjs verdict "${bad[@]}"
             exit 1
