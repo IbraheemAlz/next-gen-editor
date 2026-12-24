@@ -2174,18 +2174,17 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
     wrapper: a Head emits begin + instrText + separate at `start`, a
     Tail emits the end fldChar at `end`. They sit outside the hyperlink
     / revision wrappers (Word writes a TOC's begin before the first
-    entry's `<w:hyperlink>` and its end after the last one's close). At
-    one offset a Head precedes a Tail (a one-paragraph TOC). */
-    let mut span_events: Vec<(usize, u8, &Field)> = para
+    entry's `<w:hyperlink>` and its end after the last one's close).
+    Issue #1171 — at one offset they come in the order the paragraph has
+    them in: the end of one field in front of the begin of the next, or
+    the begin and the end of one that shows nothing. */
+    let mut span_events: Vec<(usize, &Field)> = para
         .fields
         .iter()
-        .filter_map(|f| match f.span {
-            Some(engine::FieldSpan::Head) => Some(((f.start as usize).min(len), 0, f)),
-            Some(engine::FieldSpan::Tail) => Some(((f.end as usize).min(len), 1, f)),
-            None => None,
-        })
+        .filter(|f| !f.is_local())
+        .map(|f| ((f.place() as usize).min(len), f))
         .collect();
-    span_events.sort_by_key(|(at, order, _)| (*at, *order));
+    span_events.sort_by_key(|(at, _)| *at);
     let mut span_cursor = 0usize;
 
     /* Inline object lookup by anchor byte. */
@@ -2282,7 +2281,7 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
         let span_from = span_cursor;
         while span_events
             .get(span_cursor)
-            .is_some_and(|(at, _, _)| *at <= lo)
+            .is_some_and(|(at, _)| *at <= lo)
         {
             span_cursor += 1;
         }
@@ -2480,24 +2479,22 @@ impl Boundaries {
 
     /// Issue #81 — the multi-paragraph field events due here: tails are
     /// ends (after the hyperlink ends), heads are starts (before the
-    /// hyperlink starts). Both at one offset (a one-paragraph TOC with
-    /// no result) keep their pre-#384 order among the ends.
-    fn span_events(&mut self, due: &[(usize, u8, &Field)]) {
-        let is_head = |f: &Field| f.span == Some(engine::FieldSpan::Head);
-        if !due.is_empty() && due.iter().all(|(_, _, f)| is_head(f)) {
-            let mut heads: Vec<String> = Vec::with_capacity(due.len() + self.opens.len());
-            for (_, _, f) in due {
-                let mut piece = String::new();
-                emit_span_event(f, &mut piece);
-                heads.push(piece);
-            }
-            heads.append(&mut self.opens);
-            self.opens = heads;
-        } else {
-            for (_, _, f) in due {
-                emit_span_event(f, self.close());
-            }
+    /// hyperlink starts). A head with a tail behind it (a one-paragraph TOC
+    /// with no result) stands in front of that one, among the ends.
+    fn span_events(&mut self, due: &[(usize, &Field)]) {
+        let is_tail = |(_, f): &(usize, &Field)| f.span == Some(engine::FieldSpan::Tail);
+        let ends = due.iter().rposition(is_tail).map_or(0, |last| last + 1);
+        for (_, f) in &due[..ends] {
+            emit_span_event(f, self.close());
         }
+        let mut heads: Vec<String> = Vec::with_capacity(due.len() - ends + self.opens.len());
+        for (_, f) in &due[ends..] {
+            let mut piece = String::new();
+            emit_span_event(f, &mut piece);
+            heads.push(piece);
+        }
+        heads.append(&mut self.opens);
+        self.opens = heads;
     }
 }
 

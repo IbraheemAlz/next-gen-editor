@@ -853,13 +853,19 @@ pub(crate) fn shift_overlays_after_removal(para: &mut Paragraph, from: u32, remo
         removed: removed_len,
         inserted: 0,
     });
+    /* Issue #984 - an end of a field over several paragraphs is a POINT, not
+    a range: it stays, or a table of contents loses its `end` mark and is never
+    updated again; but the field goes when all of it did (as in
+    `Paragraph::delete_text`). */
+    let after = |mut v: u32| {
+        shift(&mut v);
+        v
+    };
+    crate::field_ends::drop_emptied(&mut para.fields, after);
     for f in &mut para.fields {
         shift(&mut f.start);
         shift(&mut f.end);
     }
-    /* Issue #984 - an end of a field over several paragraphs is a POINT, not
-    a range: it stays (as in `Paragraph::delete_text`), or a table of contents
-    loses its `end` mark and is never updated again. */
     para.fields.retain(|f| !f.is_local() || f.start < f.end);
 }
 

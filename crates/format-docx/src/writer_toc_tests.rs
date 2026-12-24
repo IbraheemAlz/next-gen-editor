@@ -207,3 +207,56 @@ fn the_field_is_closed_after_a_tracked_change_beside_its_end() {
         assert_eq!(texts(&updated)[..3], ["One\t1", "Two\t1", text], "{what}");
     }
 }
+
+/// Issue #1171 — a list of figures begins in the paragraph the contents end
+/// in: the `end` of the one is in front of the `begin` of the other, also
+/// after an edit there and after an update.
+#[test]
+fn a_list_that_begins_where_the_contents_end_stays_behind_them() {
+    let mark = |kind: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
+    let begin = |code: &str| {
+        let code =
+            format!(r#"<w:r><w:instrText xml:space="preserve"> {code} </w:instrText></w:r>"#);
+        [mark("begin"), code, mark("separate")].concat()
+    };
+    let text = |t: &str| format!("<w:r><w:t>{t}</w:t></w:r>");
+    let end = mark("end");
+    let contents = [
+        format!("<w:p>{}{}</w:p>", begin("TOC \\h"), text("One 1")),
+        format!(
+            "<w:p>{end}{}{}</w:p>",
+            begin("TOC \\h \\c Figure"),
+            text("A map 1")
+        ),
+        format!("<w:p>{end}</w:p>"),
+    ]
+    .concat();
+    let (xml, archive) = open(&contents);
+    let doc = &archive.document;
+    let regions = |doc: &DocumentTree| -> Vec<(u32, u32, bool)> {
+        let one = |r: engine::toc::TocRegion| (r.first, r.last, r.closed);
+        doc.toc_regions().into_iter().map(one).collect()
+    };
+    assert_eq!(regions(doc), [(0, 1, true), (1, 2, true)]);
+    let bytes = write_docx(&archive, doc).expect("write");
+    assert_eq!(document_xml_of(&bytes), xml, "untouched");
+
+    let in_order = |xml: &str| {
+        let second = xml.split("<w:p>").nth(2).unwrap_or_default();
+        let (end, begin) = (second.find("\"end\""), second.find("\"begin\""));
+        assert!(end < begin && end.is_some(), "{second}");
+    };
+    in_order(&xml);
+    for offset in [0, 1, 7] {
+        let at = LogicalPos::new(BlockPath::top(1), offset);
+        let (again, xml, _) = saved(&archive, &doc.insert_text(at, "x"));
+        in_order(&xml);
+        assert_eq!(regions(&again), regions(doc), "typed at {offset}");
+    }
+    let (updated, changed) = doc.regenerate_tocs(PAGE);
+    assert!(changed);
+    let (again, xml, _) = saved(&archive, &updated);
+    assert_eq!(texts(&again), texts(&updated), "{xml}");
+    assert_eq!(regions(&again), regions(&updated));
+    assert!(!again.regenerate_tocs(PAGE).1, "up to date");
+}

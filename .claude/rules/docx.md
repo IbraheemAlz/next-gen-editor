@@ -1421,6 +1421,17 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   Head / Tail keep their `FieldSource`. `SetFieldInstruction` goes through
   `Field::normalized_code` (`{ CODE }` unwrapped; a local field cannot
   become a TOC, a TOC cannot become another kind).
+- **The ends of fields over several paragraphs have ONE module (issue
+  #1171), `engine/src/field_ends.rs`.** A Head / Tail is a point
+  (`Field::place`), and several can stand at one place: a list of figures
+  begins in the paragraph the contents end in. There only their ORDER in
+  `Paragraph::fields` tells the end of one field and the begin of the next
+  from one field that shows nothing. Read them with `in_order`, sort with
+  `field_ends::sort` (never by `start`), and move them only through
+  `make_room` / `split` / `delete` / `drop_emptied` / `torn_off` (a deletion
+  over paragraphs keeps an end whose other end it does not reach). Text put
+  in at such a place stands behind the ends of the fields before it and in
+  front of the begins of those behind it.
 - **Field phases (issue #350).** Text (`<w:t>`, `<w:delText>`, tabs,
   breaks) never enters the visible paragraph while any open field is in
   its instruction part (`field_code_hidden`) — a nested field's RESULT

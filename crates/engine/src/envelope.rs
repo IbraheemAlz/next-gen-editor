@@ -14,8 +14,8 @@
 use crate::Vector;
 
 use crate::{
-    Block, BlockPath, BodyFragment, BodyPassthrough, DocumentTree, LogicalPos, Paragraph, PathStep,
-    SourceMarkup, TableRow, TextEdit, content_control::is_control,
+    Block, BlockPath, BodyFragment, BodyPassthrough, DocumentTree, Field, LogicalPos, Paragraph,
+    PathStep, SourceMarkup, TableRow, TextEdit, content_control::is_control,
 };
 
 type Slot = Option<Box<BodyPassthrough>>;
@@ -398,11 +398,16 @@ pub(crate) fn seam(blocks: Blocks<'_>, a: usize, b: usize, cut: Cut) -> Option<S
 impl Paragraph {
     /// This paragraph once the empty `line` behind it is gone: its own
     /// formatting and mark, and at its end what was positioned in the line (a
-    /// bookmark, the end of a comment).
+    /// bookmark, the end of a comment or of a field).
     pub(crate) fn with_line_behind(&self, line: &Paragraph) -> Paragraph {
         let mut p = self.clone();
         p.bookmarks.extend(line.bookmarks.iter().cloned());
         let len = p.text.len() as u32;
+        p.fields.extend(line.fields.iter().map(|f| Field {
+            start: f.start + len,
+            end: f.end + len,
+            ..f.clone()
+        }));
         p.source_markup = SourceMarkup::concat(&self.source_markup, len, &line.source_markup, 0);
         p.source_xml = None;
         p.dirty = true;

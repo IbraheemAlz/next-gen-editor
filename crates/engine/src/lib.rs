@@ -238,6 +238,10 @@ mod count_tests;
 /// results, field-code kinds, the instruction tokenizer, `_Toc` names).
 #[cfg(test)]
 mod field_audit_tests;
+/// Issue #1171 — the ends of fields over several paragraphs in one paragraph.
+mod field_ends;
+#[cfg(test)]
+mod field_ends_tests;
 #[cfg(test)]
 mod html_field_tests;
 /// Issue #718 — each look of a run through a copy and a paste.
@@ -4351,6 +4355,8 @@ impl FieldSource {
 /// merges) keep the region intact without any index side table; an
 /// orphan end degrades to a one-paragraph region, never to data loss.
 /// Span overlays are NOT caret-atomic (Word lets you edit TOC text).
+/// Several ends at one place stand in [`Paragraph::fields`] in the order they
+/// are read (`field_ends`).
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FieldSpan {
     Head,
@@ -5956,18 +5962,7 @@ impl Paragraph {
         field's start boundary stays outside (shift); strictly inside
         grows the field (the cached result was hand-edited — the next
         resolution overwrites it wholesale). */
-        for f in &mut self.fields {
-            /* Issue #984 — the end of a multi-paragraph field is a point,
-            and text typed at it follows it: below the entries of a table of
-            contents it is the document's own. */
-            let ends_here = f.span == Some(FieldSpan::Tail) && f.end == off;
-            if f.start >= off && !ends_here {
-                f.start += len;
-                f.end += len;
-            } else if f.end > off {
-                f.end += len;
-            }
-        }
+        field_ends::make_room(&mut self.fields, off, len);
         /* Issue #242 — hyperlinks follow their text the same way
         (typing at either boundary stays outside the link); a stale
         range re-anchored every link of an edited paragraph onto the
@@ -6241,72 +6236,6 @@ impl Paragraph {
                 });
             }
         }
-        /* Issue #43 (field engine) — FIELD overlays are remapped, not
-        dropped: a PAGE field in a footer must survive the user editing
-        around it. Rules: strictly before the gap → unchanged; strictly
-        after → shift left; fully CONTAINING the gap → shrink (Word
-        keeps a field whose cached result you edit); anything crossing
-        a gap boundary → drop (the atom is broken). Hyperlink/revision/
-        inline-object remapping stays out of scope (issue #56). */
-        let mut fields = Vec::new();
-        for f in &self.fields {
-            if !f.is_local() {
-                /* Issue #81 — a multi-paragraph field end is a POINT
-                (Head: its `begin` at `start`; Tail: its `end` at `end`),
-                not an atom: it survives every edit, clamped into the
-                gap's start when the gap swallowed it. */
-                let map = |o: u32| {
-                    if o >= e {
-                        o - gap
-                    } else if o > s {
-                        s
-                    } else {
-                        o
-                    }
-                };
-                let (ns, ne) = (map(f.start), map(f.end));
-                fields.push(Field {
-                    start: ns,
-                    end: ne.max(ns),
-                    ..f.clone()
-                });
-            } else if f.end <= s {
-                fields.push(f.clone());
-            } else if f.start >= e {
-                fields.push(Field {
-                    start: f.start - gap,
-                    end: f.end - gap,
-                    ..f.clone()
-                });
-            } else if f.start <= s && f.end >= e {
-                let nf = Field {
-                    start: f.start,
-                    end: f.end - gap,
-                    ..f.clone()
-                };
-                if nf.start < nf.end {
-                    fields.push(nf);
-                }
-            }
-        }
-        /* Issue #1002 — unless both ends are here and nothing is left
-        between them: the whole field was deleted, and one nobody sees would
-        come back with the next update. */
-        let point = |fields: &[Field], span| {
-            let f = fields.iter().find(|f| f.span == Some(span))?;
-            Some(if span == FieldSpan::Head {
-                f.start
-            } else {
-                f.end
-            })
-        };
-        let room = |fields: &[Field]| {
-            let head = point(fields, FieldSpan::Head)?;
-            point(fields, FieldSpan::Tail)?.checked_sub(head)
-        };
-        if room(&fields) == Some(0) && room(&self.fields) != Some(0) {
-            fields.retain(Field::is_local);
-        }
         /* Issue #69 — INLINE OBJECTS are remapped like fields: an anchor
         strictly before the gap is unchanged, one at/after the gap's end
         shifts left, and one whose sentinel byte lies inside the gap is
@@ -6351,7 +6280,7 @@ impl Paragraph {
             inline_objects,
             hyperlinks: self.hyperlinks.clone(),
             revisions: self.revisions.clone(),
-            fields,
+            fields: field_ends::delete(&self.fields, s, e),
             /* Issue #277 — the paragraph style binding and the direct
             paragraph formatting are not offset-anchored (same class as
             `apply_style`, issue #56): deleting characters inside a
@@ -6412,44 +6341,8 @@ impl Paragraph {
         `at` — the same "offsets genuinely shift" class as `delete_text`
         (see its comment). Hyperlinks and revisions remap through the
         edit each half is (issue #292, below): a link or a tracked change
-        straddling the split point continues on both halves. FIELDS remap
-        (issue #43): whole-side fields survive, a field straddling the
-        split point is dropped (the atom is broken). */
-        let mut fields_left = Vec::new();
-        let mut fields_right = Vec::new();
-        for f in &self.fields {
-            match f.span {
-                /* Issue #81 — a Head's `begin` stays left when it sits
-                before the split (its region now continues through the
-                new right paragraph), otherwise it moves right. A Tail's
-                `end` stays left when it sits at/before the split. */
-                Some(FieldSpan::Head) if f.start < at => fields_left.push(Field {
-                    end: at,
-                    ..f.clone()
-                }),
-                Some(FieldSpan::Head) => fields_right.push(Field {
-                    start: f.start - at,
-                    end: (f.end.max(f.start)) - at,
-                    ..f.clone()
-                }),
-                Some(FieldSpan::Tail) if f.end <= at => fields_left.push(Field {
-                    start: 0,
-                    ..f.clone()
-                }),
-                Some(FieldSpan::Tail) => fields_right.push(Field {
-                    start: 0,
-                    end: f.end - at,
-                    ..f.clone()
-                }),
-                None if f.end <= at => fields_left.push(f.clone()),
-                None if f.start >= at => fields_right.push(Field {
-                    start: f.start - at,
-                    end: f.end - at,
-                    ..f.clone()
-                }),
-                None => {}
-            }
-        }
+        straddling the split point continues on both halves. */
+        let (fields_left, fields_right) = field_ends::split(&self.fields, at);
         /* Issue #80 — inline objects travel with the half that holds
         their sentinel (an anchor is one byte, so nothing straddles). */
         let mut objects_left = Vec::new();
@@ -10286,16 +10179,17 @@ impl DocumentTree {
                 span: None,
                 source: None,
             });
-            para.fields.sort_by_key(|f| f.start);
+            field_ends::sort(&mut para.fields);
         });
         if ok.is_none() {
             return doc;
         }
         let mut next = doc;
         next.blocks = blocks;
-        let made = next
-            .paragraph_at_path(&at.path)
-            .and_then(|p| p.fields.iter().position(|f| f.start == start));
+        let made = next.paragraph_at_path(&at.path).and_then(|p| {
+            let new = |f: &Field| f.is_local() && f.start == start;
+            p.fields.iter().position(new)
+        });
         match made {
             Some(index) => next.with_field_code_spelled(&at.path, index),
             None => next,
@@ -12336,16 +12230,16 @@ impl DocumentTree {
                 .map_or(0, |p| p.snap_offset(off))
         };
         let (s_snap, e_snap) = (snap_in(sp_idx, start.offset), snap_in(ep_idx, end.offset));
-        let head = container
-            .get(sp_idx as usize)
-            .and_then(|b| b.as_paragraph())
-            .map(|p| p.split_at(start.offset).0)
-            .unwrap_or_default();
-        let tail = container
-            .get(ep_idx as usize)
-            .and_then(|b| b.as_paragraph())
-            .map(|p| p.split_at(end.offset).1)
-            .unwrap_or_default();
+        let paragraph = |k: u32| container.get(k as usize).and_then(Block::as_paragraph);
+        let (first, last) = (paragraph(sp_idx), paragraph(ep_idx));
+        let mut head = first.map_or_else(Paragraph::default, |p| p.split_at(start.offset).0);
+        let tail = last.map_or_else(Paragraph::default, |p| p.split_at(end.offset).1);
+        if let (Some(first), Some(last)) = (first, last) {
+            let between = existing_siblings(container.len(), sp_idx + 1, u64::from(ep_idx));
+            let between = between.filter_map(|k| container.get(k as usize));
+            let torn = field_ends::torn_off((first, start.offset), between, (last, end.offset));
+            head.fields.extend(torn);
+        }
         /* Issue #862 — text does not cross the edge of a content control, and
         a control outlives its first and last paragraph. */
         let len = |k: u32| {
@@ -12385,9 +12279,11 @@ impl DocumentTree {
             .and_then(Block::as_paragraph)
             .filter(|_| last_went);
         let mut merged = match first {
-            Some(first) => first
-                .delete_text(s_snap, first.text.len() as u32)
-                .with_line_behind(&tail),
+            Some(first) => {
+                let mut first = first.delete_text(s_snap, first.text.len() as u32);
+                first.fields = head.fields;
+                first.with_line_behind(&tail)
+            }
             None => head.concat(&tail),
         };
         if let Some(joined) = &joined {
@@ -15139,23 +15035,18 @@ fn splice_inline_object(para: &mut Paragraph, offset: u32, kind: InlineKind) -> 
     /* Issue #1007 — a link or a field that ends where the object goes in does
     not take it in, like typed text ([`DocumentTree::insert_text`]): a
     field's result is replaced as a whole, and the object would go with it. */
-    let shift = |start: &mut u32, end: &mut u32| {
-        if *start >= off {
-            *start += sentinel_len;
-            *end += sentinel_len;
-        } else if *end > off {
-            *end += sentinel_len;
-        }
-    };
     for h in &mut para.hyperlinks {
-        shift(&mut h.start, &mut h.end);
+        if h.start >= off {
+            h.start += sentinel_len;
+            h.end += sentinel_len;
+        } else if h.end > off {
+            h.end += sentinel_len;
+        }
     }
     /* Issue #283 — the one revision range rule: an object inserted at a
     revision's end stays outside it (it is not part of that change). */
     para.shift_revisions(edit);
-    for f in &mut para.fields {
-        shift(&mut f.start, &mut f.end);
-    }
+    field_ends::make_room(&mut para.fields, off, sentinel_len);
     para.inline_objects.push(InlineObject {
         at: off,
         kind,

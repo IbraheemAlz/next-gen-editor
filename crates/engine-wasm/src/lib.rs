@@ -867,8 +867,13 @@ fn shift_pos_across_tocs(
         return pos;
     }
     let mut delta: i64 = 0;
-    for (o, n) in ro.iter().zip(&rn) {
-        if b > o.last {
+    for (k, (o, n)) in ro.iter().zip(&rn).enumerate() {
+        /* Issue #1171 - the next one begins in the paragraph this one ends
+        in, and the position is behind that. */
+        let in_the_next = ro
+            .get(k + 1)
+            .is_some_and(|next| next.first == b && next.head_start < pos.offset);
+        if b > o.last || in_the_next {
             delta += (n.last - n.first) as i64 - (o.last - o.first) as i64;
         } else if b == o.last && o.tail_kept && n.tail_kept && pos.offset >= o.tail_end {
             let mut steps = pos.path.steps.clone();
@@ -879,8 +884,12 @@ fn shift_pos_across_tocs(
             };
         } else if b >= o.first {
             return BridgeLogicalPos {
-                path: BridgeBlockPath::top((n.first as i64 + delta).max(0) as u32),
-                offset: 0,
+                path: BridgeBlockPath::top(n.first),
+                offset: if b == o.first {
+                    pos.offset.min(o.head_start)
+                } else {
+                    n.head_start
+                },
             };
         }
     }
@@ -21537,22 +21546,22 @@ impl Engine {
         said: &str,
     ) -> Option<Event> {
         let (stub_doc, first) = self.undo.current().insert_toc_at(at, sw)?;
+        let split = stub_doc.blocks.len() > self.undo.current().blocks.len() + 1;
+        let nth = stub_doc.toc_regions().iter().position(|r| r.first == first);
         let (mut new_doc, _) = self.regenerate_tocs_converged(&stub_doc);
-        if self.tracking_changes {
-            let len = self.undo.current().paragraph_at_path(&at.path)?.text.len() as u32;
+        /* The tables above it are up to date as well, and maybe longer. */
+        let region = nth.and_then(|n| new_doc.toc_regions().into_iter().nth(n));
+        if self.tracking_changes
+            && let Some(r) = &region
+        {
             let date = self.current_review_date();
             let review = engine::ReviewStamp {
                 author: &self.review_author,
                 date: &date,
             };
-            new_doc = new_doc.toc_recorded(first, 0 < at.offset && at.offset < len, review);
+            new_doc = new_doc.toc_recorded(r.first, split, review);
         }
-        let after = new_doc
-            .toc_regions()
-            .into_iter()
-            .find(|r| r.first == first)
-            .map(|r| r.last + 1)
-            .unwrap_or(first + 1);
+        let after = region.map_or(first, |r| r.last) + 1;
         let caret = if (after as usize) < new_doc.blocks.len() {
             BridgeLogicalPos {
                 path: BridgeBlockPath::top(after),
@@ -37315,6 +37324,10 @@ mod live_field_tests;
 /// Issues #154 / #147 — the page a table of contents names for a heading.
 #[cfg(test)]
 mod toc_page_tests;
+
+/// Issue #1171 — two lists that meet in one paragraph.
+#[cfg(test)]
+mod toc_meeting_tests;
 
 /// Issue #258 — the rest of the `tools/pdf-validate` tier-a corpus:
 /// images, a bordered/shaded table, justified Arabic (Kashida), and

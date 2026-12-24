@@ -531,7 +531,9 @@ impl InlineWriter for Writer<'_> {
     }
 
     fn places(&self, p: &Paragraph) -> Vec<(u32, String)> {
-        p.fields.iter().filter_map(html_field::comment).collect()
+        let ends = crate::field_ends::in_order(&p.fields).into_iter();
+        ends.filter_map(|i| html_field::comment(&p.fields[i]))
+            .collect()
     }
 }
 

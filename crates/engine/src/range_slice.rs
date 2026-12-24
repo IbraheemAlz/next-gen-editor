@@ -115,21 +115,15 @@ pub(crate) fn amount(blocks: &[Block]) -> (usize, usize) {
 
 /// A field over several of `blocks` of which the cut left one end is text.
 fn drop_half_fields(blocks: &mut [Block]) {
-    let ends = |b: &Block| match b {
-        Block::Paragraph(p) => p.fields.iter().filter_map(|f| f.span).collect(),
-        Block::Table(_) => Vec::new(),
-    };
     let mut heads = Vec::new();
-    let mut whole = Vec::new();
+    let mut whole = std::collections::HashSet::new();
     for (i, block) in blocks.iter().enumerate() {
-        for (n, end) in ends(block).into_iter().enumerate() {
-            match end {
-                FieldSpan::Head => heads.push((i, n)),
-                FieldSpan::Tail => {
-                    if let Some(head) = heads.pop() {
-                        whole.extend([head, (i, n)]);
-                    }
-                }
+        let Block::Paragraph(p) = block else { continue };
+        for n in crate::field_ends::in_order(&p.fields) {
+            if p.fields[n].span == Some(FieldSpan::Head) {
+                heads.push((i, n));
+            } else if let Some(head) = heads.pop() {
+                whole.extend([head, (i, n)]);
             }
         }
     }
@@ -137,11 +131,8 @@ fn drop_half_fields(blocks: &mut [Block]) {
         if let Block::Paragraph(p) = block {
             let mut n = 0;
             p.fields.retain(|f| {
-                if f.span.is_none() {
-                    return true;
-                }
                 n += 1;
-                whole.contains(&(i, n - 1))
+                f.is_local() || whole.contains(&(i, n - 1))
             });
         }
     }

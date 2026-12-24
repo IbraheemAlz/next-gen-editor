@@ -336,7 +336,7 @@ fn settled(band: &Vector<Block>, at: &LogicalPos) -> LogicalPos {
 /// Whether `a` says and shows what `b` does, the numbers aside.
 fn same_line(a: &Paragraph, b: &Paragraph) -> bool {
     let line = |p: &Paragraph| {
-        let mut fields: Vec<&Field> = p.fields.iter().collect();
+        let mut fields: Vec<&Field> = p.fields.iter().filter(|f| f.is_local()).collect();
         fields.sort_by_key(|f| f.start);
         let mut text = p.text.clone();
         for f in fields.iter().rev() {
