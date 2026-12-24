@@ -6182,22 +6182,9 @@ fn is_no_text(c: char) -> bool {
 
 /// [`holds_no_text`] of what stays of `p` from byte `from` on: text that is
 /// marked as deleted is on its way out, so a paragraph typed over in review
-/// mode turns as it does without. One pass over the text and the deletions: a
-/// file may hold any number of both.
+/// mode turns as it does without.
 fn keeps_no_text(p: &engine::Paragraph, from: usize) -> bool {
-    let deletions = p.revisions.iter().filter(|r| r.kind.removes_on_accept());
-    let mut deletions: Vec<_> = deletions
-        .map(|r| (r.start as usize, r.end as usize))
-        .collect();
-    deletions.sort_unstable();
-    let mut deletions = deletions.into_iter().peekable();
-    let mut gone_to = 0;
-    p.text.char_indices().all(|(at, c)| {
-        while let Some((_, end)) = deletions.next_if(|(start, _)| *start <= at) {
-            gone_to = gone_to.max(end);
-        }
-        at < from || at < gone_to || is_no_text(c)
-    })
+    p.kept_chars().all(|(at, c)| at < from || is_no_text(c))
 }
 
 /// [`typed_text_direction`] for `text` landing in the paragraph at `at`
@@ -37045,6 +37032,10 @@ mod clipboard_object_tests;
 /// Issue #805 — the pictures an opened page only links to (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod open_html_tests;
+/// Issues #1114 / #373 — a paste beside text leaves the paragraph's look
+/// alone (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod paste_beside_text_tests;
 /// Issue #1084 — text with its look pasted into a story (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod paste_in_story_tests;

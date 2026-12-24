@@ -133,6 +133,11 @@ pub use columns::{
 };
 /* Issues #920 / #921 — paragraphs as records with fields. */
 mod paragraph_run;
+/// Issues #1114 / #373 — where pasted text meets the paragraph it goes into.
+mod paste_seam;
+use paste_seam::PasteSeam;
+#[cfg(test)]
+mod paste_seam_tests;
 pub use paragraph_run::{ParagraphRun, RunRefusal, TextSeparator, text_fields};
 /// Issue #815 — setting / reading a paragraph's space before / after.
 mod paragraph_spacing;
@@ -12754,10 +12759,12 @@ impl DocumentTree {
                 path: target_path.clone(),
                 offset: (head.text.len() + paras[0].text.len()) as u32,
             };
+            let piece = head.concat(&paras[0]).concat(&tail);
+            let whole = PasteSeam::whole(&target_para);
             replace_block_in_top(
                 &mut blocks,
                 &target_path,
-                Block::Paragraph(head.concat(&paras[0]).concat(&tail)),
+                Block::Paragraph(self.end_of_paste(piece, &paras[0], whole)),
             );
             return (
                 Self {
@@ -12799,20 +12806,18 @@ impl DocumentTree {
             );
         }
         let lastp = &paras[paras.len() - 1];
-        replace_block_in_top(
-            &mut blocks,
-            &target_path,
-            Block::Paragraph(head.concat(&paras[0])),
-        );
+        let first = head.before_paste(&paras[0]);
+        replace_block_in_top(&mut blocks, &target_path, Block::Paragraph(first));
         let mut last_path = target_path.clone();
         for p in &paras[1..paras.len() - 1] {
             insert_block_after_path_in_top(&mut blocks, &last_path, Block::Paragraph(p.clone()));
             last_path = bump_last_block_index(&last_path);
         }
+        let cut = PasteSeam::cut(&target_para, &head, &tail);
         insert_block_after_path_in_top(
             &mut blocks,
             &last_path,
-            Block::Paragraph(lastp.concat(&tail)),
+            Block::Paragraph(self.end_of_paste(lastp.concat(&tail), lastp, cut)),
         );
         let final_path = bump_last_block_index(&last_path);
         let caret = LogicalPos {
@@ -12988,16 +12993,22 @@ impl DocumentTree {
         let at_snap = target_para.snap_offset(at.offset);
         let above = self.paste_goes_above(&target_path, at_snap, blocks_in);
         let (head, tail) = if above {
-            (self.new_paragraph(), target_para)
+            (self.new_paragraph(), target_para.clone())
         } else {
             target_para.split_at(at_snap)
+        };
+        /* The first block is a paragraph the head joins, or the head stands
+        alone, with what the file says of the target. */
+        let cut = match &blocks_in[0] {
+            Block::Paragraph(_) => PasteSeam::cut(&target_para, &head, &tail),
+            _ => PasteSeam::rest(&target_para, &tail),
         };
         /* Replace the target paragraph with the head + first input
         block (merged inline if that first block is a paragraph; else
         head stays its own paragraph and the input block follows — or,
         issue #617, an opening table takes the place of an empty head). */
         let (first_replace, first_in_place) = match &blocks_in[0] {
-            Block::Paragraph(p) => (Block::Paragraph(head.concat(p)), true),
+            Block::Paragraph(p) => (Block::Paragraph(head.before_paste(p)), true),
             table if above => (table.clone(), true),
             _ => (Block::Paragraph(head), false),
         };
@@ -13019,15 +13030,9 @@ impl DocumentTree {
         When the last input is a table, the tail becomes its own
         trailing paragraph below the table. */
         let (last_block, caret_offset) = match (blocks_in.get(last_idx), last_idx == 0) {
-            (Some(Block::Paragraph(p)), true) => {
-                /* Single-input-paragraph case is handled by the
-                paragraph fast-path above; this branch is unreachable
-                in practice but stays for completeness. */
-                (Block::Paragraph(p.concat(&tail)), p.text.len() as u32)
-            }
-            (Some(Block::Paragraph(p)), false) => {
-                let offset = p.text.len() as u32;
-                (Block::Paragraph(p.concat(&tail)), offset)
+            (Some(Block::Paragraph(p)), _) => {
+                let last = self.end_of_paste(p.concat(&tail), p, cut);
+                (Block::Paragraph(last), p.text.len() as u32)
             }
             (Some(Block::Table(t)), false) => {
                 /* Splice the table, then append the tail as a fresh
@@ -14713,9 +14718,13 @@ impl<'a> StyleCascade<'a> {
             &para.direct_overrides,
         );
         para.list_item = para.props.list_binding();
-        /* Issue #841 — the recorded `<w:pPr>` goes through the same styles:
-        the writer compares the two, and an edited or another style is no
-        change of what the paragraph says itself. */
+        self.recompute_recorded(para, style_defaults);
+    }
+
+    /// Issue #841 — the recorded `<w:pPr>` of `para` goes through the same
+    /// styles: the writer compares the two, and an edited or another style is
+    /// no change of what the paragraph says itself.
+    pub(crate) fn recompute_recorded(&self, para: &mut Paragraph, style_defaults: &ParaProperties) {
         if let Some(source) = para
             .source_markup
             .as_deref_mut()
