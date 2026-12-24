@@ -226,9 +226,9 @@ pub(crate) fn run_cell_fields_roundtrip() -> Result<()> {
         archive
             .document
             .restamp_fields(&mut |site| match (site.field.typed(), &site.story) {
-                (TypedField::NumPages, _) => Some("12".into()),
-                (TypedField::Page, FieldStory::Header(_)) => Some("1".into()),
-                (TypedField::Page, _) => Some("4".into()),
+                (TypedField::NumPages { .. }, _) => Some("12".into()),
+                (TypedField::Page { .. }, FieldStory::Header(_)) => Some("1".into()),
+                (TypedField::Page { .. }, _) => Some("4".into()),
                 _ => None,
             });
     let saved = write_docx(&archive, &updated)?;

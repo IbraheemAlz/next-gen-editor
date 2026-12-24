@@ -3601,7 +3601,7 @@ impl<'r> Paginator<'r> {
             .format
             .render(page_number, self.field_env.language);
         let number = (!self.fields_frozen).then(|| shown.clone());
-        let env = self.field_env.with_page(Some(shown), None);
+        let env = self.field_env.with_page(Some((page_number, shown)), None);
         let mut evaluate = |p: &mut ParagraphBox| Self::evaluate_fields_on_paragraph(p, &env);
         /* Issue #77 — the field-code view freezes every field. */
         if !self.fields_frozen {
@@ -3787,15 +3787,9 @@ pub fn stamp_page_count(pages: &mut [PageBox], total: u32) {
     let env = engine::FieldEnv::default().with_page(None, Some(total));
     let mut stamp = |para: &mut ParagraphBox| {
         for f in para.fields.iter_mut() {
-            let synthetic = engine::Field {
-                start: f.byte_range.start,
-                end: f.byte_range.end,
-                instruction: f.instruction.clone(),
-                span: None,
-                source: None,
-            };
-            if synthetic.typed() == engine::TypedField::NumPages {
-                f.evaluated_text = synthetic.evaluate_in(&env);
+            /* No other field has a value from the count alone. */
+            if let Some(count) = f.value(&env) {
+                f.evaluated_text = Some(count);
             }
         }
     };

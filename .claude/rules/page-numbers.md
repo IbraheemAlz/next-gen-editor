@@ -39,6 +39,9 @@ paths:
   bytes of a box nobody touched. A box in a header or footer stores the first
   page that shows it; the other texts of a drawing are only shown. The open box
   is followed by its turn (`text_box_after_update`), not by what it says.
+- **A save stamps the number of a header or footer only in a part it writes
+  anyway** (#1119, `FieldStory::is_untouched_part`): one number for all pages
+  says nothing, and a file that was only opened keeps its bytes.
 - **A value that does not fit where the stored one stood lays the document out
   again** (`live_fields.rs`, #1055 / #140): the box says which value it lacks
   (`LazyLayoutInfo::wanted`), the block gets it in its text, at most

@@ -90,7 +90,7 @@ pub use bookmarks::{
 };
 /// Issue #866 — captions and the `SEQ` fields that number them.
 mod captions;
-pub use captions::{Caption, CaptionLabel};
+pub use captions::{Caption, CaptionLabel, NumberLook};
 /// Issue #1180 — the text of a comment.
 mod comment_text;
 #[cfg(test)]
@@ -256,6 +256,9 @@ mod count_tests;
 /// results, field-code kinds, the instruction tokenizer, `_Toc` names).
 #[cfg(test)]
 mod field_audit_tests;
+/// Issue #1123 — `PAGE \* ROMAN`.
+#[cfg(test)]
+mod field_number_tests;
 #[cfg(test)]
 mod html_field_tests;
 /// Issue #718 — each look of a run through a copy and a paste.
@@ -4446,9 +4449,10 @@ impl Field {
     pub fn evaluate(&self, current_page: u32, total_pages: u32) -> Option<String> {
         /* Issue #77 — page-only shim over the environment evaluator in
         `fields.rs`; every kind resolves through `evaluate_in`. */
-        let env = FieldEnv::default().with_page(Some(current_page.to_string()), Some(total_pages));
+        let current = (current_page, current_page.to_string());
+        let env = FieldEnv::default().with_page(Some(current), Some(total_pages));
         match self.typed() {
-            TypedField::Page | TypedField::NumPages => self.evaluate_in(&env),
+            TypedField::Page { .. } | TypedField::NumPages { .. } => self.evaluate_in(&env),
             _ => None,
         }
     }

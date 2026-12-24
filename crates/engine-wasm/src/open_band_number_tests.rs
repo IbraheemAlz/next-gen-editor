@@ -80,7 +80,10 @@ fn an_open_band_shows_every_page_its_own_number() {
             for (n, text) in (1..).zip(&pdf) {
                 let text = text.replace('\n', "");
                 for said in [format!("c{n}!"), format!("Page {n} of 12 end")] {
-                    assert!(text.contains(&said), "{area:?} of {page}, sheet {n}: {text}");
+                    assert!(
+                        text.contains(&said),
+                        "{area:?} of {page}, sheet {n}: {text}"
+                    );
                 }
             }
         }
@@ -97,7 +100,13 @@ fn the_places_of_an_open_band_are_those_of_its_page() {
     let geom = e.document_geometry().expect("geometry");
     let line = geom.first().expect("a line");
     assert_eq!((line.start_byte, line.end_byte), (0, stored));
-    let x = |byte| line.slots.iter().find(|s| s.byte == byte).expect("a stop").x;
+    let x = |byte| {
+        line.slots
+            .iter()
+            .find(|s| s.byte == byte)
+            .expect("a stop")
+            .x
+    };
     let (one, two) = (x(6) - x(5), x(5) - x(4));
     assert!(one > 2.5 * two, "two digits, {one}, are wider than a space");
 

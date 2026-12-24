@@ -14806,10 +14806,10 @@ impl Engine {
         let (env, total) = (self.field_env(), pages.len() as u32);
         for pi in unframed {
             let page = &mut pages[pi];
-            let number = page.decor.number.clone();
-            let fields = number.map(|number| env.with_page(Some(number), Some(total)));
-            let page_paths = paths.get(pi).map(Vec::as_slice).unwrap_or(&[]);
             let page_number = page.page_number;
+            let shown = page.decor.number.clone();
+            let fields = shown.map(|s| env.with_page(Some((page_number, s)), Some(total)));
+            let page_paths = paths.get(pi).map(Vec::as_slice).unwrap_or(&[]);
             for f in page.floats.iter_mut() {
                 if f.text_box.is_none() {
                     continue;
@@ -17342,10 +17342,20 @@ impl Engine {
             the typed field, no second tokenization). */
             let typed = site.field.typed();
             let value = match typed {
-                engine::TypedField::Page | engine::TypedField::NumPages => page_values
-                    .get_or_insert_with(|| self.page_field_values_of(doc))
-                    .get(&(story_key(&site.story), site.path.clone(), site.index))
-                    .cloned(),
+                /* Issue #1119 — one result for a number that is another one on
+                every page: Word works it out when it opens the file, so a
+                save writes none into a part nobody edited. */
+                engine::TypedField::Page { .. } | engine::TypedField::NumPages { .. }
+                    if !regenerate_tocs && site.story.is_untouched_part(doc) =>
+                {
+                    None
+                }
+                engine::TypedField::Page { .. } | engine::TypedField::NumPages { .. } => {
+                    page_values
+                        .get_or_insert_with(|| self.page_field_values_of(doc))
+                        .get(&(story_key(&site.story), site.path.clone(), site.index))
+                        .cloned()
+                }
                 /* Issue #782 — names in the language of the result's run. */
                 engine::TypedField::Date { .. } | engine::TypedField::Time { .. } => typed
                     .evaluate_in(
@@ -37380,6 +37390,14 @@ mod box_field_tests;
 /// Issue #1106 — page numbers in the header or footer being edited.
 #[cfg(test)]
 mod open_band_number_tests;
+
+/// Issue #1119 — which page numbers a save writes into the file.
+#[cfg(test)]
+mod saved_page_number_tests;
+
+/// Issue #1123 — `PAGE \* ROMAN`.
+#[cfg(test)]
+mod number_format_tests;
 
 /// Issues #1055 / #140 — live values that change the lines around them.
 #[cfg(test)]
