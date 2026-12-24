@@ -8,13 +8,15 @@
  *
  * Lifecycle:
  *   - `loadDefaults()` (boot) pushes only the manifest's minimal `defaults`
- *     set into the engine so the editor is interactive immediately; every
- *     other font is loaded just-in-time.
+ *     set into the engine so the editor is interactive immediately (and its
+ *     `substitutes`, below); every other font is loaded just-in-time. A face
+ *     that does not come does not hold the start (issue #1135,
+ *     `bootFaces.ts`): it is asked for again later, and painted with then.
  *   - `ensureFont(id)` (JIT) fetches the `.ttf` bytes over the network and
  *     pushes them to the engine via the `LOAD_FONT` bridge command, exactly
  *     once per session. Concurrent calls for the same id share one in-flight
  *     Promise; a font already resident short-circuits.
- *   - `loadSubstitutes()` (boot, issue #329) pushes the manifest's
+ *   - `loadDefaults()` also (issue #329) pushes the manifest's
  *     `substitutes` — the faces the engine's font-substitution table maps
  *     document families to (Carlito for Calibri, Noto Naskh Arabic for
  *     Simplified Arabic, …) — so an opened document lays out in
@@ -25,8 +27,9 @@
  *     the loaded face(s) that shape text naming no font family, in
  *     preference order. Without it the engine falls back by sorted face id,
  *     and the dual-script Amiri (`amiri` < `liberation`) wins Latin text.
- *     Call it after `loadDefaults()` / `loadSubstitutes()` and again after
- *     every recovery (`Command::Recover` wipes the engine's font setup).
+ *     Call it after `loadDefaults()` and again after every recovery
+ *     (`Command::Recover` wipes the engine's font setup). A face that comes
+ *     later takes its place in the list by itself.
  *   - on demand (issues #861 / #763): the engine names the characters of the
  *     document no loaded face draws (`MISSING_GLYPHS`, painted as boxes
  *     meanwhile). The registry fetches the manifest's `on_demand` faces that
@@ -57,8 +60,9 @@
  * `FontFamily` are now a complete data-driven pipeline end to end: drop a
  * `.ttf`, append a manifest row, and the new face renders when picked.
  */
-import { createSignal, type Accessor } from 'solid-js';
+import { createSignal, getOwner, onCleanup, type Accessor } from 'solid-js';
 import { createStore } from 'solid-js/store';
+import { enoughFaces, keepAsking } from './bootFaces';
 import { fetchFace } from './fetchFace';
 import {
     planOnDemand,
@@ -165,8 +169,18 @@ export interface FontRegistry {
      *  lists under lower-case script keys (empty until the manifest
      *  resolves, or when it declares none). */
     scriptDefaults: Accessor<Record<string, string[]>>;
-    /** Boot: load the manifest's `defaults` set into the engine. */
+    /** Boot, and again after a crash: load the manifest's `defaults` and
+     *  (issue #329) `substitutes` into the engine. Issue #1135 — resolves
+     *  when they are there, or after a while with the ones that are: a face
+     *  that did not come only loses its text to another one, and is asked
+     *  for again. Rejects when the manifest itself cannot be had. */
     loadDefaults: () => Promise<void>;
+    /** Issue #1135 — reactive: the loaded face to lay pages out with, the
+     *  Latin default when it is there; none without any boot face. */
+    seedFace: () => string | undefined;
+    /** Issue #1135 — reactive: the names of the `defaults` the editor has
+     *  started without and is still asking for. */
+    awaited: () => string[];
     /** Issue #472 — declare the manifest's `defaults_by_script` to the
      *  engine (`SET_FONT_PRIORITY`; replaces the whole table, so it is safe
      *  to repeat). Resolves with the EFFECTIVE lists the engine reports
@@ -174,10 +188,6 @@ export interface FontRegistry {
      *  which case nothing is sent. Never rejects: a refused or failed call
      *  is warned about and the engine keeps its id-sorted fallback. */
     applyScriptDefaults: () => Promise<FontPriority[]>;
-    /** Issue #329 — boot: load the manifest's `substitutes` into the
-     *  engine. Never rejects: a face that fails is warned about and skipped
-     *  (its family falls back to the per-script default). */
-    loadSubstitutes: () => Promise<void>;
     /** Issue #763 — resolves when no face the document asked for is on its
      *  way: `true` when one that was brought a new face (and repainted). */
     settled: () => Promise<boolean>;
@@ -209,6 +219,10 @@ export function normalizeScriptDefaults(
     }
     return out;
 }
+
+/** Issue #1135 — a list of a few kilobytes; a server that has not sent it by
+ *  then does not answer. */
+const MANIFEST_LIMIT_MS = 15_000;
 
 /** Resolve a manifest-relative URL against the document base. */
 function resolveUrl(url: string): string {
@@ -247,7 +261,7 @@ export function createFontRegistry(
     let mathFace: string | undefined;
     const loadManifest = (): Promise<FontManifest> => {
         if (!manifestPromise) {
-            manifestPromise = fetch(manifestUrl)
+            const asked = fetch(manifestUrl, { signal: AbortSignal.timeout(MANIFEST_LIMIT_MS) })
                 .then((r) => {
                     if (!r.ok) {
                         throw new Error(
@@ -272,6 +286,11 @@ export function createFontRegistry(
                     setManifestReady(true);
                     return m;
                 });
+            manifestPromise = asked;
+            /* Issue #1135 — a failure is not kept: the next call asks anew. */
+            asked.catch(() => {
+                if (manifestPromise === asked) manifestPromise = null;
+            });
         }
         return manifestPromise;
     };
@@ -331,21 +350,45 @@ export function createFontRegistry(
         return p;
     };
 
+    /* Issue #1135 — the start has gone on with what was there. */
+    const [begun, setBegun] = createSignal(false);
+    const absent = (ids: string[]): string[] => ids.filter((id) => states[id] !== 'loaded');
+    let stopAsking = (): void => undefined;
+    if (getOwner()) onCleanup(() => stopAsking());
     const loadDefaults = async (): Promise<void> => {
+        const mine = epoch;
         const manifest = await loadManifest();
-        await Promise.all(manifest.defaults.map((id) => ensureFont(id)));
-    };
-
-    const loadSubstitutes = async (): Promise<void> => {
-        const manifest = await loadManifest();
-        await Promise.all(
-            (manifest.substitutes ?? []).map((id) =>
-                ensureFont(id).catch((e: unknown) => {
-                    console.warn(`[@nge/core] substitute font '${id}' not loaded:`, e);
-                }),
+        const ids = [...manifest.defaults, ...(manifest.substitutes ?? [])];
+        const loads = ids.map((id) => ensureFont(id));
+        ids.forEach((id, i) =>
+            loads[i]!.catch((e: unknown) =>
+                console.warn(`[@nge/core] font '${id}' not loaded:`, e),
             ),
         );
+        await enoughFaces(loads);
+        if (mine !== epoch) return;
+        setBegun(true);
+        if (absent(ids).length === 0) return;
+        /* An export waits for the ones that are on their way, not for a server
+         * that is asked again. */
+        const comeLate = async (id: string): Promise<boolean> => {
+            await bring(id);
+            return states[id] === 'loaded';
+        };
+        for (const id of absent(ids)) if (inflight.has(id)) void track(comeLate(id));
+        stopAsking = keepAsking(
+            () => absent(ids),
+            (again) => Promise.allSettled(again.map(comeLate)),
+        );
     };
+    const awaited = (): string[] =>
+        begun()
+            ? absent(defaults()).map((id) => fonts().find((f) => f.id === id)?.label ?? id)
+            : [];
+    const seedFace = (): string | undefined =>
+        [...(scriptDefaults().latin ?? []), ...defaults(), ...substitutes()].find(
+            (id) => states[id] === 'loaded',
+        );
 
     const applyScriptDefaults = async (): Promise<FontPriority[]> => {
         const manifest = await loadManifest();
@@ -512,6 +555,10 @@ export function createFontRegistry(
     };
 
     const reset = (): void => {
+        stopAsking();
+        setBegun(false);
+        /* Issue #1135 — nor is one waited for a second time. */
+        if (!manifestReady()) manifestPromise = null;
         inflight.clear();
         asked.clear();
         epoch += 1;
@@ -537,8 +584,9 @@ export function createFontRegistry(
         loadManifest,
         ensureFont,
         loadDefaults,
+        seedFace,
+        awaited,
         applyScriptDefaults,
-        loadSubstitutes,
         settled,
         loading: () => loads !== undefined,
         unavailable,

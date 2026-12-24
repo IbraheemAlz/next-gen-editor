@@ -279,6 +279,24 @@ describe('clean marker and archived session (#388)', () => {
         expect(await log.restoreArchive()).toBe(false);
     });
 
+    /* Issue #1128 - the worker opens a log the page could not look into. */
+    it('startLog names the session, and sets unsaved edits nobody has seen aside before it clears them', async () => {
+        await dirtySession();
+        await log.startLog('doc-2', { session: 'second', unread: true });
+        const { session, commands } = await log.loadRecoveryLog();
+        expect({ session, commands }).toEqual({ session: 'second', commands: [] });
+        expect((await log.listArchive()).map((e) => e.commandCount)).toEqual([2]);
+
+        /* One the page has dealt with is not set aside a second time. */
+        await dirtySession();
+        await log.startLog('doc-3', { session: 'third', unread: false });
+        expect(await log.listArchive()).toHaveLength(1);
+        /* Nor one that lost nothing. */
+        await log.appendCommand(1, insert('saved'));
+        await log.startLog('doc-4', { session: 'fourth', unread: true });
+        expect(await log.listArchive()).toHaveLength(1);
+    });
+
     it('discardArchive removes an entry; a second archive adds one (ring, #426)', async () => {
         await dirtySession();
         await log.archiveLog();
@@ -386,6 +404,28 @@ describe('clean marker and archived session (#388)', () => {
             insert('two'),
         ]);
         expect((await log.listArchive()).map((e) => e.id)).toEqual([newest!.id]);
+    });
+
+    it('an entry has the first words of its document (#1156)', async () => {
+        await log.appendCommand(1, insert('a'));
+        await log.writeFirstWords('Minutes');
+        await log.writeFirstWords('Minutes of the meeting…');
+        const minutes = await log.archiveLog();
+        /* Another document in the same log has none yet, nor had an older version. */
+        await log.openEventLog('doc-2');
+        await log.appendCommand(1, insert('b'));
+        const none = await log.archiveLog();
+        const words = async (id: string): Promise<unknown> =>
+            (await log.listArchive()).find((e) => e.id === id);
+        expect(await words(minutes)).toHaveProperty('firstWords', 'Minutes of the meeting…');
+        expect(await words(none)).not.toHaveProperty('firstWords');
+
+        /* What is recovered can be kept again. */
+        await log.restoreArchive(minutes);
+        expect(await words(await log.archiveLog())).toHaveProperty(
+            'firstWords',
+            'Minutes of the meeting…',
+        );
     });
 
     it('restoreArchive with no archive leaves the active log alone', async () => {
