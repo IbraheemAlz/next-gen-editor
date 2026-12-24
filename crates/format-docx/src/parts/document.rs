@@ -926,29 +926,49 @@ fn cut(frag: &[u8], s: usize, e: usize) -> Vec<u8> {
 }
 
 /// Issue #247 — one open `<w:moveFromRangeStart>` / `<w:moveToRangeStart>`.
+#[derive(Debug, Clone)]
 struct MoveRangeOpen {
     from: bool,
     id: Option<String>,
     name: Option<String>,
 }
 
-/// Issue #247 — track the move ranges open at the cursor from their
-/// (empty) start / end markers.
-fn note_move_range(qname: &[u8], e: &BytesStart<'_>, open: &mut Vec<MoveRangeOpen>) {
-    match qname {
-        b"w:moveFromRangeStart" | b"w:moveToRangeStart" => open.push(MoveRangeOpen {
-            from: qname == b"w:moveFromRangeStart",
-            id: attr_val(e, b"w:id"),
-            name: attr_val(e, b"w:name"),
-        }),
-        b"w:moveFromRangeEnd" | b"w:moveToRangeEnd" => {
-            let from = qname == b"w:moveFromRangeEnd";
-            let id = attr_val(e, b"w:id");
-            if let Some(i) = open.iter().rposition(|r| r.from == from && r.id == id) {
-                open.remove(i);
+/// Issue #247 — the move ranges open at the cursor of a walk
+/// (`<w:moveFromRangeStart w:id w:name>` … `<w:moveFromRangeEnd w:id>`,
+/// likewise `moveTo`), innermost last. A table and each paragraph in its
+/// cells are walked on their own: they are handed what is open in front of
+/// them and hand back what is open behind them (issue #1312).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct MoveRanges(Vec<MoveRangeOpen>);
+
+impl MoveRanges {
+    /// The empty element `e` was met: a start or an end marker opens or closes
+    /// a range.
+    pub(crate) fn note(&mut self, e: &BytesStart<'_>) {
+        let name = e.name();
+        match name.as_ref() {
+            b"w:moveFromRangeStart" | b"w:moveToRangeStart" => self.0.push(MoveRangeOpen {
+                from: name.as_ref() == b"w:moveFromRangeStart",
+                id: attr_val(e, b"w:id"),
+                name: attr_val(e, b"w:name"),
+            }),
+            b"w:moveFromRangeEnd" | b"w:moveToRangeEnd" => {
+                let from = name.as_ref() == b"w:moveFromRangeEnd";
+                let id = attr_val(e, b"w:id");
+                let ended = |r: &MoveRangeOpen| r.from == from && r.id == id;
+                if let Some(i) = self.0.iter().rposition(ended) {
+                    self.0.remove(i);
+                }
             }
+            _ => {}
         }
-        _ => {}
+    }
+
+    /// The name of the move a `<w:moveFrom>` (`from`) or `<w:moveTo>` here is
+    /// part of: that of the innermost open range of its side.
+    fn name(&self, from: bool) -> Option<String> {
+        let innermost = self.0.iter().rev().find(|r| r.from == from);
+        innermost.and_then(|r| r.name.clone())
     }
 }
 
@@ -1734,7 +1754,8 @@ pub fn parse_document_xml_with_warnings(
     /* Issues #349 / #350 — the deep helpers' diagnostics (measures, the
     field machinery) reach `warnings` through the read's sink. */
     crate::error::collect_read_warnings(warnings, |warnings| {
-        let walked = walk_document_xml(xml, resolver, warnings, default_page_geometry)?;
+        let mut moves = MoveRanges::default();
+        let walked = walk_document_xml(xml, resolver, warnings, default_page_geometry, &mut moves)?;
         let mut tree = walked.tree;
         if let Some(last) = walked.empty_last_section {
             end_section_at_last_paragraph(&mut tree, *last);
@@ -1910,7 +1931,20 @@ pub(crate) fn parse_document_xml_with_events(
     warnings: &mut Vec<DocxWarning>,
     default_page_geometry: PageGeometry,
 ) -> Result<(DocumentTree, Vec<CommentEvent>), DocxError> {
-    walk_document_xml(xml, resolver, warnings, default_page_geometry)
+    let mut moves = MoveRanges::default();
+    walk_document_xml(xml, resolver, warnings, default_page_geometry, &mut moves)
+        .map(|walked| (walked.tree, walked.comments))
+}
+
+/// [`parse_document_xml_with_events`] of a paragraph in the cell of a table:
+/// `moves` are the move ranges open in front of it, and then behind it.
+pub(crate) fn parse_cell_xml_with_events(
+    xml: &[u8],
+    resolver: &StyleResolver<'_>,
+    warnings: &mut Vec<DocxWarning>,
+    moves: &mut MoveRanges,
+) -> Result<(DocumentTree, Vec<CommentEvent>), DocxError> {
+    walk_document_xml(xml, resolver, warnings, PageGeometry::default(), moves)
         .map(|walked| (walked.tree, walked.comments))
 }
 
@@ -1919,6 +1953,7 @@ fn walk_document_xml(
     resolver: &StyleResolver<'_>,
     warnings: &mut Vec<DocxWarning>,
     default_page_geometry: PageGeometry,
+    moves: &mut MoveRanges,
 ) -> Result<Walked, DocxError> {
     /* Issue #110 — see `strip_utf8_bom`: `reader.buffer_position()` and
     every `xml[..]` slice below must share one byte space. */
@@ -1982,12 +2017,6 @@ fn walk_document_xml(
     nested ins/del (rare but legal — an insertion inside a deletion)
     still resolves correctly. */
     let mut revision_stack: Vec<RevisionOpen> = Vec::new();
-    /* Issue #247 — the move ranges open at the cursor
-    (`<w:moveFromRangeStart w:id w:name>` … `<w:moveFromRangeEnd w:id>`,
-    likewise `moveTo`), innermost last: a `<w:moveFrom>` / `<w:moveTo>`
-    wrapper takes the name of the innermost open range of its side. The
-    markers themselves ride the source markup / block envelope verbatim. */
-    let mut open_move_ranges: Vec<MoveRangeOpen> = Vec::new();
     /* Phase 8b — `<w:delText>` is the OOXML synonym for `<w:t>` inside a
     `<w:del>` wrapper. The parser collapses both into `run_text` so
     deleted text rides alongside live content; the `Revision` overlay
@@ -2994,12 +3023,7 @@ fn walk_document_xml(
                         the innermost open range of its side. */
                         let move_name = match kind {
                             engine::RevisionKind::MoveFrom | engine::RevisionKind::MoveTo => {
-                                let from = kind == engine::RevisionKind::MoveFrom;
-                                open_move_ranges
-                                    .iter()
-                                    .rev()
-                                    .find(|r| r.from == from)
-                                    .and_then(|r| r.name.clone())
+                                moves.name(kind == engine::RevisionKind::MoveFrom)
                             }
                             _ => None,
                         };
@@ -3253,7 +3277,7 @@ fn walk_document_xml(
                 }
                 /* Issue #247 — move range names (the markers themselves
                 are captured verbatim above / by the block envelope). */
-                note_move_range(name.as_ref(), &e, &mut open_move_ranges);
+                moves.note(&e);
                 match name.as_ref() {
                     b"w:p" if at_block_level => {
                         /* Issue #120 — a self-closing `<w:p …/>` (an empty
@@ -3943,9 +3967,9 @@ fn walk_document_xml(
                             tables. */
                             /* Issue #284 — the cells' comment anchors, with
                             their full paths, in document order. */
-                            let mut sink = crate::parts::table::CommentSink::rooted(vec![
-                                engine::PathStep::Block(out_blocks.len() as u32),
-                            ]);
+                            let path = vec![engine::PathStep::Block(out_blocks.len() as u32)];
+                            let open = std::mem::take(moves);
+                            let mut sink = crate::parts::table::CommentSink::rooted(path, open);
                             /* Issue #564 — a block the table walk meets where
                             no block may stand refuses the part like the body
                             walk's own (`opaque_unless_refused`: every other table
@@ -3960,6 +3984,7 @@ fn walk_document_xml(
                                 .unwrap_or_default(),
                                 _ => Default::default(),
                             };
+                            *moves = sink.moves;
                             out_blocks.push(Block::Table(
                                 parsed.into_table(source_xml, envelopes.take_before()),
                             ));

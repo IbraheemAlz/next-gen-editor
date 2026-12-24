@@ -13,7 +13,9 @@
 //! render can paint correctly, never for write-back at PR 2.
 
 use crate::error::{DocxError, DocxWarning};
-use crate::parts::document::{BlockPlace, CommentEvent, misplaced_block};
+use crate::parts::document::{
+    BlockPlace, CommentEvent, MoveRanges, misplaced_block, parse_cell_xml_with_events,
+};
 use crate::parts::omml;
 use crate::parts::row_exceptions::{read_bagged_view, read_row_exceptions};
 use crate::parts::styles::set_border_edge;
@@ -173,14 +175,19 @@ pub(crate) fn parse_table_bytes_with_events(
 #[derive(Debug, Default)]
 pub(crate) struct CommentSink {
     pub events: Vec<CommentEvent>,
+    /// Issue #1312 — the move ranges open where the walk is: their marks may
+    /// stand in front of the table, between its rows, cells and paragraphs, or
+    /// in a paragraph.
+    pub moves: MoveRanges,
     prefix: Vec<engine::PathStep>,
 }
 
 impl CommentSink {
-    /// A sink for a table at `path`.
-    pub(crate) fn rooted(path: Vec<engine::PathStep>) -> Self {
+    /// A sink for a table at `path`, with `moves` open in front of it.
+    pub(crate) fn rooted(path: Vec<engine::PathStep>, moves: MoveRanges) -> Self {
         Self {
             events: Vec::new(),
+            moves,
             prefix: path,
         }
     }
@@ -214,7 +221,8 @@ impl CommentSink {
 
     /// A `<w:commentRangeStart/>` / `<w:commentRangeEnd/>` between two
     /// cell blocks, cells or rows marks offset 0 of whatever follows (the
-    /// body parser's block-level rule).
+    /// body parser's block-level rule); one of a move opens or closes its
+    /// range.
     #[inline(never)]
     fn block_level_marker(
         &mut self,
@@ -224,6 +232,7 @@ impl CommentSink {
         cur_row: &Option<TableRow>,
         cur_cell: Option<&TableCell>,
     ) {
+        self.moves.note(e);
         let kind = match e.name().as_ref() {
             b"w:commentRangeStart" => engine::CommentAnchorKind::RangeStart,
             b"w:commentRangeEnd" => engine::CommentAnchorKind::RangeEnd,
@@ -1256,12 +1265,8 @@ fn parse_cell_paragraph(
     } = place;
     let wrapped = reroot_in_body(xml, ns);
     let mut warnings = Vec::new();
-    let parsed = crate::parts::document::parse_document_xml_with_events(
-        &wrapped,
-        resolver,
-        &mut warnings,
-        engine::PageGeometry::default(),
-    );
+    let moves = &mut sink.moves;
+    let parsed = parse_cell_xml_with_events(&wrapped, resolver, &mut warnings, moves);
     if matches!(parsed, Err(DocxError::MalformedXml(_))) {
         return Err(DocxError::MalformedXml(format!(
             "a block inside the paragraph at byte {at_byte} stands where no block may stand \
