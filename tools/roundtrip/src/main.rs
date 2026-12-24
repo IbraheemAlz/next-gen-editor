@@ -53,6 +53,7 @@ mod revision_ids;
 mod revisions;
 mod run_content;
 mod settings_toggles;
+mod shapes;
 mod styles_patch;
 mod table_markup;
 mod table_merge;
@@ -471,6 +472,9 @@ fn run_default() -> Result<()> {
     page_setup::run_gutter_roundtrip()?;
     page_setup::run_section_columns_roundtrip()?;
     page_setup::run_column_bound_roundtrip()?;
+    /* Step 165 — issue #856: shapes, groups, VML and the horizontal line are
+    written from their bytes; typing in one changes its text only. */
+    shapes::run_shapes_roundtrip()?;
     /* Steps 205 – 207 — issue #859: charts are read and saved unchanged. */
     charts::run_charts_roundtrip()?;
 

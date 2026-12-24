@@ -1466,6 +1466,7 @@ fn floating_picture_doc() -> DocumentTree {
             },
             anchor: Some(Box::new(engine::FloatAnchor::default())),
             source_xml: None,
+            drawing: None,
         });
     }
     doc

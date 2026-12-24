@@ -27,7 +27,7 @@
 //! hasn't been seen yet (and has no `start`) format as `0` defensively.
 
 use crate::parts::numbering::{NumFmt, NumberingDefinitions};
-use engine::{Block, InlineKind, ListItem, Paragraph};
+use engine::{Block, ListItem, Paragraph};
 use std::collections::HashMap;
 
 /// Render every list paragraph's marker, writing it into
@@ -49,7 +49,7 @@ pub fn resolve_markers_blocks(blocks: &mut [Block], defs: &NumberingDefinitions)
     resolve_markers_inner(&mut paragraphs, defs);
     for para in paragraphs {
         for object in &mut para.inline_objects {
-            if let InlineKind::TextBox { story, .. } = &mut object.kind {
+            for story in object.stories_mut() {
                 resolve_markers_blocks(&mut story.body, defs);
             }
         }

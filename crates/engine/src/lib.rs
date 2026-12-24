@@ -260,6 +260,8 @@ pub mod border_line;
 pub use border_line::{BorderGap, BorderLine};
 /// Issue #782 — the language of DATE / TIME names (tables + resolution).
 pub mod date_language;
+/// Issue #856 — shapes, groups, lines and SmartArt as they are painted.
+pub mod drawing;
 pub use date_language::{ArabicMonths, DateLanguage};
 pub mod html;
 /// Issue #617 — a table's own formatting across the HTML clipboard.
@@ -3161,6 +3163,36 @@ impl InlineKind {
     }
 }
 
+impl InlineObject {
+    /// Every story the object holds: a text box's own, and the texts of the
+    /// shapes a drawing paints (#856). A walk over text goes through here,
+    /// never over the kind alone.
+    pub fn stories(&self) -> impl Iterator<Item = &TextBoxStory> {
+        let own = match &self.kind {
+            InlineKind::TextBox { story, .. } => Some(story.as_ref()),
+            _ => None,
+        };
+        let drawn = self.drawing.as_deref().into_iter();
+        own.into_iter().chain(drawn.flat_map(|d| d.stories()))
+    }
+
+    /// [`Self::stories`], to change. A shared drawing is cloned first — only
+    /// when one of its shapes carries text.
+    pub fn stories_mut(&mut self) -> impl Iterator<Item = &mut TextBoxStory> {
+        let own = match &mut self.kind {
+            InlineKind::TextBox { story, .. } => Some(story.as_mut()),
+            _ => None,
+        };
+        let drawn = self
+            .drawing
+            .as_mut()
+            .filter(|d| d.stories().next().is_some())
+            .map(std::sync::Arc::make_mut);
+        own.into_iter()
+            .chain(drawn.into_iter().flat_map(|d| d.stories_mut()))
+    }
+}
+
 /// Issue #188 — visit every picture ([`InlineKind::Image`]) in `blocks`,
 /// recursing into table cells (any depth) and text-box stories. The
 /// callback gets the whole kind so it can read or rewrite `rel_id` /
@@ -3170,10 +3202,11 @@ pub fn for_each_image_mut(blocks: &mut [Block], f: &mut dyn FnMut(&mut InlineKin
         match b {
             Block::Paragraph(p) => {
                 for io in &mut p.inline_objects {
-                    match &mut io.kind {
-                        k @ InlineKind::Image { .. } => f(k),
-                        InlineKind::TextBox { story, .. } => for_each_image_mut(&mut story.body, f),
-                        _ => {}
+                    if let k @ InlineKind::Image { .. } = &mut io.kind {
+                        f(k);
+                    }
+                    for story in io.stories_mut() {
+                        for_each_image_mut(&mut story.body, f);
                     }
                 }
             }
@@ -3340,6 +3373,17 @@ pub struct InlineObject {
     /// these bytes. `None` for engine-authored objects.
     #[serde(default, with = "serde_bytes")]
     pub source_xml: Option<Vec<u8>>,
+    /// Issue #856 — what the object LOOKS like when it is no picture: the
+    /// shapes read from [`Self::source_xml`] (`drawing`'s module docs).
+    /// `None` for a picture, a note mark, a plain rectangular text box
+    /// (its story's fill and outline say it all) and an object from before
+    /// the shapes were read. Shared: a paragraph clones on every edit.
+    #[serde(
+        default,
+        with = "drawing::arc_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub drawing: Option<std::sync::Arc<drawing::Drawing>>,
 }
 
 impl InlineObject {
@@ -5372,6 +5416,7 @@ impl Paragraph {
                         kind: o.kind.clone(),
                         anchor: o.anchor.clone(),
                         source_xml: o.source_xml.clone(),
+                        drawing: o.drawing.clone(),
                     })
                 } else {
                     None
@@ -5500,6 +5545,7 @@ impl Paragraph {
                     kind: o.kind.clone(),
                     anchor: o.anchor.clone(),
                     source_xml: o.source_xml.clone(),
+                    drawing: o.drawing.clone(),
                 });
             }
         }
@@ -5672,6 +5718,7 @@ impl Paragraph {
                 kind: o.kind.clone(),
                 anchor: o.anchor.clone(),
                 source_xml: o.source_xml.clone(),
+                drawing: o.drawing.clone(),
             });
         }
         /* Issue #292 — the tail's range overlays through the edit the merge
@@ -5853,6 +5900,7 @@ impl Paragraph {
                 kind: o.kind.clone(),
                 anchor: o.anchor.clone(),
                 source_xml: o.source_xml.clone(),
+                drawing: o.drawing.clone(),
             })
             .collect();
         out
@@ -8171,6 +8219,7 @@ impl DocumentTree {
             kind: InlineKind::NoteSelfRef { kind },
             anchor: None,
             source_xml: None,
+            drawing: None,
         });
         let next = next.with_updated_note_story(kind, id as i32, vec![Block::Paragraph(body_para)]);
         (next, id)
@@ -8556,10 +8605,8 @@ impl DocumentTree {
                 if depth >= MAX_TEXT_BOX_NESTING {
                     return;
                 }
-                for io in &p.inline_objects {
-                    if let InlineKind::TextBox { story, .. } = &io.kind {
-                        visit(&story.body, depth + 1, f);
-                    }
+                for story in p.inline_objects.iter().flat_map(InlineObject::stories) {
+                    visit(&story.body, depth + 1, f);
                 }
             });
         }
@@ -14108,6 +14155,7 @@ fn splice_inline_object(para: &mut Paragraph, offset: u32, kind: InlineKind) -> 
         kind,
         anchor: None,
         source_xml: None,
+        drawing: None,
     });
     para.inline_objects.sort_by_key(|i| i.at);
     para.dirty = true;
@@ -15847,6 +15895,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             }],
             ..Default::default()
         }));
@@ -15869,6 +15918,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             }],
             ..Default::default()
         }));
@@ -15900,6 +15950,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             }],
             ..Default::default()
         }));
@@ -15938,6 +15989,7 @@ mod tests {
                 },
                 anchor: Some(Box::new(anchor)),
                 source_xml: None,
+                drawing: None,
             }],
             ..Default::default()
         }));
@@ -16023,6 +16075,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             }],
             ..Default::default()
         }));
@@ -16136,6 +16189,7 @@ mod tests {
                 ..FloatAnchor::default()
             })),
             source_xml: None,
+            drawing: None,
         };
         let bytes = rmp_serde::to_vec_named(&obj).expect("encode");
         let back: InlineObject = rmp_serde::from_slice(&bytes).expect("decode");
@@ -16160,6 +16214,7 @@ mod tests {
                     },
                     anchor: None,
                     source_xml: None,
+                    drawing: None,
                 },
                 InlineObject {
                     at: 3,
@@ -16172,6 +16227,7 @@ mod tests {
                     },
                     anchor: None,
                     source_xml: None,
+                    drawing: None,
                 },
             ],
             ..Default::default()
@@ -16199,6 +16255,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             });
         }
         let boxed = boxed.with_updated_text_box(&host, at, story.blocks.iter().cloned().collect());
@@ -16226,6 +16283,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             }];
             p.spans = vec![StyleRun {
                 start: 2,
@@ -16273,6 +16331,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             }];
             p.spans = vec![StyleRun {
                 start: 0,
@@ -16371,6 +16430,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             },
             InlineObject {
                 at: 7,
@@ -16380,6 +16440,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             },
         ];
         let after = d.insert_text(
@@ -16853,6 +16914,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             });
         }
         let mut with_overlays = inserted;
@@ -20137,6 +20199,7 @@ mod text_box_label_tests {
                 })
             }),
             source_xml: None,
+            drawing: None,
         }
     }
 
@@ -20177,6 +20240,7 @@ mod text_box_label_tests {
             },
             anchor: None,
             source_xml: None,
+            drawing: None,
         };
         assert_eq!(pic.text_box_label(), None);
     }
@@ -20203,6 +20267,7 @@ mod image_label_tests {
                 })
             }),
             source_xml: source.map(|s| s.as_bytes().to_vec()),
+            drawing: None,
         }
     }
 
@@ -20246,6 +20311,7 @@ mod image_label_tests {
             },
             anchor: None,
             source_xml: None,
+            drawing: None,
         };
         assert_eq!(tb.image_label(), None);
     }

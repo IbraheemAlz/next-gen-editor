@@ -1,0 +1,710 @@
+//! Issue #856 — VML (ECMA-376 part 4, 14): the shapes of older documents and
+//! of the fallback branch, and Word's horizontal line (`o:hr`, issue #860),
+//! lowered to the model DrawingML uses.
+//!
+//! A `<v:shape>` draws its `path` — its own or its `<v:shapetype>`'s, which a
+//! document writes once, at the first use: [`VmlTypes`] keeps them for the
+//! rest of the part.
+
+use super::shape::{Lowered, PartScope, Space};
+use super::shape_color::{capped, hex, named};
+use super::shape_tree::Node;
+use super::textbox::{VmlStyle, apply_vml_inset};
+use super::vml_path;
+use crate::schema::measure::{EMU_COORD, EMU_EXTENT, css_length_emu};
+use engine::TextBoxStory;
+use engine::drawing::{
+    ArrowHead, ArrowKind, ArrowSize, Drawing, FULL_SCALE, GradientRun, HorizontalRule, MAX_SHAPES,
+    RuleAlign, RuleWidth, Shape, ShapeFill, ShapeFrame, ShapeGeometry, ShapeGradient, ShapeLine,
+    ShapeLineCap, ShapeLineJoin, ShapeText, UnsupportedDrawing,
+};
+use std::collections::HashMap;
+
+/// The `<v:shapetype>`s met so far, by id.
+#[derive(Default)]
+pub(crate) struct VmlTypes(HashMap<String, Node>);
+
+/// Shape types one part may define (Word knows about 200).
+const MAX_TYPES: usize = 1_000;
+
+/// The elements that draw.
+const SHAPES: [&str; 9] = [
+    "shape",
+    "rect",
+    "roundrect",
+    "oval",
+    "line",
+    "polyline",
+    "arc",
+    "curve",
+    "group",
+];
+
+/// Lower the first VML shape of a `<w:pict>` / `<w:object>`. `None` leaves
+/// the object as it is (a picture).
+pub(crate) fn lower(
+    object: &Node,
+    source: &[u8],
+    scope: &PartScope<'_>,
+    types: &mut VmlTypes,
+    text_box: bool,
+) -> Option<Lowered> {
+    for t in object.children.iter().filter(|c| c.is("shapetype")) {
+        if let Some(id) = t.attr("id")
+            && types.0.len() < MAX_TYPES
+        {
+            types.0.insert(id, t.clone());
+        }
+    }
+    let shape = object
+        .children
+        .iter()
+        .find(|c| SHAPES.iter().any(|s| c.is(s)));
+    let Some(shape) = shape else {
+        let what = if object.is("object") {
+            UnsupportedDrawing::EmbeddedObject
+        } else {
+            UnsupportedDrawing::Other
+        };
+        return Some(Drawing::unsupported(what, 0, 0).into());
+    };
+    let vml = Vml {
+        scope,
+        source,
+        types,
+        text_box,
+    };
+    /* A picture is painted from its bytes (`rel_id`), an OLE object from its
+    preview picture. */
+    if shape.child("imagedata").is_some() {
+        return None;
+    }
+    let style = VmlStyle::parse(shape.attr("style").unwrap_or_default(), &element(shape));
+    if shape.on_vml("o:hr", false) {
+        return Some(vml.rule(shape, &style).into());
+    }
+    let anchor = style.anchor(shape.child("wrap").and_then(|w| w.attr("type")).as_deref());
+    if shape
+        .child("textpath")
+        .is_some_and(|t| t.on_vml("on", true))
+    {
+        /* WordArt; a text watermark is issue #860. It paints nothing rather
+        than a box across the page. */
+        return Some(Lowered {
+            anchor,
+            ..Drawing::default().into()
+        });
+    }
+    let mut shapes = Vec::new();
+    let extent = if shape.is("line") || shape.is("polyline") || shape.is("curve") {
+        let (geometry, frame) = vml.points(shape, &Space::whole(0, 0), true)?;
+        let at_zero = ShapeFrame {
+            x_emu: 0,
+            y_emu: 0,
+            ..frame
+        };
+        shapes.push(vml.shape(shape, at_zero, geometry));
+        (frame.width_emu, frame.height_emu)
+    } else {
+        let side = |k: &str| style.len(k, EMU_EXTENT).unwrap_or(0);
+        let (w, h) = (side("width"), side("height"));
+        let frame = turned(
+            ShapeFrame {
+                width_emu: w,
+                height_emu: h,
+                ..Default::default()
+            },
+            &style,
+        );
+        if shape.is("group") {
+            vml.group(shape, frame, &mut shapes);
+        } else {
+            shapes.push(vml.shape(shape, frame, vml.geometry(shape)));
+        }
+        (w, h)
+    };
+    Some(Lowered {
+        drawing: Drawing {
+            width_emu: extent.0,
+            height_emu: extent.1,
+            shapes,
+            ..Default::default()
+        },
+        extent: Some(extent),
+        anchor,
+    })
+}
+
+fn element(n: &Node) -> String {
+    String::from_utf8_lossy(n.start.name().as_ref()).into_owned()
+}
+
+/// A frame with the `rotation` and `flip` of a style.
+fn turned(frame: ShapeFrame, style: &VmlStyle) -> ShapeFrame {
+    let flip = style.get("flip").unwrap_or_default();
+    ShapeFrame {
+        rotation: style.rotation(),
+        flip_h: flip.contains('x'),
+        flip_v: flip.contains('y'),
+        ..frame
+    }
+}
+
+impl Node {
+    /// A VML boolean (`t`, `f`, `true`, `on`, `1` …).
+    pub(crate) fn on_vml(&self, qname: &str, default: bool) -> bool {
+        self.attr(qname)
+            .map_or(default, |v| matches!(v.trim(), "t" | "true" | "on" | "1"))
+    }
+}
+
+struct Vml<'a> {
+    scope: &'a PartScope<'a>,
+    source: &'a [u8],
+    types: &'a VmlTypes,
+    /// See `shape::Reader`.
+    text_box: bool,
+}
+
+impl Vml<'_> {
+    /// The `<v:shapetype>` a `<v:shape type="#…">` names.
+    fn shape_type(&self, shape: &Node) -> Option<&Node> {
+        let id = shape.attr("type")?;
+        self.types.0.get(id.trim().trim_start_matches('#'))
+    }
+
+    /// Word's horizontal line: `Insert > Horizontal Line`, or three dashes
+    /// and Enter in older versions.
+    fn rule(&self, shape: &Node, style: &VmlStyle) -> Drawing {
+        let height = style.len("height", EMU_EXTENT).unwrap_or(19_050).max(1);
+        /* Tenths of a percent; without one, the width of the style, where 0
+        means "as wide as the text". */
+        let share = shape.number("o:hrpct").filter(|p| *p > 0);
+        let width = match (share, style.len("width", EMU_EXTENT)) {
+            (Some(p), _) => RuleWidth::Share((p.min(1_000) * FULL_SCALE / 1_000).max(1)),
+            (None, Some(w)) if w > 0 => RuleWidth::Emu(w),
+            _ => RuleWidth::Share(FULL_SCALE),
+        };
+        let own = match width {
+            RuleWidth::Emu(w) => w,
+            RuleWidth::Share(_) => 0,
+        };
+        Drawing {
+            width_emu: own,
+            height_emu: height,
+            shapes: vec![Shape {
+                frame: ShapeFrame {
+                    width_emu: own,
+                    height_emu: height,
+                    ..Default::default()
+                },
+                fill: self.fill(shape, None),
+                line: None,
+                ..Default::default()
+            }],
+            rule: Some(HorizontalRule {
+                width,
+                align: match shape.attr("o:hralign").as_deref() {
+                    Some("center") => RuleAlign::Center,
+                    Some("right") => RuleAlign::Right,
+                    _ => RuleAlign::Left,
+                },
+            }),
+            unsupported: None,
+        }
+    }
+
+    fn group(&self, g: &Node, frame: ShapeFrame, out: &mut Vec<Shape>) {
+        let pair = |k: &str, d: (i64, i64)| g.attr(k).and_then(|v| numbers(&v)).unwrap_or(d);
+        let space = Space {
+            frame,
+            origin: pair("coordorigin", (0, 0)),
+            extent: pair("coordsize", (1_000, 1_000)),
+        };
+        for c in &g.children {
+            if out.len() >= MAX_SHAPES {
+                return;
+            }
+            if !SHAPES.iter().any(|s| c.is(s)) {
+                continue;
+            }
+            if c.is("line") || c.is("polyline") || c.is("curve") {
+                if let Some((geometry, frame)) = self.points(c, &space, false) {
+                    out.push(self.shape(c, space.place(frame), geometry));
+                }
+                continue;
+            }
+            let style = VmlStyle::parse(c.attr("style").unwrap_or_default(), &element(c));
+            /* In the group's units, not lengths. */
+            let side = |k: &str| {
+                style
+                    .get(k)
+                    .and_then(|v| v.trim().parse::<f64>().ok())
+                    .filter(|v| v.is_finite())
+                    .map_or(0, |v| v as i64)
+            };
+            let frame = turned(
+                ShapeFrame {
+                    x_emu: side("left"),
+                    y_emu: side("top"),
+                    width_emu: side("width").max(0),
+                    height_emu: side("height").max(0),
+                    ..Default::default()
+                },
+                &style,
+            );
+            let frame = space.place(frame);
+            if c.is("group") {
+                self.group(c, frame, out);
+            } else {
+                let mut shape = self.shape(c, frame, self.geometry(c));
+                if let Some(im) = c.child("imagedata") {
+                    let key = im
+                        .attr("r:id")
+                        .and_then(|rid| self.scope.media.get(&rid).cloned());
+                    shape.fill = key.map_or(ShapeFill::None, |key| ShapeFill::Picture {
+                        key,
+                        crop: Default::default(),
+                    });
+                    if !c.on_vml("stroked", false) {
+                        shape.line = None;
+                    }
+                }
+                out.push(shape);
+            }
+        }
+    }
+
+    fn shape(&self, s: &Node, frame: ShapeFrame, geometry: ShapeGeometry) -> Shape {
+        let kind = self.shape_type(s);
+        let own_story = self.text_box && s.at(&["textbox", "txbxContent"]).is_some();
+        Shape {
+            frame,
+            geometry,
+            fill: if s.is("line") {
+                ShapeFill::None
+            } else {
+                self.fill(s, kind)
+            },
+            line: self.line(s, kind),
+            text: if own_story { None } else { self.text(s) },
+            text_color: None,
+            own_story,
+        }
+    }
+
+    fn text(&self, s: &Node) -> Option<Box<ShapeText>> {
+        let holder = s.child("textbox")?;
+        let content = holder.child("txbxContent")?;
+        let bytes = self.source.get(content.range.clone())?;
+        let mut story = TextBoxStory {
+            body: self.scope.story(bytes),
+            ..Default::default()
+        };
+        if let Some(inset) = holder.attr("inset") {
+            apply_vml_inset(&inset, &mut story);
+        }
+        let style = VmlStyle::parse(s.attr("style").unwrap_or_default(), &element(s));
+        story.v_align = style.v_align();
+        Some(Box::new(ShapeText {
+            story,
+            frame: None,
+            turn: 0,
+        }))
+    }
+
+    fn fill(&self, s: &Node, kind: Option<&Node>) -> ShapeFill {
+        let both = [Some(s), kind];
+        let attr = |k: &str| both.iter().flatten().find_map(|n| n.attr(k));
+        let details = both.iter().flatten().find_map(|n| n.child("fill"));
+        let on = both
+            .iter()
+            .flatten()
+            .find(|n| n.attr("filled").is_some())
+            .is_none_or(|n| n.on_vml("filled", true))
+            && details.is_none_or(|d| d.on_vml("on", true));
+        if !on {
+            return ShapeFill::None;
+        }
+        let base = attr("fillcolor")
+            .or_else(|| details.and_then(|d| d.attr("color")))
+            .and_then(|c| color(&c))
+            .unwrap_or([255, 255, 255, 255]);
+        let share = |k: &str| {
+            details
+                .and_then(|d| fraction(&d.attr(k)?))
+                .unwrap_or(1.0)
+                .clamp(0.0, 1.0)
+        };
+        let faded = |[r, g, b, _]: [u8; 4], by: f64| [r, g, b, (by * 255.0).round() as u8];
+        let first = faded(base, share("opacity"));
+        let kind = details.and_then(|d| d.attr("type"));
+        let (Some(d), Some("gradient" | "gradientRadial")) = (details, kind.as_deref()) else {
+            return ShapeFill::Solid(first);
+        };
+        let second = d
+            .attr("color2")
+            .and_then(|c| color_beside(&c, base))
+            .unwrap_or([255, 255, 255, 255]);
+        let second = faded(second, share("o:opacity2"));
+        if kind.as_deref() == Some("gradientRadial") {
+            let at = d.attr("focusposition").and_then(|p| {
+                let (x, y) = p.split_once(',')?;
+                Some((fraction(x).unwrap_or(0.0), fraction(y).unwrap_or(0.0)))
+            });
+            let (x, y) = at.unwrap_or((0.0, 0.0));
+            return ShapeFill::Gradient(Box::new(ShapeGradient {
+                stops: vec![(0, second), (FULL_SCALE, first)],
+                run: GradientRun::Radial {
+                    x: (x * FULL_SCALE as f64) as i64,
+                    y: (y * FULL_SCALE as f64) as i64,
+                },
+            }));
+        }
+        /* The colours run from the bottom up, turned counter-clockwise by
+        `angle`; `focus` is where the second colour stands. */
+        let angle = d.number("angle").unwrap_or(0).rem_euclid(360);
+        let focus = d
+            .attr("focus")
+            .and_then(|f| f.trim().trim_end_matches('%').parse::<f64>().ok())
+            .unwrap_or(0.0)
+            .clamp(-100.0, 100.0);
+        let stops = match focus as i64 {
+            0 => vec![(0, second), (FULL_SCALE, first)],
+            100 | -100 => vec![(0, first), (FULL_SCALE, second)],
+            f => {
+                let at = f.rem_euclid(100) * FULL_SCALE / 100;
+                let (edge, middle) = if f > 0 {
+                    (first, second)
+                } else {
+                    (second, first)
+                };
+                vec![(0, edge), (at, middle), (FULL_SCALE, edge)]
+            }
+        };
+        ShapeFill::Gradient(Box::new(ShapeGradient {
+            stops,
+            run: GradientRun::Linear {
+                angle: (90 - angle).rem_euclid(360) * 60_000,
+                scaled: false,
+            },
+        }))
+    }
+
+    fn line(&self, s: &Node, kind: Option<&Node>) -> Option<ShapeLine> {
+        let both = [Some(s), kind];
+        let attr = |k: &str| both.iter().flatten().find_map(|n| n.attr(k));
+        let details = both.iter().flatten().find_map(|n| n.child("stroke"));
+        let detail = |k: &str| details.and_then(|d| d.attr(k));
+        let on = both
+            .iter()
+            .flatten()
+            .find(|n| n.attr("stroked").is_some())
+            .is_none_or(|n| n.on_vml("stroked", true))
+            && details.is_none_or(|d| d.on_vml("on", true));
+        if !on {
+            return None;
+        }
+        let [r, g, b, _] = attr("strokecolor")
+            .or_else(|| detail("color"))
+            .and_then(|c| color(&c))
+            .unwrap_or([0, 0, 0, 255]);
+        let opacity = detail("opacity").and_then(|o| fraction(&o)).unwrap_or(1.0);
+        let width = attr("strokeweight")
+            .or_else(|| detail("weight"))
+            .and_then(|w| css_length_emu(&w, 9_525.0, EMU_EXTENT, || "strokeweight".into()))
+            .unwrap_or(9_525);
+        let cap = match detail("endcap").as_deref() {
+            Some("round") => ShapeLineCap::Round,
+            Some("square") => ShapeLineCap::Square,
+            _ => ShapeLineCap::Flat,
+        };
+        let head = |which: &str| arrow(&detail, which);
+        Some(ShapeLine {
+            width_emu: width,
+            paint: ShapeFill::Solid([r, g, b, (opacity.clamp(0.0, 1.0) * 255.0).round() as u8]),
+            dash: detail("dashstyle").map_or_else(Vec::new, |d| capped(dash(&d), cap)),
+            cap,
+            join: match detail("joinstyle").as_deref() {
+                Some("miter") => ShapeLineJoin::Miter,
+                Some("bevel") => ShapeLineJoin::Bevel,
+                _ => ShapeLineJoin::Round,
+            },
+            head: head("start"),
+            tail: head("end"),
+        })
+    }
+
+    /// The outline of anything but a line of points.
+    fn geometry(&self, s: &Node) -> ShapeGeometry {
+        let with = |name: &str, adjust: Vec<(String, i64)>| ShapeGeometry::Preset {
+            name: name.into(),
+            adjust,
+        };
+        if s.is("rect") {
+            return ShapeGeometry::default();
+        }
+        if s.is("oval") {
+            return ShapeGeometry::preset("ellipse");
+        }
+        if s.is("roundrect") {
+            let arc = s.attr("arcsize").and_then(|a| fraction(&a)).unwrap_or(0.2);
+            let arc = (arc.clamp(0.0, 0.5) * 100_000.0).round() as i64;
+            return with("roundRect", vec![("adj".into(), arc)]);
+        }
+        if s.is("arc") {
+            /* From the top, clockwise. */
+            let angle = |k: &str, d: f64| {
+                let v = s.attr(k).and_then(|v| v.trim().parse::<f64>().ok());
+                (((v.unwrap_or(d) - 90.0).rem_euclid(360.0)) * 60_000.0) as i64
+            };
+            return with(
+                "arc",
+                vec![
+                    ("adj1".into(), angle("startangle", 0.0)),
+                    ("adj2".into(), angle("endangle", 90.0)),
+                ],
+            );
+        }
+        let kind = self.shape_type(s);
+        if let Some(path) = vml_path::outline(s, kind) {
+            return ShapeGeometry::Custom(path);
+        }
+        /* A type the document never defined: Word knows it by its number. */
+        s.attr("type")
+            .and_then(|t| preset_of_type(&t))
+            .map_or_else(ShapeGeometry::default, ShapeGeometry::preset)
+    }
+
+    /// `<v:line>`, `<v:polyline>`, `<v:curve>`: points in the units of the
+    /// space they stand in (`lengths`: CSS lengths). The box they span and
+    /// the outline inside it.
+    fn points(
+        &self,
+        s: &Node,
+        space: &Space,
+        lengths: bool,
+    ) -> Option<(ShapeGeometry, ShapeFrame)> {
+        let number = |v: &str| {
+            if lengths {
+                css_length_emu(v, 9_525.0, EMU_COORD, || element(s))
+            } else {
+                v.trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite())
+                    .map(|v| v as i64)
+            }
+        };
+        let _ = space;
+        let pair = |k: &str, d: &str| -> Option<(i64, i64)> {
+            let v = s.attr(k).unwrap_or_else(|| d.to_string());
+            let (x, y) = v.split_once(',').or_else(|| v.split_once(' '))?;
+            Some((number(x)?, number(y)?))
+        };
+        let points: Vec<(i64, i64)> = if s.is("line") {
+            vec![pair("from", "0,0")?, pair("to", "10,10")?]
+        } else if s.is("curve") {
+            vec![
+                pair("from", "0,0")?,
+                pair("control1", "10,10")?,
+                pair("control2", "20,0")?,
+                pair("to", "30,20")?,
+            ]
+        } else {
+            let list = s.attr("points")?;
+            let numbers: Vec<i64> = list
+                .split([',', ' ', '\n', '\t'])
+                .filter(|v| !v.is_empty())
+                .take(20_000)
+                .map_while(number)
+                .collect();
+            numbers.chunks_exact(2).map(|p| (p[0], p[1])).collect()
+        };
+        let (x0, x1) = span(points.iter().map(|p| p.0))?;
+        let (y0, y1) = span(points.iter().map(|p| p.1))?;
+        let frame = ShapeFrame {
+            x_emu: x0,
+            y_emu: y0,
+            width_emu: x1 - x0,
+            height_emu: y1 - y0,
+            ..Default::default()
+        };
+        let mut path = format!(
+            "p w={} h={}{}\n",
+            frame.width_emu,
+            frame.height_emu,
+            if s.is("polyline") { "" } else { " fill=none" }
+        );
+        let closed = points.len() > 2 && points.first() == points.last() && s.is("polyline");
+        let last = points.len() - usize::from(closed);
+        for (i, (x, y)) in points[..last].iter().enumerate() {
+            let (x, y) = (x - x0, y - y0);
+            path.push_str(&match (i, s.is("curve")) {
+                (0, _) => format!("M {x} {y}\n"),
+                (1, true) => format!("C {x} {y} "),
+                (2, true) => format!("{x} {y} "),
+                (_, true) => format!("{x} {y}\n"),
+                (_, false) => format!("L {x} {y}\n"),
+            });
+        }
+        if closed {
+            path.push_str("Z\n");
+        }
+        Some((ShapeGeometry::Custom(path), frame))
+    }
+}
+
+fn span(values: impl Iterator<Item = i64> + Clone) -> Option<(i64, i64)> {
+    Some((values.clone().min()?, values.max()?))
+}
+
+/// `"x,y"` (or with a space): two numbers.
+fn numbers(v: &str) -> Option<(i64, i64)> {
+    let mut parts = v
+        .split([',', ' '])
+        .filter(|p| !p.is_empty())
+        .map(|p| p.trim().parse::<f64>().ok().filter(|n| n.is_finite()));
+    let x = parts.next()?? as i64;
+    let y = parts.next().flatten().unwrap_or(0.0) as i64;
+    Some((x, y))
+}
+
+/// A VML fraction: `0.5`, `50%` or `32768f` (65 536ths).
+fn fraction(v: &str) -> Option<f64> {
+    let v = v.trim();
+    let n = if let Some(f) = v.strip_suffix('f') {
+        f.trim().parse::<f64>().ok()? / 65_536.0
+    } else if let Some(p) = v.strip_suffix('%') {
+        p.trim().parse::<f64>().ok()? / 100.0
+    } else {
+        v.parse::<f64>().ok()?
+    };
+    n.is_finite().then_some(n)
+}
+
+/// A VML colour: `#4472c4 [3204]` (the theme's slot behind it), `red`,
+/// `window`, `#fff`.
+fn color(v: &str) -> Option<[u8; 4]> {
+    let word = v.split(['[', ' ']).find(|w| !w.is_empty())?;
+    hex(word).or_else(|| named(word))
+}
+
+/// [`color`], or one made from the shape's first colour (`fill darken(118)`,
+/// `fill lighten(51)`).
+fn color_beside(v: &str, base: [u8; 4]) -> Option<[u8; 4]> {
+    let Some(rest) = v.trim().strip_prefix("fill") else {
+        return color(v);
+    };
+    let (what, rest) = rest.trim().split_once('(')?;
+    let share = rest.split(')').next()?.trim().parse::<f64>().ok()? / 255.0;
+    let share = share.clamp(0.0, 1.0);
+    let towards = match what.trim() {
+        "darken" => 0.0,
+        "lighten" => 255.0,
+        _ => return None,
+    };
+    let c = |v: u8| (towards + (f64::from(v) - towards) * share).round() as u8;
+    Some([c(base[0]), c(base[1]), c(base[2]), base[3]])
+}
+
+/// `dashstyle`: a name, or lengths in line widths.
+fn dash(v: &str) -> Vec<i64> {
+    let units: &[i64] = match v.trim().to_ascii_lowercase().as_str() {
+        "shortdash" => &[3, 1],
+        "shortdot" => &[1, 1],
+        "shortdashdot" => &[3, 1, 1, 1],
+        "shortdashdotdot" => &[3, 1, 1, 1, 1, 1],
+        "dot" => &[1, 3],
+        "dash" => &[4, 3],
+        "longdash" => &[8, 3],
+        "dashdot" => &[4, 3, 1, 3],
+        "longdashdot" => &[8, 3, 1, 3],
+        "longdashdotdot" => &[8, 3, 1, 3, 1, 3],
+        "solid" => &[],
+        list => {
+            let lengths: Vec<i64> = list
+                .split([' ', ','])
+                .filter(|p| !p.is_empty())
+                .take(32)
+                .map_while(|p| p.parse::<f64>().ok())
+                .map(|n| (n.clamp(0.0, 1_000.0) * 1_000.0) as i64)
+                .collect();
+            return if lengths.len() % 2 == 0 && lengths.iter().any(|l| *l > 0) {
+                lengths
+            } else {
+                Vec::new()
+            };
+        }
+    };
+    units.iter().map(|u| u * 1_000).collect()
+}
+
+fn arrow(detail: &dyn Fn(&str) -> Option<String>, which: &str) -> Option<ArrowHead> {
+    let size = |k: &str| match detail(&format!("{which}arrow{k}")).as_deref() {
+        Some("narrow" | "short") => ArrowSize::Small,
+        Some("wide" | "long") => ArrowSize::Large,
+        _ => ArrowSize::Medium,
+    };
+    Some(ArrowHead {
+        kind: match detail(&format!("{which}arrow"))?.as_str() {
+            "block" => ArrowKind::Triangle,
+            "classic" => ArrowKind::Stealth,
+            "diamond" => ArrowKind::Diamond,
+            "oval" => ArrowKind::Oval,
+            "open" => ArrowKind::Arrow,
+            _ => return None,
+        },
+        width: size("width"),
+        length: size("length"),
+    })
+}
+
+/// The preset a shape type number of Word's own (`#_x0000_t13`) stands for
+/// ([MS-ODRAW] 2.4.24, `MSOSPT`).
+fn preset_of_type(id: &str) -> Option<&'static str> {
+    let n: usize = id.rsplit_once("_t")?.1.parse().ok()?;
+    #[rustfmt::skip]
+    const NAMES: [(usize, &[&str]); 12] = [
+        (1, &["rect", "roundRect", "ellipse", "diamond", "triangle", "rtTriangle", "parallelogram",
+            "trapezoid", "hexagon", "octagon", "plus", "star5", "rightArrow"]),
+        (15, &["homePlate", "cube"]),
+        (19, &["arc", "line", "plaque", "can", "donut"]),
+        (32, &["straightConnector1", "bentConnector2", "bentConnector3", "bentConnector4",
+            "bentConnector5", "curvedConnector2", "curvedConnector3", "curvedConnector4",
+            "curvedConnector5", "callout1", "callout2", "callout3", "accentCallout1",
+            "accentCallout2", "accentCallout3", "borderCallout1", "borderCallout2",
+            "borderCallout3", "accentBorderCallout1", "accentBorderCallout2",
+            "accentBorderCallout3", "ribbon", "ribbon2", "chevron", "pentagon", "noSmoking",
+            "star8", "star16", "star32", "wedgeRectCallout", "wedgeRoundRectCallout",
+            "wedgeEllipseCallout", "wave", "foldedCorner", "leftArrow", "downArrow", "upArrow",
+            "leftRightArrow", "upDownArrow", "irregularSeal1", "irregularSeal2", "lightningBolt",
+            "heart"]),
+        (76, &["quadArrow", "leftArrowCallout", "rightArrowCallout", "upArrowCallout",
+            "downArrowCallout", "leftRightArrowCallout", "upDownArrowCallout", "quadArrowCallout",
+            "bevel", "leftBracket", "rightBracket", "leftBrace", "rightBrace", "leftUpArrow",
+            "bentUpArrow", "bentArrow", "star24", "stripedRightArrow", "notchedRightArrow",
+            "blockArc", "smileyFace", "verticalScroll", "horizontalScroll", "circularArrow"]),
+        (101, &["uturnArrow", "curvedRightArrow", "curvedLeftArrow", "curvedUpArrow",
+            "curvedDownArrow", "cloudCallout", "ellipseRibbon", "ellipseRibbon2",
+            "flowChartProcess", "flowChartDecision", "flowChartInputOutput",
+            "flowChartPredefinedProcess", "flowChartInternalStorage", "flowChartDocument",
+            "flowChartMultidocument", "flowChartTerminator", "flowChartPreparation",
+            "flowChartManualInput", "flowChartManualOperation", "flowChartConnector",
+            "flowChartPunchedCard", "flowChartPunchedTape", "flowChartSummingJunction",
+            "flowChartOr", "flowChartCollate", "flowChartSort", "flowChartExtract",
+            "flowChartMerge", "flowChartOfflineStorage", "flowChartOnlineStorage",
+            "flowChartMagneticTape", "flowChartMagneticDisk", "flowChartMagneticDrum",
+            "flowChartDisplay", "flowChartDelay"]),
+        (176, &["flowChartAlternateProcess", "flowChartOffpageConnector"]),
+        (182, &["leftRightUpArrow", "sun", "moon", "bracketPair", "bracePair", "star4",
+            "doubleWave"]),
+        (202, &["rect"]),
+        (75, &["rect"]),
+        (201, &["rect"]),
+        (18, &["star16"]),
+    ];
+    NAMES
+        .iter()
+        .find_map(|(from, names)| names.get(n.checked_sub(*from)?).copied())
+}

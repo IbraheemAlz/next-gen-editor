@@ -1010,6 +1010,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             }],
             ..Default::default()
         };
@@ -1052,6 +1053,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             }],
             ..Default::default()
         };
@@ -1084,6 +1086,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             }],
             ..Default::default()
         };
@@ -1335,6 +1338,7 @@ mod tests {
             },
             anchor: None,
             source_xml: None,
+            drawing: None,
         }
     }
 
@@ -1347,6 +1351,7 @@ mod tests {
             },
             anchor: None,
             source_xml: None,
+            drawing: None,
         }
     }
 
@@ -1525,6 +1530,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             }],
             ..Default::default()
         };
@@ -1564,6 +1570,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             }],
             ..Default::default()
         };

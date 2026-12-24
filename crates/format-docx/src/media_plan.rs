@@ -364,6 +364,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             });
         }
         d.blocks = blocks.into_iter().collect();
@@ -451,6 +452,7 @@ mod tests {
                 },
                 anchor: None,
                 source_xml: None,
+                drawing: None,
             });
         }
         doc.blocks = blocks.into_iter().collect();

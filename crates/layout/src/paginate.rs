@@ -7955,6 +7955,7 @@ mod tests {
                 outline: None,
                 inline: true,
                 note_anchors: vec![(fn_anchor(3), "3".to_string())],
+                text_color: None,
             })),
             drawing: None,
         }));

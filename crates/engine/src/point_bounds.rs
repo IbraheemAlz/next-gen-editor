@@ -413,10 +413,8 @@ fn scan_tables<'a>(roots: impl IntoIterator<Item = &'a Block>) -> Option<String>
     while let Some(block) = stack.pop() {
         match block {
             Block::Paragraph(p) => {
-                for io in &p.inline_objects {
-                    if let crate::InlineKind::TextBox { story, .. } = &io.kind {
-                        stack.extend(story.body.iter());
-                    }
+                for story in p.inline_objects.iter().flat_map(|io| io.stories()) {
+                    stack.extend(story.body.iter());
                 }
             }
             Block::Table(t) => {
@@ -459,9 +457,8 @@ fn scan_paragraph(para: &Paragraph, depth: u32) -> Option<String> {
     {
         return Some(why);
     }
-    for io in &para.inline_objects {
-        if let crate::InlineKind::TextBox { story, .. } = &io.kind
-            && depth < MAX_SCAN_DEPTH
+    for story in para.inline_objects.iter().flat_map(|io| io.stories()) {
+        if depth < MAX_SCAN_DEPTH
             && let Some(why) = scan_blocks(story.body.iter(), depth + 1)
         {
             return Some(why);

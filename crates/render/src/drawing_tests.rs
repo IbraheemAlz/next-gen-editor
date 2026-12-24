@@ -349,6 +349,7 @@ fn a_text_boxs_shape_paints_under_its_story() {
             outline: None,
             inline: false,
             note_anchors: Vec::new(),
+            text_color: None,
         },
         blocks: vec![LayoutBlock::Paragraph(paragraph("in", &[], None, &fonts))],
         floats: Vec::new(),

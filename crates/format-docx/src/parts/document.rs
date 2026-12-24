@@ -2130,6 +2130,7 @@ pub(crate) fn parse_document_xml_with_events(
                                     },
                                     anchor,
                                     source_xml: None,
+                                    drawing: None,
                                 });
                             } else {
                                 let (rel_id, width_emu, height_emu) = scan.image_fields();
@@ -2153,6 +2154,7 @@ pub(crate) fn parse_document_xml_with_events(
                                         },
                                         anchor: scan.anchor,
                                         source_xml: keep_source.then_some(frag),
+                                        drawing: None,
                                     });
                                 }
                             }
@@ -2830,6 +2832,7 @@ pub(crate) fn parse_document_xml_with_events(
                             kind,
                             anchor: None,
                             source_xml: None,
+                            drawing: None,
                         });
                     }
                     /* Issue #335 — `<w:softHyphen/>` (ECMA-376 §17.3.3.29,
@@ -2917,6 +2920,7 @@ pub(crate) fn parse_document_xml_with_events(
                                 kind,
                                 anchor: None,
                                 source_xml: None,
+                                drawing: None,
                             });
                         }
                     }
@@ -2938,6 +2942,7 @@ pub(crate) fn parse_document_xml_with_events(
                             kind: engine::InlineKind::NoteSelfRef { kind },
                             anchor: None,
                             source_xml: None,
+                            drawing: None,
                         });
                     }
                     b"w:bookmarkStart" if in_tbl == 0 && p_start_byte.is_some() => {

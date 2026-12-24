@@ -28,6 +28,8 @@ pub mod paginate;
 pub mod para_border;
 pub mod paragraph;
 pub mod pattern;
+pub mod shape;
+pub mod shape_geometry;
 #[cfg(test)]
 mod tab_tests;
 pub mod table_bidi;
