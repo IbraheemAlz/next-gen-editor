@@ -389,7 +389,9 @@ export function HiddenInput(props: {
            paragraph jump (`ParagraphUp` = this paragraph's start, else
            the previous one's; `ParagraphDown` = the next paragraph's
            start — issue #739, Word for the web). preventDefault stops
-           the textarea from scrolling its own (empty) viewport. */
+           the textarea from scrolling its own (empty) viewport. An arrow
+           that is a shortcut of its own (issue #1240, Alt+Shift+Up) waits
+           for its branch below. */
         const wordJump = chord === 'ctrl';
         const arrow: MoveDirection | undefined =
             e.key === 'ArrowUp'
@@ -409,7 +411,7 @@ export function HiddenInput(props: {
                           ? 'WordRight'
                           : 'Right'
                       : undefined;
-        if (arrow) {
+        if (arrow && shortcut === undefined) {
             e.preventDefault();
             void post({
                 type: 'MOVE_CARET',

@@ -947,7 +947,7 @@ fn a_relationship_id_is_written_as_a_value() {
     assert!(xml.contains(r#"<w:hyperlink r:id="a&amp;b">"#), "{xml}");
 
     let mut picture = String::new();
-    emit_pic_graphic("a&b", 1, 1, &Default::default(), &mut picture);
+    emit_pic_graphic("a&b", 1, 1, (&Default::default(), None), &mut picture);
     let embed = r#"<a:blip r:embed="a&amp;b"/>"#;
     assert!(picture.contains(embed), "{picture}");
 }

@@ -20,6 +20,7 @@ import {
 } from './helpers/combo-pages';
 import { ribbonTool, settle, viewAtRest, viewportScroll } from './helpers/editor';
 import { outline } from './helpers/outline';
+import { applyPageSetup, openPageSetup } from './helpers/page-setup';
 import { decideAll, setTracking } from './helpers/review';
 
 /* Paper, breaks and sections inside something else: a long document, review
@@ -51,18 +52,20 @@ const PORTRAIT = '12240x15840 1440/1440/1440/1440';
 test('the line one works on stays in the window when the paper changes, page 15 of 20 (#1112)', async ({
     page,
 }) => {
-    test.setTimeout(60_000);
+    test.setTimeout(120_000);
     await start(page, book([{ body: lines('line', 1000) }]));
     await page.getByRole('button', { name: /Go to page$/ }).click();
     await page.getByRole('dialog', { name: 'Go to page' }).getByRole('textbox').fill('15');
     await page.keyboard.press('Enter');
     await expect.poll(async () => (await caretAt(page))?.page).toBe(14);
     for (let i = 0; i < 20; i++) await page.keyboard.press('ArrowDown');
+    const seenAfter = (what: string) =>
+        expect
+            .poll(() => caretSeen(page), { message: `${what}: the caret is in the window` })
+            .toBe(true);
     const change = async (button: string, item: string | RegExp) => {
         await choose(page, 'Layout', button, item);
-        await expect
-            .poll(() => caretSeen(page), { message: `${button}: the caret is in the window` })
-            .toBe(true);
+        await seenAfter(button);
     };
     await change('Orientation', 'Landscape');
     await change('Margins', /^Narrow/);
@@ -72,6 +75,12 @@ test('the line one works on stays in the window when the paper changes, page 15 
     await choose(page, 'View', 'Zoom', /Page Width/i);
     await change('Orientation', 'Portrait');
     await change('Orientation', 'Landscape');
+    /* The dialog, which changes several of them at once. */
+    const dialog = await openPageSetup(page);
+    await dialog.getByRole('radio', { name: 'Portrait' }).click();
+    await dialog.getByLabel('Top', { exact: true }).fill('3');
+    await applyPageSetup(page);
+    await seenAfter('Page Setup');
     /* Somebody who looks at another page stays there. */
     const card = (await page.locator('.editor-viewport').boundingBox())!;
     await page.mouse.move(card.x + 700, card.y + 500);
