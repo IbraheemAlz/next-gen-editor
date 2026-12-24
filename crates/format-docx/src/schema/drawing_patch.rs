@@ -1,15 +1,19 @@
-//! Issue #191 - a resized or dragged picture keeps its source markup.
+//! Issues #191 / #853 / #869 - an edited picture keeps its source markup.
 //!
 //! A picture's `<w:drawing>` holds far more than the typed model does: its
-//! alternative text, outline and effects, the crop, the rotation, `a:extLst`
-//! data. Regenerating the element from the typed fields because the user
-//! pulled a handle would drop all of it, so the writer first tries to change
-//! only the numbers the edit changed, inside the source bytes:
+//! alternative text, outline and effects, `a:extLst` data. Regenerating the
+//! element from the typed fields because the user pulled a handle would drop
+//! all of it, so the writer first tries to change only what the edit changed,
+//! inside the source bytes:
 //!
-//! - a resize: `<wp:extent>`, the picture's own `<a:ext>`, the part of
-//!   `<wp:effectExtent>` a rotation needs, and a RELATIVE size
+//! - the size: `<wp:extent>`, the picture's own `<a:ext>`, and a RELATIVE size
 //!   (`<wp14:sizeRelH>` / `sizeRelV`) the fixed one replaces;
-//! - a drag: `<wp:positionH>` / `<wp:positionV>` and `simplePos`.
+//! - the framing: `<a:srcRect>` (crop), the attributes of the picture's
+//!   `<a:xfrm>` (rotation, mirror), and the part of `<wp:effectExtent>` a
+//!   turned frame needs;
+//! - the place and the text wrap: the attributes of `<wp:anchor>`, its two
+//!   positions, its wrap element - and the whole placement element when the
+//!   picture went from "in line with text" to floating or back.
 //!
 //! A shape or a group (issue #856) is patched the same way, its own
 //! transform's `<a:ext>` in proportion (a group's members scale with it). It
@@ -21,24 +25,55 @@
 //! ([`super::drawing::scan_drawing`]) and regenerates from the typed fields
 //! when it does not read back as exactly the live object.
 
-use engine::{ImageFraming, InlineKind, InlineObject};
-use quick_xml::events::Event;
-use quick_xml::reader::Reader;
+use core::ops::Range;
 
-use super::drawing::scan_drawing;
+use engine::{FloatAnchor, ImageCrop, ImageFraming, InlineKind, InlineObject};
+
+use super::drawing::{DrawingScan, scan_drawing};
+use super::drawing_places::{Places, attr, foreign_attrs, int_attr, with_attr, without_attr};
 use super::mce::select_branch;
-use super::wp_anchor::{emit_position_h, emit_position_v};
+use super::wp_anchor::{
+    anchor_attrs, emit_effect_extent, emit_placement, emit_position_h, emit_position_v,
+    emit_simple_pos, wrap_element,
+};
 
-/// One replacement in the source: bytes `start..end` become `text`.
-struct Edit {
-    start: usize,
-    end: usize,
-    text: String,
+/// The replacements to make in the source, and the source.
+struct Edits<'a> {
+    text: &'a str,
+    /// Bytes `range` become `text`; an empty range inserts.
+    list: Vec<(Range<usize>, String)>,
 }
 
-/// `src` (a `<w:drawing>`) with the extents and the fixed offsets of `obj`;
-/// `None` when it is not a plain drawing of the same picture or shape, or
-/// something besides its size and position changed.
+impl Edits<'_> {
+    /// The bytes at `at` become `new`, when that is a change.
+    fn set(&mut self, at: &Range<usize>, new: String) {
+        if self.text.get(at.clone()) != Some(new.as_str()) {
+            self.list.push((at.clone(), new));
+        }
+    }
+
+    fn insert(&mut self, at: usize, new: String) {
+        self.list.push((at..at, new));
+    }
+
+    /// The source with every edit made; `None` when two of them overlap.
+    fn apply(mut self) -> Option<String> {
+        /* Stable: two insertions at one place stay in the order made. */
+        self.list.sort_by_key(|(at, _)| (at.start, at.end));
+        let mut out = String::with_capacity(self.text.len() + 64);
+        let mut cursor = 0usize;
+        for (at, new) in &self.list {
+            out.push_str(self.text.get(cursor..at.start)?);
+            out.push_str(new);
+            cursor = at.end;
+        }
+        out.push_str(self.text.get(cursor..)?);
+        Some(out)
+    }
+}
+
+/// `src` (a `<w:drawing>`) with the size, framing and placement of `obj`;
+/// `None` when it is not a plain drawing of the same picture or shape.
 pub fn patch_drawing(obj: &InlineObject, src: &[u8]) -> Option<String> {
     if obj.drawing.is_none() || !src.starts_with(b"<mc:AlternateContent") {
         return patch_element(obj, src);
@@ -63,7 +98,7 @@ fn patch_element(obj: &InlineObject, src: &[u8]) -> Option<String> {
         return None;
     };
     /* An `mc:AlternateContent` carries a VML twin the patch would leave
-    stale, and VML itself has no extents to patch. */
+    stale, and VML itself has none of these elements. */
     if !src.starts_with(b"<w:drawing") {
         return None;
     }
@@ -71,125 +106,35 @@ fn patch_element(obj: &InlineObject, src: &[u8]) -> Option<String> {
     let scan = scan_drawing(src);
     /* A shape names no picture; one inside a group is not the object's. */
     let same = !rel_id.is_empty() && scan.rel_id.as_deref() == Some(rel_id);
-    if !(same || rel_id.is_empty() && obj.drawing.is_some()) || scan.framing != *framing {
+    if !(same || rel_id.is_empty() && obj.drawing.is_some())
+        || scan.framing.washout != framing.washout
+    {
         return None;
     }
+    let at = Places::of(text)?;
     /* An extent the reader could not use (garbage) is the 0 the model shows;
     a drawing with no `<wp:extent>` to write into fails the re-scan. */
     let (_, old_w, old_h) = scan.image_fields();
-    let old = (old_w, old_h);
-    let new = (*width_emu, *height_emu);
     let plan = Plan {
-        framing,
-        old,
-        new,
-        extent: if scan.extent_is_bounds {
-            framing.bounds_emu(new.0, new.1)
-        } else {
-            new
-        },
+        scan: &scan,
+        now: framing,
+        old: (old_w, old_h),
+        new: (*width_emu, *height_emu),
+        at: &at,
     };
-    let (was, now) = (scan.anchor.as_deref(), obj.anchor.as_deref());
-    if was.is_some() != now.is_some() {
-        return None;
+    let mut edits = Edits {
+        text,
+        list: Vec::new(),
+    };
+    plan.size(&mut edits);
+    plan.framing(&mut edits);
+    match (scan.anchor.as_deref(), obj.anchor.as_deref()) {
+        (None, None) => {}
+        (Some(was), Some(now)) => move_anchor(was, now, &at, &mut edits),
+        (None, Some(now)) => float(now, &at, &mut edits),
+        (Some(_), None) => set_in_line(&at, &mut edits),
     }
-    let moved = was.zip(now).map_or((false, false, false), |(was, now)| {
-        (
-            was.position_h != now.position_h,
-            was.position_v != now.position_v,
-            was.simple_pos != now.simple_pos,
-        )
-    });
-
-    let mut edits: Vec<Edit> = Vec::new();
-    let mut reader = Reader::from_reader(src);
-    reader.config_mut().trim_text(false);
-    let mut buf = Vec::new();
-    let mut path: Vec<Vec<u8>> = Vec::new();
-    /* Start of the open `<wp:positionH>` / `V` / `<wp14:sizeRel*>`. */
-    let mut element_start = 0usize;
-    let mut prev = 0usize;
-    loop {
-        let ev = reader.read_event_into(&mut buf).ok()?;
-        let pos = reader.buffer_position() as usize;
-        let tag = text.get(prev..pos)?;
-        match ev {
-            Event::Eof => break,
-            Event::Start(e) => {
-                path.push(e.name().as_ref().to_vec());
-                if path.len() == 3 {
-                    element_start = prev;
-                }
-                if path.len() == 2 && moved.2 {
-                    let on = now.is_some_and(|a| a.simple_pos);
-                    edits.push(Edit {
-                        start: prev,
-                        end: pos,
-                        text: with_attr(tag, "simplePos", if on { "1" } else { "0" }),
-                    });
-                }
-                if let Some(text) = plan.tag(&path, tag) {
-                    edits.push(Edit {
-                        start: prev,
-                        end: pos,
-                        text,
-                    });
-                }
-            }
-            Event::Empty(e) => {
-                path.push(e.name().as_ref().to_vec());
-                if let Some(text) = plan.tag(&path, tag) {
-                    edits.push(Edit {
-                        start: prev,
-                        end: pos,
-                        text,
-                    });
-                }
-                path.pop();
-            }
-            Event::End(_) => {
-                let name = path.pop()?;
-                if path.len() == 2 {
-                    let element = text.get(element_start..pos)?;
-                    let mut out = String::new();
-                    let replaced = match (name.as_slice(), now) {
-                        (b"wp:positionH", Some(a)) if moved.0 => {
-                            emit_position_h(a, &mut out);
-                            true
-                        }
-                        (b"wp:positionV", Some(a)) if moved.1 => {
-                            emit_position_v(a, &mut out);
-                            true
-                        }
-                        /* A size relative to the page would win over the
-                        fixed one the user just set. */
-                        (b"wp14:sizeRelH", _) => old.0 != new.0 && is_relative(element),
-                        (b"wp14:sizeRelV", _) => old.1 != new.1 && is_relative(element),
-                        _ => false,
-                    };
-                    if replaced {
-                        edits.push(Edit {
-                            start: element_start,
-                            end: pos,
-                            text: out,
-                        });
-                    }
-                }
-            }
-            _ => {}
-        }
-        prev = pos;
-        buf.clear();
-    }
-    let mut out = String::with_capacity(text.len() + 32);
-    let mut cursor = 0usize;
-    for e in edits {
-        out.push_str(text.get(cursor..e.start)?);
-        out.push_str(&e.text);
-        cursor = e.end;
-    }
-    out.push_str(text.get(cursor..)?);
-    Some(out)
+    edits.apply()
 }
 
 /// A `<wp14:sizeRelH>` / `sizeRelV` naming a percentage other than 0 (0 is
@@ -202,161 +147,306 @@ fn is_relative(element: &str) -> bool {
     inner.is_some_and(|v| v.trim().parse::<i64>() != Ok(0))
 }
 
-/// The size change of one drawing.
+/// The change of one drawing's size and framing.
 struct Plan<'a> {
-    framing: &'a ImageFraming,
+    /// What the source says.
+    scan: &'a DrawingScan,
+    /// The framing it is to say.
+    now: &'a ImageFraming,
     old: (i64, i64),
     new: (i64, i64),
-    /// What `<wp:extent>` says after the change.
-    extent: (i64, i64),
+    at: &'a Places,
+}
+
+/// `tag` with the two numbers of a size.
+fn sized(tag: &str, (w, h): (i64, i64)) -> String {
+    with_attr(&with_attr(tag, "cx", &w.to_string()), "cy", &h.to_string())
 }
 
 impl Plan<'_> {
-    /// The start (or empty) tag at `path` re-written for the new size, when
-    /// it carries one.
-    fn tag(&self, path: &[Vec<u8>], tag: &str) -> Option<String> {
-        if self.old == self.new {
-            return None;
+    fn turned(&self) -> bool {
+        self.scan.framing.rotation != self.now.rotation
+    }
+
+    fn size(&self, edits: &mut Edits) {
+        let (text, at) = (edits.text, self.at);
+        if self.old == self.new && !self.turned() {
+            return;
         }
-        let leaf = path.last()?.as_slice();
-        let sized = |(w, h): (i64, i64)| {
-            let wide = with_attr(tag, "cx", &w.to_string());
-            Some(with_attr(&wide, "cy", &h.to_string()))
-        };
-        match (path.len(), leaf) {
-            (3, b"wp:extent") => sized(self.extent),
-            (3, b"wp:effectExtent") if self.framing.rotation != 0 => Some(self.effect_extent(tag)),
-            (8, b"a:ext") if is_own_transform(path) => {
-                /* The two extents agree in Word's files; elsewhere the
-                picture's own keeps its proportion to the drawing's, inside
-                the bound every drawing measure has. */
-                let scaled = |name: &str, old: i64, new: i64| match int_attr(tag, name) {
-                    Some(v) if v != old && old > 0 => {
-                        let v = i128::from(v) * i128::from(new) / i128::from(old);
-                        v.clamp(0, i128::from(engine::MAX_DRAWING_EMU)) as i64
-                    }
-                    _ => new,
-                };
-                sized((
-                    scaled("cx", self.old.0, self.new.0),
-                    scaled("cy", self.old.1, self.new.1),
-                ))
+        if let Some(c) = at.child(text, "wp:extent") {
+            /* What `<wp:extent>` says: the frame, or the turned frame's box
+            for a producer that spelled that. */
+            let says = |framing: &ImageFraming, (w, h): (i64, i64)| {
+                if self.scan.extent_is_bounds {
+                    framing.bounds_emu(w, h)
+                } else {
+                    (w, h)
+                }
+            };
+            let new = says(self.now, self.new);
+            if new != says(&self.scan.framing, self.old) {
+                edits.set(&c.tag, sized(&text[c.tag.clone()], new));
             }
-            _ => None,
         }
+        if let Some(tag) = &at.extent {
+            /* The two extents agree in Word's files; elsewhere the picture's
+            own keeps its proportion to the drawing's, inside the bound every
+            drawing measure has. A turned frame is told from its bounding box
+            by the two being equal, so a new turn writes the size itself. */
+            let source = &text[tag.clone()];
+            let scaled = |name: &str, old: i64, new: i64| match int_attr(source, name) {
+                Some(v) if v != old && old > 0 && !self.turned() => {
+                    let v = i128::from(v) * i128::from(new) / i128::from(old);
+                    v.clamp(0, i128::from(engine::MAX_DRAWING_EMU)) as i64
+                }
+                _ => new,
+            };
+            let new = (
+                scaled("cx", self.old.0, self.new.0),
+                scaled("cy", self.old.1, self.new.1),
+            );
+            edits.set(tag, sized(source, new));
+        }
+        /* A size relative to the page would win over the fixed one the user
+        just set. */
+        for (name, changed) in [
+            ("wp14:sizeRelH", self.old.0 != self.new.0),
+            ("wp14:sizeRelV", self.old.1 != self.new.1),
+        ] {
+            if changed
+                && let Some(c) = at.child(text, name)
+                && is_relative(&text[c.span.clone()])
+            {
+                edits.set(&c.span, String::new());
+            }
+        }
+        self.effect_extent(edits);
     }
 
     /// `<wp:effectExtent>` with the rotation's share exchanged: what an
-    /// effect (a shadow) adds on top stays, and an edge a producer left at 0
-    /// although the turned frame reaches past it stays 0.
-    fn effect_extent(&self, tag: &str) -> String {
-        let (was_h, was_v) = self.framing.effect_extent_emu(self.old.0, self.old.1);
-        let (now_h, now_v) = self.framing.effect_extent_emu(self.new.0, self.new.1);
-        let mut out = tag.to_string();
-        for (edge, was, now) in [
-            ("l", was_h, now_h),
-            ("t", was_v, now_v),
-            ("r", was_h, now_h),
-            ("b", was_v, now_v),
-        ] {
-            let Some(v) = int_attr(&out, edge) else {
-                continue;
-            };
-            if v == 0 && was > 0 {
-                continue;
+    /// effect (a shadow) adds on top stays. While the angle stays, an edge a
+    /// producer left at 0 although the turned frame reaches past it stays 0.
+    fn effect_extent(&self, edits: &mut Edits) {
+        let was = self.scan.framing.effect_extent_emu(self.old.0, self.old.1);
+        let now = self.now.effect_extent_emu(self.new.0, self.new.1);
+        if was == now {
+            return;
+        }
+        let Some(c) = self.at.child(edits.text, "wp:effectExtent") else {
+            /* Optional, right behind the extent. A resize alone goes by the
+            source, which said nothing. */
+            if self.turned()
+                && let Some(c) = self.at.child(edits.text, "wp:extent")
+            {
+                let mut new = String::new();
+                emit_effect_extent(now, &mut new);
+                edits.insert(c.span.end, new);
             }
-            let v = v.saturating_sub(was).saturating_add(now).max(0);
-            out = with_attr(&out, edge, &v.to_string());
-        }
-        out
-    }
-}
-
-/// `path` is the `<a:ext>` of the `<a:xfrm>` of the drawing's own picture,
-/// shape or group.
-fn is_own_transform(path: &[Vec<u8>]) -> bool {
-    let path: Vec<&[u8]> = path[2..].iter().map(Vec::as_slice).collect();
-    matches!(
-        path.as_slice(),
-        [
-            b"a:graphic",
-            b"a:graphicData",
-            object,
-            properties,
-            b"a:xfrm",
-            b"a:ext",
-        ] if matches!(
-            (*object, *properties),
-            (b"pic:pic", b"pic:spPr") | (b"wps:wsp", b"wps:spPr") | (b"wpg:wgp", b"wpg:grpSpPr")
-        )
-    )
-}
-
-/// The byte range of attribute `name`'s value in a start tag.
-fn attr_value_range(tag: &str, name: &str) -> Option<core::ops::Range<usize>> {
-    let bytes = tag.as_bytes();
-    let ws = |b: u8| b.is_ascii_whitespace();
-    /* Past the element's name. */
-    let mut i = bytes
-        .iter()
-        .position(|&b| ws(b) || b == b'>' || b == b'/')?;
-    loop {
-        while i < bytes.len() && ws(bytes[i]) {
-            i += 1;
-        }
-        let key_start = i;
-        while i < bytes.len() && !ws(bytes[i]) && !matches!(bytes[i], b'=' | b'>' | b'/') {
-            i += 1;
-        }
-        let key = tag.get(key_start..i)?;
-        if key.is_empty() {
-            return None;
-        }
-        while i < bytes.len() && (ws(bytes[i]) || bytes[i] == b'=') {
-            i += 1;
-        }
-        let quote = *bytes.get(i).filter(|q| matches!(q, b'"' | b'\''))?;
-        let start = i + 1;
-        let end = start + bytes.get(start..)?.iter().position(|&b| b == quote)?;
-        if key == name {
-            return Some(start..end);
-        }
-        i = end + 1;
-    }
-}
-
-fn int_attr(tag: &str, name: &str) -> Option<i64> {
-    tag.get(attr_value_range(tag, name)?)?.trim().parse().ok()
-}
-
-/// `tag` with attribute `name` set to `value` (a number: nothing to escape),
-/// its spelling and place kept; appended when the tag does not have it.
-fn with_attr(tag: &str, name: &str, value: &str) -> String {
-    let mut out = tag.to_string();
-    match attr_value_range(tag, name) {
-        Some(r) => out.replace_range(r, value),
-        None => {
-            let close = if tag.ends_with("/>") {
-                tag.len() - 2
-            } else {
-                tag.len() - 1
+            return;
+        };
+        let mut out = edits.text[c.tag.clone()].to_string();
+        for (edge, was, now) in [
+            ("l", was.0, now.0),
+            ("t", was.1, now.1),
+            ("r", was.0, now.0),
+            ("b", was.1, now.1),
+        ] {
+            let v = match int_attr(&out, edge) {
+                Some(0) | None if !self.turned() && was > 0 => continue,
+                Some(v) => v.saturating_sub(was),
+                None if self.turned() => 0,
+                None => continue,
             };
-            out.insert_str(
-                tag[..close].trim_end().len(),
-                &format!(" {name}=\"{value}\""),
-            );
+            /* A new turn starts from what the old one did not account for. */
+            let v = if self.turned() { v.max(0) } else { v };
+            out = with_attr(&out, edge, &v.saturating_add(now).max(0).to_string());
+        }
+        edits.set(&c.tag, out);
+    }
+
+    fn framing(&self, edits: &mut Edits) {
+        let (was, now) = (&self.scan.framing, self.now);
+        let (text, at) = (edits.text, self.at);
+        if was.crop != now.crop {
+            match (&at.src_rect, &at.blip) {
+                (Some(tag), _) => edits.set(tag, cropped(&text[tag.clone()], &now.crop)),
+                (None, Some(blip)) => edits.insert(blip.end, source_rect(&now.crop)),
+                (None, None) => {}
+            }
+        }
+        if (was.rotation, was.flip_h, was.flip_v) == (now.rotation, now.flip_h, now.flip_v) {
+            return;
+        }
+        match (&at.transform, &at.properties) {
+            (Some(tag), _) => {
+                let mut out = text[tag.clone()].to_string();
+                for (name, was, now) in [
+                    ("rot", was.rotation, now.rotation),
+                    ("flipH", was.flip_h.into(), now.flip_h.into()),
+                    ("flipV", was.flip_v.into(), now.flip_v.into()),
+                ] {
+                    if was != now {
+                        out = if now == 0 {
+                            without_attr(&out, name)
+                        } else {
+                            with_attr(&out, name, &now.to_string())
+                        };
+                    }
+                }
+                edits.set(tag, out);
+            }
+            /* No transform: it comes first in the picture's properties. */
+            (None, Some(tag)) => {
+                let (cx, cy) = self.new;
+                let transform = format!(
+                    "<a:xfrm{}><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm>",
+                    transform_attrs(now)
+                );
+                match text[tag.clone()].strip_suffix("/>") {
+                    Some(open) => {
+                        let name = open.split_whitespace().next().unwrap_or(open);
+                        edits.set(
+                            tag,
+                            format!("{}>{transform}</{}>", open.trim_end(), &name[1..]),
+                        );
+                    }
+                    None => edits.insert(tag.end, transform),
+                }
+            }
+            (None, None) => {}
+        }
+    }
+}
+
+/// `<a:srcRect>` of a cropped picture.
+pub(crate) fn source_rect(crop: &ImageCrop) -> String {
+    cropped("<a:srcRect/>", crop)
+}
+
+/// The `<a:xfrm>` attributes of a turned or mirrored picture.
+pub(crate) fn transform_attrs(framing: &ImageFraming) -> String {
+    let mut out = String::new();
+    if framing.rotation != 0 {
+        out.push_str(&format!(" rot=\"{}\"", framing.rotation));
+    }
+    if framing.flip_h {
+        out.push_str(" flipH=\"1\"");
+    }
+    if framing.flip_v {
+        out.push_str(" flipV=\"1\"");
+    }
+    out
+}
+
+/// An `<a:srcRect>` tag saying `crop`; an edge that neither cuts nor pads is
+/// left out. The source's percent sign (ISO 29500 Strict) is kept.
+fn cropped(tag: &str, crop: &ImageCrop) -> String {
+    let percent = tag.contains('%');
+    let mut out = tag.to_string();
+    for (edge, v) in [
+        ("l", crop.left),
+        ("t", crop.top),
+        ("r", crop.right),
+        ("b", crop.bottom),
+    ] {
+        if v == 0 {
+            out = without_attr(&out, edge);
+        } else if attr(&out, edge).and_then(|v| v.trim().parse().ok()) != Some(v) {
+            let v = if percent {
+                format!("{}%", f64::from(v) / 1_000.0)
+            } else {
+                v.to_string()
+            };
+            out = with_attr(&out, edge, &v);
         }
     }
     out
 }
 
+/// A floating object stays one: what `now` says otherwise than `was`.
+fn move_anchor(was: &FloatAnchor, now: &FloatAnchor, at: &Places, edits: &mut Edits) {
+    let text = edits.text;
+    let mut open = text[at.open.clone()].to_string();
+    for ((name, was), (_, now)) in anchor_attrs(was).iter().zip(anchor_attrs(now)) {
+        if *was != now {
+            open = with_attr(&open, name, &now);
+        }
+    }
+    edits.set(&at.open, open);
+    let mut child = |name: &str, changed: bool, emit: &dyn Fn(&mut String)| {
+        if changed && let Some(c) = at.child(text, name) {
+            let mut new = String::new();
+            emit(&mut new);
+            edits.set(&c.span, new);
+        }
+    };
+    child(
+        "wp:simplePos",
+        (was.simple_pos_x_emu, was.simple_pos_y_emu)
+            != (now.simple_pos_x_emu, now.simple_pos_y_emu),
+        &|out| emit_simple_pos(now, out),
+    );
+    child("wp:positionH", was.position_h != now.position_h, &|out| {
+        emit_position_h(now, out)
+    });
+    child("wp:positionV", was.position_v != now.position_v, &|out| {
+        emit_position_v(now, out)
+    });
+    match (at.wrap(), at.child(text, "wp:docPr")) {
+        (Some(c), _) => edits.set(&c.span, wrap_element(now)),
+        /* Required by the schema. A file without one gets it with the first
+        change, in front of the element it has to precede. */
+        (None, Some(c)) if was.wrap != now.wrap => edits.insert(c.span.start, wrap_element(now)),
+        _ => {}
+    }
+}
+
+/// "In line with text" becomes floating (issue #137): the start tag with the
+/// two positions, the wrap element, the end tag. The attributes the anchor
+/// does not own (`wp14:anchorId`, a namespace) stay.
+fn float(now: &FloatAnchor, at: &Places, edits: &mut Edits) {
+    let mut open = String::new();
+    emit_placement(now, &foreign_attrs(&edits.text[at.open.clone()]), &mut open);
+    edits.set(&at.open, open);
+    if let Some(c) = at.child(edits.text, "wp:docPr") {
+        edits.insert(c.span.start, wrap_element(now));
+    }
+    edits.set(&at.close, "</wp:anchor>".into());
+}
+
+/// Floating becomes "in line with text": the elements only an anchor has go.
+/// Word writes the four distances of an in-line object as 0.
+fn set_in_line(at: &Places, edits: &mut Edits) {
+    let text = edits.text;
+    let open = format!(
+        "<wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"{}>",
+        foreign_attrs(&text[at.open.clone()])
+    );
+    edits.set(&at.open, open);
+    let gone = [
+        "wp:simplePos",
+        "wp:positionH",
+        "wp:positionV",
+        "wp14:sizeRelH",
+        "wp14:sizeRelV",
+    ];
+    for c in gone
+        .iter()
+        .filter_map(|name| at.child(text, name))
+        .chain(at.wrap())
+    {
+        edits.set(&c.span, String::new());
+    }
+    edits.set(&at.close, "</wp:inline>".into());
+}
+
 #[cfg(test)]
-mod tests {
+pub(in crate::schema) mod tests {
     use super::*;
-    use engine::{FloatOffset, HRelativeFrom, ImageCrop, VRelativeFrom};
+    use engine::{FloatOffset, HRelativeFrom, VRelativeFrom};
 
     /// A Word-shaped anchored picture, cropped and lying on its side.
-    fn drawing(open: &str, close: &str, effect: &str) -> String {
+    pub(in crate::schema) fn drawing(open: &str, close: &str, effect: &str) -> String {
         format!(
             concat!(
                 r#"<w:drawing>{open}<wp:extent cx="1828800" cy="914400"/>{effect}"#,
@@ -377,15 +467,16 @@ mod tests {
         )
     }
 
-    const ANCHOR: &str = concat!(
+    pub(in crate::schema) const ANCHOR: &str = concat!(
         r#"<wp:anchor distT="0" distB="0" distL="114300" distR="114300" simplePos="1" relativeHeight="251658240" "#,
         r#"behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1" wp14:anchorId="1A2B3C4D"><wp:simplePos x="5" y="6"/>"#,
         r#"<wp:positionH relativeFrom="margin"><wp:align>right</wp:align></wp:positionH>"#,
         r#"<wp:positionV relativeFrom="paragraph"><wp:posOffset>12700</wp:posOffset></wp:positionV>"#
     );
-    const EFFECT: &str = r#"<wp:effectExtent l="0" t="457200" r="19050" b="438150"/>"#;
+    pub(in crate::schema) const EFFECT: &str =
+        r#"<wp:effectExtent l="0" t="457200" r="19050" b="438150"/>"#;
 
-    fn object(src: &str) -> InlineObject {
+    pub(in crate::schema) fn object(src: &str) -> InlineObject {
         let scan = scan_drawing(src.as_bytes());
         let (rel_id, width_emu, height_emu) = scan.image_fields();
         InlineObject {
@@ -403,7 +494,7 @@ mod tests {
         }
     }
 
-    fn resize(obj: &mut InlineObject, w: i64, h: i64) {
+    pub(in crate::schema) fn resize(obj: &mut InlineObject, w: i64, h: i64) {
         if let InlineKind::Image {
             width_emu,
             height_emu,
@@ -573,7 +664,7 @@ mod tests {
     fn anything_else_is_not_patched() {
         let src = drawing(ANCHOR, "</wp:anchor>", EFFECT);
         let obj = object(&src);
-        /* Another picture, another rotation, no longer floating. */
+        /* Another picture; the pale look, which is an effect of the blip. */
         let mut other = obj.clone();
         if let InlineKind::Image { rel_id, .. } = &mut other.kind {
             *rel_id = "rId6".into();
@@ -581,32 +672,11 @@ mod tests {
         assert_eq!(patch_drawing(&other, src.as_bytes()), None);
         let mut other = obj.clone();
         if let InlineKind::Image { framing, .. } = &mut other.kind {
-            framing.rotation = 0;
+            framing.washout = true;
         }
-        assert_eq!(patch_drawing(&other, src.as_bytes()), None);
-        let mut other = obj.clone();
-        other.anchor = None;
         assert_eq!(patch_drawing(&other, src.as_bytes()), None);
         /* VML and an AlternateContent have no single set of extents. */
         let pict = r#"<w:pict><v:shape style="width:72pt;height:36pt"><v:imagedata r:id="rId5"/></v:shape></w:pict>"#;
         assert_eq!(patch_drawing(&object(pict), pict.as_bytes()), None);
-    }
-
-    #[test]
-    fn attributes_are_set_in_place() {
-        assert_eq!(
-            with_attr("<a:ext  cx = '1' cy=\"2\" />", "cx", "9"),
-            "<a:ext  cx = '9' cy=\"2\" />"
-        );
-        assert_eq!(
-            with_attr("<a:ext cy=\"2\"/>", "cx", "9"),
-            "<a:ext cy=\"2\" cx=\"9\"/>"
-        );
-        assert_eq!(with_attr("<a:ext>", "cx", "9"), "<a:ext cx=\"9\">");
-        /* A name inside a value, or a longer name, is no match. */
-        assert_eq!(
-            with_attr("<p a=\"cx='3'\" ccx=\"4\" cx=\"5\">", "cx", "9"),
-            "<p a=\"cx='3'\" ccx=\"4\" cx=\"9\">"
-        );
     }
 }

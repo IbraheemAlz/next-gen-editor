@@ -1,55 +1,26 @@
 /**
  * InsertImageButton — Insert > Picture.
  *
- * Opens a hidden <input type="file" accept="image/*">, reads the chosen
- * blob into a Uint8Array, probes the image's intrinsic dimensions via an
- * off-DOM Image, then dispatches Command::InsertImage with the ImageBlob
- * + an ImageFit mode. The arrow beside the button says how large the picture
- * comes in (issue #44) and asks for the file.
+ * Opens the file picker for one picture or several and puts them in at the
+ * engine's own caret, in whatever is being edited: the text, a table cell, a
+ * header or footer, a note, a text box (issue #897). `@nge/core`
+ * `readPictures` says which files are pictures; the others are named by the
+ * recovery banner. The arrow beside the button says how large the pictures
+ * come in (issue #44) and asks for the files.
  */
 import { createSignal, For, Show, type Component } from 'solid-js';
 import {
     createEditorCommands,
     createEditorState,
+    readPictures,
+    useEngine,
     type ImageFit,
-    type ImageBlob,
 } from '@nge/core';
 import { createMenu } from './createMenu';
 import { Chevron, Icon } from './icons';
 import { protectionGate } from './protectionGate';
 
 const ACCEPT = 'image/png,image/jpeg,image/gif,image/webp';
-
-async function probeImageDimensions(
-    bytes: Uint8Array,
-    mime: string,
-): Promise<{ width: number; height: number }> {
-    /* createImageBitmap fails on some browsers for SVG / animated; fall
-     * back to <img>. */
-    const blob = new Blob([bytes as BlobPart], { type: mime });
-    if (typeof createImageBitmap === 'function') {
-        try {
-            const bmp = await createImageBitmap(blob);
-            const dims = { width: bmp.width, height: bmp.height };
-            bmp.close?.();
-            return dims;
-        } catch {
-            /* fall through */
-        }
-    }
-    const url = URL.createObjectURL(blob);
-    try {
-        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-            const el = new Image();
-            el.onload = () => resolve(el);
-            el.onerror = () => reject(new Error('image decode failed'));
-            el.src = url;
-        });
-        return { width: img.naturalWidth, height: img.naturalHeight };
-    } finally {
-        URL.revokeObjectURL(url);
-    }
-}
 
 const FIT_MODES: readonly { fit: ImageFit; label: string; hint: string }[] = [
     { fit: 'FitWidth', label: 'Fit width', hint: 'Never wider than the text' },
@@ -63,6 +34,7 @@ export interface InsertImageButtonProps {
 }
 
 export const InsertImageButton: Component<InsertImageButtonProps> = (props) => {
+    const engine = useEngine();
     const cmd = createEditorCommands();
     const state = createEditorState();
     /* Issue #449 - INSERT_IMAGE is refused by every protection mode. */
@@ -72,19 +44,14 @@ export const InsertImageButton: Component<InsertImageButtonProps> = (props) => {
     const [fit, setFit] = createSignal<ImageFit>(props.defaultFit ?? 'FitWidth');
     let inputEl: HTMLInputElement | undefined;
 
-    const onPick = async (file: File) => {
-        if (gate.locked()) return;
+    const onPick = async (files: File[]) => {
+        if (files.length === 0 || gate.locked()) return;
         setBusy(true);
         try {
-            const bytes = new Uint8Array(await file.arrayBuffer());
-            const { width, height } = await probeImageDimensions(bytes, file.type);
-            const blob: ImageBlob = {
-                bytes,
-                mime: file.type,
-                width,
-                height,
-            };
-            await cmd.insertImageAtCaret(blob, fit());
+            const { pictures, leftOut } = await readPictures(files);
+            engine.reportPasteNotes?.(leftOut);
+            if (pictures.length === 0) return;
+            await cmd.insertImageAtCaret(pictures, fit());
         } finally {
             setBusy(false);
             if (inputEl) inputEl.value = '';
@@ -92,7 +59,6 @@ export const InsertImageButton: Component<InsertImageButtonProps> = (props) => {
     };
 
     const disabled = () => busy() || gate.locked();
-    const title = (base: string) => gate.refusal()?.title ?? base;
     const choose = (mode: ImageFit) => {
         menu.close();
         setFit(mode);
@@ -105,7 +71,7 @@ export const InsertImageButton: Component<InsertImageButtonProps> = (props) => {
                 class="nge-btn"
                 type="button"
                 aria-label="Insert image"
-                title={title('Insert a picture from this device')}
+                title={gate.title('Insert a picture from this device')}
                 disabled={disabled()}
                 onClick={() => inputEl?.click()}
             >
@@ -116,7 +82,7 @@ export const InsertImageButton: Component<InsertImageButtonProps> = (props) => {
                 class="nge-btn nge-split__arrow"
                 type="button"
                 aria-label="Picture size"
-                title={title('How large the picture comes in')}
+                title={gate.title('How large the picture comes in')}
                 disabled={disabled()}
                 {...menu.trigger}
             >
@@ -147,12 +113,10 @@ export const InsertImageButton: Component<InsertImageButtonProps> = (props) => {
             <input
                 ref={(el) => (inputEl = el)}
                 type="file"
+                multiple
                 accept={ACCEPT}
                 style={{ display: 'none' }}
-                onChange={(e) => {
-                    const file = e.currentTarget.files?.[0];
-                    if (file) void onPick(file);
-                }}
+                onChange={(e) => void onPick([...(e.currentTarget.files ?? [])])}
             />
         </div>
     );

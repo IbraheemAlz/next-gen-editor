@@ -273,10 +273,10 @@ paths:
     (`textbox::inside_a_story`), or no snapshot of the document restores.
   - The model is a READ-ONLY view: an object with a drawing is written from
     its source bytes, so a zero-edit save and an edit beside it change nothing
-    in it. A resize or a drag patches the extent, the object's own `<a:ext>`
-    and the positions (`schema::drawing_patch`, the #191 patch; inside an
-    `mc:AlternateContent` the selected branch only); a wrap change and VML keep
-    the old bytes (#941). A NEW field of `engine::Drawing` needs its bound in
+    in it. A resize, a drag or a new wrap patches the extent, the object's own
+    `<a:ext>`, the positions and the wrap element (`schema::drawing_patch`, the
+    #191 patch; inside an `mc:AlternateContent` the selected branch only); VML
+    keeps the old bytes (#941). A NEW field of `engine::Drawing` needs its bound in
     `Drawing::repair_bounds` (exhaustive destructure).
   - An object with exactly ONE `<w:txbxContent>` stays a text box; one with
     several becomes an atomic object (`InlineKind::Image` with no picture),
@@ -842,13 +842,13 @@ the writer replays:
   are re-emitted only while a re-parse of the bytes still yields the live
   typed fields; a changed section is its source element with only the changed
   children in it (#102, `ppr_splice::splice_sect_pr`, read back before it is
-  used). Issue #191 — a resized or
-  dragged picture's `<w:drawing>` is PATCHED (`schema::drawing_patch`): only
+  used). Issue #191 — an edited
+  picture's `<w:drawing>` is PATCHED (`schema::drawing_patch`): only
   `<wp:extent>`, the picture's `<a:ext>`, the rotation's share of
   `<wp:effectExtent>`, a relative `<wp14:sizeRelH>` / `V` the new size
-  replaces, and the positions change, so crop, rotation, alternative text,
-  outline and effects keep their bytes; the patch is verified by the same
-  re-scan, and what it cannot express (a wrap change, #869; VML) regenerates
+  replaces, and what was edited (position, wrap, crop, turn: `pictures.md`)
+  change, so alternative text, outline and effects keep their bytes; the patch
+  is verified by the same re-scan, and what it cannot express (VML) regenerates
   from the typed fields, `framing` included. Harness: `tools/roundtrip` step 95
   (`framed_pictures.docx`). An object with no picture (shape, chart, OLE) has
   no regeneration and is ALWAYS written from its bytes — never dropped. Text

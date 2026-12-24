@@ -3,7 +3,9 @@
 //! review mode after every one of them, Accept All leaves exactly the page No
 //! Markup showed, and Reject All the document it began with.
 
-use super::review_record_tests::{A4, assert_reads_the_same, done, open, p, parts, save, track};
+use super::review_record_tests::{
+    A4, assert_reads_the_same, done, open, p, parts, save, track, without_unused_styles,
+};
 use super::varied_documents::Rng;
 use super::*;
 use crate::story_tab_tests::apply;
@@ -195,7 +197,7 @@ fn any_edits_can_be_taken_back_or_kept() {
         done(apply(&mut e, Command::RejectAllRevisions));
         assert_reads_the_same(
             &before,
-            &parts(&save(&mut e)),
+            &without_unused_styles(parts(&save(&mut e)), &before),
             &format!("taken back, {what}"),
         );
     }

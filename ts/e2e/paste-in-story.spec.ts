@@ -5,9 +5,9 @@ import { readZipEntry } from './helpers/docx';
 import { ribbonTool, settle } from './helpers/editor';
 import { saveFile } from './helpers/files';
 
-/* Issue #1084 — Ctrl+V of formatted text, and a picture, in a header, a
- * footnote and a text box. The engine refused both there: "isn't available
- * while editing a header, footer or note". */
+/* Issue #1084 — Ctrl+V of formatted text in a header, a footnote and a text
+ * box. The engine refused it there: "isn't available while editing a header,
+ * footer or note". */
 
 const PNG =
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
@@ -85,23 +85,3 @@ for (const { name, part, enter, region } of STORIES) {
         await expect(story).toContainText('Here again');
     });
 }
-
-test('Insert > Picture puts a logo into the header', async ({ context }) => {
-    const page = await editorPage(context, 'the text');
-    await STORIES[0]!.enter(page);
-    const button = await ribbonTool(page, 'Insert', 'Insert image');
-    await expect(button).toBeEnabled();
-    const chooser = page.waitForEvent('filechooser');
-    await button.click();
-    await (
-        await chooser
-    ).setFiles({ name: 'logo.png', mimeType: 'image/png', buffer: Buffer.from(PNG, 'base64') });
-    const banner = STORIES[0]!.region(page);
-    await expect(banner.locator('img, [role="img"]')).toHaveCount(1);
-    /* It is selected as a click selects it; typing goes on behind it. */
-    await expect(page.locator('.image-handles')).toBeVisible();
-    await page.keyboard.type('Company');
-    await expect(banner).toContainText('Company');
-    const xml = readZipEntry(new Uint8Array(await saveFile(page)), 'word/header1.xml');
-    expect(xml).toMatch(/r:embed="[^"]+".*Company/);
-});

@@ -51,6 +51,18 @@ export { ImageWrapPicker } from './ImageWrapPicker';
 export type { ImageWrapPickerProps, ImageWrapTarget } from './ImageWrapPicker';
 export { PictureSizeBoxes, WrapTextMenu } from './PictureTabTools';
 export type { PictureTarget, PictureToolProps } from './PictureTabTools';
+export { PictureTools } from './PictureTools';
+export { AltTextDialog } from './AltTextDialog';
+export type { AltTextDialogProps } from './AltTextDialog';
+export { PictureSizeDialog } from './PictureSizeDialog';
+export type { PictureSizeDialogProps } from './PictureSizeDialog';
+export { pictureToolsFor } from './pictureToolsState';
+export type {
+    PictureChange,
+    PictureHost,
+    PictureTools as PictureToolsState,
+    ToolPicture,
+} from './pictureToolsState';
 
 export { TrackChangesSidebar } from './TrackChangesSidebar';
 export type { TrackChangesSidebarProps } from './TrackChangesSidebar';

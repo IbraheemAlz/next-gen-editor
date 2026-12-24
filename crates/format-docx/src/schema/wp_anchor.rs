@@ -341,8 +341,83 @@ fn verbatim_wrap_is_current(anchor: &FloatAnchor, verbatim: &str) -> bool {
     })
 }
 
+/// The wrap element of `anchor`: its source bytes while they say what the
+/// typed fields say, else Word's own spelling of the fields.
+pub(crate) fn wrap_element(anchor: &FloatAnchor) -> String {
+    match anchor.wrap_xml.as_deref() {
+        Some(verbatim) if verbatim_wrap_is_current(anchor, verbatim) => verbatim.to_string(),
+        _ => synthesized_wrap_xml(anchor),
+    }
+}
+
+/// Issue #869 - does `read`, an anchor scanned from source bytes, say what
+/// the live one says? All of it, but the wrap element is compared with the
+/// one [`wrap_element`] would write: an edited anchor holds no bytes for it.
+pub(crate) fn same_placement(read: Option<&FloatAnchor>, live: Option<&FloatAnchor>) -> bool {
+    let (read, live) = match (read, live) {
+        (None, None) => return true,
+        (Some(read), Some(live)) => (read, live),
+        _ => return false,
+    };
+    if read == live {
+        return true;
+    }
+    read.wrap_xml.as_deref() == Some(wrap_element(live).as_str())
+        && *read
+            == FloatAnchor {
+                wrap_xml: read.wrap_xml.clone(),
+                wrap_text: read.wrap_text,
+                wrap_polygon: read.wrap_polygon.clone(),
+                ..live.clone()
+            }
+}
+
 fn on_off_str(b: bool) -> &'static str {
     if b { "1" } else { "0" }
+}
+
+/// The attributes of `<wp:anchor>` in the schema's order, which is the order
+/// Word writes them in. `hidden` is the one a stock anchor leaves out.
+pub(crate) fn anchor_attrs(anchor: &FloatAnchor) -> [(&'static str, String); 11] {
+    let flag = |on: bool| on_off_str(on).to_string();
+    [
+        ("distT", anchor.dist_top_emu.to_string()),
+        ("distB", anchor.dist_bottom_emu.to_string()),
+        ("distL", anchor.dist_left_emu.to_string()),
+        ("distR", anchor.dist_right_emu.to_string()),
+        ("simplePos", flag(anchor.simple_pos)),
+        ("relativeHeight", anchor.relative_height.to_string()),
+        ("behindDoc", flag(anchor.behind_doc)),
+        ("locked", flag(anchor.locked)),
+        ("layoutInCell", flag(anchor.layout_in_cell)),
+        ("hidden", flag(anchor.hidden)),
+        ("allowOverlap", flag(anchor.allow_overlap)),
+    ]
+}
+
+/// The `<wp:anchor …>` start tag, `foreign` being attributes to keep that the
+/// anchor does not own (each with the space in front of it), and the children
+/// in front of the extent: the simple position and the two axes.
+pub(crate) fn emit_placement(anchor: &FloatAnchor, foreign: &str, out: &mut String) {
+    out.push_str("<wp:anchor");
+    for (name, value) in anchor_attrs(anchor) {
+        if name != "hidden" || anchor.hidden {
+            out.push_str(&format!(" {name}=\"{value}\""));
+        }
+    }
+    out.push_str(foreign);
+    out.push('>');
+    emit_simple_pos(anchor, out);
+    emit_position_h(anchor, out);
+    emit_position_v(anchor, out);
+}
+
+/// `<wp:simplePos>`, a required child even when `simplePos="0"`.
+pub(crate) fn emit_simple_pos(anchor: &FloatAnchor, out: &mut String) {
+    out.push_str(&format!(
+        "<wp:simplePos x=\"{}\" y=\"{}\"/>",
+        anchor.simple_pos_x_emu, anchor.simple_pos_y_emu
+    ));
 }
 
 /// One positioning axis: `<wp:positionH relativeFrom="…">` + its offset
@@ -398,48 +473,14 @@ pub fn emit_anchor_open(
     effect: (i64, i64),
     out: &mut String,
 ) {
-    out.push_str("<wp:anchor distT=\"");
-    out.push_str(&anchor.dist_top_emu.to_string());
-    out.push_str("\" distB=\"");
-    out.push_str(&anchor.dist_bottom_emu.to_string());
-    out.push_str("\" distL=\"");
-    out.push_str(&anchor.dist_left_emu.to_string());
-    out.push_str("\" distR=\"");
-    out.push_str(&anchor.dist_right_emu.to_string());
-    out.push_str("\" simplePos=\"");
-    out.push_str(on_off_str(anchor.simple_pos));
-    out.push_str("\" relativeHeight=\"");
-    out.push_str(&anchor.relative_height.to_string());
-    out.push_str("\" behindDoc=\"");
-    out.push_str(on_off_str(anchor.behind_doc));
-    out.push_str("\" locked=\"");
-    out.push_str(on_off_str(anchor.locked));
-    out.push_str("\" layoutInCell=\"");
-    out.push_str(on_off_str(anchor.layout_in_cell));
-    if anchor.hidden {
-        out.push_str("\" hidden=\"1");
-    }
-    out.push_str("\" allowOverlap=\"");
-    out.push_str(on_off_str(anchor.allow_overlap));
-    out.push_str("\">");
-    /* `<wp:simplePos>` is a required child even when `simplePos="0"`. */
-    out.push_str("<wp:simplePos x=\"");
-    out.push_str(&anchor.simple_pos_x_emu.to_string());
-    out.push_str("\" y=\"");
-    out.push_str(&anchor.simple_pos_y_emu.to_string());
-    out.push_str("\"/>");
-    emit_position_h(anchor, out);
-    emit_position_v(anchor, out);
+    emit_placement(anchor, "", out);
     out.push_str("<wp:extent cx=\"");
     out.push_str(&cx.to_string());
     out.push_str("\" cy=\"");
     out.push_str(&cy.to_string());
     out.push_str("\"/>");
     emit_effect_extent(effect, out);
-    match anchor.wrap_xml.as_deref() {
-        Some(verbatim) if verbatim_wrap_is_current(anchor, verbatim) => out.push_str(verbatim),
-        _ => out.push_str(&synthesized_wrap_xml(anchor)),
-    }
+    out.push_str(&wrap_element(anchor));
     match anchor.doc_pr_xml.as_deref() {
         Some(verbatim) => out.push_str(verbatim),
         None => out.push_str("<wp:docPr id=\"1\" name=\"Picture\"/>"),

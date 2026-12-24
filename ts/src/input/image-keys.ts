@@ -13,6 +13,8 @@
  *     stop; Up / Down put it before / after the picture and then apply the
  *     motion, so the walk starts in the picture's own line. Shift extends
  *     from there.
+ *   - Issue #853 — the arrows move a FLOATING picture by a step, with Ctrl by
+ *     one pixel; it stays selected. It has no place in a line to leave.
  *   - Issue #789 (Word for the web, measured 2026-12-24) — Tab / Shift+Tab
  *     select the next / previous picture of the same story in document
  *     order and insert nothing; with no further picture the selection
@@ -62,11 +64,14 @@ export interface KeyedImage {
      *  header / footer picture). */
     storyRid: string;
     /** Issue #573 — `ImageRect.story_area`: `'Header'` / `'Footer'` for a
-     *  picture of the part being edited (`path` rooted in it), `'TextBox'`
-     *  for a text-box picture, absent for a body picture. */
+     *  picture of the part being edited (`path` rooted in it), the same for
+     *  the note being edited (issue #853), `'TextBox'` for a text-box picture,
+     *  absent for a body picture. */
     storyArea?: HeaderFooterArea | undefined;
     /** The picture's paragraph runs right-to-left (`ImageRect.rtl`). */
     rtl: boolean;
+    /** Text runs around it, or it lies over or under the text. */
+    floating?: boolean;
 }
 
 /** Which story the engine's caret is in right now. */
@@ -112,6 +117,9 @@ export type ImageKeyPlan =
     | { kind: 'step'; forward: boolean }
     /** Issue #789 — scroll the view by a page, the picture stays selected. */
     | { kind: 'scroll'; forward: boolean }
+    /** Issue #853 — move a floating picture one step on the page, a `fine`
+     *  one of a pixel. */
+    | { kind: 'nudge'; dx: -1 | 0 | 1; dy: -1 | 0 | 1; fine: boolean }
     /** Put the caret at `edge` of the picture, optionally apply a motion,
      *  and either consume the key (`consume`) or let it go on. */
     | {
@@ -122,7 +130,7 @@ export type ImageKeyPlan =
       };
 
 /** What a key does while `img` is object-selected. */
-export function planImageKey(k: KeyInfo, img: Pick<KeyedImage, 'rtl'>): ImageKeyPlan {
+export function planImageKey(k: KeyInfo, img: Pick<KeyedImage, 'rtl' | 'floating'>): ImageKeyPlan {
     /* AltGr is Ctrl+Alt on Windows and types a character (issue #678). */
     const chord = shortcutChord(k) === 'ctrl';
     const alt = k.altKey && !k.ctrlKey;
@@ -132,6 +140,15 @@ export function planImageKey(k: KeyInfo, img: Pick<KeyedImage, 'rtl'>): ImageKey
     if (horizontal || vertical) {
         if (alt) return { kind: 'pass' };
         const extend = k.shiftKey;
+        if (img.floating && !extend) {
+            const step = k.key === 'ArrowLeft' || k.key === 'ArrowUp' ? -1 : 1;
+            return {
+                kind: 'nudge',
+                dx: horizontal ? step : 0,
+                dy: vertical ? step : 0,
+                fine: chord,
+            };
+        }
         if (vertical) {
             const up = k.key === 'ArrowUp';
             return {
@@ -254,9 +271,11 @@ export interface PictureView {
     step(forward: boolean): void;
     /** Scroll the view by a page. */
     scrollPage(forward: boolean): void;
+    /** Issue #853 — move the floating picture. */
+    nudge(dx: number, dy: number, fine: boolean): void;
 }
 
-const NO_VIEW: PictureView = { step: () => {}, scrollPage: () => {} };
+const NO_VIEW: PictureView = { step: () => {}, scrollPage: () => {}, nudge: () => {} };
 
 /** Carry out `planImageKey`'s plan. Synchronous up to the commands it
  *  posts: they enter the worker queue in key order, ahead of any later
@@ -280,6 +299,9 @@ export function runImageKey(
             return 'consumed';
         case 'scroll':
             view.scrollPage(plan.forward);
+            return 'consumed';
+        case 'nudge':
+            view.nudge(plan.dx, plan.dy, plan.fine);
             return 'consumed';
         case 'caret': {
             if (!storyMatches(img, active)) return 'continue';

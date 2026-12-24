@@ -588,6 +588,14 @@ fn emit_inline_object(obj: &InlineObject, w: &mut Writer<'_>, out: &mut String) 
                 push_attr(out, "data-media-key", key);
             }
             embedded.write_attrs(out);
+            /* Issue #896 — what the picture says about itself goes along. */
+            let alt = obj.alt_text().unwrap_or_default();
+            if !alt.text.is_empty() {
+                push_attr(out, "alt", &alt.text);
+            }
+            if alt.decorative == Some(true) {
+                push_attr(out, "data-nge-decorative", "1");
+            }
             out.push_str(&format!(
                 " data-width-emu=\"{width_emu}\" data-height-emu=\"{height_emu}\""
             ));
@@ -1692,7 +1700,7 @@ pub(crate) fn parse_img(
         width_emu.clamp(0, crate::MAX_DRAWING_EMU),
         height_emu.clamp(0, crate::MAX_DRAWING_EMU),
     );
-    Some(InlineObject {
+    let mut picture = InlineObject {
         /* `at` is filled in by the caller once the paragraph's running
         text length is known. */
         at: 0,
@@ -1707,7 +1715,12 @@ pub(crate) fn parse_img(
         anchor: None,
         source_xml: None,
         drawing: None,
-    })
+    };
+    picture.set_alt_text(
+        &extract_attr(body, "alt").unwrap_or_default(),
+        extract_attr(body, "data-nge-decorative").is_some(),
+    );
+    Some(picture)
 }
 
 /// Issue #716 — a CSS length (`pt`, `px`, `in`, `cm`, `mm`; a bare number
@@ -2725,7 +2738,7 @@ mod tests {
         data.extend([fill; 24]);
         ImageBlob {
             content_type: "image/png".into(),
-            data,
+            data: data.into(),
         }
     }
 
@@ -2769,7 +2782,7 @@ mod tests {
             "nge_img_1".to_string(),
             ImageBlob {
                 content_type: "image/x-emf".into(),
-                data: vec![1, 2, 3],
+                data: vec![1, 2, 3].into(),
             },
         )]);
         let unsupported = to_clipboard_html(&blocks, &doc_with_media(emf.clone()));

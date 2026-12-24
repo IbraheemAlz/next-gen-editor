@@ -36,6 +36,7 @@ import {
 } from './state/engine-store';
 import { createMountedPages } from './state/mounted-pages';
 import { createPageInView } from './state/page-in-view';
+import { createPictureDesk } from './state/picture-desk';
 import { startTelemetry } from './state/telemetry';
 import { attachUnloadGuard } from './state/unload-guard';
 import {
@@ -276,6 +277,8 @@ export function App() {
     /* §9 store — mirrors engine SELECTION_CHANGED events into signals the
        caret + selection overlays render from. */
     const store = createEngineStore(client);
+    /* Issue #853 — first of all listeners on `window`: see there. */
+    const crop = createPictureDesk(store, client);
 
     /* Issue #850 — the status bar's page counter follows the view. */
     const pageInView = createPageInView(store, () => viewportEl);
@@ -492,6 +495,7 @@ export function App() {
                             <ImageHandlesOverlay
                                 store={store}
                                 client={client}
+                                crop={crop}
                                 pageIdx={0}
                             />
                             <StoryModeOverlay store={store} pageIdx={0} />
@@ -512,6 +516,7 @@ export function App() {
                                     <ExtraPageCanvas
                                         client={client}
                                         store={store}
+                                        crop={crop}
                                         pageIdx={idx}
                                         mounted={pageMounted(idx)}
                                     />

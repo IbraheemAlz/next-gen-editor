@@ -9,11 +9,10 @@
 //!
 //! The element declares the prefixes it uses, so it may stand in any part.
 
-use super::{
-    emit_anchor_open, emit_effect_extent, fam, push_escaped_attr, src_rect_xml, xfrm_attrs,
-};
+use super::{emit_anchor_open, emit_effect_extent, fam, push_escaped_attr};
 use crate::parts::shape_color::preset_dash_name;
 use crate::parts::textbox::{EmitBlocks, body_pr_xml, color_xml, story_element};
+use crate::schema::drawing_patch::{source_rect, transform_attrs};
 use engine::drawing::{
     ArrowHead, ArrowKind, ArrowSize, Drawing, FULL_SCALE, GradientRun, Shape, ShapeFill,
     ShapeFrame, ShapeGeometry, ShapeGradient, ShapeLine, ShapeLineCap, ShapeLineJoin,
@@ -189,7 +188,7 @@ fn is_connector(geometry: &ShapeGeometry) -> bool {
 }
 
 fn place_xml(f: &ShapeFrame, out: &mut String) {
-    let turn = xfrm_attrs(&f.framing());
+    let turn = transform_attrs(&f.framing());
     out.push_str(&format!(
         "<a:xfrm{turn}><a:off x=\"{}\" y=\"{}\"/><a:ext cx=\"{}\" cy=\"{}\"/></a:xfrm>",
         f.x_emu, f.y_emu, f.width_emu, f.height_emu
@@ -292,7 +291,9 @@ fn fill_xml(fill: &ShapeFill, picture: &str, out: &mut String) {
             out.push_str(&format!("<{picture}><a:blip"));
             attribute("r:embed", key, out);
             out.push_str("/>");
-            out.push_str(&src_rect_xml(crop));
+            if !crop.is_none() {
+                out.push_str(&source_rect(crop));
+            }
             out.push_str(&format!("<a:stretch><a:fillRect/></a:stretch></{picture}>"));
         }
     }

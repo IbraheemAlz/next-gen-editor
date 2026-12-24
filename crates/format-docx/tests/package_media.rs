@@ -47,7 +47,7 @@ fn with_inserted_picture(doc: &DocumentTree, mime: &str, bytes: &[u8]) -> Docume
         },
         ImageBlob {
             content_type: mime.into(),
-            data: bytes.to_vec(),
+            data: bytes.to_vec().into(),
         },
         914_400,
         914_400,
@@ -212,4 +212,45 @@ fn picture_inserted_then_deleted_is_not_written() {
     for name in ["[Content_Types].xml", "word/_rels/document.xml.rels"] {
         assert_eq!(entry(&out, name), entry(&src, name), "{name}");
     }
+}
+
+/// A document made here (no source package): each picture it shows is a part
+/// with its own type and one row; one that was deleted again is not there.
+#[test]
+fn a_document_made_here_holds_the_pictures_it_shows() {
+    let mut doc = DocumentTree::from_paragraphs(["one".to_string()]);
+    for mime in ["image/webp", "image/png", "image/gif"] {
+        let at = LogicalPos {
+            path: BlockPath::top(0),
+            offset: 0,
+        };
+        let blob = ImageBlob {
+            content_type: mime.into(),
+            data: mime.as_bytes().to_vec().into(),
+        };
+        doc = doc.insert_inline_image_at(at, blob, 914_400, 914_400);
+    }
+    /* The gif stands first: it was put in last. */
+    let to = |offset| LogicalPos {
+        path: BlockPath::top(0),
+        offset,
+    };
+    let doc = doc.delete_range(to(0), to(3));
+    assert_eq!(doc.media.len(), 3, "undo may want it back");
+
+    let saved = format_docx::build_minimal_docx(&doc).expect("save");
+    let all = entries(&saved);
+    let mut names = media_names(&all);
+    names.sort_unstable();
+    assert_eq!(names, ["word/media/image1.webp", "word/media/image2.png"]);
+    let types = String::from_utf8_lossy(entry(&all, "[Content_Types].xml")).into_owned();
+    for (extension, there) in [("png", 1), ("webp", 1), ("gif", 0)] {
+        let default = format!("Extension=\"{extension}\" ContentType=\"image/{extension}\"");
+        assert_eq!(types.matches(&default).count(), there, "{types}");
+    }
+    let rels = parse_relationships(entry(&all, "word/_rels/document.xml.rels")).expect("rels");
+    assert_eq!(rels.by_type(IMAGE_REL).count(), 2);
+    let back = read_docx(&saved).expect("read").document;
+    assert_eq!(back.media["word/media/image1.webp"].data, b"image/webp");
+    assert_eq!(back.media["word/media/image2.png"].data, b"image/png");
 }

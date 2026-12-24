@@ -321,7 +321,7 @@ fn group() -> Vec<Shape> {
 fn with_picture(mut doc: DocumentTree) -> DocumentTree {
     let blob = ImageBlob {
         content_type: "image/png".into(),
-        data: png(),
+        data: png().into(),
     };
     doc.media.insert("nge_img_1".into(), blob);
     doc

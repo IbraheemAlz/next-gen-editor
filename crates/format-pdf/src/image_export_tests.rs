@@ -49,21 +49,21 @@ fn media() -> HashMap<String, ImageBlob> {
         "rIdPng".to_string(),
         ImageBlob {
             content_type: "image/png".into(),
-            data: make_png(PNG_W, PNG_H, png::ColorType::Rgba, &png_pixels()),
+            data: make_png(PNG_W, PNG_H, png::ColorType::Rgba, &png_pixels()).into(),
         },
     );
     m.insert(
         "rIdJpg".to_string(),
         ImageBlob {
             content_type: "image/jpeg".into(),
-            data: jpeg(16, 8, 3),
+            data: jpeg(16, 8, 3).into(),
         },
     );
     m.insert(
         "rIdFloat".to_string(),
         ImageBlob {
             content_type: "image/jpeg".into(),
-            data: jpeg(24, 12, 1),
+            data: jpeg(24, 12, 1).into(),
         },
     );
     m
@@ -532,7 +532,7 @@ fn a_flattened_picture_on_a_coloured_page_shows_the_page() {
     page.decor.background = Some(PAPER);
     page.floats[1].framing.washout = true;
     let mut m = media();
-    m.get_mut("rIdPng").unwrap().data = make_png(1, 1, png::ColorType::Rgba, &[0, 0, 0, 0]);
+    m.get_mut("rIdPng").unwrap().data = make_png(1, 1, png::ColorType::Rgba, &[0, 0, 0, 0]).into();
     let clear_pixels = |profile, background| {
         let mut pdf = Vec::new();
         export_pdf_document(
@@ -585,7 +585,7 @@ fn missing_and_unsupported_media_warn_and_paint_nothing() {
         "rIdFloat".into(),
         ImageBlob {
             content_type: "image/x-wmf".into(),
-            data: vec![0xD7, 0xCD, 0xC6, 0x9A, 0, 0],
+            data: vec![0xD7, 0xCD, 0xC6, 0x9A, 0, 0].into(),
         },
     );
     let mut pdf = Vec::new();
@@ -832,21 +832,21 @@ fn gif_webp_media() -> HashMap<String, ImageBlob> {
         "rIdPng".to_string(),
         ImageBlob {
             content_type: "image/gif".into(),
-            data: gif(3, 2, &palette, 0, 0, 3, 2, &[0, 1, 2, 3, 2, 0], Some(2)),
+            data: gif(3, 2, &palette, 0, 0, 3, 2, &[0, 1, 2, 3, 2, 0], Some(2)).into(),
         },
     );
     m.insert(
         "rIdJpg".to_string(),
         ImageBlob {
             content_type: "image/webp".into(),
-            data: webp_lossless_rgba(3, 2, &lossless),
+            data: webp_lossless_rgba(3, 2, &lossless).into(),
         },
     );
     m.insert(
         "rIdFloat".to_string(),
         ImageBlob {
             content_type: "image/webp".into(),
-            data: WEBP_LOSSY_ALPHA_4X4_BLUE.to_vec(),
+            data: WEBP_LOSSY_ALPHA_4X4_BLUE.to_vec().into(),
         },
     );
     m
@@ -984,8 +984,8 @@ fn corrupt_gif_and_webp_warn_and_paint_nothing() {
     let page = image_page(&stack);
     let mut m = gif_webp_media();
     let gif = m["rIdPng"].data.clone();
-    m.get_mut("rIdPng").unwrap().data = gif[..gif.len() / 2].to_vec();
-    m.get_mut("rIdFloat").unwrap().data = b"RIFF\0\0\0\0WEBPjunk".to_vec();
+    m.get_mut("rIdPng").unwrap().data = gif[..gif.len() / 2].to_vec().into();
+    m.get_mut("rIdFloat").unwrap().data = b"RIFF\0\0\0\0WEBPjunk".to_vec().into();
     let mut pdf = Vec::new();
     let report = export_pdf_with_media(
         std::slice::from_ref(&page),
@@ -1026,7 +1026,7 @@ fn bmp_embeds_as_a_flate_xobject() {
         "rIdFloat".into(),
         ImageBlob {
             content_type: "image/bmp".into(),
-            data: super::image::test_images::bmp(2, 2, 24, 3, None, &bmp_px, false),
+            data: super::image::test_images::bmp(2, 2, 24, 3, None, &bmp_px, false).into(),
         },
     );
     let mut pdf = Vec::new();
@@ -1058,7 +1058,7 @@ fn tiff_embeds_as_a_flate_xobject() {
         "rIdFloat".into(),
         ImageBlob {
             content_type: "image/tiff".into(),
-            data: super::image::test_images::tiff_rgb8(2, 2, &rgb_px),
+            data: super::image::test_images::tiff_rgb8(2, 2, &rgb_px).into(),
         },
     );
     let mut pdf = Vec::new();
@@ -1095,7 +1095,7 @@ fn distinct_png_media(w: u32, h: u32) -> HashMap<String, ImageBlob> {
             rel.to_string(),
             ImageBlob {
                 content_type: "image/png".into(),
-                data: make_png(w, h, png::ColorType::Rgba, &px),
+                data: make_png(w, h, png::ColorType::Rgba, &px).into(),
             },
         );
     }

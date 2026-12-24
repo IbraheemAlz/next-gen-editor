@@ -351,8 +351,8 @@ impl DocumentTree {
 
     /// A tree rooted in `blocks` that edits like this document: what the
     /// stories of a document share rides along ([`Self::take_shared`]); the
-    /// parts, notes and comments of the document stay behind (no path of
-    /// theirs means anything here).
+    /// parts, media, notes and comments of the document stay behind (no path
+    /// of theirs means anything here).
     pub fn rooted_in(&self, blocks: Vec<Block>) -> Self {
         let mut tree = DocumentTree::from_blocks(blocks);
         tree.take_shared(self);
@@ -363,8 +363,7 @@ impl DocumentTree {
     /// for both directions of a story edit: out to the story's own tree
     /// ([`Self::rooted_in`]), and back with what the edit added to it
     /// ([`Self::with_story_edit`]): the style of the table it inserted, the
-    /// list definition it made, the picture it put in (issue #1084: its key
-    /// must be free in the whole document). A part that is missing on one of the two ways
+    /// list definition it made, the picture it put in. A part that is missing on one of the two ways
     /// is lost for the whole document, so the list is exhaustive: a new field
     /// of the document does not compile until it says where it belongs.
     fn take_shared(&mut self, from: &DocumentTree) {
@@ -379,9 +378,9 @@ impl DocumentTree {
             line_number_style,
             numbering,
             theme,
-            media,
             charts,
             settings,
+            media,
             /* The document's own; a story edit does not touch it. */
             blocks: _,
             body_section: _,
@@ -413,9 +412,9 @@ impl DocumentTree {
         self.line_number_style = line_number_style.clone();
         self.numbering = numbering.clone();
         self.theme = theme.clone();
-        self.media = media.clone();
         self.charts = charts.clone();
         self.settings = settings.clone();
+        self.media = media.clone();
     }
 
     /// "Link to Previous" off: this document with a header (or footer) of its

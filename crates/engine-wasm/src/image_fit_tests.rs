@@ -7,6 +7,7 @@
 //! 120 x 80 px icon was blown up to 580 CSS px.
 
 use super::*;
+use bridge::ImageFit;
 
 fn block_on<F: std::future::Future>(fut: F) -> F::Output {
     use std::task::{Context, Poll, Waker};
@@ -98,6 +99,7 @@ fn insert(
             at: Some(at),
             image,
             fit,
+            more: Vec::new(),
         },
     );
     let doc = e.undo.current();

@@ -83,7 +83,7 @@ fn edited(doc: &DocumentTree) -> Result<DocumentTree> {
     let at = |offset| LogicalPos::new(BlockPath::top(0), offset);
     let blob = ImageBlob {
         content_type: "image/png".into(),
-        data: PNG.to_vec(),
+        data: PNG.to_vec().into(),
     };
     let doc = doc.insert_inline_image_at(at(5), blob, 914_400, 914_400);
     let doc = doc.toggle_list_on_range(at(0), at(0), ListSynthesisKind::Bullet);

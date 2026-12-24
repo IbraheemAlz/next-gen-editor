@@ -19,7 +19,6 @@ use crate::media_plan::{
     CHART_CONTENT_TYPE, CHART_REL_TYPE, IMAGE_REL_TYPE, StoryPart, media_extension_and_type,
 };
 use crate::opc::brought::{Brought, Row, Source};
-use crate::opc::rows::{CONTENT_TYPES_PART, EMPTY_RELS_XML};
 use crate::opc::zipped;
 use crate::schema::family::NsFamily;
 use crate::writer::{self, push_escaped_attr};
@@ -53,15 +52,8 @@ fn is_chart(rel_type: &str) -> bool {
 
 /// A package around `main` with what it names.
 fn package(main: Vec<u8>, brought: &Brought, beside: Vec<(String, Vec<u8>)>) -> Option<Vec<u8>> {
-    let mut entries: Vec<(String, Vec<u8>)> = vec![
-        (
-            CONTENT_TYPES_PART.into(),
-            writer::build_content_types(&[]).into_bytes(),
-        ),
-        ("_rels/.rels".into(), writer::DOT_RELS_XML.into()),
-        (MAIN.into(), main),
-        (MAIN_RELS.into(), EMPTY_RELS_XML.into()),
-    ];
+    let mut entries = writer::empty_package();
+    entries.push((MAIN.into(), main));
     brought.put_into(&mut entries, MAIN_RELS).ok()?;
     entries.extend(beside);
     zipped(&entries).ok()

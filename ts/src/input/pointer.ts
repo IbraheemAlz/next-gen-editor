@@ -41,13 +41,6 @@ function isNoteArea(area: string): boolean {
     return area === 'Footnote' || area === 'Endnote' || area === 'TextBox';
 }
 
-/** Issue #573 — the stories whose pictures are objects: the body, a text
- *  box and the header / footer being edited (footnotes / endnotes have no
- *  picture addressing). */
-function picturesSelectableIn(area: string | undefined): boolean {
-    return area !== 'Footnote' && area !== 'Endnote';
-}
-
 /**
  * Wire pointer listeners on `canvas` for one page in the multi-canvas DOM
  * architecture (Phase 6c). Returns a teardown that removes them. Pointer
@@ -260,8 +253,7 @@ export function attachPointer(
                             cy >= r.y &&
                             cy <= r.y + r.h,
                     );
-                    const story = editingStoryForPointer()?.area;
-                    if (!inside && !(picturesSelectableIn(story) && pressPicture(e))) {
+                    if (!inside && !pressPicture(e)) {
                         gesture += 1;
                         void placeCaret(toLocal(e));
                     }
@@ -333,12 +325,12 @@ export function attachPointer(
                 }
             }
         }
-        const imageStory = editingStoryForPointer();
-        if (picturesSelectableIn(imageStory?.area) && pressPicture(e)) return;
+        if (pressPicture(e)) return;
         canvas.setPointerCapture(e.pointerId);
         dragging = true;
         entersBand =
-            imageStory === undefined && headerFooterZoneAt(pageIdx, toLocal(e).y) !== null;
+            editingStoryForPointer() === undefined &&
+            headerFooterZoneAt(pageIdx, toLocal(e).y) !== null;
         gesture += 1;
         /* Shift+Click extends the existing selection (anchor stays
            put, caret jumps to the hit position) instead of resetting
