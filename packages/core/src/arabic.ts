@@ -2332,8 +2332,8 @@ export const ARABIC: Words = {
     'As in the paragraph': 'كما في الفقرة',
     'Type a name for the style.': 'اكتب اسمًا للنمط.',
     'Tab stops': 'علامات الجدولة',
-    'None of its own: the Tab key goes to the next automatic stop.':
-        'لا توجد علامات خاصة بالنمط: ينقل مفتاح Tab النص إلى العلامة التلقائية التالية.',
+    'None: the Tab key goes to the next automatic stop.':
+        'لا توجد علامات: ينقل مفتاح Tab النص إلى العلامة التلقائية التالية.',
     'Position of tab stop {n}': 'موضع علامة الجدولة {n}',
     'Alignment of tab stop {n}': 'محاذاة علامة الجدولة {n}',
     'Leader of tab stop {n}': 'الأحرف السابقة لعلامة الجدولة {n}',

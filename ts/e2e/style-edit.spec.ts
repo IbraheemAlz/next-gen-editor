@@ -385,6 +385,72 @@ test('a style shows and takes lines, capitals, height and a colour behind', asyn
     );
 });
 
+/* Issue #1375 - "Entry" is a style on "List", which has a centred stop and one
+ * with dots. */
+test('a style shows and takes tab stops', async ({ page }) => {
+    test.setTimeout(90_000);
+    const styles =
+        '<w:style w:type="paragraph" w:customStyle="1" w:styleId="List"><w:name w:val="Lines"/><w:qFormat/><w:pPr><w:tabs><w:tab w:val="center" w:pos="2880"/><w:tab w:val="right" w:leader="dot" w:pos="7200"/></w:tabs></w:pPr></w:style>' +
+        '<w:style w:type="paragraph" w:customStyle="1" w:styleId="Entry"><w:name w:val="Entry"/><w:basedOn w:val="List"/><w:qFormat/></w:style>';
+    const body =
+        '<w:p><w:pPr><w:pStyle w:val="Entry"/></w:pPr><w:r><w:t>A</w:t><w:tab/><w:t>B</w:t></w:r></w:p>';
+    const file = stylesXml(styles);
+    await openThroughFileMenu(page, storedDocx(documentXml(body), file));
+    await expect(mirror(page)).toContainText('A');
+    await watchDocument(page);
+    const start = await documentState(page);
+    const dialog = page.getByRole('dialog', { name: /Edit style/ });
+    const at = (n: number) => dialog.getByLabel(`Position of tab stop ${n}`);
+    const kind = (n: number) => dialog.getByLabel(`Alignment of tab stop ${n}`);
+    const leader = (n: number) => dialog.getByLabel(`Leader of tab stop ${n}`);
+    const apply = dialog.getByRole('button', { name: 'Apply' });
+    /** Where the B stands, in points from the left margin. */
+    const letter = async (): Promise<number> => {
+        const { x } = await caretRectAt(page, block(0), 2);
+        return (x / (await page.evaluate(() => window.devicePixelRatio))) * 0.75 - 72;
+    };
+
+    await (await styleTool(page, 'Entry', 'Edit style…')).click();
+    await expect(at(1)).toHaveValue('2');
+    await expect(kind(1)).toHaveValue('Center');
+    await expect(at(2)).toHaveValue('5');
+    await expect(leader(2)).toHaveValue('Dot');
+    await expect(at(3)).toHaveCount(0);
+    await apply.click();
+    await expect(dialog).toHaveCount(0);
+    expect(await documentState(page)).toEqual(start);
+    expect(partXml(await saveThroughFileMenu(page), 'word/styles.xml')).toBe(file);
+
+    await (await styleTool(page, 'Entry', 'Edit style…')).click();
+    await dialog.getByRole('button', { name: 'Remove tab stop 1' }).click();
+    await dialog.getByRole('button', { name: 'Add tab stop' }).click();
+    await expect(at(2)).toBeFocused();
+    await expect(at(2)).toHaveValue('5.5');
+    /* Two at one place: the dialog says so and stays. */
+    await at(2).fill('5');
+    await apply.click();
+    await expect(dialog.getByRole('alert')).toHaveText('Two tab stops are at the same position.');
+    /* What is no position goes back, on the Enter that also means OK. */
+    await at(2).fill('99');
+    await at(2).press('Enter');
+    await expect(dialog.getByRole('alert')).toHaveText('Enter a position up to 22".');
+    await at(2).fill('2.54 cm');
+    await apply.click();
+    await expect(dialog).toHaveCount(0);
+    await settle(page);
+    expect((await documentState(page)).undoSteps).toBe(start.undoSteps + 1);
+    expect(Math.abs((await letter()) - 72)).toBeLessThan(0.9);
+
+    const saved = partXml(await saveThroughFileMenu(page), 'word/styles.xml');
+    const entry = /<w:style [^>]*w:styleId="Entry".*?<\/w:style>/s.exec(saved)?.[0] ?? '';
+    expect(entry).toContain(
+        '<w:tabs><w:tab w:val="left" w:pos="1440"/><w:tab w:val="clear" w:pos="2880"/></w:tabs>',
+    );
+    await page.keyboard.press('Control+z');
+    await settle(page);
+    expect(partXml(await saveThroughFileMenu(page), 'word/styles.xml')).toBe(file);
+});
+
 /* Issue #1377 - nobody opens the menu, and typing asks for no list. */
 test('the box names a style as Undo and Redo leave it', async ({ page }) => {
     await openThroughFileMenu(page, BOOK);

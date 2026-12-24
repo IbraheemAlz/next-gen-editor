@@ -204,6 +204,18 @@ describe('the boxes of "Edit style" (issue #1348)', () => {
         );
     });
 
+    it('say the tab stops there are to be, or which of them cannot stay (issue #1375)', () => {
+        const [right] = openStyle(heading).tab_stops;
+        const left = { position_pt: 72, kind: 'Left', leader: 'None' } as const;
+        expect(sent(heading, { tab_stops: [right!, left] })).toEqual({ tab_stops: [left, right] });
+        expect(sent(heading, { tab_stops: [] })).toEqual({ tab_stops: [] });
+        expect(openStyle(strong).tab_stops).toEqual([]);
+        expect(refused(heading, { tab_stops: [left, right!, left] })).toEqual([
+            'Two tab stops are at the same position.',
+            'tab-2-at',
+        ]);
+    });
+
     it('name a font by its name, in both sets with one value', () => {
         const opened = openStyle(heading);
         const patch = {

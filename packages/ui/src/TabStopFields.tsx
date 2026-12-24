@@ -64,7 +64,7 @@ export const TabStopFields: Component<TabStopFieldsProps> = (props) => {
                 when={props.stops.length > 0}
                 fallback={
                     <p class="nge-form__hint">
-                        {t('None of its own: the Tab key goes to the next automatic stop.')}
+                        {t('None: the Tab key goes to the next automatic stop.')}
                     </p>
                 }
             >
