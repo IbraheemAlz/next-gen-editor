@@ -41,7 +41,7 @@ const OPENED_BY: Record<string, string> = {
     'PageSetupDialog.tsx': 'LayoutControls.tsx',
     'ParagraphBordersDialog.tsx': 'LayoutControls.tsx',
     'SortDialog.tsx': 'SortButton.tsx',
-    'StyleEditDialog.tsx': 'StylesDropdown.tsx',
+    'StyleEditDialog.tsx': 'StyleRow.tsx',
     'TablePropertiesDialog.tsx': 'TableLayoutButton.tsx',
     'TableToTextDialog.tsx': 'TableLayoutButton.tsx',
     'TextToTableDialog.tsx': 'InsertTableButton.tsx',
