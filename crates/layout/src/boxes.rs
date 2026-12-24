@@ -10,6 +10,7 @@
 //! pipeline. §5's `Script`, `ParagraphStyleId`, `JustifyInfo`, and
 //! `HeaderFooterBox` wait for the styling / script / header-footer subsystems.
 
+use crate::note_separator::NoteSeparator;
 use crate::page::Margins;
 use std::ops::Range;
 use text_pipeline::{Alignment, ShapingDirection};
@@ -1636,44 +1637,29 @@ pub struct NoteBand {
     /// Page-relative Y of `entries[0]`'s top. `0.0` when empty.
     pub y: f32,
     /// `true` when the band opens with a note continued from the
-    /// previous page: the separator paints as the full-width
-    /// continuation rule instead of the short one.
+    /// previous page: its separator's line is as wide as the text.
     pub continuation: bool,
+    /// Issue #928 — the separator over it.
+    pub separator: NoteSeparator,
 }
-
-/// Issue #647 — how far above a note band's first entry its separator
-/// rule sits, and how thick the rule is: points, scaled by
-/// [`PageBox::scale`] like the room the paginator reserves for it
-/// (`FOOTNOTE_SEPARATOR_HEIGHT_PT`).
-const NOTE_RULE_RISE_PT: f32 = 6.0;
-const NOTE_RULE_WIDTH_PT: f32 = 0.75;
 
 impl NoteBand {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
-    /// The band's separator rule as a page-relative `(x, top, width,
-    /// height)` rect: 30 % of `page`'s content width for a fresh band, the
-    /// full width when the band continues a note cut on the previous page
-    /// (Word's continuation separator). `None` for an empty band. Paint and
-    /// PDF share it.
+    /// The band's separator line as a page-relative `(x, top, width,
+    /// height)` rect. `None` for an empty band and for a separator without a
+    /// line. Paint and PDF share it.
     pub fn separator_rule(&self, page: &PageBox) -> Option<(f32, f32, f32, f32)> {
         if self.is_empty() {
             return None;
         }
-        let content_w = page.size.width - page.margins.left - page.margins.right;
-        let width = if self.continuation {
-            content_w
-        } else {
-            content_w * 0.3
-        };
-        Some((
-            page.margins.left,
-            self.y - NOTE_RULE_RISE_PT * page.scale,
-            width,
-            NOTE_RULE_WIDTH_PT * page.scale,
-        ))
+        let width = page.size.width - page.margins.left - page.margins.right;
+        let (x, top, width, height) =
+            self.separator
+                .rule(width, self.y, self.continuation, page.scale)?;
+        Some((page.margins.left + x, top, width, height))
     }
 
     /// Total laid-out height of the band's entries (no separator gap).

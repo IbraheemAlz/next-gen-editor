@@ -241,7 +241,9 @@ fn a_band_culled_mid_footnote_continuation_expands_without_demotion() {
     assert_eq!(fp, PINNED_LONG_FOOTNOTE, "long-footnote fixture moved");
 }
 
-const PINNED_LONG_FOOTNOTE: u64 = 0x07887c22cda1645a;
+/// Issue #928 — moved with the separator, which is one line of the document's
+/// text high, not 12 pt; was `0x07887c22cda1645a`.
+const PINNED_LONG_FOOTNOTE: u64 = 0x49dbcf3bcb3f21f4;
 
 /// Issue #181 (a) — document-end endnotes alone never make a band
 /// provisional: the band simply ends before them, verifies as a prefix
@@ -372,7 +374,7 @@ fn a_float_at_the_page_bottom_clears_the_footnote_band() {
         .iter()
         .find(|f| f.rel_id == "rIdBandPic")
         .expect("the picture resolves");
-    let limit = p.footnotes.y - layout::FOOTNOTE_SEPARATOR_HEIGHT_PT;
+    let limit = p.footnotes.y - p.footnotes.separator.height;
     let unclamped_bottom = p.size.height - p.margins.bottom;
     assert!(
         unclamped_bottom > limit + 1.0,
@@ -389,4 +391,5 @@ fn a_float_at_the_page_bottom_clears_the_footnote_band() {
     assert_eq!(fp, PINNED_FLOAT_OVER_BAND, "float-over-band fixture moved");
 }
 
-const PINNED_FLOAT_OVER_BAND: u64 = 0x8b179608009b85b1;
+/// Issue #928 — moved with the separator; was `0x8b179608009b85b1`.
+const PINNED_FLOAT_OVER_BAND: u64 = 0x94a10cf9bc609487;

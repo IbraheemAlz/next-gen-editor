@@ -328,7 +328,9 @@ fn header_footnote_lands_once_on_the_first_page_showing_the_header() {
     assert_eq!(fp, PINNED_NOTE_HEADER, "header note fixture moved");
 }
 
-const PINNED_NOTE_HEADER: u64 = 0xa9c8e63978ee734a;
+/// Issue #928 — moved with the separator, which is one line of the document's
+/// text high, not 12 pt; was `0xa9c8e63978ee734a`.
+const PINNED_NOTE_HEADER: u64 = 0xdbcff6082e7ee87c;
 
 /// Issue #317 — the committed `footnotes_endnotes.docx` (3 footnotes, 2
 /// endnotes, one page): each footnote paints once in the page's footnote
@@ -356,8 +358,9 @@ fn endnote_references_paint_only_in_the_trailing_band() {
 }
 
 /// Issue #329 — moved by Word's font-derived line pitch for a document
-/// read from a Word package; was `0x5f524151979df92b`.
-const PINNED_FOOTNOTES_ENDNOTES: u64 = 0xf2d2b78a29326154;
+/// read from a Word package; was `0x5f524151979df92b`. Issue #928 — and by
+/// the separators being its own paragraphs; was `0xf2d2b78a29326154`.
+const PINNED_FOOTNOTES_ENDNOTES: u64 = 0x48375585d4ae44dc;
 
 /// A header note spans sections: a NextPage section break builds a fresh
 /// paginator, which must not place the note a second time.

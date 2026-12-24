@@ -296,9 +296,9 @@ pub fn build_document_scene(pages: &[PageBox], gap: f32) -> DisplayList {
         (`NoteBand::y`, page-relative) and already reserved the heights,
         so entries always fit; the endnote band trails the body, the
         footnote band sits at the page bottom (or beneath the text).
-        Each opens with a separator rule: 30 % of the content width for
-        a fresh band, full width when the band continues a note cut on
-        the previous page (Word's continuation separator). */
+        Each opens with its separator (issue #928): a line 2 inches long
+        for a fresh band, as wide as the text when the band continues a
+        note cut on the previous page. */
         paint_note_band(&page.endnotes, page, top, content_x, host, &mut cmds);
         paint_note_band(&page.footnotes, page, top, content_x, host, &mut cmds);
 
@@ -333,20 +333,19 @@ fn paint_note_band(
     host: Host<'_>,
     cmds: &mut Vec<DisplayCmd>,
 ) {
-    let Some((x, y, w, h)) = band.separator_rule(page) else {
-        return;
-    };
     let units = BorderUnits::screen(page.scale);
     let band_top = page_top + band.y;
-    cmds.push(DisplayCmd::FillRect {
-        rect: Rect::new(
-            x as f64,
-            (page_top + y) as f64,
-            (x + w) as f64,
-            (page_top + y + h) as f64,
-        ),
-        paint: Paint::solid(Color::from_rgba8(0x55, 0x55, 0x55, 0xff)),
-    });
+    if let Some((x, y, w, h)) = band.separator_rule(page) {
+        cmds.push(DisplayCmd::FillRect {
+            rect: Rect::new(
+                x as f64,
+                (page_top + y) as f64,
+                (x + w) as f64,
+                (page_top + y + h) as f64,
+            ),
+            paint: Paint::solid(Color::from_rgba8(0x55, 0x55, 0x55, 0xff)),
+        });
+    }
     for entry in &band.entries {
         let entry_top = band_top + entry.origin.y;
         let entry_x = content_x + entry.origin.x;

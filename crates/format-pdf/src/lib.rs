@@ -1743,24 +1743,23 @@ fn build_page_content(page: &PageBox, res: &Res<'_>) -> Vec<u8> {
     }
 
     /* Issue #80 — note bands at the paginator's `NoteBand::y` (the
-    SAME placement scene.rs paints): separator rule (30 % of the content
-    width, full width for a continuation) + every entry's blocks. */
+    SAME placement scene.rs paints): the separator's line (issue #928) +
+    every entry's blocks. */
     for band in [&page.endnotes, &page.footnotes] {
-        let Some((rule_x, rule_y, rule_w, rule_h)) = band.separator_rule(page) else {
-            continue;
-        };
         let band_top = band.y;
-        artifact_begin(&mut content, res, ArtifactKind::Layout);
-        content.save_state();
-        content.set_fill_rgb(
-            0x55 as f32 / 255.0,
-            0x55 as f32 / 255.0,
-            0x55 as f32 / 255.0,
-        );
-        content.rect(rule_x, page_h - (rule_y + rule_h), rule_w, rule_h);
-        content.fill_nonzero();
-        content.restore_state();
-        artifact_end(&mut content, res);
+        if let Some((rule_x, rule_y, rule_w, rule_h)) = band.separator_rule(page) {
+            artifact_begin(&mut content, res, ArtifactKind::Layout);
+            content.save_state();
+            content.set_fill_rgb(
+                0x55 as f32 / 255.0,
+                0x55 as f32 / 255.0,
+                0x55 as f32 / 255.0,
+            );
+            content.rect(rule_x, page_h - (rule_y + rule_h), rule_w, rule_h);
+            content.fill_nonzero();
+            content.restore_state();
+            artifact_end(&mut content, res);
+        }
         for entry in &band.entries {
             let entry_x = content_x + entry.origin.x;
             let entry_top = band_top + entry.origin.y;
@@ -5590,7 +5589,7 @@ mod tests {
                 continues_on_next: false,
             }],
             y: page.size.height - page.margins.bottom - 20.0,
-            continuation: false,
+            ..Default::default()
         };
         let mut with_notes = Vec::new();
         export_pdf(

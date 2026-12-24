@@ -295,7 +295,7 @@ fn the_balance_never_runs_a_column_past_the_page() {
     assert!(xs[2] > xs[1], "the second 100 opens column 2");
 }
 
-/// The balance re-stacks blocks with the gaps the flow placed them with:
+/// Balanced columns have the gaps the flow placed the blocks with:
 /// the larger of `space_after` of a block and `space_before` of the next in
 /// one column (issue #826); a block opening a column takes no `space_before`,
 /// as in the flow, only the section's first one keeps its own (issue #1003).

@@ -72,7 +72,7 @@ fn probe_one_document() {
             if p.footnotes.is_empty() {
                 return 0;
             }
-            let limit = p.footnotes.y - layout::FOOTNOTE_SEPARATOR_HEIGHT_PT;
+            let limit = p.footnotes.y - p.footnotes.separator.height;
             p.floats
                 .iter()
                 .filter(|f| {

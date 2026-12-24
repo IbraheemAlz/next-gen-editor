@@ -425,7 +425,7 @@ fn approx(a: f32, b: f32) -> bool {
     (a - b).abs() < 0.01
 }
 
-/// Issue #669 — the balance over uneven columns re-stacks each column with
+/// Issue #669 — the balance over uneven columns stacks each column with
 /// the spacing the flow placed its paragraphs with (the larger of 12 pt
 /// after and 6 pt before between two paragraphs of one column, nothing
 /// above a column's first), and keeps every column on the page.
