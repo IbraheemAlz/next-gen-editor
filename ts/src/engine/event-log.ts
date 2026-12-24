@@ -786,6 +786,14 @@ export async function archiveLog(
                 settled.has(r.id) ||
                 sameSession(r, row));
         const found = all.result as ArchiveRow[];
+        /* Issue #1370 - what its page noted went with the first copy. */
+        const tail = found
+            .filter((r) => !settled.has(r.id) && r.id !== row.id && sameSession(r, row))
+            .flatMap(({ meta }) => meta.filter((m) => m['id'] === PAGE_TAIL_ID))[0];
+        if (tail && !row.meta.some((m) => m['id'] === PAGE_TAIL_ID)) {
+            row.meta.push(tail);
+            store.put(row);
+        }
         for (const r of found.filter(stale)) store.delete(r.id);
         const rows = found.filter((r) => !stale(r));
         const leaving = rows.some((r) => r.id === opts.leaving) ? 1 : 0;

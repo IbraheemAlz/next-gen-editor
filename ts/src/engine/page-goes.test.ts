@@ -281,6 +281,20 @@ describe('a page that goes while the engine is behind', () => {
         }
     });
 
+    it('may be loaded anew twice, the second time before an engine has the log', async () => {
+        (await busyPage()).goes();
+        const second = await openPage();
+        void second.client.init({} as OffscreenCanvas).catch(() => undefined);
+        await FakeWorker.last.asked('INIT');
+        expect(note(), 'set aside with the log, which is still there').toBeUndefined();
+        second.goes();
+
+        const third = await openPage();
+        await third.start();
+        expect(third.client.previousSessions).toHaveLength(1);
+        expect(texts(await third.recovers())).toBe('Min');
+    });
+
     it('leaves nothing when nothing would be lost', async () => {
         const page = await openPage();
         await page.start();
