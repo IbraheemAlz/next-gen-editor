@@ -436,3 +436,17 @@ fn a_gap_is_locked_when_one_control_is_around_both_sides() {
     /* A path that is no place between blocks is no way in either. */
     assert!(!cell(CONTENT).gap_is_locked(&BlockPath { steps: Vec::new() }));
 }
+
+/// Every key asks whether the control it is in is locked: no table beside it is
+/// read for that.
+#[test]
+fn the_lock_of_a_control_reads_no_other_table() {
+    let mut d = tree(vec![Block::Paragraph(inline("name here", 5, 9, CONTENT))]);
+    for _ in 0..3 {
+        d = d.insert_table(BlockPath::top(0), 2, 2);
+    }
+    let own = d.content_controls().remove(0);
+    crate::content_control::TABLES_READ.set(0);
+    assert!(d.content_is_locked(&own));
+    assert_eq!(crate::content_control::TABLES_READ.get(), 0);
+}
