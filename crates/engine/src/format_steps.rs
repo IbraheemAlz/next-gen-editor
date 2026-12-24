@@ -23,7 +23,7 @@ use crate::point_bounds::MAX_POINT_FIELD_TWIPS;
 use crate::{
     Alignment, BlockPath, DocumentTree, INDENT_STOP_TWIPS, Indent, LineHeight, LogicalPos,
     MAX_FONT_SIZE_PT, ParaProperties, Paragraph, RangeTarget, ReviewStamp, SpanStyle,
-    TextDirection, mutate_format_in_top, order_positions,
+    mutate_format_in_top, order_positions,
 };
 
 /// The sizes of Word's font-size box: Ctrl+Shift+> / Ctrl+Shift+< walk it.
@@ -102,7 +102,7 @@ pub enum AlignTo {
 
 impl AlignTo {
     /// The logical alignment this is in a paragraph of that direction.
-    fn in_paragraph(self, rtl: bool) -> Alignment {
+    pub fn in_paragraph(self, rtl: bool) -> Alignment {
         match (self, rtl) {
             (Self::Left, false) | (Self::Right, true) => Alignment::Start,
             (Self::Right, false) | (Self::Left, true) => Alignment::End,
@@ -110,31 +110,19 @@ impl AlignTo {
             (Self::Justify, _) => Alignment::Justify,
         }
     }
+
+    /// Where the lines of a paragraph aligned so stand.
+    pub(crate) fn of(align: Alignment, rtl: bool) -> Self {
+        match (align, rtl) {
+            (Alignment::Start, false) | (Alignment::End, true) => Self::Left,
+            (Alignment::End, false) | (Alignment::Start, true) => Self::Right,
+            (Alignment::Center, _) => Self::Center,
+            (Alignment::Justify, _) => Self::Justify,
+        }
+    }
 }
 
 impl DocumentTree {
-    /// The properties the paragraph at `path` lays out with: its own
-    /// cascade plus its table style's layer (issue #356).
-    fn laid_out_props(&self, path: &BlockPath, para: &Paragraph) -> ParaProperties {
-        let layer = self.table_layer_at(path);
-        self.style_cascade()
-            .in_table_cell(layer.as_ref())
-            .cell_props(para, &self.style_defaults)
-            .unwrap_or_else(|| para.props.clone())
-    }
-
-    /// Is the paragraph at `path` laid out right to left (issue #731: its
-    /// own direction, else its style's, else LTR)?
-    fn lays_out_rtl(&self, path: &BlockPath, para: &Paragraph) -> bool {
-        let layer = self.table_layer_at(path);
-        let direction = para.props.direction.or_else(|| {
-            self.style_cascade()
-                .in_table_cell(layer.as_ref())
-                .direction(para.style_id.as_deref())
-        });
-        direction == Some(TextDirection::Rtl)
-    }
-
     /// Run `f` (the paragraph, its laid-out properties, right to left?) on
     /// every paragraph `[start, end]` reaches, keeping only what changed.
     fn try_format_shown(
@@ -145,11 +133,12 @@ impl DocumentTree {
     ) -> Option<Self> {
         let (start, end) = order_positions(start, end);
         let paths = self.range_paragraph_paths(&start, &end);
+        let cascade = self.style_cascade();
         let mut blocks = self.blocks.clone();
         mutate_format_in_top(&mut blocks, &paths, |k, para| {
-            let shown = self.laid_out_props(&paths[k], para);
-            let rtl = self.lays_out_rtl(&paths[k], para);
-            f(para, &shown, rtl);
+            let shown = self.shown_paragraph(cascade, &paths[k], para);
+            let (props, rtl) = (shown.props.into_owned(), shown.rtl);
+            f(para, &props, rtl);
         })
         .then(|| self.with_blocks(blocks))
     }
@@ -172,12 +161,13 @@ impl DocumentTree {
     /// side itself (the first paragraph's direction decides). `None`: the key
     /// aligns ([`Self::try_align_to`]).
     pub fn align_key_back(&self, targets: &[RangeTarget], to: AlignTo) -> Option<Alignment> {
+        let cascade = self.style_cascade();
         let mut back = None;
         for t in self.paragraph_targets(targets) {
             let para = self.paragraph_at_path(&t.path)?;
-            let shown = self.laid_out_props(&t.path, para).alignment;
-            let align = to.in_paragraph(self.lays_out_rtl(&t.path, para));
-            if shown.unwrap_or(Alignment::Start) != align {
+            let shown = self.shown_paragraph(cascade, &t.path, para);
+            let align = to.in_paragraph(shown.rtl);
+            if shown.props.alignment.unwrap_or(Alignment::Start) != align {
                 return None;
             }
             back = back.or(Some(match align {

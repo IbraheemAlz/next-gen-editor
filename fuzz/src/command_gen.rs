@@ -1205,6 +1205,8 @@ fn gen_targeted_command(u: &mut Unstructured) -> Option<Command> {
                     Alignment::End,
                     Alignment::Center,
                     Alignment::Justify,
+                    Alignment::Left,
+                    Alignment::Right,
                 ])
                 .ok()?,
         },

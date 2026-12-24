@@ -49,6 +49,7 @@ import {
     createFontRegistry,
     createTelemetryConfig,
     formatPainterFor,
+    t,
     type FontRegistry,
 } from '@nge/core';
 import type { Command, Event } from './engine/types';
@@ -214,7 +215,7 @@ function UiErrorBanner(props: { store: EngineStore }) {
     return (
         <Show when={props.store.uiError()}>
             <div class="ui-error-banner" role="alert">
-                {props.store.uiError()}
+                {t(props.store.uiError() ?? '')}
             </div>
         </Show>
     );
@@ -538,18 +539,18 @@ export function App() {
             <Announcements store={store} />
             <UiErrorBanner store={store} />
             <Show when={booting() && !startFailed()}>
-                <div class="boot-overlay" role="status">Loading editor…</div>
+                <div class="boot-overlay" role="status">{t('Loading editor…')}</div>
             </Show>
             <Show when={startFailed()}>
                 <div class="boot-overlay boot-overlay--failed" role="alert">
-                    <p>The editor could not be loaded. Check your internet connection and try again.</p>
-                    <p>Text you had not saved is kept and will be offered to you.</p>
+                    <p>{t('The editor could not be loaded. Check your internet connection and try again.')}</p>
+                    <p>{t('Text you had not saved is kept and will be offered to you.')}</p>
                     <button
                         type="button"
                         ref={(el) => queueMicrotask(() => el.focus())}
                         onClick={() => window.location.reload()}
                     >
-                        Try again
+                        {t('Try again')}
                     </button>
                 </div>
             </Show>

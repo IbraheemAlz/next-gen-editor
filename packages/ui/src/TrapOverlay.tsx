@@ -36,6 +36,7 @@ import {
 import { Portal } from 'solid-js/web';
 import { useEngine } from '@nge/core';
 import { createFocusTrap, seedFocus } from './focusTrap';
+import { t } from './language';
 import './TrapOverlay.css';
 
 export interface TrapOverlayProps {
@@ -74,7 +75,7 @@ export const TrapOverlay: Component<TrapOverlayProps> = (props) => {
     createEffect(() => {
         const unsub = engine.subscribe((evt) => {
             if (evt.type === 'TRAP') {
-                setStack(evt.stack || '(no stack available)');
+                setStack(evt.stack || t('(no stack available)'));
             }
             if (evt.type === 'RECOVERED') {
                 setStack(null);
@@ -124,16 +125,16 @@ export const TrapOverlay: Component<TrapOverlayProps> = (props) => {
                         <header class="nge-trap__head">
                             <span class="nge-trap__icon" aria-hidden="true">✕</span>
                             <h2 class="nge-trap__title" id="nge-trap-title">
-                                Engine crash
+                                {t('Engine crash')}
                             </h2>
                         </header>
                         <p class="nge-trap__lede" id="nge-trap-lede">
-                            The WASM engine trapped. Your document is kept in the
-                            IndexedDB event log and is being restored; nothing is
-                            cleared unless you choose to discard it.
+                            {t(
+                                'The WASM engine trapped. Your document is kept in the IndexedDB event log and is being restored; nothing is cleared unless you choose to discard it.',
+                            )}
                         </p>
                         {/* Focusable so a keyboard user can scroll a long stack. */}
-                        <pre class="nge-trap__stack" role="region" tabIndex={0} aria-label="Stack trace">
+                        <pre class="nge-trap__stack" role="region" tabIndex={0} aria-label={t('Stack trace')}>
                             {stack()}
                         </pre>
                         <footer class="nge-trap__actions">
@@ -146,7 +147,7 @@ export const TrapOverlay: Component<TrapOverlayProps> = (props) => {
                                         disabled={busy()}
                                         onClick={armDiscard}
                                     >
-                                        Discard document
+                                        {t('Discard document')}
                                     </button>
                                 }
                             >
@@ -156,11 +157,11 @@ export const TrapOverlay: Component<TrapOverlayProps> = (props) => {
                                     disabled={busy()}
                                     onClick={run(discard)}
                                 >
-                                    Confirm: discard unsaved changes
+                                    {t('Confirm: discard unsaved changes')}
                                 </button>
                             </Show>
                             <button class="nge-btn" type="button" onClick={dismiss}>
-                                Dismiss
+                                {t('Dismiss')}
                             </button>
                             <Show when={reloadPage}>
                                 {(action) => (
@@ -170,7 +171,7 @@ export const TrapOverlay: Component<TrapOverlayProps> = (props) => {
                                         disabled={busy()}
                                         onClick={run(action())}
                                     >
-                                        Reload page (keeps document)
+                                        {t('Reload page (keeps document)')}
                                     </button>
                                 )}
                             </Show>
@@ -183,7 +184,7 @@ export const TrapOverlay: Component<TrapOverlayProps> = (props) => {
                                         disabled={busy()}
                                         onClick={run(action())}
                                     >
-                                        Reload engine
+                                        {t('Reload engine')}
                                     </button>
                                 )}
                             </Show>

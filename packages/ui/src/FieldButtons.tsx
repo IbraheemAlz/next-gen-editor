@@ -38,6 +38,7 @@ import { createMenu } from './createMenu';
 import { createPopover } from './createPopover';
 import { focusEditorInput } from './focus';
 import { Chevron, Icon, Tick } from './icons';
+import { t } from './language';
 import { protectionGate } from './protectionGate';
 import './FieldButtons.css';
 
@@ -126,9 +127,11 @@ function createFieldActions() {
             !tocGate.locked(),
         tocTitle: () =>
             tocGate.refusal()?.title ??
-            (state.cellProperties() || state.editingStory()
-                ? 'A table of contents goes in the document body — not in a table, header, footer or note'
-                : 'Insert a table of contents built from the document’s headings (levels 1–3, linked, with page numbers)'),
+            t(
+                state.cellProperties() || state.editingStory()
+                    ? 'A table of contents goes in the document body — not in a table, header, footer or note'
+                    : 'Insert a table of contents built from the document’s headings (levels 1–3, linked, with page numbers)',
+            ),
         insertToc: () => inDocument(cmd.insertToc()),
         canUpdate: () => ready() && !updateGate.locked(),
         updateTitle: updateGate.title,
@@ -154,11 +157,13 @@ export const FieldButtons: Component = () => {
                 class="nge-btn"
                 type="button"
                 disabled={!actions.ready()}
-                title="Insert a dynamic field, update fields (F9), or show field codes (Alt+F9)"
+                title={t(
+                    'Insert a dynamic field, update fields (F9), or show field codes (Alt+F9)',
+                )}
                 {...menu.trigger}
             >
                 <Icon name="field" />
-                <span class="nge-btn__word">Field</span>
+                <span class="nge-btn__word">{t('Field')}</span>
                 <Chevron />
             </button>
             <Show when={menu.open()}>
@@ -171,11 +176,11 @@ export const FieldButtons: Component = () => {
                                     class="nge-menu__item"
                                     type="button"
                                     disabled={!actions.canInsert()}
-                                    title={actions.insertTitle(f.hint)}
+                                    title={actions.insertTitle(t(f.hint))}
                                     onClick={() => run(() => actions.insert(f.kind))}
                                 >
                                     <Tick on={false} />
-                                    {f.label}
+                                    {t(f.label)}
                                 </button>
                             </li>
                         )}
@@ -191,7 +196,7 @@ export const FieldButtons: Component = () => {
                             onClick={() => run(actions.insertToc)}
                         >
                             <Tick on={false} />
-                            Table of Contents
+                            {t('Table of Contents')}
                         </button>
                     </li>
                     <li role="separator" class="nge-menu__separator" />
@@ -207,7 +212,7 @@ export const FieldButtons: Component = () => {
                             onClick={() => run(actions.update)}
                         >
                             <Tick on={false} />
-                            Update fields
+                            {t('Update fields')}
                             <kbd class="nge-menu__aside">F9</kbd>
                         </button>
                     </li>
@@ -221,7 +226,7 @@ export const FieldButtons: Component = () => {
                             onClick={() => run(actions.toggleCodes)}
                         >
                             <Tick on={actions.codes()} />
-                            Show field codes
+                            {t('Show field codes')}
                             <kbd class="nge-menu__aside">Alt+F9</kbd>
                         </button>
                     </li>
@@ -276,22 +281,22 @@ export const FieldAtCaret: Component = () => {
                             )}
                             onClick={() => void actions.update()}
                         >
-                            Update table
+                            {t('Update table')}
                         </button>
                     </Show>
                     <button
                         class="nge-fields__chip-btn"
                         type="button"
                         disabled={codeGate.locked()}
-                        title={codeGate.title('Edit this field’s code')}
+                        title={codeGate.title(t('Edit this field’s code'))}
                         {...editor.trigger}
                     >
-                        Edit code
+                        {t('Edit code')}
                     </button>
                     <Show when={editor.open()}>
                         <form
                             class="nge-popover nge-fields__editor"
-                            aria-label="Field code"
+                            aria-label={t('Field code')}
                             {...editor.box}
                             onSubmit={(e) => {
                                 e.preventDefault();
@@ -299,7 +304,7 @@ export const FieldAtCaret: Component = () => {
                             }}
                         >
                             <label class="nge-fields__editor-label">
-                                Field code
+                                {t('Field code')}
                                 <input
                                     ref={input}
                                     class="nge-fields__input"
@@ -316,17 +321,19 @@ export const FieldAtCaret: Component = () => {
                                     type="button"
                                     onClick={() => editor.close()}
                                 >
-                                    Cancel
+                                    {t('Cancel')}
                                 </button>
                                 <button
                                     class="nge-btn nge-btn--primary"
                                     type="submit"
                                     disabled={draft().trim().length === 0 || codeGate.locked()}
                                     title={codeGate.title(
-                                        'Replace the field code (the result updates on the next F9)',
+                                        t(
+                                            'Replace the field code (the result updates on the next F9)',
+                                        ),
                                     )}
                                 >
-                                    Apply
+                                    {t('Apply')}
                                 </button>
                             </div>
                         </form>
@@ -349,7 +356,7 @@ export const TocButton: Component = () => {
             onClick={() => void actions.insertToc()}
         >
             <Icon name="contents" />
-            <span class="nge-btn__word">Table of Contents</span>
+            <span class="nge-btn__word">{t('Table of Contents')}</span>
         </button>
     );
 };
@@ -368,7 +375,7 @@ export const UpdateFieldsButton: Component = () => {
             onClick={() => void actions.update()}
         >
             <Icon name="refresh" />
-            <span class="nge-btn__word">Update Fields</span>
+            <span class="nge-btn__word">{t('Update Fields')}</span>
         </button>
     );
 };
@@ -386,7 +393,7 @@ export const FieldCodesButton: Component = () => {
             onClick={() => void actions.toggleCodes()}
         >
             <Icon name="field-codes" />
-            <span class="nge-btn__word">Field Codes</span>
+            <span class="nge-btn__word">{t('Field Codes')}</span>
         </button>
     );
 };

@@ -27,7 +27,7 @@
  *   page box, a PDF export - `errorOwners.ts`) is not toasted either.
  */
 import { createEffect, createSignal, onCleanup, Show, type Component } from 'solid-js';
-import { createEditorState, type ErrorEventLike, type ErrorKind } from '@nge/core';
+import { createEditorState, tEngine, type ErrorEventLike, type ErrorKind } from '@nge/core';
 import { isShownByItsControl } from './errorOwners';
 import './ErrorToast.css';
 
@@ -124,11 +124,15 @@ export const ERROR_KIND_PRESENTATION: Record<ErrorKind, 'toast' | 'own'> = {
     Protected: 'own',
 };
 
+/** The engine's own sentence, without its `<Command>: `. */
+const ownWords = (error: { message: string }): string =>
+    error.message.replace(/^[A-Za-z][A-Za-z0-9]*: /, '');
+
 /** What a surface that stays open on a refusal (a dialog) says about it: the
- *  toast's sentence, else the engine's own without its `<Command>: `. */
+ *  toast's sentence, else the engine's own. */
 export function refusalText(error: { kind?: ErrorKind | undefined; message: string }): string {
     const copy = error.kind === undefined ? undefined : ERROR_TOAST_COPY[error.kind];
-    return copy ?? error.message.replace(/^[A-Za-z][A-Za-z0-9]*: /, '');
+    return tEngine(copy ?? ownWords(error));
 }
 
 export interface ErrorToastProps {
@@ -149,7 +153,7 @@ export function toastMessageFor(
 ): string | undefined {
     if (!error || error.kind === undefined || isShownByItsControl(error)) return undefined;
     const text = copy[error.kind];
-    return text === undefined && error.kind === 'Protected' ? refusalText(error) : text;
+    return text === undefined && error.kind === 'Protected' ? ownWords(error) : text;
 }
 
 export const ErrorToast: Component<ErrorToastProps> = (props) => {
@@ -179,7 +183,7 @@ export const ErrorToast: Component<ErrorToastProps> = (props) => {
                         <span class="nge-toast__icon" aria-hidden="true">
                             !
                         </span>
-                        <span class="nge-toast__text">{text()}</span>
+                        <span class="nge-toast__text">{tEngine(text())}</span>
                     </div>
                 )}
             </Show>

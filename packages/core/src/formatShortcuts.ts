@@ -16,6 +16,7 @@
  * position, so the engine acts on its LIVE selection and a key pressed
  * right after typing needs no state of the shell's.
  */
+import { t } from './i18n';
 import { shortcutChord, shortcutCode, typesAltGrCharacter, type ChordKeyEvent } from './keyChord';
 import type { Command, FormattingToggle, SelectionFormat } from './types';
 
@@ -209,5 +210,5 @@ export function formatShortcutLabel(id: FormatShortcutId, apple = onApple()): st
 /** `title` with the shortcut behind it: `Bold (Ctrl+B)`. */
 export function withShortcut(title: string, id: FormatShortcutId, apple = onApple()): string {
     const label = formatShortcutLabel(id, apple);
-    return label ? `${title} (${label})` : title;
+    return label ? t('{what} ({keys})', { what: title, keys: label }) : title;
 }

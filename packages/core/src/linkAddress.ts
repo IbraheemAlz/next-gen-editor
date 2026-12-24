@@ -10,6 +10,7 @@
  *
  * Pure, so it is unit-tested.
  */
+import { t } from './i18n';
 import type { LinkAddress } from './types';
 
 const LINK_SCHEMES = ['http', 'https', 'mailto', 'ftp', 'tel'];
@@ -19,7 +20,11 @@ export type TypedLinkAddress =
     /** `empty`: nothing typed yet. `reason` is for the user. */
     | { ok: false; empty: boolean; reason: string };
 
-const refuse = (reason: string): TypedLinkAddress => ({ ok: false, empty: false, reason });
+const refuse = (reason: string): TypedLinkAddress => ({
+    ok: false,
+    empty: false,
+    reason: t(reason),
+});
 
 /* eslint-disable-next-line no-control-regex -- the point of the test */
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;

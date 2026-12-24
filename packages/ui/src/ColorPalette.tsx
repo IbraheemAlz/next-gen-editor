@@ -10,6 +10,7 @@
  */
 import { createMemo, For, type Component } from 'solid-js';
 import { createThemeColors } from '@nge/core';
+import { t } from './language';
 import {
     gridStep,
     PALETTE_COLUMNS,
@@ -25,6 +26,17 @@ export interface ColorPaletteProps {
     inMenu?: boolean;
     onPick: (color: PaletteColor) => void;
 }
+
+/** "Blue, Accent 1, Lighter 80%", part by part: the colours and the places of
+ *  a document's theme meet in too many ways for a table of whole names. */
+const drawnName = (name: string) =>
+    name
+        .split(', ')
+        .map((part) => {
+            const [words, n] = [part.replace(/\d+/, '{n}'), /\d+/.exec(part)?.[0]];
+            return n === undefined ? t(part) : t(words, { n });
+        })
+        .join(t(', '));
 
 export const ColorPalette: Component<ColorPaletteProps> = (props) => {
     const swatches = createThemeColors();
@@ -53,12 +65,12 @@ export const ColorPalette: Component<ColorPaletteProps> = (props) => {
         return (
             <>
                 <div class="nge-palette__heading" aria-hidden="true">
-                    {group.label}
+                    {t(group.label)}
                 </div>
                 <div
                     class="nge-palette__grid"
                     role={props.inMenu ? 'group' : 'radiogroup'}
-                    aria-label={group.label}
+                    aria-label={t(group.label)}
                     onKeyDown={onKey}
                 >
                     <For each={group.colors}>
@@ -68,8 +80,8 @@ export const ColorPalette: Component<ColorPaletteProps> = (props) => {
                                 type="button"
                                 role={props.inMenu ? 'menuitemradio' : 'radio'}
                                 aria-checked={c === checked()}
-                                aria-label={c.name}
-                                title={c.name}
+                                aria-label={drawnName(c.name)}
+                                title={drawnName(c.name)}
                                 tabIndex={props.inMenu || c === stop() ? 0 : -1}
                                 style={{ 'background-color': c.hex }}
                                 onClick={() => props.onPick(c)}

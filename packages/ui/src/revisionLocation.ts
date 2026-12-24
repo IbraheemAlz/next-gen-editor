@@ -1,4 +1,5 @@
 import type { RevisionSnapshot, RevisionStory } from '@nge/core';
+import { t } from './language';
 
 /** Issue #440 — where a review-pane row's change sits: the top-level
  *  block, the table nesting depth when it is inside a table cell (or is a
@@ -27,7 +28,7 @@ const STORY_LABELS: Readonly<Record<RevisionStory['area'], string>> = {
  *  a note with its printed mark. `undefined` for the body. */
 export function storyLabel(rev: RevisionSnapshot): string | undefined {
     if (rev.story === undefined) return undefined;
-    const name = STORY_LABELS[rev.story.area];
+    const name = t(STORY_LABELS[rev.story.area]);
     return rev.story.marker === undefined ? name : `${name} ${rev.story.marker}`;
 }
 

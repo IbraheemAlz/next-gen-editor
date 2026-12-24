@@ -42,6 +42,7 @@ import {
 } from './findSession';
 import { focusEditorInput } from './focus';
 import { Icon } from './icons';
+import { t } from './language';
 import {
     areaName,
     countLine,
@@ -286,7 +287,7 @@ export const NavigationPane: Component<NavigationPaneProps> = (props) => {
             <aside
                 ref={(el) => (pane = el)}
                 class="nge-navigation"
-                aria-label="Navigation"
+                aria-label={t('Navigation')}
                 /* A click on its text keeps the focus here, and Escape works. */
                 tabIndex={-1}
                 onKeyDown={onPaneKey}
@@ -295,20 +296,20 @@ export const NavigationPane: Component<NavigationPaneProps> = (props) => {
                     <button
                         class="nge-btn nge-btn--icon nge-navigation__back"
                         type="button"
-                        aria-label="Close navigation"
-                        title="Close (Esc)"
+                        aria-label={t('Close navigation')}
+                        title={t('Close (Esc)')}
                         onClick={close}
                     >
                         <span class="nge-navigation__arrow" aria-hidden="true">
                             ←
                         </span>
                     </button>
-                    <h2 class="nge-navigation__title">Navigation</h2>
+                    <h2 class="nge-navigation__title">{t('Navigation')}</h2>
                 </header>
                 <div
                     class="nge-navigation__tabs"
                     role="tablist"
-                    aria-label="Navigation"
+                    aria-label={t('Navigation')}
                     onKeyDown={(e) => {
                         const rtl = getComputedStyle(e.currentTarget).direction === 'rtl';
                         const by = { ArrowRight: rtl ? -1 : 1, ArrowLeft: rtl ? 1 : -1 }[e.key];
@@ -353,9 +354,9 @@ export const NavigationPane: Component<NavigationPaneProps> = (props) => {
                                 dir="auto"
                                 autocomplete="off"
                                 spellcheck={false}
-                                aria-label={searching() ? 'Search in document' : 'Search headings'}
+                                aria-label={t(searching() ? 'Search in document' : 'Search headings')}
                                 placeholder={
-                                    searching() ? 'Search in document' : 'Search headings'
+                                    t(searching() ? 'Search in document' : 'Search headings')
                                 }
                                 value={find.text()}
                                 onInput={(e) => type(e.currentTarget.value)}
@@ -365,8 +366,8 @@ export const NavigationPane: Component<NavigationPaneProps> = (props) => {
                                 <button
                                     class="nge-navigation__clear"
                                     type="button"
-                                    aria-label="Clear search"
-                                    title="Clear"
+                                    aria-label={t('Clear search')}
+                                    title={t('Clear')}
                                     onClick={() => {
                                         type('');
                                         box?.focus();
@@ -380,8 +381,8 @@ export const NavigationPane: Component<NavigationPaneProps> = (props) => {
                                     <button
                                         class="nge-btn nge-btn--icon"
                                         type="button"
-                                        aria-label="Search options"
-                                        title="Search options"
+                                        aria-label={t('Search options')}
+                                        title={t('Search options')}
                                         data-active={optionsLine(find.options()) !== ''}
                                         {...menu.trigger}
                                     >
@@ -441,8 +442,8 @@ export const NavigationPane: Component<NavigationPaneProps> = (props) => {
                                 dir="auto"
                                 autocomplete="off"
                                 spellcheck={false}
-                                aria-label="Replace with"
-                                placeholder="Replace with"
+                                aria-label={t('Replace with')}
+                                placeholder={t('Replace with')}
                                 value={find.replacement()}
                                 onInput={(e) => find.setReplacement(e.currentTarget.value)}
                                 onKeyDown={(e) => {
@@ -457,13 +458,13 @@ export const NavigationPane: Component<NavigationPaneProps> = (props) => {
                                     type="button"
                                     disabled={count() === 0 || replaceGate.locked()}
                                     title={replaceGate.title(
-                                        count() === 0
+                                        t(count() === 0
                                             ? 'Nothing found to replace'
-                                            : 'Replace this result and go to the next',
+                                            : 'Replace this result and go to the next'),
                                     )}
                                     onClick={() => find.replace()}
                                 >
-                                    Replace
+                                    {t('Replace')}
                                 </button>
                                 <button
                                     class="nge-btn"
@@ -472,12 +473,12 @@ export const NavigationPane: Component<NavigationPaneProps> = (props) => {
                                     title={
                                         allRefusal()?.title ??
                                         (count() === 0
-                                            ? 'Nothing found to replace'
-                                            : 'Replace every result')
+                                            ? t('Nothing found to replace')
+                                            : t('Replace every result'))
                                     }
                                     onClick={() => find.replaceAll()}
                                 >
-                                    Replace All
+                                    {t('Replace All')}
                                 </button>
                             </div>
                         </Show>
@@ -490,8 +491,8 @@ export const NavigationPane: Component<NavigationPaneProps> = (props) => {
                                     <button
                                         class="nge-btn nge-btn--icon"
                                         type="button"
-                                        aria-label="Previous result"
-                                        title="Previous (Shift+Enter)"
+                                        aria-label={t('Previous result')}
+                                        title={t('Previous (Shift+Enter)')}
                                         onClick={() => find.step('PREVIOUS')}
                                     >
                                         <span aria-hidden="true">↑</span>
@@ -499,8 +500,8 @@ export const NavigationPane: Component<NavigationPaneProps> = (props) => {
                                     <button
                                         class="nge-btn nge-btn--icon"
                                         type="button"
-                                        aria-label="Next result"
-                                        title="Next (F3)"
+                                        aria-label={t('Next result')}
+                                        title={t('Next (F3)')}
                                         onClick={() => find.step('NEXT')}
                                     >
                                         <span aria-hidden="true">↓</span>
@@ -524,7 +525,7 @@ export const NavigationPane: Component<NavigationPaneProps> = (props) => {
                         </div>
                         <Show when={find.text() === ''}>
                             <p class="nge-navigation__empty">
-                                Search for a word or phrase in your document.
+                                {t('Search for a word or phrase in your document.')}
                             </p>
                         </Show>
                         <Show when={count() > 0 ? find.results() : undefined}>
@@ -542,13 +543,13 @@ export const NavigationPane: Component<NavigationPaneProps> = (props) => {
                                             type="button"
                                             onClick={() => find.showRows(found().firstRow - ROWS)}
                                         >
-                                            Earlier results
+                                            {t('Earlier results')}
                                         </button>
                                     </Show>
                                     <ol
                                         class="nge-navigation__rows"
                                         start={found().firstRow + 1}
-                                        aria-label="Results"
+                                        aria-label={t('Results')}
                                     >
                                         <For each={found().rows}>
                                             {(row, i) => {
@@ -593,8 +594,9 @@ export const NavigationPane: Component<NavigationPaneProps> = (props) => {
                                                             {/* Issue #162 */}
                                                             <Show when={!row.reachable}>
                                                                 <span class="nge-navigation__note">
-                                                                    This text box cannot be opened
-                                                                    from here yet.
+                                                                    {t(
+                                                                        'This text box cannot be opened from here yet.',
+                                                                    )}
                                                                 </span>
                                                             </Show>
                                                         </button>
@@ -609,7 +611,7 @@ export const NavigationPane: Component<NavigationPaneProps> = (props) => {
                                             type="button"
                                             onClick={() => find.showRows(found().firstRow + ROWS)}
                                         >
-                                            More results
+                                            {t('More results')}
                                         </button>
                                     </Show>
                                 </div>
@@ -621,15 +623,15 @@ export const NavigationPane: Component<NavigationPaneProps> = (props) => {
                             when={shownHeadings().length > 0}
                             fallback={
                                 <p class="nge-navigation__empty">
-                                    {headings().length === 0
+                                    {t(headings().length === 0
                                         ? 'This document has no headings. A paragraph with a heading style is listed here.'
-                                        : 'No heading holds this text.'}
+                                        : 'No heading holds this text.')}
                                 </p>
                             }
                         >
                             <ul
                                 class="nge-navigation__list nge-navigation__rows"
-                                aria-label="Headings"
+                                aria-label={t('Headings')}
                                 onKeyDown={walkList}
                             >
                                 <For each={shownHeadings()}>
@@ -670,13 +672,13 @@ export const FindButton: Component = () => {
         <button
             class="nge-btn"
             type="button"
-            title="Find and replace (Ctrl+F)"
+            title={t('Find and replace (Ctrl+F)')}
             aria-expanded={open()}
             disabled={state.selection() === undefined || session() === undefined}
             onClick={() => (open() ? session()?.close() : session()?.open('find'))}
         >
             <Icon name="find" />
-            <span class="nge-btn__word">Find</span>
+            <span class="nge-btn__word">{t('Find')}</span>
         </button>
     );
 };
@@ -690,14 +692,14 @@ export const NavigationButton: Component = () => {
         <button
             class="nge-btn"
             type="button"
-            title="The headings of the document, to go from one to another"
+            title={t('The headings of the document, to go from one to another')}
             aria-pressed={shown()}
             data-active={shown()}
             disabled={state.selection() === undefined || session() === undefined}
             onClick={() => (shown() ? session()?.close() : session()?.show('headings'))}
         >
             <Icon name="navigation" />
-            <span class="nge-btn__word">Navigation</span>
+            <span class="nge-btn__word">{t('Navigation')}</span>
         </button>
     );
 };

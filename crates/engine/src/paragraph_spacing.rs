@@ -6,11 +6,9 @@
 //! gap off). An automatic gap (issue #818) that would still win over the
 //! number is switched off beside it, as Word does.
 
-use std::borrow::Cow;
-
 use crate::{
-    BlockPath, DocumentTree, Indent, LineHeight, LogicalPos, ParaProperties, Paragraph, PathStep,
-    Spacing, mutate_format_in_top, order_positions,
+    AlignTo, Alignment, BlockPath, DocumentTree, Indent, LineHeight, LogicalPos, ParaProperties,
+    Paragraph, Spacing, StyleCascade, mutate_format_in_top, order_positions,
 };
 
 /// Issue #863 — what Word's paragraph boxes show of one paragraph, as it lays
@@ -23,6 +21,12 @@ pub struct ParagraphMeasures {
     /// least height.
     pub line: Option<i32>,
     pub indent: Indent,
+    /// Issue #1200 — the side of the page its lines stand at.
+    pub align: AlignTo,
+    /// Issue #1200 — its indents from the left and the right margin: a side
+    /// of the page is the start of one paragraph and the end of another.
+    pub left: i32,
+    pub right: i32,
 }
 
 /// Points to twips.
@@ -47,7 +51,7 @@ impl DocumentTree {
         let paths = self.range_paragraph_paths(&start, &end);
         let cascade = self.style_cascade();
         let changed = mutate_format_in_top(&mut blocks, &paths, |i, para| {
-            let shown = self.gaps_of(&paths[i], para);
+            let shown = self.gaps_of(cascade, &paths[i], para);
             if before.is_none_or(|v| v == shown.before_twips)
                 && after.is_none_or(|v| v == shown.after_twips)
             {
@@ -83,51 +87,44 @@ impl DocumentTree {
     /// make of it (the larger gap wins, contextual spacing) is not counted:
     /// this is the number Word's Spacing boxes show.
     pub fn paragraph_gaps_at(&self, path: &BlockPath) -> Option<Spacing> {
-        Some(self.gaps_of(path, self.paragraph_at_path(path)?))
+        Some(self.gaps_of(self.style_cascade(), path, self.paragraph_at_path(path)?))
     }
 
-    /// What the paragraph boxes show of the paragraph at `path`, read once.
-    pub fn paragraph_measures_at(&self, path: &BlockPath) -> Option<ParagraphMeasures> {
-        let para = self.paragraph_at_path(path)?;
-        let props = self.props_as_laid_out(path, para);
-        Some(ParagraphMeasures {
-            gaps: props.gaps_twips(self.settings.no_html_auto_spacing),
-            line: match props.line_height {
-                None => Some(240),
-                Some(LineHeight::Auto { twips }) => Some(twips),
-                Some(LineHeight::Exact { .. } | LineHeight::AtLeast { .. }) => None,
-            },
-            indent: para.shown_indent(),
+    /// What the paragraph boxes show of the paragraphs at `paths`, each read
+    /// once.
+    pub fn paragraph_measures<'a>(
+        &'a self,
+        paths: &'a [BlockPath],
+    ) -> impl Iterator<Item = ParagraphMeasures> + 'a {
+        let cascade = self.style_cascade();
+        paths.iter().filter_map(move |path| {
+            let para = self.paragraph_at_path(path)?;
+            let shown = self.shown_paragraph(cascade, path, para);
+            let indent = para.shown_indent();
+            let (left, right) = if shown.rtl {
+                (indent.end_twips, indent.start_twips)
+            } else {
+                (indent.start_twips, indent.end_twips)
+            };
+            Some(ParagraphMeasures {
+                gaps: (shown.props).gaps_twips(self.settings.no_html_auto_spacing),
+                line: match shown.props.line_height {
+                    None => Some(240),
+                    Some(LineHeight::Auto { twips }) => Some(twips),
+                    Some(LineHeight::Exact { .. } | LineHeight::AtLeast { .. }) => None,
+                },
+                indent,
+                align: AlignTo::of(shown.props.alignment.unwrap_or(Alignment::Start), shown.rtl),
+                left,
+                right,
+            })
         })
     }
 
     /// [`Self::paragraph_gaps_at`] for `para`, the paragraph at `path`.
-    fn gaps_of(&self, path: &BlockPath, para: &Paragraph) -> Spacing {
-        self.props_as_laid_out(path, para)
+    fn gaps_of(&self, cascade: StyleCascade<'_>, path: &BlockPath, para: &Paragraph) -> Spacing {
+        (self.shown_paragraph(cascade, path, para).props)
             .gaps_twips(self.settings.no_html_auto_spacing)
-    }
-
-    /// The properties of `para` with its table cell's style layer.
-    fn props_as_laid_out<'a>(
-        &self,
-        path: &BlockPath,
-        para: &'a Paragraph,
-    ) -> Cow<'a, ParaProperties> {
-        let in_cell = path
-            .steps
-            .iter()
-            .any(|s| matches!(s, PathStep::Cell { .. }));
-        if in_cell
-            && !self.table_styles.is_empty()
-            && let Some(layer) = self.table_layer_at(path)
-            && let Some(props) = self
-                .style_cascade()
-                .in_table_cell(Some(&layer))
-                .cell_props(para, &self.style_defaults)
-        {
-            return Cow::Owned(props);
-        }
-        Cow::Borrowed(&para.props)
     }
 }
 
