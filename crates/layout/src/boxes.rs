@@ -1376,6 +1376,10 @@ pub struct TableRowBox {
     /// Issue #47 — the row itself is a tracked change (inserted, deleted), so
     /// all of its lines count as changed ([`crate::change_bars`]).
     pub changed: bool,
+    /// Issue #131 — a header row's copy on top of a later part of its table.
+    /// It shows the marks of its notes again; the notes stand once, where the
+    /// row itself is.
+    pub repeated: bool,
 }
 
 /// Issue #877 — the space around a cell's own box, inside its place in the

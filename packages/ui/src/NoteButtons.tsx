@@ -5,8 +5,7 @@
  *     `Command::InsertFootnote` / `Command::InsertEndnote` at the caret.
  *     The engine splices the reference, renumbers every later marker
  *     and ENTERS the new note, so typing lands in the note immediately
- *     (Word parity). Disabled inside table cells — the engine rejects
- *     them (notes inside tables are out of scope for #80).
+ *     (Word parity), from a table cell too (issue #131).
  *   - Note mode (`state.editingStory()?.area` is `'Footnote'` /
  *     `'Endnote'`): a single "Close" button returns to the body right
  *     after the reference (`Command::ExitHeaderFooter`; Esc and a click
@@ -27,7 +26,6 @@ export const NoteButtons: Component = () => {
     const state = createEditorState();
 
     const ready = createMemo(() => state.selection() !== undefined);
-    const inCell = createMemo(() => state.cellProperties() !== undefined);
     const story = () => state.editingStory();
     const noteArea = createMemo(() => {
         const area = story()?.area;
@@ -36,16 +34,13 @@ export const NoteButtons: Component = () => {
     /* Issue #449 - INSERT_FOOTNOTE / INSERT_ENDNOTE are refused by every
        protection mode. */
     const gate = protectionGate(state, 'insertFootnote', 'insertEndnote');
-    const canInsert = createMemo(
-        () => ready() && !inCell() && story() === undefined && !gate.locked(),
-    );
+    const canInsert = createMemo(() => ready() && story() === undefined && !gate.locked());
 
     const why = (): string | undefined => {
         const refusal = gate.refusal();
         if (refusal !== undefined) return refusal.title;
         if (story()?.area === 'TextBox') return 'Close the text box first';
         if (story() !== undefined) return 'Close the header or footer first';
-        if (inCell()) return 'Notes inside table cells aren’t supported yet';
         return undefined;
     };
 

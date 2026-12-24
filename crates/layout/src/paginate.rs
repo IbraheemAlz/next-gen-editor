@@ -31,7 +31,9 @@ use crate::page::Margins;
 use crate::para_border::{self, BorderJoin};
 use crate::table_border::close_last_row;
 use crate::table_merge::{part_merged_cells, part_rows, recompute_vmerge_spans, row_units};
-use crate::table_split::{RowSplit, SplitRule, restack_rows, row_cut_points, split_row_in_cells};
+use crate::table_split::{
+    CutNotes, RowSplit, SplitRule, cut_depths, cut_with_notes, restack_rows, split_row_in_cells,
+};
 use crate::watchdog::{BlockFingerprint, DegradeReason, DegradeStage, LayoutDegradation, Watchdog};
 use engine::{ColumnLayout, ColumnSpec};
 use engine::{NoteAnchor, NotePosition};
@@ -85,11 +87,6 @@ impl HeaderBands {
 /// ([`Paginator::with_scale`], issue #647: it used to reserve 12 device
 /// pixels at every zoom, so a zoomed page broke elsewhere than the PDF).
 pub const FOOTNOTE_SEPARATOR_HEIGHT_PT: f32 = 12.0;
-
-/// Issue #155 — how far below a row part's height the next negotiation
-/// step sets its budget: enough to drop the deepest line of the tallest
-/// cell (line bottoms are compared with `<=`), far below any line height.
-const ROW_PART_SHRINK_PT: f32 = 0.01;
 
 /* ============================================================
 Issue #80 — footnote / endnote space negotiation.
@@ -240,6 +237,7 @@ struct NoteCarry {
 
 /// Issue #80 — one flow item the fitter walks (a body line or a table
 /// row) with the note references anchored on it.
+#[derive(Clone)]
 struct FlowItem {
     /// Bottom edge of the item, block-relative.
     bottom: f32,
@@ -255,6 +253,32 @@ struct FitPlan {
     /// The first-item waiver clipped a note (reported as
     /// `FootnoteOverflow` when the plan commits).
     clipped: bool,
+}
+
+impl FitPlan {
+    /// The last note of the plan goes on on the next page.
+    fn cuts_a_note(&self) -> bool {
+        self.notes.last().is_some_and(|n| n.continues_on_next)
+    }
+
+    /// A line of the plan refers to a note that begins on a later page, or
+    /// was clipped, although no earlier note is in its way.
+    fn leaves_a_note_out(&self) -> bool {
+        let waits = self.carry.iter().any(|c| !c.continued);
+        self.clipped || (waits && !self.notes.is_empty())
+    }
+
+    /// Issue #160 — what the plan for `items`, the last of them the part of a
+    /// row above `cut`, says of that cut.
+    fn of_cut<T>(self, items: usize, cut: T) -> CutNotes<(T, FitPlan)> {
+        if self.count < items {
+            CutNotes::TooDeep
+        } else if self.cuts_a_note() {
+            CutNotes::LastGoesOn((cut, self))
+        } else {
+            CutNotes::Whole((cut, self))
+        }
+    }
 }
 
 /// Issue #666 — what one flow step leaves for the next: the remainder of
@@ -1588,16 +1612,17 @@ impl<'r> Paginator<'r> {
             }
             LayoutBlock::Table(t) => {
                 /* Issue #80 — the table's notes are reserved as a block:
-                a table that fits by height but not with its notes moves
-                like one that does not fit. Issue #91 — a table that fits
-                where it lands is placed whole (the nominal path,
-                output-identical to before). Anything else — too tall for
-                the rest of this page, or for a fresh one — goes through
-                the row-split path. (`plan.count` can read 1 for a too-tall
-                table on a fresh page: the note waiver forces the first
-                item. Height decides — so the notes of a table that does
-                not fit by height are never collected here: issue #666,
-                a long table's every continuation used to clone itself
+                a table that fits by height but not with its notes, whole,
+                goes row by row like one that does not fit (issue #160: the
+                rows below a note give way to it, as lines do). Issue #91 —
+                a table that fits where it lands is placed whole (the
+                nominal path, output-identical to before). Anything else —
+                too tall for the rest of this page, or for a fresh one —
+                goes through the row-split path. (`plan.count` can read 1
+                for a too-tall table on a fresh page: the note waiver forces
+                the first item. Height decides — so the notes of a table
+                that does not fit by height are never collected here: issue
+                #666, a long table's every continuation used to clone itself
                 whole just to read them.) */
                 if block_height <= remaining {
                     let anchors: Vec<(NoteAnchor, String)> =
@@ -1610,7 +1635,8 @@ impl<'r> Paginator<'r> {
                         remaining,
                         self.cur_blocks.is_empty(),
                     );
-                    if plan.count == 1 {
+                    let whole = !plan.cuts_a_note() && !plan.leaves_a_note_out();
+                    if plan.count == 1 && whole {
                         self.commit_plan(plan);
                         /* Audit gap A.H2 — origin.x carries the column
                         offset for multi-column sections (zero for
@@ -1683,6 +1709,21 @@ impl<'r> Paginator<'r> {
                     continue;
                 }
                 bodies.push((*anchor, marker.clone(), body.clone()));
+            }
+            /* Issue #1079 — a note of this page goes on on the next one, or
+            waits for it: the ones behind it wait too, and their lines stay. */
+            let waits = !(self.footnote_carry.is_empty() && plan.carry.is_empty());
+            if waits && !bodies.is_empty() {
+                let waiver = fresh && i == 0 && plan.notes.is_empty();
+                if item.bottom + reserve > remaining {
+                    if !waiver {
+                        break;
+                    }
+                    plan.clipped = true;
+                }
+                plan.carry.extend(self.uncut_notes(bodies));
+                plan.count = i + 1;
+                continue;
             }
             let sep = if !band_open && !bodies.is_empty() {
                 self.footnote_gap(false)
@@ -1805,6 +1846,18 @@ impl<'r> Paginator<'r> {
                         tail = t0;
                         tail_first = f0;
                         plan.clipped = true;
+                    } else if waiver {
+                        /* The line lands in any case: this note waits. */
+                        carry.push(NoteCarry {
+                            anchor,
+                            marker,
+                            blocks,
+                            first_block_index: 0,
+                            continued: false,
+                            columns: self.own_columns(),
+                        });
+                        split_done = true;
+                        continue;
                     } else {
                         stalled = true;
                         break;
@@ -1843,7 +1896,7 @@ impl<'r> Paginator<'r> {
                 break;
             }
             plan.notes.extend(placed);
-            plan.carry = carry;
+            plan.carry.extend(carry);
             plan.count = i + 1;
             /* The band is full (or the waiver fired): nothing below this
             item can fit on the page. */
@@ -1944,6 +1997,12 @@ impl<'r> Paginator<'r> {
             fresh.push((anchor, marker, body.clone()));
         }
         if fresh.is_empty() {
+            return;
+        }
+        if !self.footnote_carry.is_empty() {
+            self.band_notes_placed.extend(fresh.iter().map(|n| n.0));
+            let fresh = self.uncut_notes(fresh);
+            self.footnote_carry.extend(fresh);
             return;
         }
         let sep = if self.cur_notes.is_empty() {
@@ -2114,6 +2173,12 @@ impl<'r> Paginator<'r> {
             } else {
                 (Vec::new(), c.blocks.clone(), 0)
             };
+            if head.is_empty() && used > 0.0 {
+                /* Behind others it waits for a page where it can begin. */
+                rest.push(c);
+                split_done = true;
+                continue;
+            }
             if head.is_empty() {
                 let (h0, t0, f0) = first_note_slice(&c.blocks, self.gap_rule);
                 head = h0;
@@ -2833,11 +2898,35 @@ impl<'r> Paginator<'r> {
                 break;
             }
         }
-        let plan = self.fit_items(&items, budget, fresh);
+        let mut plan = self.fit_items(&items, budget, fresh);
+        let by_height = items.iter().take_while(|it| it.bottom <= budget).count();
+        /* Issue #160 — the last unit fits by its height, but one of its notes
+        cannot even begin here: its lines stay as far as theirs do. Rows that
+        stay together move on, and are parted on a page of their own. */
+        if let Some(k) = plan.count.checked_sub(1).filter(|&k| k < by_height)
+            && plan.leaves_a_note_out()
+        {
+            let above = self.fit_items(&items[..k], budget, fresh);
+            if let Some((s, split, cut_plan)) =
+                self.negotiate_row_split(&table, &units, &items, &above, k, budget, fresh)
+            {
+                self.commit_plan(cut_plan);
+                let repeat = table.rows[..lead_headers].to_vec();
+                let parts = Some((split.head, split.tail));
+                return self.emit_table_fragments(table, s + 1, parts, repeat, false, after);
+            }
+            let (s, e) = units[k];
+            let alone = fresh && s <= lead_headers;
+            if alone && e > s + 1 {
+                return self.push_table_split_fresh(table, lead_headers, &units, s, after);
+            }
+            if !alone && (e > s + 1 || table.rows[s].cant_split) {
+                plan = above;
+            }
+        }
         /* Issue #155 — the first unit that does not land whole. Counted
         by height as well as by the plan: the fresh-page note waiver can
         force an over-height first unit into the plan (#160). */
-        let by_height = items.iter().take_while(|it| it.bottom <= budget).count();
         let first_out = plan.count.min(by_height);
         if first_out < units.len()
             && let Some((s, split, cut_plan)) =
@@ -2887,10 +2976,9 @@ impl<'r> Paginator<'r> {
     /// caller's pre-#155 paths).
     ///
     /// The part left here is negotiated against the footnote band before
-    /// the cut is chosen (#160): the deepest cut whose note references,
-    /// together with every unit above it, fit with their notes (the #80
-    /// fitter may still split the last note under its reference). A part
-    /// whose notes do not fit is cut one line shorter and re-fitted.
+    /// the cut is chosen (#160): [`cut_with_notes`] takes the deepest cut
+    /// whose notes, with those of every unit above it, stand here whole. The
+    /// lines below a note give way to it, as those of a paragraph do.
     ///
     /// The cut is only taken when every cell with content keeps at least
     /// one line here ([`SplitRule::EveryCell`]) and something really
@@ -2899,11 +2987,9 @@ impl<'r> Paginator<'r> {
     /// itself: a part that cannot fit with its notes falls back to the
     /// existing paths ([`Self::push_table_split_fresh`] owns the waiver).
     ///
-    /// Termination: each shrink step lowers the budget below the current
-    /// part's height, so the tallest head cell loses at least one line or
-    /// block; the loop is capped by [`row_cut_points`] and exhausting it
-    /// (or any rejection) is the nominal "move the row whole" outcome, not
-    /// a degradation — the paths it falls back to report their own.
+    /// Termination: a binary search over the line ends of the row; finding
+    /// nothing is the nominal "move the row whole" outcome, not a
+    /// degradation — the paths it falls back to report their own.
     #[allow(clippy::too_many_arguments)]
     fn negotiate_row_split(
         &self,
@@ -2922,7 +3008,7 @@ impl<'r> Paginator<'r> {
             return None;
         }
         /* A note split above closed the band: nothing more lands here. */
-        if plan.count == k && !plan.carry.is_empty() {
+        if plan.count == k && plan.cuts_a_note() {
             return None;
         }
         let used = k.checked_sub(1).map_or(0.0, |i| {
@@ -2936,36 +3022,39 @@ impl<'r> Paginator<'r> {
         };
         /* The waiver may cover a unit above the part, never the part. */
         let waive = fresh && k > 0;
-        let mut avail = budget - used - reserved;
-        for _ in 0..=row_cut_points(row) {
-            if avail <= 0.0 {
-                return None;
-            }
-            let split = split_row_in_cells(row, avail, SplitRule::EveryCell, self.gap_rule)?;
-            split.tail.as_ref()?;
-            let head_h = split.head.size.height;
-            if head_h <= 0.0 {
-                return None;
-            }
-            let mut fit: Vec<FlowItem> = items[..k]
-                .iter()
-                .map(|it| FlowItem {
-                    bottom: it.bottom,
-                    anchors: it.anchors.clone(),
-                })
-                .collect();
+        let avail = budget - used - reserved;
+        if avail <= 0.0 {
+            return None;
+        }
+        let part = |avail: f32| {
+            let split = split_row_in_cells(row, avail, SplitRule::EveryCell, self.gap_rule);
+            let Some(split) = split.filter(|s| s.head.size.height > 0.0) else {
+                return CutNotes::TooHigh;
+            };
+            let mut fit = items[..k].to_vec();
             fit.push(FlowItem {
-                bottom: used + head_h,
+                bottom: used + split.head.size.height,
                 anchors: anchors_in_row(&split.head),
             });
-            let cut_plan = self.fit_items(&fit, budget, waive);
-            if cut_plan.count == fit.len() {
-                return Some((s, split, cut_plan));
-            }
-            /* The part's notes do not fit: one line shorter. */
-            avail = head_h - ROW_PART_SHRINK_PT;
-        }
-        None
+            self.fit_items(&fit, budget, waive).of_cut(fit.len(), split)
+        };
+        let goes_on = |cut: &(RowSplit, FitPlan)| cut.0.tail.is_some();
+        let (split, plan) = match part(avail) {
+            CutNotes::TooHigh => return None,
+            CutNotes::Whole(cut) => goes_on(&cut).then_some(cut)?,
+            /* The notes ask for a shorter part. */
+            CutNotes::LastGoesOn(_) | CutNotes::TooDeep => cut_with_notes(
+                &cut_depths(std::slice::from_ref(row), avail),
+                |depth| match part(depth) {
+                    CutNotes::Whole(cut) | CutNotes::LastGoesOn(cut) if !goes_on(&cut) => {
+                        CutNotes::TooDeep
+                    }
+                    cut => cut,
+                },
+                |next, whole| next.1.notes.len() > whole.1.notes.len(),
+            )?,
+        };
+        Some((s, split, plan))
     }
 
     /// Issue #91 — step (4) of [`Self::push_table_split`]: a fresh page
@@ -3036,25 +3125,20 @@ impl<'r> Paginator<'r> {
         let repeat = table.rows[..lead_headers].to_vec();
 
         /* A merge group, or one row, taller than the room a fresh page has
-        under the header rows. The notes of what lands have their room first;
-        when nothing lands beside them, the waiver decides. */
-        let mut anchors: Vec<_> = table.rows[..s].iter().flat_map(anchors_in_row).collect();
-        anchors.extend(anchors_above(&table.rows[s..e], avail));
-        let notes = if anchors.is_empty() {
-            0.0
-        } else {
-            let item = FlowItem {
-                bottom: 0.0,
-                anchors,
-            };
-            self.reserved_by(&self.fit_items(&[item], f32::MAX, false))
-        };
+        under the header rows: cut where the notes above the cut have their
+        room (issue #160). When not even its first lines have it, the waiver
+        decides. */
         let gap = self.gap_rule;
-        if let Some(cut) = part_rows(&mut table.rows, s..e, avail - notes, gap)
-            .or_else(|| part_rows(&mut table.rows, s..e, avail, gap))
-        {
-            let head_h = table.rows[..cut].iter().map(|r| r.size.height).sum();
-            self.commit_forced_rows(&table.rows[..cut], head_h, budget);
+        let (depth, plan) = self
+            .fresh_part_with_notes(&table, lead_headers, s..e, avail)
+            .unwrap_or((avail, None));
+        if let Some(cut) = part_rows(&mut table.rows, s..e, depth, gap) {
+            if let Some(plan) = plan {
+                self.commit_plan(plan);
+            } else {
+                let head_h = table.rows[..cut].iter().map(|r| r.size.height).sum();
+                self.commit_forced_rows(&table.rows[..cut], head_h, budget);
+            }
             return self.emit_table_fragments(table, cut, None, repeat, true, after);
         }
         let row = &table.rows[s];
@@ -3078,6 +3162,64 @@ impl<'r> Paginator<'r> {
         part_merged_cells(&mut table.rows, s + 1, self.gap_rule);
         self.commit_forced_rows(&table.rows[..=s], head_h, budget);
         self.emit_table_fragments(table, s + 1, None, repeat, true, after)
+    }
+
+    /// Issue #160 — how high the part of the rows `group` is that a fresh page
+    /// takes under the `headers` first rows of `table`, with the notes of both:
+    /// the plan for them, or `None` when only the waiver places them. `None`
+    /// for the whole answer: no note asks for anything, or no line has room.
+    fn fresh_part_with_notes(
+        &self,
+        table: &TableBox,
+        headers: usize,
+        group: std::ops::Range<usize>,
+        avail: f32,
+    ) -> Option<(f32, Option<FitPlan>)> {
+        let above: Vec<_> = table.rows[..headers]
+            .iter()
+            .flat_map(anchors_in_row)
+            .collect();
+        let header_h: f32 = table.rows[..headers].iter().map(|r| r.size.height).sum();
+        /* The rows that can lie above the cut, and the one behind them. */
+        let mut deep = 0.0_f32;
+        let reach = table.rows[group.clone()].iter().take_while(|r| {
+            let begins_above = deep <= avail;
+            deep += r.size.height;
+            begins_above
+        });
+        let near = (group.start + reach.count() + 1).min(group.end);
+        let rows = &table.rows[group.start..near];
+        if above.is_empty() && rows.iter().all(|r| anchors_in_row(r).is_empty()) {
+            return None;
+        }
+        let part = |depth: f32| {
+            let mut rows = rows.to_vec();
+            let all = 0..rows.len();
+            let cut = part_rows(&mut rows, all, depth, self.gap_rule)?;
+            let mut item = FlowItem {
+                bottom: header_h,
+                anchors: above.clone(),
+            };
+            for row in &rows[..cut] {
+                item.bottom += row.size.height;
+                item.anchors.extend(anchors_in_row(row));
+            }
+            Some(item)
+        };
+        let budget = header_h + avail;
+        let depths = cut_depths(rows, avail);
+        let at = |depth: f32| match part(depth) {
+            Some(item) => self.fit_items(&[item], budget, false).of_cut(1, depth),
+            None => CutNotes::TooHigh,
+        };
+        let more = |next: &(f32, FitPlan), whole: &(f32, FitPlan)| {
+            next.1.notes.len() > whole.1.notes.len()
+        };
+        if let Some((depth, plan)) = cut_with_notes(&depths, at, more) {
+            return Some((depth, Some(plan)));
+        }
+        let first = depths.into_iter().find(|&depth| part(depth).is_some())?;
+        Some((first, None))
     }
 
     /// The room the notes of `plan` take at the bottom of the page.
@@ -3184,6 +3326,9 @@ impl<'r> Paginator<'r> {
             repeat.clear();
         }
         let first_body = repeat.len();
+        for row in &mut repeat {
+            row.repeated = true;
+        }
         let mut tail_rows = repeat;
         tail_rows.reserve(rest.len() + 1);
         tail_rows.extend(cut_tail);
@@ -4037,46 +4182,19 @@ fn anchors_on_line(line: &LineBox) -> Vec<(NoteAnchor, String)> {
 
 /// The note references anchored anywhere in one table row (cells
 /// depth-first; a vertically merged continuation cell repeats its
-/// origin's content and is skipped).
+/// origin's content and is skipped). Issue #131 — a repeated header row
+/// brings none: its notes stand on the page of the row itself.
 fn anchors_in_row(row: &TableRowBox) -> Vec<(NoteAnchor, String)> {
     let mut out = Vec::new();
+    if row.repeated {
+        return out;
+    }
     for cell in &row.cells {
         if matches!(cell.v_merge, engine::VMergeRole::Continue) {
             continue;
         }
         for inner in &cell.content {
             out.extend(collect_note_anchors(inner));
-        }
-    }
-    out
-}
-
-/// The note references in `rows` that stand above `limit`, counted from the
-/// top of the first row.
-fn anchors_above(rows: &[TableRowBox], limit: f32) -> Vec<(NoteAnchor, String)> {
-    let mut out = Vec::new();
-    let mut top = 0.0_f32;
-    for row in rows {
-        let shown = row
-            .cells
-            .iter()
-            .filter(|c| !matches!(c.v_merge, engine::VMergeRole::Continue));
-        for cell in shown {
-            for block in &cell.content {
-                let y = top + cell.padding_top + block.origin().y;
-                match block {
-                    LayoutBlock::Paragraph(p) => {
-                        let above = p.lines.iter().take_while(|l| y + l.origin.y < limit);
-                        out.extend(above.flat_map(anchors_on_line));
-                    }
-                    LayoutBlock::Table(_) if y < limit => out.extend(collect_note_anchors(block)),
-                    LayoutBlock::Table(_) => {}
-                }
-            }
-        }
-        top += row.size.height;
-        if top >= limit {
-            break;
         }
     }
     out
@@ -4334,6 +4452,11 @@ mod note_room_tests;
 #[cfg(test)]
 #[path = "note_columns_tests.rs"]
 mod note_columns_tests;
+
+/// Issues #131 / #160 / #170 — the notes of table rows.
+#[cfg(test)]
+#[path = "row_note_tests.rs"]
+mod row_note_tests;
 
 #[cfg(test)]
 #[path = "shared_page_tests.rs"]
@@ -5999,7 +6122,7 @@ mod tests {
 
     /// An `n_lines` paragraph whose line `line_idx` anchors footnote `id`
     /// (issue #92 fixtures put the reference deep inside the paragraph).
-    fn fake_paragraph_with_footnote_ref_on_line(
+    pub(super) fn fake_paragraph_with_footnote_ref_on_line(
         id: u32,
         line_idx: usize,
         n_lines: usize,
@@ -6493,7 +6616,7 @@ mod tests {
         }
     }
 
-    fn reasons(notes: &[LayoutDegradation]) -> Vec<DegradeReason> {
+    pub(super) fn reasons(notes: &[LayoutDegradation]) -> Vec<DegradeReason> {
         notes.iter().map(|n| n.reason).collect()
     }
 
@@ -7522,7 +7645,7 @@ mod tests {
 
     /// A one-cell row whose cell holds one paragraph of `n_lines` lines of
     /// `line_h` (row height = the paragraph height; no padding).
-    fn fake_row(n_lines: usize, line_h: f32, header: bool) -> TableRowBox {
+    pub(super) fn fake_row(n_lines: usize, line_h: f32, header: bool) -> TableRowBox {
         let h = n_lines as f32 * line_h;
         TableRowBox {
             origin: Point::default(),
@@ -7568,13 +7691,13 @@ mod tests {
         }
     }
 
-    fn cant_split(mut r: TableRowBox) -> TableRowBox {
+    pub(super) fn cant_split(mut r: TableRowBox) -> TableRowBox {
         r.cant_split = true;
         r
     }
 
     /// Stack `rows` into a table, stamping `source_row` by position.
-    fn table_of(mut rows: Vec<TableRowBox>) -> TableBox {
+    pub(super) fn table_of(mut rows: Vec<TableRowBox>) -> TableBox {
         let mut y = 0.0_f32;
         for (i, r) in rows.iter_mut().enumerate() {
             r.origin.y = y;
@@ -7602,14 +7725,14 @@ mod tests {
     }
 
     /// Every table fragment on `page`, in flow order.
-    fn tables_on(page: &PageBox) -> Vec<&TableBox> {
+    pub(super) fn tables_on(page: &PageBox) -> Vec<&TableBox> {
         page.blocks
             .iter()
             .filter_map(LayoutBlock::as_table)
             .collect()
     }
 
-    fn cell_lines(row: &TableRowBox) -> usize {
+    pub(super) fn cell_lines(row: &TableRowBox) -> usize {
         row.cells
             .iter()
             .flat_map(|c| c.content.iter())

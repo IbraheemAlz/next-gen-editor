@@ -9174,7 +9174,7 @@ impl DocumentTree {
     /// is spliced into the paragraph at `pos` and a fresh story — one
     /// paragraph opening with the self-mark and a space, Word's empty-note
     /// shape — is created. Returns the new tree and the minted id. `pos`
-    /// must address a paragraph (the caller gates table cells).
+    /// must address a paragraph, in a table cell too.
     pub fn insert_note_at(&self, pos: LogicalPos, kind: NoteKind) -> (Self, u32) {
         let id = self.fresh_note_id(kind);
         let mut blocks = self.blocks.clone();

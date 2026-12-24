@@ -6842,6 +6842,7 @@ fn layout_table_box_uncached(
             closed: false,
             spaced: format.is_spaced(),
             changed: !row.props.revisions.is_empty(),
+            repeated: false,
         });
     }
 
@@ -20300,8 +20301,9 @@ impl Engine {
     /// `Command::InsertFootnote` / `Command::InsertEndnote` (issue #80)
     /// — splice a reference at `at`, mint the story, then enter it so
     /// typing lands in the note. One undo step (the insert); entering
-    /// is caret state. Body paragraphs only — the story gate rejects a
-    /// story caret, table cells are a follow-up (notes inside tables).
+    /// is caret state. The body's text, a table cell's at any depth too
+    /// (issue #131); the story gate rejects a story caret, as Word greys the
+    /// tool in a header, a note and a text box.
     fn do_insert_note(&mut self, at: BridgeLogicalPos, kind: engine::NoteKind) -> Event {
         let what = match kind {
             engine::NoteKind::Footnote => "footnote",
@@ -20311,12 +20313,6 @@ impl Engine {
             return Event::error_kind(
                 bridge::ErrorKind::InStory,
                 format!("Insert {what}: notes can only be inserted from the document body"),
-            );
-        }
-        if at.path.steps.len() != 1 {
-            return Event::error_kind(
-                bridge::ErrorKind::InTableCell,
-                format!("Insert {what}: notes inside table cells aren't supported yet"),
             );
         }
         /* Issue #512 - the position is validated AND snapped by the shared
@@ -35322,20 +35318,12 @@ mod tests {
             }
         }
         let mut engine = test_engine_with_doc(five_heading_doc());
-        let cell = BridgeLogicalPos {
-            path: BridgeBlockPath {
-                steps: vec![
-                    bridge::PathStep::Block { idx: 0 },
-                    bridge::PathStep::Cell { row: 0, col: 0 },
-                    bridge::PathStep::Block { idx: 0 },
-                ],
-            },
-            offset: 0,
-        };
+        engine.do_insert_note(bpos_top(0, 0), engine::NoteKind::Footnote);
         assert_eq!(
-            kind_of(engine.do_insert_note(cell, engine::NoteKind::Footnote)),
-            Some(K::InTableCell)
+            kind_of(engine.do_insert_note(bpos_top(0, 0), engine::NoteKind::Footnote)),
+            Some(K::InStory)
         );
+        engine.do_exit_header_footer();
         assert_eq!(
             kind_of(engine.do_insert_toc(bpos_top(99, 0), bridge::TocSwitches::default())),
             Some(K::UnsupportedHere)
@@ -37179,6 +37167,10 @@ mod a11y_object_tests;
 /// footer bands: numbering, band placement, a11y, HTML export.
 #[cfg(test)]
 mod note_container_tests;
+
+/// Issue #131 — notes referred to from table cells.
+#[cfg(test)]
+mod cell_note_tests;
 
 /// Issues #317 / #181 / #141 — the `#[ignore]`d whole-corpus note-band
 /// probe (one `.docx` per process, driven by `NGE_PROBE_FILE`).
