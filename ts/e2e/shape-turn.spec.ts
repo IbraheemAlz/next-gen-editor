@@ -225,9 +225,12 @@ test('a group turns as a whole, and is resized as it stands', async ({ page }) =
     await expectColours(page, GROUP_AT, GREEN_LEFT);
 
     await select(page, GROUP_AT);
+    /* Mirrored as it is seen: green stays on top, then it goes to the bottom. */
     await (await tool(page, 'Flip horizontal', 'Shape')).click();
-    await expectColours(page, GROUP_AT, GREEN_LEFT);
+    await expect.poll(async () => turnOf(page, GROUP_AT)).toBe(270);
+    await expectColours(page, GROUP_AT, mirrored(GREEN_LEFT));
     await (await tool(page, 'Flip vertical', 'Shape')).click();
+    await expect.poll(async () => turnOf(page, GROUP_AT)).toBe(90);
     await expectColours(page, GROUP_AT, mirrored(GREEN_LEFT));
 });
 
