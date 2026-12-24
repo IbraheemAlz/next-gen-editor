@@ -334,7 +334,7 @@ export const NavigationPane: Component<NavigationPaneProps> = (props) => {
                                 tabIndex={find.tab() === name ? 0 : -1}
                                 onClick={() => find.show(name)}
                             >
-                                {label}
+                                {t(label)}
                             </button>
                         )}
                     </For>
@@ -422,7 +422,7 @@ export const NavigationPane: Component<NavigationPaneProps> = (props) => {
                                                             >
                                                                 {find.options()[name] ? '✓' : ''}
                                                             </span>
-                                                            {label}
+                                                            {t(label)}
                                                         </button>
                                                     </li>
                                                 )}

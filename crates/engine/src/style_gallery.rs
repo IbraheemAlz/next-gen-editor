@@ -59,9 +59,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::builtin_styles::{BUILTIN_PARAGRAPH_STYLES, builtin_paragraph_style};
+use crate::builtin_styles::BUILTIN_PARAGRAPH_STYLES;
 use crate::char_styles::{DEFAULT_CHARACTER_STYLE, OFFERED_CHARACTER_STYLES};
-use crate::{Block, DocumentTree, Paragraph, ParagraphStyle, SpanStyle, for_each_paragraph_nested};
+use crate::{DocumentTree, ParagraphStyle, SpanStyle};
 
 /// Word's `w:defUIPriority` (every Word template's `<w:latentStyles>`): the
 /// priority of a style that names none and has no built-in exception.
@@ -284,6 +284,10 @@ pub struct GalleryEntry {
     /// Issue #801 — the id of a paragraph style's character half
     /// (`<w:link>`): what text this style was applied to alone names.
     pub character_half: Option<String>,
+    /// Issue #844 — the built-in id a command names this paragraph style by
+    /// ([`DocumentTree::style_answering_to`]): `Heading1` for the
+    /// `berschrift1` of a German document.
+    pub builtin_id: Option<&'static str>,
     /// The style's resolved TEXT formatting — docDefaults → its `basedOn`
     /// chain's `<w:rPr>` → the default character style
     /// ([`crate::StyleCascade::text_style`]) — for a preview; for a latent
@@ -292,34 +296,12 @@ pub struct GalleryEntry {
     pub preview: Option<SpanStyle>,
 }
 
-/// Add the style id of every paragraph of `blocks` (cells at any depth).
-fn collect_used<'a>(
-    blocks: impl IntoIterator<Item = &'a Block>,
-    used: &mut std::collections::HashSet<&'a str>,
-) {
-    for_each_paragraph_nested(blocks, &mut |_, p: &'a Paragraph| {
-        if let Some(id) = p.style_id.as_deref() {
-            used.insert(id);
-        }
-    });
-}
-
 impl DocumentTree {
-    /// Every paragraph-style id some paragraph of the document names: the
-    /// body (table cells at any depth), headers, footers and notes.
+    /// Every paragraph-style id some paragraph of the document names,
+    /// whatever story it stands in.
     fn used_paragraph_styles(&self) -> std::collections::HashSet<&str> {
         let mut used = std::collections::HashSet::new();
-        collect_used(self.blocks.iter(), &mut used);
-        for blocks in self.headers.values().chain(self.footers.values()) {
-            collect_used(blocks.iter(), &mut used);
-        }
-        for story in self
-            .footnote_stories
-            .values()
-            .chain(self.endnote_stories.values())
-        {
-            collect_used(story.body.iter(), &mut used);
-        }
+        self.for_each_paragraph_anywhere(&mut |p| used.extend(p.style_id.as_deref()));
         used
     }
 
@@ -372,28 +354,23 @@ impl DocumentTree {
                     latent: false,
                     is_default: default_id == Some(style.id.as_str()),
                     character_half: self.character_half(&style.id).map(|h| h.id.clone()),
+                    builtin_id: None,
                     preview: Some(preview),
                 },
             ));
         }
         /* Rule 5 — every built-in `ApplyStyle` can materialize (#785, ONE
-        table: `BUILTIN_PARAGRAPH_STYLES`) is offered unless the table holds
-        a style of its id or of its built-in name (Word stores built-in names
-        in English under a localized id: `heading 1` as `berschrift1`). */
+        table: `BUILTIN_PARAGRAPH_STYLES`) is offered unless a style of the
+        table answers to it. */
         let normal = default_id.unwrap_or("Normal");
         for &id in BUILTIN_PARAGRAPH_STYLES.iter() {
-            let Some(def) = builtin_paragraph_style(id, normal) else {
+            let Some(def) = self.builtin_style(id, normal) else {
                 continue;
             };
-            /* The document's default paragraph style answers to `Normal`
-            whatever it is called (`Standard`, `a`, …). */
-            let defined = (id == "Normal" && default_id.is_some())
-                || self.styles.contains_key(id)
-                || self
-                    .styles
-                    .values()
-                    .any(|s| s.name.eq_ignore_ascii_case(&def.name));
-            if defined {
+            if let Some(own) = self.style_answering_to(id) {
+                if let Some((_, row)) = rows.iter_mut().find(|(_, row)| row.id == own) {
+                    row.builtin_id = Some(id);
+                }
                 continue;
             }
             let (priority, _) = builtin_entry(&def.name).unwrap_or((DEFAULT_UI_PRIORITY, true));
@@ -419,6 +396,7 @@ impl DocumentTree {
                     latent: true,
                     is_default: id == "Normal" && default_id.is_none(),
                     character_half: None,
+                    builtin_id: Some(id),
                     preview: Some(preview),
                 },
             ));
@@ -472,6 +450,7 @@ impl DocumentTree {
                     latent: !self.char_styles.contains_key(&style.id),
                     is_default: style.is_default,
                     character_half: None,
+                    builtin_id: None,
                     preview: Some(cascade.text_style(&body, Some(&own))),
                 },
             ));

@@ -55,6 +55,11 @@
 //!   year `1..=9999`, month `1..=12`, day valid for that month (leap
 //!   years included), hour `0..=23`, minute `0..=59`.
 
+/* A table holds rows, which hold cells, which hold tables, each behind a list
+type of its own: more levels than the compiler looks through by default when
+it asks whether a document may go to another thread. */
+#![recursion_limit = "256"]
+
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -86,6 +91,15 @@ pub use bookmarks::{
 /// Issue #866 — captions and the `SEQ` fields that number them.
 mod captions;
 pub use captions::{Caption, CaptionLabel};
+/// Issue #692 — the number of a new comment, and where a comment goes
+/// whose paragraph is gone.
+#[cfg(test)]
+mod comment_place_tests;
+/// Issue #1180 — the text of a comment.
+mod comment_text;
+#[cfg(test)]
+mod comment_text_tests;
+pub use comment_text::{WordChange, comment_paragraphs};
 mod references;
 pub use references::{ReferenceContent, ReferenceEnv, ReferenceKind, ReferenceTarget};
 /// Issue #459 - the 22-inch bound on drawing extents and offsets.
@@ -133,8 +147,9 @@ pub use columns::{
 };
 /* Issues #920 / #921 — paragraphs as records with fields. */
 mod paragraph_run;
-/// Issues #1114 / #373 — where pasted text meets the paragraph it goes into.
+/// Issues #1094 / #309 — plain text of several lines, pasted.
 mod paste_lines;
+/// Issues #1114 / #373 — where pasted text meets the paragraph it goes into.
 mod paste_seam;
 use paste_seam::Pasted;
 #[cfg(test)]
@@ -154,8 +169,8 @@ pub use point_bounds::{
 /// Issue #503 (residue) - Word's 2..=96 eighth-point border stroke width.
 mod border_bounds;
 pub use border_bounds::{
-    MAX_BORDER_EIGHTH_PT, MIN_BORDER_EIGHTH_PT, border_size_in_bound, border_size_range,
-    clamp_border_eighth_pt, first_border_beyond_bound,
+    MAX_BORDER_EIGHTH_PT, MAX_BORDER_SPACE_PT, MIN_BORDER_EIGHTH_PT, border_size_in_bound,
+    border_size_range, clamp_border_eighth_pt, first_border_beyond_bound,
 };
 /// Issue #503 (item 1) - the restore-side clamp of both bounds above
 /// (`DocumentTree::repair_bounds`).
@@ -173,6 +188,7 @@ mod change_case;
 mod change_case_tests;
 /// Issue #432 — `SetParagraphBorders` stores DIRECT borders.
 mod direct_borders;
+pub use direct_borders::{BorderEdges, BordersApart};
 #[cfg(test)]
 mod direct_borders_tests;
 pub mod fields;
@@ -254,6 +270,8 @@ mod html_look_tests;
 mod html_note_tests;
 #[cfg(test)]
 mod html_para_look_tests;
+#[cfg(test)]
+mod html_para_settings_tests;
 #[cfg(test)]
 mod html_paste_tests;
 #[cfg(test)]
@@ -358,6 +376,8 @@ pub use review_view::{ReviewLens, ReviewView};
 #[cfg(test)]
 mod review_view_tests;
 mod revisions;
+#[cfg(test)]
+mod revisions_since_tests;
 /// Issue #852 — which runs are marked right-to-left, and who marks them.
 mod run_direction;
 /// Issue #967 — a tracked change of a section's page setup.
@@ -390,6 +410,8 @@ pub use style_gallery::{GalleryEntry, StyleGallery, style_display_name};
 mod style_reset;
 #[cfg(test)]
 mod style_reset_tests;
+#[cfg(test)]
+mod style_stories_tests;
 /* Issue #846 - links: finding, making, changing, removing; their look. */
 mod link_style;
 #[cfg(test)]
@@ -453,7 +475,8 @@ mod table_style_tests;
 pub use table_style::{
     CellFormat, FoldedTableStyle, RegionSet, TableCellLayer, TableFormat, TableLook, TableRegion,
     TableStyle, TableStylePart, applied_table_style, fold_table_style, resolve_cell_borders,
-    resolve_cell_layer, resolve_cell_shading, resolve_table_format, resolve_table_layers,
+    resolve_cell_layer, resolve_cell_shading, resolve_row_layers, resolve_table_format,
+    resolve_table_layers,
 };
 /// Issue #1073 — how the tab stops of the styles and the paragraph add up.
 pub mod tab_stops;
@@ -589,6 +612,8 @@ pub mod text_ground;
 /// every door text enters the model by).
 pub mod text_input;
 pub mod theme;
+/// Issue #938 — the theme colours a palette offers.
+pub mod theme_palette;
 
 /// Issue #148 — `TC` fields, the entries marked in the text.
 mod tc_fields;
@@ -1009,35 +1034,27 @@ pub struct ParagraphStyle {
     pub link: Option<String>,
 }
 
-/// Phase 8a — author + date + body for one entry of `word/comments.xml`.
-/// Body is currently the joined plain text of every `<w:p>` inside the
-/// comment (rich formatting + reply threading deferred to Phase 8c).
+/// Phase 8a — author, date and text of one entry of `word/comments.xml`.
+/// The text is plain, one string per `<w:p>` (`comment_text`); the
+/// formatting a file's comment has stays in the part it came with.
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 #[serde(default)]
 pub struct CommentDef {
     pub author: String,
     pub date: String,
     pub paragraphs: Vec<String>,
-    /// Sprint 9 — round-tripped through `word/commentsExtended.xml`.
-    /// The reader populates from `<w15:commentEx w15:done="1"/>`; the
-    /// writer regenerates `commentsExtended.xml` when ANY comment
-    /// carries `resolved = true`, otherwise the OPC passthrough keeps
-    /// the original part byte-identical.
+    /// The comment is resolved: `w15:done` of its row in
+    /// `word/commentsExtended.xml`.
     pub resolved: bool,
-    /// Sprint 9 — `w14:paraId` of this comment's first paragraph as
-    /// captured by the comments.xml reader. `<w15:commentEx>` keys its
-    /// entries by this id; without one, a synthesized comment cannot
-    /// round-trip its resolved bit. Engine-minted comments leave this
-    /// `None` until the comments.xml writer learns to mint paraIds —
-    /// tracked as Core Engine tech-debt.
-    pub first_para_id: Option<String>,
     /// Issue #27 — threaded replies. `Some(id)` marks this comment as
     /// a reply to the comment with that `w:id`; `None` marks a
-    /// top-level comment. Round-trips through
-    /// `word/commentsExtended.xml` `<w15:commentEx w15:paraIdParent>`
-    /// (the reader maps the parent paraId back to its comment id via
-    /// `first_para_id`).
+    /// top-level comment (`w15:paraIdParent` of its row).
     pub parent_id: Option<u32>,
+    /// Issue #1180 — the text was changed here, so a save writes it into
+    /// the comment the file has. Unset, the file's comment stays as it is,
+    /// byte for byte.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub edited: bool,
 }
 
 /// Phase 8a — one `<w:commentRangeStart>` / `<w:commentRangeEnd>` overlay
@@ -1809,6 +1826,11 @@ pub struct DocumentSettings {
     /// [`Self::shown_page_color`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page_color: Option<[u8; 3]>,
+    /// Issue #938 — the theme colour [`Self::page_color`] is the value of
+    /// (`w:themeColor` / `w:themeTint` / `w:themeShade` of the same
+    /// element). Absent from snapshots while unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_color_theme: Option<ThemeColorRef>,
     /// Issue #879 — `<w:compatSetting w:name="compatibilityMode">`
     /// ([MS-DOCX] 2.4.1): the Word version whose layout the document asks
     /// for (15 = Word 2013 and later). `None` = the element is absent. Read
@@ -1897,6 +1919,7 @@ impl Default for DocumentSettings {
             gutter_at_top: false,
             display_background: false,
             page_color: None,
+            page_color_theme: None,
             compatibility_mode: None,
         }
     }
@@ -3223,6 +3246,8 @@ pub struct SpanStyle {
     /// as before.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub font_size_cs: Option<f32>,
+    /// `<w:color w:val>`; `auto` is [`text_ground::AUTOMATIC`]. What text is
+    /// painted in is [`Self::resolve_color`]'s to say.
     pub color: Option<[u8; 4]>,
     pub bold: Option<bool>,
     /// Issue #104 — `<w:bCs>`: the complex-script twin of [`Self::bold`].
@@ -3566,6 +3591,7 @@ impl SpanStyle {
         `w:hAnsi`) claims those two, a complex-script one (`w:cs`) the
         `cs` slot, so a Latin-only font pick leaves the Arabic text on
         its theme face. */
+        let recolors = patch.says_color();
         let names_latin = patch.names_latin_family();
         let claims = theme::SlotClaims {
             latin: patch.font_bindings.is_none() && names_latin,
@@ -3591,7 +3617,7 @@ impl SpanStyle {
         };
         /* Issue #355 — a level that sets a colour (`<w:color>`, the colour
         picker) replaces the theme binding with its own (or none). */
-        let color_theme = if patch.color.is_some() || patch.color_theme.is_some() {
+        let color_theme = if recolors {
             patch.color_theme
         } else {
             self.color_theme
@@ -4920,9 +4946,8 @@ pub struct ParaProperties {
     /// space between paragraphs of the same style", part of its built-in
     /// "List Paragraph"): the paragraph drops its own gap towards a
     /// neighbour of the SAME style. Tri-state like [`Self::widow_control`],
-    /// and READ-ONLY like it: the direct element rides the grab bag
-    /// verbatim, a style definition emits it. Layout reads it where it
-    /// knows the neighbours (engine-wasm `paragraph_gap`).
+    /// and written like it. Layout reads it where it knows the neighbours
+    /// (engine-wasm `paragraph_gap`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub contextual_spacing: Option<bool>,
     pub direction: Option<TextDirection>,
@@ -4987,10 +5012,10 @@ pub struct ParaProperties {
     /// resolved `props` so a style re-cascade keeps it.
     pub grab_bag: Option<Box<GrabBag>>,
     /// Issue #81 — `<w:outlineLvl w:val>` (0-based; 9 = body text),
-    /// read from styles.xml and from the direct `<w:pPr>`. READ-ONLY on
-    /// the model: the direct element still rides the grab bag verbatim
-    /// (the writer never regenerates it), so modelling it cannot drift
-    /// a round-trip. The TOC heading collector reads the resolved value.
+    /// read from styles.xml and from the direct `<w:pPr>`. The element a
+    /// file spells rides the grab bag verbatim; the writer spells a direct
+    /// value only where no bag does (a pasted paragraph, issue #1103). The
+    /// TOC heading collector reads the resolved value.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outline_level: Option<u8>,
     /// Issue #95 — `<w:widowControl>` resolved through the style
@@ -5002,9 +5027,7 @@ pub struct ParaProperties {
     /// application default is ON, which diverges from the spec's "not
     /// applied"; a host that wants the strict ECMA-376 reading sets the
     /// document setting off instead of patching every paragraph.
-    /// READ-ONLY on the paragraph model like [`Self::outline_level`]: the
-    /// direct element rides the grab bag verbatim; style definitions
-    /// emit it.
+    /// Written like [`Self::outline_level`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub widow_control: Option<bool>,
     /// Issue #326 — `<w:suppressAutoHyphens>` resolved through the style
@@ -7284,7 +7307,11 @@ pub struct Table {
     /// multiple template columns.
     pub grid: Vec<i32>,
     pub props: TableProperties,
-    pub rows: Vec<TableRow>,
+    /// Issue #1071 — every row behind an `Arc` of its own: an edit copies the
+    /// row it changes, and the rest of the table is the very same one, for the
+    /// undo history as for whoever asks which rows changed. Change a row
+    /// through `get_mut`, never by building the list anew.
+    pub rows: Vector<TableRow>,
     /// Phase 3 passthrough mirror: `false` on load, `true` after any
     /// mutation. Writer emits `source_xml` verbatim when clean.
     pub dirty: bool,
@@ -10549,15 +10576,22 @@ impl DocumentTree {
 
     /// Issue #860 — set (or clear) the page colour. Word turns
     /// `<w:displayBackgroundShape/>` on with the colour, and white paper
-    /// needs neither. `None` when the pages already look like that.
-    pub fn try_set_page_color(&self, color: Option<[u8; 3]>) -> Option<Self> {
+    /// needs neither. Issue #938 — `theme` is the theme colour it is the
+    /// value of. `None` when the pages already look like that.
+    pub fn try_set_page_color(
+        &self,
+        color: Option<[u8; 3]>,
+        theme: Option<ThemeColorRef>,
+    ) -> Option<Self> {
         if self.settings.shown_page_color() == color
             && (color.is_some() || self.settings.page_color.is_none())
+            && (theme.is_none() || self.settings.page_color_theme == theme)
         {
             return None;
         }
         let mut next = self.clone();
         next.settings.page_color = color;
+        next.settings.page_color_theme = theme.filter(|_| color.is_some());
         next.settings.display_background = color.is_some();
         next.settings_dirty = true;
         Some(next)
@@ -10634,20 +10668,29 @@ impl DocumentTree {
     /// [`Self::deleted_comments`] tombstone (a deleted comment's source
     /// anchors may still sit in replayed bytes until the writer strips
     /// them; a reused id would let them stand in for the new comment's).
+    ///
+    /// Issue #692 — never one that is taken, and never above what a signed
+    /// 32-bit number holds, as other programs read an id: when a file has
+    /// used the numbers up to there, the lowest free one.
     pub fn next_comment_id(&self) -> u32 {
-        self.comment_defs
-            .keys()
-            .copied()
-            .chain(self.comment_ranges.iter().map(|r| r.id))
-            .chain(self.deleted_comments.iter().copied())
-            .max()
-            .unwrap_or(0)
-            .saturating_add(1)
+        const HIGHEST: u32 = i32::MAX as u32;
+        let known = || {
+            let ranges = self.comment_ranges.iter().map(|r| r.id);
+            let defs = self.comment_defs.keys().copied();
+            defs.chain(ranges)
+                .chain(self.deleted_comments.iter().copied())
+        };
+        let next = known().filter(|id| *id <= HIGHEST).max().unwrap_or(0) + 1;
+        if next <= HIGHEST {
+            return next;
+        }
+        let taken: std::collections::BTreeSet<u32> = known().collect();
+        (1..).find(|id| !taken.contains(id)).unwrap_or(next)
     }
 
     /// Sprint 7 (UI Edition) — append a new comment anchored to a
     /// logical range. Picks a fresh `id` ([`Self::next_comment_id`]) and
-    /// installs both a `CommentDef` (with `paragraphs = [text]`)
+    /// installs both a `CommentDef` (a paragraph per line of `text`)
     /// and a matching `CommentRange`. Returns `(new_doc, id)`.
     pub fn insert_comment(
         &self,
@@ -10665,13 +10708,13 @@ impl DocumentTree {
             CommentDef {
                 author,
                 date,
-                paragraphs: vec![text],
+                paragraphs: comment_text::comment_paragraphs(&text),
                 resolved: false,
                 /* Engine-minted comments have no paraId yet — their
                 resolved state survives only in-memory until the
                 comments.xml writer learns to mint paraIds. */
-                first_para_id: None,
                 parent_id: None,
+                edited: false,
             },
         );
         let mut comment_ranges = self.comment_ranges.clone();
@@ -10747,12 +10790,12 @@ impl DocumentTree {
             CommentDef {
                 author,
                 date,
-                paragraphs: vec![text],
+                paragraphs: comment_text::comment_paragraphs(&text),
                 resolved: false,
                 /* Engine-minted replies have no paraId yet — the
                 comments.xml writer mints one at save time. */
-                first_para_id: None,
                 parent_id: Some(parent_id),
+                edited: false,
             },
         );
         let mut comment_ranges = self.comment_ranges.clone();
@@ -12294,9 +12337,23 @@ impl DocumentTree {
         end: LogicalPos,
         borders: Option<CellBorders>,
     ) -> Option<Self> {
+        let borders = borders.unwrap_or_default();
+        self.try_set_paragraph_border_edges(start, end, &borders, BorderEdges::SIDES)
+    }
+
+    /// Issue #657 — [`Self::try_set_paragraph_borders`] for some of the
+    /// edges, `<w:between>` (`inside_h`) included: `edges` look like
+    /// `borders` afterwards, the others stay every paragraph's own.
+    pub fn try_set_paragraph_border_edges(
+        &self,
+        start: LogicalPos,
+        end: LogicalPos,
+        borders: &CellBorders,
+        edges: BorderEdges,
+    ) -> Option<Self> {
         let cascade = self.style_cascade();
         self.try_format_range_paragraphs(start, end, |para| {
-            cascade.set_direct_borders(para, &self.style_defaults, borders.as_ref());
+            cascade.set_direct_borders(para, &self.style_defaults, borders, edges);
         })
     }
 
@@ -13044,7 +13101,7 @@ impl DocumentTree {
         let mut table = Table {
             grid: Vec::new(),
             props,
-            rows: vec![fresh_row],
+            rows: vec![fresh_row].into(),
             /* Engine-synthesised — no source bytes, fully regenerated on
             save. */
             dirty: true,
@@ -13069,7 +13126,7 @@ impl DocumentTree {
         for (cell, &column) in table.rows[0].cells.iter_mut().zip(&table.grid) {
             cell.props.width = Some(CellWidth::Dxa(column));
         }
-        table.rows = vec![table.rows.remove(0); rows as usize];
+        table.rows = vec![table.rows.remove(0); rows as usize].into();
         /* OOXML mandates a `<w:p>` after every `<w:tbl>` boundary
         (the body's last child must be a paragraph, and so must a cell's).
         Beyond spec compliance, the trailing paragraph is the caret's
@@ -13944,7 +14001,22 @@ impl DocumentTree {
         col: u32,
         borders: CellBorders,
     ) -> Option<Self> {
-        self.try_edit_cell(&table_path, (row, col), |edit| edit.borders = Some(borders))
+        self.try_set_cell_border_edges(table_path, row, col, borders, BorderEdges::SIDES)
+    }
+
+    /// Issue #657 — [`Self::try_set_cell_borders`] for the sides `edges`; the
+    /// others stay the cell's own.
+    pub fn try_set_cell_border_edges(
+        &self,
+        table_path: BlockPath,
+        row: u32,
+        col: u32,
+        borders: CellBorders,
+        edges: BorderEdges,
+    ) -> Option<Self> {
+        self.try_edit_cell(&table_path, (row, col), |edit| {
+            edit.borders = Some((borders, edges));
+        })
     }
 
     /// One change of the cell that visually owns GRID position `(row, col)`.
@@ -14561,11 +14633,11 @@ impl<'a> StyleCascade<'a> {
                 let before = (p.props.clone(), p.list_item, recorded(p));
                 self.recompute(p, style_defaults);
                 changed = before != (p.props.clone(), p.list_item, recorded(p));
+                /* DrawingML text is in no style of the document. */
                 let objects = p.inline_objects.iter_mut();
-                for story in objects.flat_map(InlineObject::stories_mut) {
-                    for b in &mut story.body {
-                        changed |= self.recompute_block(b, style_defaults);
-                    }
+                let stories = objects.flat_map(InlineObject::stories_mut);
+                for b in stories.filter(|s| !s.unstyled).flat_map(|s| &mut s.body) {
+                    changed |= self.recompute_block(b, style_defaults);
                 }
             }
             Block::Table(t) => {
@@ -17493,7 +17565,8 @@ mod tests {
                     cells: vec![cell("c"), cell("d")],
                     source_markup: None,
                 },
-            ],
+            ]
+            .into(),
             dirty: true,
             source_xml: None,
             body_xml: None,
@@ -18385,7 +18458,8 @@ mod tests {
                     source_markup: None,
                 }],
                 source_markup: None,
-            }],
+            }]
+            .into(),
             dirty: true,
             source_xml: None,
             body_xml: None,
@@ -18460,7 +18534,8 @@ mod tests {
                 props: RowProperties::default(),
                 cells: vec![cell],
                 source_markup: None,
-            }],
+            }]
+            .into(),
             dirty: true,
             source_xml: None,
             body_xml: None,
@@ -20542,7 +20617,6 @@ mod tests {
         assert_eq!(def.paragraphs, vec!["reply body".to_string()]);
         assert_eq!(def.author, "Bob");
         assert!(!def.resolved);
-        assert!(def.first_para_id.is_none());
         /* The reply's range is a clone of the parent's span. */
         let pr = doc
             .comment_ranges
@@ -21053,7 +21127,8 @@ mod tests {
             rows: vec![TableRow {
                 cells: vec![default_table_cell(), default_table_cell()],
                 ..Default::default()
-            }],
+            }]
+            .into(),
             ..Default::default()
         };
         let d = DocumentTree::from_blocks(vec![Block::Table(table)]);
@@ -21880,7 +21955,7 @@ mod wire_validation_tests {
     fn table_growth_is_capped() {
         let wide = Table {
             grid: vec![1; MAX_TABLE_COLS as usize],
-            rows: vec![TableRow::default()],
+            rows: vec![TableRow::default()].into(),
             ..Default::default()
         };
         assert!(matches!(

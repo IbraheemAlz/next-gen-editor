@@ -246,29 +246,26 @@ fn border_stroke(u: &mut Unstructured) -> Option<BridgeBorderStroke> {
     if u.ratio(1, 4).unwrap_or(false) {
         return None;
     }
-    let style = *u
-        .choose(&[
-            BridgeBorderStyle::Single,
-            BridgeBorderStyle::Double,
-            BridgeBorderStyle::Dotted,
-            BridgeBorderStyle::Dashed,
-            BridgeBorderStyle::None,
-        ])
-        .ok()?;
     Some(BridgeBorderStroke {
-        style,
+        style: BridgeBorderStyle::arbitrary(u).ok()?,
         size_eighth_pt: border_size_or_hostile(u),
         color: None,
+        /* Word's 0..=31, and one past it (issue #824). */
+        space_pt: u
+            .choose(&[None, Some(0), Some(1), Some(31), Some(32)])
+            .copied()
+            .unwrap_or_default(),
     })
 }
 
-/// Four edges, each absent or a stroke of [`border_size_or_hostile`] width.
+/// Five edges, each absent or a stroke of [`border_size_or_hostile`] width.
 fn hostile_borders(u: &mut Unstructured) -> BridgeCellBorders {
     BridgeCellBorders {
         top: border_stroke(u),
         left: border_stroke(u),
         bottom: border_stroke(u),
         right: border_stroke(u),
+        between: border_stroke(u),
     }
 }
 
@@ -1540,6 +1537,7 @@ fn gen_measure_command(u: &mut Unstructured) -> Option<Command> {
         3 => Command::SetParagraphBorders {
             range: Some(range(u)),
             borders: hostile_borders(u),
+            edges: some(u).then(|| u.arbitrary().unwrap_or_default()),
         },
         5 => Command::SetPageSetup {
             at: maybe_pos(u),
@@ -1605,6 +1603,12 @@ fn gen_measure_command(u: &mut Unstructured) -> Option<Command> {
             let first_line_pt = some(u).then(|| points_or_hostile(u, 200));
             let line_spacing_multiplier = some(u).then(|| multiplier_or_hostile(u));
             let (space_before_pt, space_after_pt) = (maybe_gap(u), maybe_gap(u));
+            let effects = some(u).then(|| bridge::TextEffectsPatch {
+                hidden: some(u).then(|| some(u)),
+                spacing_pt: some(u).then(|| points_or_hostile(u, 20)),
+                scale_pct: some(u).then(|| points_or_hostile(u, 600)),
+                position_pt: some(u).then(|| points_or_hostile(u, 20)),
+            });
             Command::ModifyStyle {
                 style_id: "Normal".to_string(),
                 properties: BridgeStyleProperties {
@@ -1615,6 +1619,10 @@ fn gen_measure_command(u: &mut Unstructured) -> Option<Command> {
                         line_spacing_multiplier,
                         space_before_pt,
                         space_after_pt,
+                        ..Default::default()
+                    }),
+                    run_props: Some(bridge::BridgeSpanStylePatch {
+                        effects,
                         ..Default::default()
                     }),
                     ..Default::default()
@@ -2588,6 +2596,9 @@ classify_variants! {
     SortParagraphs { .. } => true, // gen_table_command (#921)
     GetTextFields { .. } => false,
     GoToNote => true, // gen_note_command (#133)
+    GetThemeColors => false,
+    SetTextThemeColor { .. } => false, // #938 - the blind draw reaches it
+    EditComment { .. } => false,
     SetListFormat { .. } => true, // gen_list_command (#1221)
     GetNumbering => true, // gen_list_command (#1221)
     SetHeadingNumbers { .. } => true, // gen_list_command (#1224)
@@ -3393,7 +3404,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 176;
+        const EXPECTED_VARIANT_COUNT: usize = 180;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

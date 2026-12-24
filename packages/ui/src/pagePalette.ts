@@ -1,53 +1,74 @@
 /**
- * The colours of the Page Color menu (issue #860), as Word for the web shows
- * them: ten theme colours, five shades of each, and ten standard colours. The
- * theme is Office's own; a document's own theme is not read (issue #938).
+ * The colours the palettes offer (issues #860 / #938), as Word for the web
+ * shows them: ten colours of the document's theme, five shades of each, and
+ * ten standard colours. What the theme's colours are is the engine's answer
+ * (`createThemeColors`); here they get their names.
  */
-import type { Color } from '@nge/core';
+import type { Color, ThemeColor, ThemeSwatch } from '@nge/core';
+import { t } from './language';
 
 export interface PaletteColor {
     /** `#rrggbb`, lower case. */
     hex: string;
     name: string;
+    /** The place of the theme it is; absent for any other colour. */
+    theme?: ThemeColor;
 }
 
-const LIGHT = ['Lighter 80%', 'Lighter 60%', 'Lighter 40%', 'Darker 25%', 'Darker 50%'];
+export const PALETTE_COLUMNS = 10;
 
-/** Column by column: the theme colour, then its five shades. */
-const THEME: readonly (readonly [string, readonly string[], string])[] = [
-    [
-        'White, Background 1',
-        ['Darker 5%', 'Darker 15%', 'Darker 25%', 'Darker 35%', 'Darker 50%'],
-        'ffffff f2f2f2 d9d9d9 bfbfbf a6a6a6 808080',
-    ],
-    [
-        'Black, Text 1',
-        ['Lighter 50%', 'Lighter 35%', 'Lighter 25%', 'Lighter 15%', 'Lighter 5%'],
-        '000000 808080 595959 404040 262626 0d0d0d',
-    ],
-    [
-        'Gray, Background 2',
-        ['Darker 10%', 'Darker 25%', 'Darker 50%', 'Darker 75%', 'Darker 90%'],
-        'e7e6e6 d0cece aeaaaa 767171 3b3838 181717',
-    ],
-    ['Blue-Gray, Text 2', LIGHT, '44546a d5dce4 acb9ca 8496b0 323e4f 222b35'],
-    ['Blue, Accent 1', LIGHT, '4472c4 d9e2f3 b4c6e7 8eaadb 2f5496 1f3864'],
-    ['Orange, Accent 2', LIGHT, 'ed7d31 fbe4d5 f7caac f4b083 c45911 823b0b'],
-    ['Gray, Accent 3', LIGHT, 'a5a5a5 ededed dbdbdb c9c9c9 7b7b7b 525252'],
-    ['Gold, Accent 4', LIGHT, 'ffc000 fff2cc ffe599 ffd966 bf8f00 7f5f00'],
-    ['Blue, Accent 5', LIGHT, '5b9bd5 deeaf6 bdd6ee 9cc2e5 2e74b5 1f4d78'],
-    ['Green, Accent 6', LIGHT, '70ad47 e2efd9 c5e0b3 a8d08d 538135 375623'],
+/** Up to which hue (in degrees) a colour is called what. */
+const HUES: readonly (readonly [number, string])[] = [
+    [15, 'Red'],
+    [40, 'Orange'],
+    [52, 'Gold'],
+    [68, 'Yellow'],
+    [165, 'Green'],
+    [200, 'Teal'],
+    [255, 'Blue'],
+    [320, 'Purple'],
+    [345, 'Pink'],
+    [360, 'Red'],
 ];
 
-export const PALETTE_COLUMNS = THEME.length;
+/** What a person calls a colour, as far as the name of a swatch needs it. */
+export function colorWord({ r, g, b }: Color): string {
+    const high = Math.max(r, g, b);
+    const low = Math.min(r, g, b);
+    const span = high - low;
+    if (span < 16) return low > 245 ? 'White' : high < 10 ? 'Black' : 'Gray';
+    const sixth =
+        high === r ? (g - b) / span : high === g ? 2 + (b - r) / span : 4 + (r - g) / span;
+    const hue = (sixth * 60 + 360) % 360;
+    const word = HUES.find(([to]) => hue < to)?.[1] ?? 'Red';
+    const light = (high + low) / 510;
+    const saturation = span / (255 * (1 - Math.abs(2 * light - 1)));
+    if (saturation < 0.25) return `${word}-Gray`;
+    return light < 0.3 ? `Dark ${word}` : light > 0.8 ? `Light ${word}` : word;
+}
 
-/** Row by row: the theme colours, then their shades. */
-export const THEME_COLORS: readonly PaletteColor[] = Array.from({ length: 6 }, (_, row) =>
-    THEME.map(([name, shades, hexes]) => ({
-        hex: `#${hexes.split(' ')[row] ?? 'ffffff'}`,
-        name: row === 0 ? name : `${name}, ${shades[row - 1] ?? ''}`,
-    })),
-).flat();
+/** The theme's colours row by row, with Word's names: "Blue, Accent 1,
+ *  Lighter 80%". */
+export function themePalette(swatches: readonly ThemeSwatch[]): PaletteColor[] {
+    return swatches.map(({ theme, color }, i) => {
+        const itself = swatches[i % PALETTE_COLUMNS]?.color ?? color;
+        const place = theme.slot.replace(/\d$/, ' $&');
+        const shade = theme.shade ?? 0;
+        const change = shade === 0 ? '' : `, ${shade > 0 ? 'Lighter' : 'Darker'} ${Math.abs(shade)}%`;
+        return { hex: toHex(color), name: `${colorWord(itself)}, ${place}${change}`, theme };
+    });
+}
+
+/** The name in the language of the interface. */
+export function swatchName({ name, theme }: PaletteColor): string {
+    const [word = name] = name.split(', ');
+    const shade = theme?.shade ?? 0;
+    const said = [t(word)];
+    if (theme) said.push(t(theme.slot.replace(/\d$/, ' $&')));
+    if (shade > 0) said.push(t('Lighter {n}%', { n: shade }));
+    if (shade < 0) said.push(t('Darker {n}%', { n: -shade }));
+    return said.join(t(', '));
+}
 
 export const STANDARD_COLORS: readonly PaletteColor[] = [
     { hex: '#c00000', name: 'Dark Red' },
@@ -61,6 +82,9 @@ export const STANDARD_COLORS: readonly PaletteColor[] = [
     { hex: '#002060', name: 'Dark Blue' },
     { hex: '#7030a0', name: 'Purple' },
 ];
+
+/** Word's "Automatic" for the colour of text (issue #1070). */
+export const AUTOMATIC_COLOR: Color = { r: 0, g: 0, b: 0, a: 0 };
 
 export function toHex(c: Color): string {
     return `#${[c.r, c.g, c.b].map((v) => v.toString(16).padStart(2, '0')).join('')}`;

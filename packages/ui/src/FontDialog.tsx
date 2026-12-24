@@ -39,6 +39,7 @@ import { createStore } from 'solid-js/store';
 import {
     createEditorCommands,
     createEditorState,
+    tError,
     useFontRegistry,
     type FontSlot,
     type SlotFormatPatch,
@@ -210,7 +211,7 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
                 if (Object.keys(patch).length === 0) continue;
                 if (patch.fontFamily !== undefined) await registry.ensureFont(patch.fontFamily);
                 const evt = await cmd.setSlotFormat(slot, patch);
-                if (evt.type === 'ERROR') throw new Error(evt.message);
+                if (evt.type === 'ERROR') throw new Error(tError(evt.message));
             }
             props.onClose();
         } catch (e) {

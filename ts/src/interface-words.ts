@@ -3,17 +3,20 @@
  * read out of its syntax tree. `interface-words.test.ts` compares them with
  * the Arabic table; the app does not import this module.
  *
- * What stands in JSX is shown where it stands, so it has to come through `t`.
- * A literal anywhere else may be a label that is translated where it is drawn
- * (`t(row.label)`): all this module can say is that it reads like words.
+ * What stands in JSX is shown where it stands, and what a function returns or
+ * hands on is shown by somebody who cannot know that it is still English: both
+ * have to come through `t` on the spot. In a table (`{ label: 'Center' }`) words
+ * are translated where the row is drawn (`t(row.label)`): there all this module
+ * can say is that they read like words.
  */
 import ts from 'typescript';
 
 export interface Word {
     readonly line: number;
+    /** Of words drawn straight from a table of constants, the table's name. */
     readonly text: string;
-    /** `translated`: an argument of `t`, `tn` or `tParts`. `bare`: drawn as it
-     *  is. `label`: a value in the code that reads like words. */
+    /** `translated`: an argument of `t`, `tn` or `tParts`. `bare`: drawn or
+     *  handed on as it is. `label`: a value in a table that reads like words. */
     readonly how: 'translated' | 'bare' | 'label';
     /** `tn`: what is said of ONE thing; it may do without an entry. */
     readonly one?: true;
@@ -46,7 +49,12 @@ const LABELLED =
 const isRead = (attribute: string): boolean => READ.has(attribute) || attribute.endsWith('Label');
 
 /** Components of the shelf that translate the words they are given. */
-const TRANSLATE_WHAT_THEY_GET = new Set(['RibbonTab', 'RibbonGroup', 'ShowCommentsButton']);
+const TRANSLATE_WHAT_THEY_GET = new Set([
+    'RibbonTab',
+    'RibbonGroup',
+    'ShowCommentsButton',
+    'SlotSection',
+]);
 
 /** Calls whose strings nobody reads. */
 const UNREAD_CALLS =
@@ -58,9 +66,9 @@ const CAPITAL_WORD = /^\p{Lu}\p{Ll}+/u;
 /** `nge-btn nge-btn--sm`, `1px solid var(--x)`, `[role="dialog"] button`:
  *  code with spaces in it. */
 const CODE =
-    /(?:^|\s)(?:nge-|\.|#[\w-]+\b)|--[\w-]+|^[a-z-]+(?: [a-z-]+)*:|\bvar\(|\bcalc\(|=>|^\w+\(|\[[\w-]+\W?=|^\(prefers-|^[a-z]+-\S+ [a-z]+-|^(?:[\da-f]{6} ?)+$/;
+    /(?:^|\s)(?:nge-|\.[a-z]|#[\w-]+\b)|--[\w-]+|^[a-z-]+(?: [a-z-]+)*:|\bvar\(|\bcalc\(|=>|^\w+\(|\[[\w-]+\W?=|^\(prefers-|^[a-z]+-\S+ [a-z]+-|^(?:[\da-f]{6} ?)+$/;
 /** Names of keys and of kinds of files are the same in every language. */
-const NAMES = /(?:(?:Ctrl|Shift|Alt|Esc)\b\+?)+(?:F?\d+|[A-Z])?\b|\bF\d+\b|(?<!\w)\.[a-z]+\b/g;
+const NAMES = /(?:(?:Ctrl|Shift|Alt|Esc)\b\+?)+(?:F?\d+|Enter|[A-Z])?\b|\bF\d+\b|(?<!\w)\.[a-z]+\b/g;
 const readsAsWords = (text: string): boolean => LETTERS.test(text.replace(NAMES, ''));
 
 /** A string, however it is written; `${…}` is a space in it. */
@@ -167,6 +175,80 @@ function runsOnce(call: ts.Node): boolean {
     return true;
 }
 
+/** Whether a value leaves the function it stands in under no name: returned,
+ *  or passed to a call or a component. `{min}` in it says that the receiver
+ *  fills it in, which `t` does. */
+function isHandedOn(node: ts.Node, text: string): boolean {
+    if (/\{\w+\}/.test(text)) return false;
+    for (let up = node.parent; up; up = up.parent) {
+        if (ts.isPropertyAssignment(up) || ts.isArrayLiteralExpression(up)) return false;
+        if (ts.isJsxAttribute(up) || isFunction(up)) return true;
+    }
+    return false;
+}
+
+/** `{span('Row', from, to)}`: whether the word goes into a call whose answer
+ *  is drawn. */
+function isDrawnByACall(node: ts.Node): boolean {
+    for (let up = node.parent; up; up = up.parent) {
+        if (isFunction(up)) return false;
+        if (ts.isJsxExpression(up)) {
+            return !ts.isJsxAttribute(up.parent) || isRead(up.parent.name.getText());
+        }
+    }
+    return false;
+}
+
+const CONSTANT = /^[A-Z][A-Z\d_]+$/;
+
+const binds = (name: ts.BindingName, wanted: string): boolean =>
+    ts.isIdentifier(name)
+        ? name.text === wanted
+        : name.elements.some((el) => ts.isBindingElement(el) && binds(el.name, wanted));
+
+/** The list whose rows a function draws: `<For each={LIST}>`, `LIST.map(…)`. */
+function listOf(fn: ts.ArrowFunction | ts.FunctionExpression): ts.Node | undefined {
+    const up = fn.parent;
+    if (ts.isCallExpression(up)) {
+        return ts.isPropertyAccessExpression(up.expression) ? up.expression.expression : undefined;
+    }
+    if (!ts.isJsxExpression(up) || !ts.isJsxElement(up.parent)) return undefined;
+    return ts.forEachChild(up.parent.openingElement.attributes, (attribute) =>
+        ts.isJsxAttribute(attribute) && attribute.name.getText() === 'each'
+            ? (attribute.initializer as ts.JsxExpression).expression
+            : undefined,
+    );
+}
+
+/** The table of constants that `{row.label}` or `{NAMES[kind]}` is taken from:
+ *  its words are English until they come through `t`. */
+function tableOf(node: ts.Expression): string | undefined {
+    let root = node;
+    while (
+        ts.isPropertyAccessExpression(root) ||
+        ts.isElementAccessExpression(root) ||
+        ts.isNonNullExpression(root) ||
+        ts.isCallExpression(root)
+    ) {
+        root = root.expression;
+    }
+    if (!ts.isIdentifier(root)) return undefined;
+    const { text } = root;
+    if (CONSTANT.test(text)) {
+        return ts.isElementAccessExpression(node) || isLabelled(node) ? text : undefined;
+    }
+    if (!isLabelled(node)) return undefined;
+    for (let up: ts.Node = node.parent; up; up = up.parent) {
+        if (!isFunction(up) || !up.parameters.some((p) => binds(p.name, text))) continue;
+        const list = listOf(up)?.getText() ?? '';
+        return CONSTANT.test(list) ? list : undefined;
+    }
+    return undefined;
+}
+
+const isLabelled = (node: ts.Expression): boolean =>
+    LABELLED.test(ts.isPropertyAccessExpression(node) ? node.name.text : node.getText());
+
 /** The property a value stands under, through arrays and choices. */
 function propertyOf(node: ts.Node): string | undefined {
     for (let up = node.parent; up; up = up.parent) {
@@ -211,7 +293,7 @@ export function wordsOf(file: string, source: string): Word[] {
     };
     const drawn = (node: ts.Expression, how: Word['how'] = 'bare'): void => {
         for (const outcome of outcomes(node)) {
-            const text = textOf(outcome);
+            const text = textOf(outcome) ?? (how === 'bare' ? tableOf(outcome) : undefined);
             if (text === undefined || taken.has(outcome) || !readsAsWords(text)) continue;
             taken.add(outcome);
             add(outcome, text, how);
@@ -243,9 +325,12 @@ export function wordsOf(file: string, source: string): Word[] {
         } else if (textOf(node as ts.Expression) !== undefined) {
             /* `'one line ' + 'and the next'` is one text. */
             const text = textOf(node as ts.Expression) ?? '';
-            const named = CAPITAL_WORD.test(text) && LABELLED.test(propertyOf(node) ?? '');
+            const named =
+                CAPITAL_WORD.test(text) &&
+                readsAsWords(text) &&
+                (LABELLED.test(propertyOf(node) ?? '') || isDrawnByACall(node));
             if ((named || WORDS.test(text)) && !CODE.test(text) && !unread(node)) {
-                add(node, text, 'label');
+                add(node, text, isHandedOn(node, text) ? 'bare' : 'label');
             }
             return;
         }

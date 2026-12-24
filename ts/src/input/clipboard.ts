@@ -32,15 +32,21 @@
  * take an image but no HTML.
  *
  * Issue #914 — hidden text is on no flavour; the paste of a cut brings it
- * back in the same page (`own-copy.ts`). */
+ * back in the same page (`own-copy.ts`).
+ *
+ * Issue #837 — the pictures a copy has no room for are kept by this browser
+ * (`outgoing`), where the paste in another tab finds them. */
 import type { EngineClient, SentWrites } from '../engine/engine-client';
+import { nameCopy } from '../engine/large-copy';
 import { insertPictures, readPicture } from '@nge/core/picture-files';
 import type { ClipboardMedia, Event, LogicalRange } from '../engine/types';
 import { keepBack, wholeCopy } from './own-copy';
 import { planPaste, type PasteFlavours } from './paste-plan';
 
 /** What `copy()` / `cut()` need from the engine client. */
-type ClipboardClient = Pick<EngineClient, 'dispatch' | 'sentWrites'>;
+type ClipboardClient = Pick<EngineClient, 'dispatch' | 'sentWrites' | 'keepPictures'>;
+
+type PictureKeeper = Pick<EngineClient, 'keepPictures'>;
 
 /** The flavours a clipboard payload is written from. */
 export interface ClipboardFlavours {
@@ -79,6 +85,24 @@ export class ClipboardWriteError extends Error {
     constructor(cause: unknown) {
         super('clipboard write blocked by the browser', { cause });
         this.name = 'ClipboardWriteError';
+    }
+}
+
+/** Issue #675 — the browser did not let the page read the clipboard: no
+ *  permission, no answer to its question, or no such interface. */
+export class ClipboardReadError extends Error {
+    constructor(cause: unknown) {
+        super('clipboard read blocked by the browser', { cause });
+        this.name = 'ClipboardReadError';
+    }
+}
+
+/** Issue #653 — the clipboard holds more than one paste may (`paste-plan.ts`):
+ *  nothing was pasted. */
+export class PasteTooLargeError extends Error {
+    constructor() {
+        super('the clipboard holds more than one paste may');
+        this.name = 'PasteTooLargeError';
     }
 }
 
@@ -152,13 +176,31 @@ function refocusHiddenInput(): void {
     input.focus({ preventScroll: true });
 }
 
+/** The HTML a copy puts on the clipboard, under a name of its own. Call `keep`
+ *  once it is there: this browser then keeps the pictures it only names, in
+ *  place of those of the copy before (issue #837). */
+function outgoing(
+    client: PictureKeeper,
+    p: Pick<ClipboardFlavours, 'html' | 'own_html'>,
+): { html: string; keep: () => void } {
+    const copy = crypto.randomUUID();
+    const html = nameCopy(p.html, copy);
+    const own = p.own_html === undefined ? undefined : nameCopy(p.own_html, copy);
+    return { html: keepBack(html, own), keep: () => client.keepPictures(copy, own ?? html) };
+}
+
 /** Write the selection to the clipboard as `text/plain` + `text/html`
  *  (+ `image/png` for a lone PNG picture, issue #579). Resolves on rich OR
  *  plain-text-only success (acceptable degradation); rejects with
  *  `ClipboardWriteError` only when every tier failed. */
-export async function writeRich(p: ClipboardFlavours): Promise<void> {
-    const { plain } = p;
-    const html = keepBack(p.html, p.own_html);
+export async function writeRich(client: PictureKeeper, p: ClipboardFlavours): Promise<void> {
+    const { html, keep } = outgoing(client, p);
+    await writeFlavours({ ...p, html });
+    keep();
+}
+
+async function writeFlavours(p: ClipboardFlavours): Promise<void> {
+    const { plain, html } = p;
     const text = (): Record<string, Blob> => ({
         'text/plain': new Blob([plain], { type: 'text/plain' }),
         'text/html': new Blob([html], { type: 'text/html' }),
@@ -217,13 +259,16 @@ export async function writeRich(p: ClipboardFlavours): Promise<void> {
  *  the event carries no `clipboardData` — the caller then takes the async
  *  path. Never awaits. */
 export function writeSync(
+    client: PictureKeeper,
     e: Pick<ClipboardEvent, 'clipboardData'>,
     payload: Pick<ClipboardFlavours, 'plain' | 'html' | 'own_html'>,
 ): boolean {
     const data = e.clipboardData;
     if (!data) return false;
+    const { html, keep } = outgoing(client, payload);
     data.setData('text/plain', payload.plain);
-    data.setData('text/html', keepBack(payload.html, payload.own_html));
+    data.setData('text/html', html);
+    keep();
     return true;
 }
 
@@ -238,7 +283,7 @@ export async function copy(client: ClipboardClient): Promise<void> {
     /* The worker round-trip above left the trusted copy-event window;
        re-establish focus (guarded) before the first write attempt. */
     if (!document.hasFocus()) refocusHiddenInput();
-    await writeRich(evt);
+    await writeRich(client, evt);
 }
 
 /** Copy the selection to the clipboard, then delete it from the document.
@@ -261,7 +306,7 @@ export async function cut(client: ClipboardClient): Promise<void> {
     const evt = await copied;
     if (evt.type !== 'CLIPBOARD_PAYLOAD' || isEmptyPayload(evt)) return;
     if (!document.hasFocus()) refocusHiddenInput();
-    await writeRich(evt);
+    await writeRich(client, evt);
     /* The plan and the delete's post share one task: nothing can be posted
        between them. */
     const plan = planCutDelete(before, client.sentWrites, evt.range);
@@ -289,6 +334,9 @@ export interface PasteOptions {
      *  drops) and the picture files a screenshot puts there. `null` /
      *  absent (or empty): the async `navigator.clipboard` read. */
     data?: DataTransfer | null;
+    /** Issue #653 — called when only the text goes in, because its HTML is too
+     *  much for one paste. */
+    onUnformatted?: () => void;
     /** Issue #789 — called right before a picture file is inserted, in the
      *  same task: `INSERT_IMAGE` replaces selected text, not a picture. */
     beforePicture?: () => void;
@@ -334,6 +382,15 @@ async function readAsyncFlavours(): Promise<PasteFlavours & { files: Blob[] }> {
     return out;
 }
 
+/** The plain text alone, where `read()` is refused or missing. */
+async function readAsyncText(): Promise<string> {
+    try {
+        return await navigator.clipboard.readText();
+    } catch (e: unknown) {
+        throw new ClipboardReadError(e);
+    }
+}
+
 /** Issue #613 — insert a clipboard picture at the caret, through the
  *  insert-image path (`INSERT_IMAGE`, natural size shrunk to the text
  *  column: `FitWidth`, the toolbar's default). One that does not decode is
@@ -359,7 +416,9 @@ async function pastePicture(
  *  UX_BEHAVIOR_SPEC §V.2), the HTML path is bypassed entirely so the
  *  engine never sees any rich markup — Word's "Paste Special →
  *  Unformatted Text". Answers the reply to the command that inserted,
- *  `undefined` when none did. */
+ *  `undefined` when none did; throws `ClipboardReadError` when the browser let
+ *  nothing be read, `PasteTooLargeError` when it is too much. One command at
+ *  most, and for text on `data` in the caller's own task. */
 export async function paste(
     client: PasteClient,
     opts: PasteOptions = {},
@@ -369,12 +428,13 @@ export async function paste(
        unavailable or permission-blocked in some browsers — fall back to
        plain-text `readText()`. */
     let flavours = readTransferFlavours(opts.data);
+    /* The event of a plain paste names the text alone: there is none. */
+    if (!flavours && opts.data && opts.forcePlain) return undefined;
     if (!flavours) {
         try {
             flavours = await readAsyncFlavours();
         } catch {
-            const text = await navigator.clipboard.readText();
-            return text ? client.dispatch({ type: 'PASTE_PLAIN', text }) : undefined;
+            flavours = { html: '', plain: await readAsyncText(), images: [], files: [] };
         }
     }
     const plan = planPaste(flavours, opts.forcePlain === true);
@@ -382,7 +442,10 @@ export async function paste(
         case 'html':
             return client.dispatch({ type: 'PASTE_HTML', html: wholeCopy(plan.html) });
         case 'plain':
+            if (plan.unformatted) opts.onUnformatted?.();
             return client.dispatch({ type: 'PASTE_PLAIN', text: plan.text });
+        case 'too-much':
+            throw new PasteTooLargeError();
         case 'image': {
             const blob = flavours.files[plan.index];
             return blob ? pastePicture(client, blob, opts) : undefined;

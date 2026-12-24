@@ -19,9 +19,11 @@
  *   - **Save** (`Ctrl/Cmd+S`) → `Command::SaveDocument { format: Docx }`,
  *     into the file the document came from (issue #895, `saveFlow.ts`): in
  *     Chrome and Edge the document counts as saved once that file is
- *     written. **Save as…** (`Ctrl/Cmd+Shift+S`, F12) asks for a place. A
- *     browser without the File System Access API makes a download of both,
- *     and has no "Save as…" item.
+ *     written. A file somebody else changed meanwhile is never replaced
+ *     without a question (issue #1058, `FileConflictDialog.tsx`). **Save
+ *     as…** (`Ctrl/Cmd+Shift+S`, F12) asks for a place. A browser without
+ *     the File System Access API makes a download of both, and has no "Save
+ *     as…" item.
  *   - **Print** (issue #849) → the plain PDF export (`PdfConformance`
  *     `Plain`, all pages) and the browser's print dialog on THAT PDF
  *     (`printFlow.ts` / `printSurface.ts`). `Ctrl/Cmd+P` is taken in the
@@ -89,6 +91,7 @@ import {
     createEditorState,
     looksLikePicture,
     recoveredWhole,
+    tError,
     useEngine,
     useFontRegistry,
     type Event,
@@ -110,8 +113,11 @@ import {
     type FileBoxes,
     type PickedFile,
 } from './fileAccess';
+import type { FileConflict } from './fileConflict';
+import { FileConflictDialog } from './FileConflictDialog';
 import { FontWaitMessage, OneMoreClick, SaveMessage } from './FileMessages';
 import { fileShortcut } from './fileShortcuts';
+import { versionOfBytes } from './fileVersion';
 import { focusEditorInput } from './focus';
 import {
     createLeaveFlow,
@@ -120,8 +126,10 @@ import {
     type LeaveReason,
 } from './leaveDocument';
 import { Chevron } from './icons';
+import { t, tn } from './language';
 import { openErrorMessage } from './openErrorCopy';
 import { openPickedFile } from './openFile';
+import { openFilesFor } from './openFiles';
 import { createPdfMaker } from './pdfMaker';
 import { createPrintFlow, type PrintState } from './printFlow';
 import { PrintMessage } from './PrintMessage';
@@ -158,8 +166,16 @@ export interface FileMenuProps {
 /** What is said of dropped files the editor can do nothing with. */
 const neitherMessage = (files: readonly File[]): string =>
     files.length === 1
-        ? `\u2068${files[0]!.name}\u2069 is neither a document nor a picture the editor can open.`
-        : 'None of these files is a document or a picture the editor can open.';
+        ? t('{file} is neither a document nor a picture the editor can open.', {
+              file: `\u2068${files[0]!.name}\u2069`,
+          })
+        : t('None of these files is a document or a picture the editor can open.');
+
+/** What is said when the editor restarted instead of answering. */
+const RESTARTED = {
+    closed: 'The document could not be closed because the editor restarted. Try again.',
+    exported: 'The document could not be exported because the editor restarted. Try again.',
+} as const;
 
 /** How long a message at the bottom of the window stays. */
 const MESSAGE_MS = 6000;
@@ -215,9 +231,12 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
     let dialogOwnsErrors = false;
     /* Issue #399 — the question about unsaved changes, while it is open. */
     const [leaving, setLeaving] = createSignal<LeaveQuestion | undefined>(undefined);
+    /* Issue #1058 — the document's file was changed elsewhere. A save asked
+     * for by the box above waits for this answer: one question at a time. */
+    const [conflict, setConflict] = createSignal<FileConflict | undefined>(undefined);
     /* By value: the box is one box from the question to its answer, and must
      * not open again (and take the focus) when only `saving` changes. */
-    const leaveReason = createMemo(() => leaving()?.reason);
+    const leaveReason = createMemo(() => (conflict() ? undefined : leaving()?.reason));
 
     const stem = () => {
         const name = docName() ?? props.defaultFilename ?? 'document';
@@ -240,7 +259,9 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         download: () => cmd.saveDocument('docx'),
         suggestedName: () => `${stem()}.docx`,
         onFile: setDocName,
+        onHold: openFilesFor(engine).hold,
         onSlow: setSlowSave,
+        onConflict: setConflict,
     });
     /** Another document is in the window: nothing of the last one's file. */
     const anotherDocument = () => {
@@ -264,8 +285,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
 
     /** No answer came: the editor restarted under the request, and what it
      *  says about that does not name the request. */
-    const sayRestarted = (what: string) =>
-        showError(`The document could not be ${what} because the editor restarted. Try again.`);
+    const sayRestarted = (what: keyof typeof RESTARTED) => showError(t(RESTARTED[what]));
 
     /* Subscribe to engine events so saves auto-download (an export is
      * downloaded by the request it answers, a save into a file is written by
@@ -338,8 +358,12 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
     const preparingText = () => {
         const count = state.pageCount();
         return count?.complete && count.laid > 1
-            ? `Preparing ${count.laid} pages for printing…`
-            : 'Preparing the document for printing…';
+            ? tn(
+                  count.laid,
+                  'Preparing the document for printing…',
+                  'Preparing {n} pages for printing…',
+              )
+            : t('Preparing the document for printing…');
     };
 
     const onPrint = () => {
@@ -385,6 +409,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         openPickedFile(file, async (bytes) => {
             /* Now: the open takes the bytes away. */
             const ours = mayWriteBack(file.name, bytes) ? onDisk : undefined;
+            const known = ours && versionOfBytes(bytes, file.lastModified);
             dialogOwnsErrors = true;
             try {
                 const evt = await replacing(() =>
@@ -399,7 +424,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                  * task: no other document can be in the window yet. */
                 if (evt.type !== 'ERROR') {
                     setDocName(file.name);
-                    saving.replaced(ours);
+                    saving.replaced(ours, known);
                 }
                 return evt;
             } finally {
@@ -408,8 +433,10 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         });
 
     const onPickFile = async (picked: PickedFile) => {
-        const evt = await openFile(picked);
+        /* First, like every other entry (issue #1044): a large file takes a
+         * while, and a menu opened meanwhile is not this one's to close. */
         closeAll();
+        const evt = await openFile(picked);
         /* Else picking the same file again would be no change. */
         if (fileInput) fileInput.value = '';
         if (typeof evt === 'string') {
@@ -443,7 +470,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
             if (name === 'AbortError') return;
             /* Inside another site's frame there is only the plain box. */
             if (name === 'SecurityError') fileInput?.click();
-            else showError('The file could not be read. It may have been moved or deleted.');
+            else showError(t('The file could not be read. It may have been moved or deleted.'));
         }
     };
 
@@ -460,8 +487,8 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
         if (evt.type === 'ERROR') {
             setPasswordError(
                 evt.kind === 'WrongPassword'
-                    ? 'That password is incorrect. Try again.'
-                    : evt.message,
+                    ? t('That password is incorrect. Try again.')
+                    : tError(evt.message),
             );
             return;
         }
@@ -584,7 +611,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                     type="button"
                     {...fileMenu.trigger}
                 >
-                    File
+                    {t('File')}
                     <Chevron />
                 </button>
 
@@ -598,7 +625,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                                 data-nge-command="CLOSE_DOCUMENT"
                                 onClick={() => void leaveDocument('new')}
                             >
-                                <span>New</span>
+                                <span>{t('New')}</span>
                             </button>
                         </li>
                         <li role="none">
@@ -609,8 +636,10 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                                 data-nge-command="OPEN_DOCUMENT"
                                 onClick={() => void leaveDocument('open')}
                             >
-                                <span>Open…</span>
-                                <span class="nge-menu__aside">.docx · .doc · .txt · .html</span>
+                                <span>{t('Open…')}</span>
+                                <span class="nge-menu__aside" dir="ltr">
+                                    .docx · .doc · .txt · .html
+                                </span>
                             </button>
                         </li>
                         <li role="none">
@@ -621,7 +650,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                                 data-nge-command="SAVE_DOCUMENT"
                                 onClick={() => onSave(false)}
                             >
-                                <span>Save</span>
+                                <span>{t('Save')}</span>
                                 <kbd class="nge-menu__aside">Ctrl+S</kbd>
                             </button>
                         </li>
@@ -634,7 +663,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                                     data-nge-command="SAVE_DOCUMENT"
                                     onClick={() => onSave(true)}
                                 >
-                                    <span>Save as…</span>
+                                    <span>{t('Save as…')}</span>
                                     <kbd class="nge-menu__aside">Ctrl+Shift+S</kbd>
                                 </button>
                             </li>
@@ -648,7 +677,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                                 data-nge-command="EXPORT_PDF"
                                 onClick={onPrint}
                             >
-                                <span>Print…</span>
+                                <span>{t('Print…')}</span>
                                 <kbd class="nge-menu__aside">Ctrl+P</kbd>
                             </button>
                         </li>
@@ -659,7 +688,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                                 role="menuitem"
                                 {...exportMenu.trigger}
                             >
-                                <span>Export</span>
+                                <span>{t('Export')}</span>
                                 <span class="nge-menu__more" aria-hidden="true" />
                             </button>
                             <Show when={exportMenu.open()}>
@@ -671,7 +700,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                                             role="menuitem"
                                             {...pdfMenu.trigger}
                                         >
-                                            <span>PDF…</span>
+                                            <span>{t('PDF…')}</span>
                                             <span class="nge-menu__more" aria-hidden="true" />
                                         </button>
                                         <Show when={pdfMenu.open()}>
@@ -683,11 +712,11 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                                                             type="button"
                                                             role="menuitem"
                                                             data-nge-command="EXPORT_PDF"
-                                                            title={c.hint}
+                                                            title={t(c.hint)}
                                                             onClick={() => void onExportPdf(c.value)}
                                                         >
                                                             <span class="nge-fm__label">{c.label}</span>
-                                                            <span class="nge-menu__hint">{c.hint}</span>
+                                                            <span class="nge-menu__hint">{t(c.hint)}</span>
                                                         </button>
                                                     </li>
                                                 ))}
@@ -702,8 +731,10 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                                             data-nge-command="SAVE_DOCUMENT"
                                             onClick={() => void onExport('html')}
                                         >
-                                            <span>HTML</span>
-                                            <span class="nge-menu__aside">.html</span>
+                                            <span>{t('HTML')}</span>
+                                            <span class="nge-menu__aside" dir="ltr">
+                                                .html
+                                            </span>
                                         </button>
                                     </li>
                                     <li role="none">
@@ -714,8 +745,10 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                                             data-nge-command="SAVE_DOCUMENT"
                                             onClick={() => void onExport('plain_text')}
                                         >
-                                            <span>Plain Text</span>
-                                            <span class="nge-menu__aside">.txt</span>
+                                            <span>{t('Plain Text')}</span>
+                                            <span class="nge-menu__aside" dir="ltr">
+                                                .txt
+                                            </span>
                                         </button>
                                     </li>
                                 </ul>
@@ -730,7 +763,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                                 data-nge-command="CLOSE_DOCUMENT"
                                 onClick={() => void leaveDocument('close')}
                             >
-                                <span>Close</span>
+                                <span>{t('Close')}</span>
                             </button>
                         </li>
                     </ul>
@@ -783,7 +816,9 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                     <SaveMessage saving={slowSave()} saved={saved()} />
                     <Show when={oneMoreClick()}>
                         <OneMoreClick
-                            onChoose={() => void chooseFile()}
+                            /* Issue #1127 - an Open like any other: it asks about
+                             * what was typed beside the note. */
+                            onChoose={() => void leaveDocument('open')}
                             onDismiss={() => setOneMoreClick(false)}
                         />
                     </Show>
@@ -794,7 +829,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                             <span>{shown().text}</span>
                             <Show when={shown().stays}>
                                 <button class="nge-btn" type="button" onClick={() => say({})}>
-                                    Dismiss
+                                    {t('Dismiss')}
                                 </button>
                             </Show>
                         </div>
@@ -815,16 +850,18 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                 onCancel={() => leave.cancel()}
             />
 
+            <FileConflictDialog conflict={conflict()} onAnswer={saving.answer} />
+
             {/* Issue #345 — the password prompt for an encrypted file. */}
             <Dialog
                 open={locked() !== null}
-                title="Password required"
+                title={t('Password required')}
                 size="sm"
                 onClose={() => setLocked(null)}
                 footer={
                     <>
                         <button class="nge-btn" type="button" onClick={() => setLocked(null)}>
-                            Cancel
+                            {t('Cancel')}
                         </button>
                         <button
                             class="nge-btn nge-btn--primary nge-fm__unlock"
@@ -832,7 +869,7 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                             disabled={unlocking() || password() === ''}
                             onClick={() => void unlock()}
                         >
-                            Open
+                            {t('Open')}
                         </button>
                     </>
                 }
@@ -845,14 +882,16 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                     }}
                 >
                     <p class="nge-fm__pw-text">
-                        “{locked()?.file.name}” is encrypted. Enter its password to open it.
+                        {t('“{file}” is encrypted. Enter its password to open it.', {
+                            file: locked()?.file.name ?? '',
+                        })}
                     </p>
                     <input
                         class="nge-fm__pw-input"
                         type="password"
                         autofocus
                         autocomplete="off"
-                        aria-label="Document password"
+                        aria-label={t('Document password')}
                         value={password()}
                         onInput={(e) => {
                             setPassword(e.currentTarget.value);
@@ -865,8 +904,9 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
                         </p>
                     </Show>
                     <p class="nge-fm__pw-note">
-                        The password is not stored. Saving writes this document without a
-                        password.
+                        {t(
+                            'The password is not stored. Saving writes this document without a password.',
+                        )}
                     </p>
                 </form>
             </Dialog>

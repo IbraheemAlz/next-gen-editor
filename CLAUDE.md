@@ -101,6 +101,7 @@ Each file is loaded when a file it is about is read; read it yourself before you
 - `qa-harnesses.md`: Fuzzing, memory, performance and picture harnesses
 - `doc-import.md`: Legacy `.doc` import (issue #567)
 - `docx.md`: `.docx` round-trip rules
+- `interface-language.md`: The interface in English and Arabic (issue #454)
 - `page-numbers.md`: Page numbers (issues #1050 / #1051 / #784)
 - `performance.md`: Speed of long documents (issues #922 / #870 / #829)
 - `render.md`: Render / layout rules
@@ -275,7 +276,7 @@ Engine backlog" references a real issue.
   (`fuzz_native_surface_drives_engine_end_to_end`, the two `OpenDocument.defaults`
   bridge tests) are `cfg`-gated on that off-by-default
   feature, so `--workspace` alone collects 0 of them. CI's `rust-native`
-  job runs it and fails if the named tests did not execute.
+  job runs it and fails when one of the gated tests did not run (`tools/lib/gated-tests.mjs`).
 - `wasm-pack test --headless --chrome crates/engine-wasm` (browser unit tests).
 - `wasm-pack build --release` then assert artifact `< 15728640` bytes.
 - `cargo run -p shape-regression --release` — 0 failed on the corpus.
@@ -306,7 +307,7 @@ Engine backlog" references a real issue.
   real browser + the wasm engine. `engine.worker.ts` imports the wasm
   engine and cannot be loaded by vitest: extract a pure decision into its
   own module (as `retry-schedule.ts`) to unit-test it. CI runs it as the
-  `unit` step of the `e2e` job, before Playwright.
+  `unit` step of the `e2e` job, behind `pnpm -r tsc` and before Playwright.
 - `pnpm exec playwright test` (from `ts/`) — the full e2e suite in `ts/e2e/`
   all green: about 900 tests, 8 minutes with `--workers=4` (the config's local
   default is one worker, because many checkouts share a machine).
@@ -319,7 +320,8 @@ Engine backlog" references a real issue.
   with `CI=true`; `ts/test-results/` uploads on failure. `playwright.config.ts`
   sets `retries: process.env.CI ? 1 : 0` — a rare cold-Vite-dep-cache flake
   observed once locally ("Execution context was destroyed" mid-`evaluate`),
-  not a mask for a repeatable failure; local runs stay retry-free.
+  not a mask for a repeatable failure (what passed only on the retry is named
+  in a warning and in the job summary); local runs stay retry-free.
 - `cargo run -p parity --release -- --verify-issues` (issue #342) — the
   Command parity matrix (`bridge::meta` × facade map × UI badges × e2e ×
   fuzz) into the `rust-native` job summary; its floor also runs as
@@ -342,7 +344,8 @@ Engine backlog" references a real issue.
   above; 30 min cap), `wasm` (build + size
   budget + `wasm-pack test` + the `engine-wasm-pkg` artifact upload),
   `e2e` (this suite, issue #230). Non-blocking (`continue-on-error: true`):
-  `qa-harness` runs `tools/visual-diff --tier A` (capped at 3 min) then
+  `qa-harness` runs `tools/visual-diff --tier A` (capped at 3 min), then
+  `first-paint.spec.ts` in a window under `xvfb-run` (issue #699), then
   `tools/pdf-validate --corpus tier-a --profile 1b --strict` (issue #258,
   capped at 1 min; real veraPDF 1.30.2 since issue #393) then
   `tools/pdf-validate --native --strict` (issue #393, browserless Rust

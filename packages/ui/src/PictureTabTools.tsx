@@ -83,8 +83,8 @@ const WRAP_MODES: readonly { mode: ImageWrapMode; label: string; icon: IconName;
 const staysInLine = (p: ToolPicture | undefined): string | undefined => {
     if (!p || p.canFloat) return undefined;
     return p.path.steps.length > 3
-        ? 'In a table inside a table it stays in line with the text for now'
-        : 'In a footnote or endnote it stays in line with the text';
+        ? t('In a table inside a table it stays in line with the text for now')
+        : t('In a footnote or endnote it stays in line with the text');
 };
 
 /** The rows of Word's Wrap Text menu. */
@@ -292,7 +292,7 @@ export const PictureSizeBoxes: Component = () => {
         await cmd.resizeImage(p.path, p.at, size.width_emu, size.height_emu, p.story);
     };
     const title = (alone: string, both: string) =>
-        gate.title(t(tools.picture()?.hasFile ? both : alone));
+        gate.title(tools.picture()?.hasFile ? both : alone);
     const common = { unit: 'in', step: 0.1, min: 3.6, max: 1584 } as const;
     return (
         <>
@@ -301,7 +301,7 @@ export const PictureSizeBoxes: Component = () => {
                 face={t('Height')}
                 data-nge-command="RESIZE_IMAGE"
                 label={t('Height (inches)')}
-                title={title('Height', 'Height; the width follows')}
+                title={title(t('Height'), t('Height; the width follows'))}
                 value={points('height_emu')}
                 disabled={locked()}
                 onCommit={(pt) => resize('height_emu', pt)}
@@ -311,7 +311,7 @@ export const PictureSizeBoxes: Component = () => {
                 face={t('Width')}
                 data-nge-command="RESIZE_IMAGE"
                 label={t('Width (inches)')}
-                title={title('Width', 'Width; the height follows')}
+                title={title(t('Width'), t('Width; the height follows'))}
                 value={points('width_emu')}
                 disabled={locked()}
                 onCommit={(pt) => resize('width_emu', pt)}

@@ -34,7 +34,7 @@ fn table_doc() -> DocumentTree {
     };
     let table = Table {
         grid: vec![2000; 2],
-        rows: vec![row("A", "B"), row("C", "D")],
+        rows: vec![row("A", "B"), row("C", "D")].into(),
         dirty: true,
         ..Default::default()
     };

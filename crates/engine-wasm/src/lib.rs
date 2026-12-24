@@ -4,22 +4,25 @@
 //! undo/redo + `.docx` load/save + InsertText that triggers an automatic
 //! repaint when a layout config was cached by a prior `RenderPage`.
 
+/* The model of a table asks for it, see `engine`. */
+#![recursion_limit = "256"]
+
 use bridge::{
     A11yCell, A11yNode, A11yParagraph, A11yPatch, A11yRow, A11yRun, A11yTable, A11yTree,
     Alignment as BridgeAlignment, AnnouncementPriority, BlockPath as BridgeBlockPath,
-    BridgeBorderStroke, BridgeBorderStyle, BridgeCellBorders, BridgeCellProperties, BridgeColumn,
-    BridgeIndent, BridgeSectionGeometry, BridgeStyleProperties, Color, Command,
-    DefaultPageSize as BridgeDefaultPageSize, Direction, DocFormat, DocumentDefaults, EngineStats,
-    Event, FontMetrics as BridgeMetrics, ImageBlob as BridgeImageBlob, LayoutDegradeReason,
-    LayoutDegraded, LogicalPos as BridgeLogicalPos, LogicalRange as BridgeLogicalRange,
-    MoveDirection, PageOrientation as BridgePageOrientation, PageSetupScope,
-    PathStep as BridgePathStep, PdfConformance, Point as BridgePoint, Rect as BridgeRect,
-    SelectionKind, SelectionUnit, TextAttrs, TextAttrsPatch, UnderlineStyle, VerticalScript,
+    BridgeCellBorders, BridgeCellProperties, BridgeColumn, BridgeIndent, BridgeSectionGeometry,
+    BridgeStyleProperties, Color, Command, DefaultPageSize as BridgeDefaultPageSize, Direction,
+    DocFormat, DocumentDefaults, EngineStats, Event, FontMetrics as BridgeMetrics,
+    ImageBlob as BridgeImageBlob, LayoutDegradeReason, LayoutDegraded,
+    LogicalPos as BridgeLogicalPos, LogicalRange as BridgeLogicalRange, MoveDirection,
+    PageOrientation as BridgePageOrientation, PageSetupScope, PathStep as BridgePathStep,
+    PdfConformance, Point as BridgePoint, Rect as BridgeRect, SelectionKind, SelectionUnit,
+    TextAttrs, TextAttrsPatch, UnderlineStyle, VerticalScript,
 };
 use engine::snapshot::SnapshotError;
 /* Issue #598 — the ONE word model (Ctrl+arrows, Ctrl+Backspace / Delete;
 double-click and the drag by words read it through `Paragraph::word_bounds`). */
-use engine::text_ground::automatic_text_color;
+use engine::text_ground::{automatic_text_color, text_color};
 use engine::words::{word_stop_backward, word_stop_forward};
 use engine::{
     Alignment as EngineAlignment, BlockPath as EngineBlockPath, DocumentTree,
@@ -58,6 +61,7 @@ mod a11y_memory;
 mod block_paths;
 /// Issue #866 — bookmarks: adding and deleting.
 mod bookmarks;
+mod border_wire;
 mod break_commands;
 mod captions;
 /// Issue #256 — a page break in a table cell does nothing.
@@ -66,6 +70,7 @@ mod change_bars;
 mod chart;
 mod column_breaks;
 use chart::{chart_description, chart_key, chart_picture, restore_charts};
+mod comment_edit;
 mod content_controls;
 mod control_text;
 mod error_reply;
@@ -82,6 +87,9 @@ mod heading_numbers;
 mod hidden_view;
 /// Issue #922 — the screen layout, made from the last one.
 mod incremental_layout;
+mod kept_table;
+#[cfg(test)]
+mod kept_table_tests;
 /// Issues #846 / #149 / #850 - links, and the places they point to.
 mod links;
 mod list_format;
@@ -89,6 +97,7 @@ mod list_marker;
 mod live_fields;
 /// Issue #964 — where a command that names no place acts.
 mod live_place;
+mod mark_selection;
 /// Issue #506 - which media blobs still need a decoded bitmap (content
 /// fingerprints, so a re-minted key is decoded again).
 mod media_registry;
@@ -316,7 +325,9 @@ const SNAPSHOT_UNDO_MAX_ENTRIES: usize = 9;
 /// Issue #85 — block-serialization budget for the undo window: the number
 /// of history entries × the document's block count stays under this, so
 /// a one-page document persists the full window while a 50-page document
-/// (≈ 1000 blocks) persists the current tree plus one undo step. Keeps a
+/// (≈ 1000 blocks) persists the current tree plus one undo step. The blocks
+/// in the cells of a table count (#1071): nine entries of a table of 15,000
+/// cells were 228 MB, more than the browser's store takes. Keeps a
 /// snapshot's cost proportional to ONE document serialization for large
 /// files (the 50-page fixture encodes in ≈ 2.3 ms native / one order of
 /// magnitude under the insert-latency budget after the wasm penalty).
@@ -1804,7 +1815,8 @@ pub struct Engine {
     /// Issue #489 — the ordered `(start, end)` of a live selection that
     /// INCLUDES the paragraph mark of its last paragraph: Select All, a
     /// triple-click paragraph selection, a quadruple-click cell selection
-    /// (Word selects the pilcrow / end-of-cell mark with them). The model
+    /// (Word selects the pilcrow / end-of-cell mark with them), and what
+    /// goes past the end of a whole paragraph ([`mark_selection`]). The model
     /// has no caret position after a mark, so the selection's shape cannot
     /// say it; the command that made it does. Character formatting over
     /// that selection patches the mark too
@@ -2292,9 +2304,9 @@ fn comment_rows(doc: &engine::DocumentTree) -> Vec<CommentOut> {
             let def = doc.comment_defs.get(&r.id).cloned().unwrap_or_default();
             CommentOut {
                 id: r.id,
+                text: def.text(),
                 author: def.author,
                 date: def.date,
-                text: def.paragraphs.join("\n"),
                 resolved: def.resolved,
                 parent_id: def.parent_id,
                 start_block: r.start.path.last_block_index().unwrap_or(0),
@@ -2586,44 +2598,47 @@ pub async fn detect_backend() -> String {
 const POC_BASELINE_X: f64 = 50.0;
 const POC_BASELINE_Y: f64 = 200.0;
 
-/// Issue #118 — the engine's single wall clock. ISO-8601 UTC with
-/// millisecond precision, byte-for-byte the shape of JavaScript's
-/// `Date.prototype.toISOString()`. In the browser it *is* `Date`; on a
-/// native target (unit tests, the D5.5 fuzz harness) it is `SystemTime`,
-/// so no handler ever calls a wasm-bindgen import off-wasm. Every
-/// timestamp the engine mints — tracked revisions, comments, replies —
-/// goes through `Engine::current_review_date`, which prefers the
-/// `SetReviewIdentity` override and falls back to this.
-fn now_iso8601() -> String {
+/// Issue #118 — the engine's single wall clock, for the date of a comment or
+/// a tracked change (`Engine::current_review_date`; a `SetReviewIdentity`
+/// with a date of its own goes before it). Issue #1201 — the clock its author
+/// looks at, to the second, with a "Z" behind it: that is what Word writes and
+/// how Word shows it, whatever the "Z" says. In the browser it is `Date`; on a
+/// native target (unit tests, the D5.5 fuzz harness) `SystemTime`, in UTC, so
+/// no handler ever calls a wasm-bindgen import off-wasm.
+fn review_clock() -> String {
     #[cfg(target_arch = "wasm32")]
     {
-        js_sys::Date::new_0()
-            .to_iso_string()
-            .as_string()
-            .unwrap_or_default()
+        let now = js_sys::Date::new_0();
+        let day = (
+            now.get_full_year() as i64,
+            now.get_month() + 1,
+            now.get_date(),
+        );
+        review_date(day, [now.get_hours(), now.get_minutes(), now.get_seconds()])
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let since_epoch = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default();
-        format_iso8601_utc(since_epoch.as_secs(), since_epoch.subsec_millis())
+        let since_epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let (day, time) = civil_time(since_epoch.unwrap_or_default().as_secs());
+        review_date(day, time)
     }
 }
 
-/// `YYYY-MM-DDTHH:MM:SS.mmmZ` from seconds since the Unix epoch — the
+/// `YYYY-MM-DDTHH:MM:SSZ`.
+fn review_date((year, month, day): (i64, u32, u32), [hour, minute, second]: [u32; 3]) -> String {
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
+/// Day and time of day, `secs` seconds after the Unix epoch — the
 /// proleptic-Gregorian days-to-civil conversion (Howard Hinnant's
 /// `civil_from_days`), so the native clock needs no date dependency.
 ///
-/// Pure and target-independent: the native `now_iso8601` is its only
-/// production caller (wasm reads `js_sys::Date`), but the unit tests exercise
-/// it on both targets — `wasm-pack test` compiles the whole test module for
-/// `wasm32`, so it must exist there too (CI "Run WASM tests" gate).
+/// Pure and target-independent: `wasm-pack test` compiles the whole test
+/// module for `wasm32`, so it must exist there too (CI "Run WASM tests" gate).
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-fn format_iso8601_utc(secs: u64, millis: u32) -> String {
+fn civil_time(secs: u64) -> ((i64, u32, u32), [u32; 3]) {
     let days = (secs / 86_400) as i64;
-    let rem = secs % 86_400;
-    let (hh, mm, ss) = (rem / 3600, (rem % 3600) / 60, rem % 60);
+    let rem = (secs % 86_400) as u32;
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = (z - era * 146_097) as u64;
@@ -2631,10 +2646,10 @@ fn format_iso8601_utc(secs: u64, millis: u32) -> String {
     let y = yoe as i64 + era * 400;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     let y = if m <= 2 { y + 1 } else { y };
-    format!("{y:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}.{millis:03}Z")
+    ((y, m, d), [rem / 3600, (rem % 3600) / 60, rem % 60])
 }
 
 fn to_engine_pos(p: BridgeLogicalPos) -> EnginePos {
@@ -3221,12 +3236,13 @@ fn resolved_attrs(patch: &TextAttrsPatch, default_size: f32) -> TextAttrs {
         strike: patch.strike.unwrap_or(false),
         font_family: patch.font_family.clone().unwrap_or_default(),
         font_size: patch.font_size.unwrap_or(default_size),
-        color: patch.color.unwrap_or(Color {
+        color: patch.color.filter(|c| c.a != 0).unwrap_or(Color {
             r: 0,
             g: 0,
             b: 0,
             a: 255,
         }),
+        color_automatic: patch.color.is_none_or(|c| c.a == 0),
         bg_color: patch.bg_color,
         script: patch.script.unwrap_or(VerticalScript::Normal),
         language: patch.language.clone().unwrap_or_default(),
@@ -6527,6 +6543,9 @@ struct TableLayout<'r, 'a> {
     /// Table past the cap address → its flattened paragraphs'
     /// `(min_content, max_content)`.
     flat_intrinsic: HashMap<usize, (f32, f32)>,
+    /// Issue #1071 — of a table of the body, while its columns are solved:
+    /// what its rows ask of them ([`kept_table::row_asks`]).
+    asks: Option<kept_table::RowAsks>,
     /// A table past [`MAX_TABLE_LAYOUT_DEPTH`] was flattened.
     nesting_capped: bool,
     /// Issue #379 — `(table address, depth, what it stands on)` → its content
@@ -6577,6 +6596,7 @@ impl<'r, 'a> TableLayout<'r, 'a> {
             asked: HashMap::new(),
             styled: HashMap::new(),
             flat_intrinsic: HashMap::new(),
+            asks: None,
             nesting_capped: false,
             content_keys: HashMap::new(),
             cell_keys: HashMap::new(),
@@ -6602,6 +6622,9 @@ thread_local! {
     static TABLE_GRID_LAYOUTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Issue #318 — autofit column solves actually run (memo misses).
     static AUTOFIT_SOLVES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Test-only: how many table rows were laid out, cell by cell
+    /// (issue #1071).
+    pub(crate) static ROWS_LAID_OUT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Lay out an `engine::Table` into a `layout::TableBox`. Column widths
@@ -6793,40 +6816,155 @@ fn layout_table_box_uncached(
 ) -> TableBox {
     #[cfg(test)]
     TABLE_GRID_LAYOUTS.with(|n| n.set(n.get() + 1));
-    let scale = tl.scale;
-    let role = if depth == 0 {
-        GridRole::Floor
-    } else {
-        GridRole::Yields
-    };
-    let columns = table_columns(tl, table, available_width_px, depth, role);
-    let mut rows_out: Vec<TableRowBox> = Vec::with_capacity(table.rows.len());
-    /* Issue #356 — the ONE table-style resolver: each cell's shading,
-    borders (the table perimeter folded in) and the layer its paragraphs
-    lay out with; issue #875 — and the room of those borders. */
-    let styled_table = tl.styled(table, depth);
-    let (format, rooms) = (&styled_table.format, &styled_table.rooms);
-    let table_width = table_width_of(&columns, rooms.inside(available_width_px));
-    for (ri, row) in table.rows.iter().enumerate() {
-        let props = format.row(ri);
-        let row_tint = change_bars::row_tint(row);
-        let mut cells_out: Vec<TableCellBox> = Vec::with_capacity(row.cells.len());
+    let plan = TablePlan::new(tl, table, available_width_px, depth);
+    let mut rows = plan.lay_out(tl, 0..table.rows.len());
+    plan.settle(&mut rows, 0);
+    plan.table_box(rows)
+}
+
+/// What the layout of one row needs to know of its table.
+struct TablePlan<'t> {
+    table: &'t engine::Table,
+    depth: u32,
+    available_width_px: f32,
+    scale: f32,
+    columns: Vec<f32>,
+    /// Issue #356 — the ONE table-style resolver: each cell's shading,
+    /// borders (the table perimeter folded in) and the layer its paragraphs
+    /// lay out with; issue #875 — and the room of those borders.
+    styled: std::rc::Rc<StyledTable>,
+    width: f32,
+    /// Issue #79 — `<w:bidiVisual>`: the rows are laid out left to right,
+    /// the presentation is one visual mirror of cell x-origins + start/end
+    /// edge resolution. Geometry, hit-testing, image rects, paint and PDF all
+    /// follow the boxes.
+    rtl: bool,
+}
+
+impl<'t> TablePlan<'t> {
+    fn new(
+        tl: &mut TableLayout<'_, '_>,
+        table: &'t engine::Table,
+        available_width_px: f32,
+        depth: u32,
+    ) -> Self {
+        let role = if depth == 0 {
+            GridRole::Floor
+        } else {
+            GridRole::Yields
+        };
+        let columns = table_columns(tl, table, available_width_px, depth, role);
+        let styled = tl.styled(table, depth);
+        Self {
+            table,
+            depth,
+            available_width_px,
+            scale: tl.scale,
+            width: table_width_of(&columns, styled.rooms.inside(available_width_px)),
+            columns,
+            styled,
+            rtl: table.props.is_bidi_visual(tl.sctx.table_styles),
+        }
+    }
+
+    /// Where the cells of `row` stand, laid out left to right: the index of
+    /// each, its first grid column, its left edge and its width.
+    fn places<'a>(
+        &'a self,
+        row: &'a engine::TableRow,
+    ) -> impl Iterator<Item = (usize, usize, f32, f32)> + 'a {
+        let columns = &self.columns;
         /* Issue #986 — the columns the row skips stay empty. */
         let skipped = usize::from(row.props.grid_before).min(columns.len());
         let mut x = columns[..skipped].iter().fold(0.0_f32, |x, w| x + w);
-        let mut row_height = 0.0_f32;
-        for (ci, col_cursor, span) in row.grid_extents() {
-            let cell = &row.cells[ci];
-            let styled = format.cell(ri, ci);
+        row.grid_extents().map(move |(ci, col_cursor, span)| {
             let cell_width: f32 = if columns.is_empty() {
                 /* No grid info — give every cell an equal share. */
-                table_width / row.cells.len().max(1) as f32
+                self.width / row.cells.len().max(1) as f32
             } else {
                 /* Sum N spanned columns starting at `col_cursor`. */
                 let lo = col_cursor.min(columns.len());
                 let hi = (col_cursor + span).min(columns.len());
                 columns[lo..hi].iter().sum::<f32>().max(1.0)
             };
+            let left = x;
+            x += cell_width;
+            (ci, col_cursor, left, cell_width)
+        })
+    }
+
+    /// Issue #1071 — put `row`, the settled row `ri` of this table in other
+    /// columns, into these. `false`: it has to be laid out again. Only lines
+    /// of text that fit both columns come out of that as they are, none
+    /// higher or lower.
+    fn take_in(&self, ri: usize, row: &mut TableRowBox) -> bool {
+        let Some(model) = self.table.rows.get(ri) else {
+            return false;
+        };
+        let room = |cell: &TableCellBox, width: f32| {
+            let [start, end] = match self.rtl {
+                true => [cell.padding_right, cell.padding_left],
+                false => [cell.padding_left, cell.padding_right],
+            };
+            cell_text_width((width - start - end).max(0.0))
+        };
+        let places = || self.places(model).map(|(.., x, width)| (x, width));
+        let stands = |((_, width), cell): ((f32, f32), &TableCellBox)| {
+            let room = room(cell, width);
+            let mut blocks = cell.content.iter();
+            blocks.all(|b| b.as_paragraph().is_some_and(|p| p.stands_in(room)))
+        };
+        if model.cells.len() != row.cells.len() || !places().zip(&row.cells).all(stands) {
+            return false;
+        }
+        let mut row_width = 0.0_f32;
+        let mut place = places();
+        row.cells.shift(|cell| {
+            let Some((x, width)) = place.next() else {
+                return;
+            };
+            let room = room(cell, width);
+            for block in &mut cell.content {
+                if let LayoutBlock::Paragraph(p) = block {
+                    p.move_to_width(room);
+                }
+            }
+            cell.size.width = width;
+            cell.origin.x = if self.rtl { self.width - x - width } else { x };
+            row_width += width;
+        });
+        row.size.width = row_width.max(self.width);
+        true
+    }
+
+    /// The rows `range`, each by itself: [`Self::settle`] comes next.
+    fn lay_out(
+        &self,
+        tl: &mut TableLayout<'_, '_>,
+        range: std::ops::Range<usize>,
+    ) -> Vec<TableRowBox> {
+        let rows = range.clone().zip(self.table.rows.range(range));
+        rows.map(|(ri, row)| self.lay_out_row(tl, ri, row))
+            .collect()
+    }
+
+    fn lay_out_row(
+        &self,
+        tl: &mut TableLayout<'_, '_>,
+        ri: usize,
+        row: &engine::TableRow,
+    ) -> TableRowBox {
+        #[cfg(test)]
+        ROWS_LAID_OUT.with(|n| n.set(n.get() + 1));
+        let scale = self.scale;
+        let (format, rooms) = (&self.styled.format, &self.styled.rooms);
+        let props = format.row(ri);
+        let row_tint = change_bars::row_tint(row);
+        let mut cells_out: Vec<TableCellBox> = Vec::with_capacity(row.cells.len());
+        let mut row_height = 0.0_f32;
+        for (ci, col_cursor, x, cell_width) in self.places(row) {
+            let cell = &row.cells[ci];
+            let styled = format.cell(ri, ci);
             /* Phase 2 audit (gap B.1/B.2) — the cell's margins, with the
             room of its borders: the row's top border stands above its
             content, the text starts beside a line, never on it. */
@@ -6840,7 +6978,7 @@ fn layout_table_box_uncached(
                 tl,
                 &cell.blocks,
                 content_width,
-                depth + 1,
+                self.depth + 1,
                 format.layer(ri, ci),
             );
             tl.sctx.ground = around;
@@ -6871,7 +7009,6 @@ fn layout_table_box_uncached(
                 gap: pad.gap,
                 table_lines: styled.map(|f| f.table_lines).unwrap_or_default(),
             });
-            x += cell_width;
         }
         /* `<w:trHeight>`: `atLeast` is a floor under the measured
         content height; `exact` (issue #169) IS the row height — the
@@ -6899,16 +7036,17 @@ fn layout_table_box_uncached(
         }
         let row_width = cells_out.iter().map(|c| c.size.width).sum::<f32>();
         let [border_opening, border_closing] = rooms.part(ri);
-        rows_out.push(TableRowBox {
+        TableRowBox {
             origin: Point::default(),
             size: Size {
-                width: row_width.max(table_width),
+                width: row_width.max(self.width),
                 height: row_height,
             },
-            cells: cells_out,
+            cells: cells_out.into(),
             header: props.header,
             cant_split: stays_whole(&props),
-            source_row: rows_out.len() as u32,
+            source_row: ri as u32,
+            first_paragraph: 0,
             exact_height,
             border_above: rooms.above(ri),
             border_below: rooms.below(ri),
@@ -6918,66 +7056,77 @@ fn layout_table_box_uncached(
             spaced: format.is_spaced(),
             changed: !row.props.revisions.is_empty(),
             repeated: false,
+        }
+    }
+
+    /// The table's own lines, before [`Self::rtl`].
+    fn outer_borders(&self) -> engine::CellBorders {
+        engine::CellBorders {
+            inside_h: None,
+            inside_v: None,
+            ..self.styled.format.frame.clone()
+        }
+    }
+
+    /// What the rows of a table do to each other, for its rows from `first`
+    /// on: whole groups that vertical merges tie together.
+    fn settle(&self, rows: &mut [TableRowBox], first: usize) {
+        /* Audit gap C.M1 — the rows are high enough for the merged cells
+        (issue #1053), and a merged cell is as tall as the rows it covers. */
+        layout::fit_merged_cells(rows);
+        layout::recompute_vmerge_spans(rows);
+        /* Audit gap A.H1 — `<w:vAlign>`, now that every cell has its height. */
+        layout::align_cells(rows, |row, cell| {
+            self.styled
+                .format
+                .cell(first + row, cell)
+                .map(|c| c.v_align)
+                .unwrap_or_default()
         });
+        /* Issue #875 — nothing follows the last row: its bottom border gets
+        its room there. */
+        if first + rows.len() == self.table.rows.len() {
+            layout::close_last_row(rows, &self.outer_borders());
+        }
+        if self.rtl {
+            layout::mirror_rows(rows, self.width);
+        }
     }
 
-    /* Audit gap C.M1 — the rows are high enough for the merged cells
-    (issue #1053), and a merged cell is as tall as the rows it covers. */
-    layout::fit_merged_cells(&mut rows_out);
-    layout::recompute_vmerge_spans(&mut rows_out);
-    /* Audit gap A.H1 — `<w:vAlign>`, now that every cell has its height. */
-    layout::align_cells(&mut rows_out, |row, cell| {
-        format
-            .cell(row, cell)
-            .map(|c| c.v_align)
-            .unwrap_or_default()
-    });
-    /* Issue #875 — nothing follows the last row: its bottom border gets
-    its room there. */
-    let outer_borders = engine::CellBorders {
-        inside_h: None,
-        inside_v: None,
-        ..format.frame.clone()
-    };
-    layout::close_last_row(&mut rows_out, &outer_borders);
-    let height = rows_out
-        .last()
-        .map_or(0.0, |last| last.origin.y + last.size.height);
-
-    let mut table_box = TableBox {
-        origin: Point::default(),
-        size: Size {
-            width: table_width,
-            height,
-        },
-        columns,
-        rows: rows_out,
-        outer_borders,
-        placement_dx: 0.0,
-    };
-    /* Issue #79 — `<w:bidiVisual>`: everything above is the LTR layout
-    (grid, spans, vMerge, content); the RTL presentation is one visual
-    mirror of cell x-origins + start/end edge resolution. Geometry,
-    hit-testing, image rects, paint and PDF all follow the boxes. */
-    let rtl = table.props.is_bidi_visual(tl.sctx.table_styles);
-    if rtl {
-        layout::mirror_bidi_visual(&mut table_box);
+    /// The table of its settled `rows`, which are stacked here.
+    fn table_box(self, mut rows: Vec<TableRowBox>) -> TableBox {
+        let height = layout::restack_rows(&mut rows);
+        let mut outer_borders = self.outer_borders();
+        if self.rtl {
+            std::mem::swap(&mut outer_borders.left, &mut outer_borders.right);
+        }
+        let mut table_box = TableBox {
+            origin: Point::default(),
+            size: Size {
+                width: self.width,
+                height,
+            },
+            columns: self.columns,
+            rows,
+            outer_borders,
+            placement_dx: 0.0,
+        };
+        /* Issue #173 — `<w:jc>` + `<w:tblInd>` (direction-aware through
+        `bidiVisual`): the table's offset inside the band it was laid out
+        for. Every placement site (paginator page parts, cell content,
+        header/footer bands, note bodies) adds it to the band's x. */
+        let props = &self.styled.format.props;
+        let [start, end] = self.styled.rooms.outside(props.alignment);
+        layout::place_table(
+            &mut table_box,
+            props.alignment,
+            twips_to_layout_px(props.indent_twips.unwrap_or(0), self.scale),
+            self.rtl,
+            self.available_width_px,
+            if self.rtl { [end, start] } else { [start, end] },
+        );
+        table_box
     }
-    /* Issue #173 — `<w:jc>` + `<w:tblInd>` (direction-aware through
-    `bidiVisual`): the table's offset inside the band it was laid out
-    for. Every placement site (paginator page parts, cell content,
-    header/footer bands, note bodies) adds it to the band's x. */
-    let alignment = format.props.alignment;
-    let [start, end] = rooms.outside(alignment);
-    layout::place_table(
-        &mut table_box,
-        alignment,
-        twips_to_layout_px(format.props.indent_twips.unwrap_or(0), scale),
-        rtl,
-        available_width_px,
-        if rtl { [end, start] } else { [start, end] },
-    );
-    table_box
 }
 
 /// Issue #155 — whether no page break may cut the row: `<w:cantSplit/>`, or
@@ -7062,6 +7211,17 @@ fn autofit_distribute_uncached(
     bold header row is wider), as it will be laid out. */
     let styled = tl.styled(table, depth);
     for (ri, row) in table.rows.iter().enumerate() {
+        let asking = (kept_table::Asking::Content, probe_width);
+        let asks = kept_table::row_asks(tl, table, ri, asking, |tl, ci| {
+            let cell = &row.cells[ci];
+            if matches!(cell.props.v_merge, engine::VMergeRole::Continue) {
+                return [0.0; 2];
+            }
+            let layer = styled.format.layer(ri, ci);
+            let line = cell_natural_width(tl, &cell.blocks, probe_width, depth + 1, layer);
+            let word = measure_unbreakable_width_at(tl, &cell.blocks, depth + 1, layer).0;
+            [word, line]
+        });
         for (ci, col_cursor, span) in row.grid_extents() {
             let cell = &row.cells[ci];
             if matches!(cell.props.v_merge, engine::VMergeRole::Continue) {
@@ -7075,13 +7235,7 @@ fn autofit_distribute_uncached(
             let pad = pad.start + pad.end;
             /* Lay out at the probe width — max line width across all
             paragraphs is the natural fit. */
-            let natural_content_w = cell_natural_width(
-                tl,
-                &cell.blocks,
-                probe_width,
-                depth + 1,
-                styled.format.layer(ri, ci),
-            );
+            let [cell_min_content, natural_content_w] = asks[ci];
             let cell_natural = natural_content_w + pad;
             let share = cell_natural / span as f32;
             for i in 0..span {
@@ -7095,12 +7249,6 @@ fn autofit_distribute_uncached(
             `icu_segmenter`; the resulting max line width is the
             longest atom that cannot be split. Padding is folded into
             the floor on the same basis as the natural measure. */
-            let (cell_min_content, _cell_max_content) = measure_unbreakable_width_at(
-                tl,
-                &cell.blocks,
-                depth + 1,
-                styled.format.layer(ri, ci),
-            );
             let min_share = (cell_min_content + pad) / span as f32;
             for i in 0..span {
                 let ci = col_cursor + i;
@@ -7881,6 +8029,11 @@ fn collapsed_block(
     LayoutBlock::Paragraph(p)
 }
 
+/// The width the paragraphs of a cell are laid out in.
+fn cell_text_width(content_width_px: f32) -> f32 {
+    content_width_px.max(1.0)
+}
+
 /// One cell's blocks at `content_width_px`, stacked from `y = 0`.
 /// `depth` is the nesting level a table among `blocks` sits at (the
 /// enclosing table's plus one): inner tables come from the
@@ -7920,7 +8073,7 @@ fn layout_cell_blocks(
                           collapsed: bool| {
         let sctx = tl.sctx.in_cell(layer);
         if collapsed {
-            let width = content_width_px.max(1.0);
+            let width = cell_text_width(content_width_px);
             let lb = collapsed_block(p, tl.cfg, sctx, width, 0.0);
             return (lb, (0.0, 0.0));
         }
@@ -7930,7 +8083,7 @@ fn layout_cell_blocks(
             tl.fonts,
             tl.cfg,
             tl.scale,
-            content_width_px.max(1.0),
+            cell_text_width(content_width_px),
             sctx,
             tl.cache,
         );
@@ -11226,17 +11379,31 @@ fn build_a11y_table(
     scope: A11yScope<'_>,
     path: &str,
 ) -> A11yTable {
+    A11yTable {
+        block_index,
+        rows: a11y_rows(t, 0..t.rows.len(), dirs, scope, path),
+    }
+}
+
+/// The rows `range` of the mirror of table `t`, which stands at `path`.
+fn a11y_rows(
+    t: &engine::Table,
+    range: std::ops::Range<usize>,
+    dirs: A11yDirs<'_>,
+    scope: A11yScope<'_>,
+    path: &str,
+) -> Vec<A11yRow> {
     /* Issue #356 — each cell's paragraphs read their table-style layer. */
     let styled = scope
         .sctx
-        .map(|s| engine::resolve_table_layers(t, s.table_styles));
+        .map(|s| engine::resolve_row_layers(t, s.table_styles, range.clone()));
     /* Issue #484 — every cell's region on the GRID (`Table::cell_region`):
     a Restart cell's row span is its vMerge run, matched by grid column
     (a cell index drifts once a row holds a `gridSpan` cell), and `col` is
     its first grid column. Continue cells are skipped from the DOM — the
     Restart cell carries the span. */
-    let mut rows: Vec<A11yRow> = Vec::with_capacity(t.rows.len());
-    for (r, row) in t.rows.iter().enumerate() {
+    let mut rows: Vec<A11yRow> = Vec::with_capacity(range.len());
+    for (r, row) in range.clone().zip(t.rows.range(range)) {
         let mut out_cells: Vec<A11yCell> = Vec::with_capacity(row.cells.len());
         for (c, cell) in row.cells.iter().enumerate() {
             /* Continue rows are visually owned by the Restart above —
@@ -11285,7 +11452,7 @@ fn build_a11y_table(
         }
         rows.push(A11yRow { cells: out_cells });
     }
-    A11yTable { block_index, rows }
+    rows
 }
 
 /// Bridge `TextAttrsPatch` → engine `SpanStyle`. Shared by the body
@@ -11310,7 +11477,7 @@ fn patch_to_span_style(attrs: &TextAttrsPatch) -> SpanStyle {
 fn patch_to_latin_span_style(attrs: &TextAttrsPatch) -> SpanStyle {
     SpanStyle {
         font_size: attrs.font_size,
-        color: attrs.color.map(|c| [c.r, c.g, c.b, c.a]),
+        color: attrs.color.map(|c| text_color([c.r, c.g, c.b, c.a])),
         bold: attrs.bold,
         italic: attrs.italic,
         /* Bridge → engine underline variant mapping (1:1 by name). */
@@ -11379,7 +11546,7 @@ impl Engine {
     /// - `ExitsStory` — document loads / close tear the story's ground
     ///   away: the command exits to the body itself, at its commit point
     ///   (issue #341 — a refused load must leave the story open).
-    /// - `BodyOnly` — everything else (comments, sections, page setup,
+    /// - `BodyOnly` — everything else (a new comment, sections, page setup,
     ///   notes, rich paste, …) is rejected loudly.
     ///   The UI disables these controls in story mode (Honest UX); this
     ///   is the engine-side backstop, never the primary affordance.
@@ -12174,6 +12341,8 @@ impl Engine {
             }
             Command::GetImageRects => self.do_get_image_rects(),
             Command::GetStyleGallery => self.do_get_style_gallery(),
+            Command::GetThemeColors => self.do_get_theme_colors(),
+            Command::SetTextThemeColor { color } => self.do_set_text_theme_color(color),
             Command::GetDocumentOutline => self.do_get_document_outline(),
             Command::GetFindSeed => self.do_get_find_seed(),
             Command::Find {
@@ -12316,6 +12485,7 @@ impl Engine {
                 header,
             } => self.do_sort_paragraphs(keys, separator, header),
             Command::GetTextFields { other } => self.do_get_text_fields(other),
+            Command::EditComment { id, text } => self.do_edit_comment(id, &text),
             Command::GetNumbering => self.do_get_numbering(),
             Command::SetHeadingNumbers { numbers } => self.do_set_heading_numbers(numbers),
             Command::MergeCells {
@@ -12363,7 +12533,7 @@ impl Engine {
             Command::SetHeaderFooterLink { linked } => self.do_set_header_footer_link(linked),
             Command::SetTitlePage { enabled } => self.do_set_title_page(enabled),
             Command::SetEvenOddHeaders { enabled } => self.do_set_even_odd_headers(enabled),
-            Command::SetPageColor { color } => self.do_set_page_color(color),
+            Command::SetPageColor { color, theme } => self.do_set_page_color(color, theme),
             Command::SetWatermark { watermark } => self.do_set_watermark(watermark),
             Command::InsertHorizontalLine => self.do_insert_horizontal_line(),
             Command::SelectObject {
@@ -12419,9 +12589,11 @@ impl Engine {
             Command::SetFieldInstruction { at, instruction } => {
                 self.at_caret(at, |e, at| e.do_set_field_instruction(at, instruction))
             }
-            Command::SetParagraphBorders { range, borders } => {
-                self.over_selection(range, |e, r| e.do_set_paragraph_borders(r, borders))
-            }
+            Command::SetParagraphBorders {
+                range,
+                borders,
+                edges,
+            } => self.over_selection(range, |e, r| e.do_set_paragraph_borders(r, borders, edges)),
 
             // Sprint 4 (UI Edition) — page setup commands.
             Command::SetPageMargins {
@@ -12659,14 +12831,15 @@ impl Engine {
         `render_document`; its painted record no longer holds. */
         self.forget_painted_pages();
         if let Some(ctx) = &self.ctx {
-            if let Err(e) = render::canvas2d_backend::paint_alpha_glyph(
-                ctx,
-                &raster,
-                POC_BASELINE_X,
-                POC_BASELINE_Y,
-                [0, 0, 0],
-                None,
-            ) {
+            let glyphs = vec![render::scene::RunGlyph {
+                glyph_id: font.glyph_id(ch).unwrap_or(0),
+                x: POC_BASELINE_X,
+                y: POC_BASELINE_Y,
+            }];
+            let atlas = &mut self.atlas;
+            if let Err(e) =
+                render::canvas2d_backend::paint_glyphs(ctx, &font, px_size, glyphs, atlas)
+            {
                 return Event::error_kind(bridge::ErrorKind::Internal, format!("paint: {e:?}"));
             }
         }
@@ -12707,32 +12880,23 @@ impl Engine {
         self.forget_painted_pages();
         if let Some(ctx) = &self.ctx {
             let mut pen_x = POC_BASELINE_X;
-            let pen_y = POC_BASELINE_Y;
+            let mut glyphs = Vec::with_capacity(shaped.glyphs.len());
             for g in &shaped.glyphs {
-                if g.glyph_id == 0 {
-                    pen_x += g.x_advance as f64;
-                    continue;
-                }
-                let raster = match font.rasterize_glyph(g.glyph_id as u16, px_size) {
-                    Ok(r) => r,
-                    Err(_) => {
-                        pen_x += g.x_advance as f64;
-                        continue;
-                    }
-                };
-                let dx = pen_x + g.x_offset as f64;
-                let dy = pen_y - g.y_offset as f64;
-                if let Err(e) = render::canvas2d_backend::paint_alpha_glyph(
-                    ctx,
-                    &raster,
-                    dx,
-                    dy,
-                    [0, 0, 0],
-                    None,
-                ) {
-                    return Event::error_kind(bridge::ErrorKind::Internal, format!("paint: {e:?}"));
+                /* glyph id 0 is .notdef: it moves the pen and shows nothing. */
+                if g.glyph_id != 0 {
+                    glyphs.push(render::scene::RunGlyph {
+                        glyph_id: g.glyph_id as u16,
+                        x: pen_x + g.x_offset as f64,
+                        y: POC_BASELINE_Y - g.y_offset as f64,
+                    });
                 }
                 pen_x += g.x_advance as f64;
+            }
+            let atlas = &mut self.atlas;
+            if let Err(e) =
+                render::canvas2d_backend::paint_glyphs(ctx, &font, px_size, glyphs, atlas)
+            {
+                return Event::error_kind(bridge::ErrorKind::Internal, format!("paint: {e:?}"));
             }
         }
 
@@ -12913,7 +13077,10 @@ impl Engine {
         text. Toggling the same button merges over the prior pending value.
         Gated on an active selection so the visual-diff harness (which has no
         selection) keeps its original no-op path. */
-        if range.start == range.end && self.selection.is_some() {
+        if range.start == range.end
+            && self.selection.is_some()
+            && !self.holds_mark_alone(&range.start, &range.end)
+        {
             self.arm_typing_format(patch);
             return self.selection_changed();
         }
@@ -13624,7 +13791,7 @@ impl Engine {
         let mut state = self.capture_snapshot_with(false);
         let Some(package) = self.undo.current().source_package.clone() else {
             /* No package (engine-authored document): nothing to detach. */
-            return Ok((engine::snapshot::encode(&state)?, None, None));
+            return Ok((engine::snapshot::encode_document(&state)?, None, None));
         };
         let mut cache = self.detached_package.borrow_mut();
         let cached_key = cache
@@ -13634,7 +13801,7 @@ impl Engine {
         let (key, encoded) = match cached_key {
             Some(key) => (key, None),
             None => {
-                let encoded = engine::snapshot::encode(&*package)?;
+                let encoded = engine::snapshot::encode_document(&*package)?;
                 let key = engine::package::package_key(&encoded);
                 *cache = Some(DetachedPackage {
                     package: package.clone(),
@@ -13649,12 +13816,16 @@ impl Engine {
         } else {
             match encoded {
                 Some(bytes) => Some(bytes),
-                None => Some(engine::snapshot::encode(&*package)?),
+                None => Some(engine::snapshot::encode_document(&*package)?),
             }
         };
         state.source_package = None;
         state.package_hash = Some(key.clone());
-        Ok((engine::snapshot::encode(&state)?, Some(key), shipped))
+        Ok((
+            engine::snapshot::encode_document(&state)?,
+            Some(key),
+            shipped,
+        ))
     }
 
     /// Issue #52 — the user zoom fraction the engine renders at; `1.0`
@@ -13682,8 +13853,9 @@ impl Engine {
     /// carries for the current document size; see
     /// [`SNAPSHOT_UNDO_BLOCK_BUDGET`].
     fn snapshot_undo_entries(&self) -> usize {
-        let blocks = self.undo.current().block_count().max(1) as usize;
-        (SNAPSHOT_UNDO_BLOCK_BUDGET / blocks).clamp(1, SNAPSHOT_UNDO_MAX_ENTRIES)
+        let doc = self.undo.current();
+        let blocks = doc.blocks_at_every_depth(SNAPSHOT_UNDO_BLOCK_BUDGET);
+        (SNAPSHOT_UNDO_BLOCK_BUDGET / blocks.max(1)).clamp(1, SNAPSHOT_UNDO_MAX_ENTRIES)
     }
 
     /// Issue #85 — assemble the session state the snapshot persists.
@@ -13806,7 +13978,7 @@ impl Engine {
     /// Issue #85 — `Engine::snapshot()`: the versioned envelope
     /// (`engine::snapshot`) of [`Self::capture_snapshot`].
     fn snapshot_bytes(&self) -> Result<Vec<u8>, SnapshotError> {
-        engine::snapshot::encode(&self.capture_snapshot())
+        engine::snapshot::encode_document(&self.capture_snapshot())
     }
 
     /// Issue #85 — `Engine::restore()`: decode `bytes`, apply that
@@ -15278,17 +15450,35 @@ impl Engine {
 
                 match block {
                     engine::Block::Table(t) => {
-                        let mut tb = layout_table_box(
-                            t,
-                            pag.column_width(),
-                            &font_stack,
-                            &cfg,
-                            scale,
-                            sctx,
-                            &mut cache,
-                        );
                         block_paths.begin(next_para_id, block_idx);
-                        assign_source_ids_table(&mut tb, &mut next_para_id);
+                        let width = pag.column_width();
+                        let mut kept = reuse
+                            .as_deref_mut()
+                            .map(incremental_layout::Reuse::kept_tables);
+                        let long = kept.as_mut().filter(|_| kept_table::KeptTables::wants(t));
+                        let tb = if let Some(kept) = long {
+                            let mut tl =
+                                TableLayout::new(&font_stack, &cfg, scale, sctx, &mut cache);
+                            kept.lay_out(&mut tl, t, width, &mut next_para_id)
+                        } else {
+                            let mut tb = layout_table_box(
+                                t,
+                                width,
+                                &font_stack,
+                                &cfg,
+                                scale,
+                                sctx,
+                                &mut cache,
+                            );
+                            /* The numbers of an export are those of its text
+                            table, those of the screen may move on. */
+                            if kept.is_some() {
+                                kept_table::number_rows(&mut tb, &mut next_para_id);
+                            } else {
+                                assign_source_ids_table(&mut tb, &mut next_para_id);
+                            }
+                            tb
+                        };
                         placed = Some(block_idx);
                         pag.push_block(LayoutBlock::Table(tb), 0.0, 0.0);
                         after_keep_next = false;
@@ -16511,11 +16701,14 @@ impl Engine {
         let end_mark = self
             .live_mark_selection()
             .is_some_and(|(s, e)| s == start && e == end);
-        doc.range_targets_with_end_mark(
-            &to_engine_pos(start.clone()),
-            &to_engine_pos(end.clone()),
-            end_mark,
-        )
+        let (start, end) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
+        let mut targets = doc.range_targets_with_end_mark(&start, &end, end_mark);
+        /* Between the last letter and the mark can be what nobody sees:
+        hidden text, the place of a floating object. */
+        if end_mark && let Some(last) = targets.last_mut().filter(|t| t.path == end.path) {
+            last.mark = true;
+        }
+        targets
     }
 
     /// Issue #489 — the recorded mark-including selection
@@ -17966,7 +18159,12 @@ impl Engine {
     /// Extension never switches stories — the moving end stays in the
     /// document the anchor lives in (`do_extend_selection` clamps there).
     fn do_extend_selection_to_point(&mut self, page_idx: u32, at: BridgePoint) -> Event {
-        let (pos, hint) = match self.hit_test_in_page_hinted(page_idx, at) {
+        let hit = self.page_point_to_document(page_idx, at).and_then(|at| {
+            let geom = self.geometry_at_point(at)?;
+            let on_mark = mark_selection::is_on_mark(&geom, at.x, at.y);
+            Ok((hit_test_geom_hinted(&geom, at.x, at.y), on_mark))
+        });
+        let ((pos, hint), on_mark) = match hit {
             Ok(hit) => hit,
             Err(e) => return *e,
         };
@@ -17976,7 +18174,13 @@ impl Engine {
         if self.press_stays_on_object(&pos, page_idx, at) {
             return self.selection_changed();
         }
-        self.do_extend_selection(pos)
+        self.extend_selection(pos);
+        /* Issue #608 — the pointer may have come back from the mark. */
+        self.mark_selection = None;
+        if on_mark {
+            self.note_mark_of_whole_paragraph();
+        }
+        self.selection_changed()
     }
 
     /// Issue #615 — the ONE place a selection the user makes is stored
@@ -18104,6 +18308,11 @@ impl Engine {
 
     /// `Command::ExtendSelection` — keep the anchor, move the caret to `to`.
     fn do_extend_selection(&mut self, to: BridgeLogicalPos) -> Event {
+        self.extend_selection(to);
+        self.selection_changed()
+    }
+
+    fn extend_selection(&mut self, to: BridgeLogicalPos) {
         /* Issue #117 — same clamp as `SetSelection`. */
         let to = self.with_selection_doc(|d| clamp_pos(d, to));
         /* Issue #615 — from the anchor the user placed, not a row edge
@@ -18124,7 +18333,6 @@ impl Engine {
         leading-x seam slot. */
         self.caret_affinity = CaretAffinity::default();
         self.store_selection(anchor, to, None);
-        self.selection_changed()
     }
 
     /// `Command::SelectWordAt` — select the word under a document point
@@ -18649,6 +18857,9 @@ impl Engine {
         self.caret_affinity = new_affinity;
         self.caret_line_hint = new_hint;
         self.store_selection(anchor, new_caret, new_ideal);
+        if extend && matches!(direction, MoveDirection::LineEnd | MoveDirection::DocEnd) {
+            self.note_mark_of_whole_paragraph();
+        }
         self.selection_changed()
     }
 
@@ -18799,6 +19010,7 @@ impl Engine {
         };
         let fonts = self.font_slots_of(&caret_style);
         let shown = self.shown_paragraph(&sel);
+        let borders_apart = self.borders_apart_over(&start, &end);
         /* Issue #801 — a selection's: the one all of its text is in. */
         let character_style_id = if start == end {
             caret_style.char_style.clone()
@@ -18848,7 +19060,8 @@ impl Engine {
             undo_depth: self.undo.depth(),
             list_ilvl: self.list_ilvl_for_caret(&shown),
             list_kind: self.list_kind_over(&start, &end),
-            paragraph_borders: self.paragraph_borders_for_caret(&shown),
+            paragraph_borders: self.paragraph_borders_for_caret(&shown, borders_apart),
+            paragraph_borders_mixed: border_wire::lines_apart(borders_apart),
             editing_story: self.bridge_story_ref(),
             field_code_view: self.field_code_view,
             field_at_caret: self.field_ref_at_selection(&sel),
@@ -19157,7 +19370,7 @@ impl Engine {
                 engine::resolve_cell_borders(table, row as usize, col as usize, &d.table_styles)?;
             Some(BridgeCellProperties {
                 shading: cell.props.shading.map(rgba_to_bridge_color),
-                borders: engine_borders_to_bridge(Some(&painted_borders(&shown))),
+                borders: border_wire::cell_borders_to_bridge(&shown),
                 table_bidi_visual: d.table_is_bidi_visual(table),
                 address: Some(bridge::TableCellAddress {
                     table_path,
@@ -19176,15 +19389,21 @@ impl Engine {
     /// it reflects the live document instead of a local optimistic guess.
     /// Issue #432 — the edges it PAINTS: an explicit `none` edge (Word's
     /// removal of a style's border, which `SetParagraphBorders` now
-    /// stores) is no border to the picker.
-    fn paragraph_borders_for_caret(&self, path: &BridgeBlockPath) -> Option<BridgeCellBorders> {
+    /// stores) is no border to the picker. `apart`: over several paragraphs, an
+    /// edge names no distance from the text where theirs differ (#657).
+    fn paragraph_borders_for_caret(
+        &self,
+        path: &BridgeBlockPath,
+        apart: engine::BordersApart,
+    ) -> Option<BridgeCellBorders> {
         let engine_path = bridge_path_to_engine(path);
         self.with_selection_doc(|d| {
             let para = d.paragraph_at_path(&engine_path)?;
-            para.props
-                .borders
-                .as_ref()
-                .map(|b| engine_borders_to_bridge(Some(&painted_borders(b))))
+            let borders = para.props.borders.as_ref()?;
+            Some(border_wire::paragraph_borders_to_bridge(
+                borders,
+                apart.spaces,
+            ))
         })
     }
 
@@ -19515,6 +19734,20 @@ impl Engine {
         shared
     }
 
+    /// Issue #657 — the edges a border dialog over the selection shows as
+    /// mixed: the paragraphs its Apply reaches do not have them alike.
+    fn borders_apart_over(
+        &self,
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
+    ) -> engine::BordersApart {
+        if start.path == end.path {
+            return engine::BordersApart::default();
+        }
+        let doc = &self.selection_doc();
+        doc.borders_apart(&self.formatted_paragraphs_in(doc, start, end))
+    }
+
     /// Tri-state paragraph direction across the selection: `Some(dir)`
     /// when every paragraph the range spans agrees on the EFFECTIVE
     /// direction (resolved via the same precedence
@@ -19724,7 +19957,8 @@ impl Engine {
             caret.full.clone()
         };
         let default_size = self.layout_cfg.as_ref().map_or(16.0, |c| c.px_size);
-        let [r, g, b, a] = style.color.unwrap_or(caret.automatic_color);
+        let named = style.resolve_color(self.undo.current().theme.as_deref());
+        let [r, g, b, a] = named.unwrap_or(caret.automatic_color);
         let underline =
             engine_to_bridge_underline(style.underline.unwrap_or(engine::UnderlineStyle::None));
         TextAttrs {
@@ -19742,6 +19976,7 @@ impl Engine {
                 .unwrap_or_default(),
             font_size: style.font_size.unwrap_or(default_size),
             color: Color { r, g, b, a },
+            color_automatic: named.is_none(),
             bg_color: style.shading().map(|[r, g, b, a]| Color { r, g, b, a }),
             /* Map the engine's `VertAlign` (Baseline / Superscript /
             Subscript) to the bridge's `VerticalScript`
@@ -20128,7 +20363,7 @@ impl Engine {
                 None => return self.selection_changed(),
             },
         };
-        if start == end {
+        if start == end && !self.holds_mark_alone(&start, &end) {
             if self.selection.is_some() {
                 self.arm_typing_format(style);
             }
@@ -23354,14 +23589,13 @@ impl Engine {
 
     /// Sprint 14 (#14) — best-effort current review date stamp.
     /// Prefers the explicit value `Command::SetReviewIdentity` set;
-    /// otherwise falls back to the engine clock (`now_iso8601`, issue
-    /// #118 — `Date` in the browser, `SystemTime` natively). The ONLY
-    /// timestamp source for every handler that stamps a date.
+    /// otherwise the engine clock ([`review_clock`]). The ONLY timestamp
+    /// source for every handler that stamps a date.
     fn current_review_date(&self) -> String {
         if !self.review_date.is_empty() {
             return self.review_date.clone();
         }
-        now_iso8601()
+        review_clock()
     }
 
     /// Sprint 14 (#14) — `Command::ToggleTrackChanges`. Flips the
@@ -23818,13 +24052,13 @@ impl Engine {
         /* Issue #359 — a style edit from the UI sets both script slots,
         like direct formatting (`SpanStyle::with_cs_twins`). */
         let run_patch = props.run_props.map(|r| {
-            engine::SpanStyle {
+            let patch = engine::SpanStyle {
                 bold: r.bold,
                 italic: r.italic,
                 underline: r.underline.map(bridge_to_engine_underline),
                 strike: r.strike,
                 font_size: r.font_size,
-                color: r.color.map(|c| [c.r, c.g, c.b, c.a]),
+                color: r.color.map(|c| text_color([c.r, c.g, c.b, c.a])),
                 bg_color: None,
                 highlight: None,
                 font_family: r
@@ -23848,9 +24082,10 @@ impl Engine {
                 italic_cs: None,
                 font_family_cs: None,
                 char_style: None,
-            }
-            .with_color_behind(r.bg_color.map(|c| [c.r, c.g, c.b, c.a]))
-            .with_cs_twins()
+            };
+            text_effects::with_patch(patch, r.effects)
+                .with_color_behind(r.bg_color.map(|c| [c.r, c.g, c.b, c.a]))
+                .with_cs_twins()
         });
         let based_on = if props.clear_based_on == Some(true) {
             Some(None)
@@ -24784,23 +25019,17 @@ impl Engine {
         })
     }
 
-    /// `Command::SetParagraphBorders` (Sprint 2 UI Edition) — set
-    /// `<w:pPr><w:pBdr>` on every paragraph the range spans. Reuses
-    /// [`bridge_to_engine_borders`] from the cell-border path; an
-    /// all-edges-`None` value clears the borders.
+    /// `Command::SetParagraphBorders` (Sprint 2 UI Edition) — set the edges
+    /// `edges` of `<w:pPr><w:pBdr>` on every paragraph the range spans.
     fn do_set_paragraph_borders(
         &mut self,
         range: BridgeLogicalRange,
         borders: bridge::BridgeCellBorders,
+        edges: Option<bridge::BorderEdges>,
     ) -> Event {
-        let engine_borders = bridge_to_engine_borders(borders);
-        let cleared = engine_borders.top.is_none()
-            && engine_borders.left.is_none()
-            && engine_borders.bottom.is_none()
-            && engine_borders.right.is_none();
-        let target = if cleared { None } else { Some(engine_borders) };
+        let (borders, edges) = border_wire::borders_to_engine(borders, edges);
         let (start, end) = ordered(range.start, range.end);
-        let edit = |d: &DocumentTree, s, e| d.try_set_paragraph_borders(s, e, target.clone());
+        let edit = |d: &DocumentTree, s, e| d.try_set_paragraph_border_edges(s, e, &borders, edges);
         if self.story_active() {
             return self.format_story_paragraphs(&start, &end, edit);
         }
@@ -25276,9 +25505,9 @@ impl Engine {
             return *e;
         }
         let epath = bridge_to_engine_path(path);
-        let engine_borders = bridge_to_engine_borders(borders);
+        let (borders, edges) = border_wire::borders_to_engine(borders, None);
         self.apply_table_edit(
-            |d| d.try_set_cell_borders(epath, row, col, engine_borders),
+            |d| d.try_set_cell_border_edges(epath, row, col, borders, edges),
             "Cell borders updated",
             true,
         )
@@ -25432,7 +25661,7 @@ impl Engine {
         });
         /* A fixed review date keeps fuzz runs deterministic. Not needed
         for safety any more: since issue #118 every timestamp goes
-        through `now_iso8601`, which is native-safe, so `Recover` (which
+        through `review_clock`, which is native-safe, so `Recover` (which
         resets this field) and the comment commands can all run here. */
         engine.review_date = "2026-01-01T00:00:00Z".to_string();
         engine
@@ -25844,37 +26073,6 @@ fn block_on_ready<F: std::future::Future>(fut: F) -> F::Output {
     }
 }
 
-/// Bridge `BridgeCellBorders` → engine `CellBorders` (cell-level only;
-/// `inside_h` / `inside_v` are not exposed on the wire — they apply
-/// only at table level).
-fn bridge_to_engine_borders(b: bridge::BridgeCellBorders) -> engine::CellBorders {
-    engine::CellBorders {
-        top: b.top.map(bridge_to_engine_stroke),
-        left: b.left.map(bridge_to_engine_stroke),
-        bottom: b.bottom.map(bridge_to_engine_stroke),
-        right: b.right.map(bridge_to_engine_stroke),
-        inside_h: None,
-        inside_v: None,
-        ..engine::CellBorders::default()
-    }
-}
-
-fn bridge_to_engine_stroke(s: bridge::BridgeBorderStroke) -> engine::BorderStroke {
-    let style = match s.style {
-        bridge::BridgeBorderStyle::Single => engine::BorderStyle::Single,
-        bridge::BridgeBorderStyle::Double => engine::BorderStyle::Double,
-        bridge::BridgeBorderStyle::Dotted => engine::BorderStyle::Dotted,
-        bridge::BridgeBorderStyle::Dashed => engine::BorderStyle::Dashed,
-        bridge::BridgeBorderStyle::None => engine::BorderStyle::None,
-    };
-    engine::BorderStroke {
-        style,
-        size_eighth_pt: s.size_eighth_pt,
-        color: s.color.map(|c| [c.r, c.g, c.b, c.a]),
-        ..Default::default()
-    }
-}
-
 /// Bridge `BlockPath` → engine `BlockPath`. Trivial 1:1 mapping; the
 /// two crates carry parallel enums so neither has a build-time
 /// dependency on the other's serde derives.
@@ -25917,54 +26115,6 @@ fn rgba_to_bridge_color(c: [u8; 4]) -> bridge::Color {
         g: c[1],
         b: c[2],
         a: c[3],
-    }
-}
-
-/// Sprint 10 — engine `CellBorders` (option-of-strokes) → bridge wire
-/// shape. `None` collapses to an all-`None` `BridgeCellBorders` (a
-/// `Default` value) so the dialog sees "no overrides".
-/// The outer edges of `b` that paint: an explicit `none` edge (a removal)
-/// is no border to a border picker.
-fn painted_borders(b: &engine::CellBorders) -> engine::CellBorders {
-    let painted = |e: &Option<engine::BorderStroke>| {
-        e.clone().filter(|s| s.style != engine::BorderStyle::None)
-    };
-    engine::CellBorders {
-        top: painted(&b.top),
-        left: painted(&b.left),
-        bottom: painted(&b.bottom),
-        right: painted(&b.right),
-        ..b.clone()
-    }
-}
-
-fn engine_borders_to_bridge(b: Option<&engine::CellBorders>) -> bridge::BridgeCellBorders {
-    let Some(b) = b else {
-        return bridge::BridgeCellBorders::default();
-    };
-    bridge::BridgeCellBorders {
-        top: b.top.as_ref().map(engine_stroke_to_bridge),
-        left: b.left.as_ref().map(engine_stroke_to_bridge),
-        bottom: b.bottom.as_ref().map(engine_stroke_to_bridge),
-        right: b.right.as_ref().map(engine_stroke_to_bridge),
-    }
-}
-
-fn engine_stroke_to_bridge(s: &engine::BorderStroke) -> BridgeBorderStroke {
-    let style = match s.style {
-        engine::BorderStyle::Single => BridgeBorderStyle::Single,
-        engine::BorderStyle::Double => BridgeBorderStyle::Double,
-        engine::BorderStyle::Dotted => BridgeBorderStyle::Dotted,
-        engine::BorderStyle::Dashed => BridgeBorderStyle::Dashed,
-        /* `BorderStyle::None` + the round-trip-preserving `Other`
-        token collapse to wire `None` — Word treats unknown stroke
-        styles as a solid edge. */
-        engine::BorderStyle::None | engine::BorderStyle::Other(_) => BridgeBorderStyle::None,
-    };
-    BridgeBorderStroke {
-        style,
-        size_eighth_pt: s.size_eighth_pt,
-        color: s.color.map(rgba_to_bridge_color),
     }
 }
 
@@ -28195,7 +28345,8 @@ mod tests {
                 props: engine::RowProperties::default(),
                 cells,
                 source_markup: None,
-            }],
+            }]
+            .into(),
             dirty: true,
             source_xml: None,
             body_xml: None,
@@ -31461,7 +31612,8 @@ mod tests {
                     source_markup: None,
                 }],
                 source_markup: None,
-            }],
+            }]
+            .into(),
             dirty: true,
             source_xml: None,
             body_xml: None,
@@ -32312,7 +32464,8 @@ mod tests {
                     rows: vec![engine::TableRow {
                         cells: vec![cell],
                         ..Default::default()
-                    }],
+                    }]
+                    .into(),
                     dirty: true,
                     ..Default::default()
                 })],
@@ -37132,6 +37285,10 @@ mod paste_notice_tests;
 /// (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod paste_paragraph_look_tests;
+/// Issue #629 — a paste lies on the page as the saved file reopens
+/// (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod paste_reopen_tests;
 /// Issue #904 — paragraph commands on the cells selected in a story
 /// (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
@@ -37316,6 +37473,9 @@ mod a11y_note_tests;
 /// accessibility mirror, and the size of the deltas that carry them.
 #[cfg(test)]
 mod a11y_semantics_tests;
+/// Issue #1071 — the rows of a table an edit sends the mirror.
+#[cfg(test)]
+mod a11y_table_rows_tests;
 
 #[cfg(test)]
 mod a11y_object_tests;
@@ -37489,6 +37649,8 @@ mod settings_toggle_tests;
 /// Issue #860: what a snapshot of an earlier build restores to.
 #[cfg(test)]
 mod snapshot_version_tests;
+#[cfg(test)]
+mod snapshot_window_tests;
 /// Issue #731 — paragraph direction is a property, decided when text is
 /// typed into an empty paragraph, never inferred from text at read /
 /// layout time (`fuzz-native`).
@@ -37544,6 +37706,10 @@ mod line_pitch_tests;
 #[cfg(test)]
 mod mark_format_tests;
 
+/// Issue #608 — ... and which selections include it.
+#[cfg(test)]
+mod mark_selection_tests;
+
 /// Issues #662 / #677 — paragraph commands with review mode on record the
 /// paragraph's `<w:pPrChange>`.
 #[cfg(test)]
@@ -37595,6 +37761,10 @@ mod revision_address_tests;
 mod heading_numbers_tests;
 #[cfg(test)]
 mod list_comment_noop_tests;
+
+#[cfg(test)]
+mod comment_edit_tests;
+
 /// Issues #752 / #744 / #778 — Backspace at an item's start, Restart /
 /// Continue numbering, RTL list geometry.
 #[cfg(test)]
@@ -37720,11 +37890,16 @@ mod char_style;
 #[cfg(test)]
 mod char_style_tests;
 
+#[cfg(test)]
+mod style_edit_tests;
 /// Issue #658 — `Command::GetStyleGallery` (the style menu's list).
 mod style_gallery;
 /// Issue #658 — the gallery reply through `Engine::apply`.
 #[cfg(test)]
 mod style_gallery_tests;
+mod theme_colors;
+#[cfg(test)]
+mod theme_colors_tests;
 
 /// Issues #932 / #1016 — the look of a file that says none and of a new
 /// document, laid out and read back.
@@ -37735,6 +37910,14 @@ mod word_look_tests;
 /// shading.
 #[cfg(test)]
 mod text_ground_tests;
+
+/// Issue #1070 — the text colour "Automatic".
+#[cfg(test)]
+mod text_color_tests;
+
+/// Issues #657 / #824 — paragraph borders as Word's dialog has them.
+#[cfg(test)]
+mod border_command_tests;
 
 /// Issue #913 — toggle properties set in several styles.
 #[cfg(test)]
@@ -38647,23 +38830,19 @@ mod wire_validation_tests {
 
     // ---- #118 clock ---------------------------------------------------------------
 
+    /// Issue #1201 — as Word writes a date: to the second, "Z" behind it.
     #[test]
-    fn iso8601_formatting_matches_js_to_iso_string() {
-        assert_eq!(format_iso8601_utc(0, 0), "1970-01-01T00:00:00.000Z");
-        assert_eq!(
-            format_iso8601_utc(951_782_400, 7),
-            "2000-02-29T00:00:00.007Z"
-        );
-        assert_eq!(
-            format_iso8601_utc(1_700_000_000, 123),
-            "2023-11-14T22:13:20.123Z"
-        );
-        assert_eq!(
-            format_iso8601_utc(4_102_444_799, 999),
-            "2099-12-31T23:59:59.999Z"
-        );
-        let now = now_iso8601();
-        assert_eq!(now.len(), 24, "{now}");
+    fn the_clock_reads_like_a_date_of_word() {
+        let at = |secs| {
+            let (day, time) = civil_time(secs);
+            review_date(day, time)
+        };
+        assert_eq!(at(0), "1970-01-01T00:00:00Z");
+        assert_eq!(at(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(at(1_700_000_000), "2023-11-14T22:13:20Z");
+        assert_eq!(at(4_102_444_799), "2099-12-31T23:59:59Z");
+        let now = review_clock();
+        assert_eq!(now.len(), 20, "{now}");
         assert!(now.ends_with('Z') && now.as_bytes()[10] == b'T', "{now}");
     }
 
@@ -38721,7 +38900,7 @@ mod wire_validation_tests {
         let defs = e.undo.current().comment_defs.clone();
         assert_eq!(defs.len(), 1);
         let date = &defs.values().next().unwrap().date;
-        assert_eq!(date.len(), 24, "{date}");
+        assert_eq!(date.len(), 20, "{date}");
         let evt = apply(
             &mut e,
             Command::ReplyToComment {
@@ -38855,6 +39034,10 @@ mod text_cursor_tests;
 /// and paragraph spacing belongs to its paragraph (cursor memo §2).
 #[cfg(test)]
 mod click_hit_tests;
+
+/// Issue #900 — every letter is whole on the page canvas.
+#[cfg(all(test, target_arch = "wasm32"))]
+mod letters_on_canvas_tests;
 
 /// Issue #378 — the doors of the model nesting bound: restore, paste, and a
 /// document at the bound through every whole-document walker.

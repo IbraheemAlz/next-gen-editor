@@ -79,11 +79,9 @@ impl DocumentTree {
     /// The document's styles for Heading 1 to 9; `None` for one it does not
     /// have.
     fn heading_styles(&self) -> Vec<Option<String>> {
+        let own = |level| self.style_answering_to(&format!("Heading{level}"));
         (1..=MAX_LEVEL + 1)
-            .map(|level| {
-                let (_, id) = self.with_style_for(&format!("Heading{level}"));
-                self.styles.contains_key(&id).then_some(id)
-            })
+            .map(|level| own(level).map(str::to_owned))
             .collect()
     }
 

@@ -33,6 +33,7 @@ mod char_effects;
 mod char_styles;
 mod charts;
 mod clipboard;
+mod comment_parts;
 mod comments;
 mod complex_script;
 mod content_controls;
@@ -590,6 +591,9 @@ fn run_default() -> Result<()> {
     style_tabs::run_style_tabs_roundtrip()?;
     /* Step 324 — issue #1080: a section's vertical alignment. */
     page_setup::run_vertical_alignment_roundtrip()?;
+    /* Step 330 — issues #1180 / #1181 / #386 / #1141 / #385: the comments
+    parts. */
+    comment_parts::run_comment_parts_roundtrip()?;
     /* Step 220 — issue #862: content controls and their values. */
     content_controls::run_content_controls_roundtrip()?;
 

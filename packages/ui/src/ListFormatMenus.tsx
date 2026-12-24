@@ -215,7 +215,7 @@ export const BulletOptions: Component = () => {
                     popover={symbols}
                     table={SIGNS}
                     label={t('Bullet symbol')}
-                    example="arrow"
+                    example={t('arrow')}
                     onPick={async (entry) => {
                         const evt = await cmd.setListFormat({ type: 'BULLET', text: entry.char });
                         if (evt.type === 'ERROR') return undefined;

@@ -26,6 +26,7 @@ import {
     selectImage,
     selectionViewForPointer,
 } from '../state/engine-store';
+import { createFinger } from './finger';
 import { storyMatches, storyOfImage } from './image-keys';
 import { attachLinkFollow } from './link-follow';
 
@@ -57,7 +58,10 @@ export function attachPointer(
     client: EngineClient,
     pageIdx: number = 0,
 ): () => void {
-    let dragging = false;
+    /* The pointer that marks text; `lostpointercapture` ends it however it
+       ends (issue #1137: a browser that takes a pointer away sends no
+       `pointerup`). */
+    let dragging: number | undefined;
     /* Issue #847 — the Format Painter paints what a text press selected,
        once it is released. */
     const painter = formatPainterFor(client);
@@ -82,17 +86,39 @@ export function attachPointer(
 
     /* Client coords → this page's LOCAL engine device pixels (origin at
        the page's top-left). `HIT_TEST_IN_PAGE` adds the page's real
-       accumulated top offset engine-side. `e.clientY - r.top`
-       legitimately exceeds the canvas height (or goes negative) when a
-       `setPointerCapture` drag wanders onto a neighbouring canvas — the
-       overshoot maps onto the adjacent page because the CSS inter-page
-       gap mirrors the engine's `PAGE_GAP_PT`. */
+       accumulated top offset engine-side. A drag leaves the page: its
+       place is `dragPlace`. */
     const toLocal = (e: PointerEvent | MouseEvent): Point => {
         const r = canvas.getBoundingClientRect();
         const dpr = deviceRatio();
         return {
             x: (e.clientX - r.left) * dpr,
             y: (e.clientY - r.top) * dpr,
+        };
+    };
+
+    /* Issue #1178 — where a drag is, the pointer being captured by the page it
+       began on: the page under it (in the gap the nearer one) and the place
+       from THAT page's corner. The cards are centred over each other, so a
+       landscape page begins further left than a portrait one. A header, a
+       note, a text box is on its page alone. */
+    const dragPlace = (e: MouseEvent): { page: number; at: Point } => {
+        if (activeStoryForKeys()) return { page: pageIdx, at: toLocal(e) };
+        let card = canvas.closest<HTMLElement>('.editor-page');
+        let box = canvas.getBoundingClientRect();
+        const away = (r: DOMRect): number =>
+            Math.max(r.top - e.clientY, e.clientY - r.bottom, 0);
+        const down = e.clientY > box.bottom;
+        while (card && away(box) > 0) {
+            const next = down ? card.nextElementSibling : card.previousElementSibling;
+            const there = next?.getBoundingClientRect();
+            if (!(next instanceof HTMLElement) || !there || away(there) >= away(box)) break;
+            [card, box] = [next, there];
+        }
+        const dpr = deviceRatio();
+        return {
+            page: Number(card?.dataset.pageIndex ?? pageIdx),
+            at: { x: (e.clientX - box.left) * dpr, y: (e.clientY - box.top) * dpr },
         };
     };
 
@@ -158,21 +184,25 @@ export function attachPointer(
        shift-click enters the queue behind it and replaces the EXTENDED
        selection. The old HIT_TEST_IN_PAGE → (await) → EXTEND_SELECTION
        let that keystroke execute against the pre-extension selection. */
-    const extendTo = (at: Point): void => {
+    const extendTo = (e: MouseEvent): void => {
         void client
-            .dispatch({ type: 'EXTEND_SELECTION_TO_POINT', page: pageIdx, at })
-            .catch((e: unknown) => {
-                console.error('extendSelection failed', e);
+            .dispatch({ type: 'EXTEND_SELECTION_TO_POINT', ...dragPlace(e) })
+            .catch((err: unknown) => {
+                console.error('extendSelection failed', err);
             });
     };
 
     /* Issue #598 — select whole units from the one under `from` to the
-       one under `to`, single-hop and posted synchronously like extendTo. */
-    const selectUnits = (unit: SelectionUnit, from: Point, to: Point): void => {
+       one under the pointer, single-hop and posted synchronously like
+       extendTo. The command knows one page, whose top both heights count
+       from; sideways the engine takes a place as counted from the page it is
+       on. */
+    const selectUnits = (unit: SelectionUnit, from: Point, e: MouseEvent): void => {
+        const to = { x: dragPlace(e).at.x, y: toLocal(e).y };
         void client
             .dispatch({ type: 'SELECT_UNITS_IN_PAGE', page: pageIdx, from, to, unit })
-            .catch((e: unknown) => {
-                console.error('selectUnits failed', e);
+            .catch((err: unknown) => {
+                console.error('selectUnits failed', err);
             });
     };
 
@@ -199,7 +229,7 @@ export function attachPointer(
        key fired right after the click is queued behind the entry;
        `noteStoryEntry` lets the key path count the entry as done
        meanwhile. */
-    const pressPicture = (e: PointerEvent): boolean => {
+    const pressPicture = (e: MouseEvent): boolean => {
         const dpr = deviceRatio();
         const gCss = toGlobal(e);
         const active = activeStoryForKeys();
@@ -222,10 +252,64 @@ export function attachPointer(
         return true;
     };
 
+    /* Whether a press for a menu leaves the selection as it is. */
+    const inSelection = (e: MouseEvent): boolean => {
+        const sel = selectionViewForPointer();
+        if (sel.kind.kind === 'TABLE_CELLS') return true;
+        const dpr = deviceRatio();
+        const g = toGlobal(e);
+        const cx = g.x / dpr;
+        const cy = g.y / dpr;
+        return sel.rects.some(
+            (r) => cx >= r.x && cx <= r.x + r.w && cy >= r.y && cy <= r.y + r.h,
+        );
+    };
+
+    /* Issue #1137 - the last press was a finger's: the mouse events and the
+       click behind it are made up by the browser. Not asked of the click
+       itself, which does not say so in every browser. */
+    let byFinger = false;
+    /* A finger held on the page takes the word under it, and opens the menu
+       there once the selection is known to the menu. */
+    const finger = createFinger((e: PointerEvent): void => {
+        if (doubleClickRoute(e).kind !== 'word') return;
+        gesture += 1;
+        const known = client.dispatch(
+            inSelection(e) || pressPicture(e)
+                ? { type: 'PING' }
+                : { type: 'SELECT_WORD_AT', at: toGlobal(e) },
+        );
+        const mine = gesture;
+        const menu = { bubbles: true, cancelable: true, button: 2 };
+        const at = { clientX: e.clientX, clientY: e.clientY };
+        void known
+            .then(() => {
+                if (gesture !== mine) return;
+                canvas.dispatchEvent(new MouseEvent('contextmenu', { ...menu, ...at }));
+            })
+            .catch((err: unknown) => console.error('selectWord failed', err));
+    });
+    /* The browser's own menu knows only the page's picture. */
+    const onContextMenu = (e: MouseEvent): void => {
+        if (!e.isTrusted || !byFinger) return;
+        e.preventDefault();
+        e.stopPropagation();
+    };
+    /* No click behind a finger that was held: it would close the menu and move
+       the caret. */
+    const onTouchEnd = (e: TouchEvent): void => {
+        if (finger.held() && e.cancelable) e.preventDefault();
+    };
+
     const onPointerDown = (e: PointerEvent): void => {
         unitGesture = undefined;
         press = undefined;
         pressedPicture = false;
+        byFinger = e.pointerType === 'touch';
+        if (byFinger) {
+            finger.down(e);
+            return;
+        }
         /* Non-primary buttons never start a drag (issue #36) — treating a
            right-click like a left-click collapsed the active TABLE_CELLS
            selection before TableContextMenu could read it, leaving "Merge
@@ -236,31 +320,22 @@ export function attachPointer(
            the selection for the context menu; a press OUTSIDE a linear
            selection moves the caret, or selects the picture under it, so menu
            actions never target a stale far-away position. Middle clicks are
-           ignored entirely. Touch and pen contacts report button 0, so both
-           still place the caret. */
+           ignored entirely. A pen reports button 0, so it places the caret. */
         if (e.button !== 0) {
-            if (e.button === 2) {
-                const sel = selectionViewForPointer();
-                if (sel.kind.kind !== 'TABLE_CELLS') {
-                    const dpr = deviceRatio();
-                    const g = toGlobal(e);
-                    const cx = g.x / dpr;
-                    const cy = g.y / dpr;
-                    const inside = sel.rects.some(
-                        (r) =>
-                            cx >= r.x &&
-                            cx <= r.x + r.w &&
-                            cy >= r.y &&
-                            cy <= r.y + r.h,
-                    );
-                    if (!inside && !pressPicture(e)) {
-                        gesture += 1;
-                        void placeCaret(toLocal(e));
-                    }
-                }
+            if (e.button === 2 && !inSelection(e) && !pressPicture(e)) {
+                gesture += 1;
+                void placeCaret(toLocal(e));
             }
             return;
         }
+        if (!pressPage(e)) return;
+        canvas.setPointerCapture(e.pointerId);
+        dragging = e.pointerId;
+    };
+
+    /** The press of the first button, or a tap: whether it is in the text, so
+     *  that a drag from it marks text. */
+    const pressPage = (e: MouseEvent): boolean => {
         /* Issue #573 — while a header / footer is edited its pictures are
            objects (clean-room memo §2: only the active story's drawing
            layer is hit-tested; "a point inside a header or footer drawing
@@ -272,7 +347,7 @@ export function attachPointer(
            to the gate below. */
         {
             const story = editingStoryForPointer();
-            if (story && !isNoteArea(story.area) && pressPicture(e)) return;
+            if (story && !isNoteArea(story.area) && pressPicture(e)) return false;
         }
         /* Phase 3 (#39) — header/footer zone gate, BEFORE any caret
            placement (mirrors the image-hit early-return below). Rules:
@@ -307,7 +382,7 @@ export function attachPointer(
             if (story && isNoteArea(story.area)) {
                 if (zone !== null) {
                     gesture += 1;
-                    return;
+                    return false;
                 }
             } else if (story) {
                 const inOwnBand =
@@ -321,13 +396,11 @@ export function attachPointer(
                             area: zone,
                         });
                     }
-                    return;
+                    return false;
                 }
             }
         }
-        if (pressPicture(e)) return;
-        canvas.setPointerCapture(e.pointerId);
-        dragging = true;
+        if (pressPicture(e)) return false;
         entersBand =
             editingStoryForPointer() === undefined &&
             headerFooterZoneAt(pageIdx, toLocal(e).y) !== null;
@@ -336,19 +409,26 @@ export function attachPointer(
            put, caret jumps to the hit position) instead of resetting
            it. UX_BEHAVIOR_SPEC §IV.7. */
         if (e.shiftKey) {
-            extendTo(toLocal(e));
-            return;
+            extendTo(e);
+            return true;
         }
         press = { reply: placeCaret(toLocal(e)), x: e.clientX, y: e.clientY };
+        return true;
     };
 
     const onPointerMove = (e: PointerEvent): void => {
-        if (!dragging) return;
-        if (unitGesture) {
-            selectUnits(unitGesture.unit, unitGesture.from, toLocal(e));
+        finger.move(e);
+        if (dragging !== e.pointerId) return;
+        /* Let go of where the page did not hear it. */
+        if ((e.buttons & 1) === 0) {
+            dragging = undefined;
             return;
         }
-        extendTo(toLocal(e));
+        if (unitGesture) {
+            selectUnits(unitGesture.unit, unitGesture.from, e);
+            return;
+        }
+        extendTo(e);
     };
 
     /* Phase 3 (#39) — what a double-click does where it lands (the Word
@@ -390,25 +470,32 @@ export function attachPointer(
        path below. A double press that would enter or leave a band is
        left to `dblclick` too. */
     const onMouseDown = (e: MouseEvent): void => {
-        if (e.button !== 0 || e.shiftKey || !dragging) return;
+        /* The keys went to the text when the finger was lifted, just before. */
+        if (byFinger) e.preventDefault();
+        if (e.button !== 0 || e.shiftKey || dragging === undefined) return;
         const unit: SelectionUnit | undefined =
             e.detail === 2 ? 'Word' : e.detail === 3 ? 'Paragraph' : undefined;
         if (unit === undefined) return;
         if (unit === 'Word' && doubleClickRoute(e).kind !== 'word') return;
         const from = toLocal(e);
         unitGesture = { unit, from };
-        selectUnits(unit, from, from);
+        selectUnits(unit, from, e);
     };
 
     const onPointerUp = (e: PointerEvent): void => {
-        const selectedText = dragging;
-        dragging = false;
+        finger.end(e);
+        const selectedText = dragging === e.pointerId;
+        if (selectedText) dragging = undefined;
         if (canvas.hasPointerCapture(e.pointerId)) {
             canvas.releasePointerCapture(e.pointerId);
         }
         /* Issue #847 — posted behind the press's own selection commands, so
            the engine paints exactly what it selected. */
         if (selectedText && !entersBand) painter.paint();
+    };
+    const onPointerLost = (e: PointerEvent): void => {
+        finger.end(e);
+        if (dragging === e.pointerId) dragging = undefined;
     };
 
     const onDblClick = (e: MouseEvent): void => {
@@ -479,6 +566,11 @@ export function attachPointer(
        resolves the click's owning cell engine-side and falls back to
        `SELECT_ALL` when the hit lands outside any cell. */
     const onClick = (e: MouseEvent): void => {
+        /* Issue #1137 - a tap: the finger scrolled nothing and was not held. */
+        if (byFinger) {
+            if (finger.held()) return;
+            if (pressPage(e) && !entersBand) painter.paint();
+        }
         tickPressedBox(e);
         if (pressedPicture) return;
         if (e.detail === 3) {
@@ -497,6 +589,10 @@ export function attachPointer(
     canvas.addEventListener('mousedown', onMouseDown);
     canvas.addEventListener('pointermove', onPointerMove);
     canvas.addEventListener('pointerup', onPointerUp);
+    canvas.addEventListener('pointercancel', onPointerLost);
+    canvas.addEventListener('lostpointercapture', onPointerLost);
+    canvas.addEventListener('touchend', onTouchEnd);
+    canvas.addEventListener('contextmenu', onContextMenu);
     canvas.addEventListener('dblclick', onDblClick);
     canvas.addEventListener('click', onClick);
     const detachLinks = attachLinkFollow(canvas, client, pageIdx, toLocal);
@@ -507,6 +603,11 @@ export function attachPointer(
         canvas.removeEventListener('mousedown', onMouseDown);
         canvas.removeEventListener('pointermove', onPointerMove);
         canvas.removeEventListener('pointerup', onPointerUp);
+        canvas.removeEventListener('pointercancel', onPointerLost);
+        canvas.removeEventListener('lostpointercapture', onPointerLost);
+        canvas.removeEventListener('touchend', onTouchEnd);
+        canvas.removeEventListener('contextmenu', onContextMenu);
+        finger.forget();
         canvas.removeEventListener('dblclick', onDblClick);
         canvas.removeEventListener('click', onClick);
     };

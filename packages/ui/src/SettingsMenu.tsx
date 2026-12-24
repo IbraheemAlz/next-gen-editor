@@ -78,7 +78,10 @@ export const SettingsMenu: Component = () => {
                                 type="button"
                                 role="menuitemradio"
                                 aria-checked={interfaceLanguage() === language.id}
-                                onClick={() => chooseLanguage(language.id)}
+                                onClick={() => {
+                                    chooseLanguage(language.id);
+                                    menu.close();
+                                }}
                             >
                                 <Tick on={interfaceLanguage() === language.id} />
                                 <span lang={language.id} dir="auto">
@@ -176,7 +179,7 @@ const RendererItems: Component = () => {
                 ))}
                 <div class="nge-menu__hint nge-settings__note" id={ids.hint}>
                     Restarts the engine in place; the document, the selection and the undo
-                    history are kept.
+                    history are kept. The next start uses the same renderer.
                 </div>
             </Show>
             <div class="nge-menu__hint nge-settings__note">

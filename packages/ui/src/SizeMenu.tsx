@@ -47,7 +47,11 @@ export const SizeMenu: Component<SizeMenuProps> = (props) => {
             <button
                 class="nge-btn"
                 type="button"
-                title={gate.title(`Choose the paper size of ${sectionWords(section())}`)}
+                title={gate.title(
+                    t('Choose the paper size of {sections}', {
+                        sections: sectionWords(section()),
+                    }),
+                )}
                 disabled={section() === undefined || gate.locked()}
                 {...menu.trigger}
             >

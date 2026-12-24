@@ -17,7 +17,12 @@ const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 /** Sources nobody reads the words of: tools for developers, and what runs
  *  without a window. */
 const NO_INTERFACE =
-    /\.test\.|\.generated\.|^ts\/src\/(?:engine|harness)\/|dev-hooks|interface-words|facadeMap|\/DevHud\.tsx$|\/arabic\.ts$/;
+    /\.test\.|\.generated\.|^ts\/src\/harness\/|\/engine\.worker\.ts$|dev-hooks|interface-words|facadeMap|\/DevHud\.tsx$|\/arabic\.ts$/;
+
+/** What the client of the engine says is for the log, but for whole sentences:
+ *  a failure the user is told of. */
+const isForTheLog = (word: { file: string; text: string }): boolean =>
+    word.file.startsWith('ts/src/engine/') && !/^\p{Lu}.*\.$/su.test(word.text);
 
 /** Words that stay as they are, and why. */
 const AS_THEY_ARE: Readonly<Record<string, readonly string[]>> = {
@@ -31,11 +36,20 @@ const AS_THEY_ARE: Readonly<Record<string, readonly string[]>> = {
         'Active renderer:',
         'Vello (WebGPU)',
         'Switch to',
-        'Restarts the engine in place; the document, the selection and the undo history are kept.',
+        'Restarts the engine in place; the document, the selection and the undo history are kept. ' +
+            'The next start uses the same renderer.',
         'Cross-origin isolated:',
         'yes',
         'no',
+        'LANGUAGES',
+        'RENDERERS',
     ],
+    /* Papers, kinds of PDF and samples of numbers have one name everywhere. */
+    'packages/ui/src/SizeMenu.tsx': ['PAGE_SIZES'],
+    'packages/ui/src/FileMenu.tsx': ['PDF_CONFORMANCES'],
+    'packages/ui/src/CaptionDialog.tsx': ['NUMBERS'],
+    /* One letter on a button that says its word in Arabic. */
+    'packages/ui/src/ParagraphBorderEditor.tsx': ['MARKS'],
     /* The place of a change in the engine's own terms, for developers too. */
     'packages/ui/src/revisionLocation.ts': ['up to block', 'table depth'],
     /* These go into the document, and faces have one name everywhere. */
@@ -45,8 +59,10 @@ const AS_THEY_ARE: Readonly<Record<string, readonly string[]>> = {
         'Times New Roman',
         'Noto Naskh Arabic',
         'Scheherazade New',
+        'PRESETS',
     ],
-    /* A host without that list: a mistake in its code. */
+    /* Mistakes and faults for the console. */
+    'packages/core/src/fetchFace.ts': ['the server stopped answering'],
     'packages/ui/src/documentRows.ts': ['The engine does not list'],
     /* The text of the test server's first page. */
     'ts/src/App.tsx': ['Hello world مرحبا بالعالم'],
@@ -61,16 +77,14 @@ const files = ['packages/ui/src', 'packages/core/src', 'ts/src']
     .filter((file) => /\.tsx?$/.test(file) && !NO_INTERFACE.test(file))
     .sort();
 
-const said = files.flatMap((file) =>
-    wordsOf(file, readFileSync(`${ROOT}${file}`, 'utf8')).map((word) => ({ file, ...word })),
-);
-
-/** Files that are being rewritten elsewhere: their turn comes after that. */
-const NOT_YET =
-    /\/(?:BorderEditor|CellPropertiesDialog|ColorPickers|ColumnsMenu|FileMenu|FontEffectsSection|HiddenInput|LayoutControls|LineNumbersMenu|LinkTip|MarginsMenu|NoteButtons|OrientationMenu|PageBordersMenu|ParagraphBordersDialog|SizeMenu|StyleEditDialog|TextBoxButton|UnsavedChangesDialog|fileAccess|fontEffects|saveFlow)\.tsx?$/;
+const said = files
+    .flatMap((file) =>
+        wordsOf(file, readFileSync(`${ROOT}${file}`, 'utf8')).map((word) => ({ file, ...word })),
+    )
+    .filter((word) => !isForTheLog(word));
 
 const staysAsItIs = (word: { file: string; text: string }): boolean =>
-    NOT_YET.test(word.file) || AS_THEY_ARE[word.file]?.includes(word.text) === true;
+    AS_THEY_ARE[word.file]?.includes(word.text) === true;
 
 const formsOf = (entry: string | ArabicPlural): string[] =>
     typeof entry === 'string' ? [entry] : Object.values(entry);
@@ -145,5 +159,18 @@ describe('every word of the interface has its Arabic (issue #454)', () => {
             }
         }
         expect(wrong).toEqual([]);
+    });
+
+    it('has room for the dots under its letters where a line is cut at its end', () => {
+        const dir = `${ROOT}packages/ui/src/`;
+        const cut = readdirSync(dir)
+            .filter((file) => file.endsWith('.css'))
+            .flatMap((file) =>
+                [...readFileSync(`${dir}${file}`, 'utf8').matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+                    .filter(([, , says]) => says!.includes('text-overflow:'))
+                    .filter(([, , says]) => /(?<!text-)overflow(-y)?:/.test(says!))
+                    .map(([, box]) => `${file}: ${box!.trim().split('\n').at(-1)}`),
+            );
+        expect(cut, 'say `overflow-x: clip`').toEqual([]);
     });
 });

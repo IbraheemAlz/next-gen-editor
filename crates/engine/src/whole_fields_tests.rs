@@ -211,7 +211,8 @@ fn table(cells: Vec<Vec<Block>>) -> Block {
         rows: vec![TableRow {
             cells: cells.into_iter().map(cell).collect(),
             ..Default::default()
-        }],
+        }]
+        .into(),
         ..Default::default()
     })
 }

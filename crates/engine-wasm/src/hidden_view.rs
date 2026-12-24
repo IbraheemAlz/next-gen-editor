@@ -95,6 +95,12 @@ impl<'d> CaretWalk<'d> {
             .map_or(pos.offset == 0, |t| t.at_start(pos.offset))
     }
 
+    /// Whether `pos` is the end of its paragraph for a reader.
+    pub(super) fn at_end(&self, pos: &BridgeLogicalPos) -> bool {
+        self.steps(&bridge_to_engine_path(pos.path.clone()))
+            .is_some_and(|t| t.to_visible(pos.offset) as usize >= t.text.len())
+    }
+
     /// Whether the paragraph at `path` takes a line, so a caret can rest in
     /// it.
     pub(super) fn takes_a_line(&self, path: &EngineBlockPath) -> bool {

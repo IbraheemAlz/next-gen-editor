@@ -4,8 +4,9 @@ use serde::{Deserialize, Serialize};
 use tsify_next::Tsify;
 
 use crate::command::{
-    BridgeCellBorders, BridgeDropCap, BridgeTabStop, FontSlot, HeaderFooterArea, LineNumberRestart,
-    ListFormat, ListKind, ListScheme, PageBorderPages, PageOrientation, PageVerticalAlignment,
+    BorderEdges, BridgeCellBorders, BridgeDropCap, BridgeTabStop, FontSlot, HeaderFooterArea,
+    LineNumberRestart, ListFormat, ListKind, ListScheme, PageBorderPages, PageOrientation,
+    PageVerticalAlignment,
 };
 use crate::common::{
     Alignment, BlockPath, BridgeColumn, BridgePageMarks, Color, ControlState, Direction, DocFormat,
@@ -508,6 +509,13 @@ pub enum Event {
         /// colour from the live document (mirrors how `cell_properties`
         /// feeds the cell border editor) instead of always opening blank.
         paragraph_borders: Option<BridgeCellBorders>,
+        /// Issue #657 — the edges where the selected paragraphs have other
+        /// lines, or some have none. Absent: they agree, or there is one
+        /// paragraph. One line at several distances from the text is no edge
+        /// of these: its `space_pt` in `paragraph_borders` is absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        paragraph_borders_mixed: Option<BorderEdges>,
         /// Phase 3 (#39) — the active header/footer story, or `None` in
         /// body mode. While `Some`, `range`/`caret`/`rects` (and every
         /// caret-relative command) are expressed in STORY space — paths
@@ -932,6 +940,13 @@ pub enum Event {
         tiles: Vec<crate::TableStyleTile>,
     },
 
+    /// Issue #938 — reply to [`crate::Command::GetThemeColors`]: the palette
+    /// row by row, ten colours in each, the theme's own first and five rows
+    /// of their shades. A document without a theme is offered Office's.
+    ThemeColors {
+        swatches: Vec<crate::ThemeSwatch>,
+    },
+
     /// Reply to `Command::GetSelectionAsClipboard` — the selection as
     /// clipboard MIME payloads (`html` / `docx_fragment` populated since
     /// Phase 5 sprint 7's rich-clipboard work).
@@ -1238,6 +1253,12 @@ pub struct StyleGalleryEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub character_half: Option<String>,
+    /// Issue #844 — the built-in id by which a command names this paragraph
+    /// style, whatever its own id is: `Heading1` for the `berschrift1` of a
+    /// German document. Absent for a style that is no Word built-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub builtin_id: Option<String>,
     /// The style's resolved text formatting for a preview (for a latent
     /// entry, the Word definition applying it materializes, #785).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2694,7 +2715,7 @@ pub struct A11yCell {
 /// One incremental patch to the mirrored accessibility tree (Backlog #10).
 ///
 /// Patches in a delta apply in order against the current node list: a
-/// `Shift` first, then every `Update` and `UpdateRegion`, then either the `Insert`s (ascending
+/// `Shift` first, then every `Update`, `UpdateRegion` and `Rows`, then either the `Insert`s (ascending
 /// index) or the `Remove`s — a prefix/suffix diff only ever grows or shrinks one contiguous
 /// region, so a single delta never mixes inserts and removes — and last the
 /// `Relabel`s, whose indices are therefore those of the final list.
@@ -2717,6 +2738,15 @@ pub enum A11yPatch {
         index: u32,
         id: String,
         node: A11yNode,
+    },
+    /// Issue #1071 — other rows in the table at `index`: `rows` stand where
+    /// the `removed` ones from row `from` on stood. The cells of the rows
+    /// behind them ([`A11yCell::row`]) move with the count.
+    Rows {
+        index: u32,
+        from: u32,
+        removed: u32,
+        rows: Vec<A11yRow>,
     },
     /// Insert a new node at `index`, shifting later nodes down.
     Insert { index: u32, node: A11yNode },

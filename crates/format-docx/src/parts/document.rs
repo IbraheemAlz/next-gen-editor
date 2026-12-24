@@ -4168,6 +4168,7 @@ pub(crate) fn parse_document_xml_with_events(
             engine::SectionProps::from(&acc.into_section(0, 0, default_page_geometry));
     }
     tree.comment_ranges = pair_comment_events(&comment_events).into();
+    tree.stand_comments_in_paragraphs();
     /* Issue #112 — only a complete envelope (root tag, `<w:body>` tag and
     a validated tail) is worth re-emitting; anything less means the
     writer synthesizes the stock header + footer as before. */

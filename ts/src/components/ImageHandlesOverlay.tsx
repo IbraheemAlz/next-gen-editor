@@ -25,7 +25,7 @@
  * Issue #206 — a picture inside a text box carries its `story` chain; every
  * command hands it back. */
 import { For, Show, createSignal } from 'solid-js';
-import { createEditorState } from '@nge/core';
+import { createEditorState, t } from '@nge/core';
 import { LayoutOptionsButton } from '@nge/ui';
 import { DEGREE, inOneTurn } from '@nge/ui/picture-model';
 import { pictureToolsFor } from '@nge/ui/picture-tools';
@@ -46,7 +46,6 @@ import type { CropMode } from '../state/picture-crop-mode';
 import { emuPerPx, pictureKey } from '../state/picture-desk';
 import { CropOverlay } from './CropOverlay';
 import { boxStyle, onPage } from './overlay-box';
-import { t } from '@nge/core';
 
 interface HandleDef {
     id: string;

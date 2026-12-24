@@ -25,7 +25,7 @@ import type {
     TextAttrs,
 } from '../engine/types';
 import { topPos } from '../engine/types';
-import { t, tEngine, tn } from '@nge/core';
+import { t, tEngine, tError, tn } from '@nge/core';
 import { isShownByItsControl } from '@nge/ui/error-owners';
 import { framingOf, type Framing } from '@nge/ui/picture-model';
 import {
@@ -36,6 +36,7 @@ import {
     type ActiveStory,
 } from '../input/image-keys';
 import { ObjectSelection, type SelectedObject } from './object-selection';
+import { oneBehind } from './one-behind';
 import { onFrame } from '../input/picture-frame';
 import {
     applyCaretAtOnce,
@@ -652,8 +653,9 @@ export function createEngineStore(client: EngineClient) {
     client.observeCommands(objects);
 
     /* Issue #44 — query image geometry and mirror it (device px → CSS
-       px) into the module-level signal the overlay + pointer path read. */
-    const refreshImageRects = async (): Promise<void> => {
+       px) into the module-level signal the overlay + pointer path read.
+       Every paint asks: a burst of them gets one answer behind the first. */
+    const refreshImageRects = oneBehind(async () => {
         try {
             const evt = await client.dispatch({ type: 'GET_IMAGE_RECTS' });
             if (evt.type !== 'IMAGE_RECTS') return;
@@ -687,7 +689,7 @@ export function createEngineStore(client: EngineClient) {
         } catch (e) {
             console.error('refreshImageRects failed', e);
         }
-    };
+    });
 
     /** Issue #789 — Tab / Shift+Tab with a picture selected: select the next /
      *  previous picture of its story (`adjacentPicture`), then `onSelected`
@@ -892,7 +894,7 @@ export function createEngineStore(client: EngineClient) {
                page box, a print) announces it in its own words. */
             setAssertiveAnnouncement('');
             queueMicrotask(() =>
-                setAssertiveAnnouncement(t('Error: {message}', { message: tEngine(ev.message) })),
+                setAssertiveAnnouncement(t('Error: {message}', { message: tError(ev.message) })),
             );
         }
     };

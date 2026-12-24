@@ -183,7 +183,8 @@ const ICONS = {
 export type IconName = keyof typeof ICONS;
 
 /** They read from the start of the line to its end: turned round where the
- *  shell runs from right to left. Letters, pages and pictures are not. */
+ *  shell runs from right to left. Letters, pages, pictures and what is called
+ *  left or right are not. */
 const MIRRORED: ReadonlySet<IconName> = new Set<IconName>([
     'undo',
     'redo',
@@ -191,8 +192,6 @@ const MIRRORED: ReadonlySet<IconName> = new Set<IconName>([
     'list-remove',
     'outdent',
     'indent',
-    'indent-left',
-    'indent-right',
     'line-spacing',
     'contents',
     'figures',

@@ -39,6 +39,7 @@ import { t } from './language';
 import { MarginsMenu } from './MarginsMenu';
 import { OrientationMenu } from './OrientationMenu';
 import { PageSetupDialog } from './PageSetupDialog';
+import { PARAGRAPH_EDGES } from './borderDraft';
 import { ParagraphBordersDialog } from './ParagraphBordersDialog';
 import { protectionGate } from './protectionGate';
 import { SizeMenu } from './SizeMenu';
@@ -70,6 +71,12 @@ const SECTION_BREAKS: readonly {
     },
 ];
 
+const NOT_IN_TABLE = {
+    page: 'Page breaks cannot be inserted inside a table',
+    column: 'Column breaks cannot be inserted inside a table',
+    section: 'Section breaks cannot be inserted inside a table',
+} as const;
+
 /** Where a break can go: the body, outside its tables (the engine rejects a
  *  cell-anchored one: Word never paginates it). */
 function createBreaks() {
@@ -92,8 +99,8 @@ function createBreaks() {
         inBody,
         inTable,
         /** What a button for a `kind` break says of itself. */
-        title: (kind: string, what: string) =>
-            inTable() ? `${kind} breaks cannot be inserted inside a table` : what,
+        title: (kind: keyof typeof NOT_IN_TABLE, what: string) =>
+            inTable() ? t(NOT_IN_TABLE[kind]) : what,
         page: () => insert(() => cmd.insertPageBreak()),
         column: () => insert(() => cmd.insertColumnBreak()),
         section: (kind: SectionBreakKind) => insert(() => cmd.insertSectionBreak(kind)),
@@ -117,7 +124,7 @@ export const PageBreakButton: Component = () => {
         <button
             class="nge-btn"
             type="button"
-            title={breaks.gate.title(breaks.title('Page', pageBreakTitle()))}
+            title={breaks.gate.title(breaks.title('page', pageBreakTitle()))}
             disabled={!breaks.inBody() || breaks.inTable() || breaks.gate.locked()}
             onClick={breaks.page}
         >
@@ -163,7 +170,7 @@ export const BreaksMenu: Component = () => {
                 class="nge-btn"
                 type="button"
                 aria-label={t('Insert break')}
-                title={breaks.gate.title('Insert a page, column or section break')}
+                title={breaks.gate.title(t('Insert a page, column or section break'))}
                 disabled={!breaks.inBody() || breaks.gate.locked()}
                 {...menu.trigger}
             >
@@ -175,13 +182,13 @@ export const BreaksMenu: Component = () => {
                 <ul class="nge-menu" {...menu.list}>
                     <Entry
                         label={t('Page Break')}
-                        title={breaks.title('Page', pageBreakTitle())}
+                        title={breaks.title('page', pageBreakTitle())}
                         aside={formatShortcutLabel('page-break')}
                         insert={breaks.page}
                     />
                     <Entry
                         label={t('Column Break')}
-                        title={breaks.title('Column', columnBreakTitle())}
+                        title={breaks.title('column', columnBreakTitle())}
                         aside={formatShortcutLabel('column-break')}
                         insert={breaks.column}
                     />
@@ -190,7 +197,7 @@ export const BreaksMenu: Component = () => {
                         {({ kind, label, what }) => (
                             <Entry
                                 label={t(label)}
-                                title={breaks.title('Section', t(what))}
+                                title={breaks.title('section', t(what))}
                                 insert={() => breaks.section(kind)}
                             />
                         )}
@@ -207,14 +214,8 @@ export const ParagraphBordersButton: Component = () => {
     const gate = protectionGate(state, 'setParagraphBorders', 'clearParagraphBorders');
     /* Pressed whenever the caret's paragraph has any edge (issue #41). */
     const hasBorders = createMemo(() => {
-        const b = state.paragraphBorders();
-        return (
-            !!b &&
-            (b.top !== undefined ||
-                b.right !== undefined ||
-                b.bottom !== undefined ||
-                b.left !== undefined)
-        );
+        const borders = state.paragraphBorders();
+        return PARAGRAPH_EDGES.some((edge) => borders?.[edge] !== undefined);
     });
     return (
         <>
@@ -225,12 +226,8 @@ export const ParagraphBordersButton: Component = () => {
                 aria-haspopup="dialog"
                 aria-pressed={hasBorders()}
                 data-active={hasBorders()}
-                title={gate.title('Paragraph borders…')}
-                disabled={
-                    state.selection() === undefined ||
-                    state.editingStory() !== undefined ||
-                    gate.locked()
-                }
+                title={gate.title(t('Paragraph borders…'))}
+                disabled={state.selection() === undefined || gate.locked()}
                 onClick={() => setOpen(true)}
             >
                 <Icon name="borders" />
@@ -270,7 +267,9 @@ export const PageSetupButton: Component = () => {
             type="button"
             aria-label={t('Page setup')}
             aria-haspopup="dialog"
-            title={gate.title('Page setup (paper size, orientation, section direction, margins)')}
+            title={gate.title(
+                t('Page setup (paper size, orientation, section direction, margins)'),
+            )}
             disabled={
                 state.selection() === undefined ||
                 state.editingStory() !== undefined ||

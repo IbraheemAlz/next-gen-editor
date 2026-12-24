@@ -210,7 +210,7 @@ fn reaches_a_field(before: &DocumentTree, now: &DocumentTree) -> bool {
         outline(was.map_or(&[][..], Vec::as_slice)) != outline(now)
     };
     let body = || {
-        let (was, is) = before.blocks.changed(&now.blocks);
+        let (is, was) = now.blocks.changed_since(&before.blocks);
         let was = before.blocks.iter_from(was.start).take(was.len());
         outline(was) != outline(now.blocks.iter_from(is.start).take(is.len()))
     };

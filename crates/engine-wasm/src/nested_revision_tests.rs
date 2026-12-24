@@ -57,7 +57,7 @@ fn tower_doc(depth: usize) -> DocumentTree {
         }];
         inner = Some(engine::Table {
             grid: vec![2400],
-            rows: vec![row],
+            rows: vec![row].into(),
             dirty: true,
             ..Default::default()
         });

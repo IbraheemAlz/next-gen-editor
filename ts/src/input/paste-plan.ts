@@ -31,6 +31,24 @@ export const PASTE_IMAGE_TYPES: readonly string[] = [
     'image/webp',
 ];
 
+/** Issue #653 — what one paste may hold: the engine takes it in one piece and
+ *  the event log keeps it in one row. Every tag that opens can become a
+ *  paragraph: 250,000 are in after 3 s, with 500,000 the engine is out of
+ *  memory. Lines of plain text cost it far more (issue #1124): 50,000 take about
+ *  half a minute. */
+export const MAX_PASTE_CHARS = 32 * 1024 * 1024;
+export const MAX_PASTE_TAGS = 250_000;
+export const MAX_PASTE_LINES = 50_000;
+
+/** Is `text` longer than that, or does it match `piece` (a global expression)
+ *  more than `most` times? */
+function tooMuch(text: string, piece: RegExp, most: number): boolean {
+    if (text.length > MAX_PASTE_CHARS) return true;
+    let left = most;
+    while (piece.test(text)) if (--left < 0) return true;
+    return false;
+}
+
 /** What the clipboard holds, as far as the plan is concerned. */
 export interface PasteFlavours {
     /** `text/html` (`''` when absent). */
@@ -43,7 +61,9 @@ export interface PasteFlavours {
 
 export type PastePlan =
     | { kind: 'html'; html: string }
-    | { kind: 'plain'; text: string }
+    /** `unformatted`: there is HTML too, but it is too much. */
+    | { kind: 'plain'; text: string; unformatted?: true }
+    | { kind: 'too-much' }
     /** Insert `images[index]` as a picture. */
     | { kind: 'image'; index: number }
     /** The clipboard is a picture the editor cannot take. */
@@ -74,8 +94,15 @@ export function htmlCarriesPictureData(html: string): boolean {
     return /<img\b[^>]*\bsrc\s*=\s*["']?\s*data:/i.test(html);
 }
 
+/** The plain text, if there is any and it is not too much. */
+function planText(text: string): PastePlan {
+    if (text === '') return { kind: 'none' };
+    if (tooMuch(text, /\r\n?|\n/g, MAX_PASTE_LINES)) return { kind: 'too-much' };
+    return { kind: 'plain', text };
+}
+
 export function planPaste(f: PasteFlavours, forcePlain = false): PastePlan {
-    if (forcePlain) return f.plain !== '' ? { kind: 'plain', text: f.plain } : { kind: 'none' };
+    if (forcePlain) return planText(f.plain);
     const hasText = f.plain.trim() !== '' || htmlVisibleText(f.html) !== '';
     if (f.images.length > 0 && !hasText && !htmlCarriesPictureData(f.html)) {
         const index = f.images.findIndex((im) => isPasteImageType(im.type));
@@ -85,7 +112,8 @@ export function planPaste(f: PasteFlavours, forcePlain = false): PastePlan {
         }
         return { kind: 'image', index };
     }
-    if (f.html !== '') return { kind: 'html', html: f.html };
-    if (f.plain !== '') return { kind: 'plain', text: f.plain };
-    return { kind: 'none' };
+    if (f.html === '') return planText(f.plain);
+    if (!tooMuch(f.html, /<[a-z]/gi, MAX_PASTE_TAGS)) return { kind: 'html', html: f.html };
+    const text = planText(f.plain);
+    return text.kind === 'plain' ? { ...text, unformatted: true } : { kind: 'too-much' };
 }

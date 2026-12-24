@@ -30,6 +30,11 @@ paths:
 - **HTML counts by element, a document by list (#888):** `html_list_read` makes the outermost `<ol>` / `<ul>` a list,
   the ones inside it its levels, and restarts the list wherever its count would differ from the page's. The marker is
   the merged CSS's, or what the page draws in its place (`li:before`, `html_css::DRAWN_MARKER`: Google Docs' pages).
+- **A copied list keeps its levels (#1063): `html_list_level`, both ways.** Format, text around the number, start, bullet
+  and its face. Word says them in its sheet (`@list l0:level1`): a list the paste adds gets all nine at once, so a
+  number may quote a level no item is on. Word for the web and our own copies say them on the element
+  (`data-leveltext`, `data-font`): a level gets its look with its first item. A list of the document keeps its own
+  (`NumberingDefinitions::set_level` never touches a definition another list shares).
 - **What a list looks like is chosen in ONE place, `engine/src/list_format.rs` (#1221, #1223).** A bare caret changes the
   whole list, a selection its items alone: they leave into a list of their own (Word for the web, measured 2026-12-24).
   A whole list goes to a fresh num over the SAME definition, the changed levels its own: other lists and the count

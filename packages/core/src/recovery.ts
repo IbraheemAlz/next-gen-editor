@@ -14,16 +14,25 @@
  * host with its own chrome can render it however it likes.
  */
 import { interfaceLocale, t, tn } from './i18n';
-import type { PreviousSessionInfo, RecoveryReport } from './types';
+import type {
+    PreviousSessionInfo,
+    RecoveryReport,
+    RendererChoice,
+    RendererDowngrade,
+} from './types';
 
 export type RecoveryNoticeKind =
     | 'log-truncated'
     | 'tail-dropped'
     | 'package-lost'
     | 'renderer-downgrade'
+    /* Issue #331 - asked for the GPU renderer, no graphics adapter. */
+    | 'renderer-unavailable'
     | 'checkpoint-failing'
     | 'journal-failing'
     | 'journal-gap'
+    /* Issue #98 - the change the engine crashed in. */
+    | 'change-lost'
     /* Issue #503 - restore / replay held to Word's size and point limits. */
     | 'commands-refused'
     /* Issue #708 - replayed edits that needed the page layout. */
@@ -38,9 +47,13 @@ export type RecoveryNoticeKind =
        (`SELECTION_CHANGED.pictures_not_pasted`). */
     | 'paste-notes'
     | 'missing-font'
+    /* Issue #1135 - a font of the start that is still asked for. */
+    | 'awaited-font'
     /* Issue #190 - a PDF export or a print that left something out
        (`PDF_EXPORTED.notes`). */
-    | 'export-notes';
+    | 'export-notes'
+    /* Issue #1058 - another tab has the document's file open. */
+    | 'open-elsewhere';
 
 export interface RecoveryNotice {
     kind: RecoveryNoticeKind;
@@ -103,7 +116,6 @@ export function recoveryNotices(
         });
     }
     if (report.tailDropped) {
-
         notices.push({
             kind: 'tail-dropped',
             title: t('Recovered an earlier version of your document'),
@@ -149,6 +161,19 @@ export function recoveryNotices(
                     'storage was failing), so the recovered document is missing them.',
             ),
             action: t('Review the document and redo your most recent edits before saving.'),
+        });
+    }
+    if (report.lostCommands !== undefined && report.lostCommands > 0) {
+        const n = report.lostCommands;
+        notices.push({
+            kind: 'change-lost',
+            title: tn(n, 'Your last change was lost', 'Your last {n} changes were lost'),
+            detail: tn(
+                n,
+                'The editor crashed before it had made it, so the recovered document is missing it.',
+                'The editor crashed before it had made them, so the recovered document is missing them.',
+            ),
+            action: t('Look at the place where you were working and repeat what is missing.'),
         });
     }
     if (report.refusedCommands !== undefined && report.refusedCommands > 0) {
@@ -213,17 +238,49 @@ export function recoveryNotices(
             kind: 'renderer-downgrade',
             title: t('Switched to the compatibility renderer'),
             detail: t(
-                'The {from} renderer crashed {n} times in a row, so the editor now draws with ' +
+                'The {from} renderer failed {n} times in a row, so the editor now draws with ' +
                     '{to}. Your document is intact.',
                 { from: d.from, n: d.consecutive_traps, to: d.to },
             ),
-            action: t(
-                'Drawing may be slower. To try the GPU renderer again, use Retry in the ' +
-                'Dev HUD (Ctrl+Shift+D).',
+            action: t(RETRY_RENDERER),
+        });
+    }
+    if (report.rendererUnavailable) {
+        notices.push({
+            kind: 'renderer-unavailable',
+            title: t('The GPU renderer is not available here'),
+            detail: t(
+                'This browser has no graphics adapter for it, so the editor goes on drawing ' +
+                    'with {name}. Your document is intact.',
+                { name: report.renderer },
             ),
+            action: t('Check whether the browser has graphics acceleration switched on.'),
         });
     }
     return notices;
+}
+
+const RETRY_RENDERER =
+    'Drawing may be slower. Retry starts the engine with the GPU renderer again and keeps ' +
+    'the document.';
+
+/** Issue #331 - the GPU renderer was chosen, and the page started without it. */
+export function rendererNotice(
+    choice: RendererChoice,
+    downgrade: RendererDowngrade | undefined,
+): RecoveryNotice[] {
+    if (choice.fallback !== 'failed-before' || downgrade === undefined) return [];
+    return [
+        {
+            kind: 'renderer-downgrade',
+            title: t('Running on the compatibility renderer'),
+            detail: t(
+                'The {from} renderer had failed {n} times in a row, so the editor started with {to}.',
+                { from: downgrade.from, n: downgrade.consecutive_traps, to: downgrade.to },
+            ),
+            action: t(RETRY_RENDERER),
+        },
+    ];
 }
 
 /** Issue #315 — whether a recovery report describes a degraded recovery
@@ -289,14 +346,37 @@ export function previousSessionNotice(
     const formatTime = options.formatTime ?? defaultTime;
     const when = formatTime(newest.lastEditAt ?? newest.archivedAt);
     if (list.length > 1) {
+        /* Issue #653 - nobody is left to wonder where the fourth one is. */
+        const gone = list.reduce((sum, s) => sum + (s.gaveWay ?? 0), 0);
+        const waiting = newest.waiting ?? 0;
         return [
             {
                 kind: 'previous-session',
                 title: t('Recover a previous document?'),
-                detail: t(
-                    '{n} earlier documents were kept aside (the newest: last edit around {time}).',
-                    { n: list.length, time: when },
-                ),
+                detail: [
+                    t('{n} earlier documents were kept aside (the newest: last edit around {time}).', {
+                        n: list.length,
+                        time: when,
+                    }),
+                    ...(waiting > 0
+                        ? [
+                              tn(
+                                  waiting,
+                                  'An older one is kept, too, and offered when you have decided on one of these.',
+                                  '{n} older ones are kept, too, and offered when you have decided on one of these.',
+                              ),
+                          ]
+                        : []),
+                    ...(gone > 0
+                        ? [
+                              tn(
+                                  gone,
+                                  'An older one is gone: only the latest are kept.',
+                                  '{n} older ones are gone: only the latest are kept.',
+                              ),
+                          ]
+                        : []),
+                ].join(' '),
                 action: t('Recover the one you want to carry on with, or discard them.'),
             },
         ];
@@ -326,6 +406,22 @@ export function previousSessionNotice(
                 { time: when },
             ),
             action: t('Recover them to carry on where you left off, or discard them.'),
+        },
+    ];
+}
+
+/** Issue #1058 - the document's file (`name`) is open in another tab too. */
+export function openElsewhereNotice(name: string | undefined): RecoveryNotice[] {
+    if (name === undefined) return [];
+    return [
+        {
+            kind: 'open-elsewhere',
+            title: t('“{file}” is also open in another tab.', { file: name }),
+            detail: t('What you change there does not appear here, nor the other way round.'),
+            action: t(
+                'Work in one of the two. If you save in both, you are asked before one ' +
+                    'replaces the other.',
+            ),
         },
     ];
 }

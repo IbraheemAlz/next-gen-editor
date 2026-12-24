@@ -62,7 +62,9 @@ export const MarginsMenu: Component<MarginsMenuProps> = (props) => {
             <button
                 class="nge-btn"
                 type="button"
-                title={gate.title(`Set the margins of ${sectionWords(section())}`)}
+                title={gate.title(
+                    t('Set the margins of {sections}', { sections: sectionWords(section()) }),
+                )}
                 disabled={section() === undefined || gate.locked()}
                 {...menu.trigger}
             >

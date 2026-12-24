@@ -185,7 +185,7 @@ export const NewCommentButton: Component = () => {
     const blocked = () =>
         gate.refusal()?.title ??
         (state.editingStory() !== undefined
-            ? 'Not available while editing a header, footer, note or text box'
+            ? t('Not available while editing a header, footer, note or text box')
             : undefined);
     let box: HTMLTextAreaElement | undefined;
     const draft = createPopover({

@@ -1,36 +1,20 @@
 /**
- * ParagraphBordersDialog — modal per-edge border picker for the caret
- * paragraph (issue #41). Replaces the old binary "single hairline on/off"
- * toggle with the full style/width/colour + per-side editor shared with
- * the cell border dialog (`BorderEditor`).
+ * ParagraphBordersDialog — the borders of the selected paragraphs (issue #41,
+ * `ParagraphBorderEditor`).
  *
- * Prefills each edge from `state.paragraphBorders()` (the additive
- * `Event::SelectionChanged.paragraph_borders` read-back) so it opens
- * reflecting the paragraph's live borders. Apply dispatches
- * `setParagraphBorders`; when every edge is cleared it routes through
- * `clearParagraphBorders` so the `<w:pBdr>` element is dropped entirely.
+ * It opens on what the engine shows (`state.paragraphBorders()`, and
+ * `paragraphBordersMixed()` for the edges the paragraphs do not have alike).
+ * Apply sends the edges the user set and names them (issue #657): every other
+ * edge stays exactly as each paragraph has it. An Apply without an edit sends
+ * nothing.
  */
-import { createSignal, createEffect, type Component } from 'solid-js';
-import {
-    createEditorCommands,
-    createEditorState,
-    type BridgeCellBorders,
-} from '@nge/core';
+import { createEffect, createSignal, type Component } from 'solid-js';
+import { createEditorCommands, createEditorState } from '@nge/core';
+import { createBorderDraft } from './borderDraft';
 import { Dialog } from './Dialog';
-import { BorderEditor } from './BorderEditor';
-
-const EMPTY_BORDERS: BridgeCellBorders = {
-    top: undefined,
-    right: undefined,
-    bottom: undefined,
-    left: undefined,
-};
-
-const anyEdge = (b: BridgeCellBorders): boolean =>
-    b.top !== undefined ||
-    b.right !== undefined ||
-    b.bottom !== undefined ||
-    b.left !== undefined;
+import { refusalText } from './ErrorToast';
+import { t } from './language';
+import { ParagraphBorderEditor } from './ParagraphBorderEditor';
 
 export interface ParagraphBordersDialogProps {
     open: boolean;
@@ -42,21 +26,26 @@ export const ParagraphBordersDialog: Component<ParagraphBordersDialogProps> = (
 ) => {
     const cmd = createEditorCommands();
     const state = createEditorState();
-    const [borders, setBorders] = createSignal<BridgeCellBorders>(EMPTY_BORDERS);
+    const draft = createBorderDraft(
+        () => props.open,
+        state.paragraphBorders,
+        state.paragraphBordersMixed,
+    );
     const [error, setError] = createSignal<string | null>(null);
 
     createEffect(() => {
-        if (!props.open) return;
-        setBorders(state.paragraphBorders() ?? EMPTY_BORDERS);
-        setError(null);
+        if (props.open) setError(null);
     });
 
     const apply = async () => {
+        const edit = draft.edit();
         try {
-            if (anyEdge(borders())) {
-                await cmd.setParagraphBorders(borders());
-            } else {
-                await cmd.clearParagraphBorders();
+            if (edit) {
+                const evt = await cmd.setParagraphBorders(edit.borders, undefined, edit.edges);
+                if (evt.type === 'ERROR') {
+                    setError(refusalText(evt));
+                    return;
+                }
             }
             props.onClose();
         } catch (e) {
@@ -67,31 +56,31 @@ export const ParagraphBordersDialog: Component<ParagraphBordersDialogProps> = (
     return (
         <Dialog
             open={props.open}
-            title="Paragraph Borders"
+            title={t('Paragraph Borders')}
             onClose={props.onClose}
             size="md"
             footer={
                 <>
                     <button class="nge-btn" type="button" onClick={props.onClose}>
-                        Cancel
+                        {t('Cancel')}
                     </button>
                     <button
                         class="nge-btn nge-btn--primary"
                         type="button"
                         onClick={() => void apply()}
                     >
-                        Apply
+                        {t('Apply')}
                     </button>
                 </>
             }
         >
             <form class="nge-form" onSubmit={(e) => e.preventDefault()}>
                 <div class="nge-form__row nge-form__row--block">
-                    <span class="nge-form__label">Borders</span>
-                    <BorderEditor
-                        value={borders()}
-                        onChange={setBorders}
-                        idPrefix="nge-para"
+                    <span class="nge-form__label">{t('Borders')}</span>
+                    <ParagraphBorderEditor
+                        value={draft.borders()}
+                        mixed={draft.mixed()}
+                        onChange={draft.change}
                     />
                 </div>
                 {error() && (
