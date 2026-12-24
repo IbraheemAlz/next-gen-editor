@@ -75,7 +75,8 @@ const XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
 const OOXML = 'http://schemas.openxmlformats.org';
 const OFFICE = `${OOXML}/officeDocument/2006/relationships`;
 
-/** Two photos to a page, 6 in x 4.5 in. */
+/** A photo to a page, 6 in x 4.5 in: two and their lines are higher than the 9 in
+ *  between the margins. */
 export function photoReport() {
     const numbers = Array.from({ length: PHOTOS }, (_, i) => i + 1);
     const picture = (n) =>
