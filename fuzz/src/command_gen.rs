@@ -2035,6 +2035,13 @@ classify_variants! {
     ChangeCase { .. } => false,
     FormatSelection { .. } => false,
     GoToPage { .. } => true, // gen_selection_command (#850)
+    GetDocumentOutline => false,
+    GetFindSeed => false,
+    Find { .. } => false,
+    GetFindHighlights { .. } => false,
+    GoToMatch { .. } => false,
+    ReplaceMatch { .. } => false,
+    ReplaceAllMatches { .. } => false,
 }
 
 thread_local! {
@@ -2835,7 +2842,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 123;
+        const EXPECTED_VARIANT_COUNT: usize = 130;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

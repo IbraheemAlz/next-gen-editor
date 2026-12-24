@@ -64,6 +64,8 @@ import type {
     ListNumbering,
     BridgeStyleProperties,
     BridgeColumn,
+    FindQuery,
+    MatchTarget,
 } from './types';
 import type { LiveCommand } from './facadeMap';
 
@@ -338,6 +340,37 @@ export interface EditorCommands {
      *  as well (`story_area` `'Header'` / `'Footer'`, `story_rid` the
      *  part): their `story` is empty, and so is the address they take. */
     getImageRects(): Promise<Event>;
+
+    /** Issues #850 / #846 — every heading of the document in order (path,
+     *  level, text, number) and every bookmark Word would list. Resolve the
+     *  `Event` and read `headings` / `bookmarks` when it is a
+     *  `DOCUMENT_OUTLINE` reply; `setSelection` to a heading's
+     *  `{ path, offset: 0 }` goes to it. A pure read that does not need the
+     *  document laid out: ask again when
+     *  `SELECTION_CHANGED.document_revision` moves. */
+    getDocumentOutline(): Promise<Event>;
+
+    /* Find and replace (issue #845). Every one takes the query and reads the
+     * document as it is when it arrives; the current match is the one the
+     * selection covers. */
+    /** The selected words, when they are a few and in one paragraph: what a
+     *  search box starts with (`FIND_SEED`). */
+    getFindSeed(): Promise<Event>;
+    /** How many matches there are in the whole document, which one is
+     *  current, and `rows` of them from `firstRow` on (`FIND_RESULTS`). */
+    find(query: FindQuery, firstRow: number, rows: number): Promise<Event>;
+    /** Where the matches are on the pages `firstPage..=lastPage`
+     *  (`FIND_HIGHLIGHTS`); only pages laid out already. */
+    getFindHighlights(query: FindQuery, firstPage: number, lastPage: number): Promise<Event>;
+    /** Select a match and bring it into view: in whatever story it is, laid
+     *  out or not. */
+    goToMatch(query: FindQuery, to: MatchTarget): Promise<Event>;
+    /** Replace the current match; `SELECTION_CHANGED.replaced` says how many
+     *  were (none when the selection is no match). The caret is then behind
+     *  the new text, so `goToMatch(…, { type: 'NEXT' })` goes on. */
+    replaceMatch(query: FindQuery, replacement: string): Promise<Event>;
+    /** Replace every match, as one undo step. */
+    replaceAllMatches(query: FindQuery, replacement: string): Promise<Event>;
 
     /* Tables — every method maps 1:1 onto a `Command` variant in
      * `crates/bridge/src/command.rs`. Issue #175 — `tablePath` addresses a
@@ -891,6 +924,17 @@ function build(
         setImageWrap: (path, at, wrap, story) =>
             dispatch({ type: 'SET_IMAGE_WRAP', path, at, wrap, story: story ?? [] }),
         getImageRects: () => dispatch({ type: 'GET_IMAGE_RECTS' }),
+        getDocumentOutline: () => dispatch({ type: 'GET_DOCUMENT_OUTLINE' }),
+
+        getFindSeed: () => dispatch({ type: 'GET_FIND_SEED' }),
+        find: (query, first_row, rows) => dispatch({ type: 'FIND', query, first_row, rows }),
+        getFindHighlights: (query, first_page, last_page) =>
+            dispatch({ type: 'GET_FIND_HIGHLIGHTS', query, first_page, last_page }),
+        goToMatch: (query, to) => dispatch({ type: 'GO_TO_MATCH', query, to }),
+        replaceMatch: (query, replacement) =>
+            dispatch({ type: 'REPLACE_MATCH', query, replacement }),
+        replaceAllMatches: (query, replacement) =>
+            dispatch({ type: 'REPLACE_ALL_MATCHES', query, replacement }),
 
         insertTable: (at, rows, cols) =>
             dispatch({ type: 'INSERT_TABLE', at, rows, cols }),

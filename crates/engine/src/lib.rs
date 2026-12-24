@@ -131,6 +131,10 @@ mod direct_borders;
 #[cfg(test)]
 mod direct_borders_tests;
 pub mod fields;
+/// Issue #845 — THE text matcher and the search over a document.
+pub mod find;
+#[cfg(test)]
+mod find_tests;
 pub use change_case::{CaseChange, LetterCase};
 /// Issue #847 — the Format Painter's copy and paste of formatting.
 mod format_painter;
@@ -147,6 +151,10 @@ pub use format_steps::{AlignTo, FONT_SIZE_LIST, FontSizeStep};
 /// its style's.
 #[cfg(test)]
 mod list_binding_tests;
+/// Issue #845 — the matches of a search swapped for other text.
+pub mod replace;
+#[cfg(test)]
+mod replace_tests;
 mod revision_refs;
 /// Issue #623 — paragraph spacing cascades per gap, explicit zeros included.
 #[cfg(test)]
@@ -240,6 +248,11 @@ pub use style_gallery::{GalleryEntry, StyleGallery, style_display_name};
 mod style_reset;
 #[cfg(test)]
 mod style_reset_tests;
+/* Issues #846 / #850 - headings in document order, and bookmarks. */
+mod outline;
+#[cfg(test)]
+mod outline_tests;
+pub use outline::{BookmarkPlace, OutlineHeading, is_hidden_bookmark};
 /// Issue #356 — table styles and their conditional formatting.
 mod table_insert;
 pub use table_insert::TableSeed;
@@ -5265,6 +5278,117 @@ impl Paragraph {
         }
     }
 
+    /// Issue #845 — insert `text` at byte `off` of this paragraph as typing
+    /// does ([`DocumentTree::insert_text`], which this is the paragraph half
+    /// of): the text continues the formatting before it, and every overlay
+    /// moves by its own rule. The caller marks the paragraph dirty.
+    pub(crate) fn insert_inheriting(&mut self, off: u32, text: &str) -> TextEdit {
+        /* Issue #276 — pick the span to continue on the PRE-edit
+        paragraph, at the offset `splice_text` snaps to. */
+        let grow = self.inheriting_span(self.snap_offset(off.min(self.text.len() as u32)));
+        /* Issue #293 — an empty paragraph has no character to continue:
+        the typed text takes the paragraph mark's run properties. */
+        let from_mark = self
+            .text
+            .is_empty()
+            .then(|| self.typing_style_at(0))
+            .filter(|s| *s != SpanStyle::default());
+        /* Issues #199 / #106 / #252 — ONE splice drives the source
+        markup here and the comment anchors below. */
+        let e = self.splice_text(off, 0, text);
+        /* Issue #276 — the inserted text continues the formatting of
+        the character BEFORE the insertion point (at the paragraph
+        start: the character after it), as in Word: the span holding
+        that character grows over the insertion, every span at/after
+        the point slides right. This is exactly the source run
+        `SourceMarkup::note_insert` extends, so a save continues the
+        source `<w:r>` (rsids included, #199) instead of minting a
+        fresh unformatted one. Sticky (pending) formatting is layered
+        on top by the interactive caller. */
+        let off = e.at;
+        let len = text.len() as u32;
+        let donor = grow.map(|i| self.spans[i].style.clone());
+        /* Issues #477 / #481 — a span that STRADDLES the insertion
+        point without continuing over it (the character before is an
+        inline-object anchor, which never passes its formatting on —
+        see `inheriting_span`) splits around the unstyled new text.
+        Leaving it alone kept its old `end`: the span then ended
+        inside the inserted text (possibly mid-character, which
+        panicked the layout's span slicing) and the text after the
+        insertion lost its formatting. */
+        let mut tail = None;
+        for (i, s) in self.spans.iter_mut().enumerate() {
+            if Some(i) == grow {
+                s.end += len;
+            } else if s.start >= off {
+                s.start += len;
+                s.end += len;
+            } else if s.end > off {
+                tail = Some((
+                    i + 1,
+                    StyleRun {
+                        start: off + len,
+                        end: s.end + len,
+                        style: s.style.clone(),
+                    },
+                ));
+                s.end = off;
+            }
+        }
+        if let Some((at, run)) = tail {
+            self.spans.insert(at, run);
+        }
+        /* ... minus revision records: a donor run's tracked
+        formatting change (`<w:rPrChange>`, grab bag) describes an
+        edit of THAT text, not of the new text — and re-emitting it
+        would duplicate its `w:id`. */
+        if let Some(donor) = donor {
+            let typed = donor.for_typing();
+            if typed != donor {
+                *self = self.set_style(off, off + len, typed);
+            }
+        }
+        if let Some(mark) = from_mark {
+            *self = self.set_style(off, off + len, mark);
+        }
+        /* Issue #43 — FIELD anchors shift too (they render live now;
+        a stale range would repaint the wrong bytes). Typing at a
+        field's start boundary stays outside (shift); strictly inside
+        grows the field (the cached result was hand-edited — the next
+        resolution overwrites it wholesale). */
+        for f in &mut self.fields {
+            if f.start >= off {
+                f.start += len;
+                f.end += len;
+            } else if f.end > off {
+                f.end += len;
+            }
+        }
+        /* Issue #242 — hyperlinks follow their text the same way
+        (typing at either boundary stays outside the link); a stale
+        range re-anchored every link of an edited paragraph onto the
+        wrong bytes on save. Issues #247 / #283 — so do the
+        tracked-change overlays (a move, an ins / del read from the
+        file, a formatting change): typing at a revision's start
+        stays outside it (shift), strictly inside grows it, at its
+        end stays outside — the ONE range rule
+        (`Paragraph::shift_revisions`, through the same `TextEdit`
+        the source markup and the comment anchors see).
+        `tracked_insert_text` builds on this shift (a Delete it lands
+        in grows and is split back around the new insertion there). */
+        self.remap_range_overlays(e);
+        /* Issue #69 / #80 — inline-object anchors (images, note
+        references) slide right with their sentinel byte. Typing
+        exactly AT the anchor inserts before it (the sentinel keeps its
+        object; the typed text lands to its left), so `>=`. */
+        for io in &mut self.inline_objects {
+            if io.at >= off {
+                io.at += len;
+            }
+        }
+        e
+    }
+
     /// Issue #276 — return a copy whose bytes `[start, end)` carry
     /// exactly `style` (replacing, not merging, whatever they had).
     /// Typing over a selection gives the new text the formatting of the
@@ -8085,48 +8209,63 @@ impl DocumentTree {
             }
             return out;
         }
-        let sections = self.effective_sections();
-        let resolved = resolve_hf_inheritance(&sections);
-        let even_and_odd = self.settings.even_and_odd_headers;
-        let mut seen_headers: Vec<&str> = Vec::new();
-        let mut seen_footers: Vec<&str> = Vec::new();
-        let mut next_section = 0usize;
-        let n_blocks = self.blocks.len() as u32;
-        let mut emit_sections_up_to = |block: u32, out: &mut Vec<NoteReference>| {
-            while let Some(s) = sections.get(next_section) {
-                if s.start_block > block {
-                    break;
+        let parts = self.painted_hf_parts();
+        let mut next = 0usize;
+        let mut emit_parts_up_to = |block: u32, out: &mut Vec<NoteReference>| {
+            while let Some(p) = parts.get(next).filter(|p| p.at <= block) {
+                let container = if p.header {
+                    NoteContainer::Header
+                } else {
+                    NoteContainer::Footer
+                };
+                for b in p.blocks {
+                    walk_block_note_refs(b, p.at, container, out);
                 }
-                let (h, f) = &resolved[next_section];
-                let at = s.start_block.min(n_blocks);
-                for role in painted_hf_roles(s.title_pg, even_and_odd) {
-                    for (refs, parts, seen, container) in [
-                        (h, &self.headers, &mut seen_headers, NoteContainer::Header),
-                        (f, &self.footers, &mut seen_footers, NoteContainer::Footer),
-                    ] {
-                        let Some(rid) = refs.resolve(role) else {
-                            continue;
-                        };
-                        let Some((key, blocks)) = parts.get_key_value(rid) else {
-                            continue;
-                        };
-                        if seen.contains(&key.as_str()) {
-                            continue;
-                        }
-                        seen.push(key.as_str());
-                        for b in blocks {
-                            walk_block_note_refs(b, at, container, out);
-                        }
-                    }
-                }
-                next_section += 1;
+                next += 1;
             }
         };
         for (idx, b) in self.blocks.iter().enumerate() {
-            emit_sections_up_to(idx as u32, &mut out);
+            emit_parts_up_to(idx as u32, &mut out);
             walk_block_note_refs(b, idx as u32, NoteContainer::Body, &mut out);
         }
-        emit_sections_up_to(u32::MAX, &mut out);
+        emit_parts_up_to(u32::MAX, &mut out);
+        out
+    }
+
+    /// Issues #278 / #845 — the header and footer parts some page shows,
+    /// each ONCE, in the order the pages first show them: by section, within
+    /// a section by role ([`painted_hf_roles`]), the header before the
+    /// footer of the same role. A role the section never paints and a part
+    /// no section references are not among them. The one walk note
+    /// numbering and find go by.
+    pub(crate) fn painted_hf_parts(&self) -> Vec<PaintedPart<'_>> {
+        let mut out: Vec<PaintedPart<'_>> = Vec::new();
+        if self.headers.is_empty() && self.footers.is_empty() {
+            return out;
+        }
+        let sections = self.effective_sections();
+        let resolved = resolve_hf_inheritance(&sections);
+        let n_blocks = self.blocks.len() as u32;
+        for (section, (h, f)) in sections.iter().zip(&resolved) {
+            for role in painted_hf_roles(section.title_pg, self.settings.even_and_odd_headers) {
+                for (header, refs, parts) in [(true, h, &self.headers), (false, f, &self.footers)] {
+                    let Some((rid, blocks)) =
+                        refs.resolve(role).and_then(|rid| parts.get_key_value(rid))
+                    else {
+                        continue;
+                    };
+                    if out.iter().any(|p| p.header == header && p.rid == rid) {
+                        continue;
+                    }
+                    out.push(PaintedPart {
+                        header,
+                        rid,
+                        at: section.start_block.min(n_blocks),
+                        blocks,
+                    });
+                }
+            }
+        }
         out
     }
 
@@ -9056,113 +9195,9 @@ impl DocumentTree {
             self.path_to_last_paragraph_deep()
                 .unwrap_or(BlockPath::top(0))
         };
-        let off = at.offset;
         let mut edit = None;
         let mutated = mutate_paragraph_in_top(&mut blocks, &target, |para| {
-            /* Issue #276 — pick the span to continue on the PRE-edit
-            paragraph, at the offset `splice_text` snaps to. */
-            let grow = para.inheriting_span(para.snap_offset(off.min(para.text.len() as u32)));
-            /* Issue #293 — an empty paragraph has no character to continue:
-            the typed text takes the paragraph mark's run properties. */
-            let from_mark = para
-                .text
-                .is_empty()
-                .then(|| para.typing_style_at(0))
-                .filter(|s| *s != SpanStyle::default());
-            /* Issues #199 / #106 / #252 — ONE splice drives the source
-            markup here and the comment anchors below. */
-            let e = para.splice_text(off, 0, text);
-            edit = Some(e);
-            /* Issue #276 — the inserted text continues the formatting of
-            the character BEFORE the insertion point (at the paragraph
-            start: the character after it), as in Word: the span holding
-            that character grows over the insertion, every span at/after
-            the point slides right. This is exactly the source run
-            `SourceMarkup::note_insert` extends, so a save continues the
-            source `<w:r>` (rsids included, #199) instead of minting a
-            fresh unformatted one. Sticky (pending) formatting is layered
-            on top by the interactive caller. */
-            let off = e.at;
-            let len = text.len() as u32;
-            let donor = grow.map(|i| para.spans[i].style.clone());
-            /* Issues #477 / #481 — a span that STRADDLES the insertion
-            point without continuing over it (the character before is an
-            inline-object anchor, which never passes its formatting on —
-            see `inheriting_span`) splits around the unstyled new text.
-            Leaving it alone kept its old `end`: the span then ended
-            inside the inserted text (possibly mid-character, which
-            panicked the layout's span slicing) and the text after the
-            insertion lost its formatting. */
-            let mut tail = None;
-            for (i, s) in para.spans.iter_mut().enumerate() {
-                if Some(i) == grow {
-                    s.end += len;
-                } else if s.start >= off {
-                    s.start += len;
-                    s.end += len;
-                } else if s.end > off {
-                    tail = Some((
-                        i + 1,
-                        StyleRun {
-                            start: off + len,
-                            end: s.end + len,
-                            style: s.style.clone(),
-                        },
-                    ));
-                    s.end = off;
-                }
-            }
-            if let Some((at, run)) = tail {
-                para.spans.insert(at, run);
-            }
-            /* ... minus revision records: a donor run's tracked
-            formatting change (`<w:rPrChange>`, grab bag) describes an
-            edit of THAT text, not of the new text — and re-emitting it
-            would duplicate its `w:id`. */
-            if let Some(donor) = donor {
-                let typed = donor.for_typing();
-                if typed != donor {
-                    *para = para.set_style(off, off + len, typed);
-                }
-            }
-            if let Some(mark) = from_mark {
-                *para = para.set_style(off, off + len, mark);
-            }
-            /* Issue #43 — FIELD anchors shift too (they render live now;
-            a stale range would repaint the wrong bytes). Typing at a
-            field's start boundary stays outside (shift); strictly inside
-            grows the field (the cached result was hand-edited — the next
-            resolution overwrites it wholesale). */
-            for f in &mut para.fields {
-                if f.start >= off {
-                    f.start += len;
-                    f.end += len;
-                } else if f.end > off {
-                    f.end += len;
-                }
-            }
-            /* Issue #242 — hyperlinks follow their text the same way
-            (typing at either boundary stays outside the link); a stale
-            range re-anchored every link of an edited paragraph onto the
-            wrong bytes on save. Issues #247 / #283 — so do the
-            tracked-change overlays (a move, an ins / del read from the
-            file, a formatting change): typing at a revision's start
-            stays outside it (shift), strictly inside grows it, at its
-            end stays outside — the ONE range rule
-            (`Paragraph::shift_revisions`, through the same `TextEdit`
-            the source markup and the comment anchors see).
-            `tracked_insert_text` builds on this shift (a Delete it lands
-            in grows and is split back around the new insertion there). */
-            para.remap_range_overlays(e);
-            /* Issue #69 / #80 — inline-object anchors (images, note
-            references) slide right with their sentinel byte. Typing
-            exactly AT the anchor inserts before it (the sentinel keeps its
-            object; the typed text lands to its left), so `>=`. */
-            for io in &mut para.inline_objects {
-                if io.at >= off {
-                    io.at += len;
-                }
-            }
+            edit = Some(para.insert_inheriting(at.offset, text));
         });
         if mutated.is_none() {
             return self.clone();
@@ -14318,6 +14353,16 @@ pub fn note_references_in_blocks(blocks: &[Block], container: NoteContainer) -> 
         walk_block_note_refs(b, 0, container, &mut out);
     }
     out
+}
+
+/// A header / footer part some page shows
+/// ([`DocumentTree::painted_hf_parts`]).
+pub(crate) struct PaintedPart<'a> {
+    pub(crate) header: bool,
+    pub(crate) rid: &'a str,
+    /// The first block of the first section that shows it.
+    pub(crate) at: u32,
+    pub(crate) blocks: &'a [Block],
 }
 
 /// Issue #278 — the header / footer roles a section's pages paint, in

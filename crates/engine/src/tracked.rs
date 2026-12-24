@@ -1329,7 +1329,7 @@ fn child(container: &[PathStep], i: u32) -> BlockPath {
 /// Record the tracked deletion of bytes `[s, e)` of `para` by `author`
 /// (see [`DocumentTree::try_tracked_delete_range`]); returns the text
 /// edits performed, in order, for the caller's comment-anchor remap.
-fn tracked_delete_span(
+pub(crate) fn tracked_delete_span(
     para: &mut Paragraph,
     s: u32,
     e: u32,

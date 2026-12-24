@@ -679,6 +679,12 @@ export function createEngineStore(client: EngineClient) {
         });
     });
 
+    /* Issue #845 — the match a search goes to is selected, not the picture
+       that was; before the reply fans out, so its rects are drawn. */
+    client.onCommandReply((cmd, evt) => {
+        if (cmd.type === 'GO_TO_MATCH' && evt.type === 'SELECTION_CHANGED') clearSelectedImage();
+    });
+
     client.onCommandReply((cmd, evt) => {
         verticalMoveReply =
             cmd.type === 'MOVE_CARET' &&

@@ -58,6 +58,8 @@ import {
     TextBoxButton,
     HistoryButtons,
     CapsButtons,
+    NavigationPane,
+    FindButton,
 } from '@nge/ui';
 import type { EngineClient } from './engine/engine-client';
 import { devHooksEnabled } from './dev-hooks';
@@ -112,6 +114,7 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
                         <FileMenu acceptDrops />
                         <StylesDropdown />
                         <HistoryButtons />
+                        <FindButton />
                     </div>
                     <div class="nge-shell__toolbar-row">
                         <FontPickers />
@@ -140,6 +143,8 @@ export const SdkShelf: Component<SdkShelfProps> = (props) => {
                     <Ruler />
                 </div>
                 <main class="nge-shell__main">
+                    {/* Issue #845 - headings, find and replace. */}
+                    <NavigationPane onReveal={() => props.onRevealCaret?.()} />
                     <div class="nge-shell__canvas">{props.children}</div>
                 </main>
                 <aside class="nge-shell__rails">

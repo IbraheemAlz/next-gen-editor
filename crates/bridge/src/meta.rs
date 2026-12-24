@@ -664,6 +664,18 @@ command_meta! {
     // laid-out document, so the journal keeps the resolved selection; a
     // refused page leaves the story open (the command exits it, not the gate).
     GoToPage { .. } => M::SELECT.exits_story().journal_resolved() ; (),
+    // Issues #850 / #846 - headings + bookmarks, in document order.
+    GetDocumentOutline => M::QUERY ; (),
+
+    /* Issue #845 — find and replace. A match is reached through the layout
+    (the page a header is shown on), so the journal keeps the selection it
+    left; a replacement reads only the document and the selection. */
+    GetFindSeed => M::QUERY ; (),
+    Find { .. } => M::QUERY ; (query: T::Exempt("compared with the document, never stored")),
+    GetFindHighlights { .. } => M::QUERY ; (query: T::Exempt("compared with the document, never stored")),
+    GoToMatch { .. } => M::SELECT.journal_resolved() ; (query: T::Exempt("compared with the document, never stored")),
+    ReplaceMatch { .. } => M::EDIT.protection(P::Text) ; (query: T::Exempt("compared with the document, never stored"), replacement: T::Body),
+    ReplaceAllMatches { .. } => M::EDIT.protection(P::Text) ; (query: T::Exempt("compared with the document, never stored"), replacement: T::Body),
 }
 
 impl CommandKind {
@@ -942,7 +954,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 123;
+    const EXPECTED_VARIANT_COUNT: usize = 130;
 
     #[test]
     fn command_meta_is_exhaustive() {
@@ -982,6 +994,8 @@ mod tests {
             K::SetSelection,
             K::EnterHeaderFooter,
             K::GoToPage,
+            K::GoToMatch,
+            K::ReplaceMatch,
         ] {
             assert!(k.meta().reveals_caret, "{k:?} reveals the caret");
         }
@@ -1147,6 +1161,7 @@ mod tests {
                 K::EnterHeaderFooter,
                 K::SelectUnitsInPage,
                 K::GoToPage,
+                K::GoToMatch,
             ],
             "a new layout-dependent command is journalled resolved (and the engine's \
              `journal_entry` knows its resolved form)"

@@ -57,6 +57,9 @@ discipline.
     caret move — `SELECTION_CHANGED.reveal_caret`, classified by
     `bridge::CommandMeta::reveals_caret`, never a pointer gesture) and
     the shared `commentHighlights` (`Event::CommentHighlights`, #387);
+    `documentRevision` (#845: moves whenever the document's text may have
+    changed, another document or a recovery included: what a pane that
+    shows something derived from the document asks again on);
     the shared `styleGallery` (issue #658: the reply to
     `cmd.getStyleGallery()`, cleared when a document opens / closes / is
     recovered; `@nge/ui` `StylesDropdown` renders it through the pure
@@ -86,6 +89,11 @@ discipline.
     caret MOVED (`caretReveal.ts` `caretMoved`: another rect or story, or
     a new `document_revision`), so a key that leaves the caret in place
     never scrolls (`ts/e2e/caret-extent.spec.ts`).
+    Issue #845: `caretBox` marks its answer `estimated` while the caret's
+    own page card is not mounted (a jump past the laid-out pages is
+    answered before its cards exist, and every card in between rounds), and
+    the reveal is repeated after each paint until it is not
+    (`ts/e2e/find-replace.spec.ts`, the slowed-down "far below" case).
   - `src/createZoomAnchor.ts` + `src/zoomAnchor.ts` — issue #312: a zoom
     keeps the caret (when its centre is in view, else the viewport centre)
     where it is. ONE trigger: `createEditorCommands().setZoom` calls
@@ -293,6 +301,11 @@ When unsure, copy the existing shape:
   in `FileMenu.css` for the next gated entry.
 - **Pinned bottom strip:** `StatusBar.tsx`.
 - **Crash overlay via Portal:** `TrapOverlay.tsx` (focus-trapped, issue #683).
+- **Pane with a conversation of its own with the engine:** `findSession.ts`
+  (the state machine, no DOM, unit-tested against a scripted port) +
+  `NavigationPane.tsx` (the DOM) + `navigationModel.ts` (its words). A
+  per-page overlay reads the session, never `createEditorState()`: a long
+  document has hundreds of them (`FindHighlights.tsx`, issue #845).
 - **Menu / submenu / menu-button keyboard model:** `createMenu.ts`
   (`StylesDropdown.tsx`, `FileMenu.tsx` for nested submenus).
 

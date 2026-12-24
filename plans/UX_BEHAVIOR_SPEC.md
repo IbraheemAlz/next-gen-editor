@@ -305,7 +305,65 @@ Caret lands AFTER the pasted content. Selection collapses (anchor = caret). The 
 
 ---
 
-## VI. Roadmap (consume in this order)
+## VI. Find and Replace; the Navigation Pane
+
+Issue #845 (and the Headings half of #850), measured in Word for the web on 2026-12-24. `[DONE]` unless a line says otherwise.
+
+### VI.1 — The pane
+
+One pane at the start of the document, "Navigation", with three tabs (Headings | Find | Replace) over one search box, and a back arrow that closes it. `Ctrl+F` / `Cmd+F` opens Find, `Ctrl+H` Replace, and neither ever reaches the browser's own find. The box takes the focus and starts with the selected words (one paragraph, at most 255 characters); the last search stays when nothing is selected.
+
+| Key | Does |
+|---|---|
+| typing in the box | selects the first match from where the selection is; the focus stays in the box |
+| `Enter`, `F3`, down arrow button | next match, round to the first |
+| `Shift+Enter`, `Shift+F3`, up arrow button | previous match, round to the last |
+| `Escape` | closes the pane; the match stays selected and the document has the focus |
+
+`F3` / `Shift+F3` work from the document too, with the pane closed as well (it opens on the last search).
+
+Under the box: "Result 2 of 5", then one row per match with its line and the match in bold, the current one outlined; a row in a header, footer, note or text box says so. A click goes there. In the document every match is highlighted and the current one is the real selection. After an edit, an undo or a replace the count, the rows and the highlights are those of the document as it is.
+
+**Fast typing ends where slow typing does** `[INVARIANT]`: a step first sends the text that is still waiting, and only the newest text is searched for while a search is on its way.
+
+### VI.2 — What matches
+
+A match lies in one paragraph, across its formatting runs. Body first (a text box where its anchor stands, a table's cells row by row), then headers, footers, footnotes, endnotes; a header shown on many pages is one result.
+
+| | By default | Option |
+|---|---|---|
+| Capitals | ignored (Unicode: `straße` = `STRASSE`) | Match case |
+| Parts of words | found (`zcat` in `conzcat`) | Whole words only (the word rule of II) |
+| Accents | count: `cafe` does not find `café`; composed = decomposed | |
+| Kashida (U+0640) | ignored on both sides | |
+| Harakat, tanween, shadda, superscript alef | ignored on both sides | Match Arabic harakat |
+| `ا أ إ آ`, `ي ى`, `ة ه` | different letters | Treat … as the same |
+| No-break and other spaces, curly quotes, hyphens | equal to the plain one | |
+
+A line break inside a paragraph equals a space. A picture, a page break and a live field (a page number) are never inside a match; text deleted under Track Changes is not there. A match never holds half a letter (a letter without its marks, one letter of a lam-alef).
+
+*Our decision where the two differ:* Word for the web lets harakat count and offers no Arabic option. Our users write Arabic, desktop Word has these options, and Google Docs ignores harakat too.
+
+### VI.3 — Replacing
+
+**Replace** replaces the current match, if one is selected, and goes to the next; one undo step each. **Replace All** is ONE undo step over the whole document, every story included; then "All done!" and "'zcat' was replaced with 'zdog' in 2 places.", and nothing is highlighted any more.
+
+1. The new text takes the formatting of the first character it replaces. A link, a comment and a form field around the text stay.
+2. With Match case off it follows the match: `zcat` → `zdog`, `ZCAT` → `ZDOG`, `Zcat` → `Zdog`.
+3. The new text is never searched again (`a` → `aa` ends), and replacing a text with itself is no edit.
+4. In review mode each replacement is recorded as a typed one is: a deletion and an insertion.
+5. A read-only or comments-only document can be searched; the buttons are off and say why. In a protected form only the form's own controls are replaced in, and the pane says how many places stayed as before.
+6. Arabic text that is all a paragraph holds after the replacement makes it right-to-left, as when it is typed there.
+
+A match in a text box inside a header, a footer, a note or a nested table is listed, highlighted and replaced by Replace All, but cannot be gone to: its row is off and says so, and next / previous pass over it. `[TODO]` #162.
+
+### VI.4 — Headings
+
+The document's headings by the one outline rule (the TOC's), one step further in per level, the one the caret is under marked. A click puts the caret at the heading's start and shows it. The search box filters the list while this tab is open. Headings inside tables are not listed (Word). "Go to page" is `[TODO]` (#850).
+
+---
+
+## VII. Roadmap (consume in this order)
 
 Each section is its own commit / sprint. Sections III and IV cross-cut — III should land first so cross-container selections in BiDi paragraphs are correct.
 
@@ -321,7 +379,7 @@ Each section is its own commit / sprint. Sections III and IV cross-cut — III s
 
 ---
 
-## VII. Invariants (never regress)
+## VIII. Invariants (never regress)
 
 The bullet items tagged `[INVARIANT]` above, restated in one place:
 
@@ -333,7 +391,7 @@ The bullet items tagged `[INVARIANT]` above, restated in one place:
 
 ---
 
-## VIII. Out of scope (deliberately)
+## IX. Out of scope (deliberately)
 
 Don't implement these without an explicit user request:
 

@@ -299,6 +299,13 @@ export type {
     CommentHighlight,
     StyleGalleryEntry,
     StylePreview,
+    OutlineHeading,
+    FindQuery,
+    FindRow,
+    FindPageHighlights,
+    MatchTarget,
+    ReplaceReport,
+    OutlineBookmark,
 } from './types';
 
 /* Issue #312 - a zoom keeps the caret (or the viewport centre) where it is:

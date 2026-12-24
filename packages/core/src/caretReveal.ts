@@ -50,6 +50,9 @@ export interface ViewBox {
     left: number;
     width: number;
     height: number;
+    /** Its page is not on screen yet, so this is only about where it will
+     *  be: the reveal looks again after the next paint. */
+    estimated?: boolean;
 }
 
 /**

@@ -112,7 +112,9 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
        [role="dialog"] ancestor test. */
     const FOCUS_SINK =
         'input, textarea, select, option, label, ' +
-        '[contenteditable="true"], [role="dialog"], .nge-dialog-overlay';
+        '[contenteditable="true"], [role="dialog"], .nge-dialog-overlay, ' +
+        /* Issue #845 — a click in the Navigation pane keeps the focus there. */
+        '.nge-navigation';
     const onPointerUp = (e: PointerEvent): void => {
         const t = e.target;
         if (t instanceof Element && t.closest(FOCUS_SINK)) return;
