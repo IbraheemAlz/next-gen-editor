@@ -2411,6 +2411,35 @@ pub enum Command {
         from: u32,
         to: u32,
     },
+    /// Issue #1345 — several patches for the selected text (or for what is
+    /// typed next), the later one laid over the earlier, as ONE change: one
+    /// undo step. The Font dialog gives Latin text and complex scripts values
+    /// of their own ([`TextAttrsPatch::font_slot`]). In every other respect
+    /// [`Command::ApplyFormatting`] over the live selection.
+    ApplyFormattingPatches {
+        patches: Vec<TextAttrsPatch>,
+    },
+    /// Issue #1340 — footnotes become endnotes, endnotes footnotes: the text
+    /// with all that stands in it, the references where they are. One undo
+    /// step, none where there is no such note. In review mode the old
+    /// reference is struck and the new one inserted. Answers
+    /// `SelectionChanged`; an open note stays open as what it is now. Refused
+    /// with `NoSuchTarget`: `This` with no note at the caret; with
+    /// `ControlContentLocked`: only notes whose reference a control locks.
+    ConvertNotes {
+        notes: NotesToConvert,
+    },
+    /// Issue #1240 — the selected paragraphs go past the block above (`up`) or
+    /// below them, in the body, a cell or a story; with the selection inside a
+    /// table its rows do. A table is one block, and so is a content control
+    /// around several. The selection goes along. One undo step, none at the
+    /// first or the last place. Answers `SelectionChanged`. Refused with
+    /// `UnsupportedHere` for a paragraph with a section break and for one
+    /// that would tear a field apart, with `CannotTrackChange` in review mode
+    /// for paragraphs and for a row that cannot be recorded.
+    MoveParagraphs {
+        up: bool,
+    },
     /// Issue #1348 — what the paragraph or character style `style_id` says,
     /// what it has from the styles it is based on included, for the dialog
     /// that edits it. A pure read; replies [`crate::Event::StyleProperties`],
@@ -2418,6 +2447,21 @@ pub enum Command {
     GetStyleProperties {
         style_id: String,
     },
+}
+
+/// Issue #1340 — the notes [`Command::ConvertNotes`] is about.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum NotesToConvert {
+    /// The open note, else the one whose reference is selected or beside the
+    /// caret, as for [`Command::GoToNote`].
+    This,
+    /// Every footnote.
+    Footnotes,
+    /// Every endnote.
+    Endnotes,
+    /// Every note, each to the other kind.
+    All,
 }
 
 /// Issue #1339 — how the footnotes or the endnotes are numbered: what

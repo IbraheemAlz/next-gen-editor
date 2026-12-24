@@ -132,7 +132,14 @@ test('typing before a tracked insertion keeps the revision on the inserted text'
     const rows = sidebar.locator('.nge-tc__row');
     await sidebar.getByRole('button', { name: 'Refresh' }).click();
     await expect(rows).toHaveCount(1);
-    await expect(rows.first()).toContainText('block 0 · 6–10');
+    await expect(rows.first()).toContainText('NEW');
+    /* The card names the page (#1206), the engine the bytes. */
+    const bytes = (): Promise<number[]> =>
+        page.evaluate(async () => {
+            const [r] = await (window as any).__engineClient.revisionsSnapshot();
+            return [r.start, r.end];
+        });
+    expect(await bytes()).toEqual([6, 10]);
 
     /* Type before it through the real hidden input, in one burst. */
     await burst(page, ['x', 'y', 'é']);
@@ -142,7 +149,7 @@ test('typing before a tracked insertion keeps the revision on the inserted text'
     await sidebar.getByRole('button', { name: 'Refresh' }).click();
     await expect(rows).toHaveCount(1);
     /* 'x' + 'y' + 'é' = 4 bytes: the revision moved with its text. */
-    await expect(rows.first()).toContainText('block 0 · 10–14');
+    expect(await bytes()).toEqual([10, 14]);
     const covered = await page.evaluate(async () => {
         const client = (window as any).__engineClient;
         const revs = await client.revisionsSnapshot();

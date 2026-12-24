@@ -23,7 +23,7 @@ import {
     NO_EFFECTS,
     type EffectsDraft,
 } from './fontEffects';
-import { sizeProblem, slotCommands, slotPatch, slotSeed, type SlotDraft } from './fontSlots';
+import { sizeProblem, slotFormats, slotPatch, slotSeed, type SlotDraft } from './fontSlots';
 import { t } from './language';
 import { AUTOMATIC_COLOR, fromHex, toHex } from './pagePalette';
 import { openForm, patchFrom, type NumberField, type ParagraphForm } from './paragraphForm';
@@ -131,7 +131,7 @@ export function styleChange(
         if (refused !== null) return { error: `${t(legend)}: ${refused}`, box };
     }
     const effects = plain(opened.effects, form.effects);
-    const refused = effectsProblem(effects);
+    const refused = effectsProblem(effects, opened.effects);
     if (refused !== null) return { error: refused };
     const paragraph =
         opened.paragraph && form.paragraph && patchFrom(opened.paragraph, form.paragraph, false);
@@ -141,14 +141,15 @@ export function styleChange(
 
     /* The colour and the effects are for all text: they stand with the first
        set. */
-    const [first, second] = slotCommands(
-        slotPatch(opened.latin, form.latin),
-        slotPatch(opened.complex_script, form.complex_script),
-    ).map(([slot, set]) => inSlot(slot, set, nameOf));
+    const latin = slotPatch(opened.latin, form.latin);
+    const complex = slotPatch(opened.complex_script, form.complex_script);
+    const alike = slotFormats(latin, complex).every(([slot]) => slot === 'Both');
+    const first = inSlot(alike ? 'Both' : 'Latin', latin, nameOf);
+    const second = alike ? undefined : inSlot('ComplexScript', complex, nameOf);
     const changed = effectsPatch(opened.effects, effects);
     const { color } = form;
     const run_props = said({
-        ...(first ?? NOTHING),
+        ...first,
         color:
             color === undefined || color === opened.color
                 ? undefined

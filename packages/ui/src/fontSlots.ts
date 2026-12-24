@@ -8,7 +8,7 @@
  * user says something, and then any value is a change, the one of the first
  * character too.
  */
-import type { BridgeSlotFormat, FontSlot, SlotFormatPatch } from '@nge/core';
+import type { BridgeSlotFormat, FontSlot, SlotFormatPatch, TextEffectsPatch } from '@nge/core';
 import { t } from './language';
 
 export interface SlotDraft {
@@ -53,21 +53,29 @@ export function slotPatch(seed: SlotDraft, draft: SlotDraft): SlotFormatPatch {
     return patch;
 }
 
-/** What OK sends: each set's changes, or the one change both are given, so that
- *  one Undo takes it back. The effects are for every script and stand with the
- *  Latin set. */
-export function slotCommands(
+const VALUES = ['fontFamily', 'fontSize', 'bold', 'italic'] as const;
+
+/** What OK sends, one undo step together (issue #1345): what both sets are
+ *  given alike goes to both, as from the ribbon, and with it the `effects`,
+ *  which are for every script; the rest goes to its own set. */
+export function slotFormats(
     latin: SlotFormatPatch,
     complex: SlotFormatPatch,
+    effects?: TextEffectsPatch,
 ): [FontSlot, SlotFormatPatch][] {
-    const alike = (['fontFamily', 'fontSize', 'bold', 'italic'] as const).every(
-        (key) => latin[key] === complex[key],
-    );
-    if (alike) return [['Both', latin]];
-    return [
-        ['Latin', latin],
-        ['ComplexScript', complex],
+    const alike = (key: (typeof VALUES)[number]) => latin[key] === complex[key];
+    const of = (from: SlotFormatPatch, shared: boolean): SlotFormatPatch =>
+        Object.fromEntries(
+            VALUES.filter((key) => from[key] !== undefined && alike(key) === shared).map(
+                (key) => [key, from[key]],
+            ),
+        );
+    const all: [FontSlot, SlotFormatPatch][] = [
+        ['Both', { ...of(latin, true), ...(effects && { effects }) }],
+        ['Latin', of(latin, false)],
+        ['ComplexScript', of(complex, false)],
     ];
+    return all.filter(([, format]) => Object.keys(format).length > 0);
 }
 
 /** Why `draft` cannot be applied, or `null`. */

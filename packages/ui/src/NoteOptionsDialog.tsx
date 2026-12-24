@@ -12,6 +12,7 @@ import {
     type BridgeSectionGeometry,
     type PageSetupScope,
 } from '@nge/core';
+import { createNoteCounts } from './ConvertNotesDialog';
 import { Dialog } from './Dialog';
 import { createAnswer } from './dialogAnswer';
 import { focusEditorInput } from './focus';
@@ -32,6 +33,8 @@ import './OptionsForm.css';
 export interface NoteOptionsDialogProps {
     open: boolean;
     onClose: () => void;
+    /** "Convert…": the dialog that does it takes the place of this one. */
+    onConvert: () => void;
 }
 
 export const NoteOptionsDialog: Component<NoteOptionsDialogProps> = (props) => {
@@ -50,6 +53,8 @@ export const NoteOptionsDialog: Component<NoteOptionsDialogProps> = (props) => {
         focusEditorInput();
     };
     const answer = createAnswer(close);
+    const { has } = createNoteCounts(() => props.open);
+    const canConvert = () => has().Footnotes + has().Endnotes > 0;
 
     createEffect(
         on(
@@ -93,6 +98,19 @@ export const NoteOptionsDialog: Component<NoteOptionsDialogProps> = (props) => {
             size="sm"
             footer={
                 <>
+                    <button
+                        class="nge-btn nge-options__aside"
+                        type="button"
+                        title={t(
+                            canConvert()
+                                ? 'Make endnotes of footnotes, or footnotes of endnotes'
+                                : 'There are no notes in this document',
+                        )}
+                        disabled={!canConvert()}
+                        onClick={() => props.onConvert()}
+                    >
+                        {t('Convert…')}
+                    </button>
                     <button class="nge-btn" type="button" onClick={close}>
                         {t('Cancel')}
                     </button>

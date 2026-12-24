@@ -12,7 +12,7 @@
 //! or handler:
 //!
 //! - `ApplyFormatting.attrs.font_size` - the run / mark / pending-format
-//!   size;
+//!   size, and that of every patch of `ApplyFormattingPatches`;
 //! - `ModifyStyle.properties.{run_props, complex_script}.font_size` - a
 //!   style's sizes;
 //! - `px_size` of `RenderPage` and `SetLayoutConfig` (the document's
@@ -47,6 +47,9 @@ fn optional(field: &'static str, value: Option<f32>) -> Option<Refused> {
 fn first_refused(cmd: &Command) -> Option<Refused> {
     match cmd {
         Command::ApplyFormatting { attrs, .. } => optional("attrs.font_size", attrs.font_size),
+        Command::ApplyFormattingPatches { patches } => patches
+            .iter()
+            .find_map(|p| optional("patches.font_size", p.font_size)),
         Command::ModifyStyle { properties, .. } => [
             ("properties.run_props.font_size", &properties.run_props),
             (

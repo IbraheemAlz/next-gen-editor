@@ -74,6 +74,46 @@ describe('the Font dialog effects', () => {
         expect(effectsProblem({ ...silent, scale: 601 })).toContain('Scale');
     });
 
+    /* Issue #1344 - what the text does not agree on is an empty box. */
+    it('opens empty where the text differs, and every value is a choice', () => {
+        const flags = { scale: true, spacing: true, position: true } as AttrsMixed;
+        const first = attrs({ hidden: false, scale_pct: 100, spacing_pt: 0, position_pt: 3 });
+        const seed = effectsSeed(first, flags);
+        expect(seed).toEqual({
+            hidden: false,
+            scale: undefined,
+            spacing: undefined,
+            position: undefined,
+        });
+        expect(effectsPatch(seed, seed)).toBeUndefined();
+        expect(effectsProblem(seed, seed)).toBeNull();
+        /* The first letter's own values too. */
+        const normal = {
+            ...seed,
+            scale: 100,
+            spacing: withWay(seed.spacing, 'normal', 1),
+            position: { way: 'more', by: 3 } as const,
+        };
+        expect(effectsPatch(seed, normal)).toEqual({
+            scale_pct: 100,
+            spacing_pt: 0,
+            position_pt: 3,
+        });
+        /* A number typed into the empty box and taken back says nothing. */
+        const emptied = { ...seed, scale: Number.NaN };
+        expect(effectsPatch(seed, emptied)).toBeUndefined();
+        expect(effectsProblem(emptied, seed)).toBeNull();
+        expect(effectsProblem(emptied, NO_EFFECTS)).toContain('Scale');
+        /* One differs, the others are shown. */
+        const some = effectsSeed(first, { scale: true } as AttrsMixed);
+        expect(some).toEqual({
+            hidden: false,
+            scale: undefined,
+            spacing: { way: 'normal', by: 0 },
+            position: { way: 'more', by: 3 },
+        });
+    });
+
     it('refuses what Word refuses', () => {
         expect(effectsProblem(NO_EFFECTS)).toBeNull();
         expect(effectsProblem({ ...NO_EFFECTS, scale: 0 })).toContain('Scale');

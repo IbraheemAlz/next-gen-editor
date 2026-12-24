@@ -175,6 +175,23 @@ impl Shapes<'_> {
     }
 }
 
+/// Issue #869 — what the `<pic:spPr>` of a picture made anew says behind its
+/// place: the outline it is cut to, what lies behind it, its border and its
+/// shadow. A picture behind the picture is not said again.
+pub(crate) fn look_xml(look: Option<&Shape>) -> String {
+    let Some(look) = look else {
+        return "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>".to_owned();
+    };
+    let mut out = String::new();
+    geometry_xml(&look.geometry, &mut out);
+    if !matches!(look.fill, ShapeFill::Picture { .. }) {
+        fill_xml(&look.fill, "", &mut out);
+    }
+    line_xml(look.line.as_ref(), &mut out);
+    shadow_xml(look.shadow.as_deref(), &mut out);
+    out
+}
+
 /// `true` for the shapes that join two points.
 pub(crate) fn is_connector(geometry: &ShapeGeometry) -> bool {
     const JOINING: [&str; 4] = [

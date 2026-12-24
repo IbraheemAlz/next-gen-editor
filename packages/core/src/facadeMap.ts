@@ -134,6 +134,7 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     INSERT_EQUATION: 'insertEquation',
     SET_EQUATION_LAYOUT: 'setEquationLayout',
     GO_TO_NOTE: 'goToNote',
+    CONVERT_NOTES: 'convertNotes',
     DELETE_TABLE: 'deleteTable',
     INSERT_ROW: 'insertRow',
     DELETE_ROW: 'deleteRow',
@@ -234,6 +235,7 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     SORT_TABLE: 'sortTable',
     DELETE_TABLE_SELECTION: 'deleteTableSelection',
     SORT_PARAGRAPHS: 'sortParagraphs',
+    MOVE_PARAGRAPHS: 'moveParagraphs',
     GET_TEXT_FIELDS: 'getTextFields',
     EDIT_COMMENT: 'editComment',
     CONVERT_TEXT_TO_TABLE: 'convertTextToTable',
@@ -260,6 +262,8 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     PROTECT_DOCUMENT: 'protectDocument',
     /* ---- Screen reader support (#1322) ---------------------------------- */
     SET_CARET_READING: 'setCaretReading',
+    /* ---- The Font dialog (#1345) ---------------------------------------- */
+    APPLY_FORMATTING_PATCHES: 'setSlotFormats',
     GET_STYLE_PROPERTIES: 'getStyleProperties', // the dialog that edits a style (#1348)
 };
 
@@ -301,6 +305,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         setFontFamily: ['APPLY_FORMATTING'],
         setFontSize: ['APPLY_FORMATTING'],
         setSlotFormat: ['APPLY_FORMATTING'],
+        setSlotFormats: ['APPLY_FORMATTING_PATCHES'],
         setColor: ['APPLY_FORMATTING'],
         setTextThemeColor: ['SET_TEXT_THEME_COLOR'],
         setHighlight: ['APPLY_FORMATTING'],
@@ -431,6 +436,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         sortTable: ['SORT_TABLE'],
         deleteTableSelection: ['DELETE_TABLE_SELECTION'],
         sortParagraphs: ['SORT_PARAGRAPHS'],
+        moveParagraphs: ['MOVE_PARAGRAPHS'],
         getTextFields: ['GET_TEXT_FIELDS'],
         convertTextToTable: ['CONVERT_TEXT_TO_TABLE'],
         convertTableToText: ['CONVERT_TABLE_TO_TEXT'],
@@ -464,6 +470,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         pasteHtml: ['PASTE_HTML'],
         raw: 'raw',
         goToNote: ['GO_TO_NOTE'],
+        convertNotes: ['CONVERT_NOTES'],
         newStyle: ['NEW_STYLE'],
         updateStyle: ['UPDATE_STYLE'],
         getParagraphProperties: ['GET_PARAGRAPH_PROPERTIES'],

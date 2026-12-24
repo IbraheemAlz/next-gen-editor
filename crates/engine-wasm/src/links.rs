@@ -434,6 +434,7 @@ impl Engine {
                 }
                 let note = note.map(|(anchor, rect)| bridge::NoteTip {
                     text: self.note_tip(anchor),
+                    endnote: anchor.kind == engine::NoteKind::Endnote,
                     rect,
                 });
                 Event::LinkTarget { link, note }

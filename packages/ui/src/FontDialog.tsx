@@ -19,21 +19,22 @@
  * selected text does not agree on is an empty box or an undecided check
  * mark (`fontSlots.ts`).
  *
- * Apply: per slot, only the fields the user changed go out, as ONE
- * `APPLY_FORMATTING` with that slot (`cmd.setSlotFormat`), or one for
- * both when both are given the same — at most two undo steps, and a mixed
- * selection keeps every attribute nobody touched. A changed family is loaded just in time first
- * (`registry.ensureFont`). The range is the engine's live selection; a
- * collapsed caret arms the formatting for the next keystroke. An
- * `Event::Error` reply is shown inline and the dialog stays open.
+ * Apply: only the fields the user changed go out, those of both sections and
+ * the effects as ONE `APPLY_FORMATTING_PATCHES` (`cmd.setSlotFormats`): one
+ * undo step (issue #1345), and a mixed selection keeps every attribute nobody
+ * touched. A changed family goes the way of the ribbon's (issue #1349): the
+ * text is in it at once, its file comes behind (`registry.bringFont`), and one
+ * that does not come is named in the bar under the ribbon. The range is the
+ * engine's live selection; a collapsed caret arms the formatting for the next
+ * keystroke. An `Event::Error` reply is shown inline and the dialog stays open.
  *
  * Issues #857 / #855 — below them, for text of every script: the Hidden
  * box and Word's "Advanced" values the engine lays out (scale, spacing,
- * position; `FontEffectsSection`). Their changes ride on the Latin
- * section's command, so the dialog stays at two undo steps at most.
+ * position; `FontEffectsSection`). Issue #1344 - over text that does not
+ * agree on one of them its box is empty too.
  *
  * Modal via the shared `<Dialog>` primitive (solid-js/web `<Portal>`).
- * Every control carries `data-nge-command="APPLY_FORMATTING"` (the
+ * Every control carries `data-nge-command="APPLY_FORMATTING_PATCHES"` (the
  * issue #342 parity matrix) and `data-nge-font-slot` for tests.
  */
 import {
@@ -51,10 +52,9 @@ import {
     createEditorState,
     useFontRegistry,
     type FontSlot,
-    type SlotFormatPatch,
 } from '@nge/core';
 import { Dialog } from './Dialog';
-import { refusalText } from './ErrorToast';
+import { createAnswer } from './dialogAnswer';
 import { effectsPatch, effectsProblem, effectsSeed, NO_EFFECTS } from './fontEffects';
 import { FontEffectsSection } from './FontEffectsSection';
 import {
@@ -62,7 +62,7 @@ import {
     MIN_PT,
     roundPt,
     sizeProblem,
-    slotCommands,
+    slotFormats,
     slotPatch,
     slotSeed,
     type SlotDraft,
@@ -144,8 +144,7 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
     });
     const [effects, setEffects] = createSignal(NO_EFFECTS);
     const [effectsWere, setEffectsWere] = createSignal(NO_EFFECTS);
-    const [busy, setBusy] = createSignal(false);
-    const [error, setError] = createSignal<string | null>(null);
+    const { problem, say, busy, send } = createAnswer(() => props.onClose());
 
     const seedOf = (key: SlotKey): SlotSeed => {
         const format = state.slotFormats()?.[key];
@@ -170,51 +169,43 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
             const shown = effectsSeed(state.attrsAtCaret(), state.attrsMixed());
             setEffectsWere(shown);
             setEffects(shown);
-            setError(null);
+            say('');
         });
     });
 
     const inRegistry = (id: string | undefined) => id !== undefined && registry.offers(id);
 
-    const patchFor = (key: SlotKey): SlotFormatPatch => {
-        const patch = slotPatch(seeds()[key], drafts[key]);
-        const changed = key === 'latin' && effectsPatch(effectsWere(), effects());
-        if (changed) patch.effects = changed;
-        return patch;
+    const changes = () => {
+        const of = (key: SlotKey) => slotPatch(seeds()[key], drafts[key]);
+        return slotFormats(
+            of('latin'),
+            of('complex_script'),
+            effectsPatch(effectsWere(), effects()),
+        );
     };
 
-    const apply = async () => {
+    const refusal = (): string | null => {
         for (const { key, legend } of SLOTS) {
             const refused = sizeProblem(seeds()[key], drafts[key]);
-            if (refused !== null) {
-                setError(`${t(legend)}: ${refused}`);
-                return;
-            }
+            if (refused !== null) return `${t(legend)}: ${refused}`;
         }
-        const problem = effectsProblem(effects());
-        if (problem !== null) {
-            setError(problem);
-            return;
-        }
-        setBusy(true);
-        setError(null);
-        try {
-            for (const [slot, patch] of slotCommands(patchFor('latin'), patchFor('complex_script'))) {
-                if (Object.keys(patch).length === 0) continue;
-                if (patch.fontFamily !== undefined) {
-                    await registry.ensureFont(patch.fontFamily);
-                    patch.fontFamily = registry.nameOf(patch.fontFamily);
-                }
-                const evt = await cmd.setSlotFormat(slot, patch);
-                if (evt.type === 'ERROR') throw new Error(refusalText(evt));
-            }
-            props.onClose();
-        } catch (e) {
-            setError(e instanceof Error ? e.message : String(e));
-        } finally {
-            setBusy(false);
-        }
+        return effectsProblem(effects(), effectsWere());
     };
+    const apply = () =>
+        send(() => {
+            const refused = refusal();
+            if (refused !== null) {
+                say(refused);
+                return false;
+            }
+            const formats = changes();
+            for (const [, format] of formats) {
+                if (format.fontFamily === undefined) continue;
+                void registry.bringFont(format.fontFamily);
+                format.fontFamily = registry.nameOf(format.fontFamily);
+            }
+            return formats.length > 0 ? cmd.setSlotFormats(formats) : undefined;
+        });
 
     return (
         <Dialog
@@ -235,7 +226,7 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
                         type="submit"
                         form={form}
                         disabled={busy()}
-                        data-nge-command="APPLY_FORMATTING"
+                        data-nge-command="APPLY_FORMATTING_PATCHES"
                     >
                         {t('Apply')}
                     </button>
@@ -260,7 +251,7 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
                                 hint={s.hint}
                                 id={s.id}
                                 slot={s.slot}
-                                data-nge-command="APPLY_FORMATTING"
+                                data-nge-command="APPLY_FORMATTING_PATCHES"
                                 draft={drafts[s.key]}
                                 placeholder={!inRegistry(seeds()[s.key].family)}
                                 seed={seeds()[s.key]}
@@ -276,9 +267,9 @@ export const FontDialog: Component<FontDialogProps> = (props) => {
                     draft={effects()}
                     onChange={(patch) => setEffects((e) => ({ ...e, ...patch }))}
                 />
-                <Show when={error()}>
+                <Show when={problem()}>
                     <div class="nge-form__hint nge-font-dialog__error" role="alert">
-                        {error()}
+                        {problem()}
                     </div>
                 </Show>
             </form>
@@ -294,7 +285,7 @@ export const SlotSection: Component<{
     slot: FontSlot;
     /** What the fields are sent with: a literal where the section is used,
      *  `tools/parity` reads it there. */
-    'data-nge-command': 'APPLY_FORMATTING' | 'MODIFY_STYLE';
+    'data-nge-command': 'APPLY_FORMATTING_PATCHES' | 'MODIFY_STYLE';
     draft: SlotDraft;
     seed: SlotSeed;
     /** The seed family is not a registry font: offer it as a disabled
