@@ -60,6 +60,7 @@ import type {
     BridgeWatermark,
     PageNumberPlace,
     Color,
+    BorderEdges,
     BridgeCellBorders,
     TablePropertiesPatch,
     TableAutoFit,
@@ -744,9 +745,13 @@ export interface EditorCommands {
      *  a click outside the box or `exitHeaderFooter()` returns to the
      *  body. */
     insertTextBox(widthEmu?: number, heightEmu?: number, at?: LogicalPos): Promise<Event>;
+    /** `edges`: the ones the command is about (issue #657); the others stay
+     *  every paragraph's own. Without it: the four sides, and the line
+     *  between paragraphs when `borders` has one. */
     setParagraphBorders(
         borders: BridgeCellBorders,
         range?: LogicalRange,
+        edges?: BorderEdges,
     ): Promise<Event>;
     clearParagraphBorders(range?: LogicalRange): Promise<Event>;
 
@@ -1394,11 +1399,12 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 width_emu: widthEmu,
                 height_emu: heightEmu,
             }),
-        setParagraphBorders: (borders, range) =>
+        setParagraphBorders: (borders, range, edges) =>
             dispatch({
                 type: 'SET_PARAGRAPH_BORDERS',
                 ...over(range),
                 borders,
+                ...(edges ? { edges } : {}),
             }),
         toggleList: (kind, range) =>
             dispatch({
@@ -1573,6 +1579,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                     bottom: undefined,
                     right: undefined,
                 },
+                edges: { top: true, left: true, bottom: true, right: true, between: true },
             }),
 
         openDocument: async (bytes, name, opts) => {

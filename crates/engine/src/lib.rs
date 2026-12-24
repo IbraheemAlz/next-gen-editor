@@ -164,7 +164,7 @@ mod change_case;
 mod change_case_tests;
 /// Issue #432 — `SetParagraphBorders` stores DIRECT borders.
 mod direct_borders;
-pub use direct_borders::BorderEdges;
+pub use direct_borders::{BorderEdges, BordersApart};
 #[cfg(test)]
 mod direct_borders_tests;
 pub mod fields;

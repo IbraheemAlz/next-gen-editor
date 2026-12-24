@@ -18603,6 +18603,7 @@ impl Engine {
         };
         let fonts = self.font_slots_of(&caret_style);
         let shown = self.shown_paragraph(&sel);
+        let borders_apart = self.borders_apart_over(&start, &end);
         /* Issue #801 — a selection's: the one all of its text is in. */
         let character_style_id = if start == end {
             caret_style.char_style.clone()
@@ -18652,8 +18653,8 @@ impl Engine {
             undo_depth: self.undo.depth(),
             list_ilvl: self.list_ilvl_for_caret(&shown),
             list_kind: self.list_kind_over(&start, &end),
-            paragraph_borders: self.paragraph_borders_for_caret(&shown),
-            paragraph_borders_mixed: self.paragraph_borders_mixed_over(&start, &end),
+            paragraph_borders: self.paragraph_borders_for_caret(&shown, borders_apart),
+            paragraph_borders_mixed: border_wire::lines_apart(borders_apart),
             editing_story: self.bridge_story_ref(),
             field_code_view: self.field_code_view,
             field_at_caret: self.field_ref_at_selection(&sel),
@@ -18981,15 +18982,21 @@ impl Engine {
     /// it reflects the live document instead of a local optimistic guess.
     /// Issue #432 — the edges it PAINTS: an explicit `none` edge (Word's
     /// removal of a style's border, which `SetParagraphBorders` now
-    /// stores) is no border to the picker.
-    fn paragraph_borders_for_caret(&self, path: &BridgeBlockPath) -> Option<BridgeCellBorders> {
+    /// stores) is no border to the picker. `apart`: over several paragraphs, an
+    /// edge names no distance from the text where theirs differ (#657).
+    fn paragraph_borders_for_caret(
+        &self,
+        path: &BridgeBlockPath,
+        apart: engine::BordersApart,
+    ) -> Option<BridgeCellBorders> {
         let engine_path = bridge_path_to_engine(path);
         self.with_selection_doc(|d| {
             let para = d.paragraph_at_path(&engine_path)?;
-            para.props
-                .borders
-                .as_ref()
-                .map(border_wire::paragraph_borders_to_bridge)
+            let borders = para.props.borders.as_ref()?;
+            Some(border_wire::paragraph_borders_to_bridge(
+                borders,
+                apart.spaces,
+            ))
         })
     }
 
@@ -19323,17 +19330,16 @@ impl Engine {
 
     /// Issue #657 — the edges a border dialog over the selection shows as
     /// mixed: the paragraphs its Apply reaches do not have them alike.
-    fn paragraph_borders_mixed_over(
+    fn borders_apart_over(
         &self,
         start: &BridgeLogicalPos,
         end: &BridgeLogicalPos,
-    ) -> Option<bridge::BorderEdges> {
+    ) -> engine::BordersApart {
         if start.path == end.path {
-            return None;
+            return engine::BordersApart::default();
         }
         let doc = &self.selection_doc();
-        doc.border_edges_apart(&self.formatted_paragraphs_in(doc, start, end))
-            .map(border_wire::edges_to_bridge)
+        doc.borders_apart(&self.formatted_paragraphs_in(doc, start, end))
     }
 
     /// Tri-state paragraph direction across the selection: `Some(dir)`

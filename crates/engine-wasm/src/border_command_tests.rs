@@ -245,6 +245,47 @@ fn paragraphs_that_differ_keep_what_the_command_is_not_about() {
 }
 
 #[test]
+fn one_line_at_two_distances_is_one_line() {
+    let near = "<w:pBdr><w:top w:val=\"single\" w:sz=\"8\" w:space=\"2\"/></w:pBdr>";
+    let source = letter(&format!("{}{}", boxed(ODD, "one"), boxed(near, "two")));
+    let mut e = open(&source);
+    select(&mut e, 0, 1);
+    let top = |pen: Option<u16>| {
+        let mut top = line(BridgeBorderStyle::Double, 6);
+        top.as_mut().expect("a line").space_pt = pen;
+        let edges = BorderEdges {
+            top: true,
+            ..Default::default()
+        };
+        let to = BridgeCellBorders {
+            top,
+            ..Default::default()
+        };
+        borders(to, Some(edges))
+    };
+    /* A line without a distance: each paragraph keeps its own. */
+    let (seen, mixed) = shown(apply(&mut e, top(None)));
+    assert!(!mixed.expect("the other edges").top);
+    let line = seen.top.expect("a line");
+    assert_eq!(
+        (line.style, line.space_pt),
+        (BridgeBorderStyle::Double, None)
+    );
+    let xml = document(&mut e);
+    for space in [10, 2] {
+        let edge = format!("<w:top w:val=\"double\" w:sz=\"6\" w:space=\"{space}\"");
+        assert_eq!(xml.matches(&edge).count(), 1, "{edge} in {xml}");
+    }
+    /* What was read, sent back, changes neither. */
+    let steps = e.undo.revision();
+    done(apply(&mut e, top(line.space_pt)));
+    assert_eq!(e.undo.revision(), steps);
+
+    let (seen, _) = shown(apply(&mut e, top(Some(5))));
+    assert_eq!(seen.top.expect("a line").space_pt, Some(5));
+}
+
+#[test]
 fn border_changes_are_recorded_and_taken_back() {
     let source = letter(&format!("{}{}{}", boxed(ODD, "one"), p("two"), p("three")));
     let one = |edges: BorderEdges, to: BridgeCellBorders| {

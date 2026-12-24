@@ -7,7 +7,8 @@
 
 use bridge::{BridgeBorderStroke, BridgeBorderStyle, BridgeCellBorders};
 use engine::{
-    BorderEdges, BorderLine, BorderStroke, BorderStyle, CellBorders, MAX_BORDER_SPACE_PT,
+    BorderEdges, BorderLine, BorderStroke, BorderStyle, BordersApart, CellBorders,
+    MAX_BORDER_SPACE_PT,
 };
 use serde::Deserialize;
 use serde::de::{IntoDeserializer, value::Error};
@@ -109,32 +110,39 @@ pub(crate) fn cell_borders_to_bridge(b: &CellBorders) -> BridgeCellBorders {
 }
 
 /// The edges of a paragraph that have a line, each with its distance from
-/// the text as it is laid out.
-pub(crate) fn paragraph_borders_to_bridge(b: &CellBorders) -> BridgeCellBorders {
-    let edge = |e: &Option<BorderStroke>| {
+/// the text as it is laid out — but for the edges `apart`, where the selected
+/// paragraphs have several.
+pub(crate) fn paragraph_borders_to_bridge(
+    b: &CellBorders,
+    apart: BorderEdges,
+) -> BridgeCellBorders {
+    let edge = |e: &Option<BorderStroke>, apart: bool| {
         let space = e.as_ref()?.space_pt.unwrap_or(0).min(MAX_BORDER_SPACE_PT);
         painted_stroke(e).map(|s| BridgeBorderStroke {
-            space_pt: Some(space),
+            space_pt: (!apart).then_some(space),
             ..s
         })
     };
     BridgeCellBorders {
-        top: edge(&b.top),
-        left: edge(&b.left),
-        bottom: edge(&b.bottom),
-        right: edge(&b.right),
-        between: edge(&b.inside_h),
+        top: edge(&b.top, apart.top),
+        left: edge(&b.left, apart.left),
+        bottom: edge(&b.bottom, apart.bottom),
+        right: edge(&b.right, apart.right),
+        between: edge(&b.inside_h, apart.between),
     }
 }
 
-pub(crate) fn edges_to_bridge(e: BorderEdges) -> bridge::BorderEdges {
-    bridge::BorderEdges {
+/// The edges whose line the selected paragraphs do not share, if there are
+/// any.
+pub(crate) fn lines_apart(apart: BordersApart) -> Option<bridge::BorderEdges> {
+    let e = apart.lines;
+    (e != BorderEdges::default()).then_some(bridge::BorderEdges {
         top: e.top,
         left: e.left,
         bottom: e.bottom,
         right: e.right,
         between: e.between,
-    }
+    })
 }
 
 #[cfg(test)]

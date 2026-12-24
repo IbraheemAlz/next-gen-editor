@@ -94,18 +94,26 @@ pub(crate) fn is_drawn(edge: &Option<BorderStroke>) -> bool {
     edge.as_ref().is_some_and(|s| s.style != BorderStyle::None)
 }
 
-/// Two edges look the same; a `w:space` nobody wrote is none. Two edges that
-/// paint nothing are equal whatever they are.
+fn drawn(edge: &Option<BorderStroke>) -> Option<&BorderStroke> {
+    edge.as_ref().filter(|_| is_drawn(edge))
+}
+
+/// The distance from the text; one nobody wrote is none.
+fn space(edge: &Option<BorderStroke>) -> u16 {
+    drawn(edge).and_then(|s| s.space_pt).unwrap_or(0)
+}
+
+/// Two edges have the same line. Two edges that paint nothing are equal
+/// whatever they are.
+fn same_line(a: &Option<BorderStroke>, b: &Option<BorderStroke>) -> bool {
+    let key = |s: &BorderStroke| (s.style.token().to_owned(), s.size_eighth_pt, s.color);
+    drawn(a).map(key) == drawn(b).map(key)
+}
+
+/// Two edges have the same line at the same distance from the text.
 fn same_look(a: &Option<BorderStroke>, b: &Option<BorderStroke>) -> bool {
-    let key = |s: &BorderStroke| {
-        (
-            s.style.token().to_owned(),
-            (s.size_eighth_pt, s.color, s.space_pt.unwrap_or(0)),
-            (s.shadow, s.frame),
-        )
-    };
-    let drawn = |e: &Option<BorderStroke>| e.as_ref().filter(|_| is_drawn(e)).map(key);
-    drawn(a) == drawn(b)
+    let key = |s: &BorderStroke| (s.shadow, s.frame);
+    same_line(a, b) && space(a) == space(b) && drawn(a).map(key) == drawn(b).map(key)
 }
 
 /// The explicit "no border" a paragraph or a cell writes to remove an edge
@@ -130,9 +138,9 @@ fn direct_edge(
     inherited: &Option<BorderStroke>,
     new_space: Option<u16>,
 ) -> Option<BorderStroke> {
-    let next = want.clone().filter(|_| is_drawn(want)).map(|want| {
-        let now = shown.as_ref().filter(|_| is_drawn(shown));
-        let before = now.or_else(|| inherited.as_ref().filter(|_| is_drawn(inherited)));
+    let next = drawn(want).cloned().map(|want| {
+        let now = drawn(shown);
+        let before = now.or_else(|| drawn(inherited));
         BorderStroke {
             space_pt: want
                 .space_pt
@@ -180,10 +188,19 @@ pub(crate) fn cell_borders_showing(
     (next != CellBorders::default()).then_some(next)
 }
 
+/// Issue #657 — the edges several paragraphs do not show alike.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BordersApart {
+    /// Some have another line there, or none.
+    pub lines: BorderEdges,
+    /// They stand at several distances from the text.
+    pub spaces: BorderEdges,
+}
+
 impl DocumentTree {
-    /// Issue #657 — the edges the paragraphs at `paths` do not show alike
-    /// (what a border dialog over them shows as mixed); `None`: they agree.
-    pub fn border_edges_apart(&self, paths: &[BlockPath]) -> Option<BorderEdges> {
+    /// Issue #657 — what a border dialog over the paragraphs at `paths` shows
+    /// as mixed.
+    pub fn borders_apart(&self, paths: &[BlockPath]) -> BordersApart {
         const ALL: BorderEdges = BorderEdges {
             between: true,
             ..BorderEdges::SIDES
@@ -193,17 +210,21 @@ impl DocumentTree {
             let para = self.paragraph_at_path(path)?;
             Some(para.props.borders.as_ref().unwrap_or(&bare))
         });
-        let first = each.next()?;
-        let mut apart = BorderEdges::default();
+        let mut apart = BordersApart::default();
+        let Some(first) = each.next() else {
+            return apart;
+        };
         for next in each {
             for Edge { get, named, .. } in EDGES {
-                *named(&mut apart) |= !same_look(get(first), get(next));
+                let (a, b) = (get(first), get(next));
+                *named(&mut apart.lines) |= !same_line(a, b);
+                *named(&mut apart.spaces) |= space(a) != space(b);
             }
-            if apart == ALL {
+            if apart.lines == ALL {
                 break;
             }
         }
-        (apart != BorderEdges::default()).then_some(apart)
+        apart
     }
 }
 

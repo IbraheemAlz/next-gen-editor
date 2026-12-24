@@ -508,8 +508,10 @@ pub enum Event {
         /// colour from the live document (mirrors how `cell_properties`
         /// feeds the cell border editor) instead of always opening blank.
         paragraph_borders: Option<BridgeCellBorders>,
-        /// Issue #657 — the edges the selected paragraphs do not have alike.
-        /// Absent: they agree, or there is one paragraph.
+        /// Issue #657 — the edges where the selected paragraphs have other
+        /// lines, or some have none. Absent: they agree, or there is one
+        /// paragraph. One line at several distances from the text is no edge
+        /// of these: its `space_pt` in `paragraph_borders` is absent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         paragraph_borders_mixed: Option<BorderEdges>,

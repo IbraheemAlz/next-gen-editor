@@ -350,7 +350,8 @@ paths:
   clamps `border: Npx` (a non-finite number is no width), `engine-wasm`
   `border_guard` REFUSES (`OutOfRange`, field named) a stroke width outside
   the range on `SetCellBorders` / `SetParagraphBorders`
-  (`borders.<edge>.size_eighth_pt`) and `point_guard` a `SetTabStops` list
+  (`borders.<edge>.size_eighth_pt`), a distance over 31 pt with it, and
+  `point_guard` a `SetTabStops` list
   over 64 (`stops (tab stop count)`), and `repair_bounds` clamps / truncates on
   restore. `first_point_field_beyond_bound` now covers both, so every
   `rpc_command` / `snapshot_decode` / `docx_reader` invariant holds them. A NEW
@@ -454,10 +455,19 @@ paths:
   `engine::StyleCascade::set_direct_borders`): an edge left as shown keeps
   what the paragraph had (its stroke with `w:space` / `w:shadow` /
   `w:frame`, or inheritance), an edge set to the style's inherits, a
-  cleared style edge is Word's explicit `w:val="none"`, `<w:between>`
-  stays; `props.borders` is the cascade's answer. So `ApplyStyle` /
-  `ModifyStyle` keep them and the writer has them; the picker's read-back
-  reports painted edges only.
+  cleared style edge is Word's explicit `w:val="none"`; `props.borders` is
+  the cascade's answer. So `ApplyStyle` / `ModifyStyle` keep them and the
+  writer has them; the picker's read-back reports painted edges only.
+- **A border tool never writes what the user did not set (issue #657).** The
+  command names its edges (`edges`); the others stay every paragraph's own.
+  `BridgeBorderStyle` has every line style of `ST_Border`, a variant's name IS
+  the token but for its first letter (`engine-wasm/src/border_wire.rs`, the one
+  conversion, no table), and a picture border is `Art`: read back, never asked
+  for, an edge sent with it stays. Over several paragraphs `borders_apart` says
+  where the lines differ (`paragraph_borders_mixed`) and where only the distance
+  does (no `space_pt`). The distance (0 to 31 pt) and the line between two
+  paragraphs (`between`) are in the same command (#824). The dialog's rules are
+  `packages/ui/src/borderDraft.ts`.
 - **Paragraph spacing cascades per gap, zeros included (issue #623).**
   `w:before` / `w:after` each come from the last level that NAMES them
   (§17.3.1.33), and an explicit `"0"` names one: the reader records it

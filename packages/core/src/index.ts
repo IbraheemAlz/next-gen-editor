@@ -266,6 +266,7 @@ export type {
     SelectionModifier,
     SelectionUnit,
     MoveDirection,
+    BorderEdges,
     BridgeBorderStyle,
     BridgeCellBorders,
     BridgeBorderStroke,
