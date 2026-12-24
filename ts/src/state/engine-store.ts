@@ -333,9 +333,6 @@ export interface ImageRectCss {
     /** Issue #162 — `ImageRect.band`: the header or footer it stands in, itself
      *  or in a text box there. */
     band: HeaderFooterArea | undefined;
-    /** Issue #554 — the picture's paragraph runs right-to-left, so its
-     *  visual left edge is the byte offset AFTER the sentinel. */
-    rtl: boolean;
     /** Issue #896 — Word's horizontal line: a size and nothing else. */
     line: boolean;
     /** Issue #167 — a text box: its border takes hold of it, a press inside
@@ -359,11 +356,8 @@ export interface ImageAddr {
     storyArea?: HeaderFooterArea | undefined;
     storyRid?: string | undefined;
     /** Issue #506 — set while the picture is selected but no
-     *  `GET_IMAGE_RECTS` reply has listed it yet (one just put in): what the
-     *  key path needs meanwhile. */
-    unlisted?: { rtl: boolean };
-    /** Issue #789 — `SelectedObject.inserted`. */
-    inserted?: true;
+     *  `GET_IMAGE_RECTS` reply has listed it yet (one just put in). */
+    unlisted?: true;
 }
 const [imageRectsSig, setImageRectsSig] = createSignal<ImageRectCss[]>([]);
 const [selectedImageSig, setSelectedImageSig] = createSignal<ImageAddr | null>(null, {
@@ -372,8 +366,7 @@ const [selectedImageSig, setSelectedImageSig] = createSignal<ImageAddr | null>(n
         (a !== null &&
             b !== null &&
             sameImageAddr(a, b) &&
-            a.inserted === b.inserted &&
-            a.unlisted?.rtl === b.unlisted?.rtl),
+            a.unlisted === b.unlisted),
 });
 /* Issue #506 — the caret overlay stays hidden while this is set: a command
  * has left the object selection, and until it is answered the last caret is
@@ -443,7 +436,7 @@ export function imageAtPoint(
  *  engine there. Resolves when the engine has answered. */
 export async function selectImage(
     client: Pick<EngineClient, 'dispatch'>,
-    im: Omit<SelectedImageForKeys, 'rtl' | 'floating'>,
+    im: Omit<SelectedImageForKeys, 'floating'>,
 ): Promise<void> {
     const story = storyOfImage(im);
     const { path, at } = im;
@@ -461,14 +454,13 @@ export async function selectImage(
  *  pictures; `null` when the list, being `listed`, does not have it. A picture
  *  in a text box needs the list, which names the boxes around it. */
 function imageAddr(object: SelectedObject, listed: boolean): ImageAddr | null {
-    const { path, at, story, rtl } = object;
-    const inserted = object.inserted && { inserted: true as const };
+    const { path, at, story } = object;
     const im = imageRectsSig().find(
         (r) => r.at === at && samePath(r.path, path) && storyMatches(r, story),
     );
     if (im) {
         const { storyArea, storyRid } = im;
-        return { path, at, story: im.story, storyArea, storyRid, ...inserted };
+        return { path, at, story: im.story, storyArea, storyRid };
     }
     if (listed || story?.area === 'TextBox') return null;
     return {
@@ -477,8 +469,7 @@ function imageAddr(object: SelectedObject, listed: boolean): ImageAddr | null {
         story: [],
         storyArea: story?.area as HeaderFooterArea | undefined,
         storyRid: story?.rid,
-        unlisted: { rtl },
-        ...inserted,
+        unlisted: true,
     };
 }
 
@@ -486,7 +477,7 @@ function imageAddr(object: SelectedObject, listed: boolean): ImageAddr | null {
  *  `KeyedImage`). */
 export type SelectedImageForKeys = Pick<
     ImageRectCss,
-    'path' | 'at' | 'story' | 'storyRid' | 'storyArea' | 'band' | 'rtl' | 'floating'
+    'path' | 'at' | 'story' | 'storyRid' | 'storyArea' | 'band' | 'floating'
 >;
 
 /** Issue #863 — the selected picture or shape as the page shows it, for the
@@ -513,7 +504,6 @@ export function selectedImageForKeys(): SelectedImageForKeys | undefined {
             storyRid: sel.storyRid ?? '',
             storyArea: sel.storyArea,
             band: undefined,
-            rtl: sel.unlisted.rtl,
             floating: false,
         };
     }
@@ -768,7 +758,6 @@ export function createEngineStore(client: EngineClient) {
                 storyRid: im.story_rid ?? '',
                 storyArea: im.story_area,
                 band: im.band,
-                rtl: im.rtl ?? false,
                 line: im.line ?? false,
                 textBox: im.text_box ?? false,
                 look: im.look,

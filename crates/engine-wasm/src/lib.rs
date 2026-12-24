@@ -12764,6 +12764,7 @@ impl Engine {
                 image,
                 fit,
                 more,
+                pasted: _,
             } => {
                 let images = std::iter::once(image).chain(more).collect();
                 self.at_caret(at, |e, at| e.do_insert_images(at, images, fit))
@@ -18706,8 +18707,9 @@ impl Engine {
         /* Issue #615 — from the anchor the user placed, not a row edge
         the selection snapped it to. */
         let anchor = self
-            .extension_ends()
-            .map_or_else(|| to.clone(), |(anchor, _)| anchor);
+            .object_anchor(&to)
+            .or_else(|| self.extension_ends().map(|(anchor, _)| anchor))
+            .unwrap_or_else(|| to.clone());
         /* Issues #77 / #570 — the moving end snaps out of a field AWAY
         from the anchor (and an anchor left inside a field the moving end
         is not in grows away from it), so every field the range reaches
@@ -18999,8 +19001,11 @@ impl Engine {
             && sel.anchor != sel.caret
         {
             let going_right = direction == MoveDirection::Right;
-            let forward = going_right != para_rtl;
             let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
+            let forward = match sel.kind {
+                SelectionKind::Object { .. } => self.leads_over(&start, &end, going_right),
+                _ => going_right != para_rtl,
+            };
             if let Some((to, affinity, hint)) = self.step_out_of_control(&start, &end, going_right)
             {
                 self.pending_format = None;
@@ -19031,6 +19036,7 @@ impl Engine {
             });
             return self.selection_changed();
         }
+        self.face_object(&mut sel, direction, extend);
         let mut new_affinity = self.caret_affinity;
         /* Epic #555 (memo §1) — a logical move shows a wrap point at the
         start of the next line; End keeps the caret at the end of its
@@ -37176,6 +37182,7 @@ mod snapshot_tests {
                 },
                 fit: bridge::ImageFit::Original,
                 more: Vec::new(),
+                pasted: false,
             },
         );
         assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
@@ -39344,6 +39351,7 @@ mod wire_validation_tests {
                 },
                 fit: bridge::ImageFit::Original,
                 more: Vec::new(),
+                pasted: false,
             },
         );
         assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
@@ -40173,6 +40181,10 @@ mod live_place_tests;
 /// Issues #1024 / #903 — what every command does with a picture selected.
 #[cfg(test)]
 mod object_selection_tests;
+
+/// Issue #1388 — a picture reached from the text by keys, and the keys from there.
+#[cfg(test)]
+mod object_by_keys_tests;
 
 /// Issues #1143 / #1146 — "off" over a style that says "on", on the page.
 #[cfg(test)]
