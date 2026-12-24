@@ -60,7 +60,7 @@ paths:
   layout that holds one is made in full, never from the last one (`Reuse::held`).
 - **A picture's relationship belongs to the part it stands in** (`media_plan.rs`): the same picture in the body and
   in a header is one file and two rows. An inserted picture nothing shows any more is not written, nor is one of the
-  opened file that was deleted (#299, `gone_parts.rs`; `SourcePackage::pictures_named` remembers what the text named,
+  opened file that was deleted (#299, `gone_parts.rs`; `SourcePackage::rows_named` remembers what the text named,
   for its source is not kept). One that nothing named when the file was read stays.
 - **A part is a picture because an IMAGE relationship leads to it** (#223), wherever it lies: an embedded object or a
   film in `word/media/` is none. Its name may be escaped in the relationship or in the archive (`target_candidates`).

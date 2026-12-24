@@ -1002,11 +1002,11 @@ fn read_entries_scoped(
     carries the source package: the UI save path (`writer::save_docx`)
     re-emits every sibling part through `write_docx` instead of
     synthesizing a minimal package that drops them. */
-    let pictures_named = gone_parts::pictures_named(&other_entries, &part_names.main, &xml);
+    let rows_named = gone_parts::rows_named(&other_entries, &part_names.main, &xml);
     let package = engine::SourcePackage {
         signed_as,
         drawings_alike,
-        pictures_named,
+        rows_named,
         ..engine::SourcePackage::from_entries(other_entries.iter().cloned())
     };
     package.share_with(&mut document.media);

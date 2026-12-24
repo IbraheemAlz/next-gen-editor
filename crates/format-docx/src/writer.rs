@@ -6046,16 +6046,16 @@ fn write_docx_parts(
                 })
             })
             .collect();
-        /* The source of the main part is not kept. Its pictures that were
-        deleted (issue #299), and the file another picture took the place of
+        /* The source of the main part is not kept. What was deleted from it
+        (issues #299 / #1443), and the file another picture took the place of
         (issue #1237), are known by their relationships. */
-        let mut pictures = crate::media_plan::replaced_files(doc);
-        let named = doc.source_package.iter().flat_map(|p| &p.pictures_named);
-        pictures.extend(named.cloned());
-        if !pictures.is_empty() {
+        let mut before = crate::media_plan::replaced_files(doc);
+        let named = doc.source_package.iter().flat_map(|p| &p.rows_named);
+        before.extend(named.cloned());
+        if !before.is_empty() {
             rewritten.push(Rewritten {
                 part: &names.main,
-                before: Before::Only(&pictures),
+                before: Before::Only(&before),
                 written: &doc_xml,
             });
         }

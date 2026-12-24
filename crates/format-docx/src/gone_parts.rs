@@ -2,8 +2,8 @@
 //! when the notes part is written anew; its picture, its chart with the
 //! workbook behind it and the addresses of its links are rows of that part's
 //! relationships and parts of their own. So is the file of a picture that
-//! another one took the place of (issue #1237), and what was deleted from a
-//! header or a footer, and a picture deleted from the text (issue #299).
+//! another one took the place of (issue #1237), and what was deleted from the
+//! text, a header or a footer (issues #299 / #1443).
 //!
 //! A row goes when the part named it and names it no more. A part goes when
 //! only such rows led to it, and with it its own relationships and its
@@ -11,11 +11,10 @@
 //! when the file was read are not this note's.
 
 use crate::error::DocxError;
-use crate::media_plan::{IMAGE_REL_TYPE, Package};
+use crate::media_plan::Package;
 use crate::opc::part_names::{PartNames, rels_entry_name};
-use crate::opc::relationships::parse_relationships;
+use crate::opc::relationships::{Relationship, parse_relationships};
 use crate::opc::rows::{CONTENT_TYPES_PART, cut_content_types, cut_relationships};
-use crate::schema::family::same_uri;
 use quick_xml::events::Event;
 use quick_xml::reader::Reader;
 use std::borrow::Cow;
@@ -78,7 +77,9 @@ impl GoneParts {
             let Some(now) = named_in(change.written, &ids) else {
                 continue;
             };
-            let gone: HashSet<String> = before.difference(&now).cloned().collect();
+            let mut gone: HashSet<String> = before.difference(&now).cloned().collect();
+            let drawings = drawings_with(&package, change.part, &gone);
+            gone.extend(drawings);
             if !gone.is_empty() {
                 cut.insert(change.part, gone);
             }
@@ -137,12 +138,58 @@ impl GoneParts {
     }
 }
 
-/// Issue #299 — the relationships of pictures that the main part `main`, `xml`,
-/// names, in order. The package keeps them, and not the part.
-pub(crate) fn pictures_named(entries: &[(String, Vec<u8>)], main: &str, xml: &[u8]) -> Vec<String> {
+/// What a person can delete from the text, by the last word of the type of its
+/// relationship. A header, a footer and whatever holds the document together
+/// are not among them.
+const DELETABLE: [&str; 15] = [
+    "image",
+    "hyperlink",
+    "chart",
+    "chartEx",
+    "oleObject",
+    "package",
+    "control",
+    "diagramData",
+    "diagramLayout",
+    "diagramQuickStyle",
+    "diagramColors",
+    "diagramDrawing",
+    "video",
+    "audio",
+    "media",
+];
+
+fn kind(row: &Relationship) -> &str {
+    let (_, last) = row.rel_type.rsplit_once('/').unwrap_or_default();
+    last
+}
+
+/// The drawing of a SmartArt is named in its data, not in the text: the rows of
+/// `part` that lead to the drawings of those whose data is among `gone`.
+fn drawings_with(package: &Package<'_>, part: &str, gone: &HashSet<String>) -> HashSet<String> {
+    let rows = package.rows_of(part);
+    let drawings = rows.iter().filter(|(r, _)| kind(r) == "diagramDrawing");
+    let drawings: HashSet<String> = drawings.map(|(r, _)| r.id.clone()).collect();
+    if drawings.is_empty() {
+        return drawings;
+    }
+    let named_by = |those_gone: bool| -> HashSet<String> {
+        rows.iter()
+            .filter(|(r, _)| kind(r) == "diagramData" && gone.contains(&r.id) == those_gone)
+            .filter_map(|(_, data)| named_in(package.part(data.as_deref()?)?, &drawings))
+            .flatten()
+            .collect()
+    };
+    &named_by(true) - &named_by(false)
+}
+
+/// Issues #299 / #1443 — the relationships that the main part `main`, `xml`,
+/// names for what can be deleted from it, in order. The package keeps them, and
+/// not the part.
+pub(crate) fn rows_named(entries: &[(String, Vec<u8>)], main: &str, xml: &[u8]) -> Vec<String> {
     let rows = Package::of_entries(entries).rows_of(main).into_iter();
-    let pictures = rows.filter(|(row, _)| same_uri(&row.rel_type, IMAGE_REL_TYPE));
-    let ids: HashSet<String> = pictures.map(|(row, _)| row.id).collect();
+    let rows = rows.filter(|(row, _)| DELETABLE.contains(&kind(row)));
+    let ids: HashSet<String> = rows.map(|(row, _)| row.id).collect();
     if ids.is_empty() {
         return Vec::new();
     }

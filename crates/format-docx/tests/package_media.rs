@@ -397,3 +397,146 @@ fn a_picture_deleted_from_a_header_leaves_the_file() {
     let rels = parse_relationships(entry(&out, "word/_rels/header1.xml.rels")).expect("rels");
     assert!(rels.by_id("rId2").is_none());
 }
+
+/// Issue #1443 — what else a person deletes from the text goes with it: a chart
+/// with its workbook, an embedded object with its preview, a SmartArt with its
+/// drawing, the address of a link. What a second chart names stays.
+#[test]
+fn what_is_deleted_from_the_text_leaves_the_file() {
+    fn frame(uri: &str, inside: &str) -> String {
+        format!(
+            r#"<w:p><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="914400" cy="457200"/><wp:docPr id="40" name="Object"/><wp:cNvGraphicFramePr/><a:graphic><a:graphicData uri="{uri}">{inside}</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+        )
+    }
+    const CHART: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+    const DIAGRAM: &str = "http://schemas.openxmlformats.org/drawingml/2006/diagram";
+    const OF_WORD: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    const OF_2007: &str = "http://schemas.microsoft.com/office/2007/relationships";
+    let chart = |id: &str| {
+        frame(
+            CHART,
+            &format!(r#"<c:chart xmlns:c="{CHART}" r:id="{id}"/>"#),
+        )
+    };
+    let paragraphs = [
+        chart("rId80"),
+        chart("rId81"),
+        r#"<w:p><w:r><w:object><v:shape xmlns:v="urn:schemas-microsoft-com:vml" id="s1" style="width:50pt;height:50pt"><v:imagedata r:id="rId82"/></v:shape><o:OLEObject xmlns:o="urn:schemas-microsoft-com:office:office" Type="Embed" ProgID="Excel.Sheet.12" ShapeID="s1" DrawAspect="Content" ObjectID="_1" r:id="rId83"/></w:object></w:r></w:p>"#.to_string(),
+        r#"<w:p><w:hyperlink r:id="rId84"><w:r><w:t>our plans</w:t></w:r></w:hyperlink></w:p>"#.to_string(),
+        frame(
+            DIAGRAM,
+            &format!(r#"<dgm:relIds xmlns:dgm="{DIAGRAM}" r:dm="rId85" r:lo="rId86" r:qs="rId87" r:cs="rId88"/>"#),
+        ),
+    ];
+    let rows = [
+        ("rId80", OF_WORD, "chart", "charts/chart1.xml"),
+        ("rId81", OF_WORD, "chart", "charts/chart2.xml"),
+        ("rId82", OF_WORD, "image", "media/preview.png"),
+        ("rId83", OF_WORD, "package", "embeddings/sheet.xlsx"),
+        ("rId85", OF_WORD, "diagramData", "diagrams/data1.xml"),
+        ("rId86", OF_WORD, "diagramLayout", "diagrams/layout1.xml"),
+        (
+            "rId87",
+            OF_WORD,
+            "diagramQuickStyle",
+            "diagrams/quickStyle1.xml",
+        ),
+        ("rId88", OF_WORD, "diagramColors", "diagrams/colors1.xml"),
+        ("rId89", OF_2007, "diagramDrawing", "diagrams/drawing1.xml"),
+    ];
+    let row = |(id, family, kind, target): (&str, &str, &str, &str)| {
+        format!(r#"<Relationship Id="{id}" Type="{family}/{kind}" Target="{target}"/>"#)
+    };
+    let link = format!(
+        r#"<Relationship Id="rId84" Type="{OF_WORD}/hyperlink" Target="https://example.com/plans" TargetMode="External"/>"#
+    );
+    let all_rows = rows.map(row).concat() + &link + "</Relationships>";
+    let book = format!(
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{OF_WORD}/package" Target="../embeddings/numbers.xlsx"/></Relationships>"#
+    );
+    let space = format!(
+        r#"<c:chartSpace xmlns:c="{CHART}"><c:chart><c:plotArea/></c:chart></c:chartSpace>"#
+    );
+    let data = format!(
+        r#"<dgm:dataModel xmlns:dgm="{DIAGRAM}" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><dgm:extLst><a:ext uri="http://schemas.microsoft.com/office/drawing/2008/diagram"><dsp:dataModelExt xmlns:dsp="http://schemas.microsoft.com/office/drawing/2008/diagram" relId="rId89"/></a:ext></dgm:extLst></dgm:dataModel>"#
+    );
+    let mut source = entries(FIXTURE);
+    for (name, bytes) in &mut source {
+        let part = String::from_utf8_lossy(bytes).into_owned();
+        let changed = match name.as_str() {
+            "word/document.xml" => {
+                let end = part.rfind("<w:sectPr").expect("the section");
+                [&part[..end], &paragraphs.concat(), &part[end..]].concat()
+            }
+            MAIN_RELS => part.replace("</Relationships>", &all_rows),
+            _ => continue,
+        };
+        *bytes = changed.into_bytes();
+    }
+    let new_parts: [(&str, &str); 12] = [
+        ("word/charts/chart1.xml", space.as_str()),
+        ("word/charts/_rels/chart1.xml.rels", &book),
+        ("word/charts/chart2.xml", &space),
+        ("word/charts/_rels/chart2.xml.rels", &book),
+        ("word/embeddings/numbers.xlsx", "numbers"),
+        ("word/media/preview.png", "preview"),
+        ("word/embeddings/sheet.xlsx", "sheet"),
+        ("word/diagrams/data1.xml", &data),
+        ("word/diagrams/layout1.xml", "<layout/>"),
+        ("word/diagrams/quickStyle1.xml", "<style/>"),
+        ("word/diagrams/colors1.xml", "<colors/>"),
+        ("word/diagrams/drawing1.xml", "<drawing/>"),
+    ];
+    let count = new_parts.len();
+    source.extend(new_parts.map(|(name, text)| (name.to_string(), text.as_bytes().to_vec())));
+    let archive = read_docx(&packed(&source)).expect("read");
+    let first = archive.document.blocks.len() - paragraphs.len();
+
+    /* Which of the new parts a save has when these paragraphs are deleted. */
+    let left = |deleted: &[usize]| -> (Vec<String>, String) {
+        let mut doc = archive.document.clone();
+        for paragraph in deleted.iter().rev() {
+            doc.blocks.remove(first + paragraph);
+        }
+        let out = entries(&write_docx(&archive, &doc).expect("write"));
+        let is_new = |name: &str| new_parts.iter().any(|(new, _)| *new == name);
+        let names = out.iter().map(|(name, _)| name.clone());
+        let rels = String::from_utf8_lossy(entry(&out, MAIN_RELS)).into_owned();
+        (names.filter(|name| is_new(name)).collect(), rels)
+    };
+    let (all, rels) = left(&[]);
+    assert_eq!(all.len(), count, "nothing deleted: {all:?}");
+    assert!(rels.contains("example.com/plans"));
+
+    let (parts, rels) = left(&[0]);
+    assert!(!parts.iter().any(|p| p.contains("chart1")), "{parts:?}");
+    assert_eq!(parts.len(), count - 2, "the second chart has the numbers");
+    assert!(!rels.contains("rId80"), "{rels}");
+    let (parts, _) = left(&[0, 1]);
+    assert!(
+        !parts
+            .iter()
+            .any(|p| p.contains("chart") || p.contains("numbers"))
+    );
+    assert_eq!(parts.len(), count - 5, "{parts:?}");
+
+    let (parts, _) = left(&[2]);
+    assert!(
+        !parts
+            .iter()
+            .any(|p| p.contains("sheet") || p.contains("preview"))
+    );
+    assert_eq!(parts.len(), count - 2, "{parts:?}");
+
+    let (parts, rels) = left(&[3]);
+    assert!(!rels.contains("example.com/plans"), "{rels}");
+    assert_eq!(parts.len(), count, "a link has no part");
+
+    let (parts, rels) = left(&[4]);
+    assert!(!parts.iter().any(|p| p.contains("diagrams")), "{parts:?}");
+    assert_eq!(parts.len(), count - 5, "{parts:?}");
+    assert!(
+        !rels.contains("rId89"),
+        "the drawing its data names: {rels}"
+    );
+}
