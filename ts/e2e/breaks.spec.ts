@@ -1,7 +1,9 @@
 import { test, expect, type Page } from '@playwright/test';
+import { copied } from './helpers/clipboard';
 import { boot, burst, documentText, openTab, settle } from './helpers/editor';
 import { documentXml, readZipEntry, storedDocx } from './helpers/docx';
 import { clickRect, insertPng, RED, textWithPictures, waitForImages } from './helpers/images';
+import { expectNoMessage, toast } from './helpers/messages';
 import { block, caretRectAt, client, inCell, openDocx, p, tbl } from './helpers/tables';
 
 /* Issues #1041 / #871 - page and column breaks through the real keys and the
@@ -143,7 +145,7 @@ test('in a table cell the keys do nothing and say nothing', async ({ page }) => 
     await page.keyboard.press('Control+Enter');
     await page.keyboard.press('Control+Shift+Enter');
     expect(await saved(page)).toEqual(before);
-    await expect(page.locator('.nge-toast')).toHaveText('');
+    await expectNoMessage(toast(page));
     await openTab(page, 'Layout');
     await page.getByRole('button', { name: 'Insert break' }).click();
     for (const name of [/^Page Break/, /^Column Break/]) {
@@ -176,7 +178,8 @@ test('with a picture selected a break goes behind it', async ({ page }) => {
     }
 });
 
-test('copied breaks are pasted as breaks', async ({ page }) => {
+test('copied breaks are pasted as breaks', async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
     await open(page, p('one two') + TWO_COLUMNS, 'one two');
     await page.keyboard.press('Control+Home');
     for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowRight');
@@ -185,13 +188,12 @@ test('copied breaks are pasted as breaks', async ({ page }) => {
     await page.keyboard.press('Control+Enter');
     await page.keyboard.type('three');
     await page.keyboard.press('Control+KeyA');
-    await page.keyboard.press('Control+KeyC');
-    await settle(page);
+    await copied(page, () => page.keyboard.press('Control+KeyC'));
     await page.keyboard.press('Control+End');
     await page.keyboard.press('Enter');
     await page.keyboard.press('Control+KeyV');
-    const copied = ['one ', 'two', PAGE, 'three'];
-    await expect.poll(() => lines(page)).toEqual([...copied, ...copied]);
+    const text = ['one ', 'two', PAGE, 'three'];
+    await expect.poll(() => lines(page)).toEqual([...text, ...text]);
     await expect(separator(page, 'Column break')).toHaveCount(2);
 });
 

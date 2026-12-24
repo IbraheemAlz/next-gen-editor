@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { count, editorPage, pasteKeys, putOnClipboard, savedXml } from './helpers/clipboard';
+import { openFile } from './helpers/files';
 
 /* Issue #1042 — Word, Excel and most pages keep their look in the rules of a
  * `<style>` sheet, and the element only names a class. Pasted through the
@@ -36,7 +37,7 @@ test('an opened page has the look of its sheet, and what it hides stays out', as
     context,
 }) => {
     const page = await editorPage(context);
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name: 'page.html',
         mimeType: 'text/html',
         buffer: Buffer.from(
@@ -47,7 +48,6 @@ test('an opened page has the look of its sheet, and what it hides stays out', as
             'utf8',
         ),
     });
-    await expect(page.locator('.a11y-mirror')).toContainText('Blue', { timeout: 15_000 });
     const xml = await savedXml(page);
     expect(xml).toMatch(/<w:i\/>.*w:val="C00000".*Lead text/s);
     expect(xml).not.toContain('secret');

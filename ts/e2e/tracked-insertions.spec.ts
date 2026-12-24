@@ -59,8 +59,7 @@ const WHAT: {
         insert: async (page) => {
             await openTab(page, 'Insert');
             await page.getByRole('button', { name: 'Insert text box' }).click();
-            const close = page.getByRole('button', { name: 'Close text box editing' });
-            if (await close.isVisible()) await close.click();
+            await page.getByRole('button', { name: 'Close text box editing' }).click();
         },
         markup: /<w:txbxContent>/,
     },

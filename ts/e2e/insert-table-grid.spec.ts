@@ -73,6 +73,7 @@ test('the arrow keys choose, from right to left too', async ({ page }) => {
     await expect(marked(page)).toHaveCount(0);
     await page.keyboard.press('Escape');
     await expect(button(page)).toBeFocused();
+    await settle(page);
     expect(await tables(page)).toEqual([]);
 
     await page.evaluate(() => (document.documentElement.dir = 'rtl'));

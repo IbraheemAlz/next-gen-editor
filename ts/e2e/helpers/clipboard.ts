@@ -131,14 +131,18 @@ export async function putOnClipboard(page: Page, html: string, plain = ''): Prom
     );
 }
 
-/** Ctrl+C with the keyboard; the clipboard once `marker` is in its HTML. */
-export async function copyKeys(page: Page, marker: string): Promise<Record<string, string>> {
+/** Ctrl+C or Ctrl+X with the keyboard; what it puts on the clipboard, `marker`
+ *  in its HTML. */
+export async function copyKeys(
+    page: Page,
+    marker: string,
+    key: 'Control+c' | 'Control+x' = 'Control+c',
+): Promise<Record<string, string>> {
     await page.bringToFront();
-    await page.keyboard.press('Control+c');
-    await expect
-        .poll(async () => (await flavours(page))['text/html'] ?? '', { timeout: 10_000 })
-        .toContain(marker);
-    return flavours(page);
+    await copied(page, () => page.keyboard.press(key));
+    const clip = await flavours(page);
+    expect(clip['text/html']).toContain(marker);
+    return clip;
 }
 
 /** Ctrl+V with the keyboard; back when the engine has answered it. */
