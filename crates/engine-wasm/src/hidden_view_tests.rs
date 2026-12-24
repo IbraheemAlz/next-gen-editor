@@ -479,7 +479,7 @@ fn second_item(pieces: &[(&str, bool)]) -> Engine {
     e
 }
 
-fn level(e: &Engine, idx: usize) -> Option<u8> {
+fn level(e: &Engine, idx: u32) -> Option<u8> {
     let p = e.undo.current().nth_paragraph(idx).expect("a paragraph");
     p.list_item.map(|i| i.ilvl)
 }

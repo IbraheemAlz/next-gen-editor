@@ -120,35 +120,46 @@ fn arm_attrs(e: &mut Engine, attrs: TextAttrsPatch) {
 fn ink(e: &Engine, composing: bool) -> Vec<String> {
     let (pages, ..) = e.build_pages(e.scale(), composing, None).expect("layout");
     let mut out = Vec::new();
-    let mut read = |blocks: &[LayoutBlock]| {
-        for p in blocks.iter().filter_map(LayoutBlock::as_paragraph) {
-            out.push(format!("paragraph {:?} {:?}", p.origin, p.size));
-            for l in &p.lines {
-                let (at, base) = (l.origin, l.baseline);
-                out.push(format!("line {at:?} {base} {} {}", l.height, l.width));
-                for r in &l.runs {
-                    let look = layout::TextAttrs {
-                        underline: engine::UnderlineStyle::None,
-                        ..r.attrs
-                    };
-                    out.extend(r.glyphs.iter().map(|g| {
-                        let place = (g.x_advance, g.x_offset, g.y_offset);
-                        format!("{} {:?} {place:?} {look:?}", g.id, r.font)
-                    }));
-                }
-            }
-        }
-    };
     for page in &pages {
-        read(&page.blocks);
+        read(&page.blocks, &mut out);
         for band in [&page.header, &page.footer].into_iter().flatten() {
-            read(&band.blocks);
+            read(&band.blocks, &mut out);
         }
         for note in &page.footnotes.entries {
-            read(&note.blocks);
+            read(&note.blocks, &mut out);
         }
     }
     out
+}
+
+fn read(blocks: &[LayoutBlock], out: &mut Vec<String>) {
+    for block in blocks {
+        let p = match block {
+            LayoutBlock::Paragraph(p) => p,
+            LayoutBlock::Table(t) => {
+                for cell in t.rows.iter().flat_map(|r| &r.cells) {
+                    out.push(format!("cell {:?}", cell.size));
+                    read(&cell.content, out);
+                }
+                continue;
+            }
+        };
+        out.push(format!("paragraph {:?} {:?}", p.origin, p.size));
+        for l in &p.lines {
+            let (at, base) = (l.origin, l.baseline);
+            out.push(format!("line {at:?} {base} {} {}", l.height, l.width));
+            for r in &l.runs {
+                let look = layout::TextAttrs {
+                    underline: engine::UnderlineStyle::None,
+                    ..r.attrs
+                };
+                out.extend(r.glyphs.iter().map(|g| {
+                    let place = (g.x_advance, g.x_offset, g.y_offset);
+                    format!("{} {:?} {place:?} {look:?}", g.id, r.font)
+                }));
+            }
+        }
+    }
 }
 
 /// Compose `text` where the selection is and commit it: nothing on the page
@@ -253,21 +264,69 @@ fn a_composition_over_a_selection_or_beside_hidden_text_looks_like_its_commit() 
     commits_unchanged(&mut e, "new", "behind a hidden run");
 
     // What is about to be hidden shows until it is committed.
-    let hide = TextAttrsPatch {
-        effects: Some(bridge::TextEffectsPatch {
-            hidden: Some(true),
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
     park(&mut e, 0, 4);
-    arm_attrs(&mut e, hide);
+    arm_hidden(&mut e);
     let before = ink(&e, false).len();
     apply(&mut e, Command::BeginComposition { at: None });
     compose(&mut e, "xyz");
     assert_eq!(ink(&e, true).len(), before + 3);
     apply(&mut e, Command::EndComposition { commit: true });
     assert_eq!(ink(&e, false).len(), before);
+}
+
+/// Hides text typed from here on (the Font dialog's "Hidden").
+fn arm_hidden(e: &mut Engine) {
+    let hidden = TextAttrsPatch {
+        effects: Some(bridge::TextEffectsPatch {
+            hidden: Some(true),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    arm_attrs(e, hidden);
+}
+
+/// A table lays its cells out by itself: a composition in one used to stay
+/// invisible until it was committed.
+#[test]
+fn a_composition_in_a_table_cell_shows() {
+    let mut e = document(vec![paragraph("Some text", None, None)]);
+    let table = Command::InsertTableAtCaret { rows: 2, cols: 2 };
+
+    park(&mut e, 0, 9);
+    apply(&mut e, table.clone());
+    commits_unchanged(&mut e, "\u{645}\u{631}", "Arabic in an empty cell");
+    apply(&mut e, Command::TabKey { shift: false });
+    commits_unchanged(&mut e, "One", "in an empty cell");
+    commits_unchanged(&mut e, " two", "at the end of a cell's text");
+    let caret = end_of_cell(&e);
+    let mut start = caret.clone();
+    start.offset = 4;
+    let range = BridgeLogicalRange {
+        start,
+        end: caret.clone(),
+    };
+    apply(&mut e, Command::SetSelection { range, caret });
+    commits_unchanged(&mut e, "2", "over the end of a cell's text");
+    apply(&mut e, table.clone());
+    commits_unchanged(&mut e, "in", "in a table in a cell");
+
+    arm_hidden(&mut e);
+    let before = ink(&e, false).len();
+    apply(&mut e, Command::BeginComposition { at: None });
+    compose(&mut e, "xyz");
+    assert_eq!(ink(&e, true).len(), before + 3, "seen until it is hidden");
+    apply(&mut e, Command::EndComposition { commit: false });
+    assert_eq!(ink(&e, true).len(), before, "cancelled");
+
+    let header = Command::EnterHeaderFooter {
+        page: 0,
+        area: HeaderFooterArea::Header,
+        slot: None,
+    };
+    apply(&mut e, header);
+    apply(&mut e, table);
+    commits_unchanged(&mut e, "head", "in a table in a header");
 }
 
 #[test]

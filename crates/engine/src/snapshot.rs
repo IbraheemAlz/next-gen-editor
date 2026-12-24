@@ -46,7 +46,7 @@
 //!   is no per-version default: the v1 forms are recognised by SHAPE (the
 //!   `pkg-` prefix, a `MediaRef` without `sha256`) and verified with the
 //!   legacy FNV check, which is what keeps a snapshot persisted by the
-//!   previous build recoverable. **One release only:** a later bump
+//!   previous build recoverable. **One release only:** issue #316
 //!   raises [`MIN_SUPPORTED_VERSION`] to 2 and deletes the FNV path
 //!   (`package::legacy_*`, `MediaRef::hash`).
 //! * **v3** (issue #860) — the page colour became part of the model

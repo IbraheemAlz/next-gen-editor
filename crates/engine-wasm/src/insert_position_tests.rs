@@ -418,8 +418,8 @@ fn position_commands(from: BridgeLogicalPos, to: BridgeLogicalPos) -> Vec<Vec<Co
 }
 
 /// Audit of the sibling `offset + len` sites the #512 triage listed
-/// (`restyle_replacement`, `story_insert_text`, `do_insert_note`,
-/// `do_insert_text_interactive`, `do_replace_range`, and the protection
+/// (`restyle_replacement`, `typed_over`, `do_insert_note`,
+/// `do_replace_range`, and the protection
 /// gate's run-SDT replace): every command that carries a position takes a
 /// `u32::MAX`-class offset or a dangling block index without panicking, and
 /// keeps the `rpc_command` invariants - the selection stays inside its

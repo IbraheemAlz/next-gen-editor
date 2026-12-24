@@ -4429,9 +4429,9 @@ fn composition_layout_spans(
 }
 
 /// The own formatting the commit of the composition `c` gives its text
-/// (`do_insert_text_interactive` and its story twin do the same steps on the
-/// document): at `off` of `base`, `para` with the replaced text `[off, end)`
-/// taken out, that text's (#276, #571), else what typing there produces;
+/// ([`Engine::typed_over`] does the same steps on the document): at `off` of
+/// `base`, `para` with the replaced text `[off, end)` taken out, that text's
+/// (#276, #571), else what typing there produces;
 /// outside a link neither has the link's look (#846), beside hidden text
 /// neither is hidden (#857), and formatting armed for typing goes over it.
 fn composition_style(
@@ -13621,7 +13621,7 @@ impl Engine {
             FieldMode::Resolved
         };
         self.build_pages_of(
-            self.layout_doc(),
+            self.layout_doc(with_composition),
             scale,
             with_composition,
             target_y,
@@ -15788,15 +15788,21 @@ impl Engine {
         }
     }
 
-    /// The document the on-screen layout runs on: the real tree, or —
-    /// while the field-code view is on — its derivation with every
+    /// The document the on-screen layout runs on: the real tree
+    /// (`with_composition`: as [`Self::with_cell_composition`] shows it),
+    /// or — while the field-code view is on — its derivation with every
     /// field's result replaced by `{ INSTRUCTION }` (body, cells and
     /// every part). Never stored, never saved.
-    fn layout_doc(&self) -> DocumentTree {
+    fn layout_doc(&self, with_composition: bool) -> DocumentTree {
+        let doc = self.undo.current();
+        let composing = with_composition
+            .then(|| self.with_cell_composition(doc))
+            .flatten();
+        let doc = composing.unwrap_or_else(|| doc.clone());
         if self.field_code_view {
-            self.undo.current().to_code_view()
+            doc.to_code_view()
         } else {
-            self.undo.current().clone()
+            doc
         }
     }
 
@@ -19016,70 +19022,6 @@ impl Engine {
         self.selection_changed()
     }
 
-    /// Story `InsertText` — with review mode on, a tracked insertion (issue
-    /// #368), and a replaced selection a tracked deletion. Issue #296 — any
-    /// armed sticky (pending) style is overlaid onto the typed run, the same
-    /// rule as the body path (`do_insert_text_interactive`).
-    fn story_insert_text(&mut self, at: BridgeLogicalPos, text: String) -> Event {
-        let sel = self.selection.clone().unwrap_or(SelectionState {
-            anchor: at.clone(),
-            caret: at,
-            ideal_x: None,
-            kind: SelectionKind::Linear,
-        });
-        let (start, end) = ordered(sel.anchor, sel.caret);
-        let Some(temp) = self.story_doc() else {
-            return self.story_vanished();
-        };
-        let end = typing_replace_end(&temp, &start, end, &text);
-        let replaced = replaced_text_style(&temp, &start, &end);
-        /* Issue #561 — inserted where the range's start landed. */
-        let (base, start) = match self.replace_base("InsertText", &temp, &start, end) {
-            Ok(r) => r,
-            Err(e) => return *e,
-        };
-        let was_empty = paragraph_is_empty(&base, &start);
-        /* Issue #731 — as in the body. */
-        let typed = typed_direction_at(&base, &start.path, &text);
-        let new_doc = if self.tracking_changes {
-            base.tracked_insert_text(
-                to_engine_pos(start.clone()),
-                &text,
-                self.review_author.clone(),
-                self.current_review_date(),
-            )
-        } else {
-            base.insert_text(to_engine_pos(start.clone()), &text)
-        };
-        /* Paragraph formatting inside a story is not recorded yet (#368),
-        so the direction the text brings is plain formatting. */
-        let new_doc = with_typed_direction(new_doc, &start.path, &start.path, typed, None);
-        let mut new_doc = restyle_replacement(new_doc, replaced, &start, text.len());
-        /* Issue #512 audit: `start` is the live selection's start or
-        `do_insert_text_interactive`'s `clamp_pos`'d `at`, never a raw wire
-        offset, so the add cannot wrap. */
-        let inserted_end = start.offset + text.len() as u32;
-        if let Some(pending) = self.pending_format.clone() {
-            new_doc = new_doc.apply_style(
-                to_engine_pos(start.clone()),
-                EnginePos {
-                    path: bridge_to_engine_path(start.path.clone()),
-                    offset: inserted_end,
-                },
-                pending,
-            );
-        }
-        /* Issue #293 — as in the body. */
-        if was_empty {
-            new_doc = new_doc.mark_follows_text(&bridge_to_engine_path(start.path.clone()));
-        }
-        let caret = BridgeLogicalPos {
-            path: start.path,
-            offset: inserted_end,
-        };
-        self.commit_story_edit(&new_doc, caret)
-    }
-
     /// Story `SplitParagraph` — Enter inside a band; with review mode on
     /// the new paragraph mark is a tracked insertion (issue #368).
     fn story_split_paragraph(&mut self, at: BridgeLogicalPos) -> Event {
@@ -19180,8 +19122,8 @@ impl Engine {
     /// Story `ApplyFormatting` — span patch over the selection (or the
     /// explicit range). Issue #296 — a collapsed caret arms sticky
     /// pending formatting exactly like the body path, and
-    /// [`Self::story_insert_text`] overlays it onto typed text, so the
-    /// toolbar preview and the typed run agree in every story.
+    /// [`Self::typed_over`] overlays it onto typed text, so the toolbar
+    /// preview and the typed run agree in every story.
     fn story_apply_formatting(
         &mut self,
         range: Option<BridgeLogicalRange>,
@@ -20834,93 +20776,144 @@ impl Engine {
         Ok(ordered(start, end))
     }
 
-    /// Interactive `InsertText` — replace any non-empty selection with `text`,
-    /// then place the caret after it.
+    /// Interactive `InsertText`, in the body or the story being edited —
+    /// replace any non-empty selection with `text`, then place the caret
+    /// after it.
     fn do_insert_text_interactive(&mut self, at: BridgeLogicalPos, text: String) -> Event {
-        /* Issues #115/#117 — `at` only seeds the selection when none
-        exists, so it follows selection semantics: clamp into the
-        addressed document (path fallback + char-boundary snap). */
-        let at = self.with_selection_doc(|d| clamp_pos(d, at));
-        if self.story_active() {
-            return self.story_insert_text(at, text);
-        }
-        let sel = self.selection.clone().unwrap_or(SelectionState {
-            anchor: at.clone(),
-            caret: at,
-            ideal_x: None,
-            kind: SelectionKind::Linear,
-        });
-        let (start, end) = ordered(sel.anchor, sel.caret);
-        let end = typing_replace_end(self.undo.current(), &start, end, &text);
-        let tracking = self.tracking_changes;
-        let author = self.review_author.clone();
-        let date = self.current_review_date();
-        let replaced = replaced_text_style(self.undo.current(), &start, &end);
-        /* Issue #561 — the text goes where the range's start landed (a
-        cross-container delete may remove the start's own nested table). */
-        let (base, start) = if start == end {
-            (self.undo.current().clone(), start)
-        } else if tracking {
-            /* Sprint 14 (#14) — replacing a selection while tracking
-            = mark-old-as-delete + insert-new-as-insert (issue #298:
-            across paragraphs too). */
-            match self.tracked_delete("InsertText", self.undo.current(), &start, &end) {
-                Ok(t) => (t.doc, to_bridge_pos(t.start)),
-                Err(e) => return *e,
-            }
+        let in_story = self.story_active();
+        let doc = if in_story {
+            let Some(tree) = self.story_doc() else {
+                return self.story_vanished();
+            };
+            tree
         } else {
-            self.delete_range_in(self.undo.current(), &start, &end, RowDelete::Remove)
+            self.undo.current().clone()
         };
+        let (start, end) = match self.selection.clone() {
+            Some(s) => ordered(s.anchor, s.caret),
+            /* Issues #115/#117 — `at` only seeds the selection when none
+            exists, so it follows selection semantics: clamp into the
+            addressed document (path fallback + char-boundary snap). */
+            None => {
+                let at = clamp_pos(&doc, at);
+                (at.clone(), at)
+            }
+        };
+        let armed = self.pending_format.clone();
+        let (new_doc, start) = match self.typed_over(&doc, &start, end, &text, armed) {
+            Ok(typed) => typed,
+            Err(e) => return *e,
+        };
+        let caret = BridgeLogicalPos {
+            offset: start.offset + text.len() as u32,
+            path: start.path,
+        };
+        if in_story {
+            self.commit_story_edit(&new_doc, caret)
+        } else {
+            self.commit_edit(new_doc, caret)
+        }
+    }
+
+    /// `doc` (the body, or the tree of the story being edited) with `text`
+    /// typed over its range `[start, end)`, and where the text starts: the one
+    /// edit behind typing, an IME's commit, and what a composition in a table
+    /// cell shows ([`Self::with_cell_composition`]). With review mode on, a
+    /// replaced selection is a tracked deletion and the text a tracked
+    /// insertion (Sprint 14 #14, issues #298 and #368).
+    fn typed_over(
+        &self,
+        doc: &DocumentTree,
+        start: &BridgeLogicalPos,
+        end: BridgeLogicalPos,
+        text: &str,
+        armed: Option<SpanStyle>,
+    ) -> Result<(DocumentTree, BridgeLogicalPos), Box<Event>> {
+        let end = typing_replace_end(doc, start, end, text);
+        let replaced = replaced_text_style(doc, start, &end);
+        let (base, start) = self.replace_base("InsertText", doc, start, end)?;
         let was_empty = paragraph_is_empty(&base, &start);
         /* Issue #731 — text typed into an empty paragraph with no
         direction of its own makes it explicitly RTL when the text's first
         strong character is (the IME commit and a one-line paste come
         through here too). Same undo step as the text. */
-        let typed = typed_direction_at(&base, &start.path, &text);
-        let mut new_doc = if tracking {
-            base.tracked_insert_text(
-                to_engine_pos(start.clone()),
-                &text,
-                author.clone(),
-                date.clone(),
-            )
+        let direction = typed_direction_at(&base, &start.path, text);
+        let at = to_engine_pos(start.clone());
+        let (author, date) = (self.review_author.clone(), self.current_review_date());
+        let new_doc = if self.tracking_changes {
+            base.tracked_insert_text(at.clone(), text, author.clone(), date.clone())
         } else {
-            base.insert_text(to_engine_pos(start.clone()), &text)
+            base.insert_text(at.clone(), text)
         };
-        /* Issue #662 — with review mode on the stamp is recorded. */
-        let review = tracking.then_some(engine::ReviewStamp {
+        /* Issue #662 — with review mode on the direction is recorded too, but
+        not in a story yet (#368). */
+        let recorded = self.tracking_changes && !self.story_active();
+        let review = recorded.then_some(engine::ReviewStamp {
             author: &author,
             date: &date,
         });
-        new_doc = with_typed_direction(new_doc, &start.path, &start.path, typed, review);
-        /* Issue #512 audit: `start` is the live selection's start (every
-        selection store is clamped) or the `clamp_pos`'d `at` above - never a
-        raw wire offset - so the add cannot wrap. */
-        let inserted_end = start.offset + text.len() as u32;
-        new_doc = restyle_replacement(new_doc, replaced, &start, text.len());
-        /* Sticky formatting (Backlog #11): overlay any armed pending style
-        onto the just-inserted run. It is intentionally NOT cleared here — it
+        let new_doc = with_typed_direction(new_doc, &start.path, &start.path, direction, review);
+        let mut new_doc = restyle_replacement(new_doc, replaced, &start, text.len());
+        /* Sticky formatting (Backlog #11, issue #296): the style armed at the
+        caret goes over the inserted run. Typing does NOT disarm it — it
         stays armed across consecutive keystrokes so a whole typed run shares
         the style, and is dropped only when the caret moves. */
-        if let Some(pending) = self.pending_format.clone() {
-            new_doc = new_doc.apply_style(
-                to_engine_pos(start.clone()),
-                EnginePos {
-                    path: bridge_to_engine_path(start.path.clone()),
-                    offset: inserted_end,
-                },
-                pending,
-            );
+        if let Some(armed) = armed {
+            /* Issue #512 audit: `start` is the live selection's start (every
+            selection store is clamped) or a `clamp_pos`'d position - never a
+            raw wire offset - so the add cannot wrap. */
+            let to = EnginePos {
+                offset: at.offset + text.len() as u32,
+                ..at.clone()
+            };
+            new_doc = new_doc.apply_style(at.clone(), to, armed);
         }
         /* Issue #293 — text typed into an empty paragraph formats its mark. */
         if was_empty {
-            new_doc = new_doc.mark_follows_text(&bridge_to_engine_path(start.path.clone()));
+            new_doc = new_doc.mark_follows_text(&at.path);
         }
-        let caret = BridgeLogicalPos {
-            path: start.path,
-            offset: inserted_end,
+        Ok((new_doc, start))
+    }
+
+    /// `doc` as the live composition in a table cell shows it: with the
+    /// composed text in it, through the edit its commit makes, and
+    /// underlined. A table is laid out, and cached, from its content, so
+    /// there is no paragraph on the way to splice the text into; outside
+    /// tables [`composition_preview`] does that. `None` for a composition
+    /// that is not in a cell.
+    fn with_cell_composition(&self, doc: &DocumentTree) -> Option<DocumentTree> {
+        let c = self.composition.as_ref().filter(|c| c.previews())?;
+        if c.at.path.steps.len() == 1 {
+            return None;
+        }
+        let story = c.origin.story.part();
+        let tree = match &story {
+            Some(part) => doc.story_tree(part)?,
+            None => doc.clone(),
         };
-        self.commit_edit(new_doc, caret)
+        let at = clamp_pos(&tree, c.at.clone());
+        let mut end = c.at.clone();
+        end.offset = c.replaces.map_or(end.offset, |r| r.end);
+        let end = clamp_pos(&tree, end);
+        let armed = c.origin.pending.clone();
+        let (shown, start) = self.typed_over(&tree, &at, end, &c.text, armed).ok()?;
+        /* It shows even where the commit hides it: nobody can compose what
+        they do not see. */
+        let look = SpanStyle {
+            underline: Some(engine::UnderlineStyle::Single),
+            vanish: Some(false),
+            ..Default::default()
+        };
+        let from = to_engine_pos(start);
+        let to = EnginePos {
+            offset: from.offset + c.text.len() as u32,
+            ..from.clone()
+        };
+        let shown = shown.apply_style(from, to, look);
+        Some(match &story {
+            Some(part) => write_story(doc, part, &shown),
+            None => shown,
+        })
     }
 
     /// `Command::DeleteRange` — delete an explicit logical range.

@@ -59,6 +59,7 @@
  */
 import { createSignal, type Accessor } from 'solid-js';
 import { createStore } from 'solid-js/store';
+import { fetchFace } from './fetchFace';
 import { planOnDemand, type MissingGlyphs, type OnDemandFont } from './onDemandFonts';
 import type { Command, Event, FontPriority } from './types';
 
@@ -262,13 +263,7 @@ export function createFontRegistry(
             }
             setStates(id, 'loading');
             try {
-                const res = await fetch(resolveUrl(desc.url));
-                if (!res.ok) {
-                    throw new Error(
-                        `[@nge/core] font '${id}' fetch ${desc.url}: HTTP ${res.status}`,
-                    );
-                }
-                const bytes = new Uint8Array(await res.arrayBuffer());
+                const bytes = await fetchFace(id, resolveUrl(desc.url));
                 /* The engine crashed meanwhile. The next one may be asking for
                  * this face already: it gets it once. */
                 if (mine !== epoch) return await ensureFont(id);
