@@ -558,7 +558,8 @@ fn a_converted_note_takes_what_it_shows_along() {
             let again = read(&saved);
             assert_eq!(shows(&again, other, "secret"), SECRET_SHOWN, "{what}");
             assert_eq!(again.media[PICTURE].data, b"secret".to_vec());
-            assert_eq!(again.charts.len(), doc.charts.len(), "{what}");
+            let charts = |doc: &DocumentTree| doc.charts.as_ref().map(|all| all.len());
+            assert_eq!(charts(&again), charts(&doc), "{what}");
             if own {
                 assert_eq!(shows(&again, other, "own"), OWN_SHOWN);
                 assert!(left.contains_key("word/media/nobody.png"));
@@ -637,5 +638,41 @@ fn a_converted_note_of_a_new_document_has_a_part_of_its_own() {
         let again = read(&saved);
         assert_eq!(again.note_stories(other)[&1].body.len(), 1);
         assert_eq!(save(&again), saved, "a second save changes nothing");
+    }
+}
+
+/// A picture put into the note since is named by a key of the document, which
+/// a row of the file may have for an id.
+#[test]
+fn a_new_picture_in_a_converted_note_stays_the_new_one() {
+    for kind in KINDS {
+        let other = kind.other();
+        let mut doc = read(&zipped(&with_an_own_note(kind)));
+        let blob = ImageBlob {
+            content_type: "image/png".into(),
+            data: b"new".to_vec().into(),
+        };
+        doc.media.insert("rId3".into(), blob);
+        let mut body = doc.note_stories(kind)[&2].body.clone();
+        let p = match &mut body[0] {
+            engine::Block::Paragraph(p) => p,
+            engine::Block::Table(_) => panic!("text"),
+        };
+        for object in &mut p.inline_objects {
+            if let InlineKind::Image {
+                rel_id, media_key, ..
+            } = &mut object.kind
+                && media_key.as_deref() == Some(PICTURE)
+            {
+                (*rel_id, *media_key) = ("rId3".into(), None);
+                object.source_xml = None;
+            }
+        }
+        (p.dirty, p.source_xml) = (true, None);
+        let doc = doc.with_updated_note_story(kind, 2, body);
+        let again = read(&save(&converted(&doc, &[(kind, 2)])));
+        let shown = shows(&again, other, "secret");
+        assert_eq!(&shown[1..], &SECRET_SHOWN[1..]);
+        assert_eq!(again.media[&shown[0]].data, b"new".to_vec());
     }
 }
