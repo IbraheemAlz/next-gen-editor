@@ -752,7 +752,7 @@ impl DocumentTree {
             .mark_revisions
             .iter()
             .any(|r| matches!(r.kind, RevisionKind::Delete | RevisionKind::MoveFrom));
-        if own && self.take_back_mark(container, i) {
+        if own && self.delete_own_mark(container, i, ReviewStamp { author, date }) {
             return true;
         }
         if !dead {
