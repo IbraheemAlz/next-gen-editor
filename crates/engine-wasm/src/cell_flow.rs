@@ -83,8 +83,9 @@ impl<'a> CellSpot<'a> {
             let shown = sctx.cell_paragraph(p);
             let (start, end, first, hanging) = effective_layout_indents(&shown, tl.scale);
             pb.size.width = width.max(1.0);
+            let first = first.max(0.0) - hanging.max(0.0) + pb.number_advance();
             for (i, line) in pb.lines.iter_mut().enumerate() {
-                let lead = if i == 0 { first } else { hanging };
+                let lead = if i == 0 { first } else { 0.0 };
                 let start = (start + lead).max(0.0);
                 let left = if pb.direction == ShapingDirection::Rtl {
                     end.max(0.0)

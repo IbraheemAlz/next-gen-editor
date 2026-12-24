@@ -253,8 +253,24 @@ impl Reach {
             LayoutBlock::Table(t) => {
                 for row in &t.rows {
                     for cell in &row.cells {
-                        let y = y + row.origin.y + cell.origin.y;
+                        let row_y = y + row.origin.y;
+                        let y = row_y + cell.origin.y;
                         self.add(y, y + cell.size.height);
+                        if cell.turn.is_some() {
+                            /* Issue #1061 — its lines run along the cell. */
+                            let inside = cell.content_transform();
+                            for inner in &cell.content {
+                                let (at, size) = (inner.origin(), inner.size());
+                                let [_, y0, _, y1] = inside.map_rect([
+                                    at.x,
+                                    at.y,
+                                    at.x + size.width,
+                                    at.y + size.height,
+                                ]);
+                                self.add(row_y + y0, row_y + y1);
+                            }
+                            continue;
+                        }
                         for inner in &cell.content {
                             self.take(inner, y + cell.padding_top);
                         }

@@ -388,28 +388,30 @@ impl Engine {
                     xs().fold(f32::NEG_INFINITY, f32::max),
                 )
             };
-            let left = lines
-                .iter()
-                .map(|l| edges(l).0)
-                .fold(f32::INFINITY, f32::min);
-            let right = lines
-                .iter()
+            /* Issue #1061 — lines of turned text have edges of their own. */
+            let upright = || lines.iter().filter(|l| l.turn.is_none());
+            let left = upright().map(|l| edges(l).0).fold(f32::INFINITY, f32::min);
+            let right = upright()
                 .map(|l| edges(l).1)
                 .fold(f32::NEG_INFINITY, f32::max);
             return lines
                 .iter()
                 .map(|l| {
+                    let (left, right) = match l.turn {
+                        None => (left, right),
+                        Some(_) => edges(l),
+                    };
                     let (x0, x1) = if l.rtl {
                         (l.hit_left, right.max(l.hit_left))
                     } else {
                         (left, (l.hit_left + l.hit_width).max(left))
                     };
-                    BridgeRect {
+                    l.on_page(BridgeRect {
                         x: x0,
                         y: l.y_top,
                         w: x1 - x0,
                         h: l.height,
-                    }
+                    })
                 })
                 .collect();
         }

@@ -167,6 +167,7 @@ mod table_widths;
 mod text_input_guard;
 /// Issue #921 — paragraphs as records with fields: Sort.
 mod text_table_commands;
+mod turned_lines;
 /// Issue #893 — a typed address becomes a link.
 mod typed_links;
 /// Issue #774 — a typing / deleting burst is ONE undo step.
@@ -1442,6 +1443,9 @@ struct LineGeom {
     /// Per-`VisualRun` geometry, in visual order. Selection rectangles clip
     /// the selected byte range against each run (Backlog #7).
     runs: Vec<RunGeom>,
+    /// Issue #1061 — a line of turned text: the coordinates above, `cells`
+    /// aside, are those of its own space, not the page's.
+    turn: Option<turned_lines::LineTurn>,
 }
 
 /// Issue #568 — an axis-aligned rectangle in absolute page coordinates
@@ -2936,7 +2940,7 @@ fn table_cell_rects(
         if r < from_row || r > to_row || region.right < from_col || region.left > to_col {
             continue;
         }
-        let line_rect = BridgeRect {
+        let line_rect = line.on_page(BridgeRect {
             x: line.start_x,
             y: line.y_top,
             w: line
@@ -2947,7 +2951,7 @@ fn table_cell_rects(
                 })
                 .fold(0.0_f32, f32::max),
             h: line.height,
-        };
+        });
         by_cell
             .entry((r, c))
             .and_modify(|r| {
@@ -8172,6 +8176,7 @@ fn nearest_line(geom: &[LineGeom], x: f32, y: f32) -> Option<&LineGeom> {
     including) the `Cell` step of the innermost cell holding the point. */
     let mut scope: &[BridgePathStep] = &[];
     let mut depth = 0usize;
+    let place = (x, y);
     for l in geom {
         for (level, cell) in l.cells.iter().enumerate().skip(depth).rev() {
             if cell.contains(x, y)
@@ -8186,10 +8191,13 @@ fn nearest_line(geom: &[LineGeom], x: f32, y: f32) -> Option<&LineGeom> {
     geom.iter()
         .filter(|l| l.path.steps.starts_with(scope))
         .min_by(|a, b| {
-            band_y_dist(a, y)
-                .total_cmp(&band_y_dist(b, y))
-                .then_with(|| line_x_dist(a, x).total_cmp(&line_x_dist(b, x)))
-                .then_with(|| line_y_dist(a, y).total_cmp(&line_y_dist(b, y)))
+            /* Issue #1061 — turned lines are told apart in their own space
+            when the point is in their cell. */
+            let far = |l: &LineGeom| l.distance(place, l.turn.is_some_and(|t| t.level < depth));
+            let ([a0, a1, a2], [b0, b1, b2]) = (far(a), far(b));
+            a0.total_cmp(&b0)
+                .then_with(|| a1.total_cmp(&b1))
+                .then_with(|| a2.total_cmp(&b2))
         })
 }
 
@@ -8386,6 +8394,7 @@ fn collect_paragraph_line_geom(
             rtl: para_box.direction == ShapingDirection::Rtl,
             slots,
             runs,
+            turn: None,
         });
     }
 }
@@ -8465,8 +8474,25 @@ fn collect_table_line_geom_at(
             border-box origin, so every caret, highlight and click in a
             cell sat one left padding (Word's stock 5.4 pt) off its
             glyphs — and a nested table would compound that per level. */
-            let content_x = cell_x + cell.padding_left;
-            let content_y = cell_y + cell.padding_top;
+            let inside = cell
+                .content_transform()
+                .then(layout::Transform::translate(row_x, row_y));
+            /* Issue #1061 — turned text is collected in the space it was laid
+            out in, then put on the page. */
+            let turned = cell.turn.is_some();
+            let (content_x, content_y) = inside.as_translation().unwrap_or((0.0, 0.0));
+            let [left, above, right, below] = if turned {
+                cell.edges_in_content(true)
+            } else {
+                let above = -cell.padding_top;
+                [
+                    cell_x,
+                    above,
+                    cell_x + cell.size.width,
+                    cell.size.height + above,
+                ]
+            };
+            let first = out.len();
             /* Issue #568 — the cell's border box (a restart cell's
             `size.height` already spans its vertical merge), pushed onto
             the enclosing chain for everything inside it. */
@@ -8482,10 +8508,7 @@ fn collect_table_line_geom_at(
             cell above its text (top padding, a `vAlign` offset), the last
             the cell below it, so a click low in a short cell lands on its
             last line. Content coordinates, like the blocks' origins. */
-            let claims = block_hit_claims(
-                &cell.content,
-                Some((-cell.padding_top, cell.size.height - cell.padding_top)),
-            );
+            let claims = block_hit_claims(&cell.content, Some((above, below)));
             for (block_idx, content) in cell.content.iter().enumerate() {
                 let mut steps = Vec::with_capacity(table_path.len() + 2);
                 steps.extend_from_slice(table_path);
@@ -8507,8 +8530,8 @@ fn collect_table_line_geom_at(
                             a click anywhere in the cell lands on this
                             paragraph's lines — not the leftmost cell that
                             happens to share `y_top`. */
-                            left: cell_x,
-                            width: cell.size.width,
+                            left,
+                            width: right - left,
                             claim: claims.get(block_idx).copied().unwrap_or(NO_CLAIM),
                             cells: &cells,
                         },
@@ -8526,6 +8549,9 @@ fn collect_table_line_geom_at(
                         out,
                     ),
                 }
+            }
+            if turned {
+                turned_lines::turn_lines(&mut out[first..], inside, enclosing.len());
             }
         }
     }
@@ -8894,6 +8920,7 @@ fn hit_test_geom_hinted(geom: &[LineGeom], x: f32, y: f32) -> (BridgeLogicalPos,
     let Some(line) = nearest_line(geom, x, y) else {
         return (bpos_top(0, 0), LineHint::default());
     };
+    let (x, _) = line.local(x, y);
     let offset = match line_edge_at(line, x) {
         Some(edge) => line.edge_byte(edge),
         None => line
@@ -8959,6 +8986,7 @@ fn word_target_geom(geom: &[LineGeom], x: f32, y: f32) -> (BridgeBlockPath, Word
     let Some(line) = nearest_line(geom, x, y) else {
         return (bpos_top(0, 0).path, WordTarget::Char(0));
     };
+    let (x, _) = line.local(x, y);
     let target = match line_edge_at(line, x) {
         Some(LineEdge::End) => WordTarget::LineEnd {
             start: line.start_byte,
@@ -9080,8 +9108,9 @@ fn reachable_at_x(geom: &[LineGeom], x: f32) -> Vec<bool> {
                 let e = cells
                     .entry(key(&l.path.steps[..=i]))
                     .or_insert((f32::INFINITY, f32::NEG_INFINITY));
-                e.0 = e.0.min(l.hit_left);
-                e.1 = e.1.max(l.hit_left + l.hit_width);
+                let (lo, hi) = l.across();
+                e.0 = e.0.min(lo);
+                e.1 = e.1.max(hi);
             }
         }
     }
@@ -9124,13 +9153,18 @@ fn reachable_at_x(geom: &[LineGeom], x: f32) -> Vec<bool> {
 /// by distance to `ideal`. Falls back to the unrestricted scan when the
 /// caret's own line is not reachable at `ideal` (the reachability model
 /// does not describe this layout), and to [`table_exit_line`] when
-/// nothing is found from inside a cell.
+/// nothing is found from inside a cell. Issue #1061 — from a line of turned
+/// text the step, and `ideal`, are of its own space
+/// ([`turned_lines::line_beside`]).
 fn vertical_target<'a>(
     geom: &'a [LineGeom],
     cur_line: &LineGeom,
     ideal: f32,
     going_up: bool,
 ) -> Option<&'a LineGeom> {
+    if cur_line.turn.is_some() {
+        return turned_lines::line_beside(geom, cur_line, ideal, going_up);
+    }
     let reachable = reachable_at_x(geom, ideal);
     let cur_reachable = geom
         .iter()
@@ -9142,9 +9176,9 @@ fn vertical_target<'a>(
             continue;
         }
         let on_other_side = if going_up {
-            line.y_top + 0.5 < cur_line.y_top
+            line.top() + 0.5 < cur_line.y_top
         } else {
-            line.y_top > cur_line.y_top + 0.5
+            line.top() > cur_line.y_top + 0.5
         };
         if !on_other_side {
             continue;
@@ -9155,8 +9189,8 @@ fn vertical_target<'a>(
                 /* Prefer the candidate CLOSER in Y to the current line;
                 tie-break by X-overlap with `ideal` (same-height lines at
                 different X spans). */
-                let cur_dy = (line.y_top - cur_line.y_top).abs();
-                let b_dy = (b.y_top - cur_line.y_top).abs();
+                let cur_dy = (line.top() - cur_line.y_top).abs();
+                let b_dy = (b.top() - cur_line.y_top).abs();
                 if cur_dy < b_dy - 0.5 {
                     Some(line)
                 } else if (cur_dy - b_dy).abs() < 0.5 {
@@ -9238,8 +9272,7 @@ fn nearest_slot_by_x(slots: &[CaretSlot], target_x: f32) -> Option<&CaretSlot> {
 /// multiple cells (the cell that contains `ideal_x` wins; if none
 /// does, the nearest one).
 fn x_distance_to_line(line: &LineGeom, target_x: f32) -> f32 {
-    let left = line.hit_left;
-    let right = line.hit_left + line.hit_width;
+    let (left, right) = line.across();
     if target_x < left {
         left - target_x
     } else if target_x > right {
@@ -10018,12 +10051,12 @@ fn caret_rect_geom(
             line.baseline - line.y_top,
             line.y_top + line.height - line.baseline,
         ));
-    BridgeRect {
+    line.on_page(BridgeRect {
         x,
         y: line.baseline - above,
         w: caret_w,
         h: above + below,
-    }
+    })
 }
 
 /// Affinity-aware x lookup. At a BiDi seam two slots share the same
@@ -10144,12 +10177,12 @@ fn selection_rects_geom(
         let whole_line = (cmp_start == Ordering::Greater || start.offset <= line.start_byte)
             && (cmp_end == Ordering::Less || end.offset >= line.end_byte);
         if whole_line && in_crossed_table(&line.path) {
-            rects.push(BridgeRect {
+            rects.push(line.on_page(BridgeRect {
                 x: line.hit_left,
                 y: line.y_top,
                 w: line.hit_width,
                 h: line.height,
-            });
+            }));
             continue;
         }
         let lo = if cmp_start == Ordering::Equal {
@@ -10176,12 +10209,12 @@ fn selection_rects_geom(
             let xa = nearest_slot_x(&run.slots, clip_lo, line.start_x);
             let xb = nearest_slot_x(&run.slots, clip_hi, line.start_x);
             let (x0, x1) = if xa <= xb { (xa, xb) } else { (xb, xa) };
-            rects.push(BridgeRect {
+            rects.push(line.on_page(BridgeRect {
                 x: x0,
                 y: line.y_top,
                 w: x1 - x0,
                 h: line.height,
-            });
+            }));
         }
     }
     rects
@@ -10235,12 +10268,12 @@ fn point_comment_rect(geom: &[LineGeom], pos: &BridgeLogicalPos, w: f32) -> Opti
         .iter()
         .find(|l| l.path == pos.path && pos.offset >= l.start_byte && pos.offset <= l.end_byte)?;
     let x = slot_x_for_byte_with_affinity(line, pos.offset, CaretAffinity::LeadingX);
-    Some(BridgeRect {
+    Some(line.on_page(BridgeRect {
         x: x - w / 2.0,
         y: line.y_top,
         w,
         h: line.height,
-    })
+    }))
 }
 
 /// The formatting of a replaced character: as it was, and — issue #846 — for
@@ -18279,6 +18312,9 @@ impl Engine {
             sel.anchor = anchor;
             sel.caret = caret;
         }
+        /* Issue #1061 — an arrow points along the page; turned text reads it
+        in its own space. */
+        let direction = self.arrow_in_line(&sel.caret, direction);
         /* Phase 3 (#39) — story-aware document view; word-steps + doc-end
         must walk the story's paragraphs, not the body's. */
         let doc = self.selection_doc();
@@ -18462,8 +18498,18 @@ impl Engine {
                     None if going_up => geom.last(),
                     None => geom.first(),
                 };
+                let mut keeps_column = true;
                 let new_caret = match target {
                     Some(line) => {
+                        /* Issue #1061 — into turned text, or out of it. */
+                        let ideal = match cur {
+                            Some(from) if from.shares_space_with(line) => ideal,
+                            from => {
+                                keeps_column = false;
+                                let x = from.map_or(ideal, |from| from.page_x(ideal));
+                                line.landing_x(x, !going_up)
+                            }
+                        };
                         /* An empty paragraph's placeholder line carries
                         no slots — fall back to the line's start_byte
                         (= end_byte = 0) so the caret still LANDS on
@@ -18492,7 +18538,7 @@ impl Engine {
                     None if extend => story_edge_pos(&doc, direction == MoveDirection::Down),
                     None => sel.caret.clone(),
                 };
-                (new_caret, Some(ideal))
+                (new_caret, Some(ideal).filter(|_| keeps_column))
             }
         };
         /* Issue #117 — clamp FIRST against the story-aware selection
@@ -20330,7 +20376,7 @@ impl Engine {
                             && l.start_byte <= caret.offset
                             && caret.offset <= l.end_byte
                     })
-                    .map(|l| self.page_index_at_y(l.y_top))
+                    .map(|l| self.page_index_at_y(l.top()))
             })
             .unwrap_or(0)
     }
@@ -26263,6 +26309,7 @@ mod tests {
             caret: None,
         };
         let line = LineGeom {
+            turn: None,
             path: BridgeBlockPath::top(0),
             start_x: 0.0,
             hit_left: 0.0,
@@ -26309,6 +26356,7 @@ mod tests {
             caret: None,
         };
         let line = LineGeom {
+            turn: None,
             path: BridgeBlockPath::top(0),
             start_x: 0.0,
             hit_left: 0.0,
@@ -26340,6 +26388,7 @@ mod tests {
     #[test]
     fn hit_test_disambiguates_sibling_cells_by_x() {
         let cell_line = |cell_idx: u32, hit_left: f32, hit_width: f32| LineGeom {
+            turn: None,
             path: BridgeBlockPath {
                 steps: vec![
                     BridgePathStep::Block { idx: 1 },
@@ -27207,6 +27256,7 @@ mod tests {
         at very different x's — the LTR-run trailing edge (x=80) and
         the RTL-run trailing edge (x=20). */
         let line = LineGeom {
+            turn: None,
             path: BridgeBlockPath::top(0),
             start_x: 0.0,
             hit_left: 0.0,

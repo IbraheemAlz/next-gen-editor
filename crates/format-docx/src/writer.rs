@@ -7179,8 +7179,10 @@ mod tests {
         );
         assert_eq!(
             engine::GrabBag::fragments_of(&table.rows[0].cells[0].props.grab_bag),
-            &[b"<w:hideMark/>".to_vec(), b"<w:noWrap/>".to_vec()]
+            &[b"<w:hideMark/>".to_vec()],
+            "issue #1061 — noWrap is modeled"
         );
+        assert_eq!(table.rows[0].cells[0].props.text.no_wrap, Some(true));
         assert!(
             xml.contains(
                 r#"<w:tblPr><w:bidiVisual/><w:tblW w:w="0" w:type="auto"/><w:jc w:val="center"/><w:tblLook w:val="04A0"/></w:tblPr>"#

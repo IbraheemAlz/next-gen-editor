@@ -9,7 +9,7 @@ const PAGE: &str = r#"<w:sectPr><w:pgSz w:w="11880" w:h="16838"/><w:pgMar w:top=
 /// No margins in the cells and no borders: what is measured is the text.
 const PLAIN: &str = r#"<w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="0" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar>"#;
 
-pub(super) fn open(body: &str) -> Engine {
+pub(crate) fn open(body: &str) -> Engine {
     let docx = format_docx::test_fixtures::docx_with_body(&format!("{body}{PAGE}"));
     crate::tests::test_engine_with_doc(format_docx::read_docx(&docx).expect("read").document)
 }
@@ -249,18 +249,51 @@ fn fitted_text_is_as_wide_as_its_cell() {
     }
 }
 
-/// A row with turned text that does not fit under what stands above it goes
-/// to the next page whole, or parts beside text that stands upright.
+/// A row goes over a page break with its turned text whole on the first page,
+/// and does not start there when that text has no room.
 #[test]
 fn turned_text_is_not_cut_by_a_page_break() {
     let up = r#"<w:textDirection w:val="btLr"/>"#;
     let long = "words of an upright cell that go on for many lines ".repeat(12);
-    let rows = row("", &format!("{}{}", cell(up, "Turned"), cell("", &long)));
-    let t = laid(FIXED, &[600, 2000], &rows);
-    let height = t.rows[0].size.height;
-    assert!(height > 200.0, "{height}");
-    let c = &t.rows[0].cells[0];
-    assert!((c.content_height() - height).abs() < 0.6);
-    let [x0, y0, x1, y1] = c.edges_in_content(true);
-    assert!((x1 - x0 - height).abs() < 0.6 && (y1 - y0 - 30.0).abs() < 0.1);
+    let filler = "<w:p><w:r><w:t>line</w:t></w:r></w:p>";
+    /* The pieces of the row: its page, its height, its turned cell. */
+    let pieces = |turned: &str, before: usize| {
+        let row = row("", &format!("{}{}", cell(up, turned), cell("", &long)));
+        let e = open(&format!(
+            r#"{}<w:tbl><w:tblPr>{FIXED}{PLAIN}</w:tblPr><w:tblGrid><w:gridCol w:w="400"/><w:gridCol w:w="2000"/></w:tblGrid>{row}</w:tbl><w:p/>"#,
+            filler.repeat(before)
+        ));
+        let (pages, ..) = e.build_pages(1.0, false, None).expect("layout");
+        let rows = pages.iter().enumerate().flat_map(|(i, page)| {
+            let tables = page.blocks.iter().filter_map(LayoutBlock::as_table);
+            tables.flat_map(move |t| t.rows.iter().map(move |r| (i, r.clone())))
+        });
+        rows.collect::<Vec<_>>()
+    };
+    let whole = pieces("Turned", 0);
+    assert_eq!(whole.len(), 1, "it fits on the first page");
+    let height = whole[0].1.size.height;
+    let step = {
+        let e = open(&filler.repeat(3));
+        let (pages, ..) = e.build_pages(1.0, false, None).expect("layout");
+        pages[0].blocks[1].origin().y - pages[0].blocks[0].origin().y
+    };
+    /* 698 pt of text area: leave room for about `room` points. */
+    let lines_before = |room: f32| ((698.0 - room) / step).floor() as usize;
+
+    let cut = pieces("Turned", lines_before(height / 2.0));
+    assert_eq!(
+        cut.iter().map(|(page, _)| *page).collect::<Vec<_>>(),
+        [0, 1]
+    );
+    assert_eq!(lines(&cut[0].1.cells[0]), 1, "the turned text is above");
+    assert_eq!(lines(&cut[1].1.cells[0]), 0);
+    let above = &cut[0].1;
+    assert!((above.cells[0].content_height() - above.size.height).abs() < 0.6);
+    assert!(lines(&above.cells[1]) > 0 && lines(&cut[1].1.cells[1]) > 0);
+
+    let sentence = "Turned text that is longer than the room left under the lines above it";
+    let moved = pieces(sentence, lines_before(height / 2.0));
+    assert_eq!(moved.iter().map(|(page, _)| *page).collect::<Vec<_>>(), [1]);
+    assert_eq!(lines(&moved[0].1.cells[0]), 1);
 }
