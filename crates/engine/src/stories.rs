@@ -16,7 +16,8 @@ use std::collections::HashSet;
 use crate::nesting::{MAX_TEXT_BOX_NESTING, for_each_paragraph_nested};
 use crate::{
     Block, BlockPath, DocumentTree, HeaderFooterRefs, InlineKind, InlineObject, NoteAnchor,
-    NoteKind, NoteType,
+    NoteContainer, NoteKind, NoteType, PageGeometry, PathStep, SectionProps, TextBoxStory,
+    block_at_descend, emu_to_pt, walk_block_note_refs,
 };
 
 /// The part of the document a story belongs to.
@@ -165,14 +166,9 @@ impl DocumentTree {
         if parts.is_empty() {
             return Vec::new();
         }
-        let interior = self
-            .blocks
-            .iter()
-            .filter_map(Block::as_paragraph)
-            .filter_map(|p| p.section_end.as_deref());
         let mut out: Vec<&'a str> = Vec::with_capacity(parts.len());
         let mut seen: HashSet<&'a str> = HashSet::new();
-        for props in interior.chain(std::iter::once(&self.body_section)) {
+        for props in self.section_props() {
             let refs = pick(&props.header_refs, &props.footer_refs);
             for rid in [&refs.first, &refs.default, &refs.even]
                 .into_iter()
@@ -220,26 +216,112 @@ impl DocumentTree {
 
     /// The blocks of the story at `at`; `None` when it is gone.
     pub fn story_blocks(&self, at: &StoryRef) -> Option<Vec<Block>> {
-        let root: Vec<Block> = match &at.root {
-            StoryRoot::Body => match at.boxes.split_first() {
-                None => return Some(self.blocks.iter().cloned().collect()),
-                Some(((host, byte), rest)) => {
-                    let body = self.text_box_at(host, *byte)?.body.clone();
-                    return DocumentTree::from_blocks(body)
-                        .text_box_story_tree(rest)
-                        .map(|t| t.blocks.into_iter().collect());
-                }
-            },
-            StoryRoot::Header(rid) => self.headers.get(rid)?.clone(),
-            StoryRoot::Footer(rid) => self.footers.get(rid)?.clone(),
-            StoryRoot::Note(kind, id) => self.note_stories(*kind).get(id)?.body.clone(),
-        };
-        if at.boxes.is_empty() {
-            return Some(root);
+        if !at.boxes.is_empty() {
+            return Some(self.text_box_of(at)?.1.body.clone());
         }
-        DocumentTree::from_blocks(root)
-            .text_box_story_tree(&at.boxes)
-            .map(|t| t.blocks.into_iter().collect())
+        match self.part_blocks(&at.root) {
+            Some(part) => Some(part.to_vec()),
+            None => (at.root == StoryRoot::Body).then(|| self.blocks.iter().cloned().collect()),
+        }
+    }
+
+    /// The blocks of the header, footer or note `root`; `None` for the body.
+    fn part_blocks(&self, root: &StoryRoot) -> Option<&[Block]> {
+        match root {
+            StoryRoot::Body => None,
+            StoryRoot::Header(rid) => self.headers.get(rid).map(Vec::as_slice),
+            StoryRoot::Footer(rid) => self.footers.get(rid).map(Vec::as_slice),
+            StoryRoot::Note(kind, id) => Some(&self.note_stories(*kind).get(id)?.body),
+        }
+    }
+
+    /// The text box `at` ends in: its width in EMU and its story.
+    fn text_box_of(&self, at: &StoryRef) -> Option<(i64, &TextBoxStory)> {
+        let mut found: Option<(i64, &TextBoxStory)> = None;
+        for (host, byte) in &at.boxes {
+            let (&PathStep::Block(n), inner) = host.steps.split_first()? else {
+                return None;
+            };
+            let n = n as usize;
+            let block = match (found, &at.root) {
+                (Some((_, story)), _) => story.body.get(n),
+                (None, StoryRoot::Body) => self.blocks.get(n),
+                (None, part) => self.part_blocks(part)?.get(n),
+            }?;
+            found = block_at_descend(block, inner)?
+                .as_paragraph()?
+                .inline_objects
+                .iter()
+                .find_map(|io| match &io.kind {
+                    InlineKind::TextBox {
+                        width_emu, story, ..
+                    } if io.at == *byte => Some((*width_emu, story.as_ref())),
+                    _ => None,
+                });
+            found?;
+        }
+        found
+    }
+
+    /// The properties of every section, in order.
+    fn section_props(&self) -> impl Iterator<Item = &SectionProps> {
+        self.blocks
+            .iter()
+            .filter_map(Block::as_paragraph)
+            .filter_map(|p| p.section_end.as_deref())
+            .chain(std::iter::once(&self.body_section))
+    }
+
+    /// Issue #809 — the page the story at `at` stands on, its side margins
+    /// as far apart as the story is wide: a header, a footer or a note spans
+    /// the text area of the (first) section that shows it, whatever that
+    /// section's columns; a text box is as wide as its frame leaves between
+    /// its insets, as it is laid out.
+    fn story_page(&self, at: &StoryRef) -> PageGeometry {
+        let named = |refs: &HeaderFooterRefs, rid: &String| {
+            [&refs.first, &refs.default, &refs.even].contains(&&Some(rid.clone()))
+        };
+        let section = match &at.root {
+            StoryRoot::Header(rid) => self.section_props().find(|s| named(&s.header_refs, rid)),
+            StoryRoot::Footer(rid) => self.section_props().find(|s| named(&s.footer_refs, rid)),
+            StoryRoot::Body | StoryRoot::Note(..) => None,
+        };
+        let block = match (&at.root, at.boxes.first()) {
+            (StoryRoot::Body, Some((host, _))) => match host.steps.first() {
+                Some(PathStep::Block(n)) => Some(*n),
+                _ => None,
+            },
+            (StoryRoot::Note(kind, id), _) => self.block_with_note(*kind, *id),
+            _ => None,
+        };
+        let mut page = match (section, block) {
+            (Some(props), _) => self.derive_section(props, 0, 0),
+            (None, Some(n)) => self.section_for_block(n),
+            (None, None) => self.derive_section(&self.body_section, 0, 0),
+        }
+        .page_geometry();
+        if let Some((width, story)) = self.text_box_of(at) {
+            let insets = story.inset_left_emu.saturating_add(story.inset_right_emu);
+            page.width = emu_to_pt(width.saturating_sub(insets)).max(1.0);
+            page.margin_left = 0.0;
+            page.margin_right = 0.0;
+        }
+        page
+    }
+
+    /// The first block of the body that refers to a note, in a document of
+    /// several sections (in any other, every note stands on the same page).
+    fn block_with_note(&self, kind: NoteKind, id: i32) -> Option<u32> {
+        self.section_props().nth(1)?;
+        let mut refs = Vec::new();
+        self.blocks
+            .iter()
+            .position(|b| {
+                walk_block_note_refs(b, 0, NoteContainer::Body, None, &mut refs);
+                refs.drain(..)
+                    .any(|r| r.anchor.kind == kind && i64::from(r.anchor.id) == i64::from(id))
+            })
+            .map(|n| n as u32)
     }
 
     /// A tree rooted in `blocks` that edits like this document: what the
@@ -322,10 +404,15 @@ impl DocumentTree {
         Some(out)
     }
 
-    /// The story at `at` as a tree of its own ([`Self::rooted_in`]); `None`
-    /// when it is gone.
+    /// The story at `at` as a tree of its own ([`Self::rooted_in`]), on a
+    /// page as wide as the story ([`Self::story_page`]: the room a table or a
+    /// picture has in it, [`Self::text_area_at`]); `None` when it is gone.
     pub fn story_tree(&self, at: &StoryRef) -> Option<Self> {
-        self.story_blocks(at).map(|blocks| self.rooted_in(blocks))
+        let mut tree = self.rooted_in(self.story_blocks(at)?);
+        if !at.is_body() {
+            tree.body_section.geometry = self.story_page(at);
+        }
+        Some(tree)
     }
 
     /// This document with the blocks of the story at `at` replaced, the

@@ -200,6 +200,10 @@ describe('planImageKey (#554)', () => {
         });
         /* Layout-independent: an Arabic layout reports another `key` at the
            C position. */
+        /* Issue #971 - Dvorak has C where US has I. */
+        expect(planImageKey({ ...key('c', { ctrlKey: true }), code: 'KeyI' }, LTR)).toEqual({
+            kind: 'clipboard',
+        });
         expect(planImageKey({ ...key('ؤ', { ctrlKey: true }), code: 'KeyC' }, LTR)).toEqual({
             kind: 'clipboard',
         });

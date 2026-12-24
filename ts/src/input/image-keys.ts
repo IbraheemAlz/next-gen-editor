@@ -48,7 +48,7 @@
  * sentinel at byte offset `at` of its paragraph; "before" is `at`, "after"
  * is `at + 3`. In an RTL paragraph the byte order is the reverse of the
  * visual one, so "visual left" is `after` there (`ImageRect.rtl`). */
-import { shortcutChord } from '@nge/core';
+import { shortcutChord, shortcutCode } from '@nge/core';
 import type {
     BlockPath,
     Command,
@@ -215,11 +215,12 @@ export function planImageKey(k: KeyInfo, img: Pick<KeyedImage, 'rtl'>): ImageKey
 
     /* Paste inserts at the caret, so the caret goes before the picture
        first (the native `paste` event follows this keydown). */
-    if (chord && k.code === 'KeyV') return { kind: 'caret', edge: 'before', consume: false };
+    const code = shortcutCode(k);
+    if (chord && code === 'KeyV') return { kind: 'caret', edge: 'before', consume: false };
 
     /* Issue #506 — copy / cut the picture itself (Ctrl+Shift+C / X are
        other commands in Word: copy formatting, ...). */
-    if (chord && !k.shiftKey && (k.code === 'KeyC' || k.code === 'KeyX')) {
+    if (chord && !k.shiftKey && (code === 'KeyC' || code === 'KeyX')) {
         return { kind: 'clipboard' };
     }
 

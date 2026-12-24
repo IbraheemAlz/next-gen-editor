@@ -78,10 +78,10 @@ export function typesAltGrCharacter(e: ChordKeyEvent): boolean {
  *  keyboard), else the physical key. Never compare `code` with a letter key
  *  yourself. */
 export function shortcutCode(e: Pick<ChordKeyEvent, 'key' | 'code' | 'keyCode'>): string {
-    const letter = LATIN_LETTER.test(e.key) ? e.key : String.fromCharCode(e.keyCode ?? 0);
+    if (LATIN_LETTER.test(e.key)) return `Key${e.key.toUpperCase()}`;
     /* Capitals only: 97 - 122 are the number pad and the function keys. */
-    if (LATIN_LETTER.test(e.key) || /^[A-Z]$/.test(letter)) return `Key${letter.toUpperCase()}`;
-    return e.code ?? '';
+    const letter = String.fromCharCode(e.keyCode ?? 0);
+    return /[A-Z]/.test(letter) ? `Key${letter}` : (e.code ?? '');
 }
 
 /** The shortcut chord this press holds (see the module docs). */

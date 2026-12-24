@@ -339,6 +339,8 @@ pub mod drawing;
 pub use date_language::{ArabicMonths, DateLanguage};
 pub mod horizontal_line;
 pub mod html;
+/// Issues #970 / #993 — a list across the HTML clipboard.
+mod html_list;
 /// Issue #858 — a formula across the HTML clipboard.
 pub mod html_math;
 /// Issue #617 — a table's own formatting across the HTML clipboard.

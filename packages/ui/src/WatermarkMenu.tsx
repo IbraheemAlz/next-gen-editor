@@ -44,6 +44,9 @@ export const WatermarkMenu: Component = () => {
     const gate = protectionGate(state, 'setWatermark');
     const ready = () => state.selection() !== undefined && !gate.locked();
     const current = () => state.pageMarks()?.watermark;
+    /** A text or a picture (Word's "Picture watermark"). */
+    const hasWatermark = () =>
+        current() !== undefined || state.pageMarks()?.picture_watermark === true;
 
     const [dialog, setDialog] = createSignal(false);
     const [text, setText] = createSignal('');
@@ -141,11 +144,11 @@ export const WatermarkMenu: Component = () => {
                         role="menuitem"
                         class="nge-page-marks__item"
                         type="button"
-                        disabled={current() === undefined}
+                        disabled={!hasWatermark()}
                         title={
-                            current() === undefined
-                                ? 'The document has no watermark'
-                                : 'Remove the watermark from every page'
+                            hasWatermark()
+                                ? 'Remove the watermark from every page'
+                                : 'The document has no watermark'
                         }
                         onClick={() => void apply(undefined)}
                     >

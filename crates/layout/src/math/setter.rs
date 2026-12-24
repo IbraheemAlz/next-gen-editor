@@ -1239,8 +1239,9 @@ impl<'a> Setter<'a> {
 
 /// `right` behind `left`, `space` between them.
 fn beside(mut left: Piece, right: Piece, space: f32) -> Piece {
-    let empty = left.runs.is_empty() && left.rules.is_empty() && left.width == 0.0;
-    if empty && space == 0.0 {
+    /* A strut (an unseen phantom) has no width and is no nothing. */
+    let size = left.width.max(left.ascent).max(left.descent);
+    if left.runs.is_empty() && left.rules.is_empty() && size + space == 0.0 {
         return right;
     }
     let width = left.width + space + right.width;

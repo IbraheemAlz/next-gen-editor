@@ -84,6 +84,12 @@ pub(crate) struct GapContext<'f, 's> {
     pub(crate) caps: bool,
     /// Spaced letters: no ligature ([`crate::char_fx::stands_apart`]).
     pub(crate) apart: bool,
+    /// Issue #858 — of words inside a formula: the formula's own face. It is
+    /// asked before the stack, whose walk leaves such a face out.
+    pub(crate) formula: Option<Resolved<'f>>,
+    /// Whether the shell is told what nothing draws. Not while the face for
+    /// formulas is on its way: it may have the character.
+    pub(crate) name_missing: bool,
 }
 
 /// Whether [`fill_gaps`] has anything to look at in `source`: some glyph is
@@ -221,7 +227,16 @@ fn fill<'f>(
     out
 }
 
-impl GapContext<'_, '_> {
+impl<'f> GapContext<'f, '_> {
+    /// Another face with all of `cluster`.
+    fn resolve(&self, cluster: &str) -> Option<Resolved<'f>> {
+        let has = |f: &Resolved| cluster.chars().all(|c| !needs_glyph(c) || f.face.covers(c));
+        self.formula.filter(has).or_else(|| {
+            self.fonts
+                .resolve_cluster(cluster, self.bold, self.italic)
+        })
+    }
+
     /// Shape paragraph bytes `range` in `face` as one buffer, the stretch
     /// around it as context; clusters are SOURCE bytes relative to
     /// `range.start`.
@@ -395,13 +410,15 @@ fn plan<'f>(
                 continue;
             }
             /* The shell may have a colour face (issue #861). */
-            note_emoji(&whole);
+            if ctx.name_missing {
+                note_emoji(&whole);
+            }
             if gap.drawn_end == gap.cluster.end {
                 continue;
             }
         }
-        let face = ctx.fonts.resolve_cluster(&whole, ctx.bold, ctx.italic);
-        if !gap.emoji && face.is_none_or(|f| f.face.is_color()) {
+        let face = ctx.resolve(&whole);
+        if ctx.name_missing && !gap.emoji && face.is_none_or(|f| f.face.is_color()) {
             /* The shell may have a text face for what is missing (issue
             #763); a colour face shows it as a picture until then. */
             note_text(&whole, |c| own.covers(c));
@@ -423,8 +440,7 @@ fn plan<'f>(
         let mut visible = whole.char_indices().filter(|&(_, c)| needs_glyph(c));
         let base = match (visible.next(), visible.next()) {
             (Some((at, c)), Some(_)) => {
-                let base = &whole[at..at + c.len_utf8()];
-                ctx.fonts.resolve_cluster(base, ctx.bold, ctx.italic)
+                ctx.resolve(&whole[at..at + c.len_utf8()])
             }
             _ => None,
         };

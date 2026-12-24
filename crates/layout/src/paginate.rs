@@ -23,6 +23,7 @@
 use crate::boxes::{
     ColumnRegion, FootnoteEntry, GapRule, HeaderFooterBox, LayoutBlock, LineBox, NoteBand, PageBox,
     PageDecor, ParaFlow, ParagraphBox, Point, Size, StackCursor, TableBox, TableRowBox,
+    stacked_height,
 };
 use crate::column_flow::{ColumnReflow, refit_fragment};
 use crate::page::Margins;
@@ -141,12 +142,72 @@ struct PendingNote {
     /// Blocks placed on this page, stacked from `y = 0`; ends with the
     /// continuation-notice story when the note continues.
     blocks: Vec<LayoutBlock>,
+    /// What the note adds to the band under the notes before it
+    /// ([`NoteRoom`]).
     height: f32,
     /// Story-block index of `blocks[0]` (see
     /// [`FootnoteEntry::first_block_index`]).
     first_block_index: u32,
     continued_from_previous: bool,
     continues_on_next: bool,
+}
+
+impl PendingNote {
+    /// The space the note leaves above the next one of its band.
+    fn space_below(&self) -> f32 {
+        if self.continues_on_next {
+            0.0
+        } else {
+            space_below(&self.blocks)
+        }
+    }
+}
+
+/// [`PendingNote::space_below`] of the last of `band`, `0.0` for an empty
+/// band.
+fn band_space_below(band: &[PendingNote]) -> f32 {
+    band.last().map_or(0.0, PendingNote::space_below)
+}
+
+/// Issue #980 — the room a note takes in its band. Its last paragraph's
+/// space-after is part of it (Word's page has it at the foot of the page
+/// too, #879), and two notes stand as far apart as two paragraphs of one
+/// text ([`GapRule`]).
+struct NoteRoom {
+    /// The space below the note above.
+    above: f32,
+    /// How far the note moves up into that space.
+    lift: f32,
+    /// Down to its last line.
+    text: f32,
+    /// Down to the end of the space under it.
+    whole: f32,
+}
+
+impl NoteRoom {
+    /// `blocks` under a note that leaves `above` below itself.
+    fn new(above: f32, blocks: &[LayoutBlock], rule: GapRule) -> Self {
+        let lift = rule.shared(above, space_above(blocks));
+        Self {
+            above,
+            lift,
+            text: blocks_height(blocks) - lift,
+            whole: stacked_height(blocks) - lift,
+        }
+    }
+
+    /// The room to reserve when the note fits behind `used` of `avail`,
+    /// `None` when it has to be cut. The text decides: the space under it
+    /// takes what is left, as a body paragraph's is cut at the page's end.
+    fn within(&self, used: f32, avail: f32) -> Option<f32> {
+        (used + self.text <= avail).then(|| self.whole.min(avail - used).max(self.text))
+    }
+
+    /// What `head`, a slice of the note, takes in its place: to its last
+    /// line.
+    fn slice(&self, head: &[LayoutBlock], rule: GapRule) -> f32 {
+        blocks_height(head) - rule.shared(self.above, space_above(head))
+    }
 }
 
 /// Issue #80 — the remainder of a split note, waiting for the next
@@ -354,17 +415,18 @@ pub struct Paginator<'r> {
     cur_endnotes: Vec<PendingNote>,
     cur_endnote_band_y: f32,
     cur_endnote_band_continuation: bool,
-    /// Audit gap A.M11 — `<w:pgNumType>` for the active section.
-    /// PAGE-field evaluator translates the doc-wide page number into
-    /// (start + (doc_page - section_start_page)) when `start` is
-    /// `Some`, then formats per `PageNumFormat`.
+    /// Audit gap A.M11 — the `<w:pgNumType>` in force: a restart counts from
+    /// its `start`, anything else from [`Self::doc_page_offset`].
     page_num: engine::PageNumType,
-    /// Audit gap A.M11 — doc-wide page index (1-based) at the start of
-    /// the section this paginator owns. Engine-wasm sets this when it
-    /// creates the per-section paginator. PAGE-field eval uses it to
-    /// compute section-relative page numbers without needing to know
-    /// about the global page accumulator.
+    /// The number of the page in front of this paginator's first one (`0`
+    /// under a restart, which does not look at it).
     doc_page_offset: u32,
+    /// Issue #927 — how many of this paginator's pages stand in front of the
+    /// one the numbering in force counts as its first.
+    numbered_from: usize,
+    /// Issue #927 — the numbering a continuous section brings, from the page
+    /// after the one it shares ([`Self::continue_page_numbering`]).
+    next_page_num: Option<engine::PageNumType>,
     /// Issue #43 / #77 — the field-evaluation environment (render
     /// date + clock, document name, author) every non-page field kind
     /// resolves against; the page context is filled per flush. All
@@ -448,6 +510,8 @@ impl<'r> Paginator<'r> {
             cur_endnote_band_continuation: false,
             page_num: engine::PageNumType::default(),
             doc_page_offset: 0,
+            numbered_from: 0,
+            next_page_num: None,
             field_env: engine::FieldEnv::default(),
             fields_frozen: false,
             watchdog: Watchdog::default(),
@@ -583,11 +647,46 @@ impl<'r> Paginator<'r> {
     }
 
     /// Audit gap A.M11 — install the section's `<w:pgNumType>` plus the
-    /// doc-wide page index this section starts at. Engine-wasm calls
-    /// this right after constructing a per-section paginator.
+    /// number of the page in front of it, from which a section without a
+    /// restart goes on. Engine-wasm calls this right after constructing a
+    /// per-section paginator.
     pub fn set_page_numbering(&mut self, page_num: engine::PageNumType, doc_page_offset: u32) {
         self.page_num = page_num;
-        self.doc_page_offset = doc_page_offset;
+        /* A restart does not count from the page in front, which may stand
+        at the top of the range (issue #732). */
+        self.doc_page_offset = page_num.start.map_or(doc_page_offset, |_| 0);
+        self.numbered_from = self.pages.len();
+        self.next_page_num = None;
+    }
+
+    /// Issue #927 — the numbering of a CONTINUOUS section. The page it
+    /// shares keeps the number of the section in front, whose header it
+    /// shows; from the next one on the number format is this section's.
+    /// Without a restart the count just goes on (§17.6.12); a restart counts
+    /// the shared page as the section's first, so the next one is `start + 1`.
+    pub fn continue_page_numbering(&mut self, page_num: engine::PageNumType) {
+        if self.cur_blocks.is_empty() {
+            self.take_page_numbering(page_num, self.pages.len());
+            return;
+        }
+        /* Two continuous sections on one page: the restart of the first
+        holds for a second one that names none. */
+        let waiting = self.next_page_num.and_then(|n| n.start);
+        self.next_page_num = Some(engine::PageNumType {
+            start: page_num.start.or(waiting),
+            format: page_num.format,
+        });
+    }
+
+    /// `page_num` takes over; page `first` of this paginator is the first one
+    /// a restart counts.
+    fn take_page_numbering(&mut self, page_num: engine::PageNumType, first: usize) {
+        self.page_num.format = page_num.format;
+        if page_num.start.is_some() {
+            self.page_num.start = page_num.start;
+            self.doc_page_offset = 0;
+            self.numbered_from = first;
+        }
     }
 
     /// Audit gap A.M12 — install the section's column descriptor + the
@@ -1111,8 +1210,9 @@ impl<'r> Paginator<'r> {
     /// role parity and `flush_page`'s `PageBox::page_number` stamp so
     /// they can never diverge.
     fn current_formatted_page_no(&self) -> u32 {
-        let doc_page = self.doc_page_offset + self.pages.len() as u32 + 1;
-        self.page_num.number(doc_page, self.doc_page_offset + 1)
+        let first = self.doc_page_offset.saturating_add(1);
+        let before = self.pages.len().saturating_sub(self.numbered_from) as u32;
+        self.page_num.number(first.saturating_add(before), first)
     }
 
     /// Issue #71 — how far the given role's HEADER band spills past
@@ -1663,19 +1763,31 @@ impl<'r> Paginator<'r> {
             } else {
                 0.0
             };
-            let need: f32 = sep + bodies.iter().map(|(_, _, b)| blocks_height(b)).sum::<f32>();
+            let mut above = band_space_below(if plan.notes.is_empty() {
+                &self.cur_notes
+            } else {
+                &plan.notes
+            });
+            let rooms: Vec<NoteRoom> = bodies
+                .iter()
+                .map(|(_, _, blocks)| {
+                    let room = NoteRoom::new(above, blocks, self.gap_rule);
+                    above = space_below(blocks);
+                    room
+                })
+                .collect();
+            let need: f32 = sep + rooms.iter().map(|r| r.whole).sum::<f32>();
             if item.bottom + reserve + need <= remaining {
                 reserve += need;
                 if !bodies.is_empty() {
                     band_open = true;
                 }
-                for (anchor, marker, blocks) in bodies {
-                    let height = blocks_height(&blocks);
+                for ((anchor, marker, blocks), room) in bodies.into_iter().zip(rooms) {
                     plan.notes.push(PendingNote {
                         anchor,
                         marker,
                         blocks,
-                        height,
+                        height: room.whole,
                         first_block_index: 0,
                         continued_from_previous: false,
                         continues_on_next: false,
@@ -1701,7 +1813,7 @@ impl<'r> Paginator<'r> {
             let mut carry: Vec<NoteCarry> = Vec::new();
             let mut split_done = false;
             let mut stalled = false;
-            for (anchor, marker, blocks) in bodies {
+            for ((anchor, marker, blocks), room) in bodies.into_iter().zip(rooms) {
                 if split_done {
                     /* A whole note carried behind a split one is not a
                     continuation: it opens fresh on the next page. */
@@ -1714,21 +1826,20 @@ impl<'r> Paginator<'r> {
                     });
                     continue;
                 }
-                let h = blocks_height(&blocks);
-                if used + h <= avail {
+                if let Some(height) = room.within(used, avail) {
                     placed.push(PendingNote {
                         anchor,
                         marker,
                         blocks,
-                        height: h,
+                        height,
                         first_block_index: 0,
                         continued_from_previous: false,
                         continues_on_next: false,
                     });
-                    used += h;
+                    used += height;
                     continue;
                 }
-                let budget = avail - used - notice_h;
+                let budget = avail - used - notice_h + room.lift;
                 let (mut head, mut tail, mut tail_first) = if budget > 0.0 {
                     split_note_blocks(&blocks, budget, self.gap_rule)
                 } else {
@@ -1762,7 +1873,7 @@ impl<'r> Paginator<'r> {
                         continued: true,
                     });
                 }
-                let hh = blocks_height(&head);
+                let hh = room.slice(&head, self.gap_rule);
                 placed.push(PendingNote {
                     anchor,
                     marker,
@@ -1916,21 +2027,21 @@ impl<'r> Paginator<'r> {
                 });
                 continue;
             }
-            let h = blocks_height(&blocks);
-            if used + h <= allowance {
+            let room = NoteRoom::new(band_space_below(&self.cur_notes), &blocks, self.gap_rule);
+            if let Some(height) = room.within(used, allowance) {
                 self.cur_notes.push(PendingNote {
                     anchor,
                     marker,
                     blocks,
-                    height: h,
+                    height,
                     first_block_index: 0,
                     continued_from_previous: false,
                     continues_on_next: false,
                 });
-                used += h;
+                used += height;
                 continue;
             }
-            let split_budget = allowance - used - notice_h;
+            let split_budget = allowance - used - notice_h + room.lift;
             let (mut head, mut tail, mut tail_first) = if split_budget > 0.0 {
                 split_note_blocks(&blocks, split_budget, self.gap_rule)
             } else {
@@ -1957,7 +2068,7 @@ impl<'r> Paginator<'r> {
                     continued: true,
                 });
             }
-            let hh = blocks_height(&head);
+            let hh = room.slice(&head, self.gap_rule);
             self.cur_notes.push(PendingNote {
                 anchor,
                 marker,
@@ -2004,21 +2115,21 @@ impl<'r> Paginator<'r> {
                 rest.push(c);
                 continue;
             }
-            let h = blocks_height(&c.blocks);
-            if used + h <= allowance {
+            let room = NoteRoom::new(band_space_below(&self.cur_notes), &c.blocks, self.gap_rule);
+            if let Some(height) = room.within(used, allowance) {
                 self.cur_notes.push(PendingNote {
                     anchor: c.anchor,
                     marker: c.marker,
                     blocks: c.blocks,
-                    height: h,
+                    height,
                     first_block_index: c.first_block_index,
                     continued_from_previous: c.continued,
                     continues_on_next: false,
                 });
-                used += h;
+                used += height;
                 continue;
             }
-            let split_budget = allowance - used - notice_h;
+            let split_budget = allowance - used - notice_h + room.lift;
             let (mut head, mut tail, mut tail_first) = if split_budget > 0.0 {
                 split_note_blocks(&c.blocks, split_budget, self.gap_rule)
             } else {
@@ -2045,7 +2156,7 @@ impl<'r> Paginator<'r> {
                     continued: true,
                 });
             }
-            let hh = blocks_height(&head);
+            let hh = room.slice(&head, self.gap_rule);
             self.cur_notes.push(PendingNote {
                 anchor: c.anchor,
                 marker: c.marker,
@@ -2108,12 +2219,18 @@ impl<'r> Paginator<'r> {
                 self.note_separator_height()
             };
             let remaining = self.body_budget() - sep;
-            let h = blocks_height(&c.blocks);
-            if h <= remaining || self.capped {
+            let above = band_space_below(&self.cur_endnotes);
+            let room = NoteRoom::new(above, &c.blocks, self.gap_rule);
+            let fits = if self.capped {
+                Some(room.whole)
+            } else {
+                room.within(0.0, remaining)
+            };
+            if let Some(h) = fits {
                 self.place_endnote(c, h, sep, false);
                 continue;
             }
-            let split_budget = remaining - notice_h;
+            let split_budget = remaining - notice_h + room.lift;
             let (mut head, mut tail, mut tail_first) = if split_budget > 0.0 {
                 split_note_blocks(&c.blocks, split_budget, self.gap_rule)
             } else {
@@ -2148,7 +2265,7 @@ impl<'r> Paginator<'r> {
                     continued: true,
                 });
             }
-            let hh = blocks_height(&head);
+            let hh = room.slice(&head, self.gap_rule);
             let cut = NoteCarry {
                 anchor: c.anchor,
                 marker: c.marker,
@@ -3076,10 +3193,14 @@ impl<'r> Paginator<'r> {
         tail_rows.reserve(rest.len() + 1);
         tail_rows.extend(cut_tail);
         tail_rows.extend(rest);
-        if cut_in_group {
-            if let Some(first) = tail_rows.get_mut(first_body) {
+        let (headers, body) = tail_rows.split_at_mut(first_body);
+        if let Some(first) = body.first_mut() {
+            if cut_in_group {
                 restub_continuation(first);
             }
+            first.stand_under(headers.last(), self.scale);
+        }
+        if cut_in_group {
             recompute_vmerge_spans(&mut tail_rows);
         }
         let tail_h = restack_rows(&mut tail_rows);
@@ -3113,17 +3234,11 @@ impl<'r> Paginator<'r> {
     /// here; [`Paginator::finish`] walks every emitted page and
     /// patches them in a second pass. An unresolvable kind keeps
     /// `evaluated_text: None` (the cached text stands).
-    fn evaluate_fields_on_paragraph(
-        para: &mut ParagraphBox,
-        doc_page: u32,
-        page_num: engine::PageNumType,
-        section_start_doc_page: u32,
-        env: &engine::FieldEnv,
-    ) {
-        /* Audit gap A.M11 — section-relative page numbering
-        (`PageNumType::number`); the format renders the integer. */
-        let section_page = page_num.number(doc_page, section_start_doc_page);
-        let mut page_env = env.with_page(Some(page_num.format.render(section_page)), None);
+    fn evaluate_fields_on_paragraph(para: &mut ParagraphBox, env: &engine::FieldEnv) {
+        if para.fields.is_empty() {
+            return;
+        }
+        let mut page_env = env.clone();
         for f in para.fields.iter_mut() {
             /* Keyword dispatch lives on `engine::Field`; re-build a
             synthetic Field just to evaluate — cheap, instructions are
@@ -3225,7 +3340,7 @@ impl<'r> Paginator<'r> {
             .first()
             .is_some_and(|n| n.continued_from_previous);
         let mut footnotes = NoteBand {
-            entries: materialize_band(std::mem::take(&mut self.cur_notes)),
+            entries: materialize_band(std::mem::take(&mut self.cur_notes), self.gap_rule),
             y: footnote_band_y,
             continuation: footnote_band_continuation,
         };
@@ -3237,77 +3352,36 @@ impl<'r> Paginator<'r> {
                 self.geometry.margins.top + self.cur_endnote_band_y
             },
             continuation: self.cur_endnote_band_continuation,
-            entries: materialize_band(std::mem::take(&mut self.cur_endnotes)),
+            entries: materialize_band(std::mem::take(&mut self.cur_endnotes), self.gap_rule),
         };
         self.cur_endnote_band_y = 0.0;
         self.cur_endnote_band_continuation = false;
 
-        /* Phase 2 audit (gap D.1) — PAGE field evaluation. The page
-        number we're about to emit is `pages.len() + 1` (1-based).
-        Stamp every body block + header + footer paragraph the page
-        owns; `evaluate_fields_on_paragraph` mutates the
-        `evaluated_text` slot the renderer eventually reads. */
-        /* Audit gap A.M11 — doc-wide page index is the section's
-        `doc_page_offset` plus this paginator's local page count. The
-        +1 is the 1-based convention (Word, OOXML, and Word's PAGE
-        field are all 1-based). */
-        let doc_page = self.doc_page_offset + (self.pages.len() as u32) + 1;
-        let section_start_doc_page = self.doc_page_offset + 1;
-        let page_num = self.page_num;
-        let env = self.field_env.clone();
+        /* Phase 2 audit (gap D.1) — PAGE field evaluation: stamp every body
+        block + header + footer paragraph the page owns;
+        `evaluate_fields_on_paragraph` mutates the `evaluated_text` slot the
+        renderer eventually reads. */
+        let page_number = self.current_formatted_page_no();
+        let shown = self.page_num.format.render(page_number);
+        let env = self.field_env.with_page(Some(shown), None);
+        let mut evaluate = |p: &mut ParagraphBox| Self::evaluate_fields_on_paragraph(p, &env);
         let mut blocks = blocks;
         /* Issue #77 — the field-code view freezes every field. */
         if !self.fields_frozen {
             for block in blocks.iter_mut() {
-                Self::for_each_paragraph_in_block(block, &mut |p| {
-                    Self::evaluate_fields_on_paragraph(
-                        p,
-                        doc_page,
-                        page_num,
-                        section_start_doc_page,
-                        &env,
-                    );
-                });
+                Self::for_each_paragraph_in_block(block, &mut evaluate);
             }
-            if let Some(hf) = header.as_mut() {
-                hf.for_each_paragraph_mut(&mut |p| {
-                    Self::evaluate_fields_on_paragraph(
-                        p,
-                        doc_page,
-                        page_num,
-                        section_start_doc_page,
-                        &env,
-                    );
-                });
-            }
-            if let Some(hf) = footer.as_mut() {
-                hf.for_each_paragraph_mut(&mut |p| {
-                    Self::evaluate_fields_on_paragraph(
-                        p,
-                        doc_page,
-                        page_num,
-                        section_start_doc_page,
-                        &env,
-                    );
-                });
+            for hf in [header.as_mut(), footer.as_mut()].into_iter().flatten() {
+                hf.for_each_paragraph_mut(&mut evaluate);
             }
         }
         for band in [&mut footnotes, &mut endnotes] {
-            band.for_each_paragraph_mut(&mut |p| {
-                Self::evaluate_fields_on_paragraph(
-                    p,
-                    doc_page,
-                    page_num,
-                    section_start_doc_page,
-                    &env,
-                );
-            });
+            band.for_each_paragraph_mut(&mut evaluate);
         }
 
         /* Even an empty page is emitted on an explicit `force_page_break`
         / `start_new_section` — the renderer paints the blank sheet so a
         section break is visible. */
-        let page_number = self.current_formatted_page_no();
         let mut page = PageBox {
             size: Size {
                 width: self.geometry.width,
@@ -3369,6 +3443,9 @@ impl<'r> Paginator<'r> {
             }
         }
         self.pages.push(page);
+        if let Some(next) = self.next_page_num.take() {
+            self.take_page_numbering(next, self.pages.len() - 1);
+        }
 
         /* Clear the section-first-page flag once a page has flushed for
         the section. Subsequent pages in the same section pick
@@ -3476,11 +3553,16 @@ pub fn stamp_page_count(pages: &mut [PageBox], total: u32) {
 }
 
 /// Issue #80 — turn the page's committed notes into band entries stacked
-/// from the band's top.
-fn materialize_band(notes: Vec<PendingNote>) -> Vec<FootnoteEntry> {
+/// from the band's top, each moved up into the space below the note above by
+/// what the two share ([`NoteRoom::lift`]).
+fn materialize_band(notes: Vec<PendingNote>, rule: GapRule) -> Vec<FootnoteEntry> {
     let mut out = Vec::with_capacity(notes.len());
-    let mut y = 0.0_f32;
+    let mut bottom = 0.0_f32;
+    let mut above = 0.0_f32;
     for n in notes {
+        let y = bottom - NoteRoom::new(above, &n.blocks, rule).lift;
+        above = n.space_below();
+        bottom += n.height;
         out.push(FootnoteEntry {
             id: n.anchor.id,
             kind: n.anchor.kind,
@@ -3491,17 +3573,30 @@ fn materialize_band(notes: Vec<PendingNote>) -> Vec<FootnoteEntry> {
             continued_from_previous: n.continued_from_previous,
             continues_on_next: n.continues_on_next,
         });
-        y += n.height;
     }
     out
 }
 
-/// Deepest bottom edge of a stacked block list.
+/// Deepest bottom edge of a stacked block list. A hidden paragraph (issue
+/// #857) has none: it stands below the space of the block above it.
 fn blocks_height(blocks: &[LayoutBlock]) -> f32 {
     blocks
         .iter()
+        .filter(|b| !b.is_collapsed())
         .map(|b| b.origin().y + b.size().height)
         .fold(0.0_f32, f32::max)
+}
+
+/// The space above the first block of a stack that shows.
+fn space_above(blocks: &[LayoutBlock]) -> f32 {
+    let first = blocks.iter().find(|b| !b.is_collapsed());
+    first.map_or(0.0, |b| b.origin().y)
+}
+
+/// The space-after of the last block of a stack that shows.
+fn space_below(blocks: &[LayoutBlock]) -> f32 {
+    let last = blocks.iter().rev().find(|b| !b.is_collapsed());
+    last.map_or(0.0, |b| b.flow_spacing().1)
 }
 
 /// Re-stack `blocks` from `y = 0` at `x = 0` (plus a table's placement
@@ -4125,6 +4220,10 @@ mod audit_tests;
 #[cfg(test)]
 #[path = "gap_rule_tests.rs"]
 mod gap_rule_tests;
+
+#[cfg(test)]
+#[path = "note_room_tests.rs"]
+mod note_room_tests;
 
 #[cfg(test)]
 mod tests {
@@ -5769,7 +5868,11 @@ mod tests {
     }
 
     /// An `n_lines` paragraph whose FIRST line anchors footnote `id`.
-    fn fake_paragraph_with_footnote_ref(id: u32, n_lines: usize, line_height: f32) -> ParagraphBox {
+    pub(super) fn fake_paragraph_with_footnote_ref(
+        id: u32,
+        n_lines: usize,
+        line_height: f32,
+    ) -> ParagraphBox {
         fake_paragraph_with_footnote_ref_on_line(id, 0, n_lines, line_height)
     }
 

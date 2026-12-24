@@ -224,7 +224,7 @@ fn a_command_in_a_header_leaves_the_body_tables_their_lines() {
     run(
         &mut e,
         Command::InsertText {
-            at: at(0),
+            at: None,
             text: "head".into(),
         },
     );

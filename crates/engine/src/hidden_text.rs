@@ -323,6 +323,12 @@ impl<'a> HiddenText<'a> {
         self
     }
 
+    /// Whether a table style of the document hides text: a cell's
+    /// paragraphs then need its layer ([`Self::in_table_cell`]).
+    pub fn reads_tables(&self) -> bool {
+        self.tables_hide
+    }
+
     /// The layers of `table`'s cells when a table style of the document
     /// hides text ([`Self::in_table_cell`] needs them); `None` otherwise.
     pub fn table_layers(&self, table: &Table) -> Option<TableFormat> {

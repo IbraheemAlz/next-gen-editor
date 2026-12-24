@@ -600,6 +600,50 @@ fn a_painted_link_takes_the_colour_of_the_text_beside_it() {
     assert_eq!(show(first(&out)), "a [b|c]");
 }
 
+/// A document's own style for its links (LibreOffice's `Internet Link`)
+/// goes with the link: the file would give the text the look back. A style
+/// the text beside the link is in as well stays, and so does what the text
+/// has of its own.
+#[test]
+fn removing_a_link_takes_a_link_style_of_another_name_off() {
+    let foreign = |strong: bool| SpanStyle {
+        char_style: Some("InternetLink".into()),
+        bold: strong.then_some(true),
+        ..painted()
+    };
+    let doc = tree(vec![para(&[
+        ("See ", SpanStyle::default(), ""),
+        ("the ", foreign(false), A),
+        ("site", foreign(true), A),
+        (" now", SpanStyle::default(), ""),
+    ])]);
+    let out = removed(&doc, &caret(&doc, 6));
+    let p = first(&out);
+    assert_eq!(p.style_at(4), SpanStyle::default());
+    assert_eq!(p.style_at(8), bold());
+    let typed = doc.insert_text(at(12), "X");
+    assert_eq!(first(&typed).style_at(12), bold(), "typed behind the link");
+
+    let strong = SpanStyle {
+        char_style: Some("Strong".into()),
+        ..bold()
+    };
+    let doc = tree(vec![para(&[
+        ("See ", strong.clone(), ""),
+        (
+            "site",
+            SpanStyle {
+                char_style: strong.char_style.clone(),
+                bold: Some(true),
+                ..painted()
+            },
+            A,
+        ),
+    ])]);
+    let out = removed(&doc, &caret(&doc, 6));
+    assert_eq!(first(&out).style_at(4), strong, "the line's own style");
+}
+
 /// Every link a selection touches goes, each whole.
 #[test]
 fn removing_the_links_of_a_selection() {
@@ -838,6 +882,78 @@ fn a_link_over_a_picture_is_made_in_place() {
     );
 }
 
+/* ---- hidden text (issue #857) ---------------------------------------- */
+
+/// `note Price`, the first word and its space hidden.
+fn with_hidden_note(address: &str) -> DocumentTree {
+    let hidden = SpanStyle {
+        vanish: Some(true),
+        ..Default::default()
+    };
+    tree(vec![para(&[
+        ("note ", hidden, address),
+        ("Price", bold(), address),
+    ])])
+}
+
+/// A link put in beside hidden text shows, in the formatting of the text a
+/// reader sees there: the caret at the start of the line stands behind the
+/// hidden words.
+#[test]
+fn a_link_made_beside_hidden_text_shows() {
+    let hidden = |doc: &DocumentTree| {
+        let ranges = doc.hidden_text().ranges(first(doc));
+        ranges.to_vec()
+    };
+    let doc = with_hidden_note("");
+    assert_eq!(hidden(&doc), [(0, 5)]);
+    let new = LinkEdit {
+        text: Some("x"),
+        ..address(A)
+    };
+    for review in [None, Some(REVIEW)] {
+        let (out, _) = doc
+            .try_set_link(&caret(&doc, 5), new, review)
+            .expect("a change");
+        let p = first(&out);
+        assert_eq!(p.text, "note xPrice", "{review:?}");
+        assert_eq!(hidden(&out), [(0, 5)], "{review:?}");
+        let style = p.style_at(5);
+        assert_eq!(style.bold, Some(true), "{review:?}: as the visible text");
+        assert_eq!(style.char_style.as_deref(), Some("Hyperlink"));
+        assert_eq!(out.link_address_at(&at(5)).as_deref(), Some(A));
+    }
+}
+
+/// Hidden words of a link are no display text to edit: the dialog does not
+/// show them and a new text does not take them away; a new address reaches
+/// them all the same.
+#[test]
+fn hidden_words_of_a_link_are_not_its_display_text() {
+    let doc = with_hidden_note(A);
+    let link = caret(&doc, 7);
+    assert_eq!(doc.link_text(&link), None);
+    assert_eq!(doc.link_text(&selection(&doc, 0, 10)), None);
+    assert!(doc.try_set_link(&link, text("Cost"), None).is_none());
+    let edit = LinkEdit {
+        text: Some("Cost"),
+        ..address(B)
+    };
+    for review in [None, Some(REVIEW)] {
+        let (out, _) = doc.try_set_link(&link, edit, review).expect("a change");
+        let p = first(&out);
+        assert_eq!(p.text, "note Price", "{review:?}");
+        assert_eq!(p.links().len(), 1, "{review:?}");
+        assert_eq!(p.links()[0].address, B, "{review:?}");
+    }
+    let plain = with_hidden_note("");
+    assert_eq!(
+        plain.link_text(&selection(&plain, 5, 10)).as_deref(),
+        Some("Price"),
+        "nothing hidden in it"
+    );
+}
+
 /* ---- text beside a link ---------------------------------------------- */
 
 /// Typed text at either end of a link is outside it and does not look like
@@ -1011,6 +1127,13 @@ fn a_place_is_found_by_its_bookmark() {
     assert_eq!(place("_top"), top(0, 0));
     assert_eq!(place("gone"), None);
     assert_eq!(doc.place_title(&at(0)).as_deref(), Some("One"));
+
+    /* A link says the name as the bookmark does. */
+    let spelled = |name: &str| doc.anchor(name).map(|(_, spelled)| spelled);
+    assert_eq!(spelled("Budget").as_deref(), Some("Budget"));
+    assert_eq!(spelled("BUDGET").as_deref(), Some("budget"));
+    assert_eq!(spelled("innote").as_deref(), Some("InNote"));
+    assert_eq!(spelled("gone"), None);
 }
 
 /// A copy writes every link with its full address: a field's too, and the

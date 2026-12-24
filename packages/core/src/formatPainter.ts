@@ -72,7 +72,11 @@ export function formatPainterFor(engine: EngineHandle): FormatPainter {
     });
     /* A new document: the engine dropped what was copied. */
     engine.subscribe((evt) => {
-        if (evt.type === 'DOCUMENT_LOADED' || evt.type === 'RECOVERED') painter.cancel();
+        const another =
+            evt.type === 'DOCUMENT_LOADED' ||
+            evt.type === 'DOCUMENT_CLOSED' ||
+            evt.type === 'RECOVERED';
+        if (another) painter.cancel();
     });
     painters.set(engine, painter);
     return painter;

@@ -246,14 +246,17 @@ export const FileMenu: Component<FileMenuProps> = (props) => {
     /* Issue #849 — print. The PDF is the engine's plain export of the whole
      * document; `printFlow.ts` owns the states, `printSurface.ts` the frame. */
     const [print, setPrint] = createSignal<PrintState>({ phase: 'idle' });
-    /* Issue #763 - a symbols or emoji face still on its way belongs in the
-     * file and on the paper too: without it both would hold boxes. With none
-     * on its way the command goes out in this very task: the PDF is of the
-     * page as it was when it was asked for (#849), and a command sent a
-     * moment later would take the next keystrokes along. */
+    /* Issues #763 / #858 - a face still on its way belongs in the file and on
+     * the paper too: without it both would hold boxes, or formulas set in the
+     * text face. With none on its way the command goes out in this very task:
+     * the PDF is of the page as it was when it was asked for (#849), and a
+     * command sent a moment later would take the next keystrokes along. The
+     * export lays out every page, so it may itself find that a face is
+     * missing: then the file is made again with it. */
     const exportPdf = async (conformance: PdfConformance) => {
         if (fonts.loading()) await fonts.settled();
-        return cmd.exportPdf(conformance);
+        const reply = await cmd.exportPdf(conformance);
+        return fonts.loading() && (await fonts.settled()) ? cmd.exportPdf(conformance) : reply;
     };
     const printing = createPrintFlow({
         exportPdf: () => exportPdf('Plain'),

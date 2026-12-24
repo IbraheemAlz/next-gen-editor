@@ -9,7 +9,9 @@
 //!   own — it is the top border of the next row — except where nothing
 //!   follows: under the last row of the table, or of the part of it above a
 //!   page break. [`TableRowBox::border_below`] is that room and
-//!   [`close_last_row`] adds it.
+//!   [`close_last_row`] adds it. A page break also puts a row under another
+//!   one (a repeated header row) or under none: `TableRowBox::stand_under`
+//!   gives it the room of the line drawn there.
 //! * A vertical line is centred on its grid line and makes no column wider;
 //!   the text beside it starts at the cell margin or at the line's edge,
 //!   whichever is further in ([`cell_inset`]).
@@ -35,7 +37,7 @@
 //! the gaps between them.
 
 use crate::border_paint::{BorderPiece, BorderUnits, Profile, border_thickness};
-use crate::boxes::{TableBox, TableRowBox};
+use crate::boxes::{Point, TableBox, TableRowBox};
 use engine::{BorderStroke, VMergeRole};
 
 /// The room `edge` takes across itself, in layout units at `scale` units
@@ -73,6 +75,42 @@ impl TableRowBox {
             for c in &mut self.cells {
                 c.size.height += room;
                 c.padding_bottom += room;
+            }
+        }
+    }
+
+    /// The row opens a page part of its table under `above`, a repeated
+    /// header row, or under nothing — not under the row it was laid out
+    /// under: give it the room of the line that is drawn there. An `exact`
+    /// height holds its border, so only the text moves, unless `vAlign` put
+    /// it that much lower already.
+    pub(crate) fn stand_under(&mut self, above: Option<&TableRowBox>, scale: f32) {
+        let line = self
+            .cells
+            .iter()
+            .filter(|c| !matches!(c.v_merge, VMergeRole::Continue))
+            .map(|c| border_room(&c.borders.top, scale))
+            .fold(above.map_or(0.0, |r| r.border_below), f32::max);
+        let more = line - self.border_above;
+        self.border_above = line;
+        if more == 0.0 {
+            return;
+        }
+        let grows = if self.exact_height { 0.0 } else { more };
+        self.size.height += grows;
+        for c in &mut self.cells {
+            c.size.height += grows;
+            c.padding_top += more;
+            let lead = c
+                .content
+                .first()
+                .map_or(0.0, |b| b.origin().y - b.flow_spacing().0);
+            if self.exact_height && lead > 0.0 {
+                for b in &mut c.content {
+                    let Point { x, y } = b.origin();
+                    let y = y - more.min(lead);
+                    b.set_origin(Point { x, y });
+                }
             }
         }
     }

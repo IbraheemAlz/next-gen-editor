@@ -238,6 +238,7 @@ describe('findSession', () => {
     it('lists the last matches when there are fewer than the list was scrolled past', async () => {
         session.show('find');
         session.type('cat');
+        await last('goToMatch').answer(moved());
         await last('find').answer(results(300));
         session.showRows(200);
         await last('find').answer(results(300, undefined, 200));
@@ -267,6 +268,7 @@ describe('findSession', () => {
         };
         session.show('find');
         session.type('page');
+        await last('goToMatch').answer(moved());
         await last('find').answer({ ...results(1), rows: [row('page')] });
         const first = session.results()?.rows;
         await again({ ...results(1), rows: [row('page')], document_revision: 2 });

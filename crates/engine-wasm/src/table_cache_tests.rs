@@ -265,6 +265,82 @@ fn nesting_capped_is_reported_on_every_cached_paint() {
     assert_eq!(capped(&notes), 1, "{notes:?}");
 }
 
+/// Issue #857 — a hidden paragraph's box has no line, and its table is
+/// served from the cache like any other: first in a cell, between two nested
+/// tables (what Word writes for a pasted web page), and as the last one of a
+/// cell that shows nothing, which keeps its line.
+#[test]
+fn a_table_with_hidden_paragraphs_is_served_from_the_cache() {
+    let hidden = |text: &str| {
+        let off = engine::SpanStyle {
+            vanish: Some(true),
+            ..Default::default()
+        };
+        engine::Block::Paragraph(engine::Paragraph {
+            spans: vec![engine::StyleRun {
+                start: 0,
+                end: text.len() as u32,
+                style: off.clone(),
+            }],
+            mark_style: Some(Box::new(off)),
+            ..para(text)
+        })
+    };
+    let shown = |text: &str| engine::Block::Paragraph(para(text));
+    let nested = |text: &str| {
+        engine::Block::Table(engine::Table {
+            grid: vec![1200],
+            rows: vec![engine::TableRow {
+                cells: vec![cell(vec![hidden("gone"), shown(text)])],
+                ..Default::default()
+            }],
+            dirty: true,
+            ..Default::default()
+        })
+    };
+    let cells = vec![
+        cell(vec![hidden("gone"), shown("first")]),
+        cell(vec![nested("a"), hidden("between"), nested("b"), shown("")]),
+        cell(vec![hidden("all of"), hidden("it")]),
+    ];
+    let mut doc = DocumentTree::from_blocks(vec![
+        shown("intro"),
+        engine::Block::Table(engine::Table {
+            grid: vec![2400, 2400, 2400],
+            rows: vec![engine::TableRow {
+                cells,
+                ..Default::default()
+            }],
+            dirty: true,
+            ..Default::default()
+        }),
+    ]);
+    let _strict = StrictLayoutNotes::on();
+    let engine = tests::test_engine_with_doc(doc.clone());
+    let (cold, ..) = build(&engine);
+    let (warm, grids, hits, _) = build(&engine);
+    assert_eq!((grids, hits), (0, 1), "served from the cache");
+    assert_eq!(
+        layout::geometry_fingerprint(&warm),
+        layout::geometry_fingerprint(&cold)
+    );
+    /* Shown again, the paragraph is laid out: the entry is another one. */
+    if let Some(engine::Block::Paragraph(p)) = first_table(&mut doc)
+        .rows
+        .first_mut()
+        .and_then(|r| r.cells.first_mut())
+        .and_then(|c| c.blocks.first_mut())
+    {
+        p.spans.clear();
+        p.mark_style = None;
+    }
+    let (shown, ..) = build(&tests::test_engine_with_doc(doc));
+    assert_ne!(
+        layout::geometry_fingerprint(&shown),
+        layout::geometry_fingerprint(&cold)
+    );
+}
+
 /// Issue #379 — content-identical tables at the same width and depth
 /// share one entry; the same content at another width is its own entry
 /// and lays out to the width it is offered.

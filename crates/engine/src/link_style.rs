@@ -15,7 +15,10 @@
 //! its text is plain text. Neither may keep looking like a link. The look is
 //! the link style's when the run names it; Google Docs and web pages write a
 //! link's colour and underline straight onto the run instead, and then both
-//! come from the text beside the link ([`Paragraph::unlinked_style`]).
+//! come from the text beside the link ([`Paragraph::unlinked_style`]). A
+//! document can also dress its links in a character style of another name
+//! (LibreOffice's `Internet Link`): that style goes too, or the file gives the
+//! text the look back.
 
 use serde::{Deserialize, Serialize};
 
@@ -210,10 +213,16 @@ impl Paragraph {
             return text;
         }
         let beside = self.style_beside_link(start, end);
+        /* Whether the look is the run's own or its character style's is not
+        known here: a span holds both folded together. A style the text beside
+        the link is in as well is not what makes a link of it. Without the
+        style everything else it gave stays, as the text's own formatting. */
+        let char_style = text.char_style.filter(|s| beside.char_style.as_ref() == Some(s));
         SpanStyle {
             color: beside.color,
             color_theme: beside.color_theme,
             underline: beside.underline,
+            char_style,
             ..text
         }
     }

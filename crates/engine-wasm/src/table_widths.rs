@@ -309,7 +309,7 @@ fn content_widths(
     for block in blocks {
         match block {
             engine::Block::Paragraph(p) => {
-                let sctx = tl.sctx.in_cell(layer);
+                let sctx = tl.sctx.in_cell(layer).measuring();
                 let p = sctx.cell_paragraph(p);
                 let (start, end, first, hanging) = effective_layout_indents(&p, tl.scale);
                 let indent = start.max(0.0) + end.max(0.0);

@@ -470,6 +470,92 @@ fn an_internal_link_targets_the_bookmarked_paragraph() {
     assert!(!s.contains("/S /URI"));
 }
 
+/// A place is followed in the PDF as in the editor: its name in another case,
+/// and Word's "Top of the document", which no paragraph is marked with.
+#[test]
+fn an_internal_link_is_followed_as_in_the_editor() {
+    let stack = stack();
+    let texts = ["Top and budget.", "Budget"];
+    let link = |start, end, name: &str| LinkSpan {
+        start,
+        end,
+        target: LinkTarget::Bookmark(name.into()),
+    };
+    let marked = |links, bookmarks: &[&str]| ParagraphSemantics {
+        links,
+        bookmarks: bookmarks.iter().map(|b| b.to_string()).collect(),
+        ..Default::default()
+    };
+    let export = |link: LinkSpan, bookmarks: &[&str]| {
+        let pages = [0, 1].map(|i: usize| {
+            let p = para(&stack, texts[i], i as u32, None, false);
+            page(vec![LayoutBlock::Paragraph(p)])
+        });
+        let sem = PdfSemantics {
+            paragraphs: vec![marked(vec![link], &[]), marked(vec![], bookmarks)],
+            ..Default::default()
+        };
+        let options = PdfExportOptions::new(PdfProfile::A2u);
+        export_with(&pages, &stack, &texts, &sem, options)
+    };
+    let to_page_2 = b"/Dest [5 0 R /XYZ 72 770 0]";
+    let pdf = export(link(8, 14, "budget"), &["Budget"]);
+    assert!(contains(&pdf, to_page_2), "in another case");
+    let pdf = export(link(8, 14, "budget"), &["BUDGET", "budget"]);
+    assert!(contains(&pdf, to_page_2));
+    let pdf = export(link(0, 3, "_top"), &["_Top"]);
+    assert!(contains(&pdf, b"/Dest [4 0 R /XYZ 0 842 0]"), "{:?}", {
+        let s = String::from_utf8_lossy(&pdf).into_owned();
+        s.find("/Dest").map(|at| s[at..at + 40].to_string())
+    });
+}
+
+/// The PDF makes clickable what the editor opens, and nothing else: a reader
+/// of the PDF trusts it no less than the document it was made from.
+#[test]
+fn only_an_address_the_editor_opens_is_clickable() {
+    let stack = stack();
+    let text = "click me";
+    let clickable = |target: &str| {
+        let line = para(&stack, text, 0, None, false);
+        let pages = [page(vec![LayoutBlock::Paragraph(line)])];
+        let sem = PdfSemantics {
+            paragraphs: vec![ParagraphSemantics {
+                links: vec![uri(0, 5, target)],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let options = PdfExportOptions::new(PdfProfile::A2u);
+        let pdf = export_with(&pages, &stack, &[text], &sem, options);
+        contains(&pdf, b"/Annots")
+    };
+    for ok in [
+        "https://example.com",
+        "HTTPS://example.com/a?b=1&c=2",
+        "mailto:a@b.example?subject=x",
+        "tel:+49301234",
+        "ftp://example.com/x",
+    ] {
+        assert!(clickable(ok), "{ok:?}");
+        assert!(engine::openable_url(ok).is_some(), "{ok:?}");
+    }
+    for bad in [
+        "file:///C:/Windows/System32/calc.exe",
+        r"\\server\share\x.lnk",
+        "//server/share/x",
+        "ms-msdt:/id PCWDiagnostic",
+        "search-ms:query=x&crumb=location:%5C%5Cserver",
+        "ms-word:ofe|u|https://example.com/x.docm",
+        "vbscript:x",
+        "java\nscript:alert(1)",
+        "page.htm",
+        "/admin",
+    ] {
+        assert!(!clickable(bad), "{bad:?}");
+    }
+}
+
 #[test]
 fn script_uris_and_pdfx3_get_no_annotation() {
     let stack = stack();

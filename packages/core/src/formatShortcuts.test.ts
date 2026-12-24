@@ -99,6 +99,25 @@ describe('formatShortcut', () => {
     it('matches the physical key on an Arabic layout', () => {
         expect(formatShortcut(press('KeyL', 'C', 'م'), false)).toEqual(op('AlignLeft'));
         expect(formatShortcut(press('Period', 'C', 'ز'), false)).toEqual(op('BulletList'));
+        /* With Shift it types punctuation on letter keys. */
+        expect(formatShortcut(press('KeyL', 'CS', '/'), false)).toEqual(op('BulletList'));
+        expect(formatShortcut(press('KeyM', 'CS', "'"), false)).toEqual(op('IndentLess'));
+    });
+
+    /* Issue #971 - Ctrl+A on a French keyboard was Ctrl+Q here, and Ctrl+C
+       on a Dvorak one Ctrl+I. */
+    it('matches the letter where a Latin layout moves it', () => {
+        expect(formatShortcut(press('KeyQ', 'C', 'a'), false)).toBeUndefined();
+        expect(formatShortcut(press('KeyA', 'C', 'q'), false)).toEqual({
+            type: 'CLEAR_FORMATTING',
+            scope: 'Paragraph',
+        });
+        expect(formatShortcut(press('Semicolon', 'C', 'm'), false)).toEqual(op('IndentMore'));
+        expect(formatShortcut(press('KeyI', 'C', 'c'), false)).toBeUndefined();
+        expect(formatShortcut(press('KeyG', 'C', 'i'), false)).toEqual(toggle('Italic'));
+        expect(formatShortcut(press('KeyI', 'CA', 'c'), false)).toEqual({
+            type: 'COPY_FORMATTING',
+        });
     });
 
     it('leaves the browser its zoom, on every layout', () => {

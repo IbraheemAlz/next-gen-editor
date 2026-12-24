@@ -64,6 +64,9 @@ pub(crate) struct DrawingResources {
     page: usize,
     /// Issue #860 — the page's colour; `None` is white.
     paper: Option<[u8; 3]>,
+    /// What the text a drawing stands in is turned by. A pattern is placed on
+    /// the page and not by the current matrix, so its own takes this in.
+    outer: Transform,
     states: Vec<State>,
     patterns: Vec<Gradient>,
     pages: Vec<BTreeSet<Used>>,
@@ -192,6 +195,7 @@ impl DrawingResources {
             flatten,
             page: 0,
             paper: None,
+            outer: Transform::IDENTITY,
             states: Vec::new(),
             patterns: Vec::new(),
             pages: Vec::new(),
@@ -532,7 +536,8 @@ fn set_paint(
         }
         return;
     }
-    let Some(g) = Gradient::new(paint, placed, |c| color(c).to_vec()) else {
+    let on_page = placed.then(drawings.outer);
+    let Some(g) = Gradient::new(paint, on_page, |c| color(c).to_vec()) else {
         return;
     };
     let name = drawings.pattern(g);
@@ -596,8 +601,11 @@ fn emit_drawing_text(
     }
     /* The emitters write page coordinates: turn those. */
     let turned = flip(page_h).then(placed).then(flip(page_h));
+    let before = res.drawings.borrow().outer;
+    res.drawings.borrow_mut().outer = turned.then(before);
     content.save_state();
     content.transform(turned.0);
     crate::emit_band_blocks(content, page_h, 0.0, 0.0, &t.blocks, &inner);
     content.restore_state();
+    res.drawings.borrow_mut().outer = before;
 }

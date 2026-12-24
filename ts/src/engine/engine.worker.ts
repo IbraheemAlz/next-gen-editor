@@ -472,27 +472,6 @@ async function repaintAllPages(): Promise<void> {
     self.postMessage({ evt });
 }
 
-/* Issue #858 — the face formulas are set in is loaded when the first one is
-   laid out: until then the engine sets it in the text faces and says so. The
-   shell is told (`MATH_FONT_WANTED`), and the page is laid out and painted
-   again when a face arrives; one that was not made for formulas leaves the
-   engine asking, so nothing is missed. */
-let mathFontWanted = false;
-
-async function settleMathFont(command: Command['type'], reply: Event['type']): Promise<void> {
-    if (!engine) return;
-    if (mathFontWanted && command === 'LOAD_FONT' && reply !== 'ERROR') {
-        mathFontWanted = false;
-        await repaintAllPages();
-        broadcastPaintDims();
-        broadcastSelection();
-    }
-    if (engine.take_math_font_wanted() && !mathFontWanted) {
-        mathFontWanted = true;
-        self.postMessage({ evt: { type: 'MATH_FONT_WANTED' } satisfies Event });
-    }
-}
-
 async function fetchBytes(url: string): Promise<Uint8Array> {
     const r = await fetch(url);
     if (!r.ok) throw new Error(`fetch ${url}: HTTP ${r.status}`);
@@ -1859,9 +1838,19 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
         const documentChanged = ran.document_mutation_seq() !== revisionBefore;
         const elapsed = performance.now() - t0;
         notePaintVersion(evt);
-        /* Issue #763 - ahead of the reply: whoever awaits the command (a PDF
-           export) can then wait for the faces it turned out to need. */
-        broadcastMissingGlyphs();
+        if (msg.cmd.type === 'LOAD_FONT') {
+            facesChanged = true;
+            mathFontAsked = false;
+        }
+        /* Issues #763 / #858 - ahead of the reply: whoever awaits the command
+           (a PDF export) can then wait for the faces it turned out to need. */
+        broadcastWantedFaces();
+        /* Issue #399 - File > New / Close answers a SELECTION_CHANGED, as a
+           click does: say here that the document is another one, where an
+           open's DOCUMENT_LOADED says it. */
+        if (msg.cmd.type === 'CLOSE_DOCUMENT' && evt.type !== 'ERROR') {
+            self.postMessage({ evt: { type: 'DOCUMENT_CLOSED' } satisfies Event });
+        }
         self.postMessage({ id: msg.id, ok: true, evt, elapsed, documentChanged });
         /* Issue #388 - fold the command into the clean marker (off the
            critical path, queued ahead of this command's log row). */
@@ -1989,12 +1978,10 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
            text new advances, and the repaint that shows it moves no caret of
            its own: the drawn caret and selection would stay where the boxes
            ended. */
-        if (msg.cmd.type === 'LOAD_FONT') facesChanged = true;
         if (facesChanged && evt.type === 'PAINTED') {
             facesChanged = false;
             broadcastSelection();
         }
-        await settleMathFont(msg.cmd.type, evt.type);
         /* Sprint 10 — drain queued aria-live announcements (queued by
            the engine's mutation handlers via `Engine::announce`). Each
            one rides the subscribe path (no `id`) so the
@@ -2115,15 +2102,25 @@ function broadcastCommentHighlights(): void {
 /** Issue #763 - a `LOAD_FONT` whose repaint has not run yet. */
 let facesChanged = false;
 
-/** Issues #861 / #763 - name the characters no loaded face draws to the shell
- *  (`Event::MissingGlyphs`, id-less); nothing is posted when there is none. */
-function broadcastMissingGlyphs(): void {
+/** Issue #858 - the face for formulas was asked for since a face last came. */
+let mathFontAsked = false;
+
+/** Issues #861 / #763 / #858 - tell the shell which faces the document needs:
+ *  one for the characters no loaded face draws (`Event::MissingGlyphs`), one
+ *  for its formulas (`MATH_FONT_WANTED`), each once per set of loaded faces.
+ *  The characters come first: a document just opened is read for them, and
+ *  that reading is what finds a formula on a page nobody has scrolled to. */
+function broadcastWantedFaces(): void {
     if (!engine) return;
     try {
         const evt = engine.drain_missing_glyphs() as Event | undefined;
         if (evt) self.postMessage({ evt });
+        if (engine.take_math_font_wanted() && !mathFontAsked) {
+            mathFontAsked = true;
+            self.postMessage({ evt: { type: 'MATH_FONT_WANTED' } satisfies Event });
+        }
     } catch (e: unknown) {
-        console.warn('[worker] drain_missing_glyphs failed', e);
+        console.warn('[worker] the faces the document needs were not asked for', e);
     }
 }
 

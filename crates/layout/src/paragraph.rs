@@ -2001,6 +2001,8 @@ fn shape_stretch<'f, 'o>(
                     italic: sf.italic,
                     caps: piece.span.caps_transform,
                     apart: crate::char_fx::stands_apart(&piece.span.fx, piece.complex),
+                    formula: None,
+                    name_missing: true,
                 };
                 let text = ShapedText {
                     resolved,

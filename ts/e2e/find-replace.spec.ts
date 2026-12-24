@@ -395,6 +395,34 @@ test('a protected document is searched, and says why it cannot be replaced in', 
     }
 });
 
+test('going to a heading lays out the way to it, not the whole document', async ({ page }) => {
+    await boot(page);
+    const text = (n: number) => Array.from({ length: n }, (_, i) => `<p>Text ${i}</p>`).join('');
+    await open(page, `<h1>One</h1>${text(600)}<h1>Two</h1>${text(4000)}<h1>Three</h1>`, 'html');
+    const counter = page.getByRole('button', { name: /Go to page$/ });
+    await expect(counter, 'only the top is laid out').toHaveText(/^Page 1 of \d+\+$/);
+    await page.getByRole('button', { name: 'Find', exact: true }).click();
+    await page.getByRole('tab', { name: 'Headings' }).click();
+    const two = page.getByRole('list', { name: 'Headings' }).getByRole('button').nth(1);
+    await two.click();
+    await expect(two).toHaveAttribute('aria-current', 'location');
+    await expect(page.locator('.caret')).toBeInViewport();
+    await expect(counter).toHaveText(/^Page [1-9]\d of \d+\+$/);
+});
+
+test('a click on the text of the pane keeps the focus in it', async ({ page }) => {
+    await boot(page);
+    await open(page, 'one two');
+    await page.keyboard.press('ControlOrMeta+f');
+    await page.keyboard.type('two');
+    await expect(count(page)).toHaveText('Result 1 of 1');
+    await count(page).click();
+    await page.keyboard.press('Escape');
+    await expect(pane(page)).toHaveCount(0);
+    await page.keyboard.type('three');
+    expect(await documentText(page)).toBe('one three');
+});
+
 test('the Headings tab lists the headings and goes to them', async ({ page }) => {
     await boot(page);
     const filler = Array.from({ length: 1500 }, (_, i) => `<p>Text ${i}</p>`).join('');

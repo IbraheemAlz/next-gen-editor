@@ -61,7 +61,24 @@ describe('editShortcut', () => {
         });
     }
 
-    it('matches the physical key: an Arabic layout has another letter there', () => {
+    /* Issue #971 - a Latin layout that moves letters: the letter decides. */
+    it('follows the letter of a German, a French and a Dvorak keyboard', () => {
+        const ctrl = (code: string, key: string, shiftKey = false) =>
+            editShortcut(press(code, key, { ctrlKey: true, shiftKey }));
+        expect(ctrl('KeyY', 'z')).toBe('undo');
+        expect(ctrl('KeyY', 'Z', true)).toBe('redo');
+        expect(ctrl('KeyZ', 'y')).toBe('redo');
+        expect(ctrl('KeyQ', 'a')).toBe('select-all');
+        expect(ctrl('KeyW', 'z')).toBe('undo');
+        expect(ctrl('KeyA', 'q')).toEqual({ type: 'CLEAR_FORMATTING', scope: 'Paragraph' });
+        /* Copy, cut and paste stay the browser's. */
+        expect(ctrl('KeyI', 'c')).toBeUndefined();
+        expect(ctrl('KeyB', 'x')).toBeUndefined();
+        expect(ctrl('Period', 'v')).toBeUndefined();
+        expect(ctrl('Period', 'V', true)).toBe('paste-plain');
+    });
+
+    it('matches the physical key where an Arabic layout has another letter', () => {
         expect(editShortcut(press('KeyZ', 'ئ', { ctrlKey: true }))).toBe('undo');
         expect(editShortcut(press('KeyB', 'لا', { ctrlKey: true }))).toEqual({
             type: 'TOGGLE_FORMATTING',
@@ -70,13 +87,16 @@ describe('editShortcut', () => {
     });
 
     it('leaves the native clipboard keys and other chords alone', () => {
-        for (const code of ['KeyC', 'KeyX', 'KeyV', 'KeyS', 'KeyF', 'KeyH', 'KeyP']) {
-            expect(editShortcut(press(code, 'c', { ctrlKey: true })), code).toBeUndefined();
-        }
-        for (const code of ['KeyB', 'KeyI', 'KeyU', 'KeyE']) {
+        for (const letter of ['C', 'X', 'V', 'S', 'F', 'H', 'P']) {
             expect(
-                editShortcut(press(code, 'A', { ctrlKey: true, shiftKey: true })),
-                code,
+                editShortcut(press(`Key${letter}`, letter.toLowerCase(), { ctrlKey: true })),
+                letter,
+            ).toBeUndefined();
+        }
+        for (const letter of ['B', 'I', 'U', 'E']) {
+            expect(
+                editShortcut(press(`Key${letter}`, letter, { ctrlKey: true, shiftKey: true })),
+                letter,
             ).toBeUndefined();
         }
     });

@@ -27,6 +27,11 @@ fn fonts() -> FontStack {
 
 /// `parts` laid out as one paragraph, each part with its effects.
 fn lay_out(parts: &[(&str, SpanFx)], max_width: f32, alignment: Alignment) -> ParagraphBox {
+    let (text, spans) = styled(parts);
+    lay_out_spans(&fonts(), &text, &spans, max_width, alignment)
+}
+
+fn styled(parts: &[(&str, SpanFx)]) -> (String, Vec<StyleSpan>) {
     let mut text = String::new();
     let mut spans = Vec::new();
     for &(part, fx) in parts {
@@ -49,12 +54,22 @@ fn lay_out(parts: &[(&str, SpanFx)], max_width: f32, alignment: Alignment) -> Pa
             fx,
         });
     }
-    let rtl = text_pipeline::first_strong_direction(&text) == Some(ShapingDirection::Rtl);
+    (text, spans)
+}
+
+fn lay_out_spans(
+    fonts: &FontStack,
+    text: &str,
+    spans: &[StyleSpan],
+    max_width: f32,
+    alignment: Alignment,
+) -> ParagraphBox {
+    let rtl = text_pipeline::first_strong_direction(text) == Some(ShapingDirection::Rtl);
     layout_paragraph(ParagraphConfig {
-        text: &text,
-        fonts: &fonts(),
+        text,
+        fonts,
         inline_objects: &[],
-        spans: &spans,
+        spans,
         base_direction: if rtl {
             ShapingDirection::Rtl
         } else {
@@ -140,6 +155,70 @@ fn no_character_is_condensed_past_its_own_width() {
         assert!(near(width(&l), 0.0), "{}", width(&l));
         assert_eq!(ids(&l), ids(&line(text, SpanFx::default())));
     }
+}
+
+/// One face for everything: Calibri's stand-in, which glues `ffi`; or an
+/// Arabic one whose `liga` holds shadda with kasra.
+fn only(bytes: &[u8]) -> FontStack {
+    let font = LoadedFont::parse("one".into(), bytes.to_vec()).expect("font");
+    let faces = HashMap::from([("one".to_string(), Arc::new(font))]);
+    FontStack::from_faces(faces, "one")
+}
+
+const CARLITO: &[u8] = include_bytes!("../../../ts/public/fonts/Carlito-Regular.ttf");
+
+/// Every letter that stands apart gets its own glyph and its own gap; the
+/// ligatures of the text beside it stay.
+#[test]
+fn spaced_letters_are_not_glued_into_a_ligature() {
+    let fonts = only(CARLITO);
+    let of = |parts: &[(&str, SpanFx)]| {
+        let (text, spans) = styled(parts);
+        lay_out_spans(&fonts, &text, &spans, WIDE, Alignment::Start).lines[0].clone()
+    };
+    let plain = SpanFx::default();
+    let glued = ids(&of(&[("office", plain)])).len();
+    assert_eq!(glued, 4, "o, ffi, c, e");
+    let widths = [3.0, 1.0].map(|px| {
+        let l = of(&[("office", spaced(px))]);
+        assert_eq!(ids(&l).len(), 6);
+        width(&l)
+    });
+    assert!(near(widths[0] - widths[1], 6.0 * 2.0), "{widths:?}");
+    // Not across the edge of the spaced text either, on both sides of it.
+    for parts in [
+        [("of", plain), ("fice", spaced(3.0))],
+        [("off", spaced(3.0)), ("ice", plain)],
+    ] {
+        assert_eq!(ids(&of(&parts)).len(), 6, "{parts:?}");
+    }
+    let beside = of(&[("office ", plain), ("office", spaced(3.0))]);
+    assert_eq!(ids(&beside).len(), 5 + 6);
+}
+
+/// Capitals may take more bytes than their small letters (`ŉ` is `ʼN`): the
+/// spaced letters are still the ones without ligatures.
+#[test]
+fn capitals_in_front_do_not_move_the_spaced_letters() {
+    let plain = SpanFx::default();
+    let (text, mut spans) = styled(&[("\u{0149}", plain), ("f", spaced(3.0)), ("fi", plain)]);
+    spans[0].caps_transform = true;
+    let l = lay_out_spans(&only(CARLITO), &text, &spans, WIDE, Alignment::Start);
+    let letters: usize = l.lines[0].runs[1..].iter().map(|r| r.glyphs.len()).sum();
+    assert_eq!(letters, 2, "f, then the fi ligature: {:?}", l.lines[0].runs);
+}
+
+/// In an Arabic face `liga` holds what the script needs.
+#[test]
+fn spaced_arabic_keeps_its_ligatures() {
+    let fonts = only(include_bytes!(
+        "../../../ts/public/fonts/ScheherazadeNew-Regular.ttf"
+    ));
+    let of = |fx| {
+        let (text, spans) = styled(&[("\u{0628}\u{0651}\u{0650}\u{0628}", fx)]);
+        lay_out_spans(&fonts, &text, &spans, WIDE, Alignment::Start).lines[0].clone()
+    };
+    assert_eq!(ids(&of(spaced(3.0))), ids(&of(SpanFx::default())));
 }
 
 #[test]

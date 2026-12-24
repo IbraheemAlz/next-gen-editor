@@ -70,6 +70,7 @@ fn grid(
             cant_split: false,
             source_row: r as u32,
             exact_height: false,
+            border_above: above,
             border_below: border_room(&edge(r + 1 == rows), 1.0),
             closed: false,
         });
@@ -146,6 +147,35 @@ fn a_merged_cell_that_ends_with_the_table_closes_with_it() {
     assert_eq!(rows[1].cells[0].size.height, 2.0 * (H + 3.0) + 3.0);
     assert_eq!(rows[1].cells[0].padding_bottom, 3.0);
     assert_eq!(rows[1].cells[1].size.height, H + 3.0);
+}
+
+/// After a page break a row stands under a repeated header row or under
+/// nothing: it takes the room of the line that is drawn there.
+#[test]
+fn a_row_takes_the_room_of_the_line_above_it_on_its_page() {
+    let t = grid(3, 2, &stroke("single", 8, RED), &stroke("single", 8, RED));
+    let mut header = t.rows[0].clone();
+    header.border_below = 3.0;
+    let mut row = t.rows[1].clone();
+    let sizes = |r: &TableRowBox| {
+        let c = &r.cells[1];
+        [r.border_above, r.size.height, c.size.height, c.padding_top]
+    };
+    row.stand_under(Some(&header), 1.0);
+    assert_eq!(sizes(&row), [3.0, H + 3.0, H + 3.0, 3.0]);
+    row.stand_under(None, 1.0);
+    assert_eq!(sizes(&row), [1.0, H + 1.0, H + 1.0, 1.0], "its own line");
+    /* An exact height holds its border. Text at the row's bottom stays. */
+    row.exact_height = true;
+    for (lead, want) in [(0.0, 0.0), (0.5, 0.0), (5.0, 3.0)] {
+        let mut row = row.clone();
+        let mut text = crate::boxes::ParagraphBox::collapsed(W, text_pipeline::ShapingDirection::Ltr);
+        text.origin.y = lead;
+        row.cells[1].content = vec![crate::boxes::LayoutBlock::Paragraph(text)];
+        row.stand_under(Some(&header), 1.0);
+        assert_eq!(sizes(&row), [3.0, H + 1.0, H + 1.0, 3.0]);
+        assert_eq!(row.cells[1].content[0].origin().y, want, "from {lead}");
+    }
 }
 
 /// A line stands in the room of its row; a vertical one is centred on its

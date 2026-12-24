@@ -3911,6 +3911,8 @@ struct StyleContext<'a> {
     hidden: engine::HiddenText<'a>,
     /// Issue #859 — the document's charts, by part name.
     charts: Option<&'a engine::chart::ChartTable>,
+    /// See [`Self::measuring`].
+    measuring: bool,
 }
 
 impl<'a> StyleContext<'a> {
@@ -3927,6 +3929,7 @@ impl<'a> StyleContext<'a> {
             run_defaults: &doc.style_run_defaults,
             note_markers: None,
             note_self_mark: None,
+            measuring: false,
             theme,
             theme_key: theme.map_or(0, |t| {
                 use std::hash::{Hash, Hasher};
@@ -4022,9 +4025,18 @@ impl<'a> StyleContext<'a> {
     /// around them (`<w:compat>` switches; a layout outside a document
     /// takes Word's defaults).
     fn break_rules(&self) -> layout::BreakRules {
+        let as_typed = self.settings.is_some_and(|s| s.do_not_expand_shift_return);
         layout::BreakRules {
-            expand_soft_break: !self.settings.is_some_and(|s| s.do_not_expand_shift_return),
+            expand_soft_break: !self.measuring && !as_typed,
         }
+    }
+
+    /// This context for a layout that only asks how wide its text is (a
+    /// table column): a soft break stretches a justified line to whatever
+    /// width it is offered (issue #603), which says nothing about the text.
+    fn measuring(mut self) -> Self {
+        self.measuring = true;
+        self
     }
 
     /// The run baseline of a `style_id` paragraph (`docDefaults → pStyle
@@ -6473,6 +6485,7 @@ fn layout_table_box_uncached(
                 || matches!(row.props.height, Some(engine::RowHeight::Exact { .. })),
             source_row: rows_out.len() as u32,
             exact_height,
+            border_above: rooms.above(ri),
             border_below: rooms.below(ri),
             closed: false,
         });
@@ -7024,7 +7037,7 @@ fn cell_natural_width(
         let width = match b {
             /* Issue #356 — measured as `layout_cell_blocks` lays it out. */
             engine::Block::Paragraph(p) => {
-                let sctx = tl.sctx.in_cell(layer);
+                let sctx = tl.sctx.in_cell(layer).measuring();
                 let p = sctx.cell_paragraph(p);
                 layout_paragraph_cached(
                     &p,
@@ -14177,8 +14190,7 @@ impl Engine {
                 #460 — explicit widths and the section's direction ride
                 the descriptor. */
                 pag.set_section_columns(&section.columns, scale, section.bidi);
-                let doc_offset = emitted_pages.len() as u32;
-                pag.set_page_numbering(section.page_num, doc_offset);
+                pag.continue_page_numbering(section.page_num);
                 pag.set_footnote_position(
                     doc.resolved_note_props(engine::NoteKind::Footnote, Some(section))
                         .position,
@@ -26724,6 +26736,7 @@ mod tests {
             para_defaults: Box::leak(Box::default()),
             link_styles: &[],
             charts: None,
+            measuring: false,
         }
     }
 

@@ -1076,6 +1076,13 @@ impl GapRule {
             GapRule::Sum => before,
         }
     }
+
+    /// How much of the two spaces is one and the same room: what a stack
+    /// whose parts were measured with both of them (the notes of a band)
+    /// closes up between two parts.
+    pub fn shared(self, after: f32, before: f32) -> f32 {
+        after + before - self.between(after, before)
+    }
 }
 
 /// Issues #623 / #826 — the vertical cursor of a container that stacks its
@@ -1224,6 +1231,12 @@ pub struct TableRowBox {
     /// for `atLeast` / `auto` rows, which grow to fit (nothing to clip).
     /// Exact rows are also `cant_split` (issue #155).
     pub exact_height: bool,
+    /// Issue #875 — the room of the line the row begins with, part of its
+    /// height (an `exact` height holds it) and of its cells' `padding_top`:
+    /// the thicker one of its own top border and the bottom border of the
+    /// row above it ON THE PAGE. A page break puts another row there, or
+    /// none (`stand_under` in [`crate::table_border`]).
+    pub border_above: f32,
     /// Issue #875 — the thickness of the row's bottom border: the room it
     /// takes where nothing follows the row. Everywhere else the line is the
     /// next row's top border, whose room that row's cells have in their
@@ -1589,12 +1602,18 @@ pub struct FootnoteEntry {
 }
 
 impl FootnoteEntry {
-    /// Deepest block bottom edge, entry-relative.
+    /// Entry-relative bottom: the last block's edge plus the space under it
+    /// (issue #980, as in every container: [`stacked_height`]). A slice that
+    /// goes on on the next page ends at its text.
     pub fn content_height(&self) -> f32 {
-        self.blocks
-            .iter()
-            .map(|b| b.origin().y + b.size().height)
-            .fold(0.0, f32::max)
+        if self.continues_on_next {
+            return self
+                .blocks
+                .iter()
+                .map(|b| b.origin().y + b.size().height)
+                .fold(0.0, f32::max);
+        }
+        stacked_height(&self.blocks)
     }
 
     /// Every paragraph box in the entry, recursing through table cells.

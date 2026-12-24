@@ -7,9 +7,10 @@ import {
     listedHeadings,
     optionsLine,
     outcomeLines,
+    paneKey,
 } from './navigationModel';
 
-/* Issue #845 — what the Navigation pane says and lists. */
+/* Issue #845 — what the Navigation pane says and lists, and its keys. */
 
 const results = (count: number, current?: number): FindResults => ({
     count,
@@ -35,6 +36,46 @@ describe('navigationModel', () => {
         expect(countLine(results(5))).toBe('5 results');
         expect(countLine(results(5, 0))).toBe('Result 1 of 5');
         expect(countLine(results(12345, 999))).toBe('Result 1,000 of 12,345');
+    });
+
+    it('opens on the letter of the layout, else on the key', () => {
+        const press = (key: string, code: string, held: object = { ctrlKey: true }) =>
+            paneKey(
+                { key, code, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...held },
+                false,
+            );
+        expect(press('f', 'KeyF')).toBe('find');
+        expect(press('F', 'KeyF'), 'Caps Lock').toBe('find');
+        expect(press('h', 'KeyH', { metaKey: true })).toBe('replace');
+        expect(press('f', 'KeyY'), 'Dvorak').toBe('find');
+        expect(press('u', 'KeyF'), 'Dvorak').toBeUndefined();
+        expect(press('ب', 'KeyF'), 'Arabic').toBe('find');
+        expect(press('أ', 'KeyH'), 'Arabic').toBe('replace');
+        expect(press('F', 'KeyF', { ctrlKey: true, shiftKey: true })).toBeUndefined();
+        expect(press('f', 'KeyF', {}), 'typed').toBeUndefined();
+        expect(press('đ', 'KeyF', { ctrlKey: true, altKey: true }), 'AltGr').toBeUndefined();
+    });
+
+    it('goes on with F3, and back with Shift+F3 in the pane only', () => {
+        const press = (inPane: boolean, held: object = {}) =>
+            paneKey(
+                {
+                    key: 'F3',
+                    code: 'F3',
+                    ctrlKey: false,
+                    metaKey: false,
+                    altKey: false,
+                    shiftKey: false,
+                    ...held,
+                },
+                inPane,
+            );
+        expect(press(false)).toBe('NEXT');
+        expect(press(true)).toBe('NEXT');
+        expect(press(true, { shiftKey: true })).toBe('PREVIOUS');
+        expect(press(false, { shiftKey: true }), 'Change Case').toBeUndefined();
+        expect(press(false, { ctrlKey: true })).toBeUndefined();
+        expect(press(false, { altKey: true })).toBeUndefined();
     });
 
     it('names the options that are on', () => {

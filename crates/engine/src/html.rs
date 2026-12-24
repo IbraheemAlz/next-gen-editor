@@ -985,7 +985,15 @@ fn emit_blocks_into(blocks: &[Block], w: &mut Writer<'_>, out: &mut String) {
             for lvl in from..=ilvl {
                 out.push('<');
                 out.push_str(tag);
-                out.push_str(&format!(" data-nge-list=\"{}\">", item.num_id));
+                out.push_str(&format!(" data-nge-list=\"{}\"", item.num_id));
+                w.push_list_id(item.num_id, out);
+                if lvl == ilvl
+                    && tag == "ol"
+                    && let Some(doc) = w.source
+                {
+                    out.push_str(&crate::html_list::number_attributes(doc, p, item));
+                }
+                out.push('>');
                 lists.push(OpenList {
                     tag,
                     num_id: item.num_id,
@@ -1039,6 +1047,8 @@ pub fn to_clipboard_html(blocks: &[Block], source: &crate::DocumentTree) -> Clip
         embed: true,
         budget: MAX_CLIPBOARD_MEDIA_BYTES,
         embedded: Vec::new(),
+        fragment: blocks,
+        named: Vec::new(),
     };
     let mut html = String::new();
     emit_blocks_into(blocks, &mut w, &mut html);
@@ -1061,6 +1071,11 @@ struct Writer<'a> {
     budget: usize,
     /// Every embedded `(key, blob)`, once per key.
     embedded: Vec<(String, ImageBlob)>,
+    /// All that is copied, table cells included.
+    fragment: &'a [Block],
+    /// The lists whose `data-nge-list-id` is written: their first element
+    /// carries it.
+    named: Vec<u32>,
 }
 
 /// What [`Writer::embed_into`] wrote for one picture.
@@ -1084,6 +1099,23 @@ impl Writer<'_> {
             embed: false,
             budget: 0,
             embedded: Vec::new(),
+            fragment: &[],
+            named: Vec::new(),
+        }
+    }
+
+    /// Issue #970 — how to recognise the list `num_id` where the fragment
+    /// is pasted, once per list.
+    fn push_list_id(&mut self, num_id: u32, out: &mut String) {
+        if self.named.contains(&num_id) {
+            return;
+        }
+        self.named.push(num_id);
+        if let Some(id) = self
+            .source
+            .and_then(|doc| crate::html_list::list_id(doc, num_id, self.fragment))
+        {
+            push_attr(out, "data-nge-list-id", &id);
         }
     }
 
@@ -1888,6 +1920,10 @@ pub struct HtmlTarget<'a> {
     numbering: Option<Arc<NumberingDefinitions>>,
     /// `(fragment list, ordered) -> target numId`, one per fragment list.
     lists: Vec<((FragmentList, bool), u32)>,
+    /// Issue #970 — the numIds the fragment says how to recognise: is it
+    /// this document's list of that number? One the fragment only numbers
+    /// (an older copy) is taken as before.
+    own_lists: HashMap<u32, bool>,
     /// A list adoption added a definition to `numbering`.
     numbering_grew: bool,
     /// Issue #749 — the fragment's Word list levels and their kinds
@@ -2783,11 +2819,11 @@ fn support_lists_block_end(html: &str, at: usize) -> Option<usize> {
 }
 
 /// One emit-event the parser feeds to the paragraph builder. `Text` is
-/// styled UTF-8 and the link target (issue #714) covering it; `Object` is
-/// an inline anchor (image, footnote ref).
+/// styled UTF-8, `Object` an inline anchor (image, footnote ref), each with
+/// the link target (issue #714) covering it.
 enum BuilderEvent {
     Text(String, SpanStyle, Option<String>),
-    Object(InlineObject),
+    Object(InlineObject, Option<String>),
 }
 
 /// Accumulates the events of one paragraph, then bakes them into a
@@ -2812,8 +2848,8 @@ impl ParaBuilder {
         }
     }
 
-    fn push_object(&mut self, obj: InlineObject) {
-        self.events.push(BuilderEvent::Object(obj));
+    fn push_object(&mut self, obj: InlineObject, link: Option<String>) {
+        self.events.push(BuilderEvent::Object(obj, link));
     }
 
     fn is_empty(&self) -> bool {
@@ -2825,7 +2861,7 @@ impl ParaBuilder {
             BuilderEvent::Text(t, ..) => {
                 t.trim_matches(|c: char| c.is_ascii_whitespace()).is_empty()
             }
-            BuilderEvent::Object(_) => false,
+            BuilderEvent::Object(..) => false,
         })
     }
 
@@ -2840,25 +2876,30 @@ impl ParaBuilder {
         let mut spans: Vec<StyleRun> = Vec::new();
         let mut inline_objects: Vec<InlineObject> = Vec::new();
         let mut hyperlinks: Vec<Hyperlink> = Vec::new();
+        /* Issue #714 — a link covers its text and its pictures; adjacent
+        pieces of one link (a style change inside it, a picture in it) are
+        one. */
+        let mut cover = |start: u32, end: u32, link: Option<String>| {
+            let Some(target) = link.filter(|_| start < end) else {
+                return;
+            };
+            match hyperlinks.last_mut() {
+                Some(h) if h.end == start && h.target == target => h.end = end,
+                _ => hyperlinks.push(Hyperlink {
+                    start,
+                    end,
+                    target,
+                    ..Hyperlink::default()
+                }),
+            }
+        };
         for ev in self.events.drain(..) {
             match ev {
                 BuilderEvent::Text(chunk, style, link) => {
                     let start = text.len() as u32;
                     text.push_str(&chunk);
                     let end = text.len() as u32;
-                    /* Issue #714 — a link covers its text; adjacent pieces
-                    of one link (a style change inside it) are one. */
-                    if let Some(target) = link.filter(|_| start < end) {
-                        match hyperlinks.last_mut() {
-                            Some(h) if h.end == start && h.target == target => h.end = end,
-                            _ => hyperlinks.push(Hyperlink {
-                                start,
-                                end,
-                                target,
-                                ..Hyperlink::default()
-                            }),
-                        }
-                    }
+                    cover(start, end, link);
                     if style == SpanStyle::default() || start == end {
                         continue;
                     }
@@ -2867,11 +2908,12 @@ impl ParaBuilder {
                         _ => spans.push(StyleRun { start, end, style }),
                     }
                 }
-                BuilderEvent::Object(mut obj) => {
+                BuilderEvent::Object(mut obj, link) => {
                     /* The anchor byte is the OBJECT REPLACEMENT
                     CHARACTER's start in the running text. */
                     obj.at = text.len() as u32;
                     text.push(OBJECT_REPLACE);
+                    cover(obj.at, text.len() as u32, link);
                     inline_objects.push(obj);
                 }
             }
@@ -3040,7 +3082,7 @@ fn from_html_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Paragraph> {
                     if ignoring == 0
                         && let Some(obj) = parse_img(tag_body, target)
                     {
-                        cur.push_object(obj);
+                        cur.push_object(obj, link(&links));
                     }
                     continue;
                 }
@@ -3053,13 +3095,16 @@ fn from_html_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Paragraph> {
                     if !own && let Some(p) = finish_paragraph(&mut cur, &frames, target) {
                         paras.push(p);
                     }
-                    cur.push_object(InlineObject {
-                        at: 0,
-                        kind: InlineKind::HorizontalLine(line),
-                        anchor: None,
-                        source_xml: None,
-                        drawing: None,
-                    });
+                    cur.push_object(
+                        InlineObject {
+                            at: 0,
+                            kind: InlineKind::HorizontalLine(line),
+                            anchor: None,
+                            source_xml: None,
+                            drawing: None,
+                        },
+                        link(&links),
+                    );
                     if !own && let Some(p) = finish_paragraph(&mut cur, &frames, target) {
                         paras.push(p);
                     }
@@ -3079,7 +3124,7 @@ fn from_html_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Paragraph> {
                     })
                     && let Some(next) = skip_past_close(html, i, &name)
                 {
-                    cur.push_object(obj);
+                    cur.push_object(obj, link(&links));
                     i = next;
                     continue;
                 }
@@ -3116,6 +3161,9 @@ fn from_html_in(html: &str, target: &mut HtmlTarget<'_>) -> Vec<Paragraph> {
                         frames.truncate(pos);
                     }
                     frames.push(BlockFrame::open(&name, tag_body));
+                    if let Some((_, Some(num_id))) = frames.last().and_then(|f| f.list) {
+                        target.note_list_id(num_id, tag_body);
+                    }
                     *open_frames.entry(name.clone()).or_default() += 1;
                 }
                 let ignore = name == "span"

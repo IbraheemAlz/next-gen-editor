@@ -14,7 +14,10 @@
  * Chrome fires no `afterprint` for a frame that shows a PDF. What does happen
  * is that this window loses focus to the dialog and gets it back when the
  * dialog closes. So: `afterprint` where the browser sends it, else the return
- * of the focus, else a minute; and the next print always starts clean.
+ * of the focus, else, when no dialog was ever seen, a minute; and the next
+ * print always starts clean. Never while a dialog is up, however long that
+ * is: the dialog makes its pages from the frame, and Chrome closes one whose
+ * frame is gone as soon as a setting is changed.
  */
 import type { PrintSurface } from './printFlow';
 
@@ -29,6 +32,34 @@ const NO_DIALOG_MS = 60_000;
 export interface PrintSurfaceOptions {
     /** Save the PDF as a file (the caller knows the document's name). */
     download(pdf: Blob): void;
+}
+
+/** How long the frame of one print stays; `end` takes it away. */
+export function frameLife(end: () => void) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let dialogSeen = false;
+    const stop = () => clearTimeout(timer);
+    const endIn = (ms: number) => {
+        stop();
+        timer = setTimeout(end, ms);
+    };
+    return {
+        /** The frame's `print()` returned. */
+        printed: () => {
+            if (!dialogSeen) endIn(NO_DIALOG_MS);
+        },
+        /** This window lost the focus: to the dialog, or to the system's own
+         *  dialog that can follow it. */
+        blurred: () => {
+            dialogSeen = true;
+            stop();
+        },
+        focused: () => {
+            if (dialogSeen) endIn(AFTER_DIALOG_MS);
+        },
+        afterPrint: () => endIn(AFTER_DIALOG_MS),
+        stop,
+    };
 }
 
 /** A frame that takes no room, no focus, no pointer and no reader's time. */
@@ -68,26 +99,24 @@ export function createPrintSurface(options: PrintSurfaceOptions): PrintSurface {
         const url = URL.createObjectURL(pdf);
         const frame = hiddenFrame();
         const listeners = new AbortController();
-        let timer: ReturnType<typeof setTimeout> | undefined;
+        let loading: ReturnType<typeof setTimeout> | undefined;
         const end = () => {
-            clearTimeout(timer);
+            clearTimeout(loading);
+            life.stop();
             listeners.abort();
             frame.remove();
             URL.revokeObjectURL(url);
             if (endPrint === end) endPrint = undefined;
         };
+        const life = frameLife(end);
         endPrint = end;
-        const endIn = (ms: number) => {
-            clearTimeout(timer);
-            timer = setTimeout(end, ms);
-        };
 
         return new Promise<void>((resolve, reject) => {
             const refuse = (why: unknown) => {
                 end();
                 reject(why instanceof Error ? why : new Error(String(why)));
             };
-            timer = setTimeout(
+            loading = setTimeout(
                 () => refuse(new Error('the print frame did not load')),
                 FRAME_LOAD_TIMEOUT_MS,
             );
@@ -95,21 +124,13 @@ export function createPrintSurface(options: PrintSurfaceOptions): PrintSurface {
             frame.addEventListener(
                 'load',
                 () => {
+                    clearTimeout(loading);
                     try {
                         const view = frame.contentWindow;
                         if (!view) throw new Error('the print frame has no window');
-                        let dialogSeen = false;
-                        window.addEventListener('blur', () => (dialogSeen = true), { signal });
-                        window.addEventListener(
-                            'focus',
-                            () => {
-                                if (dialogSeen) endIn(AFTER_DIALOG_MS);
-                            },
-                            { signal },
-                        );
-                        view.addEventListener('afterprint', () => endIn(AFTER_DIALOG_MS), {
-                            signal,
-                        });
+                        window.addEventListener('blur', life.blurred, { signal });
+                        window.addEventListener('focus', life.focused, { signal });
+                        view.addEventListener('afterprint', life.afterPrint, { signal });
                         view.print();
                     } catch (why) {
                         /* Firefox keeps its PDF viewer out of reach. */
@@ -117,7 +138,7 @@ export function createPrintSurface(options: PrintSurfaceOptions): PrintSurface {
                         return;
                     }
                     URL.revokeObjectURL(url);
-                    endIn(NO_DIALOG_MS);
+                    life.printed();
                     resolve();
                 },
                 { once: true, signal },

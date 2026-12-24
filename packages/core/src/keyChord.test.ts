@@ -1,6 +1,11 @@
 /* Issue #678 - a shortcut chord, or AltGr typing a character. */
 import { describe, expect, it } from 'vitest';
-import { shortcutChord, typesAltGrCharacter, type ChordKeyEvent } from './keyChord';
+import {
+    shortcutChord,
+    shortcutCode,
+    typesAltGrCharacter,
+    type ChordKeyEvent,
+} from './keyChord';
 
 /** A keydown; `mods` holds any of `c`trl, `m`eta, `a`lt and `g` = the
  *  browser reports the `AltGraph` modifier state. */
@@ -73,6 +78,11 @@ describe('shortcut chords', () => {
         expect(shortcutChord(press('KeyB', 'B', 'ca'))).toBe('ctrl-alt');
     });
 
+    it('Ctrl+Alt+C on Dvorak: the letter is the key\'s own, wherever it is', () => {
+        expect(shortcutChord(press('KeyI', 'c', 'ca'))).toBe('ctrl-alt');
+        expect(shortcutChord(press('KeyI', 'c', 'cag'))).toBe('none');
+    });
+
     it('Cmd+Option on a Mac types nothing, whatever `key` reads', () => {
         expect(shortcutChord(press('Digit1', '¡', 'ma'))).toBe('ctrl-alt');
         /* Firefox reports Option as AltGraph there. */
@@ -90,5 +100,42 @@ describe('shortcut chords', () => {
         expect(shortcutChord(bare)).toBe('none');
         const { getModifierState: __, ...ctrl } = press('KeyZ', 'z', 'c');
         expect(shortcutChord(ctrl)).toBe('ctrl');
+    });
+});
+
+/* Issue #971 - the letter on the key decides, not where the key is. */
+describe('shortcutCode', () => {
+    it('is the Latin letter, wherever the layout has it', () => {
+        for (const [layout, code, key, is] of [
+            ['German', 'KeyY', 'z', 'KeyZ'],
+            ['German', 'KeyZ', 'y', 'KeyY'],
+            ['French', 'KeyQ', 'a', 'KeyA'],
+            ['French', 'KeyW', 'z', 'KeyZ'],
+            ['French', 'Semicolon', 'm', 'KeyM'],
+            ['Dvorak', 'KeyI', 'c', 'KeyC'],
+            ['Dvorak', 'Period', 'v', 'KeyV'],
+            ['US, Caps Lock', 'KeyB', 'B', 'KeyB'],
+            ['no code (a remote desktop)', '', 's', 'KeyS'],
+        ] as const) {
+            expect(shortcutCode({ key, code }), layout).toBe(is);
+        }
+    });
+
+    it('is the physical key where the press types no Latin letter', () => {
+        expect(shortcutCode({ key: 'ئ', code: 'KeyZ' })).toBe('KeyZ');
+        expect(shortcutCode({ key: 'لا', code: 'KeyB' })).toBe('KeyB');
+        /* What an Arabic layout types there with Shift. */
+        expect(shortcutCode({ key: '/', code: 'KeyL' })).toBe('KeyL');
+        expect(shortcutCode({ key: '1', code: 'Digit1' })).toBe('Digit1');
+        expect(shortcutCode({ key: 'F3', code: 'F3', keyCode: 114 })).toBe('F3');
+        expect(shortcutCode({ key: '5', code: 'Numpad5', keyCode: 101 })).toBe('Numpad5');
+        expect(shortcutCode({ key: 'Process', code: 'KeyA', keyCode: 229 })).toBe('KeyA');
+        expect(shortcutCode({ key: 'x', code: undefined })).toBe('KeyX');
+        expect(shortcutCode({ key: 'Unidentified' })).toBe('');
+    });
+
+    it('is the letter an Arabic AZERTY keyboard names the key by', () => {
+        expect(shortcutCode({ key: 'ض', code: 'KeyQ', keyCode: 65 })).toBe('KeyA');
+        expect(shortcutCode({ key: 'ض', code: 'KeyQ', keyCode: 81 })).toBe('KeyQ');
     });
 });

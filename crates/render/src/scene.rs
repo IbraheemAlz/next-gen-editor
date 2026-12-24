@@ -7,6 +7,7 @@
 //! and lowers it to a linear [`DisplayList`] any backend interprets. `kurbo`
 //! is the geometry vocabulary, `peniko` the paint vocabulary.
 
+use crate::ground::Ground;
 use kurbo::{Affine, Point, Rect};
 use layout::{
     BorderUnits, DrawingBox, DrawingItem, InlinePicture, LayoutBlock, NoteBand, PageBox,
@@ -74,6 +75,10 @@ pub struct GlyphRun {
     /// composites over it, since `put_image_data` would otherwise punch
     /// holes through a background rect (Backlog #1).
     pub bg_color: Option<[u8; 4]>,
+    /// Issue #936 — the run stands on no single colour the scene can name
+    /// (`crate::ground`): text over another box, a word that leaves its
+    /// cell. The Canvas2D back end draws it with the canvas's own blending.
+    pub composite: bool,
     /// Issue #858 — the glyphs stand inside each other's boxes, as in a
     /// formula (a root's degree, a limit, an accent): the outlines are
     /// filled. `put_image_data` replaces every pixel of a glyph's box, so a
@@ -226,6 +231,11 @@ pub fn build_document_scene(pages: &[PageBox], gap: f32) -> DisplayList {
         /* Issue #647 — border widths scale with the page (zoom × device
         pixel ratio), like the text beside them. */
         let units = BorderUnits::screen(page.scale);
+        let boxes = boxes_behind(&page.floats, 0.0, top);
+        let host = Host {
+            ground: Ground::paper(&boxes),
+            ..Host::default()
+        };
 
         /* Issue #69 — floating objects marked `behindDoc` paint UNDER every
         band and body glyph (right after the page card), lowest z-order
@@ -246,11 +256,9 @@ pub fn build_document_scene(pages: &[PageBox], gap: f32) -> DisplayList {
             let band_top = top + page.header_band_top();
             /* Issue #72 — bands are block lists now; `paint_blocks`
             dispatches tables through the same painter the body uses. */
-            let host = Host::default();
             paint_blocks(&hf.blocks, content_x, band_top, host, units, &mut cmds);
         }
 
-        let host = Host::default();
         paint_blocks(&page.blocks, content_x, content_y, host, units, &mut cmds);
         /* Issue #460 — `<w:cols w:sep>`: a line down the middle of every
         gap between columns, over each column region's height (the
@@ -272,7 +280,7 @@ pub fn build_document_scene(pages: &[PageBox], gap: f32) -> DisplayList {
         }
         /* Issue #328 — line numbers (page-relative gutter runs). */
         for n in &page.decor.line_numbers {
-            paint_marker(n, 0.0, top, None, &mut cmds);
+            paint_marker(n, 0.0, top, host.ground, &mut cmds);
         }
 
         /* Issue #80 — note bands. The paginator owns placement
@@ -282,12 +290,11 @@ pub fn build_document_scene(pages: &[PageBox], gap: f32) -> DisplayList {
         Each opens with a separator rule: 30 % of the content width for
         a fresh band, full width when the band continues a note cut on
         the previous page (Word's continuation separator). */
-        paint_note_band(&page.endnotes, page, top, content_x, &mut cmds);
-        paint_note_band(&page.footnotes, page, top, content_x, &mut cmds);
+        paint_note_band(&page.endnotes, page, top, content_x, host, &mut cmds);
+        paint_note_band(&page.footnotes, page, top, content_x, host, &mut cmds);
 
         if let Some(hf) = &page.footer {
             let band_top = top + page.footer_band_top();
-            let host = Host::default();
             paint_blocks(&hf.blocks, content_x, band_top, host, units, &mut cmds);
         }
 
@@ -314,6 +321,7 @@ fn paint_note_band(
     page: &PageBox,
     page_top: f32,
     content_x: f32,
+    host: Host<'_>,
     cmds: &mut Vec<DisplayCmd>,
 ) {
     let Some((x, y, w, h)) = band.separator_rule(page) else {
@@ -333,7 +341,6 @@ fn paint_note_band(
     for entry in &band.entries {
         let entry_top = band_top + entry.origin.y;
         let entry_x = content_x + entry.origin.x;
-        let host = Host::default();
         paint_blocks(&entry.blocks, entry_x, entry_top, host, units, cmds);
     }
 }
@@ -420,8 +427,12 @@ fn paint_drawing(
                 });
             }
             DrawingItem::Text(t) => {
+                let host = Host {
+                    ground: Ground::unknown(),
+                    ..Host::default()
+                };
                 under_transform(t.transform, x, y, cmds, |dx, dy, cmds| {
-                    paint_blocks(&t.blocks, dx, dy, Host::default(), units, cmds);
+                    paint_blocks(&t.blocks, dx, dy, host, units, cmds);
                 });
             }
         }
@@ -534,10 +545,15 @@ fn paint_text_box(
         let limit = f.origin.y + f.size.height - origin.y;
         cmds.push(DisplayCmd::PushClip { rect });
         paint_frame_floats(tb, content_x, content_y, true, units, cmds);
+        let boxes = boxes_behind(&tb.floats, content_x, content_y);
+        let ground = match tb.source.fill {
+            Some(rgba) => Ground::filled(rect, rgba),
+            None => Ground::unknown(),
+        };
         let host = Host {
             limit: Some(limit),
             decor_clip: None,
-            fill: tb.source.fill,
+            ground: ground.with_boxes(&boxes),
         };
         paint_blocks(&tb.blocks, content_x, content_y, host, units, cmds);
         paint_frame_floats(tb, content_x, content_y, false, units, cmds);
@@ -599,20 +615,35 @@ fn paint_frame_floats(
     }
 }
 
+/// Where the text boxes among `floats` that lie behind the text stand, their
+/// origins relative to `(base_x, base_y)`. Text over one of them is over its
+/// fill, its outline or its own letters.
+fn boxes_behind(floats: &[layout::FloatBox], base_x: f32, base_y: f32) -> Vec<Rect> {
+    floats
+        .iter()
+        .filter(|f| f.behind_doc && f.text_box.is_some() && f.paints())
+        .map(|f| {
+            let (x, y) = (base_x + f.origin.x, base_y + f.origin.y);
+            rect_of([x, y, x + f.size.width, y + f.size.height])
+        })
+        .collect()
+}
+
+fn rect_of([x0, y0, x1, y1]: [f32; 4]) -> Rect {
+    Rect::new(f64::from(x0), f64::from(y0), f64::from(x1), f64::from(y1))
+}
+
 /// What a container tells the painter of its blocks.
 #[derive(Clone, Copy, Default)]
-struct Host {
+struct Host<'a> {
     /// Lines of a clipped container that start past this y are dropped
     /// ([`LayoutBlock::clip_lines_at`]).
     limit: Option<f32>,
     /// The horizontal extent paragraph borders and shading may paint in (a
     /// table cell's box).
     decor_clip: Option<(f32, f32)>,
-    /// The colour painted behind the text: a cell's shading, a text box's
-    /// fill. The glyph blit replaces whole boxes ([`GlyphRun::bg_color`]),
-    /// so text over a fill has to know it, or every letter stands in a
-    /// white box.
-    fill: Option<[u8; 4]>,
+    /// What lies under the text (issue #936).
+    ground: Ground<'a>,
 }
 
 /// Recursive dispatcher — the blocks of one container: a page's body, a
@@ -635,7 +666,7 @@ fn paint_blocks(
     let Host {
         limit,
         decor_clip,
-        fill,
+        ground,
     } = host;
     for (i, block) in blocks.iter().enumerate() {
         let clipped = limit.and_then(|y| block.clip_lines_at(y));
@@ -646,10 +677,19 @@ fn paint_blocks(
             LayoutBlock::Paragraph(p) => {
                 let decor = layout::paragraph_decor(blocks, i, units, decor_clip);
                 paint_paragraph_decor(&decor, base_x, base_y, units, cmds);
-                let fill = p.shading.map(|f| f.rgba).or(fill);
-                paint_paragraph(p, base_x, base_y, fill, units, cmds);
+                let ground = p.shading.map_or(ground, |f| {
+                    /* The text area: `paragraph_decor` fills that at least,
+                    cut to the same clip. */
+                    let (lo, hi) = decor_clip.unwrap_or((f32::NEG_INFINITY, f32::INFINITY));
+                    let x0 = (p.origin.x + f.inset[0]).max(lo);
+                    let x1 = (p.origin.x + p.size.width - f.inset[1]).min(hi);
+                    let y = base_y + p.origin.y;
+                    let area = rect_of([base_x + x0, y, base_x + x1, y + p.size.height]);
+                    Ground::filled(area, f.rgba)
+                });
+                paint_paragraph(p, base_x, base_y, ground, units, cmds);
             }
-            LayoutBlock::Table(t) => paint_table(t, base_x, base_y, fill, units, cmds),
+            LayoutBlock::Table(t) => paint_table(t, base_x, base_y, ground, units, cmds),
         }
     }
 }
@@ -683,7 +723,7 @@ fn paint_table(
     t: &TableBox,
     base_x: f32,
     base_y: f32,
-    fill: Option<[u8; 4]>,
+    ground: Ground<'_>,
     units: BorderUnits,
     cmds: &mut Vec<DisplayCmd>,
 ) {
@@ -702,15 +742,16 @@ fn paint_table(
             }
             let cell_x = row_x + cell.origin.x;
             let cell_y = row_y + cell.origin.y;
+            let rect = rect_of([
+                cell_x,
+                cell_y,
+                cell_x + cell.size.width,
+                cell_y + cell.size.height,
+            ]);
             /* Shading first — behind content. */
             if let Some([r, g, b, a]) = cell.shading {
                 cmds.push(DisplayCmd::FillRect {
-                    rect: Rect::new(
-                        cell_x as f64,
-                        cell_y as f64,
-                        (cell_x + cell.size.width) as f64,
-                        (cell_y + cell.size.height) as f64,
-                    ),
+                    rect,
                     paint: Paint::solid(Color::from_rgba8(r, g, b, a)),
                 });
             }
@@ -723,7 +764,9 @@ fn paint_table(
             let mut host = Host {
                 limit: None,
                 decor_clip: cell.decor_clip(),
-                fill: cell.shading.or(fill),
+                ground: cell
+                    .shading
+                    .map_or(ground, |rgba| Ground::filled(rect, rgba)),
             };
             if row.exact_height {
                 /* Issue #169 — `<w:trHeight w:hRule="exact">`: the row
@@ -732,12 +775,6 @@ fn paint_table(
                 the cell bottom are dropped outright; the Canvas2D
                 backend crops the straddling line's glyph blits to the
                 clip, Vello / PDF clip exactly. */
-                let rect = Rect::new(
-                    cell_x as f64,
-                    cell_y as f64,
-                    (cell_x + cell.size.width) as f64,
-                    (cell_y + cell.size.height) as f64,
-                );
                 host.limit = Some(cell.size.height - cell.padding_top);
                 cmds.push(DisplayCmd::PushClip { rect });
                 paint_blocks(&cell.content, content_x, content_y, host, units, cmds);
@@ -770,7 +807,7 @@ fn paint_marker(
     marker: &layout::MarkerBox,
     base_x: f32,
     base_y: f32,
-    fill: Option<[u8; 4]>,
+    ground: Ground<'_>,
     cmds: &mut Vec<DisplayCmd>,
 ) {
     let m_x = base_x + marker.origin.x;
@@ -789,6 +826,12 @@ fn paint_marker(
     }
     if !glyphs.is_empty() {
         let [r, g, b, a] = marker.run.attrs.color;
+        let x0 = f64::from(m_x);
+        let (bg_color, composite) = lands_on(
+            ground,
+            &marker.run.attrs,
+            letters(x0, x0 + f64::from(pen), m_baseline, marker.run.attrs.px_size),
+        );
         cmds.push(DisplayCmd::DrawGlyphRun(GlyphRun {
             font: marker.run.font.clone(),
             px_size: marker.run.attrs.px_size,
@@ -797,9 +840,30 @@ fn paint_marker(
             faux_bold: marker.run.attrs.faux_bold,
             faux_italic: marker.run.attrs.faux_italic,
             x_scale: marker.run.attrs.fx.x_scale,
-            bg_color: marker.run.attrs.bg_color.or(fill),
+            bg_color,
+            composite,
             overlaps: false,
         }));
+    }
+}
+
+/// The box letters of `px_size` need between `x0` and `x1` on `baseline`:
+/// the height of a capital above it, of a descender below it.
+fn letters(x0: f64, x1: f64, baseline: f64, px_size: f32) -> Rect {
+    let px = f64::from(px_size);
+    Rect::new(x0, baseline - 0.75 * px, x1, baseline + 0.2 * px)
+}
+
+/// The background of a run that covers `rect` on `ground`: its own highlight,
+/// or what the ground says ([`Ground::under`]).
+fn lands_on(
+    ground: Ground<'_>,
+    attrs: &layout::TextAttrs,
+    rect: Rect,
+) -> (Option<[u8; 4]>, bool) {
+    match attrs.bg_color {
+        Some(highlight) => (Some(highlight), false),
+        None => ground.under(rect),
     }
 }
 
@@ -819,7 +883,7 @@ fn paint_paragraph(
     para: &ParagraphBox,
     base_x: f32,
     base_y: f32,
-    fill: Option<[u8; 4]>,
+    ground: Ground<'_>,
     units: BorderUnits,
     cmds: &mut Vec<DisplayCmd>,
 ) {
@@ -831,7 +895,7 @@ fn paint_paragraph(
         sits visually beside the body text — z-order doesn't matter here,
         but rendering first keeps the loop structure simple. */
         if let Some(marker) = &para.marker {
-            paint_marker(marker, para_x, para_y, fill, cmds);
+            paint_marker(marker, para_x, para_y, ground, cmds);
         }
         for line in &para.lines {
             let line_x = para_x + line.origin.x;
@@ -951,6 +1015,11 @@ fn paint_paragraph(
                     push_formula(cmds, math, run_x0, run_baseline);
                 }
                 if !glyphs.is_empty() {
+                    let (bg_color, composite) = lands_on(
+                        ground,
+                        &run.attrs,
+                        letters(run_x0, run_x1, run_baseline, run.attrs.px_size),
+                    );
                     cmds.push(DisplayCmd::DrawGlyphRun(GlyphRun {
                         font: run.font.clone(),
                         px_size: run.attrs.px_size,
@@ -959,7 +1028,8 @@ fn paint_paragraph(
                         faux_bold: run.attrs.faux_bold,
                         faux_italic: run.attrs.faux_italic,
                         x_scale: run.attrs.fx.x_scale,
-                        bg_color: run.attrs.bg_color.or(fill),
+                        bg_color,
+                        composite,
                         overlaps: false,
                     }));
                 }
@@ -1045,6 +1115,7 @@ fn push_formula(cmds: &mut Vec<DisplayCmd>, math: &layout::math::MathBox, x: f64
             faux_italic: run.faux_italic,
             x_scale: 1.0,
             bg_color: None,
+            composite: false,
             overlaps: true,
         }));
     }

@@ -435,6 +435,8 @@ pub(crate) fn paragraph_layout_key(
         /* Issue #846 — read by the IME preview only, never cached. */
         link_styles: _,
         charts,
+        // Part of `StyleContext::break_rules`, hashed below.
+        measuring: _,
     } = sctx;
     theme_key.hash(&mut h);
     /* Issue #639 — the document's automatic tab grid (`scale` is hashed

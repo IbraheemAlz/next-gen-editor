@@ -12,6 +12,9 @@ mod color_canvas;
 pub mod dirty;
 #[cfg(test)]
 mod drawing_tests;
+mod ground;
+#[cfg(test)]
+mod ground_tests;
 pub mod outline;
 pub mod path;
 pub mod scene;
