@@ -554,6 +554,7 @@ Every command of this section is one undo step (none when nothing changes), work
 | While a header or footer is being edited | Every page shows its own number, the page it was opened on too, and so does a PDF made meanwhile (issue #1106) `[INVARIANT]` |
 | A field that says how | `\* roman`, `\* Ordinal` (in the language of the text) and `\# "000"` go before the section's format; what we cannot write keeps its stored number (issue #1123) |
 | Saving | A header or footer nobody edited keeps the number stored in it: Word works it out when it opens the file (issue #1119) `[INVARIANT]` |
+| In a footnote or an endnote | The number of the page the note stands on, of every page of a note that goes on; the count of pages and a date are live there too. F9 stores them, a save leaves an untouched note as the file has it (issue #1151; not measured in Word) `[INVARIANT]` |
 | A number is there already | Another place or count replaces it, text beside it stays; the same choice again changes nothing. Word leaves an empty line behind, we do not `[INVARIANT]` |
 | Include Page Count | "3 of 12"; "3 من 12" where the text reads from right to left. Unticked again the next time |
 | Page Number Settings | The caret's section: the format, and "Continue from previous section" or "Start at" (0 to 32767) |
