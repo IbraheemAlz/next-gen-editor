@@ -4,8 +4,8 @@ import { describe, expect, it } from 'vitest';
 import { commandMeta } from '@nge/core/command-meta';
 import { MediaDecoder, mediaDecodePlan, runMediaPass, type MediaEntry } from './media-decode';
 
-const plan = (cmd: Parameters<typeof commandMeta>[0], reply = 'SELECTION_CHANGED') =>
-    mediaDecodePlan(commandMeta(cmd), reply);
+const plan = (cmd: Parameters<typeof commandMeta>[0], reply = 'SELECTION_CHANGED', changed = false) =>
+    mediaDecodePlan(commandMeta(cmd), reply, changed);
 
 describe('mediaDecodePlan (#506)', () => {
     it('decodes after INSERT_IMAGE - the picture the engine minted itself', () => {
@@ -34,10 +34,15 @@ describe('mediaDecodePlan (#506)', () => {
         expect(plan('OPEN_DOCUMENT', 'ERROR')).toEqual({ decode: false, reset: false });
     });
 
+    it('decodes after a command that failed behind its edit (#674)', () => {
+        expect(plan('INSERT_IMAGE', 'ERROR', true)).toEqual({ decode: true, reset: false });
+    });
+
     it('every command that mutates the document gets a decode pass (the rule has no list of its own)', () => {
         const meta = { mutates_doc: true, new_document: false };
-        expect(mediaDecodePlan(meta, 'X')).toEqual({ decode: true, reset: false });
-        expect(mediaDecodePlan({ mutates_doc: false, new_document: false }, 'X').decode).toBe(false);
+        expect(mediaDecodePlan(meta, 'X', true)).toEqual({ decode: true, reset: false });
+        const reads = { mutates_doc: false, new_document: false };
+        expect(mediaDecodePlan(reads, 'X', false).decode).toBe(false);
     });
 });
 
@@ -104,6 +109,27 @@ describe('MediaDecoder (#506)', () => {
         const { d, registered } = decoder({ failing: new Set(['k']) });
         expect(await d.run([entry('k', 13)])).toBe(0);
         expect(await d.run([entry('k', 4)])).toBe(1);
+        expect(registered).toEqual(['k']);
+    });
+
+    it('nor is one that is as long as the failed one (#674)', async () => {
+        const registered: string[] = [];
+        const d = new MediaDecoder<string>({
+            decode: async (blob) => {
+                if (new Uint8Array(await blob.arrayBuffer())[1] !== 9) throw new Error('bad image');
+                return 'bitmap';
+            },
+            register: (relId) => registered.push(relId),
+            warn: () => {},
+        });
+        const picture = (second: number) => {
+            const e = entry('k', 5000);
+            e.bytes[1] = second;
+            e.bytes[4] = second;
+            return e;
+        };
+        expect(await d.run([picture(0)])).toBe(0);
+        expect(await d.run([picture(9)])).toBe(1);
         expect(registered).toEqual(['k']);
     });
 });
