@@ -10955,6 +10955,7 @@ impl DocumentTree {
             comment_defs,
             comment_ranges,
             deleted_comments,
+            decided_revision_ids: self.decided_revision_ids.clone(),
             settings: self.settings.clone(),
             styles: self.styles.clone(),
             table_styles: self.table_styles.clone(),
