@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { firePaste } from './helpers/clipboard';
 import {
     arabic,
+    describe,
     everyWay,
     field,
     FOOTNOTE,
@@ -22,6 +23,7 @@ import { readZipEntry } from './helpers/docx';
 import { boot, documentText, settle } from './helpers/editor';
 import { shownMarkers } from './helpers/lists';
 import { decideAll, setTracking } from './helpers/review';
+import { openDocx } from './helpers/tables';
 
 /* Several of them open their document more than once and save it in between. */
 test.describe.configure({ timeout: 300_000 });
@@ -223,8 +225,17 @@ test('the first number of an inserted date corrected by hand is not doubled by t
     await keys('End', 'Control+ArrowLeft')(page);
     await keys('Home', 'Control+ArrowRight', 'Control+ArrowRight', 'ArrowRight', 'ArrowRight')(page);
     await keys('Backspace', 'Backspace', '"23')(page);
-    await reopens(page);
-    expect(await documentText(page)).toMatch(/^Riyadh, \d\d\/\d\d\/\d{4}$/);
+    await settle(page);
+    const shown = await documentText(page);
+    expect(shown).toMatch(/^Riyadh, 23\/\d\d\/\d{4}$/);
+    const zip = await savedPackage(page);
+    const date = shown.slice('Riyadh, '.length);
+    expect(describe(zip).document).toEqual([`P: "Riyadh, {DATE \\@ "dd/MM/yyyy"|${date}}"`]);
+    /* Opened again it says today's date like every date, and once. */
+    await openDocx(page, 'saved.docx', zip);
+    expect((await said(page)).document).toEqual([
+        expect.stringMatching(/^P: "Riyadh, \{DATE \\@ "dd\/MM\/yyyy"\|\d\d\/\d\d\/\d{4}\}"$/),
+    ]);
 });
 
 test('a selection made backwards in the header goes on after Ctrl+B, as in the body (#1138)', async ({
