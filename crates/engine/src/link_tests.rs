@@ -1011,6 +1011,35 @@ fn a_place_is_found_by_its_bookmark() {
     assert_eq!(doc.place_title(&at(0)).as_deref(), Some("One"));
 }
 
+/// A copy writes every link with its full address: a field's too, and the
+/// `#part` Word keeps beside the relationship. An unsafe one stays text.
+#[test]
+fn a_copy_carries_every_link_with_its_full_address() {
+    let copy = |doc: &DocumentTree| {
+        let blocks: Vec<Block> = doc.blocks.iter().cloned().collect();
+        crate::html::to_clipboard_html(&blocks, doc).html
+    };
+    for (code, href) in [
+        (r#" HYPERLINK "https://a.example/" "#, A.to_string()),
+        (r#" HYPERLINK \l "_Toc1" "#, "#_Toc1".to_string()),
+        (
+            r#"HYPERLINK "https://a.example/" \l "part""#,
+            format!("{A}#part"),
+        ),
+    ] {
+        let html = copy(&field_linked(code));
+        assert_eq!(html.matches("<a ").count(), 1, "{code}: {html}");
+        assert!(html.contains(&format!("<a href=\"{href}\">")), "{html}");
+    }
+    let html = copy(&field_linked(r#"HYPERLINK "javascript:alert(1)""#));
+    assert!(html.contains("the site") && !html.contains("<a "), "{html}");
+
+    let mut p = para(&[("the part", SpanStyle::default(), A)]);
+    p.hyperlinks[0].attrs.push(attr("w:anchor", "part"));
+    let html = copy(&tree(vec![p]));
+    assert!(html.contains(&format!("<a href=\"{A}#part\">")), "{html}");
+}
+
 /// Only an absolute address with a known scheme is ever opened.
 #[test]
 fn only_absolute_addresses_with_a_known_scheme_are_opened() {

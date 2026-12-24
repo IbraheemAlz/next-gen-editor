@@ -549,10 +549,13 @@ fn emit_paragraph(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
 fn emit_paragraph_content(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
     let len = p.text.len();
     let snap = |o: u32| p.snap_offset(o) as usize;
-    let links: Vec<(usize, usize, &str)> = p
-        .hyperlinks
+    let links: Vec<(usize, usize, String)> = p
+        .links()
         .iter()
-        .filter_map(|h| Some((snap(h.start), snap(h.end), safe_link_target(&h.target)?)))
+        .filter_map(|l| {
+            let to = safe_link_target(&l.address)?.to_owned();
+            Some((snap(l.start), snap(l.end), to))
+        })
         .filter(|(s, e, _)| s < e)
         .collect();
     let mut cuts: Vec<usize> = vec![0, len];
@@ -583,14 +586,14 @@ fn emit_paragraph_content(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
             .get(run_idx)
             .filter(|r| snap(r.start) <= lo)
             .map_or(&default, |r| &r.style);
-        let link = links.iter().position(|&(s, e, _)| s <= lo && lo < e);
+        let link = links.iter().position(|(s, e, _)| *s <= lo && lo < *e);
         if link != open {
             if open.is_some() {
                 out.push_str("</a>");
             }
             if let Some(i) = link {
                 out.push_str("<a");
-                push_attr(out, "href", links[i].2);
+                push_attr(out, "href", &links[i].2);
                 out.push('>');
             }
             open = link;
