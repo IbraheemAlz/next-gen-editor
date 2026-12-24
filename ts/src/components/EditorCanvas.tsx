@@ -27,6 +27,9 @@ export interface EditorCanvasProps {
     generation: number;
     /** Run once the engine holds the surface; receives the init/recover ms. */
     onReady: (generation: number, initMs: number) => Promise<void>;
+    /** Issue #1098 - the first engine did not start at all (its file could
+     *  not be fetched). */
+    onStartFailed: (error: unknown) => void;
 }
 
 export function EditorCanvas(props: EditorCanvasProps) {
@@ -51,7 +54,12 @@ export function EditorCanvas(props: EditorCanvasProps) {
 
         const t0 = performance.now();
         if (props.generation === 0) {
-            await props.client.init(offscreen);
+            try {
+                await props.client.init(offscreen);
+            } catch (e: unknown) {
+                props.onStartFailed(e);
+                return;
+            }
         } else {
             await props.client.recover(offscreen);
         }

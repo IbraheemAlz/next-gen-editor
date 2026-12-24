@@ -292,6 +292,7 @@ fn insert_image(e: &mut Engine, w: u32, h: u32, fit: bridge::ImageFit) -> Event 
             height: h,
         },
         fit,
+        more: Vec::new(),
     })
 }
 

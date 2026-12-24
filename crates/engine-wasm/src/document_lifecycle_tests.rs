@@ -195,6 +195,21 @@ fn a_new_document_takes_the_hosts_page_setup() {
     assert!(doc.settings.widow_control_default);
 }
 
+/// Issue #932 — the program starts with this command, before the layout
+/// config is there. It takes effect and says so: an error showed every user
+/// "The editor is still getting ready" at the start.
+#[test]
+fn a_new_document_before_anything_can_be_painted_is_no_error() {
+    let mut e = assemble_engine(None, None);
+    let answer = apply(&mut e, Command::CloseDocument { defaults: None });
+    assert!(matches!(answer, Event::Pong), "{answer:?}");
+    assert_eq!(e.undo.current().to_plain_text(), "");
+    assert_eq!(
+        e.undo.current().body_section.geometry,
+        engine::PageGeometry::a4()
+    );
+}
+
 /// Issue #399 — a new document has no past: Undo and Redo change nothing,
 /// whatever the previous document's history held.
 #[test]

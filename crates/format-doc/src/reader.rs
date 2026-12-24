@@ -596,9 +596,11 @@ impl<'a> Walk<'a> {
         let key = blip.file().map(|data| {
             let taken = |key: &str| self.media.contains_key(key);
             let key = mint_media_key(self.media.len(), taken);
-            let content_type = blip.content_type.to_owned();
-            self.media
-                .insert(key.clone(), ImageBlob { content_type, data });
+            let blob = ImageBlob {
+                content_type: blip.content_type.to_owned(),
+                data: data.into(),
+            };
+            self.media.insert(key.clone(), blob);
             key
         });
         self.media_keys.insert(place, key.clone());

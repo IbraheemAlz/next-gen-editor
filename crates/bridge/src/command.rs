@@ -5,8 +5,9 @@ use tsify_next::Tsify;
 
 use crate::common::{
     Alignment, BlockPath, BridgeColumn, BridgePageMargins, BridgeWatermark, Color, ControlValue,
-    Direction, DocFormat, FontPriority, ImageWrapMode, LogicalPos, LogicalRange, PaperSize, Point,
-    Rect, RendererDowngrade, TextBoxHop, UnderlineStyle, VerticalScript,
+    Direction, DocFormat, FontPriority, ImageWrapMode, LogicalPos, LogicalRange, PaperSize,
+    PictureFraming, PictureOffset, PictureSize, Point, Rect, RendererDowngrade, TextBoxHop,
+    UnderlineStyle, VerticalScript,
 };
 use crate::review::{ChangeTarget, MarkupView};
 use crate::table::{
@@ -302,17 +303,23 @@ pub enum Command {
         left: ParagraphId,
         right: ParagraphId,
     },
-    /// Insert a picture at `at` (`fit`: its natural size, or shrunk to the
-    /// text column / page). Issue #613 — without an `at` (the toolbar's
-    /// Insert → Image, a pasted screenshot), or with one that is an end of
-    /// the live non-empty selection, it REPLACES that selection, as a paste
-    /// does, in one undo step; any other `at` inserts beside it.
+    /// Insert a picture (`fit`: its natural size, or shrunk to the text
+    /// column / page) in the story being edited, one undo step. Issue #897 —
+    /// without an `at` it goes where typing would go: at the engine's caret,
+    /// in place of a selection (issue #613). An `at` that is an end of the
+    /// live selection says the same (journals of before hold it); any other
+    /// `at` inserts there and leaves the selection where it is. `more` are
+    /// further pictures, each behind the one before (several files dropped
+    /// at once).
     InsertImage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         at: Option<LogicalPos>,
         image: ImageBlob,
         fit: ImageFit,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[tsify(optional)]
+        more: Vec<ImageBlob>,
     },
     /// Issue #44 — overwrite the display extent (`<wp:extent>`) of the
     /// inline image anchored at `(path, at)`. `at` is the `U+FFFC`
@@ -1856,6 +1863,60 @@ pub enum Command {
     SetPageNumbering {
         format: String,
         start_at: Option<u32>,
+    },
+    /// Issue #853 — crop, turn and mirror the picture anchored at `(path,
+    /// at)`, addressed as [`Command::ResizeImage`] does. `size` and `offset`
+    /// go along because a crop makes the frame smaller by what it cuts, and
+    /// what is left of a floating picture stays where it is: one crop, one
+    /// resize by a corner, one dialog is one command and one undo step (none
+    /// when nothing changes). Refused with `OutOfRange` for a value no
+    /// document may hold and for a crop that leaves nothing of the picture,
+    /// with `NoSuchTarget` where no picture stands: a shape, a chart or a
+    /// line has no framing of its own.
+    SetImageFraming {
+        path: BlockPath,
+        at: u32,
+        framing: PictureFraming,
+        /// The frame's new size; absent = as it is.
+        #[serde(default)]
+        #[tsify(optional)]
+        size: Option<PictureSize>,
+        /// A floating picture's new place; absent = as it is.
+        #[serde(default)]
+        #[tsify(optional)]
+        offset: Option<PictureOffset>,
+        /// The story `path` is rooted in (`ImageRect.story`).
+        #[serde(default)]
+        story: Vec<TextBoxHop>,
+    },
+    /// Issue #853 — what the picture tools need to know about one picture
+    /// before they open: its natural size and, with `data`, its file (the
+    /// crop mode shows the part that is cut away, which no canvas has). A
+    /// pure read; replies [`crate::Event::PictureDetails`].
+    GetPictureDetails {
+        path: BlockPath,
+        at: u32,
+        #[serde(default)]
+        data: bool,
+        #[serde(default)]
+        story: Vec<TextBoxHop>,
+    },
+    /// Issue #896 — what somebody who cannot see the object anchored at
+    /// `(path, at)` is told about it: `text` replaces its description (blank
+    /// = none), `decorative` marks it as one a screen reader passes over
+    /// (left out where the markup has no room for the mark,
+    /// `PictureDetails.decorative`). One undo step, none when it says so
+    /// already. Refused with `NoSuchTarget` where nothing that can be
+    /// described stands: a picture, a shape and a chart can.
+    SetImageAltText {
+        path: BlockPath,
+        at: u32,
+        text: String,
+        #[serde(default)]
+        decorative: bool,
+        /// The story `path` is rooted in (`ImageRect.story`).
+        #[serde(default)]
+        story: Vec<TextBoxHop>,
     },
 }
 

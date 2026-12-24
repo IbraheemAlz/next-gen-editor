@@ -30,12 +30,12 @@ use crate::schema::ct_ppr::ppr_child_rank;
 use crate::schema::ct_rpr::{mark_rpr_style, rpr_child_rank, unmodeled_rpr_children};
 use crate::schema::ct_tbl::{tbl_pr_child_rank, tc_pr_child_rank, tr_pr_child_rank};
 use crate::schema::drawing::scan_drawing;
-use crate::schema::drawing_patch::patch_drawing;
+use crate::schema::drawing_patch::{patch_drawing, source_rect, transform_attrs};
 use crate::schema::grab_bag::fragment_qname;
 use crate::schema::source_markup::{
     adopt_source_children, adopt_source_rpr_children, attrs_xml, text_needs_preserve, unread_twin,
 };
-use crate::schema::wp_anchor::{emit_anchor_open, emit_effect_extent};
+use crate::schema::wp_anchor::{emit_anchor_open, emit_effect_extent, same_placement};
 use engine::char_styles::{CharacterStyle, DEFAULT_CHARACTER_STYLE, builtin_character_style};
 use engine::tab_stops;
 use engine::text_ground::highlight_name;
@@ -3166,8 +3166,8 @@ const OBJECT_REPLACE_UTF8: &str = "\u{FFFC}";
 /// Issue #119 — `true` when the object's verbatim source element still
 /// describes it: the same picture, extent, framing (issue #191: crop,
 /// rotation, flips) and (typed) anchor come out of a re-scan of the bytes.
-/// A resize or a drag makes the model diverge: the writer then changes only
-/// those numbers in the bytes (`schema::drawing_patch`, checked by this
+/// An edit of any of them makes the model diverge: the writer then changes
+/// only that in the bytes (`schema::drawing_patch`, checked by this
 /// same re-scan) and regenerates from the typed fields when it cannot. Issue
 /// #856 — an object that is no picture is held to its size and place alone.
 fn preserved_drawing_is_current(obj: &InlineObject, src: &[u8]) -> bool {
@@ -3178,7 +3178,7 @@ fn preserved_drawing_is_current(obj: &InlineObject, src: &[u8]) -> bool {
         InlineKind::Image { rel_id: r, width_emu: w, height_emu: h, framing, .. }
             if (r.is_empty() || *r == rel_id) && *w == cx && *h == cy && *framing == scan.framing
     );
-    same_image && scan.anchor == obj.anchor
+    same_image && same_placement(scan.anchor.as_deref(), obj.anchor.as_deref())
 }
 
 fn emit_inline_object(
@@ -3252,9 +3252,10 @@ fn emit_inline_object(
                 out.push_str("</w:r>");
                 return;
             }
-            /* Issue #191 — resized or dragged: only the numbers that
-            changed are re-written, so crop, rotation, alternative text and
-            effects keep their source bytes. */
+            /* Issues #191 / #853 / #869 — resized, dragged, cropped, turned,
+            given another wrap: only what changed is re-written, so the
+            alternative text, the outline and effects keep their source
+            bytes. */
             if let Some(patched) = obj
                 .source_xml
                 .as_deref()
@@ -3267,8 +3268,8 @@ fn emit_inline_object(
                 return;
             }
             if rel_id.is_empty() {
-                /* A shape changed in a way the patch cannot express (a wrap,
-                VML: issue #941) keeps its old bytes. One that never had any
+                /* A shape changed in a way the patch cannot express (VML:
+                issue #941) keeps its old bytes. One that never had any
                 (issue #581, an importer's) is written from its model. No
                 picture, no bytes and no drawing (a pre-#119 snapshot, or a
                 fragment the part root could not bind): nothing to write. */
@@ -3289,17 +3290,21 @@ fn emit_inline_object(
                 }
                 return;
             }
+            /* Issue #896 — a drawing made here says what the picture said
+            about itself before: its description, the decorative mark. */
+            let doc_pr = obj.doc_pr_xml();
+            let doc_pr = fam(&doc_pr);
+            let size = (*width_emu, *height_emu);
             match obj.anchor.as_deref() {
                 /* Issue #69 — a floating picture is a `<wp:anchor>` run. */
-                Some(anchor) => emit_anchored_image_drawing(
-                    rel_id,
-                    (*width_emu, *height_emu),
-                    framing,
-                    anchor,
-                    style,
-                    out,
-                ),
-                None => emit_image_drawing(rel_id, (*width_emu, *height_emu), framing, style, out),
+                Some(anchor) => {
+                    let anchor = engine::FloatAnchor {
+                        doc_pr_xml: Some(doc_pr.into_owned()),
+                        ..anchor.clone()
+                    };
+                    emit_anchored_image_drawing(rel_id, size, framing, &anchor, style, out);
+                }
+                None => emit_image_drawing(rel_id, size, framing, &doc_pr, style, out),
             }
         }
         InlineKind::FootnoteRef {
@@ -3493,6 +3498,7 @@ fn emit_image_drawing(
     rel_id: &str,
     (width_emu, height_emu): (i64, i64),
     framing: &engine::ImageFraming,
+    doc_pr: &str,
     style: &SpanStyle,
     out: &mut String,
 ) {
@@ -3509,7 +3515,7 @@ fn emit_image_drawing(
     ));
     /* Issue #191 — what a rotated picture reaches past its extent. */
     emit_effect_extent(framing.effect_extent_emu(cx, cy), out);
-    out.push_str("<wp:docPr id=\"1\" name=\"Picture\"/>");
+    out.push_str(doc_pr);
     emit_pic_graphic(rel_id, cx, cy, framing, out);
     out.push_str("</wp:inline></w:drawing></w:r>");
 }
@@ -3551,8 +3557,12 @@ fn emit_pic_graphic(
     out: &mut String,
 ) {
     let graphic_data_uri = fam("http://schemas.openxmlformats.org/drawingml/2006/picture");
-    let src_rect = src_rect_xml(&framing.crop);
-    let turn = xfrm_attrs(framing);
+    let src_rect = if framing.crop.is_none() {
+        String::new()
+    } else {
+        source_rect(&framing.crop)
+    };
+    let turn = transform_attrs(framing);
     /* Issue #1005: an id from the file is a value like any other. */
     let mut embed = String::new();
     push_escaped_attr(rel_id, &mut embed);
@@ -3580,42 +3590,6 @@ fn emit_pic_graphic(
          </a:graphicData>\
          </a:graphic>"
     ));
-}
-
-/// Issue #191 — `<a:srcRect>` of a cropped picture (the edges that cut or
-/// pad, in 1000ths of a percent); nothing for a whole one.
-fn src_rect_xml(crop: &engine::ImageCrop) -> String {
-    if crop.is_none() {
-        return String::new();
-    }
-    let mut out = String::from("<a:srcRect");
-    for (edge, v) in [
-        ("l", crop.left),
-        ("t", crop.top),
-        ("r", crop.right),
-        ("b", crop.bottom),
-    ] {
-        if v != 0 {
-            out.push_str(&format!(" {edge}=\"{v}\""));
-        }
-    }
-    out.push_str("/>");
-    out
-}
-
-/// Issue #191 — the `<a:xfrm>` attributes of a turned or mirrored picture.
-fn xfrm_attrs(framing: &engine::ImageFraming) -> String {
-    let mut out = String::new();
-    if framing.rotation != 0 {
-        out.push_str(&format!(" rot=\"{}\"", framing.rotation));
-    }
-    if framing.flip_h {
-        out.push_str(" flipH=\"1\"");
-    }
-    if framing.flip_v {
-        out.push_str(" flipV=\"1\"");
-    }
-    out
 }
 
 /// Phase 3 passthrough optimisation. A paragraph that was loaded from a
@@ -5259,9 +5233,9 @@ fn write_docx_raw(
         Some((dir, _)) => format!("{dir}/"),
         None => String::new(),
     };
-    /* Issue #135 — images inserted after open: plan their media parts,
-    package relationship ids and content-type defaults, and write from a
-    copy of the tree whose image references carry the package ids. */
+    /* Issue #135 — pictures the package does not have: plan their media
+    parts, the rows of the parts that show them and their content types, and
+    write from a copy of the tree in which each has the id its part knows. */
     let media_plan = crate::media_plan::plan_new_media(&archive.other_entries, doc, names);
     let renamed_doc = media_plan.applied_to(doc);
     let doc: &DocumentTree = &renamed_doc;
@@ -5555,14 +5529,15 @@ fn write_docx_raw(
             .and_then(|xml| crate::opc::relationships::parse_relationships(xml).ok())
             .unwrap_or_default();
         /* Every id this save mints for the main part's rels comes from one
-        counter, above the source's ids and the new pictures' (issue #135):
-        the parts below, then the links. */
+        counter, above the source's ids, the new pictures' (issue #135) and
+        the headers' and footers': the parts below, then the links. */
         let mut rel_ids = RelIds::new(
             existing_rels
                 .items
                 .iter()
                 .map(|r| r.id.clone())
-                .chain(media_plan.minted_ids()),
+                .chain(media_plan.minted_ids())
+                .chain(doc.headers.keys().chain(doc.footers.keys()).cloned()),
         );
         /* Issue #636 — the parts this save creates that the main part
         reaches by relationship TYPE (nothing in the content names their
@@ -5639,7 +5614,8 @@ fn write_docx_raw(
         `ngeHfN`) becomes a fresh `word/headerN.xml` / `footerN.xml`
         appended after the loop, with its `<Relationship>` +
         `<Override>` rows spliced in. Clean parts ride the passthrough
-        byte-identical. */
+        byte-identical; one the package does not have (a recovered document
+        whose package was lost) is written like an edited one. */
         let mut hf_replacements: HashMap<String, Vec<u8>> = HashMap::new();
         /* (rid, part name, bytes, rel type, content type) */
         let mut hf_new_parts: Vec<(String, String, Vec<u8>, &str, &str)> = Vec::new();
@@ -5732,18 +5708,18 @@ fn write_docx_raw(
                 }
                 Ok(())
             };
-            for rid in &doc.hf_dirty.headers {
-                if referenced.contains(&rid.as_str())
-                    && let Some(blocks) = doc.headers.get(rid)
-                {
-                    plan(rid, blocks, true, &mut planned)?;
-                }
-            }
-            for rid in &doc.hf_dirty.footers {
-                if referenced.contains(&rid.as_str())
-                    && let Some(blocks) = doc.footers.get(rid)
-                {
-                    plan(rid, blocks, false, &mut planned)?;
+            for (parts, dirty, header) in [
+                (&doc.headers, &doc.hf_dirty.headers, true),
+                (&doc.footers, &doc.hf_dirty.footers, false),
+            ] {
+                let mut to_write: Vec<_> = parts
+                    .iter()
+                    .filter(|(rid, _)| referenced.contains(&rid.as_str()))
+                    .filter(|(rid, _)| dirty.contains(*rid) || existing_rels.by_id(rid).is_none())
+                    .collect();
+                to_write.sort_by_key(|(rid, _)| *rid);
+                for (rid, blocks) in to_write {
+                    plan(rid, blocks, header, &mut planned)?;
                 }
             }
         }
@@ -6083,12 +6059,7 @@ pub fn save_docx_with_notes(doc: &DocumentTree) -> Result<(Vec<u8>, Vec<WriteNot
 }
 
 /// Build a minimal valid `.docx` from a freshly created document — no
-/// existing archive to base on. When the document references media
-/// (`doc.media`), the writer pulls the blobs into `word/media/*` and
-/// generates one `<Relationship>` per blob in `word/_rels/document.xml.rels`
-/// so each inline `<w:drawing>` resolves. `[Content_Types].xml` learns
-/// one `<Default>` per distinct image extension; absent that, Word
-/// rejects the file with a "no content type" parse error.
+/// existing archive to base on.
 pub fn build_minimal_docx(doc: &DocumentTree) -> Result<Vec<u8>, DocxError> {
     build_fragment_docx(doc, None)
 }
@@ -6102,31 +6073,10 @@ pub(crate) fn build_fragment_docx(
     doc: &DocumentTree,
     cut_from: Option<(&engine::SourcePackage, &Brought)>,
 ) -> Result<Vec<u8>, DocxError> {
-    let along = cut_from.map(|(_, along)| along);
-    let view = minimal_media_view(doc, along);
-    let doc = view.as_ref().unwrap_or(doc);
-    let extensions = media_extensions(doc);
-    let content_types = build_content_types(&extensions);
-    let doc_rels = build_doc_rels(doc);
-    let mut other_entries: Vec<(String, Vec<u8>)> = vec![
-        ("[Content_Types].xml".into(), content_types.into_bytes()),
-        ("_rels/.rels".into(), DOT_RELS_XML.as_bytes().to_vec()),
-        ("word/_rels/document.xml.rels".into(), doc_rels.into_bytes()),
-    ];
-    /* One `word/media/<filename>` entry per image blob the engine
-    holds, named after the relationship id so the `<a:blip r:embed>`
-    lookups in `word/document.xml` agree with the rels target. Issue
-    #258 — sorted by rel_id so the zip entry order (and so the archive's
-    bytes) is deterministic across process runs, same as
-    `media_extensions` / `build_doc_rels`. */
-    let mut rel_ids: Vec<&String> = doc.media.keys().collect();
-    rel_ids.sort_unstable();
-    for rel_id in rel_ids.into_iter().filter(|k| !k.contains('/')) {
-        let blob = &doc.media[rel_id];
-        let filename = media_filename(rel_id, &blob.content_type);
-        other_entries.push((format!("word/media/{filename}"), blob.data.clone()));
-    }
-    if let Some(along) = along {
+    /* The pictures are new to this package like one put into an opened
+    document: `media_plan` gives each its part and its rows. */
+    let mut other_entries = empty_package();
+    if let Some((_, along)) = cut_from {
         along.put_into(&mut other_entries, "word/_rels/document.xml.rels")?;
     }
     let archive = DocxArchive {
@@ -6150,215 +6100,25 @@ pub(crate) fn build_fragment_docx(
     write_docx_inner(&archive, doc, cut_from.map(|(package, _)| package))
 }
 
-/// Issue #188 — [`build_minimal_docx`] declares every picture in the ONE
-/// `word/_rels/document.xml.rels` it synthesizes, one relationship per
-/// `media` key (`Id` = key). A tree read from `.docx` instead keys media
-/// by resolved target path (`word/media/image2.png`) and its pictures by
-/// part-scoped rel ids (a header's `rId5` may differ from the body's), so
-/// it is re-keyed first on a copy: every distinct media key gets ONE
-/// relationship id — the first referencing picture's `rel_id` while that
-/// is free, else a minted `nge_media_N` — and every picture is rewritten
-/// to it. Unreferenced path-keyed blobs are dropped (nothing embeds them); one
-/// the bytes of an object name keeps its name, and is a part the save plans
-/// (`media_plan`) like for any package, and a picture whose id leads to its
-/// part in what comes `along` keeps the id. `None` when the tree has no
-/// path-keyed media (engine-authored trees, pre-#188 snapshots): the output
-/// stays byte-identical.
-fn minimal_media_view(doc: &DocumentTree, along: Option<&Brought>) -> Option<DocumentTree> {
-    let path_keyed = |k: &str| k.contains('/');
-    let mut out = doc.clone();
-    let mut assign: HashMap<String, String> = HashMap::new();
-    let mut used: std::collections::HashSet<String> = doc
-        .media
-        .keys()
-        .filter(|k| !path_keyed(k))
-        .cloned()
-        .chain(
-            along
-                .into_iter()
-                .flat_map(|a| a.rows.iter().map(|r| r.id.clone())),
-        )
-        .collect();
-    let mut changed = doc.media.keys().any(|k| path_keyed(k));
-    let mut minted = 0u32;
-    let mut visit = |kind: &mut InlineKind| {
-        /* Issue #859 — a chart's key names its part, not a picture; the
-        object is written from its own bytes. */
-        if kind.chart_part().is_some() {
-            return;
-        }
-        if let InlineKind::Image {
-            rel_id, media_key, ..
-        } = kind
-            && let Some(key) = media_key.take_if(|key| {
-                /* It means what it means there. */
-                !along.is_some_and(|a| a.leads(rel_id, key))
-            })
-        {
-            changed = true;
-            let rid = assign.entry(key).or_insert_with(|| {
-                if !rel_id.is_empty() && used.insert(rel_id.clone()) {
-                    return rel_id.clone();
-                }
-                loop {
-                    minted += 1;
-                    let candidate = format!("nge_media_{minted}");
-                    if used.insert(candidate.clone()) {
-                        return candidate;
-                    }
-                }
-            });
-            *rel_id = rid.clone();
-        }
-    };
-    let mut body: Vec<Block> = out.blocks.iter().cloned().collect();
-    engine::for_each_image_mut(&mut body, &mut visit);
-    /* Deterministic minting: body, then parts and notes in key order. */
-    let mut header_ids: Vec<String> = out.headers.keys().cloned().collect();
-    header_ids.sort();
-    for id in &header_ids {
-        if let Some(blocks) = out.headers.get_mut(id) {
-            engine::for_each_image_mut(blocks, &mut visit);
-        }
-    }
-    let mut footer_ids: Vec<String> = out.footers.keys().cloned().collect();
-    footer_ids.sort();
-    for id in &footer_ids {
-        if let Some(blocks) = out.footers.get_mut(id) {
-            engine::for_each_image_mut(blocks, &mut visit);
-        }
-    }
-    for stories in [&mut out.footnote_stories, &mut out.endnote_stories] {
-        let mut ids: Vec<i32> = stories.keys().copied().collect();
-        ids.sort_unstable();
-        for id in ids {
-            if let Some(story) = stories.get_mut(&id) {
-                engine::for_each_image_mut(&mut story.body, &mut visit);
-            }
-        }
-    }
-    if !changed {
-        return None;
-    }
-    out.blocks = body.into_iter().collect();
-    let named = crate::media_plan::parts_named_in(doc);
-    let mut media = HashMap::with_capacity(doc.media.len());
-    for (k, blob) in doc.media.iter() {
-        if let Some(rid) = assign.get(k) {
-            media.insert(rid.clone(), blob.clone());
-        } else if !path_keyed(k) {
-            media.insert(k.clone(), blob.clone());
-        }
-        if named.contains(k) {
-            media.insert(k.clone(), blob.clone());
-        }
-    }
-    out.media = media.into();
-    Some(out)
+/// The parts every package starts from, with nothing in them yet.
+pub(crate) fn empty_package() -> Vec<(String, Vec<u8>)> {
+    [
+        (CONTENT_TYPES_PART, CONTENT_TYPES_XML),
+        ("_rels/.rels", DOT_RELS_XML),
+        ("word/_rels/document.xml.rels", EMPTY_RELS_XML),
+    ]
+    .map(|(name, xml)| (name.to_owned(), xml.as_bytes().to_vec()))
+    .to_vec()
 }
 
-/// Derive the file extension a `word/media/*` entry uses from its
-/// MIME content type. Falls back to `bin` for unrecognised types so
-/// the archive still validates as ZIP even if Word would later
-/// reject the file.
-fn media_extension(content_type: &str) -> &'static str {
-    match content_type.trim().to_ascii_lowercase().as_str() {
-        "image/png" => "png",
-        "image/jpeg" | "image/jpg" => "jpeg",
-        "image/gif" => "gif",
-        "image/bmp" => "bmp",
-        "image/tiff" => "tiff",
-        "image/x-emf" | "image/emf" => "emf",
-        "image/x-wmf" | "image/wmf" => "wmf",
-        "image/svg+xml" => "svg",
-        _ => "bin",
-    }
-}
+const CONTENT_TYPES_XML: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
+     <Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\n\
+     <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\n\
+     <Default Extension=\"xml\" ContentType=\"application/xml\"/>\n\
+     <Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>\n\
+     </Types>";
 
-fn media_filename(rel_id: &str, content_type: &str) -> String {
-    format!("{rel_id}.{ext}", ext = media_extension(content_type))
-}
-
-/// Distinct media extensions referenced by `doc.media`. Used to emit
-/// one `<Default Extension="png" ContentType="image/png"/>` per type
-/// in `[Content_Types].xml`.
-///
-/// Issue #258 — `doc.media` is a `HashMap`, so a plain `.values()` walk
-/// visits blobs in a different order every process run; that leaked
-/// straight into `[Content_Types].xml`'s `<Default>` order, making
-/// `build_minimal_docx` non-deterministic for any document with more than
-/// one distinct image extension (a `--check-fixtures`-style "regenerate and
-/// diff" gate needs byte-identical output for the same input). Walking the
-/// keys sorted first fixes the order without changing the dedup logic.
-fn media_extensions(doc: &DocumentTree) -> Vec<(&'static str, &'static str)> {
-    let mut rel_ids: Vec<&String> = doc.media.keys().collect();
-    rel_ids.sort_unstable();
-    let mut out: Vec<(&'static str, &'static str)> = Vec::new();
-    for rel_id in rel_ids.into_iter().filter(|k| !k.contains('/')) {
-        let blob = &doc.media[rel_id];
-        let ext = media_extension(&blob.content_type);
-        let mime: &'static str = match ext {
-            "png" => "image/png",
-            "jpeg" => "image/jpeg",
-            "gif" => "image/gif",
-            "bmp" => "image/bmp",
-            "tiff" => "image/tiff",
-            "emf" => "image/x-emf",
-            "wmf" => "image/x-wmf",
-            "svg" => "image/svg+xml",
-            _ => "application/octet-stream",
-        };
-        if !out.iter().any(|(e, _)| *e == ext) {
-            out.push((ext, mime));
-        }
-    }
-    out
-}
-
-pub(crate) fn build_content_types(extra_defaults: &[(&'static str, &'static str)]) -> String {
-    let mut out = String::with_capacity(512);
-    out.push_str(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
-         <Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\n\
-         <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\n\
-         <Default Extension=\"xml\" ContentType=\"application/xml\"/>\n",
-    );
-    for (ext, mime) in extra_defaults {
-        out.push_str(&format!(
-            "<Default Extension=\"{ext}\" ContentType=\"{mime}\"/>\n"
-        ));
-    }
-    out.push_str(
-        "<Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>\n\
-         </Types>",
-    );
-    out
-}
-
-fn build_doc_rels(doc: &DocumentTree) -> String {
-    let mut out = String::with_capacity(512);
-    out.push_str(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
-         <Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\n",
-    );
-    /* Issue #258 — sort by rel_id so this is deterministic across process
-    runs (see `media_extensions`'s doc comment). */
-    let mut rel_ids: Vec<&String> = doc.media.keys().collect();
-    rel_ids.sort_unstable();
-    for rel_id in rel_ids.into_iter().filter(|k| !k.contains('/')) {
-        let blob = &doc.media[rel_id];
-        let filename = media_filename(rel_id, &blob.content_type);
-        out.push_str(&format!(
-            "<Relationship Id=\"{rel_id}\" \
-             Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" \
-             Target=\"media/{filename}\"/>\n"
-        ));
-    }
-    out.push_str("</Relationships>");
-    out
-}
-
-pub(crate) const DOT_RELS_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+const DOT_RELS_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
 <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
 </Relationships>"#;
@@ -6408,7 +6168,7 @@ const SETTINGS_REL_TYPE: &str =
 
 /// Issue #72 — the OPC rels entry name for a part:
 /// `word/header1.xml` → `word/_rels/header1.xml.rels`.
-fn hf_part_rels_name(part_entry: &str) -> String {
+pub(crate) fn hf_part_rels_name(part_entry: &str) -> String {
     match part_entry.rsplit_once('/') {
         Some((dir, base)) => format!("{dir}/_rels/{base}.rels"),
         None => format!("_rels/{part_entry}.rels"),
@@ -9883,7 +9643,7 @@ mod tests {
             "rId7".into(),
             ImageBlob {
                 content_type: "image/png".into(),
-                data: vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+                data: vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].into(),
             },
         );
         /* Replace the synth paragraph with one that anchors the image
@@ -9946,12 +9706,11 @@ mod tests {
             }
             other => panic!("expected Image kind, got {other:?}"),
         }
-        /* Image bytes land at `word/media/rId7.png`; the reader keys the
-        blob by that resolved target path (issue #188). */
+        /* The reader keys the blob by the path of its part (issue #188). */
         let media = parsed
             .document
             .media
-            .get("word/media/rId7.png")
+            .get("word/media/image1.png")
             .expect("media blob round-trips");
         assert_eq!(media.content_type, "image/png");
         assert_eq!(
@@ -9996,7 +9755,7 @@ mod tests {
             "rId7".into(),
             engine::ImageBlob {
                 content_type: "image/png".into(),
-                data: vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+                data: vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].into(),
             },
         );
         let anchor = engine::FloatAnchor {
@@ -10043,7 +9802,7 @@ mod tests {
         );
         assert!(back.layout_in_cell && back.allow_overlap && !back.simple_pos && !back.locked);
         /* Media resolves exactly as for an inline picture. */
-        assert!(parsed.document.media.contains_key("word/media/rId7.png"));
+        assert!(parsed.document.media.contains_key("word/media/image1.png"));
     }
 
     /// A float read from a Word file regenerates with its verbatim wrap /
@@ -10131,19 +9890,12 @@ mod tests {
         );
 
         let doc = DocumentTree::from_text("body");
-        let extensions = media_extensions(&doc);
-        let content_types = build_content_types(&extensions);
-        let doc_rels = build_doc_rels(&doc);
-        let other = vec![
-            ("[Content_Types].xml".into(), content_types.into_bytes()),
-            ("_rels/.rels".into(), DOT_RELS_XML.as_bytes().to_vec()),
-            ("word/_rels/document.xml.rels".into(), doc_rels.into_bytes()),
-            ("word/comments.xml".into(), comments_xml.into_bytes()),
-            (
-                "word/commentsExtended.xml".into(),
-                extended_xml.clone().into_bytes(),
-            ),
-        ];
+        let mut other = empty_package();
+        other.push(("word/comments.xml".into(), comments_xml.into_bytes()));
+        other.push((
+            "word/commentsExtended.xml".into(),
+            extended_xml.clone().into_bytes(),
+        ));
         let archive = DocxArchive {
             other_entries: other,
             document: doc.clone(),
@@ -10379,17 +10131,9 @@ mod tests {
             </w:comments>";
 
         let doc = DocumentTree::from_text("body");
-        let extensions = media_extensions(&doc);
-        let content_types = build_content_types(&extensions);
-        let doc_rels = build_doc_rels(&doc);
-        let original_ct = content_types.clone();
-        let original_rels = doc_rels.clone();
-        let other = vec![
-            ("[Content_Types].xml".into(), content_types.into_bytes()),
-            ("_rels/.rels".into(), DOT_RELS_XML.as_bytes().to_vec()),
-            ("word/_rels/document.xml.rels".into(), doc_rels.into_bytes()),
-            ("word/comments.xml".into(), comments_xml.as_bytes().to_vec()),
-        ];
+        let (original_ct, original_rels) = (CONTENT_TYPES_XML, EMPTY_RELS_XML);
+        let mut other = empty_package();
+        other.push(("word/comments.xml".into(), comments_xml.as_bytes().to_vec()));
         let archive = DocxArchive {
             other_entries: other,
             document: doc.clone(),
@@ -11516,7 +11260,8 @@ mod tests {
     /// descr, `<a:extLst>` kept). Issue #191 — a resize changes only the
     /// extents in those bytes (it used to regenerate the picture from the
     /// typed fields, dropping its alternative text); a picture whose
-    /// element cannot be patched still regenerates.
+    /// element cannot be patched still regenerates, around its own
+    /// `<wp:docPr>` (issue #896).
     #[test]
     fn a_resized_picture_keeps_its_source_but_the_extents() {
         let drawing = concat!(
@@ -11562,12 +11307,13 @@ mod tests {
             out,
             xml.replace(r#"cx="914400" cy="457200""#, r#"cx="1828800" cy="457200""#)
         );
-        /* A model whose rotation no byte of the source spells (no command
-        makes one yet) has nothing to patch: regenerated, typed fields. */
+        /* Issue #853 — a turn is patched like a size (`drawing_patch_tests`).
+        A washout no byte of the source spells has nothing to patch:
+        regenerated, typed fields. */
         let mut turned = resized.clone();
         let mut p = turned.nth_paragraph(0).unwrap().clone();
         if let InlineKind::Image { framing, .. } = &mut p.inline_objects[0].kind {
-            framing.rotation = 5_400_000;
+            (framing.rotation, framing.washout) = (5_400_000, true);
         }
         turned.blocks.set(0, Block::Paragraph(p));
         let bytes = write_docx(&parsed, &turned).expect("write turned");
@@ -11580,7 +11326,14 @@ mod tests {
                 && out.contains(r#"<a:xfrm rot="5400000">"#),
             "{out}"
         );
-        assert!(!out.contains("alt text that must survive"), "{out}");
+        /* Issue #896 — also then it says what it said about itself. */
+        assert!(
+            out.contains(
+                r#"<wp:docPr id="3" name="Picture 3" descr="alt text that must survive"/>"#
+            ),
+            "{out}"
+        );
+        assert!(!out.contains("28A0092B"), "{out}");
     }
 
     /// Issue #112 — the trailing `<w:sectPr>` is the source's bytes; issue
@@ -11716,7 +11469,7 @@ mod tests {
             },
             engine::ImageBlob {
                 content_type: "image/png".into(),
-                data: vec![0x89, b'P', b'N', b'G'],
+                data: vec![0x89, b'P', b'N', b'G'].into(),
             },
             914_400,
             457_200,

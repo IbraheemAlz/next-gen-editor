@@ -189,7 +189,7 @@ fn picture_inserted_into_a_renamed_main_lands_next_to_it() {
         },
         ImageBlob {
             content_type: "image/png".into(),
-            data: vec![0x89, 0x50, 0x4e, 0x47, 1, 2, 3],
+            data: vec![0x89, 0x50, 0x4e, 0x47, 1, 2, 3].into(),
         },
         914_400,
         914_400,

@@ -69,6 +69,11 @@ export type {
     ImageRect,
     ImageWrapMode,
     TextBoxHop,
+    PictureFraming,
+    PictureSize,
+    PictureOffset,
+    PictureDetails,
+    PictureData,
     Color,
     Script,
     FontPriority,
@@ -170,6 +175,7 @@ export type {
     PictureSkipReason,
 } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
 
+import type { PictureLeftOut } from './pasteNotes';
 import type {
     BlockPath,
     Command,
@@ -234,11 +240,13 @@ export interface EngineClientLike {
      * Issue #616 - optional: pictures a paste the CLIENT handled itself
      * could not bring in (issue #613: an image-only clipboard whose picture
      * is too large or not one the editor can insert), in the bridge's
-     * `PictureNotPasted` shape. The engine's own rich-paste report rides
+     * `PictureNotPasted` shape, or files that are no pictures (issue #897).
+     * The engine's own rich-paste report rides
      * `SELECTION_CHANGED.pictures_not_pasted`; `lastPasteNotes()` shows
-     * both.
+     * both. `reportPasteNotes` is how a tool says it.
      */
-    onPasteNotes?(fn: (notes: PictureNotPasted[]) => void): () => void;
+    onPasteNotes?(fn: (notes: PictureLeftOut[]) => void): () => void;
+    reportPasteNotes?(notes: PictureLeftOut[]): void;
     /**
      * Issue #388 - optional previous-session recovery. A page reload
      * starts a new session; when the previous generation ended with

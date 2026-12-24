@@ -91,6 +91,7 @@ import {
     WordCountButton,
     WrapTextMenu,
     ZoomMenu,
+    type FileMenuProps,
     type PictureTarget,
 } from '@nge/ui';
 import type { ImageRectCss } from '../state/engine-store';
@@ -98,6 +99,8 @@ import type { ImageRectCss } from '../state/engine-store';
 export interface EditorRibbonProps {
     /** The picture or shape that is selected in the page. */
     selectedObject: () => ImageRectCss | undefined;
+    /** Picture files were dropped on the page (issue #897). */
+    onDropPictures: NonNullable<FileMenuProps['onDropPictures']>;
 }
 
 export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
@@ -114,7 +117,7 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
         <Ribbon
             start={
                 <>
-                    <FileMenu acceptDrops />
+                    <FileMenu acceptDrops onDropPictures={props.onDropPictures} />
                     <HistoryButtons />
                 </>
             }

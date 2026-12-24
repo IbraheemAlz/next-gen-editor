@@ -4,6 +4,14 @@ paths:
   - "crates/engine/**"
   - "crates/engine-wasm/**"
   - "crates/format-docx/**"
+  - "crates/engine/src/**"
+  - "crates/engine-wasm/src/format_commands*"
+  - "crates/engine-wasm/src/text_*"
+  - "packages/core/src/formatShortcuts*"
+  - "packages/ui/src/Styles*"
+  - "packages/ui/src/Font*"
+  - "packages/ui/src/Symbol*"
+  - "ts/src/input/edit-shortcuts*"
 ---
 
 # Text model rules (Word's side of each: measured in Word for the web, 2026-12-24)
@@ -38,3 +46,42 @@ paths:
 - **Toggle properties (#913, ECMA-376 §17.7.3):** bold, italic, strike, capitals, hidden and their complex-script twins said by a
   table style, a paragraph style and a character style toggle each other (`char_styles::over_level_below`); an explicit off in a
   style leaves the value below, one `basedOn` chain does not toggle itself, docDefaults' on stays, the run's own is absolute.
+
+## Rules that stood in CLAUDE.md until 2026-12-24
+
+- **Hidden text (`<w:vanish/>`) is not there for the reader and never lost unseen (issue #857).** WHICH bytes are hidden is ONE rule, `engine::HiddenText` (`engine/src/hidden_text.rs`, over the text-style cascade: a paragraph, character or table style can hide text, a run can show itself again), and the text a reader sees is `VisibleText` (both offset maps). Whoever shows, counts or hands out text goes through it: layout (`.claude/rules/render.md`), the a11y mirror, `to_plain_text` (the word count DOES count hidden words, #788), both clipboard flavours and the HTML export (`DocumentTree::without_hidden_text`), the PDF, the TOC, note numbering. A new reader of `Paragraph::text` whose result a user sees or takes away (Find and Replace: `find::SeenParagraph`) must do the same. In the editor every logical step (arrows, words, Backspace / Delete, selection ends) walks `hidden_view::CaretWalk`, never `p.text`: hidden text beside a character is crossed with it, a wholly hidden paragraph is no stop, a delete removes exactly what was seen (hidden text BETWEEN deleted visible text goes with it, at the selection's edge it stays — Word). Text put beside hidden text shows: a new text door calls `shown_insertion` (in the model `DocumentTree::with_shown_text`; or `shown_lines` / `shown_split`), else what the user types inherits `vanish` and disappears. Whether a caret stands at the start or end of its paragraph is asked of `VisibleText::{at_start, past_hidden_tail}`, never `offset == 0` or `== text.len()`: an arrow or a click stores it beside the hidden text. HTML from elsewhere (issue #981, `engine/src/html_hidden.rs`, before anything reads the markup): what its page does not display (`display:none`, the `hidden` attribute) stays out as a whole, Word's `display:none;mso-hide:all` comes in as hidden text. The Font dialog's Hidden box is `TextAttrsPatch.effects` (`engine-wasm/src/text_effects.rs`); a selection across hidden text reads `AttrsMixed.hidden`, and clearing the box brings it back. That box is the only tool that reads hidden text: the toolbar's look and its mixed states, the toggles and the Format Painter read what of the selection shows (`Engine::first_shown`, `attrs_mixed_over`, `range_flags`, `copy_formatting`), unless nothing else is selected. Not built yet: a "Show hidden text" view (#910) and Word's join of a paragraph whose mark alone is hidden with the next one (#911). e2e: `hidden-text.spec.ts`; native: `hidden_text_tests.rs`, `hidden_view_tests.rs`, `text_effects_tests.rs`.
+- **Text enters the model clean (issue #467).** XML 1.0 cannot carry C0 controls other than TAB / LF / CR, `U+FFFE` or `U+FFFF`, so ONE table (`engine::text_input`) decides what every text door accepts: C0 controls are dropped, `U+000B` becomes a line break (`U+2028`), `U+000C` stays the model's page break and `U+000E` its column break (issue #871), `U+FFFC` (the inline-object sentinel, issue #580) is dropped — text from a door carries no object, so it would be an orphan — and `U+FFFE` / `U+FFFF` are refused with `Event::Error { kind: InvalidArgument }` (nothing applied). The dispatcher runs it over every text-bearing command argument (`engine-wasm/src/text_input_guard.rs`, right after the #407 finiteness guard). Issue #485 — the guard has NO field list of its own: every `command_meta!` entry ends in `; (field: class, ...)` (`()` for no text; `T::Body` / `T::Line` / `T::Nested` / `T::Exempt("why")`), which the macro turns into `CommandMeta::text` and an exhaustive `Command::visit_text_mut` (payload structs implement `bridge::TextSlots` with an exhaustive destructure). A new variant does not compile unclassified; a new `String` field on an existing variant fails `bridge`'s `every_command_string_field_is_classified` (it reads `command.rs` / `common.rs`); text the user cannot retype (a decoded HTML entity, a `.txt` / `.html` file) is repaired to `U+FFFD` instead of refused. A lone UTF-16 surrogate cannot reach Rust (the wasm string glue substitutes `U+FFFD`), so the worker refuses it first (`ts/src/engine/text-guard.ts`, unlogged). The writer is the last line: `push_escaped` / `push_escaped_attr` write any forbidden character as `U+FFFD` and the save report (`format_docx::save_docx_with_notes`) carries `WriteNote::ForbiddenCharactersReplaced`. **The save report reaches the user (issue #485).** `Engine::save_docx_bytes` answers `Event::DocumentSaved { notes }` (additive `Vec<bridge::SaveNote>`, skipped on the wire when empty; `engine-wasm/src/save_report.rs` lowers `WriteNote`s, one entry per kind, repeats summed — a new `WriteNote` variant does not compile until classified there); `@nge/core` `createEditorState().lastSaveNotes()` mirrors it (replaced by every save, cleared by an open / close / restored session) and `saveNotices()` words it; `@nge/ui` `RecoveryBanner` shows it dismissibly (`data-kinds="save-notes"`, one line per kind), the Dev HUD has a "Last save" row, and a repaired save samples telemetry `DOC_SAVE` (`size_bytes` + per-kind `save_notes` counts; clean saves emit nothing). The e2e (`save-notes.spec.ts`) produces a REAL note through the one door left open: a restored snapshot (`RECOVER` with a hand-patched `SNAPSHOT` whose text holds C0 bytes) — command doors drop them.
+- **Text names its character style; the document defines it (issue #801).** A
+  run holds the id and its own formatting, never the style's values
+  (`.claude/rules/docx.md` "A run NAMES its character style"). The style menu
+  (`@nge/ui` `StylesDropdown`, `styleMenuModel` decides, unit-tested) lists
+  `STYLE_GALLERY.character_styles` in a section of its own; a row sends
+  `cmd.applyCharacterStyle(id)`, "Default Paragraph Font" sends no id
+  (clear). `SELECTION_CHANGED.character_style_id` is the typing style's at a
+  caret and, over a selection, the one ALL its text is in. Text in the
+  character half of a linked style ("Heading 1" on a few words) shows as that
+  paragraph style. It is run formatting under document protection, not a
+  paragraph style. e2e: `character-styles.spec.ts`.
+- **Formatting tools and keys: ONE table, one engine command each (issues #847 / #848).** Every formatting key is a row of `@nge/core` `formatShortcuts.ts` (key + modifiers -> a ready `Command` without a position, or `'font-dialog'`); WHICH key a press is answers `shortcutCode(e)` alone (issue #971: the Latin letter it types, else the physical key), never `e.code` compared with a letter; `ts/src/input/edit-shortcuts.ts` is the one question `HiddenInput` asks, `withShortcut(title, id)` writes the same key into a toolbar tooltip: never a second key list, never a key label typed by hand. The default is prevented for every row, also when the engine refuses the command. Zoom has no key (the browser's, as in Word for the web); a dialog opened by a key goes through `requestUi` / `onUiRequest`. The commands (`ClearFormatting`, `CopyFormatting` / `PasteFormatting`, `ChangeCase`, `FormatSelection`: `engine-wasm/src/format_commands.rs`) act on the LIVE selection (range, cell rectangle, any story) and end in `Engine::commit_format`: one undo step, or none. The alignment KEYS toggle as in Word for the web (`DocumentTree::align_key_back`, asked once for the whole selection); the buttons' `SetParagraphAlign` never does. The rules live in the model: `engine/src/clear_format.rs` (a paragraph is reset when its mark or whole text is selected; links, language, highlight, direction stay), `format_painter.rs` (the target LOOKS like the source, ONE paragraph of the selection: the least direct formatting over its own style; a character style goes along by NAME, and clearing drops the name, #801), `change_case.rs` (Unicode's full mapping; spans move with the text, `CaseChange::map` moves the selection), `format_steps.rs` (each paragraph / run steps from what it SHOWS). "No highlight" is a fully transparent `bg_color`: whatever paints, saves or copies the colour behind text reads `SpanStyle::shading()`, never the field, or it comes out black (#1028). The painter's brush is ONE state per engine (`formatPainterFor`: off / once / locked), painted from `pointer.ts`'s `pointerup` behind the press's own selection command; Escape puts it down before it means anything else. Spec: UX_BEHAVIOR_SPEC §IX; e2e: `format-shortcuts.spec.ts` (every key once), `format-tools.spec.ts`.
+- **The word count is Word for the web's, from ONE module (issue #788,
+  `engine/src/text_count.rs`).** What counts: the body (tables, hidden text,
+  tracked insertions) and its footnotes / endnotes; NOT headers, footers, text
+  boxes or tracked deletions. A word ends at white space (NBSP included) and at
+  an en / em dash, never at a hyphen, apostrophe, slash, comma or full stop;
+  every CJK ideograph is one; a sign standing alone is one. The total
+  (`EngineStats`, polled every 1.5 s) and the selection
+  (`SELECTION_CHANGED.selection_words`, over `Engine::format_targets_in`; absent
+  for a caret, so typing costs no count) use the same counter; `StatusBar` shows
+  `3 of 104 words`. e2e: `word-count.spec.ts`.
+- **Insert > Symbol offers only what the editor draws (issues #851 / #763).** `packages/ui/src/symbols.json` is the table (hex code points, names, search words, a label for what paints nothing); `tools/harness-fonts/tests/symbols.rs` lays every character out with the boot faces alone, in Latin and in Arabic text and fails on glyph 0 — add a character there, never in the component. `SymbolPicker` inserts through `cmd.insertText` at the engine's caret, stays open, and draws its buttons with `--nge-font-symbols` (the shell's `@font-face` rules over the same files). e2e: `symbol-picker.spec.ts`.
+- **Paragraph commands write DIRECT formatting; the shown value is the cascade's
+  (issues #630 / #432).** The list a paragraph is in is ONE rule,
+  `ParaProperties::list_binding`: its own `<w:numPr>` (`direct_overrides.list_item`)
+  else its style chain's — derived by the reader and by `StyleCascade::recompute`
+  (ApplyStyle, ModifyStyle, the `w:next` split, every minted paragraph), so a
+  list style shows its marker at once; list commands go through
+  `StyleCascade::bind_list` (leaving a style's list = Word's `numId` 0), and the
+  writer spells only `Paragraph::direct_list_binding`. `SetParagraphBorders` stores
+  `direct_overrides.borders` (`StyleCascade::set_direct_borders`). Never set a
+  resolved `props` field alone from a command: the next re-cascade drops it.
+  Details: `.claude/rules/docx.md` "List bindings" / "Paragraph borders".

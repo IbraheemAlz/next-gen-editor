@@ -7,6 +7,12 @@ paths:
   - "crates/engine-wasm/src/table_*.rs"
   - "crates/format-docx/src/parts/table.rs"
   - "crates/format-docx/src/schema/ct_tbl.rs"
+  - "crates/engine/src/table*"
+  - "crates/engine-wasm/src/table*"
+  - "crates/layout/src/table*"
+  - "packages/ui/src/*Table*"
+  - "packages/ui/src/createTableTools*"
+  - "ts/e2e/*table*"
 ---
 
 # Table rules
@@ -27,3 +33,45 @@ paths:
 - **What a file can ask for is bounded (#1020):** the painter keeps the lines the cells name (`table_border::Grid`), never rows x columns, and one `PatternBudget` per page cuts dashes and waves; past it a line is solid and the paint says `BORDER_PATTERN_CAPPED`.
 - **Saving.** A child of `tblPr` / `trPr` / `tcPr` that becomes modelled is added to `ct_tbl::*_child_is_modeled` AND written through `PrChildren`; a set the user changed keeps the source bytes of its other lines (`adopt_container`).
 - **On the clipboard** (`engine/src/html_table.rs`) what a table says itself and what its style gave it travel apart (`data-nge-…` keys, `style-…` ones): a paste that knows the style states only the first. The columns a row skips are Word's placeholder cells.
+
+## Rules that stood in CLAUDE.md until 2026-12-24
+
+- **Insert Table goes where the ENGINE's caret is (issues #600 / #754 / #771 / #779 / #759, oracle epic #733).** The toolbar sends `Command::InsertTableAtCaret { rows, cols }` (no position: the shell's mirror lagged a click); `InsertTable { at }` stays the explicit block-position form. `DocumentTree::insert_table_at_caret` (`engine/src/table_insert.rs`): a caret inside a paragraph's text splits it around the table, at a paragraph's start the table goes above it, at its end (an empty paragraph included — Google Docs keeps it, owner rule) below it; a section-ending paragraph keeps the table in its section. Every new table's grid divides `text_area_at` (the section column, or the cell a nested table lands in — never the old 6 765-twip constant), its paragraphs take a `TableSeed` (the insertion point's typing formatting on their marks; a right-to-left insertion paragraph by the layout's resolved direction → `<w:bidiVisual/>` + `<w:bidi/>` cells), and a cell minted into an existing table (Tab row, Insert Row / Column, split) takes the seed of its donor cell's end (`TableSeed::like_cell_end`, inside `cell_formatted_like`). Enter at the very start of the first cell of a table with no paragraph in front of it in its container inserts an empty paragraph above the table (`paragraph_above_leading_table`, hooked in `do_split_paragraph`). Native: `table_insert_tests.rs`, `insert_table_at_caret_tests.rs`; e2e: `insert-table-at-caret.spec.ts` (`burst` `{ click }` pins the click-then-toolbar race).
+- **Table commands and the `TABLE_CELLS` rectangle address GRID columns (issues
+  #484 / #175).** `InsertColumn`, `DeleteColumn`, `MergeCells`, `SplitCell`,
+  `SetCellShading`, `SetCellBorders` and the selection rectangle take the
+  `<w:tblGrid>` index (`Table::cell_at_grid` / `grid_col_of` / `cell_region` /
+  `owner_at_grid` are the ONE translation); `PathStep::Cell` stays a cell index
+  (the content address). `Table::check_merge_rect` is the mergeability rule.
+  `table_path` addresses a table at any depth. The commands keep the table's
+  shape (`DocumentTree::table_shape_defects` — ragged rows, orphan `vMerge`
+  continuations, cell-less rows, row-less tables — never raised, a fuzz
+  invariant): a row inserted inside a vertical merge continues it and a deleted
+  first row hands the merged cell down (`Table::inserted_row_cells` /
+  `remove_row_keeping_merges`, #634; other row removals `heal_orphan_continuations`),
+  the last row / column deletes the table (#635), `InsertColumn` takes its width
+  from the column it was inserted beside and moves no other (#641), and a command
+  that changes nothing (`try_split_cell` / `try_merge_cells` / `try_set_cell_*` /
+  `try_set_table_bidi_visual` -> `None`, `mutate_table`'s closure answers
+  `changed`) is no undo step and leaves the table clean (#642,
+  `Engine::apply_table_edit`).
+- **The table tools (issue #864): "Table design", "Table layout", Table
+  Properties, Sort.** The engine says what is selected and how it looks
+  (`GET_TABLE_PROPERTIES`: the rectangle in grid columns, every value the
+  selection SHARES, absent = mixed, plus the laid-out sizes); the shell asks
+  right before each action (`packages/ui/src/createTableTools.ts`, shared by the
+  menu and the context menu) and never derives a rectangle itself. A dialog's OK
+  is ONE `SetTableProperties` patch holding only what the user changed
+  (`tablePropertiesForm.ts`, pure) = one undo step. `DistributeTable` and
+  `AutoFitTable` work from the LAID-OUT sizes, so they are journalled resolved
+  (`Engine::table_journal_entry` fills `measured`, #708). A width edit keeps
+  `<w:tblGrid>` and every `<w:tcW>` in step (`engine/src/table_props.rs`).
+  `SortTable` (`engine/src/table_sort.rs`: the documented collation, numbers,
+  dates; repeating header rows never move) refuses cells merged across rows;
+  comments go with their rows, and one over several covers them afterwards too.
+  A cell's borders are the ones it SHOWS (`engine::resolve_cell_borders`): the
+  read-back reports them, and `SetCellBorders` stores only what differs from the
+  table's own lines, an edge switched off as an explicit removal
+  (`direct_borders::cell_borders_showing`, the #432 rule).
+  Table property changes are not tracked in review mode yet (#660). e2e:
+  `table-tools.spec.ts`.

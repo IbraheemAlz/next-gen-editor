@@ -60,9 +60,32 @@ const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships
 const OPC = 'http://schemas.openxmlformats.org/package/2006';
 const XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
 
-/** The smallest .docx around one `word/document.xml`. */
-export function docxOfDocumentXml(document: string): Uint8Array {
+/** `word/styles.xml` for the reference pictures: 15 pt Arial, single lines, no
+ *  gaps. A picture of formulas or shapes must not move with the look of a file
+ *  that has no styles (issue #932). MIRRORED in `format_docx::test_fixtures`
+ *  (`framed_pictures_docx`). */
+export const PICTURE_LOOK =
+    `${XML}\n<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults>` +
+    '<w:rPrDefault><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:sz w:val="30"/><w:szCs w:val="30"/></w:rPr></w:rPrDefault>' +
+    '<w:pPrDefault/></w:docDefaults></w:styles>';
+
+/** The smallest .docx around one `word/document.xml`, with `styles` as its
+ *  `word/styles.xml`. */
+export function docxOfDocumentXml(document: string, styles?: string): Uint8Array {
     const text = (s: string): Uint8Array => new TextEncoder().encode(s);
+    const looks: ReadonlyArray<readonly [string, Uint8Array]> =
+        styles === undefined
+            ? []
+            : [
+                  [
+                      'word/_rels/document.xml.rels',
+                      text(
+                          `${XML}<Relationships xmlns="${OPC}/relationships">` +
+                              `<Relationship Id="rId1" Type="${REL}/styles" Target="styles.xml"/></Relationships>`,
+                      ),
+                  ],
+                  ['word/styles.xml', text(styles)],
+              ];
     return storedZip([
         [
             '[Content_Types].xml',
@@ -71,6 +94,9 @@ export function docxOfDocumentXml(document: string): Uint8Array {
                     '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
                     '<Default Extension="xml" ContentType="application/xml"/>' +
                     '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' +
+                    (styles === undefined
+                        ? ''
+                        : '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>') +
                     '</Types>',
             ),
         ],
@@ -82,5 +108,6 @@ export function docxOfDocumentXml(document: string): Uint8Array {
             ),
         ],
         ['word/document.xml', text(document)],
+        ...looks,
     ]);
 }

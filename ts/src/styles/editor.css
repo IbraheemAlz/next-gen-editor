@@ -118,6 +118,28 @@
     font: 15px / 1.5 system-ui, sans-serif;
 }
 
+.boot-overlay--failed {
+    flex-direction: column;
+    gap: 4px;
+    padding: 24px;
+    text-align: center;
+}
+
+.boot-overlay--failed p {
+    margin: 0;
+}
+
+.boot-overlay--failed button {
+    margin-top: 12px;
+    padding: 8px 20px;
+    border: 0;
+    border-radius: var(--nge-radius-md);
+    background: var(--nge-color-primary);
+    color: var(--nge-color-on-primary);
+    font: inherit;
+    cursor: pointer;
+}
+
 /* Issue #48 — transient UI-error banner (clipboard failures and other
    browser-API errors that never reach the engine's Event::Error path).
    Fixed top-center, above the boot overlay (z 100) and the stats strip. */
@@ -157,7 +179,7 @@
     z-index: 2;
     /* Issue #789 — Tab to another picture scrolls it into view with room for
        its toolbar and handles. */
-    scroll-margin: 48px 16px;
+    scroll-margin: 124px 16px 24px;
 }
 
 /* Issue #69 — floating-image body layer: the only part of the outline
@@ -180,14 +202,22 @@
     z-index: 3;
 }
 
-/* Issue #82 — the image toolbar (wrap picker) floats just above the
-   selected picture; unlike the outline it takes the pointer. */
+/* Issue #82 — the image toolbar (picture tools, wrap picker) floats just
+   above the selected picture; unlike the outline it takes the pointer. */
 .image-toolbar {
     position: absolute;
-    left: 0;
     bottom: calc(100% + 8px);
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
     pointer-events: auto;
     z-index: 3;
+}
+
+.image-toolbar[data-below='true'] {
+    top: calc(100% + 8px);
+    bottom: auto;
 }
 
 .image-handle {
@@ -202,6 +232,153 @@
     pointer-events: auto;
     touch-action: none;
     z-index: 3;
+}
+
+/* Issue #853 — the rotation handle: a knob on a stem above the top edge
+   (`KNOB_REACH` in `input/picture-frame.ts`), turned with the picture. */
+.image-rotate {
+    position: absolute;
+    left: 50%;
+    top: -24px;
+    width: 14px;
+    height: 14px;
+    margin: -7px 0 0 -7px;
+    box-sizing: border-box;
+    background: #fff;
+    border: 1.5px solid rgba(0, 100, 200, 0.95);
+    border-radius: 50%;
+    cursor: grab;
+    pointer-events: auto;
+    touch-action: none;
+    z-index: 3;
+}
+
+.image-rotate:active {
+    cursor: grabbing;
+}
+
+.image-rotate::after {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 100%;
+    width: 1.5px;
+    height: 12px;
+    margin-left: -0.75px;
+    background: rgba(0, 100, 200, 0.9);
+}
+
+/* The angle while the picture is turned, upright. */
+.image-angle {
+    position: absolute;
+    left: 50%;
+    bottom: calc(100% + 4px);
+    transform: translateX(-50%);
+    padding: 2px 8px;
+    background: rgba(32, 32, 32, 0.9);
+    color: #fff;
+    font: 600 12px/1.5 system-ui, sans-serif;
+    font-variant-numeric: tabular-nums;
+    border-radius: 3px;
+    white-space: nowrap;
+}
+
+/* Issue #853 — a crop under way (`CropOverlay`): the whole picture with what
+   is cut away dimmed, over paper that hides the page's own copy. */
+.image-crop {
+    position: absolute;
+    pointer-events: none;
+    z-index: 2;
+}
+
+.image-crop__paper {
+    position: absolute;
+    inset: 0;
+    background: #fff;
+}
+
+.image-crop__picture {
+    position: absolute;
+    overflow: hidden;
+}
+
+.image-crop__picture img {
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+
+/* A shadow as large as any page: everything but the part that stays. */
+.image-crop__shade {
+    position: absolute;
+    box-shadow: 0 0 0 9999px rgba(48, 48, 48, 0.6);
+}
+
+.image-crop__surface {
+    position: absolute;
+    cursor: move;
+    pointer-events: auto;
+    touch-action: none;
+}
+
+.image-crop__window {
+    position: absolute;
+    outline: 1px solid rgba(255, 255, 255, 0.9);
+}
+
+/* Word's black handles: a bracket on each corner, a bar on each side, inside
+   a square large enough to hit. */
+.image-crop__handle {
+    position: absolute;
+    width: 24px;
+    height: 24px;
+    margin: -12px 0 0 -12px;
+    pointer-events: auto;
+    touch-action: none;
+}
+
+.image-crop__handle::before {
+    content: '';
+    position: absolute;
+    box-sizing: border-box;
+    border: 0 solid #000;
+    filter: drop-shadow(0 0 1px #fff) drop-shadow(0 0 1px #fff);
+}
+
+.image-crop__handle--n::before,
+.image-crop__handle--s::before {
+    inset: 10px 4px;
+    border-top-width: 4px;
+}
+
+.image-crop__handle--e::before,
+.image-crop__handle--w::before {
+    inset: 4px 10px;
+    border-left-width: 4px;
+}
+
+.image-crop__handle--nw::before {
+    inset: 10px 0 0 10px;
+    border-top-width: 4px;
+    border-left-width: 4px;
+}
+
+.image-crop__handle--ne::before {
+    inset: 10px 10px 0 0;
+    border-top-width: 4px;
+    border-right-width: 4px;
+}
+
+.image-crop__handle--se::before {
+    inset: 0 10px 10px 0;
+    border-bottom-width: 4px;
+    border-right-width: 4px;
+}
+
+.image-crop__handle--sw::before {
+    inset: 0 0 10px 10px;
+    border-bottom-width: 4px;
+    border-left-width: 4px;
 }
 
 /* Phase 3 (#39) — header/footer editing mode. Every layer is

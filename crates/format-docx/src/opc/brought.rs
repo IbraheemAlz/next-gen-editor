@@ -261,12 +261,6 @@ impl Brought {
         self.rows.iter().any(|r| r.id == id)
     }
 
-    /// Whether `id` leads to the part `entry` in it.
-    pub(crate) fn leads(&self, id: &str, entry: &str) -> bool {
-        let mut rows = self.rows.iter();
-        rows.any(|r| r.id == id && r.entry.as_deref() == Some(entry))
-    }
-
     /// The bytes of its parts, together.
     pub(crate) fn size(&self) -> usize {
         self.entries.values().map(Vec::len).sum()

@@ -88,14 +88,16 @@ type DropItem = Pick<DataTransferItem, 'kind'> & {
     getAsFileSystemHandle?(): Promise<FileHandle | null>;
 };
 
-/** The file that was dropped. Call it inside the `drop` event: afterwards the
- *  browser has forgotten what was dropped. */
+/** The file that was dropped, or the one at `index` of several. Call it inside
+ *  the `drop` event: afterwards the browser has forgotten what was dropped. */
 export function droppedFile(
     data: Pick<DataTransfer, 'files' | 'items'> | null,
+    index = 0,
 ): Promise<PickedFile> | undefined {
-    const file = data?.files[0];
+    const file = data?.files[index];
     if (!data || file === undefined) return undefined;
-    const item = Array.from(data.items as ArrayLike<DropItem>).find((i) => i.kind === 'file');
+    const files = Array.from(data.items as ArrayLike<DropItem>).filter((i) => i.kind === 'file');
+    const item = files[index];
     const handle = item?.getAsFileSystemHandle?.() ?? Promise.resolve(null);
     return handle
         .catch(() => null)

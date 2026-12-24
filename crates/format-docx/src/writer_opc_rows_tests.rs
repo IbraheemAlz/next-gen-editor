@@ -161,7 +161,7 @@ fn with_picture(doc: &DocumentTree) -> DocumentTree {
         at_end(),
         ImageBlob {
             content_type: "image/png".into(),
-            data: PNG.to_vec(),
+            data: PNG.to_vec().into(),
         },
         914_400,
         914_400,

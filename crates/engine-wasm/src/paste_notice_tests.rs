@@ -199,6 +199,7 @@ fn insert_png_at(e: &mut Engine, at: BridgeLogicalPos) -> Event {
                 height: 20,
             },
             fit: bridge::ImageFit::FitWidth,
+            more: Vec::new(),
         },
     )
 }

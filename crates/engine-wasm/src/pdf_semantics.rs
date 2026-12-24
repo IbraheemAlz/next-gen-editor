@@ -258,7 +258,7 @@ fn paragraph_semantics(
                 Some(ObjectSemantics {
                     at: o.at,
                     alt: descr.or(name),
-                    decorative: is_decorative(o),
+                    decorative: o.is_decorative(),
                 })
             })
             .collect(),
@@ -332,58 +332,6 @@ fn run_lang(bag: &Option<Box<engine::GrabBag>>, key: &str) -> Option<String> {
         let end = tag.find('>').unwrap_or(tag.len());
         attr(&tag[..end], key).filter(|v| !v.trim().is_empty())
     })
-}
-
-/// Whether a picture is marked decorative (`<wp:docPr>`'s
-/// `<adec:decorative val="1"/>` extension, Office 2019+): such a picture
-/// is an artifact in a tagged export, not a `Figure`.
-fn is_decorative(o: &engine::InlineObject) -> bool {
-    let from_anchor = o.anchor.as_deref().and_then(|a| a.doc_pr_xml.as_deref());
-    let source = o
-        .source_xml
-        .as_deref()
-        .and_then(|b| core::str::from_utf8(b).ok());
-    from_anchor
-        .into_iter()
-        .chain(source)
-        .find_map(doc_pr_element)
-        .is_some_and(|el| {
-            let mut rest = el;
-            while let Some(at) = rest.find(":decorative") {
-                let tag = &rest[at + ":decorative".len()..];
-                let end = tag.find('>').unwrap_or(tag.len());
-                if tag.starts_with(|c: char| c.is_whitespace() || c == '/' || c == '>')
-                    && attr(&tag[..end], "val").is_some_and(|v| v == "1" || v == "true")
-                {
-                    return true;
-                }
-                rest = &tag[end..];
-            }
-            false
-        })
-}
-
-/// The whole `<wp:docPr …>…</wp:docPr>` element (or the self-closing tag)
-/// in `xml`.
-fn doc_pr_element(xml: &str) -> Option<&str> {
-    const OPEN: &str = "<wp:docPr";
-    let mut from = 0;
-    while let Some(rel) = xml[from..].find(OPEN) {
-        let start = from + rel;
-        let after = start + OPEN.len();
-        if xml[after..].starts_with(|c: char| c.is_whitespace() || c == '/' || c == '>') {
-            let close = after + xml[after..].find('>')?;
-            if xml[..close].ends_with('/') {
-                return Some(&xml[start..=close]);
-            }
-            let end = xml[close..]
-                .find("</wp:docPr>")
-                .map_or(xml.len(), |e| close + e + "</wp:docPr>".len());
-            return Some(&xml[start..end]);
-        }
-        from = after;
-    }
-    None
 }
 
 /// The document information `format_pdf` writes as `/Info` + XMP: the

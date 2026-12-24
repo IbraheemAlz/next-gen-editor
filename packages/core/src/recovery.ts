@@ -50,8 +50,8 @@ export interface RecoveryNotice {
     /** Issue #485 - one line per item (a save's notes, one per kind),
      *  listed under `detail`; absent for single-sentence notices. */
     lines?: string[];
-    /** What the user should do about it. */
-    action: string;
+    /** What the user should do about it, unless the lines say it. */
+    action?: string;
 }
 
 export interface RecoveryNoticeOptions {

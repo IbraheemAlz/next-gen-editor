@@ -67,6 +67,7 @@ export const ERROR_KIND_SAMPLING: Record<ErrorKind, 'sampled' | 'not-sampled'> =
     ControlLocked: 'sampled',
     ControlNotTypable: 'sampled',
     FormFieldFull: 'sampled',
+    PicturesTooLarge: 'sampled',
 };
 type RecoveryOutcome = 'RECOVERED' | 'FAILED' | 'PENDING';
 /** Mirror of `bridge::RendererDowngrade` (issue #99). */

@@ -202,7 +202,9 @@ describe('paste() answers the reply to its command', () => {
     /* The file is read and decoded first: whoever has something to say about
        the picture it takes the place of says it right before the command. */
     it('a picture file, which names no place', async () => {
-        const png = new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' });
+        /* The bytes say what it is, not the label (issue #897). */
+        const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+        const png = new Blob([bytes], { type: 'image/png' });
         const size = { width: 4, height: 3, close: () => undefined };
         vi.stubGlobal('createImageBitmap', async () => size);
         const sent: unknown[] = [];
@@ -220,7 +222,7 @@ describe('paste() answers the reply to its command', () => {
             },
         );
         vi.unstubAllGlobals();
-        const image = { bytes: new Uint8Array([1, 2, 3]), mime: 'image/png', width: 4, height: 3 };
+        const image = { bytes, mime: 'image/png', width: 4, height: 3 };
         expect(sent).toEqual(['before', { type: 'INSERT_IMAGE', image, fit: 'FitWidth' }]);
         expect(reply).toEqual({ type: 'SELECTION_CHANGED' });
     });

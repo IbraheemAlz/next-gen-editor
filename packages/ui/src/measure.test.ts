@@ -14,6 +14,8 @@ describe('measureText', () => {
     it('names the unit in a sentence', () => {
         expect(measureLabel(396, 'in')).toBe('5.5"');
         expect(measureLabel(54, 'pt')).toBe('54 pt');
+        expect(measureLabel(12.5, '%')).toBe('12.5%');
+        expect(measureLabel(45, '°')).toBe('45°');
     });
 });
 

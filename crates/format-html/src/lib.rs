@@ -483,8 +483,15 @@ fn emit_inline_object(obj: &InlineObject, media: &Media<'_>, out: &mut String) {
             if let Some(f) = &framed {
                 out.push_str(&f.open);
             }
+            /* Issue #896 — its description; a decorative one has none here,
+            whatever text it keeps for the day the mark goes. */
+            let alt = obj
+                .alt_text()
+                .filter(|a| a.decorative != Some(true))
+                .unwrap_or_default();
             emit_image(
                 media_key.as_deref().unwrap_or(rel_id),
+                &alt.text,
                 *width_emu,
                 *height_emu,
                 framed.as_ref(),
@@ -563,6 +570,7 @@ fn emit_inline_object(obj: &InlineObject, media: &Media<'_>, out: &mut String) {
 /// picture's, placed by the frame's own style.
 fn emit_image(
     rel_id: &str,
+    alt: &str,
     width_emu: i64,
     height_emu: i64,
     framed: Option<&engine::FramedImg>,
@@ -573,7 +581,9 @@ fn emit_image(
         Some(f) => (f.width_px, f.height_px),
         None => (emu_to_css_px(width_emu), emu_to_css_px(height_emu)),
     };
-    out.push_str("<img alt=\"\"");
+    out.push_str("<img alt=\"");
+    escape_attr_into(alt, out);
+    out.push('"');
     if let Some(f) = framed {
         out.push_str(" style=\"");
         escape_attr_into(&f.style, out);
@@ -1011,7 +1021,7 @@ mod tests {
             "rId7".into(),
             engine::ImageBlob {
                 content_type: "image/png".into(),
-                data: vec![0, 1, 2, 3],
+                data: vec![0, 1, 2, 3].into(),
             },
         );
         let p = Paragraph {
@@ -1683,3 +1693,7 @@ mod tests {
         assert!(html.contains("<p dir=\"rtl\">مرحبا</p>"), "got: {html}");
     }
 }
+
+#[cfg(test)]
+#[path = "alt_text_tests.rs"]
+mod alt_text_tests;

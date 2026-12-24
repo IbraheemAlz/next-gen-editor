@@ -200,6 +200,7 @@ impl Engine {
             | Event::FontMissing { .. }
             | Event::FontPriorityApplied { .. }
             | Event::Trap { .. }
+            | Event::PictureDetails { .. }
             | Event::StyleGallery { .. }
             | Event::CaptionContext { .. }
             | Event::FindSeed { .. }
@@ -284,7 +285,13 @@ fn link_out(way: &Way, link: &mut bridge::LinkInfo) {
 /// A picture is a place in the story it is in.
 fn image_out(lens: &ReviewLens, image: &mut bridge::ImageRect) {
     use bridge::HeaderFooterArea as A;
+    let note = |kind| {
+        let id = image.story_rid.parse().unwrap_or_default();
+        StoryRef::of(StoryRoot::Note(kind, id))
+    };
     let shown = match image.story_area {
+        Some(A::Footnote) => note(engine::NoteKind::Footnote),
+        Some(A::Endnote) => note(engine::NoteKind::Endnote),
         Some(A::Header) => StoryRef::of(StoryRoot::Header(image.story_rid.clone())),
         Some(A::Footer) => StoryRef::of(StoryRoot::Footer(image.story_rid.clone())),
         _ => StoryRef {

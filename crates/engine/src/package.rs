@@ -267,7 +267,7 @@ impl SourcePackage {
                     }
                     entries.push(PackageEntry {
                         name: e.name.clone(),
-                        data: data.clone(),
+                        data: data.to_vec(),
                         media_ref: None,
                     });
                 }
@@ -284,7 +284,7 @@ mod tests {
     fn blob(data: &[u8]) -> ImageBlob {
         ImageBlob {
             content_type: "image/png".into(),
-            data: data.to_vec(),
+            data: data.to_vec().into(),
         }
     }
 

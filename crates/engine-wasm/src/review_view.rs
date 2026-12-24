@@ -290,7 +290,8 @@ impl Engine {
         Some((self.state_key(), self.review.view.resolution()?))
     }
 
-    /// How many pictures the page can show (`Painted.image_count`).
+    /// How many pictures the body shows, and its text boxes
+    /// ([`Self::picture_count`]).
     pub(crate) fn shown_image_count(&self) -> u32 {
         match self.lens() {
             Some(lens) => lens.shown().count_inline_images(),

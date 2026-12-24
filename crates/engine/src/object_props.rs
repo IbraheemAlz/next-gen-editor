@@ -1,0 +1,564 @@
+//! Issue #896 - what a picture, a shape or a chart says about itself: its
+//! name, its alternative text and whether it is marked as decorative.
+//!
+//! The object's own markup is the only copy: the attributes of its
+//! `<wp:docPr>` with the decorative mark among its extensions
+//! ([MS-ODRAWXML], schema `drawing/2017/decorative`), or the `alt` of a VML
+//! shape. An edit rewrites that and no other byte, in every branch of an
+//! `mc:AlternateContent`, since each of them describes the same object; the
+//! copy Word keeps in a picture's `<pic:cNvPr>` goes along where there is one.
+//!
+//! A floating object holds its `<wp:docPr>` twice, in
+//! [`FloatAnchor::doc_pr_xml`](crate::FloatAnchor::doc_pr_xml) and inside
+//! [`InlineObject::source_xml`]. Both are kept the same, so a save goes on
+//! recognising the source bytes as the object's own. A picture made in the
+//! editor has no markup; standing in the line of text its `source_xml` then
+//! is the `<wp:docPr>` alone, which the writer puts into the drawing it makes
+//! ([`InlineObject::doc_pr_xml`]).
+
+use std::borrow::Cow;
+use std::ops::Range;
+
+use crate::content_control::{Head, attr_range, decode, encode, find, tag_end};
+use crate::{BlockPath, DocumentTree, InlineKind, InlineObject};
+
+/// The `<wp:docPr>` of a picture that says nothing about itself.
+const STOCK_DOC_PR: &str = "<wp:docPr id=\"1\" name=\"Picture\"/>";
+
+/// The namespace an `a:` element is written in where the object's own markup
+/// does not tell (a Strict document spells it differently).
+const NS_A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+const NS_DECORATIVE: &str = "http://schemas.microsoft.com/office/drawing/2017/decorative";
+/// The extension the decorative mark travels in.
+const DECORATIVE_EXT: &str = "{C183D7F6-B498-43B3-948B-1728B52AA6E4}";
+
+/// What somebody who cannot see an object is told about it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AltText {
+    /// The description, its line breaks as `\n`; empty when there is none.
+    pub text: String,
+    /// Marked as decorative: a screen reader passes it over. `None` where the
+    /// markup has no room for the mark (VML).
+    pub decorative: Option<bool>,
+}
+
+/// The element `<wp:docPr …>` in `xml`: the first one, for an object's own
+/// stands in front of everything it draws.
+fn doc_pr(xml: &[u8]) -> Option<&[u8]> {
+    const OPEN: &[u8] = b"<wp:docPr";
+    let mut from = 0;
+    while let Some(start) = find(xml, from, OPEN) {
+        from = start + OPEN.len();
+        if !matches!(
+            xml.get(from),
+            Some(b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>')
+        ) {
+            continue;
+        }
+        let tag = tag_end(xml, start)?;
+        if xml[..tag].ends_with(b"/>") {
+            return Some(&xml[start..tag]);
+        }
+        const CLOSE: &[u8] = b"</wp:docPr>";
+        let end = find(xml, tag, CLOSE).map_or(xml.len(), |at| at + CLOSE.len());
+        return Some(&xml[start..end]);
+    }
+    None
+}
+
+/// The VML elements that are shapes (`<v:shapetype>` is a pattern for them).
+fn is_vml_shape(local: &[u8]) -> bool {
+    matches!(
+        local,
+        b"shape"
+            | b"rect"
+            | b"roundrect"
+            | b"oval"
+            | b"line"
+            | b"polyline"
+            | b"arc"
+            | b"curve"
+            | b"image"
+            | b"group"
+    )
+}
+
+/// The start tag of the first VML shape in `xml`.
+fn vml_shape(xml: &[u8]) -> Option<Range<usize>> {
+    let mut from = 0;
+    while let Some(start) = find(xml, from, b"<v:") {
+        from = start + 3;
+        let end = tag_end(xml, start)?;
+        let name = xml[from..end]
+            .split(|c| !c.is_ascii_alphanumeric())
+            .next()
+            .unwrap_or_default();
+        if is_vml_shape(name) {
+            return Some(start..end);
+        }
+    }
+    None
+}
+
+/// Whether a drawing's `val` says yes.
+fn is_on(head: &Head<'_>, mark: usize) -> bool {
+    matches!(head.val(mark).as_deref(), Some("1" | "true"))
+}
+
+/// The decorative mark inside element `of`.
+fn decorative_mark(head: &Head<'_>, of: usize) -> Option<usize> {
+    let end = head.nodes[of].end;
+    (of + 1..head.nodes.len())
+        .take_while(|&i| head.nodes[i].tag.start < end)
+        .find(|&i| head.name(i) == b"decorative")
+}
+
+/// `name`, `alt text` (blank ones are none) as a label shows them.
+fn label(name: Option<String>, text: Option<String>) -> (Option<String>, Option<String>) {
+    let shown = |v: Option<String>| {
+        v.map(|v| v.trim().to_string())
+            .filter(|v: &String| !v.is_empty())
+    };
+    (shown(name), shown(text))
+}
+
+/// The typed text as a description holds it: one kind of line break, no
+/// character that XML cannot carry, nothing but blanks is no text.
+fn cleaned(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' => {
+                chars.next_if_eq(&'\n');
+                out.push('\n');
+            }
+            '\u{B}' | '\u{C}' | '\u{E}' | '\u{2028}' | '\u{2029}' => out.push('\n'),
+            crate::text_input::OBJECT_SENTINEL => {}
+            c if crate::text_input::is_xml_char(c) => out.push(c),
+            _ => {}
+        }
+    }
+    if out.trim().is_empty() {
+        out.clear();
+    }
+    out
+}
+
+/// `text` as an attribute value that keeps its line breaks: a bare one reads
+/// back as a space.
+fn value(text: &str) -> String {
+    encode(text)
+        .replace('\t', "&#x9;")
+        .replace('\r', "&#xD;")
+        .replace('\n', "&#xA;")
+}
+
+/// Where an object speaks of itself.
+enum Own {
+    /// Its `<wp:docPr>`.
+    DocPr(usize),
+    /// The place of the `<wp:docPr>` a drawing should have and lacks.
+    Missing(usize),
+    /// The copy in `<pic:cNvPr>`.
+    Copy(usize),
+    /// A VML shape.
+    Vml(usize),
+}
+
+/// Every element of `head` that speaks of the object itself, not of one
+/// inside its text or its group.
+fn own(head: &Head<'_>) -> Vec<Own> {
+    let up = |i: usize| head.nodes[i].parent;
+    let named =
+        |i: Option<usize>, names: &[&[u8]]| i.filter(|&i| names.iter().any(|n| *n == head.name(i)));
+    /* Only a choice of branches or an embedded object's frame around it: the
+    object's outermost element. */
+    let outermost = |i: usize| {
+        let mut at = up(i);
+        while let Some(p) = at {
+            let around: [&[u8]; 4] = [b"AlternateContent", b"Choice", b"Fallback", b"object"];
+            if named(at, &around).is_none() {
+                return false;
+            }
+            at = up(p);
+        }
+        true
+    };
+    /* `<wp:inline>` / `<wp:anchor>` of the object itself. */
+    let placement = |i: Option<usize>| {
+        named(i, &[b"inline", b"anchor"])
+            .filter(|&p| named(up(p), &[b"drawing"]).is_some_and(outermost))
+    };
+    let mut out = Vec::new();
+    /* The placement element or `<w:pict>` that has been answered for. */
+    let mut done = None;
+    for i in 0..head.nodes.len() {
+        match head.name(i) {
+            b"docPr" if up(i).is_none() => out.push(Own::DocPr(i)),
+            b"docPr" => {
+                if let Some(p) = placement(up(i)).filter(|&p| done != Some(p)) {
+                    done = Some(p);
+                    out.push(Own::DocPr(i));
+                }
+            }
+            b"cNvGraphicFramePr" | b"graphic" => {
+                if let Some(p) = placement(up(i)).filter(|&p| done != Some(p)) {
+                    done = Some(p);
+                    out.push(Own::Missing(head.nodes[i].tag.start));
+                }
+            }
+            b"cNvPr" => {
+                let chain: [&[u8]; 4] = [b"nvPicPr", b"pic", b"graphicData", b"graphic"];
+                let mut at = Some(i);
+                for name in chain {
+                    at = at.and_then(up).filter(|&p| head.name(p) == name);
+                }
+                if at.is_some_and(|g| placement(up(g)).is_some()) {
+                    out.push(Own::Copy(i));
+                }
+            }
+            n if is_vml_shape(n) && head.prefix(i) == b"v:" => {
+                if let Some(p) = named(up(i), &[b"pict", b"object"])
+                    && done != Some(p)
+                    && outermost(p)
+                {
+                    done = Some(p);
+                    out.push(Own::Vml(i));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The replacements one edit makes in an object's bytes.
+struct Edits<'a> {
+    xml: &'a [u8],
+    head: Head<'a>,
+    list: Vec<(Range<usize>, String)>,
+}
+
+impl<'a> Edits<'a> {
+    fn of(xml: &'a [u8]) -> Self {
+        Self {
+            xml,
+            head: Head::of_field(xml),
+            list: Vec::new(),
+        }
+    }
+
+    fn set(&mut self, at: Range<usize>, with: impl Into<String>) {
+        self.list.push((at, with.into()));
+    }
+
+    /// Where the start tag of element `i` ends, in front of its `>` / `/>`.
+    fn tag_close(&self, i: usize) -> usize {
+        let n = &self.head.nodes[i];
+        n.tag.end - if n.empty { 2 } else { 1 }
+    }
+
+    /// The unprefixed attribute `name` of element `i`; `None` takes it away.
+    /// A new one stands behind the attribute `after`.
+    fn attr(&mut self, i: usize, name: &str, new: Option<&str>, after: &str) {
+        let tag = self.head.nodes[i].tag.clone();
+        match (attr_range(self.xml, &tag, name.as_bytes()), new) {
+            (Some(at), Some(new)) => self.set(at, new),
+            (Some(at), None) => {
+                let start = (tag.start..at.start)
+                    .rev()
+                    .find(|&k| self.xml[k].is_ascii_whitespace())
+                    .unwrap_or(at.start);
+                self.set(start..at.end + 1, "");
+            }
+            (None, Some(new)) => {
+                let at = attr_range(self.xml, &tag, after.as_bytes())
+                    .map_or_else(|| self.tag_close(i), |r| r.end + 1);
+                self.set(at..at, format!(" {name}=\"{new}\""));
+            }
+            (None, None) => {}
+        }
+    }
+
+    /// `child` as the last child of element `i`.
+    fn append(&mut self, i: usize, child: &str) {
+        let n = &self.head.nodes[i];
+        if n.empty {
+            let name = String::from_utf8_lossy(&self.xml[n.tag.start + 1..n.name.end]);
+            let all = format!(">{child}</{name}>");
+            let at = self.tag_close(i)..n.tag.end;
+            self.set(at, all);
+        } else if let Some(at) = self.xml[n.tag.end..n.end]
+            .windows(2)
+            .rposition(|w| w == b"</")
+        {
+            let at = n.tag.end + at;
+            self.set(at..at, child);
+        }
+    }
+
+    fn apply(mut self) -> Vec<u8> {
+        self.list.sort_by_key(|(at, _)| (at.start, at.end));
+        let mut out = Vec::with_capacity(self.xml.len() + 256);
+        let mut done = 0;
+        for (at, new) in &self.list {
+            if at.start < done {
+                continue;
+            }
+            out.extend_from_slice(&self.xml[done..at.start]);
+            out.extend_from_slice(new.as_bytes());
+            done = at.end;
+        }
+        out.extend_from_slice(&self.xml[done..]);
+        out
+    }
+}
+
+/// The description and the mark one edit writes.
+struct Describe<'a> {
+    text: &'a str,
+    decorative: bool,
+    /// The namespace of `a:` in this object.
+    ns_a: &'a str,
+}
+
+impl Describe<'_> {
+    /// `xml` (an object's markup, or a `<wp:docPr>` alone) saying this.
+    fn write(&self, xml: &[u8]) -> Vec<u8> {
+        let mut edits = Edits::of(xml);
+        let text = value(self.text);
+        let text = (!text.is_empty()).then_some(text.as_str());
+        for own in own(&edits.head) {
+            match own {
+                Own::DocPr(i) => {
+                    edits.attr(i, "descr", text, "name");
+                    self.mark(&mut edits, i, true);
+                }
+                /* It says no more than it said, only not something else. */
+                Own::Copy(i) => {
+                    let tag = edits.head.nodes[i].tag.clone();
+                    if attr_range(xml, &tag, b"descr").is_some() {
+                        edits.attr(i, "descr", text, "name");
+                    }
+                    self.mark(&mut edits, i, false);
+                }
+                Own::Missing(at) => {
+                    let made = self.write(STOCK_DOC_PR.as_bytes());
+                    edits.set(at..at, String::from_utf8_lossy(&made));
+                }
+                Own::Vml(i) => edits.attr(i, "alt", text, "id"),
+            }
+        }
+        edits.apply()
+    }
+
+    /// The decorative mark of element `i`, made where there is none only when
+    /// `may_add` and there is something to mark.
+    fn mark(&self, edits: &mut Edits<'_>, i: usize, may_add: bool) {
+        if let Some(mark) = decorative_mark(&edits.head, i) {
+            edits.attr(
+                mark,
+                "val",
+                Some(if self.decorative { "1" } else { "0" }),
+                "",
+            );
+            return;
+        }
+        if !self.decorative || !may_add {
+            return;
+        }
+        let ext = |p: &str| {
+            format!(
+                "<{p}ext uri=\"{DECORATIVE_EXT}\"><adec:decorative \
+                 xmlns:adec=\"{NS_DECORATIVE}\" val=\"1\"/></{p}ext>"
+            )
+        };
+        match edits.head.child(i, b"extLst") {
+            Some(list) => {
+                let prefix = String::from_utf8_lossy(edits.head.prefix(list)).into_owned();
+                edits.append(list, &ext(&prefix));
+            }
+            None => {
+                let list = format!(
+                    "<a:extLst xmlns:a=\"{}\">{}</a:extLst>",
+                    self.ns_a,
+                    ext("a:")
+                );
+                edits.append(i, &list);
+            }
+        }
+    }
+}
+
+/// The namespace the bytes bind to `a:`.
+fn ns_a(xml: &[u8]) -> Option<String> {
+    let start = find(xml, 0, b"xmlns:a=")? + 8;
+    let quote = *xml.get(start)?;
+    let end = find(xml, start + 1, &[quote])?;
+    Some(decode(&xml[start + 1..end]))
+}
+
+impl InlineObject {
+    /// Issue #165 - the accessible `(name, description)` of a text box: its
+    /// `<wp:docPr name descr>`, or the `alt` of its VML shape as the
+    /// description. Blank values are `None`; `None` for anything but a text
+    /// box.
+    pub fn text_box_label(&self) -> Option<(Option<String>, Option<String>)> {
+        let InlineKind::TextBox { story, .. } = &self.kind else {
+            return None;
+        };
+        Some(self.label_in(story.source_xml.as_deref().map(str::as_bytes)))
+    }
+
+    /// Issue #215 - the accessible `(name, description)` of a picture, a
+    /// shape or a chart, as [`Self::text_box_label`] has it; `None` for
+    /// anything else.
+    pub fn image_label(&self) -> Option<(Option<String>, Option<String>)> {
+        matches!(self.kind, InlineKind::Image { .. })
+            .then(|| self.label_in(self.source_xml.as_deref()))
+    }
+
+    fn label_in(&self, source: Option<&[u8]>) -> (Option<String>, Option<String>) {
+        match self.own_doc_pr(source) {
+            Some(xml) => {
+                let head = Head::of_field(xml);
+                label(head.attr(0, b"name"), head.attr(0, b"descr"))
+            }
+            None => label(None, source.and_then(vml_alt)),
+        }
+    }
+
+    /// The anchor's `<wp:docPr>`, else the one in `source`.
+    fn own_doc_pr<'a>(&'a self, source: Option<&'a [u8]>) -> Option<&'a [u8]> {
+        self.anchor
+            .as_deref()
+            .and_then(|a| a.doc_pr_xml.as_deref())
+            .and_then(|x| doc_pr(x.as_bytes()))
+            .or_else(|| source.and_then(doc_pr))
+    }
+
+    /// The alternative text of a picture, a shape or a chart; `None` for
+    /// anything else.
+    pub fn alt_text(&self) -> Option<AltText> {
+        if !matches!(self.kind, InlineKind::Image { .. }) {
+            return None;
+        }
+        let source = self.source_xml.as_deref();
+        let (text, decorative) = match self.own_doc_pr(source) {
+            Some(xml) => {
+                let head = Head::of_field(xml);
+                let on = decorative_mark(&head, 0).is_some_and(|m| is_on(&head, m));
+                (head.attr(0, b"descr"), Some(on))
+            }
+            None => (
+                source.and_then(vml_alt),
+                /* A drawing without the element can be given one. */
+                source
+                    .is_none_or(|x| find(x, 0, b"<w:drawing").is_some())
+                    .then_some(false),
+            ),
+        };
+        Some(AltText {
+            text: cleaned(&text.unwrap_or_default()),
+            decorative,
+        })
+    }
+
+    /// Whether the object is marked as decorative.
+    pub fn is_decorative(&self) -> bool {
+        self.alt_text().is_some_and(|a| a.decorative == Some(true))
+    }
+
+    /// Give a picture, a shape or a chart this description and mark; answers
+    /// whether that changed it. The mark is left out where the markup has no
+    /// room for it ([`AltText::decorative`]).
+    pub fn set_alt_text(&mut self, text: &str, decorative: bool) -> bool {
+        let Some(now) = self.alt_text() else {
+            return false;
+        };
+        let next = AltText {
+            text: cleaned(text),
+            decorative: now.decorative.map(|_| decorative),
+        };
+        if now == next {
+            return false;
+        }
+        let was = self.clone();
+        self.write_alt_text(&next);
+        if self.alt_text().as_ref() == Some(&next) {
+            return true;
+        }
+        /* Markup with no place for it. */
+        *self = was;
+        false
+    }
+
+    fn write_alt_text(&mut self, next: &AltText) {
+        let ns = self.source_xml.as_deref().and_then(ns_a);
+        let says = Describe {
+            text: &next.text,
+            decorative: next.decorative == Some(true),
+            ns_a: ns.as_deref().unwrap_or(NS_A),
+        };
+        if let Some(xml) = &mut self.source_xml {
+            *xml = says.write(xml);
+        }
+        let Some(anchor) = self.anchor.as_deref_mut() else {
+            if self.source_xml.is_none() {
+                self.source_xml = Some(says.write(STOCK_DOC_PR.as_bytes()));
+            }
+            return;
+        };
+        let copy = match (&anchor.doc_pr_xml, &self.source_xml) {
+            (Some(xml), _) => Some(says.write(xml.as_bytes())),
+            (None, Some(source)) => doc_pr(source).map(<[u8]>::to_vec),
+            (None, None) => Some(says.write(STOCK_DOC_PR.as_bytes())),
+        };
+        anchor.doc_pr_xml = copy.map(|x| String::from_utf8_lossy(&x).into_owned());
+    }
+
+    /// The `<wp:docPr>` of the drawing a writer makes for this picture: its
+    /// own one, else one that says what a VML picture said.
+    pub fn doc_pr_xml(&self) -> Cow<'_, str> {
+        let source = self.source_xml.as_deref();
+        if let Some(own) = self.own_doc_pr(source) {
+            return String::from_utf8_lossy(own);
+        }
+        let text = self.alt_text().map(|a| a.text).unwrap_or_default();
+        if text.is_empty() {
+            return Cow::Borrowed(STOCK_DOC_PR);
+        }
+        let says = Describe {
+            text: &text,
+            decorative: false,
+            ns_a: NS_A,
+        };
+        Cow::Owned(String::from_utf8_lossy(&says.write(STOCK_DOC_PR.as_bytes())).into_owned())
+    }
+}
+
+/// What the first VML shape of `xml` says of itself.
+fn vml_alt(xml: &[u8]) -> Option<String> {
+    let tag = vml_shape(xml)?;
+    attr_range(xml, &tag, b"alt").map(|at| decode(&xml[at]))
+}
+
+impl DocumentTree {
+    /// Issue #896 - describe the object anchored at `(path, at)`. `None` when
+    /// it says that already, or nothing that can be described stands there:
+    /// the paragraph keeps its source bytes and the caller pushes no undo step.
+    pub fn try_set_alt_text_at(
+        &self,
+        path: &BlockPath,
+        at: u32,
+        text: &str,
+        decorative: bool,
+    ) -> Option<Self> {
+        self.try_edit_picture_at(path, at, |io| io.set_alt_text(text, decorative))
+    }
+}
+
+#[cfg(test)]
+#[path = "object_props_tests.rs"]
+mod tests;

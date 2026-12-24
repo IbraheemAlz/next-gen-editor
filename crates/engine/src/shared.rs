@@ -158,7 +158,7 @@ mod tests {
     fn typing_copies_no_picture() {
         let picture = ImageBlob {
             content_type: "image/png".into(),
-            data: vec![0; 1 << 20],
+            data: vec![0; 1 << 20].into(),
         };
         let doc = DocumentTree {
             blocks: [Block::Paragraph(Paragraph::default())]

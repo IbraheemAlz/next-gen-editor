@@ -11,7 +11,61 @@
 //! ([`media_fingerprint`], also the shell's bitmap registry's), and the
 //! untrusted-input gate for a `data:` URI ([`decode_image_data_uri`]).
 
+use std::sync::Arc;
+
 use crate::ImageBlob;
+
+/// The bytes of a picture's file, never changed once they are here. Issue
+/// #1059 - every undo step and every story's tree is a [`crate::DocumentTree`]
+/// of its own that names the same pictures, so they share ONE buffer: a copy
+/// of a document costs nothing per picture.
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
+pub struct SharedBytes(Arc<Vec<u8>>);
+
+impl SharedBytes {
+    pub fn as_slice(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl std::ops::Deref for SharedBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl From<Vec<u8>> for SharedBytes {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self(Arc::new(bytes))
+    }
+}
+
+impl std::fmt::Debug for SharedBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl<T: AsRef<[u8]> + ?Sized> PartialEq<T> for SharedBytes {
+    fn eq(&self, other: &T) -> bool {
+        self[..] == *other.as_ref()
+    }
+}
+
+/// In a snapshot they are plain bytes.
+impl serde::Serialize for SharedBytes {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bytes(self)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for SharedBytes {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        serde_bytes::ByteBuf::deserialize(deserializer).map(|b| b.into_vec().into())
+    }
+}
 
 /// The raw picture bytes ONE clipboard payload embeds, summed over every
 /// `<img>` it writes a `data:` URI for (16 MiB; ~21 MiB of base64). A
@@ -167,7 +221,7 @@ pub fn check_image_data_uri(src: &str) -> Result<ImageBlob, DataUriRefusal> {
     }
     Ok(ImageBlob {
         content_type: declared.to_string(),
-        data,
+        data: data.into(),
     })
 }
 

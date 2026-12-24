@@ -217,8 +217,8 @@ fn converge(d: &Doc, strict: bool) -> (Vec<PageBox>, Vec<LayoutDegradation>, u32
     let mut conv = WrapConvergence::new(LINE_H).strict(strict);
     let mut plan = WrapPlan::new();
     loop {
-        let pages = pass(d, &fonts, &plan);
-        match conv.observe(&pages, &plan) {
+        let mut pages = pass(d, &fonts, &plan);
+        match conv.observe(&mut pages, &plan) {
             WrapVerdict::Converged | WrapVerdict::Capped => {
                 let passes = conv.passes();
                 return (pages, conv.take_notes(), passes);

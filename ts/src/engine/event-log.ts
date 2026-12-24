@@ -276,7 +276,7 @@ export async function openEventLog(documentId: string): Promise<void> {
     tx.objectStore('commands').clear();
     tx.objectStore('snapshots').clear();
     tx.objectStore('packages').clear();
-    tx.objectStore('meta').put({ id: 'document', documentId, openedAt: Date.now() });
+    tx.objectStore('meta').put({ id: 'document', documentId, openedAt: Date.now(), session: newId() });
     tx.objectStore('meta').put({ id: PRUNED_ID, through: 0 } satisfies PrunedRow);
     tx.objectStore('meta').delete(PINNED_ID);
     tx.objectStore('meta').delete(JOURNAL_GAP_ID);
@@ -411,6 +411,23 @@ export interface ArchiveLogOptions {
     replaced?: boolean;
 }
 
+/** A short id no other row has. */
+function newId(): string {
+    return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/** Is it the same session with nothing done since, set aside twice? A start
+ *  that fails (the engine file could not be fetched) leaves the log it set
+ *  aside in place, and the next start sets it aside again (issue #1098). */
+function sameSession(a: ArchiveRow, b: ArchiveRow): boolean {
+    const session = (r: ArchiveRow): unknown => r.meta.find((m) => m['id'] === 'document')?.['session'];
+    return (
+        session(a) !== undefined &&
+        session(a) === session(b) &&
+        a.commands.at(-1)?.seq === b.commands.at(-1)?.seq
+    );
+}
+
 /** Issue #426 - copy the log of database `source` (default: this
  *  context's active one) into a NEW entry of the `archive` ring, which
  *  lives in the primary database whichever tab it came from. Resolves
@@ -431,7 +448,7 @@ export async function archiveLog(
     const commands = cmdReq.result as CommandRow[];
     const now = Date.now();
     const row: ArchiveRow = {
-        id: `a-${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+        id: `a-${newId()}`,
         archivedAt: now,
         lastEditAt: commands.at(-1)?.at,
         decision: 'undecided',
@@ -451,7 +468,9 @@ export async function archiveLog(
     const all = store.getAll();
     all.onsuccess = () => {
         const stale = (r: ArchiveRow): boolean =>
-            opts.replaced === true && r.replaced === true && r.id !== row.id && r.id !== opts.leaving;
+            r.id !== row.id &&
+            r.id !== opts.leaving &&
+            ((opts.replaced === true && r.replaced === true) || sameSession(r, row));
         const found = all.result as ArchiveRow[];
         for (const r of found.filter(stale)) store.delete(r.id);
         const rows = found.filter((r) => !stale(r));

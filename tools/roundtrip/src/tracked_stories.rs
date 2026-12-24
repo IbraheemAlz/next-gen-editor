@@ -314,7 +314,7 @@ pub(crate) fn run_tracked_picture_roundtrip() -> Result<()> {
     let at = LogicalPos::new(BlockPath::top(0), 4);
     let picture = || ImageBlob {
         content_type: "image/png".into(),
-        data: vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a],
+        data: vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a].into(),
     };
     let state = |d: &DocumentTree| {
         d.nth_paragraph(0)

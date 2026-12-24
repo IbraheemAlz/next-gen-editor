@@ -129,6 +129,36 @@ fn plain_spelling(xml: &str) -> String {
         .replace("<w:ind w:start=", "<w:ind w:left=")
 }
 
+/// `parts` without the style definitions that came after `before` and that
+/// nothing names: a rejected list leaves "List Paragraph" behind, unseen.
+pub(super) fn without_unused_styles(mut parts: Parts, before: &Parts) -> Parts {
+    const STYLES: &str = "word/styles.xml";
+    let unused = |parts: &Parts| {
+        let definitions = parts.get(STYLES)?.split_inclusive("</w:style>");
+        let mut definitions = definitions.filter_map(|s| Some(&s[s.find("<w:style ")?..]));
+        let unused = definitions.find(|style| {
+            let id = style
+                .split("w:styleId=\"")
+                .nth(1)
+                .and_then(|s| s.split('"').next());
+            let named = format!("w:val=\"{}\"", id.expect("an id"));
+            let count = |xml: &str| xml.matches(&named).count();
+            /* The default style speaks for every paragraph that names none. */
+            let shows = style.contains("w:default=")
+                && (style.contains("<w:pPr") || style.contains("<w:rPr"));
+            !before[STYLES].contains(style)
+                && !shows
+                && parts.values().map(|xml| count(xml)).sum::<usize>() == count(style)
+        });
+        unused.map(str::to_owned)
+    };
+    while let Some(style) = unused(&parts) {
+        let styles = parts.get_mut(STYLES).expect("the part it was found in");
+        *styles = styles.replacen(&style, "", 1);
+    }
+    parts
+}
+
 /// The main part and every header and footer read the same in `a` and `b`.
 #[track_caller]
 pub(super) fn assert_reads_the_same(a: &Parts, b: &Parts, what: &str) {
@@ -191,7 +221,7 @@ fn check_rejected(source: &[u8], edit: &dyn Fn(&mut Engine), as_before: fn(&Part
     let undo = |e: &mut Engine| apply(e, Command::Undo);
 
     decide(&mut e, false);
-    let rejected = parts(&save(&mut e));
+    let rejected = without_unused_styles(parts(&save(&mut e)), &before);
     as_before(&before, &rejected, "rejected");
     undo(&mut e);
     assert_eq!(records(&e), made);
@@ -210,7 +240,7 @@ fn check_rejected(source: &[u8], edit: &dyn Fn(&mut Engine), as_before: fn(&Part
     let resaved = parts(&save(&mut again));
     assert_same_package(&recorded_parts, &resaved, "saved again");
     decide(&mut again, false);
-    let rejected = parts(&save(&mut again));
+    let rejected = without_unused_styles(parts(&save(&mut again)), &before);
     assert_reads_the_same(&before, &rejected, "reopened and rejected");
     undo(&mut again);
     decide(&mut again, true);

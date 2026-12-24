@@ -76,7 +76,8 @@ async function openThroughFileMenu(page: Page, bytes: Uint8Array): Promise<void>
 /** What the first line's marker gutter holds: from 4 pt right of the left
  *  margin to 2 pt before the text's own start (the list level's `w:left`
  *  720 twips = 36 pt), down the first 18 pt of the text area. Only a marker
- *  can put ink there. `ink` counts opaque non-white pixels; `filled` says
+ *  can put ink there. `ink` counts dark pixels at least half covered (a glyph
+ *  on bare paper is stored as its coverage); `filled` says
  *  whether the middle of the ink's bounding box is solid (a bullet disc, a
  *  small black square) rather than empty (the hollow stand-in square, the
  *  ring of an `o`). */
@@ -100,16 +101,14 @@ async function gutter(page: Page): Promise<Gutter> {
     }
     const read = (pts: Array<{ x: number; y: number }>): Promise<Array<number[] | null>> =>
         page.evaluate((p) => (window as any).__engineClient.probePagePixels(0, p), pts);
-    const inked = (p: number[] | null): boolean =>
-        !!p && p[3] === 255 && (p[0]! < 240 || p[1]! < 240 || p[2]! < 240);
     const dark = (p: number[] | null): boolean =>
-        !!p && p[3] === 255 && p[0]! < 130 && p[1]! < 130 && p[2]! < 130;
+        !!p && p[3]! >= 128 && p[0]! < 130 && p[1]! < 130 && p[2]! < 130;
     let hits: Array<{ x: number; y: number }> = [];
     await expect
         .poll(
             async () => {
                 const px = await read(points);
-                hits = points.filter((_, i) => inked(px[i]!));
+                hits = points.filter((_, i) => dark(px[i]!));
                 return px.some((p) => p !== null);
             },
             { message: 'the page surface is readable', timeout: 15_000 },
