@@ -487,6 +487,10 @@ fn on_table(block: u32, row: u32, col: u32) -> Vec<Value> {
         json!({"type": "MERGE_CELLS", "table_path": t, "from_row": row, "from_col": col,
                "to_row": next_row, "to_col": col}),
         json!({"type": "SPLIT_CELL", "table_path": t, "row": row, "col": col}),
+        json!({"type": "SPLIT_CELLS", "table_path": t, "from_row": row, "from_col": col,
+               "to_row": row, "to_col": col, "columns": 2, "rows": 1}),
+        json!({"type": "SPLIT_CELLS", "table_path": t, "from_row": row, "from_col": col,
+               "to_row": next_row, "to_col": col, "columns": 1, "rows": 2}),
         json!({"type": "SET_CELL_SHADING", "table_path": t, "row": row, "col": col, "color": red()}),
         json!({"type": "SET_CELL_BORDERS", "table_path": t, "row": row, "col": col, "borders": borders}),
         json!({"type": "APPLY_TABLE_STYLE", "table_path": t, "style_id": "TableGrid"}),
@@ -817,6 +821,53 @@ fn a_table_command_leaves_a_locked_control_alone_or_takes_it_whole() {
             names.remove("ConvertTableToText");
         }
         assert_eq!(done, names, "around the {place}");
+    }
+}
+
+/// Issue #1355 — a split is refused for what it changes only. Beside a locked
+/// cell a merged one gets its own columns back; a new line through the locked
+/// cell or a row more beside it is refused.
+#[test]
+fn a_split_leaves_a_locked_cell_beside_it_alone() {
+    const ID: u32 = 7;
+    let wide = tc(&p("wide")).replacen("</w:tcPr>", "<w:gridSpan w:val=\"2\"/></w:tcPr>", 1);
+    let rows = [
+        tr(&[wide, tc(&p("c"))]),
+        tr(&[sdt(ID, &tc(&p("fixed"))), tc(&p("b")), tc(&p("c"))]),
+    ];
+    let mut e = open(&(tbl(3, &rows) + &p("below")));
+    lock(&mut e, ID, "contentLocked");
+    let before = saved(&mut e);
+    let old = sdt_bytes(&before, ID);
+    assert!(old.is_some());
+    for (at, columns, rows, works) in [
+        ((0, 0), 2, 1, true),
+        ((0, 0), 1, 2, true),
+        ((0, 0), 3, 1, false),
+        ((0, 2), 2, 1, true),
+        ((1, 1), 2, 1, true),
+        ((1, 1), 1, 2, false),
+        ((1, 0), 2, 1, false),
+    ] {
+        let cmd = json!({"type": "SPLIT_CELLS", "table_path": {"steps": [{"kind": "BLOCK", "idx": 0}]},
+            "from_row": at.0, "from_col": at.1, "to_row": at.0, "to_col": at.1,
+            "columns": columns, "rows": rows});
+        let evt = send(&mut e, &cmd);
+        if works {
+            assert_eq!(refusal(&evt), None, "{cmd}: {}", brief(&evt));
+            let now = saved(&mut e);
+            assert_ne!(now, before, "{cmd}");
+            assert_eq!(sdt_bytes(&now, ID), old, "{cmd}");
+            apply(&mut e, Command::Undo);
+        } else {
+            assert_eq!(
+                refusal(&evt),
+                Some(ErrorKind::ControlContentLocked),
+                "{cmd}: {}",
+                brief(&evt)
+            );
+        }
+        assert_eq!(saved(&mut e), before, "{cmd}");
     }
 }
 

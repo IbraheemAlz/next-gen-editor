@@ -949,6 +949,8 @@ command_meta! {
     DeleteStyle { .. } => M::FORMAT ; (style_id: T::Line),
     // Issue #1356.
     SplitTable => M::EDIT.reach(R::Table) ; (),
+    // Issue #1355.
+    SplitCells { .. } => M::EDIT.reach(R::Table) ; (),
 }
 
 impl CommandKind {
@@ -1275,7 +1277,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 214;
+    const EXPECTED_VARIANT_COUNT: usize = 215;
 
     #[test]
     fn command_meta_is_exhaustive() {

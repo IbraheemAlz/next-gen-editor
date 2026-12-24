@@ -285,6 +285,9 @@ export interface PictureAddress {
     readonly story?: TextBoxHop[];
 }
 
+/** Which cells "Split Cells" is about and what each becomes (issue #1355). */
+export type CellSplit = Omit<Extract<Command, { type: 'SPLIT_CELLS' }>, 'type' | 'table_path'>;
+
 /** Issue #866 — what `insertCaption` writes; unset parts take Word's
  *  defaults (1, 2, 3; below; with the label). */
 export interface CaptionOptions {
@@ -673,7 +676,12 @@ export interface EditorCommands {
         toRow: number,
         toCol: number,
     ): Promise<Event>;
+    /** Undo a merge: the merged cell at a grid position is split into the
+     *  cells it was. */
     splitCell(tablePath: BlockPath, row: number, col: number): Promise<Event>;
+    /** Word's "Split Cells" (issue #1355): each cell of a rectangle of the
+     *  grid into columns and rows, joined first with `merge_first`. */
+    splitCells(tablePath: BlockPath, split: CellSplit): Promise<Event>;
     setCellShading(
         tablePath: BlockPath,
         row: number,
@@ -1600,6 +1608,8 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
             }),
         splitCell: (table_path, row, col) =>
             dispatch({ type: 'SPLIT_CELL', table_path, row, col }),
+        splitCells: (table_path, split) =>
+            dispatch({ type: 'SPLIT_CELLS', table_path, ...split }),
         setCellShading: (table_path, row, col, color) =>
             dispatch({
                 type: 'SET_CELL_SHADING',

@@ -8,7 +8,7 @@
 use super::*;
 use bridge::{ClearFormattingScope, ProtectionClass, Reach, SelectionFormat, TableAxis};
 use engine::content_control::{ControlKind, ControlRefusal};
-use engine::{GridRect, RangeTarget, StoryRef, TableLines, TableTouch, Touch};
+use engine::{CellSplit, GridRect, RangeTarget, StoryRef, TableLines, TableTouch, Touch};
 
 /// A text-box anchor: the paragraph it stands in and its byte there.
 type Anchor = (EngineBlockPath, u32);
@@ -35,6 +35,35 @@ fn own_range(cmd: &Command) -> Option<&BridgeLogicalRange> {
         | C::ChangeListLevel { range, .. } => range.as_ref(),
         _ => None,
     }
+}
+
+/// What `SplitCells` asks for, and of which table.
+pub(crate) fn asked_split(cmd: &Command) -> Option<(&BridgeBlockPath, CellSplit)> {
+    let Command::SplitCells {
+        table_path,
+        from_row,
+        from_col,
+        to_row,
+        to_col,
+        columns,
+        rows,
+        merge_first,
+    } = cmd
+    else {
+        return None;
+    };
+    let split = CellSplit {
+        cells: GridRect {
+            top: *from_row,
+            left: *from_col,
+            bottom: *to_row,
+            right: *to_col,
+        },
+        columns: *columns,
+        rows: *rows,
+        merge_first: *merge_first,
+    };
+    Some((table_path, split))
 }
 
 fn one_cell(row: u32, col: u32) -> TableTouch {
@@ -65,12 +94,21 @@ fn table_touches(cmd: &Command) -> Option<(&BridgeBlockPath, Vec<TableTouch>)> {
             table_path, col, ..
         } => (table_path, T::ColumnInserted(*col)),
         C::DeleteColumn { table_path, col } => (table_path, T::ColumnsGone(*col, *col)),
+        /* Issue #1355 — split cells go, come in and move as merged ones do. */
         C::MergeCells {
             table_path,
             from_row,
             from_col,
             to_row,
             to_col,
+        }
+        | C::SplitCells {
+            table_path,
+            from_row,
+            from_col,
+            to_row,
+            to_col,
+            ..
         } => (
             table_path,
             T::CellsMerged(GridRect {
@@ -380,9 +418,16 @@ impl Engine {
             let table = bridge_to_engine_path(table);
             return self.with_selection_doc(|d| d.lock_refusal(Touch::Table(&table, touch)));
         }
-        let (path, touches) = table_touches(cmd)?;
+        let (path, mut touches) = table_touches(cmd)?;
         let table = bridge_to_engine_path(path.clone());
         self.with_selection_doc(|d| {
+            /* Issue #1355 — which cells beside the split ones get a column or a
+            row more is the model's answer. */
+            if let Some((_, split)) = asked_split(cmd)
+                && let Some(t) = d.table_at_path(&table)
+            {
+                touches.extend(t.touched_by_split(&split));
+            }
             /* The other half of the nine alignment buttons aligns the text. */
             let aligned = match cmd {
                 Command::SetTableProperties { patch, .. } => patch.cells.as_ref(),

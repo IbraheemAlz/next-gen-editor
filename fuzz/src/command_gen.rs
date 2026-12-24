@@ -1719,7 +1719,7 @@ fn gen_table_command(u: &mut Unstructured) -> Option<Command> {
             percent: unsigned_points_or_hostile(u, 100),
         },
     };
-    Some(match small(u, 14) {
+    Some(match small(u, 16) {
         10 => Command::GetTableFrames { page: small(u, 3) },
         12 => Command::SelectTableLines {
             table_path,
@@ -1737,6 +1737,16 @@ fn gen_table_command(u: &mut Unstructured) -> Option<Command> {
                 .choose(&[0, 40, -40, 2_000, -2_000, i32::MAX, i32::MIN])
                 .ok()?,
             measured: measured(u),
+        },
+        15 => Command::SplitCells {
+            table_path,
+            from_row: from,
+            from_col: small(u, 4),
+            to_row: to,
+            to_col: small(u, 4),
+            columns: *u.choose(&[2, 1, 3, 0, 62, u32::MAX]).ok()?,
+            rows: *u.choose(&[1, 2, 3, 0, 40_000, u32::MAX]).ok()?,
+            merge_first: some(u),
         },
         6 => Command::DeleteTableSelection {
             axis: *u.choose(&[TableAxis::Rows, TableAxis::Columns]).ok()?,
@@ -3008,6 +3018,7 @@ classify_variants! {
     GetStyleProperties { .. } => false,
     DeleteStyle { .. } => true, // gen_style_command (#1300)
     SplitTable => true, // gen_table_command (#1356)
+    SplitCells { .. } => true, // gen_table_command (#1355)
 }
 
 thread_local! {
@@ -3810,7 +3821,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 214;
+        const EXPECTED_VARIANT_COUNT: usize = 215;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

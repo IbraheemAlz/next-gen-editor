@@ -209,7 +209,27 @@ fn some_command(r: &mut Rng, e: &Engine, table: &BridgeBlockPath) -> Option<Comm
     let table_path = table.clone();
     let (row, col) = (r.below(rows as usize) as u32, r.below(cols as usize) as u32);
     let side = [InsertSide::Before, InsertSide::After][r.below(2)];
-    Some(match r.below(12) {
+    let split = |rect: engine::GridRect, by: (usize, usize), merge_first| Command::SplitCells {
+        table_path: table.clone(),
+        from_row: rect.top,
+        from_col: rect.left,
+        to_row: rect.bottom,
+        to_col: rect.right,
+        columns: by.0 as u32,
+        rows: by.1 as u32,
+        merge_first,
+    };
+    Some(match r.below(14) {
+        12 | 13 if rows < 7 && cols < 7 => {
+            let one = engine::GridRect {
+                top: row,
+                left: col,
+                bottom: row,
+                right: col,
+            };
+            let by = (1 + r.below(3), 1 + r.below(3));
+            split(rect.unwrap_or(one), by, r.chance(30))
+        }
         0 if rows < 7 => Command::InsertRow {
             table_path,
             row,

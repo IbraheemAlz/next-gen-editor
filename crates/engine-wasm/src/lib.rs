@@ -12959,6 +12959,10 @@ impl Engine {
                 row,
                 col,
             } => self.do_split_cell(table_path, row, col),
+            Command::SplitCells { .. } => match control_gate::asked_split(&cmd) {
+                Some((table, split)) => self.do_split_cells(table.clone(), split),
+                None => self.selection_changed(),
+            },
             Command::SetCellShading {
                 table_path,
                 row,
@@ -25745,6 +25749,29 @@ impl Engine {
             "Cell split",
         )
     }
+    /// Issue #1355 — any cells, each into columns and rows.
+    fn do_split_cells(&mut self, path: bridge::BlockPath, split: engine::CellSplit) -> Event {
+        if let Err(e) =
+            self.validate_table_cmd("SplitCells", &path, None, None, |t| t.check_split(&split))
+        {
+            return *e;
+        }
+        if let Some(refused) = self.refuse_untracked("SplitCells: split cells") {
+            return refused;
+        }
+        let epath = bridge_to_engine_path(path.clone());
+        let first = split.cells.normalized();
+        let reshape = match split.merge_first {
+            true => Reshape::JoinsAndSplits(first.top, first.left),
+            false => Reshape::Splits,
+        };
+        self.reshape_table(
+            &path,
+            reshape,
+            |d| d.try_split_cells(epath, &split),
+            "Cell split",
+        )
+    }
     fn do_set_cell_shading(
         &mut self,
         path: bridge::BlockPath,
@@ -26483,7 +26510,7 @@ fn table_error_kind(e: &engine::TableError) -> bridge::ErrorKind {
     use engine::TableError as T;
     match e {
         T::NotATable { .. } | T::NoInsertPosition { .. } => bridge::ErrorKind::NoSuchTarget,
-        T::CrossesMerge { .. } => bridge::ErrorKind::UnsupportedHere,
+        T::CrossesMerge { .. } | T::RowsNotShared { .. } => bridge::ErrorKind::UnsupportedHere,
         T::RowOutOfRange { .. }
         | T::ColOutOfRange { .. }
         | T::ZeroDimension
@@ -38144,6 +38171,8 @@ mod convert_table_tests;
 /// Issue #1158 — Enter behind formatted text in review mode.
 #[cfg(test)]
 mod enter_review_tests;
+#[cfg(test)]
+mod split_cells_tests;
 /// Issue #864 — the table tools through `Engine::apply`.
 #[cfg(test)]
 mod table_commands_tests;
