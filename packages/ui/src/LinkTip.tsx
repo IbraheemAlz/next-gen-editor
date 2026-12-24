@@ -1,8 +1,9 @@
 /**
- * LinkTip — where the link under a resting pointer leads (issue #891), before
- * anyone follows it: the document's own tip for it, the address in full
- * (`shownAddress`) and the way to follow it. On the reference of a footnote or
- * an endnote it is the note's text, as in Word (issue #133).
+ * LinkTip — where the link or cross-reference under a resting pointer leads
+ * (issues #891 / #1035), before anyone follows it: the document's own tip for
+ * it, the address in full (`shownAddress`) and the way to follow it. On the
+ * reference of a footnote or an endnote it is the note's text, as in Word
+ * (issue #133).
  *
  * The engine is asked once per rest (`RESOLVE_LINK_AT_POINT` reads, it moves
  * no caret). Any key, press or scroll takes the tip away, and it never stands
@@ -19,6 +20,7 @@ import {
     shownAddress,
     type LinkInfo,
 } from '@nge/core';
+import { t } from './language';
 import { deadLink, linkBox, onBox, pageOf, placeBy, type LinkBox } from './linkPlace';
 import './LinkTip.css';
 
@@ -114,7 +116,11 @@ export const LinkTip: Component<{ quiet: boolean }> = (props) => {
                         <Show when={now().link}>
                             {(link) => (
                                 <>
-                                    <Show when={link().tooltip}>
+                                    <Show
+                                        when={
+                                            link().reference ? 'Cross-reference' : link().tooltip
+                                        }
+                                    >
                                         {(words) => <span dir="auto">{words()}</span>}
                                     </Show>
                                     <span
@@ -125,7 +131,9 @@ export const LinkTip: Component<{ quiet: boolean }> = (props) => {
                                     </span>
                                     <span class="nge-linktip__how">
                                         {deadLink(link().destination) ??
-                                            `${onApple() ? '⌘' : 'Ctrl'}+click to follow`}
+                                            t('{keys}+click to follow', {
+                                                keys: onApple() ? '⌘' : 'Ctrl',
+                                            })}
                                     </span>
                                 </>
                             )}

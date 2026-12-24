@@ -8,16 +8,16 @@ import type { PaletteColor } from './pagePalette';
 export const EMU_PER_PT = 12_700;
 
 /** Word's "Weight" list, points. */
-export const OUTLINE_WEIGHTS: readonly { readonly pt: number; readonly label: string }[] = [
-    { pt: 0.25, label: '¼ pt' },
-    { pt: 0.5, label: '½ pt' },
-    { pt: 0.75, label: '¾ pt' },
-    { pt: 1, label: '1 pt' },
-    { pt: 1.5, label: '1½ pt' },
-    { pt: 2.25, label: '2¼ pt' },
-    { pt: 3, label: '3 pt' },
-    { pt: 4.5, label: '4½ pt' },
-    { pt: 6, label: '6 pt' },
+export const OUTLINE_WEIGHTS: readonly { readonly pt: number; readonly written: string }[] = [
+    { pt: 0.25, written: '¼' },
+    { pt: 0.5, written: '½' },
+    { pt: 0.75, written: '¾' },
+    { pt: 1, written: '1' },
+    { pt: 1.5, written: '1½' },
+    { pt: 2.25, written: '2¼' },
+    { pt: 3, written: '3' },
+    { pt: 4.5, written: '4½' },
+    { pt: 6, written: '6' },
 ];
 
 /** Word's "Dashes" list; `sample` is the pattern in line widths. */
@@ -68,9 +68,13 @@ export function paletteHex(
 
 export type InsetSide = keyof ShapeInsets;
 
-export const INSET_SIDES: readonly { readonly side: InsetSide; readonly label: string }[] = [
-    { side: 'left_emu', label: 'Left' },
-    { side: 'right_emu', label: 'Right' },
-    { side: 'top_emu', label: 'Top' },
-    { side: 'bottom_emu', label: 'Bottom' },
+export const INSET_SIDES: readonly {
+    readonly side: InsetSide;
+    readonly label: string;
+    readonly name: string;
+}[] = [
+    { side: 'left_emu', label: 'Left', name: 'Left text margin (inches)' },
+    { side: 'right_emu', label: 'Right', name: 'Right text margin (inches)' },
+    { side: 'top_emu', label: 'Top', name: 'Top text margin (inches)' },
+    { side: 'bottom_emu', label: 'Bottom', name: 'Bottom text margin (inches)' },
 ];

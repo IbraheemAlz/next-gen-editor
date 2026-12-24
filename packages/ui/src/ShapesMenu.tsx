@@ -12,6 +12,7 @@ import { createEditorCommands, createEditorState, type ShapePreset } from '@nge/
 import { createMenu } from './createMenu';
 import { focusEditorInput } from './focus';
 import { Chevron, Icon, type IconName } from './icons';
+import { t } from './language';
 import { protectionGate } from './protectionGate';
 
 /** Word's own order: lines, rectangles, the basic shapes, callouts. */
@@ -36,11 +37,15 @@ export const ShapesMenu: Component = () => {
 
     const why = createMemo((): string | undefined => {
         const area = state.editingStory()?.area;
-        if (area === 'TextBox') return 'Close the text box first: a shape stands beside it, not in it';
-        if (area === 'Footnote' || area === 'Endnote') return 'Return to the document body first';
+        if (area === 'TextBox') {
+            return t('Close the text box first: a shape stands beside it, not in it');
+        }
+        if (area === 'Footnote' || area === 'Endnote') {
+            return t('Return to the document body first');
+        }
         /* A paragraph in a table in a table is five steps away. */
         if ((state.selection()?.end.path.steps.length ?? 0) > 3) {
-            return 'A table inside a table cannot hold a shape yet';
+            return t('A table inside a table cannot hold a shape yet');
         }
         return undefined;
     });
@@ -58,12 +63,12 @@ export const ShapesMenu: Component = () => {
             <button
                 class="nge-btn"
                 type="button"
-                title={gate.title(why() ?? 'Insert a shape at the caret')}
+                title={gate.title(why() ?? t('Insert a shape at the caret'))}
                 disabled={closed()}
                 {...menu.trigger}
             >
                 <Icon name="shapes" />
-                <span class="nge-btn__word">Shapes</span>
+                <span class="nge-btn__word">{t('Shapes')}</span>
                 <Chevron />
             </button>
             <Show when={menu.open()}>
@@ -79,7 +84,7 @@ export const ShapesMenu: Component = () => {
                                     onClick={() => void insert(s.id)}
                                 >
                                     <Icon name={s.icon} />
-                                    <span>{s.label}</span>
+                                    <span>{t(s.label)}</span>
                                 </button>
                             </li>
                         )}

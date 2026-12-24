@@ -7,6 +7,8 @@ paths:
   - "packages/ui/src/{controlCalendar,ContentControlDate,FieldButtons}*"
   - "crates/engine/src/numbering*"
   - "crates/engine/src/list*"
+  - "crates/engine/src/heading_numbers*"
+  - "packages/ui/src/{HeadingNumbers,headingNumbers,listFormats}*"
   - "crates/engine/src/counter*"
   - "ts/src/engine/render-clock*"
   - "packages/ui/src/List*"
@@ -33,7 +35,19 @@ paths:
   number may quote a level no item is on. Word for the web and our own copies say them on the element
   (`data-leveltext`, `data-font`): a level gets its look with its first item. A list of the document keeps its own
   (`NumberingDefinitions::set_level` never touches a definition another list shares).
-- A new property of a level goes into: the reader, `writer_numbering::level_xml`, the layout key, `bounds_repair`.
+- **What a list looks like is chosen in ONE place, `engine/src/list_format.rs` (#1221, #1223).** A bare caret changes the
+  whole list, a selection its items alone: they leave into a list of their own (Word for the web, measured 2026-12-24).
+  A whole list goes to a fresh num over the SAME definition, the changed levels its own: other lists and the count
+  stay. What the menus offer is `packages/ui/src/listFormats.ts`; every sign is drawn by a face the editor ships
+  (`ts/src/list-formats.test.ts`), `١.` is the file's `w:format="١, ٢, ٣, ..."` (`ARABIC_DIGITS`).
+- **The number of a heading is its style's (#1224, `engine/src/heading_numbers.rs`):** the level names the style
+  (`LvlDef::style`, `<w:pStyle>`), the style the level (`<w:numPr>`), the heading nothing, so the next one has its number.
+  A level key on such an item changes its STYLE (`style_of_level`, never `bind_list`), a format for the whole list goes
+  to the styles (`with_list_rebound`), "None" on one heading is `numId` 0. A style belongs to one level: the old one
+  lets it go (`unlink_heading_levels`). A style's change is not tracked, what a heading itself loses is. It reaches
+  every story at once (`restamp_other_stories`, behind `with_styles_applied`).
+- **"Start at…" (#1222)** is a restart with a number, `start_numbering_at`; its box shows `item_number`.
+- A new property of a level goes into: the reader, `writer_numbering::level_children`, the layout key, `bounds_repair`.
   roundtrip 260-262 hold `numbering.xml` to "changes only where it must".
 - **A day is KEPT Gregorian; `DateCalendar::date` alone says which day of another calendar it is (#827).** `\h` is the
   calculated calendar with the 15th year leap (the standard's own examples), `\u` Microsoft's published table
@@ -44,10 +58,11 @@ paths:
 - Names come in the language of the RESULT's run (`field_language`): `date_language.rs`, `date_names.txt` (CLDR). A
   field made or changed in right-to-left text gets `<w:rtl/>` on its code (`with_field_code_spelled`).
 - A right-to-left paragraph is offered a Gregorian and a Hijri date (`FieldButtons`), any other the one date.
-- Browser: `list-number-look`, `list-numbering-word`, `paste-web-lists`, `arabic-dates`, `field-update`.
+- Browser: `list-formats`, `heading-numbers`, `list-number-look`, `list-numbering-word`, `paste-web-lists`,
+  `arabic-dates`, `field-update`.
 
 ## Rules that stood in CLAUDE.md until 2026-12-24
 
-- **List keys follow Word (issues #752 / #768 / #744).** A collapsed Backspace at offset 0 of a list item or of a paragraph with a direct start indent is `CollapsedDelete::Outdent` in the ONE planner (`collapsed_delete_plan`): the item first leaves its list keeping its text indent as direct `w:ind`, then the indent steps back to the previous 720-twip stop, and only then does the paragraph join (`engine/src/list_edit.rs`, `DocumentTree::backspace_outdent_at`); each such press is its own undo step, never part of a #774 delete burst (`Engine::burst_for`). `Engine::resolve_tab_key` routes Tab by Word's rule: at an item's START (or over whole items) the level changes — on the list's FIRST item the whole list moves (`Command::ShiftListIndent`, that list alone) — also inside a table cell; elsewhere in a cell Tab walks cells; inside an item's text Tab is a tab character. `Command::SetListNumbering { Restart | Continue }` (the `@nge/ui` "Numbering options" menu) rebinds the item and every later item of its list. e2e: `list-edit-keys.spec.ts`.
+- **List keys follow Word (issues #752 / #768 / #744).** A collapsed Backspace at offset 0 of a list item or of a paragraph with a direct start indent is `CollapsedDelete::Outdent` in the ONE planner (`collapsed_delete_plan`): the item first leaves its list keeping its text indent as direct `w:ind`, then the indent steps back to the previous 720-twip stop, and only then does the paragraph join (`engine/src/list_edit.rs`, `DocumentTree::backspace_outdent_at`); each such press is its own undo step, never part of a #774 delete burst (`Engine::burst_for`). `Engine::resolve_tab_key` routes Tab by Word's rule: at an item's START (or over whole items) the level changes — on the list's FIRST item the whole list moves (`Command::ShiftListIndent`, that list alone) — also inside a table cell; elsewhere in a cell Tab walks cells; over whole paragraphs without a list it is the indent step of Ctrl+M (`FormatSelection`, #1109); inside a paragraph's or an item's text Tab is a tab character. `Command::SetListNumbering { Restart | Continue }` (the `@nge/ui` "Numbering options" menu) rebinds the item and every later item of its list. e2e: `list-edit-keys.spec.ts`.
 - **A list shows the number Word shows (issues #803 / #765 / #746 / #825).** Word counts per `<w:abstractNum>`, not per `<w:num>`: ONE rule, `engine::numbering::ListCounter`, for the reader and every edit; a new numbered list gets a definition of its own; `numbering.xml` is patched, never regenerated; what nothing uses is not saved; one speller for every counter (`engine::counter_format`). Rules and Word's measured sequences: `.claude/rules/docx.md` "How lists count". A spec that checks saved numbers uses `packageMarkers` (`ts/e2e/helpers/lists.ts`), a Word-rule reader that shares nothing with the engine. e2e: `list-numbering-word.spec.ts`.
 - **A command that evaluates DATE / TIME fields says so (issues #793 / #751).** `CommandMeta::reads_clock` (F9, Insert Field, saves, exports, opens): `EngineClient` stamps it with the time it was issued, the worker installs that clock (`SetRenderDate`) right before the command in the same queue task and journals it right before the command's own row, so a replay reads the same time. `ts/src/engine/render-clock.ts` `clockAfter` alone decides whether the clock stays in force: a save, an export or a refused command puts the previous one back, a command that changed nothing repaints. The engine core never reads a wall clock; never send `SET_RENDER_DATE` by hand.

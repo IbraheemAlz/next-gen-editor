@@ -24,6 +24,7 @@ import { createPopover } from './createPopover';
 import { Dialog } from './Dialog';
 import { focusEditorInput } from './focus';
 import { Chevron, Icon } from './icons';
+import { t } from './language';
 import { Submenu } from './PageBordersMenu';
 import { fromHex, STANDARD_COLORS, themePalette, type PaletteColor } from './pagePalette';
 import { pictureToolsFor, type PictureTools } from './pictureToolsState';
@@ -108,7 +109,7 @@ const MoreColors: Component<{
             footer={
                 <>
                     <button class="nge-btn" type="button" onClick={close}>
-                        Cancel
+                        {t('Cancel')}
                     </button>
                     <button
                         class="nge-btn nge-btn--primary"
@@ -116,14 +117,14 @@ const MoreColors: Component<{
                         disabled={fromHex(hex()) === undefined}
                         onClick={pick}
                     >
-                        OK
+                        {t('OK')}
                     </button>
                 </>
             }
         >
             <div class="nge-page-marks__form">
                 <label class="nge-page-marks__field">
-                    <span>Hex</span>
+                    <span>{t('Hex')}</span>
                     <input
                         class="nge-page-marks__input"
                         type="text"
@@ -142,7 +143,7 @@ const MoreColors: Component<{
                     />
                 </label>
                 <label class="nge-page-marks__field">
-                    <span>Color</span>
+                    <span>{t('Color')}</span>
                     <input
                         class="nge-page-marks__color"
                         type="color"
@@ -206,8 +207,8 @@ export const ShapeFillMenu: Component = () => {
     const [more, setMore] = createSignal(false);
     const why = () => {
         if (!tools.picture()) return undefined;
-        if (!look()) return NOT_ONE_SHAPE;
-        return look()?.can_fill ? undefined : 'A line has no area to fill';
+        if (!look()) return t(NOT_ONE_SHAPE);
+        return look()?.can_fill ? undefined : t('A line has no area to fill');
     };
     const pick = (color: Pick<PaletteColor, 'hex' | 'theme'> | undefined) => {
         menu.close();
@@ -220,12 +221,12 @@ export const ShapeFillMenu: Component = () => {
             <button
                 class="nge-btn"
                 type="button"
-                title={gate.title(why() ?? 'The color inside it')}
+                title={gate.title(why() ?? t('The color inside it'))}
                 disabled={!look()?.can_fill || gate.locked()}
                 {...menu.trigger}
             >
                 <Icon name="shape-fill" />
-                <span class="nge-btn__word">Shape Fill</span>
+                <span class="nge-btn__word">{t('Shape Fill')}</span>
                 <Chevron />
             </button>
             <Show when={menu.open()}>
@@ -234,8 +235,8 @@ export const ShapeFillMenu: Component = () => {
                         menu={menu}
                         color={look()?.fill}
                         painted={look()?.filled ?? false}
-                        none="No Fill"
-                        more="More Fill Colors…"
+                        none={t('No Fill')}
+                        more={t('More Fill Colors…')}
                         onPick={pick}
                         onMore={() => setMore(true)}
                     />
@@ -243,7 +244,7 @@ export const ShapeFillMenu: Component = () => {
             </Show>
             <MoreColors
                 open={more()}
-                title="Fill color"
+                title={t('Fill color')}
                 first={hexOf(look()?.fill) ?? '#ffffff'}
                 onPick={(hex) => pick({ hex })}
                 onClose={() => setMore(false)}
@@ -294,14 +295,14 @@ export const ShapeOutlineMenu: Component = () => {
                 type="button"
                 title={gate.title(
                     tools.picture() && !look()
-                        ? NOT_ONE_SHAPE
-                        : 'The color, the weight and the dashes of its outline',
+                        ? t(NOT_ONE_SHAPE)
+                        : t('The color, the weight and the dashes of its outline'),
                 )}
                 disabled={!look() || gate.locked()}
                 {...menu.trigger}
             >
                 <Icon name="shape-outline" />
-                <span class="nge-btn__word">Shape Outline</span>
+                <span class="nge-btn__word">{t('Shape Outline')}</span>
                 <Chevron />
             </button>
             <Show when={menu.open()}>
@@ -310,13 +311,13 @@ export const ShapeOutlineMenu: Component = () => {
                         menu={menu}
                         color={look()?.outline}
                         painted={look()?.outlined ?? false}
-                        none="No Outline"
-                        more="More Outline Colors…"
+                        none={t('No Outline')}
+                        more={t('More Outline Colors…')}
                         onPick={pick}
                         onMore={() => setMore(true)}
                     />
                     <div role="separator" class="nge-menu__separator" />
-                    <Submenu label="Weight" menu={weights}>
+                    <Submenu label={t('Weight')} menu={weights}>
                         <For each={OUTLINE_WEIGHTS}>
                             {(w) => (
                                 <li role="none">
@@ -329,14 +330,16 @@ export const ShapeOutlineMenu: Component = () => {
                                             send({ outline_width_emu: w.pt * EMU_PER_PT })
                                         }
                                     >
-                                        <bdi class="nge-shape-line__name">{w.label}</bdi>
+                                        <bdi class="nge-shape-line__name">
+                                            {t('{n} pt', { n: w.written })}
+                                        </bdi>
                                         <LineSample pt={w.pt} sample="" />
                                     </button>
                                 </li>
                             )}
                         </For>
                     </Submenu>
-                    <Submenu label="Dashes" menu={dashes}>
+                    <Submenu label={t('Dashes')} menu={dashes}>
                         <For each={OUTLINE_DASHES}>
                             {(d) => (
                                 <li role="none">
@@ -347,7 +350,7 @@ export const ShapeOutlineMenu: Component = () => {
                                         type="button"
                                         onClick={() => send({ outline_dash: d.id })}
                                     >
-                                        <span class="nge-shape-line__name">{d.label}</span>
+                                        <span class="nge-shape-line__name">{t(d.label)}</span>
                                         <LineSample pt={1.5} sample={d.sample} />
                                     </button>
                                 </li>
@@ -358,7 +361,7 @@ export const ShapeOutlineMenu: Component = () => {
             </Show>
             <MoreColors
                 open={more()}
-                title="Outline color"
+                title={t('Outline color')}
                 first={hexOf(look()?.outline) ?? '#000000'}
                 onPick={(hex) => pick({ hex })}
                 onClose={() => setMore(false)}
@@ -375,8 +378,8 @@ export const TextMarginsButton: Component = () => {
     const insets = () => look()?.insets;
     const why = () => {
         if (!tools.picture()) return undefined;
-        if (!look()) return NOT_ONE_SHAPE;
-        return insets() ? undefined : 'There is no text in it';
+        if (!look()) return t(NOT_ONE_SHAPE);
+        return insets() ? undefined : t('There is no text in it');
     };
     const setSide = async (side: InsetSide, pt: number) => {
         const now = insets();
@@ -393,16 +396,20 @@ export const TextMarginsButton: Component = () => {
             <button
                 class="nge-btn"
                 type="button"
-                title={gate.title(why() ?? 'The space between its edge and its text')}
+                title={gate.title(why() ?? t('The space between its edge and its text'))}
                 disabled={!insets() || gate.locked()}
                 {...popover.trigger}
             >
                 <Icon name="text-margins" />
-                <span class="nge-btn__word">Text Margins</span>
+                <span class="nge-btn__word">{t('Text Margins')}</span>
                 <Chevron />
             </button>
             <Show when={popover.open()}>
-                <div class="nge-popover nge-text-margins" aria-label="Text margins" {...popover.box}>
+                <div
+                    class="nge-popover nge-text-margins"
+                    aria-label={t('Text margins')}
+                    {...popover.box}
+                >
                     <For each={INSET_SIDES}>
                         {(s) => (
                             <ToolbarNumber
@@ -410,10 +417,12 @@ export const TextMarginsButton: Component = () => {
                                 step={0.05}
                                 min={0}
                                 max={1584}
-                                face={s.label}
+                                face={t(s.label)}
                                 data-nge-command="SET_SHAPE_LOOK"
-                                label={`${s.label} text margin (inches)`}
-                                title={gate.title(`${s.label}: the space beside the text`)}
+                                label={t(s.name)}
+                                title={gate.title(
+                                    t('{side}: the space beside the text', { side: t(s.label) }),
+                                )}
                                 value={(insets()?.[s.side] ?? 0) / EMU_PER_PT}
                                 disabled={!insets() || gate.locked()}
                                 onCommit={(pt) => setSide(s.side, pt)}
@@ -424,8 +433,10 @@ export const TextMarginsButton: Component = () => {
                         class="nge-text-margins__fit"
                         title={
                             fits() === undefined
-                                ? 'The lines of this text do not run across the box: its height cannot follow them'
-                                : 'The box grows and shrinks with its text'
+                                ? t(
+                                      'The lines of this text do not run across the box: its height cannot follow them',
+                                  )
+                                : t('The box grows and shrinks with its text')
                         }
                     >
                         <input
@@ -435,7 +446,7 @@ export const TextMarginsButton: Component = () => {
                             disabled={fits() === undefined || gate.locked()}
                             onChange={toggleFit}
                         />
-                        Resize shape to fit text
+                        {t('Resize shape to fit text')}
                     </label>
                 </div>
             </Show>

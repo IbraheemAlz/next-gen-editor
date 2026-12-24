@@ -52,7 +52,7 @@ fn a_field_is_live_unless_it_is_locked_or_part_of_a_locked_one() {
 
 #[test]
 fn a_locked_field_has_no_other_value_than_its_own() {
-    let env = FieldEnv::default().with_page(Some("7".into()), Some(9));
+    let env = FieldEnv::default().with_page(Some((7, "7".into())), Some(9));
     assert_eq!(
         field(0, 1, "PAGE", false).evaluate_in(&env).as_deref(),
         Some("7")

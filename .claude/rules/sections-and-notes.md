@@ -1,11 +1,12 @@
 ---
 description: Page and column breaks, page setup of several sections, sections that share a page, balanced columns, the footnote area.
 paths:
-  - "crates/engine/src/{page_breaks,section_scope,page_setup}*.rs"
-  - "crates/engine-wasm/src/{break_commands,page_setup_commands,block_paths,note_separators}*.rs"
+  - "crates/engine/src/{page_breaks,section_scope,page_setup,note_marks,note_orphans}*.rs"
+  - "crates/engine-wasm/src/{break_commands,page_setup_commands,block_paths,note_}*.rs"
   - "crates/layout/src/{column_balance,note_separator,note_columns_tests,shared_page_tests}*.rs"
   - "crates/layout/src/paginate/**"
   - "crates/format-docx/src/schema/{breaks,ct_sectpr}.rs"
+  - "crates/format-docx/src/{gone_parts,writer_note_tests}.rs"
   - "packages/ui/src/{LayoutControls,OrientationMenu,SizeMenu,pageSizes}*"
 ---
 
@@ -18,6 +19,11 @@ paths:
 - **Which sections a page-setup command is for has ONE reading, `engine::SectionScope`** (#998): the position
   named, every section the live selection touches, or all. A new one goes through `Engine::section_scope`.
   Turning the page turns its margins, top to side (#974); "exactly" stays with top and bottom.
+- **Page setup works in an open header or footer (#1113, measured):** for the section of its page, and the header
+  stays open. Such a command is `StoryPolicy::BodyAndBands` and ends in `Engine::commit_page_setup`, which finds the
+  page the header stands on now. A position sent with it would be one in the header and is not read.
+- **A document's first header belongs to the section where the chain begins (#1220), `engine::band_home`:** sections
+  are linked before there is any header, so what is typed on a later page stands on all of them.
 - **Sections that share a page (#1003).** The page keeps the size, bands, vertical margins and number of the
   section at its top. The next one stands `section_shift()` further in, in its own columns; its geometry
   waits (`next_geometry`) for the next page. A continuous section on other paper starts a page.
@@ -33,7 +39,13 @@ paths:
 - **Block paths are read off the finished pages** (`block_paths.rs`, by paragraph id), never predicted while
   blocks are pushed.
 - **The separator over the notes is a paragraph of the document (#928, `note_separators.rs`):** its formatting
-  is the room, the side and the indent of the line. 2 inches, 3.9 pt above the end of its paragraph.
+  is the room, the side and the indent of the line. 2 inches long, a fixed way above the baseline of its paragraph
+  (`layout::note_rule_rise`). The space in front of the first note counts whole, below the separator's own (#931).
+- **Endnotes stand below the text of their section, `paginate/endnote_bands.rs` (#1183).** Text in columns above them is
+  evened out first, whatever break follows (measured), and a page laid out only so far there is provisional. Where
+  sections share a page a band opens wherever text stands above the next note: one `NoteBand`, the later separators in
+  `NoteBand::reopened`; painters read `separator_rules`. Footnotes "below the text" stand below the endnotes of the
+  page (that order is not measured).
 - **Notes stand in the columns of the section they are referred to from (#722, `paginate/note_columns.rs`).**
   The notes of a page with the same columns are ONE text, set by the balance's trial flow. `set_notes`
   depends on its arguments alone, so what the fitter reserved is what the finished page shows: never position
@@ -45,6 +57,18 @@ paths:
   notes still fit; a row that must not be cut moves on whole. Only a page of the row's own may cut a note. The notes of
   a repeated header row stand once, with the row itself (`TableRowBox::repeated`). A note that finds no room waits for
   the next page (`FitPlan::leaves_a_note_out`), it is never dropped or clipped.
+- **The mark of a note is text (#1115):** as large and as high as its run says, on the page, in the PDF and in the file.
+  What makes it small and raised is Word's character style, `NoteKind::mark_style`; every door that makes a mark puts it
+  there, without the height of the text beside it. A mark whose run says nothing stands on the line. Never give marks a
+  size of their own again.
+- **The number in front of a note is no text for a delete key (#1191, Word):** `Paragraph::step_beside_own_number`; only
+  a selection over it takes it, there too as in Word.
+- **A note goes with its last reference (#1117), and that is decided by the SAVE.** The story stays in the model, so
+  that Undo is whole; `writer::written_notes` writes the notes something refers to
+  (`DocumentTree::all_note_reference_anchors`: struck and hidden text and a header no page shows count), and what only
+  a deleted one named leaves the package with it: picture, chart with its workbook, link rows, relationships part,
+  content type (`format-docx/src/gone_parts.rs`). A note the FILE had without a reference (`NotesDirty::orphans`) was
+  not deleted: its part stays byte for byte until something else writes it anew. Not measured in Word.
 - **A new header, footer or note opens in Word's style for it (#1069):** `DocumentTree::with_paragraph_styled`, the one
   place, at every door that makes one.
 - **From a reference to its note and back (#133): `note_nav.rs`, one command, `GoToNote`** (Ctrl+F8, a double-click on
@@ -53,6 +77,16 @@ paths:
   `LINK_TARGET.note`.
 - **What a reference shows outside the page (copy, export, tip) is `Engine::painted_note_markers`** (#238), handed to
   the model as `NoteLabels`; document order only without a layout.
+- **Notes count as a reader meets them (#319; not measured: Word offers no note in a band):** each page from its header
+  through its text to its footer. One note has one number and stands once, on the page of its first reference
+  (`notes_asked_for_again`, an input of the incremental layout). Whoever lists notes takes
+  `DocumentTree::notes_in_order`, never the references. A page that sections share has the header of the first.
+- **Where a header or a footer refers to a note, or footnotes count anew on each page, only the pages say the numbers**
+  (`engine-wasm/src/note_numbers.rs`): the layout is made with those of the last pages and checked, so typing costs one
+  (#236). Notes on pages not laid out yet have the number the text says; laying these out is no edit, so the worker asks
+  `note_numbers_moved` after a repaint and the screen reader's mirror follows (#237).
+- **Room for a footer's notes is kept from the top of its page** (`paginate/band_notes.rs`), they are placed when it is
+  turned; one that finds a note going on in front of it waits for the next page.
 - **A page break in a band, a note or a text box ends its line (#930, measured in Word),** nothing more; in a table
   cell it does nothing (#256): `cell_breaks::{in_story, Place}`.
 - A new field of `Paginator`, `PendingNote` or `NoteCarry` that changes the layout is part of a `FlowPoint`

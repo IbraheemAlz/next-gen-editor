@@ -12,7 +12,8 @@
  * Both ask twice. What is typed cannot be seen, and a file with a mistyped
  * password is lost.
  */
-import type { Event } from '@nge/core';
+import { tEngine, type Event } from '@nge/core';
+import { t } from './language';
 import { stripCommandPrefix } from './openErrorCopy';
 
 export type PasswordQuestion = 'change' | 'save';
@@ -70,9 +71,9 @@ export function createPasswordFlow(deps: PasswordFlowDeps): PasswordFlow {
         let error: string | undefined;
         try {
             const evt = await deps.set(password);
-            if (evt.type === 'ERROR') error = stripCommandPrefix(evt.message);
+            if (evt.type === 'ERROR') error = tEngine(stripCommandPrefix(evt.message));
         } catch {
-            error = 'Nothing was changed because the editor restarted. Try again.';
+            error = t('Nothing was changed because the editor restarted. Try again.');
         }
         asked.sending = false;
         /* Closed meanwhile: nobody waits for this answer. */
@@ -94,8 +95,8 @@ export function createPasswordFlow(deps: PasswordFlowDeps): PasswordFlow {
         async answer(password, again) {
             if (open === undefined || password === '') return;
             if (password === again) await send(password);
-            else if (again === '') show(open, 'Type the password a second time.');
-            else show(open, 'The passwords do not match.');
+            else if (again === '') show(open, t('Type the password a second time.'));
+            else show(open, t('The passwords do not match.'));
         },
         remove: () => send(undefined),
         typed() {
@@ -114,13 +115,20 @@ export function passwordText(
     documentName: string | undefined,
 ): string {
     if (question === 'save') {
-        const subject = documentName ? `“${documentName}”` : 'This document';
-        return (
-            `${subject} has a password, and the editor does not keep passwords when the page is ` +
-            'loaded again. Type it to save the document with it.'
-        );
+        return documentName
+            ? t(
+                  '“{name}” has a password, and the editor does not keep passwords when the page is ' +
+                      'loaded again. Type it to save the document with it.',
+                  { name: documentName },
+              )
+            : t(
+                  'This document has a password, and the editor does not keep passwords when the page is ' +
+                      'loaded again. Type it to save the document with it.',
+              );
     }
-    return protectedNow
-        ? 'This document has a password. Type a new one to change it.'
-        : 'Nobody can open the saved file without this password.';
+    return t(
+        protectedNow
+            ? 'This document has a password. Type a new one to change it.'
+            : 'Nobody can open the saved file without this password.',
+    );
 }

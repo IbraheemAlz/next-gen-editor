@@ -15,12 +15,12 @@ use format_docx::shape_look::LookTheme;
 
 fn to_new_shape(shape: ShapePreset) -> (NewShape, &'static str) {
     match shape {
-        ShapePreset::Line => (NewShape::Line, "Line"),
-        ShapePreset::Arrow => (NewShape::Arrow, "Arrow"),
-        ShapePreset::Rectangle => (NewShape::Rectangle, "Rectangle"),
-        ShapePreset::RoundedRectangle => (NewShape::RoundedRectangle, "Rounded rectangle"),
-        ShapePreset::Ellipse => (NewShape::Ellipse, "Ellipse"),
-        ShapePreset::SpeechBubble => (NewShape::SpeechBubble, "Speech bubble"),
+        ShapePreset::Line => (NewShape::Line, "Line inserted"),
+        ShapePreset::Arrow => (NewShape::Arrow, "Arrow inserted"),
+        ShapePreset::Rectangle => (NewShape::Rectangle, "Rectangle inserted"),
+        ShapePreset::RoundedRectangle => (NewShape::RoundedRectangle, "Rounded rectangle inserted"),
+        ShapePreset::Ellipse => (NewShape::Ellipse, "Oval inserted"),
+        ShapePreset::SpeechBubble => (NewShape::SpeechBubble, "Speech bubble inserted"),
     }
 }
 
@@ -43,7 +43,7 @@ impl Engine {
             let why = "a table inside a table cannot hold one yet";
             return refused(ErrorKind::InTableCell, why);
         }
-        let (new, name) = to_new_shape(shape);
+        let (new, said) = to_new_shape(shape);
         let doc = self.with_selection_page(DocumentTree::clone);
         let pos = to_engine_pos(at.clone());
         let theme = LookTheme::of(self.undo.current());
@@ -78,7 +78,7 @@ impl Engine {
         self.selection = Some(caret_at(behind.clone()));
         self.reclamp_selection();
         self.select_inserted_object(&behind);
-        self.announce(AnnouncementPriority::Polite, format!("{name} inserted"));
+        self.announce(AnnouncementPriority::Polite, said);
         self.dirty.invalidate(full_page_rect(self.scale()));
         if let Err(e) = self.maybe_repaint_result() {
             return *e;

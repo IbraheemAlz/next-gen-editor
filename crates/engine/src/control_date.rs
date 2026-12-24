@@ -39,6 +39,7 @@ mod tests {
             format: format.into(),
             language: language.into(),
             calendar,
+            ..DateSpec::default()
         }
     }
 

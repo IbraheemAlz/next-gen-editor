@@ -18,7 +18,7 @@ fn text<const N: usize>(paragraphs: [&str; N]) -> DocumentTree {
 }
 
 fn words(doc: &DocumentTree) -> Vec<ChangeWords> {
-    doc.change_words(&doc.revision_entries())
+    doc.change_words(&doc.revision_entries(), &|| doc.note_markers())
 }
 
 /// The first paragraph as `edit` leaves it.
@@ -83,7 +83,7 @@ fn the_records_of_one_change_name_the_same_one() {
         .expect("a plain range")
         .doc;
     let entries = doc.revision_entries();
-    let words = doc.change_words(&entries);
+    let words = doc.change_words(&entries, &|| doc.note_markers());
     let of = |kind| {
         let of_kind = entries.iter().zip(&words);
         of_kind

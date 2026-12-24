@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, burst, ribbonTool, settle } from './helpers/editor';
+import { openTableMenu } from './helpers/tables';
 
 /* Issue #442 — a structural edit made through the UI with review mode on
  * is tracked: "Insert row below" from the table context menu records an
@@ -83,11 +84,7 @@ test('review mode: Insert row below from the table menu is tracked, listed, and 
     await expect(rows).toHaveCount(0);
 
     /* The caret is in a cell: the context menu offers the row commands. */
-    await page.evaluate(() => {
-        document.body.dispatchEvent(
-            new MouseEvent('contextmenu', { clientX: 200, clientY: 200, bubbles: true, cancelable: true }),
-        );
-    });
+    await openTableMenu(page);
     await page.getByRole('menuitem', { name: 'Insert row below' }).click();
     await expect(tableRows).toHaveCount(3);
 
@@ -113,11 +110,7 @@ test('review mode: Reject all removes a row inserted from the table menu', async
         { type: 'TOGGLE_TRACK_CHANGES', enabled: true },
     ]);
     const tableRows = page.locator('table[role="table"] tr[role="row"]');
-    await page.evaluate(() => {
-        document.body.dispatchEvent(
-            new MouseEvent('contextmenu', { clientX: 200, clientY: 200, bubbles: true, cancelable: true }),
-        );
-    });
+    await openTableMenu(page);
     await page.getByRole('menuitem', { name: 'Insert row above' }).click();
     await expect(tableRows).toHaveCount(3);
     await (await ribbonTool(page, 'Review', 'Reject all revisions')).click();

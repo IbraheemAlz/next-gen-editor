@@ -14,6 +14,7 @@
 //! lets hold runs and tracked changes only: a link over its word is always
 //! around it, and one over a part of the word leaves no guide.
 
+use super::links::link_elements;
 use super::{Boundaries, OutMarker, PairEnd, Piece};
 use engine::content_control::is_phonetic_guide;
 use engine::{MarkerRole, Paragraph, SourceMarker};
@@ -161,14 +162,14 @@ fn wrappers(para: &Paragraph) -> Vec<(u32, u32, u32, &SourceMarker)> {
 /// The ids of the phonetic guides a link begins or ends in: the link stays,
 /// the word is ordinary text.
 pub(super) fn guides_cut_by_links(para: &Paragraph) -> Vec<u32> {
-    if para.hyperlinks.is_empty() {
+    if link_elements(para).next().is_none() {
         return Vec::new();
     }
     let mut guides = wrappers(para);
     guides.retain(|(_, s, e, start)| {
         let cuts =
             |h: &engine::Hyperlink| h.start < *e && *s < h.end && !(h.start <= *s && *e <= h.end);
-        is_phonetic_guide(&start.xml) && para.hyperlinks.iter().any(cuts)
+        is_phonetic_guide(&start.xml) && link_elements(para).any(cuts)
     });
     guides.into_iter().map(|(id, ..)| id).collect()
 }

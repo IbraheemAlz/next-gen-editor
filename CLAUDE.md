@@ -93,6 +93,7 @@ Each file is loaded when a file it is about is read; read it yourself before you
 - `clipboard-and-links.md`: Clipboard, HTML, links
 - `text-model.md`: Text, characters, styles, formatting commands
 - `equations.md`: Equations: typing, changing, their size and colour (issues #898 / #1027 / #899)
+- `formatting-marks.md`: Formatting marks (issue #1261)
 - `lists-and-dates.md`: Lists, numbers, date fields
 - `tab-stops.md`: Tab stops of styles and paragraphs
 - `tables.md`: Tables
@@ -102,6 +103,7 @@ Each file is loaded when a file it is about is read; read it yourself before you
 - `qa-harnesses.md`: Fuzzing, memory, performance and picture harnesses
 - `doc-import.md`: Legacy `.doc` import (issue #567)
 - `docx.md`: `.docx` round-trip rules
+- `interface-language.md`: The interface in English and Arabic (issue #454)
 - `page-numbers.md`: Page numbers (issues #1050 / #1051 / #784)
 - `performance.md`: Speed of long documents (issues #922 / #870 / #829)
 - `render.md`: Render / layout rules
@@ -177,7 +179,7 @@ D5.10 are external/human sign-offs, not code.
   tag-triggered (`v*`): builds the WASM artifact + static site + SBOM and
   publishes a GitHub Release, but only after its `ci` job (issue #691: ci.yml
   reused through `workflow_call`, so the tagged commit runs the same blocking
-  `rust-native` / `wasm` / `e2e` gates as `main`) is green. Cosign signing is a
+  `rust-lint` / `rust-native` / `wasm` / `e2e` gates as `main`) is green. Cosign signing is a
   commented-out stub.
 
 ## SDK architecture — the "Monaco Standard" (post-`beta.3`)
@@ -333,17 +335,18 @@ Engine backlog" references a real issue.
   literal); that needs the shell-origin command trace of issue #724.
 - `cargo clippy --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings`
   (issue #437) — the fuzz crate is its own workspace, so the workspace clippy
-  run never lints it; `ci.yml`'s `rust-native` job runs this as its own step.
+  run never lints it; `ci.yml`'s `rust-lint` job runs this as its own step.
 - `cargo check --manifest-path fuzz/Cargo.toml` — the D5.5 fuzz crate
   compiles. `cargo test --manifest-path fuzz/Cargo.toml` (issue #229) — the
   fuzz crate's own unit tests, including the #186/#187 regression-seed
-  checks. Both run inside `ci.yml`'s blocking `rust-native` job, alongside
-  fmt/clippy/`cargo test --workspace` — not a separate silent lane.
-- CI (`ci.yml`), blocking: `rust-native` (fmt + clippy + `cargo test
-  --workspace` + `--features fuzz-native` + shape-regression + roundtrip + the two fuzz-crate steps
-  above; 30 min cap), `wasm` (build + size
+  checks. Both run in `ci.yml`'s blocking `rust-lint` job, behind fmt and clippy.
+- CI (`ci.yml`), blocking: `rust-lint` (fmt + clippy + the two fuzz-crate steps
+  above), `rust-native` (`cargo test --workspace` + `--features fuzz-native` +
+  shape-regression + roundtrip + parity; 30 min cap each), `wasm` (build + size
   budget + `wasm-pack test` + the `engine-wasm-pkg` artifact upload),
-  `e2e` (this suite, issue #230). Non-blocking (`continue-on-error: true`):
+  `e2e` (this suite, issue #230, in four parts side by side: `--shard`, about 50
+  tests a minute each, 20 min cap; add a part when one comes near it).
+  Non-blocking (`continue-on-error: true`):
   `qa-harness` runs `tools/visual-diff --tier A` (capped at 3 min), then
   `first-paint.spec.ts` in a window under `xvfb-run` (issue #699), then
   `tools/pdf-validate --corpus tier-a --profile 1b --strict` (issue #258,

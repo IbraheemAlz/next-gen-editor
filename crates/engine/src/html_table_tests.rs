@@ -4,7 +4,7 @@
 use crate::html::{HtmlTarget, from_html_blocks_into, to_clipboard_html};
 use crate::{
     Block, BorderStroke, BorderStyle, CellBorders, CellMargins, DocumentTree, Paragraph, Table,
-    TableCell, TableProperties, TableRow,
+    TableCell, TableProperties, TableRow, VMergeRole,
 };
 
 fn stroke(size_eighth_pt: u16) -> Option<BorderStroke> {
@@ -138,12 +138,45 @@ fn hostile_markup_is_read_in_one_pass() {
         merges_to_the_end("<tr><td>x", MANY),
         merges_to_the_end("<tr>", MANY),
         merges_to_the_end("<tr><td colspan=63>x", MANY),
+        format!("<style>{}{{{}}}</style><p>x", many("a,"), many("b:c;")),
+        format!(
+            "<style>.a{{{}:1}}</style>{}",
+            many("long"),
+            many("<p class=a>")
+        ),
+        format!(
+            "<style>{}</style>{}",
+            ('a'..='p').map(long_rule).collect::<String>(),
+            "<b class='a b c d e f g h i j k l m n o p'></b>".repeat(MANY / 10)
+        ),
+        overlapping("<b>", "</b>"),
+        overlapping("<div>", "</div>"),
     ];
     for page in &pages {
         let blocks = paste(page);
         assert!(blocks.len() <= 4 * MANY, "{}", &page[..40]);
         crate::html::from_html_document(page);
     }
+}
+
+/// `.a{…}`, 48 declarations of 250 bytes each.
+fn long_rule(class: char) -> String {
+    let value = "v".repeat(250);
+    let declared: String = (0..48).map(|n| format!("{class}{n}:{value};")).collect();
+    format!(".{class}{{{declared}}}")
+}
+
+/// 440 open elements, 31 `<b>` with 25,000 bytes of style in the innermost,
+/// and the end of each of the 440: the style is read again for every one.
+fn overlapping(open: &str, close: &str) -> String {
+    let dressed = format!("<b style='{}'>", "color:red;".repeat(2_500));
+    [
+        open.repeat(440),
+        dressed.repeat(31),
+        "x".into(),
+        close.repeat(440),
+    ]
+    .concat()
 }
 
 /// A first row whose cells 3 to 33 reach down to the end of the table, then
@@ -175,6 +208,62 @@ fn a_table_ends_where_no_cell_may_be_added_any_more() {
     assert_eq!(t.rows[2_048].cells.len(), 33);
     assert_eq!(t.rows[2_049].cells.len(), 1);
     assert_eq!(t.rows[5_000].cells.len(), 1);
+}
+
+/// The merges of a table, read cell by cell and in one pass over it.
+#[test]
+fn the_merges_of_a_table_are_read_in_one_pass() {
+    let mut seed = 1145_u32;
+    let mut below = |n: u32| {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        (seed >> 16) % n
+    };
+    for _ in 0..200 {
+        let rows = (0..below(9) + 1).map(|_| {
+            let mut row = TableRow::default();
+            row.props.grid_before = below(2) as u8;
+            for _ in 0..below(4) + 1 {
+                let mut cell = TableCell::default();
+                cell.props.grid_span = below(3) as u8;
+                cell.props.v_merge = match below(4) {
+                    0 => VMergeRole::None,
+                    1 => VMergeRole::Restart,
+                    _ => VMergeRole::Continue,
+                };
+                row.cells.push(cell);
+            }
+            row
+        });
+        let t = Table {
+            rows: rows.collect(),
+            ..Default::default()
+        };
+        let (owners, spans) = (t.merge_owners(), t.row_spans());
+        for (r, row) in t.rows.iter().enumerate() {
+            for (c, start, _) in row.grid_extents() {
+                assert_eq!(
+                    t.owner_at_grid(r as u32, start as u32),
+                    Some(owners[r][c]),
+                    "row {r}, cell {c} of {t:?}"
+                );
+                let region = t.cell_region(r as u32, c as u32).expect("a cell");
+                let tall = region.bottom - region.top + 1;
+                let first = region.top == r as u32;
+                assert_eq!(spans[r][c], if first { tall } else { 0 });
+            }
+        }
+    }
+    /* One merge over all of a long table: cell by cell that is a walk over
+    3,600,000,000 cells. */
+    let blocks = paste(&format!(
+        "<table><tr><td rowspan=0>x{}",
+        "<tr>".repeat(59_999)
+    ));
+    let spans = table(&blocks).row_spans();
+    assert_eq!(
+        (spans.len(), spans[0][0], spans[59_999][0]),
+        (60_000, 60_000, 0)
+    );
 }
 
 /// A web page's cell may hold a table and nothing else. Word's never does: a
