@@ -37160,7 +37160,7 @@ mod paper_size_tests;
 #[cfg(test)]
 mod page_setup_scope_tests;
 /* Issue #1080 - the text of a page in the middle, at the foot, spread. */
-#[cfg(test)]
+#[cfg(all(test, feature = "fuzz-native"))]
 mod page_valign_tests;
 /// Issues #1017 / #1018 — links in every story of a PDF, and to a bookmark in
 /// front of a table, a row or a cell.

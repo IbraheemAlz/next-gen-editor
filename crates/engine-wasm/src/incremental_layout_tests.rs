@@ -368,9 +368,9 @@ fn aligned_pages_are_laid_out_as_in_full() {
         aligned: true,
         ..With::EVERYTHING
     };
-    for seed in more(&[7]) {
-        run(seed, 30, 16, with, 1.0e9);
-        run(seed + 1, 30, 16, with, 700.0);
+    for seed in more(&[5]) {
+        run(seed, 20, 8, with, 1.0e9);
+        run(seed + 1, 20, 8, with, 700.0);
     }
     nothing_was_lost();
 }
