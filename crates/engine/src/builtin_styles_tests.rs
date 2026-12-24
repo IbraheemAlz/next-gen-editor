@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::builtin_styles::{BUILTIN_PARAGRAPH_STYLES, builtin_paragraph_style};
+use crate::{DocumentTheme, FontClass, SchemeColor};
 
 fn pos(block: u32, offset: u32) -> LogicalPos {
     LogicalPos::new(BlockPath::top(block), offset)
@@ -247,4 +248,98 @@ fn applying_a_builtin_style_again_changes_nothing() {
     };
     let resized = styled.apply_style(a.clone(), b.clone(), big);
     assert!(resized.try_set_paragraph_style(a, b, h1()).is_some());
+}
+
+/// A document whose theme is not Office's.
+fn themed() -> DocumentTree {
+    let mut theme = DocumentTheme::default();
+    theme.colors.set(SchemeColor::Dark1, [0x10, 0x20, 0x30]);
+    theme.colors.set(SchemeColor::Dark2, [0x55, 0x00, 0x00]);
+    theme.colors.set(SchemeColor::Accent1, [0x2A, 0x9D, 0x8F]);
+    theme.fonts.major.latin = "Amiri".into();
+    let mut d = DocumentTree::from_text("HH");
+    d.theme = Some(std::sync::Arc::new(theme));
+    d
+}
+
+/// Issue #795 - in a document with a theme an added style is in the theme's
+/// colours and heading fonts, by reference; so is its character half.
+#[test]
+fn an_added_style_is_in_the_documents_theme() {
+    let d = themed();
+    let theme = d.theme.clone().unwrap();
+    let look = |id: &str| {
+        let (d, id) = d.with_style_for(id);
+        let run = d.styles[&id].run.clone();
+        if let Some(half) = d.styles[&id].link.as_deref() {
+            assert_eq!(d.char_styles[half].run, run, "{id}");
+        }
+        let color = run.color_theme.as_deref().map(|r| {
+            assert_eq!(run.color, theme.resolve_color(r), "{id}");
+            let by = r.shade.as_deref().or(r.tint.as_deref()).unwrap_or("-");
+            format!("{} {by}", r.color)
+        });
+        let fonts = run.font_bindings.as_deref();
+        let fonts: Vec<&str> = fonts
+            .iter()
+            .flat_map(|b| b.theme_attrs())
+            .map(|a| a.1)
+            .collect();
+        (color.unwrap_or_default(), fonts.join(" "))
+    };
+    const LATIN: &str = "majorHAnsi majorEastAsia majorHAnsi majorBidi";
+    const REST: &str = "majorEastAsia majorBidi";
+    for (id, color, fonts) in [
+        ("Heading1", "accent1 BF", LATIN),
+        ("Heading2", "accent1 BF", LATIN),
+        ("Heading3", "accent1 BF", REST),
+        ("Heading5", "accent1 BF", REST),
+        ("Heading7", "text1 A6", REST),
+        ("Heading9", "text1 D8", REST),
+        ("Title", "", LATIN),
+        ("Subtitle", "text1 A6", REST),
+        ("Quote", "text1 BF", ""),
+        ("IntenseQuote", "accent1 BF", ""),
+        ("Caption", "text2 -", ""),
+        ("ListParagraph", "", ""),
+    ] {
+        assert_eq!(look(id), (color.to_owned(), fonts.to_owned()), "{id}");
+    }
+    let shown = heading1(&d).resolve_text_style(Some("Heading1"), None);
+    let font = shown.resolve_font(Some(&theme), FontClass::Latin, None);
+    assert_eq!(font.unwrap().family, crate::FontFamily::Amiri);
+
+    let (d, id) = d.with_char_style_for("SubtleReference");
+    let run = &d.char_styles[&id].run;
+    assert_eq!(
+        run.color,
+        theme.resolve_color(run.color_theme.as_deref().unwrap())
+    );
+    /* What the style menu shows is what it adds. */
+    for row in themed().style_gallery().iter().filter(|r| r.latent) {
+        let (d, id) = themed().with_style_for(&row.id);
+        let added = d.resolve_text_style(Some(&id), None);
+        assert_eq!(row.preview, Some(added), "{id}");
+    }
+}
+
+/// Without a theme there is nothing to refer to: Office's colours, and the
+/// body font.
+#[test]
+fn an_added_style_without_a_theme_says_what_it_is() {
+    let d = DocumentTree::from_text("HH");
+    for id in BUILTIN_PARAGRAPH_STYLES {
+        let run = d.with_style_for(id).0.styles[id].run.clone();
+        assert_eq!((run.color_theme, run.font_theme), (None, None), "{id}");
+        assert_eq!(run.font_bindings, None, "{id}");
+    }
+    let run = heading1(&d).styles["Heading1"].run.clone();
+    assert_eq!(run.color, Some([0x0F, 0x47, 0x61, 0xFF]));
+    let run = d.with_char_style_for("IntenseEmphasis").0.char_styles["IntenseEmphasis"]
+        .run
+        .clone();
+    assert_eq!(
+        (run.color, run.color_theme),
+        (Some([0x0F, 0x47, 0x61, 0xFF]), None)
+    );
 }

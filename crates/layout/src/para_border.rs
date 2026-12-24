@@ -55,12 +55,8 @@ use crate::border_paint::{
     BorderEdge, BorderPiece, BorderSide, BorderUnits, border_pieces, border_thickness,
 };
 use crate::boxes::{LayoutBlock, ParagraphBox};
-use engine::{BorderStroke, CellBorders};
+use engine::{BorderStroke, CellBorders, MAX_BORDER_SPACE_PT};
 use text_pipeline::ShapingDirection;
-
-/// The largest `w:space` of a border, in points (ECMA-376 `ST_PointMeasure`
-/// on borders; Word's dialog stops at 31, like page borders).
-const MAX_SPACE_PT: u16 = 31;
 
 /// How far the fill of a shaded paragraph without borders reaches outside
 /// its text area on both sides, in points (issue #822, measured in Word) —
@@ -230,7 +226,7 @@ impl ParagraphBorders {
     }
 
     fn space(&self, s: &BorderStroke) -> f32 {
-        f32::from(s.space_pt.unwrap_or(0).min(MAX_SPACE_PT)) * self.scale
+        f32::from(s.space_pt.unwrap_or(0).min(MAX_BORDER_SPACE_PT)) * self.scale
     }
 
     fn thickness(&self, s: &BorderStroke) -> f32 {

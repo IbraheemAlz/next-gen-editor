@@ -3461,21 +3461,8 @@ impl<'r> Paginator<'r> {
         if para.fields.is_empty() {
             return;
         }
-        let mut page_env = env.clone();
         for f in para.fields.iter_mut() {
-            /* Keyword dispatch lives on `engine::Field`; re-build a
-            synthetic Field just to evaluate — cheap, instructions are
-            short. */
-            let synthetic = engine::Field {
-                start: f.byte_range.start,
-                end: f.byte_range.end,
-                instruction: f.instruction.clone(),
-                span: None,
-                source: None,
-            };
-            /* Issue #782 — the names' language is the field's own. */
-            page_env.language = f.language;
-            if let Some(v) = synthetic.evaluate_in(&page_env) {
+            if let Some(v) = f.value(env) {
                 f.evaluated_text = Some(v);
             }
         }
@@ -3630,6 +3617,7 @@ impl<'r> Paginator<'r> {
             .page_num
             .format
             .render(page_number, self.field_env.language);
+        let number = (!self.fields_frozen).then(|| shown.clone());
         let env = self.field_env.with_page(Some(shown), None);
         let mut evaluate = |p: &mut ParagraphBox| Self::evaluate_fields_on_paragraph(p, &env);
         /* Issue #77 — the field-code view freezes every field. */
@@ -3678,6 +3666,7 @@ impl<'r> Paginator<'r> {
             decor: PageDecor {
                 columns: column_regions,
                 exact_margins: self.geometry.exact,
+                number,
                 ..Default::default()
             },
         };

@@ -206,3 +206,30 @@ const PINNED_THEME_LOADED_FACES_NO_THEME: u64 = 0x8bdc425b21c316fb;
 /// theme-less pin moved: the full stop after `Accent two and soft text`
 /// shapes with the words before it.
 const PINNED_THEME_WORD_DEFAULT: u64 = 0xad3203d104ac66f2;
+
+/// Issue #795 — a heading the document gets only now, from the style menu, is
+/// in the theme's heading font; from the third one on its Latin text stays in
+/// the body font, as Word defines them.
+#[test]
+fn an_added_heading_is_in_the_themes_heading_font() {
+    let mut engine = engine_with_shipped_faces(read(&theme_loaded_faces_docx()));
+    for (style, latin) in [("Heading2", "amiri"), ("Heading3", "liberation")] {
+        assert!(!engine.undo.current().styles.contains_key(style));
+        let range = BridgeLogicalRange {
+            start: bpos_top(1, 0),
+            end: bpos_top(2, 2),
+        };
+        crate::story_tab_tests::apply(
+            &mut engine,
+            Command::ApplyStyle {
+                range: Some(range),
+                style_id: Some(style.into()),
+            },
+        );
+        let (paras, _) = faces_by_paragraph(&engine);
+        let text = "Body text in the minor font,";
+        assert_eq!(face_of(&paras[1], text), [latin], "{style}");
+        let text = "نص عربي بخط السمة";
+        assert_eq!(face_of(&paras[2], text), ["amiri"], "{style}");
+    }
+}
