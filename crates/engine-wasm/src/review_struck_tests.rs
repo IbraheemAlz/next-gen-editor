@@ -2,6 +2,7 @@
 //! moves the caret and does nothing else: there is no step to undo, the
 //! document has not changed and nothing of it is written anew.
 
+use super::caret_in_result::tests as dates;
 use super::review_look_tests::{in_a_cell, select};
 use super::review_record_tests::{done, open, p, track};
 use super::tracked_story_tests::enter_story;
@@ -180,4 +181,99 @@ fn typing_keeps_its_own_end() {
     assert_eq!(caret(&e), bpos_top(0, 2));
     done(apply(&mut e, Command::Redo));
     assert_eq!(caret(&e), bpos_top(0, 3));
+}
+
+/// How deep the pages of [`long`] are laid out before the key.
+const LAID_OUT: f32 = 2_000.0;
+
+fn long() -> Engine {
+    let lines = (1..=2000).map(|i| format!("Line {i}"));
+    let mut e = engine_with(DocumentTree::from_paragraphs(lines));
+    track(&mut e, true);
+    e
+}
+
+fn lay_out_the_first_pages(e: &mut Engine) {
+    e.lazy_layout.min_target_y = LAID_OUT;
+    e.invalidate_layout_snapshot();
+}
+
+/// Over a long passage the caret comes to a page that was not laid out yet:
+/// the answer says where it stands there.
+#[test]
+fn the_caret_is_shown_on_the_page_it_went_to() {
+    let mut e = long();
+    let (start, end) = (bpos_top(0, 0), bpos_top(1999, 9));
+    /* The caret is at its start: nothing behind it is laid out. */
+    let backwards = |e: &mut Engine| {
+        lay_out_the_first_pages(e);
+        let (start, end) = (start.clone(), end.clone());
+        let caret = start.clone();
+        let range = BridgeLogicalRange { start, end };
+        done(apply(e, Command::SetSelection { range, caret }));
+        e.lazy_layout.min_target_y
+    };
+    let place = |evt: Event| match evt {
+        Event::SelectionChanged { caret, .. } => caret,
+        other => panic!("{other:?}"),
+    };
+    let key = Command::DeleteAtCaret {
+        forward: true,
+        by_word: false,
+    };
+    for what in ["struck", "struck already"] {
+        assert_eq!(backwards(&mut e), LAID_OUT);
+        let shown = place(apply(&mut e, key.clone()));
+        assert_eq!(caret(&e), end, "{what}");
+        let range = BridgeLogicalRange {
+            start: end.clone(),
+            end: end.clone(),
+        };
+        let caret = end.clone();
+        let there = place(apply(&mut e, Command::SetSelection { range, caret }));
+        assert!(there.y > 20_000.0, "{what}: {there:?}");
+        assert_eq!(shown, there, "{what}");
+    }
+}
+
+/// Where the page does not show the struck lines, a key behind them lays out
+/// as far as its own line stands on that page.
+#[test]
+fn a_key_lays_out_what_the_page_shows() {
+    use bridge::MarkupView as View;
+    for view in [View::NoMarkup, View::SimpleMarkup] {
+        let mut e = long();
+        select(&mut e, false, (0, 0), (1500, 0));
+        press(&mut e, false, false);
+        done(apply(&mut e, Command::SetMarkupView { view }));
+        select(&mut e, false, (1510, 9), (1510, 9));
+        lay_out_the_first_pages(&mut e);
+        let steps = e.undo.depth();
+        press(&mut e, false, false);
+        assert_eq!(e.undo.depth(), steps + 1, "{view:?}");
+        assert_eq!(caret(&e), bpos_top(1510, 8), "{view:?}");
+        assert_eq!(e.lazy_layout.min_target_y, LAID_OUT, "{view:?}");
+    }
+}
+
+/// Issue #1132 — over the struck letters of a date the key stays in it: the
+/// next one goes on there, and what is typed is the correction.
+#[test]
+fn over_the_struck_letters_of_a_date_the_caret_stays_in_it() {
+    let cases = [
+        (10, "<<", "23", "Riyadh, [2324/12/2026] is it."),
+        (17, ">", "7", "Riyadh, [24/12/20267] is it."),
+        (17, ">", "<<9", "Riyadh, [24/12/20926] is it."),
+    ];
+    for (at, over, then, shows) in cases {
+        let mut e = dates::opened(&dates::dated());
+        track(&mut e, true);
+        select(&mut e, false, (0, at), (0, at));
+        dates::keys(&mut e, over);
+        select(&mut e, false, (0, at), (0, at));
+        only_moves(&mut e, over, &|e| dates::keys(e, over));
+        dates::keys(&mut e, then);
+        let date = e.undo.current().nth_paragraph(0).expect("it");
+        assert_eq!(dates::marked(date), shows, "{over} {then}");
+    }
 }

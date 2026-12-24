@@ -18625,10 +18625,7 @@ impl Engine {
     fn go_to_selection(&mut self, range: BridgeLogicalRange, caret: BridgeLogicalPos) -> Event {
         let laid_out = self.lazy_layout.min_target_y;
         let reply = self.do_set_selection(range, caret);
-        match self.selection.as_ref().map(|s| s.caret.clone()) {
-            Some(caret) => self.arrived(&caret, laid_out, reply),
-            None => reply,
-        }
+        self.caret_arrived(laid_out, reply)
     }
 
     /// `Command::ExtendSelection` — keep the anchor, move the caret to `to`.
@@ -20609,20 +20606,22 @@ impl Engine {
     /// `new` is what a deletion made of `doc`, the tree the selection is in
     /// (the body, or the open story's), and `caret` where the caret goes.
     /// Issue #1446 — in review mode all of it can be struck already: then
-    /// `new` is `doc` itself and the caret goes over it.
+    /// `new` is `doc` itself and the caret goes over it. It may go far: struck
+    /// text stays, and the page behind a long passage is not laid out yet.
     fn commit_deletion(
         &mut self,
         doc: &DocumentTree,
         new: DocumentTree,
         caret: BridgeLogicalPos,
     ) -> Event {
-        if false && new.blocks.ptr_eq(&doc.blocks) {
-            return self.caret_goes_over(caret);
-        }
-        match self.story_active() {
+        let laid_out = self.lazy_layout.min_target_y;
+        let nothing_new = new.blocks.ptr_eq(&doc.blocks);
+        let reply = match self.story_active() {
+            _ if nothing_new => self.caret_goes_over(caret),
             true => self.commit_story_edit(&new, caret),
             false => self.commit_edit(new, caret),
-        }
+        };
+        self.caret_arrived(laid_out, reply)
     }
 
     /* ===========================================================

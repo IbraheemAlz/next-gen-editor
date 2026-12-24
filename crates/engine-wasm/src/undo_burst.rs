@@ -180,6 +180,7 @@ impl Engine {
     /// a move, no edit, so there is no step to undo. A key held down over it
     /// is one burst still: it goes on from there, and Redo ends there.
     pub(crate) fn caret_goes_over(&mut self, to: BridgeLogicalPos) -> Event {
+        let to = self.with_selection_doc(|d| clamp_pos(d, to));
         self.caret_affinity = CaretAffinity::default();
         self.store_selection(to.clone(), to, None);
         if self.undo.is_coalescing()
