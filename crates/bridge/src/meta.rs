@@ -616,7 +616,7 @@ command_meta! {
     SetParagraphAlign { .. } => M::FORMAT ; (),
     SetParagraphDirection { .. } => M::FORMAT ; (),
     // ---- Backlog sprint 7 ------------------------------------------------------
-    PasteHtml { .. } => M::EDIT.body_only().protection(P::Text) ; (html: T::Exempt("repaired by the HTML parser (engine::html), not here")),
+    PasteHtml { .. } => M::EDIT.protection(P::Text) ; (html: T::Exempt("repaired by the HTML parser (engine::html), not here")),
     // ---- Phase 5 PR 3 — tables ------------------------------------------------
     InsertTable { .. } => M::EDIT ; (),
     DeleteTable { .. } => M::EDIT ; (),

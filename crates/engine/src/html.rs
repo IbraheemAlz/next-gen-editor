@@ -1225,6 +1225,8 @@ pub struct HtmlTarget<'a> {
     /// The text's width where the fragment lands, in twips, when the
     /// caller knows it ([`Self::with_text_width`]).
     room: Option<i32>,
+    /// The kind of story that is ([`Self::landing_in`]).
+    pub(crate) place: PastePlace,
     /// The fragment's lists there.
     lists: FragmentLists,
     /// Issue #749 — the number formats of the fragment's Word list levels
@@ -1267,6 +1269,27 @@ pub enum PictureSkip {
     /// Issue #968 — not a picture but a drawing, a chart, a text box or a
     /// form field, which could not come along: its text stands for it.
     Drawing,
+    /// Issue #1084 — a text box where none can stand
+    /// ([`PastePlace::holds_text_boxes`]): its text stands for it.
+    TextBox,
+}
+
+/// The kind of story a fragment lands in ([`HtmlTarget::landing_in`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PastePlace {
+    #[default]
+    Body,
+    HeaderFooter,
+    /// A footnote or an endnote.
+    Note,
+    TextBox,
+}
+
+impl PastePlace {
+    /// Word has text boxes in the text, in headers and in footers only.
+    pub(crate) fn holds_text_boxes(self) -> bool {
+        matches!(self, PastePlace::Body | PastePlace::HeaderFooter)
+    }
 }
 
 /// What [`HtmlTarget::finish`] hands back for the target document.
@@ -1320,6 +1343,13 @@ impl<'a> HtmlTarget<'a> {
         self
     }
 
+    /// Issue #1084 — the fragment lands in a story of this kind, which may
+    /// not hold everything the text of a document can.
+    pub fn landing_in(mut self, place: PastePlace) -> Self {
+        self.place = place;
+        self
+    }
+
     /// Adopt pictures only, into a document whose media map is `existing`
     /// (no lists, no style cascade).
     pub fn media_only(existing: &'a HashMap<String, ImageBlob>) -> Self {
@@ -1343,6 +1373,7 @@ impl<'a> HtmlTarget<'a> {
             doc: None,
             numbering: None,
             room: None,
+            place: PastePlace::Body,
             lists: FragmentLists::default(),
             mso_lists: HashMap::new(),
             styled: None,

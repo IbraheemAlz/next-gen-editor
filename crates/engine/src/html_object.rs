@@ -192,6 +192,12 @@ impl HtmlTarget<'_> {
             self.media.skipped.push(PictureSkip::Drawing);
             return None;
         };
+        if matches!(pasted.object.kind, InlineKind::TextBox { .. })
+            && !self.place.holds_text_boxes()
+        {
+            self.media.skipped.push(PictureSkip::TextBox);
+            return None;
+        }
         self.media.added.extend(pasted.parts);
         self.charts.extend(pasted.charts);
         for story in pasted.object.stories_mut() {

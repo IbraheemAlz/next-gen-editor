@@ -1305,6 +1305,17 @@ impl StoryTarget {
         }
     }
 
+    /// Issue #1084 — what a paste into this story may bring.
+    fn paste_place(&self) -> engine::html::PastePlace {
+        use engine::html::PastePlace;
+        match self {
+            StoryTarget::Body => PastePlace::Body,
+            StoryTarget::Header { .. } | StoryTarget::Footer { .. } => PastePlace::HeaderFooter,
+            StoryTarget::Note { .. } => PastePlace::Note,
+            StoryTarget::TextBox { .. } => PastePlace::TextBox,
+        }
+    }
+
     /// The story this target edits (`None` for the body), as the engine
     /// addresses it — what a story transaction reads and writes back
     /// (`DocumentTree::story_blocks` / `with_story_blocks`). Two targets
@@ -23047,7 +23058,8 @@ impl Engine {
     }
 
     /// `Command::PasteHtml` (Backlog #12) — parse HTML into styled paragraphs
-    /// and splice them in at the caret, replacing any non-empty selection.
+    /// and splice them in at the caret, replacing any non-empty selection, in
+    /// the body or in the story being edited (issue #1084).
     /// The rich counterpart of `do_paste_plain`.
     fn do_paste_html(&mut self, html: String) -> Event {
         /* Issue #579 — a `data:` picture is registered under a key minted
@@ -23062,12 +23074,19 @@ impl Engine {
             .selection
             .as_ref()
             .map_or_else(|| bpos_top(0, 0), |s| s.caret.clone());
+        /* Issue #1084 — the story being edited, on its page. */
+        let place = self.active_story.paste_place();
+        if self.story_active() && self.story_blocks().is_none() {
+            return self.story_vanished();
+        }
+        let into = self.with_selection_page(DocumentTree::clone);
         let (blocks_in, mut adopted) = {
             let doc = self.undo.current();
-            let room = doc.text_area_at(&to_engine_pos(at.clone()).path);
+            let room = into.text_area_at(&to_engine_pos(at.clone()).path);
             let objects = format_docx::ObjectPaster::new(doc);
             let mut target = engine::html::HtmlTarget::new(doc)
                 .with_text_width(room.width_twips())
+                .landing_in(place)
                 .with_formula_reader(format_docx::pasted_formula)
                 .with_object_reader(&objects);
             let blocks = engine::html::from_html_blocks_into(&html, &mut target);
@@ -23090,13 +23109,8 @@ impl Engine {
         let (start, end) = ordered(sel.anchor, sel.caret);
         /* Issue #605 — as typing: the separators a double-click selects
         after a word stay before the next one. */
-        let end = typing_replace_end(
-            self.undo.current(),
-            &start,
-            end,
-            pasted_blocks_tail(&blocks_in),
-        );
-        let (mut base, start) = match self.paste_base("PasteHtml", &start, end) {
+        let end = typing_replace_end(&into, &start, end, pasted_blocks_tail(&blocks_in));
+        let (mut base, start) = match self.replace_base("PasteHtml", &into, &start, end) {
             Ok(d) => d,
             Err(e) => return *e,
         };
@@ -23139,7 +23153,12 @@ impl Engine {
         let new_doc = hidden_view::shown_paste(new_doc, &from, &caret);
         /* Issue #662 — with review mode on the stamp is recorded. */
         let new_doc = with_typed_direction(new_doc, &landing, &landing, typed, review);
-        let reply = self.commit_edit(new_doc, to_bridge_pos(caret));
+        let caret = to_bridge_pos(caret);
+        let reply = if self.story_active() {
+            self.commit_story_edit(&new_doc, caret)
+        } else {
+            self.commit_edit(new_doc, caret)
+        };
         with_pictures_not_pasted(reply, skipped)
     }
 
@@ -37061,6 +37080,7 @@ fn pictures_not_pasted(
                 PictureSkip::LinkedFile => bridge::PictureSkipReason::LinkedFile,
                 PictureSkip::NoData => bridge::PictureSkipReason::NoData,
                 PictureSkip::Drawing => bridge::PictureSkipReason::Drawing,
+                PictureSkip::TextBox => bridge::PictureSkipReason::TextBox,
             },
             count,
         })
@@ -37117,6 +37137,9 @@ mod clipboard_object_tests;
 /// Issue #805 — the pictures an opened page only links to (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod open_html_tests;
+/// Issue #1084 — text with its look pasted into a story (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod paste_in_story_tests;
 /// Issues #616 / #614 / #613 - a paste that leaves pictures behind says
 /// why; a pasted picture replaces the selection (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]

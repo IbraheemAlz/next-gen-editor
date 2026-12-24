@@ -51,16 +51,43 @@ const WHY: Record<PictureSkipReason, (n: number) => string> = {
     DRAWING: (n) =>
         `${plural(n, 'is', 'are')} of a kind that cannot be copied yet ` +
         '(SmartArt, an embedded object); only the text was pasted.',
+    TEXT_BOX: () =>
+        'cannot stand in a footnote, an endnote or another text box; only the text was pasted.',
 };
 
-/** `picture` or `drawing`: what `n` left behind. */
-function noun(n: PictureNotPasted): string {
+/** What was left behind, by the reason: one, several, and how to bring it
+ *  along after all. The order is that of the notice. */
+const NOUNS = {
+    picture: {
+        many: 'pictures',
+        way: 'Save a missing picture to your computer, then add it with Insert \u2192 Image.',
+    },
+    drawing: {
+        many: 'drawings',
+        way: 'To move a drawing inside its document, cut it and paste it.',
+    },
+    'text box': {
+        many: 'text boxes',
+        way: 'Paste a text box into the text of the document, a header or a footer.',
+    },
+} as const;
+
+type Noun = keyof typeof NOUNS;
+
+function noun(n: PictureNotPasted): Noun {
+    if (n.reason === 'TEXT_BOX') return 'text box';
     return n.reason === 'DRAWING' ? 'drawing' : 'picture';
 }
 
 /** One line for one reason: how many pictures, and why they are missing. */
 export function describePictureNotPasted(n: PictureNotPasted): string {
-    return `${n.count} ${plural(n.count, noun(n), `${noun(n)}s`)} ${WHY[n.reason](n.count)}`;
+    return `${n.count} ${plural(n.count, noun(n), NOUNS[noun(n)].many)} ${WHY[n.reason](n.count)}`;
+}
+
+/** `a`, `a and b`, `a, b and c`. */
+function listed(words: readonly string[]): string {
+    const last = words.at(-1) ?? '';
+    return words.length < 2 ? last : `${words.slice(0, -1).join(', ')} and ${last}`;
 }
 
 /**
@@ -72,19 +99,16 @@ export function pasteNotices(notes: readonly PictureNotPasted[]): RecoveryNotice
     const total = pictureNotPastedCount(notes);
     if (total === 0) return [];
     const left = notes.filter((n) => n.count > 0);
-    const kinds = [...new Set(left.map(noun))].sort().reverse();
-    const what = total === 1 ? `${kinds[0]} was` : `${kinds.map((k) => `${k}s`).join(' and ')} were`;
-    const ways: Record<string, string> = {
-        picture: 'Save a missing picture to your computer, then add it with Insert \u2192 Image.',
-        drawing: 'To move a drawing inside its document, cut it and paste it.',
-    };
+    const all = Object.keys(NOUNS) as Noun[];
+    const kinds = all.filter((k) => left.some((n) => noun(n) === k));
+    const what = total === 1 ? `${kinds[0]} was` : `${listed(kinds.map((k) => NOUNS[k].many))} were`;
     return [
         {
             kind: 'paste-notes',
             title: `${total} ${what} not pasted`,
             detail: 'What was left behind, and why:',
             lines: left.map(describePictureNotPasted),
-            action: kinds.map((k) => ways[k]).join(' '),
+            action: kinds.map((k) => NOUNS[k].way).join(' '),
         },
     ];
 }
