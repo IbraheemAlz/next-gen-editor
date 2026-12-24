@@ -520,9 +520,9 @@ fn tab_changes(b: &[u8], reaches: bool, out: &mut Vec<TabChange>) -> Option<()> 
     Some(())
 }
 
-/// The tab stops of a level that changes those `under` it. As in a `.docx`,
-/// a level that names any names all: its own, the inherited ones it leaves,
-/// and each one it takes away as a cleared one.
+/// The tab stops a level says that changes those `under` it: its own, and
+/// each inherited one it takes away as a cleared one. The others stay its
+/// style's, as in a `.docx`.
 fn tab_stops(under: &[TabStop], changes: &[TabChange]) -> Vec<TabStop> {
     if changes.is_empty() {
         return Vec::new();
@@ -541,18 +541,7 @@ fn tab_stops(under: &[TabStop], changes: &[TabChange]) -> Vec<TabStop> {
             }
         }
     }
-    for s in under.iter().filter(set) {
-        if !stops.iter().any(|t| twips(t) == twips(s)) {
-            stops.push(TabStop {
-                kind: TabKind::Clear,
-                leader: TabLeader::None,
-                ..*s
-            });
-        }
-    }
-    stops.sort_by(|a, b| a.position_pt.total_cmp(&b.position_pt));
-    stops.truncate(MAX_TAB_STOPS);
-    stops
+    engine::own_tab_stops(under, &[], &stops)
 }
 
 impl ParaProps {
@@ -582,7 +571,10 @@ impl ParaProps {
             P_JC => self.jc = p.operand.first().map(|&v| (v, false)),
             P_F_KEEP => props.keep_lines = bool8(p),
             P_F_KEEP_FOLLOW => props.keep_next = bool8(p),
-            P_F_PAGE_BREAK_BEFORE => props.page_break_before = bool8(p).unwrap_or(false),
+            P_F_PAGE_BREAK_BEFORE => {
+                props.page_break_before = bool8(p) == Some(true);
+                props.page_break_before_off = bool8(p) == Some(false);
+            }
             P_F_WIDOW_CONTROL => props.widow_control = bool8(p),
             /* sprmPOutLvl: 0-8 an outline level, 9 body text — the values
             OOXML's `w:outlineLvl` takes. */

@@ -17,7 +17,9 @@
 //! Measured on the pages of Word for the web, 2026-12-24; the page colour was
 //! not measured.
 
-use crate::{BlockPath, DocumentTree, PathStep, SpanStyle};
+use crate::{
+    BlockPath, DocumentTree, ParaProperties, Paragraph, PathStep, SpanStyle, StyleCascade,
+};
 
 /// A colour that says "none": it covers what a style gives and paints nothing.
 pub const NO_COLOR: [u8; 4] = [0; 4];
@@ -113,15 +115,48 @@ impl SpanStyle {
     }
 }
 
+impl ParaProperties {
+    /// The colour the paragraph's shading paints. [`Self::shading`] can say
+    /// "none" too, over the colour of its style.
+    pub fn fill(&self) -> Option<[u8; 4]> {
+        painted(self.shading)
+    }
+}
+
+impl StyleCascade<'_> {
+    /// Issue #217 — colour the paragraph itself. `None` is no colour: said
+    /// out loud where its style has one, for a paragraph that says nothing
+    /// shows the style's. A new fill keeps the pattern the paragraph draws
+    /// over it (issue #419).
+    pub fn set_direct_shading(
+        &self,
+        para: &mut Paragraph,
+        style_defaults: &ParaProperties,
+        color: Option<[u8; 4]>,
+    ) {
+        let style = para.style_id.as_deref();
+        let own = &mut para.direct_overrides;
+        own.shading = color;
+        if color.is_none() {
+            own.shading_pattern = None;
+            let inherited = self.para(style_defaults, style);
+            if inherited.fill().is_some() || inherited.shading_pattern.is_some() {
+                own.shading = Some(NO_COLOR);
+            }
+        }
+        let shown = self.resolve(style_defaults, style, own);
+        para.props.shading = shown.shading;
+        para.props.shading_pattern = shown.shading_pattern;
+    }
+}
+
 impl DocumentTree {
     /// What the text of the paragraph at `path` stands on where its run has no
     /// shading: the paragraph's own, else that of the innermost cell around it
     /// that has one. `None` for paper (the page's colour, a text box's fill are
     /// their owners' to say).
     pub fn text_ground_at(&self, path: &BlockPath) -> Option<[u8; 4]> {
-        let own = self
-            .paragraph_at_path(path)
-            .and_then(|p| painted(p.props.shading));
+        let own = self.paragraph_at_path(path).and_then(|p| p.props.fill());
         let cell = |at: usize| {
             let PathStep::Cell { row, col } = path.steps[at] else {
                 return None;

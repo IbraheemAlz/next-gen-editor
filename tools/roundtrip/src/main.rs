@@ -550,6 +550,9 @@ fn run_default() -> Result<()> {
     is read and kept. */
     own_format::run_style_edit_roundtrip()?;
     own_format::run_widow_control_roundtrip()?;
+    /* Step 330 — issues #217 / #431 / #1073: a stop, a line or a colour
+    beside those of the style. */
+    own_format::run_own_parts_roundtrip()?;
     /* Step 242 — issue #872: exact margins keep their sign beside another
     page-setup change. */
     page_setup::run_exact_margins_roundtrip()?;

@@ -46,7 +46,7 @@ fn fill_of(
     direction: ShapingDirection,
     scale: f32,
 ) -> Option<layout::ParagraphFill> {
-    let rgba = para.props.shading?;
+    let rgba = para.props.fill()?;
     let indents: [f32; 4] = effective_layout_indents(para, scale).into();
     Some(layout::ParagraphFill::around_indents(
         rgba, direction, indents, scale,
@@ -111,7 +111,7 @@ fn marks_of(para: &engine::Paragraph) -> Option<Box<layout::ReviewMarks>> {
 pub(crate) fn decor_key(para: &engine::Paragraph) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     format!("{:?}", para.props.borders).hash(&mut h);
-    para.props.shading.hash(&mut h);
+    para.props.fill().hash(&mut h);
     for at in bars_of(para, 1.0) {
         at.to_bits().hash(&mut h);
     }

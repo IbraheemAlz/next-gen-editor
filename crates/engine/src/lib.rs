@@ -132,6 +132,7 @@ pub use columns::{
     clamp_column_count, column_count_in_bound,
 };
 /// Issue #815 — setting / reading a paragraph's space before / after.
+mod own_values;
 mod paragraph_spacing;
 pub use paragraph_spacing::ParagraphMeasures;
 mod point_bounds;
@@ -332,6 +333,9 @@ mod section_scope;
 #[cfg(test)]
 mod section_scope_tests;
 pub use section_scope::SectionScope;
+/// Issues #1073 / #217 — tab stops over the levels of formatting.
+mod tab_stops;
+pub use tab_stops::own_tab_stops;
 /// Issue #787 — a text box re-addressed across one Undo / Redo.
 mod text_box_history;
 #[cfg(test)]
@@ -4775,12 +4779,10 @@ impl TabLeader {
 
 /// Issue #145 — one incoming `<w:pPr><w:tabs><w:tab>` entry for
 /// [`DocumentTree::set_tab_stops`]. `leader: None` means "keep this
-/// stop's existing leader" — the Ruler (and any other caller) that
-/// does not itself track leaders must not silently clear one every
-/// time it writes a position; `Some(TabLeader::None)` is the explicit
-/// clear. Resolution is positional: patch entry `i` inherits from the
-/// paragraph's *current* `tab_stops[i]` when present, else `TabLeader::
-/// None` (a brand-new stop has nothing to inherit).
+/// stop's existing leader" — a caller that does not itself track
+/// leaders must not silently clear one every time it writes a position;
+/// `Some(TabLeader::None)` is the explicit clear. A new stop has nothing
+/// to keep ([`TabStopPatch::over`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TabStopPatch {
     pub position_pt: f32,
@@ -4844,6 +4846,12 @@ pub struct ParaProperties {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keep_lines: Option<bool>,
     pub page_break_before: bool,
+    /// Issue #217 — `<w:pageBreakBefore w:val="0"/>`: this level says that
+    /// there is none, whatever a level below it asks for (the first heading
+    /// of a document whose headings open a page). Never set together with
+    /// [`Self::page_break_before`].
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub page_break_before_off: bool,
     /// Audit gap A.M4 — `<w:pPr><w:pBdr>` border strokes painted around
     /// the paragraph bounding rectangle. Mirror of the table-cell
     /// border model (top/left/bottom/right edges plus the unused
@@ -4855,10 +4863,12 @@ pub struct ParaProperties {
     /// `<w:end>` (see [`BorderSpelling`]). Not serialized when default.
     #[serde(skip_serializing_if = "BorderSpelling::is_default")]
     pub border_spelling: BorderSpelling,
-    /// Audit gap A.M3 — `<w:pPr><w:tabs>` custom tab stops in
-    /// document order. Empty list ⇒ fall back to the 0.5-inch default
-    /// grid the line builder uses. Position is layout pt at scale=1
-    /// (1 twip = 1/20 pt; reader converts at parse time).
+    /// Audit gap A.M3 — `<w:pPr><w:tabs>` custom tab stops. Empty list ⇒
+    /// fall back to the 0.5-inch default grid the line builder uses.
+    /// Position is layout pt at scale=1 (1 twip = 1/20 pt; reader
+    /// converts at parse time). On a style and in a paragraph's
+    /// `direct_overrides`: what that level says; on the resolved `props`:
+    /// all levels together, the cleared positions included (issue #1073).
     pub tab_stops: Vec<TabStop>,
     /// Audit gap A.M17 — `<w:pPr><w:numPr>` numbering binding. On a style
     /// definition / the docDefaults: the binding that level spells. On a
@@ -5052,6 +5062,14 @@ impl ParaProperties {
             };
             (from.spacing.after_twips, from.spacing_zero.after)
         };
+        let (page_break_before, page_break_before_off) = {
+            let from = if patch.page_break_before || patch.page_break_before_off {
+                &patch
+            } else {
+                &self
+            };
+            (from.page_break_before, from.page_break_before_off)
+        };
         ParaProperties {
             /* Issue #419 — the pattern travels with the `<w:shd>` that
             set it (evaluated first: `or` below moves nothing, but the
@@ -5084,7 +5102,8 @@ impl ParaProperties {
             field at all, `Some(false)` included. */
             keep_next: patch.keep_next.or(self.keep_next),
             keep_lines: patch.keep_lines.or(self.keep_lines),
-            page_break_before: patch.page_break_before || self.page_break_before,
+            page_break_before,
+            page_break_before_off,
             /* Audit gap A.M4 / issue #395 — `<w:pBdr>` overlay, per edge:
             each edge the patch sets wins (an explicit `w:val="nil"` /
             `"none"` is a set edge — a `BorderStyle::None` stroke — so it
@@ -5092,15 +5111,8 @@ impl ParaProperties {
             the logical spelling travels with the edge it describes. */
             border_spelling,
             borders: merged_borders(self.borders, patch.borders),
-            /* Audit gap A.M3 — `<w:tabs>` overlay: patch's stops
-            REPLACE the parent's (Word's documented behaviour — child
-            `<w:tabs>` is not additive, it shadows the cascade).
-            Empty patch inherits. */
-            tab_stops: if patch.tab_stops.is_empty() {
-                self.tab_stops
-            } else {
-                patch.tab_stops
-            },
+            /* Issue #1073 — `<w:tabs>` adds, position by position. */
+            tab_stops: tab_stops::over(self.tab_stops, patch.tab_stops),
             /* Audit gap A.M17 / issue #651 — the two halves of
             `<w:numPr>` cascade apart: a level alone (`<w:ilvl>`) moves
             within the inherited list. */
@@ -5227,6 +5239,7 @@ impl ParaProperties {
             keep_next,
             keep_lines,
             page_break_before,
+            page_break_before_off,
             borders,
             border_spelling,
             tab_stops,
@@ -5278,6 +5291,7 @@ impl ParaProperties {
             keep_next: pick!(keep_next),
             keep_lines: pick!(keep_lines),
             page_break_before: pick!(page_break_before),
+            page_break_before_off: pick!(page_break_before_off),
             borders,
             border_spelling,
             tab_stops: pick!(tab_stops),
@@ -11101,21 +11115,19 @@ impl DocumentTree {
         self.with_list_markers_refreshed()
     }
 
-    /// Sprint 11 (#13) — replace `<w:pPr><w:tabs>` on every paragraph
-    /// the range spans with `stops`. Empty `stops` clears the
-    /// paragraph's custom tab grid (it falls back to the default
-    /// 0.5-inch grid the line builder ships). One commit per call,
-    /// so the Ruler's drag-end dispatch produces exactly one undo
-    /// entry per tab-stop edit (matches Word's "release commits"
-    /// behaviour).
+    /// Sprint 11 (#13) — every paragraph the range spans shows exactly
+    /// `stops` from now on (none: the default 0.5-inch grid). What its
+    /// style gives stays the style's: the paragraph itself gets only the
+    /// difference, a stop taken away as a cleared one (issue #1073,
+    /// [`StyleCascade::set_direct_tab_stops`]). One commit per call, so
+    /// the Ruler's drag-end dispatch produces exactly one undo entry per
+    /// tab-stop edit (matches Word's "release commits" behaviour).
     ///
     /// Issue #145 — each `stops[i]` is a [`TabStopPatch`]: a `None`
-    /// leader inherits the paragraph's *own current* `tab_stops[i]`
-    /// leader (resolved per paragraph, since a multi-paragraph range
-    /// can carry different existing leaders); an explicit `Some` sets
-    /// or clears it. Without this, replacing the whole `<w:tabs>` list
-    /// on every write silently dropped a TOC entry's dot leader the
-    /// first time its stop was dragged.
+    /// leader keeps the one the stop has now, resolved per paragraph
+    /// (a multi-paragraph range can carry different leaders); an explicit
+    /// `Some` sets or clears it. Without this, a TOC entry silently lost
+    /// its dot leader the first time its stop was dragged.
     pub fn set_tab_stops(
         &self,
         start: LogicalPos,
@@ -11127,37 +11139,28 @@ impl DocumentTree {
     }
 
     /// Issue #783 — [`Self::set_tab_stops`], `None` when every paragraph
-    /// of the range already has exactly these direct stops.
+    /// of the range already shows exactly these stops.
     pub fn try_set_tab_stops(
         &self,
         start: LogicalPos,
         end: LogicalPos,
         stops: Vec<TabStopPatch>,
     ) -> Option<Self> {
+        let cascade = self.style_cascade();
         self.try_format_range_paragraphs(start, end, |para| {
-            let resolved: Vec<TabStop> = stops
+            let now: Vec<TabStop> = para.set_stops().copied().collect();
+            let shown: Vec<TabStop> = stops
                 .iter()
                 .enumerate()
-                .map(|(i, patch)| TabStop {
-                    position_pt: patch.position_pt,
-                    kind: patch.kind,
-                    leader: patch.leader.unwrap_or_else(|| {
-                        para.props
-                            .tab_stops
-                            .get(i)
-                            .map_or(TabLeader::None, |s| s.leader)
-                    }),
-                })
+                .map(|(i, patch)| patch.over(&now, i, stops.len()))
                 .collect();
-            para.props.tab_stops = resolved.clone();
-            /* Sprint 12 (#11) — shadow into direct_overrides. */
-            para.direct_overrides.tab_stops = resolved;
+            cascade.set_direct_tab_stops(para, &self.style_defaults, &shown);
         })
     }
 
     /// Sprint 6 (UI Edition) — set `<w:pPr><w:spacing w:line>` as an
     /// `Auto` (multiplier) line height. 240 twips = single (1.0×).
-    /// Pass `multiplier <= 0.0` to clear (`line_height: None`).
+    /// Pass `multiplier <= 0.0` to clear it: the style's shows again.
     pub fn set_line_spacing(&self, start: LogicalPos, end: LogicalPos, multiplier: f32) -> Self {
         self.try_set_line_spacing(start, end, multiplier)
             .unwrap_or_else(|| self.clone())
@@ -11178,15 +11181,20 @@ impl DocumentTree {
         } else {
             None
         };
+        let cascade = self.style_cascade();
         self.try_format_range_paragraphs(start, end, |para| {
-            para.props.line_height = target;
-            /* Sprint 12 (#11) — shadow into direct_overrides. */
             para.direct_overrides.line_height = target;
+            para.props.line_height = target.or_else(|| {
+                cascade
+                    .para(&self.style_defaults, para.style_id.as_deref())
+                    .line_height
+            });
         })
     }
 
     /// Sprint 6 (UI Edition) — set `<w:pPr><w:shd>` (paragraph
-    /// shading) on every paragraph the range spans. `None` clears.
+    /// shading) on every paragraph the range spans. `None`: no colour,
+    /// whatever the style has ([`StyleCascade::set_direct_shading`]).
     pub fn set_paragraph_shading(
         &self,
         start: LogicalPos,
@@ -11205,16 +11213,9 @@ impl DocumentTree {
         end: LogicalPos,
         color: Option<[u8; 4]>,
     ) -> Option<Self> {
+        let cascade = self.style_cascade();
         self.try_format_range_paragraphs(start, end, |para| {
-            para.props.shading = color;
-            /* Sprint 12 (#11) — shadow into direct_overrides. */
-            para.direct_overrides.shading = color;
-            /* Issue #419 — a new fill keeps the source pattern drawn over
-            it (`pct25` + its colour); clearing the shading clears both. */
-            if color.is_none() {
-                para.props.shading_pattern = None;
-                para.direct_overrides.shading_pattern = None;
-            }
+            cascade.set_direct_shading(para, &self.style_defaults, color);
         })
     }
 
@@ -14818,7 +14819,7 @@ impl<'a> StyleCascade<'a> {
     /// paragraph style for `None`), nothing direct. It lays out now as it
     /// will after save + reopen, and the writer leaves every inherited
     /// value out of its regenerated `<w:pPr>` (#431,
-    /// `format_docx::writer::without_inherited`).
+    /// `format_docx::writer::own_props`).
     pub fn new_paragraph(
         &self,
         style_defaults: &ParaProperties,
@@ -16102,8 +16103,8 @@ impl DocumentTree {
     /// command (alignment, direction, indent, tab stops, line spacing,
     /// shading, borders, paragraph style): run `f` on each paragraph the
     /// range `[start, end)` reaches ([`Self::range_paragraph_paths`]) and
-    /// keep only what it CHANGED ([`mutate_format_in_top`]). `None` when no
-    /// paragraph changed — the command answers without an undo step, so
+    /// keep only what it CHANGED ([`Self::try_format_paragraphs`]). `None` when
+    /// no paragraph changed — the command answers without an undo step, so
     /// the redo branch, the document revision and every paragraph's source
     /// bytes stay as they were.
     fn try_format_range_paragraphs(
@@ -16114,9 +16115,7 @@ impl DocumentTree {
     ) -> Option<Self> {
         let (start, end) = order_positions(start, end);
         let paths = self.range_paragraph_paths(&start, &end);
-        let mut blocks = self.blocks.clone();
-        mutate_format_in_top(&mut blocks, &paths, |_, para| f(para))
-            .then(|| self.with_blocks(blocks))
+        self.try_format_paragraphs(&paths, |_, para| f(para))
     }
 
     /// Issue #509 — the paragraphs of the cell rectangle

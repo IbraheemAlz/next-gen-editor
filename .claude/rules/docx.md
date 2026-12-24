@@ -458,12 +458,31 @@ paths:
   stays; `props.borders` is the cascade's answer. So `ApplyStyle` /
   `ModifyStyle` keep them and the writer has them; the picker's read-back
   reports painted edges only.
+- **What a paragraph says itself is decided in the model (issues #217 /
+  #431).** `direct_overrides` is the truth, and `writer::own_props` turns it
+  into what the file says, for a spliced (both sides of the comparison), a
+  regenerated and a minted paragraph alike. A command that sets a value to
+  what shows under the paragraph (its style; in a cell over the table's)
+  leaves it to the style, as Word stores a difference: every paragraph
+  command goes through `DocumentTree::try_format_paragraphs`
+  (`engine/src/own_values.rs`), never through `mutate_format_in_top`. "None"
+  over a style's value is said out loud: `BorderStyle::None` (an edge),
+  `NO_COLOR` (the fill, `w:fill="auto"`; read it through
+  `ParaProperties::fill()`), `page_break_before_off`. Harness:
+  `tools/roundtrip` step 330.
+- **Tab stops add up over the styles (issue #1073, ECMA-376 §17.3.1.38):** one
+  per position, `clear` takes the inherited one away. `engine/src/
+  tab_stops.rs` holds the fold (`over`) and its inverse (`own_tab_stops`: what
+  a level must say to show a list); `props.tab_stops` keeps a cleared position
+  as cleared, for it holds a list level's stop off too, so read
+  `Paragraph::set_stops`. Three readers, one `TabList` (paragraphs, styles,
+  table-style parts).
 - **Paragraph spacing cascades per gap, zeros included (issue #623).**
   `w:before` / `w:after` each come from the last level that NAMES them
   (§17.3.1.33), and an explicit `"0"` names one: the reader records it
   (`ParaProperties::set_space_before` / `set_space_after` →
   `spacing_zero`, serialized only when set), `merged_with` folds each gap
-  on its own, the writer spells a named zero, `without_inherited` leaves
+  on its own, the writer spells a named zero, `writer::own_props` leaves
   each inherited gap out on its own. "Table Grid", "No Spacing" and every
   Word heading rely on it. Set a gap through the setters, never by
   assigning `spacing.after_twips = 0`. The automatic gaps
@@ -601,7 +620,7 @@ paths:
   byte-neutral: a regenerated `<w:pPr>` with no source to splice leaves
   out every field the paragraph only INHERITS — equal to its style
   cascade (docDefaults → its applied style's chain) and not set in
-  `direct_overrides` (`writer::without_inherited`, issue #560: the #431
+  `direct_overrides` (`writer::own_props`, issue #560: the #431
   rule for every link of the cascade, the docDefaults included; inside
   `write_docx` only) — and `build_styles_xml` keeps `w:default="1"`.
   Harness: `tools/roundtrip` step 64 (`default_style_rtl.docx`);

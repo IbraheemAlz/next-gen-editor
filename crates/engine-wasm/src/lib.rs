@@ -18746,7 +18746,8 @@ impl Engine {
     }
 
     /// Sprint 11 (#13) — extract the paragraph-under-caret's
-    /// `<w:tabs>` stops as a wire-shaped `Vec<BridgeTabStop>`. Empty
+    /// `<w:tabs>` stops as a wire-shaped `Vec<BridgeTabStop>`, its
+    /// style's included, cleared ones not (issue #1073). Empty
     /// when the caret is not inside a paragraph or when the paragraph
     /// has no custom tabs (Ruler renders the default grid).
     ///
@@ -18760,9 +18761,7 @@ impl Engine {
             let Some(para) = d.paragraph_at_path(&engine_path) else {
                 return Vec::new();
             };
-            para.props
-                .tab_stops
-                .iter()
+            para.set_stops()
                 .map(|s| bridge::BridgeTabStop {
                     position_pt: s.position_pt,
                     kind: match s.kind {
@@ -23547,16 +23546,14 @@ impl Engine {
     }
 
     /// Sprint 11 (#13) — `Command::SetTabStops`. The Ruler dispatches
-    /// once on drag-release; the entire stops vector replaces the
-    /// paragraph's `<w:pPr><w:tabs>` so one drag = one undo entry.
+    /// once on drag-release; the paragraph shows exactly the stops of the
+    /// vector from then on, so one drag = one undo entry.
     ///
     /// Issue #145 — `s.leader: None` (the wire default for a caller
     /// that only edits position) is forwarded as `None` into
-    /// [`engine::TabStopPatch`], which `Engine::set_tab_stops` then
-    /// resolves per paragraph against that paragraph's *own current*
-    /// leader — never hard-defaulted to `TabLeader::None` here, which
-    /// is what used to erase a TOC entry's dot leader on the first
-    /// drag.
+    /// [`engine::TabStopPatch`], which keeps the leader the stop has —
+    /// never hard-defaulted to `TabLeader::None` here, which is what used
+    /// to erase a TOC entry's dot leader on the first drag.
     fn do_set_tab_stops(
         &mut self,
         range: BridgeLogicalRange,
@@ -38782,6 +38779,13 @@ mod review_random_tests;
 /// Issue #922 — random documents for the equality tests of the shortcuts.
 #[cfg(test)]
 mod varied_documents;
+
+/// Issues #151 / #272 / #450 / #458 / #466 — markup beside an edit.
+#[cfg(test)]
+mod kept_markup_tests;
+/// Issues #217 / #431 — what an edited paragraph says of its own in the file.
+#[cfg(test)]
+mod own_formatting_tests;
 
 #[cfg(test)]
 mod geometry_window_tests;

@@ -222,6 +222,7 @@ pub(crate) fn repair_para_props(p: &mut ParaProperties) -> u32 {
         keep_next: _,
         keep_lines: _,
         page_break_before: _,
+        page_break_before_off: _,
         borders,
         border_spelling: _,
         tab_stops,

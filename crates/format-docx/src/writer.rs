@@ -949,6 +949,27 @@ fn emit_ppr(
     source: Option<&[u8]>,
     out: &mut String,
 ) {
+    emit_ppr_in(
+        is_rtl(props),
+        props,
+        style_id,
+        list_item,
+        section_end,
+        source,
+        out,
+    );
+}
+
+/// [`emit_ppr`] of a paragraph that is right-to-left (`rtl`), whoever says so.
+fn emit_ppr_in(
+    rtl: bool,
+    props: &ParaProperties,
+    style_id: Option<&str>,
+    list_item: Option<engine::NumPr>,
+    section_end: Option<&engine::SectionProps>,
+    source: Option<&[u8]>,
+    out: &mut String,
+) {
     if *props == ParaProperties::default()
         && style_id.is_none()
         && list_item.is_none()
@@ -956,9 +977,13 @@ fn emit_ppr(
     {
         return;
     }
-    let mut ch = ppr_children(props, style_id, list_item, section_end);
+    let mut ch = ppr_children_in(rtl, props, style_id, list_item, section_end);
     ch.adopt(source, crate::schema::ct_ppr::fold_ppr_child);
     ch.finish("w:pPr", out);
+}
+
+fn is_rtl(props: &ParaProperties) -> bool {
+    props.direction == Some(TextDirection::Rtl)
 }
 
 /// The children [`emit_ppr`] writes for this model state, each at its
@@ -966,6 +991,19 @@ fn emit_ppr(
 /// #419 — also what [`ppr_splice`] compares, for the recorded and the
 /// live state, child by child.
 fn ppr_children(
+    props: &ParaProperties,
+    style_id: Option<&str>,
+    list_item: Option<engine::NumPr>,
+    section_end: Option<&engine::SectionProps>,
+) -> PrChildren {
+    ppr_children_in(is_rtl(props), props, style_id, list_item, section_end)
+}
+
+/// [`ppr_children`] for a paragraph that is right-to-left (`rtl`) without
+/// saying so itself: which side its `<w:start>` edge stands on follows the
+/// direction it has, not the `<w:bidi>` it writes (issue #431).
+fn ppr_children_in(
+    rtl: bool,
     props: &ParaProperties,
     style_id: Option<&str>,
     list_item: Option<engine::NumPr>,
@@ -1010,6 +1048,11 @@ fn ppr_children(
     }
     if props.page_break_before {
         ch.push(rank(b"w:pageBreakBefore"), "<w:pageBreakBefore/>".into());
+    } else if props.page_break_before_off {
+        ch.push(
+            rank(b"w:pageBreakBefore"),
+            "<w:pageBreakBefore w:val=\"0\"/>".into(),
+        );
     }
     /* Sprint 13 (#12) — `<w:numPr>` carries list membership. CT_PPrBase
     places numPr directly after pageBreakBefore (framePr/widowControl,
@@ -1033,7 +1076,6 @@ fn ppr_children(
         /* Issue #352 — an edge the source spelled `<w:start>` / `<w:end>`
         keeps that spelling: the leading edge (left in LTR, right in RTL)
         is `start`, the trailing one `end`. */
-        let rtl = props.direction == Some(engine::TextDirection::Rtl);
         let sp = props.border_spelling;
         let (left_name, right_name) = match (rtl, sp.start, sp.end) {
             (false, start, end) => (
@@ -1072,11 +1114,10 @@ fn ppr_children(
     OOXML slot. Issue #419 — a modeled pattern (`w:val` + `w:color`)
     is written instead of `clear` / `auto`. */
     if props.shading.is_some() || props.shading_pattern.is_some() {
-        let hex = |c: Option<[u8; 4]>| {
-            c.map_or_else(
-                || "auto".to_string(),
-                |[r, g, b, _]| format!("{r:02X}{g:02X}{b:02X}"),
-            )
+        let hex = |c: Option<[u8; 4]>| match c {
+            /* No colour, or the one that says "none". */
+            None | Some([_, _, _, 0]) => "auto".to_string(),
+            Some([r, g, b, _]) => format!("{r:02X}{g:02X}{b:02X}"),
         };
         let (val, color) = props
             .shading_pattern
@@ -1282,78 +1323,13 @@ fn serialize_paragraph_body(para: &Paragraph, out: &mut String, hyperlink_rel_ma
     out.push('>');
     let body_from = out.len();
     let source_ppr = markup.and_then(|m| m.ppr.as_ref());
-    let inherited_bidi = direction_is_inherited(para);
-    let props = if para.props.outline_level.is_some()
-        || para.props.widow_control.is_some()
-        || para.props.contextual_spacing.is_some()
-        || para.props.suppress_auto_hyphens.is_some()
-        || para.props.suppress_line_numbers.is_some()
-        || inherited_bidi
-    {
-        let mut p = para.props.clone();
-        p.outline_level = None;
-        p.widow_control = None;
-        /* Issue #818 — read-only likewise. */
-        p.contextual_spacing = None;
-        /* Issue #326 — read-only like the two above (the direct element
-        rides the grab bag; a style-inherited value is not baked in). */
-        p.suppress_auto_hyphens = None;
-        /* Issue #487 — read-only likewise. */
-        p.suppress_line_numbers = None;
-        if inherited_bidi {
-            p.direction = None;
-        }
-        std::borrow::Cow::Owned(p)
-    } else {
-        std::borrow::Cow::Borrowed(&para.props)
-    };
-    /* Issue #293 — the mark's rPr spells the modeled mark style. */
-    let props = match with_mark_style(&props, para.mark_style.as_deref()) {
-        Some(p) => std::borrow::Cow::Owned(p),
-        None => props,
-    };
-    /* Issues #262 / #303 — the paragraph-mark revisions re-enter the
-    mark's rPr, all of them, in order. */
-    let props = if para.mark_revisions.is_empty() {
-        props
-    } else {
-        std::borrow::Cow::Owned(with_mark_revisions(&props, &para.mark_revisions))
-    };
-    /* Issue #662 — an engine-made paragraph-property change is the
-    `<w:pPrChange>` (its last child). */
-    let props = match format_change::with_props_change(&props, para) {
-        Some(p) => std::borrow::Cow::Owned(p),
-        None => props,
-    };
-    /* Issue #419 — not current as a whole: the source element with only
-    the changed children replaced. */
-    let spliced = source_ppr
-        .filter(|sp| !source_ppr_is_current(sp, para))
-        .and_then(|sp| splice_source_ppr(sp, para, &props));
     match source_ppr {
         /* Verified passthrough: the model still holds exactly what these
         bytes produced, so they are the most faithful serialization (and
         the source never baked docDefaults / style spacing into a direct
         `<w:spacing>`). */
         Some(sp) if source_ppr_is_current(sp, para) => push_utf8(&sp.xml, out),
-        Some(_) if spliced.is_some() => out.push_str(spliced.as_deref().unwrap_or_default()),
-        /* Issues #556 / #560 — regenerated with nothing to splice into:
-        what the paragraph only inherits from its style cascade
-        (docDefaults, its style's chain, `Normal` for no style) stays on
-        `styles.xml`. (A splice needs no such step: the recorded side is
-        cascaded through the same styles, an edited or newly applied one
-        included (issue #841, `StyleCascade::recompute`), so those children
-        compare equal and keep the source's absence.) */
-        sp => emit_ppr(
-            without_inherited(para, &props).as_ref().unwrap_or(&props),
-            para.style_id.as_deref(),
-            /* Issue #630 — the paragraph's OWN `<w:numPr>`: a list only
-            its style binds stays on `styles.xml`. */
-            para.direct_list_binding(),
-            para.section_end.as_deref(),
-            sp.map(|sp| sp.xml.as_slice()),
-            out,
-        ),
+        _ => emit_edited_ppr(para, source_ppr, out),
     }
     /* Issue #81 — paragraph-scoped `_Toc*` bookmarks wrap the content
     (issue #384: unless a verified source marker carries that end). */
@@ -1451,8 +1427,7 @@ fn toc_bookmark_carried(para: &Paragraph, name: &str, end: bool) -> bool {
 /// duration of one [`write_docx`] whose output carries the style table
 /// (`serialize_paragraph` has no document in hand — the
 /// [`WRITE_DEFAULT_GEOMETRY`] pattern). What a paragraph only inherits
-/// stays on `styles.xml` ([`direction_is_inherited`],
-/// [`without_inherited`]).
+/// stays on `styles.xml` ([`own_props`]).
 struct InheritedProps {
     /// A paragraph naming no (defined) style: the docDefaults folded with
     /// the default paragraph style (#556).
@@ -1538,133 +1513,161 @@ fn source_bytes_trusted() -> bool {
     WRITE_AGAINST_SOURCE.with(|c| c.get())
 }
 
-/// Issue #202 — `true` when a regenerated paragraph's `<w:bidi>` would
-/// only restate what its style cascade already gives it: no direct
-/// direction was set (`direct_overrides`) and the resolved one equals
-/// the cascade's. Such a paragraph must not gain a direct `<w:bidi/>` —
-/// the reread resolves the same direction from `styles.xml`, and a later
-/// style edit keeps driving it. Lossless by construction: omitted only
-/// when the value is exactly the inherited one.
-fn direction_is_inherited(para: &Paragraph) -> bool {
-    if para.props.direction.is_none() || para.direct_overrides.direction.is_some() {
-        return false;
-    }
-    WRITE_INHERITED_PROPS.with(|c| {
-        c.borrow()
-            .as_ref()
-            .is_some_and(|t| t.of(para.style_id.as_deref()).direction == para.props.direction)
-    })
-}
-
-/// Issues #556 / #560 — `props` (a paragraph's resolved properties, about
-/// to be written as a regenerated `<w:pPr>` with no source element to
-/// splice into: a paragraph the engine minted, pasted or rebuilt) without
-/// what it only INHERITS from its style cascade — the #431 "inherited, so
-/// omit" rule for every link of it: `<w:docDefaults>`, the applied
-/// paragraph style's chain (the default one, `Normal`, for a paragraph
-/// naming no style or an undefined one). The engine formats a new
-/// paragraph through the cascade (`StyleCascade::new_paragraph`), so its
-/// `props` hold those values; writing them as direct formatting would pin
-/// them against a later style edit (in Word or here) and grow every new
-/// paragraph's `<w:pPr>` — the regenerated element instead spells only
-/// what the paragraph sets itself, as Word does. Lossless by
-/// construction: a field is left out only when the live value is exactly
-/// the cascade's and the paragraph did not set it directly
-/// (`direct_overrides`) — the re-read resolves the same value from
-/// `styles.xml`. Borders and shading go as a whole (a paragraph mixing
-/// direct edges with the style's keeps them all); the direction rides
-/// [`direction_is_inherited`]; the read-only fields are cleared by the
-/// caller. The list binding needs no step here: `emit_ppr` is given the
-/// paragraph's OWN `<w:numPr>` (`Paragraph::direct_list_binding`, issue
-/// #630), so a list only its style binds stays on `styles.xml`. A splice
-/// needs no such step either: its
-/// recorded side was cascaded through the same styles, so the inherited
-/// children compare equal and keep the source's absence. `None` when
-/// nothing changes — inside [`write_docx`] only, whose output carries the
-/// style table.
-fn without_inherited(para: &Paragraph, props: &ParaProperties) -> Option<ParaProperties> {
+/// Issues #217 / #431 / #556 / #560 / #202 — what a paragraph of `style_id`
+/// says itself of the properties it shows: `props` (resolved) without what
+/// it only INHERITS from its style cascade (`<w:docDefaults>`, the applied
+/// paragraph style's chain; the default one, `Normal`, for a paragraph naming
+/// no style or an undefined one). Writing an inherited value as direct
+/// formatting would pin it against a later style edit, in Word or here.
+///
+/// A value stays out only when it is exactly the inherited one and the
+/// paragraph does not say it (`direct`, its `direct_overrides`), so the
+/// re-read resolves the same values from `styles.xml`. The gaps, the indents,
+/// the tab stops and the borders cascade one by one and are left out one by
+/// one.
+///
+/// The list binding needs no step here: the callers write the paragraph's OWN
+/// `<w:numPr>` (`Paragraph::direct_list_binding`, issue #630). Outside a save
+/// that carries the style table everything stays, but for the read-only
+/// fields, whose elements ride the grab bag.
+fn own_props(
+    props: &ParaProperties,
+    direct: Option<&ParaProperties>,
+    style_id: Option<&str>,
+) -> ParaProperties {
+    let rtl = is_rtl(props);
+    let mut p = props.clone();
+    /* `ct_ppr::ppr_child_is_read_only` (issues #326 / #487 / #818). */
+    p.outline_level = None;
+    p.widow_control = None;
+    p.contextual_spacing = None;
+    p.suppress_auto_hyphens = None;
+    p.suppress_line_numbers = None;
     WRITE_INHERITED_PROPS.with(|c| {
         let table = c.borrow();
-        let inherited = table.as_ref()?.of(para.style_id.as_deref());
-        let direct = &para.direct_overrides;
-        let mut p = props.clone();
-        /* Clear `$field` (to "not written") when `p` holds exactly the
-        cascade's value and nothing direct set it. */
-        macro_rules! omit {
-            ($($field:ident),+ ; $direct_unset:expr) => {
-                if ($(&p.$field,)+) == ($(&inherited.$field,)+) && $direct_unset {
-                    $(p.$field = Default::default();)+
-                }
-            };
+        if let (Some(table), Some(direct)) = (table.as_ref(), direct) {
+            leave_inherited(&mut p, direct, table.of(style_id), rtl);
         }
-        /* Exhaustive: a new `ParaProperties` field does not compile here
-        until it is classified. */
-        let ParaProperties {
-            alignment: _,
-            indent: _,
-            spacing: _,
-            spacing_zero: _,
-            auto_spacing: _,
-            line_height: _,
-            keep_next: _,
-            keep_lines: _,
-            page_break_before: _,
-            tab_stops: _,
-            shading: _,
-            shading_pattern: _,
-            borders: _,
-            border_spelling: _,
-            // `direction_is_inherited` (issue #202).
-            direction: _,
-            // `emit_ppr` writes `Paragraph::direct_list_binding` (#630).
-            list_item: _,
-            // Direct only: style definitions carry no bag (issue #84).
-            grab_bag: _,
-            // Issue #382 — direct only, like the bag; the `<w:pPrChange>`
-            // element itself rides `grab_bag`.
-            change: _,
-            // Read-only, cleared by `serialize_paragraph_body`.
-            outline_level: _,
-            widow_control: _,
-            contextual_spacing: _,
-            suppress_auto_hyphens: _,
-            suppress_line_numbers: _,
-        } = props;
-        omit!(alignment; direct.alignment.is_none());
-        /* Issue #819 — each part of the indent on its own. */
-        p.indent = p.indent.without_inherited(&inherited.indent, &direct.indent);
-        /* Issue #623 — `<w:spacing>` cascades per attribute, so each gap
-        is left out on its own. */
-        if !direct.names_space_before()
-            && p.spacing.before_twips == inherited.spacing.before_twips
-        {
-            p.spacing.before_twips = 0;
-            p.spacing_zero.before = false;
-        }
-        if !direct.names_space_after() && p.spacing.after_twips == inherited.spacing.after_twips {
-            p.spacing.after_twips = 0;
-            p.spacing_zero.after = false;
-        }
-        /* Issue #818 — the automatic gaps likewise, each on its own. */
-        if direct.auto_spacing.before.is_none()
-            && p.auto_spacing.before == inherited.auto_spacing.before
-        {
-            p.auto_spacing.before = None;
-        }
-        if direct.auto_spacing.after.is_none()
-            && p.auto_spacing.after == inherited.auto_spacing.after
-        {
-            p.auto_spacing.after = None;
-        }
-        omit!(line_height; direct.line_height.is_none());
-        omit!(keep_next; direct.keep_next.is_none());
-        omit!(keep_lines; direct.keep_lines.is_none());
-        omit!(page_break_before; !direct.page_break_before);
-        omit!(tab_stops; direct.tab_stops.is_empty());
-        omit!(shading, shading_pattern; direct.shading.is_none() && direct.shading_pattern.is_none());
-        omit!(borders, border_spelling; direct.borders.is_none());
-        (p != *props).then_some(p)
-    })
+    });
+    p
+}
+
+/// Clear (to "not written") every value of `p` (right-to-left when `rtl`) that
+/// is exactly the `inherited` one and that `direct` does not name.
+fn leave_inherited(
+    p: &mut ParaProperties,
+    direct: &ParaProperties,
+    inherited: &ParaProperties,
+    rtl: bool,
+) {
+    macro_rules! omit {
+        ($($field:ident),+ ; $direct_unset:expr) => {
+            if ($(&p.$field,)+) == ($(&inherited.$field,)+) && $direct_unset {
+                $(p.$field = Default::default();)+
+            }
+        };
+    }
+    /* Exhaustive: a new `ParaProperties` field does not compile here until it
+    is classified. */
+    let ParaProperties {
+        alignment,
+        indent,
+        spacing: _,
+        spacing_zero: _,
+        auto_spacing,
+        line_height,
+        keep_next,
+        keep_lines,
+        page_break_before,
+        page_break_before_off,
+        shading,
+        shading_pattern,
+        direction,
+        tab_stops,
+        // `leave_inherited_borders`.
+        borders: _,
+        border_spelling: _,
+        // `Paragraph::direct_list_binding` is written (#630).
+        list_item: _,
+        // Direct only: style definitions carry no bag (issue #84).
+        grab_bag: _,
+        // Issue #382 — direct only, like the bag; the `<w:pPrChange>`
+        // element itself rides `grab_bag`.
+        change: _,
+        // Read-only, cleared by `own_props`.
+        outline_level: _,
+        widow_control: _,
+        contextual_spacing: _,
+        suppress_auto_hyphens: _,
+        suppress_line_numbers: _,
+    } = direct;
+    omit!(alignment; alignment.is_none());
+    /* Issue #819 — each part of the indent on its own. */
+    p.indent = p.indent.without_inherited(&inherited.indent, indent);
+    /* Issue #623 — `<w:spacing>` cascades per attribute, so each gap is left
+    out on its own. */
+    if !direct.names_space_before() && p.spacing.before_twips == inherited.spacing.before_twips {
+        p.spacing.before_twips = 0;
+        p.spacing_zero.before = false;
+    }
+    if !direct.names_space_after() && p.spacing.after_twips == inherited.spacing.after_twips {
+        p.spacing.after_twips = 0;
+        p.spacing_zero.after = false;
+    }
+    /* Issue #818 — the automatic gaps likewise, each on its own. */
+    if auto_spacing.before.is_none() && p.auto_spacing.before == inherited.auto_spacing.before {
+        p.auto_spacing.before = None;
+    }
+    if auto_spacing.after.is_none() && p.auto_spacing.after == inherited.auto_spacing.after {
+        p.auto_spacing.after = None;
+    }
+    omit!(line_height; line_height.is_none());
+    omit!(keep_next; keep_next.is_none());
+    omit!(keep_lines; keep_lines.is_none());
+    omit!(page_break_before, page_break_before_off; !(*page_break_before || *page_break_before_off));
+    omit!(shading, shading_pattern; shading.is_none() && shading_pattern.is_none());
+    omit!(direction; direction.is_none());
+    p.tab_stops = engine::own_tab_stops(&inherited.tab_stops, tab_stops, &p.tab_stops);
+    p.leave_inherited_borders(direct, inherited, rtl);
+}
+
+/// The `<w:pPr>` of a paragraph that is not as it was read: what it says
+/// itself ([`own_props`]), in its source element with only the changed
+/// children replaced (issue #419), or, with no source to splice into, alone.
+fn emit_edited_ppr(para: &Paragraph, source: Option<&SourcePPr>, out: &mut String) {
+    /* A snapshot from before issue #841 does not know what its source said:
+    both sides of the splice stay resolved. */
+    let direct =
+        Some(&para.direct_overrides).filter(|_| source.is_none_or(|sp| sp.direct.is_some()));
+    let mut props = own_props(&para.props, direct, para.style_id.as_deref());
+    /* Issue #293 — the mark's rPr spells the modeled mark style. */
+    if let Some(p) = with_mark_style(&props, para.mark_style.as_deref()) {
+        props = p;
+    }
+    /* Issues #262 / #303 — the paragraph-mark revisions re-enter the
+    mark's rPr, all of them, in order. */
+    if !para.mark_revisions.is_empty() {
+        props = with_mark_revisions(&props, &para.mark_revisions);
+    }
+    /* Issue #662 — an engine-made paragraph-property change is the
+    `<w:pPrChange>` (its last child). */
+    if let Some(p) = format_change::with_props_change(&props, para) {
+        props = p;
+    }
+    match source.and_then(|sp| splice_source_ppr(sp, para, &props)) {
+        Some(xml) => out.push_str(&xml),
+        None => emit_ppr_in(
+            is_rtl(&para.props),
+            &props,
+            para.style_id.as_deref(),
+            /* Issue #630 — the paragraph's OWN `<w:numPr>`: a list only
+            its style binds stays on `styles.xml`. */
+            para.direct_list_binding(),
+            para.section_end.as_deref(),
+            source.map(|sp| sp.xml.as_slice()),
+            out,
+        ),
+    }
 }
 
 /// `<w:ind>` for `ind`, `None` when it says nothing. Issue #819 — a part
@@ -1707,6 +1710,9 @@ fn source_ppr_is_current(sp: &SourcePPr, para: &Paragraph) -> bool {
         (a split's left half inherits it): never replayed whole. */
         && !sp.xml.windows(9).any(|w| w == b"<w:sectPr")
         && sp.props == para.props
+        /* Issue #217 — a value the paragraph now says itself is written,
+        also one that its style gives. */
+        && sp.direct.as_deref().is_none_or(|d| *d == para.direct_overrides)
         && sp.style_id == para.style_id
         /* Issue #630 — the bytes spell the paragraph's own binding. */
         && sp.list_item == para.direct_list_binding()
@@ -1718,41 +1724,34 @@ fn source_ppr_is_current(sp: &SourcePPr, para: &Paragraph) -> bool {
 }
 
 /// Issue #419 — `sp` (the paragraph's recorded `<w:pPr>`) with only the
-/// children whose meaning changed re-emitted from `live` (the props
-/// [`serialize_paragraph_body`] writes: mark style and revisions folded
-/// in, read-only fields cleared): see [`ppr_splice`]. The recorded side
-/// goes through the same transformations, so an unchanged child compares
-/// equal. Only inside [`write_docx`] ([`source_bytes_trusted`]); `None`
+/// children whose meaning changed re-emitted from `live` (what
+/// [`emit_edited_ppr`] writes: the paragraph's own properties, mark style and
+/// revisions folded in): see [`ppr_splice`]. The recorded side goes through
+/// the same transformations, so an unchanged child compares equal. Only inside [`write_docx`] ([`source_bytes_trusted`]); `None`
 /// when the source bytes cannot be split.
 fn splice_source_ppr(sp: &SourcePPr, para: &Paragraph, live: &ParaProperties) -> Option<String> {
     if !source_bytes_trusted() {
         return None;
     }
-    let live_children = ppr_children(
+    /* Both sides stand on the paragraph's style of today (issue #841). */
+    let mut rec = own_props(&sp.props, sp.direct.as_deref(), para.style_id.as_deref());
+    if !sp.mark_revisions.is_empty() {
+        rec = with_mark_revisions(&rec, &sp.mark_revisions);
+    }
+    let live_children = ppr_children_in(
+        is_rtl(&para.props),
         live,
         para.style_id.as_deref(),
         para.direct_list_binding(),
         para.section_end.as_deref(),
     );
-    let mut rec = sp.props.clone();
-    rec.outline_level = None;
-    rec.widow_control = None;
-    rec.contextual_spacing = None;
-    /* Issue #326 — cleared on the live side too (read-only). */
-    rec.suppress_auto_hyphens = None;
-    rec.suppress_line_numbers = None;
-    /* The live direction was dropped as inherited from the style
-    (issue #202): the same value recorded is inherited too. */
-    if live.direction.is_none()
-        && para.props.direction.is_some()
-        && sp.props.direction == para.props.direction
-    {
-        rec.direction = None;
-    }
-    if !sp.mark_revisions.is_empty() {
-        rec = with_mark_revisions(&rec, &sp.mark_revisions);
-    }
-    let rec_children = ppr_children(&rec, sp.style_id.as_deref(), sp.list_item, None);
+    let rec_children = ppr_children_in(
+        is_rtl(&sp.props),
+        &rec,
+        sp.style_id.as_deref(),
+        sp.list_item,
+        None,
+    );
     ppr_splice::splice_ppr(&sp.xml, &rec_children.items, &live_children.items)
 }
 
@@ -8836,6 +8835,7 @@ mod tests {
             keep_next: Some(true),
             keep_lines: Some(false),
             page_break_before: false,
+            page_break_before_off: true,
             borders: None,
             border_spelling: Default::default(),
             tab_stops: Vec::new(),

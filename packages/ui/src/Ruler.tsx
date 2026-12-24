@@ -70,6 +70,8 @@ interface DragState {
     kind: 'first-line' | 'left-indent' | 'end-indent' | 'tab-move' | 'tab-add';
     /** Tab-stop index in the local copy, when kind is `tab-move`. */
     tabIndex?: number;
+    /** Where the tab stop stood when it was grabbed. */
+    fromPt?: number;
     /** Live position in pt relative to content-area leading edge. */
     livePt: number;
     /** Whether the drag is below the ruler strip — triggers remove on release. */
@@ -526,6 +528,7 @@ export const Ruler: Component<RulerProps> = (props) => {
         setDrag({
             kind: 'tab-move',
             tabIndex: index,
+            fromPt: stop.position_pt,
             livePt: stop.position_pt,
             discard: false,
         });
@@ -536,10 +539,12 @@ export const Ruler: Component<RulerProps> = (props) => {
      * `commitDrag`'s pointerup hook by checking the live pt against
      * the original. Cleaner: do it here, BEFORE commitDrag fires
      * `cmd.setTabStops`. */
-    const onTabPointerUp = (e: PointerEvent, index: number, stop: BridgeTabStop) => {
+    const onTabPointerUp = (e: PointerEvent, index: number) => {
         const d = drag();
-        if (!d || d.kind !== 'tab-move') return;
-        const moved = Math.abs(d.livePt - stop.position_pt) * pxPerPt() > 4;
+        if (!d || d.kind !== 'tab-move' || d.fromPt === undefined) return;
+        /* From where it was grabbed: the marker under the pointer already
+         * stands at the live position. */
+        const moved = Math.abs(d.livePt - d.fromPt) * pxPerPt() > 4;
         /* `moved` is HORIZONTAL only. A drag straight DOWN to remove the stop
          * has no horizontal delta, so without the `d.discard` guard it would
          * be mistaken for a click (kind-cycle) and cancel the removal. When
@@ -553,7 +558,11 @@ export const Ruler: Component<RulerProps> = (props) => {
         const stops = (localStops() ?? state.tabStops()).slice();
         const existing = stops[index];
         if (existing) {
-            stops[index] = { ...existing, kind: nextKind(existing.kind) };
+            stops[index] = {
+                ...existing,
+                position_pt: d.fromPt,
+                kind: nextKind(existing.kind),
+            };
             void cmd.setTabStops(stops);
         }
         setLocalStops(null);
@@ -695,7 +704,7 @@ export const Ruler: Component<RulerProps> = (props) => {
                                 } — click to cycle kind, drag off ruler to remove`,
                             )}
                             onPointerDown={(e) => onTabPointerDown(e, i(), stop)}
-                            onPointerUp={(e) => onTabPointerUp(e, i(), stop)}
+                            onPointerUp={(e) => onTabPointerUp(e, i())}
                         >
                             {tabLabel(stop.kind)}
                         </button>

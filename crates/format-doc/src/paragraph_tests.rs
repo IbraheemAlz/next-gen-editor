@@ -235,8 +235,8 @@ fn stop(twips: i32, kind: TabKind, leader: TabLeader) -> TabStop {
     }
 }
 
-/// Checked before the save only: the `.docx` reader does not read the tab
-/// stops of a style yet.
+/// The stops of a style and of its paragraphs, and in the `.docx` it is saved
+/// as (issue #1073).
 #[test]
 fn tab_stops_change_those_of_the_style() {
     let mut spec = styled_sample();
@@ -277,6 +277,17 @@ fn tab_stops_change_those_of_the_style() {
             stop(4000, TabKind::Decimal, TabLeader::None),
         ]
     );
+    /* A paragraph says only what changes its style's. */
+    assert_eq!(ps[2].direct_overrides.tab_stops, ps[2].props.tab_stops[1..]);
+    let saved = format_docx::save_docx(&d).expect("it saves");
+    let again = format_docx::read_docx(&saved).expect("it opens").document;
+    for (doc, docx) in ps.iter().zip(body(&again)) {
+        assert_eq!(doc.props.tab_stops, docx.props.tab_stops);
+        assert_eq!(
+            doc.direct_overrides.tab_stops,
+            docx.direct_overrides.tab_stops
+        );
+    }
 }
 
 #[test]

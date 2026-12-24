@@ -1136,6 +1136,45 @@ pub(crate) fn parse_tab_stop(e: &quick_xml::events::BytesStart) -> Option<engine
     })
 }
 
+/// The stops of one `<w:tabs>`, a paragraph's or a style's: the first
+/// [`engine::MAX_TAB_STOPS`] that say a position (issue #503).
+#[derive(Default)]
+pub(crate) struct TabList {
+    dropped: u32,
+}
+
+impl TabList {
+    /// One `<w:tab>`.
+    pub(crate) fn push(
+        &mut self,
+        e: &quick_xml::events::BytesStart,
+        to: &mut Vec<engine::TabStop>,
+    ) {
+        if let Some(stop) = parse_tab_stop(e) {
+            if to.len() < engine::MAX_TAB_STOPS {
+                to.push(stop);
+            } else {
+                self.dropped = self.dropped.saturating_add(1);
+            }
+        }
+    }
+
+    /// `</w:tabs>`: what did not fit is reported.
+    pub(crate) fn end(&mut self) {
+        let dropped = std::mem::take(&mut self.dropped);
+        if dropped > 0 {
+            warn(DocxWarning::MeasureClamped {
+                attr: "w:tabs".to_string(),
+                value: format!(
+                    "{} tab stops",
+                    engine::MAX_TAB_STOPS as u64 + u64::from(dropped)
+                ),
+                twips: engine::MAX_TAB_STOPS as i64,
+            });
+        }
+    }
+}
+
 /// Issue #460 — an `ST_OnOff` attribute value (`true` / `on` / `1` are on;
 /// anything else is off).
 fn on_off_value(v: &str) -> bool {
@@ -1842,7 +1881,7 @@ pub(crate) fn parse_document_xml_with_events(
     let mut in_tabs = false;
     /* Issue #503 (residue) - stops past Word's 64 per paragraph, dropped
     (the first 64 are kept) and reported when `<w:tabs>` closes. */
-    let mut tab_stops_dropped: u32 = 0;
+    let mut tab_list = TabList::default();
     /* Issue #352 — `<w:pBdr>` `<w:start>` / `<w:end>` edges, held until
     the paragraph's direction is final (after the style cascade). */
     let mut pbdr_logical = PbdrLogical::default();
@@ -3424,13 +3463,7 @@ pub(crate) fn parse_document_xml_with_events(
                     n if in_ppr && in_pbdr => apply_pbdr_edge(n, &e, &mut direct_ppr),
                     /* Audit gap A.M3 — `<w:tabs>` per-stop children. */
                     n if in_ppr && in_tabs && n == b"w:tab" => {
-                        if let Some(stop) = parse_tab_stop(&e) {
-                            if direct_ppr.tab_stops.len() < engine::MAX_TAB_STOPS {
-                                direct_ppr.tab_stops.push(stop);
-                            } else {
-                                tab_stops_dropped = tab_stops_dropped.saturating_add(1);
-                            }
-                        }
+                        tab_list.push(&e, &mut direct_ppr.tab_stops);
                     }
                     n if in_ppr
                         && !in_rpr
@@ -3689,17 +3722,7 @@ pub(crate) fn parse_document_xml_with_events(
                     b"w:pBdr" => in_pbdr = false,
                     b"w:tabs" => {
                         in_tabs = false;
-                        if tab_stops_dropped > 0 {
-                            warn(DocxWarning::MeasureClamped {
-                                attr: "w:tabs".to_string(),
-                                value: format!(
-                                    "{} tab stops",
-                                    engine::MAX_TAB_STOPS as u64 + u64::from(tab_stops_dropped)
-                                ),
-                                twips: engine::MAX_TAB_STOPS as i64,
-                            });
-                            tab_stops_dropped = 0;
-                        }
+                        tab_list.end();
                     }
                     /* Issue #120 — a block-level container closes: its
                     envelope lands on its first / last inner block (or, with
