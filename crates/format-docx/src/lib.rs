@@ -52,6 +52,9 @@ mod style_tabs_tests;
 mod symbol_marker_tests;
 /* Issues #639 / #808 - the document's tab grid and bar stops, read and
 written back. */
+/// Issue #1197 - digitally signed files.
+#[cfg(test)]
+mod signature_tests;
 #[cfg(test)]
 mod tab_stop_tests;
 #[doc(hidden)]
@@ -80,8 +83,8 @@ pub use opc::word_file::WordFile;
 pub use parts::omml::{pasted_formula, read_formula};
 pub use restored_settings::complete_restored_settings;
 pub use writer::{
-    build_minimal_docx, save_docx, save_docx_with_notes, save_word_file_with_notes, write_docx,
-    write_docx_with_notes,
+    build_minimal_docx, save_as_signed, save_docx, save_docx_with_notes, save_unsigned,
+    save_word_file_with_notes, write_docx, write_docx_with_notes,
 };
 
 /// What the drawings of a legacy `.doc` (`format-doc`, issue #581) share with

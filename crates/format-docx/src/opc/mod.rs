@@ -23,6 +23,7 @@ pub mod part_names;
 pub mod relationships;
 pub(crate) mod row_edit;
 pub(crate) mod rows;
+pub(crate) mod signature;
 pub mod splice;
 pub(crate) mod well_formed;
 pub mod word_file;

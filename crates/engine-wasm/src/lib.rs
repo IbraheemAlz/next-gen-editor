@@ -26,6 +26,7 @@ use engine::{
     FontFamily as EngineFontFamily, LogicalPos as EnginePos, PathStep as EnginePathStep, RowDelete,
     SeamSide, SpanStyle, TypingFormat, UndoStack,
 };
+use format_docx::WordFile;
 use hidden_view::{CaretWalk, OBJECT_LEN};
 use kurbo::Rect;
 use layout::{
@@ -11965,7 +11966,7 @@ impl Engine {
                 limits,
                 password,
             } => match format {
-                DocFormat::Docx => {
+                DocFormat::Docx | DocFormat::Dotx | DocFormat::Docm | DocFormat::Dotm => {
                     /* Issue #77 — FILENAME resolves to the opened file's
                     base name (directory components stripped). */
                     let new_name = name
@@ -12035,6 +12036,9 @@ impl Engine {
             },
             Command::SaveDocument { format } => match format {
                 DocFormat::Docx => self.save_docx_bytes("SaveDocument"),
+                DocFormat::Dotx => self.save_word_file("SaveDocument", WordFile::Template),
+                DocFormat::Docm => self.save_word_file("SaveDocument", WordFile::MacroDocument),
+                DocFormat::Dotm => self.save_word_file("SaveDocument", WordFile::MacroTemplate),
                 DocFormat::Pdf => Event::error_kind(
                     bridge::ErrorKind::UnsupportedHere,
                     "SaveDocument: use ExportPdf for PDF output",
@@ -24389,29 +24393,16 @@ impl Engine {
     /// Sprint 3 (UI Edition) — shared body for the legacy `SaveDocx`
     /// and the new `SaveDocument { format: Docx }` commands.
     fn save_docx_bytes(&self, origin: &'static str) -> Event {
+        self.save_word_file(origin, WordFile::Document)
+    }
+
+    /// Issue #1193 — the document as a file of the kind `kind`.
+    fn save_word_file(&self, origin: &'static str, kind: WordFile) -> Event {
         if let Some(refused) = self.refuse_unprotected_save(origin) {
             return refused;
         }
-        /* Issue #77 — restamp every field's cached result with its live
-        value before serializing (Word does the same at save), so a
-        reader that never evaluates fields still shows current text.
-        The in-memory document is untouched — F9 is the user's explicit
-        update; this is the file's. */
-        let (mut doc, changed) = self.restamped_document(false);
-        if changed {
-            doc = doc.with_run_marks(self.undo.current(), None);
-        }
-        /* Issue #354 — review mode is engine state (no undo step); the
-        file's Track Changes setting is stamped from it here, and the
-        writer patches `settings.xml` only when it differs from the
-        source part. */
-        doc.settings.track_revisions = self.saved_track_revisions(&doc);
-        let doc = self.with_shown_look(doc);
-        /* Issue #134 — a document opened from `.docx` saves against its
-        retained source package (`write_docx`: every sibling part
-        byte-identical); an engine-authored one through the minimal-package
-        writer. */
-        let written = format_docx::save_docx_with_notes(&doc)
+        let written = self
+            .written_word_file(kind)
             .and_then(|(package, notes)| Ok((self.file_password.seal(package)?, notes)));
         match written {
             Ok((bytes, notes)) => {
@@ -24424,6 +24415,40 @@ impl Engine {
             }
             Err(e) => Event::error_kind(bridge::ErrorKind::Internal, format!("{origin}: {e}")),
         }
+    }
+
+    fn written_word_file(
+        &self,
+        kind: WordFile,
+    ) -> Result<(Vec<u8>, Vec<format_docx::WriteNote>), format_docx::DocxError> {
+        /* Issue #354 — review mode is engine state (no undo step); the
+        file's Track Changes setting is stamped from it here, and the
+        writer patches `settings.xml` only when it differs from the
+        source part. */
+        let track_revisions = self.saved_track_revisions(self.undo.current());
+        /* Issue #1197 — a signed file in which nothing changed is saved as
+        the one that was signed, its fields as they were. */
+        let mut doc = self.undo.current().clone();
+        doc.settings.track_revisions = track_revisions;
+        if let Some(as_signed) = format_docx::save_as_signed(&doc, kind)? {
+            return Ok(as_signed);
+        }
+        /* Issue #77 — restamp every field's cached result with its live
+        value before serializing (Word does the same at save), so a
+        reader that never evaluates fields still shows current text.
+        The in-memory document is untouched — F9 is the user's explicit
+        update; this is the file's. */
+        let (mut doc, changed) = self.restamped_document(false);
+        if changed {
+            doc = doc.with_run_marks(self.undo.current(), None);
+        }
+        doc.settings.track_revisions = track_revisions;
+        let doc = self.with_shown_look(doc);
+        /* Issue #134 — a document opened from `.docx` saves against its
+        retained source package (`write_docx`: every sibling part
+        byte-identical); an engine-authored one through the minimal-package
+        writer. */
+        format_docx::save_unsigned(&doc, kind)
     }
 
     /// Sprint 9 — serialize the current document to a standalone HTML5
@@ -37621,6 +37646,9 @@ mod early_open_tests;
 /// Issues #190 / #849 — `EXPORT_PDF`'s notes, and the plain PDF a print is.
 #[cfg(test)]
 mod export_report_tests;
+/// Issues #1193 / #1197 — templates, macro files and signed files.
+#[cfg(test)]
+mod word_files_tests;
 
 /// Issue #345 — encrypted packages + document protection enforcement.
 #[cfg(test)]

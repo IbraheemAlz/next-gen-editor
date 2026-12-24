@@ -1589,6 +1589,12 @@ pub enum ReadWarningKind {
     /// Issue #805 — a `.html` file has pictures the document does not: one
     /// entry per reason (the detail), the count how many.
     PictureNotLoaded,
+    /// Issue #1197 — nothing went wrong: the file is digitally signed. The
+    /// signature stays until a change is saved; it was not checked.
+    DigitallySigned,
+    /// Issue #1193 — nothing went wrong: the file has macros. They stay in
+    /// it and are never run here.
+    MacrosNotRun,
 }
 
 /// Issue #579 - one picture blob a [`Event::ClipboardPayload`] carries:

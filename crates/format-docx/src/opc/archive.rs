@@ -14,6 +14,7 @@ use crate::opc::limits::{
 };
 use crate::opc::part_names::{PartNames, rels_entry_name, target_candidates};
 use crate::opc::well_formed::repair_part;
+use crate::opc::{signature, word_file};
 use crate::parts::comments::{parse_comments_extended_xml, parse_comments_xml};
 use crate::parts::document::parse_document_xml_with_warnings;
 use crate::parts::endnotes::parse_endnotes_xml;
@@ -426,6 +427,13 @@ fn read_docx_scoped(
     }
 
     let mut warnings: Vec<DocxWarning> = Vec::new();
+    /* Issues #1197 / #1193 — what the file is, before anything in it is
+    repaired. */
+    let is_signed = !signature::parts(&all_entries).is_empty();
+    let signed_as = is_signed
+        .then(|| signature::digest(all_entries.iter().map(|(name, data)| (&**name, &**data))));
+    warnings.extend(is_signed.then_some(DocxWarning::DigitallySigned));
+    warnings.extend(word_file::has_macros(&all_entries).then_some(DocxWarning::MacrosNotRun));
     /* Issue #353 — the main part and its siblings come from the package's
     relationships (fixed `word/…` names are the fallback). */
     let part_names = PartNames::discover(
@@ -954,9 +962,11 @@ fn read_docx_scoped(
     carries the source package: the UI save path (`writer::save_docx`)
     re-emits every sibling part through `write_docx` instead of
     synthesizing a minimal package that drops them. */
-    document.source_package = Some(std::sync::Arc::new(engine::SourcePackage::from_entries(
-        other_entries.iter().cloned(),
-    )));
+    let package = engine::SourcePackage {
+        signed_as,
+        ..engine::SourcePackage::from_entries(other_entries.iter().cloned())
+    };
+    document.source_package = Some(std::sync::Arc::new(package));
     if document.numbering.has_words() {
         document.restamp_lists();
     }

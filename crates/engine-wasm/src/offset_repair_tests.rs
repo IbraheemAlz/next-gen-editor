@@ -474,6 +474,7 @@ fn a_cursor_past_the_window_keeps_the_inline_package() {
             data: b"<w:styles/>".to_vec(),
             media_ref: None,
         }],
+        ..Default::default()
     }));
     let mut snap = Engine::new_headless(doc).capture_snapshot();
     assert!(

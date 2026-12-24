@@ -54,6 +54,11 @@ use std::sync::Arc;
 pub struct SourcePackage {
     /// Archive entries in their source order.
     pub entries: Vec<PackageEntry>,
+    /// Issue #1197 — of a digitally signed file: one number for all that was
+    /// in it, its main part too (`format_docx`'s `signature::digest`). Its
+    /// signature holds while a save writes the very same file.
+    #[serde(with = "serde_bytes", skip_serializing_if = "Option::is_none")]
+    pub signed_as: Option<Vec<u8>>,
 }
 
 /// One archive entry, verbatim.
@@ -186,6 +191,7 @@ impl SourcePackage {
                     media_ref: None,
                 })
                 .collect(),
+            signed_as: None,
         }
     }
 
@@ -249,6 +255,7 @@ impl SourcePackage {
                     e.clone()
                 })
                 .collect(),
+            signed_as: self.signed_as.clone(),
         }
     }
 
@@ -273,7 +280,8 @@ impl SourcePackage {
                 }
             }
         }
-        Some(SourcePackage { entries })
+        let signed_as = self.signed_as.clone();
+        Some(SourcePackage { entries, signed_as })
     }
 }
 

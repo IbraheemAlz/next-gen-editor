@@ -13,6 +13,7 @@ use crate::opc::rows::{
     CONTENT_TYPES_PART, EMPTY_RELS_XML, NewRel, NewType, RelIds, add_content_types,
     add_relationships,
 };
+use crate::opc::signature;
 use crate::opc::splice::{
     NUMBERING_CONTENT_TYPE, NUMBERING_REL_TYPE, STYLES_CONTENT_TYPE, STYLES_REL_TYPE,
 };
@@ -6132,7 +6133,35 @@ pub fn save_word_file_with_notes(
     doc: &DocumentTree,
     kind: WordFile,
 ) -> Result<(Vec<u8>, Vec<WriteNote>), DocxError> {
-    let (bytes, mut notes) = save_package(doc, kind)?;
+    match save_as_signed(doc, kind)? {
+        Some(as_it_was) => Ok(as_it_was),
+        None => save_unsigned(doc, kind),
+    }
+}
+
+/// The file of a digitally signed document in which nothing changed, its
+/// signature with it: every part is the one that was read. `None` when one is
+/// not, or without a signature (issue #1197).
+pub fn save_as_signed(
+    doc: &DocumentTree,
+    kind: WordFile,
+) -> Result<Option<(Vec<u8>, Vec<WriteNote>)>, DocxError> {
+    let package = doc.source_package.as_deref();
+    let Some(read) = package.and_then(|p| p.signed_as.as_ref()) else {
+        return Ok(None);
+    };
+    let saved = save_package(doc, kind, false)?;
+    let same = signature::digest_of(&saved.0)? == *read;
+    Ok(same.then_some(saved))
+}
+
+/// The file of a document that is not, or no longer, the one somebody signed:
+/// without their signature, and [`WriteNote::SignatureRemoved`] says so.
+pub fn save_unsigned(
+    doc: &DocumentTree,
+    kind: WordFile,
+) -> Result<(Vec<u8>, Vec<WriteNote>), DocxError> {
+    let (bytes, mut notes) = save_package(doc, kind, true)?;
     let count = doc.settings.bound.dropped;
     notes.extend((count > 0).then_some(WriteNote::BindingsRemoved { count }));
     Ok((bytes, notes))
@@ -6141,6 +6170,7 @@ pub fn save_word_file_with_notes(
 fn save_package(
     doc: &DocumentTree,
     kind: WordFile,
+    unsigned: bool,
 ) -> Result<(Vec<u8>, Vec<WriteNote>), DocxError> {
     let Some(package) = doc.source_package.as_deref() else {
         return run_collecting_notes(|| build_fragment_docx(doc, None, kind));
@@ -6156,6 +6186,7 @@ fn save_package(
     let part_names =
         crate::opc::part_names::PartNames::discover(&other_entries, &|_| true, &mut Vec::new())
             .unwrap_or_default();
+    let signature_left_out = unsigned && signature::leave_out(&mut other_entries)?;
     let macros_left_out = word_file::make(&mut other_entries, &part_names.main, kind)?;
     crate::parts::bound_data::write_into(&mut other_entries, &doc.settings.bound.changed);
     let archive = DocxArchive {
@@ -6168,6 +6199,7 @@ fn save_package(
     };
     let (bytes, mut notes) = write_docx_with_notes(&archive, doc)?;
     notes.extend(macros_left_out.then_some(WriteNote::MacrosLeftOut));
+    notes.extend(signature_left_out.then_some(WriteNote::SignatureRemoved));
     Ok((bytes, notes))
 }
 

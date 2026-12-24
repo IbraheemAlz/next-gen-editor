@@ -1685,3 +1685,13 @@ pub use notes::*;
 /* Issue #1190 — controls that show a value of a data part. */
 #[path = "test_fixtures_bound.rs"]
 pub mod bound;
+
+/// Issue #1197 - digitally signed files.
+#[path = "test_fixtures_signed.rs"]
+mod signed;
+pub use signed::{signed_docx, with_signature};
+
+/// Issue #1193 - documents, templates and their macro kinds.
+#[path = "test_fixtures_word_files.rs"]
+mod word_files;
+pub use word_files::{word_file, word_package};

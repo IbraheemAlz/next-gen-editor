@@ -127,15 +127,30 @@ fn macro_parts(entries: &Entries) -> HashSet<String> {
         let of = types.as_ref().and_then(|t| t.lookup(&part));
         of.is_some_and(|t| t.eq_ignore_ascii_case(VBA_PROJECT))
     };
+    let to_project = |rel_type: &str| rel_type.eq_ignore_ascii_case(VBA_PROJECT_REL);
     let mut found: Vec<String> = entries
         .iter()
         .map(|(name, _)| name.clone())
         .filter(|name| is_project(name))
         .collect();
     for (name, rels) in entries.iter().filter(|(n, _)| n.ends_with(".rels")) {
-        let named = targets(entries, name, rels, Some(VBA_PROJECT_REL));
-        found.extend(named);
+        found.extend(targets(entries, name, rels, &to_project));
     }
+    named_with(entries, found, &|_| true)
+}
+
+/// Whether the package holds a macro project.
+pub(crate) fn has_macros(entries: &Entries) -> bool {
+    !macro_parts(entries).is_empty()
+}
+
+/// The parts `found` with the ones they name by relationships of the type
+/// `wanted` tells, and so on, and the relationship parts of them all.
+pub(crate) fn named_with(
+    entries: &Entries,
+    mut found: Vec<String>,
+    wanted: &dyn Fn(&str) -> bool,
+) -> HashSet<String> {
     let mut all = HashSet::new();
     while let Some(part) = found.pop() {
         let rels = rels_entry_name(&part);
@@ -143,23 +158,28 @@ fn macro_parts(entries: &Entries) -> HashSet<String> {
             continue;
         }
         if let Some(xml) = entry(entries, &rels) {
-            found.extend(targets(entries, &rels, xml, None));
+            found.extend(targets(entries, &rels, xml, wanted));
             all.insert(rels);
         }
     }
     all
 }
 
-/// The parts of the package that the relationships part `rels` names, those
-/// of one type when `rel_type` says so.
-fn targets(entries: &Entries, rels: &str, xml: &[u8], rel_type: Option<&str>) -> Vec<String> {
+/// The parts of the package that the relationships part `rels` names by the
+/// types `wanted` tells.
+pub(crate) fn targets(
+    entries: &Entries,
+    rels: &str,
+    xml: &[u8],
+    wanted: &dyn Fn(&str) -> bool,
+) -> Vec<String> {
     let Ok(all) = parse_relationships(xml) else {
         return Vec::new();
     };
     all.items
         .iter()
         .filter(|r| r.target_mode == TargetMode::Internal)
-        .filter(|r| rel_type.is_none_or(|t| r.rel_type.eq_ignore_ascii_case(t)))
+        .filter(|r| wanted(&r.rel_type))
         .filter_map(|r| target_candidates(&source_of(rels), &r.target).ok())
         .filter_map(|names| names.into_iter().find(|n| entry(entries, n).is_some()))
         .collect()
