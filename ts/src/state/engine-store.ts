@@ -18,7 +18,6 @@ import type {
     HeaderFooterArea,
     ImageWrapMode,
     TextBoxHop,
-    LogicalPos,
     LogicalRange,
     Rect,
     SelectionKind,
@@ -542,7 +541,6 @@ export function createEngineStore(client: EngineClient) {
        vertical `MOVE_CARET`; consumed by the very next subscriber call (the
        client runs the observers, then fans the same reply out). */
     let verticalMoveReply = false;
-    const [caretLogical, setCaretLogical] = createSignal<LogicalPos | null>(null);
     const [selection, setSelection] = createSignal<SelectionView>({
         range: EMPTY_RANGE,
         rects: [],
@@ -759,7 +757,6 @@ export function createEngineStore(client: EngineClient) {
                 }),
             );
             verticalMoveReply = false;
-            setCaretLogical(ev.range.end);
             setSelection({
                 range: ev.range,
                 rects: cssRects,
@@ -901,7 +898,6 @@ export function createEngineStore(client: EngineClient) {
         /** Issue #559 - the caret rect the overlays draw (coalesced to one
          *  update per frame; vertical moves apply at once). */
         overlayCaret,
-        caretLogical,
         selection,
         attrsAtCaret,
         attrsMixed,

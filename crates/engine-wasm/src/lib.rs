@@ -20081,11 +20081,9 @@ impl Engine {
     /// story, which for a caret in a header table cell is the TABLE: the
     /// range straddled two containers and nothing was removed.)
     fn story_delete_at_caret(&mut self, forward: bool, by_word: bool) -> Event {
+        /* Issue #259 — without a caret there is nothing in front of it. */
         let Some(sel) = self.selection.clone() else {
-            return Event::error_kind(
-                bridge::ErrorKind::NoSelection,
-                "DeleteAtCaret: no active selection",
-            );
+            return self.undo_state();
         };
         let Some(temp) = self.story_doc() else {
             return self.story_vanished();
@@ -22141,11 +22139,9 @@ impl Engine {
         if self.story_active() {
             return self.story_delete_at_caret(forward, by_word);
         }
+        /* Issue #259 — without a caret there is nothing in front of it. */
         let Some(sel) = self.selection.clone() else {
-            return Event::error_kind(
-                bridge::ErrorKind::NoSelection,
-                "DeleteAtCaret: no active selection",
-            );
+            return self.undo_state();
         };
         let (start, end) = ordered(sel.anchor, sel.caret.clone());
         if start != end {
@@ -23034,11 +23030,16 @@ impl Engine {
                 self.reclamp_selection();
                 self.selection_changed()
             }
-            None => Event::UndoStateChanged {
-                can_undo: self.undo.can_undo(),
-                can_redo: self.undo.can_redo(),
-                undo_depth: self.undo.depth(),
-            },
+            None => self.undo_state(),
+        }
+    }
+
+    /// The answer of a command that has nothing else to say.
+    fn undo_state(&self) -> Event {
+        Event::UndoStateChanged {
+            can_undo: self.undo.can_undo(),
+            can_redo: self.undo.can_redo(),
+            undo_depth: self.undo.depth(),
         }
     }
 
@@ -35559,11 +35560,12 @@ mod tests {
             kind_of(engine.do_set_header_footer_link(true)),
             Some(K::NotInHeaderFooter)
         );
+        /* Issue #259 — but a key that finds nothing to delete is no mistake. */
         engine.selection = None;
-        assert_eq!(
-            kind_of(engine.do_delete_at_caret(false, false)),
-            Some(K::NoSelection)
-        );
+        assert!(matches!(
+            engine.do_delete_at_caret(false, false),
+            Event::UndoStateChanged { .. }
+        ));
     }
 
     #[test]

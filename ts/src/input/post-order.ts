@@ -30,6 +30,9 @@ export interface PostOrder {
     place(): Place;
     /** Whether a post would have to wait. */
     readonly waiting: boolean;
+    /** Issue #259 — a place the others wait behind however long it takes: for
+     *  another document that is on its way. Somebody has to leave it. */
+    patientPlace(): Place;
 }
 
 interface Row {
@@ -56,6 +59,19 @@ export function createPostOrder(longestWait = LONGEST_WAIT_MS): PostOrder {
         });
     };
 
+    const open = (): Place => {
+        const row: Row = { posts: [], open: true };
+        rows.push(row);
+        return {
+            run: (post) => add(row, post),
+            leave() {
+                if (!row.open) return;
+                row.open = false;
+                go();
+            },
+        };
+    };
+
     return {
         get waiting() {
             return rows.length > 0;
@@ -67,16 +83,16 @@ export function createPostOrder(longestWait = LONGEST_WAIT_MS): PostOrder {
             return add(row, post);
         },
         place() {
-            const row: Row = { posts: [], open: true };
-            rows.push(row);
-            const leave = (): void => {
-                clearTimeout(timer);
-                if (!row.open) return;
-                row.open = false;
-                go();
+            const place = open();
+            const timer = setTimeout(place.leave, longestWait);
+            return {
+                run: place.run,
+                leave() {
+                    clearTimeout(timer);
+                    place.leave();
+                },
             };
-            const timer = setTimeout(leave, longestWait);
-            return { run: (post) => add(row, post), leave };
         },
+        patientPlace: open,
     };
 }

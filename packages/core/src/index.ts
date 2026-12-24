@@ -65,6 +65,9 @@ export { onUiRequest, requestUi } from './uiRequests';
 export type { UiRequest } from './uiRequests';
 /* Issue #847 - the Format Painter's state. */
 export { createFormatPainter, formatPainterFor } from './formatPainter';
+/* Issue #259 - what is typed while a file is being opened is for that file. */
+export { nextDocumentFor } from './nextDocument';
+export type { NextDocument } from './nextDocument';
 export type { FormatPainter, PainterMode } from './formatPainter';
 export { errorCommand } from './errorCommand';
 export type { ErrorEventLike } from './errorCommand';
