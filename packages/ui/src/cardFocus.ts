@@ -23,7 +23,9 @@ const cardsOf = (list: Element | undefined): Element[] =>
  * (issue #1168). Call this before the command, and what it returns once the
  * list is the new one. The focus is on the same button of the card that stands
  * there now then, of the last card behind the end of the list, and in the
- * document when no card is left.
+ * document when no card is left. The place counts, not whether the button is
+ * still there: of two changes alike the one that is left takes over the number
+ * and with it the card of the other (issue #383).
  *
  * A press with the mouse has given the focus to the document already: then
  * nothing is held, and neither when the user has gone elsewhere meanwhile.
@@ -35,9 +37,9 @@ export function holdPlace(list: () => Element | undefined): () => void {
     return () => {
         const now = document.activeElement;
         if (now !== document.body && now !== button) return;
-        if (button.isConnected) return button.focus();
         const cards = cardsOf(list());
         const card = cards[Math.min(at, cards.length - 1)];
+        if (card?.contains(button)) return button.focus();
         const same = card?.getElementsByClassName(button.className)[0];
         if (same instanceof HTMLElement) same.focus();
         else focusEditorInput();
