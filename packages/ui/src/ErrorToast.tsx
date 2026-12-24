@@ -82,6 +82,9 @@ export const ERROR_TOAST_COPY: Partial<Record<ErrorKind, string>> = {
         'This equation holds something the editor cannot change yet, so it stays as it is — delete it and insert a new one to replace it.',
     PicturesTooLarge:
         'With these pictures the document would get too large to be opened again, so nothing was changed — make the pictures smaller first.',
+    StyleNameTaken: 'There is a style with this name already — choose another one.',
+    StyleNameInvalid:
+        'A style needs a name of 1 to 253 characters without a comma, a semicolon, a backslash or a brace.',
 };
 
 /** Kinds the toast deliberately does not cover: a surface of their own
@@ -128,6 +131,8 @@ export const ERROR_KIND_PRESENTATION: Record<ErrorKind, 'toast' | 'own'> = {
     FormFieldFull: 'toast',
     EquationReadOnly: 'toast',
     PicturesTooLarge: 'toast',
+    StyleNameTaken: 'toast',
+    StyleNameInvalid: 'toast',
     PackageTooLarge: 'own',
     EncryptedDocument: 'own',
     WrongPassword: 'own',

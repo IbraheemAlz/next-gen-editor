@@ -166,6 +166,15 @@ pub enum SelectionKind {
     },
 }
 
+/// Issue #1298 — what a style formats: whole paragraphs, or the text it is put
+/// on.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum StyleKind {
+    Paragraph,
+    Character,
+}
+
 /// Issue #898 — a place in an equation. `path` leads to a row: the line, then
 /// for each object on the way its item in the row and the argument of it that
 /// is entered. `at` counts the items of the row in front of the place: a

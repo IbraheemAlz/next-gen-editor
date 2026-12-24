@@ -63,6 +63,8 @@ const AS_THEY_ARE: Readonly<Record<string, readonly string[]>> = {
     ],
     /* What stands on the keys. */
     'packages/core/src/formatShortcuts.ts': ['Page Up', 'Page Down'],
+    /* A style of the engine's, drawn through `tEngine`. */
+    'packages/ui/src/styleMenuModel.ts': ['Default Paragraph Font'],
     /* Mistakes and faults for the console. */
     'packages/core/src/fetchFace.ts': ['the server stopped answering'],
     'packages/ui/src/documentRows.ts': ['The engine does not list'],

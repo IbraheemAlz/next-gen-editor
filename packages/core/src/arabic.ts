@@ -582,6 +582,7 @@ export const ARABIC: Words = {
     'Section {section} of {count}': 'المقطع {section} من {count}',
     'Words, without headers, footers, text boxes and tracked deletions':
         'عدد الكلمات، من دون رؤوس الصفحات وتذييلاتها ومربعات النص والمحذوفات المتعقبة',
+    'Working…': 'جارٍ العمل…',
     'Read-only': 'للقراءة فقط',
     'This document is protected: it can be read but not edited.':
         'هذا المستند محمي: يمكن قراءته ولا يمكن تحريره.',
@@ -2038,8 +2039,29 @@ export const ARABIC: Words = {
     Reset: 'إعادة تعيين',
     'Character style: {name}': 'نمط الحرف: {name}',
     'Paragraph style: {name}': 'نمط الفقرة: {name}',
-    'Edit style {name}': 'تحرير النمط {name}',
     'Edit the "{name}" style definition': 'تحرير تعريف النمط «{name}»',
+    Create: 'إنشاء',
+    'More for {name}': 'المزيد للنمط {name}',
+    'Update {name} to match selection': 'تحديث {name} لمطابقة التحديد',
+    'The style takes the look of the selected text, and all text in it follows':
+        'يأخذ النمط شكل النص المحدد، ويتبعه كل نص منسّق به',
+    'Edit style…': 'تعديل النمط…',
+    'Create a style…': 'إنشاء نمط…',
+    'Create a style': 'إنشاء نمط',
+    'A new style with the look of the selected text': 'نمط جديد بشكل النص المحدد',
+    'The new style has the look of the selected text, and the text is put into it.':
+        'يأخذ النمط الجديد شكل النص المحدد، ويُنسَّق النص به.',
+    'Style type': 'نوع النمط',
+    'Paragraph: whole paragraphs': 'فقرة: فقرات كاملة',
+    'Character: the selected text': 'حرف: النص المحدد',
+    'Based on': 'استنادًا إلى',
+    "{name} (the text's style)": '{name} (نمط النص)',
+    'Next paragraph': 'نمط الفقرة التالية',
+    'The same style': 'النمط نفسه',
+    'There is a style with this name already — choose another one.':
+        'يوجد نمط بهذا الاسم بالفعل. اختر اسمًا آخر.',
+    'A style needs a name of 1 to 253 characters without a comma, a semicolon, a backslash or a brace.':
+        'يحتاج النمط إلى اسم من 1 إلى 253 حرفًا بلا فاصلة ولا فاصلة منقوطة ولا شرطة مائلة عكسية ولا قوس معقوف.',
     '{name} (Word built-in)': '{name} (نمط مضمّن في Word)',
     'No character style: the text looks like its paragraph': 'بلا نمط حرف: يظهر النص كفقرته',
     'Character styles': 'أنماط الأحرف',
@@ -2771,6 +2793,8 @@ export const ENGINE_ARABIC: Words = {
     'Cleared paragraph style': 'تمت إزالة نمط الفقرة',
     'Applied style {style}': 'تم تطبيق النمط {style}',
     'Style {style} updated': 'تم تحديث النمط {style}',
+    'Style {style} created': 'تم إنشاء النمط {style}',
+    'Style updated to match the selection': 'تم تحديث النمط لمطابقة التحديد',
     'Drop cap added': 'تمت إضافة الحرف الاستهلالي',
     'Drop cap removed': 'تمت إزالة الحرف الاستهلالي',
     'Returned to document body': 'تم الرجوع إلى نص المستند',

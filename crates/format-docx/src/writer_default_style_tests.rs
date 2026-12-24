@@ -235,7 +235,8 @@ fn a_regenerated_style_table_keeps_the_default_claim() {
         xml.contains(r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal">"#),
         "{xml}"
     );
-    assert!(xml.contains(r#"<w:style w:type="paragraph" w:styleId="Plain">"#));
+    /* Issue #1298 — Word has none of that name. */
+    assert!(xml.contains(r#"<w:style w:type="paragraph" w:customStyle="1" w:styleId="Plain">"#));
     doc.styles_dirty = true;
     let bytes = build_minimal_docx(&doc).expect("build");
     let back = read_docx(&bytes).expect("re-read").document;

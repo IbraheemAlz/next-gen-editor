@@ -355,6 +355,27 @@ impl DocumentTree {
         targets: &[RangeTarget],
         review: Option<ReviewStamp<'_>>,
     ) -> Self {
+        self.settle_changes_of(before, targets, review, false)
+    }
+
+    /// Issue #1298 — [`Self::settle_format_changes`] for a command that moved
+    /// formatting into a style ([`crate::tracked_format::Look::as_written`]).
+    pub(crate) fn settle_moved_formatting(
+        &self,
+        before: &DocumentTree,
+        targets: &[RangeTarget],
+        review: Option<ReviewStamp<'_>>,
+    ) -> Self {
+        self.settle_changes_of(before, targets, review, true)
+    }
+
+    fn settle_changes_of(
+        &self,
+        before: &DocumentTree,
+        targets: &[RangeTarget],
+        review: Option<ReviewStamp<'_>>,
+        as_written: bool,
+    ) -> Self {
         /* Only the paragraphs with something to settle are visited, as in
         [`Self::settle_paragraph_changes`]. */
         let work: Vec<(&RangeTarget, &Paragraph)> = targets
@@ -379,7 +400,11 @@ impl DocumentTree {
         let mut blocks = self.blocks.clone();
         let changed = crate::mutate_changed_paragraphs_in_top(&mut blocks, &paths, |k, para| {
             let (target, was) = work[k];
-            let look = looks.at(&target.path, para.style_id.as_deref());
+            let look = if as_written {
+                crate::tracked_format::Look::as_written()
+            } else {
+                looks.at(&target.path, para.style_id.as_deref())
+            };
             let covered = (para.snap_offset(target.lo), para.snap_offset(target.hi));
             let props = para.settle_props_change(was, review);
             let runs = para.settle_run_changes_in(was, covered, review, &look);

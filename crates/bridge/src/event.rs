@@ -832,6 +832,10 @@ pub enum Event {
         /// listed apart (`StyleGalleryEntry::character_half`).
         #[serde(default)]
         character_styles: Vec<StyleGalleryEntry>,
+        /// Issue #1298 — a part of one paragraph's text is selected: a style
+        /// made from it is a character style, unless the user wants another.
+        #[serde(default)]
+        part_of_paragraph: bool,
     },
 
     /// Issue #866 — reply to [`crate::Command::GetCaptionContext`].
@@ -1616,6 +1620,12 @@ error_kinds! {
     /// ([`crate::MarkupView::Original`]), where an edit would not show.
     /// Nothing was changed.
     OriginalView,
+    /// Issue #1298 — a style of the document, or one of Word's own, has the
+    /// name asked for (two names that differ in case only are one).
+    StyleNameTaken,
+    /// Issue #1298 — a style cannot have the name: it is empty, longer than
+    /// 253 characters, or holds a comma, a semicolon, a backslash or a brace.
+    StyleNameInvalid,
 }
 
 /// Issue #345 — an enforced editing restriction (`w:documentProtection`

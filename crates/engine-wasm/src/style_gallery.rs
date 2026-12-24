@@ -17,6 +17,9 @@ impl Engine {
         Event::StyleGallery {
             paragraph_styles: rows(doc.style_gallery()),
             character_styles: rows(doc.character_gallery()),
+            part_of_paragraph: self
+                .live_span()
+                .is_some_and(|(start, end)| self.part_of_paragraph(&start, &end)),
         }
     }
 }
