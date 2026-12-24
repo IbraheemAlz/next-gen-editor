@@ -2,7 +2,8 @@
  * CaptionDialog — Word's Insert Caption (issue #866): a numbered label for
  * the selected picture, the table the caret is in, or the caret's
  * paragraph. The first line shows the caption as it will read; its number
- * is the engine's.
+ * is the engine's. "Include chapter number" counts it in its chapter:
+ * "Figure 2-1" (issue #1035).
  */
 import {
     createEffect,
@@ -16,11 +17,19 @@ import {
 import {
     createEditorCommands,
     createEditorState,
+    type CaptionChapter,
     type CaptionLabel,
     type CaptionNumber,
     type CaptionSubject,
 } from '@nge/core';
-import { NUMBERS, numbered, offeredLabels, suggested } from './captionModel';
+import {
+    chapterPart,
+    NUMBERS,
+    numbered,
+    offeredLabels,
+    SEPARATORS,
+    suggested,
+} from './captionModel';
 import { Dialog } from './Dialog';
 import { refusalText } from './ErrorToast';
 import { focusEditorInput } from './focus';
@@ -39,6 +48,8 @@ const BESIDE: Record<CaptionSubject, string> = {
     Text: 'this paragraph',
 };
 
+const LEVELS = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+
 /** The choice in the label list that asks for a new one. */
 const NEW_LABEL = '';
 
@@ -56,6 +67,12 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
     const [number, setNumber] = createSignal<CaptionNumber>('Arabic');
     const [above, setAbove] = createSignal(false);
     const [withoutLabel, setWithoutLabel] = createSignal(false);
+    /** Counted in its chapter, which begins with a heading of `level`. */
+    const [inChapter, setInChapter] = createSignal(false);
+    const [level, setLevel] = createSignal(1);
+    const [separator, setSeparator] = createSignal<CaptionChapter['separator']>('Hyphen');
+    /** Its number there; `null`: the text has no such heading. */
+    const [chapter, setChapter] = createSignal<{ above: string; below: string } | null>();
     const [message, setMessage] = createSignal('');
     let last: string | undefined;
     /** What a caption would caption is known: Enter can come before it. */
@@ -65,12 +82,23 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
 
     const label = () => (choice() === NEW_LABEL ? ownLabel() : choice()).trim();
 
+    /** Why it cannot be counted in a chapter, or what its number lacks. */
+    const chapterHint = (): string => {
+        const found = inChapter() ? chapter() : undefined;
+        if (found === undefined) return '';
+        if (found === null) return `There is no Heading ${level()} in the text to count from.`;
+        return (above() ? found.above : found.below) === '0'
+            ? `Heading ${level()} has no number here, so the chapter reads 0. Number the headings first.`
+            : '';
+    };
+
     const read = async () => {
-        const evt = await cmd.getCaptionContext();
+        const evt = await cmd.getCaptionContext(undefined, inChapter() ? level() : undefined);
         if (evt.type !== 'CAPTION_CONTEXT') {
             if (evt.type === 'ERROR') setMessage(refusalText(evt));
             return;
         }
+        setChapter(evt.chapter ?? null);
         const labels = offeredLabels(evt.labels, evt.rtl);
         const start = suggested(evt.subject, evt.rtl, labels, last);
         setUsed(evt.labels);
@@ -78,6 +106,10 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
         setOffered(labels);
         if (!chosen.label) setChoice(start.label);
         if (!chosen.place) setAbove(start.above);
+    };
+    const askAgain = () => {
+        setChapter(undefined);
+        ready = read();
     };
     createEffect(
         on(
@@ -93,6 +125,13 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
         ),
     );
 
+    /** It cannot be counted in a chapter: there is none. */
+    const nowhere = () => inChapter() && chapter() === null;
+    const chapterShown = () => {
+        const found = inChapter() ? chapter() : undefined;
+        return found ? chapterPart(found, above(), separator()) : '';
+    };
+
     const close = () => {
         props.onClose();
         focusEditorInput();
@@ -105,12 +144,14 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
             setMessage('Enter a label.');
             return;
         }
+        if (nowhere()) return;
         const evt = await cmd.insertCaption({
             label: label(),
             text: text(),
             number: number(),
             above: above(),
             withoutLabel: withoutLabel(),
+            chapter: inChapter() ? { level: level(), separator: separator() } : undefined,
         });
         if (evt.type === 'ERROR') {
             setMessage(refusalText(evt));
@@ -135,8 +176,12 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
                         class="nge-btn nge-btn--primary"
                         type="submit"
                         form={`${id}-form`}
-                        disabled={gate.locked()}
-                        title={gate.title('Insert the caption; the ones behind it count on')}
+                        disabled={gate.locked() || nowhere()}
+                        title={
+                            nowhere()
+                                ? chapterHint()
+                                : gate.title('Insert the caption; the ones behind it count on')
+                        }
                     >
                         Insert
                     </button>
@@ -163,6 +208,7 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
                                 number: number(),
                                 above: above(),
                                 withoutLabel: withoutLabel(),
+                                chapter: chapterShown(),
                             })}
                         </output>
                         <input
@@ -263,6 +309,53 @@ export const CaptionDialog: Component<CaptionDialogProps> = (props) => {
                     />
                     Number only, without the label
                 </label>
+                <label class="nge-refs__check">
+                    <input
+                        type="checkbox"
+                        checked={inChapter()}
+                        onChange={(e) => {
+                            setInChapter(e.currentTarget.checked);
+                            askAgain();
+                        }}
+                    />
+                    Include chapter number
+                </label>
+                <Show when={inChapter()}>
+                    <label class="nge-refs__field">
+                        <span class="nge-form__label">Chapter starts with</span>
+                        <select
+                            class="nge-form__input"
+                            value={level()}
+                            onChange={(e) => {
+                                setLevel(Number(e.currentTarget.value));
+                                askAgain();
+                            }}
+                        >
+                            <For each={LEVELS}>
+                                {(n) => <option value={n}>Heading {n}</option>}
+                            </For>
+                        </select>
+                    </label>
+                    <label class="nge-refs__field">
+                        <span class="nge-form__label">Separator</span>
+                        <select
+                            class="nge-form__input"
+                            value={separator()}
+                            onChange={(e) =>
+                                setSeparator(
+                                    e.currentTarget.value as CaptionChapter['separator'],
+                                )
+                            }
+                        >
+                            <For each={SEPARATORS}>
+                                {(s) => <option value={s.separator}>{s.shown}</option>}
+                            </For>
+                        </select>
+                    </label>
+                    <p class="nge-form__message" role="status">
+                        {chapterHint()}
+                    </p>
+                </Show>
                 <p class="nge-form__message" id={`${id}-message`} role="alert">
                     {message()}
                 </p>

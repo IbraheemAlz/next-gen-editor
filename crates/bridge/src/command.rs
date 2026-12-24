@@ -1628,6 +1628,10 @@ pub enum Command {
         /// Beside the picture at this place instead of what is selected.
         #[serde(default)]
         picture: Option<LogicalPos>,
+        /// Issue #1035 — count in chapters that begin with a heading of this
+        /// level, 1 to 9: the reply says the chapter's number too.
+        #[serde(default)]
+        chapter: Option<u8>,
     },
     /// Issue #866 — Word's Insert Caption: a paragraph in the `Caption`
     /// style with the label, its next number (a `SEQ` field) and `text`,
@@ -1644,6 +1648,9 @@ pub enum Command {
         without_label: bool,
         #[serde(default)]
         picture: Option<LogicalPos>,
+        /// Issue #1035 — count in its chapter: "2-1".
+        #[serde(default)]
+        chapter: Option<CaptionChapter>,
     },
     /// Issue #866 — a table of figures at the caret: a `TOC` field that
     /// lists the captions of one label with their pages (Word's
@@ -2107,6 +2114,33 @@ pub enum ReferenceContent {
     NoteNumber,
     /// A note's number, set like a note mark.
     NoteMark,
+}
+
+/// Issue #1035 — the number of the chapter in front of a caption's own.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct CaptionChapter {
+    /// The heading a chapter begins with: 1 is Heading 1, 9 the last.
+    pub level: u8,
+    pub separator: ChapterSeparator,
+}
+
+/// Issue #1035 — what stands between a chapter's number and the one counted
+/// in it (Word's five).
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum ChapterSeparator {
+    /// 2-1
+    #[default]
+    Hyphen,
+    /// 2.1
+    Period,
+    /// 2:1
+    Colon,
+    /// 2—1
+    EmDash,
+    /// 2–1
+    EnDash,
 }
 
 /// Issue #866 — how a caption writes its number: the `\*` switch of its

@@ -87,6 +87,7 @@ import type {
     PageBorderPages,
     LineNumberingPatch,
     BridgeDropCap,
+    CaptionChapter,
     CaptionNumber,
     ReferenceContent,
     FindQuery,
@@ -274,6 +275,8 @@ export interface CaptionOptions {
     number?: CaptionNumber;
     above?: boolean;
     withoutLabel?: boolean;
+    /** Issue #1035 — count in its chapter ("2-1"). */
+    chapter?: CaptionChapter | undefined;
     /** Caption the picture at this place instead of what is selected. */
     picture?: LogicalPos | undefined;
 }
@@ -755,8 +758,10 @@ export interface EditorCommands {
     deleteBookmark(name: string): Promise<Event>;
     /** Issue #866 — what a caption made now would stand beside, and the
      *  number each label in use takes there; replies `CAPTION_CONTEXT`.
-     *  `picture`: beside that picture instead of what is selected. */
-    getCaptionContext(picture?: LogicalPos): Promise<Event>;
+     *  `picture`: beside that picture instead of what is selected.
+     *  `chapter`: counted in chapters that begin with a heading of this
+     *  level, whose number the reply says too. */
+    getCaptionContext(picture?: LogicalPos, chapter?: number): Promise<Event>;
     /** Issue #866 — Word's Insert Caption: a `Caption` paragraph with the
      *  label, its next number (a `SEQ` field) and the text. */
     insertCaption(caption: CaptionOptions): Promise<Event>;
@@ -1461,8 +1466,8 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
             }),
         addBookmark: (name) => dispatch({ type: 'ADD_BOOKMARK', name }),
         deleteBookmark: (name) => dispatch({ type: 'DELETE_BOOKMARK', name }),
-        getCaptionContext: (picture) =>
-            dispatch({ type: 'GET_CAPTION_CONTEXT', picture }),
+        getCaptionContext: (picture, chapter) =>
+            dispatch({ type: 'GET_CAPTION_CONTEXT', picture, chapter }),
         insertTableOfFigures: (label, withNumber = true) =>
             dispatch({ type: 'INSERT_TABLE_OF_FIGURES', label, with_number: withNumber }),
         getReferenceTargets: () => dispatch({ type: 'GET_REFERENCE_TARGETS' }),
@@ -1483,6 +1488,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 above: c.above ?? false,
                 without_label: c.withoutLabel ?? false,
                 picture: c.picture,
+                chapter: c.chapter,
             }),
         insertFootnote: (at) =>
             dispatch({ type: 'INSERT_FOOTNOTE', ...placed(at) }),

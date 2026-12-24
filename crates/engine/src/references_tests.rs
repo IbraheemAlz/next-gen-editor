@@ -115,6 +115,7 @@ fn a_caption_is_referred_to_by_its_parts_and_renumbered_with_it() {
         format: PageNumFormat::Decimal,
         above: false,
         without_label: false,
+        chapter: None,
     };
     let doc = doc_of(&["see ", "picture"]);
     let below = |doc: &DocumentTree, block: u32, text: &str| {

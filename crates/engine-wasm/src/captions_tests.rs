@@ -13,6 +13,7 @@ fn insert(label: &str, text: &str, above: bool) -> Command {
         above,
         without_label: false,
         picture: None,
+        chapter: None,
     }
 }
 
@@ -39,11 +40,16 @@ fn caret_at(e: &mut Engine, path: BridgeBlockPath, offset: u32) {
 }
 
 fn context(e: &mut Engine) -> (CaptionSubject, bool, Vec<(String, String)>) {
-    let evt = apply(e, Command::GetCaptionContext { picture: None });
+    let ask = Command::GetCaptionContext {
+        picture: None,
+        chapter: None,
+    };
+    let evt = apply(e, ask);
     let Event::CaptionContext {
         subject,
         rtl,
         labels,
+        chapter: None,
     } = evt
     else {
         panic!("{evt:?}")
@@ -143,7 +149,13 @@ fn what_cannot_be_captioned_is_refused_and_changes_nothing() {
         offset: 0,
     });
     assert_eq!(
-        refused(&mut e, Command::GetCaptionContext { picture: nowhere }),
+        refused(
+            &mut e,
+            Command::GetCaptionContext {
+                picture: nowhere,
+                chapter: None
+            }
+        ),
         Some(ErrorKind::OutOfRange)
     );
     apply(
@@ -236,6 +248,7 @@ fn captioned_table() -> Engine {
             format: PageNumFormat::Decimal,
             above: false,
             without_label: false,
+            chapter: None,
         };
         let (doc, _) = doc
             .insert_caption(&to_engine_pos(at).path, &caption, false, None)
@@ -289,4 +302,119 @@ fn a_table_of_figures_is_recorded_in_review_mode_and_refused_in_a_cell() {
     let back = e.undo.current().resolve_all_revisions(false);
     e.undo.push(back);
     assert_eq!(texts(&e), before);
+}
+
+/// Issue #1035 — "Figure 2-1": counted in the chapter it stands in, saved as
+/// Word writes it, and brought up to date by F9.
+#[test]
+fn a_caption_counts_in_its_chapter() {
+    let paragraphs = ["One", "Two", "text"].map(String::from);
+    let mut e = engine_with(DocumentTree::from_paragraphs(paragraphs));
+    let in_chapter = |level, separator| {
+        let mut cmd = insert("Figure", "", false);
+        let Command::InsertCaption { chapter, .. } = &mut cmd else {
+            unreachable!()
+        };
+        *chapter = Some(bridge::CaptionChapter { level, separator });
+        cmd
+    };
+    let numbers = |e: &mut Engine, level: u8| {
+        let ask = Command::GetCaptionContext {
+            picture: None,
+            chapter: Some(level),
+        };
+        match apply(e, ask) {
+            Event::CaptionContext { chapter, .. } => chapter.map(|c| (c.above, c.below)),
+            other => panic!("{other:?}"),
+        }
+    };
+    caret_at(&mut e, BridgeBlockPath::top(2), 0);
+    assert_eq!(numbers(&mut e, 1), None);
+    let steps = e.undo.depth();
+    for level in [1, 0, 10, 255] {
+        let refused = apply(&mut e, in_chapter(level, bridge::ChapterSeparator::Hyphen));
+        let Event::Error { kind, .. } = refused else {
+            panic!("a chapter of level {level}: {refused:?}")
+        };
+        assert_eq!(kind, Some(ErrorKind::UnsupportedHere));
+    }
+    assert_eq!(e.undo.depth(), steps);
+
+    let at = |block, offset| BridgeLogicalPos {
+        path: BridgeBlockPath::top(block),
+        offset,
+    };
+    let headings = BridgeLogicalRange {
+        start: at(0, 0),
+        end: at(1, 3),
+    };
+    let style = Command::ApplyStyle {
+        range: Some(headings.clone()),
+        style_id: Some("Heading1".into()),
+    };
+    assert!(!matches!(apply(&mut e, style), Event::Error { .. }));
+    caret_at(&mut e, BridgeBlockPath::top(2), 0);
+    let unnumbered = ("0".to_owned(), "0".to_owned());
+    assert_eq!(numbers(&mut e, 1), Some(unnumbered), "headings alone");
+    let list = Command::ToggleList {
+        range: Some(headings),
+        kind: bridge::ListKind::Number,
+    };
+    assert!(!matches!(apply(&mut e, list), Event::Error { .. }));
+    caret_at(&mut e, BridgeBlockPath::top(2), 0);
+    assert_eq!(numbers(&mut e, 1), Some(("2".into(), "2".into())));
+
+    use bridge::ChapterSeparator::{EnDash, Hyphen};
+    for (block, separator) in [(2, Hyphen), (2, Hyphen), (0, EnDash)] {
+        caret_at(&mut e, BridgeBlockPath::top(block), 0);
+        let steps = e.undo.depth();
+        let evt = apply(&mut e, in_chapter(1, separator));
+        assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
+        assert_eq!(e.undo.depth(), steps + 1);
+    }
+    let all = [
+        "One",
+        "Figure 1–1 ",
+        "Two",
+        "text",
+        "Figure 2-1 ",
+        "Figure 2-2 ",
+    ];
+    let trimmed = |e: &Engine| -> Vec<String> {
+        let texts = texts(e).into_iter();
+        texts.map(|t| t.trim_end().to_owned()).collect()
+    };
+    let all = all.map(str::trim_end);
+    assert_eq!(trimmed(&e), all);
+
+    let Event::DocumentSaved { bytes, .. } = apply(&mut e, Command::SaveDocx) else {
+        panic!("not saved")
+    };
+    let read = format_docx::read_docx(&bytes).expect("a document");
+    let mut e = engine_with(read.document);
+    assert_eq!(trimmed(&e), all);
+    let steps = e.undo.depth();
+    apply(&mut e, Command::UpdateFields);
+    assert_eq!(trimmed(&e), all);
+    assert_eq!(e.undo.depth(), steps, "nothing to bring up to date");
+    /* The first heading is none any more: its figure has no chapter in front
+    of it, the others are in the first one. */
+    let first = || {
+        Some(BridgeLogicalRange {
+            start: at(0, 0),
+            end: at(0, 1),
+        })
+    };
+    let plain = Command::ApplyStyle {
+        range: first(),
+        style_id: Some("Normal".into()),
+    };
+    apply(&mut e, plain);
+    let off = Command::ToggleList {
+        range: first(),
+        kind: bridge::ListKind::Off,
+    };
+    apply(&mut e, off);
+    apply(&mut e, Command::UpdateFields);
+    assert_eq!(trimmed(&e)[4..], ["Figure 1-1", "Figure 1-2"]);
 }

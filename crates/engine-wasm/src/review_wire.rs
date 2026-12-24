@@ -31,6 +31,7 @@ impl Engine {
             Command::ExtendSelection { to, .. } => to_page(to),
             Command::GetCaptionContext {
                 picture: Some(picture),
+                ..
             } => to_page(picture),
             Command::GoToPlace {
                 place: bridge::DocumentPlace::Heading { path },

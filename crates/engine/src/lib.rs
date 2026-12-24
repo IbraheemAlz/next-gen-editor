@@ -90,7 +90,7 @@ pub use bookmarks::{
 };
 /// Issue #866 — captions and the `SEQ` fields that number them.
 mod captions;
-pub use captions::{Caption, CaptionLabel, NumberLook};
+pub use captions::{Caption, CaptionChapter, CaptionLabel, ChapterSeparator, NumberLook};
 /// Issue #1220 — which section a new header is made in.
 mod band_home;
 /// Issue #692 — the number of a new comment, and where a comment goes

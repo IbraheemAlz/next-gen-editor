@@ -194,6 +194,7 @@ fn mutating_cases() -> Vec<Case> {
                 above: false,
                 without_label: false,
                 picture: None,
+                chapter: None,
             },
         ),
         case(
@@ -767,7 +768,10 @@ fn query_cases() -> Vec<Case> {
             "captions: what one would caption",
             text_doc,
             vec![],
-            Command::GetCaptionContext { picture: None },
+            Command::GetCaptionContext {
+                picture: None,
+                chapter: Some(1),
+            },
         ),
         case(
             "references: what to refer to",

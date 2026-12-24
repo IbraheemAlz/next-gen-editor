@@ -1917,7 +1917,11 @@ Moved to `.claude/rules/doc-import.md`.
   named after the label with `_` for the spaces (`sequence_name`). One counter
   numbers them, `renumber_sequences` (`\c` `\n` `\r` `\s`, stories in order; a
   number format it does not know keeps its text): `InsertCaption` and F9 ask it,
-  a save does not.
+  a save does not. "Figure 2-1" (`CaptionChapter`, #1035) has the chapter in
+  front, `STYLEREF 1 \s` and a separator, and counts with `\s 1`: such a `SEQ`
+  starts over behind a heading of that level or a higher one, whichever figure
+  came last. Without such a heading it is refused; one without a number reads
+  `0`, as in Word. F9 brings the `STYLEREF`s up to date before what repeats them.
 - **An entry of a table of contents looks as its style says** (#146): `toc N`,
   found by its name under any id, else minted as Word defines it. The entry
   itself carries only the tab stops the style lacks; the page number's stands at

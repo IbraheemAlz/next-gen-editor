@@ -12770,7 +12770,9 @@ impl Engine {
                 content,
                 link,
             } => self.do_insert_reference(bookmark, at, content, link),
-            Command::GetCaptionContext { picture } => self.do_get_caption_context(picture),
+            Command::GetCaptionContext { picture, chapter } => {
+                self.do_get_caption_context(picture, chapter)
+            }
             Command::InsertCaption {
                 label,
                 text,
@@ -12778,9 +12780,10 @@ impl Engine {
                 above,
                 without_label,
                 picture,
+                chapter,
             } => {
-                let caption =
-                    captions::caption_from_wire(label, text, number, above, without_label);
+                let label = (label, without_label);
+                let caption = captions::caption_from_wire(label, text, number, above, chapter);
                 self.do_insert_caption(caption, picture)
             }
             Command::AddBookmark { name } => self.do_add_bookmark(&name),

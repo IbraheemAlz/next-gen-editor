@@ -1941,7 +1941,10 @@ fn gen_reference_command(u: &mut Unstructured) -> Option<Command> {
             content: u.arbitrary().ok()?,
             link: u.arbitrary().ok()?,
         },
-        4 => Command::GetCaptionContext { picture: None },
+        4 => Command::GetCaptionContext {
+            picture: None,
+            chapter: u.arbitrary().ok()?,
+        },
         7 => Command::InsertTableOfFigures {
             label: (*u
                 .choose(&["Figure", "\u{634}\u{643}\u{644}", "a \"b\\ c", ""])
@@ -1959,6 +1962,7 @@ fn gen_reference_command(u: &mut Unstructured) -> Option<Command> {
             above: u.arbitrary().ok()?,
             without_label: u.arbitrary().ok()?,
             picture: None,
+            chapter: u.arbitrary().ok()?,
         },
         0 | 1 => Command::AddBookmark { name: name(u)? },
         2 => Command::GoToPlace {
