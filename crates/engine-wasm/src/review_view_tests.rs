@@ -340,6 +340,40 @@ fn a_command_leaves_the_line_a_selection_ends_in_front_of() {
     );
 }
 
+/// The keys that switch ask the line on the page: a second paragraph of the
+/// file in it, struck mark and all, shows nothing of how it is set.
+#[test]
+fn a_key_that_switches_goes_by_the_line_that_shows() {
+    use bridge::SelectionFormat as F;
+    use engine::Alignment::{Center, Start};
+    use engine::numbering::ListSynthesisKind;
+    let centred = |d: DocumentTree| d.set_alignment(pos(1, 0), pos(1, 0), Center);
+    let listed =
+        |d: DocumentTree| d.toggle_list_on_range(pos(1, 0), pos(1, 0), ListSynthesisKind::Bullet);
+    type Shown = fn(&engine::Paragraph) -> bool;
+    let aligned: Shown = |p| p.props.alignment.unwrap_or(Start) == Center;
+    let in_list: Shown = |p| p.list_item.is_some();
+    let lines = || paragraphs(&["one", "two"]);
+    for (doc, op, on) in [
+        (centred(lines()), F::AlignCenter, aligned),
+        (listed(lines()), F::BulletList, in_list),
+    ] {
+        let mut e = engine_with(deleted(&doc, pos(0, 3), pos(1, 0)));
+        e.tracking_changes = true;
+        view(&mut e, V::NoMarkup);
+        assert_eq!(copied(&mut e), "onetwo");
+        /* The caret is in "two"; the line looks like "one". */
+        for shows in [true, false] {
+            caret(&mut e, 1, 1);
+            apply(&mut e, Command::FormatSelection { op });
+            let line = e.undo.stored().resolve_all_revisions(true);
+            let line = line.nth_paragraph(0).expect("the line");
+            assert_eq!(line.text, "onetwo");
+            assert_eq!(on(line), shows, "{op:?}");
+        }
+    }
+}
+
 /// A double-clicked word leaves the space in front of the next word (issue
 /// #605): of the next one on the page.
 #[test]

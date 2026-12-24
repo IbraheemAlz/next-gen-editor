@@ -64,6 +64,27 @@ fn text_over_whole_lines_is_set_like_the_last_one() {
     );
 }
 
+/// Lines pasted into a joined paragraph look like it. How the line it begins
+/// with was set before is nothing about the one the last of them ends in.
+#[test]
+fn pasted_lines_take_no_record_of_another_line_along() {
+    let doc = lines(&[("Title", Center), ("some text", End)]);
+    let justified = |d: &DocumentTree, s, e| d.try_set_alignment(s, e, Justify);
+    let set = doc.paragraph_command(at(0, 0), at(0, 0), Some(STAMP), justified);
+    let joined = struck(&set.expect("justified"), at(0, 5), at(1, 0));
+    let bare = struck(&joined, at(1, 0), at(1, 9));
+    let (pasted, _) = bare.paste_lines(at(1, 0), "one\ntwo", None, Some(STAMP));
+    let two = |text: &str, align| (text.to_owned(), Some(align));
+    let page = [two("Titleone", Justify), two("two", Justify)];
+    assert_eq!(accepted(&pasted), page);
+    let last = pasted.nth_paragraph(2).expect("two");
+    let was = last.props_change().expect("on the record");
+    assert_eq!(was.props.alignment, Some(End));
+    /* The Enter between the lines goes again: nothing hides it now. */
+    let one = struck(&pasted, at(1, 0), at(2, 0));
+    assert_eq!(seen(&one.resolve_all_revisions(false)), seen(&doc));
+}
+
 #[test]
 fn a_line_typed_over_and_joined_afterwards_keeps_its_look() {
     let doc = lines(&[("Title", Center), ("text", End)]);
