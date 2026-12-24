@@ -37,14 +37,27 @@ export async function saveThroughFileMenu(page: Page): Promise<Buffer> {
     return readFileSync(await (await download).path());
 }
 
-/** File -> Open of `bytes`. */
-export async function openThroughFileMenu(page: Page, bytes: Buffer): Promise<void> {
+/** File -> Open of `bytes`; done once that document is in the window. A
+ *  reopened file shows the very text and rows of the one it replaces, so
+ *  nothing on the page says when (issue #960). */
+export async function openThroughFileMenu(page: Page, bytes: Uint8Array): Promise<void> {
+    const loaded = page.evaluate(
+        () =>
+            new Promise<void>((resolve) => {
+                const off = (window as any).__engineClient.subscribe((evt: { type: string }) => {
+                    if (evt.type !== 'DOCUMENT_LOADED') return;
+                    off();
+                    resolve();
+                });
+            }),
+    );
     await page.locator('.nge-fm__trigger').click();
     await page.locator('.nge-fm input[type="file"]').setInputFiles({
         name: 'reviewed.docx',
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-        buffer: bytes,
+        buffer: Buffer.from(bytes),
     });
+    await loaded;
     await expect(page.locator('.nge-fm__error')).toHaveCount(0);
 }
 

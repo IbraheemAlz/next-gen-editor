@@ -5,28 +5,22 @@
  * act on any row whatever is being edited.
  *
  * Consumes `engine.revisionsSnapshot()` (an optional capability on
- * EngineHandle). Re-fetches on a new document, RECOVERED, FORMATTING_CHANGED,
- * on every new tracked insertion (TEXT_INSERTED — issue #38), on a tracked
- * deletion (SELECTION_CHANGED while `is_tracking_changes` is on), and after
- * its own Accept/Reject actions.
+ * EngineHandle) through `documentRows.ts`: another document empties the list
+ * at once. Re-fetches on FORMATTING_CHANGED, on every edit
+ * (`SELECTION_CHANGED.document_revision` — issues #38 / #774), and after its
+ * own Accept/Reject actions.
  *
  * Validates the entire ins/del/rPrChange parser path — before this,
  * the only coverage was the `.docx` round-trip byte-diff harness.
  */
-import {
-    createEffect,
-    createSignal,
-    For,
-    Show,
-    onCleanup,
-    type Component,
-} from 'solid-js';
+import { createEffect, For, Show, onCleanup, type Component } from 'solid-js';
 import {
     createEditorCommands,
     createEditorState,
     useEngine,
     type RevisionSnapshot,
 } from '@nge/core';
+import { createDocumentRows, createRowsInFlight } from './documentRows';
 import { protectionGate } from './protectionGate';
 import { kindLabel, locationLabel, storyLabel } from './revisionLocation';
 import './TrackChangesSidebar.css';
@@ -54,8 +48,8 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
        ReviewControls lock for the same reason). */
     const state = createEditorState();
     const revisionGate = protectionGate(state, 'acceptRevision', 'rejectRevision');
-    const [revisions, setRevisions] = createSignal<RevisionSnapshot[]>([]);
-    const [error, setError] = createSignal<string | null>(null);
+    const { rows, error, refresh } = createDocumentRows(engine, 'revisionsSnapshot');
+    const deciding = createRowsInFlight<RevisionSnapshot>();
 
     /* Issue #304 — address the row by its stable `revision_id`, not by
        its range: two wrappers over the same bytes (`<w:moveTo><w:del>`)
@@ -63,31 +57,12 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
        one. Accepting / rejecting either half of a tracked move resolves
        the whole move (the engine pairs them by `move_name`). An engine
        that pre-dates the id falls back to the range. */
-    const accept = async (rev: RevisionSnapshot) => {
-        await cmd.acceptRevision(rev.block, rev.start, rev.end, rev.revision_id);
-        await refresh();
-    };
-    const reject = async (rev: RevisionSnapshot) => {
-        await cmd.rejectRevision(rev.block, rev.start, rev.end, rev.revision_id);
-        await refresh();
-    };
-
-    const refresh = async () => {
-        if (!engine.revisionsSnapshot) {
-            setError('Engine does not expose revisionsSnapshot');
-            return;
-        }
-        try {
-            const rows = await engine.revisionsSnapshot();
-            setRevisions(rows);
-            setError(null);
-        } catch (e) {
-            setError(String(e));
-        }
-    };
-
-    /* Initial load + refresh on document mutations. */
-    void refresh();
+    const decide = (rev: RevisionSnapshot, how: 'acceptRevision' | 'rejectRevision') =>
+        deciding.run(rev, async () => {
+            await cmd[how](rev.block, rev.start, rev.end, rev.revision_id);
+            await refresh();
+        });
+    const locked = (rev: RevisionSnapshot) => revisionGate.locked() || deciding.has(rev);
 
     /* Issue #38 — refetch when an edit landed, never on a plain caret move
        / click. Issue #774 — keyed on `SELECTION_CHANGED.document_revision`
@@ -102,12 +77,7 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
 
     createEffect(() => {
         const unsub = engine.subscribe((evt) => {
-            if (
-                evt.type === 'DOCUMENT_LOADED' ||
-                evt.type === 'DOCUMENT_CLOSED' ||
-                evt.type === 'RECOVERED' ||
-                evt.type === 'FORMATTING_CHANGED'
-            ) {
+            if (evt.type === 'FORMATTING_CHANGED') {
                 void refresh();
             } else if (evt.type === 'SELECTION_CHANGED') {
                 if (lastRevision !== null && evt.document_revision !== lastRevision) {
@@ -123,7 +93,7 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
         <aside class="nge-tc" aria-label="Track changes">
             <header class="nge-tc__head">
                 <h3 class="nge-tc__title">{props.title ?? 'Track Changes'}</h3>
-                <span class="nge-tc__count">{revisions().length}</span>
+                <span class="nge-tc__count">{rows()?.length}</span>
                 <button
                     class="nge-btn nge-btn--icon nge-tc__refresh"
                     type="button"
@@ -137,14 +107,12 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
             <Show when={error()}>
                 <div class="nge-tc__error" role="alert">{error()}</div>
             </Show>
-            <Show
-                when={revisions().length > 0}
-                fallback={
-                    <div class="nge-tc__empty">No tracked changes in this document.</div>
-                }
-            >
+            <Show when={rows()?.length === 0}>
+                <div class="nge-tc__empty">No tracked changes in this document.</div>
+            </Show>
+            <Show when={rows()?.length}>
                 <ul class="nge-tc__list">
-                    <For each={revisions()}>
+                    <For each={rows()}>
                         {(rev) => (
                             <li
                                 class={`nge-tc__row nge-tc__row--${rev.kind}`}
@@ -171,9 +139,9 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
                                         class="nge-btn nge-tc__action nge-tc__action--accept"
                                         type="button"
                                         aria-label="Accept revision"
-                                        disabled={revisionGate.locked()}
+                                        disabled={locked(rev)}
                                         title={revisionGate.title('Accept revision')}
-                                        onClick={() => void accept(rev)}
+                                        onClick={() => void decide(rev, 'acceptRevision')}
                                     >
                                         ✓ Accept
                                     </button>
@@ -181,9 +149,9 @@ export const TrackChangesSidebar: Component<TrackChangesSidebarProps> = (props) 
                                         class="nge-btn nge-tc__action nge-tc__action--reject"
                                         type="button"
                                         aria-label="Reject revision"
-                                        disabled={revisionGate.locked()}
+                                        disabled={locked(rev)}
                                         title={revisionGate.title('Reject revision')}
-                                        onClick={() => void reject(rev)}
+                                        onClick={() => void decide(rev, 'rejectRevision')}
                                     >
                                         ✗ Reject
                                     </button>

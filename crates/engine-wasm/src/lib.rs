@@ -23053,7 +23053,9 @@ impl Engine {
     /// Edition). Issue #305 — the single revision resolves through the
     /// accept-all resolver (`DocumentTree::resolve_revision`), as one
     /// undo step with the selection clamped like accept-all's; an
-    /// address that names no revision pushes nothing. Issue #304 — a
+    /// address that names no revision changes nothing and says so (a
+    /// typed error, issue #960: a list that lags behind the document asks
+    /// for a change that is gone). Issue #304 — a
     /// `revision_id` (the stable id `revisions_snapshot` lists) is the
     /// address when present, the range otherwise; either half of a
     /// tracked move resolves the whole move.
@@ -23072,8 +23074,15 @@ impl Engine {
         };
         let resolved = at.and_then(|at| doc.resolve_revision(&at, accept));
         let Some(new_doc) = resolved else {
-            self.announce(AnnouncementPriority::Polite, "No such tracked change");
-            return self.selection_changed();
+            let command = if accept {
+                "AcceptRevision"
+            } else {
+                "RejectRevision"
+            };
+            return Event::error_kind(
+                bridge::ErrorKind::NoSuchTarget,
+                format!("{command}: there is no such tracked change"),
+            );
         };
         self.commit_resolved_revisions(
             new_doc,
