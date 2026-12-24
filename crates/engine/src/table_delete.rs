@@ -2,6 +2,8 @@
 //! column the selection touches goes, as one change
 //! ([`DocumentTree::delete_table_lines`]).
 
+use std::collections::HashSet;
+
 use crate::block_remap::CellMove;
 use crate::bookmarks::CellBookmarkEnd;
 use crate::range_delete::child;
@@ -118,11 +120,14 @@ pub(crate) fn cells_that_go(
 /// runs on below them, which hands its text down.
 pub(crate) fn cells_of_rows(t: &Table, (from, to): (usize, usize)) -> Vec<Vec<Option<u32>>> {
     let mut gone = cells_that_go(t, |r, _, _| (from..=to).contains(&r));
-    let rows = t.rows.iter().zip(&mut gone).enumerate();
-    for (r, (row, cells)) in rows.take(to + 1).skip(from) {
-        for (i, start, _) in row_extents(row) {
-            if t.vmerge_run_rows(r, start).1 > to {
-                cells[i] = None;
+    let owners = t.merge_owners();
+    /* The first cells of the merges that go on in the row below. */
+    let below = owners.get(to + 1).into_iter().flatten();
+    let run_on: HashSet<(u32, usize)> = below.copied().collect();
+    for (cells, owners) in gone.iter_mut().zip(&owners).take(to + 1).skip(from) {
+        for (cell, owner) in cells.iter_mut().zip(owners) {
+            if run_on.contains(owner) {
+                *cell = None;
             }
         }
     }

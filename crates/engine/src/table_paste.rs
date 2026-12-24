@@ -146,17 +146,13 @@ impl DocumentTree {
         something besides goes around the new text there. */
         let mut bookmarks = Vec::new();
         if review.is_none() {
-            let place = |r, c| {
-                let to = moved_by_paste(&before, &t, (r, c), |cell| landings.contains_key(&cell));
-                let CellMove::Collapse { row, col, .. } = to else {
-                    return None;
-                };
-                let place = landed.binary_search(&(row, col as usize)).ok()?;
-                Some(place as u32)
-            };
             let of_row = |(r, row): (u32, &TableRow)| {
-                let cells = 0..row.cells.len() as u32;
-                cells.map(|c| place(r, c)).collect()
+                let place = |(_, start, _)| {
+                    let cell = t.cell_at_grid(r, start as u32)?;
+                    let place = landed.binary_search(&owners[r as usize][cell]);
+                    place.ok().map(|place| place as u32)
+                };
+                row_extents(row).map(place).collect()
             };
             let places: Vec<Vec<Option<u32>>> = (0..).zip(&before.rows).map(of_row).collect();
             if let Some((free, ends)) = out.lift_cell_bookmarks(table, &places) {
