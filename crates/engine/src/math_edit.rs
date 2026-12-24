@@ -302,7 +302,7 @@ impl MathEditor {
         self.take_selected();
         let mut built = false;
         for c in text.chars() {
-            if c.is_control() || matches!(c, '\u{FFFC}' | '\u{2028}' | '\u{2029}') {
+            if !is_typed(c) {
                 continue;
             }
             /* A no-break space from the keyboard is a space the build-up
@@ -310,6 +310,30 @@ impl MathEditor {
             built |= self.type_char(c)?;
         }
         Ok(built)
+    }
+
+    /// Type `text` as it is, before anything of it is built up; how many
+    /// characters stand in front of the caret for it comes back.
+    pub fn type_plain(&mut self, text: &str) -> usize {
+        self.take_selected();
+        let look = self.look();
+        let items: Row = text
+            .chars()
+            .filter(|&c| is_typed(c))
+            .map(|c| Item::Char(c, look.clone()))
+            .collect();
+        let typed = items.len();
+        self.put(items);
+        typed
+    }
+
+    /// Select the `count` characters in front of the caret.
+    pub fn select_before(&mut self, count: usize) {
+        let caret = self.selection.caret.clone();
+        self.selection.anchor = MathPos {
+            at: caret.at.saturating_sub(count as u32),
+            path: caret.path,
+        };
     }
 
     fn type_char(&mut self, c: char) -> Result<bool, MathTooLarge> {
@@ -774,6 +798,12 @@ impl MathEditor {
 
 fn is_placeholder(item: &Item) -> bool {
     matches!(item, Item::Char(_, look) if look.run.placeholder)
+}
+
+/// What a key or a paste can put into a formula: no control character, no
+/// line of its own and no object.
+fn is_typed(c: char) -> bool {
+    !c.is_control() && !matches!(c, '\u{FFFC}' | '\u{2028}' | '\u{2029}')
 }
 
 fn is_quote(item: &Item) -> bool {

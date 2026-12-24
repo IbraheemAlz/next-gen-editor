@@ -469,6 +469,11 @@ pub use date_language::{ArabicMonths, DateLanguage};
 mod drop_cap;
 #[cfg(test)]
 mod drop_cap_tests;
+/// Issue #898 — a formula put into a document, and one changed in it.
+mod formula_doc;
+#[cfg(test)]
+mod formula_doc_tests;
+pub use formula_doc::FORMULA_LEN;
 pub mod horizontal_line;
 pub mod html;
 /// Issue #836 — what a table's style makes of the text in its cells, in HTML.
