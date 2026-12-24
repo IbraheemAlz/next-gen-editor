@@ -163,7 +163,6 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                 </RibbonGroup>
                 <RibbonGroup label="Lists" icon={<Icon name="bullets" />} keep={4}>
                     <ListButtons />
-                    <HeadingNumbersMenu />
                     <IndentButtons />
                 </RibbonGroup>
                 <RibbonGroup
@@ -177,6 +176,7 @@ export const EditorRibbon: Component<EditorRibbonProps> = (props) => {
                             <LineSpacingMenu />
                             <ParagraphBordersButton />
                             <ParagraphShadingButton />
+                            <HeadingNumbersMenu />
                             <RemoveListButton />
                             <SortButton />
                         </>
