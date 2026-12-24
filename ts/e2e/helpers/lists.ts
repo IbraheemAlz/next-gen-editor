@@ -2,49 +2,172 @@ import type { Page } from '@playwright/test';
 import { settle } from './editor';
 import { readZipEntry } from './docx';
 
-/* List read-backs shared by the list specs (`list-tab-routing.spec.ts`,
- * `list-edit-keys.spec.ts`). */
+/* List read-backs shared by the list specs. `packageMarkers` counts the
+ * lists of a saved package the way WORD does, from the package alone: it
+ * shares no code with the engine, so a spec that compares the two says what
+ * the person who opens the file in Word will see.
+ *
+ * Word's rule (ECMA-376 §17.9, measured on Word's own page rendering,
+ * issue #803):
+ *   - one counter per level of an ABSTRACT definition, shared by every
+ *     `<w:num>` over it;
+ *   - a num's `<w:startOverride>` restarts its level once, at the first
+ *     paragraph the num puts on a level it overrides;
+ *   - a paragraph makes the deeper levels start again, unless their
+ *     `<w:lvlRestart>` says 0, or names a level above the paragraph's. */
 
-/** Read-back: save the document and resolve each body paragraph's
- *  level-0 marker from the saved package itself — the counter per `numId`
- *  (Word keeps one per `<w:num>`), starting at the num's `startOverride`
- *  or its abstract's level-0 `start`, spelled with the level's `lvlText`.
- *  Enough for decimal / bullet level-0 lists, which is all the list specs
- *  make;
- *  `marker` is `null` for a paragraph in no list. */
-export async function savedMarkers(page: Page): Promise<{ text: string; marker: string | null }[]> {
+export interface ListLine {
+    text: string;
+    /** `null` for a paragraph in no list. */
+    marker: string | null;
+}
+
+interface Level {
+    start: number;
+    format: string;
+    text: string;
+    legal: boolean;
+    restart: number | undefined;
+}
+
+type Levels = Map<number, Level>;
+
+const attr = (xml: string, element: string, name = 'val'): string | undefined =>
+    new RegExp(`<w:${element}(?:\\s[^>]*)?\\sw:${name}="([^"]*)"`).exec(xml)?.[1];
+
+const num = (value: string | undefined): number | undefined =>
+    value === undefined ? undefined : Number(value);
+
+/** Every `<w:name …>…</w:name>` of `xml`, with its attributes' text. */
+function elements(xml: string, name: string): string[] {
+    return [...xml.matchAll(new RegExp(`<w:${name}(?=[\\s/>])[^>]*(?:/>|>[\\s\\S]*?</w:${name}>)`, 'g'))].map(
+        (m) => m[0],
+    );
+}
+
+function readLevels(xml: string): Levels {
+    const levels: Levels = new Map();
+    for (const lvl of elements(xml, 'lvl')) {
+        const legal = /<w:isLgl(?:\s+w:val="([^"]*)")?\s*\/>/.exec(lvl);
+        levels.set(Number(attr(lvl, 'lvl', 'ilvl')), {
+            start: num(attr(lvl, 'start')) ?? 0,
+            format: attr(lvl, 'numFmt') ?? 'decimal',
+            text: attr(lvl, 'lvlText') ?? '',
+            legal: legal !== null && !['0', 'false', 'off'].includes(legal[1] ?? '1'),
+            restart: num(attr(lvl, 'lvlRestart')),
+        });
+    }
+    return levels;
+}
+
+function roman(n: number): string {
+    const digits: Array<[number, string]> = [
+        [1000, 'm'], [900, 'cm'], [500, 'd'], [400, 'cd'], [100, 'c'], [90, 'xc'],
+        [50, 'l'], [40, 'xl'], [10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i'],
+    ];
+    let out = '';
+    for (const [value, digit] of digits) {
+        while (n >= value) {
+            out += digit;
+            n -= value;
+        }
+    }
+    return out;
+}
+
+function spell(n: number, format: string): string {
+    switch (format) {
+        case 'decimal':
+            return String(n);
+        case 'decimalZero':
+            return String(n).padStart(2, '0');
+        case 'lowerRoman':
+            return roman(n);
+        case 'upperRoman':
+            return roman(n).toUpperCase();
+        case 'lowerLetter':
+        case 'upperLetter': {
+            /* a … z, aa, bb … zz, aaa: the letter repeats. */
+            if (n < 1) return '';
+            const letter = String.fromCharCode(97 + ((n - 1) % 26));
+            const letters = letter.repeat(Math.ceil(n / 26));
+            return format === 'upperLetter' ? letters.toUpperCase() : letters;
+        }
+        case 'none':
+            return '';
+        default:
+            throw new Error(`packageMarkers: number format ${format} is not one this reader knows`);
+    }
+}
+
+/** The markers Word shows for the body paragraphs of a saved package. */
+export function packageMarkers(zip: Uint8Array): ListLine[] {
+    const body = readZipEntry(zip, 'word/document.xml');
+    const part = body.includes('<w:numId ') ? readZipEntry(zip, 'word/numbering.xml') : '';
+    const abstracts = new Map<string, Levels>();
+    for (const xml of elements(part, 'abstractNum')) {
+        abstracts.set(attr(xml, 'abstractNum', 'abstractNumId') ?? '', readLevels(xml));
+    }
+    const nums = new Map<string, { abstract: string; starts: Map<number, number>; levels: Levels }>();
+    for (const xml of elements(part, 'num')) {
+        const starts = new Map<number, number>();
+        const levels: Levels = new Map();
+        for (const override of elements(xml, 'lvlOverride')) {
+            const ilvl = Number(attr(override, 'lvlOverride', 'ilvl'));
+            const start = num(attr(override, 'startOverride'));
+            if (start !== undefined) starts.set(ilvl, start);
+            for (const [level, own] of readLevels(override)) levels.set(level, own);
+        }
+        nums.set(attr(xml, 'num', 'numId') ?? '', {
+            abstract: attr(xml, 'abstractNumId') ?? '',
+            starts,
+            levels,
+        });
+    }
+
+    const counters = new Map<string, Array<number | undefined>>();
+    const spent = new Set<string>();
+    return elements(body, 'p').map((p) => {
+        const text = [...p.matchAll(/<w:t(?: [^>]*)?>([^<]*)<\/w:t>/g)].map((t) => t[1]).join('');
+        const numId = attr(p, 'numId');
+        const list = numId === undefined ? undefined : nums.get(numId);
+        const shared = list && abstracts.get(list.abstract);
+        if (numId === undefined || !list || !shared) return { text, marker: null };
+        const ilvl = Number(attr(p, 'ilvl') ?? 0);
+        const level = (i: number): Level | undefined => list.levels.get(i) ?? shared.get(i);
+        /* A start inside an override's own <w:lvl> means nothing to Word. */
+        const start = (i: number): number => list.starts.get(i) ?? shared.get(i)?.start ?? 0;
+
+        const count = counters.get(list.abstract) ?? [];
+        counters.set(list.abstract, count);
+        for (let above = 0; above < ilvl; above++) count[above] ??= start(above);
+        const restarts = list.starts.has(ilvl) && !spent.has(numId);
+        if (restarts) spent.add(numId);
+        const before = count[ilvl];
+        count[ilvl] = before === undefined || restarts ? start(ilvl) : before + 1;
+        for (let below = ilvl + 1; below < 9; below++) {
+            const restart = shared.get(below)?.restart;
+            if (restart === undefined || (restart > 0 && ilvl < restart)) count[below] = undefined;
+        }
+
+        const own = level(ilvl);
+        if (!own) return { text, marker: null };
+        const marker = own.text.replace(/%([1-9])/g, (_, digit: string) => {
+            const i = Number(digit) - 1;
+            const format = level(i)?.format ?? 'decimal';
+            const legal = own.legal && format !== 'decimalZero';
+            return spell(count[i] ?? start(i), legal ? 'decimal' : format);
+        });
+        return { text, marker: own.format === 'bullet' ? own.text : marker };
+    });
+}
+
+/** Read-back: save the document and count its lists as Word does. */
+export async function savedMarkers(page: Page): Promise<ListLine[]> {
     await settle(page);
     const saved = await page.evaluate(async () => {
         const evt = await (window as any).__dispatch({ type: 'SAVE_DOCX' });
         return Array.from(evt.bytes as Uint8Array);
     });
-    const zip = new Uint8Array(saved);
-    const doc = readZipEntry(zip, 'word/document.xml');
-    const numbering = readZipEntry(zip, 'word/numbering.xml');
-    const attr = (xml: string, re: RegExp): string | undefined => re.exec(xml)?.[1];
-    const level0 = new Map<string, { start: number; text: string }>();
-    for (const m of numbering.matchAll(/<w:abstractNum [^>]*w:abstractNumId="(\d+)"[\s\S]*?<\/w:abstractNum>/g)) {
-        const lvl = /<w:lvl [^>]*w:ilvl="0"[\s\S]*?<\/w:lvl>/.exec(m[0])?.[0] ?? '';
-        level0.set(m[1]!, {
-            start: Number(attr(lvl, /<w:start w:val="(-?\d+)"/) ?? 1),
-            text: attr(lvl, /<w:lvlText w:val="([^"]*)"/) ?? '',
-        });
-    }
-    const nums = new Map<string, { start: number; text: string }>();
-    for (const m of numbering.matchAll(/<w:num [^>]*w:numId="(\d+)"[\s\S]*?<\/w:num>/g)) {
-        const lvl = level0.get(attr(m[0], /<w:abstractNumId w:val="(\d+)"/) ?? '');
-        if (!lvl) continue;
-        const override = attr(m[0], /<w:startOverride w:val="(-?\d+)"/);
-        nums.set(m[1]!, { start: override === undefined ? lvl.start : Number(override), text: lvl.text });
-    }
-    const counters = new Map<string, number>();
-    return [...doc.matchAll(/<w:p[ >][\s\S]*?<\/w:p>/g)].map((m) => {
-        const text = [...m[0].matchAll(/<w:t(?: [^>]*)?>([^<]*)<\/w:t>/g)].map((t) => t[1]).join('');
-        const numId = attr(m[0], /<w:numId w:val="(\d+)"/);
-        const num = numId === undefined ? undefined : nums.get(numId);
-        if (numId === undefined || !num) return { text, marker: null };
-        const n = counters.has(numId) ? counters.get(numId)! + 1 : num.start;
-        counters.set(numId, n);
-        return { text, marker: num.text.replace('%1', String(n)) };
-    });
+    return packageMarkers(new Uint8Array(saved));
 }

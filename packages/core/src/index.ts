@@ -49,6 +49,20 @@ export { createEditorState } from './createEditorState';
 /* Issue #748 — Ctrl+Alt+1 / 2 / 3: the heading shortcut table. */
 export { headingShortcut, styleShortcutLabel } from './styleShortcuts';
 export type { StyleKeyEvent } from './styleShortcuts';
+/* Issue #848 - the formatting shortcuts, and the keys that open a dialog. */
+export {
+    FORMAT_SHORTCUT_IDS,
+    formatShortcut,
+    formatShortcutLabel,
+    onApple,
+    withShortcut,
+} from './formatShortcuts';
+export type { FormatKeyEvent, FormatShortcutAction, FormatShortcutId } from './formatShortcuts';
+export { onUiRequest, requestUi } from './uiRequests';
+export type { UiRequest } from './uiRequests';
+/* Issue #847 - the Format Painter's state. */
+export { createFormatPainter, formatPainterFor } from './formatPainter';
+export type { FormatPainter, PainterMode } from './formatPainter';
 export { errorCommand } from './errorCommand';
 export type { ErrorEventLike } from './errorCommand';
 export type {
@@ -196,6 +210,9 @@ export type {
     UnderlineStyle,
     VerticalScript,
     FormattingToggle,
+    ClearFormattingScope,
+    LetterCaseChange,
+    SelectionFormat,
     FontSlot,
     Alignment,
     Direction,

@@ -982,8 +982,9 @@ mod tests {
                     overrides: Vec::new(),
                 },
             )]),
-            dirty: false,
-        };
+            ..NumberingDefinitions::default()
+        }
+        .into();
         doc.settings.even_and_odd_headers = true;
         doc.styles_dirty = true;
         doc

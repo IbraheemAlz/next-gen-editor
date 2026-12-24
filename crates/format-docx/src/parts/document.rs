@@ -1280,13 +1280,8 @@ impl SectPrAccum {
             /* Audit gap A.M11 — `<w:pgNumType w:start w:fmt/>`. */
             b"w:pgNumType" => {
                 let start = attr_val(e, b"w:start").and_then(|v| v.trim().parse::<u32>().ok());
-                let format = match attr_val(e, b"w:fmt").as_deref().map(str::trim) {
-                    Some("lowerRoman") => engine::PageNumFormat::LowerRoman,
-                    Some("upperRoman") => engine::PageNumFormat::UpperRoman,
-                    Some("lowerLetter") => engine::PageNumFormat::LowerLetter,
-                    Some("upperLetter") => engine::PageNumFormat::UpperLetter,
-                    _ => engine::PageNumFormat::Decimal,
-                };
+                let token = attr_val(e, b"w:fmt").unwrap_or_default();
+                let format = engine::PageNumFormat::from_token(&token);
                 self.page_num = Some(engine::PageNumType { start, format });
             }
             /* Issue #328 — `<w:lnNumType w:countBy w:start w:distance

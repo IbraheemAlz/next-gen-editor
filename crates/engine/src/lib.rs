@@ -57,6 +57,7 @@
 
 use im::Vector;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 /// Issue #776 — a Backspace takes one combining mark, not its letter.
 mod backspace;
@@ -84,6 +85,9 @@ mod image_natural;
 pub use image_natural::{
     DEFAULT_IMAGE_DPI, EmuPerPixel, TextArea, declared_density, natural_extent_emu, shrink_to_fit,
 };
+/// Issue #825 — how a counter is spelled (letters, Roman numerals, words), once.
+mod counter_format;
+pub use counter_format::{MAX_LETTER_COUNTER, PageNumFormat};
 /// Issue #503 - Word's bounds for the page / paragraph point fields
 /// (margins, indents, gutters, tab stops, line-spacing multiples).
 /// Issue #460 — section text columns and THE column-geometry resolution.
@@ -118,11 +122,27 @@ pub use font_size_bounds::{
     MAX_FONT_SIZE_PT, MIN_FONT_SIZE_PT, clamp_font_size_pt, first_font_size_beyond_bound,
     font_size_in_bound,
 };
+/// Issue #847 — Change Case.
+mod change_case;
+#[cfg(test)]
+mod change_case_tests;
 /// Issue #432 — `SetParagraphBorders` stores DIRECT borders.
 mod direct_borders;
 #[cfg(test)]
 mod direct_borders_tests;
 pub mod fields;
+pub use change_case::{CaseChange, LetterCase};
+/// Issue #847 — the Format Painter's copy and paste of formatting.
+mod format_painter;
+#[cfg(test)]
+mod format_painter_tests;
+pub use format_painter::CopiedFormat;
+/// Issue #848 — font-size, alignment, indent and spacing steps from where
+/// each paragraph and run is.
+mod format_steps;
+#[cfg(test)]
+mod format_steps_tests;
+pub use format_steps::{AlignTo, FONT_SIZE_LIST, FontSizeStep};
 /// Issue #630 — the list a paragraph is in: its own `<w:numPr>`, else
 /// its style's.
 #[cfg(test)]
@@ -142,6 +162,11 @@ pub use stories::{StoryRef, StoryRoot, forked_story};
 pub mod builtin_styles;
 #[cfg(test)]
 mod builtin_styles_tests;
+/// Issue #847 — Clear All Formatting, Ctrl+Space and Ctrl+Q.
+mod clear_format;
+#[cfg(test)]
+mod clear_format_tests;
+pub use clear_format::ClearScope;
 /// Issue #717 — the counts reach nested tables, text boxes and notes.
 #[cfg(test)]
 mod count_tests;
@@ -152,6 +177,11 @@ mod field_audit_tests;
 /// Issues #781 / #749 — other word processors' clipboard HTML.
 #[cfg(test)]
 mod html_paste_tests;
+/// Issue #803 — the ONE counting rule of list markers, and the markers
+/// (re-exported by [`numbering`]).
+mod list_count;
+#[cfg(test)]
+mod list_count_tests;
 /// Issues #752 / #768 / #744 — Backspace at an item's start, Tab on a
 /// list's first item, Restart / Continue numbering.
 mod list_edit;
@@ -242,7 +272,7 @@ pub use nesting::{
     fit_fragment_at, flatten_tables_beyond, for_each_paragraph_nested, max_cell_depth,
     path_cell_depth,
 };
-pub use para_change::{ParaPropsChange, ReviewStamp};
+pub use para_change::{FormatReview, ParaPropsChange, ReviewStamp};
 use text_remap::join_at_seam;
 pub use text_remap::{
     TextEdit, check_revision_ranges, hyperlinks_through_edit, revisions_through_edit,
@@ -513,14 +543,15 @@ pub struct DocumentTree {
     /// the `.docx` writer regenerates `word/styles.xml` (mirror of
     /// `NumberingDefinitions.dirty`). Never set by reads.
     pub styles_dirty: bool,
-    /// Sprint 13 (#12) — in-memory mirror of `word/numbering.xml`.
-    /// Drives marker resolution + the synthesis path the
-    /// `Command::ToggleList { Bullet | Number }` handler invokes.
-    /// `.dirty` flips to `true` only when a toggle starts a new list
-    /// (`NumberingDefinitions::start_new_list` appends entries); the
-    /// writer then regenerates the part, otherwise the OPC passthrough
-    /// stays byte-identical.
-    pub numbering: numbering::NumberingDefinitions,
+    /// Sprint 13 (#12) — the list definitions (`word/numbering.xml`). Drives
+    /// marker resolution and every list command. Its `dirty` flips only when
+    /// a command adds or changes a definition; the writer then splices the
+    /// difference into the source part (issue #765), otherwise the part
+    /// passes through. Shared (issue #803: each numbered list made in the
+    /// editor holds nine levels of its own), so that an edit that touches no
+    /// list does not copy them; change it through [`Self::numbering_mut`].
+    #[serde(with = "numbering::shared")]
+    pub numbering: Arc<numbering::NumberingDefinitions>,
     /// Phase 3 (#39) — header/footer parts whose content the engine
     /// mutated (or created) since load; the writer regenerates exactly
     /// these and passthroughs the rest byte-identical.
@@ -1075,9 +1106,8 @@ pub struct Section {
 /// `start: Some(n)` restarts the section's page numbering at `n`; the
 /// paginator's PAGE-field evaluator uses `(current_doc_page -
 /// section_first_page + n)` instead of the absolute count. `None`
-/// keeps doc-wide numbering. `format` picks the glyph set: decimal,
-/// lower/upper roman, lower/upper letter — anything else falls back
-/// to decimal so an unrecognised `w:fmt` doesn't crash the paginator.
+/// keeps doc-wide numbering. `format` is how the number is written
+/// ([`PageNumFormat`]; a `w:fmt` that is no format reads as decimal).
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(default)]
 pub struct PageNumType {
@@ -1097,86 +1127,6 @@ impl PageNumType {
             None => doc_page,
         }
     }
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum PageNumFormat {
-    #[default]
-    Decimal,
-    LowerRoman,
-    UpperRoman,
-    LowerLetter,
-    UpperLetter,
-}
-
-impl PageNumFormat {
-    /// Audit gap A.M11 — render a 1-based page number under this
-    /// format. Roman conversion clamps to the 1..=3999 range (above
-    /// that the classical Roman system has no glyphs — beyond Word's
-    /// supported range too). Letter format cycles A-Z / AA-ZZ / ... up to
-    /// [`MAX_LETTER_COUNTER`]; past it, like past the roman range, the
-    /// number is decimal.
-    pub fn render(self, n: u32) -> String {
-        match self {
-            PageNumFormat::Decimal => n.to_string(),
-            PageNumFormat::LowerRoman => to_roman(n).to_lowercase(),
-            PageNumFormat::UpperRoman => to_roman(n),
-            PageNumFormat::LowerLetter => to_letter(n, false),
-            PageNumFormat::UpperLetter => to_letter(n, true),
-        }
-    }
-}
-
-fn to_roman(mut n: u32) -> String {
-    if n == 0 || n > 3999 {
-        return n.to_string();
-    }
-    let table: &[(u32, &str)] = &[
-        (1000, "M"),
-        (900, "CM"),
-        (500, "D"),
-        (400, "CD"),
-        (100, "C"),
-        (90, "XC"),
-        (50, "L"),
-        (40, "XL"),
-        (10, "X"),
-        (9, "IX"),
-        (5, "V"),
-        (4, "IV"),
-        (1, "I"),
-    ];
-    let mut out = String::new();
-    for &(v, s) in table {
-        while n >= v {
-            out.push_str(s);
-            n -= v;
-        }
-    }
-    out
-}
-
-/// The largest counter spelled as repeated letters (Word's own largest
-/// "start at" value); above it the number is decimal. Issue #422 — the repeat
-/// count grows with the counter, whose start is an untrusted attribute.
-/// Issue #732 — page and note numbers too: `w:start="4294967295"` in letters
-/// was a 165 MB string on every page.
-pub const MAX_LETTER_COUNTER: i32 = 32_767;
-
-fn to_letter(n: u32, upper: bool) -> String {
-    if n == 0 || n > MAX_LETTER_COUNTER as u32 {
-        return n.to_string();
-    }
-    let base = if upper { b'A' } else { b'a' };
-    /* Word's `lowerLetter` / `upperLetter`: 1..=26 → A..Z; 27..=52 →
-    AA..ZZ (NOT base-26 — letters REPEAT). Match that quirk. */
-    let count = ((n - 1) / 26) + 1;
-    let letter = base + ((n - 1) % 26) as u8;
-    let mut out = String::with_capacity(count as usize);
-    for _ in 0..count {
-        out.push(letter as char);
-    }
-    out
 }
 
 /// Audit gap A.M12 — `<w:sectPr><w:type>` discriminator.
@@ -1646,8 +1596,7 @@ pub enum NoteNumRestart {
 #[serde(default)]
 pub struct NoteProps {
     pub position: Option<NotePosition>,
-    /// `<w:numFmt w:val>` — the same `ST_NumberFormat` subset page
-    /// numbering models; unknown formats (chicago, …) read as decimal.
+    /// `<w:numFmt w:val>` — how the marks are written, like page numbers.
     pub num_format: Option<PageNumFormat>,
     /// `<w:numStart w:val>` — first number of the sequence.
     pub num_start: Option<u32>,
@@ -5367,6 +5316,19 @@ impl Paragraph {
     /// Shared body of [`Self::apply_style`] / [`Self::set_style`]: every
     /// sub-range of `[start, end)` gets `f(current style)`.
     fn restyle_with(&self, start: u32, end: u32, f: impl Fn(SpanStyle) -> SpanStyle) -> Paragraph {
+        self.restyle_pieces(start, end, &[], |_, style| f(style))
+    }
+
+    /// [`Self::restyle_with`] for a rule that also depends on WHERE the
+    /// text is (issue #847): the range is cut at every offset of `edges`
+    /// (char boundaries) too, and `f` gets each piece's first byte.
+    fn restyle_pieces(
+        &self,
+        start: u32,
+        end: u32,
+        edges: &[u32],
+        f: impl Fn(u32, SpanStyle) -> SpanStyle,
+    ) -> Paragraph {
         let text_len = self.text.len() as u32;
         let start = self.snap_offset(start);
         let end = self.snap_offset(end);
@@ -5376,6 +5338,7 @@ impl Paragraph {
 
         /* Every boundary: text extent, the patch range, existing span edges. */
         let mut bounds: Vec<u32> = vec![0, text_len, start, end];
+        bounds.extend_from_slice(edges);
         for s in &self.spans {
             bounds.push(s.start);
             bounds.push(s.end);
@@ -5390,7 +5353,7 @@ impl Paragraph {
             let (a, b) = (win[0], win[1]);
             let mut style = self.style_at(a);
             if a >= start && b <= end {
-                style = f(style);
+                style = f(a, style);
             }
             if style == SpanStyle::default() {
                 continue;
@@ -7738,7 +7701,7 @@ impl DocumentTree {
             line_number_style: None,
             default_char_style: None,
             styles_dirty: false,
-            numbering: numbering::NumberingDefinitions::default(),
+            numbering: Default::default(),
             hf_dirty: HfDirty::default(),
             settings_dirty: false,
             document_root_attrs: Vec::new(),
@@ -7796,7 +7759,7 @@ impl DocumentTree {
             line_number_style: None,
             default_char_style: None,
             styles_dirty: false,
-            numbering: numbering::NumberingDefinitions::default(),
+            numbering: Default::default(),
             hf_dirty: HfDirty::default(),
             settings_dirty: false,
             document_root_attrs: Vec::new(),
@@ -7856,7 +7819,7 @@ impl DocumentTree {
             line_number_style: None,
             default_char_style: None,
             styles_dirty: false,
-            numbering: numbering::NumberingDefinitions::default(),
+            numbering: Default::default(),
             hf_dirty: HfDirty::default(),
             settings_dirty: false,
             document_root_attrs: Vec::new(),
@@ -7896,7 +7859,7 @@ impl DocumentTree {
             line_number_style: None,
             default_char_style: None,
             styles_dirty: false,
-            numbering: numbering::NumberingDefinitions::default(),
+            numbering: Default::default(),
             hf_dirty: HfDirty::default(),
             settings_dirty: false,
             document_root_attrs: Vec::new(),
@@ -7936,7 +7899,7 @@ impl DocumentTree {
             line_number_style: None,
             default_char_style: None,
             styles_dirty: false,
-            numbering: numbering::NumberingDefinitions::default(),
+            numbering: Default::default(),
             hf_dirty: HfDirty::default(),
             settings_dirty: false,
             document_root_attrs: Vec::new(),
@@ -8029,7 +7992,7 @@ impl DocumentTree {
             line_number_style: None,
             default_char_style: None,
             styles_dirty: false,
-            numbering: numbering::NumberingDefinitions::default(),
+            numbering: Default::default(),
             hf_dirty: HfDirty::default(),
             settings_dirty: false,
             document_root_attrs: Vec::new(),
@@ -10780,7 +10743,7 @@ impl DocumentTree {
         let num_id = join
             .filter(|n| self.numbering.list_kind_of(*n) == Some(kind))
             .or_else(|| self.list_to_join(&paths, kind))
-            .unwrap_or_else(|| next_numbering.start_new_list(kind));
+            .unwrap_or_else(|| Arc::make_mut(&mut next_numbering).start_new_list(kind));
         let target = ListItem { num_id, ilvl: 0 };
         let mut blocks = self.blocks.clone();
         /* Issue #630 — the binding is the paragraph's own (direct)
@@ -15441,55 +15404,45 @@ fn mutate_changed_paragraphs_in_top(
     changed
 }
 
-/// Issue #783 — everything a FORMATTING command may change on one
-/// paragraph: its style, resolved and direct paragraph properties, list
-/// binding, character spans, paragraph mark and the tracked records of
-/// either (a format change recorded and then dropped again because the
-/// formatting looks as it did, #381 / #372, leaves them equal). Compared
-/// before and after the command on the paragraphs the command reaches
-/// only — never the whole tree.
-#[derive(PartialEq)]
-struct FormatState {
-    style_id: Option<String>,
-    props: ParaProperties,
-    direct_overrides: ParaProperties,
-    list_item: Option<ListItem>,
-    spans: Vec<StyleRun>,
-    mark_style: Option<Box<SpanStyle>>,
-    revisions: Vec<Revision>,
-    mark_revisions: Vec<Revision>,
-}
-
-impl FormatState {
-    fn of(p: &Paragraph) -> Self {
-        Self {
-            style_id: p.style_id.clone(),
-            props: p.props.clone(),
-            direct_overrides: p.direct_overrides.clone(),
-            list_item: p.list_item,
-            spans: p.spans.clone(),
-            mark_style: p.mark_style.clone(),
-            revisions: p.revisions.clone(),
-            mark_revisions: p.mark_revisions.clone(),
-        }
-    }
+/// Issue #783 — is everything a FORMATTING command may change on one
+/// paragraph the same in `a` and `b`: its style, resolved and direct
+/// paragraph properties, list binding, character spans, paragraph mark and
+/// the tracked records of either (a format change recorded and then dropped
+/// again because the formatting looks as it did, #381 / #372, leaves them
+/// equal)? Compared before and after the command on the paragraphs the
+/// command reaches only — never the whole tree.
+fn same_format(a: &Paragraph, b: &Paragraph) -> bool {
+    a.style_id == b.style_id
+        && a.props == b.props
+        && a.direct_overrides == b.direct_overrides
+        && a.list_item == b.list_item
+        && a.spans == b.spans
+        && a.mark_style == b.mark_style
+        && a.revisions == b.revisions
+        && a.mark_revisions == b.mark_revisions
 }
 
 /// Issue #783 — [`mutate_changed_paragraphs_in_top`] for a formatting
-/// mutation `f`: a paragraph counts as changed when its [`FormatState`]
-/// differs afterwards, so a command that sets what is already there
+/// mutation `f`: a paragraph counts as changed when its formatting differs
+/// afterwards ([`same_format`]), so a command that sets what is already there
 /// dirties nothing (the paragraph keeps its byte-identical save) and, when
 /// no paragraph changed, answers `false` for an undo-free reply
-/// ([`UndoStack::push_if_changed`]).
+/// ([`UndoStack::push_if_changed`]). Issue #847 — a paragraph `f` left as it
+/// was is put back untouched, dirty flag and source bytes included: a table
+/// with one changed cell keeps the others' paragraphs verbatim.
 fn mutate_format_in_top(
     top: &mut Vector<Block>,
     paths: &[BlockPath],
     mut f: impl FnMut(usize, &mut Paragraph),
 ) -> bool {
     mutate_changed_paragraphs_in_top(top, paths, |k, para| {
-        let before = FormatState::of(para);
+        let before = para.clone();
         f(k, para);
-        FormatState::of(para) != before
+        let changed = !same_format(para, &before);
+        if !changed {
+            *para = before;
+        }
+        changed
     })
 }
 
@@ -19741,7 +19694,7 @@ mod tests {
             line_number_style: None,
             default_char_style: None,
             styles_dirty: false,
-            numbering: numbering::NumberingDefinitions::default(),
+            numbering: Default::default(),
             hf_dirty: HfDirty::default(),
             settings_dirty: false,
             document_root_attrs: Vec::new(),

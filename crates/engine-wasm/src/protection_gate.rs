@@ -112,7 +112,22 @@ impl Engine {
             matches!(step, CellTabStep::AppendRowAndMoveTo { .. })
         });
         if appends_row {
-            bridge::CommandKind::InsertRow.meta().protection
+            return bridge::CommandKind::InsertRow.meta().protection;
+        }
+        /* Issues #847 / #848 — what touches characters only is run
+        formatting, like Bold. */
+        use bridge::SelectionFormat as F;
+        let characters_only = match cmd {
+            Command::ClearFormatting { scope } => *scope == bridge::ClearFormattingScope::Character,
+            Command::PasteFormatting => !self.paints_paragraphs(),
+            Command::FormatSelection { op } => matches!(
+                op,
+                F::FontLarger | F::FontSmaller | F::FontPointUp | F::FontPointDown
+            ),
+            _ => false,
+        };
+        if characters_only {
+            ProtectionClass::Formatting
         } else {
             cmd.meta().protection
         }

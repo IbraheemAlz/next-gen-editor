@@ -17,12 +17,16 @@ describe('headingShortcut (issue #748)', () => {
         expect(headingShortcut(key('Digit2'))).toBe('Heading2');
         expect(headingShortcut(key('Digit3'))).toBe('Heading3');
     });
+    it('maps Ctrl+Alt+0 to Normal (issue #848)', () => {
+        expect(headingShortcut(key('Digit0'))).toBe('Normal');
+        expect(headingShortcut(key('Digit0', { shiftKey: true }))).toBeUndefined();
+        expect(styleShortcutLabel('Normal', false)).toBe('Ctrl+Alt+0');
+    });
     it('accepts Cmd+Option on a Mac', () => {
         expect(headingShortcut(key('Digit2', { ctrlKey: false, metaKey: true }))).toBe('Heading2');
     });
     it('ignores other digits, missing modifiers, Shift and AltGr', () => {
         expect(headingShortcut(key('Digit4'))).toBeUndefined();
-        expect(headingShortcut(key('Digit0'))).toBeUndefined();
         expect(headingShortcut(key('Digit1', { altKey: false }))).toBeUndefined();
         expect(headingShortcut(key('Digit1', { ctrlKey: false }))).toBeUndefined();
         expect(headingShortcut(key('Digit1', { shiftKey: true }))).toBeUndefined();
@@ -36,6 +40,6 @@ describe('headingShortcut (issue #748)', () => {
     it('labels the style menu rows', () => {
         expect(styleShortcutLabel('Heading1', false)).toBe('Ctrl+Alt+1');
         expect(styleShortcutLabel('Heading3', true)).toBe('⌘⌥3');
-        expect(styleShortcutLabel('Normal', false)).toBeUndefined();
+        expect(styleShortcutLabel('Quote', false)).toBeUndefined();
     });
 });

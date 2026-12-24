@@ -2,11 +2,10 @@
  * ParagraphControls — toolbar shelf for paragraph-level formatting.
  *
  * Four controls:
- *   1. Indent +/− buttons → `Command::SetParagraphIndent`. Each click
- *      bumps the `<w:start>` indent by `stepPt` (default 36 pt =
- *      0.5 inch — Word's stock step). Decrease resets to 0 (no
- *      read-back path to compute current - step today; see backlog
- *      issue #10 for the full state read-back fix).
+ *   1. Indent +/− buttons → `Command::FormatSelection` `IndentMore` /
+ *      `IndentLess`, what Ctrl+M / Ctrl+Shift+M post (issue #848): the
+ *      engine steps each paragraph of its live selection by 0.5 inch from
+ *      the indent it shows; a list item changes its level.
  *   2. Line spacing dropdown → `Command::SetLineSpacing` with a
  *      multiplier (1.0 / 1.15 / 1.5 / 2.0).
  *   3. Space before / after boxes (issue #815, Word's Layout ribbon) →
@@ -22,6 +21,8 @@ import { createEffect, createSignal, createMemo, type Component } from 'solid-js
 import {
     createEditorCommands,
     createEditorState,
+    formatShortcutLabel,
+    withShortcut,
     type Color,
 } from '@nge/core';
 import { createDraftInput } from './createDraftInput';
@@ -37,7 +38,15 @@ const SPACINGS: { label: string; value: number }[] = [
     { label: 'Double', value: 2.0 },
 ];
 
-const INDENT_STEP_PT = 36;
+const SPACING_TITLE = `Line spacing (${(
+    [
+        ['spacing-single', 'single'],
+        ['spacing-one-and-half', '1.5'],
+        ['spacing-double', 'double'],
+    ] as const
+)
+    .map(([id, name]) => `${formatShortcutLabel(id)} ${name}`)
+    .join(', ')})`;
 
 function hexToColor(hex: string): Color | undefined {
     const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
@@ -129,7 +138,7 @@ export const ParagraphControls: Component = () => {
     const ready = createMemo(() => state.selection() !== undefined);
     /* Issue #449 - indent / spacing / shading are refused by every
        protection mode (no tracked-change record for paragraph props). */
-    const indentGate = protectionGate(state, 'increaseIndent', 'decreaseIndent');
+    const indentGate = protectionGate(state, 'formatSelection');
     const spacingGate = protectionGate(state, 'setLineSpacing');
     const gapGate = protectionGate(state, 'setParagraphSpacing');
     const shadingGate = protectionGate(state, 'setParagraphShading');
@@ -138,11 +147,11 @@ export const ParagraphControls: Component = () => {
 
     const inc = async () => {
         if (!ready()) return;
-        await cmd.increaseIndent(INDENT_STEP_PT);
+        await cmd.formatSelection('IndentMore');
     };
     const dec = async () => {
         if (!ready()) return;
-        await cmd.decreaseIndent(INDENT_STEP_PT);
+        await cmd.formatSelection('IndentLess');
     };
     const applySpacing = async (v: number) => {
         if (!ready()) return;
@@ -168,7 +177,7 @@ export const ParagraphControls: Component = () => {
                     class="nge-btn nge-btn--icon nge-pcontrols__icon"
                     type="button"
                     aria-label="Decrease indent"
-                    title={indentGate.title('Decrease indent')}
+                    title={indentGate.title(withShortcut('Decrease indent', 'indent-less'))}
                     disabled={!ready() || indentGate.locked()}
                     onClick={() => void dec()}
                 >
@@ -178,7 +187,7 @@ export const ParagraphControls: Component = () => {
                     class="nge-btn nge-btn--icon nge-pcontrols__icon"
                     type="button"
                     aria-label="Increase indent"
-                    title={indentGate.title(`Increase indent (${INDENT_STEP_PT} pt step)`)}
+                    title={indentGate.title(withShortcut('Increase indent', 'indent-more'))}
                     disabled={!ready() || indentGate.locked()}
                     onClick={() => void inc()}
                 >
@@ -191,7 +200,7 @@ export const ParagraphControls: Component = () => {
                 <select
                     class="nge-pcontrols__select"
                     aria-label="Line spacing"
-                    title={spacingGate.title('Line spacing')}
+                    title={spacingGate.title(SPACING_TITLE)}
                     disabled={!ready() || spacingGate.locked()}
                     value={spacing().toString()}
                     onChange={(e) =>

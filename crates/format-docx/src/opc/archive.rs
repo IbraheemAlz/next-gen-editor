@@ -9,7 +9,6 @@
 //! model can never drift, because we re-emit them as raw bytes.
 
 use crate::error::{DocxError, DocxWarning};
-use crate::numbering_resolver::resolve_markers_blocks;
 use crate::opc::limits::{
     PackageLimits, check_xml_part, is_walked_xml_part, read_entry_bounded, read_package_entries,
 };
@@ -21,13 +20,15 @@ use crate::parts::endnotes::parse_endnotes_xml;
 use crate::parts::footer::parse_footer_xml;
 use crate::parts::footnotes::parse_footnotes_xml;
 use crate::parts::header::parse_header_xml;
-use crate::parts::numbering::{NumberingDefinitions, parse_numbering_xml};
+use crate::parts::numbering::parse_numbering_xml;
 use crate::parts::rels::{parse_rels_xml, resolve_target};
 use crate::parts::styles::{StyleTable, parse_styles_xml};
 use crate::style_resolver::StyleResolver;
+use engine::numbering::resolve_story_markers;
 use engine::{DocumentTree, ImageBlob};
 use std::collections::HashMap;
 use std::io::Cursor;
+use std::sync::Arc;
 use zip::ZipArchive;
 
 pub const DOC_XML: &str = "word/document.xml";
@@ -505,20 +506,21 @@ fn read_docx_scoped(
     document.settings.default_page_size = default_page_size;
     document.settings.widow_control_default = widow_control_default;
 
-    /* Phase 4 — `word/numbering.xml` rides the pass-through and feeds the
-    numbering resolver. Second pass over the parsed paragraphs fills each
-    list paragraph's `resolved_marker`. */
-    let numbering: NumberingDefinitions = match other_entries
-        .iter()
-        .find(|(n, _)| *n == part_names.numbering)
-        .map(|(_, b)| parse_numbering_xml(b))
-    {
-        Some(Ok(t)) => t,
-        _ => NumberingDefinitions::default(),
-    };
+    /* Phase 4 — `word/numbering.xml` rides the pass-through; the list
+    definitions it holds are the engine's (`engine::numbering`), and so is
+    the ONE rule that counts the items and renders their markers (issue
+    #803): a second pass over the parsed paragraphs stamps each list
+    paragraph's `resolved_marker`. */
+    let numbering = Arc::new(
+        other_entries
+            .iter()
+            .find(|(n, _)| *n == part_names.numbering)
+            .and_then(|(_, b)| parse_numbering_xml(b).ok())
+            .unwrap_or_default(),
+    );
     if !numbering.num_instances.is_empty() {
         /* `im::Vector` clones cheaply; we collect into a Vec to mutate
-        in-place. `resolve_markers_blocks` only writes the derived
+        in-place. `resolve_story_markers` only writes the derived
         `Paragraph::resolved_marker` / `resolved_list_indent` stamps (cell
         paragraphs too, issue #509) and never the tables' `dirty` /
         `source_xml`, so tables preserve their identity. Phase 3 (#40) — section markers ride the
@@ -528,7 +530,7 @@ fn read_docx_scoped(
         and needed take/restore dances for sections + comment_ranges —
         the exact bug class issue #61 patched around). */
         let mut blocks: Vec<_> = document.blocks.iter().cloned().collect();
-        resolve_markers_blocks(&mut blocks, &numbering);
+        resolve_story_markers(&mut blocks, &numbering);
         document.blocks = blocks.into_iter().collect();
     }
 
@@ -617,7 +619,7 @@ fn read_docx_scoped(
     let body_media_keys = register_part_media(&other_entries, &part_names.main, &rels, &mut media);
     for (rid, blocks) in headers.iter_mut().chain(footers.iter_mut()) {
         if !numbering.num_instances.is_empty() {
-            resolve_markers_blocks(blocks, &numbering);
+            resolve_story_markers(blocks, &numbering);
         }
         if let Some(target) = rels.get(rid.as_str()) {
             let entry = resolve_in_package(&other_entries, &part_names.main, target);
@@ -709,13 +711,10 @@ fn read_docx_scoped(
         );
     }
 
-    /* Sprint 13 (#12) — mirror the parsed `NumberingDefinitions` into
-    the engine model so `Command::ToggleList` synthesis can reuse
-    existing templates and the live editor can recompute markers
-    without re-traversing `other_entries`. Source of truth for parse
-    semantics remains `format-docx`; this is a value-copy. `.dirty`
-    stays `false` — read-only ingest never bloats the on-disk part. */
-    document.numbering = engine_numbering_from(&numbering);
+    /* Sprint 13 (#12) — the list commands and every later marker stamp
+    read the definitions the paragraphs above were numbered with.
+    `.dirty` stays `false`: reading a document never rewrites its part. */
+    document.numbering = numbering.clone();
 
     /* Issue #80 — note stories. `word/footnotes.xml` / `word/endnotes.xml`
     parse through the body pipeline (style spans, lists, hyperlinks,
@@ -759,7 +758,7 @@ fn read_docx_scoped(
         let mut stories: HashMap<i32, engine::NoteStory> = HashMap::with_capacity(part.notes.len());
         for mut story in part.notes {
             if !numbering.num_instances.is_empty() {
-                resolve_markers_blocks(&mut story.body, &numbering);
+                resolve_story_markers(&mut story.body, &numbering);
             }
             story.body = story
                 .body
@@ -773,6 +772,17 @@ fn read_docx_scoped(
             engine::NoteKind::Footnote => document.footnote_stories = stories,
             engine::NoteKind::Endnote => document.endnote_stories = stories,
         }
+    }
+    /* Issue #803 — a `<w:numPr>` may name a num the part does not define:
+    its paragraph is in no list. The id is taken all the same: the next list
+    made here would number those paragraphs too. */
+    let undefined: Vec<u32> = document
+        .referenced_num_ids()
+        .into_iter()
+        .filter(|id| !numbering.num_instances.contains_key(id))
+        .collect();
+    if !undefined.is_empty() {
+        document.numbering_mut().undefined_nums.extend(undefined);
     }
     document.media = media;
     // Phase 8a — parse comments.xml if present, attach to the document.
@@ -1249,70 +1259,6 @@ fn resolve_hyperlinks_block(
             engine::Block::Table(t)
         }
     }
-}
-
-/// Sprint 13 (#12) — value-copy from format-docx's
-/// `NumberingDefinitions` (the canonical OOXML parser) into the engine
-/// mirror that lives on `DocumentTree.numbering`. Shapes are
-/// parallel; the enum / struct mapping is line-by-line. `.dirty`
-/// stays `false` so the writer keeps `numbering.xml` byte-identical
-/// until an in-engine synth flips it.
-fn engine_numbering_from(src: &NumberingDefinitions) -> engine::numbering::NumberingDefinitions {
-    use crate::parts::numbering as fd;
-    use engine::numbering as eg;
-    fn cvt_fmt(f: &fd::NumFmt) -> eg::NumFmt {
-        match f {
-            fd::NumFmt::Decimal => eg::NumFmt::Decimal,
-            fd::NumFmt::DecimalZero => eg::NumFmt::DecimalZero,
-            fd::NumFmt::LowerLetter => eg::NumFmt::LowerLetter,
-            fd::NumFmt::UpperLetter => eg::NumFmt::UpperLetter,
-            fd::NumFmt::LowerRoman => eg::NumFmt::LowerRoman,
-            fd::NumFmt::UpperRoman => eg::NumFmt::UpperRoman,
-            fd::NumFmt::Bullet => eg::NumFmt::Bullet,
-            fd::NumFmt::None => eg::NumFmt::None,
-            fd::NumFmt::Other(s) => eg::NumFmt::Other(s.clone()),
-        }
-    }
-    fn cvt_lvl(l: &fd::LvlDef) -> eg::LvlDef {
-        eg::LvlDef {
-            ilvl: l.ilvl,
-            start: l.start,
-            num_fmt: cvt_fmt(&l.num_fmt),
-            lvl_text: l.lvl_text.clone(),
-            lvl_restart: l.lvl_restart,
-            indent: l.indent,
-            marker_font: l.marker_font.clone(),
-        }
-    }
-    let mut out = engine::numbering::NumberingDefinitions::default();
-    for (id, abs) in &src.abstract_nums {
-        out.abstract_nums.insert(
-            *id,
-            eg::AbstractNum {
-                id: abs.id,
-                levels: abs.levels.iter().map(cvt_lvl).collect(),
-            },
-        );
-    }
-    for (id, num) in &src.num_instances {
-        out.num_instances.insert(
-            *id,
-            eg::NumInstance {
-                num_id: num.num_id,
-                abstract_num_id: num.abstract_num_id,
-                overrides: num
-                    .overrides
-                    .iter()
-                    .map(|o| eg::LvlOverride {
-                        ilvl: o.ilvl,
-                        start_override: o.start_override,
-                        lvl: o.lvl.as_ref().map(cvt_lvl),
-                    })
-                    .collect(),
-            },
-        );
-    }
-    out
 }
 
 #[cfg(test)]

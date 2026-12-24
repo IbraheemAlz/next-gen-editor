@@ -526,6 +526,12 @@ hard failure so CI catches a new loop instead of a silent recovery.
   the leader is geometry-neutral, so the test compares the glyph field).
   A stale entry after undo is a field missing from a key, never a reason
   for a blanket `clear` in `do_undo`.
+- **Field overlays have ONE builder (issues #126 / #782).**
+  `engine-wasm/src/field_layout.rs` `layout_fields` is the only place that
+  turns a paragraph's fields into the overlays the paginator evaluates;
+  every layout path (body, cells, bands, notes, text boxes) calls it, and a
+  paragraph laid out again for a field keeps the MODEL's offsets (carets and
+  hit tests address the stored text). Never build a field overlay beside it.
 - **Table-style formatting has ONE resolver (issue #356).**
   `engine::resolve_table_format` (`engine/src/table_style.rs`) turns a
   table's `<w:tblStyle>` (folded `basedOn` chain; the default table style
