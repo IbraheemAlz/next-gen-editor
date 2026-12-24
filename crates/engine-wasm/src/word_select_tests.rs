@@ -563,6 +563,7 @@ fn synthetic_line(rtl: bool, slots: &[(f32, u32)]) -> LineGeom {
         start_x: 0.0,
         hit_left: 0.0,
         hit_width: 200.0,
+        area: (0.0, 200.0),
         y_top: 0.0,
         height: 20.0,
         band_top: 0.0,

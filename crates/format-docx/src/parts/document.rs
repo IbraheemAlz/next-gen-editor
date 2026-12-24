@@ -274,6 +274,7 @@ impl FieldSourceTracker {
             open: open.to_vec(),
             close: Vec::new(),
             locked: b.locked,
+            by_hand: false,
         }));
         /* The markers captured inside the prologue (a form field's name
         bookmark, text-less runs) ride its bytes now. */
@@ -343,6 +344,7 @@ impl FieldSourceTracker {
                 open: open.to_vec(),
                 close: Vec::new(),
                 locked: b.locked,
+                by_hand: false,
             }))
         };
         if one_paragraph {
@@ -1580,8 +1582,8 @@ impl SectPrAccum {
             bidi: self.bidi,
             page_num: self.page_num.unwrap_or_default(),
             section_type: self.section_type,
-            footnote_props: self.footnote_props,
-            endnote_props: self.endnote_props,
+            footnote_props: self.footnote_props.clone(),
+            endnote_props: self.endnote_props.clone(),
             page_borders: self.page_borders.clone(),
             line_numbering: self.line_numbering,
             v_align: self.v_align,
@@ -3211,6 +3213,7 @@ fn walk_document_xml(
                                     open: [t, b">"].concat(),
                                     close: b"</w:fldSimple>".to_vec(),
                                     locked: false,
+                                    by_hand: false,
                                 })
                             });
                         para_fields.push(engine::Field {
@@ -4140,6 +4143,7 @@ fn walk_document_xml(
                                         open,
                                         close,
                                         locked,
+                                        by_hand: false,
                                     })
                                 });
                                 let source =

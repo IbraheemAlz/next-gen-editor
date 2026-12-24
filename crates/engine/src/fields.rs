@@ -657,6 +657,7 @@ fn right_to_left_code(instruction: &str, locked: bool) -> crate::FieldSource {
         open: [begin, run(&code), mark("separate")].concat().into_bytes(),
         close: mark("end").into_bytes(),
         locked,
+        by_hand: false,
     }
 }
 
@@ -1798,7 +1799,8 @@ impl Paragraph {
         begin.unwrap_or(self.fields.len())
     }
 
-    /// `len` bytes, text or an object, went in at `at`: the fields follow.
+    /// `len` bytes, text or an object, went in at `at`: the fields follow, and
+    /// a result it went into is by hand from now on (#1132).
     pub(crate) fn make_room_in_fields(&mut self, at: u32, len: u32) {
         let slot = self.slot_for_text(at);
         for (i, f) in self.fields.iter_mut().enumerate() {
@@ -1814,6 +1816,9 @@ impl Paragraph {
                 f.end += len;
             } else if f.end > at {
                 f.end += len;
+                if f.is_local() {
+                    f.note_by_hand();
+                }
             }
         }
     }

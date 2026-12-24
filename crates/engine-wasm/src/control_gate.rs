@@ -425,6 +425,9 @@ impl Engine {
         }
         | Command::SetShapeLook {
             path, at, story, ..
+        }
+        | Command::SetChart {
+            path, at, story, ..
         }) = cmd
         else {
             return None;
