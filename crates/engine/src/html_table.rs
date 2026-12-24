@@ -396,6 +396,11 @@ pub struct CellContent<'t> {
 /// [`Table::row_spans`]; the cells a merge covers are not written, as HTML
 /// wants). Issue #617 — each cell carries the borders and shading it PAINTS.
 /// `content` writes what is in a cell.
+///
+/// A table in a cell comes back here, up to [`crate::MAX_TABLE_NESTING`]
+/// times on the 1 MiB stack of the wasm worker: what the look of a table and
+/// of a cell needs stands in functions of its own, never inlined, so that a
+/// level costs only what is needed again behind its cells.
 pub fn push_table(
     t: &Table,
     how: TableHtml<'_>,
@@ -405,7 +410,7 @@ pub fn push_table(
     let rtl = how
         .doc
         .map_or(t.props.bidi_visual, |d| d.table_is_bidi_visual(t));
-    let painted = how.doc.map(|d| Box::new(PaintedTable::new(t, d)));
+    let painted = how.doc.map(|d| PaintedTable::new(t, d));
     let format = painted.as_ref().map(|p| &p.painted);
     open_table(t, how, format, rtl, out);
     let spans = t.row_spans();
@@ -422,9 +427,15 @@ pub fn push_table(
             if rowspan == 0 {
                 continue;
             }
-            let painted = painted.as_deref();
-            let inside = open_cell(t, (r, c), rowspan, painted, (rtl, how.lists), out);
-            content(inside, out);
+            let cell = open_cell(
+                t,
+                (r, c),
+                rowspan,
+                painted.as_deref(),
+                (rtl, how.lists),
+                out,
+            );
+            content(cell, out);
             out.push_str("</td>");
         }
         push_skipped_columns(row.props.grid_after, out);
@@ -483,7 +494,6 @@ fn open_cell<'t>(
     out: &mut String,
 ) -> CellContent<'t> {
     let cell = &t.rows[r].cells[c];
-    let format = painted.map(|p| &p.painted);
     out.push_str("<td");
     if cell.props.grid_span > 1 {
         out.push_str(&format!(" colspan=\"{}\"", cell.props.grid_span));
@@ -496,8 +506,8 @@ fn open_cell<'t>(
         let own = cell.props.cell_margins.unwrap_or_default();
         own.over(t.props.cell_margins).resolved()
     };
-    let room = format
-        .and_then(|f| f.cell(r, c))
+    let room = painted
+        .and_then(|p| p.painted.cell(r, c))
         .map_or_else(own, |f| f.margins);
     let mut css = String::new();
     push_cell_css(&shown, room, rtl, &mut css);
@@ -509,7 +519,7 @@ fn open_cell<'t>(
     CellContent {
         blocks: &cell.blocks,
         at: (r, c),
-        text: CellText::new(format.and_then(|f| f.layer(r, c)), t),
+        text: CellText::new(painted.and_then(|p| p.painted.layer(r, c)), t),
         rtl,
         shading: shown.shading.filter(|&[_, _, _, alpha]| alpha != 0),
     }
@@ -664,6 +674,7 @@ fn push_table_list(p: &TableProperties, format: Option<&TableFormat>, rtl: bool,
 
 /// The attributes of a row's `<tr>` tag; `shown`: what the row has, its
 /// table's style included.
+#[inline(never)]
 fn push_row_attrs(p: &RowProperties, shown: Option<RowFormat>, lists: bool, out: &mut String) {
     let own = p.own_styled();
     let shown = shown.unwrap_or_else(|| own.resolved());
@@ -727,8 +738,9 @@ struct PaintedTable {
 }
 
 impl PaintedTable {
-    fn new(t: &Table, source: &DocumentTree) -> Self {
-        Self {
+    #[inline(never)]
+    fn new(t: &Table, source: &DocumentTree) -> Box<Self> {
+        Box::new(Self {
             painted: source.table_format(t),
             unstyled: t.props.table_style_id.is_none().then(|| {
                 let styles = TableStyles {
@@ -738,7 +750,7 @@ impl PaintedTable {
                 resolve_table_format(t, styles)
             }),
             theme: source.theme.clone(),
-        }
+        })
     }
 
     fn cell(&self, row: usize, cell: usize) -> Option<(&CellFormat, &CellFormat)> {
