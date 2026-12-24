@@ -76,8 +76,9 @@ paths:
   already: nothing is written, no undo step. It would show it without: its own value goes (Ctrl+I twice, Centre and back), so
   a style chosen later reaches it and review mode has nothing to decide. Else the value is written, "off" too. How "off" is
   said, property by property, is the table in that module's doc. "Without" counts the style of the table around it too
-  (`CellCascades`). A command that sets formatting goes through `Look::set_by_hand` (text) or `ParagraphPatch`, and gets a
-  row in `engine-wasm/src/set_by_hand_tests.rs`. Word for the web keeps a `left` (#813), desktop Word does not: we do not.
+  (`CellCascades`). A command that sets formatting goes through `Paragraph::set_by_hand` (text; an equation with a size or
+  colour in its parts is told in any case) or `ParagraphPatch`, and gets a row in `engine-wasm/src/set_by_hand_tests.rs`.
+  Word for the web keeps a `left` (#813), desktop Word does not: we do not.
 - **Toggle properties (#913, ECMA-376 §17.7.3):** bold, italic, strike, capitals, hidden and their complex-script twins said by a
   table style, a paragraph style and a character style toggle each other (`char_styles::over_level_below`); an explicit off in a
   style leaves the value below, one `basedOn` chain does not toggle itself, docDefaults' on stays, the run's own is absolute.
