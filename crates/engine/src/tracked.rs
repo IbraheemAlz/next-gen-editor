@@ -320,7 +320,7 @@ impl DocumentTree {
                 let mut changed = right.settle_props_change(original, Some(review));
                 if all_inserted(original) && right.mark_style != original.mark_style {
                     let mut looks = Looks::of(self);
-                    let look = looks.at(&path, original.style_id.as_deref());
+                    let look = looks.at(&path, right.style_id.as_deref());
                     right.settle_mark_change(original, Some(review), &look);
                     changed = true;
                 }

@@ -334,3 +334,32 @@ fn reject_all_gives_the_heading_back() {
         assert!(back.revision_entries().is_empty());
     }
 }
+
+/// Issue #1158 — the same behind a heading that is new itself: a rejection
+/// leaves nothing of it but the mark. The size its style has as well, said by
+/// the mark, does not go along behind it.
+#[test]
+fn reject_all_gives_a_new_heading_its_mark_back() {
+    const WHEN: &str = "2026-12-24T10:00:00Z";
+    let like_the_style = SpanStyle {
+        font_size: Some(20.0),
+        ..Default::default()
+    };
+    for mark in [loud(), like_the_style] {
+        let (author, date) = ("Reviewer".to_string(), WHEN.to_string());
+        let d = headings(&[""]).tracked_insert_text(pos(0, 0), "Title", author, date);
+        let d = edit(&d, 0, |p| p.mark_style = Some(Box::new(mark)));
+        let was = para(&d, 0).clone();
+        let out = d.tracked_split_paragraph(pos(0, 5), "Reviewer", WHEN);
+        assert_eq!(para(&out, 1).style_id.as_deref(), Some("Normal"));
+        assert_eq!(out.typing_style_at(&pos(1, 0)).font_size, None);
+
+        let back = out.resolve_all_revisions(false);
+        assert_eq!(back.paragraph_count(), 1);
+        let p = para(&back, 0);
+        assert_eq!((p.text.as_str(), &p.style_id), ("", &was.style_id));
+        assert_eq!(p.mark_style, was.mark_style);
+        assert_eq!(p.direct_overrides, was.direct_overrides);
+        assert!(back.revision_entries().is_empty());
+    }
+}
