@@ -58,7 +58,7 @@ fn separator(
     };
     /* Its lines are empty: the width decides nothing. */
     let width = engine::PageGeometry::a4().content_width() * scale;
-    let laid = layout_note_blocks(body, width, fonts, cfg, scale, sctx, cache, None);
+    let laid = layout_note_blocks(body, width, fonts, cfg, scale, sctx, cache);
     let height = layout::boxes::stacked_height(&laid);
     let first = laid.first().map_or(0.0, |b| b.origin().y + b.size().height);
     let (insets, left_share) = match body.first() {

@@ -930,31 +930,6 @@ pub(crate) fn begins_in_control(p: &Paragraph, end: u32) -> bool {
     found.iter().any(|f| f.start.offset < end)
 }
 
-/// The control whose prompt is the text `[start, end)` of `p`: one inside the
-/// line, or the innermost around the paragraph alone.
-pub fn prompt_control(p: &Paragraph, start: u32, end: u32) -> Option<ContentControl> {
-    let prompt = |xml: &[u8]| ContentControl::parse(xml).filter(|c| c.placeholder);
-    let mut found = Vec::new();
-    run_controls(p, &[], &mut found);
-    let mut inside = found.iter().rev();
-    let inside = inside.find(|f| (f.start.offset, f.end.offset) == (start, end));
-    if let Some(c) = inside.and_then(|f| prompt(f.xml)) {
-        return Some(c);
-    }
-    let around = p.body_xml.as_deref()?;
-    let closes = |id: &u32| {
-        let mut after = around.after.iter();
-        after.any(|f| matches!(f, BodyFragment::Close { id: c } if c == id))
-    };
-    let mut openers = around.before.iter().rev();
-    openers
-        .find_map(|f| match f {
-            BodyFragment::Open { id, open_xml, .. } if closes(id) => prompt(open_xml),
-            _ => None,
-        })
-        .filter(|_| start == 0 && end as usize == p.text.len())
-}
-
 /// What a search leaves out of `p` ([`crate::find`]): the prompt of an empty
 /// control, which is no text of the document, and as empty ranges the
 /// boundaries of its run-level controls.

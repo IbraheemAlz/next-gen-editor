@@ -83,10 +83,11 @@ fn arrow(direction: MoveDirection) -> Command {
     }
 }
 
-/// Letter, arrow, Enter, Backspace, undo where the caret is: the median of
-/// each, as (command + broadcasts).
+/// Letter, arrow, Enter, Backspace, undo where the caret is, and a letter
+/// more of a word an input method composes: the median of each, as
+/// (command + broadcasts).
 fn rows_of(e: &mut Engine, rounds: usize) -> String {
-    let mut rows: [Vec<(f64, f64)>; 5] = Default::default();
+    let mut rows: [Vec<(f64, f64)>; 6] = Default::default();
     for _ in 0..rounds {
         rows[0].push(keystroke(e, insert("x")));
         rows[1].push(keystroke(e, arrow(MoveDirection::Right)));
@@ -99,6 +100,13 @@ fn rows_of(e: &mut Engine, rounds: usize) -> String {
             },
         ));
         rows[4].push(keystroke(e, Command::Undo));
+        keystroke(e, Command::BeginComposition { at: None });
+        for text in ["k", "ka"] {
+            let (text, target_range) = (text.to_string(), None);
+            let update = Command::UpdateComposition { text, target_range };
+            rows[5].push(keystroke(e, update));
+        }
+        keystroke(e, Command::EndComposition { commit: false });
     }
     let cells = rows.iter().map(|r| {
         let cmd = median(r.iter().map(|x| x.0).collect());
@@ -144,7 +152,7 @@ fn profile_long_table() {
     }
 }
 
-/// The rows of the report table: letter, arrow, Enter, Backspace, undo, at
+/// The rows of the report table ([`rows_of`]), at
 /// the middle of what is laid out, with the first pages only and with every
 /// page laid out.
 #[test]
@@ -152,8 +160,16 @@ fn profile_long_table() {
 fn profile_long_document() {
     const ROUNDS: usize = 9;
     eprintln!(
-        "{:<8} {:<12} {:>6}  {:>18} {:>18} {:>18} {:>18} {:>18}",
-        "fixture", "laid out", "pages", "letter", "arrow", "Enter", "Backspace", "undo"
+        "{:<8} {:<12} {:>6}  {:>18} {:>18} {:>18} {:>18} {:>18} {:>18}",
+        "fixture",
+        "laid out",
+        "pages",
+        "letter",
+        "arrow",
+        "Enter",
+        "Backspace",
+        "undo",
+        "composing"
     );
     for label in ["50p", "500p"] {
         for whole in [false, true] {

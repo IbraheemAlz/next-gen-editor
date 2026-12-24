@@ -94,12 +94,13 @@ export interface EditorState {
     /**
      * Issue #387 — bumps once per `SELECTION_CHANGED` whose command moved
      * the caret by keyboard or programmatically (navigation, typing, an
-     * edit, undo — `reveal_caret`), never for a pointer gesture, Ctrl+A or
-     * a zoom. A host scrolls {@link EditorState.caret} into view when it
-     * moves (`createCaretReveal`, which `EditorSurface` uses). `0` until
-     * the first such event. Issue #557 — and only when the caret actually
-     * moved (`caretMoved`: another rect or story, or an edit): a reply
-     * that leaves it in place never scrolls.
+     * edit, undo — `reveal_caret`) and as the text an input method composes
+     * grows (#132), never for a pointer gesture, Ctrl+A or a zoom. A host
+     * scrolls {@link EditorState.caret} into view when it moves
+     * (`createCaretReveal`, which `EditorSurface` uses). `0` until the first
+     * such event. Issue #557 — and only when the caret actually moved
+     * (`caretMoved`: another rect or story, or an edit): a reply that leaves
+     * it in place never scrolls.
      */
     caretRevealSeq: Accessor<number>;
     /** Per-line selection rectangles in device px. */
@@ -1084,6 +1085,25 @@ export function createEditorState(): EditorState {
                 const moved = caretMoved(lastPlacement, placement);
                 lastPlacement = placement;
                 if (evt.reveal_caret === true && moved) setCaretRevealSeq((n) => n + 1);
+                break;
+            }
+            case 'COMPOSITION_UPDATED': {
+                /* Issue #132 — the caret goes along with what an input method
+                   composes, and the view with it. Without one the selection has
+                   moved away, or nothing of it shows. */
+                const at = evt.caret_behind;
+                if (!at) break;
+                setCaret(at);
+                const placement: CaretPlacement = {
+                    x: at.x,
+                    y: at.y,
+                    h: at.h,
+                    story: lastPlacement?.story ?? '',
+                    revision: lastPlacement?.revision,
+                };
+                const moved = caretMoved(lastPlacement, placement);
+                lastPlacement = placement;
+                if (moved) setCaretRevealSeq((n) => n + 1);
                 break;
             }
             case 'UNDO_STATE_CHANGED': {

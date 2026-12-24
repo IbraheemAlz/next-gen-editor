@@ -138,7 +138,7 @@ fn first_difference<T: std::fmt::Debug>(a: &T, b: &T) -> String {
 }
 
 /// Any place in the body's text.
-fn place(rng: &mut Rng, doc: &DocumentTree) -> BridgeLogicalPos {
+pub(crate) fn place(rng: &mut Rng, doc: &DocumentTree) -> BridgeLogicalPos {
     let top = rng.below(doc.blocks.len());
     let mut steps = vec![BridgePathStep::Block { idx: top as u32 }];
     let mut block = &doc.blocks[top];

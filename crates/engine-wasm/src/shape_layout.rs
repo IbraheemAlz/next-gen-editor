@@ -92,7 +92,6 @@ impl ShapeContext<'_> {
             self.scale,
             sctx,
             &mut LayoutCache::new(),
-            None,
             &layout::WrapPlan::new(),
         );
         let used = blocks

@@ -642,21 +642,8 @@ impl Engine {
         let story = c.origin.story.part().unwrap_or_default();
         lens.story_shown(&story)?;
         let (at, _) = shown_place(lens, &story, &c.at);
-        let replaces = c.replaces.map(|r| {
-            let end = BridgeLogicalPos {
-                path: c.at.path.clone(),
-                offset: r.end,
-            };
-            let (end, _) = shown_place(lens, &story, &end);
-            ReplacedRange {
-                end: if end.path == at.path {
-                    end.offset.max(at.offset)
-                } else {
-                    at.offset
-                },
-                tracked: false,
-            }
-        });
+        let end = c.replaces.as_ref();
+        let replaces = end.map(|end| ordered(at.clone(), shown_place(lens, &story, end).0).1);
         let selection = c.origin.selection.as_ref();
         Some(CompositionState {
             at,

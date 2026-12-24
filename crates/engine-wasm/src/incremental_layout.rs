@@ -14,10 +14,10 @@
 //!    of the last layout, and takes the pages behind it.
 //!
 //! What may differ besides the blocks is compared first ([`Inputs`]); a
-//! layout that is not covered (field codes, `eachPage` notes, line numbers, a
-//! composition in a header or a note) is made in full. Which blocks changed
-//! is read off their identity (`engine::Vector`), so whoever changed them
-//! need not say.
+//! layout that is not covered (field codes, `eachPage` notes, line numbers) is
+//! made in full. Which blocks changed is read off their identity
+//! (`engine::Vector`), so whoever changed them need not say. The page while an
+//! IME composes is the layout of one more edited document.
 //!
 //! The rule that everything here keeps: the result is, box for box, the
 //! layout made in full (`incremental_layout_tests`).
@@ -55,8 +55,6 @@ struct Inputs {
     fields: engine::FieldEnv,
     story_band: Option<(u32, bool)>,
     active_empty_part: Option<(String, bool)>,
-    /// The body block that shows a live composition.
-    composed: Option<u32>,
     /// A field shows the number of pages.
     counts_pages: bool,
 }
@@ -417,7 +415,6 @@ impl Inputs {
             fields,
             story_band,
             active_empty_part,
-            composed: _,
             /* A field in a block or in one of the parts compared below. */
             counts_pages: _,
         } = self;
@@ -450,16 +447,8 @@ impl Inputs {
     fn change_from(&self, old: &Self) -> Change {
         let (a, b) = (&old.doc.blocks, &self.doc.blocks);
         let (len_a, len_b) = (a.len(), b.len());
-        let (mut first, back) = common_ends(a, b);
-        for composed in [old.composed, self.composed].into_iter().flatten() {
-            first = first.min(composed as usize);
-        }
-        let mut tail = back.min(len_a - first).min(len_b - first);
-        for (composed, len) in [(old.composed, len_a), (self.composed, len_b)] {
-            if let Some(c) = composed {
-                tail = tail.min(len.saturating_sub(c as usize + 1));
-            }
-        }
+        let (first, back) = common_ends(a, b);
+        let tail = back.min(len_a - first).min(len_b - first);
         let behind = len_b - tail;
         let sctx = StyleContext::of(&self.doc);
         let (first, behind, blocks) = (first as u32, behind as u32, len_b as i64 - len_a as i64);
@@ -1157,7 +1146,6 @@ impl Engine {
             let built = self.build_pages_with(
                 doc,
                 scale,
-                with_composition,
                 target_y,
                 FieldMode::Resolved,
                 BandScope::Editing,
@@ -1194,9 +1182,7 @@ impl Engine {
     /// What the screen layout is made of, `None` for one the module does not
     /// cover.
     fn layout_inputs(&self, scale: f32, with_composition: bool) -> Option<Inputs> {
-        let composition = self.composition.as_ref().filter(|_| with_composition);
-        let in_body = matches!(self.active_story, StoryTarget::Body);
-        if self.field_code_view || composition.is_some() && !in_body {
+        if self.field_code_view {
             return None;
         }
         let cfg = self.layout_cfg.clone()?;
@@ -1210,10 +1196,6 @@ impl Engine {
         {
             return None;
         }
-        let composed = composition.and_then(|c| match c.at.path.steps.first() {
-            Some(&BridgePathStep::Block { idx }) => Some(idx),
-            _ => None,
-        });
         let mut counts_pages = field_layout::needs_page_total(&doc.blocks);
         for part in [&doc.headers, &doc.footers] {
             counts_pages |= part.values().any(field_layout::needs_page_total);
@@ -1238,7 +1220,6 @@ impl Engine {
             doc,
             sections,
             cfg,
-            composed,
             counts_pages,
         })
     }

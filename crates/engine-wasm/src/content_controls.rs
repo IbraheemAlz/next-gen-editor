@@ -108,12 +108,6 @@ fn control_style(c: &PlacedControl) -> SpanStyle {
     glossary::control_run_style(c.control.run_props.as_deref())
 }
 
-/// The look of text composed over `[start, end)` of `p` when that is a
-/// prompt, as [`placeholder_replacement_style`] gives it to the commit.
-pub(crate) fn prompt_text_style(p: &engine::Paragraph, start: u32, end: u32) -> Option<SpanStyle> {
-    cc::prompt_control(p, start, end).map(|c| glossary::control_run_style(c.run_props.as_deref()))
-}
-
 /// The look of text that replaces the selected placeholder `[start, end)`.
 pub(crate) fn placeholder_replacement_style(
     doc: &DocumentTree,
@@ -723,32 +717,40 @@ impl Engine {
         (write_story(&new, &part, &tree), placed)
     }
 
-    /// Text typed (committed, pasted) over the beginning of a run-level
-    /// control's content stays in the control: text inserted AT the opener
-    /// would land in front of it (the travel rule of issue #245), so it goes
-    /// in behind the old text, which is then taken out. In review mode the
-    /// old text stays and the new one follows it anyway.
-    fn replace_from_opener(
-        &mut self,
-        cmd: &Command,
+    /// `doc` with `text` typed (committed, pasted) over `[start, end)`, the
+    /// beginning of a run-level control's content: it stays in the control.
+    /// Text inserted AT the opener would land in front of it (the travel rule
+    /// of issue #245), so it goes in behind the old text, which is then taken
+    /// out. In review mode the old text stays and the new one follows it
+    /// anyway. `None` anywhere else.
+    pub(crate) fn typed_from_opener(
+        &self,
         doc: &DocumentTree,
-        target: &TextTarget,
-    ) -> Option<Event> {
-        let (start, end) = (&target.start, &target.end);
+        start: &BridgeLogicalPos,
+        end: &BridgeLogicalPos,
+        text: &str,
+    ) -> Option<DocumentTree> {
         let (s, e) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
         let from_opener = !self.tracking_changes
-            && !target.text.is_empty()
-            && !target.text.contains('\n')
+            && !text.is_empty()
+            && !text.contains('\n')
             && s.path == e.path
             && s.offset < e.offset
             && doc
                 .content_controls_at(&s, &e)
                 .iter()
                 .any(|c| c.is_run_level() && !c.control.placeholder && c.start == s && c.end != e);
-        if !from_opener {
-            return None;
-        }
-        let out = doc.insert_text(e.clone(), &target.text).delete_range(s, e);
+        from_opener.then(|| doc.insert_text(e.clone(), text).delete_range(s, e))
+    }
+
+    fn replace_from_opener(
+        &mut self,
+        cmd: &Command,
+        doc: &DocumentTree,
+        target: &TextTarget,
+    ) -> Option<Event> {
+        let start = &target.start;
+        let out = self.typed_from_opener(doc, start, &target.end, &target.text)?;
         /* Issue #512 audit: `start` comes out of `text_intent`, which builds
         it from the live selection or a clamped position, never from a raw
         wire offset, so the add cannot wrap. */

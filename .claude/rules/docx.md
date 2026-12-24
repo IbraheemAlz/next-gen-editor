@@ -644,7 +644,7 @@ paths:
   writer never spells it. Every consumer folds it through ONE
   rule, `StyleCascade::text_style` (`DocumentTree::resolve_text_style`):
   span materialization, the paragraph mark / empty line, the caret and
-  toolbar read-back, hyphenation, the IME preview, the paragraph cache
+  toolbar read-back, hyphenation, the paragraph cache
   key. Harness: `tools/roundtrip` step 67 (`default_char_style.docx`);
   `tools/corpus-native`'s `unstyled_runs` / `default_char_style_formats`
   columns; e2e `default-character-style.spec.ts`.
@@ -1118,7 +1118,7 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
   anchors see): `insert_text`, the inline-object splice (an object at a
   revision's END stays outside it), `revisions::remove_text`,
   `delete_text` / `split_at` / `concat` (`remap_range_overlays`) and the
-  field-result splice; layout-only clones (the IME preview, body / band /
+  field-result splice; layout-only clones (body / band /
   note) use `engine::revisions_through_edit`. Never hand-roll a revision
   shift loop. `engine::check_revision_ranges` (in-paragraph, non-empty,
   char boundaries; body, cells at every depth, headers / footers, notes)
