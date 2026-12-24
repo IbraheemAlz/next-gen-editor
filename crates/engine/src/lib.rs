@@ -539,8 +539,10 @@ mod math_linear;
 /// Issue #579 — picture blobs across the clipboard boundary (key minting,
 /// the size bound, the content fingerprint, the `data:` URI gate).
 pub mod media;
+/* The snapshot's MessagePack reader and writer, small in the engine file. */
 #[cfg(test)]
 mod media_sharing_tests;
+mod msgpack;
 pub mod numbering;
 pub mod package;
 mod page_breaks;
@@ -558,6 +560,7 @@ pub use page_decor::{
 pub mod protection;
 pub mod run_content;
 pub mod snapshot;
+pub mod sort;
 /// Issues #1019 / #1026 — the colours behind text, and that of text without one.
 pub mod text_ground;
 /// Issue #467 — the input boundary's text normalisation (one table for
@@ -2021,6 +2024,11 @@ pub struct NoteAnchor {
     pub kind: NoteKind,
     pub id: u32,
 }
+
+/// What the references to the notes show: the numbers of document order
+/// ([`DocumentTree::note_markers`]) or the ones on the pages (issue #238). A
+/// walk over the document, so asked only once a reference is written.
+pub type NoteLabels<'a> = &'a dyn Fn() -> std::collections::HashMap<NoteAnchor, String>;
 
 /// Issue #278 — the story container a note reference sits in. The
 /// numbering walk visits every container that paints; consumers that
@@ -3897,7 +3905,7 @@ impl Default for TextBoxStory {
 /// snapshot codec sorts maps, so equal states are byte-identical).
 impl PartialEq for TextBoxStory {
     fn eq(&self, other: &Self) -> bool {
-        match (rmp_serde::to_vec(self), rmp_serde::to_vec(other)) {
+        match (msgpack::positional(self), msgpack::positional(other)) {
             (Ok(a), Ok(b)) => a == b,
             _ => false,
         }
@@ -3912,7 +3920,7 @@ impl TextBoxStory {
     pub fn content_hash(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        rmp_serde::to_vec(self).unwrap_or_default().hash(&mut h);
+        msgpack::positional(self).unwrap_or_default().hash(&mut h);
         h.finish()
     }
 }
@@ -6172,7 +6180,7 @@ impl Paragraph {
         if edits.is_empty() {
             return objects.without_orphans(self.displayed_slice(lo, hi));
         }
-        edits.sort_by_key(|(at, _)| *at);
+        crate::sort::by_key(&mut edits, |(at, _)| *at);
         let mut out = String::with_capacity(hi.saturating_sub(lo));
         let mut cursor = lo;
         for (at, replacement) in edits {
@@ -9295,7 +9303,7 @@ impl DocumentTree {
     /// is spliced into the paragraph at `pos` and a fresh story — one
     /// paragraph opening with the self-mark and a space, Word's empty-note
     /// shape — is created. Returns the new tree and the minted id. `pos`
-    /// must address a paragraph (the caller gates table cells).
+    /// must address a paragraph, in a table cell too.
     pub fn insert_note_at(&self, pos: LogicalPos, kind: NoteKind) -> (Self, u32) {
         let id = self.fresh_note_id(kind);
         let mut blocks = self.blocks.clone();
@@ -9324,23 +9332,18 @@ impl DocumentTree {
         if let Some(e) = edit {
             next.remap_text_edit_record(&target, e);
         }
-        /* Word styles note bodies `FootnoteText` / `EndnoteText`; adopt
-        the style when the document defines it so the body picks up the
-        smaller size the template intends. Issue #560 — through the
-        cascade: the body lays out with the style's paragraph properties
-        now, not only after save + reopen. */
+        /* Word styles note bodies `FootnoteText` / `EndnoteText`. Issue
+        #560 — through the cascade: the body lays out with the style's
+        paragraph properties now, not only after save + reopen. */
         let style_id = match kind {
             NoteKind::Footnote => "FootnoteText",
             NoteKind::Endnote => "EndnoteText",
         };
+        let (next, empty) = next.with_paragraph_styled(style_id);
         let mut body_para = Paragraph {
             text: format!("{}{}", '\u{FFFC}', ' '),
             dirty: true,
-            ..self.new_paragraph_in_style(
-                self.styles
-                    .contains_key(style_id)
-                    .then(|| style_id.to_string()),
-            )
+            ..empty
         };
         body_para.inline_objects.push(InlineObject {
             at: 0,
@@ -10254,7 +10257,7 @@ impl DocumentTree {
                 span: None,
                 source: None,
             });
-            para.fields.sort_by_key(|f| f.start);
+            crate::sort::by_key(&mut para.fields, |f| f.start);
         });
         if ok.is_none() {
             return doc;
@@ -13091,7 +13094,7 @@ impl DocumentTree {
         {
             return String::new();
         }
-        self.targets_text(&self.range_targets(&start, &end), true)
+        self.targets_text(&self.range_targets(&start, &end), None)
     }
 
     /* ============================================================
@@ -15121,7 +15124,7 @@ fn splice_inline_object(para: &mut Paragraph, offset: u32, kind: InlineKind) -> 
         source_xml: None,
         drawing: None,
     });
-    para.inline_objects.sort_by_key(|i| i.at);
+    crate::sort::by_key(&mut para.inline_objects, |i| i.at);
     para.dirty = true;
     edit
 }
@@ -15203,7 +15206,7 @@ fn walk_block_note_refs(
                 .iter()
                 .filter(|o| !gone.iter().any(|&(lo, hi)| (lo..hi).contains(&o.at)))
                 .collect();
-            objs.sort_by_key(|o| o.at);
+            crate::sort::by_key(&mut objs, |o| o.at);
             for obj in objs {
                 let (anchor, custom_mark) = match &obj.kind {
                     InlineKind::FootnoteRef {

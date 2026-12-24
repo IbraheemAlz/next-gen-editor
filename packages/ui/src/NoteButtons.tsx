@@ -5,12 +5,11 @@
  *     `Command::InsertFootnote` / `Command::InsertEndnote` at the caret.
  *     The engine splices the reference, renumbers every later marker
  *     and ENTERS the new note, so typing lands in the note immediately
- *     (Word parity). Disabled inside table cells — the engine rejects
- *     them (notes inside tables are out of scope for #80).
+ *     (Word parity), from a table cell too (issue #131).
  *   - Note mode (`state.editingStory()?.area` is `'Footnote'` /
  *     `'Endnote'`): a single "Close" button returns to the body right
- *     after the reference (`Command::ExitHeaderFooter`; Esc and a click
- *     in the body text do the same).
+ *     after the reference and shows it (`Command::GoToNote`, issue #133;
+ *     Esc does the same). A click in the body text leaves the note too.
  *
  * Every path here is real engine behaviour — no "Engine pending" gate.
  * Inside a header/footer story both inserts are disabled (the engine's
@@ -27,7 +26,6 @@ export const NoteButtons: Component = () => {
     const state = createEditorState();
 
     const ready = createMemo(() => state.selection() !== undefined);
-    const inCell = createMemo(() => state.cellProperties() !== undefined);
     const story = () => state.editingStory();
     const noteArea = createMemo(() => {
         const area = story()?.area;
@@ -36,16 +34,13 @@ export const NoteButtons: Component = () => {
     /* Issue #449 - INSERT_FOOTNOTE / INSERT_ENDNOTE are refused by every
        protection mode. */
     const gate = protectionGate(state, 'insertFootnote', 'insertEndnote');
-    const canInsert = createMemo(
-        () => ready() && !inCell() && story() === undefined && !gate.locked(),
-    );
+    const canInsert = createMemo(() => ready() && story() === undefined && !gate.locked());
 
     const why = (): string | undefined => {
         const refusal = gate.refusal();
         if (refusal !== undefined) return refusal.title;
         if (story()?.area === 'TextBox') return 'Close the text box first';
         if (story() !== undefined) return 'Close the header or footer first';
-        if (inCell()) return 'Notes inside table cells aren’t supported yet';
         return undefined;
     };
 
@@ -57,7 +52,7 @@ export const NoteButtons: Component = () => {
     };
 
     const close = async () => {
-        await cmd.exitHeaderFooter();
+        await cmd.goToNote();
         focusEditorInput();
     };
 
@@ -96,7 +91,7 @@ export const NoteButtons: Component = () => {
                     class="nge-btn"
                     type="button"
                     aria-label={`Close ${area().toLowerCase()} editing`}
-                    title={`Return to the document body (Esc)`}
+                    title="Return to the reference in the text (Esc)"
                     onClick={() => void close()}
                 >
                     <Icon name="close" />

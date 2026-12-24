@@ -232,7 +232,7 @@ impl CommentPlan {
             .filter(|id| !plan.live.contains(id))
             .collect();
         for anchors in plan.by_para.values_mut() {
-            anchors.sort_by_key(|a| (a.at, a.rank));
+            engine::sort::by_key(anchors, |a| (a.at, a.rank));
         }
         /* What verbatim bytes already carry. */
         let present = RefCell::new(HashSet::new());

@@ -288,10 +288,21 @@ export function HiddenInput(props: { client: EngineClient; store: EngineStore })
         if (story) {
             e.preventDefault();
             /* Issue #167 — out of a text box by one step: the text, the box,
-               the text around it. */
+               the text around it. Issue #133 — from a note back to its
+               reference. */
+            const inNote = story.area === 'Footnote' || story.area === 'Endnote';
+            const inBox = story.area === 'TextBox';
             void props.client.dispatch({
-                type: story.area === 'TextBox' ? 'STEP_OUT' : 'EXIT_HEADER_FOOTER',
+                type: inBox ? 'STEP_OUT' : inNote ? 'GO_TO_NOTE' : 'EXIT_HEADER_FOOTER',
             });
+            return;
+        }
+
+        /* Issue #133 — Ctrl+F8 as in Word for the web: from a reference to
+           its note, and back. */
+        if (e.key === 'F8' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+            e.preventDefault();
+            void props.client.dispatch({ type: 'GO_TO_NOTE' });
             return;
         }
 

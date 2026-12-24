@@ -462,11 +462,18 @@ export function attachPointer(
             }
             return;
         }
-        /* Issue #598 — the double press already selected the word (and a
-           drag may have grown it); re-selecting here would undo the drag.
-           Without one (a synthetic dblclick, a touch double-tap) the
-           dblclick selects the word itself, the same word. */
-        if (unitGesture?.unit === 'Word' || pressedPicture) return;
+        /* Issue #598 — the double press already selected the word, and a
+           drag may have grown it: re-selecting here would undo the drag.
+           Without one the dblclick selects the same word (a synthetic one,
+           or a touch double-tap, the first time), and only now, with the
+           button up, follows the mark of a note (issue #133). */
+        if (pressedPicture) return;
+        if (unitGesture?.unit === 'Word') {
+            const { from } = unitGesture;
+            const to = toLocal(e);
+            const moved = Math.hypot(to.x - from.x, to.y - from.y) / deviceRatio();
+            if (moved > CLICK_SLOP_PX) return;
+        }
         void client.dispatch({ type: 'SELECT_WORD_AT', at: toGlobal(e) });
     };
 

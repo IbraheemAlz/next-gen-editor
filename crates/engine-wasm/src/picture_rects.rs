@@ -34,7 +34,7 @@ impl Engine {
 /// layer.
 pub(crate) fn from_below(floats: &[FloatBox]) -> Vec<&FloatBox> {
     let mut out: Vec<&FloatBox> = floats.iter().collect();
-    out.sort_by_key(|f| (!f.behind_doc, f.z_order));
+    engine::sort::by_key(&mut out, |f| (!f.behind_doc, f.z_order));
     out
 }
 

@@ -62,7 +62,7 @@ fn caret(e: &Engine) -> BridgeLogicalPos {
 }
 
 /// Put the caret in the story of `area` over the body `"body text"`.
-fn enter_story(e: &mut Engine, area: Area) {
+pub(super) fn enter_story(e: &mut Engine, area: Area) {
     match area {
         Area::Header | Area::Footer => ok(
             e,

@@ -90,7 +90,10 @@ impl Engine {
             return self.selection_changed();
         }
         let Some((outer, path, at)) = around(&self.active_story) else {
-            return self.do_exit_header_footer();
+            return match self.active_story {
+                StoryTarget::Note { .. } => self.do_go_to_note(),
+                _ => self.do_exit_header_footer(),
+            };
         };
         self.flush_composition_for_story_switch();
         self.go_out_to(outer);

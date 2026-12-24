@@ -737,7 +737,7 @@ pub(crate) fn splice_host(raw: &str, para: &Paragraph, emit: EmitBlocks<'_>) -> 
         }
         edits.push((s, e, container_xml(io, story, emit)));
     }
-    edits.sort_by_key(|(s, _, _)| *s);
+    engine::sort::by_key(&mut edits, |(s, _, _)| *s);
     let mut out = String::with_capacity(raw.len() + 256);
     let mut cursor = 0usize;
     for (s, e, x) in edits {

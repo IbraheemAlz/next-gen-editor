@@ -199,7 +199,7 @@ impl Out<'_> {
         }
         edits.push((self.at.open.clone(), self.tag));
         edits.extend(self.gone.into_iter().map(|at| (at, String::new())));
-        edits.sort_by_key(|(at, _)| (at.start, at.end));
+        engine::sort::by_key(&mut edits, |(at, _)| (at.start, at.end));
         let mut out = String::with_capacity(self.src.len() + 64);
         let mut cursor = 0usize;
         for (at, new) in edits {

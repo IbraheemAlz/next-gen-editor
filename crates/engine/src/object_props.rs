@@ -310,7 +310,7 @@ impl<'a> Edits<'a> {
     }
 
     fn apply(mut self) -> Vec<u8> {
-        self.list.sort_by_key(|(at, _)| (at.start, at.end));
+        crate::sort::by_key(&mut self.list, |(at, _)| (at.start, at.end));
         let mut out = Vec::with_capacity(self.xml.len() + 256);
         let mut done = 0;
         for (at, new) in &self.list {
