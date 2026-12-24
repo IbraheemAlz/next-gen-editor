@@ -96,32 +96,18 @@ impl PageRun {
     }
 }
 
-/// Issue #1451 — what a command does about the end of the selection it leaves
-/// when that is behind the pages laid out so far. The pages always go as far as
-/// a caret; the end of a selection may be where nobody went.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum FarEnd {
-    /// It stays off the pages: Ctrl+A, and what is done to all of the text then.
-    #[default]
-    Stays,
-    /// The pages are laid out down to it.
-    Reached,
-    /// The same, unless the selection begins on a page that is laid out: an Undo
-    /// that selects long text again shows where it begins.
-    ReachedWithStart,
-}
-
-impl FarEnd {
-    /// `was_off`: the selection the command starts from ends there already.
-    pub(crate) fn of(kind: bridge::CommandKind, was_off: bool) -> Self {
-        use bridge::CommandKind::{Redo, Undo};
-        let meta = kind.meta();
-        match kind {
-            _ if was_off && meta.mutates_doc => Self::Stays,
-            Undo | Redo => Self::ReachedWithStart,
-            _ if meta.mutates_doc || meta.reveals_caret => Self::Reached,
-            _ => Self::Stays,
-        }
+/// Issue #1451 — whether `kind` goes to the end of the selection it leaves, so
+/// that the pages are laid out down to it. The others leave it where nobody went:
+/// Ctrl+A, formatting, which may push it further down, and what is done to a
+/// selection that ends behind the pages already (`was_off`). A step of the
+/// history that selects long text again shows where it begins.
+pub(crate) fn goes_to_end(kind: bridge::CommandKind, was_off: bool) -> bool {
+    use bridge::CommandKind::{Redo, Undo};
+    let meta = kind.meta();
+    let shows_start = was_off || matches!(kind, Undo | Redo);
+    match meta.mutates_doc {
+        true => meta.moves_selection && !shows_start,
+        false => meta.reveals_caret,
     }
 }
 
@@ -460,42 +446,40 @@ impl Engine {
         self.lay_out_to_block(block)
     }
 
-    /// Issue #1451 — lay out down to the caret, or the end of a selection, that
-    /// an answer is about to place. An edit can leave it behind the pages laid
-    /// out so far (a long paste, page breaks in a row, an Undo, other paper): it
-    /// is on no page then, and nobody scrolls to a place that is not there.
-    /// Every answer that says where the selection is comes through here
-    /// (`selection_reply`), so no command has to think of it. A caret on the
-    /// pages costs a look at the last one.
+    /// Issue #1451 — lay out down to the caret that an answer is about to place,
+    /// or to the end of a selection if somebody went there ([`goes_to_end`]), else
+    /// to where it begins. An edit can leave the caret behind the pages laid out so
+    /// far (a long paste, page breaks in a row, an Undo, other paper): it is on no
+    /// page then, and nobody scrolls to a place that is not there. Every answer
+    /// that says where the selection is comes through here (`selection_reply`), so
+    /// no command has to think of it. A caret on the pages costs a look at the last
+    /// one.
     pub(crate) fn lay_out_to_selection(&mut self, sel: &SelectionState) -> Result<(), Box<Event>> {
         /* A replay has no pages. */
         if self.layout_cfg.is_none() {
             return Ok(());
         }
         self.ensure_layout_snapshot(self.scale(), false, self.band_target())?;
-        let behind = self.is_behind_pages(&sel.caret);
-        let goes = match self.lazy_layout.far_end {
-            _ if sel.anchor == sel.caret => true,
-            FarEnd::Stays => false,
-            FarEnd::Reached => true,
-            FarEnd::ReachedWithStart => self.is_behind_pages(&sel.anchor),
+        let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
+        let goal = match self.lazy_layout.goes_to_end {
+            true => &sel.caret,
+            false => &start,
         };
-        self.lazy_layout.ends_off_pages = behind && !goes;
-        if !behind || !goes {
-            return Ok(());
+        if self.is_behind_pages(goal) {
+            let story = self.active_story.clone();
+            let laid_out = self.lazy_layout.min_target_y;
+            if story == StoryTarget::Body {
+                self.lazy_nav_reach_pos(&self.settled_pos(goal))?;
+            } else if let Some(band) = story.band() {
+                self.lazy_nav_reach_page(band.page)?;
+            } else {
+                self.lazy_nav_reach_shown(|s| last_page_of_story(s, &story))?;
+            }
+            if self.lazy_layout.min_target_y != laid_out {
+                self.maybe_repaint_result()?;
+            }
         }
-        let story = self.active_story.clone();
-        let laid_out = self.lazy_layout.min_target_y;
-        if story == StoryTarget::Body {
-            self.lazy_nav_reach_pos(&self.settled_pos(&sel.caret))?;
-        } else if let Some(band) = story.band() {
-            self.lazy_nav_reach_page(band.page)?;
-        } else {
-            self.lazy_nav_reach_shown(|s| last_page_of_story(s, &story))?;
-        }
-        if self.lazy_layout.min_target_y != laid_out {
-            self.maybe_repaint_result()?;
-        }
+        self.lazy_layout.ends_off_pages = self.is_behind_pages(&end);
         Ok(())
     }
 

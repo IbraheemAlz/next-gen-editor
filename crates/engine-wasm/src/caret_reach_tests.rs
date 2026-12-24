@@ -338,6 +338,39 @@ fn all_of_the_text_is_selected_without_its_last_page() {
     assert!(!e.selection_goes_on());
 }
 
+/// Also where all of it was on the pages before: larger letters cost no page
+/// that nobody goes to. The next key that takes the selection further does.
+#[test]
+fn all_of_the_text_grows_without_its_last_page() {
+    let mut e = test_engine_with_doc(lines(90));
+    let top = told(&caret_at(&mut e, 0, 0)).0.y;
+    from_the_top(&mut e);
+    assert!(laid(&e).1, "a document as long as its first pages");
+    let depth = e.lazy_layout.min_target_y;
+    apply(&mut e, Command::SelectAll);
+    assert!(!e.selection_goes_on());
+    let larger = Command::ApplyFormatting {
+        range: None,
+        attrs: TextAttrsPatch {
+            font_size: Some(48.0),
+            ..Default::default()
+        },
+    };
+    let reply = apply(&mut e, larger);
+    let (caret, follows) = told(&reply);
+    assert!(caret.y < 2.0 * top && !follows, "where it begins");
+    assert!(e.selection_goes_on() && !laid(&e).1);
+    assert_eq!(e.lazy_layout.min_target_y, depth);
+
+    let back = Command::MoveCaret {
+        direction: MoveDirection::Left,
+        extend: true,
+    };
+    let reply = apply(&mut e, back);
+    assert_eq!(caret_block(&e), 89);
+    assert!(page_of_caret(&e, &reply) > 3);
+}
+
 /// A key costs no page more while its line is on one: near the top of a long
 /// document, in a paragraph that stands on no line of its own, and below.
 #[test]

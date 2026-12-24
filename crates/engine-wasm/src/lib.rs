@@ -869,9 +869,9 @@ struct LazyLayoutState {
     min_target_y: f32,
     /// Issue #1032 — the run of `PageDown` / `PageUp` presses under way.
     page_run: Option<lazy_nav::PageRun>,
-    /// Issue #1451 — whether the command at hand goes to the end of the
-    /// selection it leaves.
-    far_end: lazy_nav::FarEnd,
+    /// Issue #1451 — the command at hand goes to the end of the selection it
+    /// leaves ([`lazy_nav::goes_to_end`]).
+    goes_to_end: bool,
     /// The end of the selection was behind the pages laid out so far when the
     /// last answer was made.
     ends_off_pages: bool,
@@ -884,7 +884,7 @@ impl Default for LazyLayoutState {
             viewport_h: INITIAL_COLD_OPEN_BUDGET_PT,
             min_target_y: INITIAL_COLD_OPEN_BUDGET_PT,
             page_run: None,
-            far_end: lazy_nav::FarEnd::default(),
+            goes_to_end: false,
             ends_off_pages: false,
         }
     }
@@ -12185,7 +12185,7 @@ impl Engine {
         let reveals_caret = cmd.meta().reveals_caret && !table_commands::deletes_columns(&cmd);
         let cmd_kind = cmd.kind();
         let was_off = self.lazy_layout.ends_off_pages;
-        self.lazy_layout.far_end = lazy_nav::FarEnd::of(cmd_kind, was_off);
+        self.lazy_layout.goes_to_end = lazy_nav::goes_to_end(cmd_kind, was_off);
         /* Epic #555 (memo §1) — a selection move drops the line hint;
         `MoveCaret` resolves the caret's line with it and then sets it
         itself, as do the pointer placements (from the line they hit). */
@@ -12262,7 +12262,7 @@ impl Engine {
         if let Event::SelectionChanged { reveal_caret, .. } = &mut evt {
             *reveal_caret = reveals_caret;
         }
-        self.lazy_layout.far_end = lazy_nav::FarEnd::default();
+        self.lazy_layout.goes_to_end = false;
         self.stamp_revisions(&mut evt);
         evt
     }
@@ -19481,7 +19481,7 @@ impl Engine {
         let scale = self.scale();
         let fallback = self.caret_fallback_rect();
         /* Issue #1451 — a selection that ends behind the pages laid out so far
-        (Ctrl+A) is told with the place it begins at. */
+        (Ctrl+A) is told with the place where it begins. */
         let placed = match self.lazy_layout.ends_off_pages {
             true => &start,
             false => &sel.caret,
