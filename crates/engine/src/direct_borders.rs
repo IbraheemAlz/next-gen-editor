@@ -38,7 +38,7 @@ const OUTER_EDGES: [Edge; 4] = [
 
 /// An edge that paints something (`None` / a `nil` or `none` stroke does
 /// not).
-fn is_drawn(edge: &Option<BorderStroke>) -> bool {
+pub(crate) fn is_drawn(edge: &Option<BorderStroke>) -> bool {
     edge.as_ref().is_some_and(|s| s.style != BorderStyle::None)
 }
 

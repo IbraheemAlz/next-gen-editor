@@ -1194,6 +1194,7 @@ fn a_selection_with_a_locked_control_is_not_replaced() {
         ("line", Command::InsertHorizontalLine),
         ("reference", reference("Place")),
         ("picture", picture(line::FIXED, len)),
+        ("column break", Command::InsertColumnBreak),
         (
             "page break",
             Command::InsertPageBreak {
@@ -1399,4 +1400,44 @@ fn a_composition_over_a_prompt_looks_like_its_commit() {
         (look.bold, look.color),
         (Some(true), Some([192, 0, 0, 255]))
     );
+}
+
+/// Issue #47 — a view that hides a deletion in front of the control: the
+/// frame, the click and the choice are those of the document's control.
+#[test]
+fn a_review_view_names_the_control_where_the_document_has_it() {
+    let mut e = open("");
+    apply(&mut e, Command::ToggleTrackChanges { enabled: true });
+    let gone = apply(
+        &mut e,
+        Command::DeleteRange {
+            range: BridgeLogicalRange {
+                start: bpos_top(0, 0),
+                end: bpos_top(1, 0),
+            },
+        },
+    );
+    assert!(matches!(gone, Event::SelectionChanged { .. }), "{gone:?}");
+    apply(&mut e, Command::ToggleTrackChanges { enabled: false });
+
+    let all = control(&place(&mut e, line::LIST, 9));
+    let view = bridge::MarkupView::NoMarkup;
+    let hidden = control(&apply(&mut e, Command::SetMarkupView { view }));
+    assert_eq!(hidden.range, all.range);
+    assert!(
+        hidden.rects[0].y < all.rects[0].y,
+        "the page has one line less above it: {:?} {:?}",
+        hidden.rects,
+        all.rects
+    );
+    let before = text(&e, line::LIST);
+    let chosen = apply(
+        &mut e,
+        Command::SetControlValue {
+            at: hidden.range.start.clone(),
+            value: ControlValue::Item { index: 1 },
+        },
+    );
+    assert_eq!(control(&chosen).range.start, hidden.range.start);
+    assert_ne!(text(&e, line::LIST), before);
 }

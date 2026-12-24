@@ -67,12 +67,12 @@
 //! deletion has to create is minted through [`DocumentTree::new_paragraph`]
 //! (issue #560).
 
-use im::Vector;
+use crate::Vector;
 
 use crate::{
-    Block, BlockPath, CellMove, DocumentTree, GridRect, LogicalPos, PathStep, RangeTarget,
-    ReviewStamp, RevisionKind, Table, VMergeRole, envelope, order_positions, replace_block_in_top,
-    row_extents, same_parent, visible_pieces,
+    Block, BlockPath, CellMove, DocumentTree, GridRect, InlineKind, LogicalPos, ObjectText,
+    PathStep, RangeTarget, ReviewStamp, RevisionKind, Table, VMergeRole, envelope, order_positions,
+    replace_block_in_top, row_extents, same_parent, text_input::PAGE_BREAK, visible_pieces,
 };
 
 /// Issue #615 — what a range deletion does with the rows of a table the
@@ -936,11 +936,14 @@ impl DocumentTree {
     /// [`Self::to_plain_text`] applies to a whole table. `targets` is what
     /// [`Self::range_targets`] / [`Self::cell_rect_targets`] resolved.
     ///
-    /// Issue #579 — a picture has no plain-text form (Word writes no
-    /// character for one either): its U+FFFC sentinel is left out. A raw
-    /// object replacement character handed to another application — or
-    /// pasted back through a text door — is an object with no object
-    /// (#580); the picture itself travels in the HTML flavour.
+    /// Issues #579 / #835 — a picture or a text box has no plain-text form
+    /// (Word writes no character for one either): no U+FFFC leaves the
+    /// document. One handed to another application, or pasted back through a
+    /// text door, is an object with no object (#580); the object itself
+    /// travels in the other flavours. A note's reference is the number the
+    /// page shows ([`ObjectText::Notes`]).
+    ///
+    /// Issue #1038 — a line break is a new line.
     ///
     /// Issue #857 — hidden text is left out too, and a paragraph nothing
     /// of which shows gives no line of its own.
@@ -966,6 +969,28 @@ impl DocumentTree {
             return String::new();
         };
         let hidden = self.hidden_text().shown(stored);
+        let noted = |t: &RangeTarget| {
+            let paragraph = self.paragraph_at_path(&t.path);
+            paragraph.is_some_and(|p| {
+                p.inline_objects.iter().any(|o| {
+                    matches!(
+                        o.kind,
+                        InlineKind::FootnoteRef { .. } | InlineKind::EndnoteRef { .. }
+                    )
+                })
+            })
+        };
+        /* The numbers take a walk over the whole document. */
+        let markers = if !stored && targets.iter().any(noted) {
+            self.note_markers()
+        } else {
+            Default::default()
+        };
+        let objects = if stored {
+            ObjectText::Stored
+        } else {
+            ObjectText::Notes(&markers)
+        };
         let (fs, ls) = (&first.path.steps, &last.path.steps);
         /* A cell (a step prefix ending in its `Cell` step) the range
         crosses: not every target lies inside it. */
@@ -1006,17 +1031,18 @@ impl DocumentTree {
             let seen = hidden.visible_at(self, &t.path, p);
             for (lo, hi) in visible_pieces(seen.hidden(), lo as u32, hi as u32) {
                 /* Issue #730 — a symbol-font run and a `<w:sym>` read as
-                the character they stand for; issue #579 — a picture's
-                sentinel is left out of the reader's text. */
-                let text = p.displayed_slice_with_symbols(lo as usize, hi as usize, stored);
-                if crossed(steps) {
-                    out.extend(text.chars().map(|ch| match ch {
-                        '\n' | '\r' | '\t' => ' ',
-                        other => other,
-                    }));
-                } else {
+                the character they stand for. */
+                let text = p.displayed_slice_with_symbols(lo as usize, hi as usize, objects);
+                let crossed = crossed(steps);
+                if stored && !crossed {
                     out.push_str(&text);
+                    continue;
                 }
+                let plain = text.chars().map(crate::html_text::plain_char);
+                out.extend(plain.map(|c| match c {
+                    '\n' | '\t' | PAGE_BREAK if crossed => ' ',
+                    other => other,
+                }));
             }
         }
         out

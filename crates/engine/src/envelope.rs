@@ -11,7 +11,7 @@
 //! that would join two paragraphs with an edge between them ([`seam`]) drops
 //! the one it emptied, or leaves both.
 
-use im::Vector;
+use crate::Vector;
 
 use crate::{
     Block, BlockPath, BodyFragment, BodyPassthrough, DocumentTree, LogicalPos, Paragraph, PathStep,

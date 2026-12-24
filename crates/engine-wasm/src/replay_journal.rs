@@ -24,6 +24,7 @@
 //!   got the same answer).
 
 use super::*;
+use crate::review_view::view_from_wire;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -53,6 +54,9 @@ pub(crate) struct SelectionSession {
     /// replayed engine's undo revision counts differently, so a restore
     /// re-stamps them with its own.
     placed_ends: Option<JournalPlacedEnds>,
+    /// Issue #47 — how the page showed changes: going to one shows them all.
+    /// `None` in an older journal: as it is.
+    markup_view: Option<bridge::MarkupView>,
 }
 
 /// Issue #615 — the journalled part of a live [`PlacedEnds`]: the snapped
@@ -229,6 +233,7 @@ impl Engine {
                 anchor: p.anchor.clone(),
                 caret: p.caret.clone(),
             }),
+            markup_view: Some(self.markup_view()),
         }
     }
 
@@ -245,7 +250,8 @@ impl Engine {
     ///   (`EnterHeaderFooter.slot`: the replay must materialize a blank
     ///   chain's part exactly as the live entry did, which a selection
     ///   alone cannot); a drop cap (issue #865) with the size its letter
-    ///   came to (the replay has no fonts to measure);
+    ///   came to (the replay has no fonts to measure); page numbers (issue
+    ///   #1050) with the kind of page they went to;
     ///   every other one — and a refused one, whose state
     ///   is unchanged — as the selection session it left
     ///   (`Command::RestoreSelection`).
@@ -265,6 +271,25 @@ impl Engine {
         }
         if ok && let Some(measured) = self.measured_drop_cap(cmd) {
             return measured;
+        }
+        if ok
+            && let Command::InsertPageNumbers {
+                area,
+                place,
+                with_count,
+                ..
+            } = *cmd
+        {
+            return Command::InsertPageNumbers {
+                area,
+                place,
+                with_count,
+                role: Some(hf_role_to_bridge(self.numbered_role)),
+            };
+        }
+        /* Issue #47 — the change that was at hand. */
+        if ok && let Some(decided) = self.decided_changes(cmd) {
+            return decided;
         }
         /* Issue #864 — Distribute / AutoFit work from the laid-out sizes. */
         if let Some(entry) = self.table_journal_entry(cmd) {
@@ -308,11 +333,7 @@ impl Engine {
         };
         Some(bridge::HeaderFooterSlot {
             section_block,
-            role: match role {
-                engine::HeaderFooterRole::Default => bridge::BridgeHfRole::Default,
-                engine::HeaderFooterRole::First => bridge::BridgeHfRole::First,
-                engine::HeaderFooterRole::Even => bridge::BridgeHfRole::Even,
-            },
+            role: hf_role_to_bridge(role),
         })
     }
 
@@ -348,6 +369,11 @@ impl Engine {
         refused restore changes nothing, #341). */
         if self.composition.is_some() && session.active_story.part() != self.active_story.part() {
             self.flush_composition_for_story_switch();
+        }
+        if let Some(view) = session.markup_view.map(view_from_wire)
+            && view != self.review.view
+        {
+            self.switch_view(view);
         }
         self.selection = session.selection;
         self.stashed_body_selection = session.stashed_body_selection;

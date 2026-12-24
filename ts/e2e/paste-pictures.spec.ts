@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, documentText, settle } from './helpers/editor';
 import { RED, expectPainted, images, waitForImages } from './helpers/images';
+import { replyTo } from './helpers/replies';
 
 /* Issues #613 / #614 / #616 — pictures on the clipboard, pasted through
  * the REAL paste path: a `paste` ClipboardEvent on the hidden textarea
@@ -162,7 +163,9 @@ test('a rich paste that leaves pictures behind says how many and why (#616 / #61
     /* Dismissed, it stays away until the next paste that leaves one. */
     await notice.locator('.nge-recovery-banner__dismiss').click();
     await expect(banner(page)).toHaveCount(0);
-    await pasteEvent(page, { 'text/plain': 'ok', 'text/html': '<p>ok</p>' });
+    await replyTo(page, ['PASTE_HTML'], () =>
+        pasteEvent(page, { 'text/plain': 'ok', 'text/html': '<p>ok</p>' }),
+    );
     await expect(banner(page)).toHaveCount(0);
     await pasteEvent(page, { 'text/html': '<p><img src="cid:image001.png@01DA"></p>' });
     await expect(banner(page).locator('[data-kind="paste-notes"]')).toContainText(

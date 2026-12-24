@@ -1,5 +1,19 @@
-//! Where a section that starts on a page of its own opens: the number of its
-//! first page, and whether an EMPTY sheet stands in front of it.
+//! Where a section opens: on the page of the section in front, or on one of
+//! its own; the number of that page, and whether an EMPTY sheet stands in
+//! front of it.
+
+/// Issue #1003 — does section `i` start on the page the one in front ends on?
+/// A `continuous` one does, unless its paper is another: one page has one
+/// size, so the section starts like a `nextPage` one then.
+pub(crate) fn shares_page(sections: &[engine::Section], i: usize) -> bool {
+    let Some([front, section]) = i.checked_sub(1).and_then(|j| sections.get(j..=i)) else {
+        return false;
+    };
+    let (a, b) = (&front.geometry, &section.geometry);
+    matches!(section.section_type, engine::SectionType::Continuous)
+        && engine::same_page_length(a.width, b.width)
+        && engine::same_page_length(a.height, b.height)
+}
 
 /// How the document's sheets are used.
 #[derive(Clone, Copy)]

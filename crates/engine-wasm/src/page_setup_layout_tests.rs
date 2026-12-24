@@ -103,7 +103,7 @@ fn widths(page: &PageBox) -> ((f32, f32), f32, f32, f32) {
 }
 
 /// The caret's section as the shell reads it.
-fn section(e: &Engine) -> BridgeSectionGeometry {
+fn section(e: &mut Engine) -> BridgeSectionGeometry {
     match e.selection_changed() {
         Event::SelectionChanged {
             section_geometry: Some(g),
@@ -227,14 +227,14 @@ fn a_mirrored_gutter_lies_where_word_puts_it() {
 fn the_section_read_back_tells_the_margins_from_the_text_area() {
     let mut doc = letter_doc(1);
     doc.body_section.geometry.gutter = 36.0;
-    let g = section(&engine_with(doc.clone()));
+    let g = section(&mut engine_with(doc.clone()));
     assert_eq!((g.margin_left_pt, g.margin_right_pt), (72.0, 72.0));
     assert_eq!((g.text_left_pt, g.text_width_pt), (108.0, 432.0));
     doc.body_section.geometry.rtl_gutter = true;
-    let g = section(&engine_with(doc.clone()));
+    let g = section(&mut engine_with(doc.clone()));
     assert_eq!((g.text_left_pt, g.text_width_pt), (72.0, 432.0));
     doc.body_section.geometry.gutter = 0.0;
-    let g = section(&engine_with(doc));
+    let g = section(&mut engine_with(doc));
     assert_eq!((g.text_left_pt, g.text_width_pt), (72.0, 468.0));
     assert_eq!((g.columns, g.cols.len()), (1, 1), "one column, its width");
     assert_eq!(g.column_gutter_pt, 36.0, "the space the next columns get");
@@ -312,7 +312,7 @@ fn columns_of_their_own_widths_lay_out_where_the_list_puts_them() {
     let painted = rules(&pages[..1]);
     assert_eq!(painted.len(), 1, "{painted:?}");
     assert!((painted[0] - (72.0 + 150.0)).abs() < 0.05, "{painted:?}");
-    let g = section(&e);
+    let g = section(&mut e);
     assert_eq!((g.columns, g.equal_column_width), (2, false));
     assert!(g.column_separator);
     assert!(approx(g.cols[0].width_pt, 132.0) && approx(g.cols[0].space_pt, 36.0));
@@ -330,7 +330,7 @@ fn columns_of_their_own_widths_lay_out_where_the_list_puts_them() {
         columns_used(&pages_of(&e)[0]),
         vec![(336.0, 132.0), (0.0, 300.0)]
     );
-    let g = section(&e);
+    let g = section(&mut e);
     assert_eq!(g.direction, Direction::Rtl);
     assert!(
         approx(g.cols[0].width_pt, 132.0) && approx(g.cols[0].space_pt, 36.0),
@@ -348,7 +348,7 @@ fn columns_of_their_own_widths_lay_out_where_the_list_puts_them() {
         columns_used(&pages_of(&e)[0]),
         vec![(252.0, 216.0), (0.0, 216.0)]
     );
-    let g = section(&e);
+    let g = section(&mut e);
     assert!(g.equal_column_width && g.column_separator);
 }
 
@@ -419,10 +419,10 @@ fn a_margin_change_rescales_the_stored_columns_with_the_text_area() {
 
 fn letter_margins(left_pt: f32, right_pt: f32) -> bridge::BridgePageMargins {
     bridge::BridgePageMargins {
-        top_pt: 72.0,
-        right_pt,
-        bottom_pt: 72.0,
-        left_pt,
+        top_pt: Some(72.0),
+        right_pt: Some(right_pt),
+        bottom_pt: Some(72.0),
+        left_pt: Some(left_pt),
     }
 }
 
@@ -451,6 +451,8 @@ fn one_page_setup_is_one_undo_step() {
         &mut e,
         Command::SetPageSetup {
             at: Some(bpos_top(0, 0)),
+            apply_to: PageSetupScope::Selection,
+            paper: None,
             orientation: Some(BridgePageOrientation::Landscape),
             direction: Some(Direction::Rtl),
             margins: Some(letter_margins(144.0, 36.0)),
@@ -459,7 +461,7 @@ fn one_page_setup_is_one_undo_step() {
     );
     assert!(matches!(evt, Event::SelectionChanged { .. }), "{evt:?}");
     assert_eq!(e.undo.depth(), depth + 1);
-    let g = section(&e);
+    let g = section(&mut e);
     assert_eq!((g.width_pt, g.height_pt), (792.0, 612.0));
     assert_eq!((g.margin_left_pt, g.margin_right_pt), (144.0, 36.0));
     assert_eq!(g.orientation, BridgePageOrientation::Landscape);
@@ -469,7 +471,7 @@ fn one_page_setup_is_one_undo_step() {
 
     apply(&mut e, Command::Undo);
     assert_eq!(setup(&e), before);
-    assert!(!section(&e).mirror_margins);
+    assert!(!section(&mut e).mirror_margins);
     assert_eq!(
         layout::geometry_fingerprint(&pages_of(&e)),
         layout::geometry_fingerprint(&pages)
@@ -498,6 +500,8 @@ fn a_page_setup_is_made_as_a_whole_or_not_at_all() {
             &mut e,
             Command::SetPageSetup {
                 at: Some(bpos_top(0, 0)),
+                apply_to: PageSetupScope::Selection,
+                paper: None,
                 orientation,
                 direction,
                 margins,
@@ -512,6 +516,8 @@ fn a_page_setup_is_made_as_a_whole_or_not_at_all() {
     landscape one. The mirror switch goes with the refusal. */
     let visit = |orientation| Command::SetPageSetup {
         at: Some(bpos_top(0, 0)),
+        apply_to: PageSetupScope::Selection,
+        paper: None,
         orientation: Some(orientation),
         direction: Some(Direction::Rtl),
         margins: Some(letter_margins(306.0, 306.0)),
@@ -531,6 +537,8 @@ fn a_page_setup_is_made_as_a_whole_or_not_at_all() {
     /* And a margin past Word's 22 in names its field. */
     let evt = block_on(e.apply(Command::SetPageSetup {
         at: Some(bpos_top(0, 0)),
+        apply_to: PageSetupScope::Selection,
+        paper: None,
         orientation: None,
         direction: None,
         margins: Some(letter_margins(72.0, 1585.0)),
@@ -551,6 +559,8 @@ fn mirrored_margins_are_switched_on_the_laid_out_document() {
     let mut e = engine_with(letter_doc(3));
     let mirror = |on: bool| Command::SetPageSetup {
         at: Some(bpos_top(0, 0)),
+        apply_to: PageSetupScope::Selection,
+        paper: None,
         orientation: None,
         direction: None,
         margins: on.then(|| letter_margins(108.0, 54.0)),
@@ -581,7 +591,7 @@ fn mirrored_margins_are_switched_on_the_laid_out_document() {
     assert!(approx(caret.x, 54.0), "{caret:?}");
     apply(&mut e, mirror(false));
     assert_eq!(sides(&e), [(108.0, 54.0); 3]);
-    assert!(!section(&e).mirror_margins);
+    assert!(!section(&mut e).mirror_margins);
 }
 
 fn parts(zip: &[u8]) -> std::collections::BTreeMap<String, Vec<u8>> {
@@ -610,6 +620,8 @@ fn saved(e: &mut Engine) -> std::collections::BTreeMap<String, Vec<u8>> {
 fn switching_mirrored_margins_writes_that_element_and_nothing_else() {
     let mirror = |on: bool| Command::SetPageSetup {
         at: Some(bpos_top(0, 0)),
+        apply_to: PageSetupScope::Selection,
+        paper: None,
         orientation: None,
         direction: None,
         margins: None,
@@ -665,6 +677,8 @@ fn a_recovered_page_setup_is_still_one_undo_step() {
                 },
                 Command::SetPageSetup {
                     at: Some(bpos_top(0, 0)),
+                    apply_to: PageSetupScope::Selection,
+                    paper: None,
                     orientation: Some(BridgePageOrientation::Landscape),
                     direction: None,
                     margins: Some(letter_margins(144.0, 36.0)),

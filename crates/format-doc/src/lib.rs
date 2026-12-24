@@ -289,8 +289,8 @@ pub fn read_doc(bytes: &[u8]) -> Result<DocImport, DocError> {
     /* The style table and the document defaults, exactly where the
     `.docx` reader puts its `styles.xml` (set after the tree is built: the
     constructors start with an empty table). */
-    document.styles = styles.paragraph_styles;
-    document.char_styles = styles.character_styles;
+    document.styles = styles.paragraph_styles.into();
+    document.char_styles = styles.character_styles.into();
     document.style_defaults = styles.para_defaults;
     document.style_run_defaults = styles.run_defaults;
     document.refold_derived_char_styles();

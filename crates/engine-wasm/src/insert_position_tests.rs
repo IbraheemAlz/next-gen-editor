@@ -379,6 +379,18 @@ fn position_commands(from: BridgeLogicalPos, to: BridgeLogicalPos) -> Vec<Vec<Co
             at: Some(at()),
             orientation: PageOrientation::Landscape,
         }),
+        one(Command::SetPageSetup {
+            at: Some(at()),
+            apply_to: Default::default(),
+            paper: Some(bridge::PaperSize {
+                width_pt: 595.3,
+                height_pt: 841.9,
+            }),
+            orientation: Some(PageOrientation::Landscape),
+            direction: None,
+            margins: None,
+            mirror_margins: Some(true),
+        }),
         one(Command::SetPageBorders {
             at: Some(at()),
             borders: bridge::PageBordersPatch::default(),

@@ -554,10 +554,64 @@ fn a_longer_live_value_has_one_stop_per_position() {
     }
 }
 
+/// The text of every page of the exported PDF.
+fn pdf_text(doc: DocumentTree) -> Vec<String> {
+    let engine = tests::test_engine_with_doc(doc);
+    let Event::PdfExported { bytes, .. } = engine.do_export_pdf(format_pdf::PdfProfile::A1b) else {
+        panic!("exported");
+    };
+    format_pdf::test_support::extracted_text(&bytes)
+        .iter()
+        .map(|page| page.replace('\n', ""))
+        .collect()
+}
+
+/// Issue #784 — a reader copies the numbers a page SHOWS, whatever the
+/// document stores for them: in a header, a cell and a body paragraph, for a
+/// value of another length and one that is cut by a line.
+#[test]
+fn a_pdf_says_the_values_each_page_shows() {
+    let mut pages: Vec<engine::Paragraph> = (0..10).map(|_| plain("x\u{000C}")).collect();
+    pages.push(field_para("body ", "PAGE", "7"));
+    let mut doc = DocumentTree::from_blocks(pages.into_iter().map(block));
+    doc.body_section.page_num.format = engine::PageNumFormat::from_token("lowerRoman");
+    let mut footer = field_para("Page ", "PAGE", "4");
+    footer.text.push_str(" of 9 !");
+    footer.fields.push(engine::Field {
+        start: 10,
+        end: 11,
+        instruction: "NUMPAGES".into(),
+        span: None,
+        source: None,
+    });
+    let cell = table_of(vec![vec![vec![block(field_para("c", "PAGE", "123"))]]]);
+    let at = engine::LogicalPos::new(engine::BlockPath::top(0), 0);
+    let role = engine::HeaderFooterRole::Default;
+    let doc = doc
+        .with_updated_header_part("h", vec![engine::Block::Table(cell)])
+        .with_updated_footer_part("f", vec![block(footer)])
+        .set_section_hf_ref_at(at.clone(), true, role, Some("h"))
+        .set_section_hf_ref_at(at, false, role, Some("f"));
+    let text = pdf_text(doc);
+    for (i, roman) in [
+        "i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "xi",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(
+            text[i].contains(&format!("Page {roman} of 11 !")),
+            "{i}: {:?}",
+            text[i]
+        );
+        assert!(text[i].contains(&format!("c{roman}")), "{i}: {:?}", text[i]);
+    }
+    assert!(text[10].contains("body xi"), "{:?}", text[10]);
+}
+
 /// The PDF of a document with a stale page number in a cell: the text
 /// behind the field is read at its own offsets (the live value is one
-/// character, the cached one four), so it extracts as it reads. The value
-/// itself still decodes as the cached text (issue #784).
+/// character, the cached one four), so it extracts as it reads.
 #[test]
 fn a_pdf_reads_the_text_behind_a_live_cell_value() {
     let mut p = field_para("Page ", "PAGE", "9999");
@@ -570,6 +624,5 @@ fn a_pdf_reads_the_text_behind_a_live_cell_value() {
         panic!("exported");
     };
     let text = format_pdf::test_support::extracted_text(&bytes).concat();
-    assert!(text.contains("Page "), "{text:?}");
-    assert!(text.trim_end().ends_with(" zebra"), "{text:?}");
+    assert!(text.trim_end().ends_with("Page 2 zebra"), "{text:?}");
 }

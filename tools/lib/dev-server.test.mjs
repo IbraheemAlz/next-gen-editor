@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { REPO_ROOT, ensureDevServer, ensureDevServerOrExit, probeServer } from './dev-server.mjs';
-import { devServerPort } from './port.mjs';
+import { devServerPort, devServerPorts } from './port.mjs';
 
 const FAKE = join(dirname(fileURLToPath(import.meta.url)), 'test-fixtures', 'fake-dev-server.mjs');
 const quiet = () => {};
@@ -42,6 +42,7 @@ describe('probeServer', () => {
             up: true,
             status: 404,
             coop: 'same-origin',
+            root: null,
         });
     });
 });
@@ -157,6 +158,59 @@ describe('ensureDevServer', () => {
             }),
         ).rejects.toThrow(new RegExp(`localhost:${expected}.*cannot run`, 's'));
         expect(REPO_ROOT).toBe(join(dirname(fileURLToPath(import.meta.url)), '..', '..'));
+    });
+
+    describe('a derived port that is taken (issue #621)', () => {
+        const root = '/some/checkout/of-this-test';
+        const [first, second, third] = devServerPorts(root, {});
+        const boot = (more = {}) =>
+            ensureDevServer({
+                repoRoot: root,
+                env: {},
+                command: process.execPath,
+                args: (p) => [FAKE, String(p), '--root', root],
+                cwd: dirname(FAKE),
+                log: quiet,
+                ...more,
+            });
+        /** Another program on `port`, which says that it serves `served`. */
+        async function occupy(port, served) {
+            const s = createServer((_req, res) => {
+                if (served) res.setHeader('X-NGE-Root', encodeURIComponent(served));
+                res.end();
+            });
+            await new Promise((ok, failed) => s.once('error', failed).listen(port, 'localhost', ok));
+            cleanups.push(() => new Promise((r) => s.close(r)));
+        }
+
+        it("another checkout's server is passed over, and the next port is booted", async () => {
+            await occupy(first, '/another/checkout');
+            await occupy(second);
+            const server = await boot();
+            cleanups.push(() => server.stop());
+            expect(server).toMatchObject({ port: third, booted: true });
+            expect((await probeServer(server.origin)).root).toBe(root);
+        });
+
+        it("this checkout's own server is found behind it", async () => {
+            await occupy(first, '/another/checkout');
+            await occupy(second, root);
+            const server = await boot({ command: '/nonexistent/would-fail-if-spawned' });
+            expect(server).toMatchObject({ port: second, booted: false });
+        });
+
+        it('a port that goes while the server boots is passed over too', async () => {
+            const server = await boot({
+                /* The first boot finds its port taken a moment after it looked free. */
+                args: (p) => {
+                    if (p !== first) return [FAKE, String(p), '--root', root];
+                    void occupy(first, '/another/checkout');
+                    return ['-e', 'setTimeout(() => process.exit(1), 300)'];
+                },
+            });
+            cleanups.push(() => server.stop());
+            expect(server).toMatchObject({ port: second, booted: true });
+        });
     });
 
     it('a boot that exits early fails with the exit code and the process output', async () => {

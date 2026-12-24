@@ -45,7 +45,7 @@ use bridge::{
     BridgeDropCap, BridgePageMargins, BridgeParaPropertiesPatch, BridgeStyleProperties,
     BridgeTabKind, BridgeTabStop, Command, Direction, DocumentPlace, FieldKind, HeaderFooterArea,
     ImageBlob, ImageFit, ImageWrapMode, InsertSide, LineNumberingPatch, ListKind, LogicalPos,
-    LogicalRange, MoveDirection, PageBordersPatch, PageOrientation, SectionBreakKind,
+    LogicalRange, MoveDirection, PageBordersPatch, PageOrientation, PaperSize, SectionBreakKind,
     SelectionModifier, TablePropertiesPatch, TextAttrsPatch, TextBoxHop, UnderlineStyle,
 };
 use std::cell::RefCell;
@@ -1407,6 +1407,12 @@ fn maybe_gap(u: &mut Unstructured) -> Option<f32> {
         .then(|| unsigned_points_or_hostile(u, 80))
 }
 
+/// Issue #998 - the place of a page setup command, or none: the sections the
+/// live selection touches.
+fn maybe_pos(u: &mut Unstructured) -> Option<LogicalPos> {
+    u.ratio(1, 2).unwrap_or(false).then(|| pos(u))
+}
+
 /// Issues #460 / #705 / #729 - the section's text columns: equal ones or a
 /// width list, `count` and the length of the list around Word's 45 a
 /// quarter of the time, every measure at the 22 in bound's edges now and
@@ -1415,7 +1421,7 @@ fn gen_columns_command(u: &mut Unstructured) -> Command {
     if u.ratio(1, 4).unwrap_or(false) {
         return gen_page_decor_command(u);
     }
-    let at = pos(u);
+    let at = maybe_pos(u);
     if u.ratio(1, 5).unwrap_or(false) {
         return Command::SetSectionDirection {
             at: Some(at),
@@ -1463,7 +1469,7 @@ fn gen_page_decor_command(u: &mut Unstructured) -> Command {
         0 => {
             let line = border_stroke(u);
             Command::SetPageBorders {
-                at: Some(pos(u)),
+                at: maybe_pos(u),
                 borders: PageBordersPatch {
                     sides: u.arbitrary().unwrap_or_default(),
                     style: line.as_ref().map(|s| s.style),
@@ -1474,7 +1480,7 @@ fn gen_page_decor_command(u: &mut Unstructured) -> Command {
             }
         }
         1 => Command::SetLineNumbering {
-            at: Some(pos(u)),
+            at: maybe_pos(u),
             numbering: u.ratio(3, 4).unwrap_or(true).then(|| LineNumberingPatch {
                 restart: u.arbitrary().unwrap_or_default(),
                 count_by: count(u, [0, 1, 5, 100, 101]),
@@ -1534,21 +1540,29 @@ fn gen_measure_command(u: &mut Unstructured) -> Option<Command> {
             borders: hostile_borders(u),
         },
         5 => Command::SetPageSetup {
-            at: Some(pos(u)),
+            at: maybe_pos(u),
+            apply_to: u.arbitrary().unwrap_or_default(),
+            paper: some(u).then(|| PaperSize {
+                width_pt: unsigned_points_or_hostile(u, 900),
+                height_pt: unsigned_points_or_hostile(u, 900),
+            }),
             orientation: some(u)
                 .then(|| PageOrientation::arbitrary(u).ok())
                 .flatten(),
             direction: some(u).then(|| Direction::arbitrary(u).ok()).flatten(),
-            margins: some(u).then(|| BridgePageMargins {
-                top_pt: unsigned_points_or_hostile(u, 120),
-                right_pt: unsigned_points_or_hostile(u, 120),
-                bottom_pt: unsigned_points_or_hostile(u, 120),
-                left_pt: unsigned_points_or_hostile(u, 120),
+            margins: some(u).then(|| {
+                let mut side = || some(u).then(|| unsigned_points_or_hostile(u, 120));
+                BridgePageMargins {
+                    top_pt: side(),
+                    right_pt: side(),
+                    bottom_pt: side(),
+                    left_pt: side(),
+                }
             }),
             mirror_margins: some(u).then(|| some(u)),
         },
         0 => Command::SetPageMargins {
-            at: Some(pos(u)),
+            at: maybe_pos(u),
             top_pt: unsigned_points_or_hostile(u, 120),
             right_pt: unsigned_points_or_hostile(u, 120),
             bottom_pt: unsigned_points_or_hostile(u, 120),
@@ -1820,7 +1834,8 @@ fn gen_field_command(u: &mut Unstructured) -> Option<Command> {
 }
 
 /// Issue #866 — bookmarks (a few names, so adding, going to and deleting
-/// meet the same one; some are refused) and captions.
+/// meet the same one; some are refused) and captions. Issue #1050 — page
+/// numbers.
 fn gen_reference_command(u: &mut Unstructured) -> Option<Command> {
     let name = |u: &mut Unstructured| {
         let names = [
@@ -1834,7 +1849,29 @@ fn gen_reference_command(u: &mut Unstructured) -> Option<Command> {
         ];
         Some((*u.choose(&names).ok()?).to_string())
     };
-    Some(match small(u, 9) {
+    Some(match small(u, 12) {
+        10 => Command::InsertPageNumbers {
+            area: *u
+                .choose(&[HeaderFooterArea::Header, HeaderFooterArea::Footer])
+                .ok()?,
+            place: u.arbitrary().ok()?,
+            with_count: u.arbitrary().ok()?,
+            role: u.arbitrary().ok()?,
+        },
+        11 => Command::RemovePageNumbers,
+        12 => Command::SetPageNumbering {
+            format: (*u
+                .choose(&[
+                    "decimal",
+                    "lowerRoman",
+                    "numberInDash",
+                    "arabicAbjad",
+                    "none",
+                ])
+                .ok()?)
+            .to_string(),
+            start_at: u.arbitrary().ok()?,
+        },
         8 => Command::InsertReference {
             bookmark: Some(name(u)?),
             at: None,
@@ -2354,6 +2391,13 @@ classify_variants! {
     SetWatermark { .. } => false,
     InsertHorizontalLine => false,
     SelectObject { .. } => false, // #1024 - the blind draw reaches it
+    InsertPageNumbers { .. } => true, // gen_reference_command (#1050)
+    RemovePageNumbers => true, // gen_reference_command (#1050)
+    SetPageNumbering { .. } => true, // gen_reference_command (#1050)
+    InsertColumnBreak => false,
+    SetMarkupView { .. } => false,
+    GoToChange { .. } => false,
+    ResolveSelectedChanges { .. } => false,
 }
 
 thread_local! {
@@ -3154,7 +3198,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 160;
+        const EXPECTED_VARIANT_COUNT: usize = 167;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

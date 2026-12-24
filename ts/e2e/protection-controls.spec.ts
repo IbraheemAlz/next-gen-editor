@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { boot, settle } from './helpers/editor';
+import { expectNoMessage, toast } from './helpers/messages';
 
 /* Issue #449 - the shelf disables, with the reason, every control the open
  * document's enforced protection would refuse; the engine's typed
@@ -60,7 +61,7 @@ async function openProtected(page: Page, name: string, badge: string): Promise<v
 /* The four controls the issue names. */
 const bold = (page: Page) => page.getByRole('button', { name: 'Bold', exact: true });
 const sizeBox = (page: Page) => page.getByLabel('Font size (pt)');
-const insertTable = (page: Page) => page.getByRole('button', { name: /^Insert \d+×\d+ table$/ });
+const insertTable = (page: Page) => page.getByRole('button', { name: 'Insert table', exact: true });
 const insertImage = (page: Page) => page.getByRole('button', { name: 'Insert image', exact: true });
 const newComment = (page: Page) => page.getByRole('button', { name: 'New comment', exact: true });
 
@@ -122,8 +123,7 @@ test('read-only: Bold, the size box, Insert Table and Insert Image are disabled 
     await expect(newComment(page)).toHaveAttribute('title', REASON_READ_ONLY);
 
     /* Nothing was dispatched, so nothing was refused. */
-    await settle(page);
-    await expect(page.locator('.nge-toast__message')).toHaveCount(0);
+    await expectNoMessage(toast(page));
 });
 
 test('read-only: no control is left enabled that only produces a refusal', async ({ page }) => {
@@ -134,7 +134,8 @@ test('read-only: no control is left enabled that only produces a refusal', async
     /* What a read-only document still lets the user do: open / save /
        export, look at a header or footer (entering a band is exempt - the
        edits in it are refused), toggle the field-code VIEW, zoom, go to a
-       page and the renderer / settings menu, search (Find opens the
+       page and the renderer / settings menu, choose how tracked changes are
+       shown, search (Find opens the
        Navigation pane, whose Replace buttons are locked themselves:
        `find-replace.spec.ts`), and go to a bookmark (References, whose
        other entries are locked: below). Anything else enabled here would
@@ -151,6 +152,7 @@ test('read-only: no control is left enabled that only produces a refusal', async
         /Go to page$/,
         /^Settings/,
         /^References$/,
+        /^Markup view: /,
     ];
     const surprising = enabled.filter((name) => !allowed.some((re) => re.test(name)));
     expect(surprising, `enabled under read-only protection: ${surprising.join(', ')}`).toEqual([]);
@@ -161,7 +163,7 @@ test('read-only: no control is left enabled that only produces a refusal', async
     await box.getByRole('textbox', { name: 'Page' }).fill('1');
     await page.keyboard.press('Enter');
     await expect(box).toBeHidden();
-    await expect(page.locator('.nge-toast__message')).toHaveCount(0);
+    await expectNoMessage(toast(page));
 
     await page.getByRole('button', { name: 'References', exact: true }).click();
     for (const name of ['Caption…', 'Table of figures…', 'Cross-reference…']) {
@@ -200,7 +202,7 @@ test('comments-only: the comment button stays enabled and takes a comment; the r
        commands: open under comments-only protection. */
     await expect(page.getByRole('button', { name: 'Resolve comment' })).toBeEnabled();
     await expect(page.getByRole('button', { name: 'Reply to comment' })).toBeEnabled();
-    await expect(page.locator('.nge-toast__message')).toHaveCount(0);
+    await expectNoMessage(toast(page));
 });
 
 test('tracked-changes: formatting and comments stay enabled, structure is locked', async ({
@@ -256,8 +258,9 @@ test('tracked-changes: inside a header formatting and typing are recorded, comme
 
     /* Closing the band hands the controls back. */
     await page.getByRole('button', { name: 'Close header/footer editing' }).click();
+    await settle(page);
     await expect(bold(page)).toBeEnabled();
-    await expect(page.locator('.nge-toast__message')).toHaveCount(0);
+    await expectNoMessage(toast(page));
 });
 
 test('forms: formatting, structure and comments are locked', async ({ page }) => {

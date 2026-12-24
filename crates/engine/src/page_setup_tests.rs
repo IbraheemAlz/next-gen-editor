@@ -382,12 +382,7 @@ fn a_gutter_is_the_sections_own_and_absent_when_unset() {
 
 // ---- one visit, one change (issue #874), mirrored margins (issue #610) ---------
 
-const MARGINS: PageMargins = PageMargins {
-    top: 36.0,
-    right: 54.0,
-    bottom: 36.0,
-    left: 90.0,
-};
+const MARGINS: PageMargins = PageMargins::all(36.0, 54.0, 36.0, 90.0);
 
 /// Every part at once is the document the single setters make one by one,
 /// except that the explicit columns are fitted to the outcome once.
@@ -398,12 +393,13 @@ fn a_page_setup_makes_every_part_it_names() {
         .expect("an edit");
     let next = doc
         .try_set_page_setup_at(
-            &at(0),
+            at(0),
             &PageSetupChange {
                 landscape: Some(true),
                 rtl: Some(true),
-                margins: Some(MARGINS),
+                margins: MARGINS,
                 mirror_margins: Some(true),
+                paper: None,
             },
         )
         .expect("it fits")
@@ -439,17 +435,16 @@ fn a_page_setup_of_what_is_there_is_no_change() {
     let same = PageSetupChange {
         landscape: Some(false),
         rtl: Some(false),
-        margins: Some(PageMargins {
-            top: 72.0,
-            right: 72.0,
-            bottom: 72.0,
-            left: 72.0,
-        }),
+        margins: PageMargins::all(72.0, 72.0, 72.0, 72.0),
         mirror_margins: Some(false),
+        paper: Some(PaperSize {
+            width: 792.0,
+            height: 612.0,
+        }),
     };
     for change in [PageSetupChange::default(), same] {
         assert_eq!(
-            doc.try_set_page_setup_at(&at(0), &change)
+            doc.try_set_page_setup_at(at(0), &change)
                 .map(|d| d.is_none()),
             Ok(true)
         );
@@ -457,7 +452,7 @@ fn a_page_setup_of_what_is_there_is_no_change() {
     /* One part of four: the others stay clean. */
     let mirrored = doc
         .try_set_page_setup_at(
-            &at(0),
+            at(0),
             &PageSetupChange {
                 mirror_margins: Some(true),
                 ..same
@@ -470,7 +465,7 @@ fn a_page_setup_of_what_is_there_is_no_change() {
     assert!(mirrored.try_with_mirror_margins(true).is_none());
     let turned = doc
         .try_set_page_setup_at(
-            &at(0),
+            at(0),
             &PageSetupChange {
                 landscape: Some(true),
                 ..same
@@ -495,7 +490,7 @@ fn a_page_setup_is_of_one_section_and_its_mirror_of_the_document() {
         ..Paragraph::default()
     }));
     let change = PageSetupChange {
-        margins: Some(MARGINS),
+        margins: MARGINS,
         mirror_margins: Some(true),
         ..PageSetupChange::default()
     };
@@ -504,13 +499,13 @@ fn a_page_setup_is_of_one_section_and_its_mirror_of_the_document() {
         marker.section_end.as_deref().expect("section").clone()
     };
     let first = doc
-        .try_set_page_setup_at(&at(0), &change)
+        .try_set_page_setup_at(at(0), &change)
         .expect("it fits")
         .expect("a change");
     assert_eq!(inner(&first).geometry.margin_left, 90.0);
     assert_eq!(first.body_section, doc.body_section);
     let second = first
-        .try_set_page_setup_at(&at(1), &change)
+        .try_set_page_setup_at(at(1), &change)
         .expect("it fits")
         .expect("a change");
     assert_eq!(second.body_section.geometry.margin_left, 90.0);
@@ -521,21 +516,16 @@ fn a_page_setup_is_of_one_section_and_its_mirror_of_the_document() {
 /// same margins pass on the page they are for.
 #[test]
 fn a_page_setup_is_measured_on_the_page_it_makes() {
-    let wide = PageMargins {
-        top: 72.0,
-        right: 303.0,
-        bottom: 72.0,
-        left: 303.0,
-    };
+    let wide = PageMargins::all(72.0, 303.0, 72.0, 303.0);
     let change = |landscape: Option<bool>, mirror: Option<bool>| PageSetupChange {
         landscape,
-        margins: Some(wide),
+        margins: wide,
         mirror_margins: mirror,
-        rtl: None,
+        ..PageSetupChange::default()
     };
     let doc = letter_doc();
     let refused = doc
-        .try_set_page_setup_at(&at(0), &change(None, Some(true)))
+        .try_set_page_setup_at(at(0), &change(None, Some(true)))
         .expect_err("6 pt of text on a portrait page");
     assert_eq!(refused.axis, TextAreaAxis::Horizontal);
     assert_eq!(
@@ -543,37 +533,45 @@ fn a_page_setup_is_measured_on_the_page_it_makes() {
         "left_pt + right_pt swallows the page - the margins must leave at least 7.2 pt (0.1 in) \
          of text area on a 612 x 792 pt page"
     );
-    assert!(
-        doc.try_set_page_setup_at(&at(0), &change(Some(true), None))
-            .is_ok()
-    );
-    /* Turned back with them: the page is refused, not made. */
     let landscape = doc
-        .try_set_page_setup_at(&at(0), &change(Some(true), None))
+        .try_set_page_setup_at(at(0), &change(Some(true), None))
         .expect("it fits")
         .expect("a change");
+    /* Turned back, its margins turn with it (#974): the text keeps its room.
+    On smaller paper they do not fit, and the page stays. */
     let back = PageSetupChange {
         landscape: Some(false),
         ..PageSetupChange::default()
     };
-    assert!(landscape.try_set_page_setup_at(&at(0), &back).is_err());
+    assert!(landscape.try_set_page_setup_at(at(0), &back).is_ok());
+    let small = PageSetupChange {
+        paper: Some(PaperSize {
+            width: 419.55,
+            height: 595.3,
+        }),
+        ..PageSetupChange::default()
+    };
+    let refused = landscape
+        .try_set_page_setup_at(at(0), &small)
+        .expect_err("606 pt of margins on a 595.3 pt side");
+    assert_eq!(
+        (refused.page.width, refused.page.height),
+        (595.3, 419.55),
+        "the page lies as it lay"
+    );
 
     /* A top gutter goes to the side with mirrored margins, and there it
     leaves too little: 612 - 288 - 288 - 36 = 0. */
     let mut bound = with_gutter(36.0, false);
     bound.settings.gutter_at_top = true;
     let tight = |mirror| PageSetupChange {
-        margins: Some(PageMargins {
-            right: 288.0,
-            left: 288.0,
-            ..MARGINS
-        }),
+        margins: PageMargins::all(36.0, 288.0, 36.0, 288.0),
         mirror_margins: mirror,
         ..PageSetupChange::default()
     };
-    assert!(bound.try_set_page_setup_at(&at(0), &tight(None)).is_ok());
+    assert!(bound.try_set_page_setup_at(at(0), &tight(None)).is_ok());
     let refused = bound
-        .try_set_page_setup_at(&at(0), &tight(Some(true)))
+        .try_set_page_setup_at(at(0), &tight(Some(true)))
         .expect_err("no room beside the gutter");
     assert!(refused.to_string().ends_with("with a 36 pt gutter"));
 }
@@ -654,4 +652,159 @@ fn a_style_patched_with_what_it_says_is_no_change() {
         doc.try_modify_style("Nobody", None, None, None, None)
             .is_none()
     );
+}
+
+// ---- a turned page (issue #974), the paper --------------------------------------
+
+fn margins_of(doc: &DocumentTree) -> (f32, f32, f32, f32) {
+    let g = doc.body_section.geometry;
+    (g.margin_top, g.margin_right, g.margin_bottom, g.margin_left)
+}
+
+/// Issue #974, measured in Word for the web: the margins turn with the page,
+/// and back. The header, the footer and the gutter stay.
+#[test]
+fn the_margins_turn_with_the_page() {
+    for (portrait, landscape) in [
+        /* The issue's numbers, then the measured file's (twips / 20). */
+        ((72.0, 90.0, 72.0, 90.0), (90.0, 72.0, 90.0, 72.0)),
+        ((10.0, 20.0, 30.0, 40.0), (40.0, 10.0, 20.0, 30.0)),
+        ((50.0, 55.0, 60.0, 65.0), (65.0, 50.0, 55.0, 60.0)),
+    ] {
+        let (top, right, bottom, left) = portrait;
+        let mut doc = letter_doc().set_section_margins_at(at(0), top, right, bottom, left);
+        let g = &mut doc.body_section.geometry;
+        (g.header_offset, g.footer_offset, g.gutter) = (30.0, 25.0, 18.0);
+        let turned = doc
+            .try_set_section_orientation_at(at(0), true)
+            .expect("a turn");
+        assert_eq!(margins_of(&turned), landscape);
+        let g = turned.body_section.geometry;
+        assert_eq!((g.width, g.height), (792.0, 612.0));
+        assert_eq!(
+            (g.header_offset, g.footer_offset, g.gutter),
+            (30.0, 25.0, 18.0)
+        );
+        assert!(turned.try_set_section_orientation_at(at(0), true).is_none());
+        let back = turned.try_set_section_orientation_at(at(0), false);
+        assert_eq!(
+            back.expect("a turn").body_section.geometry,
+            doc.body_section.geometry,
+            "the way back is the exact inverse"
+        );
+    }
+}
+
+/// The margins a visit types are the ones of the page as it lies in the end;
+/// a side it leaves alone turns.
+#[test]
+fn a_margin_typed_with_the_turn_wins() {
+    let doc = letter_doc().set_section_margins_at(at(0), 10.0, 20.0, 30.0, 40.0);
+    let turned = doc
+        .try_set_page_setup_at(
+            at(0),
+            &PageSetupChange {
+                landscape: Some(true),
+                margins: PageMargins {
+                    left: Some(99.0),
+                    ..PageMargins::default()
+                },
+                ..PageSetupChange::default()
+            },
+        )
+        .expect("it fits")
+        .expect("a change");
+    assert_eq!(margins_of(&turned), (40.0, 10.0, 20.0, 99.0));
+}
+
+/// Issue #872 — "Exactly" is about the header and the footer, so it stays
+/// with the top and the bottom edge while the distances turn. Nothing is
+/// below nothing: a margin of 0 is an ordinary one.
+#[test]
+fn an_exact_margin_stays_at_its_edge_when_the_page_turns() {
+    let mut doc = letter_doc().set_section_margins_at(at(0), 0.0, 54.0, 36.0, 90.0);
+    doc.body_section.geometry.margin_top = -72.0;
+    let turned = doc.set_section_orientation_at(at(0), true);
+    assert_eq!(margins_of(&turned), (-90.0, 72.0, 54.0, 36.0));
+    assert_eq!(
+        turned.set_section_orientation_at(at(0), false).body_section,
+        doc.body_section
+    );
+    doc.body_section.geometry.margin_left = 0.0;
+    let top = doc
+        .set_section_orientation_at(at(0), true)
+        .body_section
+        .geometry
+        .margin_top;
+    assert_eq!(top.to_bits(), 0.0_f32.to_bits(), "no -0");
+}
+
+/// Explicit columns still add up to the text width of the turned page.
+#[test]
+fn a_turned_page_refits_its_columns() {
+    let doc = letter_doc()
+        .set_section_margins_at(at(0), 36.0, 72.0, 36.0, 72.0)
+        .try_set_section_columns_at(at(0), ColumnSpec::uneven(left_preset(), 36.0), None)
+        .expect("an edit");
+    let turned = doc.set_section_orientation_at(at(0), true);
+    /* 792 - 36 - 36 = 720 pt of text. */
+    assert_eq!(
+        (sum(&turned.body_section.columns.cols) * 20.0).round(),
+        14_400.0
+    );
+}
+
+/// New paper: the page keeps the way it lies and its margins; the size it
+/// has already is no change, to the last bit; a square sheet lies neither
+/// way, so there is nothing to turn.
+#[test]
+fn new_paper_keeps_the_way_the_page_lies() {
+    let paper = |width, height| PageSetupChange {
+        paper: Some(PaperSize { width, height }),
+        ..PageSetupChange::default()
+    };
+    let set = |doc: &DocumentTree, change: &PageSetupChange| {
+        doc.try_set_page_setup_at(at(0), change).expect("it fits")
+    };
+    let size = |doc: &DocumentTree| {
+        (
+            doc.body_section.geometry.width,
+            doc.body_section.geometry.height,
+        )
+    };
+    let doc = letter_doc().set_section_margins_at(at(0), 10.0, 20.0, 30.0, 40.0);
+    let a4 = set(&doc, &paper(841.9, 595.3)).expect("A4");
+    assert_eq!(
+        (size(&a4), margins_of(&a4)),
+        ((595.3, 841.9), margins_of(&doc))
+    );
+    let landscape = doc.set_section_orientation_at(at(0), true);
+    let a4 = set(&landscape, &paper(595.3, 841.9)).expect("A4");
+    assert_eq!(
+        (size(&a4), margins_of(&a4)),
+        ((841.9, 595.3), margins_of(&landscape))
+    );
+    assert!(set(&a4, &paper(595.32, 841.88)).is_none(), "the same paper");
+
+    /* Paper and orientation together: the margins turn once. */
+    let both = set(
+        &doc,
+        &PageSetupChange {
+            landscape: Some(true),
+            ..paper(595.3, 841.9)
+        },
+    )
+    .expect("a change");
+    assert_eq!(size(&both), (841.9, 595.3));
+    assert_eq!(margins_of(&both), (40.0, 10.0, 20.0, 30.0));
+
+    let square = set(&doc, &paper(500.0, 500.0)).expect("a square page");
+    assert_eq!(size(&square), (500.0, 500.0));
+    for landscape in [true, false] {
+        assert!(
+            square
+                .try_set_section_orientation_at(at(0), landscape)
+                .is_none()
+        );
+    }
 }

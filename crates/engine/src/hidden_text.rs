@@ -47,6 +47,59 @@ pub enum SeamSide {
     After,
 }
 
+/// Byte ranges left out of a text (ascending, disjoint, never adjacent) and
+/// the maps between the offsets of the text with them and without them: what
+/// hidden text takes out of a paragraph, and what a review view does (issue
+/// #47, `review_view`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Gaps(Vec<(u32, u32)>);
+
+impl Gaps {
+    pub fn new(ranges: Vec<(u32, u32)>) -> Self {
+        Gaps(ranges)
+    }
+
+    pub fn ranges(&self) -> &[(u32, u32)] {
+        &self.0
+    }
+
+    /// `true` when nothing is left out: both maps are the identity.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The visible offset of the stored offset `at` (an offset inside a
+    /// gap is its seam).
+    pub fn to_visible(&self, at: u32) -> u32 {
+        let mut cut = 0;
+        for &(lo, hi) in &self.0 {
+            if at <= lo {
+                break;
+            }
+            cut += at.min(hi) - lo;
+        }
+        at - cut
+    }
+
+    /// The stored offset of the visible offset `v`; at a seam `side` picks
+    /// the end of the gap it means.
+    pub fn to_stored(&self, v: u32, side: SeamSide) -> u32 {
+        let mut at = v;
+        for &(lo, hi) in &self.0 {
+            if at < lo || (at == lo && side == SeamSide::Before) {
+                break;
+            }
+            at = at.saturating_add(hi - lo);
+        }
+        at
+    }
+
+    /// The gap `at` lies strictly inside of.
+    pub fn around(&self, at: u32) -> Option<(u32, u32)> {
+        self.0.iter().find(|&&(lo, hi)| lo < at && at < hi).copied()
+    }
+}
+
 /// One paragraph's text as a reader sees it, and the maps between its
 /// offsets and the stored ones. Borrowed, with identity maps, for a
 /// paragraph that hides nothing.
@@ -54,9 +107,8 @@ pub enum SeamSide {
 pub struct VisibleText<'p> {
     /// The text without the hidden bytes.
     pub text: Cow<'p, str>,
-    /// The hidden byte ranges of the stored text: ascending, disjoint,
-    /// never adjacent.
-    hidden: Vec<(u32, u32)>,
+    /// The hidden byte ranges of the stored text.
+    hidden: Gaps,
 }
 
 impl<'p> VisibleText<'p> {
@@ -66,7 +118,7 @@ impl<'p> VisibleText<'p> {
         if hidden.is_empty() {
             return VisibleText {
                 text: Cow::Borrowed(text),
-                hidden,
+                hidden: Gaps(hidden),
             };
         }
         let mut shown = String::with_capacity(text.len());
@@ -78,13 +130,13 @@ impl<'p> VisibleText<'p> {
         shown.push_str(text.get(at..).unwrap_or(""));
         VisibleText {
             text: Cow::Owned(shown),
-            hidden,
+            hidden: Gaps(hidden),
         }
     }
 
     /// The hidden byte ranges of the stored text.
     pub fn hidden(&self) -> &[(u32, u32)] {
-        &self.hidden
+        self.hidden.ranges()
     }
 
     /// `true` when nothing is hidden: both maps are the identity.
@@ -95,27 +147,13 @@ impl<'p> VisibleText<'p> {
     /// The visible offset of the stored offset `at` (an offset inside a
     /// hidden range is its seam).
     pub fn to_visible(&self, at: u32) -> u32 {
-        let mut cut = 0;
-        for &(lo, hi) in &self.hidden {
-            if at <= lo {
-                break;
-            }
-            cut += at.min(hi) - lo;
-        }
-        at - cut
+        self.hidden.to_visible(at)
     }
 
     /// The stored offset of the visible offset `v`; at a seam `side` picks
     /// the end of the hidden range it means.
     pub fn to_stored(&self, v: u32, side: SeamSide) -> u32 {
-        let mut at = v;
-        for &(lo, hi) in &self.hidden {
-            if at < lo || (at == lo && side == SeamSide::Before) {
-                break;
-            }
-            at += hi - lo;
-        }
-        at
+        self.hidden.to_stored(v, side)
     }
 
     /// Whether nothing a reader sees stands in front of the stored offset
@@ -144,7 +182,7 @@ impl<'p> VisibleText<'p> {
         }
         let start = self.to_stored(lo, SeamSide::After);
         let end = self.to_stored(hi, SeamSide::Before);
-        visible_pieces(&self.hidden, start, end)
+        visible_pieces(self.hidden(), start, end)
     }
 
     /// `p`, the paragraph this text is of, as a reader sees it.
@@ -152,7 +190,7 @@ impl<'p> VisibleText<'p> {
         if self.is_whole() {
             Cow::Borrowed(p)
         } else {
-            Cow::Owned(without_ranges(p, &self.hidden))
+            Cow::Owned(without_ranges(p, self.hidden()))
         }
     }
 
@@ -160,9 +198,9 @@ impl<'p> VisibleText<'p> {
     /// the end `side` names); an offset at a seam or in visible text is
     /// kept.
     pub fn out_of_hidden(&self, at: u32, side: SeamSide) -> u32 {
-        match self.hidden.iter().find(|&&(lo, hi)| lo < at && at < hi) {
-            Some(&(lo, _)) if side == SeamSide::Before => lo,
-            Some(&(_, hi)) => hi,
+        match self.hidden.around(at) {
+            Some((lo, _)) if side == SeamSide::Before => lo,
+            Some((_, hi)) => hi,
             None => at,
         }
     }
@@ -389,7 +427,7 @@ impl<'a> HiddenText<'a> {
     /// These rules for the paragraph at `path` of `doc` — the tree they
     /// were built from — handed to `f`: a table cell's paragraph reads its
     /// table style's layer too.
-    fn at<R>(
+    pub(crate) fn at<R>(
         &self,
         doc: &DocumentTree,
         path: &BlockPath,

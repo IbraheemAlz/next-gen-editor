@@ -1,4 +1,5 @@
-/* Where text goes that no key press brings (Ctrl+Shift+Space, Insert > Symbol).
+/* Where text goes that no key press brings (Ctrl+Shift+Space, Insert > Symbol,
+ * the breaks of the Layout tab).
  *
  * A picture is selected in the shell, so the engine's caret is still where it
  * was before the click (issue #554), out of the user's sight. Text goes behind

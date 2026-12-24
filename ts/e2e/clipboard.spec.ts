@@ -1,5 +1,8 @@
 import { test, expect, type Page } from '@playwright/test';
 import { inflateRawSync } from 'node:zlib';
+import { copied } from './helpers/clipboard';
+import { settle } from './helpers/editor';
+import { expectNoMessage } from './helpers/messages';
 
 /* Issue #48 — silent clipboard copy failure.
  *
@@ -61,8 +64,11 @@ const BLOCK_CLIPBOARD_INIT = (): void => {
     window.addEventListener('unhandledrejection', (e) => {
         (window as any).__unhandledRejections.push(String(e.reason));
     });
-    const blocked = (): Promise<never> =>
-        Promise.reject(new DOMException('Document is not focused.', 'NotAllowedError'));
+    (window as any).__blockedWrites = 0;
+    const blocked = (): Promise<never> => {
+        (window as any).__blockedWrites++;
+        return Promise.reject(new DOMException('Document is not focused.', 'NotAllowedError'));
+    };
     Object.defineProperty(navigator.clipboard, 'write', {
         value: blocked,
         configurable: true,
@@ -79,16 +85,10 @@ test('copy places the selection on the system clipboard', async ({ page, context
     await seedAndSelectAll(page);
     await focusHiddenInput(page);
 
-    await page.keyboard.press('Control+C');
-
-    /* The write is async (worker round-trip → navigator.clipboard) — poll
-       until it lands. The clipboard carries the seeded payload plus the
-       boot seed text (SELECT_ALL covers the whole document). */
-    await expect
-        .poll(() => page.evaluate(() => navigator.clipboard.readText()), {
-            timeout: 10_000,
-        })
-        .toContain(SEED.trim());
+    /* The clipboard carries the seeded payload plus the boot seed text
+       (SELECT_ALL covers the whole document). */
+    const clip = await copied(page, () => page.keyboard.press('Control+C'));
+    expect(clip['text/plain']).toContain(SEED.trim());
 });
 
 /* The #48 async-path specs below pin the CACHE-MISS path, so they boot
@@ -150,10 +150,11 @@ test('cut with a blocked clipboard write deletes nothing (write-before-delete)',
 test('booting the editor records zero unhandled promise rejections', async ({ page }) => {
     await page.addInitScript(RECORD_REJECTIONS_INIT);
     await boot(page);
-    /* Settle past the boot sequence's own async tail (font loads, the
-       first SELECTION_CHANGED, stats polling's first tick) — `__paintIdle`
-       flips before every post-INIT effect has necessarily run. */
-    await page.waitForTimeout(2_000);
+    /* Past the boot sequence's own async tail — `__paintIdle` flips before
+       every post-INIT effect has necessarily run: the first poll of the
+       stats has landed and everything asked so far is answered. */
+    await page.waitForFunction(() => (window as any).__lastStats !== undefined);
+    await settle(page);
 
     expect(await unhandledRejections(page)).toEqual([]);
 });
@@ -228,10 +229,11 @@ test('copy with a warm cache writes synchronously even with the async clipboard 
     expect(stats.hits).toBe(1);
     expect(stats.allSkippedDocx).toBe(true);
 
-    /* The async path (stubbed to reject) never ran: no banner, nothing
-       unhandled. Give a would-be async failure time to surface. */
-    await page.waitForTimeout(500);
-    await expect(page.locator('.ui-error-banner[role="alert"]')).toHaveCount(0);
+    /* The async path (stubbed to reject) never ran, though every answer it
+       could wait for is in: no banner, nothing unhandled. */
+    await settle(page);
+    expect(await page.evaluate(() => (window as any).__blockedWrites)).toBe(0);
+    await expectNoMessage(page.locator('.ui-error-banner[role="alert"]'));
     expect(await unhandledRejections(page)).toEqual([]);
 });
 
@@ -266,7 +268,7 @@ test('cut with a warm cache writes synchronously, then deletes the selection', a
             { timeout: 10_000 },
         )
         .not.toContain(SEED.trim());
-    await expect(page.locator('.ui-error-banner[role="alert"]')).toHaveCount(0);
+    await expectNoMessage(page.locator('.ui-error-banner[role="alert"]'));
     expect(await unhandledRejections(page)).toEqual([]);
 });
 
@@ -279,13 +281,8 @@ test('a cold-cache copy still succeeds through the async path', async ({ page, c
     await page.evaluate(() => (window as any).__clipboardPrefetch.invalidate());
     await focusHiddenInput(page);
 
-    await page.keyboard.press('Control+C');
-
-    await expect
-        .poll(() => page.evaluate(() => navigator.clipboard.readText()), {
-            timeout: 10_000,
-        })
-        .toContain(SEED.trim());
+    const clip = await copied(page, () => page.keyboard.press('Control+C'));
+    expect(clip['text/plain']).toContain(SEED.trim());
     const stats = await prefetchStats(page);
     expect(stats.hits).toBe(0);
     expect(stats.misses).toBeGreaterThanOrEqual(1);

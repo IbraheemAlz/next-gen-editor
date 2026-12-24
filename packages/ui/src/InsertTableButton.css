@@ -10,3 +10,31 @@
 .nge-itable__label {
     font-size: var(--nge-font-size-sm);
 }
+
+.nge-itable__menu {
+    min-width: 0;
+}
+
+/* No gaps: the pointer is always over a square. */
+.nge-itable__grid {
+    display: grid;
+    grid-template-columns: repeat(10, 22px);
+    padding: var(--nge-space-1);
+    touch-action: manipulation;
+}
+
+.nge-itable__square {
+    box-sizing: border-box;
+    block-size: 22px;
+    padding: 0;
+    border: 2px solid var(--nge-color-surface);
+    outline: 1px solid var(--nge-color-border-strong);
+    outline-offset: -3px;
+    background: var(--nge-color-bg);
+    cursor: pointer;
+}
+
+.nge-itable__square[data-marked="true"] {
+    outline-color: var(--nge-color-primary);
+    background: color-mix(in srgb, var(--nge-color-primary) 25%, var(--nge-color-bg));
+}

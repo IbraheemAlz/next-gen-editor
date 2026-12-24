@@ -1,0 +1,393 @@
+//! Issue #922 — line geometry of the pages a question is about.
+//!
+//! The caret, a click, an arrow key and a selection are all answered from the
+//! laid-out lines ([`LineGeom`]). Every one of them is about a page or two,
+//! so only those are flattened; the answer is the one the whole document's
+//! lines give. Two rules make it so:
+//!
+//! - A window holds paragraphs and table rows whole
+//!   ([`LayoutSnapshot::whole`]).
+//! - A search for the nearest line looks at every page that could hold a
+//!   nearer one than it has found ([`Engine::geometry_around`]).
+//!
+//! The other stories (a header, a note, a text box) are a page's worth of
+//! lines, so they are read whole.
+
+use super::*;
+use lazy_nav::{depth_dist, reachable_line_at_depth};
+use std::ops::Range;
+
+/// Lines whose distances differ by less than this count as equally far
+/// ([`vertical_target`] lets the sticky column decide between them).
+const EQUALLY_FAR_PX: f32 = 1.0;
+
+impl Engine {
+    /// The caret stops of every line of the active story.
+    pub(super) fn document_geometry(&self) -> Result<Vec<LineGeom>, Box<Event>> {
+        self.geometry_of(|_| None)
+    }
+
+    /// The caret stops of the lines of the pages `pick` names, of all the
+    /// pages when it names none.
+    fn geometry_of(
+        &self,
+        pick: impl FnOnce(&LayoutSnapshot) -> Option<Range<usize>>,
+    ) -> Result<Vec<LineGeom>, Box<Event>> {
+        let display = match self.story_lines()? {
+            Some(lines) => lines,
+            None => self.body_lines(pick)?,
+        };
+        Ok(self.caret_stops(display))
+    }
+
+    /// The lines around `caret`, its paragraph's among them. All lines when
+    /// it is on no page.
+    pub(super) fn geometry_at_caret(
+        &self,
+        caret: &BridgeLogicalPos,
+    ) -> Result<Vec<LineGeom>, Box<Event>> {
+        self.geometry_of(|s| s.pages_at(&caret.path))
+    }
+
+    /// The lines `sel` is drawn on, its caret's among them.
+    pub(super) fn geometry_of_selection(
+        &self,
+        sel: &SelectionState,
+    ) -> Result<Vec<LineGeom>, Box<Event>> {
+        if sel.anchor == sel.caret {
+            return self.geometry_at_caret(&sel.caret);
+        }
+        let (start, end) = match &sel.kind {
+            SelectionKind::Linear | SelectionKind::Object { .. } => {
+                let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
+                (start.path, end.path)
+            }
+            /* The rectangle has rows its corners are not in: a merged cell's. */
+            SelectionKind::TableCells {
+                table_path,
+                from_row,
+                to_row,
+                ..
+            } => {
+                let row = |&row: &u32| {
+                    let mut path = table_path.clone();
+                    path.steps.push(BridgePathStep::Cell { row, col: 0 });
+                    path
+                };
+                (row(from_row), row(to_row))
+            }
+        };
+        self.geometry_of(|s| s.pages_of(&start, &end))
+    }
+
+    /// The lines the pointer at `y` can be nearest to ([`nearest_line`]).
+    pub(super) fn geometry_at_point(
+        &self,
+        BridgePoint { x, y }: BridgePoint,
+    ) -> Result<Vec<LineGeom>, Box<Event>> {
+        self.geometry_around(
+            |(top, bottom)| Some(interval_dist(y, top, bottom)),
+            |lines| nearest_line(lines, x, y).map(|l| band_y_dist(l, y)),
+        )
+    }
+
+    /// The lines an Up / Down press from the line `caret` is on can land on
+    /// ([`vertical_target`]).
+    pub(super) fn geometry_beside_caret(
+        &self,
+        caret: &BridgeLogicalPos,
+        ideal_x: Option<f32>,
+        going_up: bool,
+    ) -> Result<Vec<LineGeom>, Box<Event>> {
+        let hint = self.caret_line_hint;
+        let around = self.geometry_at_caret(caret)?;
+        let Some(cur) = caret_line(&around, caret, hint) else {
+            return self.document_geometry();
+        };
+        let ideal = ideal_x.unwrap_or_else(|| slot_x_for_byte(cur, caret.offset));
+        let from = cur.y_top;
+        self.geometry_around(
+            /* The caret's own page is always among them. */
+            |(top, bottom)| match going_up {
+                true => (top <= from).then(|| (from - bottom).max(0.0)),
+                false => (bottom >= from).then(|| (top - from).max(0.0)),
+            },
+            |lines| {
+                let cur = caret_line(lines, caret, hint)?;
+                let to = vertical_target(lines, cur, ideal, going_up)?;
+                /* The way out of a table looks at both sides. */
+                let dy = if going_up {
+                    from - to.y_top
+                } else {
+                    to.y_top - from
+                };
+                (dy > 0.0).then_some(dy)
+            },
+        )
+    }
+
+    /// The lines a step to depth `y` can land on, below the depth `from` or
+    /// above it ([`lazy_nav::line_at_depth`]).
+    pub(super) fn geometry_at_depth(
+        &self,
+        y: f32,
+        from: f32,
+        ideal: f32,
+        down: bool,
+    ) -> Result<Vec<LineGeom>, Box<Event>> {
+        self.geometry_around(
+            |(top, bottom)| {
+                let beyond = if down { bottom > from } else { top < from };
+                beyond.then(|| interval_dist(y, top, bottom))
+            },
+            |lines| reachable_line_at_depth(lines, y, from, ideal, down).map(|l| depth_dist(l, y)),
+        )
+    }
+
+    /// What `find` finds among the body lines of page `idx` and of the pages
+    /// around it, more of them until it finds something. `find` is told which
+    /// pages the lines are on and how many of the lines are in front of page
+    /// `idx`.
+    pub(super) fn find_near_page<T>(
+        &self,
+        idx: usize,
+        find: impl Fn(&LayoutSnapshot, &Range<usize>, &[LineGeom], usize) -> Option<T>,
+    ) -> Result<Option<T>, Box<Event>> {
+        let mut around = 0usize;
+        loop {
+            let mut pages = 0..0;
+            let lines = self.body_lines(|s| {
+                let last = s.pages.len().saturating_sub(1);
+                let idx = idx.min(last);
+                pages = s.whole(idx.saturating_sub(around)..(idx + around).min(last) + 1);
+                Some(pages.clone())
+            })?;
+            let in_front = self
+                .body_lines(|_| Some(pages.start..idx.min(pages.end)))?
+                .len();
+            let lines = self.caret_stops(lines);
+            let snap = self.layout_snapshot.borrow();
+            let snap = snap.as_ref().expect("body_lines filled it");
+            let found = find(snap, &pages, &lines, in_front);
+            if found.is_some() || (pages.start == 0 && pages.end >= snap.pages.len()) {
+                return Ok(found);
+            }
+            around = around * 2 + 1;
+        }
+    }
+
+    /// The lines of every page that can hold a line as near as the nearest
+    /// one. `far` says how far the lines between two depths are at least,
+    /// `None` when they are not looked for; `nearest` how far the nearest of
+    /// some lines is, `None` when it is not among them.
+    fn geometry_around(
+        &self,
+        far: impl Fn((f32, f32)) -> Option<f32>,
+        nearest: impl Fn(&[LineGeom]) -> Option<f32>,
+    ) -> Result<Vec<LineGeom>, Box<Event>> {
+        if let Some(lines) = self.story_lines()? {
+            return Ok(self.caret_stops(lines));
+        }
+        self.ensure_layout_snapshot(self.scale(), false, self.band_target())?;
+        let gap = render::scene::PAGE_GAP_PT * self.scale();
+        let bounds: Vec<Option<f32>> = {
+            let snap = self.layout_snapshot.borrow();
+            let snap = snap.as_ref().expect("ensure_layout_snapshot filled it");
+            snap.reaches(gap)
+                .map(|(top, bottom)| (top <= bottom).then(|| far((top, bottom)))?)
+                .collect()
+        };
+        let at_least = |i: &usize| bounds[*i];
+        let mut limit = (0..bounds.len())
+            .filter_map(|i| at_least(&i))
+            .fold(f32::INFINITY, f32::min);
+        loop {
+            /* Pages are stacked: the ones near enough stand together. */
+            let near = |i: &usize| at_least(i).is_some_and(|d| d <= limit);
+            let window = (0..bounds.len())
+                .find(near)
+                .zip((0..bounds.len()).rev().find(near));
+            let mut pages = 0..bounds.len();
+            let lines = self.geometry_of(|s| {
+                pages = window.map(|(first, last)| s.whole(first..last + 1))?;
+                Some(pages.clone())
+            })?;
+            let outside = (0..bounds.len())
+                .filter(|i| !pages.contains(i))
+                .filter_map(|i| at_least(&i))
+                .fold(f32::INFINITY, f32::min);
+            let found = nearest(&lines);
+            match found {
+                _ if outside == f32::INFINITY => return Ok(lines),
+                Some(d) if d + EQUALLY_FAR_PX < outside => return Ok(lines),
+                Some(d) => limit = d + EQUALLY_FAR_PX,
+                /* Twice as far each time, so a long stretch without a line
+                is no long walk. */
+                None => limit = outside.max(limit * 2.0),
+            }
+        }
+    }
+
+    /// The lines a comment from `start` to `end` is drawn on; `near` keeps them
+    /// for the next comment. `None` when it is on no laid-out page.
+    pub(super) fn lines_of_comment<'a>(
+        &self,
+        start: &BridgeBlockPath,
+        end: &BridgeBlockPath,
+        near: &'a mut Option<(Range<usize>, Vec<LineGeom>)>,
+    ) -> Option<&'a [LineGeom]> {
+        self.ensure_layout_snapshot(self.scale(), false, self.band_target())
+            .ok()?;
+        let pages = {
+            let snap = self.layout_snapshot.borrow();
+            let snap = snap.as_ref()?;
+            snap.pages_of(start, end).map(|p| snap.whole(p))
+        }
+        .unwrap_or(0..0);
+        let within = |(have, _): &(Range<usize>, Vec<LineGeom>)| {
+            pages.is_empty() || (have.start <= pages.start && pages.end <= have.end)
+        };
+        if !near.as_ref().is_some_and(within) {
+            let doc = self.undo.current();
+            let mut lines = self.body_lines(|_| Some(pages.clone())).ok()?;
+            hidden_view::give_hidden_bytes_to_lines(&mut lines, doc, self.field_code_view);
+            if self.field_code_view {
+                lines = geometry_to_source_offsets_in(lines, doc);
+            }
+            *near = Some((pages, lines));
+        }
+        near.as_ref().map(|(_, lines)| lines.as_slice())
+    }
+
+    /// How deep the band has to be laid out for the lines a caret or a click
+    /// asks for. Audit gap C.H1 — the high-water mark of any caret motion or
+    /// scroll so far; the pointer commands and the keyboard navigation raise
+    /// it before they ask.
+    pub(super) fn band_target(&self) -> Option<f32> {
+        Some(self.lazy_layout.min_target_y * self.scale())
+    }
+
+    /// The lines of the pages `pick` names in the BODY, whatever story is
+    /// active, in display offsets (see [`Self::caret_stops`]). They run on
+    /// committed document offsets (`false`: no composition preview), which
+    /// `self.selection` is expressed in too.
+    pub(super) fn body_lines(
+        &self,
+        pick: impl FnOnce(&LayoutSnapshot) -> Option<Range<usize>>,
+    ) -> Result<Vec<LineGeom>, Box<Event>> {
+        self.ensure_layout_snapshot(self.scale(), false, self.band_target())?;
+        let snap = self.layout_snapshot.borrow();
+        let snap = snap.as_ref().expect("ensure_layout_snapshot filled it");
+        let gap = render::scene::PAGE_GAP_PT * self.scale();
+        let pages = pick(snap).unwrap_or(0..snap.pages.len());
+        let mut lines: Vec<LineGeom> = Vec::new();
+        let mut page_top = 0.0_f32;
+        for (i, page) in snap.pages.iter().enumerate().take(pages.end) {
+            if i >= pages.start {
+                let paths = snap.page_paths.get(i).map_or(&[][..], Vec::as_slice);
+                self.page_lines(page, paths, page_top, &mut lines);
+            }
+            page_top += page.size.height + gap;
+        }
+        Ok(lines)
+    }
+
+    /// The body lines of `page`, whose top edge is at `page_top`.
+    fn page_lines(
+        &self,
+        page: &PageBox,
+        paths: &[EngineBlockPath],
+        page_top: f32,
+        out: &mut Vec<LineGeom>,
+    ) {
+        let content_x = page.margins.left;
+        let content_y = page_top + page.margins.top;
+        /* Issue #572 — the spacing each block owns (memo §2). */
+        let claims = block_hit_claims(&page.blocks, None);
+        for (i, (layout_block, path)) in page.blocks.iter().zip(paths).enumerate() {
+            match layout_block {
+                LayoutBlock::Paragraph(para_box) => {
+                    /* The hit rectangle is the paragraph's COLUMN —
+                    issue #460: THE column band the page's column
+                    regions give block `i` (`PageBox::column_band_of`,
+                    the paginator's own `ColumnLayout`), the page's
+                    text area when the section has one column. Two
+                    columns' lines share `y_top`; with a page-wide
+                    rectangle the first-emitted column took every
+                    click (memo §2: the column by x, split at the
+                    middle of the gap). */
+                    let band = page.column_band_of(i);
+                    collect_paragraph_line_geom(
+                        para_box,
+                        &LineFrame {
+                            x: content_x,
+                            y: content_y,
+                            left: content_x + band.x,
+                            width: band.width,
+                            claim: claims.get(i).copied().unwrap_or(NO_CLAIM),
+                            cells: &[],
+                        },
+                        &engine_to_bridge_path(path.clone()),
+                        &self.fonts,
+                        out,
+                    );
+                }
+                LayoutBlock::Table(table_box) => {
+                    collect_table_line_geom(
+                        table_box,
+                        path.last_block_index().unwrap_or(0),
+                        content_x + table_box.origin.x,
+                        content_y + table_box.origin.y,
+                        &self.fonts,
+                        out,
+                    );
+                }
+            }
+        }
+    }
+
+    /// The lines of the active story in display offsets, `None` for the body.
+    /// Phase 3 (#39) — in story mode every reader of line geometry (hit-test,
+    /// caret rect, selection rects, arrow walks) sees the band's lines instead
+    /// of the body's; combined with `with_selection_doc` this is the whole
+    /// read-side adapter.
+    fn story_lines(&self) -> Result<Option<Vec<LineGeom>>, Box<Event>> {
+        Ok(Some(match &self.active_story {
+            StoryTarget::Header { page, .. } => self.story_geometry(*page, true)?,
+            StoryTarget::Footer { page, .. } => self.story_geometry(*page, false)?,
+            StoryTarget::Note { kind, id, .. } => self.note_geometry(*kind, *id)?,
+            StoryTarget::TextBox {
+                host, at, inner, ..
+            } => self.text_box_geometry(host, *at, inner.as_ref())?,
+            StoryTarget::Body => return Ok(None),
+        }))
+    }
+
+    /// Laid-out lines as the caret meets them. Epic #555 row 2 — shaping
+    /// stops become caret stops: one per grapheme cluster, never inside one
+    /// (display offsets, so a code-view paragraph is skipped inside).
+    fn caret_stops(&self, mut lines: Vec<LineGeom>) -> Vec<LineGeom> {
+        let code_view = self.field_code_view;
+        self.with_selection_doc(|doc| {
+            hidden_view::give_hidden_bytes_to_lines(&mut lines, doc, code_view);
+            grapheme_slots::snap_slots_to_graphemes(&mut lines, doc, code_view);
+        });
+        self.geometry_to_source_offsets(lines)
+    }
+
+    /// Issue #77 — while the field-code view is on, the layout (hence every
+    /// `LineGeom` the display walk produces) is expressed in the derived code
+    /// text, while the selection, every command and every event stay in SOURCE
+    /// offsets. Translate the geometry ONCE, here, so no consumer knows about
+    /// the view: slots strictly inside a `{ … }` span are dropped (the
+    /// atomic-field invariant makes those positions unreachable), the two
+    /// boundary slots land on the field's result boundaries, and line / run
+    /// byte ranges map through the same function. Field-free paragraphs — and
+    /// the whole result view — pass through untouched.
+    fn geometry_to_source_offsets(&self, lines: Vec<LineGeom>) -> Vec<LineGeom> {
+        if !self.field_code_view {
+            return lines;
+        }
+        self.with_selection_doc(|doc| geometry_to_source_offsets_in(lines, doc))
+    }
+}

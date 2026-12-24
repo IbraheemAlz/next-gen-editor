@@ -91,10 +91,10 @@ fn commands() -> Vec<(u32, Build)> {
         };
     }
     let margins = BridgePageMargins {
-        top_pt: 40.0,
-        right_pt: 40.0,
-        bottom_pt: 40.0,
-        left_pt: 40.0,
+        top_pt: Some(40.0),
+        right_pt: Some(40.0),
+        bottom_pt: Some(40.0),
+        left_pt: Some(40.0),
     };
     at!(
         TEXT,
@@ -107,7 +107,7 @@ fn commands() -> Vec<(u32, Build)> {
     at!(
         TEXT,
         InsertSectionBreak {
-            kind: SectionBreakKind::NextPage
+            kind: bridge::SectionBreakKind::NextPage
         }
     );
     at!(
@@ -171,6 +171,8 @@ fn commands() -> Vec<(u32, Build)> {
         TEXT,
         Box::new(move |at, _| Command::SetPageSetup {
             at,
+            apply_to: PageSetupScope::Selection,
+            paper: None,
             orientation: None,
             direction: None,
             margins: Some(margins),
@@ -422,19 +424,20 @@ fn one_paragraph_commands_act_on_the_paragraph_shown() {
     }
 }
 
-/// Page setup changes the section the dialog shows: the caret's, whichever
-/// end of the selection it is.
+/// Page setup changes every section the selection touches (issue #998),
+/// whichever end the caret is; a caret's own section alone.
 #[test]
-fn page_setup_changes_the_section_the_caret_is_in() {
+fn page_setup_changes_the_sections_that_are_selected() {
     let landscape = Command::SetPageOrientation {
         at: None,
         orientation: PageOrientation::Landscape,
     };
-    for (steps, second) in [
+    for (selected, first_turns) in [
         (select((0, 1), (4, 2)), true),
-        (select((4, 2), (0, 1)), false),
+        (select((4, 2), (0, 1)), true),
+        (select((4, 2), (4, 2)), false),
     ] {
-        let mut e = session(&[steps, landscape.clone()]);
+        let mut e = session(&[selected, landscape.clone()]);
         let evt = ok(&mut e, select((0, 1), (0, 1)));
         let Event::SelectionChanged {
             section_geometry: Some(first),
@@ -444,7 +447,7 @@ fn page_setup_changes_the_section_the_caret_is_in() {
             panic!("{evt:?}");
         };
         let turned = first.orientation == PageOrientation::Landscape;
-        assert_eq!(turned, !second);
+        assert_eq!(turned, first_turns);
     }
 }
 

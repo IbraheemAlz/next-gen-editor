@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, documentText, settle } from './helpers/editor';
 import { documentXml, readZipEntry, storedDocx } from './helpers/docx';
+import { openFile } from './helpers/files';
 
 /* Issue #731 — a paragraph's direction is a PROPERTY (`<w:bidi>`), never
  * inferred from its text when it is read or laid out. Word for the web
@@ -89,7 +90,7 @@ test('a Word paragraph without <w:bidi> opens LTR through File -> Open, whatever
     test.setTimeout(60_000);
     await boot(page);
 
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name: 'issue-731.docx',
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         buffer: Buffer.from(storedDocx(documentXml(ISSUE_PARAGRAPH + SECT))),

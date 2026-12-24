@@ -804,10 +804,15 @@ fn the_accessibility_tree_holds_no_hidden_text() {
 fn the_clipboard_holds_no_hidden_text() {
     let mut e = tests::test_engine_with_doc(leaky());
     apply(&mut e, Command::SelectAll);
-    let evt = apply(
+    let mut evt = apply(
         &mut e,
         Command::GetSelectionAsClipboard { include_docx: None },
     );
+    /* Issue #914 — but for what the shell keeps to itself. */
+    let Event::ClipboardPayload { own_html, .. } = &mut evt else {
+        panic!("{evt:?}");
+    };
+    assert!(own_html.take().is_some_and(|own| own.contains(SECRET)));
     let said = format!("{evt:?}");
     assert!(said.contains("seen") && !said.contains(SECRET), "{said}");
 }

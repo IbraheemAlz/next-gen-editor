@@ -1,0 +1,62 @@
+/**
+ * pageNumbersModel — what Insert > Page Numbers offers and the draft behind
+ * its settings (issue #1050). Pure and DOM-free.
+ */
+import type { BridgeSectionGeometry, HeaderFooterArea, PageNumberPlace } from '@nge/core';
+import { readCount } from './lineNumbersModel';
+import { toWesternDigits } from './typedNumber';
+
+export type NumberedArea = Extract<HeaderFooterArea, 'Header' | 'Footer'>;
+
+export const NUMBERED_AREAS: readonly NumberedArea[] = ['Header', 'Footer'];
+export const NUMBER_PLACES: readonly PageNumberPlace[] = ['Left', 'Center', 'Right'];
+
+/** Word's limits for the first number. */
+export const START_AT = { min: 0, max: 32_767 } as const;
+
+/** `w:fmt` values: Word's list, then the two that count in Arabic letters. */
+const FORMATS: readonly { readonly id: string; readonly label: string }[] = [
+    { id: 'decimal', label: '1, 2, 3, …' },
+    { id: 'numberInDash', label: '- 1 -, - 2 -, - 3 -, …' },
+    { id: 'lowerLetter', label: 'a, b, c, …' },
+    { id: 'upperLetter', label: 'A, B, C, …' },
+    { id: 'lowerRoman', label: 'i, ii, iii, …' },
+    { id: 'upperRoman', label: 'I, II, III, …' },
+    { id: 'arabicAlpha', label: 'أ، ب، ت، …' },
+    { id: 'arabicAbjad', label: 'أ، ب، ج، …' },
+];
+
+/** The formats to choose from. One the document came with that is not in the
+ *  list stays choosable, or OK would change it unseen. */
+export function numberFormats(current: string): typeof FORMATS {
+    return FORMATS.some((f) => f.id === current)
+        ? FORMATS
+        : [...FORMATS, { id: current, label: `As in this document (${current})` }];
+}
+
+export interface NumberingDraft {
+    format: string;
+    /** "Start at" rather than "Continue from previous section". */
+    restarts: boolean;
+    /** What the box holds. */
+    start: string;
+}
+
+export function numberingDraft(
+    g: Pick<BridgeSectionGeometry, 'page_number_format' | 'page_number_start'> | undefined,
+): NumberingDraft {
+    return {
+        format: g?.page_number_format || 'decimal',
+        restarts: g?.page_number_start !== undefined,
+        start: String(g?.page_number_start ?? 1),
+    };
+}
+
+/** The first number the draft asks for (none: the count goes on), or why
+ *  what the box holds is none. */
+export function firstNumber(d: NumberingDraft): { startAt?: number } | { refusal: string } {
+    if (!d.restarts) return {};
+    const startAt = readCount(toWesternDigits(d.start), START_AT);
+    if (startAt !== undefined) return { startAt };
+    return { refusal: `Enter a first page number from ${START_AT.min} to ${START_AT.max}.` };
+}

@@ -235,7 +235,7 @@ fn inserts() -> Vec<Command> {
         Command::InsertPageBreak { at: None },
         Command::InsertSectionBreak {
             at: None,
-            kind: SectionBreakKind::NextPage,
+            kind: bridge::SectionBreakKind::NextPage,
         },
         Command::InsertField {
             at: None,
@@ -264,6 +264,7 @@ fn inserts() -> Vec<Command> {
             link: false,
         },
         Command::InsertHorizontalLine,
+        Command::InsertColumnBreak,
     ]
 }
 

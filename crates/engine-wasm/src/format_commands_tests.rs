@@ -97,7 +97,7 @@ fn bold(e: &Engine, idx: u32, offset: u32) -> bool {
     para(e, idx).style_at(offset).bold == Some(true)
 }
 
-fn size_at_caret(e: &Engine) -> f32 {
+fn size_at_caret(e: &mut Engine) -> f32 {
     let Event::SelectionChanged { attrs_at_caret, .. } = e.selection_changed() else {
         panic!("expected SelectionChanged");
     };
@@ -282,11 +282,11 @@ fn change_case_cycles_and_keeps_the_selection() {
 fn font_keys_step_the_selection_or_arm_the_caret() {
     let mut e = engine_with(&["abc def"]);
     caret(&mut e, 0, 7);
-    let size = size_at_caret(&e);
+    let size = size_at_caret(&mut e);
     format(&mut e, F::FontPointUp);
-    assert_eq!(size_at_caret(&e), size + 1.0);
+    assert_eq!(size_at_caret(&mut e), size + 1.0);
     format(&mut e, F::FontPointUp);
-    assert_eq!(size_at_caret(&e), size + 2.0);
+    assert_eq!(size_at_caret(&mut e), size + 2.0);
     type_text(&mut e, "X");
     assert_eq!(para(&e, 0).style_at(7).font_size, Some(size + 2.0));
     select(&mut e, (0, 0), (0, 3));
@@ -495,7 +495,7 @@ fn a_replay_rebuilds_the_same_document() {
 /// dialog's "Hidden" box still tells it.
 #[test]
 fn the_tools_read_the_text_that_shows() {
-    let read = |e: &Engine| match e.selection_changed() {
+    let read = |e: &mut Engine| match e.selection_changed() {
         Event::SelectionChanged {
             attrs_at_caret,
             attrs_mixed,
@@ -521,12 +521,12 @@ fn the_tools_read_the_text_that_shows() {
             },
         },
     );
-    let (at_caret, mixed) = read(&e);
+    let (at_caret, mixed) = read(&mut e);
     assert!(at_caret.effects.hidden, "nothing but hidden text selected");
     assert_eq!(mixed.hidden, None);
 
     select(&mut e, (0, 0), (0, 10));
-    let (at_caret, mixed) = read(&e);
+    let (at_caret, mixed) = read(&mut e);
     assert!(at_caret.bold && !at_caret.effects.hidden);
     assert!(!mixed.bold);
     assert_eq!(mixed.hidden, Some(true));

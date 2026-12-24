@@ -38,7 +38,7 @@ test('insert a text box, type into it, survive save/reload', async ({ page }) =>
     /* The toolbar button is real (no Engine-pending gate) and enabled. */
     const insertTextBox = page.getByRole('button', { name: 'Insert text box' });
     await expect(insertTextBox).toBeEnabled();
-    await expect(page.locator('.nge-text-box .nge-feature__badge')).toHaveCount(0);
+    await expect(page.locator('.nge-text-box [data-nge-pending-issue]')).toHaveCount(0);
     await insertTextBox.click();
     const closeBox = page.getByRole('button', { name: 'Close text box editing' });
     await expect(closeBox).toBeVisible();

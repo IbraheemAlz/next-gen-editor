@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, settle } from './helpers/editor';
+import { pickTableSize } from './helpers/tables';
 
 /* Issue #509 - formatting inside and across table cells, end to end through
  * the REAL UI: the toolbar's Table button inserts the table, the real
@@ -138,7 +139,7 @@ async function tableWithText(page: Page): Promise<number> {
     await page.locator('textarea[data-nge-hidden-input]').focus();
     await page.keyboard.press('Control+End');
     await settle(page);
-    await page.getByRole('button', { name: 'Insert 3×3 table' }).click();
+    await pickTableSize(page);
     await settle(page);
     /* The table landed after the seeded paragraph: block 1. Type with the
        real keyboard, Tab between cells. */

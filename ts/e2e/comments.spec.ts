@@ -23,7 +23,6 @@ import { test, expect, type Page, type Locator } from '@playwright/test';
 declare global {
     interface Window {
         __dispatch: (cmd: unknown) => Promise<any>;
-        __engineClient: { commentsSnapshot: () => Promise<Snapshot[]> };
         __paintIdle?: boolean;
     }
 }
@@ -69,7 +68,7 @@ async function saveAndReload(page: Page): Promise<void> {
 }
 
 async function snapshot(page: Page): Promise<Snapshot[]> {
-    return page.evaluate(() => window.__engineClient.commentsSnapshot());
+    return page.evaluate(() => (window as any).__engineClient.commentsSnapshot());
 }
 
 /** The plain text of the current selection. */

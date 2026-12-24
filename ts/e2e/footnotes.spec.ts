@@ -39,7 +39,7 @@ test('insert footnote + endnote, type into them, survive save/reload', async ({ 
     /* The toolbar button is real (no Engine-pending gate) and enabled. */
     const insertFootnote = page.getByRole('button', { name: 'Insert footnote' });
     await expect(insertFootnote).toBeEnabled();
-    await expect(page.locator('.nge-notes .nge-feature__badge')).toHaveCount(0);
+    await expect(page.locator('.nge-notes [data-nge-pending-issue]')).toHaveCount(0);
     await insertFootnote.click();
     /* Note mode: the button cluster flips to "Close Footnote". */
     const closeNote = page.getByRole('button', { name: 'Close footnote editing' });

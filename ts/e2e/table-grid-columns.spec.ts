@@ -1,6 +1,9 @@
 import { test, expect, type Page } from '@playwright/test';
 import { boot, documentText, settle } from './helpers/editor';
 import { readZipEntry } from './helpers/docx';
+import { openFile } from './helpers/files';
+import { expectNoMessage, toast } from './helpers/messages';
+import { pickTableSize } from './helpers/tables';
 
 /* Issues #484 and #175 — the table context menu acts on the cell the user
  * clicked, through the REAL UI. Issues #641 / #642 / #634 / #635 (bottom of
@@ -38,7 +41,6 @@ declare global {
 test.use({ viewport: { width: 1280, height: 1400 } });
 
 const INPUT = 'textarea[data-nge-hidden-input]';
-const INSERT_TABLE = 'Insert 3×3 table';
 
 type Step = { kind: 'BLOCK'; idx: number } | { kind: 'CELL'; row: number; col: number };
 
@@ -167,7 +169,7 @@ async function labelledTable(page: Page): Promise<void> {
     await input.focus();
     await page.keyboard.press('Control+A');
     await page.keyboard.type('Intro');
-    await page.getByRole('button', { name: INSERT_TABLE }).click();
+    await pickTableSize(page);
     await expect(page.locator('.a11y-mirror td[role="gridcell"]')).toHaveCount(9);
     await input.focus();
     for (let r = 0; r < 3; r++) {
@@ -285,7 +287,7 @@ test('#484: a cell rectangle drawn over a merged cell merges exactly what it hig
         '2,1': 'b3',
         '2,2': 'c3',
     });
-    await expect(page.locator('.nge-toast')).toHaveText('');
+    await expectNoMessage(toast(page));
 });
 
 /* ---- #175: the context menu on a NESTED table ------------------------- */
@@ -329,11 +331,11 @@ test('#175: the context menu on a nested table edits the nested table', async ({
     await input.focus();
     await page.keyboard.press('Control+A');
     await page.keyboard.type('Intro');
-    await page.getByRole('button', { name: INSERT_TABLE }).click();
+    await pickTableSize(page);
     await expect(page.locator('.a11y-mirror td[role="gridcell"]')).toHaveCount(9);
     /* The caret is in the outer table's first cell: Insert > Table nests a
        3 x 3 table there (#563) and parks the caret in its first cell. */
-    await page.getByRole('button', { name: INSERT_TABLE }).click();
+    await pickTableSize(page);
     const nestedCell = [B(1), C(0, 0), B(1), C(0, 0), B(0)];
     expect(await caretPos(page)).toBe('B1/C0,0/B1/C0,0/B0@0');
     await input.focus();
@@ -514,7 +516,7 @@ test('#634: row commands keep a vertically merged cell whole', async ({ page }) 
         '2,1': 'b3',
         '2,2': 'c3',
     });
-    await expect(page.locator('.nge-toast')).toHaveText('');
+    await expectNoMessage(toast(page));
 });
 
 test('#635: deleting the only column or the only row deletes the table', async ({ page }) => {
@@ -546,7 +548,7 @@ test('#635: deleting the only column or the only row deletes the table', async (
     }
     await expect(page.locator('.a11y-mirror table')).toHaveCount(0);
     expect(await documentText(page)).not.toContain('a1');
-    await expect(page.locator('.nge-toast')).toHaveText('');
+    await expectNoMessage(toast(page));
 });
 
 /* ---- #741: a table edit renumbers the list at once --------------------- */
@@ -590,9 +592,12 @@ test('#741: Delete row renumbers every later list marker at once', async ({ page
     /* Every paragraph - cells included - into ONE numbered list. */
     await page.locator(INPUT).focus();
     await page.keyboard.press('Control+A');
-    await page.getByRole('button', { name: 'Numbered list' }).click();
     await settle(page);
+    await page.getByRole('button', { name: 'Numbered list' }).click();
     /* a2 is item 5 (Intro, a1, b1, c1, a2). */
+    await expect(
+        page.locator('.a11y-mirror td[data-row="1"][data-col="0"] .a11y-marker'),
+    ).toHaveText('5.');
     const a2 = [B(1), C(1, 0), B(0)];
     const fifth = await markerInk(page, a2);
 
@@ -619,7 +624,7 @@ test('#741: Delete row renumbers every later list marker at once', async ({ page
     await page.locator(INPUT).focus();
     await page.keyboard.type('Z');
     await expect.poll(() => documentText(page)).toContain('ZIntro');
-    await page.locator('.nge-fm input[type="file"]').setInputFiles({
+    await openFile(page, {
         name: 'renumbered.docx',
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         buffer: Buffer.from(saved),

@@ -423,7 +423,7 @@ fn mutating_cases() -> Vec<Case> {
             vec![],
             Command::InsertSectionBreak {
                 at: Some(bpos_top(0, 5)),
-                kind: SectionBreakKind::NextPage,
+                kind: bridge::SectionBreakKind::NextPage,
             },
         ),
         case(
@@ -1615,7 +1615,7 @@ fn a_page_setup_command_that_sets_what_is_there_is_not_an_edit() {
             &mut e,
             Command::InsertSectionBreak {
                 at: Some(bpos_top(0, 5)),
-                kind: SectionBreakKind::NextPage,
+                kind: bridge::SectionBreakKind::NextPage,
             },
         );
         apply(
@@ -1818,7 +1818,7 @@ fn a_header_link_no_op_is_not_an_edit() {
         &mut e,
         Command::InsertSectionBreak {
             at: Some(bpos_top(0, 5)),
-            kind: SectionBreakKind::NextPage,
+            kind: bridge::SectionBreakKind::NextPage,
         },
     );
     apply(

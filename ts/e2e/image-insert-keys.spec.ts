@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { boot, burst, documentText, settle, viewportScroll } from './helpers/editor';
+import { bootWithoutSnapshots, crash, snapshotted } from './helpers/event-log';
 import {
     GREEN,
     RED,
@@ -241,37 +242,27 @@ test.describe('an inserted picture (#506, #554)', () => {
         expect(second!.media_key).toBe(first!.media_key);
         await expectPainted(page, second!.rect, GREEN);
     });
-    /* The recovered engine is a fresh one: its image cache starts empty and
-       its document comes back from the event log (the logged INSERT_IMAGE in
-       the replayed tail, or the snapshot that holds the picture's bytes). */
-    for (const withSnapshot of [false, true]) {
-        test(`a picture inserted before a worker trap paints after recovery (${
-            withSnapshot ? 'snapshot + tail' : 'tail only'
-        })`, async ({ page }) => {
-            test.setTimeout(60_000);
-            await insertPng(page, RED);
-            const [img] = await waitForImages(page, 1);
-            await expectPainted(page, img!.rect, RED);
-            /* The worker's idle snapshot fires 1.5 s after the last logged
-               command. */
-            if (withSnapshot) await page.waitForTimeout(2_500);
-            await page.evaluate(async () => {
-                const w = window as any;
-                w.__recovered = false;
-                await w.__engineClient.armTrap(1);
-                await w.__dispatch({ type: 'PING' }).catch(() => undefined);
-                for (let i = 0; i < 600 && w.__recovered !== true; i++) {
-                    await new Promise((r) => setTimeout(r, 50));
-                }
-            });
-            expect(await page.evaluate(() => (window as any).__recovered)).toBe(true);
-            const info = await page.evaluate(() => (window as any).__engineClient.lastRecovery);
-            expect(info.restored, 'base snapshot restored').toBe(withSnapshot);
-            const [again] = await waitForImages(page, 1);
-            await expectPainted(page, again!.rect, RED);
-        });
-    }
 });
+
+/* The recovered engine is a fresh one: its image cache starts empty and its
+   document comes back from the event log (the logged INSERT_IMAGE in the
+   replayed tail, or the snapshot that holds the picture's bytes). */
+for (const withSnapshot of [false, true]) {
+    test(`a picture inserted before a worker trap paints after recovery (${
+        withSnapshot ? 'snapshot + tail' : 'tail only'
+    })`, async ({ page }) => {
+        await (withSnapshot ? boot(page) : bootWithoutSnapshots(page));
+        await seed(page);
+        await insertPng(page, RED);
+        const [img] = await waitForImages(page, 1);
+        await expectPainted(page, img!.rect, RED);
+        if (withSnapshot) await snapshotted(page);
+        const info = await crash(page);
+        expect(info['restored'], 'base snapshot restored').toBe(withSnapshot);
+        const [again] = await waitForImages(page, 1);
+        await expectPainted(page, again!.rect, RED);
+    });
+}
 
 /* Issue #780 — Word for the web acts AFTER a selected picture (oracle epic
  * #733, K1 / K2 / K3, verified live): paragraph `xx`, Insert Picture at the

@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { copied } from './helpers/clipboard';
 import { boot, settle } from './helpers/editor';
 
 /* Issues #714 / #716 — a copy → paste inside the editor keeps what the
@@ -164,21 +165,8 @@ test('an RTL list paragraph and a merged table keep their structure through copy
     const input = page.locator('textarea[data-nge-hidden-input]');
     await input.focus();
     await page.keyboard.press('Control+a');
-    await page.keyboard.press('Control+c');
-    await expect
-        .poll(
-            () =>
-                page.evaluate(async () => {
-                    for (const item of await navigator.clipboard.read()) {
-                        if (item.types.includes('text/html')) {
-                            return (await item.getType('text/html')).text();
-                        }
-                    }
-                    return '';
-                }),
-            { timeout: 10_000 },
-        )
-        .toContain('rowspan="2"');
+    const clip = await copied(page, () => page.keyboard.press('Control+c'));
+    expect(clip['text/html']).toContain('rowspan="2"');
 
     /* A new, empty paragraph at the end, then paste. */
     await page.keyboard.press('Control+End');

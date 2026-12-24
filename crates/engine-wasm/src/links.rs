@@ -29,7 +29,7 @@ impl Engine {
                     hidden: engine::is_hidden_bookmark(&b.name),
                     area: story_area(&story),
                     name: b.name,
-                    at: to_bridge_pos(b.start),
+                    at: self.stored_place(&story, &to_bridge_pos(b.start), engine::Reach::Start),
                 })
                 .collect(),
         }
@@ -192,6 +192,7 @@ impl Engine {
             .is_some_and(|at| paragraph_is_empty(&tree, at));
         let date = self.tracking_changes.then(|| self.current_review_date());
         let review = self.review_stamp(date.as_deref());
+        let look = look.map(engine::TypingFormat::from);
         let edit = engine::LinkEdit {
             address: address.as_deref(),
             text: text.as_deref(),
@@ -361,11 +362,17 @@ impl Engine {
         /* Read the story under the point through the geometry every other
         lookup uses; nothing is entered. */
         let under = self.story_under(page, at);
+        let story = under.part().unwrap_or_default();
         let active = std::mem::replace(&mut self.active_story, under);
         let link = self.link_under(page, at);
         self.active_story = active;
         match link {
-            Ok(link) => Event::LinkTarget { link },
+            Ok(mut link) => {
+                if let Some(link) = &mut link {
+                    self.link_out(&story, link);
+                }
+                Event::LinkTarget { link }
+            }
             Err(e) => *e,
         }
     }
@@ -420,7 +427,7 @@ impl Engine {
             above.map(|p| p.size.height + gap).sum::<f32>()
         };
         let (x, y) = (at.x, at.y + page_top);
-        let geom = self.document_geometry()?;
+        let geom = self.geometry_at_point(BridgePoint { x, y })?;
         let Some(line) = nearest_line(&geom, x, y).filter(|l| on_line(l, y)) else {
             return Ok(None);
         };

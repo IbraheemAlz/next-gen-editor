@@ -34,7 +34,10 @@ fn runs(e: &Engine, i: usize) -> Vec<layout::VisualRun> {
         .filter_map(|b| b.as_paragraph())
         .nth(i)
         .expect("a paragraph");
-    para.lines.iter().flat_map(|l| l.runs.clone()).collect()
+    para.lines
+        .iter()
+        .flat_map(|l| l.runs.iter().cloned())
+        .collect()
 }
 
 #[test]

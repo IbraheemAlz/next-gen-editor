@@ -26,12 +26,13 @@ test('one insert does not trigger a SELECTION_CHANGED feedback storm', async ({ 
             if (e.type === 'SELECTION_CHANGED') n++;
         });
         await (window as any).__dispatch({ type: 'INSERT_TEXT', at: undefined, text: 'x' });
-        /* A storm produces dozens of events in this window; the healthy
-           pipeline produces the insert's own reply plus at most a few
-           follow-ups (identity push on first ready, pollers). */
-        await new Promise((r) => setTimeout(r, 1_000));
+        /* In a storm every broadcast sends the next command, so one of them
+           stands between any two of these: 50 broadcasts and more. The healthy
+           pipeline has the insert's own reply plus at most a few follow-ups
+           (identity push on first ready, pollers). */
+        for (let i = 0; i < 50; i++) await (window as any).__dispatch({ type: 'PING' });
         return n;
     });
 
-    expect(count, 'SELECTION_CHANGED broadcasts within 1s of one insert').toBeLessThan(10);
+    expect(count, 'SELECTION_CHANGED broadcasts in 50 round trips after one insert').toBeLessThan(10);
 });

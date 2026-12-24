@@ -154,17 +154,13 @@ fn page_setup_shows_the_distance_and_keeps_the_sign() {
         offset: 0,
     };
     let margins = |e: &mut Engine, [top, right, bottom, left]: [f32; 4]| {
-        let margins = Some(engine::PageMargins {
-            top,
-            right,
-            bottom,
-            left,
-        });
+        let margins = engine::PageMargins::all(top, right, bottom, left);
         let change = engine::PageSetupChange {
             margins,
             ..Default::default()
         };
-        e.do_set_page_setup("SetPageMargins", at(), change);
+        let scope = e.section_scope("SetPageMargins", Some(at()));
+        e.do_set_page_setup("SetPageMargins", scope, change);
     };
     let shown = |e: &Engine| {
         let g = e
@@ -183,7 +179,8 @@ fn page_setup_shows_the_distance_and_keeps_the_sign() {
         landscape: Some(true),
         ..Default::default()
     };
-    engine.do_set_page_setup("SetPageOrientation", at(), turned);
+    let scope = engine.section_scope("SetPageOrientation", Some(at()));
+    engine.do_set_page_setup("SetPageOrientation", scope, turned);
     assert_eq!(stored(&engine), (-72.0, 72.0, -72.0));
     margins(&mut engine, [72.0, 90.0, 72.0, 72.0]);
     assert_eq!(stored(&engine), (-72.0, 90.0, -72.0));

@@ -127,7 +127,7 @@ fn insert_page_break_above_keeps_the_comment() {
         Command::InsertPageBreak {
             at: Some(bpos_top(1, 0)),
         },
-        2,
+        4,
     );
 }
 
@@ -136,7 +136,7 @@ fn insert_section_break_above_keeps_the_comment() {
     check(
         Command::InsertSectionBreak {
             at: Some(bpos_top(0, 2)),
-            kind: SectionBreakKind::NextPage,
+            kind: bridge::SectionBreakKind::NextPage,
         },
         3,
     );

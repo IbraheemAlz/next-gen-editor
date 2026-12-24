@@ -1,8 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { telemetrySinkPort } from '../../tools/lib/port.mjs';
 import { documentXml, storedDocx } from './helpers/docx';
+import { telemetryBox } from './helpers/telemetry';
 
 /* Issue #406 — the reader's warning report reaches the user and telemetry
  * through the REAL shell + worker + WASM engine.
@@ -120,18 +118,12 @@ test('a degraded open shows "Opened with N issues" listing MeasureClamped; a cle
     await expect(row).toHaveText('none');
 });
 
-/* Issue #205 — the sink's port is derived per checkout, exactly like
- * `telemetry.spec.ts` / `playwright.config.ts` (one shared definition,
- * issue #470: `tools/lib/port.mjs`). */
-const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const SINK_ORIGIN = `http://localhost:${telemetrySinkPort(REPO_ROOT)}`;
-
 test('the telemetry DOC_OPEN sample carries per-kind read-warning counts, codes only', async ({
     page,
 }) => {
     test.setTimeout(45_000);
-    expect((await page.request.post(`${SINK_ORIGIN}/reset`)).ok()).toBe(true);
-    await boot(page, `?telemetryEndpoint=${encodeURIComponent(`${SINK_ORIGIN}/telemetry`)}`);
+    const { query, batches } = telemetryBox(page);
+    await boot(page, query);
     await page.evaluate(() => (window as any).__setTelemetryEnabled(true));
 
     const reply = await open(page, DEGRADED, 'margins.docx');
@@ -142,9 +134,8 @@ test('the telemetry DOC_OPEN sample carries per-kind read-warning counts, codes 
     type DocOpen = { type: string; read_warnings?: { kind: string; count: number }[] };
     const docOpens = async (): Promise<DocOpen[]> => {
         await page.evaluate(() => (window as any).__telemetryFlush());
-        const res = await page.request.get(`${SINK_ORIGIN}/received`);
-        const batches = (await res.json()) as { events: { kind: DocOpen }[] }[];
-        return batches.flatMap((b) => b.events.map((e) => e.kind)).filter((k) => k.type === 'DOC_OPEN');
+        const sent = (await batches()).flatMap((b) => b.events.map((e) => e.kind));
+        return sent.filter((k) => k.type === 'DOC_OPEN');
     };
     await expect.poll(async () => (await docOpens()).length, { timeout: 10_000 }).toBeGreaterThan(0);
     const sample = (await docOpens())[0]!;

@@ -5,9 +5,10 @@ use tsify_next::Tsify;
 
 use crate::common::{
     Alignment, BlockPath, BridgeColumn, BridgePageMargins, BridgeWatermark, Color, ControlValue,
-    Direction, DocFormat, FontPriority, ImageWrapMode, LogicalPos, LogicalRange, Point, Rect,
-    RendererDowngrade, TextBoxHop, UnderlineStyle, VerticalScript,
+    Direction, DocFormat, FontPriority, ImageWrapMode, LogicalPos, LogicalRange, PaperSize, Point,
+    Rect, RendererDowngrade, TextBoxHop, UnderlineStyle, VerticalScript,
 };
+use crate::review::{ChangeTarget, MarkupView};
 use crate::table::{
     TableAlignment, TableAutoFit, TableAxis, TableCellsPatch, TableColumnsPatch, TableRowsPatch,
     TableSortKey, TableStyleOptions, TableWidth,
@@ -721,8 +722,9 @@ pub enum Command {
         table_path: BlockPath,
         patch: TablePropertiesPatch,
     },
-    /// Sprint 2 (UI Edition) — set the multi-column layout of the
-    /// section containing `at`. `count == 1` collapses to single
+    /// Sprint 2 (UI Edition) — set the multi-column layout of the sections
+    /// `at` says (issue #998, see [`Command::SetPageSetup`]). `count == 1`
+    /// collapses to single
     /// column (gutter ignored); `count >= 2` enables snake-flow
     /// pagination at the given `gutter_pt`. The engine writes
     /// `Section.columns` and the paginator picks the change up on
@@ -749,20 +751,26 @@ pub enum Command {
         #[tsify(optional)]
         separator: Option<bool>,
     },
-    /// Word's `Ctrl+Enter` — insert a manual page break (U+000C FORM
-    /// FEED, saved as `<w:br w:type="page"/>`) at the caret, replacing
-    /// a non-empty selection like typed text; with a collapsed (or no)
-    /// selection the break lands at `at`. Issue #75: it no longer flips
-    /// `ParaProperties.page_break_before` (the paragraph-format
-    /// property, which the paginator honours on its own). Rejected with
-    /// `Event::Error` inside a table cell and in header/footer stories.
+    /// Word's `Ctrl+Enter` — a manual page break (U+000C FORM FEED, saved as
+    /// `<w:br w:type="page"/>`) at the caret, in place of a non-empty
+    /// selection. The paragraph is split there as Enter splits it, and a
+    /// paragraph that holds only the break goes between the halves, with
+    /// their direct spacing and nothing else of them (issue #1041, measured
+    /// in Word for the web); the caret goes to the start of the second half,
+    /// on the next page. One undo step; recorded in review mode. Without `at`
+    /// it goes to the engine's own caret (the interactive form: the shell's
+    /// copy of the caret lags a click); an explicit `at` counts when nothing
+    /// is selected. Rejected with `Event::Error` inside a table cell and in
+    /// header/footer stories.
     InsertPageBreak {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         at: Option<LogicalPos>,
     },
-    /// Phase 3 (#40) — insert a REAL section break at `at`. The
-    /// paragraph splits at the caret; the text before it becomes the
+    /// Phase 3 (#40) — insert a REAL section break at `at`, else at the start
+    /// of the live selection (Word puts the break in front of what is
+    /// selected; issue #964). The
+    /// paragraph splits there; the text before it becomes the
     /// tail of a new section carrying a copy of the covering section's
     /// full `<w:sectPr>` payload, and the following section begins per
     /// `kind` (Word semantics: `<w:type>` describes how the section it
@@ -969,8 +977,9 @@ pub enum Command {
         range: Option<LogicalRange>,
         borders: BridgeCellBorders,
     },
-    /// Sprint 4 (UI Edition) — set `<w:pgMar>` on the section
-    /// containing `at`. All four edges in points (1 pt = 1/72 inch).
+    /// Sprint 4 (UI Edition) — set `<w:pgMar>` on the sections `at` says
+    /// (issue #998, see [`Command::SetPageSetup`]). All four edges in points
+    /// (1 pt = 1/72 inch).
     SetPageMargins {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
@@ -980,9 +989,11 @@ pub enum Command {
         bottom_pt: f32,
         left_pt: f32,
     },
-    /// Sprint 4 (UI Edition) — flip page orientation on the section
-    /// containing `at`. Swaps `<w:pgSz>` width/height; margins are
-    /// preserved per-edge (no rotation — Word's behavior).
+    /// Sprint 4 (UI Edition) — turn the page of the sections `at` says
+    /// (issue #998, see [`Command::SetPageSetup`]): `<w:pgSz>` width and
+    /// height change places and the margins turn with the paper (issue #974,
+    /// Word's rule): to landscape the left one comes out on top, the top one
+    /// on the right, and back again. A page that lies that way already stays.
     SetPageOrientation {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
@@ -990,8 +1001,8 @@ pub enum Command {
         orientation: PageOrientation,
     },
     /// Issue #705 — Word's Page Setup > Layout > "Section direction": the
-    /// reading direction of the section containing `at`
-    /// (`<w:sectPr><w:bidi/>`). Its columns run right to left; no
+    /// reading direction of the sections `at` says (`<w:sectPr><w:bidi/>`;
+    /// issue #998, see [`Command::SetPageSetup`]). Their columns run right to left; no
     /// paragraph changes direction (that is
     /// [`Command::SetParagraphDirection`]).
     SetSectionDirection {
@@ -1002,7 +1013,9 @@ pub enum Command {
     },
     /// Issue #865 — Word's Layout > Page Borders (`<w:sectPr>
     /// <w:pgBorders>`): change the page borders of the section containing
-    /// `at` and give the result to the pages `pages` names. Where the lines
+    /// `at` and give the result to the pages `pages` names; "this section"
+    /// is every one the selection touches when there is no `at` (issue #998,
+    /// see [`Command::SetPageSetup`]). Where the lines
     /// stand stays each section's own (`w:offsetFrom`, `w:space`); a
     /// section without borders gets Word's 24 pt from the page's edge.
     /// Pages that have these borders already push no undo step. Refused
@@ -1017,7 +1030,8 @@ pub enum Command {
         pages: PageBorderPages,
     },
     /// Issue #865 — Word's Layout > Line Numbers (`<w:sectPr>
-    /// <w:lnNumType>`): number the lines of the section containing `at`, or
+    /// <w:lnNumType>`): number the lines of the sections `at` says (issue
+    /// #998, see [`Command::SetPageSetup`]), or
     /// stop (absent `numbering`). Refused with review mode on like
     /// [`Command::SetPageBorders`].
     SetLineNumbering {
@@ -1062,14 +1076,27 @@ pub enum Command {
     /// Issues #874 / #610 — Word's Page Setup > OK: everything the user
     /// changed there as ONE change of the document, one undo step. A part
     /// left out (or already so) stays as it is; when every part is, there
-    /// is no step. `orientation`, `direction` and `margins` are those of
-    /// the section containing `at`, each as in the command that sets it
+    /// is no step. `paper`, `orientation`, `direction` and `margins` are
+    /// those of its sections, each as in the command that sets it
     /// alone. Refused as a whole (`OutOfRange`) when the margins leave no
-    /// text area on the page as it will lie.
+    /// text area on a page as it will lie.
+    ///
+    /// Issue #998 — which sections every page setup command changes: with
+    /// `at` the one containing it, else every one the live selection touches
+    /// (a caret: its own), in one undo step.
     SetPageSetup {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         at: Option<LogicalPos>,
+        /// Word's "Apply to".
+        #[serde(default, skip_serializing_if = "PageSetupScope::is_default")]
+        #[tsify(optional)]
+        apply_to: PageSetupScope,
+        /// New paper; the page keeps the way it lies (`orientation` turns
+        /// it) and its margins.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        paper: Option<PaperSize>,
         #[serde(default)]
         #[tsify(optional)]
         orientation: Option<PageOrientation>,
@@ -1769,6 +1796,78 @@ pub enum Command {
         #[serde(default)]
         story_rid: String,
     },
+    /// Issues #47 / #67 — how the page shows tracked changes. A view: the
+    /// document, its history and its file stay as they are, and every
+    /// position on the wire keeps addressing the document, not the page.
+    /// Replies `SelectionChanged` (`markup_view`).
+    SetMarkupView {
+        view: MarkupView,
+    },
+    /// Selects a tracked change and goes to it, into a header, a note, a
+    /// text box or a cell if it is there. A view that hides the changes
+    /// gives way to All Markup. Without a change nothing moves.
+    GoToChange {
+        to: ChangeTarget,
+    },
+    /// Accepts (or rejects) the tracked changes the selection touches, of a
+    /// longer change only the part it covers; with a caret, the change it
+    /// stands in. One undo step, none where it touches no change. "Accept
+    /// and move to next" is this and then [`Command::GoToChange`].
+    ResolveSelectedChanges {
+        accept: bool,
+        /// These instead, by `revision_id`: what the journal keeps of a
+        /// decision about the change `GoToChange` had gone to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        changes: Option<Vec<u32>>,
+    },
+    /// Issue #871 — Word's `Ctrl+Shift+Enter`, Layout > Breaks > Column: a
+    /// column break (U+000E, saved as `<w:br w:type="column"/>`) at the
+    /// caret, in place of the selection. The text behind it goes on at the
+    /// top of the next column (the next page from the last one), in the same
+    /// paragraph. Rejected inside a table cell like the page break.
+    InsertColumnBreak,
+    /// Issue #1050 — Word's Insert > Page Numbers: the number of the page in
+    /// a line of its own at the top of the header (footer), in every section
+    /// that shows this kind of page. It replaces the number that band has;
+    /// the same number again changes nothing. One undo step; refused in
+    /// review mode (`CannotTrackChange`). The caret stays where it is, unless
+    /// that header is being edited: then it stands behind the number.
+    InsertPageNumbers {
+        /// `Header` or `Footer`; anything else is an `InvalidArgument`.
+        area: HeaderFooterArea,
+        /// Left and right are those of the page, in every direction of text.
+        place: PageNumberPlace,
+        /// "3 of 12".
+        with_count: bool,
+        /// The kind of page. Absent: the one the caret stands on, which the
+        /// journal fills in (a replay lays nothing out).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        role: Option<crate::BridgeHfRole>,
+    },
+    /// Issue #1050 — take the page numbers out of every header and footer,
+    /// with the words that only go with them. One undo step, none when there
+    /// are none.
+    RemovePageNumbers,
+    /// Issue #1050 — how the pages of the caret's section (that of the story
+    /// being edited) are counted (`<w:pgNumType>`): the format, a `w:fmt`
+    /// value such as `lowerRoman`, and the number of the first page. Absent:
+    /// the count goes on from the section in front. Replies
+    /// `SelectionChanged` (`section_geometry`).
+    SetPageNumbering {
+        format: String,
+        start_at: Option<u32>,
+    },
+}
+
+/// Issue #1050 — where in a header or footer the page number stands.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum PageNumberPlace {
+    Left,
+    Center,
+    Right,
 }
 
 /// Issue #866 — what a cross-reference repeats of its target.
@@ -2014,6 +2113,24 @@ pub struct BridgeBorderStroke {
     pub style: BridgeBorderStyle,
     pub size_eighth_pt: u16,
     pub color: Option<Color>,
+}
+
+/// Issue #998 — Word's "Apply to" in Page Setup
+/// ([`Command::SetPageSetup`]).
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum PageSetupScope {
+    /// The section `at` is in, else every one the selection touches ("This
+    /// section", "Selected sections").
+    #[default]
+    Selection,
+    WholeDocument,
+}
+
+impl PageSetupScope {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// Issue #865 — what [`Command::SetPageBorders`] changes; an absent field

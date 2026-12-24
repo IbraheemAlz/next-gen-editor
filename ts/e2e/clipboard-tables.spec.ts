@@ -1,5 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
+import { copied } from './helpers/clipboard';
 import { boot, settle } from './helpers/editor';
+import { pickTableSize } from './helpers/tables';
 
 /* Issues #617 / #810 — a selection that crosses containers survives the
  * clipboard, through the REAL UI.
@@ -68,7 +70,7 @@ async function tableDoc(page: Page, before: string, cells: string[], after: stri
     await input.focus();
     await page.keyboard.press('Control+A');
     await page.keyboard.type(before);
-    await page.getByRole('button', { name: 'Insert 3×3 table' }).click();
+    await pickTableSize(page);
     await expect(page.locator('.a11y-mirror td[role="gridcell"]')).toHaveCount(9);
     await input.focus();
     for (const [i, text] of cells.entries()) {
@@ -157,14 +159,9 @@ async function merge(
     await settle(page);
 }
 
-/** Put `marker` on the clipboard, press `key`, and wait for its write. */
-async function copyKey(page: Page, key: 'Control+c' | 'Control+x'): Promise<string> {
-    await page.evaluate(() => navigator.clipboard.writeText('marker'));
-    await page.keyboard.press(key);
-    const plain = (): Promise<string> =>
-        page.evaluate(() => navigator.clipboard.readText().catch(() => 'marker'));
-    await expect.poll(plain, { timeout: 10_000 }).not.toBe('marker');
-    return plain();
+/** Press `key`; the plain text it puts on the clipboard. */
+async function copyKey(page: Page, key: 'Control+c' | 'Control+x'): Promise<unknown> {
+    return (await copied(page, () => page.keyboard.press(key)))['text/plain'];
 }
 
 /** Press Ctrl+V and wait for `want` (the paste lands asynchronously). */

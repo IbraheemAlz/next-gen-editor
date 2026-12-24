@@ -1,7 +1,8 @@
 /**
- * Issue #449 — which shelf controls the open document's protection would
- * refuse, so a control can render `disabled` (with the reason) instead of
- * dispatching into a typed `Protected` refusal and a toast.
+ * Issue #449 — which shelf controls the open document's protection, or
+ * (issue #47) the Original view, would refuse, so a control can render
+ * `disabled` (with the reason) instead of dispatching into a typed refusal
+ * and a toast.
  *
  * The engine's `protection_gate` (`crates/engine-wasm/src/protection_gate.rs`)
  * is the rule; this module only ASKS it, it never restates it:
@@ -28,13 +29,14 @@
  *
  * DOM-free and Solid-free: unit-tested in `protection.test.ts`.
  */
-import { commandMeta, protectionAdmits } from './commandMeta.generated';
+import { commandMeta, ORIGINAL_VIEW_ADMITS, protectionAdmits } from './commandMeta.generated';
 import type { EditorCommands } from './createEditorCommands';
 import { FACADE_METHOD_COMMANDS } from './facadeMap';
 import type { ProtectionMode } from './types';
 
 /** What a refusal is derived from: the enforced mode (`undefined` for an
- *  unrestricted document) and whether a story is being edited. */
+ *  unrestricted document), whether a story is being edited, and whether the
+ *  page shows the original (`SET_MARKUP_VIEW`), where nothing is edited. */
 export interface ProtectionContext {
     readonly mode: ProtectionMode | undefined;
     readonly inStory: boolean;
@@ -42,10 +44,13 @@ export interface ProtectionContext {
      *  locked: the engine's control gate refuses run formatting there,
      *  whatever the document's protection. */
     readonly contentLocked?: boolean;
+    readonly original?: boolean;
 }
 
 /** Why a command would be refused. */
 export type ProtectionRefusalKind =
+    /** The page shows the original. */
+    | 'original'
     /** The mode does not admit the command's class. */
     | 'mode'
     /** The mode admits the class, but a story is being edited. */
@@ -55,7 +60,8 @@ export type ProtectionRefusalKind =
 
 export interface ProtectionRefusal {
     readonly kind: ProtectionRefusalKind;
-    /** `undefined` when a content control refuses (`kind: 'control'`). */
+    /** `undefined` when a content control refuses (`kind: 'control'`), and
+     *  for `'original'`. */
     readonly mode: ProtectionMode | undefined;
     /** The command the refusal was computed for (a facade method that
      *  dispatches several reports the first one refused). */
@@ -89,9 +95,18 @@ export function commandRefusal(
     type: string,
 ): ProtectionRefusal | undefined {
     const { mode } = context;
+    const { protection } = commandMeta(type);
+    if (context.original === true && !ORIGINAL_VIEW_ADMITS.includes(protection)) {
+        return {
+            kind: 'original',
+            mode: undefined,
+            command: type,
+            title: 'Not available in the Original view: choose another markup view to edit',
+        };
+    }
     if (
         context.contentLocked === true &&
-        (commandMeta(type).protection === 'formatting' || CHANGES_CHARACTERS.has(type))
+        (protection === 'formatting' || CHANGES_CHARACTERS.has(type))
     ) {
         return {
             kind: 'control',
@@ -101,7 +116,7 @@ export function commandRefusal(
         };
     }
     if (mode === undefined) return undefined;
-    if (commandMeta(type).protection === 'exempt') return undefined;
+    if (protection === 'exempt') return undefined;
     const phrase = PROTECTION_MODE_PHRASE[mode];
     if (!protectionAdmits(mode, type)) {
         return {
@@ -130,7 +145,13 @@ export function methodRefusal(
     context: ProtectionContext,
     ...methods: readonly (keyof EditorCommands)[]
 ): ProtectionRefusal | undefined {
-    if (context.mode === undefined && context.contentLocked !== true) return undefined;
+    if (
+        context.mode === undefined &&
+        context.contentLocked !== true &&
+        context.original !== true
+    ) {
+        return undefined;
+    }
     for (const method of methods) {
         const target = FACADE_METHOD_COMMANDS[method];
         if (typeof target === 'string') continue;

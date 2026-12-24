@@ -78,14 +78,14 @@ const STORIES: Story[] = [
         badge: 'Footnote 1',
         area: 'Footnote',
         part: 'word/footnotes.xml',
-        opens: '\u{FFFC} ',
+        opens: ' ',
         enter: button('Insert footnote'),
     },
     {
         badge: 'Endnote 1',
         area: 'Endnote',
         part: 'word/endnotes.xml',
-        opens: '\u{FFFC} ',
+        opens: ' ',
         enter: button('Insert endnote'),
     },
     {

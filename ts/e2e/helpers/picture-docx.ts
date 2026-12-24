@@ -103,7 +103,7 @@ export function docxPackage(p: {
     for (const m of p.media ?? []) entries.push(m);
     const eocd = new Uint8Array(22);
     new DataView(eocd.buffer).setUint32(0, 0x06054b50, true);
-    let zip = eocd;
+    let zip: Uint8Array = eocd;
     for (const [name, data] of entries) zip = appendStoredEntry(zip, name, data);
     return zip;
 }
