@@ -2547,9 +2547,10 @@ pub struct SourceMarker {
     /// starts. The writer re-emits the marker at the same slot among the
     /// boundaries it writes at that offset, clamped to what is there —
     /// so an edit that moved the marker or a wrapper can never make it
-    /// cross one. Only meaningful on unpaired markers (a content
-    /// control's opener / closer pair always sits between). Skipped when
-    /// 0, so a pre-#384 snapshot encodes unchanged.
+    /// cross one. The two ends of a source wrapper ([`MarkerRole::Open`] /
+    /// [`MarkerRole::Close`]) have theirs too (issue #272): their ranges say
+    /// what is around what, and the slot decides between two that cover the
+    /// same text. Skipped when 0, so a pre-#384 snapshot encodes unchanged.
     #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub closes_after: u8,
     #[serde(default, skip_serializing_if = "is_zero_u8")]
@@ -2640,6 +2641,12 @@ pub enum MarkerRole {
 impl MarkerRole {
     pub fn is_verbatim(&self) -> bool {
         matches!(self, Self::Verbatim)
+    }
+
+    /// `true` for markup that stands beside the runs, `false` for what
+    /// belongs into one.
+    pub fn stands_between_runs(&self) -> bool {
+        !matches!(self, Self::Break)
     }
 
     /// `true` for markup that must survive stale offsets.
@@ -2786,7 +2793,7 @@ impl SourceMarkup {
         m.drop_breaks(s, e);
         bookmarks::drop_emptied(&mut m.markers, s, e);
         /* Issue #862 — a content control removed with its surroundings. */
-        content_control::drop_covered_controls(&mut m.markers, s, e);
+        content_control::drop_covered_wrappers(&mut m.markers, s, e);
         for mk in &mut m.markers {
             mk.at = map(mk.at);
         }

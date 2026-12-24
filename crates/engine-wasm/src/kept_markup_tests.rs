@@ -79,10 +79,36 @@ fn added<'a>(source: &str, out: &'a str) -> Option<&'a str> {
     (out.as_bytes()[head + more..] == source.as_bytes()[head..]).then(|| &out[head..head + more])
 }
 
+/// The tags of `xml` with the text behind each, sorted.
+fn tokens(xml: &str) -> Vec<&str> {
+    let mut all: Vec<&str> = xml.split('<').collect();
+    all.sort_unstable();
+    all
+}
+
+/// Whether `out` is `source` in another order with one more run, "X", as
+/// the last one of a content control.
+fn in_the_control(source: &str, out: &str) -> bool {
+    let mut left = tokens(out);
+    for t in ["/w:r>", "/w:t>", "w:r>", "w:t>X"] {
+        let Some(i) = left.iter().position(|l| *l == t) else {
+            return false;
+        };
+        left.remove(i);
+    }
+    left == tokens(source) && out.contains("X</w:t></w:r></w:sdtContent>")
+}
+
 /// Type at every place of the paragraph `<w:p>{inner}</w:p>`, whose text is
 /// `text`: the save holds the source and what was typed, and opens as the
 /// same document.
 fn typing_keeps(what: &str, inner: &str, text: &str) {
+    typing_keeps_but(what, inner, text, None);
+}
+
+/// [`typing_keeps`]; at `own` a content control ends that takes the text in
+/// where the element around it does not.
+fn typing_keeps_but(what: &str, inner: &str, text: &str, own: Option<usize>) {
     for place in [Place::Body, Place::Cell] {
         let source = place.body(&format!("<w:p>{inner}</w:p>"));
         let file = docx_with_styles(&source, "");
@@ -93,11 +119,12 @@ fn typing_keeps(what: &str, inner: &str, text: &str) {
             let typed = place.text(&e);
             let saved = save(&mut e);
             let out = body_of(&saved);
-            let more = added(&source, &out);
-            assert!(
-                more.is_some_and(|m| m.contains('X')),
-                "{what}, {place:?}, typed at {at}:\n{source}\n{out}"
-            );
+            let kept = if own == Some(at) {
+                in_the_control(&source, &out)
+            } else {
+                added(&source, &out).is_some_and(|m| m.contains('X'))
+            };
+            assert!(kept, "{what}, {place:?}, typed at {at}:\n{source}\n{out}");
             let mut again = open(saved);
             assert_eq!(place.text(&again), typed, "{what}, {place:?}, at {at}");
             assert_eq!(body_of(&save(&mut again)), out, "{what}: an unedited save");
@@ -113,6 +140,25 @@ fn run(text: &str) -> String {
 fn around(open: &str, close: &str) -> String {
     let (one, two, six) = (run("one"), run("two"), run("six"));
     format!("{one}{open}{two}{close}{six}")
+}
+
+/// The file whose paragraph is `inner` in `place`, open.
+fn opened(place: Place, inner: &str) -> Engine {
+    let source = place.body(&format!("<w:p>{inner}</w:p>"));
+    open(docx_with_styles(&source, ""))
+}
+
+/// Select `[from, to)` of the paragraph and press Backspace.
+fn delete(e: &mut Engine, place: Place, from: u32, to: u32) {
+    let (start, end) = (place.at(from), place.at(to));
+    let caret = end.clone();
+    let range = BridgeLogicalRange { start, end };
+    apply(e, Command::SetSelection { range, caret });
+    let back = Command::DeleteAtCaret {
+        forward: false,
+        by_word: false,
+    };
+    apply(e, back);
 }
 
 const INS: &str = "<w:ins w:id=\"1\" w:author=\"A\" w:date=\"2026-01-01T00:00:00Z\">";
@@ -199,5 +245,189 @@ fn a_direction_wrapper_keeps_its_side_of_a_link_a_field_and_a_change() {
         typing_keeps("a bookmark around it", &outside, &text);
         let inside = around(&format!("{dir}{mark}"), &format!("{end}{end_dir}"));
         typing_keeps("a bookmark in it", &inside, &text);
+    }
+}
+
+/// A content control or a smart tag that begins or ends where a link, a
+/// tracked change or a field does stays on its side of it (issue #272).
+/// Text typed at the end of a control goes into the control, and not into
+/// the link it ends in: only then the control is around the link.
+#[test]
+fn a_wrapper_keeps_its_side_of_a_link_a_change_and_a_field() {
+    let sdt = "<w:sdt><w:sdtPr><w:id w:val=\"5\"/></w:sdtPr><w:sdtContent>";
+    let tag = "<w:smartTag w:uri=\"urn:x\" w:element=\"place\">";
+    let around = [
+        ("<w:hyperlink w:anchor=\"x\">", "</w:hyperlink>"),
+        (INS, "</w:ins>"),
+        ("<w:fldSimple w:instr=\" AUTHOR \">", "</w:fldSimple>"),
+        (
+            "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>\
+             <w:r><w:instrText xml:space=\"preserve\"> AUTHOR </w:instrText></w:r>\
+             <w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>",
+            "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>",
+        ),
+    ];
+    let (one, two, six) = (run("one"), run("two"), run("six"));
+    for (open, close) in [(sdt, "</w:sdtContent></w:sdt>"), (tag, "</w:smartTag>")] {
+        for (start, end) in around {
+            for inner in [
+                format!("{one}{start}{open}{two}{close}{end}{six}"),
+                format!("{one}{open}{start}{two}{end}{close}{six}"),
+                format!("{start}{open}{one}{close}{two}{end}{six}"),
+                format!("{one}{start}{two}{open}{six}{close}{end}"),
+                format!("{open}{start}{one}{end}{two}{close}{six}"),
+                format!("{one}{open}{two}{start}{six}{end}{close}"),
+            ] {
+                let shared = format!("{close}{end}");
+                let own = (open == sdt)
+                    .then(|| inner.find(&shared))
+                    .flatten()
+                    .map(|at| inner[..at].matches("<w:t>").count() * 3);
+                typing_keeps_but("shared ends", &inner, "onetwosix", own);
+            }
+        }
+    }
+}
+
+/// Three and four elements around the same word, in every order the schema
+/// allows: a link holds changes and fields, all of them hold wrappers.
+#[test]
+fn wrappers_between_a_link_a_change_and_a_field_keep_their_places() {
+    let link = ("<w:hyperlink w:anchor=\"x\">", "</w:hyperlink>");
+    let ins = (INS, "</w:ins>");
+    let field = (
+        "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>\
+         <w:r><w:instrText xml:space=\"preserve\"> AUTHOR </w:instrText></w:r>\
+         <w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>",
+        "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>",
+    );
+    let tag = (
+        "<w:smartTag w:uri=\"urn:x\" w:element=\"place\">",
+        "</w:smartTag>",
+    );
+    let xml = (
+        "<w:customXml w:element=\"a\"><w:customXmlPr><w:attr w:name=\"n\" w:val=\"v\"/></w:customXmlPr>",
+        "</w:customXml>",
+    );
+    for nest in [
+        [tag, link, ins],
+        [link, tag, ins],
+        [link, ins, tag],
+        [link, tag, field],
+        [ins, tag, field],
+        [tag, link, xml],
+        [link, tag, xml],
+    ] {
+        let mut inner = run("two");
+        for (open, close) in nest.iter().rev() {
+            inner = format!("{open}{inner}{close}");
+        }
+        typing_keeps(
+            "one in the other",
+            &format!("{}{inner}{}", run("one"), run("six")),
+            "onetwosix",
+        );
+    }
+    let deep = [link, tag, ins, xml, field];
+    let mut inner = run("two");
+    for (open, close) in deep.iter().rev() {
+        inner = format!("{open}{inner}{close}");
+    }
+    typing_keeps("five", &inner, "two");
+    let again = inner.replace("w:id=\"1\"", "w:id=\"2\"");
+    typing_keeps("twice", &format!("{inner}{again}"), "twotwo");
+}
+
+/// What marked a word goes with the word, and stays around the part of it
+/// that is left.
+#[test]
+fn what_marked_a_word_goes_with_the_word() {
+    let marks = [
+        (
+            "<w:bookmarkStart w:id=\"3\" w:name=\"Here\"/>",
+            "<w:bookmarkEnd w:id=\"3\"/>",
+        ),
+        (
+            "<w:smartTag w:uri=\"urn:x\" w:element=\"place\">",
+            "</w:smartTag>",
+        ),
+        (
+            "<mc:AlternateContent><mc:Choice Requires=\"w14\">",
+            "</mc:Choice><mc:Fallback><w:r><w:t>two</w:t></w:r></mc:Fallback>\
+             </mc:AlternateContent>",
+        ),
+    ];
+    let runs = |left: [&str; 3]| -> String {
+        let of = |t: &&str| if t.is_empty() { String::new() } else { run(t) };
+        left.iter().map(of).collect()
+    };
+    for place in [Place::Body, Place::Cell] {
+        for (open_tag, close_tag) in marks {
+            for (from, to, left) in [
+                (3, 6, ["one", "", "six"]),
+                (2, 7, ["on", "", "ix"]),
+                (3, 7, ["one", "", "ix"]),
+                (2, 6, ["on", "", "six"]),
+            ] {
+                let mut e = opened(place, &around(open_tag, close_tag));
+                delete(&mut e, place, from, to);
+                let expected = place.body(&format!("<w:p>{}</w:p>", runs(left)));
+                assert_eq!(body_of(&save(&mut e)), expected, "{place:?} {from}..{to}");
+                apply(&mut e, Command::Undo);
+                let source = place.body(&format!("<w:p>{}</w:p>", around(open_tag, close_tag)));
+                assert_eq!(body_of(&save(&mut e)), source, "{place:?}: undone");
+            }
+            for (from, to, left) in [
+                (4, 5, ["one", "to", "six"]),
+                (3, 5, ["one", "o", "six"]),
+                (2, 4, ["on", "wo", "six"]),
+                (5, 7, ["one", "tw", "ix"]),
+            ] {
+                let mut e = opened(place, &around(open_tag, close_tag));
+                delete(&mut e, place, from, to);
+                let inner = format!(
+                    "{}{open_tag}{}{close_tag}{}",
+                    run(left[0]),
+                    run(left[1]),
+                    run(left[2])
+                );
+                let expected = place.body(&format!("<w:p>{inner}</w:p>"));
+                assert_eq!(body_of(&save(&mut e)), expected, "{place:?} {from}..{to}");
+            }
+        }
+    }
+}
+
+/// Enter inside a bookmark leaves its two ends in two paragraphs, and
+/// Backspace joins them again: the file is the one from before.
+#[test]
+fn a_bookmark_outlives_enter_and_backspace() {
+    let start = "<w:bookmarkStart w:id=\"3\" w:name=\"Here\"/>";
+    let end = "<w:bookmarkEnd w:id=\"3\"/>";
+    for place in [Place::Body, Place::Cell] {
+        let inner = around(start, end);
+        let mut e = opened(place, &inner);
+        let at = place.at(4);
+        let range = BridgeLogicalRange {
+            start: at.clone(),
+            end: at.clone(),
+        };
+        apply(&mut e, Command::SetSelection { range, caret: at });
+        apply(&mut e, Command::SplitParagraph { at: None });
+        let split = body_of(&save(&mut e));
+        let (first, second) = split.split_once("</w:p>").expect("two paragraphs");
+        assert!(first.contains(&format!("{start}{}", run("t"))), "{split}");
+        assert!(second.contains(&format!("{}{end}", run("wo"))), "{split}");
+        let back = Command::DeleteAtCaret {
+            forward: false,
+            by_word: false,
+        };
+        apply(&mut e, back);
+        let joined = body_of(&save(&mut e));
+        assert_eq!(
+            joined,
+            place.body(&format!("<w:p>{inner}</w:p>")),
+            "{place:?}"
+        );
     }
 }

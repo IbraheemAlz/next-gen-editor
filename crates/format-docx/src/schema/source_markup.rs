@@ -497,11 +497,9 @@ impl MarkupCapture {
     }
 
     /// Issue #384 — record `m` with its slot among the wrapper boundaries
-    /// read since the last content (unpaired markers only: a content
-    /// control's opener / closer always sits between the ends and the
-    /// starts, so the two can never cross a regenerated wrapper).
+    /// read since the last content.
     fn push_marker(&mut self, mut m: SourceMarker) {
-        if matches!(m.role, MarkerRole::Verbatim | MarkerRole::Content) {
+        if m.role.stands_between_runs() {
             m.opens_before = u8::try_from(self.bounds.opens.len()).unwrap_or(u8::MAX);
         }
         self.markers.push(m);
@@ -552,7 +550,7 @@ impl MarkupCapture {
         }
         let from = self.bounds.close_from.min(self.markers.len());
         for m in &mut self.markers[from..] {
-            if matches!(m.role, MarkerRole::Verbatim | MarkerRole::Content) && m.opens_before == 0 {
+            if m.role.stands_between_runs() && m.opens_before == 0 {
                 m.closes_after = m.closes_after.saturating_add(1);
             }
         }

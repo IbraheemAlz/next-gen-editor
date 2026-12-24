@@ -87,6 +87,9 @@ mod drawing;
 /// Issues #60 / #242 / #285 — the relationships of the links a save writes.
 #[path = "writer_links.rs"]
 mod links;
+/// Issues #272 / #458 — which of two wrappers that share an end is outside.
+#[path = "writer_wrapper_sides.rs"]
+mod wrapper_sides;
 
 use links::{LinkIds, any_paragraph, has_external_link, open_hyperlink};
 
@@ -2177,6 +2180,7 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
         format_change::with_format_change(style, para, off)
     };
 
+    let mut sides = wrapper_sides::Sides::default();
     let mut rev_stack: Vec<&Revision> = Vec::new();
     let mut field_stack: Vec<&Field> = Vec::new();
     /* Issue #246 — per open field, the source closing bytes chosen when
@@ -2219,7 +2223,8 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
         fldChar run emits before the surrounding `</w:ins>` close. */
         while let Some(top) = field_stack.last() {
             if (top.end as usize) <= lo {
-                close_field(field_close.pop().flatten(), bounds.close());
+                let piece = bounds.close(top.start, top.end);
+                close_field(field_close.pop().flatten(), piece);
                 field_stack.pop();
             } else {
                 break;
@@ -2229,7 +2234,7 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
         emits inner closes first, preserving well-formed nesting. */
         while let Some(top) = rev_stack.last() {
             if (top.end as usize) <= lo {
-                emit_revision_close(top.kind, bounds.close());
+                emit_revision_close(top.kind, bounds.close(top.start, top.end));
                 rev_stack.pop();
             } else {
                 break;
@@ -2240,7 +2245,7 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
         close above. */
         while let Some(top) = hyperlink_stack.last() {
             if (top.end as usize) <= lo {
-                bounds.close().push_str("</w:hyperlink>");
+                bounds.close(top.start, top.end).push_str("</w:hyperlink>");
                 hyperlink_stack.pop();
             } else {
                 break;
@@ -2272,7 +2277,7 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
             {
                 let mut piece = String::new();
                 if open_hyperlink(h, hyperlink_rel_map, &mut piece) {
-                    bounds.opens.push(piece);
+                    bounds.open(h.start, h.end).push_str(&piece);
                     hyperlink_stack.push(h);
                 }
             }
@@ -2288,7 +2293,7 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
                     .iter()
                     .any(|x| std::ptr::eq(*x as *const _, *r as *const _))
             {
-                emit_revision_open(r, bounds.open());
+                emit_revision_open(r, bounds.open(r.start, r.end));
                 rev_stack.push(r);
             }
         }
@@ -2304,7 +2309,8 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
                     .iter()
                     .any(|x| std::ptr::eq(*x as *const _, *f as *const _))
             {
-                field_close.push(open_field(f, para, in_del, bounds.open()));
+                let piece = bounds.open(f.start, f.end);
+                field_close.push(open_field(f, para, in_del, piece));
                 field_stack.push(f);
             }
         }
@@ -2326,6 +2332,7 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
             &bounds,
             &synth[synth_from..synth_cursor],
             &markers[marker_from..marker_cursor],
+            &mut sides,
             &push_synth,
             &push_marker,
             out,
@@ -2400,14 +2407,15 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
     revision closes (field wrappers nest inside revision wrappers), and
     hyperlinks — the outermost wrapper — drain last. */
     let mut bounds = Boundaries::default();
-    while field_stack.pop().is_some() {
-        close_field(field_close.pop().flatten(), bounds.close());
+    while let Some(top) = field_stack.pop() {
+        let piece = bounds.close(top.start, top.end);
+        close_field(field_close.pop().flatten(), piece);
     }
     while let Some(top) = rev_stack.pop() {
-        emit_revision_close(top.kind, bounds.close());
+        emit_revision_close(top.kind, bounds.close(top.start, top.end));
     }
-    while hyperlink_stack.pop().is_some() {
-        bounds.close().push_str("</w:hyperlink>");
+    while let Some(top) = hyperlink_stack.pop() {
+        bounds.close(top.start, top.end).push_str("</w:hyperlink>");
     }
     bounds.span_events(&span_events[span_cursor.min(span_events.len())..]);
     /* Markers at the paragraph end (a trailing `_GoBack` bookmark, the
@@ -2417,6 +2425,7 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
         &bounds,
         &synth[synth_cursor.min(synth.len())..],
         &markers[marker_cursor.min(markers.len())..],
+        &mut sides,
         &push_synth,
         &push_marker,
         out,
@@ -2430,21 +2439,36 @@ fn emit_styled_runs_with_objects(para: &Paragraph, sink: &mut String, hyperlink_
 /// starts — outermost first), each one piece.
 #[derive(Default)]
 struct Boundaries {
-    closes: Vec<String>,
-    opens: Vec<String>,
+    closes: Vec<Piece>,
+    opens: Vec<Piece>,
+}
+
+/// One end or start of a wrapper the writer makes.
+#[derive(Default)]
+struct Piece {
+    xml: String,
+    /// The text the wrapper covers; `None` for one end of a field over
+    /// several paragraphs.
+    covers: Option<(usize, usize)>,
 }
 
 impl Boundaries {
-    /// A fresh end piece to write into.
-    fn close(&mut self) -> &mut String {
-        self.closes.push(String::new());
-        self.closes.last_mut().expect("just pushed")
+    /// A fresh end piece of the wrapper around `[start, end)` to write into.
+    fn close(&mut self, start: u32, end: u32) -> &mut String {
+        Self::piece(&mut self.closes, start, end)
     }
 
-    /// A fresh start piece to write into.
-    fn open(&mut self) -> &mut String {
-        self.opens.push(String::new());
-        self.opens.last_mut().expect("just pushed")
+    /// A fresh start piece of the wrapper around `[start, end)`.
+    fn open(&mut self, start: u32, end: u32) -> &mut String {
+        Self::piece(&mut self.opens, start, end)
+    }
+
+    fn piece(of: &mut Vec<Piece>, start: u32, end: u32) -> &mut String {
+        of.push(Piece {
+            covers: Some((start as usize, end as usize)),
+            ..Piece::default()
+        });
+        &mut of.last_mut().expect("just pushed").xml
     }
 
     /// Issue #81 — the multi-paragraph field events due here: tails are
@@ -2454,17 +2478,19 @@ impl Boundaries {
     fn span_events(&mut self, due: &[(usize, u8, &Field)]) {
         let is_head = |f: &Field| f.span == Some(engine::FieldSpan::Head);
         if !due.is_empty() && due.iter().all(|(_, _, f)| is_head(f)) {
-            let mut heads: Vec<String> = Vec::with_capacity(due.len() + self.opens.len());
+            let mut heads: Vec<Piece> = Vec::with_capacity(due.len() + self.opens.len());
             for (_, _, f) in due {
-                let mut piece = String::new();
-                emit_span_event(f, &mut piece);
+                let mut piece = Piece::default();
+                emit_span_event(f, &mut piece.xml);
                 heads.push(piece);
             }
             heads.append(&mut self.opens);
             self.opens = heads;
         } else {
             for (_, _, f) in due {
-                emit_span_event(f, self.close());
+                let mut piece = Piece::default();
+                emit_span_event(f, &mut piece.xml);
+                self.closes.push(piece);
             }
         }
     }
@@ -2475,37 +2501,34 @@ impl Boundaries {
 /// marker after `opens_before` starts when that is non-zero, else before
 /// the last `closes_after` ends (each clamped to what is there); the
 /// synthesized endpoints, and every marker at the default slot, between
-/// the ends and the starts — always a legal run-level position.
+/// the ends and the starts — always a legal run-level position. The ends of
+/// a source wrapper keep to their side of every boundary
+/// ([`wrapper_sides`]).
 fn emit_boundaries(
     bounds: &Boundaries,
     synth: &[comment_anchors::TreeAnchor],
     markers: &[OutMarker<'_>],
+    sides: &mut wrapper_sides::Sides,
     push_synth: &impl Fn(&comment_anchors::TreeAnchor, &mut String),
     push_marker: &impl Fn(&OutMarker<'_>, &mut String),
     out: &mut String,
 ) {
     let n_c = bounds.closes.len();
     let total = n_c + bounds.opens.len();
-    let slot = |m: &OutMarker<'_>| {
-        if m.opens_before > 0 {
-            n_c + (m.opens_before as usize).min(bounds.opens.len())
-        } else {
-            n_c - (m.closes_after as usize).min(n_c)
-        }
-    };
+    let places = wrapper_sides::places(bounds, markers, sides);
     for i in 0..=total {
         if i == n_c {
             for a in synth {
                 push_synth(a, out);
             }
         }
-        for m in markers.iter().filter(|m| slot(m) == i) {
+        for (m, _) in markers.iter().zip(&places).filter(|(_, at)| **at == i) {
             push_marker(m, out);
         }
         if i < n_c {
-            out.push_str(&bounds.closes[i]);
+            out.push_str(&bounds.closes[i].xml);
         } else if i < total {
-            out.push_str(&bounds.opens[i - n_c]);
+            out.push_str(&bounds.opens[i - n_c].xml);
         }
     }
 }
@@ -2573,7 +2596,7 @@ struct PlacedMarker<'a> {
     kind: PlacedKind,
     /// Issue #243 — set on a comment-anchor marker.
     comment: Option<engine::CommentAnchor>,
-    /// Issue #384 — `(closes_after, opens_before)` of a plain marker.
+    /// Issue #384 — `(closes_after, opens_before)`.
     slot: (u8, u8),
 }
 
@@ -2588,16 +2611,41 @@ struct OutMarker<'a> {
     /// `at` ([`engine::SourceMarker::closes_after`] / `opens_before`).
     closes_after: u8,
     opens_before: u8,
+    /// Set on the two ends of a source wrapper.
+    pair: Option<PairEnd>,
 }
 
-impl<'a> From<PlacedMarker<'a>> for OutMarker<'a> {
-    fn from(p: PlacedMarker<'a>) -> Self {
+/// One end of source wrapper `pair`, which covers `[start, end)`.
+#[derive(Clone, Copy)]
+struct PairEnd {
+    pair: usize,
+    start: usize,
+    end: usize,
+    opens: bool,
+}
+
+impl<'a> OutMarker<'a> {
+    fn new(p: PlacedMarker<'a>, pairs: &[(u32, usize, usize)]) -> Self {
+        let end_of = |pair: usize, opens| {
+            let (_, start, end) = pairs[pair];
+            Some(PairEnd {
+                pair,
+                start,
+                end,
+                opens,
+            })
+        };
         OutMarker {
             at: p.at,
             xml: p.xml,
             comment: p.comment,
             closes_after: p.slot.0,
             opens_before: p.slot.1,
+            pair: match p.kind {
+                PlacedKind::Plain => None,
+                PlacedKind::Open(i) => end_of(i, true),
+                PlacedKind::Close(i) => end_of(i, false),
+            },
         }
     }
 }
@@ -2619,21 +2667,15 @@ struct MarkIn<'a> {
     xml: &'a [u8],
     role: MarkInRole<'a>,
     comment: Option<engine::CommentAnchor>,
+    /// Issue #384 — `(closes_after, opens_before)` among the wrapper
+    /// boundaries at the marker's offset (`(0, 0)` when stale).
+    slot: (u8, u8),
 }
 
 enum MarkInRole<'a> {
-    /// Issue #384 — `slot` = `(closes_after, opens_before)` among the
-    /// wrapper boundaries at the marker's offset (`(0, 0)` when stale).
-    Plain {
-        slot: (u8, u8),
-    },
-    Open {
-        id: u32,
-        close_xml: &'a [u8],
-    },
-    Close {
-        id: u32,
-    },
+    Plain,
+    Open { id: u32, close_xml: &'a [u8] },
+    Close { id: u32 },
 }
 
 /// Issue #357 — the wrapper markers the bidi controls of `text` stand for
@@ -2667,6 +2709,7 @@ fn bidi_wrapper_markers(text: &str) -> Vec<MarkIn<'static>> {
                     close_xml,
                 },
                 comment: None,
+                slot: (0, 0),
             });
             open.push(next_id);
             next_id -= 1;
@@ -2685,6 +2728,7 @@ fn bidi_wrapper_markers(text: &str) -> Vec<MarkIn<'static>> {
                 xml: close_xml,
                 role: MarkInRole::Close { id },
                 comment: None,
+                slot: (0, 0),
             });
         }
     }
@@ -2692,11 +2736,10 @@ fn bidi_wrapper_markers(text: &str) -> Vec<MarkIn<'static>> {
 }
 
 /// `true` when the wrapper range `w` and the content control `[s, e)`
-/// nest as the writer emits them at shared offsets (markers between the
-/// closes and the opens of the regenerated wrappers): disjoint, the
-/// wrapper inside the control, or the wrapper strictly around it.
+/// nest: disjoint, or one inside the other. Where they share an end,
+/// [`wrapper_sides`] puts the one inside the other.
 fn nests_with(s: usize, e: usize, (ws, we): (usize, usize)) -> bool {
-    we <= s || ws >= e || (s <= ws && we <= e) || (ws < s && we > e)
+    we <= s || ws >= e || (s <= ws && we <= e) || (ws <= s && we >= e)
 }
 
 /// Issues #199 / #244 / #245 — the paragraph's source markers to re-emit,
@@ -2717,7 +2760,8 @@ fn nests_with(s: usize, e: usize, (ws, we): (usize, usize)) -> bool {
 ///   nests with every wrapper and with each other, and then emitted in a
 ///   constructed order (closes innermost first, plain markers, opens
 ///   outermost first) — the control keeps its content, at a slightly wider
-///   range, noted as [`WriteNote::InlineWrapperWidened`].
+///   range, noted as [`WriteNote::InlineWrapperWidened`]. On which side of
+///   the boundaries at its own ends it stands is [`wrapper_sides`]'.
 fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> Vec<OutMarker<'a>> {
     let len = para.text.len();
     let floor = |at: u32| {
@@ -2754,17 +2798,16 @@ fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> V
                             MarkInRole::Open { id: *id, close_xml }
                         }
                         engine::MarkerRole::Close { id } => MarkInRole::Close { id: *id },
-                        /* Issue #384 — a stale marker's slot no longer
-                        means anything: between the ends and the starts. */
-                        _ => MarkInRole::Plain {
-                            slot: if valid {
-                                (mk.closes_after, mk.opens_before)
-                            } else {
-                                (0, 0)
-                            },
-                        },
+                        _ => MarkInRole::Plain,
                     },
                     comment: mk.comment,
+                    /* Issue #384 — a stale marker's slot no longer means
+                    anything: between the ends and the starts. */
+                    slot: if valid {
+                        (mk.closes_after, mk.opens_before)
+                    } else {
+                        (0, 0)
+                    },
                 }),
         );
         if !valid && !kept.is_empty() {
@@ -2795,7 +2838,7 @@ fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> V
     /* Per pair: (id, [start, end)). */
     let mut pairs: Vec<(u32, usize, usize)> = Vec::new();
     for mk in kept {
-        let at = mk.at;
+        let (at, slot) = (mk.at, mk.slot);
         match mk.role {
             MarkInRole::Open { id, close_xml } => {
                 stack.push((id, close_xml, pairs.len()));
@@ -2805,7 +2848,7 @@ fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> V
                     xml: mk.xml,
                     kind: PlacedKind::Open(pairs.len() - 1),
                     comment: None,
-                    slot: (0, 0),
+                    slot,
                 });
             }
             MarkInRole::Close { id } => {
@@ -2820,14 +2863,14 @@ fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> V
                         xml: if own { mk.xml } else { close_xml },
                         kind: PlacedKind::Close(pi),
                         comment: None,
-                        slot: (0, 0),
+                        slot,
                     });
                     if own {
                         break;
                     }
                 }
             }
-            MarkInRole::Plain { slot } => placed.push(PlacedMarker {
+            MarkInRole::Plain => placed.push(PlacedMarker {
                 at,
                 xml: mk.xml,
                 kind: PlacedKind::Plain,
@@ -2853,7 +2896,10 @@ fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> V
     if !conflict(&pairs) {
         /* Natural source order: stack-balanced, and monotone in offset. */
         placed.sort_by_key(|p| p.at);
-        return placed.into_iter().map(OutMarker::from).collect();
+        return placed
+            .into_iter()
+            .map(|p| OutMarker::new(p, &pairs))
+            .collect();
     }
     /* Widen to a fixpoint (ranges only grow, bounded by [0, len]; the
     round cap is a backstop — at worst every pair spans the paragraph,
@@ -2930,7 +2976,10 @@ fn positioned_markers<'a>(para: &'a Paragraph, wrappers: &[(usize, usize)]) -> V
         })
         .collect();
     keyed.sort_by_key(|(k, _)| *k);
-    keyed.into_iter().map(|(_, p)| OutMarker::from(p)).collect()
+    keyed
+        .into_iter()
+        .map(|(_, p)| OutMarker::new(p, &pairs))
+        .collect()
 }
 
 thread_local! {
