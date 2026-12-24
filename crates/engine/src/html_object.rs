@@ -339,7 +339,7 @@ fn unpacked(payload: &str, most: usize) -> Option<Vec<u8>> {
 
 /// `f` over the paragraphs of a story, in table cells too: it was read from a
 /// file, which bounds how deep they nest.
-pub(crate) fn for_each_paragraph_mut(blocks: &mut [Block], f: &mut impl FnMut(&mut Paragraph)) {
+pub(crate) fn for_each_paragraph_mut(blocks: &mut [Block], f: &mut dyn FnMut(&mut Paragraph)) {
     for block in blocks {
         match block {
             Block::Paragraph(p) => f(p),

@@ -1,9 +1,10 @@
 //! Issue #865 — a drop cap made, changed and taken away by command, built the
-//! way Word builds one: the paragraph's first letter moves into a paragraph of
-//! its own right in front of it, framed (`<w:framePr w:dropCap w:lines>`,
-//! ECMA-376 §17.3.1.11), on one line exactly as tall as the lines it stands
-//! beside, in a letter large enough to fill them. Everything the paragraph is
-//! (style, direction, indents, …) goes to both.
+//! way Word builds one: the paragraph's first letter, or its first word when
+//! that is selected, moves into a paragraph of its own right in front of it,
+//! framed (`<w:framePr w:dropCap w:lines>`, ECMA-376 §17.3.1.11), on one line
+//! exactly as tall as the lines it stands beside, in a letter large enough to
+//! fill them. Everything the paragraph is (style, direction, indents, …) goes
+//! to both.
 //!
 //! Taking it away is the exact way back: the letter returns to the front of
 //! its paragraph, which keeps its own properties and formatting; of what the
@@ -19,6 +20,7 @@ use crate::{
     LogicalPos, ParaProperties, Paragraph, PathStep, SpanStyle,
     text_input::{OBJECT_SENTINEL, is_space_or_break},
 };
+use std::ops::Range;
 
 /// What a drop cap is made of.
 #[derive(Debug, Clone, PartialEq)]
@@ -87,12 +89,21 @@ fn opens_text(c: char) -> bool {
         )
 }
 
+/// More letters than this are wider than a column in the size of a cap.
+const MAX_LETTERS: usize = 20;
+
 /// The bytes a new drop cap takes from `p`: its first letter (or digit, or
-/// sign: a whole grapheme cluster) and an opening mark in front of it. `None`
-/// when the text does not begin with one, or nothing follows it. The text is
-/// the one a reader sees: hidden text (issue #857) in front of the letter goes
-/// with it.
-fn first_letter(p: &Paragraph, hidden: &HiddenText<'_>) -> Option<u32> {
+/// sign: a whole grapheme cluster) and an opening mark in front of it, or what
+/// `selected` holds of its first word (issue #1268: the letters of an Arabic
+/// word are joined, one of them alone tears it in two). A selection of the
+/// whole paragraph means the paragraph. `None` when the text does not begin
+/// with a letter, or nothing follows it. The text is the one a reader sees:
+/// hidden text (issue #857) in front of the letter goes with it.
+fn first_letters(
+    p: &Paragraph,
+    hidden: &HiddenText<'_>,
+    selected: Option<Range<u32>>,
+) -> Option<u32> {
     let seen = hidden.visible(p);
     let start: usize = seen
         .text
@@ -100,17 +111,31 @@ fn first_letter(p: &Paragraph, hidden: &HiddenText<'_>) -> Option<u32> {
         .take_while(|&c| opens_text(c))
         .map(char::len_utf8)
         .sum();
-    let first = seen.text[start..].chars().next()?;
-    if is_space_or_break(first) || first == OBJECT_SENTINEL {
+    let ends_word = |c: char| is_space_or_break(c) || c == OBJECT_SENTINEL;
+    if ends_word(seen.text[start..].chars().next()?) {
         return None;
     }
-    let end = seen.paragraph(p).next_offset(start as u32);
-    let goes_on = end < seen.text.len() as u32;
-    let end = seen.to_stored(end, SeamSide::Before);
-    /* A field, and a content control in the line, are in one paragraph. */
-    let cuts = p.fields.iter().any(|f| f.span.is_some() || f.start < end)
-        || crate::content_control::begins_in_control(p, end);
-    (goes_on && !cuts).then_some(end)
+    let text = seen.paragraph(p);
+    let letter = text.next_offset(start as u32);
+    let word = seen.text.find(ends_word).unwrap_or(seen.text.len()) as u32;
+    let all = seen.text.trim_end_matches(ends_word).len() as u32;
+    let taken = selected
+        .map(|s| seen.to_visible(s.start)..seen.to_visible(s.end))
+        .filter(|s| s.start == 0 && s.end < all)
+        .map_or(letter, |s| s.end.min(word));
+    let letters = std::iter::successors(Some(letter), |&at| Some(text.next_offset(at)));
+    let several = letters.take(MAX_LETTERS).find(|&at| at >= taken);
+    [several, Some(letter)]
+        .into_iter()
+        .flatten()
+        .find_map(|end| {
+            let goes_on = end < seen.text.len() as u32;
+            let end = seen.to_stored(end, SeamSide::Before);
+            /* A field, and a content control in the line, are in one paragraph. */
+            let cuts = p.fields.iter().any(|f| f.span.is_some() || f.start < end)
+                || crate::content_control::begins_in_control(p, end);
+            (goes_on && !cuts).then_some(end)
+        })
 }
 
 /// The font fields of `style`.
@@ -228,6 +253,16 @@ impl DocumentTree {
     /// a table or a story, in a list item or another frame, and where the text
     /// does not begin with a letter that something follows.
     pub fn drop_cap_site(&self, path: &BlockPath) -> Option<DropCapSite> {
+        self.drop_cap_site_of(path, None)
+    }
+
+    /// The same with these bytes of the paragraph selected: a new drop cap
+    /// takes what they hold of its first word.
+    pub fn drop_cap_site_of(
+        &self,
+        path: &BlockPath,
+        selected: Option<Range<u32>>,
+    ) -> Option<DropCapSite> {
         let [PathStep::Block(at)] = path.steps[..] else {
             return None;
         };
@@ -259,7 +294,7 @@ impl DocumentTree {
         }
         Some(DropCapSite {
             block: at,
-            letter: first_letter(p, &self.hidden_text())?,
+            letter: first_letters(p, &self.hidden_text(), selected)?,
             current: None,
         })
     }

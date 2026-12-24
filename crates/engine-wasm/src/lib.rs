@@ -54,6 +54,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use table_cache::LayoutCache;
 use table_rooms::StyledTable;
+use table_selection::Reshape;
 use text_pipeline::{
     Alignment, FontStack, LoadedFont, ShapingDirection, first_strong_direction, shape_text,
 };
@@ -147,6 +148,8 @@ mod page_facts;
 mod page_marks;
 /// Issue #1179 — the bitmaps pictures are painted from.
 mod page_pictures;
+/// Issue #1317 — the chapter and the section a page is in.
+mod page_texts;
 /// Issue #379 — the content-keyed table layout cache that survives
 /// between paints.
 mod paragraph_cache;
@@ -241,6 +244,8 @@ mod table_cache;
 /// Issue #864 — table styles, Table Properties, distribute, AutoFit, sort.
 mod table_commands;
 mod table_rooms;
+/// Issue #1249 — what is selected after cells moved, merged or went.
+mod table_selection;
 /// Issue #864 — an autofit table laid out from the widths it states.
 mod table_widths;
 mod taken_away;
@@ -257,6 +262,7 @@ mod typed_links;
 /// Issue #774 — a typing / deleting burst is ONE undo step.
 mod undo_burst;
 mod vertical_walk;
+mod visual_walk;
 use undo_burst::OpenBurst;
 use vertical_walk::{next_line, reachable_at_x, vertical_target};
 
@@ -1633,6 +1639,11 @@ struct RunGeom {
     caret: Option<(f32, f32)>,
     /// Issue #898 — the formula the run is, as it is set, and its left edge.
     formula: Option<(Arc<layout::math::MathBox>, f32)>,
+    /// It is read from right to left: its start is its right edge.
+    rtl: bool,
+    /// One character without letters of its own (a picture, a formula, a
+    /// note mark), with a slot at each side ([`visual_walk::turn_objects`]).
+    object: bool,
 }
 
 /// Issue #557 — the engine's loaded faces by id (`Engine::fonts`, the map
@@ -6127,7 +6138,7 @@ fn paragraph_base_direction(
 /// caller stamps the answer as a DIRECT override in the same undo step
 /// as the text ([`with_typed_direction`]), so the saved `.docx` carries
 /// `<w:bidi/>` and Word — and our own reopen — shows the same paragraph.
-/// A paragraph that already holds text, or whose direction is set (read
+/// A paragraph that already holds a letter, or whose direction is set (read
 /// from a file, chosen on the toolbar, inherited through Enter), is never
 /// flipped; Latin text decides nothing (the paragraph keeps the document
 /// default). Every typing door goes through it: `InsertText` (body,
@@ -8189,7 +8200,17 @@ fn build_line_run_geom(line: &LineBox, line_abs_x: f32, faces: &FaceMap) -> Vec<
                 .sum()
         };
         let mut slots: Vec<CaretSlot> = Vec::new();
+        let rtl = run.direction == ShapingDirection::Rtl;
+        let object = stands_for_an_object(run);
         match run.direction {
+            _ if object => {
+                let sides = [run_start_x, run_start_x + run_advance];
+                let bytes = [run.source_range.start, run.source_range.end];
+                slots.extend((0..2).map(|i| CaretSlot {
+                    x: sides[if rtl { 1 - i } else { i }],
+                    byte: bytes[i],
+                }));
+            }
             ShapingDirection::Ltr => {
                 let mut cum = 0.0_f32;
                 for g in &run.glyphs {
@@ -8229,17 +8250,16 @@ fn build_line_run_geom(line: &LineBox, line_abs_x: f32, faces: &FaceMap) -> Vec<
         }
         pen += run_advance;
         /* Issue #1014 — a list's entry of several scripts is several runs over
-        one object: it has one stop in front of it and one behind. */
+        one object: it has one stop in front of it and one behind, and the part
+        that stands furthest to the right has the one on the right. */
         if spells_object
             && let Some(first) = runs.last_mut()
             && first.src_start == run.source_range.start
             && first.src_end == run.source_range.end
         {
-            match run.direction {
-                ShapingDirection::Ltr => drop(first.slots.pop()),
-                ShapingDirection::Rtl => drop(slots.pop()),
-            }
-            first.slots.append(&mut slots);
+            let right = slots[usize::from(!rtl)];
+            first.slots.retain(|s| s.byte != right.byte);
+            first.slots.push(right);
             continue;
         }
         runs.push(RunGeom {
@@ -8248,9 +8268,26 @@ fn build_line_run_geom(line: &LineBox, line_abs_x: f32, faces: &FaceMap) -> Vec<
             slots,
             caret: run_caret_extents(run, faces),
             formula: run.math.clone().map(|math| (math, run_start_x)),
+            rtl,
+            object,
         });
     }
     runs
+}
+
+/// Whether `run` is a picture, a drawing, a formula, a note mark, a form
+/// field or a symbol: one character that is no letter. The place of a floating
+/// object may be in one run with the letters behind it.
+fn stands_for_an_object(run: &layout::VisualRun) -> bool {
+    let bytes = run.source_range.end.saturating_sub(run.source_range.start);
+    run.math.is_some()
+        || matches!(run.reads_as, Some(layout::ReadsAs::Symbol(_)))
+        || bytes as usize <= '\u{FFFC}'.len_utf8()
+            && run.glyphs.first().is_some_and(|g| {
+                g.inline_picture.is_some()
+                    || g.inline_footnote_marker.is_some()
+                    || g.float.is_some()
+            })
 }
 
 /// Distance from `v` to the closed interval `[lo, hi]`; `0.0` inside it.
@@ -8532,7 +8569,9 @@ fn collect_paragraph_line_geom(
             .map(|r| r.source_range.end)
             .max()
             .unwrap_or(line.source_start);
-        let runs = build_line_run_geom(line, line_x, faces);
+        let rtl = para_box.direction == ShapingDirection::Rtl;
+        let mut runs = build_line_run_geom(line, line_x, faces);
+        visual_walk::turn_objects(&mut runs, rtl);
         let slots: Vec<CaretSlot> = runs.iter().flat_map(|r| r.slots.iter().copied()).collect();
         /* Issue #82 — a line composed into one segment of a band cut by a
         float hit-tests over ITS segment only: the band's sibling lines
@@ -8561,7 +8600,7 @@ fn collect_paragraph_line_geom(
             baseline: line_y + line.baseline,
             start_byte,
             end_byte,
-            rtl: para_box.direction == ShapingDirection::Rtl,
+            rtl,
             slots,
             runs,
             turn: None,
@@ -9280,7 +9319,7 @@ fn slot_x_for_byte(line: &LineGeom, byte: u32) -> f32 {
     nearest_slot_x(&line.slots, byte, line.start_x)
 }
 
-/// Audit gap B.H3 — pure spatial neighbour scan. Returns the byte of
+/// Audit gap B.H3 — pure spatial neighbour scan. Returns
 /// the caret slot whose `x` is strictly greater than `current_x`
 /// (`going_right`) or strictly less (`!going_right`); `None` when no
 /// such slot exists (the caret sits at the visual edge of the line).
@@ -9294,7 +9333,7 @@ fn slot_x_for_byte(line: &LineGeom, byte: u32) -> f32 {
 /// The 0.5 epsilon dodges floating-point ties — a caret sitting
 /// exactly on a slot would otherwise be returned as its own neighbour
 /// on the same-x edge.
-fn neighbor_slot_byte_by_x(slots: &[CaretSlot], current_x: f32, going_right: bool) -> Option<u32> {
+fn neighbor_slot_by_x(slots: &[CaretSlot], current_x: f32, going_right: bool) -> Option<CaretSlot> {
     use core::cmp::Ordering;
     let candidate = if going_right {
         slots
@@ -9307,7 +9346,7 @@ fn neighbor_slot_byte_by_x(slots: &[CaretSlot], current_x: f32, going_right: boo
             .filter(|s| s.x < current_x - 0.5)
             .max_by(|a, b| a.x.partial_cmp(&b.x).unwrap_or(Ordering::Equal))
     };
-    candidate.map(|s| s.byte)
+    candidate.copied()
 }
 
 /// Caret slot whose `x` is closest to `target_x` (Backlog #14, ideal-x snap).
@@ -10074,20 +10113,29 @@ fn caret_line<'a>(
     pos: &BridgeLogicalPos,
     hint: LineHint,
 ) -> Option<&'a LineGeom> {
+    line_holding(geom, pos, hint).map(|on| cut_lines::shown(geom, on))
+}
+
+/// The line of the text that holds `pos`, whether or not its cell shows it:
+/// Left and Right walk through text that is cut away too (issue #255).
+fn line_holding<'a>(
+    geom: &'a [LineGeom],
+    pos: &BridgeLogicalPos,
+    hint: LineHint,
+) -> Option<&'a LineGeom> {
     let holds = |l: &&LineGeom| {
         l.path == pos.path && pos.offset >= l.start_byte && pos.offset <= l.end_byte
     };
     let mut lines = geom.iter().filter(holds);
     let first = lines.next()?;
-    let on = match hint {
+    Some(match hint {
         LineHint::Following if pos.offset == first.end_byte && pos.offset != first.start_byte => {
             /* The position closes `first`: the next line of the paragraph
             that starts there (a wrap point) carries it by default. */
             lines.find(|l| l.start_byte == pos.offset).unwrap_or(first)
         }
         _ => first,
-    };
-    Some(cut_lines::shown(geom, on))
+    })
 }
 
 /// Caret rectangle for `pos`, `caret_w` device px wide. Falls back to
@@ -10120,6 +10168,13 @@ fn caret_rect_geom(
         return fallback;
     };
     let (x, run) = caret_slot(line, offset, affinity);
+    /* Issue #1233 — the bar covers the paper the next letter takes, never the
+    ink of the letter behind it: in text read from the right it stands to the
+    left of its place. */
+    let x = match run.map_or(line.rtl, |run| run.rtl) {
+        true => x - caret_w,
+        false => x,
+    };
     let extents = match run {
         Some(run) => run.caret,
         None if line.runs.is_empty() => mark_extents(&line.path),
@@ -12529,7 +12584,9 @@ impl Engine {
                 content,
                 link,
             } => self.do_insert_reference(bookmark, at, content, link),
-            Command::GetCaptionContext { picture } => self.do_get_caption_context(picture),
+            Command::GetCaptionContext { picture, chapter } => {
+                self.do_get_caption_context(picture, chapter)
+            }
             Command::InsertCaption {
                 label,
                 text,
@@ -12537,9 +12594,10 @@ impl Engine {
                 above,
                 without_label,
                 picture,
+                chapter,
             } => {
-                let caption =
-                    captions::caption_from_wire(label, text, number, above, without_label);
+                let label = (label, without_label);
+                let caption = captions::caption_from_wire(label, text, number, above, chapter);
                 self.do_insert_caption(caption, picture)
             }
             Command::AddBookmark { name } => self.do_add_bookmark(&name),
@@ -12813,7 +12871,10 @@ impl Engine {
                 at,
                 drop_cap,
                 measured,
-            } => self.at_shown_paragraph(at, |e, at| e.do_set_drop_cap(at, drop_cap, measured)),
+            } => {
+                let live = at.is_none();
+                self.at_shown_paragraph(at, |e, at| e.do_set_drop_cap(at, live, drop_cap, measured))
+            }
 
             // Sprint 5 (UI Edition) — list toggle. Off path mutates
             // the model; Bullet / Number return Error until the
@@ -14676,10 +14737,13 @@ impl Engine {
         /* Issue #83 — the boxes are final: lay every text box's story
         into its content rect. */
         let total = built.0.len();
-        let unframed = reuse.as_ref().map_or(0..total, |r| r.unframed(total));
+        let unframed = match &reuse {
+            Some(r) => r.unframed(total),
+            None => (0..total).collect(),
+        };
         let mut nested_notes = self.attach_text_box_frames(
             &mut built.0,
-            unframed,
+            &unframed,
             &built.1,
             doc,
             scale,
@@ -14718,7 +14782,7 @@ impl Engine {
     fn attach_text_box_frames(
         &self,
         pages: &mut [PageBox],
-        unframed: std::ops::Range<usize>,
+        unframed: &[usize],
         fonts: &FontStack,
         doc: &DocumentTree,
         scale: f32,
@@ -14732,15 +14796,24 @@ impl Engine {
         let mut cache = self.layout_cache.borrow_mut();
         let mut notes: Vec<layout::LayoutDegradation> = Vec::new();
         let (env, total) = (self.field_env(), pages.len() as u32);
-        for pi in unframed {
+        for &pi in unframed {
             let page = &mut pages[pi];
             let page_number = page.page_number;
             let shown = page.decor.number.clone();
-            let fields = shown.map(|s| env.with_page(Some((page_number, s)), Some(total)));
+            let texts = page.decor.texts.clone();
+            let fields = shown.map(|s| {
+                let env = env.with_page(Some((page_number, s)), Some(total));
+                let of_text = env.with_texts(texts.of_the_text());
+                (of_text, env.with_texts(texts))
+            });
             for f in page.floats.iter_mut() {
                 if f.text_box.is_none() {
                     continue;
                 }
+                let fields = fields.as_ref().map(|(of_text, of_bands)| match f.anchor {
+                    layout::FloatAnchorRef::Body { .. } => of_text,
+                    _ => of_bands,
+                });
                 let mut frame_notes = Vec::new();
                 lay_text_box_frame(
                     f,
@@ -14750,7 +14823,7 @@ impl Engine {
                         scale,
                         sctx,
                         page_number,
-                        fields: fields.as_ref(),
+                        fields,
                     },
                     &mut cache,
                     &mut frame_notes,
@@ -14762,15 +14835,15 @@ impl Engine {
                     n
                 }));
             }
-            if let Some(fields) = &fields {
-                let shapes = shape_layout::ShapeContext {
+            if let Some((of_text, of_bands)) = &fields {
+                let shapes = |fields| shape_layout::ShapeContext {
                     fonts,
                     cfg: &cfg,
                     scale,
                     sctx,
                     fields: Some(fields),
                 };
-                shape_layout::show_values(page, &shapes);
+                shape_layout::show_values(page, &shapes(of_text), &shapes(of_bands));
             }
         }
         notes
@@ -14907,14 +14980,11 @@ impl Engine {
         needs the FINAL page total; a culled build would resolve it
         against a partial count. Force full layout for such documents
         (Word paginates fully for its page counts too). */
-        let has_numpages = field_layout::needs_page_total(&doc.blocks) || {
-            let mut found = false;
-            doc.for_each_referenced_story(&mut |_, _, blocks| {
-                found = found || field_layout::needs_page_total(blocks);
-            });
-            found
+        let asked = match &reuse {
+            Some(r) => r.asked(),
+            None => page_texts::Asked::of(&doc, None),
         };
-        let cull_budget = if has_numpages {
+        let cull_budget = if asked.needs_every_page() {
             None
         } else {
             target_y.map(|y| y + runway)
@@ -15656,6 +15726,14 @@ impl Engine {
         /* Issue #922 — what is left to do is done for the pages laid out
         just now; the others have it behind them. */
         let total = emitted_pages.len();
+        /* Issue #1317 — and what they say of the pages around them. */
+        let texts = match mode {
+            FieldMode::Codes => Vec::new(),
+            _ => asked.texts_of(&doc, &sections, &emitted_pages, &emitted_paths),
+        };
+        if let Some(r) = reuse.as_mut() {
+            r.retitle(&asked, &emitted_pages, &texts);
+        }
         if reuse.as_mut().is_some_and(|r| !r.settle(total)) {
             let info = LazyLayoutInfo {
                 is_full_layout: false,
@@ -15667,7 +15745,11 @@ impl Engine {
             };
             return Ok((Vec::new(), font_stack, Vec::new(), info));
         }
+        for (page, texts) in emitted_pages.iter_mut().zip(texts) {
+            page.decor.texts = texts;
+        }
         let fresh = reuse.as_ref().map_or(0..total, |r| r.fresh(total));
+        let retitled = reuse.as_ref().map_or(Vec::new(), |r| r.retitled());
         let mut notes = incremental_layout::PassNotes {
             flow: degradations,
             sink: drain_layout_notes(),
@@ -15676,8 +15758,14 @@ impl Engine {
         /* Issue #876 — each section's paginator counted its own pages;
         NUMPAGES is the document's, the blank sheets included. */
         if mode != FieldMode::Codes {
-            let fresh = &mut emitted_pages[fresh.clone()];
-            layout::stamp_page_count(fresh, total as u32, doc.text_language());
+            let language = doc.text_language();
+            let mut stamp = |pages: std::ops::Range<usize>| {
+                layout::stamp_page_count(&mut emitted_pages[pages], total as u32, language);
+            };
+            stamp(fresh.clone());
+            for &page in &retitled {
+                stamp(page..page + 1);
+            }
         }
         /* Issue #43 — the paginator stamped every field's resolved
         value into `LayoutField::evaluated_text`, but painted glyphs
@@ -15710,6 +15798,11 @@ impl Engine {
             reshape_body_fields(emitted, paths, sctx, &mut relay);
             let said = drain_layout_notes().into_iter();
             notes.pages.extend(said.map(|note| (page, note)));
+        }
+        /* Their notes are the last layout's. */
+        for page in retitled {
+            reshape_band_fields(&mut emitted_pages[page], sctx, &mut relay);
+            let _ = drain_layout_notes();
         }
         let wanted = relay.wanted;
         drop(cache);
@@ -17259,17 +17352,19 @@ impl Engine {
                 /* Issue #1119 — one result for a number that is another one on
                 every page: Word works it out when it opens the file, so a
                 save writes none into a part nobody edited. */
-                engine::TypedField::Page { .. } | engine::TypedField::NumPages { .. }
-                    if !regenerate_tocs && site.story.is_untouched_part(doc) =>
+                _ if typed.is_of_the_page()
+                    && !regenerate_tocs
+                    && site.story.is_untouched_part(doc) =>
                 {
                     None
                 }
-                engine::TypedField::Page { .. } | engine::TypedField::NumPages { .. } => {
-                    page_values
-                        .get_or_insert_with(|| self.page_field_values_of(doc))
-                        .get(&(story_key(&site.story), site.path.clone(), site.index))
-                        .cloned()
-                }
+                /* Issue #1317 — in the text it is a reference, and updated
+                like one. */
+                engine::TypedField::StyleRef { .. } if !site.story.is_in_band() => None,
+                _ if typed.is_of_the_page() => page_values
+                    .get_or_insert_with(|| self.page_field_values_of(doc))
+                    .get(&(story_key(&site.story), site.path.clone(), site.index))
+                    .cloned(),
                 /* Issue #782 — names in the language of the result's run. */
                 engine::TypedField::Date { .. } | engine::TypedField::Time { .. } => typed
                     .evaluate_in(
@@ -18398,8 +18493,17 @@ impl Engine {
             && matches!(direction, MoveDirection::Left | MoveDirection::Right)
             && sel.anchor != sel.caret
         {
-            let forward = (direction == MoveDirection::Right) != para_rtl;
+            let going_right = direction == MoveDirection::Right;
+            let forward = going_right != para_rtl;
             let (start, end) = ordered(sel.anchor.clone(), sel.caret.clone());
+            if let Some((to, affinity, hint)) = self.step_out_of_control(&start, &end, going_right)
+            {
+                self.pending_format = None;
+                self.caret_affinity = affinity;
+                self.caret_line_hint = hint;
+                self.store_selection(to.clone(), to, None);
+                return self.selection_changed();
+            }
             let to = self.settled_pos(if forward { &end } else { &start });
             self.pending_format = None;
             self.caret_affinity = if direction == MoveDirection::Right {
@@ -18440,14 +18544,16 @@ impl Engine {
         table inside that cell). */
         let mut tab_cell: Option<BridgeBlockPath> = None;
         let (new_caret, new_ideal) = match direction {
-            MoveDirection::Left => {
-                let (p, aff) = self.visual_step_arrow(&sel.caret, false);
-                new_affinity = aff;
-                (p, None)
-            }
-            MoveDirection::Right => {
-                let (p, aff) = self.visual_step_arrow(&sel.caret, true);
-                new_affinity = aff;
+            MoveDirection::Left | MoveDirection::Right => {
+                let going_right = direction == MoveDirection::Right;
+                let step = self.visual_step_arrow(&sel.caret, going_right);
+                /* With Shift the end of the selection goes over a placeholder
+                in one press; without, the placeholder is selected. */
+                let over = extend
+                    .then(|| self.step_over_placeholder(&step.0, going_right))
+                    .flatten();
+                let (p, aff, hint) = over.unwrap_or(step);
+                (new_affinity, new_hint) = (aff, hint);
                 (p, None)
             }
             MoveDirection::WordLeft => {
@@ -18694,8 +18800,13 @@ impl Engine {
         ends sit in different fields grows to cover them whole: the focus
         in the direction of travel, the anchor away from it. */
         let (anchor, new_caret) = if extend {
-            let (anchor, to) = self
-                .with_selection_doc(|d| CaretWalk::of(d).trimmed(sel.anchor.clone(), new_caret));
+            let (anchor, to) = self.with_selection_doc(|d| {
+                let to = content_controls::over_placeholder(d, new_caret, forward);
+                CaretWalk::of(d).trimmed(sel.anchor.clone(), to)
+            });
+            /* The end was moved: where it was placed before says nothing any
+            more, also when the step led to where the selection showed it. */
+            self.placed_ends = None;
             self.widen_selection_over_fields(anchor, to, Some(forward))
         } else {
             (new_caret.clone(), new_caret)
@@ -19331,66 +19442,110 @@ impl Engine {
         bridge_align(stored.unwrap_or(default))
     }
 
-    /// SPATIAL visual-arrow step (UX_BEHAVIOR_SPEC §III.1 run-level
-    /// fix). Find the caret's host LineGeom and return the slot
-    /// immediately to the visual right (`going_right: true`) or left
-    /// of the caret's current x. This is the **only** correct way to
-    /// handle ArrowLeft / ArrowRight in a BiDi-mixed line: a
-    /// paragraph-direction flip moves logically and breaks INSIDE
-    /// directional runs (an LTR paragraph with an inline Arabic word
-    /// — ArrowRight inside the Arabic chunk would step logical-forward,
-    /// which is VISUALLY LEFT in the RTL reorder).
+    /// SPATIAL visual-arrow step (UX_BEHAVIOR_SPEC §III.1): the place next to
+    /// the caret on the right (`going_right`) or on the left of where it is
+    /// drawn, never a step in the text, which goes the other way inside a
+    /// word that is read against its paragraph. A line read both ways is
+    /// walked by its stops (issue #1227, [`visual_walk`]).
     ///
-    /// At a line's visual edge (no slot on the requested side), fall
-    /// back to the paragraph-direction–aware logical step which
-    /// handles line and paragraph wrap. The paragraph-direction flip
-    /// stays for word-jump (`WordLeft` / `WordRight`) — Word's
-    /// observed behaviour in mixed text Ctrl+Arrow.
+    /// At the edge of a line the step goes on in the text, the way the
+    /// paragraph is read: to the next line or paragraph, or, out of a table
+    /// cell, the way of the table (`cell_exit_step`, issue #507). It walks
+    /// the tree the selection addresses, not always the body.
     fn visual_step_arrow(
         &self,
         caret: &BridgeLogicalPos,
         going_right: bool,
-    ) -> (BridgeLogicalPos, CaretAffinity) {
-        let affinity = if going_right {
+    ) -> (BridgeLogicalPos, CaretAffinity, LineHint) {
+        let geom = self.geometry_at_caret(caret).unwrap_or_default();
+        let step = visual_walk::step(
+            &geom,
+            caret,
+            self.caret_affinity,
+            self.caret_line_hint,
+            going_right,
+        );
+        self.end_of_step(caret, &geom, step, going_right)
+    }
+
+    /// Where `step` puts the caret, over the end of its line and out of its
+    /// paragraph too.
+    fn end_of_step(
+        &self,
+        caret: &BridgeLogicalPos,
+        geom: &[LineGeom],
+        step: Option<visual_walk::Step>,
+        going_right: bool,
+    ) -> (BridgeLogicalPos, CaretAffinity, LineHint) {
+        use visual_walk::Step;
+        let key = if going_right {
             CaretAffinity::TrailingX
         } else {
             CaretAffinity::LeadingX
         };
-        if let Ok(geom) = self.geometry_at_caret(caret) {
-            let line = geom.iter().find(|l| {
-                l.path == caret.path && caret.offset >= l.start_byte && caret.offset <= l.end_byte
-            });
-            if let Some(line) = line {
-                let current_x = slot_x_for_byte(line, caret.offset);
-                if let Some(byte) = neighbor_slot_byte_by_x(&line.slots, current_x, going_right) {
+        let before = |stop| self.with_selection_doc(|d| CaretWalk::of(d).before_floats(stop));
+        /* In front of the floating objects there, unless the caret is drawn
+        somewhere else then (their two sides may be read two ways, or stand on
+        two lines). */
+        let rest = |geom: &[LineGeom], stop, affinity: Option<_>, hint| {
+            let drawn = affinity.unwrap_or(key);
+            let at = before(BridgeLogicalPos::clone(&stop));
+            match visual_walk::drawn_there(geom, (&stop, drawn, hint), &at) {
+                Some(there) => (at, there.unwrap_or(key), hint),
+                None => (stop, drawn, hint),
+            }
+        };
+        let from = match step {
+            Some(Step::To(stop, affinity, hint)) => return rest(geom, stop, affinity, hint),
+            Some(Step::Leaves(edge)) => edge,
+            None => {
+                let line = geom.iter().find(|l| {
+                    l.path == caret.path
+                        && caret.offset >= l.start_byte
+                        && caret.offset <= l.end_byte
+                });
+                let beside = line.and_then(|line| {
+                    let x = slot_x_for_byte(line, caret.offset);
+                    let slot = neighbor_slot_by_x(&line.slots, x, going_right)?;
+                    Some(visual_walk::last_there(line, slot))
+                });
+                if let Some(offset) = beside {
                     let stop = BridgeLogicalPos {
                         path: caret.path.clone(),
-                        offset: byte,
+                        offset,
                     };
-                    let stop = self.with_selection_doc(|d| CaretWalk::of(d).before_floats(stop));
-                    return (stop, affinity);
+                    return (before(stop), key, LineHint::Following);
                 }
+                caret.clone()
             }
-        }
-        /* Visual edge of the line OR geometry unavailable (no
-        layout_cfg yet — happens in unit tests + before the first
-        render). Fall back to the paragraph-direction–aware logical
-        step which handles line + paragraph wrap. Visual-right in an
-        LTR line is logical-forward; in an RTL line it is
-        logical-backward. Issue #507 — a step that leaves a table cell
-        follows the table's direction instead (`cell_exit_step`). The
-        step walks the tree the selection addresses (a header / footer /
-        note story while one is being edited), not always the body. */
+        };
+        /* The edge of the line, or no geometry (before the first paint). */
         let para_rtl = self.paragraph_direction_at(&caret.path) == ShapingDirection::Rtl;
         let stepped = self.with_selection_doc(|doc| {
             let stepped = if going_right ^ para_rtl {
-                step_right(doc, caret.clone())
+                step_right(doc, from.clone())
             } else {
-                step_left(doc, caret.clone())
+                step_left(doc, from.clone())
             };
-            cell_exit_step(doc, caret, stepped, going_right)
+            if stepped == from {
+                /* The text ends here: the caret stays where it is. */
+                return None;
+            }
+            Some(cell_exit_step(doc, caret, stepped, going_right))
         });
-        (stepped, affinity)
+        let Some(stepped) = stepped.filter(|to| to != caret) else {
+            return (caret.clone(), self.caret_affinity, self.caret_line_hint);
+        };
+        if stepped.path != caret.path {
+            let backward = ordered(stepped.clone(), caret.clone()).0 == stepped;
+            let geom = self.geometry_at_caret(&stepped).unwrap_or_default();
+            if let Some(Step::To(stop, affinity, hint)) =
+                visual_walk::come_in(&geom, &stepped, backward)
+            {
+                return rest(&geom, stop, affinity, hint);
+            }
+        }
+        (stepped, key, LineHint::Following)
     }
 
     /// Where the caret at `offset` of `line` is DRAWN: the column a first
@@ -21481,11 +21636,19 @@ impl Engine {
             bridge::FieldKind::Author => ("AUTHOR", self.review_author.as_str()),
             bridge::FieldKind::LongDate => ("DATE \\@ \"d MMMM yyyy\"", "1/1/2026"),
             bridge::FieldKind::HijriDate => ("DATE \\u \\@ \"d MMMM yyyy\"", "1/1/1448"),
+            /* Issue #1317 — by its number: the style's name is another one
+            in every language of Word. */
+            bridge::FieldKind::ChapterTitle => ("STYLEREF 1", "1"),
         };
         let cached = story
             .as_ref()
             .unwrap_or_else(|| self.undo.current())
             .inserted_field_value(&to_engine_pos(at.clone()), instruction, &self.field_env())
+            .or_else(|| {
+                let (home, at) = (self.live_story(), to_engine_pos(at.clone()));
+                let doc = self.undo.current();
+                doc.inserted_style_ref_value(&home, &at, instruction)
+            })
             .unwrap_or_else(|| placeholder.to_string());
         /* `at.offset` is the snapped offset (<= the paragraph's byte
         length), so the sums below are bounded by memory that exists and
@@ -22067,7 +22230,7 @@ impl Engine {
                 None => self.selection_changed(),
             },
             CollapsedDelete::PutLetterBack(_) => {
-                self.do_set_drop_cap(sel.caret, bridge::BridgeDropCap::default(), None)
+                self.do_set_drop_cap(sel.caret, false, bridge::BridgeDropCap::default(), None)
             }
             /* Issue #570 — the first press next to a field selects it. */
             CollapsedDelete::SelectField(lo, hi) => self.select_for_field_delete(lo, hi, forward),
@@ -23225,7 +23388,7 @@ impl Engine {
             return self.story_vanished();
         }
         let into = self.with_selection_page(DocumentTree::clone);
-        let (blocks_in, mut adopted) = {
+        let (mut blocks_in, mut adopted) = {
             let doc = self.undo.current();
             let room = into.text_area_at(&to_engine_pos(at.clone()).path);
             let objects = format_docx::ObjectPaster::new(doc).in_line(place.in_line());
@@ -23246,6 +23409,7 @@ impl Engine {
             /* No parseable content — leave the document untouched. */
             return with_pictures_not_pasted(self.selection_changed(), skipped);
         }
+        self.settle_pasted_bookmarks(&into, &mut blocks_in, &mut adopted.notes);
         /* Issue #833 — cells over a table's cells take their places. */
         if let Some(reply) = self.paste_over_cells(&blocks_in, &mut adopted) {
             return with_pictures_not_pasted(reply, skipped);
@@ -25224,8 +25388,13 @@ impl Engine {
         if let Some(refused) = self.refuse_untracked("SplitCell: a split cell") {
             return refused;
         }
-        let epath = bridge_to_engine_path(path);
-        self.apply_table_edit(|d| d.try_split_cell(epath, row, col), "Cell split", false)
+        let epath = bridge_to_engine_path(path.clone());
+        self.reshape_table(
+            &path,
+            Reshape::Splits,
+            |d| d.try_split_cell(epath, row, col),
+            "Cell split",
+        )
     }
     fn do_set_cell_shading(
         &mut self,
@@ -25302,11 +25471,11 @@ impl Engine {
         refused.flatten().unwrap_or(done)
     }
 
-    /// Issue #642 — the tail of a table command that may change nothing
-    /// (`SplitCell` of an unmerged cell, the shading / borders / direction
-    /// a cell or table already has, a merge of one whole cell). `edit` is
-    /// the command's `try_*` engine call, run once against the tree the
-    /// selection addresses (the synthetic story tree in a story); `None`
+    /// Issue #642 — the tail of a table command that leaves every cell where
+    /// it is ([`Self::reshape_table`] for the others) and may change nothing
+    /// (the shading / borders / direction a cell or table already has).
+    /// `edit` is the command's `try_*` engine call, run once against the tree
+    /// the selection addresses (the synthetic story tree in a story); `None`
     /// answers the unchanged selection — no undo step (the redo branch
     /// survives), no dirtied table (its source bytes keep the verbatim
     /// passthrough), no announcement, no repaint.
@@ -26176,6 +26345,8 @@ mod tests {
             ],
             caret: None,
             formula: None,
+            rtl: false,
+            object: false,
         };
         /* RTL run: byte order is the reverse of x order. */
         let rtl = RunGeom {
@@ -26190,6 +26361,8 @@ mod tests {
             ],
             caret: None,
             formula: None,
+            rtl: true,
+            object: false,
         };
         let line = LineGeom {
             turn: None,
@@ -26242,6 +26415,8 @@ mod tests {
             ],
             caret: None,
             formula: None,
+            rtl: false,
+            object: false,
         };
         let line = LineGeom {
             turn: None,
@@ -27101,24 +27276,25 @@ mod tests {
             CaretSlot { x: 80.0, byte: 5 },
             CaretSlot { x: 90.0, byte: 4 }, // RTL leading edge (logical start)
         ];
+        let next = |x, going_right| neighbor_slot_by_x(&slots, x, going_right).map(|s| s.byte);
         /* Right from x=30 → x=40, byte 4 (LTR side of the seam). */
-        assert_eq!(neighbor_slot_byte_by_x(&slots, 30.0, true), Some(4));
+        assert_eq!(next(30.0, true), Some(4));
         /* Right from x=40 → x=50, byte 8 (RTL trailing, logical END
         of the Arabic word — the scan crossed the seam by x). */
-        assert_eq!(neighbor_slot_byte_by_x(&slots, 40.0, true), Some(8));
+        assert_eq!(next(40.0, true), Some(8));
         /* Right from x=50 → x=60, byte 7 (logical step BACKWARD inside
         the RTL run; the spatial scan doesn't care). */
-        assert_eq!(neighbor_slot_byte_by_x(&slots, 50.0, true), Some(7));
+        assert_eq!(next(50.0, true), Some(7));
         /* Right at the visual edge (x=90) returns None — caller falls
         back to logical step to wrap onto the next line. */
-        assert_eq!(neighbor_slot_byte_by_x(&slots, 90.0, true), None);
+        assert_eq!(next(90.0, true), None);
         /* Symmetric: Left from x=60 → x=50 (byte 8). */
-        assert_eq!(neighbor_slot_byte_by_x(&slots, 60.0, false), Some(8));
+        assert_eq!(next(60.0, false), Some(8));
         /* Left from x=50 → x=40 (byte 4 LTR side); the scan re-crosses
         the seam in the opposite direction with no special-case. */
-        assert_eq!(neighbor_slot_byte_by_x(&slots, 50.0, false), Some(4));
+        assert_eq!(next(50.0, false), Some(4));
         /* Left at the visual edge (x=0) returns None. */
-        assert_eq!(neighbor_slot_byte_by_x(&slots, 0.0, false), None);
+        assert_eq!(next(0.0, false), None);
     }
 
     /// `slot_x_for_byte_with_affinity` resolves a BiDi-seam byte that
@@ -37073,6 +37249,9 @@ mod clipboard_hidden_tests;
 #[cfg(all(test, feature = "fuzz-native"))]
 mod clipboard_table_text_tests;
 
+/// Issue #1035 — a bookmark goes along with text that is cut (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod bookmark_move_tests;
 /// Issue #1002 — a copied or moved field stays one (`fuzz-native`).
 #[cfg(all(test, feature = "fuzz-native"))]
 mod clipboard_field_tests;
@@ -37577,6 +37756,9 @@ mod table_commands_tests;
 /// Issue #1064 — Delete Rows / Delete Columns over the selection.
 #[cfg(test)]
 mod table_delete_command_tests;
+/// Issue #1249 — the selection after cells moved, merged or went.
+#[cfg(test)]
+mod table_selection_tests;
 /// Issue #921 — paragraphs sorted, and their fields counted.
 #[cfg(test)]
 mod text_table_command_tests;
@@ -39015,6 +39197,9 @@ mod word_select_tests;
 /// Enter in an empty list item, the undo caret.
 #[cfg(test)]
 mod nav_cursor_tests;
+/// Issue #1227 — Left and Right along lines read both ways.
+#[cfg(test)]
+mod visual_walk_tests;
 
 /* Issue #255 - text a row of an exact height has no room for. */
 #[cfg(test)]

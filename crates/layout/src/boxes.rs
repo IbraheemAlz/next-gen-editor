@@ -1788,6 +1788,9 @@ pub struct PageDecor {
     /// the paginator for what is laid out behind it (text boxes). `None`
     /// where fields do not show their values (the field-code view).
     pub number: Option<String>,
+    /// Issue #1317 — what the page says of itself that only the pages around
+    /// it tell, stamped by the caller: its section, the chapter it is in.
+    pub texts: engine::PageTexts,
     /// Issue #983 — the blocks that are dropped letters and reach below their
     /// own text: the lines behind it run beside them
     /// ([`crate::dropped_letter`]).
