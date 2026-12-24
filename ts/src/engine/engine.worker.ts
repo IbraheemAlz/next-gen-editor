@@ -274,6 +274,8 @@ type ProbePagePixelsMsg = {
 /* Issue #1179 - answered once the pages show the pictures of every command
    sent before. */
 type PicturesPaintedMsg = { id: number; type: 'PICTURES_PAINTED' };
+/* Issue #1458 - the browser shows nothing of what was painted. */
+type ReshowPagesMsg = { id: number; type: 'RESHOW_PAGES' };
 /* Issue #502 - DEV / dev-hooks-build test hook: dispatch synthetic
    `contextlost` / `contextrestored` events on page `idx`'s surface (a 2D
    canvas has no `WEBGL_lose_context` equivalent), blanking it on the loss
@@ -305,6 +307,7 @@ type Msg =
     | ProbePageInkMsg
     | ProbePagePixelsMsg
     | PicturesPaintedMsg
+    | ReshowPagesMsg
     | ForceContextLossMsg
     | SaveWrittenMsg
     | DocumentNamedMsg
@@ -2894,6 +2897,22 @@ self.onmessage = (ev: MessageEvent<Msg>): void => {
 
     if (msg.type === 'PICTURES_PAINTED') {
         void picturesPainted().then(() => self.postMessage({ id: msg.id, ok: true }));
+        return;
+    }
+
+    /* Issue #1458 - a canvas that is given a size, be it the one it has, gets a new
+       store, and that one is blank: its page is painted again. */
+    if (msg.type === 'RESHOW_PAGES') {
+        void enqueue(async () => {
+            for (const [idx, surface] of pageSurfaces) {
+                /* `false`: a surface of the GPU, which has no such store. */
+                if (!engine?.forget_canvas_memo(idx)) continue;
+                const { width } = surface;
+                surface.width = width;
+            }
+            canvasRepaint.ask();
+            self.postMessage({ id: msg.id, ok: true });
+        });
         return;
     }
 

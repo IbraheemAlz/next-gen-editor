@@ -2079,6 +2079,13 @@ export class EngineClient {
         if (!r.ok) throw new Error(r.error);
     }
 
+    /** Issue #1458 - paint the pages on new stores: the browser shows none of what
+     *  was painted (`page-shown.ts`). */
+    async reshowPages(): Promise<void> {
+        const r = await this.send({ type: 'RESHOW_PAGES' });
+        if (!r.ok) throw new Error(r.error);
+    }
+
     /**
      * Issue #96 test hook (DEV builds only; the worker refuses it in a
      * production build): opaque non-white pixel count per page surface
