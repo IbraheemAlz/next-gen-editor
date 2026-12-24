@@ -4121,6 +4121,7 @@ fn build_inline_object_infos(
                 height_px: 0.0,
                 kind: layout::paragraph::InlineObjectInfoKind::Symbol {
                     text: engine::run_content::symbol_char(font, char).to_string(),
+                    font: font.clone(),
                 },
             },
             /* Issue #275 — a legacy form field: a drawn box, or the text of

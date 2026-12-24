@@ -129,7 +129,13 @@ const PUBLISHED: &[(&str, i32, i32)] = &[
     ("Wingdings", 1841, 432),
     ("Arabic Typesetting", 1435, 899),
     ("Dubai", 2312, 1145),
+    ("MS Gothic", 2067, 595),
 ];
+
+/// Issue #1288 — the font Word sets Arabic text in whose own font it does not
+/// have (measured, as [`PUBLISHED`]): its letters and its lines, where the
+/// script's default face may stand half as high again.
+pub const UNKNOWN_ARABIC: &str = "Times New Roman";
 
 /// The line metrics [`PUBLISHED`] has for `family`, spelled as there.
 pub fn published_line_metrics(family: &str) -> Option<LineMetrics> {
@@ -248,6 +254,7 @@ pub static SUBSTITUTIONS: &[Substitution] = &[
     arabic("Tahoma", NASKH, Some("Tahoma")),
     arabic("Segoe UI", NASKH, Some("Selawik")),
     arabic("Calibri", NASKH, Some("Carlito")),
+    arabic("Calibri Light", NASKH, Some("Carlito")),
     arabic("Cambria", NASKH, Some("Liberation Serif")),
     arabic("Cambria Math", NASKH, Some("Liberation Serif")),
     arabic("Courier New", NASKH, Some("Liberation Mono")),

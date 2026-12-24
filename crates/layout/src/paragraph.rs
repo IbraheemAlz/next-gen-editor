@@ -114,9 +114,10 @@ pub enum InlineObjectInfoKind {
     },
     /// Issue #357 — a `<w:sym>`: the sentinel shapes as `text` (the
     /// symbol's Unicode equivalent, `engine::run_content::symbol_char`)
-    /// at the run's size, in the run's face when it covers the character,
-    /// else in the first loaded face that does. One caret stop.
-    Symbol { text: String },
+    /// at the run's size, in the font it names ([`symbol_font`]) when that
+    /// has the character, else in the first loaded face that does. One caret
+    /// stop.
+    Symbol { text: String, font: String },
     /// Issue #357 — a `<w:ptab>`: the sentinel is a tab whose stop is
     /// fixed by the margins / indents (`crate::tabs` resolves it), never
     /// by the paragraph's tab stops.
@@ -273,6 +274,28 @@ fn symbol_face<'f>(
     let stand_in = engine::run_content::UNKNOWN_SYMBOL.to_string();
     let (id, face) = covering(&stand_in).unwrap_or(run_face);
     (id, face, Cow::Owned(stand_in))
+}
+
+/// Issue #1288 — what a `<w:sym>` of `font` is set in, in a run set in `run`:
+/// in that font, where it is loaded or another stands in for it. Of a font
+/// whose measures are all there is (Symbol, Wingdings) it has the line, and
+/// stays in the run's face.
+fn symbol_font<'f>(
+    fonts: &'f FontStack,
+    font: &str,
+    sf: SpanFace<'_>,
+    run: text_pipeline::Resolved<'f>,
+) -> text_pipeline::Resolved<'f> {
+    let named = Some(font).filter(|f| !f.trim().is_empty());
+    let own = named.and_then(|f| text_face(fonts, Script::Common, Some(f), sf.bold, sf.italic));
+    match own {
+        Some(own) if own.matched.is_some() => own,
+        Some(own) if own.metrics_id.is_some() => text_pipeline::Resolved {
+            metrics_id: own.metrics_id,
+            ..run
+        },
+        _ => run,
+    }
 }
 
 /// Issues #763 / #790 — the face whose metrics a symbol or note mark drawn
@@ -2212,11 +2235,17 @@ fn line_runs(
             };
             let span = &piece.span;
             let sf = span.face_for(piece.complex);
+            let marker = piece.marker;
+            let resolved = match marker.map(|m| &m.kind) {
+                Some(InlineObjectInfoKind::Symbol { font, .. }) => {
+                    symbol_font(cfg.fonts, font, sf, resolved)
+                }
+                _ => resolved,
+            };
             let (font_id, face, synth) = (resolved.id, resolved.face, resolved.synthesis);
             /* Issue #329 — a substituted family's line metrics may come
             from the original's metric clone (`FontLinePitch`). */
             let metrics_font = resolved.metrics_id.map(str::to_string);
-            let marker = piece.marker;
             let piece_range = piece.range.clone();
             let form_box = match marker.map(|m| &m.kind) {
                 Some(InlineObjectInfoKind::FormBox { checked, size_px }) => Some((
@@ -2224,7 +2253,7 @@ fn line_runs(
                     form_box_measure(*size_px, sf.px_size),
                     0.0,
                 )),
-                Some(InlineObjectInfoKind::Symbol { text }) => text
+                Some(InlineObjectInfoKind::Symbol { text, .. }) => text
                     .chars()
                     .next()
                     .and_then(|c| drawn_box(face, c))
@@ -2310,7 +2339,7 @@ fn line_runs(
                 continue;
             }
             if let Some(info) = marker
-                && let InlineObjectInfoKind::Symbol { text } = &info.kind
+                && let InlineObjectInfoKind::Symbol { text, .. } = &info.kind
             {
                 let (sym_id, sym_face, sym_text) = symbol_face(cfg.fonts, text, (font_id, face));
                 runs.push(VisualRun {
@@ -2946,19 +2975,22 @@ fn object_advance(
             direction,
             piece.range.clone(),
         )),
-        Some(InlineObjectInfoKind::Symbol { text: sym })
-            if sym
-                .chars()
-                .next()
-                .is_some_and(|c| drawn_box(resolved.face, c).is_some()) =>
-        {
-            character_box('\u{2610}', sf.px_size).1.1
-        }
         Some(
-            InlineObjectInfoKind::NoteMarker { text: sym, .. }
-            | InlineObjectInfoKind::Symbol { text: sym },
+            kind @ (InlineObjectInfoKind::NoteMarker { text: sym, .. }
+            | InlineObjectInfoKind::Symbol { text: sym, .. }),
         ) => {
-            let (_, sym_face, sym_text) = symbol_face(fonts, sym, (resolved.id, resolved.face));
+            let own = match kind {
+                InlineObjectInfoKind::Symbol { font, .. } => {
+                    let own = symbol_font(fonts, font, sf, *resolved);
+                    let first = sym.chars().next();
+                    if first.is_some_and(|c| drawn_box(own.face, c).is_some()) {
+                        return character_box('\u{2610}', sf.px_size).1.1;
+                    }
+                    own
+                }
+                _ => *resolved,
+            };
+            let (_, sym_face, sym_text) = symbol_face(fonts, sym, (own.id, own.face));
             shape_mark(sym_face, &sym_text, &piece.span, sf.px_size).total_advance
         }
         Some(InlineObjectInfoKind::Math(math)) => math.width,

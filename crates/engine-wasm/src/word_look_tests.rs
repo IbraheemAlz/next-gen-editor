@@ -5,6 +5,8 @@ use super::*;
 
 #[path = "font_height_tests.rs"]
 mod font_height;
+#[path = "line_kinds_tests.rs"]
+mod line_kinds;
 #[path = "typography_tests.rs"]
 mod typography;
 

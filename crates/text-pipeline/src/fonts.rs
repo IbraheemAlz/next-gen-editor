@@ -8,8 +8,8 @@ use crate::owned_face::OwnedFace;
 use crate::script::{Script, script_of};
 use crate::shape::ShapePlans;
 use crate::substitution::{
-    ScriptClass, Substitution, family_key, published_family, published_line_metrics,
-    substitution_for,
+    ScriptClass, Substitution, UNKNOWN_ARABIC, family_key, published_family,
+    published_line_metrics, substitution_for,
 };
 use rustybuzz::ttf_parser::Tag;
 use std::collections::HashMap;
@@ -1293,10 +1293,20 @@ impl FontStack {
             match family.and_then(|fam| self.resolve_family(fam, script, bold, italic)) {
                 Some(r) => (r.id, r.face, Some(r.matched), r.metrics_id),
                 None => {
-                    let (id, face) = self.default_face(script, bold, italic)?;
                     let class = ScriptClass::of(script);
-                    let lines_of = family.and_then(|fam| published_family(fam, class));
-                    (id, face, None, lines_of)
+                    let named = family.filter(|fam| !fam.trim().is_empty());
+                    let lines_of = named.and_then(|fam| published_family(fam, class));
+                    let nothing_known = named.is_some() && lines_of.is_none();
+                    let instead = (nothing_known && class == ScriptClass::ComplexScript)
+                        .then(|| self.resolve_family(UNKNOWN_ARABIC, script, bold, italic))
+                        .flatten();
+                    match instead {
+                        Some(r) => (r.id, r.face, None, r.metrics_id),
+                        None => {
+                            let (id, face) = self.default_face(script, bold, italic)?;
+                            (id, face, None, lines_of)
+                        }
+                    }
                 }
             };
         Some(Resolved {
