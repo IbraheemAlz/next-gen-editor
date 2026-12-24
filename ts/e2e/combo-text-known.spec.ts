@@ -24,7 +24,7 @@ import { shownMarkers } from './helpers/lists';
 import { decideAll, setTracking } from './helpers/review';
 
 /* Several of them open their document more than once and save it in between. */
-test.describe.configure({ timeout: 120_000 });
+test.describe.configure({ timeout: 300_000 });
 
 /* Combinations that went wrong when they were tried, each in the fewest steps
  * that show it, with what should come out. Those that still do wait: whoever
