@@ -9538,40 +9538,14 @@ fn x_distance_to_line(line: &LineGeom, target_x: f32) -> f32 {
     }
 }
 
-/// Epic #555 row 33 (cursor memo §10) — Enter in an EMPTY list item ends
-/// the list there instead of splitting the paragraph: a nested item moves
-/// up one level, a top-level item leaves the list (Word; the OnlyOffice
-/// model "loses or outdents its numbering"). `None` when the paragraph at
-/// `at` is not an empty list item, so Enter splits as usual. Issue #662 —
-/// a list-membership change like the list buttons', so with `review` it
-/// records the paragraph's `<w:pPrChange>` (the ONE recorder,
-/// [`DocumentTree::paragraph_command`]).
-fn empty_list_item_exit(
-    doc: &DocumentTree,
-    at: &BridgeLogicalPos,
-    review: Option<engine::ReviewStamp<'_>>,
-) -> Option<DocumentTree> {
+/// The level of the list item at `at` when that is EMPTY. Issue #857 — hidden
+/// text does not make it an item with content.
+fn empty_list_item(doc: &DocumentTree, at: &BridgeLogicalPos) -> Option<u8> {
     let path = bridge_to_engine_path(at.path.clone());
     let para = doc.paragraph_at_path(&path)?;
-    let item = para.list_item?;
-    /* Issue #857 — hidden text does not make it an item with content. */
-    if !para.text.is_empty()
-        && !doc
-            .hidden_text()
-            .visible_at(doc, &path, para)
-            .text
-            .is_empty()
-    {
-        return None;
-    }
-    let pos = to_engine_pos(at.clone());
-    doc.paragraph_command(pos.clone(), pos, review, |d, s, e| {
-        Some(if item.ilvl > 0 {
-            d.change_list_level_on_range(s, e, -1)
-        } else {
-            d.clear_list_item_on_range(s, e)
-        })
-    })
+    let level = para.list_item?.ilvl;
+    let seen = || doc.hidden_text().visible_at(doc, &path, para);
+    (para.text.is_empty() || seen().text.is_empty()).then_some(level)
 }
 
 /// The first (`at_end == false`) or last caret position of the story tree
@@ -10572,6 +10546,55 @@ struct ReplacedStyle {
     outside: SpanStyle,
 }
 
+impl Engine {
+    /// Issues #598 / #605 — where text typed or pasted over the selection
+    /// `[start, end)` of `doc` stops replacing: a selection that ends in the
+    /// separators after a word, right before the next word (a double-clicked
+    /// word), keeps them, so the inserted text does not glue onto the next word
+    /// (`engine::words::typing_replace_end`). `typed` is the inserted text, or
+    /// the LAST paragraph of a multi-paragraph paste. Only inside one paragraph
+    /// of the page; any other range is replaced whole. Every replace of the
+    /// selection goes through it: typing, an IME commit, a single- or
+    /// multi-line plain paste and an HTML paste, body and stories.
+    fn typing_replace_end(
+        &self,
+        doc: &DocumentTree,
+        start: &BridgeLogicalPos,
+        end: BridgeLogicalPos,
+        typed: &str,
+    ) -> BridgeLogicalPos {
+        let (from, to) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
+        if from == to || doc.placeholder_at(&from, &to).is_some() {
+            return end;
+        }
+        if self.review.view.resolution() == Some(true)
+            && let Some(kept) = doc.typing_replace_end_when_accepted(&from, &to, typed)
+        {
+            return to_bridge_pos(kept);
+        }
+        let Some(para) = doc
+            .paragraph_at_path(&to.path)
+            .filter(|_| from.path == to.path)
+        else {
+            return end;
+        };
+        let (from, to) = (from.offset as usize, to.offset as usize);
+        BridgeLogicalPos {
+            path: end.path,
+            offset: engine::words::typing_replace_end(&para.text, from, to, typed) as u32,
+        }
+    }
+}
+
+impl From<SpanStyle> for ReplacedStyle {
+    fn from(own: SpanStyle) -> Self {
+        ReplacedStyle {
+            in_link: own.clone(),
+            outside: own,
+        }
+    }
+}
+
 /// Issue #276 — typing over (or replacing) a non-empty selection gives the
 /// new text the formatting of the FIRST replaced character, as Word does —
 /// and as the toolbar already reports for a range (`attrs_at` reads the
@@ -10588,10 +10611,7 @@ fn replaced_text_style(
     }
     /* Issue #862 — not the placeholder's look. */
     if let Some(own) = content_controls::placeholder_replacement_style(doc, start, end) {
-        return Some(ReplacedStyle {
-            in_link: own.clone(),
-            outside: own,
-        });
+        return Some(own.into());
     }
     let p = doc.paragraph_at_path(&bridge_to_engine_path(start.path.clone()))?;
     /* Issue #1191 — the number of a note says nothing about text: it is raised. */
@@ -10678,46 +10698,49 @@ fn ordered(a: BridgeLogicalPos, b: BridgeLogicalPos) -> (BridgeLogicalPos, Bridg
     if swap { (b, a) } else { (a, b) }
 }
 
-/// Issues #598 / #605 — where text typed or pasted over the selection
-/// `[start, end)` stops replacing: a selection that ends in the separators
-/// after a word, right before the next word (a double-clicked word), keeps
-/// them, so the inserted text does not glue onto the next word
-/// (`engine::words::typing_replace_end`). `typed` is the inserted text, or
-/// the LAST paragraph of a multi-paragraph paste. Only inside one
-/// paragraph; any other range is replaced whole. Every replace of the
-/// selection goes through it: typing, an IME commit, a single- or multi-line
-/// plain paste and an HTML paste, body and stories.
-fn typing_replace_end(
+/// The parts of the paragraphs of `doc` between `start` and `end`; with `mark`
+/// the last one's mark too (issue #489).
+fn linear_targets(
+    doc: &DocumentTree,
+    start: &BridgeLogicalPos,
+    end: &BridgeLogicalPos,
+    mark: bool,
+) -> Vec<engine::RangeTarget> {
+    let (start, end) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
+    let mut targets = doc.range_targets_with_end_mark(&start, &end, mark);
+    /* Between the last letter and the mark can be what nobody sees:
+    hidden text, the place of a floating object. */
+    if mark && let Some(last) = targets.last_mut().filter(|t| t.path == end.path) {
+        last.mark = true;
+    }
+    targets
+}
+
+/// Issue #901 — where the range of [`linear_targets`] ends for a command over
+/// whole paragraphs: in front of a last one it only ends at the start of.
+fn held_end(
     doc: &DocumentTree,
     start: &BridgeLogicalPos,
     end: BridgeLogicalPos,
-    typed: &str,
+    mark: bool,
 ) -> BridgeLogicalPos {
-    if start.path != end.path
-        || doc
-            .placeholder_at(&to_engine_pos(start.clone()), &to_engine_pos(end.clone()))
-            .is_some()
-    {
+    if start.path == end.path {
         return end;
     }
-    let Some(para) = doc.paragraph_at_path(&bridge_to_engine_path(end.path.clone())) else {
-        return end;
-    };
-    let kept = engine::words::typing_replace_end(
-        &para.text,
-        start.offset as usize,
-        end.offset as usize,
-        typed,
-    );
-    BridgeLogicalPos {
-        path: end.path,
-        offset: kept as u32,
+    let targets = linear_targets(doc, start, &end, mark);
+    let held = doc.paragraph_targets(&targets);
+    match held.last().filter(|_| held.len() < targets.len()) {
+        Some(last) => BridgeLogicalPos {
+            path: engine_to_bridge_path(last.path.clone()),
+            offset: last.hi,
+        },
+        None => end,
     }
 }
 
 /// Issue #605 — the text an HTML paste ends with: its last paragraph's
 /// (in document order, through tables), what the separators kept by
-/// [`typing_replace_end`] would otherwise touch. Empty when the fragment
+/// [`Engine::typing_replace_end`] would otherwise touch. Empty when the fragment
 /// ends in no paragraph.
 fn pasted_blocks_tail(blocks: &[engine::Block]) -> &str {
     match blocks.last() {
@@ -16955,15 +16978,7 @@ impl Engine {
         }
         /* Issue #489 — Select All / a triple-click / a cell selection
         include the last paragraph's mark too. */
-        let end_mark = self.includes_its_mark(start, end);
-        let (start, end) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
-        let mut targets = doc.range_targets_with_end_mark(&start, &end, end_mark);
-        /* Between the last letter and the mark can be what nobody sees:
-        hidden text, the place of a floating object. */
-        if end_mark && let Some(last) = targets.last_mut().filter(|t| t.path == end.path) {
-            last.mark = true;
-        }
-        targets
+        linear_targets(doc, start, end, self.includes_its_mark(start, end))
     }
 
     /// Issue #489 — the recorded mark-including selection
@@ -17015,20 +17030,9 @@ impl Engine {
         end: &BridgeLogicalPos,
     ) -> Vec<(EnginePos, EnginePos)> {
         let linear = || {
-            let mut end = end.clone();
-            if start.path != end.path {
-                let targets = self.format_targets_in(doc, start, &end);
-                let held = doc.paragraph_targets(&targets);
-                if held.len() < targets.len()
-                    && let Some(last) = held.last()
-                {
-                    end = BridgeLogicalPos {
-                        path: engine_to_bridge_path(last.path.clone()),
-                        offset: last.hi,
-                    };
-                }
-            }
-            let (start, end) = self.whole_on_page(start, &end);
+            let mark = self.includes_its_mark(start, end);
+            let here = || (start.clone(), held_end(doc, start, end.clone(), mark));
+            let (start, end) = self.whole_on_page(start, end, mark).unwrap_or_else(here);
             vec![(to_engine_pos(start), to_engine_pos(end))]
         };
         let Some(CellRect { table, rows, cols }) = self.cell_rect_for(start, end) else {
@@ -22259,7 +22263,7 @@ impl Engine {
         text: &str,
         armed: Option<TypingFormat>,
     ) -> Result<(DocumentTree, BridgeLogicalPos), Box<Event>> {
-        let end = typing_replace_end(doc, start, end, text);
+        let end = self.typing_replace_end(doc, start, end, text);
         let replaced = replaced_text_style(doc, start, &end);
         let (from, to) = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
         let (base, start) = self.replace_base("InsertText", doc, start, end)?;
@@ -22270,6 +22274,7 @@ impl Engine {
         through here too). Same undo step as the text. */
         let direction = typed_direction_at(&base, &start.path, text);
         let at = to_engine_pos(start.clone());
+        let replaced = replaced.or_else(|| Some(self.typing_look_on_page(&base, &at)?.into()));
         let (author, date) = (self.review_author.clone(), self.current_review_date());
         let new_doc = if self.tracking_changes {
             base.tracked_insert_text(at.clone(), text, author.clone(), date.clone())
@@ -22316,7 +22321,7 @@ impl Engine {
         };
         let at = clamp_pos(tree, c.at.clone());
         let end = c.replaces.clone().unwrap_or_else(|| c.at.clone());
-        let end = typing_replace_end(tree, &at, clamp_pos(tree, end), &c.text);
+        let end = self.typing_replace_end(tree, &at, clamp_pos(tree, end), &c.text);
         let in_field = || match &story {
             Some(_) => None,
             None => self.typed_into_form_field(tree, &at, &end, &c.text),
@@ -22466,12 +22471,9 @@ impl Engine {
             }
         };
         /* Epic #555 row 33 (cursor memo §10) — Enter in an EMPTY list
-        item ends the list there instead of splitting. Issue #662 — with
-        review mode on too: the numbering change is recorded as the
-        paragraph's `<w:pPrChange>`. */
+        item ends the list there instead of splitting. */
         let collapsed = self.selection.as_ref().is_none_or(|s| s.anchor == s.caret);
-        let exited = |d: &DocumentTree| self.with_review(|r| empty_list_item_exit(d, &at, r));
-        if collapsed && let Some(exited) = self.with_selection_doc(exited) {
+        if collapsed && let Some(exited) = self.empty_list_item_exit(&at) {
             if self.story_active() {
                 return self.commit_story_edit(&exited, at);
             }
@@ -22518,6 +22520,30 @@ impl Engine {
         };
         let split = self.split_paragraph_of(&base, &split_at);
         self.commit_split(split)
+    }
+
+    /// Enter in an EMPTY list item ends the list there instead of splitting
+    /// the paragraph: a nested item moves up one level, a top-level item
+    /// leaves the list (Word; the OnlyOffice model "loses or outdents its
+    /// numbering"). `None` when the paragraph at `at` is no such item. Whether
+    /// it is empty says the page: struck text may not show. Issue #662 — with
+    /// review mode on it is a recorded change like the list buttons'.
+    fn empty_list_item_exit(&mut self, at: &BridgeLogicalPos) -> Option<DocumentTree> {
+        let level = self.decide_on_page(
+            |e| {
+                let at = e.selection.as_ref().map_or(at, |s| &s.caret);
+                e.with_selection_doc(|d| empty_list_item(d, at))
+            },
+            |_, _, level| level,
+        )?;
+        self.with_selection_doc(|d| {
+            self.fold_pieces_in(d, at, at, |d, s, e| {
+                Some(match level {
+                    0 => d.clear_list_item_on_range(s, e),
+                    _ => d.change_list_level_on_range(s, e, -1),
+                })
+            })
+        })
     }
 
     /// The paragraph at `at` of `base` split there, as Enter splits it.
@@ -23804,7 +23830,7 @@ impl Engine {
         }
         /* Issue #605 — as typing: the separators a double-click selects
         after a word stay before the next one. */
-        let end = typing_replace_end(&into, &start, end, pasted_blocks_tail(&blocks_in));
+        let end = self.typing_replace_end(&into, &start, end, pasted_blocks_tail(&blocks_in));
         let replaced = (to_engine_pos(start.clone()), to_engine_pos(end.clone()));
         let (mut base, start) = match self.replace_base("PasteHtml", &into, &start, end) {
             Ok(d) => d,

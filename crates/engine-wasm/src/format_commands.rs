@@ -282,12 +282,8 @@ impl Engine {
             F::AlignCenter => self.key_align(span, AlignTo::Center, "Centered"),
             F::AlignRight => self.key_align(span, AlignTo::Right, "Aligned right"),
             F::AlignJustify => self.key_align(span, AlignTo::Justify, "Justified"),
-            F::IndentMore => self.format_paragraphs(span, "Indent increased", |d, s, e| {
-                d.try_step_indent(s, e, true)
-            }),
-            F::IndentLess => self.format_paragraphs(span, "Indent decreased", |d, s, e| {
-                d.try_step_indent(s, e, false)
-            }),
+            F::IndentMore => self.key_indent(span, true, "Indent increased"),
+            F::IndentLess => self.key_indent(span, false, "Indent decreased"),
             F::SpacingSingle => self.format_paragraphs(span, "Single spacing", space(1.0)),
             F::SpacingOneAndHalf => self.format_paragraphs(span, "1.5 line spacing", space(1.5)),
             F::SpacingDouble => self.format_paragraphs(span, "Double spacing", space(2.0)),
@@ -315,13 +311,40 @@ impl Engine {
         self.commit_format(changed, said)
     }
 
+    /// An indent key. A caret in the first item of a list moves all of it, as
+    /// Tab does. That changes what the list says of its levels, which nothing
+    /// records: with review mode on the item itself goes a level on.
+    fn key_indent(&mut self, span: Span, more: bool, said: &str) -> Event {
+        let lists_move = span.0 == span.1 && !self.tracking_changes;
+        self.format_paragraphs(span, said, |d, s, e| {
+            match lists_move && d.step_moves_list(&s.path, more) {
+                true => d.try_step_indent(s.clone(), s, more),
+                false => d.try_step_items(s, e, more),
+            }
+        })
+    }
+
+    /// What a key that switches asks of the selection, on the page: a line
+    /// there may be several paragraphs of the document, whose marks are
+    /// struck, and looks like the first of them.
+    fn asked_of_selection<T>(
+        &mut self,
+        ask: impl FnOnce(&DocumentTree, &[RangeTarget]) -> Option<T>,
+    ) -> Option<T> {
+        self.decide_on_page(
+            |e| {
+                let (start, end) = e.live_span()?;
+                e.with_selection_doc(|d| ask(d, &e.format_targets_in(d, &start, &end)))
+            },
+            |_, _, answer| answer,
+        )
+    }
+
     /// An alignment key: aligned to `to`, or — every paragraph is already —
     /// back (`DocumentTree::align_key_back`). Asked once for the whole
     /// selection, so the cells of a rectangle change together.
     fn key_align(&mut self, span: Span, to: AlignTo, said: &str) -> Event {
-        let back = self.with_selection_doc(|d| {
-            d.align_key_back(&self.format_targets_in(d, &span.0, &span.1), to)
-        });
+        let back = self.asked_of_selection(|d, targets| d.align_key_back(targets, to));
         let Some(align) = back else {
             return self.format_paragraphs(span, said, |d, s, e| d.try_align_to(s, e, to));
         };
@@ -340,10 +363,7 @@ impl Engine {
         kind: engine::numbering::ListSynthesisKind,
         said: &str,
     ) -> Event {
-        let on = self.with_selection_doc(|d| {
-            d.shows_list(&self.format_targets_in(d, &span.0, &span.1), kind)
-        });
-        if on {
+        if self.asked_of_selection(|d, targets| Some(d.shows_list(targets, kind))) == Some(true) {
             return self.format_paragraphs(span, "List cleared", |d, s, e| {
                 d.try_clear_list_item_on_range(s, e)
             });

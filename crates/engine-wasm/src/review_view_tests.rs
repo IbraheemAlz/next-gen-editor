@@ -315,6 +315,176 @@ fn a_paragraph_without_its_mark_is_one_with_the_next() {
     }
 }
 
+/// A selection that ends at the very start of a line does not reach it (issue
+/// #901), however many paragraphs of the file that line is made of.
+#[test]
+fn a_command_leaves_the_line_a_selection_ends_in_front_of() {
+    let doc = paragraphs(&["one", "two", "three"]);
+    let mut e = engine_with(deleted(&doc, pos(1, 0), pos(2, 3)));
+    view(&mut e, V::NoMarkup);
+    assert_eq!(copied(&mut e), "one\nee");
+    select(&mut e, bpos_top(0, 1), bpos_top(2, 0));
+    let (range, align) = (None, BridgeAlignment::Center);
+    apply(&mut e, Command::SetParagraphAlign { range, align });
+    let set = |i| {
+        e.undo
+            .stored()
+            .nth_paragraph(i)
+            .expect("a line")
+            .props
+            .alignment
+    };
+    assert_eq!(
+        [0, 1, 2].map(set),
+        [Some(engine::Alignment::Center), None, None]
+    );
+}
+
+/// The keys that switch ask the line on the page: a second paragraph of the
+/// file in it, struck mark and all, shows nothing of how it is set.
+#[test]
+fn a_key_that_switches_goes_by_the_line_that_shows() {
+    use bridge::SelectionFormat as F;
+    use engine::Alignment::{Center, Start};
+    use engine::numbering::ListSynthesisKind;
+    let centred = |d: DocumentTree| d.set_alignment(pos(1, 0), pos(1, 0), Center);
+    let listed =
+        |d: DocumentTree| d.toggle_list_on_range(pos(1, 0), pos(1, 0), ListSynthesisKind::Bullet);
+    type Shown = fn(&engine::Paragraph) -> bool;
+    let aligned: Shown = |p| p.props.alignment.unwrap_or(Start) == Center;
+    let in_list: Shown = |p| p.list_item.is_some();
+    let lines = || paragraphs(&["one", "two"]);
+    for (doc, op, on) in [
+        (centred(lines()), F::AlignCenter, aligned),
+        (listed(lines()), F::BulletList, in_list),
+    ] {
+        let mut e = engine_with(deleted(&doc, pos(0, 3), pos(1, 0)));
+        e.tracking_changes = true;
+        view(&mut e, V::NoMarkup);
+        assert_eq!(copied(&mut e), "onetwo");
+        /* The caret is in "two"; the line looks like "one". */
+        for shows in [true, false] {
+            caret(&mut e, 1, 1);
+            apply(&mut e, Command::FormatSelection { op });
+            let line = e.undo.stored().resolve_all_revisions(true);
+            let line = line.nth_paragraph(0).expect("the line");
+            assert_eq!(line.text, "onetwo");
+            assert_eq!(on(line), shows, "{op:?}");
+        }
+    }
+}
+
+/// A double-clicked word leaves the space in front of the next word (issue
+/// #605): of the next one on the page.
+#[test]
+fn a_word_typed_over_stops_in_front_of_the_word_that_shows() {
+    let last_word_gone = ("one two three", 8..13, "one x");
+    let one_space_gone = ("one two  three", 8..9, "one x three");
+    for (text, gone, left) in [last_word_gone, one_space_gone] {
+        let doc = deleted(&paragraphs(&[text]), pos(0, gone.start), pos(0, gone.end));
+        for tracking in [false, true] {
+            let mut e = engine_with(doc.clone());
+            e.tracking_changes = tracking;
+            view(&mut e, V::NoMarkup);
+            select(&mut e, bpos_top(0, 4), bpos_top(0, 8));
+            type_text(&mut e, "x");
+            assert_eq!(copied(&mut e), left, "{text}, tracking {tracking}");
+        }
+    }
+}
+
+/// A word of one line of the page may stand in several paragraphs of the file.
+#[test]
+fn a_word_goes_whole_across_a_deleted_paragraph_mark() {
+    let doc = paragraphs(&["see one", "", "two more"]);
+    let doc = deleted(&doc, pos(0, 7), pos(2, 0));
+    let backwards = (false, bpos_top(2, 3), "see  more");
+    let forwards = (true, bpos_top(0, 4), "see more");
+    for (forward, at, left) in [backwards, forwards] {
+        for tracking in [false, true] {
+            let mut e = engine_with(doc.clone());
+            e.tracking_changes = tracking;
+            view(&mut e, V::NoMarkup);
+            assert_eq!(copied(&mut e), "see onetwo more");
+            select(&mut e, at.clone(), at.clone());
+            let by_word = true;
+            apply(&mut e, Command::DeleteAtCaret { forward, by_word });
+            assert_eq!(copied(&mut e), left, "tracking {tracking}");
+            apply(&mut e, Command::Undo);
+            assert_eq!(copied(&mut e), "see onetwo more", "one step");
+            assert!(!e.undo.can_undo());
+        }
+    }
+}
+
+/// New text goes on the text beside it on the page, whatever stands between
+/// them in the file.
+#[test]
+fn typed_text_looks_like_the_text_that_shows_beside_it() {
+    let bold = engine::SpanStyle {
+        bold: Some(true),
+        ..Default::default()
+    };
+    let doc = paragraphs(&["Bold", "", "plain"]).apply_style(pos(0, 0), pos(0, 4), bold);
+    let doc = deleted(&doc, pos(0, 4), pos(1, 0));
+    let bold_x = |e: &Engine| {
+        let doc = e.undo.stored();
+        let mut lines = (0..).map_while(|i| doc.nth_paragraph(i));
+        let line = lines.find(|p| p.text.contains('x')).expect("typed");
+        let at = line.text.find('x').expect("typed") as u32;
+        line.style_at(at).bold == Some(true)
+    };
+    for (shown_as, bold) in [(V::NoMarkup, true), (V::AllMarkup, false)] {
+        let mut e = engine_with(doc.clone());
+        e.tracking_changes = true;
+        view(&mut e, shown_as);
+        /* From the end of the line on. */
+        select(&mut e, bpos_top(1, 0), bpos_top(2, 5));
+        type_text(&mut e, "x");
+        assert_eq!(bold_x(&e), bold, "{shown_as:?}");
+    }
+    /* Delete at the end of the line, then typing. */
+    let mut e = engine_with(doc);
+    e.tracking_changes = true;
+    view(&mut e, V::NoMarkup);
+    caret(&mut e, 0, 4);
+    let (forward, by_word) = (true, false);
+    apply(&mut e, Command::DeleteAtCaret { forward, by_word });
+    type_text(&mut e, "x");
+    assert_eq!(copied(&mut e), "Boldxplain");
+    assert!(bold_x(&e));
+}
+
+/// Enter in a list item without text ends the list. Whether it has text says
+/// the page.
+#[test]
+fn enter_ends_the_list_in_an_item_that_looks_empty() {
+    for (shown_as, items) in [(V::NoMarkup, 1), (V::AllMarkup, 3)] {
+        let mut e = engine_with(paragraphs(&["one", "two"]));
+        select(&mut e, bpos_top(0, 0), bpos_top(1, 3));
+        apply(
+            &mut e,
+            Command::ToggleList {
+                range: None,
+                kind: bridge::ListKind::Bullet,
+            },
+        );
+        e.tracking_changes = true;
+        view(&mut e, shown_as);
+        select(&mut e, bpos_top(1, 0), bpos_top(1, 3));
+        backspace(&mut e);
+        apply(&mut e, Command::SplitParagraph { at: None });
+        let doc = e.undo.stored().resolve_all_revisions(true);
+        let lines = (0..).map_while(|i| doc.nth_paragraph(i));
+        let listed = lines.filter(|p| p.list_item.is_some()).count();
+        assert_eq!(listed, items, "{shown_as:?}");
+        let before = e.undo.stored().resolve_all_revisions(false);
+        assert_eq!(before.to_plain_text(), "one\ntwo");
+        let two = before.nth_paragraph(1).expect("an item");
+        assert!(two.list_item.is_some(), "a rejection brings it back");
+    }
+}
+
 #[test]
 fn the_original_is_read_only_and_says_so() {
     let mut e = engine_with(reviewed());
