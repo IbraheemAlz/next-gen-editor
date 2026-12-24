@@ -227,7 +227,7 @@ pub struct Decoded<T> {
 
 /// Serialize `payload` behind the versioned header.
 pub fn encode<T: Serialize + ?Sized>(payload: &T) -> Result<Vec<u8>, SnapshotError> {
-    encode_in(payload, 4096)
+    write(payload, 4096)
 }
 
 /// [`encode`] of a whole document or package. Issue #1071 — its bytes are
@@ -235,40 +235,56 @@ pub fn encode<T: Serialize + ?Sized>(payload: &T) -> Result<Vec<u8>, SnapshotErr
 /// the next one does not fit into, and wasm memory never shrinks again. The
 /// first snapshot of a table of 15,000 cells took 96 MiB of heap that way.
 pub fn encode_document<T: Serialize + ?Sized>(payload: &T) -> Result<Vec<u8>, SnapshotError> {
-    struct Count(usize);
-    impl std::io::Write for Count {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0 += bytes.len();
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut count = Count(HEADER_LEN);
-    write_payload(payload, &mut count)?;
-    encode_in(payload, count.0)
+    let mut count = Sink::default();
+    count.take(payload)?;
+    write(payload, HEADER_LEN + count.len)
 }
 
-fn encode_in<T: Serialize + ?Sized>(payload: &T, room: usize) -> Result<Vec<u8>, SnapshotError> {
+fn write<T: Serialize + ?Sized>(payload: &T, room: usize) -> Result<Vec<u8>, SnapshotError> {
     let mut out = Vec::with_capacity(room);
     out.extend_from_slice(&MAGIC);
     out.push(FORMAT_VERSION);
-    write_payload(payload, &mut out)?;
-    Ok(out)
+    let mut sink = Sink {
+        len: 0,
+        out: Some(out),
+    };
+    sink.take(payload)?;
+    Ok(sink.out.unwrap_or_default())
 }
 
-fn write_payload<T: Serialize + ?Sized>(
-    payload: &T,
-    to: &mut impl std::io::Write,
-) -> Result<(), SnapshotError> {
-    /* `with_struct_map` = named fields. Positional (array) structs would be
-    ~30 % smaller but only tolerate APPENDED fields; named maps tolerate
-    any addition, which is the whole point of `#[serde(default)]`. */
-    let mut ser = rmp_serde::Serializer::new(to).with_struct_map();
-    payload
-        .serialize(&mut ser)
-        .map_err(|e| SnapshotError::Encode(e.to_string()))
+/// Counts the bytes it is given, and keeps them when it has a buffer. One type
+/// for both: each writer the model is serialized to compiles all of it again,
+/// 150 KB of wasm.
+#[derive(Default)]
+struct Sink {
+    len: usize,
+    out: Option<Vec<u8>>,
+}
+
+impl Sink {
+    fn take<T: Serialize + ?Sized>(&mut self, payload: &T) -> Result<(), SnapshotError> {
+        /* `with_struct_map` = named fields. Positional (array) structs would be
+        ~30 % smaller but only tolerate APPENDED fields; named maps tolerate
+        any addition, which is the whole point of `#[serde(default)]`. */
+        let mut ser = rmp_serde::Serializer::new(self).with_struct_map();
+        payload
+            .serialize(&mut ser)
+            .map_err(|e| SnapshotError::Encode(e.to_string()))
+    }
+}
+
+impl std::io::Write for Sink {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.len += bytes.len();
+        if let Some(out) = &mut self.out {
+            out.extend_from_slice(bytes);
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Validate the header and return the version byte without decoding.
