@@ -103,6 +103,7 @@ pub fn shape_gutter_run(
             inline_footnote_marker: None,
             inline_note_anchor: None,
             inline_object_height: 0.0,
+            inline_picture: None,
             float: None,
             leader: None,
         })
@@ -148,15 +149,18 @@ pub struct LineNumberStyle<'a> {
 /// part (a table, a paragraph with `w:suppressLineNumbers` or a frame
 /// does not — its lines are neither counted nor shown). `counter` is
 /// the number the next counted line gets; every line advances it, only
-/// multiples of `count_by` are shown. Each number's right edge sits
-/// `distance` (layout units) left of the text column's leading edge, on
-/// the line's baseline.
+/// multiples of `count_by` are shown. A number stands `distance` (layout
+/// units) before the line's text column, on the line's baseline: its right
+/// edge left of the column, or, in a right-to-left section (`rtl`, issue
+/// #487), its left edge right of it.
+#[allow(clippy::too_many_arguments)]
 pub fn number_page_lines(
     page: &mut PageBox,
     counted: &[bool],
     numbering: &engine::LineNumbering,
     counter: &mut u32,
     distance: f32,
+    rtl: bool,
     fonts: &FontStack,
     style: LineNumberStyle<'_>,
 ) {
@@ -170,6 +174,7 @@ pub fn number_page_lines(
         if !counted.get(j).copied().unwrap_or(false) {
             continue;
         }
+        let column_right = left + page.column_band_of(j).right();
         for line in &para.lines {
             let n = *counter;
             *counter = counter.saturating_add(1);
@@ -180,10 +185,14 @@ pub fn number_page_lines(
             let Some((run, width)) = shape_gutter_run(fonts, &text, style) else {
                 continue;
             };
-            let right = left + para.origin.x - distance;
+            let x = if rtl {
+                (column_right + distance).min(page.size.width - width)
+            } else {
+                left + para.origin.x - distance - width
+            };
             out.push(MarkerBox {
                 origin: Point {
-                    x: (right - width).max(0.0),
+                    x: x.max(0.0),
                     y: top + para.origin.y + line.origin.y,
                 },
                 baseline: line.baseline,

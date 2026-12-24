@@ -33,13 +33,16 @@ mod comments;
 mod complex_script;
 mod default_char_style;
 mod default_style;
+mod field_updates;
 mod inline_spans;
 mod list_style;
 mod malformed;
 mod note_containers;
 mod package_families;
 mod package_rows;
+mod page_setup;
 mod paragraph_format;
+mod picture_framing;
 mod ppr_splice;
 mod protection;
 mod reader_cascade;
@@ -57,6 +60,7 @@ mod theme;
 mod tracked_coverage;
 mod tracked_format;
 mod tracked_nesting;
+mod tracked_stories;
 mod tracked_structure;
 
 use anyhow::{Context, Result, bail};
@@ -446,6 +450,26 @@ fn run_default() -> Result<()> {
     /* Step 76 — issue #732: a page-number restart at the top of its range
     survives every save. */
     reader_hardening::run_page_number_range_roundtrip()?;
+    /* Step 80 — issue #782: DATE / TIME results saved in the language of
+    their run (72 .. 79 belong to other branches). */
+    field_updates::run_field_language_roundtrip()?;
+    /* Step 81 — issue #126: PAGE / NUMPAGES in header and nested table
+    cells update; a field inserted in a cell is written as one. */
+    field_updates::run_cell_fields_roundtrip()?;
+    /* Steps 85-87 — issues #368 / #618 / #804 — tracked changes in a header, a
+    footnote and a text box; over a cell rectangle; of a picture. */
+    tracked_stories::run_tracked_stories_roundtrip()?;
+    tracked_stories::run_tracked_rectangle_roundtrip()?;
+    tracked_stories::run_tracked_picture_roundtrip()?;
+    /* Step 95 — issue #191: cropped / padded / turned / mirrored pictures;
+    a resize or a drag changes its own numbers only. */
+    picture_framing::run_picture_framing_roundtrip()?;
+    /* Steps 100 – 102 — issues #610 / #705 / #729: the binding gutter,
+    uneven columns and the section direction set from the editor, a column
+    count past Word's limit. */
+    page_setup::run_gutter_roundtrip()?;
+    page_setup::run_section_columns_roundtrip()?;
+    page_setup::run_column_bound_roundtrip()?;
 
     println!("\nPASS");
     Ok(())
@@ -5527,6 +5551,20 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
             bytes: format_docx::test_fixtures::uneven_columns_docx(),
             entry: page_decor_fixture_entry(format_docx::test_fixtures::uneven_columns_texts()),
         },
+        /* Issue #191 — one picture per framing: whole, cropped, a quarter
+        turn, padded, and a floating mirrored + tilted one (the visual-diff
+        `picture-framing` golden and the e2e `picture-framing.spec.ts` load
+        it; step 95 edits it). Zero-edit drift 0. */
+        PrebuiltFixture {
+            name: "framed_pictures.docx",
+            bytes: format_docx::test_fixtures::framed_pictures_docx(),
+            entry: page_decor_fixture_entry(
+                format_docx::test_fixtures::FRAMED_PICTURE_TEXTS
+                    .iter()
+                    .map(|t| t.to_string())
+                    .collect(),
+            ),
+        },
         /* Issues #630 / #451 / #432 — `Heading1` / `ListBullet` bind
         lists through their `<w:numPr>`, a paragraph's own `<w:numPr>`
         carries a tracked numbering change, `Boxed` draws a top border
@@ -5601,6 +5639,42 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
                 format_docx::test_fixtures::MIRROR_MARGINS_TEXTS
                     .iter()
                     .map(|t| t.to_string())
+                    .collect(),
+            ),
+        },
+        /* Issue #639 — a quarter-inch `<w:defaultTabStop>` (the e2e
+        `tab-layout.spec.ts` opens it), and the page of tab stops of every
+        kind whose print rendering by Word the engine is compared with. */
+        PrebuiltFixture {
+            name: "default_tab_stop.docx",
+            bytes: format_docx::test_fixtures::default_tab_stop_docx(),
+            entry: page_decor_fixture_entry(
+                format_docx::test_fixtures::TAB_GRID_TEXTS
+                    .iter()
+                    .map(|t| t.to_string())
+                    .collect(),
+            ),
+        },
+        /* Issue #610 — a half-inch binding gutter (`w:gutter`) under
+        mirrored margins on Letter pages (the e2e `page-setup-menus.spec.ts`
+        opens it; step 100 edits it). Zero-edit drift 0. */
+        PrebuiltFixture {
+            name: "gutter_mirrored.docx",
+            bytes: format_docx::test_fixtures::gutter_docx(true, false),
+            entry: page_decor_fixture_entry(
+                format_docx::test_fixtures::GUTTER_TEXTS
+                    .iter()
+                    .map(|t| t.to_string())
+                    .collect(),
+            ),
+        },
+        PrebuiltFixture {
+            name: "word_tabs.docx",
+            bytes: format_docx::test_fixtures::word_tabs_docx(),
+            entry: page_decor_fixture_entry(
+                format_docx::test_fixtures::WORD_TABS
+                    .iter()
+                    .map(|(_, t)| t.to_string())
                     .collect(),
             ),
         },

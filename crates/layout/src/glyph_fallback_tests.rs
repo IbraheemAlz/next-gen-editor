@@ -115,6 +115,7 @@ impl<'a> Lay<'a> {
             marker_text: None,
             px_size_for_marker: PX,
             tab_stops_px: &[],
+            default_tab_px: crate::tabs::DEFAULT_TAB_GRID_PT,
             hyphenation: None,
             font_line: Some(FontLinePitch {
                 multiple: 1.0,

@@ -171,7 +171,8 @@ test('#669: a balanced two-column section never runs a column past the page', as
     await input(page).focus();
     await page.keyboard.press('ControlOrMeta+Home');
     await settle(page);
-    await page.getByLabel('Section columns').selectOption('2');
+    await page.getByRole('button', { name: 'Columns', exact: true }).click();
+    await page.getByRole('menuitemradio', { name: 'Two' }).click();
     await settle(page);
 
     /* Every line of the two-column section is inside page 1's text area:

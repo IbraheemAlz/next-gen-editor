@@ -7,8 +7,8 @@ use crate::command::{
     BridgeCellBorders, BridgeTabStop, FontSlot, HeaderFooterArea, PageOrientation,
 };
 use crate::common::{
-    Alignment, BlockPath, Color, Direction, DocFormat, FontPriority, ImageRect, LogicalPos,
-    LogicalRange, Rect, RendererDowngrade, Script, SelectionKind, TextAttrs,
+    Alignment, BlockPath, BridgeColumn, Color, Direction, DocFormat, FontPriority, ImageRect,
+    LogicalPos, LogicalRange, Rect, RendererDowngrade, Script, SelectionKind, TextAttrs,
 };
 
 /// `serde(default)` for the user-zoom fields: an absent value means the
@@ -1352,7 +1352,7 @@ pub struct BridgeFieldRef {
     pub selected: bool,
 }
 
-#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug)]
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug)]
 pub struct BridgeSectionGeometry {
     pub width_pt: f32,
     pub height_pt: f32,
@@ -1361,10 +1361,33 @@ pub struct BridgeSectionGeometry {
     pub margin_bottom_pt: f32,
     pub margin_left_pt: f32,
     pub orientation: PageOrientation,
+    /// Issue #610 — the section's TEXT area on an odd page: its left edge
+    /// from the page's and its width, pt. The margins above are what the
+    /// document says (what page setup edits); a binding gutter
+    /// (`<w:pgMar w:gutter>`) takes its room on top of one of them, so
+    /// `width_pt - margin_left_pt - margin_right_pt` is not the text width
+    /// of a bound document. Additive.
+    #[serde(default)]
+    pub text_left_pt: f32,
+    #[serde(default)]
+    pub text_width_pt: f32,
     /// `<w:cols w:num>` — 1 for the default single-column body.
     pub columns: u32,
     /// `<w:cols w:space>` — inter-column gutter in pt.
     pub column_gutter_pt: f32,
+    /// Issue #705 — the section's columns as they are laid out, in reading
+    /// order: what the Columns dialog lists. One entry (the text width) for
+    /// a single column. Additive.
+    #[serde(default)]
+    pub cols: Vec<BridgeColumn>,
+    /// Issue #705 — `<w:cols w:equalWidth>`: Word's "Equal column width".
+    #[serde(default)]
+    pub equal_column_width: bool,
+    /// Issue #705 — `<w:cols w:sep>`: Word's "Line between".
+    #[serde(default)]
+    pub column_separator: bool,
+    /// Issue #705 — `<w:sectPr><w:bidi/>`: Word's "Section direction".
+    pub direction: Direction,
     /// Phase 3 (#40) — 0-based index of the caret's section in document
     /// order. Drives the StatusBar "Sec i/n" indicator + QA assertions.
     pub section_index: u32,

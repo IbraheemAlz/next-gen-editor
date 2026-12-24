@@ -44,6 +44,10 @@ pub fn run_docx_reader(data: &[u8]) {
     {
         assert_reads_inside_bounds(&archive, "docx_reader (measures)");
     }
+    /* Issue #191 - and a third one of cropped, turned and mirrored pictures. */
+    if let Some(bytes) = docx_gen::build_picture_docx(&mut Unstructured::new(data)) {
+        check_framed_pictures(&bytes);
+    }
 }
 
 /// `doc_reader` (issue #567) — the legacy Word 97-2003 `.doc` importer
@@ -202,6 +206,70 @@ pub fn read_raw_package(data: &[u8]) -> Result<format_docx::DocxArchive, format_
         true,
         &FUZZ_PACKAGE_LIMITS,
     )
+}
+
+/// Issue #191 - what [`docx_gen::build_picture_docx`] is for: the framing the
+/// reader takes from a picture is inside its bounds, a save without an edit
+/// returns the part byte for byte, and after a resize (and, for a floating
+/// one, a drag) of every picture the saved file holds the new numbers with
+/// the crop, the rotation and the mirror it had. Answers `(pictures, how many
+/// of them kept the markup the model does not hold)`, for the sweep test.
+pub fn check_framed_pictures(bytes: &[u8]) -> (usize, usize) {
+    let archive = format_docx::read_docx(bytes).expect("a picture package reads");
+    let doc = &archive.document;
+    if let Some(why) = engine::first_image_beyond_bound(doc) {
+        panic!("docx_reader (pictures): the read model holds {why}");
+    }
+    let same = format_docx::write_docx(&archive, doc).expect("a picture package saves");
+    assert!(
+        document_xml_of(&same) == document_xml_of(bytes),
+        "docx_reader (pictures): a zero-edit save changed document.xml"
+    );
+    let pictures = |doc: &engine::DocumentTree| {
+        let mut out = Vec::new();
+        for (i, block) in doc.blocks.iter().enumerate() {
+            let engine::Block::Paragraph(p) = block else {
+                continue;
+            };
+            for io in &p.inline_objects {
+                let engine::InlineKind::Image {
+                    width_emu,
+                    height_emu,
+                    framing,
+                    ..
+                } = io.kind
+                else {
+                    continue;
+                };
+                let offsets = io
+                    .anchor
+                    .as_deref()
+                    .map(|a| (a.simple_pos, a.position_h.offset, a.position_v.offset));
+                let at = (engine::BlockPath::top(i as u32), io.at);
+                out.push((at, (width_emu, height_emu), framing, offsets));
+            }
+        }
+        out
+    };
+    let mut edited = doc.clone();
+    for ((path, at), (w, h), _, offsets) in pictures(doc) {
+        edited = edited.resize_inline_image_at(&path, at, w / 2 + 1, h / 3 + 1);
+        if offsets.is_some() {
+            edited = edited.move_floating_image_at(&path, at, -12_700, 25_400);
+        }
+    }
+    let want = pictures(&edited);
+    let saved = format_docx::write_docx(&archive, &edited).expect("an edited package saves");
+    let back = format_docx::read_docx(&saved).expect("an edited package reads");
+    assert_eq!(
+        pictures(&back.document),
+        want,
+        "docx_reader (pictures): a resized or dragged picture came back changed"
+    );
+    let kept = String::from_utf8_lossy(&document_xml_of(&saved))
+        .matches(docx_gen::PICTURE_ALT)
+        .count();
+    (want.len(), kept)
 }
 
 /// `docx_roundtrip` (D5.5, new target) — read -> write -> read must be
@@ -539,6 +607,7 @@ fn touches_point_fields(cmd: &bridge::Command) -> bool {
         C::SetPageMargins { .. }
             | C::SetPageOrientation { .. }
             | C::SetColumns { .. }
+            | C::SetSectionDirection { .. }
             | C::SetParagraphIndent { .. }
             | C::SetLineSpacing { .. }
             | C::SetTabStops { .. }

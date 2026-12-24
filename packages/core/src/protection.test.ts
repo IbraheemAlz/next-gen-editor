@@ -135,11 +135,11 @@ describe('commandRefusal (#449)', () => {
         expect(commandRefusal(mode('forms'), 'INSERT_IMAGE')?.kind).toBe('mode');
     });
 
-    it('a story under a mode that admits the class is refused as a story, naming the mode', () => {
-        const refusal = commandRefusal(mode('trackedChanges', true), 'TOGGLE_FORMATTING');
+    it('a class the mode admits in the body only is refused as a story, naming the mode', () => {
+        const refusal = commandRefusal(mode('trackedChanges', true), 'INSERT_COMMENT');
         expect(refusal?.kind).toBe('story');
         expect(refusal?.title).toBe(
-            'Not available: headers, footers, notes and text boxes cannot be edited in a protected document (tracked changes only)',
+            'Not available inside headers, footers, notes and text boxes: this document is protected (tracked changes only)',
         );
         expect(commandRefusal(mode('forms', true), 'INSERT_TEXT')?.kind).toBe('story');
         expect(commandRefusal(mode('comments', true), 'INSERT_COMMENT')?.kind).toBe('story');
@@ -209,10 +209,21 @@ describe('methodRefusal (#449)', () => {
         expect(methodRefusal(mode('forms'), 'splitParagraph')).toBeUndefined();
     });
 
-    it('inside a story every non-exempt member is locked, even where the mode admits it', () => {
-        for (const method of [...FORMATTING, ...COMMENTS]) {
+    it('inside a story comments are locked even where the mode admits them', () => {
+        for (const method of COMMENTS) {
             expect(methodRefusal(mode('trackedChanges', true), method)?.kind, method).toBe('story');
+            expect(methodRefusal(mode('comments', true), method)?.kind, method).toBe('story');
         }
+        expect(methodRefusal(mode('forms', true), 'insertText')?.kind).toBe('story');
+    });
+
+    it('a tracked-changes document records run formatting and text inside a story (#368)', () => {
+        for (const method of FORMATTING) {
+            expect(methodRefusal(mode('trackedChanges', true), method), method).toBeUndefined();
+        }
+        expect(methodRefusal(mode('trackedChanges', true), 'insertText')).toBeUndefined();
+        expect(methodRefusal(mode('trackedChanges', true), 'toggleTrackChanges')).toBeUndefined();
+        expect(methodRefusal(mode('trackedChanges', true), 'acceptAllRevisions')?.kind).toBe('mode');
     });
 
     it('reports the first refusal among several members, and none when all are admitted', () => {
@@ -299,7 +310,8 @@ describe('createEditorState().protectionRefusal (#449)', () => {
                     editing_story: { kind: 'HEADER', section: 0, slot: 'DEFAULT' },
                 }),
             );
-            expect(state.protectionRefusal('toggleFormatting')?.kind).toBe('story');
+            expect(state.protectionRefusal('toggleFormatting')).toBeUndefined();
+            expect(state.protectionRefusal('insertComment')?.kind).toBe('story');
             expect(state.protectionRefusal('exitHeaderFooter')).toBeUndefined();
 
             /* A document without protection (a new document, or the

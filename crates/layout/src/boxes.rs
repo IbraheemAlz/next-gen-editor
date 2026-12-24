@@ -274,8 +274,15 @@ pub struct PositionedGlyph {
     pub inline_note_anchor: Option<engine::NoteAnchor>,
     /// Phase 7 — physical height of the anchored inline object in layout
     /// pixels. Folded into the line's ascent so the line grows to host
-    /// the image without clipping.
+    /// the image without clipping. Issue #191 — of a ROTATED picture, its
+    /// bounding box (as `x_advance` is the box's width); the frame inside is
+    /// [`Self::inline_picture`].
     pub inline_object_height: f32,
+    /// Issue #191 — set on an inline picture that is cropped, turned or
+    /// mirrored: its own frame, centred in the box the glyph reserves.
+    /// `None` = the whole picture upright, filling the box. Boxed — rare,
+    /// and glyphs are cloned by the million.
+    pub inline_picture: Option<Box<PictureFrame>>,
     /// Issue #69 — when set, this glyph is the U+FFFC sentinel of a
     /// FLOATING object (`<wp:anchor>`). The glyph itself reserves no
     /// width (`x_advance == 0`) and does not grow the line; the page
@@ -289,6 +296,48 @@ pub struct PositionedGlyph {
     /// leader pattern (TOC dot leaders). Geometry-neutral — the
     /// advance is the tab's own, so fingerprints never see it.
     pub leader: Option<TabLeaderKind>,
+}
+
+/// Issue #191 — the frame of a cropped, turned or mirrored inline picture.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PictureFrame {
+    /// The UNROTATED frame in layout px (the model's extent).
+    pub size: Size,
+    pub framing: engine::ImageFraming,
+}
+
+impl PositionedGlyph {
+    /// Issue #191 — an inline picture as the painters, the hit-test and the
+    /// PDF place it: the top-left and size of its UNROTATED frame, given the
+    /// pen and the line's baseline, and its framing. The box the glyph
+    /// reserves stands on the baseline; the frame is centred in it (for an
+    /// upright picture the two are the same rect).
+    pub fn picture_frame_at(
+        &self,
+        pen_x: f32,
+        baseline: f32,
+    ) -> (Point, Size, engine::ImageFraming) {
+        let (w, h) = (self.x_advance, self.inline_object_height);
+        let top = baseline - h;
+        match self.inline_picture.as_deref() {
+            None => (
+                Point { x: pen_x, y: top },
+                Size {
+                    width: w,
+                    height: h,
+                },
+                engine::ImageFraming::default(),
+            ),
+            Some(p) => (
+                Point {
+                    x: pen_x + (w - p.size.width) / 2.0,
+                    y: top + (h - p.size.height) / 2.0,
+                },
+                p.size,
+                p.framing,
+            ),
+        }
+    }
 }
 
 /// Issue #81 — the fill a leadered tab paints across its advance.
@@ -390,9 +439,13 @@ impl PartialEq for TextBoxFrame {
 pub struct FloatGlyph {
     /// Archive relationship id of the image blob to paint.
     pub rel_id: String,
-    /// Object extent in layout px.
+    /// Object extent in layout px. Issue #191 — of a picture's UNROTATED
+    /// frame.
     pub width: f32,
     pub height: f32,
+    /// Issue #191 — a picture's crop, rotation and flips (the default for a
+    /// text box).
+    pub framing: engine::ImageFraming,
     pub spec: FloatSpec,
     /// Issue #82 — the wrap contract (kind, side, distances, polygon)
     /// the page assembler turns into line cutouts.
@@ -469,8 +522,13 @@ pub struct CellAnchorRef {
 /// frame-relative EMU offsets (`Command::MoveImage`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FloatBox {
+    /// Issue #191 — the top-left and size of the UNROTATED frame; what a
+    /// turned picture covers on the page is [`Self::painted_rect`].
     pub origin: Point,
     pub size: Size,
+    /// Issue #191 — a picture's crop, rotation and flips (the default for a
+    /// text box).
+    pub framing: engine::ImageFraming,
     pub rel_id: String,
     /// Sentinel byte offset in the anchor paragraph's source text.
     pub at: u32,
@@ -488,6 +546,29 @@ pub struct FloatBox {
 }
 
 impl FloatBox {
+    /// Issue #191 — the rect the object covers: the bounding box of a turned
+    /// picture's frame (it turns about the frame's centre), the frame itself
+    /// for everything upright. Text wraps around it and the footnote band is
+    /// kept clear of it.
+    pub fn painted_rect(&self) -> (Point, Size) {
+        if self.framing.rotation == 0 {
+            return (self.origin, self.size);
+        }
+        let (w, h) = (self.size.width, self.size.height);
+        let (bw, bh) = self.framing.bounds(f64::from(w), f64::from(h));
+        let (bw, bh) = (bw as f32, bh as f32);
+        (
+            Point {
+                x: self.origin.x + (w - bw) / 2.0,
+                y: self.origin.y + (h - bh) / 2.0,
+            },
+            Size {
+                width: bw,
+                height: bh,
+            },
+        )
+    }
+
     /// Issue #83 — page-relative top-left and size of a text box's
     /// content rect (the float rect inset by the shape's insets). `None`
     /// for a picture.
@@ -622,6 +703,10 @@ pub struct LayoutField {
     /// trimmed source string so re-evaluation rules live in one place
     /// (`engine::Field::keyword` + `evaluate`).
     pub instruction: String,
+    /// Issue #782 — the language a DATE / TIME value is written in
+    /// (`engine::StyleCascade::field_language`, resolved where the overlay
+    /// is built: the paginator knows neither runs nor styles).
+    pub language: engine::DateLanguage,
     /// Per-page evaluated string the paginator stamps before flushing.
     /// `None` ⇒ renderer paints the original cached glyphs.
     pub evaluated_text: Option<String>,
@@ -819,6 +904,10 @@ impl LayoutBlock {
             LayoutBlock::Paragraph(_) => 0.0,
             LayoutBlock::Table(t) => t.placement_dx,
         }
+    }
+    /// Issue #460 — the logical column of `columns` this block flows in.
+    pub fn column_in(&self, columns: &engine::ColumnLayout) -> usize {
+        columns.index_of_origin(self.origin().x - self.placement_dx())
     }
     /// The paragraph spacing the block was stacked with, `(before, after)`
     /// ([`ParaFlow`]); a table carries none.
@@ -1095,6 +1184,8 @@ impl PageDecor {
 pub struct ColumnRegion {
     pub first_block: usize,
     pub layout: engine::ColumnLayout,
+    /// The last logical column that holds a block of the region.
+    pub last_column: usize,
     /// Top of the region's first line and bottom of its deepest column.
     pub top: f32,
     pub bottom: f32,
@@ -1106,9 +1197,10 @@ pub struct ColumnRegion {
 pub const COLUMN_RULE_WIDTH: f32 = 0.75;
 
 impl ColumnRegion {
-    /// The `w:sep` lines of this region: `(x, top, bottom)` per gap,
-    /// content-relative, spanning the region's deepest column. Empty
-    /// without a separator.
+    /// The `w:sep` lines of this region: `(x, top, bottom)` per gap up to
+    /// the last column the text reaches (Word draws none beside an empty
+    /// one, issue #729), content-relative, spanning the region's deepest
+    /// column. Empty without a separator.
     pub fn separator_rules(&self) -> Vec<(f32, f32, f32)> {
         if !self.layout.has_separator() || self.bottom <= self.top {
             return Vec::new();
@@ -1116,6 +1208,7 @@ impl ColumnRegion {
         self.layout
             .separator_xs()
             .into_iter()
+            .take(self.last_column)
             .map(|x| (x, self.top, self.bottom))
             .collect()
     }
@@ -1143,8 +1236,7 @@ impl PageBox {
         let Some(block) = self.blocks.get(block_idx) else {
             return whole;
         };
-        let col_x = block.origin().x - block.placement_dx();
-        region.layout.column(region.layout.index_of_origin(col_x))
+        region.layout.column(block.column_in(&region.layout))
     }
 }
 

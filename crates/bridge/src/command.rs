@@ -4,8 +4,9 @@ use serde::{Deserialize, Serialize};
 use tsify_next::Tsify;
 
 use crate::common::{
-    Alignment, BlockPath, Color, Direction, DocFormat, FontPriority, ImageWrapMode, LogicalPos,
-    LogicalRange, Point, Rect, RendererDowngrade, TextBoxHop, UnderlineStyle, VerticalScript,
+    Alignment, BlockPath, BridgeColumn, Color, Direction, DocFormat, FontPriority, ImageWrapMode,
+    LogicalPos, LogicalRange, Point, Rect, RendererDowngrade, TextBoxHop, UnderlineStyle,
+    VerticalScript,
 };
 
 /// A command issued to the engine. Serialized internally-tagged
@@ -293,7 +294,9 @@ pub enum Command {
     /// sentinel byte offset the image occupies in its paragraph (its
     /// `InlineObject.at`). Dimensions are EMU (914400/inch) — the model's
     /// native unit, threaded straight to the writer. Drives the canvas
-    /// resize handles and the numeric size control.
+    /// resize handles and the numeric size control. Issue #191 — of a turned
+    /// picture they are its UNROTATED frame's; its crop, rotation and mirror
+    /// stay as they are.
     ResizeImage {
         path: BlockPath,
         at: u32,
@@ -673,11 +676,26 @@ pub enum Command {
     /// column (gutter ignored); `count >= 2` enables snake-flow
     /// pagination at the given `gutter_pt`. The engine writes
     /// `Section.columns` and the paginator picks the change up on
-    /// the next reflow.
+    /// the next reflow. Issue #729 — `count` is Word's `1 ..= 45`,
+    /// refused `OutOfRange` outside it. Issue #812 — columns the section
+    /// already has push no undo step.
     SetColumns {
         at: LogicalPos,
         count: u8,
         gutter_pt: f32,
+        /// Issue #705 — columns of their OWN widths (Word's dialog with
+        /// "Equal column width" off): one entry per column in reading
+        /// order, its width and the space after it. The list decides the
+        /// number of columns (`count` is then only range-checked); empty /
+        /// absent, or a single entry, is `count` equal columns. Stored
+        /// scaled to the section's text width.
+        #[serde(default)]
+        cols: Vec<BridgeColumn>,
+        /// Issue #705 — Word's "Line between" (`<w:cols w:sep>`);
+        /// `None` keeps what the section has.
+        #[serde(default)]
+        #[tsify(optional)]
+        separator: Option<bool>,
     },
     /// Word's `Ctrl+Enter` — insert a manual page break (U+000C FORM
     /// FEED, saved as `<w:br w:type="page"/>`) at the caret, replacing
@@ -796,7 +814,9 @@ pub enum Command {
     /// Issue #43 — install the render-time date DATE fields resolve
     /// against. The worker injects today's date right after INIT (the
     /// engine core never reads a wall clock — determinism for tests
-    /// and byte-stable exports). Month/day are 1-based. Issue #77 —
+    /// and byte-stable exports) and, issues #793 / #751, the issue time of
+    /// every command that evaluates fields right before that command
+    /// (`CommandMeta::reads_clock`), journalled with it. Month/day are 1-based. Issue #77 —
     /// the optional clock component (`hour` 0–23 + `minute`) is what
     /// TIME fields resolve against; both absent keeps TIME cached.
     /// Issue #695 — `second` (0–59, additive) feeds the `s` / `ss`
@@ -878,6 +898,15 @@ pub enum Command {
     SetPageOrientation {
         at: LogicalPos,
         orientation: PageOrientation,
+    },
+    /// Issue #705 — Word's Page Setup > Layout > "Section direction": the
+    /// reading direction of the section containing `at`
+    /// (`<w:sectPr><w:bidi/>`). Its columns run right to left; no
+    /// paragraph changes direction (that is
+    /// [`Command::SetParagraphDirection`]).
+    SetSectionDirection {
+        at: LogicalPos,
+        direction: Direction,
     },
     /// Sprint 5 (UI Edition) — toggle list membership on every
     /// paragraph the range spans. `Off` clears `list_item`;
@@ -1392,9 +1421,7 @@ pub struct BridgeTabStop {
     pub leader: Option<BridgeTabLeader>,
 }
 
-/// Sprint 11 (#13) — wire shape for `engine::TabKind`. `Decimal` is
-/// round-tripped but renders as `Left` today (proper measure-then-
-/// place pass deferred — see BACKLOG / out-of-scope §11).
+/// Sprint 11 (#13) — wire shape for `engine::TabKind`.
 #[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub enum BridgeTabKind {
@@ -1406,6 +1433,9 @@ pub enum BridgeTabKind {
     /// `<w:clear>` — explicit "no tab at this position", used to
     /// defeat an inherited tab stop from the style cascade.
     Clear,
+    /// Issue #808 — a bar tab: a vertical rule, not a stop. Carried so an
+    /// edit of the paragraph's other stops keeps it.
+    Bar,
 }
 
 /// Issue #145 — wire shape for `engine::TabLeader` (`<w:tab w:leader>`

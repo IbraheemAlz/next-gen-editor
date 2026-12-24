@@ -149,6 +149,7 @@
 }
 
 .nge-form__input {
+    box-sizing: border-box;
     height: 30px;
     padding: 0 var(--nge-space-2);
     border: 1px solid var(--nge-color-border);
@@ -208,6 +209,16 @@
 .nge-form__hint {
     color: var(--nge-color-text-muted);
     font-size: var(--nge-font-size-xs);
+}
+
+/* What went wrong with the form. The line is always there (empty), so a
+   message that comes or goes never moves the buttons under a press that is
+   on its way: a field's `change` fires between that press and its click. */
+.nge-form__message {
+    min-height: 1.4em;
+    margin: 0;
+    color: var(--nge-color-danger);
+    font: 500 var(--nge-font-size-xs)/1.4 var(--nge-font-ui);
 }
 
 .nge-form__select {

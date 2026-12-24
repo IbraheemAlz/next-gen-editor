@@ -97,7 +97,9 @@ pub enum DocxWarning {
     InvalidMeasure { attr: String, value: String },
     /// Issue #349 — a measure attribute held a finite `value` outside its
     /// spec range; the model uses it clamped to `twips`. The source bytes
-    /// are kept.
+    /// are kept. A LIST or COUNT past its bound reports here too, `twips`
+    /// carrying the count that is kept: `attr` `w:tabs` (#503), `w:cols` and
+    /// `w:cols/@w:num` (#729).
     MeasureClamped {
         attr: String,
         value: String,
@@ -111,6 +113,15 @@ pub enum DocxWarning {
         attr: String,
         value: String,
         emu: i64,
+    },
+    /// Issue #191 — a picture's crop edge (`a:srcRect/@l`, VML
+    /// `v:imagedata/@cropleft`) held a finite `value` outside its range
+    /// (`engine::MIN_CROP..=MAX_CROP`); the model uses it clamped to
+    /// `thousandths` of a percent. The source bytes are kept.
+    CropClamped {
+        attr: String,
+        value: String,
+        thousandths: i32,
     },
     /// Issue #350 — complex fields still open in their instruction part
     /// when their paragraph ended (`count` of them): closed there, so their
@@ -175,6 +186,7 @@ impl DocxWarning {
             | DocxWarning::InvalidMeasure { .. }
             | DocxWarning::MeasureClamped { .. }
             | DocxWarning::EmuClamped { .. }
+            | DocxWarning::CropClamped { .. }
             | DocxWarning::UnclosedField { .. }
             | DocxWarning::StrayFieldChar { .. }
             | DocxWarning::FieldNestingTooDeep { .. }
@@ -194,8 +206,14 @@ impl DocxWarning {
             DocxWarning::InvalidMeasure { attr, value } => format!("{attr} = \"{value}\""),
             /* Issue #503 (residue): a tab-stop LIST longer than Word's 64
             keeps its first 64 - `twips` carries the kept count. */
-            DocxWarning::MeasureClamped { attr, value, twips } if attr == "w:tabs" => {
+            DocxWarning::MeasureClamped { attr, value, twips }
+                if matches!(attr.as_str(), "w:tabs" | "w:cols") =>
+            {
                 format!("{attr} holds {value}; the first {twips} are kept")
+            }
+            /* Issue #729 — a column COUNT, not a length. */
+            DocxWarning::MeasureClamped { attr, value, twips } if attr == "w:cols/@w:num" => {
+                format!("{attr} = \"{value}\" → {twips} columns")
             }
             DocxWarning::MeasureClamped { attr, value, twips } => {
                 format!("{attr} = \"{value}\" → {twips} twips")
@@ -203,6 +221,14 @@ impl DocxWarning {
             DocxWarning::EmuClamped { attr, value, emu } => {
                 format!("{attr} = \"{value}\" → {emu} EMU")
             }
+            DocxWarning::CropClamped {
+                attr,
+                value,
+                thousandths,
+            } => format!(
+                "{attr} = \"{value}\" → {} %",
+                f64::from(*thousandths) / 1000.0
+            ),
             DocxWarning::UnclosedField { count } => {
                 format!("{count} field(s) closed at the end of their paragraph")
             }

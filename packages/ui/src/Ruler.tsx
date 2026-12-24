@@ -83,8 +83,8 @@ const TAB_CYCLE: BridgeTabKind[] = ['Left', 'Center', 'Right', 'Decimal'];
 
 function nextKind(k: BridgeTabKind): BridgeTabKind {
     const i = TAB_CYCLE.indexOf(k);
-    /* Beyond `Decimal` wraps to `Left`; `Clear` is engine-side and
-    not part of the UI cycle. */
+    /* Beyond `Decimal` wraps to `Left`; `Clear` and `Bar` come from a
+    document and are not part of the UI cycle. */
     return TAB_CYCLE[(i + 1) % TAB_CYCLE.length] ?? 'Left';
 }
 
@@ -100,6 +100,8 @@ function tabLabel(k: BridgeTabKind): string {
             return 'D';
         case 'Clear':
             return '–';
+        case 'Bar':
+            return '|';
         default:
             return 'L';
     }
@@ -116,6 +118,8 @@ function tabKindName(k: BridgeTabKind): string {
             return 'Right';
         case 'Decimal':
             return 'Decimal';
+        case 'Bar':
+            return 'Bar';
         default:
             return 'Left';
     }
@@ -271,41 +275,39 @@ export const Ruler: Component<RulerProps> = (props) => {
         isRtl() ? 'Start indent (leading — right edge)' : 'Left (start) indent';
     const endIndentLabel = () => 'End indent (trailing edge)';
 
-    /** Content-area width in pt. */
+    /** Content-area width in pt: the engine's text area, which a binding
+     * gutter (`<w:pgMar w:gutter>`, issue #610) makes narrower than the page
+     * less its margins. */
     const contentWidthPt = () => {
         const g = geom();
         if (!g) return A4_FALLBACK.width_pt - A4_FALLBACK.margin_left_pt - A4_FALLBACK.margin_right_pt;
-        return g.width_pt - g.margin_left_pt - g.margin_right_pt;
+        return g.text_width_pt ?? g.width_pt - g.margin_left_pt - g.margin_right_pt;
     };
 
     /** LOGICAL leading margin width in pt (the margin on the *leading* side:
      * physical-left for LTR, physical-right for RTL). Bounds the outdent
      * drag on the leading side. */
-    const leadingMarginPt = () => {
-        const g = geom();
-        if (!g) return A4_FALLBACK.margin_left_pt;
-        return isRtl() ? g.margin_right_pt : g.margin_left_pt;
-    };
+    const leadingMarginPt = () => (isRtl() ? physRightMarginPt() : physLeftMarginPt());
 
     /** LOGICAL trailing margin width in pt (physical-right for LTR,
      * physical-left for RTL). Bounds the outdent drag on the trailing side. */
-    const trailingMarginPt = () => {
-        const g = geom();
-        if (!g) return A4_FALLBACK.margin_right_pt;
-        return isRtl() ? g.margin_left_pt : g.margin_right_pt;
-    };
+    const trailingMarginPt = () => (isRtl() ? physLeftMarginPt() : physRightMarginPt());
 
     /* ---- PHYSICAL geometry (px-from-page-left) ---------------------- *
      * Bug C — pixel parity. The strip is pinned to the page card's physical
      * left edge (device x = 0), so every px coordinate must be measured from
-     * there. The physical margins are direction-INVARIANT: `margin_left_pt`
-     * is always the physical left margin, `margin_right_pt` the physical
-     * right. Only the *logical→physical* mapping uses direction. The pre-fix
+     * there. The physical margins are direction-INVARIANT: the text area's
+     * left edge is always `text_left_pt` from the page's (margin + gutter),
+     * and what is left beside it is the physical right margin. Only the
+     * *logical→physical* mapping uses direction. The pre-fix
      * code anchored RTL on the logical `margin_right`, which silently drifted
      * by `(margin_right − margin_left)` whenever the page margins were
      * asymmetric. */
-    const physLeftMarginPt = () => geom()?.margin_left_pt ?? A4_FALLBACK.margin_left_pt;
-    const physRightMarginPt = () => geom()?.margin_right_pt ?? A4_FALLBACK.margin_right_pt;
+    const physLeftMarginPt = () => {
+        const g = geom();
+        return g?.text_left_pt ?? g?.margin_left_pt ?? A4_FALLBACK.margin_left_pt;
+    };
+    const physRightMarginPt = () => totalWidthPt() - physLeftMarginPt() - contentWidthPt();
 
     /** Physical px-from-page-left (in pt) of the content area's LEADING edge:
      * the physical-left margin for LTR; the content's physical-right edge

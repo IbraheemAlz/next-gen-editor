@@ -855,11 +855,50 @@ pub fn build_docx(u: &mut Unstructured) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+/// Issues #460 / #729 - `<w:cols>`: a count at the edges of Word's 1..=45 a
+/// quarter of the time, and a list of widths of its own length (past the
+/// limit one draw in eight).
+fn gen_cols(u: &mut Unstructured) -> String {
+    let num = if u.ratio(1, 4).unwrap_or(false) {
+        pick(
+            u,
+            &["0", "44", "45", "46", "255", "256", "99999999999999999999"],
+        )
+        .to_string()
+    } else {
+        attr_num(u, 6)
+    };
+    let mut s = format!(r#"<w:cols w:num="{num}" w:space="{}""#, attr_num(u, 1440));
+    if u.ratio(1, 3).unwrap_or(false) {
+        s.push_str(r#" w:sep="1""#);
+    }
+    let listed = match u.int_in_range(0u32..=7).unwrap_or(0) {
+        0..=3 => 0,
+        7 => 50,
+        n => n - 2,
+    };
+    if listed == 0 {
+        s.push_str("/>");
+        return s;
+    }
+    s.push_str(r#" w:equalWidth="0">"#);
+    for _ in 0..listed {
+        s.push_str(&format!(
+            r#"<w:col w:w="{}" w:space="{}"/>"#,
+            attr_num(u, 9000),
+            attr_num(u, 1440)
+        ));
+    }
+    s.push_str("</w:cols>");
+    s
+}
+
 /// Issue #503 (residue) - a package whose body is nothing but measures at
 /// Word's edges: paragraph borders (`w:sz` around 2..=48 eighths of a point
 /// and hostile ones, every edge style incl. `nil`), tab-stop lists around
 /// Word's 64, a table with `tblBorders` / `tcBorders`, and a `pgBorders` box
-/// plus margins in the trailing `sectPr`. A SEPARATE generator beside
+/// plus margins, a gutter (issue #610) and text columns (issues #460 /
+/// #729) in the trailing `sectPr`. A SEPARATE generator beside
 /// [`build_docx`] - the committed reproducer seeds pin `build_docx`'s byte
 /// consumption, so its shapes never grow; `run_docx_reader` reads this one
 /// too and holds the model to `first_point_field_beyond_bound`.
@@ -929,12 +968,18 @@ pub fn build_measure_docx(u: &mut Unstructured) -> Option<Vec<u8>> {
         }
     }
     pg_borders.push_str("</w:pgBorders>");
+    let margins = format!(
+        r#"w:top="{}" w:right="{}" w:bottom="{}" w:left="{}""#,
+        attr_num(u, 5000),
+        attr_num(u, 5000),
+        attr_num(u, 5000),
+        attr_num(u, 5000),
+    );
+    let gutter = attr_num(u, 15000);
+    let cols = gen_cols(u);
+    let direction = maybe_bool_element(u, "w:bidi") + &maybe_bool_element(u, "w:rtlGutter");
     let sect = format!(
-        r#"<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="{}" w:right="{}" w:bottom="{}" w:left="{}" w:header="720" w:footer="720"/>{pg_borders}</w:sectPr>"#,
-        attr_num(u, 5000),
-        attr_num(u, 5000),
-        attr_num(u, 5000),
-        attr_num(u, 5000),
+        r#"<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar {margins} w:header="720" w:footer="720" w:gutter="{gutter}"/>{pg_borders}{cols}{direction}</w:sectPr>"#
     );
     let document_xml = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
@@ -942,6 +987,149 @@ pub fn build_measure_docx(u: &mut Unstructured) -> Option<Vec<u8>> {
          <w:body>{body}{sect}</w:body></w:document>"
     );
     Some(zip_opc(document_xml.as_bytes(), None))
+}
+
+/// Issue #191 - the alternative text of every [`build_picture_docx`] picture:
+/// markup the typed model does not hold, so it is still there after a resize
+/// only when the writer changed the numbers inside the source element.
+pub const PICTURE_ALT: &str = "alt text the model does not hold";
+
+/// Issue #191 - a package of framed pictures: `<a:srcRect>` edges and
+/// `<a:xfrm rot flipH flipV>` from ordinary to hostile (percent signs, padding,
+/// negative and many-turn angles, garbage), inline and floating, with a
+/// `<wp:extent>` that agrees with the picture's own `<a:ext>`, does not, or
+/// spells the turned frame's box, plus the `effectExtent` a resize has to
+/// exchange. Always well-formed. A SEPARATE generator beside [`build_docx`]
+/// for the reason [`build_measure_docx`] is one.
+pub fn build_picture_docx(u: &mut Unstructured) -> Option<Vec<u8>> {
+    if u.is_empty() {
+        return None;
+    }
+    let mut body = String::new();
+    for i in 0..u.int_in_range(1u32..=4).unwrap_or(1) {
+        body.push_str(&format!("<w:p><w:r><w:t>{i}</w:t></w:r>"));
+        body.push_str(&gen_framed_picture(u));
+        body.push_str("</w:p>");
+    }
+    let document_xml = format!(
+        concat!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n",
+            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#,
+            r#" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#,
+            r#" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing""#,
+            r#" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main""#,
+            r#" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">"#,
+            "<w:body>{}<w:sectPr/></w:body></w:document>"
+        ),
+        body
+    );
+    let rels = Rels {
+        hyperlink: false,
+        missing_image: true,
+    };
+    Some(zip_opc(document_xml.as_bytes(), rels.xml().as_deref()))
+}
+
+/// One crop edge or angle: a plausible value of size up to `max` in either
+/// direction most of the time, else any `i32`, a Strict percentage, garbage.
+fn framing_num(u: &mut Unstructured, max: i32) -> String {
+    match u.int_in_range(0u8..=7).unwrap_or(0) {
+        0 => pick(u, HOSTILE_NUMBERS).to_string(),
+        1 => format!("{}.5%", u.int_in_range(-300i32..=120).unwrap_or(0)),
+        2 => u.arbitrary::<i32>().unwrap_or(0).to_string(),
+        _ => u.int_in_range(-max..=max).unwrap_or(0).to_string(),
+    }
+}
+
+/// The picture run of [`build_picture_docx`].
+fn gen_framed_picture(u: &mut Unstructured) -> String {
+    let attr = |u: &mut Unstructured, name: &str, max: i32| {
+        if u.ratio(1, 2).unwrap_or(false) {
+            format!(" {name}=\"{}\"", framing_num(u, max))
+        } else {
+            String::new()
+        }
+    };
+    let crop: String = ["l", "t", "r", "b"]
+        .iter()
+        .map(|edge| attr(u, edge, 60_000))
+        .collect();
+    let rot = attr(u, "rot", 43_200_000);
+    let flips: String = ["flipH", "flipV"]
+        .iter()
+        .map(|flip| match u.int_in_range(0u8..=5).unwrap_or(0) {
+            0 => format!(" {flip}=\"1\""),
+            1 => format!(" {flip}=\"true\""),
+            2 => format!(" {flip}=\"bogus\""),
+            _ => String::new(),
+        })
+        .collect();
+    let (cx, cy) = (attr_num(u, 5_000_000), attr_num(u, 5_000_000));
+    let (wide, tall) = match u.int_in_range(0u8..=3).unwrap_or(0) {
+        /* A producer that writes the box of the picture on its side. */
+        0 => (cy.clone(), cx.clone()),
+        1 => (attr_num(u, 5_000_000), attr_num(u, 5_000_000)),
+        _ => (cx.clone(), cy.clone()),
+    };
+    let effect = if u.ratio(3, 4).unwrap_or(true) {
+        format!(
+            r#"<wp:effectExtent l="{}" t="{}" r="{}" b="{}"/>"#,
+            attr_num(u, 900_000),
+            attr_num(u, 900_000),
+            attr_num(u, 900_000),
+            attr_num(u, 900_000)
+        )
+    } else {
+        String::new()
+    };
+    let rest = format!(
+        concat!(
+            r#"<wp:docPr id="1" name="p" descr="{alt}"/><a:graphic>"#,
+            r#"<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic>"#,
+            r#"<pic:nvPicPr><pic:cNvPr id="1" name="p"/><pic:cNvPicPr/></pic:nvPicPr>"#,
+            r#"<pic:blipFill><a:blip r:embed="rId3"/><a:srcRect{crop}/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>"#,
+            r#"<pic:spPr><a:xfrm{rot}{flips}><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm>"#,
+            r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>"#
+        ),
+        alt = PICTURE_ALT,
+        crop = crop,
+        rot = rot,
+        flips = flips,
+        cx = cx,
+        cy = cy,
+    );
+    let extent = format!(r#"<wp:extent cx="{wide}" cy="{tall}"/>{effect}"#);
+    let body = if u.ratio(1, 2).unwrap_or(true) {
+        format!("<wp:inline>{extent}{rest}</wp:inline>")
+    } else {
+        let simple = *pick(u, &["0", "0", "1"]);
+        let position = |u: &mut Unstructured, axis: char, align: &str| {
+            let inner = if u.ratio(1, 2).unwrap_or(false) {
+                format!("<wp:align>{align}</wp:align>")
+            } else {
+                format!("<wp:posOffset>{}</wp:posOffset>", attr_num(u, 5_000_000))
+            };
+            format!(r#"<wp:position{axis} relativeFrom="page">{inner}</wp:position{axis}>"#)
+        };
+        let h = position(u, 'H', "right");
+        let v = position(u, 'V', "center");
+        let wrap = *pick(
+            u,
+            &[
+                r#"<wp:wrapSquare wrapText="bothSides"/>"#,
+                "<wp:wrapNone/>",
+                concat!(
+                    r#"<wp:wrapTight wrapText="bothSides"><wp:wrapPolygon edited="0">"#,
+                    r#"<wp:start x="0" y="0"/><wp:lineTo x="21600" y="0"/>"#,
+                    r#"<wp:lineTo x="21600" y="21600"/></wp:wrapPolygon></wp:wrapTight>"#
+                ),
+            ],
+        );
+        format!(
+            r#"<wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="{simple}" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="7" y="9"/>{h}{v}{extent}{wrap}{rest}</wp:anchor>"#
+        )
+    };
+    format!("<w:r><w:drawing>{body}</w:drawing></w:r>")
 }
 
 #[cfg(test)]
@@ -968,6 +1156,7 @@ mod tests {
     fn measure_packages_reach_the_border_and_tab_clamps_and_read_inside_bounds() {
         let mut state = 0x9E37_79B9_7F4A_7C15u64;
         let (mut border_clamps, mut tab_clamps, mut read) = (0, 0, 0);
+        let (mut column_clamps, mut gutters) = (0, 0);
         for _ in 0..600 {
             let mut noise = Vec::new();
             for _ in 0..384 {
@@ -985,16 +1174,87 @@ mod tests {
                 engine::first_point_field_beyond_bound(&archive.document),
                 None
             );
+            gutters += usize::from(archive.document.body_section.geometry.gutter > 0.0);
             for w in &archive.warnings {
                 if let format_docx::DocxWarning::MeasureClamped { attr, .. } = w {
                     border_clamps += usize::from(attr.ends_with("/@w:sz"));
                     tab_clamps += usize::from(attr == "w:tabs");
+                    column_clamps += usize::from(attr.starts_with("w:cols"));
                 }
             }
         }
         assert!(read > 500, "{read}");
         assert!(border_clamps > 50, "{border_clamps}");
         assert!(tab_clamps > 20, "{tab_clamps}");
+        /* Issues #610 / #729. */
+        assert!(gutters > 300, "{gutters}");
+        assert!(column_clamps > 50, "{column_clamps}");
+    }
+
+    /// Issue #191 - the picture generator is not vacuous: cropped, padded,
+    /// turned and mirrored pictures all come up, hostile values are held to
+    /// the bounds, and an edited picture keeps the markup the model does not
+    /// hold, however broken the numbers beside it were.
+    #[test]
+    fn picture_packages_reach_every_framing_and_survive_an_edit() {
+        let mut state = 0xD1B5_4A32_D192_ED03u64;
+        let (mut cropped, mut padded, mut turned, mut mirrored, mut held) = (0, 0, 0, 0, 0);
+        let (mut pictures, mut kept) = (0, 0);
+        for _ in 0..600 {
+            let mut noise = Vec::new();
+            for _ in 0..384 {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                noise.push(state as u8);
+            }
+            let Some(docx) = build_picture_docx(&mut Unstructured::new(&noise)) else {
+                continue;
+            };
+            let (n, k) = crate::check_framed_pictures(&docx);
+            pictures += n;
+            kept += k;
+            let archive = format_docx::read_docx(&docx).expect("reads");
+            for block in &archive.document.blocks {
+                let engine::Block::Paragraph(p) = block else {
+                    continue;
+                };
+                for io in &p.inline_objects {
+                    let engine::InlineKind::Image { framing, .. } = &io.kind else {
+                        continue;
+                    };
+                    let c = framing.crop;
+                    let edges = [c.left, c.top, c.right, c.bottom];
+                    cropped += usize::from(edges.iter().any(|v| *v > 0));
+                    padded += usize::from(edges.iter().any(|v| *v < 0));
+                    turned += usize::from(framing.rotation != 0);
+                    mirrored += usize::from(framing.flip_h || framing.flip_v);
+                }
+            }
+            held += archive
+                .warnings
+                .iter()
+                .filter(|w| format!("{w:?}").contains("srcRect"))
+                .count();
+        }
+        for (name, n) in [
+            ("cropped", cropped),
+            ("padded", padded),
+            ("turned", turned),
+            ("mirrored", mirrored),
+            ("held to the bounds", held),
+        ] {
+            assert!(n > 100, "{name}: {n} of {pictures}");
+        }
+        assert!(pictures > 1000, "{pictures}");
+        /* One in ~75 000 regenerates: a garbage `<a:ext>` beside a repaired
+        `<wp:extent>` can look like a turned frame's box by chance, and the
+        writer's re-scan refuses the splice. */
+        assert!(
+            pictures - kept <= pictures / 1000,
+            "an edit regenerated {} of {pictures} pictures",
+            pictures - kept
+        );
     }
 
     /// Issue #422 — whatever the bytes, a generated package stays within

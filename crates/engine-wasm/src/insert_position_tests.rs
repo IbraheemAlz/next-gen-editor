@@ -140,19 +140,18 @@ fn an_insert_field_inside_a_scalar_snaps_down_and_the_caret_follows_the_snap() {
     assert_eq!(e.selection.as_ref().expect("selection").caret.offset, 3);
 }
 
-/// A table-cell path keeps its own, earlier refusal.
+/// A path that names no cell (issue #126 — a real one is accepted) meets
+/// the same validated boundary as a dangling block.
 #[test]
-fn an_insert_field_in_a_table_cell_path_is_still_refused_in_table_cell() {
+fn an_insert_field_in_a_dangling_cell_path_is_refused() {
     let mut e = engine_over("hello");
     let mut at = bpos_top(0, MAX);
+    at.path.steps.push(PathStep::Cell { row: 0, col: 0 });
     at.path.steps.push(PathStep::Block { idx: 0 });
+    let cmd = field_command(at, FieldKind::Page);
     let before = e.state_fingerprint_for_fuzzing();
-    let evt = e.apply_sync(field_command(at, FieldKind::Page));
-    let Event::Error { kind, .. } = &evt else {
-        panic!("expected a refusal, got {evt:?}");
-    };
-    assert_eq!(*kind, Some(ErrorKind::InTableCell));
-    assert_eq!(e.state_fingerprint_for_fuzzing(), before);
+    let evt = e.apply_sync(cmd.clone());
+    assert_refused(&e, &evt, before, &cmd, "a cell of a paragraph");
 }
 
 /// The story branch resolves against the STORY tree (a page-number footer
@@ -337,6 +336,8 @@ fn position_commands(from: BridgeLogicalPos, to: BridgeLogicalPos) -> Vec<Vec<Co
             at: at(),
             count: 2,
             gutter_pt: 12.0,
+            cols: Vec::new(),
+            separator: None,
         }),
         one(Command::InsertPageBreak { at: at() }),
         one(Command::InsertSectionBreak {
