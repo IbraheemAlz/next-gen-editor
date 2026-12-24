@@ -2349,6 +2349,14 @@ impl Engine {
         self.review.clock.read()
     }
 
+    /// Issue #1350 — whether the command that just ran read the clock in force
+    /// (`SetRenderDate`) without bringing one: it corrected a date that says
+    /// today's by itself. The worker keeps the clock in the command's journal
+    /// row.
+    pub fn read_clock(&self) -> bool {
+        self.edit_read_clock()
+    }
+
     /// Issue #557 — the live selection as the `Event::SelectionChanged` a
     /// selection command would answer (never a reveal). The worker
     /// broadcasts it after a command that replaced the document without
@@ -11856,6 +11864,8 @@ impl Engine {
         let cmd = self.resolve_tab_key(cmd);
         let cmd = self.resolve_enter_on_box(cmd);
         let cmd = self.resolve_step_out(cmd);
+        /* Issue #1350 — what one corrects is what one sees. */
+        let cmd = self.with_what_is_shown(cmd);
         /* Issue #893 — a keystroke that ends an address makes it a link, in
         a step of its own. */
         let address = self.address_ended_by(&cmd);
