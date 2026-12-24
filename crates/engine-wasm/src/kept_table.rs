@@ -182,9 +182,7 @@ impl KeptTables {
             *next_id += count;
         }
         if let Some((_, rows)) = shown.as_deref() {
-            for row in &mut laid.rows {
-                row.source_row = rows[row.source_row as usize];
-            }
+            shown_rows::number_as_in_document(&mut laid, rows);
         }
         if tl.nesting_capped {
             note_layout_degradation(LayoutDegradeReason::NestingCapped);

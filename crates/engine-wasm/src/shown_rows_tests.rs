@@ -265,3 +265,41 @@ fn heights_are_told_and_shared_by_the_rows_that_show() {
     );
     assert_eq!(shown(&mut e), [Some(35.0), Some(35.0)]);
 }
+
+/// Issue #1429 — where the first row hides, the next one opens the table: it
+/// looks like a table that never had the row, its heading on every page, and a
+/// click in its cells and what is typed then stay in it.
+#[test]
+fn a_table_may_open_with_a_row_that_hides() {
+    let secret = [""; 3].map(|pr| cell(pr, SECRET, true)).concat();
+    let secret = format!("</w:tblGrid><w:tr><w:trPr><w:tblHeader/></w:trPr>{secret}</w:tr>");
+    for len in [3, 90] {
+        let plain = table(len, false);
+        let mut e = open(&plain.replacen("</w:tblGrid>", &secret, 1));
+        assert!(painted(&e) == painted(&open(&plain)), "{len} rows");
+        let (pages, ..) = e.build_pages(1.0, false, None).expect("layout");
+        let laid = pages[0].blocks.iter().find_map(LayoutBlock::as_table);
+        let (laid, margins) = (laid.expect("the table"), pages[0].margins);
+        let row = &laid.rows[0];
+        assert_eq!(row.source_row, 1);
+        let x = margins.left + laid.origin.x + row.origin.x + row.size.width / 2.0;
+        let y = margins.top + laid.origin.y + row.origin.y + row.size.height / 2.0;
+        let s = e.scale();
+        let press = Command::PlaceCaretAtPoint {
+            page: 0,
+            at: BridgePoint { x: x * s, y: y * s },
+        };
+        apply(&mut e, press);
+        assert_eq!(caret_cell(&e), (1, 1), "{len} rows");
+        let typed = Command::InsertText {
+            at: None,
+            text: "typed".into(),
+        };
+        apply(&mut e, typed);
+        let doc = e.undo.current();
+        let text = |b: &engine::Block| b.as_paragraph().expect("a paragraph").text.clone();
+        assert_eq!(text(&doc.blocks[0]), "before");
+        let table = doc.blocks[1].as_table().expect("the table");
+        assert!(text(&table.rows[1].cells[1].blocks[0]).contains("typed"));
+    }
+}

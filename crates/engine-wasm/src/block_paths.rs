@@ -96,7 +96,7 @@ fn id_of_table(t: &TableBox) -> Option<u32> {
     match first.first_paragraph {
         /* The cells have the numbers of the document. */
         0 => first_in_rows(t),
-        id if first.source_row == 0 => Some(id),
+        id if first.opens_table() => Some(id),
         /* Which paragraphs a part of a table shows says little: it may show
         none, and what goes on in it of a cell merged from above has its
         number in another row. In front of its first row is one of them. */

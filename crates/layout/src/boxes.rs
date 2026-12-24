@@ -1493,6 +1493,9 @@ pub struct TableRowBox {
     /// clone keeps its source header's index, so hit-testing maps every
     /// fragment row back to the right model row.
     pub source_row: u32,
+    /// Issue #1429 — the first row that shows of a table whose first row does
+    /// not (issue #915). Ask [`Self::opens_table`].
+    pub first_shown: bool,
     /// Issue #1071 — the paragraphs in the row's cells are numbered
     /// ([`ParagraphBox::source_paragraph_id`]) from this one on: a row that is
     /// taken over from the last layout keeps its cells wherever it stands. 0
@@ -1612,6 +1615,13 @@ impl TableBox {
 }
 
 impl TableRowBox {
+    /// Whether the table begins with this row, or with this part or copy of
+    /// it. Its number in the document does not say so: rows nothing of which
+    /// shows may stand in front of it.
+    pub fn opens_table(&self) -> bool {
+        self.source_row == 0 || self.first_shown
+    }
+
     /// The model cell (row, cell index) whose content the box of the row's
     /// cell `index` shows.
     pub fn source_cell(&self, index: usize) -> (u32, u32) {

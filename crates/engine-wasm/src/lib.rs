@@ -7108,6 +7108,7 @@ impl<'t> TablePlan<'t> {
             cant_split: stays_whole(&props),
             keep_next: keeps_with_next(row),
             source_row: ri as u32,
+            first_shown: false,
             first_paragraph: 0,
             exact_height,
             border_above: rooms.above(ri),
