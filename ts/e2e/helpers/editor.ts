@@ -46,6 +46,28 @@ export interface ViewportScroll {
     clientHeight: number;
 }
 
+/** The tabs of the ribbon (issue #863), named as in Word for the web. */
+export type RibbonTab =
+    | 'Home'
+    | 'Insert'
+    | 'Layout'
+    | 'References'
+    | 'Review'
+    | 'View'
+    | 'Table'
+    | 'Picture'
+    | 'Shape'
+    | 'Header & Footer'
+    | 'Equation';
+
+/** Opens the ribbon tab a toolbar control lives on, before a spec clicks the
+ *  control. Does nothing in a shell without tabs, or when the tab is open. */
+export async function openTab(page: Page, name: RibbonTab): Promise<void> {
+    const tab = page.locator('.nge-ribbon').getByRole('tab', { name, exact: true });
+    if ((await tab.count()) === 0) return;
+    if ((await tab.getAttribute('aria-selected')) !== 'true') await tab.click();
+}
+
 /** Read `.editor-viewport`'s scroll metrics without touching them. */
 export async function viewportScroll(page: Page): Promise<ViewportScroll> {
     return page.evaluate(() => {
