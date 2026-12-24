@@ -103,10 +103,11 @@ impl CommentParts {
 /// this save writes in its place.
 pub(super) type StoryPart<'a> = (Option<&'a [u8]>, Option<&'a [u8]>);
 
-/// Issue #1286 — `doc` without the comments that went with the text they were
-/// on, a deleted note's: the file marks a text in one of `stories` with them,
-/// this save marks none, and no text of the document has them. The answers to
-/// them go along. Asked at the save, so that Undo brings all of it back; a
+/// Issues #1286 / #1431 — `doc` without the comments that went with the text
+/// they were on, a deleted note's or text box's: a text of the opened file had
+/// them ([`engine::CommentDef::placed`]), none of the document has them now,
+/// and nothing this save writes in `stories` is marked with them. The answers
+/// to them go along. Asked at the save, so that Undo brings all of it back; a
 /// comment the file itself marks nowhere stays.
 pub(super) fn with_their_text<'d>(
     doc: &'d DocumentTree,
@@ -131,10 +132,8 @@ pub(super) fn with_their_text<'d>(
             nowhere.remove(&id);
         }
     }
-    let was: HashSet<u32> = (stories.iter())
-        .flat_map(|(source, _)| marked(*source))
-        .collect();
-    let mut gone: Vec<u32> = nowhere.intersection(&was).copied().collect();
+    let placed = |id: &u32| doc.comment_defs[id].placed;
+    let mut gone: Vec<u32> = nowhere.iter().copied().filter(placed).collect();
     let mut asked = 0;
     while let Some(&parent) = gone.get(asked) {
         asked += 1;
