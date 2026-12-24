@@ -96,7 +96,9 @@ test('Arabic paragraphs by a character of one’s own', async ({ page }) => {
     expect(await lines(page)).toEqual(['ثالث؛ أناناس', 'أول؛ برتقال', 'ثاني؛ تفاح']);
 });
 
-test('in a table the rows are sorted; Track Changes closes the tool', async ({ page }) => {
+test('in a table the rows are sorted; Track Changes closes the tool for paragraphs', async ({
+    page,
+}) => {
     const table = tbl([1800, 1800], [['b', '1'], ['c', '3'], ['a', '2']].map((r) => r.map((c) => p(c))));
     /* A German Word's "Table Grid": it draws no heading, whatever its name. */
     const styled = table.replace(
@@ -112,10 +114,17 @@ test('in a table the rows are sorted; Track Changes closes the tool', async ({ p
     const cells = (await savedXml(page)).match(/<w:t[^>]*>[abc]</g);
     expect(cells?.map((t) => t.at(-2))).toEqual(['a', 'b', 'c']);
 
+    /* Rows that change places are recorded (#660), paragraphs are not (#1264). */
     await setTracking(page, true);
+    await expect(await ribbonTool(page, 'Home', 'Sort')).toBeEnabled();
+    await page.keyboard.press('Escape');
+    await expect(await tableMenu(page, 'Table layout', 'Sort…')).toBeEnabled();
+    await page.keyboard.press('Escape');
+    await page.locator(INPUT).focus();
+    await page.keyboard.press('Control+Home');
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Shift+ArrowUp');
     const button = await ribbonTool(page, 'Home', 'Sort');
     await expect(button).toBeDisabled();
     await expect(button).toHaveAttribute('title', /cannot be tracked/);
-    await page.keyboard.press('Escape');
-    await expect(await tableMenu(page, 'Table layout', 'Sort…')).toBeDisabled();
 });

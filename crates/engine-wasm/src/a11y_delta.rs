@@ -82,11 +82,12 @@ fn same_but_marker(a: &A11yNode, b: &A11yNode) -> bool {
         && *runs == b.runs
 }
 
-/// The id of a note's or a text box's region.
+/// The id of a note's, a text box's or a comment's region.
 pub(crate) fn region_id(node: &A11yNode) -> Option<&str> {
     match node {
         A11yNode::Note(n) => Some(&n.id),
         A11yNode::TextBox(b) => Some(&b.id),
+        A11yNode::Comment(c) => Some(&c.id),
         A11yNode::Paragraph(_) | A11yNode::Table(_) | A11yNode::Story(_) => None,
     }
 }
@@ -125,8 +126,10 @@ fn only_regions_in_rows<'a>(
     };
     was.len() == now.len()
         && was.iter().zip(now).all(|(was, now)| {
-            let A11yRow { cells } = now;
-            was.cells.len() == cells.len() && was.cells.iter().zip(cells).all(&mut same_cell)
+            let A11yRow { cells, header } = now;
+            was.header == *header
+                && was.cells.len() == cells.len()
+                && was.cells.iter().zip(cells).all(&mut same_cell)
         })
 }
 
@@ -184,7 +187,9 @@ pub(crate) fn changed_rows(
         0 => a == b,
         _ => {
             let cells = a.cells.iter().map(moved);
-            a.cells.len() == b.cells.len() && cells.eq(b.cells.iter().cloned())
+            a.header == b.header
+                && a.cells.len() == b.cells.len()
+                && cells.eq(b.cells.iter().cloned())
         }
     };
     let tail = old.iter().rev().zip(new.iter().rev());

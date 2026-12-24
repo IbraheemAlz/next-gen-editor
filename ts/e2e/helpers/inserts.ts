@@ -20,7 +20,8 @@ export const INSERTS: ReadonlyArray<Insert> = [
     [
         'a table of contents',
         'Insert',
-        [FIELD, menuItem(8)],
+        /* The first row behind the fields, however many there are. */
+        [FIELD, '.nge-menu__separator + li button'],
         (a, b) => [a, '[field]No table of contents entries found.', b],
     ],
     ['a footnote', 'References', [labelled('Insert footnote')], (a, b) => [`${a}[footnote]${b}`]],

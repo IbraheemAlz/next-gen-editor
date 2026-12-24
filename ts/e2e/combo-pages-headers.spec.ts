@@ -65,14 +65,26 @@ test('page setup is open in a header, and a closed button says what to close fir
     await enter(page, 0);
     await expect(band(page)).toHaveCount(1);
     await says(SETUP, OPEN);
-    /* A header has no breaks. */
-    await says(['Insert break'], 'Close the header or footer first');
+    /* A header has no breaks but the one that goes below a picture. */
+    const breaksSay = async (words: string) => {
+        await (await ribbonTool(page, 'Layout', 'Insert break')).click();
+        const row = (name: string) => page.getByRole('menuitem', { name });
+        for (const name of ['Page Break', 'Column Break', 'Section Break (Next Page)']) {
+            await expect(row(name), name).toHaveAttribute('title', words);
+            await expect(row(name), name).toBeDisabled();
+        }
+        await expect(row('Text Wrapping Break')).toBeEnabled();
+        await page.keyboard.press('Escape');
+        await expect(row('Text Wrapping Break')).toHaveCount(0);
+    };
+    await breaksSay('Close the header or footer first');
     /* One for the box a group's "…" opened, one for the header. */
     await keys(page, 'Escape', 'Escape');
     await expect(band(page)).toHaveCount(0);
     await says([...SETUP, 'Insert break'], OPEN);
     await (await ribbonTool(page, 'References', 'Insert footnote')).click();
-    await says([...SETUP, 'Insert break'], 'Close the note first');
+    await says(SETUP, 'Close the note first');
+    await breaksSay('Close the note first');
 });
 
 test('an open footer shows every page its own number, a PDF made meanwhile too (#1106)', async ({

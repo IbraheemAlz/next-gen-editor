@@ -99,6 +99,7 @@ export type { NavigationPaneProps } from './NavigationPane';
 export { FindHighlights } from './FindHighlights';
 export type { FindHighlightsProps } from './FindHighlights';
 export { commentFocusFor } from './commentFocus';
+export { authorName } from './reviewer';
 export type { CommentFocus, CommentList, CommentPlace } from './commentFocus';
 export { ReviewColumn } from './ReviewColumn';
 export { reviewPaneFor } from './reviewPane';
@@ -191,6 +192,7 @@ export {
     ShowCommentsButton,
     TrackChangesButton,
 } from './ReviewControls';
+export { CaretReading, switchCaretReading } from './caretReading';
 export { MarkupViewMenu } from './MarkupViewMenu';
 export { ChangeButtons } from './ChangeButtons';
 export { ChangeBars } from './ChangeBars';

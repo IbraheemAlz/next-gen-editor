@@ -538,9 +538,9 @@ test('OK, Apply and the checked menu items change nothing: no Undo step, no bann
     await expect(pageSetup(page)).toHaveCount(0);
     await settle(page);
 
-    /* The premise: the engine was asked, and refused nothing. */
+    /* The dialogs saw no change and asked nothing; the menus asked, and the
+       engine refused nothing. */
     expect(await asked(page, /^SET_(COLUMNS|PAGE|SECTION)/)).toEqual([
-        'SET_COLUMNS->SELECTION_CHANGED',
         'SET_COLUMNS->SELECTION_CHANGED',
         'SET_PAGE_MARGINS->SELECTION_CHANGED',
     ]);
