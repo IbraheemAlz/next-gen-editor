@@ -560,6 +560,7 @@ async function handleInit(msg: InitMsg): Promise<void> {
         testCase === 'a4-justified-mixed' ||
         testCase === 'rich-text' ||
         testCase === 'rich-text-cs-size' ||
+        testCase === 'shading' ||
         testCase === 'hyphenation' ||
         testCase === 'hyphenation-off'
     ) {

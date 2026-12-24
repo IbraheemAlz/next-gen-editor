@@ -38,12 +38,10 @@ fn table(pr: &str, columns: usize, width: u32, rows: &str) -> String {
     format!(r#"<w:tbl><w:tblPr>{pr}</w:tblPr><w:tblGrid>{grid}</w:tblGrid>{rows}</w:tbl><w:p/>"#)
 }
 
-/// The text of the page's blocks, tables empty.
-pub const SHADING_TEXTS: [&str; 10] = [
+/// The text of the page's paragraphs; an empty one is behind each table.
+pub const SHADING_TEXTS: [&str; 8] = [
     "The style shades it.",
     "The style shades it, the paragraph says no color.",
-    "",
-    "",
     "",
     "",
     "A quarter of black.",

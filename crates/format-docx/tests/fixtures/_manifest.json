@@ -653,12 +653,10 @@
       "generator": "handcrafted",
       "phase_introduced": 12,
       "asserts": {
-        "paragraph_count": 10,
+        "paragraph_count": 8,
         "paragraph_texts": [
           "The style shades it.",
           "The style shades it, the paragraph says no color.",
-          "",
-          "",
           "",
           "",
           "A quarter of black.",
