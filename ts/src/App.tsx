@@ -271,7 +271,9 @@ export function App() {
        loaded by either path is cached once. Manifest: public/fonts.json. */
     const fontRegistry = createFontRegistry(client);
     installDevHook('__fontRegistry', fontRegistry);
-    void fontRegistry.loadManifest().then(declareEmojiFaces, () => undefined);
+    createEffect(() => {
+        if (fontRegistry.manifestReady()) void fontRegistry.loadManifest().then(declareEmojiFaces);
+    });
 
     /* Issue #86 — D5.7 telemetry opt-in flag, shared with `SettingsMenu`
        (via `TelemetryProvider`, wired in `SdkShelf`) and the collector
