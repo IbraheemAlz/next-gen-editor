@@ -1604,3 +1604,8 @@ mirror describes. */
 #[path = "test_fixtures_lists_headings.rs"]
 mod lists_headings;
 pub use lists_headings::*;
+
+/* Issue #862 — a content control of every kind. */
+#[path = "test_fixtures_controls.rs"]
+mod controls;
+pub use controls::*;

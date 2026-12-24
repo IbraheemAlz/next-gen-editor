@@ -63,6 +63,8 @@ mod backspace;
 #[cfg(test)]
 mod backspace_tests;
 mod block_remap;
+pub mod content_control;
+pub mod control_date;
 pub use block_remap::CellMove;
 /// Issue #459 - the 22-inch bound on drawing extents and offsets.
 mod emu_bounds;
@@ -2214,6 +2216,12 @@ pub struct SourceMarker {
     /// closed at the paragraph end as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub toc_bookmark: Option<String>,
+    /// Issue #862 — on a content control's opener: the text the control
+    /// showed as its placeholder before it was filled. Brought back when
+    /// the control is emptied and the document names no placeholder part.
+    /// Skipped when `None`, so an older snapshot encodes unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<String>,
 }
 
 /// Issue #384 — serde skip helper for [`SourceMarker`]'s slot counters.
@@ -2232,6 +2240,7 @@ impl SourceMarker {
             closes_after: 0,
             opens_before: 0,
             toc_bookmark: None,
+            placeholder: None,
         }
     }
 }
@@ -2379,8 +2388,11 @@ impl SourceMarkup {
                 r.end += len;
             }
         }
-        for mk in &mut m.markers {
-            if mk.at >= off {
+        /* Issue #862 — an empty content control takes the text in, one that
+        cannot be typed into at its end stays in front of it. */
+        let stay = content_control::markers_before_insertion(&m.markers, off);
+        for (i, mk) in m.markers.iter_mut().enumerate() {
+            if mk.at > off || (mk.at == off && i >= stay) {
                 mk.at += len;
             }
         }
@@ -2417,6 +2429,8 @@ impl SourceMarkup {
             r.end = map(r.end);
         }
         m.runs.retain(|r| r.start < r.end);
+        /* Issue #862 — a content control removed with its surroundings. */
+        content_control::drop_covered_controls(&mut m.markers, s, e);
         for mk in &mut m.markers {
             mk.at = map(mk.at);
         }
@@ -2593,11 +2607,32 @@ pub enum BodyFragment {
 pub struct BodyPassthrough {
     pub before: Vec<BodyFragment>,
     pub after: Vec<BodyFragment>,
+    /// Issue #862 — per content control opened in `before` (by envelope
+    /// id): the placeholder text it showed before it was filled, see
+    /// [`SourceMarker::placeholder`]. Skipped when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub placeholders: Vec<(u32, String)>,
 }
 
 impl BodyPassthrough {
     pub fn is_empty(&self) -> bool {
         self.before.is_empty() && self.after.is_empty()
+    }
+
+    /// Issue #862 — the kept placeholder text of envelope `id`.
+    pub fn placeholder_of(&self, id: u32) -> Option<&str> {
+        self.placeholders
+            .iter()
+            .find(|(i, _)| *i == id)
+            .map(|(_, t)| t.as_str())
+    }
+
+    /// Issue #862 — keep (or, `None`, forget) envelope `id`'s placeholder.
+    pub fn set_placeholder(&mut self, id: u32, text: Option<String>) {
+        self.placeholders.retain(|(i, _)| *i != id);
+        if let Some(text) = text {
+            self.placeholders.push((id, text));
+        }
     }
 
     /// The `before` half only (for the left side of a split).
@@ -2606,6 +2641,7 @@ impl BodyPassthrough {
             Box::new(Self {
                 before: b.before.clone(),
                 after: Vec::new(),
+                placeholders: b.placeholders.clone(),
             })
         })
     }
@@ -2616,6 +2652,7 @@ impl BodyPassthrough {
             Box::new(Self {
                 before: Vec::new(),
                 after: b.after.clone(),
+                placeholders: Vec::new(),
             })
         })
     }
@@ -2638,7 +2675,18 @@ impl BodyPassthrough {
         );
         let mut after = head.as_deref().map(|b| b.after.clone()).unwrap_or_default();
         after.extend(tail.as_deref().map(|b| b.after.clone()).unwrap_or_default());
-        (!before.is_empty() || !after.is_empty()).then(|| Box::new(Self { before, after }))
+        let placeholders = [head, tail]
+            .into_iter()
+            .filter_map(|b| b.as_deref())
+            .flat_map(|b| b.placeholders.iter().cloned())
+            .collect();
+        (!before.is_empty() || !after.is_empty()).then(|| {
+            Box::new(Self {
+                before,
+                after,
+                placeholders,
+            })
+        })
     }
 }
 
@@ -6597,6 +6645,13 @@ fn days_in_month(year: i32, month: u32) -> u32 {
         }
         _ => 0,
     }
+}
+
+/// Issue #862 — a real calendar day in `1..=9999`.
+pub fn is_valid_date(year: i32, month: u32, day: u32) -> bool {
+    (1..=9999).contains(&year)
+        && (1..=12).contains(&month)
+        && (1..=days_in_month(year, month)).contains(&day)
 }
 
 /// Validate a `Command::SetRenderDate` payload — issue #187. `hour` /

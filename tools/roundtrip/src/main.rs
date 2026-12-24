@@ -31,6 +31,7 @@
 
 mod comments;
 mod complex_script;
+mod content_controls;
 mod default_char_style;
 mod default_style;
 mod field_updates;
@@ -470,6 +471,9 @@ fn run_default() -> Result<()> {
     page_setup::run_gutter_roundtrip()?;
     page_setup::run_section_columns_roundtrip()?;
     page_setup::run_column_bound_roundtrip()?;
+
+    /* Step 220 — issue #862: content controls and their values. */
+    content_controls::run_content_controls_roundtrip()?;
 
     println!("\nPASS");
     Ok(())
@@ -5663,6 +5667,19 @@ fn prebuilt_fixtures() -> Vec<PrebuiltFixture> {
             bytes: format_docx::test_fixtures::gutter_docx(true, false),
             entry: page_decor_fixture_entry(
                 format_docx::test_fixtures::GUTTER_TEXTS
+                    .iter()
+                    .map(|t| t.to_string())
+                    .collect(),
+            ),
+        },
+        /* Issue #862 — a content control of every kind (the e2e
+        `content-controls.spec.ts` opens it; step 220 fills it in).
+        Zero-edit drift 0. */
+        PrebuiltFixture {
+            name: "content_controls.docx",
+            bytes: format_docx::test_fixtures::content_controls_docx(""),
+            entry: page_decor_fixture_entry(
+                format_docx::test_fixtures::CONTROL_TEXTS
                     .iter()
                     .map(|t| t.to_string())
                     .collect(),

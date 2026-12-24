@@ -607,7 +607,7 @@ impl FieldEnv {
 
 /// Day of the week of a proleptic-Gregorian date, `0` = Sunday
 /// (Sakamoto's method). `None` for a month outside `1..=12`.
-fn weekday_of(year: i32, month: u32, day: u32) -> Option<usize> {
+pub(crate) fn weekday_of(year: i32, month: u32, day: u32) -> Option<usize> {
     const T: [i64; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
     let t = *T.get(usize::try_from(month.checked_sub(1)?).ok()?)?;
     let y = i64::from(year) - i64::from(month < 3);
@@ -618,7 +618,7 @@ fn weekday_of(year: i32, month: u32, day: u32) -> Option<usize> {
 
 /// One item of the date-time picture language.
 #[derive(Clone, Copy)]
-enum PictureItem {
+pub(crate) enum PictureItem {
     /// `d` / `dd` / `ddd` / `dddd`, `M` / `MM` / `MMM` / `MMMM`.
     Day(u8),
     Month(u8),
@@ -638,7 +638,7 @@ enum PictureItem {
 /// The picture item spelled at the start of `rest` and its byte length,
 /// longest first. Case-sensitive per Word: `M` = month, `m` = minute,
 /// `H` = 24-hour, `h` = 12-hour.
-fn picture_item(rest: &str) -> Option<(PictureItem, usize)> {
+pub(crate) fn picture_item(rest: &str) -> Option<(PictureItem, usize)> {
     if rest.starts_with("am/pm") {
         return Some((PictureItem::AmPm(false), 5));
     }

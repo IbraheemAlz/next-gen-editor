@@ -34947,7 +34947,7 @@ mod snapshot_tests {
                     before: vec![engine::BodyFragment::Verbatim {
                         xml: b"<w:bookmarkStart w:id=\"90\" w:name=\"a\x01b\"/>".to_vec(),
                     }],
-                    after: Vec::new(),
+                    ..Default::default()
                 }));
             }
             other => panic!("block 4 is not a paragraph: {other:?}"),
