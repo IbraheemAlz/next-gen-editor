@@ -455,7 +455,8 @@ paths:
   paragraph's DIRECT `<w:pBdr>` (`direct_overrides.borders`,
   `engine::StyleCascade::set_direct_borders`): an edge left as shown keeps
   what the paragraph had (its stroke with `w:space` / `w:shadow` /
-  `w:frame`, or inheritance), an edge set to the style's inherits, a
+  `w:frame`, or inheritance; a command that says `shadow` sets it and ends
+  `w:frame`, #1170), an edge set to the style's inherits, a
   cleared style edge is Word's explicit `w:val="none"`; `props.borders` is
   the cascade's answer. So `ApplyStyle` / `ModifyStyle` keep them and the
   writer has them; the picker's read-back reports painted edges only.

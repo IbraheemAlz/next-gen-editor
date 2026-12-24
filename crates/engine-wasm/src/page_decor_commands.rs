@@ -7,7 +7,7 @@
 //! mode records what the section was (#967). The suppression is paragraph
 //! formatting and is recorded like the rest.
 
-use crate::border_wire::{painted_stroke, style_to_engine};
+use crate::border_wire::{boxed_stroke, style_to_engine};
 use crate::{Engine, bridge_path_to_engine, ordered};
 use bridge::{
     BlockPath, BorderColor, BridgeBorderStyle, BridgeCellBorders, BridgeLineNumbering, ErrorKind,
@@ -71,10 +71,10 @@ pub(crate) fn page_borders_of(
 /// The sides with a line.
 fn page_borders_to_bridge(b: &engine::PageBorders) -> BridgeCellBorders {
     BridgeCellBorders {
-        top: painted_stroke(&b.top),
-        left: painted_stroke(&b.left),
-        bottom: painted_stroke(&b.bottom),
-        right: painted_stroke(&b.right),
+        top: boxed_stroke(&b.top),
+        left: boxed_stroke(&b.left),
+        bottom: boxed_stroke(&b.bottom),
+        right: boxed_stroke(&b.right),
         between: None,
     }
 }
@@ -85,6 +85,7 @@ fn patch_to_engine(patch: PageBordersPatch) -> engine::PageBordersPatch {
         style,
         size_eighth_pt,
         color,
+        shadow,
     } = patch;
     let sides = match style {
         /* A line that draws nothing: no page border. */
@@ -107,6 +108,7 @@ fn patch_to_engine(patch: PageBordersPatch) -> engine::PageBordersPatch {
             BorderColor::Automatic => None,
             BorderColor::Rgb(c) => Some([c.r, c.g, c.b, c.a]),
         }),
+        shadow,
     }
 }
 

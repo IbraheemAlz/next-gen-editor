@@ -146,7 +146,7 @@ test('a border from the dialog keeps off the text and doubles its pixels at 200 
     const dialog = page.getByRole('dialog', { name: 'Paragraph Borders' });
     await dialog.locator('#nge-para-border-width').fill('24');
     await dialog.locator('#nge-para-border-color').fill('#ff0000');
-    await dialog.getByRole('button', { name: 'All', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Box', exact: true }).click();
     await dialog.getByRole('button', { name: 'Apply' }).click();
     await expect(dialog).toHaveCount(0);
 
@@ -187,7 +187,7 @@ test('Enter inside a bordered paragraph grows its box instead of adding one', as
     await (await ribbonTool(page, 'Home', 'Paragraph borders')).click();
     const dialog = page.getByRole('dialog', { name: 'Paragraph Borders' });
     await dialog.locator('#nge-para-border-color').fill('#ff0000');
-    await dialog.getByRole('button', { name: 'All', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Box', exact: true }).click();
     await dialog.getByRole('button', { name: 'Apply' }).click();
     await expect(dialog).toHaveCount(0);
 

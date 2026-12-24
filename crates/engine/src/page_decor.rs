@@ -127,6 +127,8 @@ pub struct PageBordersPatch {
     pub size_eighth_pt: Option<u16>,
     /// `Some(None)` = automatic.
     pub color: Option<Option<[u8; 4]>>,
+    /// Issue #1170 — with a shadow, or a plain box; neither is Word's "3-D".
+    pub shadow: Option<bool>,
 }
 
 /// The width of a new page border: 1 pt, as Word for the web draws it.
@@ -251,6 +253,9 @@ impl PageBorders {
             }
             if let Some(color) = patch.color {
                 stroke.color = color;
+            }
+            if let Some(shadow) = patch.shadow {
+                (stroke.shadow, stroke.frame) = (shadow, false);
             }
             *edge = Some(stroke);
         };

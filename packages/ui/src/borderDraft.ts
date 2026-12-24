@@ -1,7 +1,8 @@
 /**
  * borderDraft - the rules of the paragraph border dialog without its DOM: the
- * lines the pen has, what a click on an edge does, and which edges an Apply is
- * about (issues #657 / #824). `ParagraphBorderEditor` draws them.
+ * lines the pen has, what a click on an edge does, Word's settings "None",
+ * "Box" and "Shadow" (issue #1170), and which edges an Apply is about (issues
+ * #657 / #824). `ParagraphBorderEditor` draws them.
  */
 import { createComputed, createSignal, on, type Accessor } from 'solid-js';
 import type {
@@ -127,6 +128,39 @@ export function paragraphLine(
     if (mixed) return pen;
     if (now && now.space_pt === undefined) return pen;
     return { ...pen, space_pt: now?.space_pt ?? NEW_SPACE[edge] };
+}
+
+/** The settings a click makes; Word's "3-D" is only kept. */
+export const BORDER_SETTINGS = [
+    ['none', 'None'],
+    ['box', 'Box'],
+    ['shadow', 'Shadow'],
+] as const;
+export type BorderSetting = (typeof BORDER_SETTINGS)[number][0];
+
+/** The setting these borders are; `undefined` for some of the sides alone, a
+ *  3-D box, and paragraphs that differ. */
+export function borderSetting(
+    borders: BridgeCellBorders,
+    mixed: BorderEdges,
+): BorderSetting | undefined {
+    if (PARAGRAPH_EDGES.some((edge) => mixed[edge])) return undefined;
+    const sides = SIDES.map((side) => borders[side]);
+    if (!borders.between && sides.every((line) => line === undefined)) return 'none';
+    if (sides.every((line) => line?.shadow === false)) return 'box';
+    return sides.every((line) => line?.shadow === true) ? 'shadow' : undefined;
+}
+
+/** Has a line drawn on `edge` a shadow? As the line there, else as the box
+ *  around it; `undefined` leaves each of the selected paragraphs its own. */
+export function shadowOn(
+    borders: BridgeCellBorders,
+    edge: Edge,
+    mixed: boolean,
+): boolean | undefined {
+    if (mixed || edge === 'between') return undefined;
+    const now = borders[edge];
+    return now ? now.shadow : SIDES.some((side) => borders[side]?.shadow === true);
 }
 
 /** What a click makes of an edge, as in Word: `line`, or nothing where it has

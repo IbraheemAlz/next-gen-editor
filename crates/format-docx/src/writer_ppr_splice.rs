@@ -660,8 +660,9 @@ fn carry_attrs(c: &SrcChild<'_>, rec: Option<&Gen>, live: &str) -> Option<String
 }
 
 /// Whether the source attribute `k` of a changed `elem` survives: a theme
-/// binding never does (it would override the new value); `<w:shd>` and a
-/// border edge keep everything the model does not own; `<w:spacing>`
+/// binding never does (it would override the new value); `<w:shd>` keeps
+/// everything the model does not own, and so does a border edge: a colour, a
+/// shadow (#1170) that the recorded one (`rec`) names was taken away; `<w:spacing>`
 /// keeps `w:beforeLines` only while `w:before` is unchanged (likewise
 /// after; the automatic gaps are modeled, issue #818); `<w:ind>` keeps a
 /// `*Chars` value only while its twips twin is unchanged, and an explicit
@@ -687,7 +688,7 @@ fn carried(elem: &[u8], k: &[u8], src: &Attrs, rec: &Attrs, live: &Attrs) -> boo
     match elem {
         b"w:shd" => true,
         b"w:top" | b"w:left" | b"w:start" | b"w:bottom" | b"w:right" | b"w:end" | b"w:between"
-        | b"w:bar" => true,
+        | b"w:bar" => get(rec, k).is_none(),
         b"w:spacing" => match k {
             b"w:beforeLines" => same(b"w:before"),
             b"w:afterLines" => same(b"w:after"),

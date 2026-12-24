@@ -3,6 +3,7 @@ import { createRoot, createSignal } from 'solid-js';
 import { describe, expect, it } from 'vitest';
 import type { BorderEdges, BridgeBorderStroke, BridgeCellBorders } from '@nge/core';
 import {
+    borderSetting,
     clicked,
     createBorderDraft,
     LINE_STYLES,
@@ -11,6 +12,7 @@ import {
     openingPen,
     PARAGRAPH_EDGES,
     paragraphLine,
+    shadowOn,
     SIDES,
     withEdges,
 } from './borderDraft';
@@ -97,6 +99,35 @@ describe('a click on an edge', () => {
         expect(withEdges(borders(), SIDES, () => top)).toEqual(
             borders({ top, left: top, bottom: top, right: top }),
         );
+    });
+});
+
+describe('the settings None, Box and Shadow (#1170)', () => {
+    const box = (shadow?: boolean): BridgeCellBorders =>
+        withEdges(borders(), SIDES, () => (shadow === undefined ? line() : line({ shadow })));
+
+    it('names what the borders are, and nothing where they are something else', () => {
+        expect(borderSetting(borders(), only())).toBe('none');
+        expect(borderSetting(box(false), only())).toBe('box');
+        expect(borderSetting(box(true), only())).toBe('shadow');
+        /* 3-D, a single side, a rule between paragraphs, paragraphs that differ. */
+        expect(borderSetting(box(), only())).toBeUndefined();
+        expect(borderSetting(borders({ top: line({ shadow: true }) }), only())).toBeUndefined();
+        expect(borderSetting(borders({ between: line() }), only())).toBeUndefined();
+        expect(borderSetting(box(true), only('left'))).toBeUndefined();
+        expect(borderSetting({ ...box(true), top: line({ shadow: false }) }, only())).toBe(
+            undefined,
+        );
+    });
+
+    it('gives a new side what the others have, and leaves the rest alone', () => {
+        const three = { ...box(true), left: undefined };
+        expect(shadowOn(three, 'left', false)).toBe(true);
+        expect(shadowOn(borders(), 'left', false)).toBe(false);
+        expect(shadowOn({ ...three, left: line({ shadow: false }) }, 'left', false)).toBe(false);
+        expect(shadowOn(box(), 'left', false), '3-D stays').toBeUndefined();
+        expect(shadowOn(three, 'left', true), 'each its own').toBeUndefined();
+        expect(shadowOn(three, 'between', false)).toBeUndefined();
     });
 });
 

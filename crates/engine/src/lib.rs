@@ -12245,22 +12245,26 @@ impl DocumentTree {
         borders: Option<CellBorders>,
     ) -> Option<Self> {
         let borders = borders.unwrap_or_default();
-        self.try_set_paragraph_border_edges(start, end, &borders, BorderEdges::SIDES)
+        let none = BorderEdges::default();
+        self.try_set_paragraph_border_edges(start, end, &borders, BorderEdges::SIDES, none)
     }
 
     /// Issue #657 — [`Self::try_set_paragraph_borders`] for some of the
     /// edges, `<w:between>` (`inside_h`) included: `edges` look like
-    /// `borders` afterwards, the others stay every paragraph's own.
+    /// `borders` afterwards, the others stay every paragraph's own. Issue
+    /// #1170 — `shadows`: the edges whose `shadow` is said too, and no 3-D
+    /// line with it; the others keep both.
     pub fn try_set_paragraph_border_edges(
         &self,
         start: LogicalPos,
         end: LogicalPos,
         borders: &CellBorders,
         edges: BorderEdges,
+        shadows: BorderEdges,
     ) -> Option<Self> {
         let cascade = self.style_cascade();
         self.try_format_range_paragraphs(start, end, |para| {
-            cascade.set_direct_borders(para, &self.style_defaults, borders, edges);
+            cascade.set_direct_borders(para, &self.style_defaults, borders, edges, shadows);
         })
     }
 

@@ -19111,10 +19111,7 @@ impl Engine {
         self.with_selection_doc(|d| {
             let para = d.paragraph_at_path(&engine_path)?;
             let borders = para.props.borders.as_ref()?;
-            Some(border_wire::paragraph_borders_to_bridge(
-                borders,
-                apart.spaces,
-            ))
+            Some(border_wire::paragraph_borders_to_bridge(borders, apart))
         })
     }
 
@@ -24795,9 +24792,12 @@ impl Engine {
         borders: bridge::BridgeCellBorders,
         edges: Option<bridge::BorderEdges>,
     ) -> Event {
+        let shadows = border_wire::said_shadows(&borders);
         let (borders, edges) = border_wire::borders_to_engine(borders, edges);
         let (start, end) = ordered(range.start, range.end);
-        let edit = |d: &DocumentTree, s, e| d.try_set_paragraph_border_edges(s, e, &borders, edges);
+        let edit = |d: &DocumentTree, s, e| {
+            d.try_set_paragraph_border_edges(s, e, &borders, edges, shadows)
+        };
         if self.story_active() {
             return self.format_story_paragraphs(&start, &end, edit);
         }
@@ -37626,6 +37626,10 @@ mod text_color_tests;
 /// Issues #657 / #824 — paragraph borders as Word's dialog has them.
 #[cfg(test)]
 mod border_command_tests;
+
+/// Issue #1170 — the shadow of a box.
+#[cfg(test)]
+mod border_effect_tests;
 
 /// Issue #913 — toggle properties set in several styles.
 #[cfg(test)]
