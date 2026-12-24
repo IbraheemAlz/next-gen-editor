@@ -18,6 +18,7 @@ mod filter;
 mod paste;
 #[cfg(test)]
 mod picture_tests;
+mod section;
 #[cfg(test)]
 mod tests;
 
@@ -36,7 +37,7 @@ use engine::content_control::ContentControl;
 use engine::html_control::CopiedControl;
 use engine::html_object::ObjectWriter;
 use engine::media::MAX_CLIPBOARD_MEDIA_BYTES;
-use engine::{DocumentTree, Field, InlineKind, InlineObject, NoteKind};
+use engine::{DocumentTree, Field, InlineKind, InlineObject, NoteKind, SectionProps};
 use filter::{Markup, Place, filtered};
 use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeSet, HashMap};
@@ -115,6 +116,15 @@ impl<'a> ObjectCopier<'a> {
     /// [`Self::with_hidden_text`] has.
     pub fn withheld_an_address(&self) -> bool {
         self.withheld.get()
+    }
+
+    /// For the objects in another `part` of the same document.
+    fn in_part(&self, part: &StoryPart) -> ObjectCopier<'a> {
+        ObjectCopier {
+            hidden: self.hidden,
+            withheld: Rc::clone(&self.withheld),
+            ..ObjectCopier::new(self.doc, part)
+        }
     }
 
     /// The main part around `runs` that leaves, and what goes with it but the
@@ -287,17 +297,23 @@ impl ObjectWriter for ObjectCopier<'_> {
         Some(CopiedControl { markup, prompt })
     }
 
+    fn section(&self, section: &SectionProps) -> Option<Vec<u8>> {
+        section::leaving(section)
+    }
+
     fn in_notes(&self, kind: NoteKind) -> Box<dyn ObjectWriter + '_> {
-        let part = match kind {
+        Box::new(self.in_part(&match kind {
             NoteKind::Footnote => StoryPart::Footnotes,
             NoteKind::Endnote => StoryPart::Endnotes,
+        }))
+    }
+
+    fn in_band(&self, header: bool, rid: &str) -> Option<Box<dyn ObjectWriter + '_>> {
+        let part = match header {
+            true => StoryPart::Header(rid.to_owned()),
+            false => StoryPart::Footer(rid.to_owned()),
         };
-        let (hidden, withheld) = (self.hidden, Rc::clone(&self.withheld));
-        Box::new(ObjectCopier {
-            hidden,
-            withheld,
-            ..ObjectCopier::new(self.doc, &part)
-        })
+        Some(Box::new(self.in_part(&part)))
     }
 }
 

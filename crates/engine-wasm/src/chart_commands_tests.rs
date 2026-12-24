@@ -205,7 +205,13 @@ fn a_chart_in_a_header_is_changed_there() {
         slot: None,
     };
     apply(&mut e, enter);
-    apply(&mut e, Command::PasteHtml { html });
+    apply(
+        &mut e,
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
+    );
     let im = pictures(&mut e).remove(0);
     assert_eq!(im.band, Some(bridge::HeaderFooterArea::Header));
     assert!(im.chart);
@@ -235,7 +241,13 @@ fn a_copy_gets_a_workbook_of_its_own() {
         extend: false,
     };
     apply(&mut e, end);
-    apply(&mut e, Command::PasteHtml { html });
+    apply(
+        &mut e,
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
+    );
     let all = pictures(&mut e);
     assert_eq!(all.len(), 2);
     let mut data = get(&mut e, &all[1]).0.expect("a chart");

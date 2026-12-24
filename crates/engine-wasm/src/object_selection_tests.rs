@@ -467,7 +467,13 @@ fn a_style_is_for_the_pictures_paragraph_not_for_its_run() {
 fn paste(text: &str) -> [Command; 2] {
     let plain = Command::PastePlain { text: text.into() };
     let html = format!("<p>{text}</p>");
-    [plain, Command::PasteHtml { html }]
+    [
+        plain,
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
+    ]
 }
 
 fn line(e: &Engine, path: &BridgeBlockPath) -> String {

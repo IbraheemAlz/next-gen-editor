@@ -65,6 +65,7 @@ fn paste(e: &mut Engine, html: &str) -> Event {
         e,
         Command::PasteHtml {
             html: html.to_string(),
+            media: Vec::new(),
         },
     )
 }

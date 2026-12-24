@@ -76,7 +76,13 @@ fn copied(e: &mut Engine) -> Copy {
 
 fn paste(e: &mut Engine, html: &str) {
     let html = html.to_string();
-    ok(e, Command::PasteHtml { html });
+    ok(
+        e,
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
+    );
 }
 
 /// What `doc` says of its notes: the text around each reference in the order

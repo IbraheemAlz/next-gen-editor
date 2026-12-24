@@ -25,6 +25,7 @@ fn engine_over(text: &str) -> Engine {
 fn paste(e: &mut Engine, html: &str) -> Event {
     e.apply_sync(Command::PasteHtml {
         html: html.to_string(),
+        media: Vec::new(),
     })
 }
 

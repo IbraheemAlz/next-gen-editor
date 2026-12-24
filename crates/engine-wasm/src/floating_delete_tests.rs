@@ -167,7 +167,13 @@ fn a_cut_word_comes_back_without_a_second_object() {
                 assert_eq!((range.start, range.end), (start, end), "{what}");
             }
             press(&mut e, false, false);
-            apply(&mut e, Command::PasteHtml { html });
+            apply(
+                &mut e,
+                Command::PasteHtml {
+                    html,
+                    media: Vec::new(),
+                },
+            );
             let objects = e.with_selection_doc(|d| {
                 let of = |b: &engine::Block| b.as_paragraph().map(|p| p.inline_objects.len());
                 d.blocks.iter().filter_map(of).sum::<usize>()

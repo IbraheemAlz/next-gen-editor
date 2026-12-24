@@ -18,6 +18,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::html_bookmark;
+pub use crate::html_brought::BroughtPicture;
+use crate::html_brought::{Brought, same_picture};
 use crate::html_cell_text::push_in_style;
 pub use crate::html_cell_text::{CellText, push_in_cell};
 use crate::html_control::{BlockControls, Landing};
@@ -51,6 +53,7 @@ use crate::media::{
     media_fingerprint, mint_media_key,
 };
 use crate::numbering::{NumFmt, NumberingDefinitions};
+use crate::section_copy::{CopiedBreaks, PastedBreaks};
 use crate::{
     Block, FontFamily, ImageBlob, Indent, InlineKind, InlineObject, ListItem, ParaProperties,
     Paragraph, SpanStyle, Table, TextDirection,
@@ -495,6 +498,7 @@ fn emit_paragraph_content(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
 
 fn emit_own_content(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
     push_inline(p, w.source, w, out);
+    push_break(p, w, out);
     let own = p.mark_style.as_deref().cloned().unwrap_or_default();
     let blank = p.text.is_empty();
     if blank || own != implied_mark(p) {
@@ -513,6 +517,36 @@ fn emit_own_content(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
             blank,
             out,
         );
+    }
+}
+
+/// Issue #1207 — the section that ends with `p`, on an element with nothing in
+/// it: other programs show none of it.
+fn push_break(p: &Paragraph, w: &mut Writer<'_>, out: &mut String) {
+    let Some(section) = &p.section_end else {
+        return;
+    };
+    let (Some(doc), Some(write)) = (w.source, w.objects.write) else {
+        return;
+    };
+    let band = |blocks: &[Block], write: &dyn ObjectWriter, room: &mut usize| {
+        let mut html = String::new();
+        let mut w = Writer {
+            source: Some(doc),
+            objects: Objects::new(Some(write)),
+            embed: true,
+            budget: *room,
+            fragment: blocks,
+            ..Writer::pointers_only()
+        };
+        emit_blocks_into(blocks, &mut w, &mut html);
+        *room = w.budget;
+        html
+    };
+    if let Some(said) = w.breaks.attributes(section, doc, write, band) {
+        out.push_str("<span");
+        out.push_str(&said);
+        out.push_str("></span>");
     }
 }
 
@@ -926,6 +960,7 @@ fn clipboard_html(
         rtl: false,
         cell: None,
         alike: [false; 2],
+        breaks: CopiedBreaks::of(blocks),
     };
     let mut html = String::new();
     /* The copy ends with the mark of a paragraph: the empty one behind it is
@@ -1002,6 +1037,8 @@ struct Writer<'a> {
     cell: Option<CellText>,
     /// The paragraph above the next one is in its style, and the one below.
     alike: [bool; 2],
+    /// Issue #1207 — the sections that end in it.
+    breaks: CopiedBreaks,
 }
 
 /// What [`Writer::embed_into`] wrote for one picture.
@@ -1035,6 +1072,7 @@ impl Writer<'_> {
             rtl: false,
             cell: None,
             alike: [false; 2],
+            breaks: CopiedBreaks::of(&[]),
         }
     }
 
@@ -1154,6 +1192,8 @@ pub(crate) struct HtmlMedia<'a> {
     pub(crate) added: Vec<(String, ImageBlob)>,
     /// Issue #616 — every `<img>` that resolved to no picture, and why.
     pub(crate) skipped: Vec<PictureSkip>,
+    /// Issue #1125 — the pictures that came beside the HTML.
+    pub(crate) brought: Brought<'a>,
 }
 
 impl<'a> HtmlMedia<'a> {
@@ -1165,6 +1205,18 @@ impl<'a> HtmlMedia<'a> {
         let Some(existing) = self.existing else {
             return Some((rel?, key));
         };
+        let found = self.found(body, rel, key, existing);
+        /* Issue #616 — dropped, and the reply will say why. */
+        found.map_err(|why| self.skipped.push(why)).ok()
+    }
+
+    fn found(
+        &mut self,
+        body: &str,
+        rel: Option<String>,
+        key: Option<String>,
+        existing: &HashMap<String, ImageBlob>,
+    ) -> Result<(String, Option<String>), PictureSkip> {
         let named = key
             .as_deref()
             .or(rel.as_deref())
@@ -1175,9 +1227,9 @@ impl<'a> HtmlMedia<'a> {
             if let Some(rel) = rel
                 && named.is_some_and(|here| here.data == blob.data)
             {
-                return Some((rel, key));
+                return Ok((rel, key));
             }
-            return Some((self.register(blob), None));
+            return Ok((self.register(blob)?, None));
         }
         /* Key only: the pointer is good only where it names a blob (a
         picture with none would paint as the placeholder for ever and save
@@ -1188,13 +1240,15 @@ impl<'a> HtmlMedia<'a> {
         if let (Some(rel), Some(here)) = (rel, named)
             && fingerprint.is_none_or(|fp| media_fingerprint(&here.data) == fp)
         {
-            return Some((rel, key));
+            return Ok((rel, key));
         }
-        /* Issue #616 — dropped, and the reply will say why. */
+        if let Some(picture) = self.brought.named_in(body) {
+            let blob = self.brought.fitting(picture)?;
+            let twin = same_picture(existing, &blob);
+            return Ok((twin.map_or_else(|| self.register(blob), Ok)?, None));
+        }
         let refusal = decoded.and_then(Result::err);
-        self.skipped
-            .push(picture_skip(body, src.as_deref(), refusal));
-        None
+        Err(picture_skip(body, src.as_deref(), refusal))
     }
 
     /// Whether `key` is taken.
@@ -1211,18 +1265,19 @@ impl<'a> HtmlMedia<'a> {
     }
 
     /// Register `blob` under a fresh key (one key per distinct picture of
-    /// the fragment).
-    fn register(&mut self, blob: ImageBlob) -> String {
+    /// the fragment), where the document has room for it.
+    fn register(&mut self, blob: ImageBlob) -> Result<String, PictureSkip> {
         if let Some((k, _)) = self.added.iter().find(|(_, b)| b.data == blob.data) {
-            return k.clone();
+            return Ok(k.clone());
         }
+        self.brought.make_room(blob.data.len())?;
         let existing = self.existing;
         let added = &self.added;
         let key = mint_media_key(existing.map_or(0, HashMap::len) + added.len(), |k| {
             existing.is_some_and(|m| m.contains_key(k)) || added.iter().any(|(a, _)| a == k)
         });
         self.added.push((key.clone(), blob));
-        key
+        Ok(key)
     }
 }
 
@@ -1244,23 +1299,27 @@ fn picture_skip(body: &str, src: Option<&str>, refusal: Option<DataUriRefusal>) 
         Some(DataUriRefusal::Unsupported) => return PictureSkip::UnsupportedFormat,
         Some(DataUriRefusal::NotDataUri) | None => {}
     }
-    let src = src.map(str::trim).unwrap_or("");
-    if src.is_empty() {
-        return PictureSkip::NoData;
+    match src.map(str::trim) {
+        None | Some("") => PictureSkip::NoData,
+        Some(src) if is_web_address(src) => PictureSkip::WebAddress,
+        Some(_) => PictureSkip::LinkedFile,
     }
-    let scheme = src.split_once(':').map(|(scheme, _)| scheme).filter(|s| {
-        !s.is_empty()
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b))
-    });
-    let web = scheme.is_some_and(|s| s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https"))
-        /* A protocol-relative `//host/a.png` is a web address too. */
-        || src.starts_with("//");
-    if web {
-        PictureSkip::WebAddress
-    } else {
-        PictureSkip::LinkedFile
-    }
+}
+
+/// `http:`, `https:`, and what begins with `//` and takes the page's.
+fn is_web_address(src: &str) -> bool {
+    let scheme = src.split_once(':').map(|(scheme, _)| scheme);
+    let web = |s: &str| s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https");
+    scheme.is_some_and(web) || src.starts_with("//")
+}
+
+/// Issue #806 — whether the `src` of a picture names a file no page can read:
+/// `file:///…/clip_image001.png`, the `cid:` of an e-mail.
+pub(crate) fn names_a_file(src: &str) -> bool {
+    let src = src.trim();
+    let data = src.get(..5);
+    let holds_it = data.is_some_and(|s| s.eq_ignore_ascii_case("data:"));
+    !(src.is_empty() || holds_it || is_web_address(src))
 }
 
 /// Issue #714 — the document an HTML fragment is adopted INTO (a paste
@@ -1307,7 +1366,7 @@ pub struct HtmlTarget<'a> {
     numbering: Option<Arc<NumberingDefinitions>>,
     /// The room there is where the fragment lands, when the caller knows it
     /// ([`Self::with_room`]).
-    room: Option<crate::TextArea>,
+    pub(crate) room: Option<crate::TextArea>,
     /// The kind of story that is ([`Self::landing_in`]).
     pub(crate) place: PastePlace,
     /// The fragment's lists there.
@@ -1328,6 +1387,8 @@ pub struct HtmlTarget<'a> {
     /// Issue #1277 — which ends of comments the fragment has named, `true` for
     /// a start; `None`: it brings none ([`crate::comment_copy`]).
     pub(crate) comments: Option<HashSet<(u32, bool)>>,
+    /// Issue #1207 — the section breaks it brings.
+    pub(crate) breaks: PastedBreaks,
     /// Issue #1145 — what the fragment may still ask for beyond its own
     /// markup, its notes with it: cells its tables add, and bytes of style
     /// read once more ([`crate::html_reader`]).
@@ -1361,6 +1422,9 @@ pub enum PictureSkip {
     /// No picture data at all: no `src` and a media key that names no
     /// picture here (or another one).
     NoData,
+    /// Issue #1125 — with it the document would hold more pictures than one
+    /// that can be opened again.
+    NoRoom,
     /// Issue #968 — not a picture but a drawing, a chart, a text box or a
     /// form field, which could not come along: its text stands for it.
     Drawing,
@@ -1423,6 +1487,9 @@ pub struct HtmlAdoption {
     /// Issue #1277 — its text names comments, for the target
     /// ([`crate::DocumentTree::with_pasted_comments`]).
     pub commented: bool,
+    /// Issue #1207 — the headers and footers its sections name
+    /// ([`crate::DocumentTree::with_pasted_bands`]).
+    pub bands: Vec<crate::PastedBand>,
     /// Issue #616 — the pictures the fragment carried that did not come
     /// across, counted per reason (in [`PictureSkip`] order; no entry for a
     /// reason with none).
@@ -1460,6 +1527,14 @@ impl<'a> HtmlTarget<'a> {
         self
     }
 
+    /// Issue #1125 — `pictures` came beside the HTML, of which the document
+    /// takes any up to `most` bytes and `room` bytes of all, those in the HTML
+    /// too.
+    pub fn with_pictures(mut self, pictures: &'a [BroughtPicture], most: usize, room: u64) -> Self {
+        self.media.brought = Brought::new(pictures, most, room);
+        self
+    }
+
     /// Issue #1084 — the fragment lands in a story of this kind, which may
     /// not hold everything the text of a document can.
     pub fn landing_in(mut self, place: PastePlace) -> Self {
@@ -1482,6 +1557,7 @@ impl<'a> HtmlTarget<'a> {
                 existing: None,
                 added: Vec::new(),
                 skipped: Vec::new(),
+                brought: Brought::default(),
             },
             objects: None,
             charts: Vec::new(),
@@ -1499,6 +1575,7 @@ impl<'a> HtmlTarget<'a> {
             notes: html_note::Notes::default(),
             controls: Landing::default(),
             comments: None,
+            breaks: PastedBreaks::default(),
             fill: Fill::default(),
             again: MAX_READ_AGAIN,
         }
@@ -1522,6 +1599,7 @@ impl<'a> HtmlTarget<'a> {
             styled: self.styled,
             notes: self.notes.finish(),
             commented: self.comments.is_some_and(|read| !read.is_empty()),
+            bands: self.breaks.bands,
             skipped,
         }
     }
@@ -1827,7 +1905,10 @@ pub(crate) fn parse_img(
     let ours = raw_attr(body, "data-width-emu").is_some();
     let as_stored =
         value_of(css, "image-orientation").is_some_and(|v| v.trim().eq_ignore_ascii_case("none"));
+    /* Issue #806 — or whoever brought it says how it sits in its frame. */
+    let brought = target.media.brought.named_in(body).and_then(|p| p.framing);
     let held = match blob {
+        _ if brought.is_some() => brought.unwrap_or_default(),
         Some(blob) if !ours && !as_stored => crate::upright_framing(&blob.data),
         _ => crate::ImageFraming::default(),
     };
@@ -1993,7 +2074,9 @@ fn adopt_html(html: &str, source: Source, target: &mut HtmlTarget<'_>) -> Vec<Bl
     let sheet = Sheet::new(&sheets);
     let html = displayed(html, &sheet);
     let notes = NoteTexts::of(&html);
-    let blocks = read_html(&html, &sheet, source, &notes, target);
+    target.find_breaks(&html);
+    let mut blocks = read_html(&html, &sheet, source, &notes, target);
+    target.end_breaks(&mut blocks);
     let none = NoteTexts::default();
     target.read_notes(&notes, |html, target| {
         read_html(html, &sheet, Source::Page(None), &none, target)

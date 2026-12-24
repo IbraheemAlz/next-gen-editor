@@ -17,6 +17,7 @@
  * Headless and pure (no DOM, no engine): `@nge/ui`'s `RecoveryBanner`
  * renders the notice, a host with its own chrome can word it differently.
  */
+import { onApple } from './formatShortcuts';
 import { t, tList, tn } from './i18n';
 import type { RecoveryNotice } from './recovery';
 import type { PictureSkipReason } from './types';
@@ -26,9 +27,10 @@ import type { PictureSkipReason } from './types';
 export const MAX_CLIPBOARD_MEDIA_BYTES = 16 * 1024 * 1024;
 
 /** Why a picture stayed out: what the engine says of a rich paste, what only
- *  files can be, and what became of a picture the clipboard had no room for
- *  (issue #837: this browser keeps it beside the clipboard for a while). */
-export type LeftOutReason = PictureSkipReason | 'TOO_MANY' | 'NOT_KEPT' | 'NO_ROOM';
+ *  files can be, what became of a picture the clipboard had no room for
+ *  (issue #837: this browser keeps it beside the clipboard for a while), and
+ *  that a button cannot read all that the key can (issue #806). */
+export type LeftOutReason = PictureSkipReason | 'TOO_MANY' | 'NOT_KEPT' | 'BY_KEY';
 
 /** Pictures that did not come in, for one reason: the engine's
  *  `PictureNotPasted`, or files, then with their names (`pictureFiles.ts`). */
@@ -77,6 +79,15 @@ const LINES: Record<LeftOutReason, (n: number) => string> = {
                 '(the copy carried no picture data).',
             '{n} pictures were only linked to a file the editor cannot open ' +
                 '(the copy carried no picture data).',
+        ),
+    BY_KEY: (n) =>
+        tn(
+            n,
+            'The browser gives a button no access to 1 picture of this copy. ' +
+                'Undo, then press {keys} in the document: it brings the picture along.',
+            'The browser gives a button no access to {n} pictures of this copy. ' +
+                'Undo, then press {keys} in the document: it brings the pictures along.',
+            { keys: onApple() ? '⌘V' : 'Ctrl+V' },
         ),
     NO_DATA: (n) =>
         tn(n, '1 picture carried no picture data.', '{n} pictures carried no picture data.'),

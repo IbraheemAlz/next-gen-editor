@@ -444,7 +444,13 @@ fn a_copied_picture_takes_its_link_along() {
                 },
             );
             let html = html.clone();
-            ok(&mut target, Command::PasteHtml { html });
+            ok(
+                &mut target,
+                Command::PasteHtml {
+                    html,
+                    media: Vec::new(),
+                },
+            );
             let path = BridgeBlockPath::top(block);
             let made = links(&target, &path);
             assert_eq!(made.len(), 1, "{address}: {made:?}");

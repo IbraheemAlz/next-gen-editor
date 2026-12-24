@@ -561,7 +561,13 @@ fn a_pasted_copy_keeps_its_framing() {
             panic!("clipboard");
         };
         select(&mut e, 0, 0, 0);
-        apply(&mut e, Command::PasteHtml { html });
+        apply(
+            &mut e,
+            Command::PasteHtml {
+                html,
+                media: Vec::new(),
+            },
+        );
         let pasted = e
             .undo
             .current()

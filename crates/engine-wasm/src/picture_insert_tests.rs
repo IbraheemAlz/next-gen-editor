@@ -196,7 +196,13 @@ fn a_picture_copied_from_the_header_is_not_saved_as_the_bodys() {
         other => panic!("{other:?}"),
     };
     apply(&mut e, Command::ExitHeaderFooter);
-    apply(&mut e, Command::PasteHtml { html });
+    apply(
+        &mut e,
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
+    );
     let saved = save(&mut e);
 
     let mut again = tests::test_engine_with_doc(DocumentTree::from_text(""));

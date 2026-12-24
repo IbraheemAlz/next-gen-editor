@@ -976,6 +976,7 @@ impl Scenario {
             Scenario::PasteHtmlEntityBeforeMultibyte => {
                 let paste = |html: &str| Command::PasteHtml {
                     html: html.to_string(),
+                    media: Vec::new(),
                 };
                 vec![
                     // The finding's exact string: from the `&`, byte index 12
@@ -997,6 +998,7 @@ impl Scenario {
             Scenario::PasteHtmlNbsp => {
                 let paste = |html: &str| Command::PasteHtml {
                     html: html.to_string(),
+                    media: Vec::new(),
                 };
                 vec![
                     // A run of three, between letters.
@@ -1099,7 +1101,10 @@ impl Scenario {
             }
             Scenario::NestTablesPastTheBound => {
                 let tower = "<table><tr><td>".repeat(2_000) + "deep" + &"</table>".repeat(2_000);
-                let mut cmds = vec![Command::PasteHtml { html: tower }];
+                let mut cmds = vec![Command::PasteHtml {
+                    html: tower,
+                    media: Vec::new(),
+                }];
                 let mut steps = vec![bridge::PathStep::Block { idx: 1 }];
                 for _ in 0..40 {
                     cmds.push(Command::InsertTable {

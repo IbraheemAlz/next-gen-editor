@@ -482,6 +482,13 @@ mod section_bands;
 #[cfg(test)]
 mod toc_section_tests;
 pub use section_bands::{Band, BandedSection};
+/// Issue #1125 — pictures beside the HTML of a paste.
+mod html_brought;
+/// Issue #806 — the pictures in an RTF.
+pub mod rtf_pictures;
+/// Issue #1207 — section breaks in a copy.
+mod section_copy;
+pub use section_copy::PastedBand;
 /// Issue #967 — a tracked change of a section's page setup.
 mod section_change;
 #[cfg(test)]
@@ -1722,6 +1729,26 @@ pub enum SectionType {
     /// in the paginator until parity-aware page routing lands.
     EvenPage,
     OddPage,
+}
+
+impl SectionType {
+    /// The value of `<w:type>` for it.
+    pub fn token(self) -> &'static str {
+        match self {
+            SectionType::NextPage => "nextPage",
+            SectionType::Continuous => "continuous",
+            SectionType::EvenPage => "evenPage",
+            SectionType::OddPage => "oddPage",
+        }
+    }
+
+    /// The kind with this [`Self::token`]; the default for any other word.
+    pub(crate) fn named(token: &str) -> Self {
+        let all = [Self::Continuous, Self::EvenPage, Self::OddPage];
+        all.into_iter()
+            .find(|kind| kind.token() == token)
+            .unwrap_or_default()
+    }
 }
 
 impl Section {
@@ -3167,6 +3194,10 @@ pub struct SourceChange {
 
 /// `<w:p>` attributes that identify ONE paragraph (unique per part). The
 /// second half of a split never inherits them.
+/// What the relationship id of a header or footer made here begins with: no id
+/// of Word's does.
+const OWN_HF_RID: &str = "ngeHf";
+
 const PARAGRAPH_IDENTITY_ATTRS: [&str; 2] = ["w14:paraId", "w14:textId"];
 
 /// `text_len` of a [`SourceMarkup`] whose offsets can no longer be trusted.
@@ -9585,10 +9616,19 @@ impl DocumentTree {
     /// engine-minted key already present in EITHER map (parts and their
     /// ids may be shared or forked over the document's lifetime).
     pub fn fresh_hf_rid(&self) -> String {
+        self.fresh_hf_rid_beside(|_| false)
+    }
+
+    /// [`Self::fresh_hf_rid`], and none that is `taken` by a part that is not
+    /// in the document yet.
+    pub(crate) fn fresh_hf_rid_beside(&self, taken: impl Fn(&str) -> bool) -> String {
         let mut counter = 1u32;
         loop {
-            let candidate = format!("ngeHf{counter}");
-            if !self.headers.contains_key(&candidate) && !self.footers.contains_key(&candidate) {
+            let candidate = format!("{OWN_HF_RID}{counter}");
+            if !self.headers.contains_key(&candidate)
+                && !self.footers.contains_key(&candidate)
+                && !taken(&candidate)
+            {
                 return candidate;
             }
             counter = counter.saturating_add(1);
@@ -13054,9 +13094,7 @@ impl DocumentTree {
     /// at the end of the inserted content. The caller deletes any active
     /// selection first. Drives HTML paste (Backlog #12).
     ///
-    /// Phase 3 (#40) — inputs are marker-stripped defensively: no paste
-    /// path may ever transplant a section break, regardless of which
-    /// producer built the fragment.
+    /// Section breaks stay behind ([`Self::paste_fragment`] brings them).
     pub fn insert_rich(&self, at: LogicalPos, paras: &[Paragraph]) -> (Self, LogicalPos) {
         let blocks: Vec<Block> = paras.iter().cloned().map(Block::Paragraph).collect();
         self.insert_rich_blocks(at, &blocks)
@@ -13084,6 +13122,8 @@ impl DocumentTree {
     /// Issue #617 — content that opens with a table, pasted at the start
     /// of a paragraph, goes ABOVE that paragraph ([`Self::
     /// paste_goes_above`]): no empty head is left in front of the table.
+    ///
+    /// Section breaks stay behind; [`Self::paste_fragment`] brings them.
     pub fn insert_rich_blocks(&self, at: LogicalPos, blocks_in: &[Block]) -> (Self, LogicalPos) {
         self.paste_blocks(at, blocks_in, None)
     }
@@ -13096,6 +13136,18 @@ impl DocumentTree {
         blocks_in: &[Block],
         review: Option<ReviewStamp<'_>>,
     ) -> (Self, LogicalPos) {
+        self.paste_parted(at, blocks_in, review, false)
+    }
+
+    /// [`Self::paste_blocks`]; `with_breaks`: the sections that end in
+    /// `blocks_in` end where they go, as `blocks_in` has them.
+    pub(crate) fn paste_parted(
+        &self,
+        at: LogicalPos,
+        blocks_in: &[Block],
+        review: Option<ReviewStamp<'_>>,
+        with_breaks: bool,
+    ) -> (Self, LogicalPos) {
         if blocks_in.is_empty() {
             return (self.clone(), at);
         }
@@ -13105,18 +13157,22 @@ impl DocumentTree {
             let at = LogicalPos::new(BlockPath::top(base.blocks.len() as u32), 0);
             base.blocks
                 .push_back(Block::Paragraph(self.new_paragraph()));
-            return base.paste_blocks(at, blocks_in, review);
+            return base.paste_parted(at, blocks_in, review, with_breaks);
         };
         /* Issue #378 — the paste door of the nesting bound: a fragment
         whose tables would nest past `MAX_TABLE_NESTING` cells at `at` is
-        flattened to the room left there (the caret's cells count). Phase 3
-        (#40) — no paste may transplant a section break. */
+        flattened to the room left there (the caret's cells count). */
         let roomy = control_copy::around_some(blocks_in)
             .then(|| self.with_room_for_controls((&target, offset), blocks_in));
         let blocks_in = roomy.as_deref().unwrap_or(blocks_in);
         let fitted = crate::nesting::fit_fragment_at(blocks_in, &target);
         let new_text = |b: &Block| match b {
-            Block::Paragraph(p) => Block::Paragraph(p.clone().pasted()),
+            Block::Paragraph(p) => {
+                let ended = p.section_end.clone().filter(|_| with_breaks);
+                let mut p = p.clone().pasted();
+                p.section_end = ended;
+                Block::Paragraph(p)
+            }
             table => table.clone(),
         };
         let pasted = fitted.iter().map(new_text).collect();
@@ -15153,11 +15209,8 @@ fn framed_objects_in(block: &Block) -> u32 {
     n
 }
 
-/// Phase 3 (#40) — clipboard fragments are never section-marker
-/// carriers: `slice_targets` strips on the way out and
-/// `insert_rich` / `insert_rich_blocks` strip on the way in, so no
-/// copy/paste path can transplant a section break into an unrelated
-/// part of the document.
+/// `p` as new content, without the section break that hangs on its mark: that
+/// one goes along on purpose only ([`section_copy`]).
 fn strip_section_marker(mut p: Paragraph) -> Paragraph {
     p.section_end = None;
     /* Issues #120 / #199 / #106 — nor the markup of its source, its identity
@@ -18565,7 +18618,7 @@ mod tests {
     }
 
     #[test]
-    fn copy_paste_never_transplants_a_section_break() {
+    fn blocks_put_in_transplant_no_section_break() {
         let d = two_section_doc();
         /* Copy a range covering the marker paragraph... */
         let fragment = d.slice_blocks(
@@ -18577,12 +18630,8 @@ mod tests {
             .filter_map(|b| b.as_paragraph().cloned())
             .collect();
         assert_eq!(paras.len(), 2);
-        assert!(
-            paras.iter().all(|p| p.section_end.is_none()),
-            "clipboard fragments are never marker carriers"
-        );
-        /* ...and paste it at the document end: section count unchanged,
-        through either paste door. */
+        /* ...and put it in at the document end: a break goes along only
+        through the door that is for it (`section_copy_tests.rs`). */
         let before = d.effective_sections().len();
         let (pasted, _) = d.insert_rich(d.end_of_document(), &paras);
         assert_eq!(pasted.effective_sections().len(), before);

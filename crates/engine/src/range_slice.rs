@@ -29,16 +29,19 @@
 //! - A content control goes along where a cut would take it away, else its
 //!   text does (issue #1088, [`control_copy`]).
 //!
-//! The fragment is new content wherever it lands: no section break, structural
-//! revision or other source markup travels ([`strip_section_marker`]).
+//! - A section break goes along with the mark it hangs on: when the text behind
+//!   it is reached too (issue #1207, [`crate::section_copy`]).
+//!
+//! The fragment is new content wherever it lands: no structural revision or
+//! other source markup travels ([`strip_section_marker`]).
 
 use crate::bookmarks::Covered;
 use crate::html_note::CopiedNote;
 use crate::{
     Block, BlockPath, CellWidth, DocumentTree, HiddenText, InlineKind, InlineObject, LogicalPos,
-    Paragraph, PathStep, RangeTarget, SpanStyle, Table, TableCell, TableRow, TrackedProps,
-    VMergeRole, VisibleText, comment_copy, control_copy, for_each_image_mut, row_extents,
-    strip_section_marker, whole_fields,
+    Paragraph, PathStep, RangeTarget, SectionProps, SpanStyle, Table, TableCell, TableRow,
+    TrackedProps, VMergeRole, VisibleText, comment_copy, control_copy, for_each_image_mut,
+    row_extents, strip_section_marker, whole_fields,
 };
 use std::collections::HashMap;
 
@@ -47,6 +50,16 @@ use std::collections::HashMap;
 struct Takes<'a> {
     hidden: HiddenText<'a>,
     marks: Covered,
+    /// The paragraph it ends in, whose mark stays behind.
+    last: &'a BlockPath,
+}
+
+impl Takes<'_> {
+    /// The section break on the mark of `p`, at `path`.
+    fn break_on(&self, p: &Paragraph, path: &BlockPath) -> Option<Box<SectionProps>> {
+        let goes = path.steps.len() == 1 && path != self.last;
+        p.section_end.clone().filter(|_| goes)
+    }
 }
 
 /// Push the covered part of `p`, as a paragraph of its own, without what
@@ -64,8 +77,10 @@ fn push_clipped(
 ) {
     let hidden = &takes.hidden;
     let len = p.text.len() as u32;
+    let section_end = takes.break_on(p, &target.path);
     let mut clip = match hidden.clip(doc, target, p) {
-        Some(None) => return,
+        Some(None) if section_end.is_none() => return,
+        Some(None) => doc.new_paragraph(),
         Some(Some(clip)) => strip_section_marker(clip),
         None => {
             let mut clip = if hidden.is_shown() {
@@ -94,6 +109,7 @@ fn push_clipped(
         let shown = |at| text.to_visible(p.snap_offset(at));
         takes.marks.put_into(&mut clip, target, &shown);
     }
+    clip.section_end = section_end;
     out.push(Block::Paragraph(clip));
 }
 
@@ -321,7 +337,11 @@ impl DocumentTree {
             return out;
         };
         let marks = Covered::by(self, targets);
-        let takes = Takes { hidden, marks };
+        let takes = Takes {
+            hidden,
+            marks,
+            last: &last.path,
+        };
         let (fs, ls) = (&first.path.steps, &last.path.steps);
         /* The innermost container both ends live in: their common steps up
         to the last one that leads into a block list. */
@@ -337,6 +357,7 @@ impl DocumentTree {
             None => {
                 let block = |i: usize| self.blocks.get(i);
                 self.slice_into(&takes, &block, targets, 0, inside_table, &mut out);
+                self.settle_copied_breaks(&first.path, &mut out);
             }
             Some((PathStep::Cell { row, col }, table)) => {
                 let table = BlockPath {
@@ -481,8 +502,12 @@ impl DocumentTree {
         for note in &mut notes {
             for_each_image_mut(&mut note.body, &mut bring);
         }
+        let section = crate::section_copy::without_bands(&mut blocks);
         let mut out = DocumentTree::from_blocks(blocks);
-        out.body_section.geometry = self.body_section.geometry;
+        out.body_section = section.unwrap_or_else(|| SectionProps {
+            geometry: self.body_section.geometry,
+            ..SectionProps::default()
+        });
         out.media = media.into();
         out.numbering = self.numbering.clone();
         out.adopt_styles_of(self);

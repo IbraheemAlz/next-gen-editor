@@ -35,16 +35,20 @@
  * back in the same page (`own-copy.ts`).
  *
  * Issue #837 — the pictures a copy has no room for are kept by this browser
- * (`outgoing`), where the paste in another tab finds them. */
+ * (`outgoing`), where the paste in another tab finds them.
+ *
+ * Issue #806 — the pictures of a text copied in Word are in its RTF, which only
+ * a `paste` event has (Ctrl+V; the button reads the clipboard without one). */
 import type { EngineClient, SentWrites } from '../engine/engine-client';
 import { nameCopy } from '../engine/large-copy';
+import { namesFiles } from '../engine/rtf-pictures';
 import {
     insertPictures,
     MAX_PICTURE_BYTES,
     readPicture,
     readPictures,
 } from '@nge/core/picture-files';
-import type { ClipboardMedia, Event, LogicalRange } from '../engine/types';
+import type { ClipboardMedia, Event, LogicalRange, PastedPicture } from '../engine/types';
 import { keepBack, wholeCopy } from './own-copy';
 import { planPaste, type PasteFlavours } from './paste-plan';
 
@@ -333,11 +337,11 @@ export async function cut(client: ClipboardClient): Promise<void> {
     if (deleted.type === 'ERROR') throw new CutNotDeletedError();
 }
 
-/** What `paste()` needs from the engine client: the dispatch, and the
- *  optional report of pictures a shell-handled paste could not bring in
- *  (issue #616 — `EngineClient.reportPasteNotes`). */
+/** What `paste()` needs from the engine client: the dispatch, and, if it has
+ *  them, the report of pictures a shell-handled paste could not bring in
+ *  (issue #616 — `EngineClient.reportPasteNotes`) and the reader of an RTF. */
 export type PasteClient = Pick<EngineClient, 'dispatch'> &
-    Partial<Pick<EngineClient, 'reportPasteNotes'>>;
+    Partial<Pick<EngineClient, 'reportPasteNotes' | 'rtfPictures'>>;
 
 export interface PasteOptions {
     /** Ctrl/Cmd+Shift+V — Paste Special: Unformatted Text. */
@@ -359,12 +363,16 @@ export interface PasteOptions {
     onComing?: () => void;
 }
 
+/** What a paste has read: the files behind `images`, and the RTF, if the HTML
+ *  needs it (issue #806). */
+type ReadFlavours = PasteFlavours & { files: Blob[]; rtf?: string };
+
 /** The flavours of a `paste` event's `DataTransfer`, read synchronously
  *  (the items are only readable inside the event); `null` when it holds
  *  nothing. */
 export function readTransferFlavours(
     data: DataTransfer | null | undefined,
-): (PasteFlavours & { files: Blob[] }) | null {
+): ReadFlavours | null {
     if (!data || data.types.length === 0) return null;
     const files: File[] = [];
     for (const item of Array.from(data.items)) {
@@ -372,11 +380,13 @@ export function readTransferFlavours(
         const file = item.getAsFile();
         if (file) files.push(file);
     }
+    const html = data.types.includes('text/html') ? data.getData('text/html') : '';
     return {
-        html: data.types.includes('text/html') ? data.getData('text/html') : '',
+        html,
         plain: data.types.includes('text/plain') ? data.getData('text/plain') : '',
         images: files.map(({ type, size, name }) => ({ type, size, name })),
         files,
+        ...(namesFiles(html) ? { rtf: data.getData('text/rtf') } : {}),
     };
 }
 
@@ -392,10 +402,8 @@ async function readsUnasked(): Promise<boolean> {
 }
 
 /** The flavours of the async clipboard (`navigator.clipboard.read()`). */
-async function readAsyncFlavours(
-    onComing: () => void,
-): Promise<PasteFlavours & { files: Blob[] }> {
-    const out: PasteFlavours & { files: Blob[] } = { html: '', plain: '', images: [], files: [] };
+async function readAsyncFlavours(onComing: () => void): Promise<ReadFlavours> {
+    const out: ReadFlavours = { html: '', plain: '', images: [], files: [] };
     /* The read first, in the task of the click: some browsers want that. */
     const reading = navigator.clipboard.read();
     void readsUnasked().then((unasked) => {
@@ -462,6 +470,34 @@ async function pastePictureFiles(
     return client.dispatch(insert.command, insert.transfer);
 }
 
+/** Issue #806 — what the RTF of a copy has of the pictures its `html` only
+ *  names. Those that are missing the engine counts. */
+async function picturesOf(
+    client: PasteClient,
+    { rtf }: ReadFlavours,
+    html: string,
+): Promise<PastedPicture[]> {
+    if (!rtf || !client.rtfPictures) return [];
+    try {
+        return await client.rtfPictures(rtf, html);
+    } catch (e: unknown) {
+        console.warn('[clipboard] the pictures of the copy cannot be read', e);
+        return [];
+    }
+}
+
+/** Issue #806 — the button reads a clipboard without the RTF: say what brings
+ *  those pictures along, in place of what the engine says of them. */
+function tellTheKey(client: PasteClient, reply: Event): Event {
+    const notes = reply.type === 'SELECTION_CHANGED' ? (reply.pictures_not_pasted ?? []) : [];
+    if (notes.some((n) => n.reason === 'LINKED_FILE')) {
+        client.reportPasteNotes?.(
+            notes.map((n) => (n.reason === 'LINKED_FILE' ? { ...n, reason: 'BY_KEY' } : n)),
+        );
+    }
+    return reply;
+}
+
 /** Paste the system clipboard at the caret: a picture-only clipboard as a
  *  picture (issue #613), else HTML when present, else plain
  *  (`planPaste`). When `forcePlain` is true (Ctrl/Cmd+Shift+V,
@@ -470,7 +506,8 @@ async function pastePictureFiles(
  *  Unformatted Text". Answers the reply to the command that inserted,
  *  `undefined` when none did; throws `ClipboardReadError` when the browser let
  *  nothing be read, `PasteTooLargeError` when it is too much. One command at
- *  most, and for text on `data` in the caller's own task. */
+ *  most, and for text on `data` in the caller's own task, unless its pictures
+ *  have to be read first. */
 export async function paste(
     client: PasteClient,
     opts: PasteOptions = {},
@@ -494,14 +531,27 @@ export async function paste(
     }
     const plan = planPaste(flavours, opts.forcePlain === true);
     switch (plan.kind) {
-        case 'html':
-            return client.dispatch({ type: 'PASTE_HTML', html: wholeCopy(plan.html) });
+        case 'html': {
+            const html = wholeCopy(plan.html);
+            const media = flavours.rtf ? await picturesOf(client, flavours, html) : [];
+            const pasted = client.dispatch({
+                type: 'PASTE_HTML',
+                html,
+                ...(media.length > 0 && { media }),
+            });
+            return opts.data ? pasted : tellTheKey(client, await pasted);
+        }
         case 'plain':
             if (plan.unformatted) opts.onUnformatted?.();
             return client.dispatch({ type: 'PASTE_PLAIN', text: plan.text });
         case 'too-much':
             throw new PasteTooLargeError();
         case 'image': {
+            /* Issue #806 — of a picture copied in Word the clipboard has what
+               the screen showed; the RTF has the picture, the HTML its size. */
+            const { html } = flavours;
+            const media = await picturesOf(client, flavours, html);
+            if (media.length > 0) return client.dispatch({ type: 'PASTE_HTML', html, media });
             const blob = flavours.files[plan.index];
             return blob ? pastePicture(client, blob, opts) : undefined;
         }

@@ -104,6 +104,7 @@ pub(crate) fn pictures_not_loaded_warnings(skipped: &[(PictureSkip, u32)]) -> Ve
             PictureSkip::LinkedFile => "only linked to another file",
             PictureSkip::NoData => "without picture data",
             PictureSkip::Drawing | PictureSkip::TextBox => "a drawing that is not in the file",
+            PictureSkip::NoRoom => "too much for one document",
         }
         .to_string(),
         count,

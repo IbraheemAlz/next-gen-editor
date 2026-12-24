@@ -369,6 +369,7 @@ fn read_only_refuses_every_change() {
         Command::PastePlain { text: "p".into() },
         Command::PasteHtml {
             html: "<p>p</p>".into(),
+            media: Vec::new(),
         },
         Command::ToggleFormatting {
             attr: bridge::FormattingToggle::Bold,
@@ -579,6 +580,7 @@ fn tracked_changes_protection_forces_review_mode() {
         &mut e,
         Command::PasteHtml {
             html: "<p>rich</p>".into(),
+            media: Vec::new(),
         },
     );
     assert!(!matches!(evt, Event::Error { .. }), "{evt:?}");
@@ -651,6 +653,7 @@ fn forms_protection_confines_edits_to_form_content() {
     )));
     let rich = || Command::PasteHtml {
         html: "<p>x</p><p>y</p>".into(),
+        media: Vec::new(),
     };
     /* Issue #1120 — a rich paste stays in the control, as one line. */
     let evt = apply(&mut e, rich());

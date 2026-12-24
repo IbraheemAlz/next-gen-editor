@@ -647,9 +647,15 @@ pub enum Command {
     /// Paste HTML at the caret, replacing any non-empty selection. The engine
     /// parses the markup into styled paragraphs (`engine::html`) and splices
     /// them in, in the story being edited too (issue #1084) — the rich
-    /// counterpart of [`Command::PastePlain`].
+    /// counterpart of [`Command::PastePlain`]. Issue #1125 — `media` are
+    /// pictures the HTML shows and does not hold; one it does not show, or
+    /// whose bytes are none, is left out and said
+    /// ([`crate::PictureNotPasted`]).
     PasteHtml {
         html: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[tsify(optional)]
+        media: Vec<PastedPicture>,
     },
 
     // ===================================================================
@@ -3724,6 +3730,30 @@ pub struct ImageBlob {
     pub mime: String,
     pub width: u32,
     pub height: u32,
+}
+
+/// Issue #1125 — a picture beside the HTML of a paste
+/// ([`Command::PasteHtml::media`]): one a copy of ours only names
+/// (`data-nge-media`), or the file a page cannot read whose name stands in the
+/// HTML of another program (issue #806). What kind of picture it is, its bytes
+/// say.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct PastedPicture {
+    /// The key its `<img>` has for it (with a `fingerprint`), else the `src`.
+    pub name: String,
+    /// The `data-nge-media-fp` beside the key: every document has the same
+    /// keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub fingerprint: Option<String>,
+    /// How it sits in its frame, where the HTML cannot say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub framing: Option<PictureFraming>,
+    #[serde(with = "serde_bytes")]
+    #[tsify(type = "Uint8Array")]
+    pub bytes: Vec<u8>,
 }
 
 /// Keyboard modifier accompanying a selection-extend gesture.

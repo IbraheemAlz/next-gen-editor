@@ -32,7 +32,13 @@ fn rows(e: &Engine) -> Vec<Vec<String>> {
 
 fn paste(e: &mut Engine, html: &str) -> Event {
     let html = html.to_owned();
-    let evt = apply(e, Command::PasteHtml { html });
+    let evt = apply(
+        e,
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
+    );
     assert_eq!(e.undo.stored().table_shape_defects(), 0);
     evt
 }

@@ -209,6 +209,7 @@ fn a_picture_pasted_over_a_word_is_recorded_like_typing() {
             "<img width=\"20\" height=\"10\" src=\"data:image/png;base64,{}\">",
             engine::base64::encode(&png)
         ),
+        media: Vec::new(),
     });
     /* Three bytes, as the sentinel. */
     let typed = "\u{20AC}";

@@ -282,7 +282,13 @@ fn a_header_and_a_text_box_leave_their_struck_words_behind() {
     /* Neither does what it carries for a paste here. */
     let mut target = engine_with(DocumentTree::from_text(""));
     let html = copy.html;
-    done(apply(&mut target, Command::PasteHtml { html }));
+    done(apply(
+        &mut target,
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
+    ));
     let doc = target.undo.stored();
     assert!(!doc.has_revisions());
     let host = doc.nth_paragraph(0).expect("the pasted line");
@@ -370,7 +376,13 @@ fn a_cut_brings_back_what_was_there_to_read() {
     ));
     select(&mut e, bpos_top(1, 8), bpos_top(1, 8));
     let html = cut.own.unwrap_or(cut.html);
-    done(apply(&mut e, Command::PasteHtml { html }));
+    done(apply(
+        &mut e,
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
+    ));
     done(apply(&mut e, Command::AcceptAllRevisions));
     assert_eq!(e.undo.stored().to_plain_text(), "\ntarget: one three");
 }

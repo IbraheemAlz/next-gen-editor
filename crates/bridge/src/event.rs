@@ -1954,6 +1954,9 @@ pub enum PictureSkipReason {
     /// Issue #1120 - a picture pasted into a content control that holds text
     /// alone.
     TextOnly,
+    /// Issue #1125 - with it the document would hold more pictures than one
+    /// that can be opened again.
+    NoRoom,
 }
 
 /// Issue #616 - `count` pictures of one paste that did not come across for

@@ -295,6 +295,7 @@ fn mutating_cases() -> Vec<Case> {
             vec![],
             Command::PasteHtml {
                 html: "<p>h</p>".into(),
+                media: Vec::new(),
             },
         ),
         case(

@@ -1,7 +1,7 @@
 ---
 description: Page and column breaks, page setup of several sections, sections that share a page, balanced columns, the footnote area.
 paths:
-  - "crates/engine/src/{page_breaks,page_part,section_scope,page_setup,note_marks,note_options,note_orphans,note_separators,note_convert}*.rs"
+  - "crates/engine/src/{page_breaks,page_part,section_copy,section_scope,page_setup,note_marks,note_options,note_orphans,note_separators,note_convert}*.rs"
   - "crates/engine-wasm/src/{break_commands,page_setup_commands,block_paths,note_}*.rs"
   - "crates/layout/src/{column_balance,column_refill_tests,note_separator,note_columns_tests,band_note_tests,shared_page}*.rs"
   - "crates/layout/src/paginate/**"
@@ -36,6 +36,14 @@ paths:
   begins AND the pages on the two sides will differ, then the change is `try_set_page_setup_at` over whole sections.
   Inside a paragraph the break splits it as Layout > Breaks does, elsewhere it is an empty paragraph of its own; a table
   goes along whole.
+- **A section break is copied with the text it ends (#1207; not measured in Word): `engine/src/section_copy.rs`.** It stands in
+  the HTML as an empty `<span data-nge-section>` behind that text: the `<w:sectPr>` through an allow-list
+  (`format-docx/src/clipboard/section.rs`) and the headers and footers it SHOWS, each written once. In a fragment the last
+  paragraph says how the text behind the last break begins. Pasted (`paste_fragment`): the text in front of the first break
+  gets that break's page and begins as it did, the text behind the last one keeps the section it lands in, its headers
+  included. Only the text of the document takes a break, not a cell, a band, a note or a text box.
+  A header of another document comes in as a part of its own (`with_pasted_bands`), one of this document is shared where it
+  is not in the text any more, else copied. Refused in review mode, `link_bands_again` links what the paste had parted.
 - **Sections that share a page (#1003).** The page keeps the size, bands, vertical margins and number of the
   section at its top. The next one stands `section_shift()` further in, in its own columns; its geometry
   waits (`next_geometry`) for the next page. A continuous section on other paper starts a page.

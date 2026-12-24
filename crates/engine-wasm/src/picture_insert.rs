@@ -8,7 +8,9 @@ use crate::{
     BridgeImageBlob, BridgeLogicalPos, CaretAffinity, Engine, EngineBlockPath, EnginePos,
     SelectionKind, SelectionState, bridge_to_engine_path, engine_to_bridge_path, full_page_rect,
     hidden_view::{OBJECT_LEN, shown_insertion},
-    ordered, to_engine_pos, write_story,
+    ordered,
+    picture_commands::to_engine_framing,
+    to_engine_pos, write_story,
 };
 use bridge::{AnnouncementPriority, ErrorKind, Event, ImageFit};
 use engine::DocumentTree;
@@ -21,6 +23,9 @@ pub(crate) const MAX_PICTURES: usize = 200;
 /// What the pictures of a document may weigh together: the largest package
 /// this editor opens again, less a share for the text beside them.
 pub(crate) const MAX_DOCUMENT_PICTURES: u64 = PackageLimits::DEFAULT.max_total_bytes / 8 * 7;
+
+/// And one of them.
+pub(crate) const MAX_PICTURE: usize = PackageLimits::DEFAULT.max_part_bytes as usize;
 
 const NAME: &str = "InsertImage";
 
@@ -185,6 +190,33 @@ pub(crate) fn natural_size(bytes: &[u8], pixels: (u32, u32)) -> (i64, i64) {
     engine::natural_extent_emu(bytes, w_px, h_px)
 }
 
+/// What may still come to the pictures of `doc`, in bytes.
+pub(crate) fn room_for_pictures(doc: &DocumentTree) -> u64 {
+    MAX_DOCUMENT_PICTURES.saturating_sub(format_docx::saved_media_bytes(doc))
+}
+
+/// Issue #1125 — the pictures beside the HTML of a paste.
+pub(crate) fn brought(media: Vec<bridge::PastedPicture>) -> Vec<engine::html::BroughtPicture> {
+    let picture = |p: bridge::PastedPicture| {
+        let fingerprint = match p.fingerprint {
+            Some(fp) => Some(u64::from_str_radix(&fp, 16).ok()?),
+            None => None,
+        };
+        let framing = p.framing.as_ref().map(to_engine_framing);
+        Some(engine::html::BroughtPicture {
+            name: p.name,
+            fingerprint,
+            /* One that leaves nothing to see is none. */
+            framing: framing.filter(|f| f.crop.window().is_some()),
+            blob: engine::ImageBlob {
+                content_type: String::new(),
+                data: p.bytes.into(),
+            },
+        })
+    };
+    media.into_iter().filter_map(picture).collect()
+}
+
 /// Why the `images` of the command `name` cannot go into the document, if so.
 pub(crate) fn refused(name: &str, doc: &DocumentTree, images: &[BridgeImageBlob]) -> Option<Event> {
     if images.len() > MAX_PICTURES {
@@ -197,9 +229,8 @@ pub(crate) fn refused(name: &str, doc: &DocumentTree, images: &[BridgeImageBlob]
         ));
     }
     let new: u64 = images.iter().map(|i| i.bytes.len() as u64).sum();
-    let largest = images.iter().map(|i| i.bytes.len() as u64).max();
-    let fits = largest.unwrap_or(0) <= PackageLimits::DEFAULT.max_part_bytes
-        && new + format_docx::saved_media_bytes(doc) <= MAX_DOCUMENT_PICTURES;
+    let largest = images.iter().map(|i| i.bytes.len()).max();
+    let fits = largest.unwrap_or(0) <= MAX_PICTURE && new <= room_for_pictures(doc);
     (!fits).then(|| {
         Event::error_kind(
             ErrorKind::PicturesTooLarge,

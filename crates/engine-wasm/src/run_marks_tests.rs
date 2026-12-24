@@ -371,7 +371,13 @@ fn pasted_replaced_and_reformatted_text_is_marked() {
 
     let html = format!("<p>{A} <b>{A}</b> word</p><p dir=\"rtl\">1 {A}</p>");
     let mut e = new_document();
-    ok(&mut e, Command::PasteHtml { html });
+    ok(
+        &mut e,
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
+    );
     assert_eq!(body(&e)[..2], ["[@ @ ]word", "1[ @]"]);
 
     let mut e = new_document();

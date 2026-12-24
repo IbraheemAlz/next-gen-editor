@@ -876,6 +876,12 @@ impl<'h> Reader<'h, '_, '_> {
         if let Some(end) = html_bookmark::declared(body) {
             self.cur.push_bookmark_end(end);
         }
+        if self.tables.is_empty()
+            && let Some(section) = self.target.section_ending_at(self.html, body)
+        {
+            self.cur.section_end = Some(section);
+            return;
+        }
         if let Some(comment) = self.target.named_comment(body) {
             self.cur.push_comment(comment);
             return;

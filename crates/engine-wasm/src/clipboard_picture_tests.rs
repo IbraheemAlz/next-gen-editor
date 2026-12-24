@@ -97,7 +97,10 @@ fn a_picture_is_the_same_in_another_document() {
     assert_eq!(stored_pictures(&bytes), 1);
 
     /* The journal pastes it again, a snapshot has it. */
-    let tail = vec![Command::PasteHtml { html: own }];
+    let tail = vec![Command::PasteHtml {
+        html: own,
+        media: Vec::new(),
+    }];
     let mut back = recovered(snapshot, tail);
     assert_same(&saved(&mut back), &bytes);
     let mut back = recovered(b.snapshot_bytes().expect("a snapshot"), Vec::new());

@@ -197,6 +197,7 @@ mod replay_journal;
 mod review_nav;
 mod review_view;
 mod review_wire;
+mod rtf_reader;
 mod run_marks;
 mod save_report;
 mod section_start;
@@ -12930,7 +12931,7 @@ impl Engine {
                 self.do_get_selection_as_clipboard(include_docx.unwrap_or(true))
             }
             Command::PastePlain { text } => self.do_paste_plain(text),
-            Command::PasteHtml { html } => self.do_paste_html(html),
+            Command::PasteHtml { html, media } => self.do_paste_html(html, media),
 
             // Backlog sprint 1 — paragraph alignment (Backlog #9).
             Command::SetParagraphAlign { range, align } => {
@@ -23924,7 +23925,7 @@ impl Engine {
     /// and splice them in at the caret, replacing any non-empty selection, in
     /// the body or in the story being edited (issue #1084).
     /// The rich counterpart of `do_paste_plain`.
-    fn do_paste_html(&mut self, html: String) -> Event {
+    fn do_paste_html(&mut self, html: String, media: Vec<bridge::PastedPicture>) -> Event {
         /* Issue #579 — a `data:` picture is registered under a key minted
         in THIS document (`engine::html::HtmlTarget`), not referenced by
         the source document's key, which names nothing here — or another
@@ -23943,17 +23944,26 @@ impl Engine {
             return self.story_vanished();
         }
         let into = self.with_selection_page(DocumentTree::clone);
+        /* Issue #1207 — a section ends in the text of the document alone. */
+        let selected = self.selection.clone();
+        let first = selected.map_or_else(|| at.clone(), |s| ordered(s.anchor, s.caret).0);
+        let in_the_text = !self.story_active() && matches!(first.path.steps[..], [_]);
         let (mut blocks_in, mut adopted) = {
             let doc = self.undo.current();
             let room = into.text_area_at(&to_engine_pos(at.clone()).path);
             let objects = format_docx::ObjectPaster::new(doc).in_line(place.in_line());
+            /* Issue #1125 — the pictures the HTML shows and does not hold. */
+            let pictures = picture_insert::brought(media);
+            let free = picture_insert::room_for_pictures(doc);
             let mut target = engine::html::HtmlTarget::new(doc)
+                .with_pictures(&pictures, picture_insert::MAX_PICTURE, free)
                 .with_room(room)
                 .landing_in(place)
                 .with_formula_reader(format_docx::pasted_formula)
                 .with_object_reader(&objects)
                 .without_controls(self.tracking_changes)
-                .taking_comments(!self.story_active());
+                .taking_comments(!self.story_active())
+                .taking_breaks(in_the_text);
             let blocks = engine::html::from_html_blocks_into(&html, &mut target);
             (blocks, target.finish())
         };
@@ -23965,7 +23975,7 @@ impl Engine {
             /* No parseable content — leave the document untouched. */
             return with_pictures_not_pasted(self.selection_changed(), skipped);
         }
-        self.settle_pasted_bookmarks(&into, &mut blocks_in, &mut adopted.notes);
+        self.settle_pasted_bookmarks(&into, &mut blocks_in, &mut adopted);
         /* Issue #833 — cells over a table's cells take their places. */
         if let Some(reply) = self.paste_over_cells(&blocks_in, &mut adopted) {
             return with_pictures_not_pasted(reply, skipped);
@@ -23987,8 +23997,11 @@ impl Engine {
         let mut blocks_in = blocks_in;
         if self.live_mark().is_some_and(|m| m.by_paragraphs)
             && engine::html::ends_with_its_mark(&html)
-            && let [_, .., engine::Block::Paragraph(last)] = &blocks_in[..]
+            && let [.., before, engine::Block::Paragraph(last)] = &blocks_in[..]
             && last.text.is_empty()
+            && before
+                .as_paragraph()
+                .is_none_or(|p| p.section_end.is_none())
         {
             blocks_in.pop();
         }
@@ -24033,12 +24046,7 @@ impl Engine {
         if begins.is_some() && !one {
             base = into.with_room_in_its_control(base, over, &from);
         }
-        let (new_doc, caret) = match review {
-            Some(r) => {
-                base.tracked_insert_rich_blocks(to_engine_pos(start), &blocks_in, r.author, r.date)
-            }
-            None => base.insert_rich_blocks(to_engine_pos(start), &blocks_in),
-        };
+        let (new_doc, caret) = base.paste_fragment(to_engine_pos(start), &blocks_in, review);
         /* Issue #1277 — the comments that were on it. */
         let new_doc = match commented {
             true => new_doc.with_pasted_comments(),
@@ -35484,6 +35492,7 @@ mod tests {
                 },
                 Command::PasteHtml {
                     html: format!("<p>{text}</p>"),
+                    media: Vec::new(),
                 },
                 Command::InsertComment {
                     range: Some(range),
@@ -37807,6 +37816,7 @@ fn pictures_not_pasted(
                 PictureSkip::NoData => bridge::PictureSkipReason::NoData,
                 PictureSkip::Drawing => bridge::PictureSkipReason::Drawing,
                 PictureSkip::TextBox => bridge::PictureSkipReason::TextBox,
+                PictureSkip::NoRoom => bridge::PictureSkipReason::NoRoom,
             },
             count,
         })
@@ -38241,6 +38251,14 @@ mod note_label_tests;
 /// Issue #319 — the notes count as a reader meets them.
 #[cfg(test)]
 mod note_order_tests;
+
+/// Issue #1207 — section breaks in a copy (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod section_copy_tests;
+
+/// Issues #1125 / #806 — pictures beside the HTML of a paste (`fuzz-native`).
+#[cfg(all(test, feature = "fuzz-native"))]
+mod pasted_media_tests;
 
 /// Issue #1183 — the endnotes of sections that share a page.
 #[cfg(test)]

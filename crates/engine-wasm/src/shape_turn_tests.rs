@@ -359,7 +359,13 @@ fn it_is_copied_as_it_is_turned() {
         panic!("a payload");
     };
     let mut to = tests::test_engine_with_doc(text_doc());
-    apply(&mut to, Command::PasteHtml { html });
+    apply(
+        &mut to,
+        Command::PasteHtml {
+            html,
+            media: Vec::new(),
+        },
+    );
     let pasted = the_picture(&mut to);
     assert!(pasted.can_turn);
     assert_eq!(pasted.rotation_deg, 40.0);

@@ -209,7 +209,13 @@ fn a_word_pasted_beside_text_leaves_the_paragraph_as_it_is() {
                     let what = format!("{place}: {word:?} at {from}..{to}");
                     select(&mut e, line, from, to);
                     let html = html.clone();
-                    ok(&mut e, Command::PasteHtml { html });
+                    ok(
+                        &mut e,
+                        Command::PasteHtml {
+                            html,
+                            media: Vec::new(),
+                        },
+                    );
                     let after = lines(&e);
                     let want = [&text[..from], word, &text[to..]].concat();
                     assert_eq!(after[line].text, want, "{what}");
@@ -235,7 +241,13 @@ fn the_look_is_in_the_saved_file_too() {
             let (word, html) = &words[(line + 1) % words.len()];
             select(&mut e, line, 0, 0);
             let html = html.clone();
-            ok(&mut e, Command::PasteHtml { html });
+            ok(
+                &mut e,
+                Command::PasteHtml {
+                    html,
+                    media: Vec::new(),
+                },
+            );
             let after = reopened(&e);
             assert_eq!(after[line].text, [word, LINES[line]].concat(), "{place}");
             for (p, was) in after.iter().zip(&before) {
@@ -258,7 +270,13 @@ fn the_rest_of_a_cut_paragraph_keeps_its_look() {
                 let what = format!("{place}: {text:?} at {from}..{to}");
                 select(&mut e, line, from, to);
                 let html = "<h2>Two</h2><p style=\"text-align:right\">lines</p>".into();
-                ok(&mut e, Command::PasteHtml { html });
+                ok(
+                    &mut e,
+                    Command::PasteHtml {
+                        html,
+                        media: Vec::new(),
+                    },
+                );
                 let after = lines(&e);
                 assert_eq!(after.len(), before.len() + 1, "{what}");
                 assert_eq!(after[line].text, [&text[..from], "Two"].concat(), "{what}");
