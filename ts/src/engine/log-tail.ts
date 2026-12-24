@@ -22,7 +22,7 @@
 import { commandMeta } from '@nge/core/command-meta';
 import { JOURNAL_BACKLOG_MAX } from './checkpoint-retry';
 import type { LoggedCommand, RecoveryLog } from './event-log';
-import { journalEntry } from './journal-safe';
+import { isJournalled, journalEntry } from './journal-safe';
 import { journalRows, type RenderClock } from './render-clock';
 import type { Command } from './types';
 
@@ -273,7 +273,7 @@ export class LogTail {
             const meta = commandMeta(queue[0]!.cmd.type);
             if (meta.journal === 'resolved' || meta.new_document) break;
             const sent = queue.shift()!;
-            if (!meta.logged) continue;
+            if (!isJournalled(sent.cmd)) continue;
             for (const cmd of rowsOf(sent)) resumed.push({ seq: ++lastSeq, cmd });
             if (meta.mutates_doc) changes += 1;
         }
@@ -306,7 +306,7 @@ export class LogTail {
         let row = this.newest;
         let ran = 0;
         queue.forEach((sent, i) => {
-            if (!commandMeta(sent.cmd.type).logged) return;
+            if (!isJournalled(sent.cmd)) return;
             row += rowsOf(sent).length;
             if (row <= last) ran = i + 1;
         });

@@ -30,7 +30,7 @@ import {
 import { newSnapshotState, takeSnapshotFlow } from './snapshot-flow';
 import { countJournalGap, pickRecoveryBase } from './recovery-plan';
 import { engineDied } from './engine-death';
-import { journalEntry } from './journal-safe';
+import { isJournalled, journalEntry } from './journal-safe';
 import { createRowLedger } from './log-tail';
 import { clockAfter, journalRows, renderClock, type RenderClock } from './render-clock';
 import { CanvasContextWatcher, forcedEvents, type ForcedPhase } from './canvas-context';
@@ -1860,28 +1860,6 @@ async function handleClientRecover(msg: ClientRecoverMsg): Promise<void> {
     }
 }
 
-/**
- * Whether a successfully dispatched command belongs in the durable event
- * log. Recovery replays the tail through `dispatch`, so anything that moves
- * engine state a later logged command depends on must be kept — document
- * mutations, selection/caret moves (caret-relative edits like `INSERT_TEXT`
- * at `undefined` replay wrong without them), composition, font loads, and
- * view state. Pure read-back queries are skipped: they replay as no-ops, and
- * the per-pointermove `HIT_TEST` alone would grow the commands store without
- * bound; the recovery primitives (`SNAPSHOT` / `RECOVER`, issue #85) are
- * never part of the history they persist / restore. `PING` stays logged —
- * the D2.6 exit gate (e2e/event-log-replay.spec.ts) drives the sequence
- * with it.
- *
- * Issue #342 — the answer is `CommandMeta.logged`, generated from the
- * single classification list in `crates/bridge/src/meta.rs` (the same list
- * `EngineClient.writesInFlight` and the engine's `story_gate` read), not a
- * hand-kept switch that could drift from them.
- */
-function shouldLogCommand(cmd: Command): boolean {
-    return commandMeta(cmd.type).logged;
-}
-
 /** Issue #98 — how an engine dies outside a test (see `watchForDeath`). */
 function dieInCommand(): Promise<never> {
     queueMicrotask(() => engine!.debug_force_trap());
@@ -1920,7 +1898,7 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
            unsaved-changes fold reads the same signal as the log's marker. */
         const ran = engine;
         const revisionBefore = ran.document_mutation_seq();
-        if (trapInside && shouldLogCommand(msg.cmd) && --trapAfterCommands! <= 0) {
+        if (trapInside && isJournalled(msg.cmd) && --trapAfterCommands! <= 0) {
             await dieInCommand();
         }
         const evt = refusedText ?? (await dispatch(msg.cmd));
@@ -1940,7 +1918,7 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
         if (msg.cmd.type === 'CLOSE_DOCUMENT' && evt.type !== 'ERROR') {
             self.postMessage({ evt: { type: 'DOCUMENT_CLOSED' } satisfies Event });
         }
-        const logged = refusedText === undefined && shouldLogCommand(msg.cmd);
+        const logged = refusedText === undefined && isJournalled(msg.cmd);
         self.postMessage({
             id: msg.id,
             ok: true,
