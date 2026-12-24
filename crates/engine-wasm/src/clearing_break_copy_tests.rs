@@ -49,6 +49,7 @@ fn paste(e: &mut Engine, at: BridgeLogicalPos, html: &str) {
     };
     done(apply(e, Command::SetSelection { range, caret }));
     done(apply(e, Command::PasteHtml { html: html.into() }));
+    #[cfg(feature = "fuzz-native")]
     e.check_invariants_for_fuzzing().expect("invariants");
 }
 

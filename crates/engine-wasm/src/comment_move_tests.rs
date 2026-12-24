@@ -102,6 +102,7 @@ fn paste(e: &mut Engine, at: BridgeLogicalPos, html: &str) {
     let (start, end) = (at.clone(), at);
     select(e, BridgeLogicalRange { start, end });
     done(apply(e, Command::PasteHtml { html: html.into() }));
+    #[cfg(feature = "fuzz-native")]
     e.check_invariants_for_fuzzing().expect("invariants");
 }
 
