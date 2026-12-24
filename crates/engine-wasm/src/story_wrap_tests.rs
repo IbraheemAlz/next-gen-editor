@@ -274,6 +274,65 @@ fn a_page_number_beside_the_logo_keeps_its_line() {
     }
 }
 
+/// Issue #922 - a logo in the header stands on every page, and a letter typed
+/// still costs its own pages.
+#[test]
+fn a_letter_under_a_logo_costs_its_pages() {
+    use crate::picture_command_tests::send;
+    let header = paragraph("", &[LOGO.run(), words(6), field("PAGE")]);
+    let body = paragraph("", &[words(6)]).repeat(120);
+    let mut e = open(&body, &header, "");
+    e.lazy_layout.min_target_y = 1.0e9;
+    let lay = |e: &mut Engine| {
+        let target = e.band_target();
+        e.ensure_layout_snapshot(e.scale(), true, target)
+            .expect("a layout");
+        crate::incremental_layout::tally()
+    };
+    let at = crate::bpos_top(60, 5);
+    let range = BridgeLogicalRange {
+        start: at.clone(),
+        end: at.clone(),
+    };
+    send(&mut e, Command::SetSelection { range, caret: at });
+    for letter in ["a", "b"] {
+        let before = lay(&mut e);
+        let typed = Command::InsertText {
+            at: None,
+            text: letter.into(),
+        };
+        send(&mut e, typed);
+        let after = lay(&mut e);
+        let pages = after.pages - before.pages;
+        let fresh = after.fresh_pages - before.fresh_pages;
+        assert_eq!(after.lost, before.lost);
+        assert!(
+            pages > 9 && (1..=3).contains(&fresh),
+            "{fresh} of {pages} pages"
+        );
+    }
+}
+
+/// A header's object stands at one place of all its pages. Every pass of the
+/// layout finds it there again while the text behind it settles page by page:
+/// that is no object that swings.
+#[test]
+fn a_shape_of_the_header_is_not_held() {
+    let shape = Object {
+        size: (120, 150),
+        down: ("page", 30),
+        ..LOGO
+    };
+    let header = paragraph("", &[shape.run()]);
+    let pages = pages_of(&open(&paragraph("", &[words(400)]), &header, ""));
+    assert!(pages.len() > 4, "{} pages", pages.len());
+    for page in &pages {
+        let mut lines = Vec::new();
+        lines_of(&page.blocks, (60.0, 60.0), &mut lines);
+        beside(rect_of(&page.floats[0]), &lines);
+    }
+}
+
 /// The text of the body runs around what a header holds, on every page, and
 /// begins at its margin all the same (Word's reading view).
 #[test]

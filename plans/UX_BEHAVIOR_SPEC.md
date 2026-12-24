@@ -391,7 +391,7 @@ A match in a text box inside a note or a table in a table is listed, highlighted
 
 ### VI.4 — Headings
 
-The document's headings by the one outline rule (the TOC's), one step further in per level, the one the caret is under marked. A click puts the caret at the heading's start and shows it. The search box filters the list while this tab is open. Headings inside tables are not listed (Word). "Go to page" is `[TODO]` (#850).
+The document's headings by the one outline rule (the TOC's), one step further in per level, the one the caret is under marked. A click puts the caret at the heading's start, shows it and gives the document the keyboard, so one types there at once; Enter or Space on a heading leave the keyboard in the list (#1291). The search box filters the list while this tab is open. Headings inside tables are not listed (Word). "Go to page" is `[TODO]` (#850).
 
 ---
 

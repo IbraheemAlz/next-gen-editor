@@ -34,7 +34,8 @@ async function area(page: Page): Promise<[number, number]> {
 }
 
 /** A stop is clicked into the ruler 150 px from where the line begins: its tab
- *  reaches to there. The text runs to the right (1) or to the left (-1). */
+ *  reaches to there. The text runs to the right (1) or to the left (-1); beside
+ *  an Arabic letter the caret ends at its place, it does not begin there. */
 async function clickedStop(page: Page, what: string, way: 1 | -1): Promise<void> {
     await keys('Home')(page);
     await settle(page);
@@ -45,7 +46,8 @@ async function clickedStop(page: Page, what: string, way: 1 | -1): Promise<void>
     await page.locator(INPUT).focus();
     await keys('Home', way === 1 ? 'ArrowRight' : 'ArrowLeft')(page);
     await settle(page);
-    const went = way * ((await box(page, '.editor-page .caret')).x - from);
+    const caret = await box(page, '.editor-page .caret');
+    const went = way * (caret.x + (way === 1 ? 0 : caret.width) - from);
     expect(Math.abs(went - 150), `${what}: the tab is ${went} px`).toBeLessThan(2);
 }
 

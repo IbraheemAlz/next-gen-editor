@@ -166,9 +166,10 @@ test('Ctrl+Alt with a letter that has no AltGr character is no Ctrl shortcut', a
     const cdp = await context.newCDPSession(page);
     for (const k of KEYS) {
         await pressCdp(cdp, k, CTRL_ALT, k.code.slice(3).toLowerCase());
-        /* Ctrl+Alt+V has a meaning of its own (issue #848): it pastes the
-           formatting that was copied, and none was. */
-        if (k.code === 'KeyV') expect(await seen(page), k.code).toEqual(before);
+        /* Two have a meaning of their own: Ctrl+Alt+V pastes the formatting
+           that was copied, and none was (issue #848); Ctrl+Alt+Z reads out
+           what the caret comes to (issue #1322). */
+        if (k.code === 'KeyV' || k.code === 'KeyZ') expect(await seen(page), k.code).toEqual(before);
         else await expectNoSelectionTold(page, k.code);
     }
     expect(await documentText(page)).toBe('base ');

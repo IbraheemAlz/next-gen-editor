@@ -105,5 +105,6 @@ pub(crate) fn read_nodes(nodes: &mut [bridge::A11yNode], place: Place) {
 fn reads_on(a: &bridge::A11yRun, b: &bridge::A11yRun) -> bool {
     let is_text = |r: &bridge::A11yRun| r.object.is_none() && r.note_ref.is_none();
     let look = |r: &bridge::A11yRun| (r.bold, r.italic, r.underline);
-    is_text(a) && is_text(b) && look(a) == look(b)
+    let facts = |r: &bridge::A11yRun| (r.link.clone(), r.change.clone(), r.comments.clone());
+    is_text(a) && is_text(b) && look(a) == look(b) && facts(a) == facts(b)
 }

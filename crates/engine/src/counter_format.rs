@@ -136,9 +136,10 @@ pub fn has_words(format: &str) -> bool {
 /// which shows the first numbers (`001, 002, 003, ...`). Its first entry
 /// decides, as an XSLT `format` token does (ECMA-376 §17.9.17): zeros and a
 /// one are the least number of digits, in the digits of their script; a
-/// letter is the alphabet it begins (with a `ç` behind it the Turkish one);
-/// anything else is the format that writes 1 like this. What says nothing
-/// reads as `decimal`.
+/// letter is the alphabet it begins (with a `ç` behind it the Turkish one,
+/// with a `й` the Bulgarian one), a Greek one the Greek numerals (issue
+/// #1228, [MS-DOCX] 2.4); anything else is the format that writes 1 like this.
+/// What says nothing reads as `decimal`.
 pub fn spell_pattern(pattern: &str, n: i64, language: DateLanguage) -> String {
     /* The digit zero of the scripts that have ten in a row. */
     const ZEROS: [char; 9] = ['0', '٠', '۰', '०', '০', '੦', '๐', '໐', '０'];
@@ -166,14 +167,48 @@ pub fn spell_pattern(pattern: &str, n: i64, language: DateLanguage) -> String {
         _ if n < 0 => n.to_string(),
         "a" if pattern.contains('ç') => alphabet("abcçdefgğhıijklmnoöprsştuüvyz"),
         "A" if pattern.contains('Ç') => alphabet("ABCÇDEFGĞHIİJKLMNOÖPRSŞTUÜVYZ"),
-        "α" => alphabet("αβγδεζηθικλμνξοπρστυφχψω"),
-        "Α" => alphabet("ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩ"),
+        "а" if pattern.contains('й') => alphabet("абвгдежзийклмнопрстуфхцчшщъюя"),
+        "А" if pattern.contains('Й') => alphabet("АБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЮЯ"),
+        "α" => greek(n, &GREEK_SMALL),
+        "Α" => greek(n, &GREEK_CAPITAL),
         _ => {
             let same = |format: &&PageNumFormat| spell(format.token(), 1, language) == first;
             let format = PageNumFormat::ALL.iter().find(same).copied();
             spell(format.unwrap_or_default().token(), n, language)
         }
     }
+}
+
+/// The Greek numerals: the ones, the tens and the hundreds.
+type Greek = [[&'static str; 9]; 3];
+const GREEK_SMALL: Greek = [
+    ["α", "β", "γ", "δ", "ε", "στ", "ζ", "η", "θ"],
+    ["ι", "κ", "λ", "μ", "ν", "ξ", "ο", "π", "ϟ"],
+    ["ρ", "σ", "τ", "υ", "φ", "χ", "ψ", "ω", "ϡ"],
+];
+const GREEK_CAPITAL: Greek = [
+    ["Α", "Β", "Γ", "Δ", "Ε", "ΣΤ", "Ζ", "Η", "Θ"],
+    ["Ι", "Κ", "Λ", "Μ", "Ν", "Ξ", "Ο", "Π", "Ϟ"],
+    ["Ρ", "Σ", "Τ", "Υ", "Φ", "Χ", "Ψ", "Ω", "Ϡ"],
+];
+
+/// `n` in Greek numerals, nothing for 0: 11 is `ια`. The thousands are the
+/// ones with a comma in front, and behind 9999 the numbers begin again.
+fn greek(n: i64, letters: &Greek) -> String {
+    const LAST: i64 = 9_999;
+    if n < 1 {
+        return String::new();
+    }
+    let n = (n - 1) % LAST + 1;
+    let mut out = String::new();
+    for (value, comma, row) in [(1000, ",", 0), (100, "", 2), (10, "", 1), (1, "", 0)] {
+        let digit = usize::try_from(n / value % 10).unwrap_or_default();
+        if let Some(letter) = digit.checked_sub(1).and_then(|i| letters[row].get(i)) {
+            out.push_str(comma);
+            out.push_str(letter);
+        }
+    }
+    out
 }
 
 /// Letter number `n` of `alphabet`; past its end the letters REPEAT — 26 is

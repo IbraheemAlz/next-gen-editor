@@ -11,6 +11,7 @@ import type {
 } from '../../../crates/engine-wasm/pkg/engine_wasm.js';
 import { commandMeta } from '@nge/core/command-meta';
 import type { OnDemandFont } from '@nge/core';
+import { CanvasRepaint } from './canvas-repaint';
 import {
     PictureLoader,
     type MediaEntry,
@@ -489,7 +490,7 @@ const canvasContext = new CanvasContextWatcher({
         void enqueue(async () => {
             /* `false` = no engine canvas at `idx` (a Vello boot surface owns
                no 2D context): nothing to repaint. */
-            if (engine?.forget_canvas_memo(idx)) schedulePageCanvasRepaint();
+            if (engine?.forget_canvas_memo(idx)) canvasRepaint.ask();
         });
     },
 });
@@ -620,27 +621,15 @@ function enqueue<T>(task: () => Promise<T>): Promise<T> {
     return run;
 }
 
-/* Issue #51 — one repaint per REGISTER_PAGE_CANVAS burst, not one per
-   page. The setTimeout(0) hop lets every registration message already
-   sitting in the event loop enqueue first; the flag resets when the
-   repaint task STARTS, so a registration landing after that point
-   schedules a fresh repaint and never misses its canvas. */
-let pageCanvasRepaintQueued = false;
-function schedulePageCanvasRepaint(): void {
-    if (pageCanvasRepaintQueued) return;
-    pageCanvasRepaintQueued = true;
-    setTimeout(() => {
-        void enqueue(async () => {
-            pageCanvasRepaintQueued = false;
-            try {
-                await repaintAllPages();
-                pictures.look();
-            } catch (e: unknown) {
-                console.error('[worker] page-canvas repaint failed', e);
-            }
-        });
-    }, 0);
-}
+/* Issue #51 — one repaint per REGISTER_PAGE_CANVAS burst, not one per page. */
+const canvasRepaint = new CanvasRepaint(enqueue, async () => {
+    try {
+        await repaintAllPages();
+        pictures.look();
+    } catch (e: unknown) {
+        console.error('[worker] page-canvas repaint failed', e);
+    }
+});
 
 /** Bring every registered page canvas up to date and broadcast the
  *  resulting `Painted`. Runs INSIDE a queue task (the callers hold it). */
@@ -2283,9 +2272,7 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
         const pageSeq = engine.page_text_seq();
         if (pageSeq !== broadcastPageSeq) {
             broadcastPageSeq = pageSeq;
-            const delta = await dispatch({ type: 'REQUEST_ACCESSIBILITY_DELTA' } as Command);
-            self.postMessage({ evt: delta });
-            if (delta.type === 'ACCESSIBILITY_TREE_DELTA') noteFirstWords(delta.patches);
+            await broadcastMirror();
             /* Bug-fix sprint after Phase 8b — every mutating command rendered
                the document but never emitted `Painted`, so the TS shell's
                `documentHeight` signal stuck at 0 and a multi-page document
@@ -2323,11 +2310,7 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
                 /* Issue #237 — the text is what it was, but footnotes that
                    count anew on each page have their numbers from the pages,
                    and more of them may be laid out now. */
-                if (engine.note_numbers_moved()) {
-                    self.postMessage({
-                        evt: await dispatch({ type: 'REQUEST_ACCESSIBILITY_DELTA' }),
-                    });
-                }
+                if (engine.note_numbers_moved()) await broadcastMirror();
             }
         }
         /* Issue #557 — a command that replaced the document without
@@ -2355,6 +2338,19 @@ async function handleClientCommand(msg: ClientCommandMsg): Promise<void> {
     } catch (e: unknown) {
         replyError(msg.id, e);
     }
+}
+
+/**
+ * What reads differently since the last time, for the screen reader's copy of
+ * the document. Issue #204 - a change that reads the same (a shading, the size
+ * of a picture) sends nothing. The first words are looked at all the same: when
+ * a password goes, they are to be noted again (`notePassword`).
+ */
+async function broadcastMirror(): Promise<void> {
+    const delta = await dispatch({ type: 'REQUEST_ACCESSIBILITY_DELTA' });
+    const patches = delta.type === 'ACCESSIBILITY_TREE_DELTA' ? delta.patches : undefined;
+    if (patches?.length !== 0) self.postMessage({ evt: delta });
+    if (patches) noteFirstWords(patches);
 }
 
 /**
@@ -2607,12 +2603,7 @@ const pictureIo: PictureLoaderIo<ImageBitmap> = {
 const pictures = new PictureLoader(pictureIo);
 
 /** Once the pages show the pictures of every command sent so far. */
-async function picturesPainted(): Promise<void> {
-    do {
-        await enqueue(async () => undefined);
-        await pictures.settled();
-    } while (pageCanvasRepaintQueued);
-}
+const picturesPainted = (): Promise<void> => canvasRepaint.settled(() => pictures.settled());
 
 /** For whoever reads the pixels of a page. */
 async function inTurnBehindPictures(task: () => Promise<void>): Promise<void> {
@@ -2972,7 +2963,7 @@ self.onmessage = (ev: MessageEvent<Msg>): void => {
                 replyError(msg.id, e);
                 return;
             }
-            schedulePageCanvasRepaint();
+            canvasRepaint.ask();
         });
         return;
     }

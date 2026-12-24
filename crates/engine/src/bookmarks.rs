@@ -991,6 +991,14 @@ impl Paragraph {
     pub(crate) fn add_marker(&mut self, mut marker: SourceMarker) {
         let at = self.snap_offset(marker.at);
         marker.at = at;
+        let markers = self.markers_mut();
+        let i = markers.iter().rposition(|m| m.at <= at);
+        let i = i.map_or(0, |i| i + 1);
+        markers.insert(i, marker);
+    }
+
+    /// Its markup, at places of the text it has now.
+    fn markers_mut(&mut self) -> &mut Vec<SourceMarker> {
         let len = self.text.len() as u32;
         let markup = self.source_markup.get_or_insert_with(|| {
             Box::new(SourceMarkup {
@@ -1008,9 +1016,7 @@ impl Paragraph {
             }
             markup.text_len = len;
         }
-        let i = markup.markers.iter().rposition(|m| m.at <= at);
-        let i = i.map_or(0, |i| i + 1);
-        markup.markers.insert(i, marker);
+        &mut markup.markers
     }
 }
 
@@ -1032,7 +1038,7 @@ pub(crate) enum BookmarkEnd {
 #[derive(Default)]
 pub(crate) struct Covered {
     names: Vec<String>,
-    ends: Vec<(LogicalPos, Vec<u8>)>,
+    ends: Vec<(LogicalPos, BookmarkEnd)>,
 }
 
 impl Covered {
@@ -1075,9 +1081,9 @@ impl Covered {
                 continue;
             }
             if let (Some(start), Some(end)) = (place(&b.start), place(&b.end)) {
-                out.ends.push((start, start_element(id, &b.name)));
-                out.ends.push((end, end_element(id)));
-                out.names.push(b.name);
+                out.names.push(b.name.clone());
+                out.ends.push((start, BookmarkEnd::Start(id, b.name)));
+                out.ends.push((end, BookmarkEnd::End(id)));
             }
         }
         crate::sort::by(&mut out.ends, |(a, _), (b, _)| {
@@ -1087,8 +1093,8 @@ impl Covered {
     }
 
     /// Those that stand in the paragraph at `path`.
-    fn of(&self, path: &BlockPath) -> &[(LogicalPos, Vec<u8>)] {
-        let in_front = |(at, _): &(LogicalPos, Vec<u8>)| at.path.cmp_doc_order(path).is_lt();
+    fn of(&self, path: &BlockPath) -> &[(LogicalPos, BookmarkEnd)] {
+        let in_front = |(at, _): &(LogicalPos, BookmarkEnd)| at.path.cmp_doc_order(path).is_lt();
         let from = &self.ends[self.ends.partition_point(in_front)..];
         &from[..from.iter().take_while(|(at, _)| at.path == *path).count()]
     }
@@ -1106,9 +1112,9 @@ impl Covered {
         shown: &dyn Fn(u32) -> u32,
     ) {
         let from = shown(target.lo);
-        for (at, xml) in self.of(&target.path) {
-            clip.push_marker(shown(at.offset).saturating_sub(from), xml.clone());
-        }
+        let ends = self.of(&target.path).iter();
+        let ends = ends.map(|(at, end)| (shown(at.offset).saturating_sub(from), end.clone()));
+        clip.put_bookmark_ends(ends.collect());
     }
 }
 
@@ -1145,15 +1151,72 @@ impl Paragraph {
         ends
     }
 
-    pub(crate) fn push_bookmark_end(&mut self, at: u32, end: BookmarkEnd) {
-        match end {
-            BookmarkEnd::Start(id, name) => self.push_marker(at, start_element(id, &name)),
-            BookmarkEnd::End(id) => self.push_marker(at, end_element(id)),
-            BookmarkEnd::Whole(name) => {
-                if self.bookmarks.iter().all(|b| b.name != name) {
-                    self.bookmarks.push(Bookmark { name, id: None });
+    /// Put `ends`, all it gets of bookmarks, among its markup. On the
+    /// clipboard they have a place in the text and nothing more. Where that is
+    /// the edge of a content control, what is longer goes around what is
+    /// shorter, and a bookmark around a control of the same text: it does not
+    /// go when the control is emptied.
+    pub(crate) fn put_bookmark_ends(&mut self, ends: Vec<(u32, BookmarkEnd)>) {
+        let mut marks: Vec<(u32, BookmarkEnd)> = Vec::new();
+        let mut from: HashMap<u32, u32> = HashMap::new();
+        let mut to: HashMap<u32, u32> = HashMap::new();
+        for (at, end) in ends {
+            let at = self.snap_offset(at);
+            match &end {
+                BookmarkEnd::Start(id, _) => from.insert(*id, at),
+                BookmarkEnd::End(id) => to.insert(*id, at),
+                BookmarkEnd::Whole(name) => {
+                    if self.bookmarks.iter().all(|b| b.name != *name) {
+                        let name = name.clone();
+                        self.bookmarks.push(Bookmark { name, id: None });
+                    }
+                    continue;
                 }
-            }
+            };
+            marks.push((at, end));
+        }
+        if marks.is_empty() {
+            return;
+        }
+        crate::sort::by_key(&mut marks, |(at, _)| *at);
+        let markers = self.markers_mut();
+        /* Of each end of a control: whether it begins there, and where its
+        other end stands. */
+        let mut edges: Vec<Option<(bool, u32)>> = vec![None; markers.len()];
+        for (o, c) in crate::content_control::pairs(markers) {
+            edges[o] = Some((true, markers[c].at));
+            edges[c] = Some((false, markers[o].at));
+        }
+        let place = |at: u32, end: &BookmarkEnd| {
+            let here = markers.partition_point(|m| m.at < at);
+            let here = here..markers.partition_point(|m| m.at <= at);
+            /* One that ends in another paragraph is longer than all here. */
+            let inner = |edge: Option<(bool, u32)>| match (end, edge) {
+                (BookmarkEnd::Start(id, _), Some((true, until))) => {
+                    to.get(id).is_none_or(|to| until <= *to || *to == at)
+                }
+                (BookmarkEnd::End(_), Some((true, until))) => until > at,
+                (BookmarkEnd::End(id), Some((false, since))) => {
+                    let from = from.get(id);
+                    from.is_some_and(|from| since < *from && *from < at)
+                }
+                _ => false,
+            };
+            let first = here.clone().find(|i| inner(edges[*i]));
+            first.unwrap_or(here.end)
+        };
+        let mut placed: Vec<(usize, SourceMarker)> = Vec::new();
+        for (at, end) in &marks {
+            let xml = match end {
+                BookmarkEnd::Start(id, name) => start_element(*id, name),
+                BookmarkEnd::End(id) => end_element(*id),
+                BookmarkEnd::Whole(_) => continue,
+            };
+            placed.push((place(*at, end), SourceMarker::verbatim(*at, xml)));
+        }
+        crate::sort::by_key(&mut placed, |(i, _)| *i);
+        for (i, marker) in placed.into_iter().rev() {
+            markers.insert(i, marker);
         }
     }
 
@@ -1161,9 +1224,7 @@ impl Paragraph {
     pub(crate) fn pasted(self) -> Self {
         let ends = self.bookmark_ends();
         let mut out = strip_section_marker(self);
-        for (at, end) in ends {
-            out.push_bookmark_end(at, end);
-        }
+        out.put_bookmark_ends(ends);
         out
     }
 }
@@ -1221,16 +1282,16 @@ impl DocumentTree {
             });
             let mut ids = ids.into_iter();
             for_each_paragraph_mut(part, &mut |p| {
-                for (at, end) in p.take_out_bookmark_ends() {
-                    let Some(id) = ids.next().flatten() else {
-                        continue;
-                    };
+                let ends = p.take_out_bookmark_ends().into_iter();
+                let ends = ends.filter_map(|(at, end)| {
+                    let id = ids.next().flatten()?;
                     let end = match end {
                         BookmarkEnd::Start(_, name) => BookmarkEnd::Start(id, name),
                         _ => BookmarkEnd::End(id),
                     };
-                    p.push_bookmark_end(at, end);
-                }
+                    Some((at, end))
+                });
+                p.put_bookmark_ends(ends.collect());
                 p.bookmarks.retain(|b| taken.insert(b.name.to_lowercase()));
             });
         }
@@ -1275,3 +1336,7 @@ pub(crate) fn drop_emptied(markers: &mut Vec<SourceMarker>, s: u32, e: u32) {
 #[cfg(test)]
 #[path = "bookmarks_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "bookmark_edge_tests.rs"]
+mod edge_tests;
