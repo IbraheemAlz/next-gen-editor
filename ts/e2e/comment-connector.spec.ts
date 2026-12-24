@@ -7,7 +7,7 @@ import { boot, scrollViewportTo, settle, viewportScroll } from './helpers/editor
  *     when the comment is deleted;
  *   - the rail card whose range holds the caret is active (ArrowRight
  *     entering the range activates it, leaving deactivates it);
- *   - clicking a card selects the commented text and reveals it.
+ *   - clicking a card goes to the commented text and reveals it.
  * DOM overlay geometry only (headless Chrome never composites the canvas,
  * see CLAUDE.md). */
 
@@ -104,7 +104,7 @@ test('the card is active while the caret is inside the comment range (ArrowRight
     await expect(card).toHaveClass(/nge-cm__card--active/);
 });
 
-test('clicking a card selects the commented text and reveals it', async ({ page }) => {
+test('clicking a card goes to the commented text and reveals it', async ({ page }) => {
     test.setTimeout(90_000);
     await boot(page);
     const lines = Array.from({ length: 120 }, (_, i) => `Line ${i + 1} of the long document`);
@@ -138,20 +138,20 @@ test('clicking a card selects the commented text and reveals it', async ({ page 
     expect((await viewportScroll(page)).scrollTop).toBeGreaterThanOrEqual(far.scrollTop - 1);
     await card.locator('.nge-cm__text').click();
     await expect(card).toHaveClass(/nge-cm__card--active/);
-    /* Revealed = scrolled back up from where it was AND the selected text is
-       inside the viewport (not a fixed pixel offset). */
+    /* Revealed = scrolled back up from where it was AND the caret in front of
+       the text is inside the viewport (not a fixed pixel offset). */
     await expect
         .poll(async () => (await viewportScroll(page)).scrollTop)
         .toBeLessThan(far.scrollTop);
-    await expect.poll(() => selectionRevealed(page)).toBe(true);
+    await expect.poll(() => caretRevealed(page)).toBe(true);
 });
 
-/** Whether the first selection rect (the commented text the card selected)
- *  lies fully inside the viewport's visible box. */
-async function selectionRevealed(page: Page): Promise<boolean> {
+/** Whether the caret (in front of the commented text) lies fully inside the
+ *  viewport's visible box. */
+async function caretRevealed(page: Page): Promise<boolean> {
     return page.evaluate(() => {
         const v = document.querySelector<HTMLElement>('.editor-viewport')!.getBoundingClientRect();
-        const el = document.querySelector<HTMLElement>('.selection-rect');
+        const el = document.querySelector<HTMLElement>('.caret');
         if (!el) return false;
         const r = el.getBoundingClientRect();
         return r.height > 0 && r.top >= v.top && r.bottom <= v.bottom;

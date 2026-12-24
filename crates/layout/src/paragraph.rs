@@ -19,6 +19,7 @@ use crate::check_box;
 use crate::glyph_fallback::{GapContext, ShapedText, fill_gaps, needs_filling};
 use crate::line_fill::{ComposedLine, LineFiller, LineFit, blank_lead};
 use crate::marker::{ListMarker, MarkerLead, ShapedMarker};
+use crate::missing_text::text_face;
 use crate::probe::Probe;
 use crate::tabs::{LineFrame, PlacedTab, TabRules};
 use crate::watchdog::DegradeReason;
@@ -116,11 +117,6 @@ pub enum InlineObjectInfoKind {
     Math(std::sync::Arc<crate::math::MathBox>),
 }
 
-/// Issue #80 — note markers shape at this fraction of the span size…
-pub const NOTE_MARK_SCALE: f32 = 0.65;
-/// …raised by this fraction of the span size above the baseline (the
-/// same superscript geometry `<w:vertAlign w:val="superscript"/>` uses).
-pub const NOTE_MARK_RAISE: f32 = 0.33;
 /// UTF-8 length of the U+FFFC anchor sentinel.
 pub(crate) const SENTINEL_LEN: u32 = 3;
 
@@ -297,7 +293,7 @@ fn borrowed_metrics(
     own: &text_pipeline::Resolved<'_>,
     drawn: &text_pipeline::FontId,
 ) -> Option<text_pipeline::FontId> {
-    (own.id != drawn).then(|| own.metrics_id.unwrap_or(own.id).clone())
+    (own.id != drawn).then(|| own.metrics_id.unwrap_or(own.id).to_string())
 }
 
 /// Issue #730 — the symbol font (Symbol, Wingdings, Wingdings 2 / 3) a
@@ -1296,15 +1292,15 @@ fn font_line_extents(
     let mut of_faces = |line: &LineBox| {
         let mut most: Option<(f32, f32)> = None;
         for run in &line.runs {
-            let face = run
+            let metrics = run
                 .metrics_font
                 .as_deref()
-                .and_then(|id| fonts.face(id))
-                .or_else(|| fonts.face(&run.font));
-            if let Some(face) = face
+                .and_then(|id| fonts.line_metrics(id))
+                .or_else(|| fonts.line_metrics(&run.font));
+            if let Some(metrics) = metrics
                 && run.glyphs.iter().any(|g| g.inline_picture.is_none())
             {
-                let (a, d) = face.line_metrics().scaled(run.attrs.px_size);
+                let (a, d) = metrics.scaled(run.attrs.px_size);
                 most = Some(most.map_or((a, d), |m| bigger(m, (a, d))));
                 if run.attrs.fx.raise_px != 0.0 {
                     raised.push((a, d, run.attrs.fx.raise_px));
@@ -1943,9 +1939,7 @@ fn shape_stretch<'f, 'o>(
         .iter()
         .map(|p| {
             let sf = p.span.face_for(p.complex);
-            fonts
-                .resolve_detailed(p.script, sf.font_family, sf.bold, sf.italic)
-                .map(|r| (r, sf.px_size))
+            text_face(fonts, p.script, sf.font_family, sf.bold, sf.italic).map(|r| (r, sf.px_size))
         })
         .collect();
     /* The shaping inputs of a text piece: script class (one buffer never
@@ -2238,7 +2232,7 @@ pub(crate) fn build_line(
             let (font_id, face, synth) = (resolved.id, resolved.face, resolved.synthesis);
             /* Issue #329 — a substituted family's line metrics may come
             from the original's metric clone (`FontLinePitch`). */
-            let metrics_font = resolved.metrics_id.cloned();
+            let metrics_font = resolved.metrics_id.map(str::to_string);
             let marker = piece.marker;
             let piece_range = piece.range.clone();
             let form_box = match marker.map(|m| &m.kind) {
@@ -2561,8 +2555,10 @@ pub(crate) fn build_line(
     }
 }
 
-/// Issue #80 — shape a note marker (`"1"`, `"iv"`, …) into one superscript
-/// [`VisualRun`] standing in for its U+FFFC anchor. Every glyph maps to
+/// Issue #80 — shape a note marker (`"1"`, `"iv"`, …) into one
+/// [`VisualRun`] standing in for its U+FFFC anchor. Its size and its height
+/// above the line are the run's, like any text's (issue #1115: Word raises it
+/// through the character style "Footnote Reference"). Every glyph maps to
 /// cluster 0 (the sentinel's byte); the first carries the marker metadata
 /// and the rest are `synthetic` so caret / hit-test slot emission sees
 /// ONE stop for the whole mark (exactly the Kashida rule). An empty
@@ -2583,13 +2579,11 @@ fn shape_note_marker(
     faux_italic: bool,
     source_range: std::ops::Range<u32>,
 ) -> VisualRun {
-    let px_size = (sf.px_size * NOTE_MARK_SCALE).max(1.0);
-    let raise = sf.px_size * NOTE_MARK_RAISE;
     let mut glyphs: Vec<PositionedGlyph> = Vec::new();
     if !drawn.is_empty() {
         /* Digits and letters are direction-neutral; shape them LTR so
         "12" never comes out as "21" inside an RTL run. */
-        let shaped = shape_text(face, drawn, ShapingDirection::Ltr, px_size);
+        let shaped = shape_text(face, drawn, ShapingDirection::Ltr, sf.px_size);
         for g in &shaped.glyphs {
             glyphs.push(PositionedGlyph {
                 id: g.glyph_id as u16,
@@ -2635,14 +2629,14 @@ fn shape_note_marker(
         direction,
         source_range,
         attrs: TextAttrs {
-            px_size,
+            px_size: sf.px_size,
             color: span.color,
             faux_bold,
             faux_italic,
             underline: span.underline,
             strike: span.strike,
             bg_color: span.bg_color,
-            baseline_shift_px: sf.baseline_shift_px + raise + span.fx.raise_px,
+            baseline_shift_px: sf.baseline_shift_px + span.fx.raise_px,
             fx: span.fx.only_raised(),
         },
         metrics_font: None,
@@ -2779,16 +2773,6 @@ fn shape_form_text(
     }
 }
 
-/// Issue #80 — advance a note marker contributes to a line, measured the
-/// way [`shape_note_marker`] will shape it.
-fn measure_note_marker(face: &text_pipeline::LoadedFont, text: &str, px_size: f32) -> f32 {
-    if text.is_empty() {
-        return 0.0;
-    }
-    let px = (px_size * NOTE_MARK_SCALE).max(1.0);
-    shape_text(face, text, ShapingDirection::Ltr, px).total_advance
-}
-
 /// Sum of every glyph advance across a line's runs.
 pub(crate) fn line_advance(runs: &[VisualRun]) -> f32 {
     runs.iter()
@@ -2842,12 +2826,12 @@ pub(crate) fn transform_for_shape(
 }
 
 /// The style span covering byte `offset`. `cfg.spans` covers the whole
-/// paragraph with no gaps, so a miss only happens past the text end.
+/// paragraph with no gaps, in order, so a miss only happens past the text end.
+/// Every piece of every width probe asks: a search, not a walk (issue #1124).
 fn style_at(spans: &[StyleSpan], offset: u32) -> Option<StyleSpan> {
-    spans
-        .iter()
-        .find(|s| offset >= s.start && offset < s.end)
-        .cloned()
+    let next = spans.partition_point(|s| s.start <= offset);
+    let span = spans[..next].iter().rfind(|s| s.start < s.end)?;
+    (offset < span.end).then(|| span.clone())
 }
 
 /// Total advance of `text` shaped with per-script fonts and per-span sizes —
@@ -2899,11 +2883,6 @@ pub(crate) fn measure_text(
                     continue;
                 }
                 total += match piece.marker.map(|m| &m.kind) {
-                    Some(InlineObjectInfoKind::NoteMarker { text: mark, .. }) => {
-                        let (_, mark_face, drawn) =
-                            symbol_face(fonts, mark, (resolved.id, resolved.face));
-                        measure_note_marker(mark_face, &drawn, sf.px_size)
-                    }
                     Some(InlineObjectInfoKind::FormBox { size_px, .. }) => {
                         form_box_measure(*size_px, sf.px_size).1
                     }
@@ -2920,7 +2899,10 @@ pub(crate) fn measure_text(
                     {
                         character_box('\u{2610}', sf.px_size).1.1
                     }
-                    Some(InlineObjectInfoKind::Symbol { text: sym }) => {
+                    Some(
+                        InlineObjectInfoKind::NoteMarker { text: sym, .. }
+                        | InlineObjectInfoKind::Symbol { text: sym },
+                    ) => {
                         let (_, sym_face, sym_text) =
                             symbol_face(fonts, sym, (resolved.id, resolved.face));
                         shape_text(sym_face, &sym_text, ShapingDirection::Ltr, sf.px_size)
@@ -4341,12 +4323,20 @@ mod tests {
         assert_eq!(run.font, "noto-naskh");
         assert_eq!(run.metrics_font.as_deref(), Some("liberation"));
         assert!((para.lines[0].height - 20.0 * 2355.0 / 2048.0).abs() < 1e-3);
-        /* "Simplified Arabic" has no metrics clone: the Naskh face's own. */
+        /* Issue #474 — no face here measures like "Simplified Arabic": its
+        own published line height, by its name. */
         let spans = [family_span(
             text.len() as u32,
             20.0,
             Some("simplified-arabic"),
         )];
+        let para = pitch_layout(&fonts, text, &spans, 99.0, Some(SINGLE), 1000.0);
+        let run = &para.lines[0].runs[0];
+        assert_eq!(run.font, "noto-naskh");
+        assert_eq!(run.metrics_font.as_deref(), Some("Simplified Arabic"));
+        assert!((para.lines[0].height - 20.0 * 3395.0 / 2048.0).abs() < 1e-3);
+        /* The Naskh face by its own name: its own. */
+        let spans = [family_span(text.len() as u32, 20.0, Some("noto-naskh"))];
         let para = pitch_layout(&fonts, text, &spans, 99.0, Some(SINGLE), 1000.0);
         assert_eq!(para.lines[0].runs[0].metrics_font, None);
         assert!((para.lines[0].height - 20.0 * 1.703).abs() < 1e-2);

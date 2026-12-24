@@ -794,6 +794,11 @@ fn hash_note_band(h: &mut impl Hasher, band: &NoteBand) {
             hash_f32(h, y1);
         }
     }
+    /* Issue #1183 — nothing for a band without text in between. */
+    for (entry, _) in &band.reopened {
+        0x1183_u64.hash(h);
+        entry.hash(h);
+    }
 }
 
 fn hash_note_entry(h: &mut impl Hasher, f: &FootnoteEntry) {
@@ -889,6 +894,9 @@ fn hash_paragraph(h: &mut impl Hasher, p: &ParagraphBox, first: u32) {
                         hash_f32(h, p.frame.size.width);
                         hash_f32(h, p.frame.size.height);
                         hash_framing(h, &p.frame.framing);
+                        if let Some(d) = &p.drawn {
+                            d.key.hash(h);
+                        }
                     }
                     Some(crate::InlinePicture::Drawing(d)) => d.key.hash(h),
                     Some(crate::InlinePicture::Media(_)) | None => {}
@@ -930,6 +938,12 @@ fn hash_table(h: &mut impl Hasher, t: &TableBox, first: u32) {
             hash_f32(h, c.origin.y);
             hash_f32(h, c.size.width);
             hash_f32(h, c.size.height);
+            /* Issue #1061 — nothing for upright text: every value from before
+            holds. */
+            if let Some(turn) = c.turn {
+                turn.way.hash(h);
+                hash_f32(h, turn.length);
+            }
             (c.content.len() as u64).hash(h);
             for b in &c.content {
                 hash_block_from(h, b, first.wrapping_add(r.first_paragraph));

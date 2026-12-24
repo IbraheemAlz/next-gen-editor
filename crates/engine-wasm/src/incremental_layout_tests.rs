@@ -362,7 +362,7 @@ fn nothing_was_lost() {
 
 #[test]
 fn a_layout_made_from_the_last_one_is_the_one_made_in_full() {
-    for seed in more(&[3]) {
+    for seed in more(&[10]) {
         run(seed, 30, 16, With::EVERYTHING, 1.0e9);
     }
     nothing_was_lost();
@@ -529,7 +529,7 @@ fn boxes_of_borders_are_laid_out_as_in_full() {
                 left: edge.clone(),
                 bottom: edge.clone(),
                 right: edge,
-                between: None,
+                ..Default::default()
             };
             let cmd = Command::SetParagraphBorders {
                 range: Some(range_at(&at)),

@@ -375,7 +375,8 @@ pub fn read_docx_with_limits(
 /// `limits.max_total_bytes`). Without a password an encrypted package is
 /// [`DocxError::Encrypted`]; a wrong one [`DocxError::WrongPassword`].
 /// A `password` given for a plain package is ignored. The result carries
-/// no trace of the encryption: saving it writes an unencrypted package.
+/// no trace of the encryption: whoever saves it encrypts it again
+/// ([`crate::encrypt_package`], issue #445).
 pub fn read_docx_with_password(
     bytes: &[u8],
     password: Option<&str>,
@@ -918,6 +919,19 @@ fn read_docx_scoped(
     carry the root bindings too, or every Word paragraph's `w14:paraId`
     is written unbound. */
     document.document_root_attrs = document_root_attrs.clone().into();
+    /* Issue #136 — and those of a header or a footer whose root says something
+    else than the document's: a recovered session can have lost its package. */
+    for rid in document.headers.keys().chain(document.footers.keys()) {
+        let Some(target) = rels.get(rid) else {
+            continue;
+        };
+        let entry = resolve_in_package(&other_entries, &part_names.main, target);
+        let part = other_entries.iter().find(|(n, _)| *n == entry);
+        let own = part.map(|(_, bytes)| root_attributes(bytes));
+        if let Some(own) = own.filter(|own| own.iter().any(|a| !document_root_attrs.contains(a))) {
+            document.part_root_attrs.insert(rid.clone(), own);
+        }
+    }
     /* Issue #134 — the live editor keeps only the tree, so the tree also
     carries the source package: the UI save path (`writer::save_docx`)
     re-emits every sibling part through `write_docx` instead of
@@ -928,6 +942,8 @@ fn read_docx_scoped(
     if document.numbering.has_words() {
         document.restamp_lists();
     }
+    /* Issue #1117 — last: a reference may stand in the text of a shape. */
+    document.record_orphan_notes();
 
     Ok(DocxArchive {
         other_entries,
@@ -1098,13 +1114,10 @@ fn normalise_part(
     }
 }
 
-/// Guess a MIME type from a `word/media/*` archive entry name. The OOXML
-/// spec routes media discovery through the rels `Type` attribute; this
-/// helper is the fallback for archives that drop the `Type` (or for
-/// future formats the parser does not catalogue yet). Defaults to
-/// `application/octet-stream` so the renderer's `createImageBitmap` can
-/// still try.
-fn guess_image_mime(entry: &str) -> &'static str {
+/// The MIME type of a `word/media/*` entry: what its ending says, and where
+/// that says nothing (`image1.tmp`, `photo.jfif`, no ending at all: issue
+/// #1242) what its bytes say. `application/octet-stream` when neither does.
+fn image_mime(entry: &str, data: &[u8]) -> &'static str {
     let lower = entry.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match lower.as_str() {
         "png" => "image/png",
@@ -1113,7 +1126,11 @@ fn guess_image_mime(entry: &str) -> &'static str {
         "bmp" => "image/bmp",
         "svg" => "image/svg+xml",
         "webp" => "image/webp",
-        _ => "application/octet-stream",
+        "tif" | "tiff" => "image/tiff",
+        "emf" => "image/x-emf",
+        "wmf" => "image/x-wmf",
+        "pct" | "pict" => "image/x-pict",
+        _ => engine::media::sniff_image_type(data).unwrap_or("application/octet-stream"),
     }
 }
 
@@ -1287,7 +1304,7 @@ fn register_part_media(
             media.insert(
                 entry.clone(),
                 ImageBlob {
-                    content_type: guess_image_mime(&entry).to_string(),
+                    content_type: image_mime(&entry, &bytes).to_string(),
                     data: bytes.into(),
                 },
             );
@@ -1384,6 +1401,19 @@ mod tests {
     use super::*;
     use std::io::Write;
     use zip::write::{SimpleFileOptions, ZipWriter};
+
+    /// Issue #1242 — a picture may have any ending, or none.
+    #[test]
+    fn a_picture_with_an_unusual_name_has_the_type_of_its_bytes() {
+        let jpeg = [0xFF, 0xD8, 0xFF, 0xE0];
+        assert_eq!(image_mime("word/media/photo.jfif", &jpeg), "image/jpeg");
+        assert_eq!(image_mime("word/media/image1", &jpeg), "image/jpeg");
+        let png = b"\x89PNG\r\n\x1a\n";
+        assert_eq!(image_mime("word/media/image1.tmp", png), "image/png");
+        assert_eq!(image_mime("word/media/logo.WMF", b""), "image/x-wmf");
+        let unknown = "application/octet-stream";
+        assert_eq!(image_mime("word/media/image1.tmp", b"?"), unknown);
+    }
 
     /// Issue #188 — rel targets resolve against the SOURCE part's name.
     #[test]

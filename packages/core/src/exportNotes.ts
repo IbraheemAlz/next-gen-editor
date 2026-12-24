@@ -11,21 +11,10 @@
  * Headless and pure (no DOM, no engine): `@nge/ui`'s `RecoveryBanner`
  * renders the notice, a host with its own chrome can word it differently.
  */
+import { t, tn } from './i18n';
 import type { RecoveryNotice } from './recovery';
 import type { ExportNote, ExportNoteKind } from './types';
 
-function plural(n: number, one: string, many: string): string {
-    return n === 1 ? one : many;
-}
-
-/** `1 picture has` / `3 pictures have`, ... */
-function pictures(n: number, one: string, many: string): string {
-    return `${n} ${plural(n, 'picture', 'pictures')} ${plural(n, one, many)}`;
-}
-
-function characters(n: number, one: string, many: string): string {
-    return `${n} ${plural(n, 'character', 'characters')} ${plural(n, one, many)}`;
-}
 
 /** What a kind is about: something missing from the pages (a picture, text,
  *  what a see-through shape covers), a complete file with an accessibility
@@ -42,70 +31,130 @@ interface NoteCopy {
 const COPY: Record<ExportNoteKind, NoteCopy> = {
     PictureDataMissing: {
         about: 'picture',
-        line: (n) => `${pictures(n.count, 'has', 'have')} no data in the document.`,
+        line: (n) =>
+            tn(
+                n.count,
+                '1 picture has no data in the document.',
+                '{n} pictures have no data in the document.',
+            ),
     },
     PictureFormatUnsupported: {
         about: 'picture',
         line: (n) => {
-            const formats = n.formats?.length ? ` (${n.formats.join(', ')})` : '';
-            return (
-                `${pictures(n.count, 'is', 'are')} in a format ` +
-                `a PDF cannot carry${formats}.`
-            );
+            const formats = n.formats?.join(t(', '));
+            return formats
+                ? tn(
+                      n.count,
+                      '1 picture is in a format a PDF cannot carry ({formats}).',
+                      '{n} pictures are in a format a PDF cannot carry ({formats}).',
+                      { formats },
+                  )
+                : tn(
+                      n.count,
+                      '1 picture is in a format a PDF cannot carry.',
+                      '{n} pictures are in a format a PDF cannot carry.',
+                  );
         },
     },
     PictureEncodingUnsupported: {
         about: 'picture',
         line: (n) =>
-            `${pictures(n.count, 'uses', 'use')} colours or a compression this kind of PDF ` +
-            'cannot carry (CMYK, for example).',
+            tn(
+                n.count,
+                '1 picture uses colours or a compression this kind of PDF cannot carry (CMYK, ' +
+                    'for example).',
+                '{n} pictures use colours or a compression this kind of PDF cannot carry (CMYK, ' +
+                    'for example).',
+            ),
     },
     PictureDamaged: {
         about: 'picture',
-        line: (n) => `${pictures(n.count, 'is', 'are')} damaged and could not be read.`,
+        line: (n) =>
+            tn(
+                n.count,
+                '1 picture is damaged and could not be read.',
+                '{n} pictures are damaged and could not be read.',
+            ),
     },
     PictureTooLarge: {
         about: 'picture',
-        line: (n) => `${pictures(n.count, 'has', 'have')} too many pixels for a PDF.`,
+        line: (n) =>
+            tn(
+                n.count,
+                '1 picture has too many pixels for a PDF.',
+                '{n} pictures have too many pixels for a PDF.',
+            ),
     },
     PictureBudgetSpent: {
         about: 'picture',
         line: (n) =>
-            `${pictures(n.count, 'was', 'were')} left out because the document holds more ` +
-            'picture data than one PDF can take.',
+            tn(
+                n.count,
+                '1 picture was left out because the document holds more picture data than one ' +
+                    'PDF can take.',
+                '{n} pictures were left out because the document holds more picture data than ' +
+                    'one PDF can take.',
+            ),
     },
     TextFontMissing: {
         about: 'text',
         line: (n) =>
-            `${characters(n.count, 'uses', 'use')} a font that could not be put in the PDF.`,
+            tn(
+                n.count,
+                '1 character uses a font that could not be put in the PDF.',
+                '{n} characters use a font that could not be put in the PDF.',
+            ),
     },
     TextNotDrawable: {
         about: 'text',
         line: (n) => {
-            const which = n.characters?.length ? `: ${n.characters.join(' ')}` : '.';
-            return `${characters(n.count, 'is', 'are')} in none of the fonts that are loaded${which}`;
+            const which = n.characters?.join(' ');
+            return which
+                ? tn(
+                      n.count,
+                      '1 character is in none of the fonts that are loaded: {which}',
+                      '{n} characters are in none of the fonts that are loaded: {which}',
+                      { which },
+                  )
+                : tn(
+                      n.count,
+                      '1 character is in none of the fonts that are loaded.',
+                      '{n} characters are in none of the fonts that are loaded.',
+                  );
         },
     },
     TextNotPlaceable: {
         about: 'text',
-        line: (n) => `${characters(n.count, 'has', 'have')} no usable position on the page.`,
+        line: (n) =>
+            tn(
+                n.count,
+                '1 character has no usable position on the page.',
+                '{n} characters have no usable position on the page.',
+            ),
     },
     TransparencyFlattened: {
         about: 'drawing',
         line: (n) =>
-            n.count === 1
-                ? '1 see-through fill or line is solid, so what lies under it does not show.'
-                : `${n.count} see-through fills or lines are solid, so what lies under them does not show.`,
+            tn(
+                n.count,
+                '1 see-through fill or line is solid, so what lies under it does not show.',
+                '{n} see-through fills or lines are solid, so what lies under them does not show.',
+            ),
     },
     PictureWithoutAltText: {
         about: 'accessibility',
         line: (n) =>
-            `${pictures(n.count, 'has', 'have')} no alternative text: ` +
-            'a screen reader only says that there is an image.',
+            tn(
+                n.count,
+                '1 picture has no alternative text: a screen reader only says that there is an ' +
+                    'image.',
+                '{n} pictures have no alternative text: a screen reader only says that there is ' +
+                    'an image.',
+            ),
     },
     WrittenUnpacked: {
         about: 'complete',
-        line: () => 'The file is larger than usual; nothing is missing from it.',
+        line: () => t('The file is larger than usual; nothing is missing from it.'),
     },
 };
 
@@ -143,24 +192,26 @@ export function exportNotices(notes: readonly ExportNote[]): RecoveryNotice[] {
         return [
             {
                 kind: 'export-notes',
-                title: 'The PDF has pictures without a description',
-                detail: 'The PDF shows everything, but not everyone can read it:',
+                title: t('The PDF has pictures without a description'),
+                detail: t('The PDF shows everything, but not everyone can read it:'),
                 lines: told.map(describeExportNote),
-                action: 'Add alternative text to the pictures in Word, then export again.',
+                action: t('Add alternative text to the pictures in Word, then export again.'),
             },
         ];
     }
     return [
         {
             kind: 'export-notes',
-            title: 'Some of the document is missing from the PDF',
-            detail: 'What was left out of the export or print, and why:',
+            title: t('Some of the document is missing from the PDF'),
+            detail: t('What was left out of the export or print, and why:'),
             lines: told.map(describeExportNote),
-            action: missing.some((n) => COPY[n.kind].about === 'picture')
-                ? PICTURE_ACTION
-                : missing.some((n) => COPY[n.kind].about === 'text')
-                  ? TEXT_ACTION
-                  : DRAWING_ACTION,
+            action: t(
+                missing.some((n) => COPY[n.kind].about === 'picture')
+                    ? PICTURE_ACTION
+                    : missing.some((n) => COPY[n.kind].about === 'text')
+                      ? TEXT_ACTION
+                      : DRAWING_ACTION,
+            ),
         },
     ];
 }

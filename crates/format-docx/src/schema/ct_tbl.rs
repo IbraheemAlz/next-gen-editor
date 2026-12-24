@@ -104,6 +104,9 @@ pub fn tc_pr_child_is_modeled(name: &[u8]) -> bool {
             | b"w:shd"
             | b"w:tcMar"
             | b"w:vAlign"
+            | b"w:noWrap"
+            | b"w:textDirection"
+            | b"w:tcFitText"
     )
 }
 
@@ -232,7 +235,8 @@ mod tests {
         assert!(tr_pr_child_is_modeled(b"w:gridBefore"));
         assert!(!tr_pr_child_is_modeled(b"w:jc"));
         assert!(tc_pr_child_is_modeled(b"w:tcMar"));
-        assert!(!tc_pr_child_is_modeled(b"w:noWrap"));
+        assert!(tc_pr_child_is_modeled(b"w:noWrap"));
+        assert!(!tc_pr_child_is_modeled(b"w:hideMark"));
         assert_eq!(child_is_modeled(b"w:tblGrid", b"w:gridCol"), None);
     }
 }

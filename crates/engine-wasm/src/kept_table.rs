@@ -12,7 +12,8 @@
 //! - the width of the column of text: part of what a kept table is found by;
 //! - the columns: a row whose lines fit the new ones too is moved into them
 //!   ([`TablePlan::take_in`]), any other laid out again;
-//! - the formatting the table gives the row: compared here;
+//! - the formatting the table gives the row: compared here (where a row
+//!   stands is not kept, [`TablePlan::table_box`] says it anew);
 //! - the rows it is merged with, and whether it is the last one:
 //!   [`KeptTable::renew`] lays out such rows with the changed ones.
 //!
@@ -59,8 +60,9 @@ pub(crate) struct RowAsks {
     rows: Vec<Option<Rc<[CellAsk]>>>,
 }
 
-/// `[longest word, widest line]` of a cell, its paddings aside.
-pub(crate) type CellAsk = [f32; 2];
+/// `[longest word, widest line, widest line that may not wrap]` of a cell, its
+/// paddings aside; the last is 0 where all may (issue #1061).
+pub(crate) type CellAsk = [f32; 3];
 
 /// The two solves measure the widest line each in its own way.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -167,6 +169,9 @@ impl KeptTables {
         available_width_px: f32,
         next_id: &mut u32,
     ) -> TableBox {
+        /* Issue #915 — the rows that take room, the very ones of `table`. */
+        let shown = tl.shown(table);
+        let table = shown.as_deref().map_or(table, |(seen, _)| seen);
         let last = self.take(table, available_width_px);
         let ((kept, mut laid), notes) = with_captured_notes(|| {
             let renewed = last.and_then(|last| last.renew(tl, table));
@@ -175,6 +180,11 @@ impl KeptTables {
         for (row, count) in laid.rows.iter_mut().zip(&kept.paragraphs) {
             row.first_paragraph = *next_id;
             *next_id += count;
+        }
+        if let Some((_, rows)) = shown.as_deref() {
+            for row in &mut laid.rows {
+                row.source_row = rows[row.source_row as usize];
+            }
         }
         if tl.nesting_capped {
             note_layout_degradation(LayoutDegradeReason::NestingCapped);
@@ -215,7 +225,7 @@ impl KeptTable {
         let plan = TablePlan::new(tl, table, available_width_px, 0);
         let asks = tl.asks.take().unwrap_or_default();
         let mut rows = plan.lay_out(tl, 0..table.rows.len());
-        plan.settle(&mut rows, 0);
+        plan.settle(tl, &mut rows, 0);
         let kept = Self {
             table: table.clone(),
             available_width_px,
@@ -317,7 +327,7 @@ impl KeptTable {
         let first = stale.iter().position(|&s| s).unwrap_or(new.len());
         if let Some(i) = first.checked_sub(1).filter(|&i| !tied[i]) {
             let mut again = plan.lay_out(tl, i..i + 1);
-            plan.settle(&mut again, i);
+            plan.settle(tl, &mut again, i);
             again.iter_mut().for_each(|row| _ = number_row(row));
             let known = &rows[i];
             let same = again.iter().all(|row| {
@@ -336,7 +346,7 @@ impl KeptTable {
         while from < new.len() {
             let run = from + stale[from..].iter().take_while(|&&s| s).count();
             let mut fresh = plan.lay_out(tl, from..run);
-            plan.settle(&mut fresh, from);
+            plan.settle(tl, &mut fresh, from);
             for (i, mut row) in (from..run).zip(fresh) {
                 paragraphs[i] = number_row(&mut row);
                 rows[i] = row;

@@ -266,49 +266,18 @@ pub enum MediaFormat {
     Other(&'static str),
 }
 
-/// Identify a media part by its magic bytes, falling back to the
-/// relationship's content type for the formats without a reliable magic
-/// (WMF without a placeable header, SVG).
+/// What a media part is ([`engine::media::image_type`]). A type that is only
+/// declared is taken at its word: its decoder reports the damage.
 pub fn sniff(data: &[u8], content_type: &str) -> MediaFormat {
-    if data.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return MediaFormat::Png;
+    match engine::media::image_type(data, content_type) {
+        Some("image/png") => MediaFormat::Png,
+        Some("image/jpeg") => MediaFormat::Jpeg,
+        Some("image/gif") => MediaFormat::Gif,
+        Some("image/webp") => MediaFormat::WebP,
+        Some("image/bmp") => MediaFormat::Bmp,
+        Some("image/tiff") => MediaFormat::Tiff,
+        other => MediaFormat::Other(engine::media::format_name(other)),
     }
-    if data.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        return MediaFormat::Jpeg;
-    }
-    if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") {
-        return MediaFormat::Gif;
-    }
-    if data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"WEBP" {
-        return MediaFormat::WebP;
-    }
-    if data.len() >= 44 && data[0..4] == [1, 0, 0, 0] && &data[40..44] == b" EMF" {
-        return MediaFormat::Other("EMF");
-    }
-    if data.starts_with(&[0xD7, 0xCD, 0xC6, 0x9A]) {
-        return MediaFormat::Other("WMF");
-    }
-    if data.starts_with(b"BM") {
-        return MediaFormat::Bmp;
-    }
-    if data.starts_with(b"II*\0") || data.starts_with(b"MM\0*") {
-        return MediaFormat::Tiff;
-    }
-    let ct = content_type.to_ascii_lowercase();
-    let by_type = match ct.as_str() {
-        "image/x-wmf" | "image/wmf" => "WMF",
-        "image/x-emf" | "image/emf" => "EMF",
-        "image/svg+xml" => "SVG",
-        /* Declared GIF / WebP / BMP / TIFF without the magic: the decoder
-        reports the corruption as `Malformed`, matching the format the
-        relationship claims rather than a generic "unknown". */
-        "image/gif" => return MediaFormat::Gif,
-        "image/webp" => return MediaFormat::WebP,
-        "image/bmp" | "image/x-bmp" | "image/x-ms-bmp" => return MediaFormat::Bmp,
-        "image/tiff" | "image/tiff-fx" => return MediaFormat::Tiff,
-        _ => "unknown",
-    };
-    MediaFormat::Other(by_type)
 }
 
 /// Turn one media part into a [`PreparedImage`]. `allow_cmyk` is false under
@@ -1318,6 +1287,26 @@ fn prepare_tiff(
     alpha_mode: AlphaMode,
     allow_cmyk: bool,
 ) -> Result<PreparedImage, ImageSkipReason> {
+    let (mut decoder, layout) = open_tiff(data, allow_cmyk)?;
+    let result = decoder
+        .read_image()
+        .map_err(|e| malformed(&format!("TIFF data: {e}")))?;
+    let tiff::decoder::DecodingResult::U8(buf) = result else {
+        return Err(ImageSkipReason::UnsupportedEncoding {
+            detail: "TIFF sample width other than 8 bits".to_string(),
+        });
+    };
+    split_samples(layout, &buf, alpha_mode)
+}
+
+/// The decoder of a TIFF file with 8-bit samples and what its pixels are;
+/// no pixel is read yet.
+#[cfg(feature = "tiff")]
+#[allow(clippy::type_complexity)]
+fn open_tiff(
+    data: &[u8],
+    allow_cmyk: bool,
+) -> Result<(tiff::decoder::Decoder<Cursor<&[u8]>>, PixelLayout), ImageSkipReason> {
     let decoder = tiff::decoder::Decoder::new(Cursor::new(data))
         .map_err(|e| malformed(&format!("TIFF header: {e}")))?;
     /* Issue #208 — tighten the crate's own internal-allocation ceilings
@@ -1358,24 +1347,114 @@ fn prepare_tiff(
             });
         }
     };
-    let result = decoder
-        .read_image()
-        .map_err(|e| malformed(&format!("TIFF data: {e}")))?;
-    let tiff::decoder::DecodingResult::U8(buf) = result else {
-        return Err(ImageSkipReason::UnsupportedEncoding {
-            detail: "TIFF sample width other than 8 bits".to_string(),
-        });
-    };
-    let stride = color_channels + usize::from(has_alpha);
     let layout = PixelLayout {
         width,
         height,
         color: out_color,
         color_channels,
         has_alpha,
-        row_bytes: width as usize * stride,
+        row_bytes: width as usize * (color_channels + usize::from(has_alpha)),
     };
-    split_samples(layout, &buf, alpha_mode)
+    Ok((decoder, layout))
+}
+
+/// Issue #1082 — whether [`tiff_as_png`] reads this file, told from its
+/// header: what its pixels are and how they are packed.
+pub fn reads_tiff(data: &[u8]) -> bool {
+    #[cfg(feature = "tiff")]
+    {
+        use tiff::tags::{CompressionMethod as C, Tag};
+        let Ok((mut decoder, _)) = open_tiff(data, true) else {
+            return false;
+        };
+        let packed = decoder.find_tag_unsigned::<u16>(Tag::Compression);
+        matches!(
+            packed.map(|c| C::from_u16_exhaustive(c.unwrap_or(1))),
+            Ok(C::None | C::LZW | C::ModernJPEG | C::Deflate | C::OldDeflate | C::PackBits)
+        )
+    }
+    #[cfg(not(feature = "tiff"))]
+    {
+        let _ = data;
+        false
+    }
+}
+
+/// Issue #1082 — a TIFF file as a PNG one, for the browser, which reads no
+/// TIFF: what the PDF export embeds of it. `None` when it does not decode.
+pub fn tiff_as_png(data: &[u8]) -> Option<Vec<u8>> {
+    let img = prepare_image(data, "image/tiff", AlphaMode::SoftMask, true).ok()?;
+    let rgb: Vec<u8>;
+    let (channels, samples) = match (img.color, img.encoding) {
+        (_, ImageEncoding::Dct) => return None,
+        (ImageColor::Gray, ImageEncoding::Raw) => (1, &img.data),
+        (ImageColor::Rgb, ImageEncoding::Raw) => (3, &img.data),
+        (ImageColor::Cmyk, ImageEncoding::Raw) => {
+            let ink = |v: u8, k: u8| {
+                let light = u32::from(255 - v) * u32::from(255 - k);
+                ((light + 127) / 255) as u8
+            };
+            rgb = img
+                .data
+                .chunks_exact(4)
+                .flat_map(|p| [ink(p[0], p[3]), ink(p[1], p[3]), ink(p[2], p[3])])
+                .collect();
+            (3, &rgb)
+        }
+    };
+    let Some(alpha) = &img.alpha else {
+        return engine::png_file(img.width, img.height, channels, samples);
+    };
+    let rgba: Vec<u8> = samples
+        .chunks_exact(channels)
+        .zip(alpha)
+        .flat_map(|(c, a)| match *c {
+            [r, g, b] => [r, g, b, *a],
+            _ => [c[0], c[0], c[0], *a],
+        })
+        .collect();
+    engine::png_file(img.width, img.height, 4, &rgba)
+}
+
+/// Issue #1033 — a decoded picture in Word's washout: first its colours, then,
+/// where the profile takes no transparency, its clear parts are laid on the
+/// paper. The samples of a JPEG stay in its file.
+pub(crate) fn washed_out(
+    mut img: PreparedImage,
+    alpha_mode: AlphaMode,
+) -> Result<PreparedImage, ImageSkipReason> {
+    if img.encoding == ImageEncoding::Dct {
+        return Ok(img);
+    }
+    for v in &mut img.data {
+        *v = match img.color {
+            /* Ink, not light. */
+            ImageColor::Cmyk => 255 - engine::washed_out(255 - *v),
+            _ => engine::washed_out(*v),
+        };
+    }
+    let Some(alpha) = img.alpha.take_if(|_| alpha_mode != AlphaMode::SoftMask) else {
+        return Ok(img);
+    };
+    let color_channels = match img.color {
+        ImageColor::Gray => 1,
+        ImageColor::Rgb => 3,
+        ImageColor::Cmyk => 4,
+    };
+    let mut pixels = Vec::with_capacity(img.data.len() + alpha.len());
+    for (color, a) in img.data.chunks_exact(color_channels).zip(alpha) {
+        pixels.extend_from_slice(color);
+        pixels.push(a);
+    }
+    let layout = PixelLayout {
+        width: img.width,
+        height: img.height,
+        color: img.color,
+        color_channels,
+        has_alpha: true,
+        row_bytes: img.width as usize * (color_channels + 1),
+    };
+    split_samples(layout, &pixels, alpha_mode)
 }
 
 /// Source-over composite of one 8-bit channel onto the opaque `paper`,
@@ -1744,7 +1823,9 @@ mod tests {
         assert_eq!(sniff(b"RIFF\0\0\0\0WEBPVP8 ", ""), MediaFormat::WebP);
         assert_eq!(sniff(b"????", "image/gif"), MediaFormat::Gif);
         assert_eq!(sniff(b"????", "image/webp"), MediaFormat::WebP);
-        assert_eq!(sniff(b"BM\0\0\0\0", ""), MediaFormat::Bmp);
+        let mut bmp = b"BM".to_vec();
+        bmp.resize(54, 0);
+        assert_eq!(sniff(&bmp, ""), MediaFormat::Bmp);
         assert_eq!(sniff(b"II*\0", ""), MediaFormat::Tiff);
         assert_eq!(sniff(b"MM\0*", ""), MediaFormat::Tiff);
         assert_eq!(sniff(b"????", "image/bmp"), MediaFormat::Bmp);

@@ -64,10 +64,8 @@ fn blocks(text: &str) -> Vec<LayoutBlock> {
     vec![LayoutBlock::Paragraph(paragraph(text))]
 }
 
-/// The runs of a page with `body` and `floats`: the glyph count tells them
-/// apart.
-fn runs(body: Vec<LayoutBlock>, floats: Vec<FloatBox>) -> Vec<GlyphRun> {
-    let page = PageBox {
+fn page(body: Vec<LayoutBlock>, floats: Vec<FloatBox>) -> PageBox {
+    PageBox {
         size: Size {
             width: 500.0,
             height: 600.0,
@@ -85,8 +83,17 @@ fn runs(body: Vec<LayoutBlock>, floats: Vec<FloatBox>) -> Vec<GlyphRun> {
         page_number: 1,
         floats,
         decor: Default::default(),
-    };
-    let cmds = build_single_page_scene(&page).cmds;
+    }
+}
+
+/// The runs of a page with `body` and `floats`: the glyph count tells them
+/// apart.
+fn runs(body: Vec<LayoutBlock>, floats: Vec<FloatBox>) -> Vec<GlyphRun> {
+    runs_of(&page(body, floats))
+}
+
+fn runs_of(page: &PageBox) -> Vec<GlyphRun> {
+    let cmds = build_single_page_scene(page).cmds;
     cmds.into_iter()
         .filter_map(|c| match c {
             DisplayCmd::DrawGlyphRun(run) => Some(run),
@@ -165,6 +172,39 @@ fn text_over_a_box_behind_the_text_is_composited() {
     assert_eq!(of(&runs, 3), (None, true), "on the box");
     assert_eq!(of(&runs, 4), (None, false), "on the paper");
     assert_eq!(of(&runs, 1), (Some(GREEN), false), "the box's own text");
+}
+
+/// Issue #1009 - all of a header lies under the body: its boxes "in front of
+/// text" too, and its own words where it reaches into the text. The header's
+/// words lie over its box behind them, and under the one in front.
+#[test]
+fn text_over_a_header_is_composited() {
+    let header = |text: &str, y: f32, behind: bool| FloatBox {
+        anchor: FloatAnchorRef::Header {
+            block: 0,
+            cell: None,
+        },
+        ..text_box([40.0, y, 200.0], text, Some(GREEN), behind, Vec::new())
+    };
+    let line = |text: &str, y: f32| {
+        let mut p = paragraph(text);
+        p.origin.y = y;
+        LayoutBlock::Paragraph(p)
+    };
+    let body = vec![line("ab", 0.0), line("abc", 200.0), line("abcd", 400.0)];
+    let floats = vec![header("x", 240.0, false), header("abcdefgh", 95.0, true)];
+    let mut page = page(body, floats);
+    page.header = Some(layout::HeaderFooterBox {
+        blocks: vec![line("abcde", 0.0), line("abcdef", 60.0)],
+        source_rid: None,
+    });
+    page.header_offset = 40.0;
+    let runs = runs_of(&page);
+    assert_eq!(of(&runs, 2), (None, true), "over the header's words");
+    assert_eq!(of(&runs, 3), (None, true), "over the header's box");
+    assert_eq!(of(&runs, 4), (None, false), "on the paper");
+    assert_eq!(of(&runs, 5), (None, false), "the header, on the paper");
+    assert_eq!(of(&runs, 6), (None, true), "the header, over its own box");
 }
 
 /// A box without a fill may lie on anything; so may one inside a filled box.

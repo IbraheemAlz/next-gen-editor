@@ -188,7 +188,7 @@ fn default_style_and_explicit_sources_follow_the_cascade_level() {
     let r = caret_at(&mut e, 0, 2);
     assert_eq!(r.sources, sources(FontSource::Default, FontSource::Default));
     assert_eq!(r.formats.latin.font_family, "test-latin");
-    assert_eq!(r.latin, "Test Latin");
+    assert_eq!(r.latin, "Liberation Sans", "the name the font gives itself");
     assert_eq!(r.formats.latin.font_size, 16.0, "the layout default size");
 
     doc.style_run_defaults = SpanStyle {

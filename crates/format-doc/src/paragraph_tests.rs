@@ -278,9 +278,13 @@ fn tab_stops_change_those_of_the_style() {
         &[clear(3000), point],
         &[clear(720)],
     ];
-    for (i, p) in body(&d).into_iter().enumerate() {
-        assert_eq!(p.props.tab_stops, shown[i], "{i}");
-        assert_eq!(p.direct_overrides.tab_stops, own[i], "{i}");
+    let saved = format_docx::save_docx(&d).expect("it saves");
+    let again = format_docx::read_docx(&saved).expect("it opens").document;
+    for doc in [&d, &again] {
+        for (i, p) in body(doc).into_iter().enumerate() {
+            assert_eq!(p.props.tab_stops, shown[i], "{i}");
+            assert_eq!(p.direct_overrides.tab_stops, own[i], "{i}");
+        }
     }
 }
 

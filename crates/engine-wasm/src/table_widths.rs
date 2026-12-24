@@ -13,7 +13,8 @@
 //! - The table is as wide as `<w:tblW>` asks (a percentage is of the band),
 //!   else as wide as its columns together when each of them asks for a
 //!   width. Then the columns share a surplus or a shortage: first the ones
-//!   that asked for nothing, then all in proportion.
+//!   that asked for nothing, then all in proportion; last the ones whose
+//!   text may not wrap (issue #1061, [`crate::cell_flow`]).
 //! - With no width for the table and a column of its own free, the table is
 //!   as wide as its content and is not stretched to the margins.
 //!
@@ -27,6 +28,9 @@
 use engine::AskedWidth;
 
 use super::*;
+
+/// Wider than any page (22 in): nothing wraps.
+pub(crate) const UNWRAPPED_TWIPS: i32 = 8 * 1584 * 20;
 
 /// The column widths of an autofit `table` that states any
 /// (module docs), once per (table, width, role) per top-level layout.
@@ -80,7 +84,18 @@ fn solve(
     };
     let to_px = |w: i32| twips_to_layout_px(w, scale);
     let asked = table.asked_widths(n, target.unwrap_or(band), to_px, hint);
-    let (floor, content) = content_columns(tl, table, n, band, depth);
+    let Contents {
+        mut floor,
+        lines: content,
+        whole,
+        kept,
+    } = content_columns(tl, table, n, band, depth);
+    /* Issue #1061 — a column grows with a line that may not wrap while the
+    table has the room. */
+    let grown: Vec<f32> = floor.iter().zip(&whole).map(|(f, l)| f.max(*l)).collect();
+    if whole.iter().any(|w| *w > 0.0) && grown.iter().sum::<f32>() <= target.unwrap_or(band) {
+        floor = grown;
+    }
 
     let mut natural: Vec<f32> = (0..n)
         .map(|i| match asked[i] {
@@ -139,6 +154,9 @@ fn solve(
         }
     } else if total > goal {
         shrink(&mut natural, &floor, goal, |i| !fixed[i]);
+        if sum(&natural) > goal && kept.iter().any(|k| *k) {
+            shrink(&mut natural, &floor, goal, |i| !kept[i]);
+        }
         if sum(&natural) > goal {
             shrink(&mut natural, &floor, goal, |_| true);
         }
@@ -172,27 +190,45 @@ pub(crate) fn shrink(widths: &mut [f32], floor: &[f32], goal: f32, may: impl Fn(
     }
 }
 
-/// `(longest word, widest line)` per grid column, cell padding included.
+/// What the cells hold, per grid column, cell padding included.
+struct Contents {
+    /// The longest word.
+    floor: Vec<f32>,
+    /// The widest line.
+    lines: Vec<f32>,
+    /// The widest line that may not wrap, 0 for none.
+    whole: Vec<f32>,
+    /// Whether the width a cell states stands to the last.
+    kept: Vec<bool>,
+}
+
 fn content_columns(
     tl: &mut TableLayout<'_, '_>,
     table: &engine::Table,
     n: usize,
     band: f32,
     depth: u32,
-) -> (Vec<f32>, Vec<f32>) {
+) -> Contents {
     let (mut floor, mut natural) = (vec![0.0_f32; n], vec![0.0_f32; n]);
+    let (mut whole, mut kept) = (vec![0.0_f32; n], vec![false; n]);
     let styled = tl.styled(table, depth);
     let mut spanning: Vec<(usize, usize, f32, f32)> = Vec::new();
     for (ri, row) in table.rows.iter().enumerate() {
+        let spot = |ri: usize, ci: usize| cell_flow::CellSpot {
+            format: &styled.format,
+            at: (ri, ci),
+            cell: &row.cells[ci],
+            depth,
+        };
         let asking = (kept_table::Asking::Stated, band);
         let asks = kept_table::row_asks(tl, table, ri, asking, |tl, ci| {
             let cell = &row.cells[ci];
             if matches!(cell.props.v_merge, engine::VMergeRole::Continue) {
-                return [0.0; 2];
+                return kept_table::CellAsk::default();
             }
-            let layer = styled.format.layer(ri, ci);
-            let (word, line) = content_widths(tl, &cell.blocks, band, depth + 1, layer);
-            [word, line]
+            let spot = spot(ri, ci);
+            let (word, line) = content_widths(tl, spot, band);
+            [word, line, spot.unwrapped(line).unwrap_or(0.0)]
         });
         for (ci, start, span) in row.grid_extents() {
             let cell = &row.cells[ci];
@@ -203,7 +239,15 @@ fn content_columns(
             margins, or the half of a border that is thicker. */
             let pad = styled.rooms.padding(&styled.format, (ri, ci), tl.scale);
             let pad = pad.start + pad.end;
-            let [word, line] = asks[ci];
+            let [word, line, unwrapped] = asks[ci];
+            for w in whole.iter_mut().skip(start).take(span) {
+                if unwrapped > 0.0 {
+                    *w = w.max((unwrapped + pad) / span as f32);
+                }
+            }
+            if span == 1 && start < n {
+                kept[start] |= spot(ri, ci).keeps_its_width();
+            }
             if span == 1 {
                 if start < n {
                     floor[start] = floor[start].max(word + pad);
@@ -228,21 +272,25 @@ fn content_columns(
             }
         }
     }
-    (floor, natural)
+    Contents {
+        floor,
+        lines: natural,
+        whole,
+        kept,
+    }
 }
 
-/// `(longest word, widest unbroken line)` of a cell's `blocks`, indents
-/// included, as they are formatted.
+/// `(longest word, widest unbroken line)` of a cell, indents included, as
+/// they are formatted.
 fn content_widths(
     tl: &mut TableLayout<'_, '_>,
-    blocks: &[engine::Block],
+    spot: cell_flow::CellSpot<'_>,
     band: f32,
-    depth: u32,
-    layer: Option<&engine::TableCellLayer>,
 ) -> (f32, f32) {
-    let (word, mut line) = measure_unbreakable_width_at(tl, blocks, depth, layer);
-    if depth < MAX_TABLE_LAYOUT_DEPTH {
-        for t in blocks.iter().filter_map(engine::Block::as_table) {
+    let (word, mut line) = spot.widths(tl);
+    let depth = spot.depth + 1;
+    if depth < MAX_TABLE_LAYOUT_DEPTH && spot.turn().is_none() {
+        for t in spot.cell.blocks.iter().filter_map(engine::Block::as_table) {
             let columns = table_columns(tl, t, band, depth, GridRole::Floor);
             let styled = tl.styled(t, depth);
             let grid = table_width_of(&columns, styled.rooms.inside(band));
@@ -266,8 +314,6 @@ pub(crate) fn paragraph_widths(
     p: &engine::Paragraph,
     layer: Option<&engine::TableCellLayer>,
 ) -> (f32, f32) {
-    /// Wider than any page (22 in): nothing wraps.
-    const UNWRAPPED_TWIPS: i32 = 8 * 1584 * 20;
     let sctx = tl.sctx.in_cell(layer).measuring();
     let p = sctx.cell_paragraph(p);
     let (start, end, first, hanging) = effective_layout_indents(&p, tl.scale);

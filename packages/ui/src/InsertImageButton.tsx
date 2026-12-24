@@ -12,15 +12,17 @@ import { createSignal, For, Show, type Component } from 'solid-js';
 import {
     createEditorCommands,
     createEditorState,
+    PICTURE_FIT,
     readPictures,
     useEngine,
     type ImageFit,
 } from '@nge/core';
 import { createMenu } from './createMenu';
 import { Chevron, Icon } from './icons';
+import { t } from './language';
 import { protectionGate } from './protectionGate';
 
-const ACCEPT = 'image/png,image/jpeg,image/gif,image/webp';
+export const PICTURE_FILES = 'image/png,image/jpeg,image/gif,image/webp';
 
 const FIT_MODES: readonly { fit: ImageFit; label: string; hint: string }[] = [
     { fit: 'FitWidth', label: 'Fit width', hint: 'Never wider than the text' },
@@ -29,7 +31,7 @@ const FIT_MODES: readonly { fit: ImageFit; label: string; hint: string }[] = [
 ];
 
 export interface InsertImageButtonProps {
-    /** Default fit mode applied at insert. Default: `FitWidth`. */
+    /** Default fit mode applied at insert. Default: `PICTURE_FIT`. */
     defaultFit?: ImageFit;
 }
 
@@ -41,7 +43,7 @@ export const InsertImageButton: Component<InsertImageButtonProps> = (props) => {
     const gate = protectionGate(state, 'insertImageAtCaret');
     const menu = createMenu();
     const [busy, setBusy] = createSignal(false);
-    const [fit, setFit] = createSignal<ImageFit>(props.defaultFit ?? 'FitWidth');
+    const [fit, setFit] = createSignal<ImageFit>(props.defaultFit ?? PICTURE_FIT);
     let inputEl: HTMLInputElement | undefined;
 
     const onPick = async (files: File[]) => {
@@ -70,19 +72,19 @@ export const InsertImageButton: Component<InsertImageButtonProps> = (props) => {
             <button
                 class="nge-btn"
                 type="button"
-                aria-label="Insert image"
-                title={gate.title('Insert a picture from this device')}
+                aria-label={t('Insert image')}
+                title={gate.title(t('Insert a picture from this device'))}
                 disabled={disabled()}
                 onClick={() => inputEl?.click()}
             >
                 <Icon name="picture" />
-                <span class="nge-btn__word">Picture</span>
+                <span class="nge-btn__word">{t('Picture')}</span>
             </button>
             <button
                 class="nge-btn nge-split__arrow"
                 type="button"
-                aria-label="Picture size"
-                title={gate.title('How large the picture comes in')}
+                aria-label={t('Picture size')}
+                title={gate.title(t('How large the picture comes in'))}
                 disabled={disabled()}
                 {...menu.trigger}
             >
@@ -101,8 +103,8 @@ export const InsertImageButton: Component<InsertImageButtonProps> = (props) => {
                                     onClick={() => choose(mode.fit)}
                                 >
                                     <span>
-                                        {mode.label}
-                                        <span class="nge-menu__hint">{mode.hint}</span>
+                                        {t(mode.label)}
+                                        <span class="nge-menu__hint">{t(mode.hint)}</span>
                                     </span>
                                 </button>
                             </li>
@@ -114,7 +116,7 @@ export const InsertImageButton: Component<InsertImageButtonProps> = (props) => {
                 ref={(el) => (inputEl = el)}
                 type="file"
                 multiple
-                accept={ACCEPT}
+                accept={PICTURE_FILES}
                 style={{ display: 'none' }}
                 onChange={(e) => void onPick([...(e.currentTarget.files ?? [])])}
             />

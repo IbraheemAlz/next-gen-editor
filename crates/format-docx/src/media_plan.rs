@@ -38,7 +38,7 @@ use crate::opc::relationships::{Relationship, TargetMode, parse_relationships};
 use crate::opc::rows::{NewType, RelIds};
 use engine::drawing::{Drawing, ShapeFill};
 use engine::media::SharedBytes;
-use engine::{Block, DocumentTree, ImageBlob, InlineKind, InlineObject};
+use engine::{Block, DocumentTree, ImageBlob, InlineKind, InlineObject, NoteKind};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
@@ -218,6 +218,7 @@ pub(crate) fn media_extension_and_type(content_type: &str) -> (&'static str, &'s
         "image/tiff" => ("tiff", "image/tiff"),
         "image/x-emf" | "image/emf" => ("emf", "image/x-emf"),
         "image/x-wmf" | "image/wmf" => ("wmf", "image/x-wmf"),
+        "image/x-pict" | "image/pict" => ("pict", "image/x-pict"),
         "image/svg+xml" => ("svg", "image/svg+xml"),
         _ => ("bin", "application/octet-stream"),
     }
@@ -325,7 +326,8 @@ fn minted_drawing(io: &InlineObject) -> Option<&Drawing> {
 }
 
 /// `(story part, its references)` for every part the writer can emit: the
-/// body, each referenced header / footer, both note parts.
+/// body, each referenced header / footer, both note parts with the notes a
+/// save writes.
 fn references_by_part(doc: &DocumentTree) -> Vec<(StoryPart, BTreeSet<Reference>)> {
     let mut out = Vec::new();
     let mut found = BTreeSet::new();
@@ -341,20 +343,23 @@ fn references_by_part(doc: &DocumentTree) -> Vec<(StoryPart, BTreeSet<Reference>
         };
         out.push((part, found));
     });
-    for (part, stories) in [
-        (StoryPart::Footnotes, &doc.footnote_stories),
-        (StoryPart::Endnotes, &doc.endnote_stories),
+    /* Issue #1117 — a deleted note takes its pictures along. */
+    let referred = doc.all_note_reference_anchors();
+    for (part, kind) in [
+        (StoryPart::Footnotes, NoteKind::Footnote),
+        (StoryPart::Endnotes, NoteKind::Endnote),
     ] {
         let mut found = BTreeSet::new();
-        collect(stories.values().flat_map(|s| &s.body), &mut found);
+        let notes = crate::writer::written_notes(kind, doc, &referred);
+        collect(notes.iter().flat_map(|(_, s)| &s.body), &mut found);
         out.push((part, found));
     }
     out
 }
 
 /// What the pictures of `doc` weigh in the package a save writes: the ones it
-/// shows, and every one that came with its file (those parts are written back
-/// whatever became of the text).
+/// shows, and every one that came with its file (written back whatever became
+/// of the text, but for a deleted note's).
 pub fn saved_media_bytes(doc: &DocumentTree) -> u64 {
     let found = references_by_part(doc);
     let shown: HashSet<&String> = found
@@ -387,7 +392,7 @@ impl<'a> Package<'a> {
         self.parts.get(entry).copied()
     }
 
-    fn holds(&self, entry: &str) -> bool {
+    pub(crate) fn holds(&self, entry: &str) -> bool {
         self.parts.contains_key(entry)
     }
 
@@ -733,6 +738,16 @@ fn put_ids(blocks: &mut [Block], ids: &BTreeMap<Reference, String>) -> bool {
 }
 
 impl MediaPlan {
+    /// The parts the plan leads to: by its rows, and by the relationships of
+    /// a chart that was copied.
+    pub(crate) fn entries(&self) -> impl Iterator<Item = String> + '_ {
+        let rows = self.rows.values().flatten().map(|r| r.entry.clone());
+        let rels = self.parts.iter().filter(|p| p.kind == PartKind::Rels);
+        let targets = rels.filter_map(|p| parse_relationships(&p.data).ok());
+        let targets = targets.flat_map(|rels| rels.items).map(|r| r.target);
+        rows.chain(targets.filter_map(|t| Some(t.strip_prefix('/')?.to_string())))
+    }
+
     /// The relationship ids the plan declares.
     pub(crate) fn minted_ids(&self) -> impl Iterator<Item = String> + '_ {
         self.rows.values().flatten().map(|r| r.id.clone())
