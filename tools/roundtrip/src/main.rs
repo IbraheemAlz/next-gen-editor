@@ -51,6 +51,7 @@ mod revision_ids;
 mod revisions;
 mod run_content;
 mod settings_toggles;
+mod shapes;
 mod styles_patch;
 mod table_markup;
 mod table_merge;
@@ -463,6 +464,9 @@ fn run_default() -> Result<()> {
     /* Step 95 — issue #191: cropped / padded / turned / mirrored pictures;
     a resize or a drag changes its own numbers only. */
     picture_framing::run_picture_framing_roundtrip()?;
+    /* Step 165 — issue #856: shapes, groups, VML and the horizontal line are
+    written from their bytes; typing in one changes its text only. */
+    shapes::run_shapes_roundtrip()?;
 
     println!("\nPASS");
     Ok(())

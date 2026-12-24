@@ -44,6 +44,16 @@ fn inline(content: &str, uri: &str) -> String {
     )
 }
 
+/// The main part of `doc`, saved over its package.
+fn saved(archive: &crate::DocxArchive, doc: &DocumentTree) -> String {
+    let bytes = crate::write_docx(archive, doc).expect("save");
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("zip");
+    let mut out = String::new();
+    let mut part = zip.by_name("word/document.xml").expect("part");
+    std::io::Read::read_to_string(&mut part, &mut out).expect("utf-8");
+    out
+}
+
 /// The page of the reference document, shape by shape.
 #[test]
 fn every_kind_of_shape_is_read_from_a_page() {
@@ -320,14 +330,7 @@ fn a_group_is_a_text_box_only_with_one_text() {
         offset: 3,
     };
     let doc = archive.document.insert_text(end, "x");
-    let saved = crate::write_docx(&archive, &doc).expect("save");
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(saved)).expect("zip");
-    let mut out = String::new();
-    std::io::Read::read_to_string(
-        &mut zip.by_name("word/document.xml").expect("part"),
-        &mut out,
-    )
-    .expect("utf-8");
+    let out = saved(&archive, &doc);
     let drawing = xml
         .split_once("<w:drawing>")
         .and_then(|(_, r)| r.split_once("</w:drawing>"))
@@ -490,4 +493,65 @@ fn a_hostile_drawing_is_read_to_its_end() {
     let d = &drawings(&docx_of(&body(&inline(&group, "g")), &[], &[]))[0];
     assert_eq!(d.shapes.len(), 1);
     assert_eq!(d.first_beyond_bound(), None);
+}
+
+/// A resize or a drag is saved in the object's own numbers: a turned shape in
+/// an `mc:AlternateContent`, whose VML twin keeps the old ones, and a group
+/// drawn at another size than its transform says.
+#[test]
+fn a_resized_or_dragged_shape_is_saved() {
+    let member = "<wps:wsp><wps:spPr><a:xfrm rot=\"1800000\"><a:off x=\"0\" y=\"0\"/>\
+        <a:ext cx=\"1000000\" cy=\"500000\"/></a:xfrm><a:prstGeom prst=\"heart\"/></wps:spPr></wps:wsp>";
+    let floating = format!(
+        "<w:p><w:r><mc:AlternateContent><mc:Choice Requires=\"wps\"> <w:drawing>\
+         <wp:anchor behindDoc=\"0\" relativeHeight=\"2\"><wp:simplePos x=\"0\" y=\"0\"/>\
+         <wp:positionH relativeFrom=\"column\"><wp:posOffset>1000</wp:posOffset></wp:positionH>\
+         <wp:positionV relativeFrom=\"paragraph\"><wp:posOffset>2000</wp:posOffset></wp:positionV>\
+         <wp:extent cx=\"1000000\" cy=\"500000\"/><wp:wrapNone/><wp:docPr id=\"1\" name=\"Heart\"/>\
+         <a:graphic><a:graphicData uri=\"s\">{member}</a:graphicData></a:graphic></wp:anchor>\
+         </w:drawing></mc:Choice><mc:Fallback><w:pict><v:rect style=\"width:10pt;height:5pt\"/>\
+         </w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p>"
+    );
+    let group = format!(
+        "<wpg:wgp><wpg:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"600000\" cy=\"500000\"/>\
+         <a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"2000000\" cy=\"500000\"/></a:xfrm></wpg:grpSpPr>\
+         {member}</wpg:wgp>"
+    );
+    let group = inline(&group, "g");
+    let xml = body(&format!("{floating}{group}"));
+    let archive = read_docx(&docx_of(&xml, &[], &[])).expect("read");
+    let (first, second) = (engine::BlockPath::top(0), engine::BlockPath::top(1));
+    let doc = archive
+        .document
+        .resize_inline_image_at(&first, 0, 2_000_000, 250_000)
+        .move_floating_image_at(&first, 0, 3_000, 4_000)
+        .resize_inline_image_at(&second, 0, 500_000, 1_000_000);
+    let out = saved(&archive, &doc);
+
+    let size = |w: i64, h: i64| format!("cx=\"{w}\" cy=\"{h}\"");
+    let floating = floating
+        .replace(&size(1_000_000, 500_000), &size(2_000_000, 250_000))
+        .replace(">1000<", ">3000<")
+        .replace(">2000<", ">4000<");
+    let group = group
+        .replacen(&size(1_000_000, 500_000), &size(500_000, 1_000_000), 1)
+        .replace(&size(600_000, 500_000), &size(300_000, 1_000_000));
+    assert_eq!(out, body(&format!("{floating}{group}")));
+
+    let back = read_docx(&docx_of(&out, &[], &[])).expect("read again");
+    let frames: Vec<[i64; 4]> = objects(&back.document)
+        .iter()
+        .map(|o| {
+            let d = o.drawing.as_ref().expect("a drawing");
+            let f = d.shapes[0].frame;
+            [d.width_emu, d.height_emu, f.width_emu, f.height_emu]
+        })
+        .collect();
+    assert_eq!(
+        frames,
+        [
+            [2_000_000, 250_000, 2_000_000, 250_000],
+            [500_000, 1_000_000, 250_000, 1_000_000],
+        ]
+    );
 }

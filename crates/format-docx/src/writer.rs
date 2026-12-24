@@ -2965,14 +2965,15 @@ const OBJECT_REPLACE_UTF8: &str = "\u{FFFC}";
 /// rotation, flips) and (typed) anchor come out of a re-scan of the bytes.
 /// A resize or a drag makes the model diverge: the writer then changes only
 /// those numbers in the bytes (`schema::drawing_patch`, checked by this
-/// same re-scan) and regenerates from the typed fields when it cannot.
+/// same re-scan) and regenerates from the typed fields when it cannot. Issue
+/// #856 — an object that is no picture is held to its size and place alone.
 fn preserved_drawing_is_current(obj: &InlineObject, src: &[u8]) -> bool {
     let scan = scan_drawing(src);
     let (rel_id, cx, cy) = scan.image_fields();
     let same_image = matches!(
         &obj.kind,
         InlineKind::Image { rel_id: r, width_emu: w, height_emu: h, framing, .. }
-            if *r == rel_id && *w == cx && *h == cy && *framing == scan.framing
+            if (r.is_empty() || *r == rel_id) && *w == cx && *h == cy && *framing == scan.framing
     );
     same_image && scan.anchor == obj.anchor
 }
@@ -3020,13 +3021,16 @@ fn emit_inline_object(
             /* Issue #119 — verified passthrough of the source element
             (`<w:drawing>`, `<mc:AlternateContent>`, `<w:pict>`,
             `<w:object>`): byte-for-byte while the model agrees with it.
-            An object without a picture (a text box, shape, chart, OLE
-            object) has no typed regeneration and is ALWAYS written from
-            its bytes — never dropped. Issue #358 — bytes that are not
-            UTF-8 (junk the reader never decoded) are written lossily
-            instead of dropping the object. */
+            An object without a picture (a shape, chart, OLE object) has
+            no typed regeneration and is ALWAYS written from its bytes —
+            never dropped; a shape with the size and place it was given
+            (issue #856). Issue #358 — bytes that are not UTF-8 (junk the
+            reader never decoded) are written lossily instead of dropping
+            the object. */
+            let current = |bytes: &[u8]| preserved_drawing_is_current(obj, bytes);
+            let opaque = rel_id.is_empty() && obj.drawing.is_none();
             if let Some(bytes) = obj.source_xml.as_deref()
-                && (rel_id.is_empty() || preserved_drawing_is_current(obj, bytes))
+                && (opaque || current(bytes))
             {
                 open_source_run(style, src, out);
                 out.push_str(&String::from_utf8_lossy(bytes));
@@ -3040,7 +3044,7 @@ fn emit_inline_object(
                 .source_xml
                 .as_deref()
                 .and_then(|bytes| patch_drawing(obj, bytes))
-                .filter(|p| preserved_drawing_is_current(obj, p.as_bytes()))
+                .filter(|p| current(p.as_bytes()))
             {
                 open_source_run(style, src, out);
                 out.push_str(&patched);
@@ -3048,8 +3052,15 @@ fn emit_inline_object(
                 return;
             }
             if rel_id.is_empty() {
-                /* No picture and no bytes (a pre-#119 snapshot, or a
-                fragment the part root could not bind): nothing to write. */
+                /* A shape changed in a way the patch cannot express (a wrap,
+                VML: issue #941) keeps its old bytes. No picture and no bytes (a
+                pre-#119 snapshot, or a fragment the part root could not
+                bind): nothing to write. */
+                if let Some(bytes) = obj.source_xml.as_deref() {
+                    open_source_run(style, src, out);
+                    out.push_str(&String::from_utf8_lossy(bytes));
+                    out.push_str("</w:r>");
+                }
                 return;
             }
             match obj.anchor.as_deref() {
