@@ -28,7 +28,7 @@ fn plain(text: &str) -> engine::Paragraph {
     }
 }
 
-fn table_of(rows: Vec<Vec<Vec<engine::Block>>>) -> engine::Table {
+pub(super) fn table_of(rows: Vec<Vec<Vec<engine::Block>>>) -> engine::Table {
     let cols = rows.first().map_or(0, Vec::len);
     engine::Table {
         grid: vec![4000; cols],

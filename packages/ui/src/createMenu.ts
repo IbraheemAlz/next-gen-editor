@@ -13,8 +13,11 @@
  *     enabled takes focus itself so Escape still works;
  *   - ArrowUp / ArrowDown / Home / End move focus through the ENABLED items
  *     (wrapping) and the roving `tabindex` follows (exactly one item is 0);
- *   - Escape closes and returns focus to the trigger; Tab closes the whole
- *     tree, focuses the root trigger and lets the browser's Tab move on;
+ *   - Escape closes and gives the focus back to who had it when the menu
+ *     opened: the trigger (opened with the keys), or the document (with the
+ *     mouse, which takes nothing from it, issue #1155); a submenu to its item
+ *     of the parent. Tab closes the whole tree, focuses the root trigger and
+ *     lets the browser's Tab move on;
  *   - a submenu (`parent` option) opens on the forward arrow (Right in LTR,
  *     Left in RTL), leaves on the back arrow, and closes when its parent's
  *     focus moves to another item or the parent closes;
@@ -23,9 +26,9 @@
  *     `mouseleave` dismissal and no `focusout` dismissal: the shell's hidden
  *     input re-grabs focus on `pointerup`, i.e. BEFORE the click of a menu
  *     item, so a `focusout` close would unmount the item mid-click.
- *   - closing hands focus back to the trigger unless focus already moved to
- *     somewhere outside the menu (after a mouse click that is the editor's
- *     input, so typing continues; after Enter on an item it is the trigger);
+ *   - a choice hands the focus back the same way, unless it moved to
+ *     somewhere outside the menu already (after a mouse click that is the
+ *     editor's input, so typing continues);
  *   - a menu goes with the row of the ribbon it hangs from (`popupHost.ts`).
  *
  * The decisions (which key lands where) are the pure `menuNav.ts`; this file
@@ -70,9 +73,10 @@ export interface MenuOptions {
 }
 
 export interface CloseOptions {
-    /** Focus the trigger. Default: only when focus is inside the menu, on
-     *  the trigger, or lost to `<body>` (i.e. not already somewhere else). */
-    restoreFocus?: boolean;
+    /** Give the focus back; `'trigger'`: to the trigger, whoever had it.
+     *  Default: only when focus is inside the menu, on the trigger, or lost to
+     *  `<body>` (i.e. not already somewhere else). */
+    restoreFocus?: boolean | 'trigger';
 }
 
 /** Props to spread onto the trigger element (a `<button>`). */
@@ -161,6 +165,8 @@ export function createMenu(options: MenuOptions = {}): MenuController {
     let triggerEl: HTMLElement | undefined;
     let listEl: HTMLElement | undefined;
     let pendingEdge: 'first' | 'last' = 'first';
+    /* Who had the focus when it opened. */
+    let before: Element | null = null;
     const children = new Set<MenuController>();
 
     const focusInitial = (edge: 'first' | 'last') => {
@@ -191,7 +197,11 @@ export function createMenu(options: MenuOptions = {}): MenuController {
         const restore = o?.restoreFocus ?? focusIsInsideOrLost();
         /* Focus first, then unmount: the list's focused item must not be
            what disappears from under the browser's focus. */
-        if (restore) triggerEl?.focus();
+        if (restore) {
+            const had = restore === 'trigger' || before === document.body ? null : before;
+            const to = had instanceof HTMLElement && had.isConnected ? had : triggerEl;
+            to?.focus({ preventScroll: true });
+        }
         setOpenSignal(false);
     };
 
@@ -201,6 +211,7 @@ export function createMenu(options: MenuOptions = {}): MenuController {
             return;
         }
         pendingEdge = edge;
+        before = parent ? null : document.activeElement;
         setOpenSignal(true);
     };
 
@@ -274,7 +285,7 @@ export function createMenu(options: MenuOptions = {}): MenuController {
                 break;
             case 'close-all':
                 /* No preventDefault: Tab continues from the root trigger. */
-                controller.root().close({ restoreFocus: true });
+                controller.root().close({ restoreFocus: 'trigger' });
                 break;
             case 'pass':
                 break;

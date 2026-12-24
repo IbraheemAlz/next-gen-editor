@@ -275,6 +275,17 @@ impl<'a> Head<'a> {
         self.attr(i, b"val")
     }
 
+    /// The text element `i` starts with (`<w:instrText>`, `<w:t>`).
+    pub(crate) fn text(&self, i: usize) -> String {
+        let n = &self.nodes[i];
+        if n.empty {
+            return String::new();
+        }
+        let inner = &self.xml[n.tag.end..n.end.max(n.tag.end)];
+        let to = inner.iter().position(|&b| b == b'<');
+        decode(&inner[..to.unwrap_or(inner.len())])
+    }
+
     /// `ST_OnOff`: an element without a value is on.
     pub(crate) fn on(&self, i: usize) -> bool {
         !matches!(self.val(i).as_deref(), Some("0" | "false" | "off"))
@@ -1740,6 +1751,90 @@ impl SourceMarkup {
         if let Some(m) = slot.as_deref_mut() {
             m.markers = markers;
         }
+    }
+}
+
+/* ===========================================================
+Text that takes the place of a control's text (issue #1120).
+=========================================================== */
+
+/// The marker id of the innermost run-level control of `p` whose text the
+/// bytes `[s, e)` begin and which goes on taking text.
+fn begun_control(p: &Paragraph, s: u32, e: u32) -> Option<u32> {
+    let mut found = Vec::new();
+    run_controls(p, &[], &mut found);
+    let begun = found.iter().rev().find(|f| {
+        f.start.offset == s
+            && s < e
+            && e <= f.end.offset
+            && ContentControl::parse(f.xml).is_some_and(|c| c.continues_at_end())
+    })?;
+    let ControlSite::Run { marker, .. } = begun.site else {
+        return None;
+    };
+    match p.source_markup.as_deref()?.markers.get(marker)?.role {
+        MarkerRole::Open { id, .. } => Some(id),
+        _ => None,
+    }
+}
+
+impl SourceMarkup {
+    /// The `len` bytes at `at`, put in right in front of the control `id`,
+    /// are its text: its opener, and what stands in front of that, goes back
+    /// to `at`, and they are its first run's.
+    fn take_into_control(&mut self, id: u32, at: u32, len: u32) {
+        let end = at + len;
+        let opens = |m: &SourceMarker| matches!(m.role, MarkerRole::Open { id: i, .. } if i == id);
+        let Some(o) = self.markers.iter().position(|m| m.at == end && opens(m)) else {
+            return;
+        };
+        for m in &mut self.markers[..=o] {
+            m.at = m.at.min(at);
+        }
+        let front = self.runs.iter().position(|r| r.end == end);
+        let own = self.runs.iter().position(|r| r.start == end);
+        if let (Some(front), Some(own)) = (front, own) {
+            self.runs[front].end = at;
+            self.runs[own].start = at;
+        }
+    }
+}
+
+impl DocumentTree {
+    /// `after`, this document with `len` bytes put in at `at` in the place of
+    /// `[start, end)`. Where that was how a control's text begins, the text is
+    /// the control's: put in at its opener it stands in front of the control
+    /// (the travel rule of issue #245). Every command that puts text in the
+    /// place of text asks here, in review mode too, where the old text stays.
+    pub fn text_in_its_control(
+        &self,
+        after: Self,
+        (start, end): (&LogicalPos, &LogicalPos),
+        at: &LogicalPos,
+        len: u32,
+    ) -> Self {
+        let begun = (start.path == end.path && len > 0)
+            .then(|| self.paragraph_at_path(&start.path))
+            .flatten()
+            .and_then(|p| begun_control(p, start.offset, end.offset));
+        let Some(id) = begun else {
+            return after;
+        };
+        let mut out = after;
+        let _ = crate::mutate_paragraph_in_top(&mut out.blocks, &at.path, |p| {
+            if let Some(m) = p.source_markup.as_deref_mut() {
+                m.take_into_control(id, at.offset, len);
+            }
+        });
+        out
+    }
+
+    /// The controls that show nothing at all although their kind has a prompt
+    /// for that.
+    pub fn controls_without_prompt(&self) -> Vec<PlacedControl> {
+        let mut out = self.content_controls();
+        out.retain(|c| c.is_empty() && !c.control.placeholder && c.control.has_placeholder());
+        out
     }
 }
 

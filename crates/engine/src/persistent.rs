@@ -235,6 +235,14 @@ impl<T: Clone> Vector<T> {
         Arc::unwrap_or_clone(self.items.set(index, Arc::new(value)))
     }
 
+    /// [`Self::set`] of an element another list holds: it stays the same one.
+    ///
+    /// # Panics
+    /// When `index` is past the end.
+    pub fn share(&mut self, index: usize, value: Arc<T>) {
+        self.items.set(index, value);
+    }
+
     /// # Panics
     /// When `index` is past the end.
     pub fn remove(&mut self, index: usize) -> T {

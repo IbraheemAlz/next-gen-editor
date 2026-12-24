@@ -65,6 +65,7 @@ import {
     useEngine,
     type EngineHandle,
 } from '@nge/core';
+import { choiceList } from './choiceList';
 import { createMenu } from './createMenu';
 import { clampZoom, fitZoomFor, FitRequestLedger } from './fitWidth';
 import { Chevron, Icon, Tick } from './icons';
@@ -232,7 +233,7 @@ export const ZoomControls: Component = () => {
                 aria-label="Zoom level"
                 title="Zoom level"
                 value={scale().toString()}
-                onChange={(e) => void apply(parseFloat(e.currentTarget.value))}
+                {...choiceList((value) => void apply(parseFloat(value)))}
             >
                 <For each={PRESETS}>
                     {(p) => <option value={p.toString()}>{percent(p)}</option>}
