@@ -146,7 +146,7 @@ test('from a bare caret the Format Painter takes the paragraph along', async ({ 
     await tool(page, 'Format Painter').click();
     await click(page, plain!);
     const painted = paragraph(await savedXml(page), 'plain words');
-    expect(painted, 'the paragraph').toContain('<w:jc w:val="right"/>');
+    expect(painted, 'the paragraph').toContain('<w:jc w:val="end"/>');
     expect(painted, 'the clicked word alone').toMatch(
         /<w:t[^>]*>plain <\/w:t><\/w:r><w:r><w:rPr><w:b\/><w:sz w:val="36"\/>.*?<\/w:rPr><w:t[^>]*>words<\/w:t><\/w:r><w:r><w:t[^>]*> here</,
     );
