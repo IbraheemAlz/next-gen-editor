@@ -1936,10 +1936,10 @@ Moved to `.claude/rules/doc-import.md`.
 - **A field over several paragraphs is whole, or it is text** (#1177): ONE rule,
   `engine/src/whole_fields.rs`, asked by `push_edit` and by a decided revision,
   so no command looks for itself. What lost an end, or all between its ends,
-  loses the rest of its marks; an end exactly at the edge of a deletion stays;
-  what a file brought half stays half. In a table cell such a field is runs of
-  markup (its code, `FieldBuilder::stays_code`, and its `end`), which the same
-  rule reads.
+  loses the rest of its marks; an end exactly at the edge of a deletion stays
+  (`beside_gap`, and `pieces_inside` for a decided one: they agree); what a file
+  brought half stays half. In a table cell such a field is runs of markup (its
+  code, `FieldBuilder::stays_code`, and its `end`), which the same rule reads.
 - **Of two ends at one place the first in `Paragraph::fields` comes first**
   (#1171): a list may begin where another one ends, and an empty field has both
   its ends there. Read them with `field_ends`, sort with `sort_fields`, never by
