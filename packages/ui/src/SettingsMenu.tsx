@@ -1,11 +1,12 @@
 /**
  * SettingsMenu — the gear at the end of the status bar.
  *
- * Every user finds the language of the interface (issue #454) and the
- * telemetry opt-in here (issue #86). What only somebody
- * working on the editor needs is behind the host's `debugSurfaces` (issue
- * #863): which renderer is active and - issue #428 - the switch to the other
- * one IN PLACE when the engine offers `setRenderer` (`cmd.canSetRenderer`): the
+ * Every user finds the language of the interface (issue #454), their name on
+ * comments and changes (issue #1169) and the telemetry opt-in here (issue
+ * #86). What only somebody working on the editor needs is behind the host's
+ * `debugSurfaces` (issue #863): which renderer is active and - issue #428 -
+ * the switch to the other one IN PLACE when the engine offers `setRenderer`
+ * (`cmd.canSetRenderer`): the
  * #270 retire-respawn path restarts the engine as a recovery generation, so
  * the document, selection, undo history and zoom survive and the page never
  * reloads; and the Dev HUD, also on `Ctrl+Shift+D`. The HUD itself owns its
@@ -29,6 +30,8 @@ import {
 import { createMenu } from './createMenu';
 import { Icon, Tick } from './icons';
 import { chooseLanguage, t } from './language';
+import { reviewerName } from './reviewer';
+import { ReviewerDialog } from './ReviewerDialog';
 import './SettingsMenu.css';
 
 export const SettingsMenu: Component = () => {
@@ -36,6 +39,7 @@ export const SettingsMenu: Component = () => {
     const debug = useDebugSurfaces();
     const menu = createMenu();
     const hint = createUniqueId();
+    const [naming, setNaming] = createSignal(false);
 
     return (
         <div class="nge-menu-button">
@@ -91,6 +95,21 @@ export const SettingsMenu: Component = () => {
                     <button
                         class="nge-menu__item"
                         type="button"
+                        role="menuitem"
+                        title={t('The name on your comments, answers and recorded changes')}
+                        onClick={() => {
+                            menu.close();
+                            setNaming(true);
+                        }}
+                    >
+                        <Tick on={false} />
+                        {t('Your name…')}
+                        <bdi class="nge-menu__aside">{reviewerName()}</bdi>
+                    </button>
+                    <div class="nge-menu__separator" role="separator" />
+                    <button
+                        class="nge-menu__item"
+                        type="button"
                         role="menuitemcheckbox"
                         aria-checked={telemetry.enabled()}
                         aria-labelledby={`${hint}-name`}
@@ -111,6 +130,7 @@ export const SettingsMenu: Component = () => {
                     </button>
                 </div>
             </Show>
+            <ReviewerDialog open={naming()} onClose={() => setNaming(false)} />
         </div>
     );
 };

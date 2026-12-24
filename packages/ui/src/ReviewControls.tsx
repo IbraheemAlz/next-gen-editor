@@ -15,26 +15,17 @@
  *     and one undo step each (issue #262). One change after the other is
  *     `ChangeButtons`, how the page shows them `MarkupViewMenu`.
  *
- * Whoever writes is one name per engine: the box of the comment draft sets it,
- * `ReviewIdentity` (mounted once) hands it to the engine, so recorded changes
- * carry it too. What the engine refuses, the File menu's banner and the toast
- * say.
+ * Whoever writes is one name (`reviewer`): `ReviewIdentity` (mounted once)
+ * hands it to the engine, so recorded changes carry it too. What the engine
+ * refuses, the File menu's banner and the toast say.
  */
 import {
     createEffect,
     createMemo,
-    createRoot,
-    createSignal,
     Show,
     type Component,
-    type Signal,
 } from 'solid-js';
-import {
-    createEditorCommands,
-    createEditorState,
-    useEngine,
-    type EngineHandle,
-} from '@nge/core';
+import { createEditorCommands, createEditorState, useEngine } from '@nge/core';
 import { commentBeside } from './commentConnector';
 import { NEW_COMMENT, answerOf, commentDraftsFor, placeAgain } from './commentDrafts';
 import { commentFocusFor } from './commentFocus';
@@ -44,32 +35,22 @@ import { focusEditorInput } from './focus';
 import { Chevron, Icon, Tick } from './icons';
 import { t } from './language';
 import { protectionGate } from './protectionGate';
+import { nameReviewer, reviewerName, signature } from './reviewer';
 import { reviewPaneFor } from './reviewPane';
 import { bodyReason } from './storyGate';
 import './ReviewControls.css';
-
-const authors = new WeakMap<EngineHandle, Signal<string>>();
-
-function authorOf(engine: EngineHandle): Signal<string> {
-    const existing = authors.get(engine);
-    if (existing) return existing;
-    const author = createRoot(() => createSignal('You'));
-    authors.set(engine, author);
-    return author;
-}
 
 /** Tells the engine who writes. No date: it stamps each change itself. */
 export const ReviewIdentity: Component = () => {
     const cmd = createEditorCommands();
     const state = createEditorState();
-    const [author] = authorOf(useEngine());
     /* A memo, not a closure (issues #34 / #51): the command's own reply is a
      * SELECTION_CHANGED, so an effect that read the selection itself would
      * send the next one, without end. Not before INIT either (issue #55). */
     const ready = createMemo(() => state.selection() !== undefined);
     createEffect(() => {
         if (!ready()) return;
-        cmd.setReviewIdentity(author(), '').catch((e: unknown) => {
+        cmd.setReviewIdentity(signature(), '').catch((e: unknown) => {
             console.error('setReviewIdentity failed', e);
         });
     });
@@ -180,7 +161,6 @@ export const NewCommentButton: Component = () => {
     const cmd = createEditorCommands();
     const state = createEditorState();
     const engine = useEngine();
-    const [author, setAuthor] = authorOf(engine);
     const drafts = commentDraftsFor(engine);
     const text = () => drafts.words(NEW_COMMENT) ?? '';
     /* Admitted by comments-only and tracked-changes protection, refused by
@@ -205,7 +185,7 @@ export const NewCommentButton: Component = () => {
         drafts.drop(NEW_COMMENT);
         draft.close();
         reviewPaneFor(engine).showNew();
-        const answer = await answerOf(cmd.insertComment(words, author()));
+        const answer = await answerOf(cmd.insertComment(words, signature()));
         if (answer !== undefined && answer.type !== 'ERROR') return;
         /* Before what was written in the meantime. */
         drafts.write(NEW_COMMENT, text() === '' ? words : `${words}\n${text()}`);
@@ -253,8 +233,9 @@ export const NewCommentButton: Component = () => {
                         type="text"
                         aria-label={t('Author')}
                         placeholder={t('Author')}
-                        value={author()}
-                        onInput={(e) => setAuthor(e.currentTarget.value)}
+                        dir="auto"
+                        value={reviewerName()}
+                        onInput={(e) => nameReviewer(e.currentTarget.value)}
                     />
                     <textarea
                         ref={box}

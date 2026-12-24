@@ -58,6 +58,7 @@ import { createDocumentRows, createRowsInFlight } from './documentRows';
 import { Icon } from './icons';
 import { t } from './language';
 import { protectionGate, type ProtectionGate } from './protectionGate';
+import { signature } from './reviewer';
 import { reviewPaneFor } from './reviewPane';
 import { bodyReason } from './storyGate';
 import { activeCommentId, comparePos } from './commentConnector';
@@ -65,9 +66,8 @@ import './CommentsRail.css';
 
 export interface CommentsRailProps {
     title?: string;
-    /** Author stamped on replies composed in the rail. Mirrors
-     *  `ReviewControlsProps.defaultAuthor`; falls back to the
-     *  engine's own `"You"` default. */
+    /** Who signs the replies written in the rail, for a host that knows its
+     *  user; else the name the user gave (`reviewer`, issue #1169). */
     defaultAuthor?: string;
     /** Issue #254 — called once a card has put the caret in front of its
      *  commented text; the host scrolls it into view (the rail does not
@@ -272,7 +272,7 @@ export const CommentsRail: Component<CommentsRailProps> = (props) => {
         if (text === '') return;
         void sending.run(answerTo(c), async () => {
             const reply = await answerOf(
-                cmd.replyToComment(c.id, text, props.defaultAuthor ?? 'You'),
+                cmd.replyToComment(c.id, text, props.defaultAuthor ?? signature()),
             );
             /* Refused, or the engine stopped: the words stay in the box. */
             if (reply === undefined || reply.type === 'ERROR') return;

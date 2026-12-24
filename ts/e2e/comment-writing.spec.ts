@@ -230,3 +230,58 @@ test.describe('an answer that is being written (#1164)', () => {
         await expect(answer(page, 'First')).toHaveCount(0);
     });
 });
+
+test.describe('whose name it carries (#1169)', () => {
+    /** The settings' "Your name", as a user fills it in. */
+    async function sayWho(page: Page, name: string): Promise<void> {
+        await page.getByRole('button', { name: 'Settings' }).click();
+        await page.getByRole('menuitem', { name: /^Your name/ }).click();
+        const box = page.getByRole('dialog', { name: 'Your name' }).getByRole('textbox');
+        await expect(box).toBeFocused();
+        await box.fill(name);
+        await page.keyboard.press('Enter');
+        await expect(box).toHaveCount(0);
+    }
+
+    test('an answer is signed with the name given in New Comment', async ({ page }) => {
+        const box = await newComment(page);
+        await box.getByLabel('Author').fill('Reviewer A');
+        await words(box).fill('Check this');
+        await box.getByRole('button', { name: 'Comment', exact: true }).click();
+        const mine = card(page, 'Check this');
+        await mine.getByRole('button', { name: 'Reply to comment' }).click();
+        await mine.getByPlaceholder('Reply…').fill('Checked');
+        await mine.getByRole('button', { name: 'Reply', exact: true }).click();
+        await expect(mine.locator('.nge-cm__reply .nge-cm__author')).toHaveText('Reviewer A');
+        expect((await commentRows(page)).map((row) => row.author)).toEqual([
+            'Reviewer A',
+            'Reviewer A',
+        ]);
+    });
+
+    test('the settings take it, the browser keeps it, and recorded changes carry it', async ({
+        page,
+    }) => {
+        await sayWho(page, 'Reviewer B');
+        await page.keyboard.type('x');
+        expect(await documentText(page), 'the keys are the document’s again').toContain('x');
+
+        await boot(page);
+        await write(page, 'alpha beta gamma');
+        const box = await newComment(page);
+        await expect(box.getByLabel('Author')).toHaveValue('Reviewer B');
+        await box.getByRole('button', { name: 'Cancel' }).click();
+        await (await ribbonTool(page, 'Review', 'Track changes')).click();
+        await clickText(page);
+        await page.keyboard.type('!');
+        await expect(page.locator('.nge-tc__author')).toHaveText('Reviewer B');
+    });
+
+    test('another tab of the same browser follows', async ({ page, context }) => {
+        const other = await context.newPage();
+        await boot(other);
+        await sayWho(page, 'Reviewer C');
+        const box = await newComment(other);
+        await expect(box.getByLabel('Author')).toHaveValue('Reviewer C');
+    });
+});

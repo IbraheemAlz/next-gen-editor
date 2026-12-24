@@ -23,6 +23,12 @@ export const ARABIC: Words = {
     /* Settings */
     Settings: 'الإعدادات',
     'Language of the interface': 'لغة الواجهة',
+    'Your name…': 'اسمك…',
+    'Your name': 'اسمك',
+    'The name on your comments, answers and recorded changes':
+        'الاسم الذي يظهر على تعليقاتك وردودك وتغييراتك المسجلة',
+    'It stands on your comments, answers and recorded changes, also in the saved file. This browser remembers it.':
+        'يظهر على تعليقاتك وردودك وتغييراتك المسجلة، وفي الملف المحفوظ أيضًا. ويتذكره هذا المتصفح.',
     'Share anonymous performance telemetry': 'مشاركة بيانات أداء مجهولة الهوية',
     'Off until you switch it on. It never carries the text of a document or personal data.':
         'متوقفة إلى أن تشغّلها. ولا تحمل أبدًا نص أي مستند ولا بيانات شخصية.',
