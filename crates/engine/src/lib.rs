@@ -101,6 +101,8 @@ mod bookmarks;
 pub use bookmarks::{
     BookmarkNameError, BookmarkRange, MAX_BOOKMARK_NAME_CHARS, bookmarks_of, check_bookmark_name,
 };
+/// Issue #1240 — paragraphs and rows past what stands beside them.
+mod block_move;
 /// Issue #866 — captions and the `SEQ` fields that number them.
 mod captions;
 /// Issue #1249 — where places stand after an edit that moved blocks or cells.
@@ -240,6 +242,7 @@ mod direct_format;
 pub use direct_borders::{BorderEdges, BordersApart};
 /// Issue #1133 — a paragraph mark in the result of a field.
 mod cut_fields;
+pub use cut_fields::JoinedResult;
 #[cfg(test)]
 mod direct_borders_tests;
 #[cfg(test)]
@@ -755,6 +758,8 @@ pub use png_file::png_file;
 #[cfg(test)]
 mod media_sharing_tests;
 mod msgpack;
+mod note_convert;
+pub use note_convert::ConvertedNotes;
 mod note_marks;
 #[cfg(test)]
 mod note_marks_tests;
@@ -2303,6 +2308,11 @@ pub struct NotesDirty {
     /// Any other note without a reference was deleted in the editor.
     #[serde(skip_serializing_if = "note_orphans::none")]
     pub orphans: Shared<std::collections::HashSet<NoteAnchor>>,
+    /// Issue #1340 — the notes whose markup names rows of the other kind's
+    /// part: they were read there and converted since
+    /// ([`DocumentTree::note_rows`]).
+    #[serde(skip_serializing_if = "note_orphans::none")]
+    pub moved: Shared<std::collections::HashSet<NoteAnchor>>,
 }
 
 impl NotesDirty {

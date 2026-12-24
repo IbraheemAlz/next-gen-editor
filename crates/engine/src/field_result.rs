@@ -13,9 +13,10 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::tracked_fields::NewResult;
 use crate::{
-    BlockPath, DocumentTree, Field, LogicalPos, Paragraph, Revision, RevisionKind, Vector,
-    for_each_paragraph_nested, mutate_paragraph_in_top, mutate_paragraph_in_vec,
+    BlockPath, DocumentTree, Field, LogicalPos, Paragraph, Revision, RevisionKind, StoryRef,
+    Vector, for_each_paragraph_nested, mutate_paragraph_in_top, mutate_paragraph_in_vec,
 };
 
 /// The end of a field's result a caret inside it stands at.
@@ -45,14 +46,18 @@ impl Field {
     /// The result was corrected by hand. Only a field that says its value by
     /// itself has to know, and a page number goes on saying it.
     pub(crate) fn note_by_hand(&mut self) {
-        use crate::TypedField as T;
-        let kind = self.typed();
-        if matches!(
-            kind,
-            T::Date { .. } | T::Time { .. } | T::FileName { .. } | T::Author
-        ) {
+        if self.keeps_a_correction() {
             self.source.get_or_insert_default().by_hand = true;
         }
+    }
+
+    /// It says its value by itself until somebody corrects it.
+    fn keeps_a_correction(&self) -> bool {
+        use crate::TypedField as T;
+        matches!(
+            self.typed(),
+            T::Date { .. } | T::Time { .. } | T::FileName { .. } | T::Author
+        )
     }
 
     fn forget_by_hand(&mut self) {
@@ -99,6 +104,13 @@ impl Paragraph {
     pub fn self_updating_fields(&self) -> impl Iterator<Item = (usize, &Field)> {
         self.live_fields()
             .filter(|(_, f)| !f.is_by_hand() && !self.has_change_inside(f))
+    }
+
+    /// The field that says its value by itself and keeps a correction, when
+    /// `at` stands between two letters of its result, with its index.
+    pub fn correctable_field_at(&self, at: u32) -> Option<(usize, &Field)> {
+        self.self_updating_fields()
+            .find(|(_, f)| f.start < at && at < f.end && f.keeps_a_correction())
     }
 
     /// `[from, to)` was changed by hand: the results that hold it are.
@@ -201,6 +213,20 @@ pub fn correcting_part(text: &str, spaces: u32) -> (u32, u32) {
 }
 
 impl DocumentTree {
+    /// Issue #1350 — with `text` as the stored result of the field `index` of
+    /// the paragraph `path` in `story`. The field goes on saying its value by
+    /// itself. `None`: it has that text already.
+    pub fn with_stored_result(
+        &self,
+        (story, path, index): (&StoryRef, &BlockPath, usize),
+        text: &str,
+    ) -> Option<Self> {
+        self.with_field_results(NewResult::Unasked, |site| {
+            let here = site.index == index && site.path == path && site.story == story;
+            here.then(|| text.to_owned())
+        })
+    }
+
     /// The first `len` bytes of the text just put in at `at`, at `edge` of a
     /// field's result, belong to the result. `by_hand`: the text is not a
     /// tracked change.

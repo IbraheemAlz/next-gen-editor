@@ -10,7 +10,7 @@
 //! when the file was read are not this note's.
 
 use crate::error::DocxError;
-use crate::media_plan::{MediaPlan, Package};
+use crate::media_plan::Package;
 use crate::opc::part_names::{PartNames, rels_entry_name};
 use crate::opc::relationships::parse_relationships;
 use crate::opc::rows::{CONTENT_TYPES_PART, cut_content_types, cut_relationships};
@@ -43,13 +43,13 @@ pub(crate) struct GoneParts {
 }
 
 impl GoneParts {
-    /// `replaced`: the relationships parts this save changes, by their names;
-    /// the rows go from them. `gains`: whether one of them gets rows later.
+    /// `shown`: the parts new rows of this save lead to. `replaced`: the
+    /// relationships parts it changes, by their names; the rows go from them. `gains`: whether one of them gets rows later.
     pub(crate) fn plan(
         entries: &[(String, Vec<u8>)],
         names: &PartNames,
         rewritten: &[Rewritten<'_>],
-        media: &MediaPlan,
+        shown: Vec<String>,
         replaced: &mut HashMap<String, Vec<u8>>,
         gains: &dyn Fn(&str) -> bool,
     ) -> Result<Self, DocxError> {
@@ -79,7 +79,7 @@ impl GoneParts {
         }
 
         let before = reached(&package, names, &BTreeMap::new(), Vec::new());
-        let now = reached(&package, names, &cut, media.entries().collect());
+        let now = reached(&package, names, &cut, shown);
         /* What holds the package together goes with nothing, whatever a row
         of the file leads to. */
         let is_part = |p: &&String| !p.ends_with(".rels") && p.as_str() != CONTENT_TYPES_PART;

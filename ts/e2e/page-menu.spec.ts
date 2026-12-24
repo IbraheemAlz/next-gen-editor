@@ -398,7 +398,7 @@ test('on the reference of a note: into the note, and back behind the reference',
 
     await page.mouse.click(mark.x - 2, mark.y + mark.height / 2, { button: 'right' });
     await expect(row(page, 'Go to the note')).toBeVisible();
-    expect((await rows(page)).slice(-2)).toEqual(['-', 'Go to the note']);
+    expect((await rows(page)).slice(-3)).toEqual(['-', 'Go to the note', 'Convert to endnote']);
     await row(page, 'Go to the note').click();
     await page.keyboard.type('In ');
     await expect(note).toContainText('In its words');

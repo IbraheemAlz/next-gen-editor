@@ -68,8 +68,14 @@ paths:
   of a result holds the live value back the same way (#1131): accepted it is by hand, rejected the field is live again.
 - **Text typed in a result where one just deleted is the result's (`caret_in_result.rs`),** until a command moves the
   caret, and only up to the first space beyond as many as were deleted: an update must not take the next sentence.
+- **The first edit inside such a result starts from the text the page shows (#1350).** `with_what_is_shown`, ahead of
+  every command that changes text at the selection, puts it in the place of the stored one in the same undo entry
+  (`replace_current`) and moves both ends of the selection. The clock it read stands in the journal in front of that row
+  (`Engine::read_clock`, `journal-safe.ts`), or a recovery would write another date.
 - **A paragraph mark inside a result cuts no field (#1133, `cut_fields.rs`):** `split_at` leaves a `Head` and a `Tail`,
-  `concat` makes it one again; which halves without their other end become text is `whole_fields.rs` alone.
+  `concat` makes it one again; which halves without their other end become text is `whole_fields.rs` alone. **F9 takes
+  the mark out first (#1351, `with_whole_results`),** in its own undo step; not in review mode, and not over a table, a
+  section end or a tracked change. A table of contents keeps its paragraphs.
 - Browser: `list-formats`, `heading-numbers`, `list-number-look`, `list-numbering-word`, `paste-web-lists`,
   `arabic-dates`, `field-update`.
 

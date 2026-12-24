@@ -74,26 +74,35 @@ impl Engine {
         })
     }
 
-    /// `cmd` as the journal keeps it: the font it picks by name. A replay has
-    /// no fonts to ask for it.
+    /// `cmd` as the journal keeps it: the fonts it picks by name. A replay has
+    /// no fonts to ask for them.
     pub(crate) fn with_named_font(&self, mut cmd: Command) -> Command {
-        let (font, slot) = match &mut cmd {
-            Command::ApplyFormatting { attrs, .. } => {
-                (&mut attrs.font_family, Some(&mut attrs.font_slot))
+        let name = |font: &mut Option<String>, slot: Option<&mut Option<bridge::FontSlot>>| {
+            let (family, slots) =
+                self.picked_font(font.as_deref(), slot.as_deref().copied().flatten());
+            if let Some(family) = family {
+                *font = Some(family.display_name().to_string());
             }
-            Command::SetDropCap { drop_cap, .. } => (&mut drop_cap.font_family, None),
-            Command::ModifyStyle { properties, .. } => match &mut properties.run_props {
-                Some(run) => (&mut run.font_family, Some(&mut run.font_slot)),
-                None => return cmd,
-            },
-            _ => return cmd,
+            if let Some(slot) = slot {
+                *slot = slots;
+            }
         };
-        let (family, slots) = self.picked_font(font.as_deref(), slot.as_deref().copied().flatten());
-        if let Some(family) = family {
-            *font = Some(family.display_name().to_string());
-        }
-        if let Some(slot) = slot {
-            *slot = slots;
+        match &mut cmd {
+            Command::ApplyFormatting { attrs, .. } => {
+                name(&mut attrs.font_family, Some(&mut attrs.font_slot));
+            }
+            Command::ApplyFormattingPatches { patches } => {
+                for attrs in patches {
+                    name(&mut attrs.font_family, Some(&mut attrs.font_slot));
+                }
+            }
+            Command::SetDropCap { drop_cap, .. } => name(&mut drop_cap.font_family, None),
+            Command::ModifyStyle { properties, .. } => {
+                if let Some(run) = &mut properties.run_props {
+                    name(&mut run.font_family, Some(&mut run.font_slot));
+                }
+            }
+            _ => {}
         }
         cmd
     }

@@ -324,6 +324,9 @@ fn on_characters() -> Vec<Value> {
         json!({"type": "TOGGLE_FORMATTING", "attr": "Italic"}),
         json!({"type": "APPLY_FORMATTING", "range": null, "attrs": attrs(json!({"font_size": 20.0}))}),
         json!({"type": "APPLY_FORMATTING", "range": null, "attrs": attrs(json!({"color": red()}))}),
+        json!({"type": "APPLY_FORMATTING_PATCHES", "patches": [
+            attrs(json!({"font_size": 20.0, "font_slot": "Latin"})),
+            attrs(json!({"font_size": 22.0, "font_slot": "ComplexScript"}))]}),
         json!({"type": "SET_TEXT_THEME_COLOR", "color": {"slot": "Accent1", "shade": 0}}),
         json!({"type": "APPLY_CHARACTER_STYLE", "range": null, "style_id": "Strong"}),
         json!({"type": "CHANGE_CASE", "to": "Upper"}),
@@ -424,6 +427,8 @@ fn put_in(at: Place) -> Vec<Value> {
         json!({"type": "INSERT_FIELD", "kind": "Page"}),
         json!({"type": "INSERT_TABLE_AT_CARET", "rows": 2, "cols": 2}),
         json!({"type": "INSERT_SHAPE", "shape": "ellipse", "width_emu": 914400, "height_emu": 457200}),
+        json!({"type": "INSERT_CHART", "data": {"kind": "line", "labels": false, "categories": ["A", "B"],
+               "series": [{"name": "S", "values": [1.0, 2.0]}]}}),
         json!({"type": "INSERT_REFERENCE", "bookmark": "Place", "content": "Text", "link": true}),
         json!({"type": "SET_LINK", "target": link, "text": null}),
         picture(),

@@ -97,6 +97,7 @@ import type {
     PageBorderPages,
     LineNumberingPatch,
     NoteNumbering,
+    NotesToConvert,
     BridgeDropCap,
     CaptionChapter,
     CaptionNumber,
@@ -384,6 +385,10 @@ export interface EditorCommands {
      * formatting helper.
      */
     setSlotFormat(slot: FontSlot, format: SlotFormatPatch, range?: LogicalRange): Promise<Event>;
+    /** Issue #1345 — `setSlotFormat` for several slots at once, on the
+     *  engine's LIVE selection: ONE change, one undo step. The Font dialog
+     *  gives Latin text and complex scripts values of their own with it. */
+    setSlotFormats(formats: readonly (readonly [FontSlot, SlotFormatPatch])[]): Promise<Event>;
     setColor(r: number, g: number, b: number, a?: number, range?: LogicalRange): Promise<Event>;
     /** Issue #938 — a colour of the document's theme for the selected text (or
      *  for what is typed next): the file refers to the theme. */
@@ -724,6 +729,9 @@ export interface EditorCommands {
         separator: TextSeparator,
         header: boolean,
     ): Promise<Event>;
+    /** Issue #1240 — the selected paragraphs, or the rows of the table they
+     *  are in, go past what stands above (`up`) or below them. */
+    moveParagraphs(up: boolean): Promise<Event>;
     /** Issue #921 — how many paragraphs the selection reaches and how many
      *  fields they have; answers `TEXT_FIELDS`. */
     getTextFields(other?: string): Promise<Event>;
@@ -786,6 +794,10 @@ export interface EditorCommands {
     /** Issue #133 — from the note reference at the caret into its note, and
      *  from a note back behind its reference. */
     goToNote(): Promise<Event>;
+    /** Issue #1340 — footnotes become endnotes and endnotes footnotes, where
+     *  their references stand: the open note or the one at the caret
+     *  (`This`), all of one kind, or `All` of both. */
+    convertNotes(notes: NotesToConvert): Promise<Event>;
     /** Issue #70 — Word's "Link to Previous" for the ACTIVE story's
      *  slot: `false` forks a private copy owned by the story's
      *  section; `true` clears the slot so it inherits again
@@ -1280,6 +1292,15 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
      * patch they always did. */
     const slotted = (patch: Partial<TextAttrsPatch>, slot?: FontSlot): Partial<TextAttrsPatch> =>
         slot === undefined ? patch : { ...patch, font_slot: slot };
+    const slotPatch = (slot: FontSlot, format: SlotFormatPatch): Partial<TextAttrsPatch> => {
+        const patch: Partial<TextAttrsPatch> = { font_slot: slot };
+        if (format.fontFamily !== undefined) patch.font_family = format.fontFamily;
+        if (format.fontSize !== undefined) patch.font_size = format.fontSize;
+        if (format.bold !== undefined) patch.bold = format.bold;
+        if (format.italic !== undefined) patch.italic = format.italic;
+        if (format.effects !== undefined) patch.effects = format.effects;
+        return patch;
+    };
 
     return {
         requestStats: () => dispatch({ type: 'REQUEST_STATS' }),
@@ -1338,15 +1359,15 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         setVerticalScript: (script, range) => fmt({ script }, range),
         setFontFamily: (font_family, range, slot) => fmt(slotted({ font_family }, slot), range),
         setFontSize: (font_size, range, slot) => fmt(slotted({ font_size }, slot), range),
-        setSlotFormat: (slot, format, range) => {
-            const patch: Partial<TextAttrsPatch> = { font_slot: slot };
-            if (format.fontFamily !== undefined) patch.font_family = format.fontFamily;
-            if (format.fontSize !== undefined) patch.font_size = format.fontSize;
-            if (format.bold !== undefined) patch.bold = format.bold;
-            if (format.italic !== undefined) patch.italic = format.italic;
-            if (format.effects !== undefined) patch.effects = format.effects;
-            return fmt(patch, range);
-        },
+        setSlotFormat: (slot, format, range) => fmt(slotPatch(slot, format), range),
+        setSlotFormats: (formats) =>
+            dispatch({
+                type: 'APPLY_FORMATTING_PATCHES',
+                patches: formats.map(([slot, format]) => ({
+                    ...emptyPatch(),
+                    ...slotPatch(slot, format),
+                })),
+            }),
         setColor: (r, g, b, a = 255, range) => fmt({ color: { r, g, b, a } }, range),
         setTextThemeColor: (color) => dispatch({ type: 'SET_TEXT_THEME_COLOR', color }),
         setHighlight: (r, g, b, a = 255, range) =>
@@ -1604,6 +1625,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
         deleteTableSelection: (axis) => dispatch({ type: 'DELETE_TABLE_SELECTION', axis }),
         sortParagraphs: (keys, separator, header) =>
             dispatch({ type: 'SORT_PARAGRAPHS', keys, separator, header }),
+        moveParagraphs: (up) => dispatch({ type: 'MOVE_PARAGRAPHS', up }),
         getTextFields: (other) =>
             dispatch({ type: 'GET_TEXT_FIELDS', ...(other === undefined ? {} : { other }) }),
         convertTextToTable: (separator, columns) =>
@@ -1634,6 +1656,7 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
             dispatch({ type: 'ENTER_HEADER_FOOTER', page, area }),
         exitHeaderFooter: () => dispatch({ type: 'EXIT_HEADER_FOOTER' }),
         goToNote: () => dispatch({ type: 'GO_TO_NOTE' }),
+        convertNotes: (notes) => dispatch({ type: 'CONVERT_NOTES', notes }),
         setHeaderFooterLink: (linked) =>
             dispatch({ type: 'SET_HEADER_FOOTER_LINK', linked }),
         setTitlePage: (enabled) => dispatch({ type: 'SET_TITLE_PAGE', enabled }),
