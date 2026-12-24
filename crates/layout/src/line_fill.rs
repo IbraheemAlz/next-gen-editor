@@ -31,7 +31,7 @@ use crate::hyphen::{
     append_break_hyphen, auto_hyphen_point, break_hyphen_advance, ends_at_soft_hyphen,
 };
 use crate::paragraph::{
-    ParagraphConfig, build_line, char_break_fit_width, ink_end, measure_text, paragraph_bidi,
+    ParagraphConfig, build_line, char_break_fit_width, ink_end, measure_painted, paragraph_bidi,
     segment_fits,
 };
 use crate::tabs::{
@@ -198,7 +198,9 @@ impl<'c, 'a> LineFiller<'c, 'a> {
                 let to = tab.map_or(b, |t| t.at);
                 if f.placed < to {
                     let advance = self.measure(f.placed, to);
-                    if !segment_fits(self.cfg, width, f.advance, f.placed, to, advance) {
+                    if !segment_fits(
+                        self.cfg, &self.bidi, width, f.advance, f.placed, to, advance,
+                    ) {
                         return self.wrap(f, to, width, whole, previous);
                     }
                     f.advance += advance;
@@ -328,14 +330,7 @@ impl<'c, 'a> LineFiller<'c, 'a> {
         if (f, t) == (from, to) {
             return advance;
         }
-        let advance = measure_text(
-            self.cfg.fonts,
-            &self.cfg.text[from..to],
-            from as u32,
-            self.cfg.spans,
-            self.cfg.base_direction,
-            self.cfg.inline_objects,
-        );
+        let advance = measure_painted(self.cfg, &self.bidi, from, to);
         self.measured.set((from, to, advance));
         advance
     }

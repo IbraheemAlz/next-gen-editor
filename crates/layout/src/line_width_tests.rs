@@ -11,7 +11,7 @@
 //!   the built line, so a line holding a picture never overflows the
 //!   column (a floating picture still reserves nothing).
 
-use crate::boxes::{LineBox, ParagraphBox, StyleSpan};
+use crate::boxes::{ComplexScriptAttrs, LineBox, ParagraphBox, StyleSpan};
 use crate::paragraph::{
     InlineObjectInfo, InlineObjectInfoKind, ParagraphConfig, layout_paragraph,
     layout_paragraph_wrapped,
@@ -525,4 +525,51 @@ fn an_empty_paragraph_line_sits_at_the_first_line_indent() {
         "{}",
         hanging.lines[0].origin.x
     );
+}
+
+/* ---------------- a neutral segment is measured as it is painted ------- */
+
+/// A script-neutral dash between Arabic words is painted in the complex
+/// set (`szCs`) by `build_line`, because the Arabic run around it absorbs
+/// it. The width probe used to measure it in the Latin set (`sz`), so with
+/// `szCs` larger than `sz` every line was filled by less than it painted and
+/// ran past the column. Here the Latin size is 8 px and the complex size
+/// 16 px; every wrapped line's ink must still fit the column.
+#[test]
+fn neutral_segment_between_arabic_words_measures_in_painted_class() {
+    let fonts = stack();
+    let word = "\u{0643}\u{062A}\u{0627}\u{0628}";
+    let text = vec![word; 30].join(" - ");
+    let mut rtl_span = span(text.len());
+    rtl_span.px_size = 8.0;
+    rtl_span.cs = Some(ComplexScriptAttrs {
+        px_size: 16.0,
+        baseline_shift_px: 0.0,
+        bold: false,
+        italic: false,
+        font_family: None,
+        whole_span: false,
+    });
+    let spans = [rtl_span];
+    let max_width = 220.0;
+    let para = layout_paragraph(config(
+        &fonts,
+        &text,
+        &spans,
+        &[],
+        Knobs {
+            dir: ShapingDirection::Rtl,
+            ..Knobs::ltr(max_width)
+        },
+    ));
+    assert!(para.lines.len() >= 5, "{:?}", line_texts(&text, &para));
+    for (i, line) in para.lines.iter().enumerate() {
+        let (lo, hi) = ink_extent(line, &text);
+        assert!(
+            hi - lo <= max_width + EPS,
+            "line {i} {:?} paints {} px in a {max_width} px column",
+            &text[line_range(&para, i).0..line_range(&para, i).1],
+            hi - lo
+        );
+    }
 }
