@@ -8,7 +8,7 @@ paths:
   - "ts/e2e/{markup-views,change-steps,tracked-*}.spec.ts"
 ---
 
-# Review mode (issues #47 / #67 / #830 / #967 / #867)
+# Review mode (issues #47 / #67 / #368 / #830 / #967 / #867)
 
 - **A view is another document.** No Markup and Simple Markup lay out the
   document with everything accepted, Original with everything rejected: the ONE
@@ -30,8 +30,9 @@ paths:
   `settle_paragraph_changes`, a section's through `Engine::commit_page_setup`:
   one record, of how it was at first, gone when it is like that again. What
   cannot be recorded is refused (`refuse_untracked`) and its control closed
-  (`untrackedReason`): a drop cap, a page number's line in a header. Table, row
-  and cell properties are neither yet (#660).
+  (`untrackedReason`): a drop cap, a page number's line in a header. Neither
+  yet: table, row and cell properties (#660), columns and merged cells (#488),
+  a sort and a field update (#1095).
 - **What Word does not record, we do not either:** a picture's size, place and
   wrap, which header a section shows, mirrored margins, odd and even headers.
 - **One harness checks every recorded command**, `review_record_tests::check`:
