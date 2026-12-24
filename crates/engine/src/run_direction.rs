@@ -21,6 +21,14 @@
 //! its paragraph changes what the rule says: the space between an Arabic and
 //! a Latin word belongs to the Arabic text once the Latin word is gone.
 //!
+//! **What an edit only moves was there too** (issue #1210): the cells behind a
+//! new column, sorted rows, the text of merged cells, a copied header. A
+//! paragraph the changed part of the old tree held ([`Held`]) stays as it is,
+//! wherever it stands now; the rest is compared place by place. A number put
+//! in the place of another takes over what its author said about that one (a
+//! page number filled in anew): alone in its paragraph it has no other text to
+//! go by.
+//!
 //! **In review mode** a changed mark of text that was there is a tracked
 //! formatting change (`<w:rPrChange>`), so rejecting everything gives back
 //! every run as it was.
@@ -28,6 +36,7 @@
 //! The mark of a paragraph (its pilcrow) says the paragraph's direction, as
 //! Word writes it.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 use text_pipeline::{ShapingDirection, TypedKind, TypedMark, first_strong_direction, typed_marks};
@@ -66,21 +75,34 @@ impl DocumentTree {
             was: Styles::of(before),
             now: Styles::of(&self),
             review,
+            held: &|_| false,
         };
         let blocks = edit.body(&before.blocks, &self.blocks);
+        /* A part or a note with a new id is a copy of another one, or new. */
+        let bands = || before.headers.values().chain(before.footers.values());
+        let bands = Held::of(bands().flatten());
         let parts = |was: &HashMap<String, Vec<Block>>, now: &HashMap<String, Vec<Block>>| {
             let part = |(rid, now): (&String, &Vec<Block>)| {
-                let was = was.get(rid).map_or(&[][..], Vec::as_slice);
-                Some((rid.clone(), edit.story(was, now)?))
+                let changed = match was.get(rid) {
+                    Some(was) => edit.story(was, now),
+                    None => edit.within(&|p| bands.has(p)).story(&[], now),
+                };
+                Some((rid.clone(), changed?))
             };
             now.iter().filter_map(part).collect::<Vec<_>>()
         };
         let headers = parts(&before.headers, &self.headers);
         let footers = parts(&before.footers, &self.footers);
+        let stories = before.footnote_stories.values();
+        let stories = stories.chain(before.endnote_stories.values());
+        let stories = Held::of(stories.flat_map(|n| &n.body));
         let notes = |was: &HashMap<i32, NoteStory>, now: &HashMap<i32, NoteStory>| {
             let note = |(id, now): (&i32, &NoteStory)| {
-                let was = was.get(id).map_or(&[][..], |n| n.body.as_slice());
-                Some((*id, edit.story(was, &now.body)?))
+                let changed = match was.get(id) {
+                    Some(was) => edit.story(&was.body, &now.body),
+                    None => edit.within(&|p| stories.has(p)).story(&[], &now.body),
+                };
+                Some((*id, changed?))
             };
             now.iter().filter_map(note).collect::<Vec<_>>()
         };
@@ -169,6 +191,7 @@ fn marked(styles: Styles<'_>, was: &[&Paragraph], now: Paragraph) -> Paragraph {
         was: styles,
         now: styles,
         review: None,
+        held: &|_| false,
     };
     let mut plan = Plan::new();
     edit.paragraphs(was, &[(0, &now)], &mut plan);
@@ -235,9 +258,66 @@ impl<'a> Styles<'a> {
     }
 }
 
+/// Issue #1210 — what the part of the old tree an edit reached held, to know
+/// again what the edit only moved.
+#[derive(Default)]
+struct Held<'a> {
+    blocks: Vec<&'a Block>,
+    rows: Vec<&'a TableRow>,
+    /// Its paragraphs, once somebody asks.
+    paragraphs: OnceCell<HashMap<Known<'a>, Vec<&'a Paragraph>>>,
+}
+
+/// What two paragraphs have to share before they are compared.
+type Known<'a> = (&'a str, Option<&'a str>, bool);
+
+impl<'a> Held<'a> {
+    fn of(blocks: impl IntoIterator<Item = &'a Block>) -> Self {
+        Held {
+            blocks: blocks.into_iter().collect(),
+            ..Held::default()
+        }
+    }
+
+    /// Whether a paragraph like `p` was there.
+    fn has(&self, p: &Paragraph) -> bool {
+        let paragraphs = self.paragraphs.get_or_init(|| {
+            let mut out = HashMap::new();
+            let mut open = self.blocks.clone();
+            open.extend(self.rows.iter().flat_map(|row| blocks_of(row)));
+            while let Some(block) = open.pop() {
+                match block {
+                    Block::Paragraph(p) => {
+                        let like: &mut Vec<&Paragraph> = out.entry(known(p)).or_default();
+                        /* A thousand empty cells are one paragraph. */
+                        if !like.last().is_some_and(|q| same_paragraph(q, p)) {
+                            like.push(p);
+                        }
+                        open.extend(text_boxes(p).flat_map(|(_, story)| &story.body));
+                    }
+                    Block::Table(t) => open.extend(t.rows.iter().flat_map(blocks_of)),
+                }
+            }
+            out
+        });
+        let like = paragraphs.get(&known(p));
+        like.is_some_and(|like| like.iter().any(|q| same_paragraph(p, q)))
+    }
+}
+
+fn known(p: &Paragraph) -> Known<'_> {
+    let rtl = p.props.direction == Some(TextDirection::Rtl);
+    (&p.text, p.style_id.as_deref(), rtl)
+}
+
+fn blocks_of(row: &TableRow) -> impl Iterator<Item = &Block> {
+    row.cells.iter().flat_map(|cell| &cell.blocks)
+}
+
 /// A character before the edit.
 #[derive(Clone, Copy)]
 struct Was {
+    kind: TypedKind,
     /// The mark the rule gave it, the one it had, and what its own run said.
     rule: bool,
     rtl: bool,
@@ -316,9 +396,17 @@ struct Edit<'a> {
     was: Styles<'a>,
     now: Styles<'a>,
     review: Option<ReviewStamp<'a>>,
+    /// Whether the changed part of the old tree held a paragraph like this
+    /// one ([`Held::has`]).
+    held: &'a dyn Fn(&Paragraph) -> bool,
 }
 
 impl Edit<'_> {
+    /// The same edit in a part of the tree that held what `held` knows.
+    fn within<'b>(&'b self, held: &'b dyn Fn(&Paragraph) -> bool) -> Edit<'b> {
+        Edit { held, ..*self }
+    }
+
     /* ---- what differs ---- */
 
     fn body(&self, was: &Vector<Block>, now: &Vector<Block>) -> Option<Vector<Block>> {
@@ -338,7 +426,8 @@ impl Edit<'_> {
         let (skip, take) = middle(now);
         let middle: Vec<&Block> = now.iter().skip(skip).take(take).collect();
 
-        let plan = self.blocks(&was, &middle);
+        let held = Held::of(was.iter().copied());
+        let plan = self.within(&|p| held.has(p)).blocks(&was, &middle);
         if plan.is_empty() {
             return None;
         }
@@ -353,7 +442,11 @@ impl Edit<'_> {
 
     /// The blocks of a story that is not the body, where they change.
     fn story(&self, was: &[Block], now: &[Block]) -> Option<Vec<Block>> {
-        let plan = self.list(was, now);
+        let held = Held::of(was);
+        let plan = match was {
+            [] => self.list(was, now),
+            _ => self.within(&|p| held.has(p)).list(was, now),
+        };
         (!plan.is_empty()).then(|| {
             let mut out = now.to_vec();
             self.apply(&mut out, &plan);
@@ -404,6 +497,12 @@ impl Edit<'_> {
         let none = Vector::new();
         let old = was.map_or(&none, |t| &t.rows);
         let (head, tail) = common_rows(old, &now.rows);
+        let changed = Held {
+            rows: old.range(head..old.len() - tail).collect(),
+            ..Held::default()
+        };
+        let in_rows = |p: &Paragraph| changed.has(p);
+        let held = was.map_or(self.held, |_| &in_rows);
         let mut cells = Vec::new();
         for row in head..now.rows.len() - tail {
             for (col, cell) in now.rows[row].cells.iter().enumerate() {
@@ -419,6 +518,7 @@ impl Edit<'_> {
                     was: self.was.in_cell(old_layer.as_ref()),
                     now: self.now.in_cell(layer.as_ref()),
                     review: self.review,
+                    held,
                 };
                 let old = old.map_or(&[][..], |(_, cell)| cell.blocks.as_slice());
                 let plan = inside.list(old, &cell.blocks);
@@ -435,6 +535,17 @@ impl Edit<'_> {
     /// `now`: paragraphs and their places among their neighbours, of whose
     /// text and text boxes some were in `was`.
     fn paragraphs(&self, was: &[&Paragraph], now: &[(usize, &Paragraph)], plan: &mut Plan) {
+        let plain = |p: &Paragraph| self.now.is_plain(p) && text_boxes(p).next().is_none();
+        if now.iter().all(|(_, p)| plain(p)) {
+            return;
+        }
+        /* Text in its old place is compared with itself: the paragraph has
+        another direction. */
+        let in_place = matches!((was, now),
+            ([p], [(_, q)]) if p.text == q.text && same_marks(p, q));
+        let changed = now.iter().filter(|(_, p)| in_place || !(self.held)(p));
+        let now: Vec<(usize, &Paragraph)> = changed.copied().collect();
+        let now = now.as_slice();
         let marks = match now.iter().all(|(_, p)| self.now.is_plain(p)) {
             true => Vec::new(),
             false => self.marks(was, now),
@@ -471,12 +582,18 @@ impl Edit<'_> {
         let old: Vec<(char, Option<Was>)> = was.iter().flat_map(|p| self.characters(p)).collect();
         let ends = old.iter().filter(|(c, _)| *c == END).filter_map(|o| o.1);
         let ends: Vec<Was> = ends.filter(|was| was.is_said()).collect();
+        let number = |rule: bool| {
+            let mut said = old.iter().filter_map(|o| o.1).filter(|was| was.is_said());
+            let was = said.find(|was| was.kind == TypedKind::Number && was.rule == rule)?;
+            Some(was.rtl)
+        };
+        let numbers = [number(false), number(true)];
         let chars = now.iter().flat_map(|(_, p)| p.text.chars().chain([END]));
         let mut origins = origins(&old, &chars.collect::<Vec<_>>()).into_iter();
         let marks = |(_, p): &(usize, &Paragraph)| {
             let count = p.text.chars().count();
             let origins: Vec<Option<Was>> = origins.by_ref().take(count + 1).collect();
-            self.marks_of(p, &origins, &ends)
+            self.marks_of(p, &origins, &ends, numbers)
         };
         now.iter().map(marks).collect()
     }
@@ -488,7 +605,8 @@ impl Edit<'_> {
         let rules = typed_marks(&p.text, base(rtl));
         let mut own = own_marks(p);
         let runless = runless(p);
-        let was = |rule: bool, own: Option<bool>| Was {
+        let was = |kind: TypedKind, rule: bool, own: Option<bool>| Was {
+            kind,
             rule,
             rtl: own.or(level).unwrap_or(false),
             own,
@@ -496,15 +614,24 @@ impl Edit<'_> {
         let text = p.text.char_indices().map(|(at, c)| {
             let own = own(at as u32);
             let known = !runless.contains(&(at as u32));
-            (c, known.then(|| was(rules[at].rtl, own)))
+            (c, known.then(|| was(rules[at].kind, rules[at].rtl, own)))
         });
-        let end = was(rtl, p.mark_style.as_deref().and_then(|m| m.rtl));
+        let own = p.mark_style.as_deref().and_then(|m| m.rtl);
+        let end = was(TypedKind::Neutral, rtl, own);
         text.chain([(END, Some(end))]).collect()
     }
 
     /// `origins`: what each character of `p` and its end were before the edit;
-    /// `ends`: the paragraph marks around it that somebody else made.
-    fn marks_of(&self, p: &Paragraph, origins: &[Option<Was>], ends: &[Was]) -> Marks {
+    /// `ends`: the paragraph marks around it that somebody else made;
+    /// `numbers`: how the numbers that stood here read when their author said
+    /// it, by what the rule says.
+    fn marks_of(
+        &self,
+        p: &Paragraph,
+        origins: &[Option<Was>],
+        ends: &[Was],
+        numbers: [Option<bool>; 2],
+    ) -> Marks {
         let rtl = self.now.is_rtl(p);
         let runs = self.now.runs(p);
         let level = runs.rtl;
@@ -534,7 +661,7 @@ impl Edit<'_> {
         let mut stretches: Vec<Stretch> = Vec::new();
         /* Whether the last right-to-left letter is a Hebrew one. */
         let mut hebrew = None;
-        for (c, rtl) in chars.iter().zip(values(&chars)) {
+        for (c, rtl) in chars.iter().zip(values(&chars, numbers)) {
             if c.rule.kind == TypedKind::Letter && c.rule.rtl {
                 hebrew = Some(c.rule.hebrew);
             }
@@ -860,11 +987,11 @@ fn origins(was: &[(char, Option<Was>)], now: &[char]) -> Vec<Option<Was>> {
 /// The mark of every character: the one it has for good, else the rule's. But
 /// where somebody marked the text around it in another way, a character goes
 /// with the nearest one of its kind that the rule marks alike, the one in
-/// front of it first.
-fn values(text: &[Char]) -> Vec<bool> {
+/// front of it first; a number without any with the `numbers` that stood there.
+fn values(text: &[Char], numbers: [Option<bool>; 2]) -> Vec<bool> {
     let settled = text.iter().map(|c| c.settled().unwrap_or(c.rule.rtl));
     let mut out: Vec<bool> = settled.collect();
-    if text.iter().zip(&out).all(|(c, rtl)| c.rule.rtl == *rtl) {
+    if numbers == [None; 2] && text.iter().zip(&out).all(|(c, rtl)| c.rule.rtl == *rtl) {
         return out;
     }
     /* The nearest settled character per kind and per mark of the rule. */
@@ -894,7 +1021,12 @@ fn values(text: &[Char]) -> Vec<bool> {
                 let kind = *kind as usize;
                 before[kind][side].or(after[kind][side])
             };
-            *out = kinds.iter().find_map(nearest).unwrap_or(*out);
+            let stood = || numbers[side].filter(|_| c.rule.kind == Number);
+            *out = kinds
+                .iter()
+                .find_map(nearest)
+                .or_else(stood)
+                .unwrap_or(*out);
         }
         see(&mut before, c);
     }
