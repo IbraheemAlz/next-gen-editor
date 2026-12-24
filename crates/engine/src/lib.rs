@@ -178,16 +178,18 @@ use paste_seam::Pasted;
 mod paste_seam_tests;
 pub use paragraph_run::{ParagraphRun, RunRefusal, TextSeparator, text_fields};
 /// Issue #815 — setting / reading a paragraph's space before / after.
-mod own_values;
-mod paragraph_spacing;
-pub use paragraph_spacing::ParagraphMeasures;
+mod paragraph_settings;
+pub use paragraph_settings::{Ask, BODY_TEXT_LEVEL, ParagraphPatch, ParagraphSettings};
 mod point_bounds;
+/// A paragraph as it lays out, for every paragraph tool.
+mod shown_paragraph;
 pub use point_bounds::{
     MAX_LINE_SPACING_MULTIPLE, MAX_POINT_FIELD_PT, MAX_POINT_FIELD_TWIPS, MAX_TAB_STOPS,
-    MIN_LINE_SPACING_MULTIPLE, MIN_PAGE_SIDE_PT, MIN_TEXT_AREA_PT, TextAreaAxis,
-    column_gutter_in_bound, column_width_in_bound, first_point_field_beyond_bound,
-    fit_margins_to_text_area, indent_in_bound, line_spacing_multiple_in_bound, margin_in_bound,
-    margins_leave_text_area, page_side_in_bound, paragraph_spacing_in_bound, tab_position_in_bound,
+    MIN_LINE_HEIGHT_PT, MIN_LINE_SPACING_MULTIPLE, MIN_PAGE_SIDE_PT, MIN_TEXT_AREA_PT,
+    TextAreaAxis, column_gutter_in_bound, column_width_in_bound, first_point_field_beyond_bound,
+    fit_margins_to_text_area, indent_in_bound, line_height_in_bound,
+    line_spacing_multiple_in_bound, margin_in_bound, margins_leave_text_area, page_side_in_bound,
+    paragraph_spacing_in_bound, tab_position_in_bound,
 };
 /// Issue #503 (residue) - Word's 2..=96 eighth-point border stroke width.
 mod border_bounds;
@@ -216,9 +218,14 @@ mod change_case;
 #[cfg(test)]
 mod change_case_tests;
 mod direct_borders;
+/// What one sets by hand, and what stays of it in the document (#1143, #1146,
+/// #1199).
+mod direct_format;
 pub use direct_borders::{BorderEdges, BordersApart};
 #[cfg(test)]
 mod direct_borders_tests;
+#[cfg(test)]
+mod direct_format_tests;
 pub mod fields;
 /// Issue #845 — THE text matcher and the search over a document.
 pub mod find;
@@ -495,6 +502,8 @@ pub use table_delete::TableLines;
 mod table_convert;
 #[cfg(test)]
 mod table_convert_tests;
+#[cfg(test)]
+mod table_bookmark_tests;
 #[cfg(test)]
 mod table_delete_tests;
 pub use table_convert::{ConvertRefusal, Converted};
@@ -4903,6 +4912,21 @@ impl Indent {
         self.zero.first_line = twips == 0;
     }
 
+    /// How much further in the first line starts than the others; below 0,
+    /// further out.
+    pub fn first_line(&self) -> i32 {
+        self.first_line_twips.saturating_sub(self.hanging_twips)
+    }
+
+    /// Start the first line `twips` further in, or (below 0) out.
+    pub fn set_first_line_to(&mut self, twips: i32) {
+        if twips < 0 {
+            self.set_hanging(twips.saturating_neg());
+        } else {
+            self.set_first_line(twips);
+        }
+    }
+
     /// This level says something about the leading indent (a value, or an
     /// explicit zero).
     pub fn names_start(&self) -> bool {
@@ -4939,13 +4963,15 @@ impl Indent {
         out
     }
 
-    /// `self` with its explicit zeros kept only where `beneath` indents: a
-    /// zero over nothing would only be written as a needless `w:left="0"`.
-    pub fn zeros_over(self, beneath: &Indent) -> Indent {
+    /// `self` with its explicit zeros kept only where `beneath` indents or the
+    /// paragraph had one before (`was`, its own indent): a new zero over
+    /// nothing would only be written as a needless `w:left="0"`.
+    pub fn zeros_over(self, beneath: &Indent, was: &Indent) -> Indent {
         let mut out = self;
-        out.zero.start &= beneath.start_twips != 0;
-        out.zero.end &= beneath.end_twips != 0;
-        out.zero.first_line &= beneath.first_line_twips != 0 || beneath.hanging_twips != 0;
+        out.zero.start &= was.zero.start || beneath.start_twips != 0;
+        out.zero.end &= was.zero.end || beneath.end_twips != 0;
+        out.zero.first_line &=
+            was.zero.first_line || beneath.first_line_twips != 0 || beneath.hanging_twips != 0;
         out
     }
 
@@ -5052,6 +5078,11 @@ pub enum LineHeight {
     Exact { twips: i32 },
     /// `w:lineRule="atLeast"` — minimum; grows for tall glyphs.
     AtLeast { twips: i32 },
+}
+
+impl LineHeight {
+    /// What a paragraph has that says nothing.
+    pub const SINGLE: Self = Self::Auto { twips: 240 };
 }
 
 /// Paragraph-level properties parsed from `<w:pPr>`. Holds every field the
@@ -5184,13 +5215,13 @@ pub struct ParaProperties {
     /// Issue #178 — `<w:keepLines>`, same contract as [`Self::keep_next`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keep_lines: Option<bool>,
-    pub page_break_before: bool,
-    /// Issue #217 — `<w:pageBreakBefore w:val="0"/>`: this level says that
-    /// there is none, whatever a level below it asks for (the first heading
-    /// of a document whose headings open a page). Never set together with
-    /// [`Self::page_break_before`].
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub page_break_before_off: bool,
+    /// `<w:pageBreakBefore>`, same contract as [`Self::keep_next`] (issue
+    /// #1143).
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        with = "crate::snapshot::late_toggle"
+    )]
+    pub page_break_before: Option<bool>,
     /// Audit gap A.M4 — `<w:pPr><w:pBdr>` border strokes painted around
     /// the paragraph bounding rectangle. Mirror of the table-cell
     /// border model (top/left/bottom/right edges plus the unused
@@ -5219,10 +5250,10 @@ pub struct ParaProperties {
     /// [`Self::list_binding`].
     pub list_item: Option<NumPr>,
     /// Sprint 6 (UI Edition) — `<w:pPr><w:shd w:fill>` paragraph
-    /// background fill. `None` ⇒ transparent (the implicit default).
-    /// Mirror of the cell-shading model; the renderer paints a filled
-    /// rect at the paragraph's bounding rectangle before drawing the
-    /// `<w:pBdr>` strokes.
+    /// background fill, painted behind the text and under the `<w:pBdr>`
+    /// strokes. `None`: nothing said, a style's shows;
+    /// [`text_ground::NO_COLOR`]: none, whatever a style gives (issue
+    /// #1146). Read it through [`Self::fill`].
     pub shading: Option<[u8; 4]>,
     /// Issue #419 — the pattern half of the paragraph's `<w:shd>`
     /// (`w:val` + `w:color`), when it is not the plain `clear` / `auto`
@@ -5296,11 +5327,7 @@ impl ParaProperties {
     /// ([`StyleCascade::recompute`], [`StyleCascade::bind_list`]) derive
     /// [`Paragraph::list_item`] with.
     pub fn list_binding(&self) -> Option<ListItem> {
-        let NumPr { num_id, ilvl } = self.list_item?;
-        num_id.filter(|&id| id != 0).map(|num_id| ListItem {
-            num_id,
-            ilvl: ilvl.unwrap_or(0),
-        })
+        self.list_item?.item()
     }
 
     /// Issue #95 / #179 — the effective widow / orphan control. `default_on`
@@ -5319,6 +5346,11 @@ impl ParaProperties {
     /// Issue #178 — the effective `<w:keepLines>` (OOXML default: off).
     pub fn keep_lines_on(&self) -> bool {
         self.keep_lines.unwrap_or(false)
+    }
+
+    /// Issue #1143 — the effective `<w:pageBreakBefore>` (OOXML default: off).
+    pub fn page_break_before_on(&self) -> bool {
+        self.page_break_before.unwrap_or(false)
     }
 
     /// Issue #623 — set the space above the paragraph (`<w:spacing
@@ -5399,14 +5431,6 @@ impl ParaProperties {
             };
             (from.spacing.after_twips, from.spacing_zero.after)
         };
-        let (page_break_before, page_break_before_off) = {
-            let from = if patch.page_break_before || patch.page_break_before_off {
-                &patch
-            } else {
-                &self
-            };
-            (from.page_break_before, from.page_break_before_off)
-        };
         let (shading, shading_pattern) = shading::merged(
             (self.shading, self.shading_pattern),
             (patch.shading, patch.shading_pattern),
@@ -5436,8 +5460,7 @@ impl ParaProperties {
             field at all, `Some(false)` included. */
             keep_next: patch.keep_next.or(self.keep_next),
             keep_lines: patch.keep_lines.or(self.keep_lines),
-            page_break_before,
-            page_break_before_off,
+            page_break_before: patch.page_break_before.or(self.page_break_before),
             /* Audit gap A.M4 / issue #395 — `<w:pBdr>` overlay, per edge:
             each edge the patch sets wins (an explicit `w:val="nil"` /
             `"none"` is a set edge — a `BorderStyle::None` stroke — so it
@@ -5574,7 +5597,6 @@ impl ParaProperties {
             keep_next,
             keep_lines,
             page_break_before,
-            page_break_before_off,
             borders,
             border_spelling,
             tab_stops,
@@ -5626,7 +5648,6 @@ impl ParaProperties {
             keep_next: pick!(keep_next),
             keep_lines: pick!(keep_lines),
             page_break_before: pick!(page_break_before),
-            page_break_before_off: pick!(page_break_before_off),
             borders,
             border_spelling,
             tab_stops: pick!(tab_stops),
@@ -5741,6 +5762,13 @@ impl NumPr {
         num_id: Some(0),
         ilvl: Some(0),
     };
+
+    /// The item it makes of its paragraph; none for `numId` 0.
+    fn item(self) -> Option<ListItem> {
+        let num_id = self.num_id.filter(|&id| id != 0)?;
+        let ilvl = self.ilvl.unwrap_or(0);
+        Some(ListItem { num_id, ilvl })
+    }
 
     /// `patch` over `base`, each half on its own.
     fn merged(base: Option<Self>, patch: Option<Self>) -> Option<Self> {
@@ -10262,29 +10290,25 @@ impl DocumentTree {
     /// inserted there the mark takes the formatting without the link's look
     /// (issue #846): the next text is no link. Issue #857 — hidden text
     /// typed there does not hide the mark: the paragraph (and the caret in
-    /// it) would lose its line. `review` records the change of the mark.
+    /// it) would lose its line. `review` records the change of the mark; one
+    /// that gives it the look it had at first is none (issue #1199).
     pub fn mark_follows_text(&self, para: &BlockPath, review: Option<ReviewStamp<'_>>) -> Self {
-        let mut blocks = self.blocks.clone();
-        let mut changed = false;
-        let _ = mutate_paragraph_in_top(&mut blocks, para, |p| {
-            if p.text.is_empty() {
-                return;
-            }
-            let style = p.mark_of_first_text(p.unlinked_style_at(0, &self.char_styles));
-            if style != p.mark_style.as_deref().cloned().unwrap_or_default() {
-                if let Some(stamp) = review {
-                    p.record_mark_format_change(stamp.author, stamp.date);
-                }
-                p.mark_style = Some(Box::new(style));
-                p.dirty = true;
-                changed = true;
-            }
-        });
-        if !changed {
+        let was = self.paragraph_at_path(para).filter(|p| !p.text.is_empty());
+        let Some(was) = was else {
+            return self.clone();
+        };
+        let style = was.mark_of_first_text(was.unlinked_style_at(0, &self.char_styles));
+        if style == was.mark_style.as_deref().cloned().unwrap_or_default() {
             return self.clone();
         }
+        let mut now = was.clone();
+        now.mark_style = Some(Box::new(style));
+        now.dirty = true;
+        let mut looks = tracked_format::Looks::of(self);
+        let look = looks.at(para, was.style_id.as_deref());
+        now.settle_mark_change(was, review, &look);
         let mut out = self.clone();
-        out.blocks = blocks;
+        let _ = mutate_paragraph_in_top(&mut out.blocks, para, |p| *p = now);
         out
     }
 
@@ -10321,7 +10345,8 @@ impl DocumentTree {
 
     /// Issue #783 — [`Self::apply_style_targets`], `None` when the patch
     /// changes no character and no mark of the targets (every covered
-    /// byte already has what it sets): no undo step, nothing dirtied.
+    /// byte already shows what it sets, `direct_format`): no undo step,
+    /// nothing dirtied.
     pub fn try_apply_style_targets(
         &self,
         targets: &[RangeTarget],
@@ -10333,23 +10358,19 @@ impl DocumentTree {
         }
         let paths: Vec<BlockPath> = live.iter().map(|t| t.path.clone()).collect();
         let mut blocks = self.blocks.clone();
-        let cascade = self.style_cascade();
+        let mut looks = tracked_format::Looks::of(self);
         let changed = mutate_format_in_top(&mut blocks, &paths, |k, para| {
             let target = live[k];
             /* Issues #381 / #372 — text (and a mark) formatted back to
             what a tracked change recorded for it is no longer changed. */
-            let look = tracked_format::Look::new(
-                &cascade,
-                &self.style_run_defaults,
-                para.style_id.as_deref(),
-            );
+            let look = looks.at(&target.path, para.style_id.as_deref());
             if target.lo < target.hi {
-                *para = para.apply_style(target.lo, target.hi, patch.clone());
+                *para = para.set_by_hand((target.lo, target.hi), &look, &patch);
                 let (lo, hi) = (para.snap_offset(target.lo), para.snap_offset(target.hi));
                 para.drop_restored_format_changes(lo, hi, &look);
             }
             if target.mark {
-                para.patch_mark(&patch);
+                para.patch_mark(&look, &patch);
                 para.drop_restored_mark_change(&look);
             }
         });
@@ -10379,19 +10400,14 @@ impl DocumentTree {
     }
 
     /// Issue #783 — [`Self::set_alignment`], `None` when every paragraph
-    /// of the range already carries `align` directly (nothing to undo).
+    /// of the range shows `align` already (nothing to undo).
     pub fn try_set_alignment(
         &self,
         start: LogicalPos,
         end: LogicalPos,
         align: Alignment,
     ) -> Option<Self> {
-        self.try_format_range_paragraphs(start, end, |para| {
-            para.props.alignment = Some(align);
-            /* Sprint 12 (#11) — shadow direct_overrides so a
-            subsequent ApplyStyle preserves this user edit. */
-            para.direct_overrides.alignment = Some(align);
-        })
+        self.try_align_to(start, end, AlignTo::logical(align))
     }
 
     /// Set paragraph base direction (`<w:bidi>`) on every paragraph the
@@ -10413,20 +10429,18 @@ impl DocumentTree {
     }
 
     /// Issue #783 — [`Self::set_direction`], `None` when every paragraph
-    /// of the range already carries `direction` directly.
+    /// of the range reads that way already.
     pub fn try_set_direction(
         &self,
         start: LogicalPos,
         end: LogicalPos,
         direction: TextDirection,
     ) -> Option<Self> {
-        self.try_format_range_paragraphs(start, end, |para| {
-            para.props.direction = Some(direction);
-            para.direct_overrides.direction = Some(direction);
-        })
-        /* A list's number in words is in the paragraph's language, which the
-        direction decides (issue #889). */
-        .map(Self::with_list_markers_refreshed)
+        let patch = ParagraphPatch {
+            direction: Ask::Is(direction),
+            ..ParagraphPatch::default()
+        };
+        self.try_set_paragraph_settings(start, end, &patch)
     }
 
     /// Index of the marker paragraph that closes the section covering
@@ -11035,7 +11049,7 @@ impl DocumentTree {
 
     /// [`Self::set_paragraph_indent`] for the sides `patch` names: every
     /// paragraph keeps its own of the others (issue #863). `None` when all of
-    /// them already have exactly this direct indent (issue #783).
+    /// them show it already (issue #783).
     pub fn try_set_paragraph_indent(
         &self,
         start: LogicalPos,
@@ -11045,33 +11059,14 @@ impl DocumentTree {
         /* No `.max(0.0)` floor: negative start/end are first-class outdents
         (Bug B — "the grey area"). The Ruler clamps the drag to the page
         edge so the model never receives an outdent larger than the margin. */
-        let twips = |pt: f32| (pt * 20.0).round() as i32;
-        let mut want = Indent::default();
-        if let Some(pt) = patch.start_pt {
-            want.set_start(twips(pt));
-        }
-        if let Some(pt) = patch.end_pt {
-            want.set_end(twips(pt));
-        }
-        match patch.first_line_pt {
-            Some(pt) if pt >= 0.0 => want.set_first_line(twips(pt)),
-            Some(pt) => want.set_hanging(twips(-pt)),
-            None => {}
-        }
-        let cascade = self.style_cascade();
-        self.try_format_range_paragraphs(start, end, |para| {
-            /* Issue #819 — a zero is spelled out only where it holds an
-            inherited indent off (the style's, or the list level's). */
-            let style = cascade
-                .para(&self.style_defaults, para.style_id.as_deref())
-                .indent;
-            let own = want
-                .over(para.direct_overrides.indent)
-                .zeros_over(&para.indent_beneath(style));
-            para.props.indent = own.over(style);
-            /* Sprint 12 (#11) — shadow into direct_overrides. */
-            para.direct_overrides.indent = own;
-        })
+        let ask = |pt: Option<f32>| pt.map(|pt| (pt * 20.0).round() as i32).into();
+        let patch = ParagraphPatch {
+            start: ask(patch.start_pt),
+            end: ask(patch.end_pt),
+            first_line: ask(patch.first_line_pt),
+            ..ParagraphPatch::default()
+        };
+        self.try_set_paragraph_settings(start, end, &patch)
     }
 
     /// Issue #277 — the style a paragraph created by Enter at the end
@@ -11224,7 +11219,7 @@ impl DocumentTree {
         let paths: Vec<BlockPath> = targets.iter().map(|t| t.path.clone()).collect();
         let mut blocks = self.blocks.clone();
         mutate_format_in_top(&mut blocks, &paths, |k, para| {
-            self.put_in_style(&cascade, para, &targets[k], style_id.clone());
+            self.put_in_style(&cascade, para, &targets[k], style_id.as_deref());
         })
         /* Issue #630 — a style that binds a list (`List Bullet`, a
         numbered heading) makes its paragraphs list items now: their
@@ -11233,18 +11228,23 @@ impl DocumentTree {
     }
 
     /// `para`, of which `target` is chosen, in the paragraph style `style_id`.
+    /// No name at all takes the paragraph's own away, also the default
+    /// style's; else a paragraph in that style already keeps how it says so.
     fn put_in_style(
         &self,
         cascade: &StyleCascade,
         para: &mut Paragraph,
         target: &RangeTarget,
-        style_id: Option<String>,
+        style_id: Option<&str>,
     ) {
         self.take_out_of_linked_halves(para, target);
         /* Issue #747 — the text takes the style: direct character
         formatting covering most of the paragraph goes (Word). */
         *para = para.reset_direct_formatting_for_style();
-        para.style_id = style_id;
+        let named = cascade.named_style(style_id.map(str::to_owned));
+        if style_id.is_none() || cascade.named_style(para.style_id.clone()) != named {
+            para.style_id = named;
+        }
         cascade.recompute(para, &self.style_defaults);
     }
 
@@ -11359,41 +11359,34 @@ impl DocumentTree {
 
     /// Sprint 6 (UI Edition) — set `<w:pPr><w:spacing w:line>` as an
     /// `Auto` (multiplier) line height. 240 twips = single (1.0×).
-    /// Pass `multiplier <= 0.0` to clear it: the style's shows again.
+    /// `multiplier <= 0.0`: the paragraph has none of its own any more, its
+    /// style's shows.
     pub fn set_line_spacing(&self, start: LogicalPos, end: LogicalPos, multiplier: f32) -> Self {
         self.try_set_line_spacing(start, end, multiplier)
             .unwrap_or_else(|| self.clone())
     }
 
     /// Issue #783 — [`Self::set_line_spacing`], `None` when every
-    /// paragraph of the range already has this direct line height.
+    /// paragraph of the range shows it already.
     pub fn try_set_line_spacing(
         &self,
         start: LogicalPos,
         end: LogicalPos,
         multiplier: f32,
     ) -> Option<Self> {
-        let target = if multiplier > 0.0 {
-            Some(LineHeight::Auto {
-                twips: (multiplier * 240.0).round() as i32,
-            })
-        } else {
-            None
+        let twips = (multiplier * 240.0).round() as i32;
+        let line = match multiplier > 0.0 {
+            true => Ask::Is(LineHeight::Auto { twips }),
+            false => Ask::Beneath,
         };
-        let cascade = self.style_cascade();
-        self.try_format_range_paragraphs(start, end, |para| {
-            para.direct_overrides.line_height = target;
-            para.props.line_height = target.or_else(|| {
-                cascade
-                    .para(&self.style_defaults, para.style_id.as_deref())
-                    .line_height
-            });
-        })
+        let patch = ParagraphPatch {
+            line,
+            ..ParagraphPatch::default()
+        };
+        self.try_set_paragraph_settings(start, end, &patch)
     }
 
-    /// Sprint 6 (UI Edition) — set `<w:pPr><w:shd>` (paragraph
-    /// shading) on every paragraph the range spans. `None`: no colour,
-    /// whatever the style has ([`StyleCascade::set_direct_shading`]).
+    /// [`Self::try_set_paragraph_shading`], this document when nothing changes.
     pub fn set_paragraph_shading(
         &self,
         start: LogicalPos,
@@ -11402,21 +11395,6 @@ impl DocumentTree {
     ) -> Self {
         self.try_set_paragraph_shading(start, end, color)
             .unwrap_or_else(|| self.clone())
-    }
-
-    /// Issue #783 — [`Self::set_paragraph_shading`], `None` when every
-    /// paragraph of the range already has this direct shading.
-    pub fn try_set_paragraph_shading(
-        &self,
-        start: LogicalPos,
-        end: LogicalPos,
-        color: Option<[u8; 4]>,
-    ) -> Option<Self> {
-        let cascade = self.style_cascade();
-        let theme = self.theme.as_deref();
-        self.try_format_range_paragraphs(start, end, |para| {
-            cascade.set_direct_shading(para, &self.style_defaults, color, theme);
-        })
     }
 
     /// Issue #50 — re-stamp `resolved_marker` / `resolved_list_indent`
@@ -11682,7 +11660,7 @@ impl DocumentTree {
                     mark: true,
                 };
                 para.direct_overrides.list_item = None;
-                self.put_in_style(&cascade, para, &whole, Some(style.to_owned()));
+                self.put_in_style(&cascade, para, &whole, Some(style));
                 para.resolved_marker = None;
                 return true;
             }
@@ -12355,23 +12333,27 @@ impl DocumentTree {
         borders: Option<CellBorders>,
     ) -> Option<Self> {
         let borders = borders.unwrap_or_default();
-        self.try_set_paragraph_border_edges(start, end, &borders, BorderEdges::SIDES)
+        let none = BorderEdges::default();
+        self.try_set_paragraph_border_edges(start, end, &borders, BorderEdges::SIDES, none)
     }
 
     /// Issue #657 — [`Self::try_set_paragraph_borders`] for some of the
     /// edges, `<w:between>` (`inside_h`) included: `edges` look like
-    /// `borders` afterwards, the others stay every paragraph's own.
+    /// `borders` afterwards, the others stay every paragraph's own. Issue
+    /// #1170 — `shadows`: the edges whose `shadow` is said too, and no 3-D
+    /// line with it; the others keep both.
     pub fn try_set_paragraph_border_edges(
         &self,
         start: LogicalPos,
         end: LogicalPos,
         borders: &CellBorders,
         edges: BorderEdges,
+        shadows: BorderEdges,
     ) -> Option<Self> {
         let cascade = self.style_cascade();
         let theme = self.theme.as_deref();
         self.try_format_range_paragraphs(start, end, |para| {
-            cascade.set_direct_borders(para, &self.style_defaults, borders, edges, theme);
+            cascade.set_direct_borders(para, &self.style_defaults, borders, edges, shadows, theme);
         })
     }
 
@@ -12785,8 +12767,9 @@ impl DocumentTree {
         `next_style`); a split anywhere else keeps the style on both halves
         (`split_at`). */
         if let Some(next) = self.next_style_at(&at) {
-            /* Of an empty paragraph a rejection leaves this mark alone. */
-            let unmodeled = !(recorded && p.text.is_empty());
+            /* Of an empty paragraph, and of one that is all new, a rejection
+            leaves this mark alone. */
+            let unmodeled = !(recorded && section_change::all_inserted(p));
             let cascade = self.style_cascade();
             right.begin_in_style(next, &cascade, &self.style_defaults, unmodeled);
         }
@@ -13261,7 +13244,14 @@ impl DocumentTree {
     /// a no-op. Issue #741 — list items after it renumber at once
     /// ([`Self::with_list_markers_refreshed`]).
     pub fn delete_table(&self, at: BlockPath) -> Self {
-        self.remove_table(at).with_list_markers_refreshed()
+        if self.table_at_path(&at).is_none() {
+            return self.clone();
+        }
+        let gone = self.without_table(&at, |doc| Some(doc.remove_table(at.clone())));
+        gone.map_or_else(
+            || self.clone(),
+            |(doc, _)| doc.with_list_markers_refreshed(),
+        )
     }
 
     /// [`Self::delete_table`] without the marker re-stamp.
@@ -13421,34 +13411,37 @@ impl DocumentTree {
     /// goes ([`Self::delete_table`]; Word never leaves a table without rows).
     /// Rows past the table's end are ignored.
     pub fn delete_rows(&self, table_path: BlockPath, (from, to): (u32, u32)) -> Self {
-        let Some(rows) = self
+        let Some(t) = self
             .table_at_path(&table_path)
-            .map(|t| t.rows.len() as u32)
-            .filter(|&n| from.min(to) < n)
+            .filter(|t| (from.min(to) as usize) < t.rows.len())
         else {
             return self.clone();
         };
+        let rows = t.rows.len() as u32;
         let (from, to) = (from.min(to), from.max(to).min(rows - 1));
         if from == 0 && to + 1 == rows {
             return self.delete_table(table_path);
         }
-        /* From the last to the first, so what a row hands down lands in a
-        row that stays. The table is cloned once, whatever the count. */
-        let mut gone: Vec<RowGone> = Vec::new();
-        let mut out = self.mutate_table(table_path.clone(), |t| {
-            for r in (from..=to).rev() {
-                gone.push(RowGone::of(t, r));
-                t.remove_row_keeping_merges(r as usize);
+        let cells = table_delete::cells_of_rows(t, (from as usize, to as usize));
+        self.around_cells_left(&table_path, &cells, |doc| {
+            /* From the last to the first, so what a row hands down lands in a
+            row that stays. The table is cloned once, whatever the count. */
+            let mut gone: Vec<RowGone> = Vec::new();
+            let mut out = doc.mutate_table(table_path.clone(), |t| {
+                for r in (from..=to).rev() {
+                    gone.push(RowGone::of(t, r));
+                    t.remove_row_keeping_merges(r as usize);
+                }
+                true
+            });
+            /* Issue #253 — anchors follow, row by row. */
+            for row in &gone {
+                out.remap_table_cells(&table_path, |r, col| row.moves(r, col));
             }
-            true
-        });
-        /* Issue #253 — anchors follow, row by row. */
-        for row in &gone {
-            out.remap_table_cells(&table_path, |r, col| row.moves(r, col));
-        }
-        /* Issue #741 — list items in the rows (or after them, through cells)
-        renumber at once. */
-        out.with_list_markers_refreshed()
+            /* Issue #741 — list items in the rows (or after them, through
+            cells) renumber at once. */
+            out.with_list_markers_refreshed()
+        })
     }
 
     /// Issue #253 — the table `mutate_table` would restructure for
@@ -13593,6 +13586,11 @@ impl DocumentTree {
     /// every row (the table's only column) the whole table goes
     /// ([`Self::delete_table`]; Word never leaves a row or a table empty).
     pub fn delete_column(&self, table_path: BlockPath, col: u32) -> Self {
+        self.delete_columns(table_path, (col, col))
+    }
+
+    /// [`Self::delete_column`], the bookmarks in the column settled.
+    fn delete_one_column(&self, table_path: BlockPath, col: u32) -> Self {
         let Some(emptied) = self.table_at_path(&table_path).map(|t| {
             t.rows
                 .iter()
@@ -13642,19 +13640,17 @@ impl DocumentTree {
         if from >= width {
             return self.clone();
         }
-        let stays = t
-            .rows
-            .iter()
-            .flat_map(row_extents)
-            .any(|(_, start, span)| start < from || start + span > to + 1);
-        if !stays {
+        let goes = |_, start, span| start >= from && start + span <= to + 1;
+        let cells = table_delete::cells_that_go(t, goes);
+        if cells.iter().flatten().all(Option::is_some) {
             return self.delete_table(table_path);
         }
-        (from..=to.min(width - 1))
-            .rev()
-            .fold(self.clone(), |doc, col| {
-                doc.delete_column(table_path.clone(), col as u32)
+        self.around_cells_left(&table_path, &cells, |doc| {
+            let columns = (from..=to.min(width - 1)).rev();
+            columns.fold(doc.clone(), |doc, col| {
+                doc.delete_one_column(table_path.clone(), col as u32)
             })
+        })
     }
 
     /// [`Self::delete_column`]'s per-row cell removal, anchors following.
@@ -14606,19 +14602,26 @@ impl<'a> StyleCascade<'a> {
     ) {
         let style = self.para(style_defaults, para.style_id.as_deref());
         let inherited = style.list_binding();
-        let level_only = para
-            .direct_overrides
-            .list_item
-            .is_some_and(|own| own.num_id.is_none());
-        para.direct_overrides.list_item = match want {
-            Some(item) if level_only && inherited.is_some_and(|i| i.num_id == item.num_id) => {
-                Some(NumPr {
-                    num_id: None,
-                    ilvl: Some(item.ilvl),
+        let own = para.direct_overrides.list_item;
+        let shown = NumPr::merged(style.list_item, own).and_then(NumPr::item);
+        para.direct_overrides.list_item = match direct_format::settled(&want, &shown, &inherited) {
+            direct_format::Own::Stays => own,
+            direct_format::Own::Goes => None,
+            direct_format::Own::Is => {
+                let level_only = own.is_some_and(|own| own.num_id.is_none());
+                Some(match want {
+                    Some(ListItem { num_id, ilvl })
+                        if level_only && inherited.is_some_and(|i| i.num_id == num_id) =>
+                    {
+                        NumPr {
+                            num_id: None,
+                            ilvl: Some(ilvl),
+                        }
+                    }
+                    Some(item) => item.into(),
+                    None => NumPr::NO_LIST,
                 })
             }
-            Some(item) => Some(item.into()),
-            None => inherited.map(|_| NumPr::NO_LIST),
         };
         para.props.list_item = NumPr::merged(style.list_item, para.direct_overrides.list_item);
         para.list_item = para.props.list_binding();
@@ -15980,8 +15983,8 @@ impl DocumentTree {
     /// command (alignment, direction, indent, tab stops, line spacing,
     /// shading, borders, paragraph style): run `f` on each paragraph the
     /// range `[start, end)` reaches ([`Self::range_paragraph_paths`]) and
-    /// keep only what it CHANGED ([`Self::try_format_paragraphs`]). `None` when
-    /// no paragraph changed — the command answers without an undo step, so
+    /// keep only what it CHANGED ([`mutate_format_in_top`]). `None` when no
+    /// paragraph changed — the command answers without an undo step, so
     /// the redo branch, the document revision and every paragraph's source
     /// bytes stay as they were.
     fn try_format_range_paragraphs(
@@ -15992,7 +15995,9 @@ impl DocumentTree {
     ) -> Option<Self> {
         let (start, end) = order_positions(start, end);
         let paths = self.range_paragraph_paths(&start, &end);
-        self.try_format_paragraphs(&paths, |_, para| f(para))
+        let mut blocks = self.blocks.clone();
+        mutate_format_in_top(&mut blocks, &paths, |_, para| f(para))
+            .then(|| self.with_blocks(blocks))
     }
 
     /// Issue #509 — the paragraphs of the cell rectangle

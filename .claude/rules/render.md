@@ -988,6 +988,12 @@ hard failure so CI catches a new loop instead of a silent recovery.
 - **Compound lines close with each other:** where two edges meet, the k-th
   line from outside ends at the other edge's k-th line (`BorderEdge::meets`;
   `None` = flush). So a `double` box is two closed rectangles.
+- **A shadow (`w:shadow`) and a 3-D line (`w:frame`) show below a box and
+  where its reading ends (#1170):** right, or left of a right-to-left
+  paragraph; `border_paint::box_edge_pieces`, for paragraphs and pages, never
+  for a table, so `DecorEdge::pieces` / `PageBorderBox::pieces` give both
+  painters the same. The band is as thick as the whole stroke, in its colour,
+  and takes no room: read from the standard, not measured in Word.
 - What a `w:val` means is `engine::BorderLine` (`engine/src/border_line.rs`,
   `BorderStyle::line()` / `from_token()` / `token()`): the readers store
   a line style in its canonical `ST_Border` spelling and an artwork name

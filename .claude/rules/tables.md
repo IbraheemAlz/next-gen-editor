@@ -71,7 +71,10 @@ paths:
   `<w:tblGrid>` and every `<w:tcW>` in step (`engine/src/table_props.rs`).
   `SortTable` (`engine/src/table_sort.rs`: the documented collation, numbers,
   dates; repeating header rows never move) refuses cells merged across rows;
-  comments go with their rows, and one over several covers them afterwards too.
+  comments and bookmarks go with their rows, and one over several covers them
+  afterwards too. Where rows or columns are deleted or cells pasted over, both
+  stay around what is left (`set_down_cell_bookmarks`, `around_cells_left`,
+  #1134); one that lay wholly inside goes.
   Table property changes are not tracked in review mode yet (#660). e2e:
   `table-tools.spec.ts`.
 - **Selected cells are highlighted whole (#1130):** `CellBoxes` gives each cell's box once per page, in whole device

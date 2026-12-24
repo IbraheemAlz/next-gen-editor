@@ -237,6 +237,10 @@ export const COMMAND_FACADE: { readonly [K in CommandType]: FacadeTarget<K> } = 
     /* ---- Theme colours (#938) -------------------------------------------- */
     GET_THEME_COLORS: 'getThemeColors',
     SET_TEXT_THEME_COLOR: 'setTextThemeColor',
+    /* ---- The Paragraph dialog and hyphenation (#1214 / #1215) ----------- */
+    GET_PARAGRAPH_PROPERTIES: 'getParagraphProperties',
+    SET_PARAGRAPH_PROPERTIES: 'setParagraphProperties',
+    SET_AUTO_HYPHENATION: 'setAutoHyphenation',
     /* ---- The file's password (#445) ------------------------------------- */
     SET_DOCUMENT_PASSWORD: 'setDocumentPassword',
 };
@@ -433,4 +437,7 @@ export const FACADE_METHOD_COMMANDS: { readonly [M in keyof EditorCommands]: Fac
         pasteHtml: ['PASTE_HTML'],
         raw: 'raw',
         goToNote: ['GO_TO_NOTE'],
+        getParagraphProperties: ['GET_PARAGRAPH_PROPERTIES'],
+        setParagraphProperties: ['SET_PARAGRAPH_PROPERTIES'],
+        setAutoHyphenation: ['SET_AUTO_HYPHENATION'],
     };

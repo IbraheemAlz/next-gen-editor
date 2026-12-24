@@ -71,6 +71,14 @@ paths:
   per document. The shell sends the PLACE picked (`ThemeColor { slot, shade }`), never tint and shade: `SetTextThemeColor`
   and `SetPageColor.theme` store the reference beside the RGB, so a file says `w:themeColor`; without a theme only the RGB
   is stored. A new place for the palette either takes the reference or drops it, as shading and borders do so far (#1217).
+- **"Off" is said, and a value taken back leaves nothing (#1143, #1146, #1199).** ONE question for text, paragraphs, lists
+  and shading, `engine::direct_format::settled`: what would this show without a value of its own? It shows what was asked for
+  already: nothing is written, no undo step. It would show it without: its own value goes (Ctrl+I twice, Centre and back), so
+  a style chosen later reaches it and review mode has nothing to decide. Else the value is written, "off" too. How "off" is
+  said, property by property, is the table in that module's doc. "Without" counts the style of the table around it too
+  (`CellCascades`). A command that sets formatting goes through `Paragraph::set_by_hand` (text; an equation with a size or
+  colour in its parts is told in any case) or `ParagraphPatch`, and gets a row in `engine-wasm/src/set_by_hand_tests.rs`.
+  Word for the web keeps a `left` (#813), desktop Word does not: we do not.
 - **Toggle properties (#913, ECMA-376 §17.7.3):** bold, italic, strike, capitals, hidden and their complex-script twins said by a
   table style, a paragraph style and a character style toggle each other (`char_styles::over_level_below`); an explicit off in a
   style leaves the value below, one `basedOn` chain does not toggle itself, docDefaults' on stays, the run's own is absolute.
@@ -113,3 +121,17 @@ paths:
   `direct_overrides.borders` (`StyleCascade::set_direct_borders`). Never set a
   resolved `props` field alone from a command: the next re-cascade drops it.
   Details: `.claude/rules/docx.md` "List bindings" / "Paragraph borders".
+- **The settings of a paragraph are ONE module, `engine/src/paragraph_settings.rs`
+  (issues #1214 / #1200):** what a paragraph shows (`paragraph_settings`), and a patch
+  that leaves the least of its own: nothing where it shows that already, no
+  value where its style or its list says the same, else the DIRECT one, "off"
+  and zero included. `GET_PARAGRAPH_PROPERTIES` / `SET_PARAGRAPH_PROPERTIES`
+  carry it; the Paragraph dialog, the indent and the spacing boxes all send that
+  patch, never a command of their own. An absent field: the paragraphs differ,
+  or nobody asked. What typed text means is `paragraphForm.ts`. A side of the
+  page is not a side of the text: over paragraphs of both directions "Align
+  right" names the PAGE's. `requestUi(engine, 'paragraph-dialog')` opens the
+  dialog from anywhere.
+- **Hyphenation is a setting of the document (issue #1215):** `SetAutoHyphenation`
+  changes `settings.xml` at that one element and is never tracked. Patterns exist
+  for `en-us` only; Arabic is never divided.

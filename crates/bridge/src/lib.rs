@@ -16,6 +16,7 @@
 //!   source of truth for logged / read-only / story-safe / status.
 //! - [`table`] — issue #864 the table tools' patches and read-back.
 //! - [`review`] — issue #47 the views of tracked changes and the way to one.
+//! - [`paragraph`] — issue #1214 the settings of paragraphs, for the dialog.
 //! - [`password`] — issue #445 the password of the open document's file.
 //!
 //! `tsify-next` notes: `Option<T>` renders as `T | undefined` in the generated
@@ -28,6 +29,7 @@ mod common;
 mod event;
 mod finite;
 mod meta;
+mod paragraph;
 mod password;
 mod review;
 mod table;
@@ -39,6 +41,7 @@ pub use common::*;
 pub use event::*;
 pub use finite::*;
 pub use meta::*;
+pub use paragraph::*;
 pub use password::*;
 pub use review::*;
 pub use table::*;

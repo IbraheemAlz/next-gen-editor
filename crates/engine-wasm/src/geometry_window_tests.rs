@@ -263,7 +263,7 @@ fn a_press_and_a_drag_read_the_pages_around_the_point() {
             engine::Block::Paragraph(engine::Paragraph {
                 text: format!("Page {i} of a long document"),
                 props: engine::ParaProperties {
-                    page_break_before: i > 0,
+                    page_break_before: (i > 0).then_some(true),
                     ..Default::default()
                 },
                 ..Default::default()

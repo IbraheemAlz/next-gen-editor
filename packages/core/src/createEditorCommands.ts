@@ -67,7 +67,9 @@ import type {
     TablePropertiesPatch,
     TableAutoFit,
     TableAxis,
+    ParagraphSetting,
     ParagraphSortKey,
+    ParagraphValues,
     TableSortKey,
     TextSeparator,
     ThemeColor,
@@ -867,6 +869,20 @@ export interface EditorCommands {
         spacing: { beforePt?: number; afterPt?: number },
         range?: LogicalRange,
     ): Promise<Event>;
+    /** Issue #1214 — what the selected paragraphs show of the settings of the
+     *  Paragraph dialog, and what their styles would give them; answers
+     *  `PARAGRAPH_PROPERTIES`. */
+    getParagraphProperties(): Promise<Event>;
+    /** Issue #1214 — several of those settings at once, one undo step:
+     *  `set` holds the new values, `from_style` the settings that go back to
+     *  the style. What the patch does not name stays as it is. */
+    setParagraphProperties(
+        patch: { set?: ParagraphValues; from_style?: ParagraphSetting[] },
+        range?: LogicalRange,
+    ): Promise<Event>;
+    /** Issue #1215 — divide words at the ends of the lines, in the whole
+     *  document, or not. */
+    setAutoHyphenation(on: boolean): Promise<Event>;
     setParagraphShading(color: Color | undefined, range?: LogicalRange): Promise<Event>;
     /**
      * Sprint 11 (#13) — replace `<w:pPr><w:tabs>` on every paragraph
@@ -1591,6 +1607,14 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 before_pt: beforePt,
                 after_pt: afterPt,
             }),
+        getParagraphProperties: () => dispatch({ type: 'GET_PARAGRAPH_PROPERTIES' }),
+        setParagraphProperties: ({ set = {}, from_style = [] }, range) =>
+            dispatch({
+                type: 'SET_PARAGRAPH_PROPERTIES',
+                ...over(range),
+                patch: { set, from_style },
+            }),
+        setAutoHyphenation: (on) => dispatch({ type: 'SET_AUTO_HYPHENATION', on }),
         setParagraphShading: (color, range) =>
             dispatch({
                 type: 'SET_PARAGRAPH_SHADING',

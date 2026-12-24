@@ -134,7 +134,7 @@ fn lines_showing(
             let want = Some(stroke.clone());
             let (shown, inherited) = (line.of(shown), line.of(inherited));
             *line.of_mut(&mut next) =
-                direct_edge(&want, line.of(&had), shown, inherited, None, theme);
+                direct_edge(&want, line.of(&had), shown, inherited, None, false, theme);
         }
     }
     (next != had).then(|| (next != CellBorders::default()).then_some(next))

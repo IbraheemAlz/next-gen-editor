@@ -211,7 +211,7 @@ fn align_cells(
     doc: &DocumentTree,
     table: &EngineBlockPath,
     rect: engine::GridRect,
-    align: engine::Alignment,
+    align: bridge::Alignment,
     review: Option<engine::ReviewStamp<'_>>,
 ) -> Option<DocumentTree> {
     let mut out: Option<DocumentTree> = None;
@@ -234,9 +234,8 @@ fn align_cells(
             path: last,
             offset: end as u32,
         };
-        let next = base.paragraph_command(start, end, review, |d, s, e| {
-            d.try_set_alignment(s, e, align)
-        });
+        let next =
+            base.paragraph_command(start, end, review, |d, s, e| align_range(d, s, e, align));
         out = next.or(out);
     }
     out
@@ -671,7 +670,7 @@ impl Engine {
             bottom: c.from_row.max(c.to_row),
             right: c.from_col.max(c.to_col),
         });
-        let horizontal = cells.as_ref().and_then(|c| c.horizontal).map(engine_align);
+        let horizontal = cells.as_ref().and_then(|c| c.horizontal);
         let edit = engine::TablePropsEdit {
             bidi_visual,
             alignment: alignment.map(|a| match a {

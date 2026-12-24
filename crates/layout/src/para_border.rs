@@ -52,7 +52,7 @@
 //! grows outward, never onto the text.
 
 use crate::border_paint::{
-    BorderEdge, BorderPiece, BorderSide, BorderUnits, border_pieces, border_thickness,
+    BorderEdge, BorderPiece, BorderSide, BorderUnits, border_thickness, box_edge_pieces,
 };
 use crate::boxes::{LayoutBlock, ParagraphBox};
 use engine::{BorderStroke, CellBorders, MAX_BORDER_SPACE_PT, Shade};
@@ -559,6 +559,9 @@ pub struct DecorEdge {
     pub line: [f32; 4],
     /// The strokes it closes a corner with at its start and its end.
     pub meets: [Option<BorderStroke>; 2],
+    /// Issue #1170 — the side of the paragraph its reading ends on, where the
+    /// box has its shadow.
+    pub trail: BorderSide,
 }
 
 impl DecorEdge {
@@ -576,7 +579,7 @@ impl DecorEdge {
             line: [x0 + dx, y0 + dy, x1 + dx, y1 + dy],
             meets: [self.meets[0].as_ref(), self.meets[1].as_ref()],
         };
-        border_pieces(edge, units, emit);
+        box_edge_pieces(edge, self.trail, units, emit);
     }
 }
 
@@ -678,10 +681,16 @@ fn box_decor(
             .as_ref()
             .map_or(text, |s| text + out_sign * centre_off(s));
         let outer = line.as_ref().map_or(at, |s| at + out_sign * thick(s) / 2.0);
-        match limit {
-            /* 0.01: a border flush with the cell edge still fits. */
-            Some(edge) if (outer - edge) * out_sign > 0.01 => (None, edge),
-            _ => (line, at),
+        /* 0.01: a border flush with the cell edge still fits. */
+        let fits = |x: f32| limit.is_none_or(|edge| (x - edge) * out_sign <= 0.01);
+        match (line, limit) {
+            (_, Some(edge)) if !fits(outer) => (None, edge),
+            (Some(mut s), _) => {
+                /* Nor does its shadow go over the cell edge (issue #1170). */
+                s.shadow &= fits(outer + out_sign * thick(&s));
+                (Some(s), at)
+            }
+            (None, _) => (None, at),
         }
     };
     let (left, x_l) = side(&b.strokes.left, text_l, -1.0, clip.map(|c| c.0));
@@ -716,12 +725,17 @@ fn box_decor(
         steps.fill([x_l, y0, x_r, y1], shade, &mut out.fills);
     }
 
+    let trail = match head.direction {
+        ShapingDirection::Ltr => BorderSide::Right,
+        ShapingDirection::Rtl => BorderSide::Left,
+    };
     let mut push = |s: &BorderStroke, side, line, meets: [&Option<BorderStroke>; 2]| {
         out.edges.push(DecorEdge {
             stroke: s.clone(),
             side,
             line,
             meets: meets.map(Clone::clone),
+            trail,
         });
     };
     /* A line across the box at `y`, with the side lines it meets; beside a

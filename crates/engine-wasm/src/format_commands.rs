@@ -15,7 +15,7 @@ use super::*;
 
 type Span = (BridgeLogicalPos, BridgeLogicalPos);
 
-fn no_selection(command: &str) -> Event {
+pub(crate) fn no_selection(command: &str) -> Event {
     Event::error_kind(
         bridge::ErrorKind::NoSelection,
         format!("{command}: no active selection"),
@@ -303,7 +303,7 @@ impl Engine {
 
     /// Fold the paragraph command `f` over the pieces of `span` (a cell
     /// rectangle's cells, else the range) and commit it.
-    fn format_paragraphs(
+    pub(crate) fn format_paragraphs(
         &mut self,
         (start, end): Span,
         said: &str,
@@ -362,7 +362,7 @@ impl Engine {
         let defaults = self.default_text_look();
         if start == end && !self.holds_mark_alone(&start, &end) {
             let look = self.caret_style(&start, true).full;
-            let patch = step.apply(SpanStyle::default(), &look, &defaults);
+            let patch = step.sizes(&look, &defaults);
             return if patch == SpanStyle::default() {
                 self.selection_changed()
             } else {

@@ -1111,33 +1111,15 @@ fn ppr_children_in(
     /* Issue #178 — tri-state: `Some(false)` must round-trip as an
     explicit `w:val="0"`, not silent omission (omission means "inherit",
     which a style cascade can resolve to ON). */
-    if let Some(on) = props.keep_next {
-        ch.push(
-            rank(b"w:keepNext"),
-            if on {
-                "<w:keepNext/>".into()
-            } else {
-                "<w:keepNext w:val=\"0\"/>".into()
-            },
-        );
-    }
-    if let Some(on) = props.keep_lines {
-        ch.push(
-            rank(b"w:keepLines"),
-            if on {
-                "<w:keepLines/>".into()
-            } else {
-                "<w:keepLines w:val=\"0\"/>".into()
-            },
-        );
-    }
-    if props.page_break_before {
-        ch.push(rank(b"w:pageBreakBefore"), "<w:pageBreakBefore/>".into());
-    } else if props.page_break_before_off {
-        ch.push(
-            rank(b"w:pageBreakBefore"),
-            "<w:pageBreakBefore w:val=\"0\"/>".into(),
-        );
+    for (name, said) in [
+        ("w:keepNext", props.keep_next),
+        ("w:keepLines", props.keep_lines),
+        ("w:pageBreakBefore", props.page_break_before),
+    ] {
+        if let Some(on) = said {
+            let off = if on { "" } else { " w:val=\"0\"" };
+            ch.push(rank(name.as_bytes()), format!("<{name}{off}/>"));
+        }
     }
     /* Sprint 13 (#12) — `<w:numPr>` carries list membership. CT_PPrBase
     places numPr directly after pageBreakBefore (framePr/widowControl,
@@ -1650,7 +1632,6 @@ fn leave_inherited(
         keep_next,
         keep_lines,
         page_break_before,
-        page_break_before_off,
         shading,
         shading_pattern,
         direction,
@@ -1695,7 +1676,7 @@ fn leave_inherited(
     omit!(line_height; line_height.is_none());
     omit!(keep_next; keep_next.is_none());
     omit!(keep_lines; keep_lines.is_none());
-    omit!(page_break_before, page_break_before_off; !(*page_break_before || *page_break_before_off));
+    omit!(page_break_before; page_break_before.is_none());
     omit!(shading, shading_pattern; shading.is_none() && shading_pattern.is_none());
     omit!(direction; direction.is_none());
     p.tab_stops = own_tab_stops(&p.tab_stops, tab_stops, &inherited.tab_stops);
@@ -9026,8 +9007,7 @@ mod tests {
             direction: Some(TextDirection::Rtl),
             keep_next: Some(true),
             keep_lines: Some(false),
-            page_break_before: false,
-            page_break_before_off: true,
+            page_break_before: Some(false),
             borders: None,
             border_spelling: Default::default(),
             tab_stops: Vec::new(),
@@ -9137,7 +9117,7 @@ mod tests {
                 direction: Some(TextDirection::Rtl),
                 keep_next: Some(true),
                 keep_lines: Some(true),
-                page_break_before: true,
+                page_break_before: Some(true),
                 shading: Some([0xFF, 0xEE, 0xDD, 0xFF]),
                 ..Default::default()
             },

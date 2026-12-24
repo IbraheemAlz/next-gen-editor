@@ -1692,7 +1692,7 @@ impl<'a> HtmlTarget<'a> {
             let mut indent = Indent::default();
             indent.set_start(level.indent.start_twips);
             indent.set_first_line(0);
-            p.direct_overrides.indent = indent.zeros_over(&style.indent);
+            p.direct_overrides.indent = indent.zeros_over(&style.indent, &Indent::default());
             cascade.recompute(p, &doc.style_defaults);
         }
     }

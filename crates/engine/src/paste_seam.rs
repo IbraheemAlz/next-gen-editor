@@ -128,7 +128,7 @@ impl Seam<'_> {
         self.cascade.recompute_recorded(&mut out, defaults);
         if let Some(stamp) = self.review {
             let run_defaults = &self.doc.style_run_defaults;
-            let look = Look::new(&self.cascade, run_defaults, out.style_id.as_deref());
+            let look = Look::new(self.cascade, run_defaults, out.style_id.as_deref());
             out.settle_replaced_look(self.target, stamp, &look);
         }
         out

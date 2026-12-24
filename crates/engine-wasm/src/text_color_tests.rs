@@ -124,12 +124,12 @@ fn automatic_takes_the_colour_off_and_follows_the_ground() {
     let steps = e.undo.revision();
     done(apply(&mut e, paint(whole(bpos_top(1, 0)), AUTOMATIC)));
     assert_eq!(e.undo.revision(), steps);
-    /* The file says so, and reads back the same. */
+    /* The file says so where a style gives a colour, and reads back the same. */
     let saved = save(&mut e);
     let auto = parts(&saved)["word/document.xml"]
         .matches("<w:color w:val=\"auto\"/>")
         .count();
-    assert_eq!(auto, 3);
+    assert_eq!(auto, 1);
     assert_eq!(colors(&open(&saved)), [BLACK, BLACK, WHITE]);
     for _ in 0..3 {
         apply(&mut e, Command::Undo);

@@ -613,6 +613,11 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         page_marks: Option<BridgePageMarks>,
+        /// Issue #1215 — the document divides words at the ends of its lines
+        /// (`<w:autoHyphenation/>`).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[tsify(optional)]
+        auto_hyphenation: bool,
         /// Issue #387 — the command this event answers moved the caret
         /// by keyboard or programmatically (navigation, typing, an edit,
         /// undo / redo — `bridge::CommandMeta::reveals_caret`), so the
@@ -921,6 +926,14 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
         fields: Option<crate::TextFieldsReport>,
+    },
+    /// Issue #1214 — reply to [`crate::Command::GetParagraphProperties`].
+    ParagraphProperties {
+        /// What the selected paragraphs show.
+        values: crate::ParagraphValues,
+        /// What they would show without values of their own: their style's
+        /// (the indents of a list item: its list's).
+        style: crate::ParagraphValues,
     },
     /// Issue #1221 — reply to [`crate::Command::GetNumbering`]: what the
     /// list menus show as chosen.
@@ -2000,6 +2013,15 @@ pub struct BridgeParagraphSpacing {
     pub start_pt: Option<f32>,
     #[serde(default)]
     pub end_pt: Option<f32>,
+    /// Issue #1200 — the side of the page all of them stand at: `Left`,
+    /// `Right`, `Center` or `Justify`, never `Start` / `End`.
+    #[serde(default)]
+    pub align: Option<Alignment>,
+    /// Issue #1200 — the indents from the left and the right margin.
+    #[serde(default)]
+    pub left_pt: Option<f32>,
+    #[serde(default)]
+    pub right_pt: Option<f32>,
 }
 
 /// Issue #70 — which band SLOT a story edits, mirroring the page role

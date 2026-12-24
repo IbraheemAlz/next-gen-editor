@@ -24,6 +24,7 @@ fn own_range(cmd: &Command) -> Option<&BridgeLogicalRange> {
         | C::SetParagraphDirection { range, .. }
         | C::SetParagraphBorders { range, .. }
         | C::SetParagraphIndent { range, .. }
+        | C::SetParagraphProperties { range, .. }
         | C::SetParagraphSpacing { range, .. }
         | C::SetParagraphShading { range, .. }
         | C::SetLineSpacing { range, .. }

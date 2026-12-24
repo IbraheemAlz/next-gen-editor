@@ -578,8 +578,8 @@ fn page_with_a_picture_above_its_paragraph(text: &str) -> [Block; 2] {
         text: text.into(),
         ..Default::default()
     };
-    above.props.page_break_before = true;
-    above.direct_overrides.page_break_before = true;
+    above.props.page_break_before = Some(true);
+    above.direct_overrides.page_break_before = Some(true);
     let mut below = engine::Paragraph {
         text: "\u{FFFC}Below it.".into(),
         ..Default::default()

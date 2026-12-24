@@ -23,6 +23,7 @@ use engine::snapshot::SnapshotError;
 /* Issue #598 — the ONE word model (Ctrl+arrows, Ctrl+Backspace / Delete;
 double-click and the drag by words read it through `Paragraph::word_bounds`). */
 use engine::text_ground::{automatic_text_color, text_color};
+use engine::text_input::{holds_no_text, is_no_text};
 use engine::words::{word_stop_backward, word_stop_forward};
 use engine::{
     Alignment as EngineAlignment, BlockPath as EngineBlockPath, DocumentTree,
@@ -143,6 +144,8 @@ mod paragraph_cache_key;
 mod paragraph_decor;
 /// Issue #1195 — Delete over whole paragraphs takes the last one's mark.
 mod paragraph_delete;
+/// Issues #1214 / #1215 — the Paragraph dialog, and hyphenation.
+mod paragraph_dialog;
 mod paragraph_gap;
 mod pdf_semantics;
 mod picked_font;
@@ -3443,13 +3446,42 @@ fn bridge_align(a: Alignment) -> BridgeAlignment {
     }
 }
 
-/// The RPC `bridge::Alignment` → `engine::Alignment` for the document model.
-fn engine_align(a: BridgeAlignment) -> EngineAlignment {
+/// The RPC `bridge::Alignment` → `engine::Alignment` for text of that
+/// direction: a side of the page (issue #1200) is its start or its end.
+fn engine_align(a: BridgeAlignment, rtl: bool) -> EngineAlignment {
+    engine_side(a).in_paragraph(rtl)
+}
+
+fn engine_side(a: BridgeAlignment) -> engine::AlignTo {
     match a {
-        BridgeAlignment::Start => EngineAlignment::Start,
-        BridgeAlignment::End => EngineAlignment::End,
-        BridgeAlignment::Center => EngineAlignment::Center,
-        BridgeAlignment::Justify => EngineAlignment::Justify,
+        BridgeAlignment::Start => engine::AlignTo::Start,
+        BridgeAlignment::End => engine::AlignTo::End,
+        BridgeAlignment::Center => engine::AlignTo::Center,
+        BridgeAlignment::Justify => engine::AlignTo::Justify,
+        BridgeAlignment::Left => engine::AlignTo::Left,
+        BridgeAlignment::Right => engine::AlignTo::Right,
+    }
+}
+
+fn engine_direction(d: Direction) -> engine::TextDirection {
+    match d {
+        Direction::Ltr => engine::TextDirection::Ltr,
+        Direction::Rtl => engine::TextDirection::Rtl,
+    }
+}
+
+/// Align the paragraphs of a range: to a side of the page by each one's own
+/// direction (issue #1200), else as asked. `None`: nothing changes.
+fn align_range(
+    d: &DocumentTree,
+    start: EnginePos,
+    end: EnginePos,
+    align: BridgeAlignment,
+) -> Option<DocumentTree> {
+    match align {
+        BridgeAlignment::Left => d.try_align_to(start, end, engine::AlignTo::Left),
+        BridgeAlignment::Right => d.try_align_to(start, end, engine::AlignTo::Right),
+        logical => d.try_set_alignment(start, end, engine_align(logical, false)),
     }
 }
 
@@ -6446,18 +6478,6 @@ fn typed_text_direction(
 ) -> Option<engine::TextDirection> {
     (was_empty && own.is_none() && first_strong_direction(text) == Some(ShapingDirection::Rtl))
         .then_some(engine::TextDirection::Rtl)
-}
-
-/// Issue #731 — "the paragraph holds no text yet" for
-/// [`typed_text_direction`]: nothing but whitespace and inline objects
-/// (U+FFFC — a picture, a note body's self-mark: a new footnote's body is
-/// the mark and a space, Word's empty-note shape).
-fn holds_no_text(text: &str) -> bool {
-    text.chars().all(is_no_text)
-}
-
-fn is_no_text(c: char) -> bool {
-    c == '\u{FFFC}' || engine::text_input::is_space_or_break(c)
 }
 
 /// [`holds_no_text`] of what stays of `p` from byte `from` on: text that is
@@ -12914,6 +12934,11 @@ impl Engine {
             Command::SetMarkupView { view } => self.do_set_markup_view(view),
             Command::GoToChange { to } => self.do_go_to_change(to),
             Command::GoToNote => self.do_go_to_note(),
+            Command::GetParagraphProperties => self.do_get_paragraph_properties(),
+            Command::SetParagraphProperties { range, patch } => {
+                self.over_selection(range, |e, r| e.do_set_paragraph_properties(r, patch))
+            }
+            Command::SetAutoHyphenation { on } => self.do_set_auto_hyphenation(on),
             Command::ResolveSelectedChanges { accept, changes } => {
                 self.do_resolve_selected_changes(accept, changes)
             }
@@ -15952,7 +15977,7 @@ impl Engine {
                         if let (Some(mut c), Some(mut probe)) = (carry, drop_probe.clone()) {
                             /* The two are one on the page: a page break
                             before the paragraph is one before its cap. */
-                            c.frame.flow.page_break_before |= para.props.page_break_before;
+                            c.frame.flow.page_break_before |= para.props.page_break_before_on();
                             paragraph_decor::stamp_paragraph_decor(
                                 &mut probe, para, sctx.theme, scale,
                             );
@@ -16023,7 +16048,7 @@ impl Engine {
                         footer, note and text-box paragraphs are laid
                         out elsewhere and ignore it, as Word does. */
                         para_box.flow.page_break_before =
-                            para.props.page_break_before && drop_probe.is_none();
+                            para.props.page_break_before_on() && drop_probe.is_none();
                         para_box.flow.auto_before = paragraph_gap::automatic_before(para, sctx);
                         /* Issue #328 — a drop-cap frame (`<w:framePr
                         w:dropCap>`) followed by a paragraph of the same
@@ -19374,6 +19399,7 @@ impl Engine {
             /* Issue #345 — the body document's enforced restriction. */
             protection: self.protection_mode().map(bridge_protection_mode),
             page_marks: self.page_marks_state(),
+            auto_hyphenation: self.undo.current().settings.auto_hyphenation,
             /* Issue #387 — `apply` stamps the command's classification. */
             reveal_caret: false,
             /* Issue #616 — set by the paste that left pictures behind. */
@@ -19702,7 +19728,7 @@ impl Engine {
             let borders = para.props.borders.as_ref()?;
             Some(border_wire::paragraph_borders_to_bridge(
                 &borders.clone().in_theme(d.theme.as_deref()),
-                apart.spaces,
+                apart,
             ))
         })
     }
@@ -19897,45 +19923,6 @@ impl Engine {
                     Kind::Number => bridge::ListKind::Number,
                 })
         })
-    }
-
-    /// Issue #815 — the space before / after the paragraphs the range
-    /// reaches (the ones a paragraph command over it changes: a cell
-    /// rectangle's, any depth), their line spacing and indents — each
-    /// `None` where they differ.
-    fn paragraph_spacing_over(
-        &self,
-        start: &BridgeLogicalPos,
-        end: &BridgeLogicalPos,
-    ) -> bridge::BridgeParagraphSpacing {
-        let doc = &self.selection_doc();
-        let paths = self.formatted_paragraphs_in(doc, start, end);
-        let pt = |twips: i32| Some(twips as f32 / 20.0);
-        let mut each = paths.iter().filter_map(|path| {
-            let shown = doc.paragraph_measures_at(path)?;
-            Some(bridge::BridgeParagraphSpacing {
-                before_pt: pt(shown.gaps.before_twips),
-                after_pt: pt(shown.gaps.after_twips),
-                line: shown.line.map(|twips| twips as f32 / 240.0),
-                start_pt: pt(shown.indent.start_twips),
-                end_pt: pt(shown.indent.end_twips),
-            })
-        });
-        let mut shared = each.next().unwrap_or_default();
-        for next in each {
-            let same = |a: Option<f32>, b: Option<f32>| a.filter(|_| a == b);
-            shared = bridge::BridgeParagraphSpacing {
-                before_pt: same(shared.before_pt, next.before_pt),
-                after_pt: same(shared.after_pt, next.after_pt),
-                line: same(shared.line, next.line),
-                start_pt: same(shared.start_pt, next.start_pt),
-                end_pt: same(shared.end_pt, next.end_pt),
-            };
-            if shared == bridge::BridgeParagraphSpacing::default() {
-                break;
-            }
-        }
-        shared
     }
 
     /// Issue #657 — the edges a border dialog over the selection shows as
@@ -23761,7 +23748,7 @@ impl Engine {
         align: BridgeAlignment,
     ) -> Event {
         let (start, end) = ordered(range.start, range.end);
-        let edit = |d: &DocumentTree, s, e| d.try_set_alignment(s, e, engine_align(align));
+        let edit = |d: &DocumentTree, s, e| align_range(d, s, e, align);
         if self.story_active() {
             return self.format_story_paragraphs(&start, &end, edit);
         }
@@ -23780,6 +23767,8 @@ impl Engine {
             BridgeAlignment::End => "Aligned end",
             BridgeAlignment::Center => "Aligned center",
             BridgeAlignment::Justify => "Justified",
+            BridgeAlignment::Left => "Aligned left",
+            BridgeAlignment::Right => "Aligned right",
         };
         self.announce(AnnouncementPriority::Polite, label);
         self.selection_changed()
@@ -23798,10 +23787,7 @@ impl Engine {
         range: BridgeLogicalRange,
         direction: Direction,
     ) -> Event {
-        let engine_dir = match direction {
-            Direction::Ltr => engine::TextDirection::Ltr,
-            Direction::Rtl => engine::TextDirection::Rtl,
-        };
+        let engine_dir = engine_direction(direction);
         let (start, end) = ordered(range.start, range.end);
         let edit = |d: &DocumentTree, s, e| d.try_set_direction(s, e, engine_dir);
         if self.story_active() {
@@ -24264,12 +24250,15 @@ impl Engine {
             );
         }
         let para_patch = props.para_props.map(|p| {
+            let direction = p.direction.map(|d| match d {
+                Direction::Ltr => engine::TextDirection::Ltr,
+                Direction::Rtl => engine::TextDirection::Rtl,
+            });
+            let styled = || (self.undo.current().style_cascade()).direction(Some(&style_id));
+            let rtl = direction.or_else(styled) == Some(engine::TextDirection::Rtl);
             let mut out = engine::ParaProperties {
-                alignment: p.alignment.map(engine_align),
-                direction: p.direction.map(|d| match d {
-                    Direction::Ltr => engine::TextDirection::Ltr,
-                    Direction::Rtl => engine::TextDirection::Rtl,
-                }),
+                alignment: p.alignment.map(|a| engine_align(a, rtl)),
+                direction,
                 shading: p.shading.map(|c| [c.r, c.g, c.b, c.a]),
                 ..Default::default()
             };
@@ -25321,9 +25310,12 @@ impl Engine {
         borders: bridge::BridgeCellBorders,
         edges: Option<bridge::BorderEdges>,
     ) -> Event {
+        let shadows = border_wire::said_shadows(&borders);
         let (borders, edges) = border_wire::borders_to_engine(borders, edges);
         let (start, end) = ordered(range.start, range.end);
-        let edit = |d: &DocumentTree, s, e| d.try_set_paragraph_border_edges(s, e, &borders, edges);
+        let edit = |d: &DocumentTree, s, e| {
+            d.try_set_paragraph_border_edges(s, e, &borders, edges, shadows)
+        };
         if self.story_active() {
             return self.format_story_paragraphs(&start, &end, edit);
         }
@@ -32365,7 +32357,7 @@ mod tests {
             .push_back(engine::Block::Paragraph(engine::Paragraph {
                 text: second.into(),
                 props: engine::ParaProperties {
-                    page_break_before: true,
+                    page_break_before: Some(true),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -32414,7 +32406,7 @@ mod tests {
     fn page_break_before_at_a_page_top_is_a_no_op() {
         let mut d = page_break_before_doc("alpha", "beta");
         if let engine::Block::Paragraph(p) = &mut d.blocks[0] {
-            p.props.page_break_before = true;
+            p.props.page_break_before = Some(true);
         }
         let engine = test_engine_with_doc(d);
         let (pages, _, _, _) = engine.build_pages(1.0, false, None).expect("pages");
@@ -32431,7 +32423,7 @@ mod tests {
         );
         assert_eq!(d.blocks.len(), 2, "the break splits the paragraph in two");
         if let engine::Block::Paragraph(p) = &mut d.blocks[1] {
-            p.props.page_break_before = true;
+            p.props.page_break_before = Some(true);
         }
         let engine = test_engine_with_doc(d);
         let (pages, _, _, _) = engine.build_pages(1.0, false, None).expect("pages");
@@ -37565,6 +37557,14 @@ mod page_marks_command_tests;
 #[cfg(all(test, feature = "fuzz-native"))]
 mod ribbon_command_tests;
 
+/// Issue #1200 — "Align right" for Arabic and English together.
+#[cfg(test)]
+mod hyphenation_command_tests;
+#[cfg(test)]
+mod paragraph_dialog_tests;
+#[cfg(test)]
+mod paragraph_side_tests;
+
 /// Issues #860 / #1007 — the same commands over a real package or a layout.
 #[cfg(test)]
 mod page_marks_edit_tests;
@@ -37918,6 +37918,9 @@ mod cell_patch_tests;
 /// Issue #920 — text made a table, and back.
 #[cfg(test)]
 mod convert_table_tests;
+/// Issue #1158 — Enter behind formatted text in review mode.
+#[cfg(test)]
+mod enter_review_tests;
 /// Issue #864 — the table tools through `Engine::apply`.
 #[cfg(test)]
 mod table_commands_tests;
@@ -38300,6 +38303,10 @@ mod text_color_tests;
 /// Issues #657 / #824 — paragraph borders as Word's dialog has them.
 #[cfg(test)]
 mod border_command_tests;
+
+/// Issue #1170 — the shadow of a box.
+#[cfg(test)]
+mod border_effect_tests;
 
 /// Issue #913 — toggle properties set in several styles.
 #[cfg(test)]
@@ -39576,6 +39583,14 @@ mod live_place_tests;
 /// Issues #1024 / #903 — what every command does with a picture selected.
 #[cfg(test)]
 mod object_selection_tests;
+
+/// Issues #1143 / #1146 — "off" over a style that says "on", on the page.
+#[cfg(test)]
+mod style_off_tests;
+
+/// ... and every property set and taken back by hand, in the file (#1199).
+#[cfg(test)]
+mod set_by_hand_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod formula_edit_tests;

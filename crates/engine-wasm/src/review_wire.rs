@@ -206,6 +206,7 @@ impl Engine {
             | Event::TableStyleGallery { .. }
             | Event::TextFields { .. }
             | Event::ThemeColors { .. }
+            | Event::ParagraphProperties { .. }
             | Event::Numbering { .. }
             | Event::Announcement { .. }
             | Event::CommentHighlights { .. }

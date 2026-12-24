@@ -9,6 +9,7 @@ use crate::common::{
     LogicalRange, PaperSize, PictureFraming, PictureOffset, PictureSize, Point, Rect,
     RendererDowngrade, TextBoxHop, ThemeColor, UnderlineStyle, VerticalScript,
 };
+use crate::paragraph::ParagraphPropertiesPatch;
 use crate::password::Password;
 use crate::review::{ChangeTarget, MarkupView};
 use crate::table::{
@@ -2066,6 +2067,26 @@ pub enum Command {
         id: u32,
         text: String,
     },
+    /// Issue #1214 — what the paragraphs the live selection reaches show of
+    /// their settings, for the Paragraph dialog. A pure read; replies
+    /// [`crate::Event::ParagraphProperties`].
+    GetParagraphProperties,
+    /// Issue #1214 — change those settings: what the patch names and nothing
+    /// else, where a paragraph does not show it already. One undo step for
+    /// all of it, none when nothing changes; recorded in review mode.
+    SetParagraphProperties {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        range: Option<LogicalRange>,
+        patch: ParagraphPropertiesPatch,
+    },
+    /// Issue #1215 — divide words at the ends of the lines, in the whole
+    /// document (`<w:autoHyphenation/>`), or not. One undo step, none when it
+    /// is so already. Never tracked, as in Word. Replies `SelectionChanged`
+    /// (`auto_hyphenation`).
+    SetAutoHyphenation {
+        on: bool,
+    },
     /// Issue #445 — Word's "Encrypt with Password": the next save writes the
     /// file with this password, with none (or an empty one) a file everybody
     /// can read. The document has unsaved changes until then; no undo step.
@@ -2462,6 +2483,14 @@ pub struct BridgeBorderStroke {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
     pub space_pt: Option<u16>,
+    /// Issue #1170 — a paragraph's or a page's box has a shadow
+    /// (`w:shadow`). Absent in a command: the edge keeps what it has; said,
+    /// it is Word's "Box" or "Shadow", so not its "3-D" (`w:frame`). Absent
+    /// in an answer: the edge is 3-D, the selected paragraphs differ, or it
+    /// is a cell's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub shadow: Option<bool>,
 }
 
 /// Issue #998 — Word's "Apply to" in Page Setup
@@ -2508,6 +2537,9 @@ pub struct PageBordersPatch {
     pub size_eighth_pt: Option<u16>,
     #[tsify(optional)]
     pub color: Option<BorderColor>,
+    /// Issue #1170 — Word's settings "Shadow" and "Box".
+    #[tsify(optional)]
+    pub shadow: Option<bool>,
 }
 
 /// Issue #865 — the sides of a page. Physical: Word's page borders do not

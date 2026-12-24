@@ -459,17 +459,19 @@ paths:
   paragraph's DIRECT `<w:pBdr>` (`direct_overrides.borders`,
   `engine::StyleCascade::set_direct_borders`): an edge left as shown keeps
   what the paragraph had (its stroke with `w:space` / `w:shadow` /
-  `w:frame`, or inheritance), an edge set to the style's inherits, a
+  `w:frame`, or inheritance; a command that says `shadow` sets it and ends
+  `w:frame`, #1170), an edge set to the style's inherits, a
   cleared style edge is Word's explicit `w:val="none"`; `props.borders` is
   the cascade's answer. So `ApplyStyle` / `ModifyStyle` keep them and the
   writer has them; the picker's read-back reports painted edges only.
 - **What a paragraph says itself is decided in the model (issues #217 /
   #431):** `direct_overrides`; `writer::own_props` writes it. A command that
   sets what shows under the paragraph anyway leaves it to the style, as Word
-  stores a difference: it goes through `DocumentTree::try_format_paragraphs`,
-  never `mutate_format_in_top`. "None" over a style's value is said out loud
-  (`BorderStyle::None`; `NO_COLOR`, read through `ParaProperties::fill()`;
-  `page_break_before_off`). Harness: step 338.
+  stores a difference. The one rule, with the table of all properties, is
+  `engine/src/direct_format.rs` (`.claude/rules/text-model.md`). "None" over a
+  style's value is said out loud (`BorderStyle::None`; `NO_COLOR`, read
+  through `ParaProperties::shade`; `page_break_before: Some(false)`).
+  Harness: step 338.
 - **A border tool never writes what the user did not set (issue #657).** The
   command names its edges (`edges`); the others stay every paragraph's own.
   `BridgeBorderStyle` has every line style of `ST_Border`, a variant's name IS
@@ -1655,9 +1657,9 @@ A *regenerated* (dirty) paragraph stays close to its source bytes through
 ## `settings.xml` toggles are patched only when they change (issue #354)
 
 `settings.xml` rides the passthrough; `parts::settings::parse_settings_xml`
-is its ONE parse. The writer owns four toggles (`writer_settings_patch.rs`:
+is its ONE parse. The writer owns five toggles (`writer_settings_patch.rs`:
 `evenAndOddHeaders`, `trackRevisions`, `mirrorMargins`,
-`displayBackgroundShape` (#860)) and compares each
+`displayBackgroundShape` (#860), `autoHyphenation` (#1215)) and compares each
 live value with what that parse reads from the SOURCE part — not
 `settings_dirty`: equal → bytes kept (any spelling); on → every
 occurrence removed and the bare element inserted at its CT_Settings rank
