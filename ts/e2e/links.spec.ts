@@ -195,6 +195,40 @@ test('a click on a link shows its card: the full address, copy, edit, remove (#8
     expect(xml).not.toMatch(/hyperlink/i);
 });
 
+test('an address with an override character in it cannot read as another one (#846)', async ({
+    page,
+}) => {
+    /* Drawn as it is stored, this one reads `https://bank.com/…`. */
+    const stored = 'https://\u202Ea@evil.example/moc.knab';
+    const spelled = 'https://%E2%80%AEa@evil.example/moc.knab';
+    await open(page, `<w:p>${link(`"${stored}"`, 'the bank')}</w:p>`, 'the bank');
+    await page.evaluate(() => {
+        (window as any).__opened = [];
+        window.open = (...args: unknown[]) => {
+            (window as any).__opened.push(args);
+            return null;
+        };
+    });
+    const at = await inText(page, 0, 3);
+    await page.mouse.click(at.x, at.y);
+    await expect(card(page).locator('.nge-linkcard__address')).toHaveText(spelled);
+    const title = card(page).getByRole('link', { name: spelled.slice('https://'.length) });
+    await title.click();
+    expect(await page.evaluate(() => (window as any).__opened)).toEqual([
+        [stored, '_blank', 'noopener,noreferrer'],
+    ]);
+
+    /* The dialog spells it alike; a new text alone leaves the file's own. */
+    await card(page).getByRole('button', { name: 'Edit link' }).click();
+    await expect(address(page)).toHaveValue(spelled);
+    await shown(page).fill('a bank');
+    await page.keyboard.press('Enter');
+    await expect(modal(page)).toHaveCount(0);
+    expect(await documentText(page)).toBe('a bank');
+    const rels = partXml(await saveThroughFileMenu(page), 'word/_rels/document.xml.rels');
+    expect(rels).toContain(`Target="${stored}"`);
+});
+
 test('Ctrl+click opens an address beside the editor; a plain click does not (#149)', async ({
     page,
 }) => {

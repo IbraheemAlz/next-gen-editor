@@ -365,7 +365,7 @@ Reference: Word for the web, measured 2026-12-24 (issues #846 / #149).
 
 ### IX.3 — The card and following it
 
-- A plain click on a link places the caret and shows a card under it: where it leads, the full stored address, Copy, Edit, Remove. Escape, typing or a click elsewhere hides it. Nothing is fetched for it, not even the page's title.
-- Ctrl/Cmd+click follows the link. An address opens in a new tab (`noopener,noreferrer`), never in the editor's own; a host replaces that with `<EngineProvider openLink>`. A place in the document takes the caret there and scrolls to it, also on a page that is not laid out yet. While the key is held the pointer over a link that can be followed is a hand.
+- A plain click on a link places the caret and shows a card under it: where it leads, the full stored address, Copy, Edit, Remove. A character that reorders the text around it is spelled out in the address (`%E2%80%AE`), so one address cannot be drawn as another. Escape, typing or a click elsewhere hides it. Nothing is fetched for it, not even the page's title.
+- Ctrl/Cmd+click follows the link. An address opens in a new tab (`noopener,noreferrer`), never in the editor's own. A place in the document takes the caret there and scrolls to it, also on a page that is not laid out yet. While the key is held the pointer over a link that can be followed is a hand.
 - An address from a file that no editor opens (`javascript:`, `file:`, a relative path) is shown in full and stays closed.
 - Remove keeps the text and takes the link's look off.

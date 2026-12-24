@@ -1,6 +1,6 @@
-/* Issue #846 — what a typed address becomes. */
+/* Issue #846 — what a typed address becomes, and how a stored one is shown. */
 import { describe, expect, it } from 'vitest';
-import { normalizeLinkAddress } from './linkAddress';
+import { normalizeLinkAddress, shownAddress } from './linkAddress';
 
 const url = (raw: string): string | undefined => {
     const got = normalizeLinkAddress(raw);
@@ -57,4 +57,20 @@ describe('normalizeLinkAddress', () => {
     it('nothing typed is no error', () => {
         expect(normalizeLinkAddress('  ')).toEqual({ ok: false, empty: true, reason: '' });
     });
+});
+
+describe('shownAddress', () => {
+    it('spells out every character that reorders the text around it', () => {
+        const controls = '\u061C\u200E\u200F\u202A\u202B\u202C\u202D\u202E\u2066\u2067\u2068\u2069';
+        const shown = shownAddress(`https://${controls}a@evil.example/moc.knab`);
+        expect(shown).toBe(`https://${encodeURIComponent(controls)}a@evil.example/moc.knab`);
+        expect(shown).toMatch(/^[\x21-\x7e]+$/);
+    });
+
+    it.each(['https://example.com/a?b=1#c', 'https://مثال.السعودية/صفحة', '#الميزانية', 'a%20b', ''])(
+        'leaves %j alone',
+        (address) => {
+            expect(shownAddress(address)).toBe(address);
+        },
+    );
 });

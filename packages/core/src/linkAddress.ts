@@ -66,6 +66,17 @@ export function normalizeLinkAddress(raw: string): TypedLinkAddress {
     return url(`https://${address}`);
 }
 
+/** The characters that change the order the text around them is drawn in
+ *  (Unicode `Bidi_Control`). */
+const BIDI_CONTROL = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+
+/** `address` as it may be shown to a person deciding whether to follow it.
+ *  With an override character in it, one that leads to `evil.example` can be
+ *  drawn as `https://bank.com/…`; each is spelled the way a browser sends it. */
+export function shownAddress(address: string): string {
+    return address.replace(BIDI_CONTROL, encodeURIComponent);
+}
+
 /** Open a followed link's `url` (`LinkDestination.URL`) beside the editor:
  *  never in its own tab, and without a handle back to it. */
 export function openExternalLink(url: string): void {

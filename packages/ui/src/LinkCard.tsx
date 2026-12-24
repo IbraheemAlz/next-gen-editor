@@ -4,7 +4,8 @@
  * positioned page element the click fell in (`data-page-index`), so it
  * scrolls and zooms with the text.
  *
- * The full stored address is always shown: a link's text can say anything.
+ * The full stored address is always shown (`shownAddress`): a link's text can
+ * say anything.
  * Nothing is fetched for it, not even a page title. An external link is a real
  * `<a>` that opens beside the editor, never in its tab.
  */
@@ -14,8 +15,9 @@ import {
     createEditorCommands,
     createEditorState,
     deviceRatioFor,
+    openExternalLink,
+    shownAddress,
     useEngine,
-    useOpenLink,
     type LinkInfo,
 } from '@nge/core';
 import { focusEditorInput } from './focus';
@@ -46,7 +48,6 @@ export const LinkCard: Component = () => {
     const cmd = createEditorCommands();
     const state = createEditorState();
     const dialog = linkDialogFor(useEngine());
-    const openLink = useOpenLink();
     const editGate = protectionGate(state, 'setLink');
     const removeGate = protectionGate(state, 'removeLink');
     /** The page whose link was clicked, until the card is dismissed. */
@@ -182,10 +183,10 @@ export const LinkCard: Component = () => {
                             dir="ltr"
                             onClick={(e) => {
                                 e.preventDefault();
-                                openLink(url());
+                                openExternalLink(url());
                             }}
                         >
-                            {shortAddress(url())}
+                            {shortAddress(shownAddress(url()))}
                         </a>
                     )}
                 </Show>
@@ -232,7 +233,7 @@ export const LinkCard: Component = () => {
                         <div class="nge-linkcard__text">
                             <Title link={now().link} />
                             <span class="nge-linkcard__address" dir="ltr">
-                                {now().link.address}
+                                {shownAddress(now().link.address)}
                             </span>
                         </div>
                         <button

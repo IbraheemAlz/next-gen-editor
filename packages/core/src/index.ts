@@ -27,7 +27,6 @@ export {
     useDocumentDefaults,
     useTelemetryEndpoint,
     useDebugSurfaces,
-    useOpenLink,
 } from './EngineProvider';
 export type { EngineProviderProps, EngineHandle } from './EngineProvider';
 
@@ -69,7 +68,7 @@ export {
 export type { ScrollView, ViewBox } from './caretReveal';
 
 /* Issue #678 - a shortcut chord, or AltGr typing a character? */
-export { openExternalLink, normalizeLinkAddress } from './linkAddress';
+export { openExternalLink, normalizeLinkAddress, shownAddress } from './linkAddress';
 export type { TypedLinkAddress } from './linkAddress';
 export { shortcutChord, typesAltGrCharacter } from './keyChord';
 export type { ChordKeyEvent, ShortcutChord } from './keyChord';

@@ -11,6 +11,7 @@ import { For, Show, createEffect, createMemo, createSignal, on, type Component }
 import {
     createEditorCommands,
     normalizeLinkAddress,
+    shownAddress,
     type DocumentPlace,
     type LinkAddress,
     type LinkInfo,
@@ -39,6 +40,8 @@ export const LinkDialog: Component<LinkDialogProps> = (props) => {
         showTab(id);
     };
     const [link, setLink] = createSignal<LinkInfo>();
+    /** The edited link's address, as the address box starts with it. */
+    const stored = (): string => shownAddress(link()?.address ?? '');
     const [text, setText] = createSignal('');
     const [address, setAddress] = createSignal('');
     /* No one line of text to edit: several paragraphs, a picture. */
@@ -60,7 +63,7 @@ export const LinkDialog: Component<LinkDialogProps> = (props) => {
         setLink(evt.link);
         setTextShown(evt.text !== undefined);
         if (!textTouched()) setText(evt.text ?? '');
-        if (!addressTouched()) setAddress(evt.link?.address ?? '');
+        if (!addressTouched()) setAddress(stored());
     };
     const loadPlaces = async (): Promise<void> => {
         const evt = await cmd.getDocumentOutline();
@@ -108,7 +111,7 @@ export const LinkDialog: Component<LinkDialogProps> = (props) => {
             const to = place();
             return to === undefined ? 'refused' : { type: 'PLACE', place: to };
         }
-        if (link() !== undefined && address() === link()?.address) return undefined;
+        if (link() !== undefined && address() === stored()) return undefined;
         const got = typed();
         if (got.ok) return got.target;
         setRefusal(got.reason);
