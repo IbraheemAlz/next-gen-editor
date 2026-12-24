@@ -7,14 +7,14 @@
 //! line there: one tanween cut its line in three, a vocalised verse fell into
 //! single letters, and nothing in it was found or copied in order. A sign to the
 //! right of where its letter starts was read behind that letter's neighbour. The
-//! alef of a لا in Noto Naskh takes no room on the line but has some in the file:
-//! pdf.js (Firefox) read a space inside it.
+//! alef of a لا in Noto Naskh takes no room on the line, and pdf.js (Firefox) read
+//! a space inside it.
 //!
 //! So the way from the pen to the ink goes into the glyph: the embedded program
 //! gets one more glyph for it, a composite of one moved component (OpenType
-//! `glyf`, "Composite Glyph Table"), with the room the line gives it (none, or
-//! the glyph's own). The ink stays where it was, the code stands at the pen, on
-//! the baseline. A CFF program has no such glyphs, and a face that is embedded
+//! `glyf`, "Composite Glyph Table"), with the room the line gives it (hardly any,
+//! or the glyph's own). The ink stays where it was, the code stands at the pen,
+//! on the baseline. A CFF program has no such glyphs, and a face that is embedded
 //! whole gets none: there everything is written at the place of its ink.
 
 use crate::font_program::{Outlines, be16, be32, sfnt_table, with_tables};
