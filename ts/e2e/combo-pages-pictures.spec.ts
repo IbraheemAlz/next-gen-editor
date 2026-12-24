@@ -70,10 +70,11 @@ test('the same pull makes the same size at 200 %, 50 % and 100 %', async ({ page
         await clickRect(page, (await waitForImages(page, 1))[0]!.rect);
         const after = await oneStep(page, () => pull(page, '.image-handle--se', 48 * zoom, 24 * zoom));
         expect(after.pictures).toHaveLength(1);
-        const [{ width_emu, height_emu }] = (await images(page)) as [
-            { width_emu: number; height_emu: number },
-        ];
-        expect([width_emu / 12_700, height_emu / 12_700], `at ${zoom * 100} %`).toEqual([108, 54]);
+        const [pulled] = await waitForImages(page, 1);
+        expect(
+            [pulled!.width_emu / 12_700, pulled!.height_emu / 12_700],
+            `points, at ${zoom * 100} %`,
+        ).toEqual([108, 54]);
         await keys(page, 'Control+z');
     }
 });
