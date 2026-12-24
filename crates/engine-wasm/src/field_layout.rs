@@ -25,6 +25,7 @@
 //! (issue #784).
 
 use super::*;
+use crate::live_fields::{FieldValues, LiveDoc, Wanted};
 use std::hash::{Hash, Hasher};
 
 /// The overlays the paginator evaluates for `para`: every paragraph-local
@@ -87,9 +88,22 @@ pub(crate) fn fields_match(pb: &ParagraphBox, para: &engine::Paragraph) -> bool 
 }
 
 /// Whether any of `blocks` holds a field that needs the document's final
-/// page total, in a table cell of any depth included.
+/// page total, in a table cell of any depth and in a text box included.
 pub(crate) fn needs_page_total<'a>(blocks: impl IntoIterator<Item = &'a engine::Block>) -> bool {
-    let total = |p: &engine::Paragraph| p.fields.iter().any(|f| f.keyword() == "NUMPAGES");
+    needs_page_total_in(blocks, MAX_TEXT_BOX_LAYOUT_DEPTH)
+}
+
+/// [`needs_page_total`], `boxes` text boxes deep: what is laid out.
+fn needs_page_total_in<'a>(
+    blocks: impl IntoIterator<Item = &'a engine::Block>,
+    boxes: u32,
+) -> bool {
+    let total = |p: &engine::Paragraph| {
+        p.fields.iter().any(|f| f.keyword() == "NUMPAGES")
+            || boxes > 0
+                && (p.inline_objects.iter().flat_map(|io| io.stories()))
+                    .any(|story| needs_page_total_in(&story.body, boxes - 1))
+    };
     blocks.into_iter().any(|b| match b {
         engine::Block::Paragraph(p) => total(p),
         engine::Block::Table(t) => flatten_table_paragraphs(t).into_iter().any(total),
@@ -116,22 +130,18 @@ fn model_cell(table: &engine::Table, row: u32, col: u32) -> Option<&engine::Tabl
     table.rows.get(row as usize)?.cells.get(col as usize)
 }
 
-/// Visit every paragraph box inside `block` that carries fields, with the
-/// model paragraph it renders and that paragraph's path (`path` is
-/// `source`'s own). Recursion follows the box tree, which the layout caps
-/// at [`MAX_TABLE_LAYOUT_DEPTH`].
-pub(crate) fn for_each_field_paragraph(
+/// Visit every paragraph box inside `block`, with the model paragraph it
+/// renders and that paragraph's path (`path` is `source`'s own). Recursion
+/// follows the box tree, which the layout caps at
+/// [`MAX_TABLE_LAYOUT_DEPTH`].
+fn for_each_placed_paragraph(
     block: &LayoutBlock,
     source: &engine::Block,
     path: &EngineBlockPath,
     f: &mut impl FnMut(&EngineBlockPath, &engine::Paragraph, &ParagraphBox),
 ) {
     match (block, source) {
-        (LayoutBlock::Paragraph(pb), engine::Block::Paragraph(sp))
-            if !pb.fields.is_empty() && fields_match(pb, sp) =>
-        {
-            f(path, sp, pb);
-        }
+        (LayoutBlock::Paragraph(pb), engine::Block::Paragraph(sp)) => f(path, sp, pb),
         (LayoutBlock::Table(tb), engine::Block::Table(t)) => {
             for tr in &tb.rows {
                 for (i, cell) in tr.cells.iter().enumerate() {
@@ -143,11 +153,8 @@ pub(crate) fn for_each_field_paragraph(
                         let Some(source_block) = source_cell.blocks.get(bi as usize) else {
                             continue;
                         };
-                        let inner_path = path
-                            .clone()
-                            .push(EnginePathStep::Cell { row, col })
-                            .push(EnginePathStep::Block(bi));
-                        for_each_field_paragraph(inner, source_block, &inner_path, f);
+                        let at = cell_path(path, (row, col), bi);
+                        for_each_placed_paragraph(inner, source_block, &at, f);
                     }
                 }
             }
@@ -156,43 +163,90 @@ pub(crate) fn for_each_field_paragraph(
     }
 }
 
-/// The page each body block and each paragraph with a field starts on, as
-/// its number shows there: what a table of contents or of figures (issue
-/// #866: a caption in a table cell too) and a `PAGEREF` print.
-pub(crate) fn first_page_labels(
-    doc: &DocumentTree,
-    pages: &[PageBox],
-    page_paths: &[Vec<EngineBlockPath>],
-) -> HashMap<EngineBlockPath, String> {
-    let language = doc.text_language();
-    let mut first: HashMap<EngineBlockPath, usize> = HashMap::new();
-    for (pi, (page, paths)) in pages.iter().zip(page_paths).enumerate() {
-        for (block, path) in page.blocks.iter().zip(paths) {
-            if let [EnginePathStep::Block(b)] = path.steps.as_slice() {
-                first.entry(path.clone()).or_insert(pi);
-                if let (LayoutBlock::Table(_), Some(source)) = (block, doc.blocks.get(*b as usize))
-                {
-                    for_each_field_paragraph(block, source, path, &mut |inner, _, _| {
-                        first.entry(inner.clone()).or_insert(pi);
-                    });
+/// [`for_each_placed_paragraph`], to change the boxes.
+pub(crate) fn for_each_placed_paragraph_mut(
+    block: &mut LayoutBlock,
+    source: &engine::Block,
+    path: &EngineBlockPath,
+    f: &mut impl FnMut(&EngineBlockPath, &engine::Paragraph, &mut ParagraphBox),
+) {
+    match (block, source) {
+        (LayoutBlock::Paragraph(pb), engine::Block::Paragraph(sp)) => f(path, sp, pb),
+        (LayoutBlock::Table(tb), engine::Block::Table(t)) => {
+            for tr in &mut tb.rows {
+                for i in 0..tr.cells.len() {
+                    let (row, col) = tr.source_cell(i);
+                    let Some(source_cell) = model_cell(t, row, col) else {
+                        continue;
+                    };
+                    let cell = &mut tr.cells[i];
+                    for (bi, inner) in (cell.content_offset..).zip(&mut cell.content) {
+                        let Some(source_block) = source_cell.blocks.get(bi as usize) else {
+                            continue;
+                        };
+                        let at = cell_path(path, (row, col), bi);
+                        for_each_placed_paragraph_mut(inner, source_block, &at, f);
+                    }
                 }
             }
         }
+        _ => {}
     }
-    first
-        .into_iter()
-        .filter_map(|(path, pi)| {
-            let [EnginePathStep::Block(b), ..] = path.steps.as_slice() else {
-                return None;
+}
+
+/// Block `inner` of the cell `(row, col)` of the table at `table`.
+fn cell_path(table: &EngineBlockPath, (row, col): (u32, u32), inner: u32) -> EngineBlockPath {
+    table
+        .clone()
+        .push(EnginePathStep::Cell { row, col })
+        .push(EnginePathStep::Block(inner))
+}
+
+/// [`for_each_placed_paragraph`] over the ones that carry fields.
+pub(crate) fn for_each_field_paragraph(
+    block: &LayoutBlock,
+    source: &engine::Block,
+    path: &EngineBlockPath,
+    f: &mut impl FnMut(&EngineBlockPath, &engine::Paragraph, &ParagraphBox),
+) {
+    for_each_placed_paragraph(block, source, path, &mut |path, sp, pb| {
+        if !pb.fields.is_empty() && fields_match(pb, sp) {
+            f(path, sp, pb);
+        }
+    });
+}
+
+/// The page the text of the body is on, table cells included, as its number
+/// shows there: what a table of contents or of figures and a `PAGEREF`
+/// print. The spelling of the number is that of the section the text is in.
+pub(crate) fn page_labels(
+    doc: &DocumentTree,
+    pages: &[PageBox],
+    page_paths: &[Vec<EngineBlockPath>],
+) -> engine::PageLabels {
+    let language = doc.text_language();
+    let sections = doc.effective_sections();
+    let mut out = engine::PageLabels::default();
+    for (page, paths) in pages.iter().zip(page_paths) {
+        for (block, path) in page.blocks.iter().zip(paths) {
+            let [EnginePathStep::Block(b)] = path.steps.as_slice() else {
+                continue;
             };
-            let section = doc.section_for_block(*b);
-            let label = section
-                .page_num
-                .format
-                .render(pages[pi].page_number, language);
-            Some((path, label))
-        })
-        .collect()
+            let Some(source) = doc.blocks.get(*b as usize) else {
+                continue;
+            };
+            let section = sections.partition_point(|s| s.end_block <= *b);
+            let format = sections
+                .get(section)
+                .map_or_else(Default::default, |s| s.page_num.format);
+            let label = format.render(page.page_number, language);
+            for_each_placed_paragraph(block, source, path, &mut |path, _, pb| {
+                let from = pb.lines.first().map_or(0, |line| line.source_start);
+                out.add(path, from, &label);
+            });
+        }
+    }
+    out
 }
 
 /// Splice every value the paginator resolved inside `block` into `source`,
@@ -269,20 +323,27 @@ pub(crate) fn band_block_to_source(
     }
 }
 
+/// What laying a paragraph out again takes.
+pub(crate) struct Relay<'a> {
+    pub(crate) fonts: &'a FontStack,
+    pub(crate) cfg: &'a RenderConfig,
+    pub(crate) scale: f32,
+    pub(crate) cache: &'a mut LayoutCache,
+    /// What the pages were laid out with.
+    pub(crate) live: &'a LiveDoc,
+    /// The values that need another layout ([`crate::live_fields`]).
+    pub(crate) wanted: Vec<Wanted>,
+}
+
 /// Issue #126 — the body reshape for a placed table: every cell paragraph
-/// whose resolved field text differs from its cached text is laid again
-/// with the live text and swapped in where the swap is shape-stable
-/// ([`reshape_placed_paragraph`]). The table's own geometry never moves:
-/// its columns and row heights are the ones pagination placed.
-#[allow(clippy::too_many_arguments)]
+/// ([`reshape_placed_paragraph`]). The table's own geometry does not move
+/// here: its columns and row heights are the ones pagination placed.
 pub(crate) fn reshape_table_fields(
     placed: &mut TableBox,
     source: &engine::Table,
-    fonts: &FontStack,
-    cfg: &RenderConfig,
-    scale: f32,
+    path: &EngineBlockPath,
     sctx: StyleContext,
-    cache: &mut LayoutCache,
+    relay: &mut Relay<'_>,
 ) {
     if !placed
         .rows
@@ -298,6 +359,7 @@ pub(crate) fn reshape_table_fields(
     let layers = (!sctx.table_styles.is_empty())
         .then(|| engine::resolve_table_layers(source, sctx.table_styles));
     for tr in &mut placed.rows {
+        let asked = relay.wanted.len();
         for i in 0..tr.cells.len() {
             let (ri, ci) = tr.source_cell(i);
             let Some(source_cell) = model_cell(source, ri, ci) else {
@@ -308,66 +370,325 @@ pub(crate) fn reshape_table_fields(
                 .and_then(|l| l.layer(ri as usize, ci as usize));
             let cell = &mut tr.cells[i];
             let sctx = sctx.on(cell.shading);
-            let first = cell.content_offset as usize;
-            for (inner, source_block) in cell
-                .content
-                .iter_mut()
-                .zip(source_cell.blocks.iter().skip(first))
-            {
-                match (inner, source_block) {
-                    (LayoutBlock::Paragraph(pb), engine::Block::Paragraph(sp)) => {
+            for (bi, inner) in (cell.content_offset..).zip(&mut cell.content) {
+                let at = cell_path(path, (ri, ci), bi);
+                match (inner, source_cell.blocks.get(bi as usize)) {
+                    (LayoutBlock::Paragraph(pb), Some(engine::Block::Paragraph(sp))) => {
                         let sctx = sctx.in_cell(layer);
                         let sp = sctx.cell_paragraph(sp);
-                        reshape_placed_paragraph(pb, &sp, fonts, cfg, scale, sctx, cache);
+                        reshape_placed_paragraph(pb, &sp, &at, sctx, relay);
                     }
-                    (LayoutBlock::Table(tb), engine::Block::Table(t)) => {
-                        reshape_table_fields(tb, t, fonts, cfg, scale, sctx, cache);
+                    (LayoutBlock::Table(tb), Some(engine::Block::Table(t))) => {
+                        reshape_table_fields(tb, t, &at, sctx, relay);
                     }
                     _ => {}
                 }
             }
         }
+        /* A repeated header row is one paragraph with a value on every page:
+        there is no text to lay the document out with. */
+        if tr.header {
+            relay.wanted.truncate(asked);
+        }
     }
 }
 
-/// Swap a re-lay of `source` with its resolved field text into the box the
-/// paginator placed — only when the swap is shape-stable (same line count
-/// and height: a rewrap would desync every later block's origin). A
-/// paragraph cut by a float keeps its cached text (issues #82 / #140), and
-/// so does one whose every value already matches.
+/// The bytes of `source` whose fields `pb`, all of its box or the part of it
+/// on one page, shows the value of.
+fn shown_bytes(pb: &ParagraphBox, source: &engine::Paragraph) -> std::ops::Range<u32> {
+    let from = pb.lines.first().map_or(0, |line| line.source_start);
+    let ends = |line: &layout::LineBox| {
+        let runs = line.runs.iter().map(|run| run.source_range.end);
+        runs.max().unwrap_or(line.source_start)
+    };
+    let to = pb.lines.last().map_or(u32::MAX, ends);
+    let text = source.text.trim_end_matches(engine::text_input::is_break);
+    if to as usize >= text.len() {
+        from..u32::MAX
+    } else {
+        from..to
+    }
+}
+
+/// Whether `field`, an overlay of `pb`, stands in the part of the paragraph
+/// `source` that `pb` shows.
+pub(crate) fn stands_in(
+    pb: &ParagraphBox,
+    source: &engine::Paragraph,
+    field: &layout::LayoutField,
+) -> bool {
+    shown_bytes(pb, source).contains(&field.byte_range.start)
+}
+
+/// Let `pb` show the values its fields have on its page. Where the paragraph
+/// takes the lines it has, those with the values in them are swapped in; a
+/// rewrap would desync every later block's origin, so a paragraph that takes
+/// others, one cut by a page break (issue #1055) and one beside a float
+/// (issue #140) go to [`Relay::wanted`].
 pub(crate) fn reshape_placed_paragraph(
     pb: &mut ParagraphBox,
     source: &engine::Paragraph,
-    fonts: &FontStack,
-    cfg: &RenderConfig,
-    scale: f32,
+    path: &EngineBlockPath,
     sctx: StyleContext,
-    cache: &mut LayoutCache,
+    relay: &mut Relay<'_>,
 ) {
-    if !pb.fields.iter().any(|f| f.evaluated_text.is_some())
-        || pb.lines.iter().any(|l| !l.segments.is_empty())
-        || !fields_match(pb, source)
-    {
+    if !pb.fields.iter().any(|f| f.evaluated_text.is_some()) || !fields_match(pb, source) {
         return;
     }
-    let splices = resolved_splices(source, &pb.fields);
-    if splices.is_empty() {
+    let laid = relay.live.values(path);
+    let shown = |i: usize| match laid.and_then(|values| values.get(&i)) {
+        Some(value) => Some(value.as_str()),
+        None => {
+            let range = &pb.fields[i].byte_range;
+            source.text.get(range.start as usize..range.end as usize)
+        }
+    };
+    let here = shown_bytes(pb, source);
+    let asked = pb.fields.iter().enumerate();
+    let asked = asked.filter(|(_, f)| here.contains(&f.byte_range.start));
+    let asked: Vec<(usize, &str)> = asked
+        .filter_map(|(i, f)| Some((i, f.evaluated_text.as_deref()?)))
+        .collect();
+    if asked.iter().all(|&(i, value)| shown(i) == Some(value)) {
         return;
     }
+    let width = pb.size.width.max(1.0);
+    let mut lay_out = |p: &engine::Paragraph| {
+        let (fonts, cfg) = (relay.fonts, relay.cfg);
+        layout_paragraph_cached(p, fonts, cfg, relay.scale, width, sctx, relay.cache)
+    };
+    let beside_a_float = pb.lines.iter().any(|l| !l.segments.is_empty());
+    let in_full = match laid {
+        Some(values) => lay_out(&laid_with(source, values).0),
+        None => lay_out(source),
+    };
+    let whole = in_full.lines.len() == pb.lines.len();
+    if whole && !beside_a_float {
+        let splices = resolved_splices(source, &pb.fields);
+        let live = spliced(source, &splices);
+        let mut fresh = lay_out(&live);
+        let same_height = (fresh.text_height() - pb.text_height()).abs() < 0.5;
+        if fresh.lines.len() == pb.lines.len() && same_height {
+            to_source_offsets(&mut fresh.lines, source, &live.text, &splices);
+            transplant_reshaped_paragraph(pb, fresh, source, relay.scale);
+            return;
+        }
+    }
+    let wanted = asked.into_iter().map(|(field, value)| Wanted {
+        path: path.clone(),
+        field,
+        value: value.to_owned(),
+    });
+    relay.wanted.extend(wanted);
+}
+
+/// The splices that put `values` into `source`.
+fn splices_of<'a>(source: &engine::Paragraph, values: &'a FieldValues) -> Vec<Splice<'a>> {
+    let local: Vec<&engine::Field> = source.fields.iter().filter(|f| f.is_local()).collect();
+    let splice = |(&i, value): (&usize, &'a String)| {
+        let field = local.get(i)?;
+        let stored = source.text.get(field.start as usize..field.end as usize)?;
+        let differs = !value.is_empty() && stored != value;
+        differs.then_some((field.start, field.end, value.as_str()))
+    };
+    engine::fields::field_splice_order(values.iter().filter_map(splice).collect())
+}
+
+/// The paragraph that is laid out for `source` so that its fields show
+/// `values`, and those of them it had not. It has the fields of `source`, one
+/// for one, or it is `source`.
+pub(crate) fn laid_with(
+    source: &engine::Paragraph,
+    values: &FieldValues,
+) -> (engine::Paragraph, FieldValues) {
+    let splices = splices_of(source, values);
     let live = spliced(source, &splices);
-    let mut fresh = layout_paragraph_cached(
-        &live,
-        fonts,
-        cfg,
-        scale,
-        pb.size.width.max(1.0),
-        sctx,
-        cache,
-    );
-    if fresh.lines.len() == pb.lines.len() && (fresh.text_height() - pb.text_height()).abs() < 0.5 {
-        to_source_offsets(&mut fresh.lines, source, &live.text, &splices);
-        transplant_reshaped_paragraph(pb, fresh, source, scale);
+    let count = |p: &engine::Paragraph| p.fields.iter().filter(|f| f.is_local()).count();
+    if count(&live) != count(source) {
+        return (source.clone(), FieldValues::new());
     }
+    let local = source.fields.iter().filter(|f| f.is_local());
+    let used = local.enumerate().filter_map(|(i, field)| {
+        let value = values.get(&i)?;
+        /* The last one stands first. */
+        let splice = splices.binary_search_by(|s| field.start.cmp(&s.0)).ok()?;
+        (splices[splice].2 == value).then(|| (i, value.clone()))
+    });
+    let used = used.collect();
+    (live, used)
+}
+
+/// Let `pb`, laid out from [`laid_with`]`(source, values)`, address `source`.
+pub(crate) fn address_stored(
+    pb: &mut ParagraphBox,
+    source: &engine::Paragraph,
+    values: &FieldValues,
+) {
+    let splices = splices_of(source, values);
+    let live = spliced(source, &splices);
+    to_source_offsets(&mut pb.lines, source, &live.text, &splices);
+    let local = source.fields.iter().filter(|f| f.is_local());
+    for (overlay, field) in pb.fields.iter_mut().zip(local) {
+        overlay.byte_range = field.start..field.end;
+    }
+}
+
+/// Issue #1006 — the story of a text box with the values its fields have on
+/// the page of the box. Nothing flows behind it, so they stand in its text
+/// before it is laid out.
+pub(crate) struct LiveStory<'a> {
+    stored: &'a [engine::Block],
+    /// [`Self::stored`] with [`Self::spliced`] in it, where there is any.
+    laid: Vec<engine::Block>,
+    spliced: HashMap<EngineBlockPath, FieldValues>,
+    /// What every field says on the page, the stored text included: the
+    /// update takes it from the box.
+    values: HashMap<EngineBlockPath, FieldValues>,
+}
+
+impl<'a> LiveStory<'a> {
+    /// `env` knows the page; `None` lays the story out as it is stored.
+    pub(crate) fn of(
+        stored: &'a [engine::Block],
+        sctx: StyleContext,
+        env: Option<&engine::FieldEnv>,
+    ) -> Self {
+        let mut out = Self {
+            stored,
+            laid: Vec::new(),
+            spliced: HashMap::new(),
+            values: HashMap::new(),
+        };
+        let mut stale: Vec<EngineBlockPath> = Vec::new();
+        if let Some(env) = env {
+            engine::for_each_paragraph_nested(stored, &mut |path, p| {
+                let fields = layout_fields(p, sctx).into_iter().enumerate();
+                let values = fields.filter_map(|(i, f)| Some((i, f.value(env)?)));
+                let values: FieldValues = values.collect();
+                if !splices_of(p, &values).is_empty() {
+                    stale.push(path.clone());
+                }
+                if !values.is_empty() {
+                    out.values.insert(path, values);
+                }
+            });
+        }
+        if stale.is_empty() {
+            return out;
+        }
+        let story = engine::DocumentTree {
+            blocks: stored.iter().cloned().collect(),
+            ..Default::default()
+        };
+        let mut spliced = HashMap::new();
+        let laid = story.with_paragraphs(&stale, |path, p| {
+            if let Some(values) = out.values.get(path) {
+                let (live, used) = laid_with(p, values);
+                *p = live;
+                spliced.insert(path.clone(), used);
+            }
+        });
+        if let Some(laid) = laid {
+            out.laid = laid.blocks.iter().cloned().collect();
+            out.spliced = spliced;
+        }
+        out
+    }
+
+    /// What to lay out.
+    pub(crate) fn blocks(&self) -> &[engine::Block] {
+        if self.spliced.is_empty() {
+            self.stored
+        } else {
+            &self.laid
+        }
+    }
+
+    /// Let the boxes and the floats of [`Self::blocks`] address the stored
+    /// text, and say what the fields say here.
+    pub(crate) fn address_stored(
+        &self,
+        blocks: &mut [LayoutBlock],
+        floats: &mut [layout::FloatBox],
+    ) {
+        if self.values.is_empty() {
+            return;
+        }
+        let paths: Vec<EngineBlockPath> =
+            (0..blocks.len() as u32).map(EngineBlockPath::top).collect();
+        for float in floats {
+            let host = float_host_path(&paths, float);
+            let values = host.as_ref().and_then(|host| self.spliced.get(host));
+            let host = host.and_then(|host| paragraph_in(self.stored, &host.steps));
+            if let (Some(values), Some(host)) = (values, host) {
+                float.at = stored_offset(host, values, float.at);
+            }
+        }
+        for ((block, source), path) in blocks.iter_mut().zip(self.stored).zip(&paths) {
+            for_each_placed_paragraph_mut(block, source, path, &mut |at, sp, pb| {
+                if let Some(values) = self.spliced.get(at) {
+                    address_stored(pb, sp, values);
+                }
+                for (&i, value) in self.values.get(at).into_iter().flatten() {
+                    if let Some(field) = pb.fields.get_mut(i) {
+                        field.evaluated_text = Some(value.clone());
+                    }
+                }
+            });
+        }
+    }
+}
+
+/// [`for_each_field_paragraph`] over the story of the text box `float`,
+/// anchored at `host` in `story`, and over the boxes inside it.
+pub(crate) fn for_each_box_field(
+    float: &layout::FloatBox,
+    story: &engine::StoryRef,
+    host: EngineBlockPath,
+    f: &mut impl FnMut(&engine::StoryRef, &EngineBlockPath, &engine::Paragraph, &ParagraphBox),
+) {
+    let Some(frame) = float.text_box.as_deref() else {
+        return;
+    };
+    let mut story = story.clone();
+    story.boxes.push((host, float.at));
+    let paths: Vec<EngineBlockPath> = (0..frame.blocks.len() as u32)
+        .map(EngineBlockPath::top)
+        .collect();
+    let blocks = frame.blocks.iter().zip(&frame.source.story.body);
+    for ((block, source), path) in blocks.zip(&paths) {
+        for_each_field_paragraph(block, source, path, &mut |path, sp, pb| {
+            f(&story, path, sp, pb);
+        });
+    }
+    /* The layout caps how deep boxes stand in boxes. */
+    for inner in &frame.floats {
+        if let Some(host) = float_host_path(&paths, inner) {
+            for_each_box_field(inner, &story, host, f);
+        }
+    }
+}
+
+/// The paragraph at `steps` in a story.
+fn paragraph_in<'a>(
+    blocks: &'a [engine::Block],
+    steps: &[EnginePathStep],
+) -> Option<&'a engine::Paragraph> {
+    let (EnginePathStep::Block(b), inner) = steps.split_first()? else {
+        return None;
+    };
+    match (blocks.get(*b as usize)?, inner.split_first()) {
+        (engine::Block::Paragraph(p), None) => Some(p),
+        (engine::Block::Table(t), Some((EnginePathStep::Cell { row, col }, inner))) => {
+            paragraph_in(&model_cell(t, *row, *col)?.blocks, inner)
+        }
+        _ => None,
+    }
+}
+
+/// Where the byte `laid` of [`laid_with`]`(source, values)` is in `source`.
+pub(crate) fn stored_offset(source: &engine::Paragraph, values: &FieldValues, laid: u32) -> u32 {
+    to_source_offset(source, &splices_of(source, values), laid)
 }
 
 /// One resolved value to paint in place of a field's cached text:
@@ -402,6 +723,25 @@ fn spliced(source: &engine::Paragraph, splices: &[Splice<'_>]) -> engine::Paragr
     })
 }
 
+/// Where the byte `laid` of `source` with every splice applied is in `source`
+/// ([`to_source_offsets`]).
+fn to_source_offset(source: &engine::Paragraph, splices: &[Splice<'_>], laid: u32) -> u32 {
+    let mut shift: i64 = 0; /* laid - source, of the splices passed */
+    for &(s, e, v) in splices.iter().rev() {
+        let from = i64::from(s) + shift;
+        let at = i64::from(laid) - from;
+        if at <= 0 {
+            break;
+        }
+        if at < v.len() as i64 {
+            let last = (e - s).saturating_sub(1);
+            return source.snap_offset(s + (at as u32).min(last));
+        }
+        shift += v.len() as i64 - i64::from(e - s);
+    }
+    u32::try_from(i64::from(laid) - shift).unwrap_or(0)
+}
+
 /// Address `lines`, laid out from the SPLICED text `live`, in `source`'s
 /// offsets again. A box's `source_range` / clusters are what the caret,
 /// hit-testing, selection rectangles, picture addresses and the PDF text map
@@ -432,22 +772,7 @@ fn to_source_offsets(
             from..from + v.len() as i64
         })
         .collect();
-    let map = |laid: u32| -> u32 {
-        let mut shift: i64 = 0; /* laid - source, of the splices passed */
-        for &(s, e, v) in splices.iter().rev() {
-            let from = i64::from(s) + shift;
-            let at = i64::from(laid) - from;
-            if at <= 0 {
-                break;
-            }
-            if at < v.len() as i64 {
-                let last = (e - s).saturating_sub(1);
-                return source.snap_offset(s + (at as u32).min(last));
-            }
-            shift += v.len() as i64 - i64::from(e - s);
-        }
-        u32::try_from(i64::from(laid) - shift).unwrap_or(0)
-    };
+    let map = |laid: u32| to_source_offset(source, splices, laid);
     for line in lines {
         line.source_start = map(line.source_start);
         for run in &mut line.runs {

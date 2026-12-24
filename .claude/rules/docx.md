@@ -1819,12 +1819,24 @@ Moved to `.claude/rules/doc-import.md`.
   numbers them, `renumber_sequences` (`\c` `\n` `\r` `\s`, stories in order; a
   number format it does not know keeps its text): `InsertCaption` and F9 ask it,
   a save does not.
+- **An entry of a table of contents looks as its style says** (#146): `toc N`,
+  found by its name under any id, else minted as Word defines it. The entry
+  itself carries only the tab stops the style lacks; the page number's stands at
+  the edge of the column, and an update moves it there (#1111).
+- **What is listed is one walk over body and cells, `toc_headings`, for every
+  switch** (#147 / #148): `\o` = the built-in heading styles and nothing else,
+  `\u` = outline levels, `\t`, `\b`, and `\f` / `\l` = `TC` fields, which show
+  nothing and stay source markup (`tc_fields.rs`). Not built: #1147.
+- **The page of an entry is asked for by its `TocPlace`** (paragraph outside
+  every TOC + byte): an update moves blocks, never places. `PageLabels` answers
+  for the part of the paragraph that byte is in; a `PAGEREF` asks the same.
+- A TOC written as `<w:fldSimple>` or without a `separate` is read as Head +
+  Tail like any other. Text typed at the closing mark follows it, a decided
+  revision keeps it (#984).
 - **A table of figures is a `TOC` with `\c`** (or `\a`: without label and
   number): `TocSwitches::captions`. Same collector, builder and resolver as the
   table of contents; entries in `table of figures` (`TableofFigures`). Captions
-  in table cells are listed with the page of their own row
-  (`field_layout::first_page_labels` over `toc_content_paths`), those in text
-  boxes are not.
+  in table cells are listed, those in text boxes are not.
 - **A cross-reference is a `REF` / `PAGEREF` / `NOTEREF` on a bookmark**
   (`engine/src/references.rs`). `with_reference_mark` puts a hidden `_Ref…`
   bookmark over exactly what is repeated (a heading's text, "Figure 3", a

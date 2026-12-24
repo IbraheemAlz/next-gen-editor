@@ -345,6 +345,33 @@ fn needs_no_result(instruction: &str) -> bool {
     matches!(code.keyword.as_str(), "PAGE" | "NUMPAGES")
 }
 
+/// Whether `instruction` is that of a table of contents.
+fn is_toc(instruction: &str) -> bool {
+    engine::FieldInstruction::parse(instruction).keyword == "TOC"
+}
+
+/// Issues #81 / #148 — a table of contents whose result is `start..end` of
+/// this paragraph. It ALWAYS has the shape of a field over several
+/// paragraphs, so every one is updated, however short its result is: the
+/// libraries that write one leave the entries to Word, many as a
+/// `<w:fldSimple>` or without a `separate`.
+fn push_toc(fields: &mut Vec<engine::Field>, start: u32, end: u32, instruction: String) {
+    fields.push(engine::Field {
+        start,
+        end,
+        instruction,
+        span: Some(engine::FieldSpan::Head),
+        source: None,
+    });
+    fields.push(engine::Field {
+        start: 0,
+        end,
+        instruction: String::new(),
+        span: Some(engine::FieldSpan::Tail),
+        source: None,
+    });
+}
+
 /// Issue #81 — where the fldChar machine is in the block stream.
 struct FieldCursor<'a> {
     para_text: &'a str,
@@ -475,8 +502,9 @@ struct AltFrame {
 /// evaluate to nothing, e.g. `<w:fldSimple w:instr="BIBLIOGRAPHY"/>`
 /// that hasn't been refreshed) still get parsed: the `cached_start`
 /// stays `None`, and `end` discards the entry without emitting an
-/// overlay because there is no byte range to anchor. A page number is the
-/// exception ([`needs_no_result`]).
+/// overlay because there is no byte range to anchor. A page number
+/// ([`needs_no_result`]) and a table of contents ([`push_toc`]) are the
+/// exceptions.
 fn handle_fld_char(
     e: &BytesStart<'_>,
     stack: &mut Vec<FieldBuilder>,
@@ -528,7 +556,8 @@ fn handle_fld_char(
                 });
                 return;
             }
-            if let Some(start) = top.cached_start {
+            let is_toc = !cur.in_table && is_toc(&instruction);
+            if let Some(start) = top.cached_start.or(is_toc.then_some(here)) {
                 let end = here;
                 /* Issue #81 — a result that crossed into a later top-level
                 paragraph: Head on the separate's paragraph (already
@@ -560,28 +589,8 @@ fn handle_fld_char(
                     }
                     return;
                 }
-                /* Issue #81 — a TOC is ALWAYS the multi-paragraph shape,
-                even when its whole result fits one paragraph, so the
-                region / regeneration machinery sees every TOC. */
-                if !instruction.is_empty()
-                    && engine::FieldInstruction::parse(&instruction).keyword == "TOC"
-                    && !cur.in_table
-                {
-                    let len = end.max(start);
-                    out_fields.push(engine::Field {
-                        start,
-                        end: len,
-                        instruction,
-                        span: Some(engine::FieldSpan::Head),
-                        source: None,
-                    });
-                    out_fields.push(engine::Field {
-                        start: 0,
-                        end,
-                        instruction: String::new(),
-                        span: Some(engine::FieldSpan::Tail),
-                        source: None,
-                    });
+                if is_toc {
+                    push_toc(out_fields, start, end.max(start), instruction);
                     return;
                 }
                 if end > start && !instruction.is_empty() {
@@ -2852,6 +2861,19 @@ pub(crate) fn parse_document_xml_with_events(
                         if p_start_byte.is_some()
                             && !in_run
                             && !in_ppr
+                            && in_tbl == 0
+                            && attr_val(&e, b"w:instr").is_some_and(|i| is_toc(&i)) =>
+                    {
+                        let at = para_text.len() as u32;
+                        markup.wrapper_open(at);
+                        markup.wrapper_close(true);
+                        let instruction = attr_val(&e, b"w:instr").unwrap_or_default();
+                        push_toc(&mut para_fields, at, at, instruction.trim().to_string());
+                    }
+                    b"w:fldSimple"
+                        if p_start_byte.is_some()
+                            && !in_run
+                            && !in_ppr
                             && attr_val(&e, b"w:instr").is_some_and(|i| needs_no_result(&i)) =>
                     {
                         let instruction = attr_val(&e, b"w:instr").unwrap_or_default();
@@ -3711,8 +3733,11 @@ pub(crate) fn parse_document_xml_with_events(
                                 para_text.push_str(PAGE_NUMBER);
                             }
                             let end = (para_text.len() + run_text.len()) as u32;
-                            markup.wrapper_close(end > start && !instr.is_empty());
-                            if end > start && !instr.is_empty() {
+                            let toc = in_tbl == 0 && is_toc(&instr);
+                            markup.wrapper_close(toc || end > start && !instr.is_empty());
+                            if toc {
+                                push_toc(&mut para_fields, start, end, instr);
+                            } else if end > start && !instr.is_empty() {
                                 /* Issue #246 — remember the simple form. */
                                 let close = xml
                                     .get(prev_pos..reader.buffer_position() as usize)

@@ -68,6 +68,7 @@ pub(crate) fn watermark_drawing(w: &Watermark, fonts: &FontStack, scale: f32) ->
         size,
         items,
         key: h.finish(),
+        live: None,
     }
 }
 
@@ -208,6 +209,7 @@ pub(crate) fn line_drawing(l: &HorizontalLine, line: f32, scale: f32) -> Drawing
             [r, g, b, 255],
         )))],
         key: h.finish(),
+        live: None,
     }
 }
 

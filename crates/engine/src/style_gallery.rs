@@ -195,8 +195,8 @@ fn builtin_entry(name: &str) -> Option<(i32, bool)> {
 /// definition of the style named `name` (what a style materialized on
 /// first use carries, so it stays where the gallery listed it):
 /// `w:uiPriority` (none for `Normal`, whose priority is the latent 0),
-/// `w:qFormat`, and `w:unhideWhenUsed` on `heading 2`-`9`, `caption`, `header`
-/// and `footer` (semi-hidden latent styles until used). Unset for a name Word has no
+/// `w:qFormat`, and `w:unhideWhenUsed` on `heading 2`-`9`, `toc 1`-`9`, `caption`,
+/// `header` and `footer` (semi-hidden latent styles until used). Unset for a name Word has no
 /// exception for.
 pub fn builtin_gallery(name: &str) -> StyleGallery {
     let Some((priority, quick)) = builtin_entry(name) else {
@@ -207,6 +207,7 @@ pub fn builtin_gallery(name: &str) -> StyleGallery {
         ui_priority: (lower != "normal").then_some(priority),
         q_format: quick,
         unhide_when_used: (lower.starts_with("heading ") && lower != "heading 1")
+            || lower.starts_with("toc ") && !quick
             || ["caption", "header", "footer"].contains(&lower.as_str()),
         ..StyleGallery::default()
     }

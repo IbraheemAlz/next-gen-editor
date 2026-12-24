@@ -92,6 +92,7 @@ fn a_box_is_charged_for_its_glyphs_lines_and_strings() {
             },
             items,
             key: 1,
+            live: None,
         })
     };
     let mut path = layout::VectorPath::new();

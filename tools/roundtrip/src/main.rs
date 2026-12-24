@@ -3749,7 +3749,7 @@ fn run_toc_roundtrip() -> Result<()> {
     println!("[roundtrip] step 15b OK — a heading edit keeps the stale TOC verbatim (Δ {drift} B)");
 
     /* (c) Regenerate (F9), save, re-read. */
-    let (updated, changed) = edited.regenerate_tocs(&|ord| Some((ord + 1).to_string()));
+    let (updated, changed) = edited.regenerate_tocs(&|at| Some((at.paragraph + 1).to_string()));
     if !changed {
         bail!("TOC regeneration after a heading edit reported no change");
     }
@@ -3796,7 +3796,7 @@ fn run_toc_roundtrip() -> Result<()> {
     if texts != ["Alpha\t1", want_beta.as_str()] {
         bail!("regenerated TOC entries re-read as {texts:?}");
     }
-    let (_, again) = d.regenerate_tocs(&|ord| Some((ord + 1).to_string()));
+    let (_, again) = d.regenerate_tocs(&|at| Some((at.paragraph + 1).to_string()));
     if again {
         bail!("a re-read regenerated TOC is not current (update is not idempotent)");
     }
