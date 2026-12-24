@@ -2,7 +2,7 @@
 //! small pages full of what makes laying out hard. Written as a `.docx` and
 //! read by the real reader, so the trees are the ones users open.
 
-use engine::DocumentTree;
+use engine::{DocumentTree, NotePosition};
 use std::fmt::Write;
 
 /// xorshift64*: the same seed gives the same document on every machine.
@@ -176,8 +176,14 @@ impl Writer<'_> {
             return out;
         }
         if self.with.notes && self.rng.chance(12) {
-            self.footnotes += 1;
-            let id = self.footnotes;
+            /* Now and then a second reference to a note (issue #319). */
+            let again = self.footnotes > 0 && self.rng.chance(15);
+            let id = if again {
+                1 + self.rng.below(self.footnotes)
+            } else {
+                self.footnotes += 1;
+                self.footnotes
+            };
             let _ = write!(out, r#"<w:r><w:footnoteReference w:id="{id}"/></w:r>"#);
         }
         if self.with.notes && self.rng.chance(4) {
@@ -500,7 +506,16 @@ pub(crate) fn varied_document(rng: &mut Rng, blocks: usize, with: With) -> Docum
         .collect();
     entries.push(("word/media/image1.png", &png));
     let bytes = format_docx::test_fixtures::zip_entries(entries);
-    format_docx::read_docx(&bytes)
+    let mut document = format_docx::read_docx(&bytes)
         .expect("a varied document reads")
-        .document
+        .document;
+    /* Issue #1183 — notes between the sections of a page, or below its
+    text. */
+    if with.notes && rng.chance(40) {
+        document.endnote_props.position = Some(NotePosition::SectEnd);
+    }
+    if with.notes && rng.chance(20) {
+        document.footnote_props.position = Some(NotePosition::BeneathText);
+    }
+    document
 }

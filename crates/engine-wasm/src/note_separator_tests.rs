@@ -72,14 +72,14 @@ fn the_line_never_leaves_the_text() {
 }
 
 /// The paragraph's own spacing is the room: "Normal" of Word's older
-/// template, and one of exactly 4 pt, whose line stands at the same distance.
+/// template, and one of exactly 4 pt, whose line stands closer to the notes.
 #[test]
 fn the_separator_takes_the_room_of_its_paragraph() {
     let older = "<w:spacing w:after=\"200\" w:line=\"276\" w:lineRule=\"auto\"/>";
     let exact = "<w:spacing w:before=\"0\" w:after=\"0\" w:line=\"80\" w:lineRule=\"exact\"/>";
     for (ppr, height, rise) in [
         (older, LINE * 1.15 + 10.0, 13.9),
-        (exact, 4.0, 3.9),
+        (exact, 4.0, 2.4),
         ("<w:spacing w:before=\"100\"/>", LINE + 5.0, 3.9),
     ] {
         let pages = pages_at(&one_note(SMALL, ppr, 3), 1.0);
@@ -87,6 +87,57 @@ fn the_separator_takes_the_room_of_its_paragraph() {
         near(band.separator.height, height, ppr);
         let (_, top, ..) = band.separator_rule(&pages[0]).expect("a line");
         near(band.y - top, rise, ppr);
+    }
+}
+
+/// Issue #931 — the space in front of a first note counts whole, below the
+/// space behind the separator, whatever the separator's height. Measured on
+/// Word's pages: how far the line stands above the page's edge, here against
+/// Word's ordinary separator over a note of one line without space.
+#[test]
+fn the_space_before_the_first_note_counts_whole() {
+    let exactly = |twips: u32, after: u32| {
+        format!(
+            "<w:spacing w:before=\"0\" w:after=\"{after}\" w:line=\"{twips}\" w:lineRule=\"exact\"/>"
+        )
+    };
+    let word = String::new();
+    let spaces = [0, 6, 12, 20, 40];
+    let measured: [(String, u32, &[f32]); 7] = [
+        (word.clone(), 12, &[26.6, 32.6, 38.6, 46.3, 66.0]),
+        (word, 20, &[34.4, 40.6, 46.6, 54.3, 74.5]),
+        (exactly(80, 0), 12, &[25.1, 31.1, 37.1, 44.8]),
+        (exactly(80, 0), 20, &[32.9, 39.1, 45.1, 52.8, 72.9]),
+        (exactly(480, 0), 12, &[29.4, 35.3, 41.3, 48.8, 69.3]),
+        (exactly(480, 0), 20, &[37.1, 43.1]),
+        (exactly(240, 200), 12, &[36.6, 42.6, 48.6, 56.3]),
+    ];
+    let above_the_edge = |separator: &str, line: u32, before: u32| {
+        let body = format!(
+            "<w:p><w:r><w:t>text</w:t></w:r>{}</w:p>{}",
+            note_reference("footnote", 1),
+            sect(SMALL)
+        );
+        let ppr = format!(
+            "<w:spacing w:before=\"{}\" w:after=\"0\" w:line=\"{}\" w:lineRule=\"exact\"/>",
+            before * 20,
+            line * 20
+        );
+        let notes = note_separators("footnote", separator) + &note_xml("footnote", 1, &ppr, "note");
+        let pages = pages_at(&notes_docx(&body, &notes, "", "", ""), 1.0);
+        let (_, top, ..) = pages[0].footnotes.separator_rule(&pages[0]).expect("line");
+        pages[0].size.height - top
+    };
+    let ordinary = above_the_edge("", 12, 0);
+    for (separator, line, word) in &measured {
+        for (&before, &there) in spaces.iter().zip(*word) {
+            let ours = above_the_edge(separator, *line, before) - ordinary;
+            let theirs = there - measured[0].2[0];
+            assert!(
+                (ours - theirs).abs() < 0.7,
+                "{separator} {line} {before}: {ours}, not {theirs}"
+            );
+        }
     }
 }
 
