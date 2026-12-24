@@ -182,6 +182,25 @@ fn quoted_words_are_ordinary_text() {
     assert_eq!(after("\"if \"x"), "'i'f' x‸");
 }
 
+/// Quotes and invisible brackets with nothing in them say nothing, wherever
+/// they stand; what is around them is read as if they were not there.
+#[test]
+fn nothing_in_quotes_is_nothing() {
+    for nothing in ["\"\"", "〖〗"] {
+        let with = |before: &str, behind: &str| built(&format!("{before}{nothing}{behind}"));
+        assert_eq!(with("", ""), "");
+        assert_eq!(with("a+", ""), "a+");
+        assert_eq!(with("", "a/b"), "frac[a|b]");
+        assert_eq!(with("(", ")"), "(..)[]");
+        assert_eq!(with("√", ""), "√");
+        assert_eq!(with("x^", ""), "x^");
+        assert_eq!(with("x/", ""), "x/");
+        assert_eq!(with("lim_", "x"), "lim_x");
+    }
+    assert_eq!(after("\"\""), "‸");
+    assert_eq!(after("a\"\"/b "), "frac[a|b]‸");
+}
+
 #[test]
 fn text_built_up_at_once_is_word_s() {
     /* The ready equations of Word's own gallery, in its spelling. */
@@ -726,4 +745,140 @@ fn a_matrix_of_too_many_cells_is_refused_before_it_is_made() {
     let some = format!("■({}{})", "&".repeat(100), "@".repeat(100)).repeat(200);
     assert_eq!(editor.insert_linear(&some), Err(MathTooLarge));
     assert_eq!(editor.insert_linear("■(&&@@)"), Ok(()));
+}
+
+/// Any keys in any order: nothing stops the editor, the selection stands at
+/// places the formula has, and a formula that is opened and closed again is
+/// the same one, so a key that does nothing is no undo step. After a change to
+/// the parser let it run longer: `NGE_KEY_ROUNDS=20000`.
+#[test]
+fn any_keys_leave_a_formula_that_opens_as_it_was() {
+    let rounds = std::env::var("NGE_KEY_ROUNDS").map_or(160, |n| n.parse().expect("a number"));
+    const KEYS: [&str; 64] = [
+        "a",
+        "x",
+        "n",
+        "1",
+        "2",
+        " ",
+        " ",
+        " ",
+        "+",
+        "-",
+        "=",
+        "<",
+        ",",
+        ".",
+        "!",
+        "'",
+        "^",
+        "^",
+        "_",
+        "_",
+        "/",
+        "/",
+        "\\",
+        "(",
+        ")",
+        "(",
+        ")",
+        "[",
+        "]",
+        "{",
+        "}",
+        "|",
+        "\"",
+        "&",
+        "@",
+        "√",
+        "∛",
+        "∑",
+        "∫",
+        "■",
+        "█",
+        "Ⓒ",
+        "▒",
+        "⬚",
+        "┬",
+        "┴",
+        "¯",
+        "▭",
+        "〖",
+        "〗",
+        "├",
+        "┤",
+        "\u{302}",
+        "\u{2061}",
+        "\u{2062}",
+        "س",
+        "é",
+        "😀",
+        "sin ",
+        "lim",
+        "\\sqrt",
+        "\\alpha ",
+        "\\matrix(",
+        "\\below ",
+    ];
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut below = move |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    for round in 0..rounds {
+        let mut editor = MathEditor::new(round % 2 == 0, MathJustify::CenterGroup);
+        let mut did = Vec::new();
+        for _ in 0..50 {
+            let (forward, extend) = (below(2) == 0, below(4) == 0);
+            let what = below(24);
+            did.push(match what {
+                0..=11 => {
+                    let key = KEYS[below(KEYS.len())];
+                    let _ = editor.type_text(key);
+                    key.to_owned()
+                }
+                12 | 13 => {
+                    let text: String = (0..below(9)).map(|_| KEYS[below(KEYS.len())]).collect();
+                    let _ = editor.insert_linear(&text);
+                    format!("<{text}>")
+                }
+                14 => {
+                    let key = KEYS[below(KEYS.len())];
+                    let count = editor.type_plain(key);
+                    editor.select_before(count);
+                    format!("plain {key}")
+                }
+                15 | 16 => format!("delete {:?}", editor.delete(forward, extend)),
+                17 | 18 => format!("step {}", editor.step(forward, extend, below(5) == 0)),
+                19 => format!("slot {}", editor.next_slot(forward)),
+                20 => format!("edge {}", editor.to_line_edge(forward, extend)),
+                21 => format!("break {}", editor.break_row(forward)),
+                22 => {
+                    editor.select_word();
+                    "word".to_owned()
+                }
+                _ => {
+                    editor.select_all();
+                    if let Some(copy) = editor.selected() {
+                        editor.step(forward, false, false);
+                        editor.insert_formula(&copy);
+                    }
+                    "double".to_owned()
+                }
+            });
+            let Ok((formula, selection)) = editor.clone().close() else {
+                break;
+            };
+            let again = MathEditor::open(&formula, &selection);
+            for at in [&selection.anchor, &selection.caret] {
+                let row = again.tree.row(&at.path);
+                assert!(row.is_some_and(|r| at.at as usize <= r.len()), "{did:?}");
+            }
+            assert_eq!(again.close(), Ok((formula.clone(), selection)), "{did:?}");
+            let mut read = MathEditor::new(false, MathJustify::CenterGroup);
+            let _ = read.insert_linear(&formula.linear_text());
+        }
+    }
 }

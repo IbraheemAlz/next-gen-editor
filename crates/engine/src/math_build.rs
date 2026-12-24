@@ -522,10 +522,15 @@ impl Parser {
         Ok(Some(read))
     }
 
-    /// `a/b/c`; an operator stands alone. Never empty before the end.
+    /// `a/b/c`; an operator stands alone. The cursor always moves; nothing
+    /// comes of what says nothing (`""`, `〖〗`).
     fn fraction(&mut self) -> Result<Part, MathTooLarge> {
+        let start = self.at;
         let mut left = self.operand()?;
         if left.row.is_empty() {
+            if self.at > start {
+                return Ok(left);
+            }
             let sign = self.take();
             return match self.peek() {
                 /* An operator with a script is its base. */
@@ -1387,10 +1392,11 @@ impl Parser {
         }
         let named = row.clone();
         if limit_below && self.peek() == Some(Class::Script { up: false }) {
+            let sign = self.at;
             self.at += 1;
             let below = self.script_operand(false)?;
             if below.is_empty() {
-                self.at -= 1;
+                self.at = sign;
             } else {
                 row = vec![self.limit(row, false, below)?];
             }
