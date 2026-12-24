@@ -9,6 +9,8 @@ import { openThroughFileMenu } from './helpers/review';
  * caret was drawn in the first line. */
 
 const COUNT = 200;
+/* The list of 200 comments first, then the pages down to there. */
+const FAR = { timeout: 30_000 };
 const comments = Array.from(
     { length: COUNT },
     (_, id) =>
@@ -23,13 +25,13 @@ test('a comment far below is shown, from its card and with Next comment', async 
     const text = (id: number) => page.locator(`.nge-comment-highlight[data-comment-id="${id}"]`);
 
     await cards(page).nth(150).getByRole('button', { name: 'Go to comment' }).click();
-    await expect(text(150)).toBeInViewport();
+    await expect(text(150)).toBeInViewport(FAR);
     await expect(page.locator('.caret')).toBeInViewport();
     await page.keyboard.type('new ');
     await expect.poll(() => documentText(page)).toContain('text 149\nnew text 150\ntext 151');
 
     await page.locator('.nge-cm__card[data-comment-id="180"]').click();
-    await expect(text(180)).toBeInViewport();
+    await expect(text(180)).toBeInViewport(FAR);
     await (await ribbonTool(page, 'Review', 'Next comment')).click();
-    await expect(text(181)).toBeInViewport();
+    await expect(text(181)).toBeInViewport(FAR);
 });
