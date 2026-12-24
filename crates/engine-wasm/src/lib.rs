@@ -38796,6 +38796,10 @@ mod review_sort_tests;
 #[cfg(test)]
 mod review_field_tests;
 
+/// ... of page numbers put in and taken out (issue #1054).
+#[cfg(test)]
+mod review_page_number_tests;
+
 /// ... of many commands after one another, chosen at random.
 #[cfg(test)]
 mod review_random_tests;

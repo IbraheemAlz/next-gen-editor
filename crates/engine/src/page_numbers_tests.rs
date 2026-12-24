@@ -116,7 +116,8 @@ const TOP_LEFT: NewPageNumber = NewPageNumber {
 };
 
 fn insert(doc: &DocumentTree, new: &NewPageNumber) -> DocumentTree {
-    doc.try_insert_page_numbers(new, None).expect("a number")
+    doc.try_insert_page_numbers(new, None, None)
+        .expect("a number")
 }
 
 /// What the pages of `role` show in the header and in the footer of each
@@ -138,9 +139,9 @@ fn pages(doc: &DocumentTree, role: HeaderFooterRole) -> Vec<(Vec<String>, Vec<St
 
 /// The header of a one-section document after "Remove page numbers".
 fn removed(blocks: Vec<Block>) -> Option<Vec<String>> {
-    let doc = with_header(blocks).try_remove_page_numbers(None)?;
+    let doc = with_header(blocks).try_remove_page_numbers(None, None)?;
     assert!(!doc.has_page_numbers_in(&doc.effective_sections()));
-    assert!(doc.try_remove_page_numbers(None).is_none());
+    assert!(doc.try_remove_page_numbers(None, None).is_none());
     Some(shown(&doc.headers["h"]))
 }
 
@@ -275,7 +276,7 @@ fn another_place_or_a_count_replaces_the_number() {
 #[test]
 fn the_same_number_again_changes_nothing() {
     let doc = insert(&with_header(band(&["Report"])), &TOP_LEFT);
-    assert!(doc.try_insert_page_numbers(&TOP_LEFT, None).is_none());
+    assert!(doc.try_insert_page_numbers(&TOP_LEFT, None, None).is_none());
     /* Nor does it take the look the user gave it. */
     let mut bold = doc.clone();
     let mut blocks = bold.headers["h"].clone();
@@ -289,7 +290,10 @@ fn the_same_number_again_changes_nothing() {
         },
     });
     bold = bold.with_updated_header_part("h", blocks);
-    assert!(bold.try_insert_page_numbers(&TOP_LEFT, None).is_none());
+    assert!(
+        bold.try_insert_page_numbers(&TOP_LEFT, None, None)
+            .is_none()
+    );
     /* A second one further down is not the same. */
     let mut blocks = doc.headers["h"].clone();
     blocks.push(Block::Paragraph(line("Page {PAGE}")));
@@ -355,7 +359,7 @@ fn only_the_pages_of_that_kind_get_it() {
         role: Even,
         ..first
     };
-    assert!(doc.try_insert_page_numbers(&even, None).is_none());
+    assert!(doc.try_insert_page_numbers(&even, None, None).is_none());
     doc.settings.even_and_odd_headers = true;
     assert_eq!(of(&insert(&doc, &even), Even), [["{PAGE}"]; 2]);
 }
@@ -438,7 +442,9 @@ fn the_wrapper_word_puts_around_a_number_goes_with_it() {
     };
     /* The markup in front of each block that is left, and behind it. */
     let ends = |blocks: Vec<Block>| -> Vec<(usize, usize)> {
-        let doc = with_header(blocks).try_remove_page_numbers(None).unwrap();
+        let doc = with_header(blocks)
+            .try_remove_page_numbers(None, None)
+            .unwrap();
         let at = |b: &Block| {
             b.body_xml()
                 .map_or((0, 0), |m| (m.before.len(), m.after.len()))
@@ -519,13 +525,13 @@ fn a_text_box_made_for_the_number_goes_with_it() {
     assert_eq!(removed(with_box(band(&["Page {PAGE}"]))).unwrap(), ["Acme"]);
 
     let doc = with_header(with_box(band(&["Annual report", "{PAGE}"])));
-    let doc = doc.try_remove_page_numbers(None).expect("changed");
+    let doc = doc.try_remove_page_numbers(None, None).expect("changed");
     let p = doc.headers["h"][0].as_paragraph().unwrap();
     assert_eq!(p.text, "Acme\u{FFFC}");
     let story = p.inline_objects[0].stories().next().unwrap();
     assert_eq!(shown(&story.body), ["Annual report"]);
     assert!(story.dirty, "the save writes it");
-    assert!(doc.try_remove_page_numbers(None).is_none());
+    assert!(doc.try_remove_page_numbers(None, None).is_none());
 }
 
 #[test]
@@ -538,7 +544,7 @@ fn removing_empties_the_header_and_the_footer_of_every_kind_of_page() {
         .with_updated_footer_part("e", band(&["{PAGE}", "Foot"]))
         .set_section_hf_ref_at(at(1, 0), false, HeaderFooterRole::Even, Some("e"));
     assert!(doc.has_page_numbers_in(&doc.effective_sections()));
-    let doc = doc.try_remove_page_numbers(None).expect("changed");
+    let doc = doc.try_remove_page_numbers(None, None).expect("changed");
     assert_eq!(shown(&doc.headers["d"]), ["All"]);
     assert_eq!(shown(&doc.headers["f"]), [""]);
     assert_eq!(shown(&doc.footers["e"]), ["Foot"]);
@@ -549,7 +555,7 @@ fn removing_empties_the_header_and_the_footer_of_every_kind_of_page() {
 fn a_part_no_section_names_does_not_count() {
     let doc = DocumentTree::from_text("body").with_updated_header_part("x", band(&["{PAGE}"]));
     assert!(!doc.has_page_numbers_in(&doc.effective_sections()));
-    assert!(doc.try_remove_page_numbers(None).is_none());
+    assert!(doc.try_remove_page_numbers(None, None).is_none());
 }
 
 #[test]
@@ -584,7 +590,7 @@ fn a_place_in_the_edited_header_stays_beside_its_text() {
         rid: "h".into(),
         carets: places.iter().map(|(from, _)| from.clone()).collect(),
     };
-    let next = doc.try_remove_page_numbers(Some(&mut open)).unwrap();
+    let next = doc.try_remove_page_numbers(Some(&mut open), None).unwrap();
     assert_eq!(shown(&next.headers["h"]), ["[in|x]", "Report end"]);
     for ((from, to), now) in places.iter().zip(&open.carets) {
         assert_eq!(now, to, "{from:?}");
@@ -595,7 +601,7 @@ fn a_place_in_the_edited_header_stays_beside_its_text() {
         rid: "h".into(),
         carets: vec![at(3, 1)],
     };
-    doc.try_remove_page_numbers(Some(&mut other)).unwrap();
+    doc.try_remove_page_numbers(Some(&mut other), None).unwrap();
     assert_eq!(other.carets, [at(3, 1)]);
 }
 
@@ -611,7 +617,7 @@ fn a_new_number_in_the_edited_header_takes_the_caret() {
         with_count: true,
         ..TOP_LEFT
     };
-    doc.try_insert_page_numbers(&counted, Some(&mut open))
+    doc.try_insert_page_numbers(&counted, Some(&mut open), None)
         .unwrap();
     assert_eq!(open.carets, [at(0, 6), at(0, 6)], "behind 1 of 1");
     let mut below = OpenBand {
@@ -619,7 +625,7 @@ fn a_new_number_in_the_edited_header_takes_the_caret() {
         ..open
     };
     let footer = number(false, NumberPlace::Left);
-    doc.try_insert_page_numbers(&footer, Some(&mut below))
+    doc.try_insert_page_numbers(&footer, Some(&mut below), None)
         .unwrap();
     assert_eq!(below.carets, [at(0, 3)], "the footer got it");
 }

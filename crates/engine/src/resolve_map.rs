@@ -122,6 +122,11 @@ impl BlockList {
 }
 
 impl StoryMap {
+    /// Whether the paragraph at `path` lost some of its text.
+    pub(crate) fn lost_text(&self, path: &BlockPath) -> bool {
+        self.cuts.contains_key(&path.steps)
+    }
+
     /// `edits`, the removals the resolver made in the paragraph at `path`,
     /// from its end.
     pub(crate) fn text_went(&mut self, path: &BlockPath, edits: &[TextEdit]) {

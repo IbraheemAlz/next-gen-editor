@@ -336,7 +336,7 @@ impl DocumentTree {
                 Some(Block::Paragraph(p))
                     if (0..p.mark_revisions.len()).any(|j| pick.mark(&path, j)) =>
                 {
-                    self.resolve_mark(container, i, accept, pick)
+                    self.resolve_mark(container, i, accept, pick, map.lost_text(&path))
                 }
                 _ => BlockFate::Stays,
             };
@@ -361,6 +361,7 @@ impl DocumentTree {
         i: u32,
         accept: bool,
         pick: &RevisionPick,
+        lost_text: bool,
     ) -> BlockFate {
         let path = child(container, i);
         let Some(Block::Paragraph(head)) = self.block_at(&path) else {
@@ -380,7 +381,7 @@ impl DocumentTree {
         let (vanishes, len) = (vanishes_whole(head), head.text.len() as u32);
         let merged = removes
             && match accept {
-                true => self.merge_paragraph_with_next(container, i),
+                true => self.merge_paragraph(container, i, lost_text),
                 false => self.take_back_mark(container, i),
             };
         if merged {
@@ -570,7 +571,7 @@ impl DocumentTree {
     /// (#615, `range_delete.rs`); rejecting an insertion (#866, a caption
     /// above a table) leaves the document as it was. `false` — nothing
     /// done — otherwise (the mark just loses its revision).
-    fn remove_emptied_before_table(&mut self, container: &[PathStep], i: u32) -> bool {
+    pub(crate) fn remove_emptied_before_table(&mut self, container: &[PathStep], i: u32) -> bool {
         let path = child(container, i);
         let (Some(Block::Paragraph(head)), Some(Block::Table(_))) = (
             self.block_at(&path),
@@ -608,6 +609,13 @@ impl DocumentTree {
     /// inherited (absence = link-to-previous) keeps resolving to the part
     /// it inherited, now that the section it inherited from is gone.
     pub(crate) fn merge_paragraph_with_next(&mut self, container: &[PathStep], i: u32) -> bool {
+        self.merge_paragraph(container, i, false)
+    }
+
+    /// [`Self::merge_paragraph_with_next`]; `lost_text`: the paragraph had
+    /// text that goes with the mark. When that was all of it, a control that
+    /// held nothing else goes too, as in the untracked deletion.
+    fn merge_paragraph(&mut self, container: &[PathStep], i: u32, lost_text: bool) -> bool {
         let path = child(container, i);
         let next = child(container, i + 1);
         let (Some(Block::Paragraph(head)), Some(Block::Paragraph(tail))) =
@@ -618,6 +626,7 @@ impl DocumentTree {
         /* Issue #862 — nor when text would cross the edge of a control. */
         let cut = envelope::Cut {
             keeps_first: !head.text.is_empty(),
+            from_the_start: lost_text && head.text.is_empty(),
             ..Default::default()
         };
         let Some((siblings, k)) = self.blocks_around(&path) else {

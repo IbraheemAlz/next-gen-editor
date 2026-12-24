@@ -821,7 +821,13 @@ impl DocumentTree {
     /// deletion: `author`'s own inserted mark is removed (the paragraph
     /// merges with the next one — `true`), any other one is marked
     /// `Delete` unless already deleted.
-    fn delete_mark(&mut self, container: &[PathStep], i: u32, author: &str, date: &str) -> bool {
+    pub(crate) fn delete_mark(
+        &mut self,
+        container: &[PathStep],
+        i: u32,
+        author: &str,
+        date: &str,
+    ) -> bool {
         let path = child(container, i);
         let Some(head) = self.paragraph_at_path(&path) else {
             return false;

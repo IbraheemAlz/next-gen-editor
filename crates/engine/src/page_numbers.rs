@@ -18,12 +18,16 @@ use crate::Vector;
 use crate::direct_borders::is_drawn;
 use crate::drawing::{Shape, ShapeFill};
 use crate::nesting::for_each_paragraph_nested;
+use crate::tracked::stamp_inserted;
 use crate::{
     Alignment, Block, BlockList, BlockPath, CellBorders, DocumentTree, Field, HeaderFooterRefs,
     HeaderFooterRole, InlineKind, InlineObject, LogicalPos, PageNumType, Paragraph, PathStep,
-    Section, SectionScope, Table, TextDirection, block_at_descend, envelope,
+    ReviewStamp, Section, SectionScope, Table, TextDirection, block_at_descend, envelope,
     insert_block_after_path_in_top, mutate_paragraph_in_top, resolve_hf_inheritance, snap_offset,
 };
+
+#[path = "tracked_page_numbers.rs"]
+mod recorded;
 
 /// The side of the paper the number stands on, in a right-to-left document
 /// too.
@@ -180,8 +184,20 @@ fn holds_number(blocks: &[Block]) -> bool {
     })
 }
 
+/// A number deleted in review mode is none any more.
 fn has_number(p: &Paragraph) -> bool {
-    p.fields.iter().any(|f| says(f, "PAGE")) || p.inline_objects.iter().any(object_holds_number)
+    let shows = |f: &Field| says(f, "PAGE") && is_there(p, f.start, f.end);
+    p.fields.iter().any(shows) || p.inline_objects.iter().any(|o| object_goes(p, o))
+}
+
+/// Whether some of the text `s..e` is not deleted in review mode.
+fn is_there(p: &Paragraph, s: u32, e: u32) -> bool {
+    s >= e || !p.live_ranges(s, e).is_empty()
+}
+
+/// Whether a page number stands in `o`, which `p` holds.
+fn object_goes(p: &Paragraph, o: &InlineObject) -> bool {
+    object_holds_number(o) && is_there(p, o.at, o.at + '\u{FFFC}'.len_utf8() as u32)
 }
 
 fn object_holds_number(o: &InlineObject) -> bool {
@@ -193,7 +209,8 @@ fn object_holds_number(o: &InlineObject) -> bool {
 /// order, apart from each other.
 fn numbers_of(p: &Paragraph) -> Vec<(u32, u32)> {
     let text = |s: u32, e: u32| p.text.get(s as usize..e as usize).unwrap_or_default();
-    let mut fields: Vec<&Field> = p.fields.iter().filter(|f| f.is_local()).collect();
+    let there = |f: &&Field| f.is_local() && is_there(p, f.start, f.end);
+    let mut fields: Vec<&Field> = p.fields.iter().filter(there).collect();
     fields.sort_by_key(|f| (f.start, f.end));
     let mut found: Vec<(u32, u32, bool)> = Vec::new();
     let mut last = None;
@@ -376,13 +393,15 @@ impl DocumentTree {
         })
     }
 
-    /// Word's Insert > Page Numbers (module docs). The places `open` keeps
-    /// stand behind the new number when it went into that header or footer.
-    /// `None` when these pages show exactly this number already.
+    /// Word's Insert > Page Numbers (module docs), recorded with `review`. The
+    /// places `open` keeps stand behind the new number when it went into that
+    /// header or footer. `None` when these pages show exactly this number
+    /// already.
     pub fn try_insert_page_numbers(
         &self,
         new: &NewPageNumber,
         open: Option<&mut OpenBand>,
+        review: Option<ReviewStamp<'_>>,
     ) -> Option<Self> {
         let sections = self.effective_sections();
         let has_such_pages = |s: &Section| match new.role {
@@ -416,8 +435,13 @@ impl DocumentTree {
             let Some((rid, blocks)) = part else {
                 let rid = next.fresh_hf_rid();
                 let pos = LogicalPos::new(BlockPath::top(section.start_block), 0);
+                let only = Block::Paragraph(line.clone());
+                let only = match review {
+                    Some(r) => stamp_inserted(&only, r.author, r.date),
+                    None => only,
+                };
                 next = next
-                    .with_band(new.header, &rid, vec![Block::Paragraph(line.clone())])
+                    .with_band(new.header, &rid, vec![only])
                     .set_section_hf_ref_at(pos, new.header, new.role, Some(&rid));
                 /* What the next sections inherit. */
                 refs = resolve_hf_inheritance(&next.effective_sections());
@@ -429,14 +453,19 @@ impl DocumentTree {
             if !seen.insert(rid.clone()) {
                 continue;
             }
-            let rest = next.without_page_numbers(&blocks, &mut []);
-            let there = blocks.first().and_then(Block::as_paragraph);
-            if there.is_some_and(|p| same_line(p, &line)) && !holds_number(&blocks[1..]) {
+            if next.shows_this_line(&blocks, &line, review.is_some()) {
                 continue;
             }
-            let blocks = next.with_line_on_top(rest.unwrap_or(blocks), line.clone());
+            let (blocks, behind) = match review {
+                Some(review) => next.with_line_recorded(blocks, &line, review),
+                None => {
+                    let rest = next.without_page_numbers(&blocks, &mut []);
+                    let blocks = next.with_line_on_top(rest.unwrap_or(blocks), line.clone());
+                    let behind = LogicalPos::new(BlockPath::top(0), line.text.len() as u32);
+                    (blocks, behind)
+                }
+            };
             if let Some(open) = open.as_mut().filter(|o| o.rid == rid) {
-                let behind = LogicalPos::new(BlockPath::top(0), line.text.len() as u32);
                 open.carets.fill(behind);
             }
             next = next.with_band(new.header, &rid, blocks);
@@ -445,9 +474,14 @@ impl DocumentTree {
         changed.then_some(next)
     }
 
-    /// Every page number out of every header and footer (module docs). The
-    /// places `open` keeps stay beside their text. `None` when there is none.
-    pub fn try_remove_page_numbers(&self, mut open: Option<&mut OpenBand>) -> Option<Self> {
+    /// Every page number out of every header and footer (module docs),
+    /// recorded with `review`. The places `open` keeps stay beside their text.
+    /// `None` when there is none.
+    pub fn try_remove_page_numbers(
+        &self,
+        mut open: Option<&mut OpenBand>,
+        review: Option<ReviewStamp<'_>>,
+    ) -> Option<Self> {
         let sections = self.effective_sections();
         let mut next = self.clone();
         let mut seen = BTreeSet::new();
@@ -458,7 +492,11 @@ impl DocumentTree {
             }
             let open = open.as_mut().filter(|o| o.header == header && o.rid == rid);
             let carets = open.map_or(&mut [][..], |o| &mut o.carets[..]);
-            if let Some(blocks) = self.without_page_numbers(blocks, carets) {
+            let left = match review {
+                Some(review) => self.with_numbers_deleted(blocks, carets, review),
+                None => self.without_page_numbers(blocks, carets),
+            };
+            if let Some(blocks) = left {
                 next = next.with_band(header, rid, blocks);
                 changed = true;
             }
@@ -575,12 +613,12 @@ impl DocumentTree {
         {
             envelope::remove_handing_over(&mut blocks, 0);
         }
-        let line = Block::Paragraph(line);
         match blocks.first() {
-            Some(first @ Block::Paragraph(_)) if self.shows_nothing(first) => {
-                blocks[0] = envelope::in_place_of(first, line);
+            Some(Block::Paragraph(first)) if self.shows_nothing(&blocks[0]) => {
+                let empty = first.delete_text(0, first.text.len() as u32);
+                blocks[0] = Block::Paragraph(empty.reads_as_line(&line, None));
             }
-            _ => blocks.insert(0, line),
+            _ => blocks.insert(0, Block::Paragraph(line)),
         }
         blocks
     }
@@ -621,12 +659,31 @@ impl DocumentTree {
     /// Take the page numbers out of `p`: the pieces of its text that went, and
     /// whether anything of it did.
     fn take_numbers(&self, p: &mut Paragraph) -> (Vec<(u32, u32)>, bool) {
-        let mut pieces = numbers_of(p);
-        let mut changed = false;
+        let (pieces, boxes) = self.number_pieces(p);
+        let mut changed = !pieces.is_empty();
         for o in &mut p.inline_objects {
-            if !object_holds_number(o) {
-                continue;
+            if boxes.contains(&o.at)
+                && let InlineKind::TextBox { story, .. } = &mut o.kind
+                && let Some(body) = self.without_page_numbers(&story.body, &mut [])
+            {
+                story.body = body;
+                story.dirty = true;
+                changed = true;
             }
+        }
+        for &(s, e) in pieces.iter().rev() {
+            *p = p.delete_text(s, e);
+        }
+        (pieces, changed)
+    }
+
+    /// What goes with the page numbers of `p`: pieces of its text, in order, a
+    /// box that was made for the number among them, and where the boxes stand
+    /// that lose a number of their own.
+    fn number_pieces(&self, p: &Paragraph) -> (Vec<(u32, u32)>, Vec<u32>) {
+        let mut pieces = numbers_of(p);
+        let mut boxes = Vec::new();
+        for o in p.inline_objects.iter().filter(|o| object_goes(p, o)) {
             /* A box that was made for the number goes with it: nothing else
             is said or pictured in it. */
             let picture = |s: &Shape| matches!(s.fill, ShapeFill::Picture { .. });
@@ -638,20 +695,12 @@ impl DocumentTree {
             });
             if !says_more && !pictured.is_some_and(|d| d.shapes.iter().any(picture)) {
                 pieces.push((o.at, o.at + '\u{FFFC}'.len_utf8() as u32));
-            } else if let InlineKind::TextBox { story, .. } = &mut o.kind
-                && let Some(body) = self.without_page_numbers(&story.body, &mut [])
-            {
-                story.body = body;
-                story.dirty = true;
-                changed = true;
+            } else {
+                boxes.push(o.at);
             }
         }
         pieces.sort_unstable();
-        for &(s, e) in pieces.iter().rev() {
-            *p = p.delete_text(s, e);
-        }
-        changed |= !pieces.is_empty();
-        (pieces, changed)
+        (pieces, boxes)
     }
 
     /// The paragraph at `path` lost its number. When it has nothing else it
