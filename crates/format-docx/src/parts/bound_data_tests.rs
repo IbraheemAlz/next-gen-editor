@@ -310,7 +310,11 @@ fn data_past_the_limits_of_a_part_are_not_read() {
         let says = stored(Some(&package), &notes);
         /* A file that is opened asks for all of its places at once. */
         let at_once = stored_at(Some(&package), &[&notes]);
-        assert_eq!(at_once, [says.clone()], "{attributes}, {depth}");
+        assert_eq!(
+            at_once,
+            std::slice::from_ref(&says),
+            "{attributes}, {depth}"
+        );
         says
     };
     assert_eq!(read(500, 200), value("n"));
