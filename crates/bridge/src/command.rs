@@ -333,7 +333,8 @@ pub enum Command {
     /// live selection says the same (journals of before hold it); any other
     /// `at` inserts there and leaves the selection where it is. `more` are
     /// further pictures, each behind the one before (several files dropped
-    /// at once).
+    /// at once). `pasted`: they come off the clipboard, so they take the place
+    /// of a selected picture like every paste, where an insert goes behind it.
     InsertImage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
@@ -343,6 +344,9 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[tsify(optional)]
         more: Vec<ImageBlob>,
+        #[serde(default)]
+        #[tsify(optional)]
+        pasted: bool,
     },
     /// Issue #44 — overwrite the display extent (`<wp:extent>`) of the
     /// inline image anchored at `(path, at)`. `at` is the `U+FFFC`
@@ -800,8 +804,9 @@ pub enum Command {
     /// on the next page. One undo step; recorded in review mode. Without `at`
     /// it goes to the engine's own caret (the interactive form: the shell's
     /// copy of the caret lags a click); an explicit `at` counts when nothing
-    /// is selected. Rejected with `Event::Error` inside a table cell and in
-    /// header/footer stories.
+    /// is selected. In a header or footer it stays in the paragraph and ends
+    /// its line (issue #1302). Rejected with `Event::Error` inside a table
+    /// cell, a note and a text box.
     InsertPageBreak {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
@@ -1011,13 +1016,13 @@ pub enum Command {
         at: LogicalPos,
         value: ControlValue,
     },
-    /// Issue #81 — insert a Table of Contents at `at` (a top-level body
-    /// paragraph outside tables and other TOCs): before the paragraph
-    /// when the caret is at its start, after it at its end, else the
-    /// paragraph splits. The result is generated immediately from the
-    /// document's headings with live page numbers; `UpdateFields` (F9)
-    /// regenerates it. Rejected with `Event::Error` inside a table, a
-    /// header/footer/note story, or an existing TOC.
+    /// Issue #81 — insert a Table of Contents at `at` (a paragraph of the
+    /// body or, issue #1147, of a table cell, outside other TOCs): before
+    /// the paragraph when the caret is at its start, after it at its end,
+    /// else the paragraph splits. The result is generated immediately from
+    /// the document's headings with live page numbers; `UpdateFields` (F9)
+    /// regenerates it. Rejected with `Event::Error` inside a
+    /// header/footer/note story or an existing TOC.
     InsertToc {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[tsify(optional)]
@@ -1930,8 +1935,9 @@ pub enum Command {
     /// column break (U+000E, saved as `<w:br w:type="column"/>`) at the
     /// caret, in place of the selection. The text behind it goes on at the
     /// top of the next column (the next page from the last one), in the same
-    /// paragraph. With the selection in a table it is [`Command::SplitTable`],
-    /// as that key is in Word (issue #1356).
+    /// paragraph; in a header or footer (issue #1302) in the next line. With
+    /// the selection in a table it is [`Command::SplitTable`], as that key is
+    /// in Word (issue #1356).
     InsertColumnBreak,
     /// Issue #1050 — Word's Insert > Page Numbers: the number of the page in
     /// a line of its own at the top of the header (footer), in every section
@@ -2881,6 +2887,16 @@ pub struct BorderEdges {
     pub between: bool,
 }
 
+/// Issue #1375 — the lines around the paragraphs of a style
+/// ([`BridgeStyleProperties::borders`]): its edges `edges` are to look like
+/// `lines`, absent there: no line, as in [`Command::SetParagraphBorders`].
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub struct ParagraphBordersPatch {
+    pub lines: BridgeCellBorders,
+    pub edges: BorderEdges,
+}
+
 /// Wire shape for `engine::BorderStroke` — one edge. `size_eighth_pt`
 /// is `<w:sz>` (eighths of a point, OOXML unit). `color: None` is the
 /// automatic colour.
@@ -3561,6 +3577,11 @@ pub struct BridgeSpanStylePatch {
     #[serde(default)]
     #[tsify(optional)]
     pub script: Option<VerticalScript>,
+    /// Issue #1375 — a language tag, for the text of the script it is written
+    /// in (`ar-EG`: complex-script text), whatever `font_slot` says.
+    #[serde(default)]
+    #[tsify(optional)]
+    pub language: Option<String>,
 }
 
 /// Issue #21 — the `ModifyStyle` payload. `based_on` re-parents when
@@ -3586,10 +3607,22 @@ pub struct BridgeStyleProperties {
     pub complex_script: Option<BridgeSpanStylePatch>,
     /// Issue #1348 — the settings of the Paragraph dialog, laid over
     /// `para_props`: a value the style shows already is not written, one the
-    /// style it is based on gives is left to that one.
+    /// style it is based on gives is left to that one. In a box, like the
+    /// lines: every command is as large as the largest one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[tsify(optional)]
-    pub paragraph: Option<ParagraphPropertiesPatch>,
+    pub paragraph: Option<Box<ParagraphPropertiesPatch>>,
+    /// Issue #1375 — exactly the tab stops its paragraphs are to show, as in
+    /// [`Command::SetTabStops`]: what the style it is based on gives is left to
+    /// that one. Of a paragraph style alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub tab_stops: Option<Vec<BridgeTabStop>>,
+    /// Issue #1375 — lines around its paragraphs. One the style it is based on
+    /// has is left to that one. Of a paragraph style alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub borders: Option<Box<ParagraphBordersPatch>>,
     /// Issue #1300 — the style of the paragraph behind one of its own; of a
     /// paragraph style alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]

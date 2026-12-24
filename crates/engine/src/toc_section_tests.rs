@@ -33,8 +33,9 @@ fn two_sections(last: &str, style: &str, starts: SectionType) -> DocumentTree {
 
 fn put_in(doc: &DocumentTree, block: u32, offset: usize) -> (DocumentTree, u32) {
     let at = LogicalPos::new(BlockPath::top(block), offset as u32);
-    doc.insert_toc_at(&at, &TocSwitches::default())
-        .expect("a place")
+    let put = doc.insert_toc_at(&at, &TocSwitches::default());
+    let (doc, list) = put.expect("a place");
+    (doc, list.top_block_index())
 }
 
 /// Every block as one sees it, and the section that ends in it.
@@ -92,7 +93,7 @@ fn a_rejected_list_gives_the_end_of_the_section_back() {
         let (stub, list) = put_in(&before, 1, last.len());
         let (built, _) = stub.regenerate_tocs(&|_| Some("1".to_owned()));
         let split = stub.blocks.len() > before.blocks.len() + 1;
-        let out = built.toc_recorded(list, split, ME);
+        let out = built.toc_recorded(&BlockPath::top(list), split, ME);
         let back = out.resolve_all_revisions(false);
         assert_eq!(page(&back), page(&before), "{last:?}");
         let kept = out.resolve_all_revisions(true);

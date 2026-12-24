@@ -27,6 +27,7 @@ fn insert(images: &[(u32, u32)]) -> Command {
         image: images.next().expect("a picture"),
         fit: ImageFit::FitWidth,
         more: images.collect(),
+        pasted: false,
     }
 }
 
@@ -260,6 +261,7 @@ fn a_selection_gives_way_and_another_place_leaves_it_alone() {
         image: image.clone(),
         fit,
         more: more.clone(),
+        pasted: false,
     };
     apply(&mut e, there(2));
     assert_eq!(text(&e), "\u{FFFC}e");
@@ -340,6 +342,7 @@ fn a_document_too_large_to_open_again_is_refused() {
             image,
             fit: ImageFit::FitWidth,
             more: Vec::new(),
+            pasted: false,
         }
     };
     let refusal = |evt: Event| match evt {

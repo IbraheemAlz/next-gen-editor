@@ -404,6 +404,7 @@ impl DocumentTree {
             });
         }
         doc.forget_style(&leaving);
+        doc.renew_halves_over(id, self);
         Ok(doc.with_styles_applied())
     }
 

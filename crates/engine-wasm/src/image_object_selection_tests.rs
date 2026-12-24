@@ -71,6 +71,7 @@ fn insert_at(e: &mut Engine, at: BridgeLogicalPos) -> Event {
             image: png(160, 100),
             fit: bridge::ImageFit::FitWidth,
             more: Vec::new(),
+            pasted: false,
         },
     )
 }

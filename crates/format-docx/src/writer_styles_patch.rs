@@ -21,7 +21,7 @@
 
 use super::ppr_splice::{StyleParts, splice_style};
 use super::{
-    StyleHead, emit_builtin_table_style, emit_character_style, emit_doc_defaults,
+    StyleHead, definition_run, emit_builtin_table_style, emit_character_style, emit_doc_defaults,
     emit_new_table_styles, emit_paragraph_style, emit_ppr, emit_rpr, emit_style_open, ppr_children,
     push_escaped_attr, rpr_children, styles_root,
 };
@@ -186,6 +186,7 @@ fn parts<'a>(
     bytes. */
     let mut ppr = String::new();
     emit_ppr(para, None, para.list_item, None, None, &mut ppr);
+    let run = &definition_run(run);
     let mut rpr = String::new();
     emit_rpr(run, &mut rpr);
     StyleParts {

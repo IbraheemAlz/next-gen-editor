@@ -61,11 +61,15 @@ export interface PostOrder {
      *  than one command, or stands behind a paste that is still being read or
      *  another document that is on its way. */
     readonly ahead: ReadonlyArray<Command | undefined>;
+    /** Issue #1436 — how many of them are for that other document. */
+    readonly forNext: number;
 }
 
 interface Row {
     readonly posts: Array<{ go: () => void; cmd: Command | undefined }>;
     open: boolean;
+    /** The place of a document that is on its way. */
+    readonly next?: true;
 }
 
 export function createPostOrder(longestWait = LONGEST_WAIT_MS): PostOrder {
@@ -91,8 +95,7 @@ export function createPostOrder(longestWait = LONGEST_WAIT_MS): PostOrder {
         });
     };
 
-    const open = (): Place => {
-        const row: Row = { posts: [], open: true };
+    const take = (row: Row): Place => {
         rows.push(row);
         return {
             run: (post, cmd) => add(row, post, cmd),
@@ -114,6 +117,10 @@ export function createPostOrder(longestWait = LONGEST_WAIT_MS): PostOrder {
                 posts.map(({ cmd }) => (first < 0 || i <= first ? cmd : undefined)),
             );
         },
+        get forNext() {
+            const next = rows.findIndex((row) => row.next && row.open);
+            return next < 0 ? 0 : rows.slice(next + 1).flatMap(({ posts }) => posts).length;
+        },
         hold() {
             held = true;
         },
@@ -128,7 +135,7 @@ export function createPostOrder(longestWait = LONGEST_WAIT_MS): PostOrder {
             return add(row, post, cmd);
         },
         place() {
-            const place = open();
+            const place = take({ posts: [], open: true });
             let timer: ReturnType<typeof setTimeout> | undefined;
             const leave = (): void => {
                 clearTimeout(timer);
@@ -146,6 +153,6 @@ export function createPostOrder(longestWait = LONGEST_WAIT_MS): PostOrder {
                 },
             };
         },
-        patientPlace: open,
+        patientPlace: () => take({ posts: [], open: true, next: true }),
     };
 }

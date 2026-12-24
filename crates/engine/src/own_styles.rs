@@ -333,6 +333,11 @@ fn said_indent(shown: Indent, beneath: &Indent) -> Indent {
     out.zeros_over(beneath, &Indent::default())
 }
 
+/// `indent` without the zeros it says: two that set text in alike are equal.
+fn bare(indent: Indent) -> Indent {
+    indent.zeros_over(&Indent::default(), &Indent::default())
+}
+
 /// What a style over `base` says for its paragraphs to look like `look`, both
 /// resolved. The flow of the page (keep with next, outline level, hyphenation
 /// …) is no look: of that only what the paragraph says itself, `own`.
@@ -751,11 +756,12 @@ impl DocumentTree {
     ///
     /// [`NumberingDefinitions::give_level`]: crate::numbering::NumberingDefinitions::give_level
     fn claim_list_level(&mut self, id: &str) {
+        /* One that says only its level has the list of the style beneath it. */
         let own = self.styles.get(id).and_then(|s| s.para.list_item);
-        let Some(num) = own.and_then(|own| own.num_id).filter(|&num| num != 0) else {
+        let item = own.and_then(|_| self.list_of_style(id));
+        let Some(ListItem { num_id: num, ilvl }) = item else {
             return;
         };
-        let ilvl = own.and_then(|own| own.ilvl).unwrap_or(0);
         let num_id = self.numbering_mut().give_level(num, ilvl, id);
         if num_id != num
             && let Some(style) = self.styles.get_mut(id)
@@ -783,7 +789,6 @@ impl DocumentTree {
         let now = cascade.para(&self.style_defaults, Some(id)).indent;
         let now = now.over(level);
         let shown = para.shown_indent();
-        let bare = |i: Indent| i.zeros_over(&Indent::default(), &Indent::default());
         if bare(now) != bare(shown)
             && let Some(style) = self.styles.get_mut(id)
         {
@@ -812,12 +817,19 @@ impl DocumentTree {
         let whole: Vec<RangeTarget> = making.targets.iter().filter_map(all).collect();
         let paths: Vec<BlockPath> = whole.iter().map(|t| t.path.clone()).collect();
         let source = before.paragraph_at_path(&making.targets[from].path);
+        let taken = source.and_then(|p| p.list_item).map(|item| item.num_id);
         let source = source.map(own_half).unwrap_or_default();
-        /* Issue #1398 — text stays in its list where the style got another. */
+        /* Issue #1398 — text stays in its list where the style got another, and
+        names it then, the list its old style put it in too. */
         let list = self.styles.get(id).and_then(|s| s.para.list_item?.num_id);
         let elsewhere = |own: &NumPr| {
             let num = own.num_id.filter(|&num| num != 0);
             num.is_some() && list.is_some() && num != list
+        };
+        let in_old_list = |k: usize| {
+            let was = before.paragraph_at_path(&paths[k])?;
+            let item = was.list_item.filter(|item| taken == Some(item.num_id))?;
+            Some(NumPr::from(item)).filter(&elsewhere)
         };
         let cascade = self.style_cascade();
         let mut blocks = self.blocks.clone();
@@ -849,11 +861,28 @@ impl DocumentTree {
             }
             /* What it says and the source does not. */
             let own_list = own.list_item.filter(&elsewhere);
+            let by_style = (k == from || !in_style).then_some(k);
+            let own_list = own_list.or_else(|| in_old_list(by_style?));
             let mut own = match k == from {
                 true => ParaProperties::default(),
                 false => ParaProperties::default().with_layer_delta(&source, own),
             };
-            own.list_item = own.list_item.or(own_list);
+            own.list_item = own_list.or(own.list_item);
+            /* Its level would set it in over the style, and stands under it in
+            the style's own list. */
+            let was = own_list
+                .filter(|own| own.num_id == taken)
+                .map(|_| &paths[k]);
+            let was = was.and_then(|path| before.paragraph_at_path(path));
+            if let Some(level) = was.and_then(|p| p.resolved_list_indent) {
+                let style = cascade.para(&self.style_defaults, Some(id)).indent;
+                let (shown, now) = (style.over(level), level.over(style));
+                if bare(shown) != bare(now) {
+                    let said = said_indent(shown, &now);
+                    let said = said.without_inherited(&now, &Indent::default());
+                    own.indent = own.indent.over(said);
+                }
+            }
             let own = beside(para, own);
             para.restate_properties(&cascade, &self.style_defaults, Some(id.to_owned()), own);
         });
@@ -943,6 +972,7 @@ impl DocumentTree {
         if let Some(half) = half {
             doc.char_styles.insert(half.id.clone(), half);
         }
+        doc.renew_halves_over(id, self);
         let mut changed = !self.styles.same(&before.styles) || doc.styles[id] != *current;
         if changed {
             doc.styles_dirty = true;

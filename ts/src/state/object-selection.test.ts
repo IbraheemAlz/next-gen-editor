@@ -25,8 +25,6 @@ const object = (idx: number, more: Record<string, unknown> = {}) => ({
     path: path(idx),
     at: 3,
     story: undefined,
-    rtl: false,
-    inserted: false,
     ...more,
 });
 
@@ -53,8 +51,8 @@ describe('a click on a picture', () => {
         const click = select(1);
         mirror.posted(click);
         expect(shown).toEqual(object(1));
-        answer(click, selection(1, { paragraph_direction: 'Rtl' }));
-        expect(shown).toEqual(object(1, { rtl: true }));
+        answer(click, selection(1));
+        expect(shown).toEqual(object(1));
     });
 
     it('is not undone by the answer to an older command', () => {
@@ -161,15 +159,17 @@ describe('a picture stays selected', () => {
         expect(shown).toBe('text');
     });
 
-    it('and is told apart when it was only just put in', () => {
-        const insert = { type: 'INSERT_IMAGE' } as unknown as Command;
-        mirror.posted(insert);
-        expect(shown).toBe('waiting');
-        answer(insert, selection(1, { selection_kind: { kind: 'OBJECT', inserted: true } }));
-        expect(shown).toEqual(object(1, { inserted: true }));
-        const click = select(1);
-        mirror.posted(click);
-        expect(shown, 'the user selects it').toEqual(object(1));
+    it('is selected by whatever leaves it selected: an insert, Shift and an arrow (#1388)', () => {
+        const over: Command = { type: 'MOVE_CARET', direction: 'Right', extend: true };
+        for (const cmd of [{ type: 'INSERT_IMAGE' } as unknown as Command, over]) {
+            mirror.posted(cmd);
+            expect(shown).toBe('waiting');
+            answer(cmd, selection(2));
+            expect(shown).toEqual(object(2));
+        }
+        mirror.posted(over);
+        answer(over, selection());
+        expect(shown, 'and the letter behind it: text').toBe('text');
     });
 });
 

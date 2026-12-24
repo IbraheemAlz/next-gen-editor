@@ -27,7 +27,7 @@ const STYLES: &str = "<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"
 const WORD: &str = "\u{0643}\u{0644}\u{0645}\u{0629} ";
 
 /// The lines in the only cell of a table, a paragraph behind it.
-fn in_a_cell(lines: &[&str]) -> String {
+pub(super) fn in_a_cell(lines: &[&str]) -> String {
     let table = format!(
         "<w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/></w:tblPr><w:tblGrid>\
          <w:gridCol w:w=\"9000\"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w=\"9000\" \
