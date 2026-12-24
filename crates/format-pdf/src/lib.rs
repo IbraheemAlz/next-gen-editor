@@ -223,6 +223,9 @@ mod moved_glyphs;
 #[cfg(test)]
 mod moved_glyphs_tests;
 mod objstm;
+mod reading_order;
+#[cfg(test)]
+mod reading_order_tests;
 mod semantic;
 #[cfg(test)]
 mod semantic_tests;
@@ -2628,10 +2631,10 @@ fn emit_paragraph_text(
             sem.label_end(content);
         }
     }
-    if let Some(sem) = res.sem {
-        sem.text_begin(id);
-    }
     let text = text_map::paragraph_text(para, res.para_texts);
+    if let Some(sem) = res.sem {
+        sem.text_begin(para, text);
+    }
     for line in &para.lines {
         let line_x = para_x + line.origin.x;
         /* Layout-space baseline — distance down from the page top. */
@@ -2911,6 +2914,7 @@ fn show_run(
         };
         let actual = actual.filter(|_| pieces.is_none());
         let mut span_open = false;
+        let mut codes = 0;
         let pieces = pieces.iter().flatten();
         let all = own
             .iter()
@@ -2980,12 +2984,16 @@ fn show_run(
                 content.set_text_rendering_mode(TextRenderingMode::Invisible);
             }
             content.show(Str(&code.to_be_bytes()));
+            codes += 1;
             if narrow.is_some() {
                 content.set_text_rendering_mode(ink);
             }
         }
         if span_open {
             content.end_marked_content();
+        }
+        if let Some(sem) = res.sem {
+            sem.cluster_done(run, &cluster, codes);
         }
         /* Issues #681 / #861 — a character no face draws is a box (or a
         gap) on the page; say so. */

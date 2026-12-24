@@ -27,15 +27,29 @@
 //! plain paragraph carries that paragraph's content directly (no `P`
 //! layer), as does a list item's `LBody`.
 //!
+//! **The text** of a sequence stands in the file as it is painted. Where that
+//! is not the order it is read in (a right-to-left line), the element says it
+//! as its `/ActualText` ([`crate::reading_order`], issue #1321) and its
+//! sequences move into a `Span` below it: MuPDF gives a page's text by the
+//! element right above a sequence, and must find the painted order there.
+//!
 //! **Heading levels** are normalized for PDF/UA (ISO 14289-1 §7.4.2: the
 //! first heading is `H1`, a level is never skipped): a heading nested
 //! under *n* shallower headings becomes `H(n+1)`, capped at `H6`.
 
+use crate::reading_order::{Painted, Reading, reads_as_space};
 use crate::semantic::{AnnotPlan, CellSemantics, Collected, ObjectSemantics, SemCtx};
+use crate::text_map::Cluster;
+use layout::{ParagraphBox, VisualRun};
 use pdf_writer::types::{ArtifactSubtype, ArtifactType, ListNumbering, TableHeaderScope};
 use pdf_writer::writers::{StructElement, StructTreeRoot};
 use pdf_writer::{Content, Name, Pdf, Ref, TextStr};
 use std::collections::{BTreeMap, HashMap};
+use text_pipeline::ShapingDirection;
+
+/// The longest string PDF/A-2 allows, in the two bytes of a text string's
+/// unit, without its byte-order mark (ISO 19005-2 §6.1.13).
+const MAX_TEXT_UNITS: usize = (32_767 - 2) / 2;
 
 /// Who owns a marked-content sequence.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -107,11 +121,19 @@ pub(crate) enum FigureMark {
     Figure,
 }
 
+/// One marked-content sequence.
+struct Sequence {
+    owner: Owner,
+    /// It is the number of a heading, in front of the heading's own text.
+    label: bool,
+    reading: Reading,
+}
+
 /// The marked-content record of one content-building round.
 #[derive(Default)]
 pub(crate) struct TagState {
-    /// Per page, the owner of each MCID (the parent tree's arrays).
-    mcids: Vec<Vec<Owner>>,
+    /// Per page, its sequences by MCID.
+    mcids: Vec<Vec<Sequence>>,
     kids: HashMap<Owner, Vec<Kid>>,
     figures: Vec<FigureMeta>,
     /// Issue #711 — relationship ids of the figures whose `/Alt` had to be
@@ -120,9 +142,16 @@ pub(crate) struct TagState {
     alt_missing: Vec<String>,
     artifact_depth: u32,
     open: Option<Owner>,
-    /// How many links the paragraph has in front of the open sequence.
-    links_before: usize,
+    /// How many links and formulas the paragraph has in front of the open
+    /// sequence.
+    before: usize,
     text_para: Option<u32>,
+    /// Where the formulas of [`Self::text_para`] stand.
+    formulas: Vec<u32>,
+    /// Where its lines end that a break ends: no glyph stands for one.
+    breaks: Vec<u32>,
+    /// What the open sequence says so far.
+    painted: Painted,
 }
 
 impl TagState {
@@ -328,7 +357,11 @@ impl SemCtx<'_> {
             tag.mcids.resize_with(page + 1, Vec::new);
         }
         let mcid = tag.mcids[page].len() as i32;
-        tag.mcids[page].push(owner);
+        tag.mcids[page].push(Sequence {
+            owner,
+            label: false,
+            reading: Reading::default(),
+        });
         tag.kids
             .entry(owner)
             .or_default()
@@ -341,8 +374,37 @@ impl SemCtx<'_> {
 
     /// End the open tagged sequence, if any.
     fn close_mc(&self, c: &mut Content) {
-        if self.st.borrow_mut().tag.open.take().is_some() {
-            c.end_marked_content();
+        let mut st = self.st.borrow_mut();
+        let page = st.page;
+        let tag = &mut st.tag;
+        if tag.open.take().is_none() {
+            return;
+        }
+        c.end_marked_content();
+        /* The page's newest one. */
+        if let Some(sequence) = tag.mcids.get_mut(page).and_then(|all| all.last_mut()) {
+            sequence.reading = tag.painted.take();
+        }
+    }
+
+    /// Issue #1321 — `cluster` of `run` has been written, in `codes` codes
+    /// (none: a tab with a leader, a break): the sequence that is open says its
+    /// text.
+    pub(crate) fn cluster_done(&self, run: &VisualRun, cluster: &Cluster<'_>, codes: usize) {
+        if !self.tagged {
+            return;
+        }
+        let Some(text) = cluster.source_text() else {
+            return;
+        };
+        let tag = &mut self.st.borrow_mut().tag;
+        if tag.open.is_some() || tag.text_para.is_some() {
+            let at = run.source_range.start + run.glyphs[cluster.glyphs.start].cluster;
+            let split = codes > 1 && run.direction == ShapingDirection::Rtl;
+            tag.painted.add([at, cluster.at], text, split);
+            if cluster.last && tag.breaks.contains(&run.source_range.end) {
+                tag.painted.add([at, cluster.at], " ", false);
+            }
         }
     }
 
@@ -360,6 +422,11 @@ impl SemCtx<'_> {
         };
         /* A label precedes the paragraph's text. */
         self.open_mc(c, owner, 0);
+        let mut st = self.st.borrow_mut();
+        let page = st.page;
+        if let Some(sequence) = st.tag.mcids[page].last_mut() {
+            sequence.label = true;
+        }
         true
     }
 
@@ -368,25 +435,40 @@ impl SemCtx<'_> {
         self.close_mc(c);
     }
 
-    /// Paragraph `id`'s line glyphs are about to show (inside its text
-    /// object): [`Self::glyph`] opens sequences lazily from here on.
-    pub(crate) fn text_begin(&self, id: u32) {
-        if self.tagging() {
-            self.st.borrow_mut().tag.text_para = Some(id);
+    /// The line glyphs of `para`, whose source is `text`, are about to show
+    /// (inside its text object): [`Self::glyph`] opens sequences lazily from
+    /// here on.
+    pub(crate) fn text_begin(&self, para: &ParagraphBox, text: &str) {
+        if !self.tagging() {
+            return;
         }
+        let runs = para.lines.iter().flat_map(|l| &l.runs);
+        let formulas = runs.filter(|r| r.math.is_some());
+        let breaks = para.lines.windows(2).filter_map(|two| {
+            let end = two[0].runs.iter().map(|r| r.source_range.end).max()?;
+            let between = text.get(end as usize..two[1].source_start as usize)?;
+            between.contains(reads_as_space).then_some(end)
+        });
+        let tag = &mut self.st.borrow_mut().tag;
+        tag.text_para = Some(para.source_paragraph_id);
+        tag.formulas.clear();
+        tag.formulas.extend(formulas.map(|r| r.source_range.start));
+        tag.breaks.clear();
+        tag.breaks.extend(breaks);
     }
 
     /// A glyph whose source byte is `byte` is about to show: switch to the
     /// sequence of the hyperlink containing it (or of the paragraph). Issue
-    /// #797: the text in front of a link and the text behind it are two
-    /// sequences also where nothing stands between them on the page. A line
-    /// written from right to left paints its beginning last, and the next line
-    /// goes on from there.
+    /// #797: the text in front of a link (or a formula) and the text behind it
+    /// are two sequences also where nothing stands between them on the page. A
+    /// line written from right to left paints its beginning last, and the next
+    /// line goes on from there.
     pub(crate) fn glyph(&self, c: &mut Content, byte: u32) {
-        let (id, open, open_after) = {
+        let (id, open, open_after, formulas) = {
             let st = self.st.borrow();
+            let formulas = st.tag.formulas.iter().filter(|&&at| at <= byte).count();
             match st.tag.text_para {
-                Some(id) => (id, st.tag.open, st.tag.links_before),
+                Some(id) => (id, st.tag.open, st.tag.before, formulas),
                 None => return,
             }
         };
@@ -395,11 +477,12 @@ impl SemCtx<'_> {
             Some((i as u32, start))
         });
         let owner = link.map_or(Owner::Para(id), |(i, _)| Owner::Link(id, i));
-        let links_before = match (link, self.sem.paragraph(id)) {
-            (None, Some(p)) => p.links.partition_point(|l| l.start <= byte),
+        let before = match (link, self.sem.paragraph(id)) {
+            (None, Some(p)) => formulas + p.links.partition_point(|l| l.start <= byte),
+            (None, None) => formulas,
             _ => 0,
         };
-        if open != Some(owner) || open_after != links_before {
+        if open != Some(owner) || open_after != before {
             self.close_mc(c);
             if let Some((_, start)) = link {
                 let mut st = self.st.borrow_mut();
@@ -412,7 +495,7 @@ impl SemCtx<'_> {
                 }
             }
             self.open_mc(c, owner, byte);
-            self.st.borrow_mut().tag.links_before = links_before;
+            self.st.borrow_mut().tag.before = before;
         }
         /* The open sequence is its owner's newest kid. */
         let mut st = self.st.borrow_mut();
@@ -430,7 +513,10 @@ impl SemCtx<'_> {
             return;
         }
         self.close_mc(c);
-        self.st.borrow_mut().tag.text_para = None;
+        let tag = &mut self.st.borrow_mut().tag;
+        tag.text_para = None;
+        /* What was written while no sequence was open. */
+        tag.painted.take();
     }
 
     /// A picture is about to paint. `parent` is the paragraph it belongs
@@ -564,6 +650,8 @@ struct Node {
     parent: usize,
     kids: Vec<NKid>,
     alt: Option<String>,
+    /// Its text in the order it is read, and the page it stands on.
+    text: Option<(String, usize)>,
     lang: Option<String>,
     attr: Attr,
 }
@@ -657,6 +745,7 @@ impl Builder<'_, '_> {
             parent,
             kids: Vec::new(),
             alt: None,
+            text: None,
             lang: None,
             attr,
         });
@@ -666,11 +755,12 @@ impl Builder<'_, '_> {
         n
     }
 
-    /// Every recorded MCR of `owner` into `node`.
+    /// Every recorded MCR of `owner` into `node`, in reading order.
     fn attach_mcrs(&mut self, node: usize, owner: Owner) {
         self.owner_node.insert(owner, node);
-        let mcrs: Vec<NKid> = self
-            .kids(owner)
+        let mut kids = self.kids(owner).to_vec();
+        engine::sort::by_key(&mut kids, Kid::byte);
+        let mcrs: Vec<NKid> = kids
             .iter()
             .filter_map(|k| match *k {
                 Kid::Mcr { page, mcid, .. } => Some(NKid::Mcr { page, mcid }),
@@ -712,6 +802,70 @@ impl Builder<'_, '_> {
             .collect();
         for l in annotation_only {
             self.link(Owner::Link(id, l), node);
+        }
+    }
+
+    /// Issue #1321 — what `sequences` say together, in reading order: `None`
+    /// where a reader gets it from the file as it is.
+    fn turned_text(&self, sequences: &[NKid]) -> Option<String> {
+        let of = |kid: &NKid| match *kid {
+            NKid::Mcr { page, mcid } => self.col.tag.mcids[page].get(mcid as usize),
+            _ => None,
+        };
+        let all = || sequences.iter().filter_map(of);
+        if !all().any(|s| s.reading.turned) {
+            return None;
+        }
+        let mut text = String::new();
+        let mut behind_label = false;
+        for s in all() {
+            if behind_label && !text.ends_with(char::is_whitespace) {
+                text.push(' ');
+            }
+            text.push_str(&s.reading.text);
+            behind_label = s.label;
+        }
+        (text.encode_utf16().count() <= MAX_TEXT_UNITS).then_some(text)
+    }
+
+    /// Issue #1321 — gives every element whose text is painted in another order
+    /// than it is read that text, page by page, and its sequences to a `Span`
+    /// below it. An element that holds more than one page's sequences (links,
+    /// pictures, a list in the list, the next page) keeps them and has a `Span`
+    /// for each stretch of text instead. `owners` are the elements by page and
+    /// MCID.
+    fn say_in_reading_order(&mut self, owners: &mut [Vec<usize>]) {
+        let page_of = |kid: &NKid| match *kid {
+            NKid::Mcr { page, .. } => Some(page),
+            _ => None,
+        };
+        for node in 0..self.nodes.len() {
+            if self.nodes[node].alt.is_some() {
+                continue; /* That is read for it. */
+            }
+            let kids = std::mem::take(&mut self.nodes[node].kids);
+            let stretches =
+                || kids.chunk_by(|a, b| page_of(a).is_some() && page_of(a) == page_of(b));
+            let text_only = stretches().filter(|s| page_of(&s[0]).is_some()).count() == 1
+                && !kids.iter().any(|k| matches!(k, NKid::Node(_)));
+            for stretch in stretches() {
+                let Some((page, text)) = page_of(&stretch[0]).zip(self.turned_text(stretch)) else {
+                    self.nodes[node].kids.extend_from_slice(stretch);
+                    continue;
+                };
+                let says = match text_only {
+                    true => node,
+                    false => self.add(Role::Span, node, Attr::None),
+                };
+                self.nodes[says].text = Some((text, page));
+                let holds = self.add(Role::Span, says, Attr::None);
+                self.nodes[holds].kids = stretch.to_vec();
+                for kid in stretch {
+                    if let NKid::Mcr { page, mcid } = *kid {
+                        owners[page][mcid as usize] = holds;
+                    }
+                }
+            }
         }
     }
 
@@ -1016,13 +1170,14 @@ impl Collected<'_> {
             }
         }
 
-        let page_mcids: Vec<Vec<usize>> = (0..page_count)
+        let mut page_mcids: Vec<Vec<usize>> = (0..page_count)
             .map(|p| {
-                self.tag.mcids.get(p).map_or_else(Vec::new, |owners| {
-                    owners.iter().map(|o| b.owner_node[o]).collect()
+                self.tag.mcids.get(p).map_or_else(Vec::new, |sequences| {
+                    sequences.iter().map(|s| b.owner_node[&s.owner]).collect()
                 })
             })
             .collect();
+        b.say_in_reading_order(&mut page_mcids);
         let mut next_key = page_count as i32;
         let annot_nodes: Vec<Option<(i32, usize)>> = b
             .annot_node
@@ -1087,11 +1242,15 @@ impl StructPlan {
                 NKid::Mcr { page, .. } => Some(page),
                 _ => None,
             });
+            let elem_page = elem_page.or(node.text.as_ref().map(|(_, page)| *page));
             if let Some(page) = elem_page {
                 e.page(page_refs[page]);
             }
             if let Some(alt) = &node.alt {
                 e.alt(TextStr(alt));
+            }
+            if let Some((text, _)) = &node.text {
+                e.actual_text(TextStr(text));
             }
             if let Some(lang) = &node.lang {
                 e.lang(TextStr(lang));

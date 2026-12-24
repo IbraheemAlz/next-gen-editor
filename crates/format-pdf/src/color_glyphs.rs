@@ -192,6 +192,9 @@ pub(crate) fn show_text(
         content.set_text_matrix([advance / width, 0.0, 0.0, 1.0, x, y]);
         content.show(Str(&fo.show_code(space).to_be_bytes()));
         content.end_marked_content();
+        if let Some(sem) = res.sem {
+            sem.cluster_done(run, &cluster, 1);
+        }
     }
     if layer.is_some() {
         content.set_text_rendering_mode(TextRenderingMode::Fill);

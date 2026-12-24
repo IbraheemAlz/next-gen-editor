@@ -151,6 +151,10 @@ pub(crate) struct Cluster<'a> {
     /// The cluster's glyphs, as indices into `run.glyphs` (run order —
     /// visual, so an RTL cluster's glyphs come logical-last first).
     pub(crate) glyphs: Range<usize>,
+    /// Where its text begins in the text the run was shaped from.
+    pub(crate) at: u32,
+    /// Nothing of the run is read behind it.
+    pub(crate) last: bool,
     /// The text a reader must extract for the cluster, when it is known
     /// exactly: its source segment, or a note reference's own marker.
     /// `None` keeps the glyphs' `/ToUnicode` decode (module docs).
@@ -279,14 +283,19 @@ pub(crate) fn run_clusters<'a>(run: &'a VisualRun, src: &RunSource<'a>) -> Vec<C
             hyphen_at = Some(body.end - 1);
             body.end -= 1;
         }
+        let last = bounds.last() == Some(&start);
         let hyphen = hyphen_at.map(|h| Cluster {
             glyphs: h..h + 1,
+            at: start as u32,
+            last,
             text: None,
             segment: None,
             note_marker: false,
         });
         let rest = Cluster {
             glyphs: body.clone(),
+            at: start as u32,
+            last,
             text,
             segment: seg,
             note_marker,

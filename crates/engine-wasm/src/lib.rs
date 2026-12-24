@@ -38191,6 +38191,10 @@ mod page_valign_shared_tests;
 /// front of a table, a row or a cell.
 #[cfg(test)]
 mod pdf_link_tests;
+/// Issue #1321 — the structure tree of a tagged PDF tells its texts in the
+/// order they are read.
+#[cfg(test)]
+mod pdf_reading_order_tests;
 /// Issue #797 — what a reader of the PDF finds, copies and follows.
 #[cfg(test)]
 mod pdf_reading_tests;
