@@ -289,11 +289,11 @@ mod field_audit_tests;
 /// Issue #1171 — two fields over several paragraphs that meet in one paragraph.
 #[cfg(test)]
 mod field_meeting_tests;
-#[cfg(test)]
-mod html_direction_tests;
 /// Issue #1123 — `PAGE \* ROMAN`.
 #[cfg(test)]
 mod field_number_tests;
+#[cfg(test)]
+mod html_direction_tests;
 #[cfg(test)]
 mod html_field_tests;
 /// Issue #718 — each look of a run through a copy and a paste.
