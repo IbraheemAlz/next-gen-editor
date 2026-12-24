@@ -12,7 +12,7 @@
 //! `<m:ctrlPr>`) is what Word writes.
 
 use super::index::Element;
-use super::{NS_MATH, PLACEHOLDER_STYLE, Walk, is_arrow, is_formula, self_bound};
+use super::{PLACEHOLDER_STYLE, Walk, is_arrow, is_formula, self_bound};
 use crate::schema::grab_bag::{NamespaceScope, fragment_qname};
 use crate::writer::{push_escaped, push_escaped_attr};
 use engine::math::{

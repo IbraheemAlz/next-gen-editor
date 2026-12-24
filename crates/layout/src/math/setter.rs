@@ -3,7 +3,7 @@
 
 use super::atoms::{Class, class_of, combining, is_integral, settle_binary, space_between};
 use super::glyphs::{Faces, Look};
-use super::{MathBase, MathBox, MathGlyphRun, MathRule};
+use super::{MathBase, MathBox, MathGlyphRun, MathRow, MathRule};
 use engine::math::{
     BoxLines, FractionKind, LimitPlace, MathAlphabet, MathArg, MathBlockAlign, MathColumnAlign,
     MathFormat, MathFormula, MathGap, MathKind, MathRun, is_invisible_operator,
@@ -14,6 +14,9 @@ use text_pipeline::{FontStack, KernCorner, is_complex_script};
 /// The most accents typed behind one letter that stand over it: each moves
 /// everything below it, so an endless pile would take for ever.
 const MAX_TYPED_ACCENTS: usize = 8;
+
+/// The text of a formula that says where to type it.
+const PLACEHOLDER_GREY: [u8; 4] = [0x80, 0x80, 0x80, 255];
 
 /// An accent typed behind its letter.
 fn is_typed_accent(c: char) -> bool {
@@ -37,8 +40,11 @@ pub(super) struct Piece {
     pub own_face: bool,
     pub left: Class,
     pub right: Class,
+    /// Of a word: where its characters behind the first begin.
+    pub inner: Vec<f32>,
     pub runs: Vec<MathGlyphRun>,
     pub rules: Vec<MathRule>,
+    pub rows: Vec<MathRow>,
 }
 
 impl Piece {
@@ -79,6 +85,10 @@ impl Piece {
             y: r.y + y,
             ..r
         }));
+        self.rows.extend(child.rows.into_iter().map(|mut row| {
+            row.shift(x, y);
+            row
+        }));
     }
 
     /// A filled rectangle; `y` is its top.
@@ -104,6 +114,7 @@ impl Piece {
             lead: None,
             runs: self.runs,
             rules: self.rules,
+            rows: self.rows,
             text: String::new(),
         }
     }
@@ -157,6 +168,8 @@ struct Atom {
     mark: Option<Mark>,
     /// The accents typed over it, in this run and the ones behind it.
     accents: usize,
+    /// Its first item in the row (`engine::math_edit::MathPos::at`).
+    item: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,7 +223,7 @@ impl<'a> Setter<'a> {
             cramped: false,
         };
         let atoms = self.atoms(at, style, Marks::Text);
-        let mut segments = self.segments(atoms, style);
+        let mut segments = self.segments(at, atoms, style);
         let align_at = (segments.len() > 1).then(|| segments[0].1.width);
         let mut piece = Piece::default();
         for (_, segment) in segments.drain(..) {
@@ -268,32 +281,69 @@ impl<'a> Setter<'a> {
         let style = self.arg_style(at, style);
         let atoms = self.atoms(at, style, Marks::Text);
         let mut out = Piece::default();
-        for (_, segment) in self.segments(atoms, style) {
+        for (_, segment) in self.segments(at, atoms, style) {
             out = beside(out, segment, 0.0);
+        }
+        if self.formula.node(at).len() == 1 {
+            out = self.nothing_yet(out, style);
         }
         out
     }
 
+    /// An argument nobody wrote yet: Word's dotted box, where it is to be
+    /// typed.
+    fn nothing_yet(&self, empty: Piece, style: Style) -> Piece {
+        let px = self.px(style);
+        let (side, line, pad) = (0.5 * px, 0.04 * px, 0.06 * px);
+        let mut out = Piece::default();
+        const DASHES: u8 = 4;
+        if self.faces.spend(4 * usize::from(DASHES)) {
+            let step = side / f32::from(DASHES);
+            let (dash, top) = (step * 0.55, -0.1 * px - side);
+            for i in 0..DASHES {
+                let along = (f32::from(i) + 0.225) * step;
+                for far in [0.0, side - line] {
+                    out.rule(pad + along, top + far, dash, line, self.base.color);
+                    out.rule(pad + far, top + along, line, dash, self.base.color);
+                }
+            }
+        }
+        out.width = side + 2.0 * pad;
+        out.rows = empty.rows;
+        for row in &mut out.rows {
+            row.shift(out.width / 2.0, 0.0);
+        }
+        out.of_class(Class::Ord)
+    }
+
     /* ------------------------------------------------ rows */
 
-    fn atoms(&mut self, at: usize, style: Style, marks: Marks) -> Vec<Atom> {
+    /// The things in the row at `at`, and how many items they are for the
+    /// caret: a character each, an object.
+    fn atoms(&mut self, at: usize, style: Style, marks: Marks) -> (Vec<Atom>, u32) {
         let mut atoms = Vec::new();
+        let mut item = 0;
         let formula = self.formula;
         for child in formula.children(at) {
             let node = formula.node(child);
             match &node.kind {
-                MathKind::Run(run) => self.run(run, &node.format, style, marks, &mut atoms),
+                MathKind::Run(run) => {
+                    self.run(run, &node.format, style, (marks, item), &mut atoms);
+                    item += run.text.chars().count().max(1) as u32;
+                }
                 _ => {
                     let piece = self.object(child, style);
                     atoms.push(Atom {
                         class: Some((piece.left, piece.right)),
                         piece,
+                        item,
                         ..Atom::default()
                     });
+                    item += 1;
                 }
             }
         }
-        atoms
+        (atoms, item)
     }
 
     fn run(
@@ -301,21 +351,25 @@ impl<'a> Setter<'a> {
         run: &MathRun,
         format: &MathFormat,
         style: Style,
-        marks: Marks,
+        (marks, first): (Marks, u32),
         atoms: &mut Vec<Atom>,
     ) {
-        let look = Look {
+        let mut look = Look {
             alphabet: run.alphabet,
             bold: run.bold,
             italic: run.italic,
             ..self.look(format, style)
         };
-        let mark = |mark| Atom {
+        if run.placeholder && format.color.is_none() {
+            look.color = PLACEHOLDER_GREY;
+        }
+        let mark = |mark, item| Atom {
             mark: Some(mark),
+            item,
             ..Atom::default()
         };
         if run.align_here {
-            atoms.push(mark(Mark::Align));
+            atoms.push(mark(Mark::Align, first));
         }
         if run.normal_text {
             let piece = self.faces.words(
@@ -328,6 +382,7 @@ impl<'a> Setter<'a> {
             atoms.push(Atom {
                 piece,
                 class: Some((Class::Ord, Class::Ord)),
+                item: first,
                 ..Atom::default()
             });
             return;
@@ -339,7 +394,9 @@ impl<'a> Setter<'a> {
         };
         let is_digit = |c: char| matches!(c, '0'..='9' | '٠'..='٩' | '۰'..='۹');
         let mut rest = run.text.as_str();
+        let mut next = first;
         while let Some(c) = rest.chars().next() {
+            let item = next;
             let mut word = rest.find(|c| !in_word(c)).unwrap_or(rest.len());
             /* An accent belongs to the letter in front of it, not to the word. */
             if rest[word..].starts_with(is_typed_accent)
@@ -351,23 +408,26 @@ impl<'a> Setter<'a> {
             if word > c.len_utf8() || (word > 0 && !is_symbol_letter(c)) {
                 let (word, after) = rest.split_at(word);
                 rest = after;
+                next += word.chars().count() as u32;
                 let piece = self.faces.words(word, &look, None, None, true);
                 atoms.push(Atom {
                     piece,
                     class: Some((Class::Ord, Class::Ord)),
+                    item,
                     ..Atom::default()
                 });
                 continue;
             }
             let before = &run.text[..run.text.len() - rest.len()];
             rest = &rest[c.len_utf8()..];
+            next += 1;
             match (c, marks) {
                 ('&', Marks::Align | Marks::AlignAndNumber) => {
-                    atoms.push(mark(Mark::Align));
+                    atoms.push(mark(Mark::Align, item));
                     continue;
                 }
                 ('#', Marks::AlignAndNumber) => {
-                    atoms.push(mark(Mark::Number));
+                    atoms.push(mark(Mark::Number, item));
                     continue;
                 }
                 _ => {}
@@ -384,6 +444,7 @@ impl<'a> Setter<'a> {
                         width,
                         ..Piece::default()
                     },
+                    item,
                     ..Atom::default()
                 });
                 continue;
@@ -407,23 +468,37 @@ impl<'a> Setter<'a> {
             atoms.push(Atom {
                 piece: self.faces.char(c, &look),
                 class: Some((class, class)),
+                item,
                 ..Atom::default()
             });
         }
     }
 
-    /// The atoms put side by side with the space their classes ask for, cut
-    /// at every mark; the mark is the one in front of the piece.
-    fn segments(&self, atoms: Vec<Atom>, style: Style) -> Vec<(Option<Mark>, Piece)> {
+    /// The atoms of the row at node `at` put side by side with the space
+    /// their classes ask for, cut at every mark; the mark is the one in front
+    /// of the piece. Each piece knows where the row's items stand in it.
+    fn segments(
+        &self,
+        at: usize,
+        (atoms, items): (Vec<Atom>, u32),
+        style: Style,
+    ) -> Vec<(Option<Mark>, Piece)> {
         let mut classes: Vec<(Class, Class)> = atoms.iter().filter_map(|a| a.class).collect();
         settle_binary(&mut classes);
         let quad = self.px(style);
         let mut out: Vec<(Option<Mark>, Piece)> = vec![(None, Piece::default())];
+        let mut rows = vec![MathRow::new(at, quad)];
         let mut classes = classes.into_iter();
         let mut previous: Option<Class> = None;
         for atom in atoms {
+            /* Behind what stands before it, not in front of the space it
+            keeps: where the next character would appear. */
+            if let (Some((_, before)), Some(row)) = (out.last(), rows.last_mut()) {
+                row.stop(atom.item, before.width);
+            }
             if let Some(mark) = atom.mark {
                 out.push((Some(mark), Piece::default()));
+                rows.push(MathRow::new(at, quad));
                 continue;
             }
             let Some((_, row)) = out.last_mut() else {
@@ -442,11 +517,25 @@ impl<'a> Setter<'a> {
             }
             let (left, right) = (row.left, row.right);
             let row_so_far = std::mem::take(row);
+            let x = row_so_far.width + space;
+            if let Some(places) = rows.last_mut() {
+                for (i, inner) in atom.piece.inner.iter().enumerate() {
+                    places.stop(atom.item + 1 + i as u32, x + inner);
+                }
+            }
             *row = beside(row_so_far, atom.piece, space);
+            row.inner.clear();
             (row.left, row.right) = (left, right);
         }
         /* The first piece's left class and the last one's right class are the
         row's. */
+        if let (Some((_, last)), Some(row)) = (out.last(), rows.last_mut()) {
+            row.stop(items, last.width);
+        }
+        for ((_, piece), mut row) in out.iter_mut().zip(rows) {
+            row.reach(piece.ascent, piece.descent);
+            piece.rows.push(row);
+        }
         out
     }
 
@@ -1033,7 +1122,11 @@ impl<'a> Setter<'a> {
             let atoms = self.atoms(row, style, marks);
             let mut number = None;
             let mut segments = Vec::new();
-            for (mark, piece) in self.segments(atoms, style) {
+            let empty = formula.node(row).len() == 1;
+            for (mark, mut piece) in self.segments(row, atoms, style) {
+                if empty {
+                    piece = self.nothing_yet(piece, style);
+                }
                 match (mark, &mut number) {
                     (Some(Mark::Number), _) => number = Some(piece),
                     (_, Some(n)) => *n = beside(std::mem::take(n), piece, 0.0),
@@ -1258,6 +1351,8 @@ fn beside(mut left: Piece, right: Piece, space: f32) -> Piece {
     /* A strut (an unseen phantom) has no width and is no nothing. */
     let size = left.width.max(left.ascent).max(left.descent);
     if left.runs.is_empty() && left.rules.is_empty() && size + space == 0.0 {
+        let mut right = right;
+        right.rows.append(&mut left.rows);
         return right;
     }
     let width = left.width + space + right.width;

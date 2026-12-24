@@ -1,7 +1,7 @@
 //! Issue #898 — the bytes of a changed formula.
 
 use super::*;
-use crate::parts::omml::read_formula;
+use crate::parts::omml::{NS_MATH, read_formula};
 use crate::test_fixtures::formulas as f;
 use engine::math::MathBuilder;
 use engine::math_edit::{MathEditor, MathPos, MathSelection};

@@ -183,6 +183,65 @@ pub(crate) fn is_mark(c: char) -> bool {
     matches!(c, '\u{0300}'..='\u{036F}' | '\u{064B}'..='\u{065F}' | '\u{20D0}'..='\u{20FF}')
 }
 
+impl MathFormula {
+    /// How many caret steps the thing at `node` is in its row.
+    fn items(&self, node: usize) -> u32 {
+        match &self.node(node).kind {
+            MathKind::Run(run) => run.text.chars().count().max(1) as u32,
+            _ => 1,
+        }
+    }
+
+    /// The arguments of the object at `node`, as a path counts them.
+    fn slots(&self, node: usize) -> impl Iterator<Item = usize> {
+        self.children(node).flat_map(|c| {
+            let is_row = self.node(c).kind == MathKind::MatrixRow;
+            let cells = is_row.then(|| self.children(c)).into_iter().flatten();
+            (!is_row).then_some(c).into_iter().chain(cells)
+        })
+    }
+
+    /// The node of the row (a line, an argument) that `path`
+    /// ([`MathPos::path`]) leads to.
+    pub fn row_node(&self, path: &[u32]) -> Option<usize> {
+        let (&line, way) = path.split_first()?;
+        let mut row = self.lines().nth(line as usize)?;
+        for step in way.chunks(2) {
+            let &[item, slot] = step else {
+                return None;
+            };
+            let mut next = 0;
+            let object = self.children(row).find(|&c| {
+                next += self.items(c);
+                next > item
+            })?;
+            if matches!(self.node(object).kind, MathKind::Run(_)) {
+                return None;
+            }
+            row = self.slots(object).nth(slot as usize)?;
+        }
+        Some(row)
+    }
+
+    /// The path to the row at `node`.
+    pub fn row_path(&self, node: usize) -> Option<Vec<u32>> {
+        let holds = |n: &usize| (*n..*n + self.node(*n).len()).contains(&node);
+        let (line, mut row) = self.lines().enumerate().find(|(_, l)| holds(l))?;
+        let mut path = vec![line as u32];
+        while row != node {
+            let mut item = 0;
+            let object = self.children(row).find(|c| {
+                item += self.items(*c);
+                holds(c)
+            })?;
+            let (slot, inner) = self.slots(object).enumerate().find(|(_, s)| holds(s))?;
+            path.extend([item - 1, slot as u32]);
+            row = inner;
+        }
+        Some(path)
+    }
+}
+
 /// A formula as rows.
 #[derive(Debug, Clone)]
 pub(crate) struct Tree {
@@ -639,8 +698,10 @@ fn close_slot(nodes: &mut Vec<MathNode>, kind: MathKind, slot: &Slot) {
                     }),
                 ) if open.joins(look) => run.text.push(*c),
                 _ => {
+                    /* The mark of [`open_item`] is no character. */
+                    let mark = *c == '\u{200B}' && look.run.align_here;
                     let text = MathRun {
-                        text: c.to_string(),
+                        text: (!mark).then_some(*c).into_iter().collect(),
                         ..look.run.clone()
                     };
                     nodes.push(MathNode::new(
