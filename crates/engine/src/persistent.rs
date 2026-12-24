@@ -168,8 +168,6 @@ impl<T> Vector<T> {
         self.items.append(rest);
     }
 
-    /// Whether the two hold the very same elements: nothing changed from one
-    /// to the other.
     /// The elements in `range`, shared with `self`.
     pub fn part(&self, range: Range<usize>) -> Self {
         let mut part = self.clone();
@@ -190,6 +188,8 @@ impl<T> Vector<T> {
         (front..self.len() - back, front..before.len() - back)
     }
 
+    /// Whether the two hold the very same elements: nothing changed from one
+    /// to the other.
     pub fn ptr_eq(&self, other: &Self) -> bool {
         self.len() == other.len()
             && (self.items.ptr_eq(&other.items)
