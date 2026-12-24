@@ -65,6 +65,9 @@
 //! tool failing. Exit is non-zero only for a setup problem (missing/empty
 //! corpus dir, or `--worker` invoked on an unreadable file).
 
+/* The model of a table asks for it, see `engine`. */
+#![recursion_limit = "256"]
+
 mod drift;
 mod fonts;
 mod nativelayout;

@@ -77,10 +77,10 @@ fn first_id(blocks: &[LayoutBlock]) -> Option<u32> {
         LayoutBlock::Paragraph(p) => {
             (p.source_paragraph_id != ParagraphBox::NO_SOURCE_ID).then_some(p.source_paragraph_id)
         }
-        LayoutBlock::Table(t) => t
-            .rows
-            .iter()
-            .flat_map(|row| &row.cells)
-            .find_map(|cell| first_id(&cell.content)),
+        LayoutBlock::Table(t) => t.rows.iter().find_map(|row| {
+            let mut cells = row.cells.iter();
+            let in_row = cells.find_map(|cell| first_id(&cell.content))?;
+            Some(row.first_paragraph + in_row)
+        }),
     })
 }

@@ -35,8 +35,8 @@ use text_pipeline::{ShapingDirection, TypedKind, TypedMark, first_strong_directi
 use crate::tracked_format::Look;
 use crate::{
     Block, DocumentTree, GrabBag, InlineKind, Lang, NoteKind, NoteStory, Paragraph, ReviewStamp,
-    RevisionKind, SpanStyle, StyleCascade, Table, TableCellLayer, TableStyle, TextBoxStory,
-    TextDirection, Vector, resolve_cell_layer,
+    RevisionKind, SpanStyle, StyleCascade, Table, TableCellLayer, TableRow, TableStyle,
+    TextBoxStory, TextDirection, Vector, resolve_cell_layer,
 };
 
 /// Stands for the end of a paragraph among its characters.
@@ -401,14 +401,9 @@ impl Edit<'_> {
     }
 
     fn table(&self, was: Option<&Table>, now: &Table, at: usize, plan: &mut Plan) {
-        let old = was.map_or(&[][..], |t| t.rows.as_slice());
-        let (head, tail) = common(old, &now.rows, |a, b| {
-            let cells = a.cells.iter().zip(&b.cells);
-            a.cells.len() == b.cells.len()
-                && cells
-                    .into_iter()
-                    .all(|(a, b)| same_blocks(&a.blocks, &b.blocks))
-        });
+        let none = Vector::new();
+        let old = was.map_or(&none, |t| &t.rows);
+        let (head, tail) = common_rows(old, &now.rows);
         let mut cells = Vec::new();
         for row in head..now.rows.len() - tail {
             for (col, cell) in now.rows[row].cells.iter().enumerate() {
@@ -696,6 +691,25 @@ fn common<T, U>(a: &[T], b: &[U], same: impl Fn(&T, &U) -> bool) -> (usize, usiz
     (head, ends.take_while(same).count())
 }
 
+/// [`common`] of two tables' rows. A row an edit did not reach is the very
+/// same one (issue #1071).
+fn common_rows(a: &Vector<TableRow>, b: &Vector<TableRow>) -> (usize, usize) {
+    let same = |(a, b): &(&Arc<TableRow>, &Arc<TableRow>)| Arc::ptr_eq(a, b) || same_row(a, b);
+    let head = a.iter_shared().zip(b.iter_shared()).take_while(same);
+    let head = head.count();
+    let ends = a.iter_shared().rev().zip(b.iter_shared().rev());
+    let most = a.len().min(b.len()) - head;
+    (head, ends.take(most).take_while(same).count())
+}
+
+fn same_row(a: &TableRow, b: &TableRow) -> bool {
+    let cells = a.cells.iter().zip(&b.cells);
+    a.cells.len() == b.cells.len()
+        && cells
+            .into_iter()
+            .all(|(a, b)| same_blocks(&a.blocks, &b.blocks))
+}
+
 fn same_blocks(a: &[Block], b: &[Block]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_block(a, b))
 }
@@ -705,14 +719,11 @@ fn same_block(a: &Block, b: &Block) -> bool {
     match (a, b) {
         (Block::Paragraph(a), Block::Paragraph(b)) => same_paragraph(a, b),
         (Block::Table(a), Block::Table(b)) => {
+            let rows = a.rows.iter_shared().zip(b.rows.iter_shared());
             a.rows.len() == b.rows.len()
-                && a.rows.iter().zip(&b.rows).all(|(a, b)| {
-                    a.cells.len() == b.cells.len()
-                        && a.cells
-                            .iter()
-                            .zip(&b.cells)
-                            .all(|(a, b)| same_blocks(&a.blocks, &b.blocks))
-                })
+                && rows
+                    .into_iter()
+                    .all(|(a, b)| Arc::ptr_eq(a, b) || same_row(a, b))
         }
         _ => false,
     }

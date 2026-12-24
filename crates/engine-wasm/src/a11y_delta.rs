@@ -91,56 +91,130 @@ pub(crate) fn region_id(node: &A11yNode) -> Option<&str> {
     }
 }
 
-/// Issue #216 — the regions inside `now` that are not what they were in `was`;
-/// `None` when something else changed too. Destructured whole, like
-/// [`same_but_marker`].
-fn changed_regions<'a>(was: &A11yNode, now: &'a A11yNode) -> Option<Vec<&'a A11yNode>> {
-    fn inside<'a>(was: &A11yNode, now: &'a A11yNode, out: &mut Vec<&'a A11yNode>) -> bool {
-        match (was, now) {
-            (A11yNode::Table(was), A11yNode::Table(now)) => {
-                let A11yTable { block_index, rows } = now;
-                let same_cell = |(was, now): (&A11yCell, &'a A11yCell), out: &mut Vec<_>| {
-                    let A11yCell {
-                        row,
-                        col,
-                        row_span,
-                        col_span,
-                        nodes,
-                    } = now;
-                    (was.row, was.col, was.row_span, was.col_span)
-                        == (*row, *col, *row_span, *col_span)
-                        && among(&was.nodes, nodes, out)
-                };
-                was.block_index == *block_index
-                    && was.rows.len() == rows.len()
-                    && was.rows.iter().zip(rows).all(|(was, now)| {
-                        let A11yRow { cells } = now;
-                        was.cells.len() == cells.len()
-                            && was.cells.iter().zip(cells).all(|c| same_cell(c, out))
-                    })
-            }
-            (A11yNode::Story(was), A11yNode::Story(now)) => {
-                let A11yStory { header, rid, nodes } = now;
-                was.header == *header && was.rid == *rid && among(&was.nodes, nodes, out)
-            }
-            _ => false,
+/// Issue #216 — whether `now` is `was` but for the regions inside it that
+/// join `out`. Destructured whole, like [`same_but_marker`].
+fn only_regions<'a>(was: &A11yNode, now: &'a A11yNode, out: &mut Vec<&'a A11yNode>) -> bool {
+    match (was, now) {
+        (A11yNode::Table(was), A11yNode::Table(now)) => {
+            let A11yTable { block_index, rows } = now;
+            was.block_index == *block_index && only_regions_in_rows(&was.rows, rows, out)
         }
+        (A11yNode::Story(was), A11yNode::Story(now)) => {
+            let A11yStory { header, rid, nodes } = now;
+            was.header == *header && was.rid == *rid && only_regions_among(&was.nodes, nodes, out)
+        }
+        _ => false,
     }
-    fn among<'a>(was: &[A11yNode], now: &'a [A11yNode], out: &mut Vec<&'a A11yNode>) -> bool {
-        let same = |(was, now): (&A11yNode, &'a A11yNode)| {
-            if was == now {
-                return true;
-            }
-            if region_id(now).is_some() && region_id(was) == region_id(now) {
-                out.push(now);
-                return true;
-            }
-            inside(was, now, out)
-        };
-        was.len() == now.len() && was.iter().zip(now).all(same)
+}
+
+fn only_regions_in_rows<'a>(
+    was: &[A11yRow],
+    now: &'a [A11yRow],
+    out: &mut Vec<&'a A11yNode>,
+) -> bool {
+    let mut same_cell = |(was, now): (&A11yCell, &'a A11yCell)| {
+        let A11yCell {
+            row,
+            col,
+            row_span,
+            col_span,
+            nodes,
+        } = now;
+        (was.row, was.col, was.row_span, was.col_span) == (*row, *col, *row_span, *col_span)
+            && only_regions_among(&was.nodes, nodes, out)
+    };
+    was.len() == now.len()
+        && was.iter().zip(now).all(|(was, now)| {
+            let A11yRow { cells } = now;
+            was.cells.len() == cells.len() && was.cells.iter().zip(cells).all(&mut same_cell)
+        })
+}
+
+fn only_regions_among<'a>(
+    was: &[A11yNode],
+    now: &'a [A11yNode],
+    out: &mut Vec<&'a A11yNode>,
+) -> bool {
+    let same = |(was, now): (&A11yNode, &'a A11yNode)| {
+        if was == now {
+            return true;
+        }
+        if region_id(now).is_some() && region_id(was) == region_id(now) {
+            out.push(now);
+            return true;
+        }
+        only_regions(was, now, out)
+    };
+    was.len() == now.len() && was.iter().zip(now).all(same)
+}
+
+/// Replace the regions `changed` inside the node at `index`.
+fn update_regions(index: u32, changed: Vec<&A11yNode>) -> Vec<A11yPatch> {
+    let update = |region: &A11yNode| {
+        Some(A11yPatch::UpdateRegion {
+            index,
+            id: region_id(region)?.to_owned(),
+            node: region.clone(),
+        })
+    };
+    changed.into_iter().filter_map(update).collect()
+}
+
+/// What makes `old`, the rows of the table at `index` from row `first` on,
+/// the rows `new`: the regions in them that changed (issue #216), else the
+/// rows (issue #1071). `None` when they have none in common.
+pub(crate) fn changed_rows(
+    index: u32,
+    first: usize,
+    old: &[A11yRow],
+    new: &[A11yRow],
+) -> Option<Vec<A11yPatch>> {
+    let mut regions = Vec::new();
+    if only_regions_in_rows(old, new, &mut regions) {
+        return Some(update_regions(index, regions));
     }
-    let mut out = Vec::new();
-    inside(was, now, &mut out).then_some(out)
+    let most = old.len().min(new.len());
+    let head = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let by = new.len() as i64 - old.len() as i64;
+    let moved = |a: &A11yCell| A11yCell {
+        row: (i64::from(a.row) + by) as u32,
+        ..a.clone()
+    };
+    let same = |(a, b): &(&A11yRow, &A11yRow)| match by {
+        0 => a == b,
+        _ => {
+            let cells = a.cells.iter().map(moved);
+            a.cells.len() == b.cells.len() && cells.eq(b.cells.iter().cloned())
+        }
+    };
+    let tail = old.iter().rev().zip(new.iter().rev());
+    let tail = tail.take(most - head).take_while(same).count();
+    (head + tail > 0).then(|| {
+        vec![A11yPatch::Rows {
+            index,
+            from: (first + head) as u32,
+            removed: (old.len() - head - tail) as u32,
+            rows: new[head..new.len() - tail].to_vec(),
+        }]
+    })
+}
+
+/// What makes `was`, the node at `index`, the node `now`: patches of what is
+/// inside it where they do, else the node.
+fn changed_node(index: u32, was: &A11yNode, now: &A11yNode) -> Vec<A11yPatch> {
+    let inside = match (was, now) {
+        (A11yNode::Table(a), A11yNode::Table(b)) if a.block_index == b.block_index => {
+            changed_rows(index, 0, &a.rows, &b.rows)
+        }
+        _ => {
+            let mut regions = Vec::new();
+            only_regions(was, now, &mut regions).then(|| update_regions(index, regions))
+        }
+    };
+    inside.unwrap_or_else(|| {
+        let node = now.clone();
+        vec![A11yPatch::Update { index, node }]
+    })
 }
 
 /// Diff two accessibility node lists into the minimal patch set (Backlog
@@ -204,19 +278,7 @@ pub(crate) fn diff_a11y(prev: &[A11yNode], next: &[A11yNode]) -> Vec<A11yPatch> 
     for (old, new) in pairs {
         let (was, node) = (&prev[old], &next[new]);
         if !same_but_marker(was, node) {
-            let index = old as u32;
-            let regions = changed_regions(was, node).unwrap_or_default();
-            if regions.is_empty() {
-                let node = node.clone();
-                updates.push(A11yPatch::Update { index, node });
-            }
-            updates.extend(regions.into_iter().filter_map(|region| {
-                Some(A11yPatch::UpdateRegion {
-                    index,
-                    id: region_id(region)?.to_owned(),
-                    node: region.clone(),
-                })
-            }));
+            updates.extend(changed_node(old as u32, was, node));
             continue;
         }
         let Some(marker) = marker_of(node).filter(|m| marker_of(was) != Some(m)) else {
@@ -265,6 +327,7 @@ pub(crate) fn diff_a11y_behind(at: usize, prev: &[A11yNode], next: &[A11yNode]) 
             A11yPatch::Shift { index, .. }
             | A11yPatch::Update { index, .. }
             | A11yPatch::UpdateRegion { index, .. }
+            | A11yPatch::Rows { index, .. }
             | A11yPatch::Insert { index, .. }
             | A11yPatch::Remove { index }
             | A11yPatch::Relabel { index, .. } => *index += at as u32,

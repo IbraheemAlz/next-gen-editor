@@ -33,7 +33,7 @@ pub(crate) struct CellPadding {
     pub gap: CellGap,
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 struct RowRooms {
     /// The room of the line above the row.
     above: f32,
@@ -50,7 +50,7 @@ struct RowRooms {
 
 /// What a cell that stands apart has around its content besides its margins
 /// and side lines.
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 struct Apart {
     /// The thickness of its top and its bottom line.
     lines: [f32; 2],
@@ -85,6 +85,18 @@ impl StyledTable {
             rooms.reach = Some(reach.map(|twips| twips_to_layout_px(twips, scale)));
         }
         StyledTable { format, rooms }
+    }
+
+    /// Issue #1071 — whether the two tables have the same beside their rows.
+    pub(crate) fn same_table(&self, other: &Self) -> bool {
+        let of_rooms = |r: &TableRooms| (r.outside, r.reach);
+        self.format.same_table(&other.format) && of_rooms(&self.rooms) == of_rooms(&other.rooms)
+    }
+
+    /// Whether row `row` gets the same from its table as row `at` of `other`.
+    pub(crate) fn same_row(&self, row: usize, other: &Self, at: usize) -> bool {
+        self.format.same_row(row, &other.format, at)
+            && self.rooms.rows.get(row) == other.rooms.rows.get(at)
     }
 }
 

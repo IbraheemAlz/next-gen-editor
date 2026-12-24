@@ -2664,7 +2664,7 @@ pub struct A11yCell {
 /// One incremental patch to the mirrored accessibility tree (Backlog #10).
 ///
 /// Patches in a delta apply in order against the current node list: a
-/// `Shift` first, then every `Update` and `UpdateRegion`, then either the `Insert`s (ascending
+/// `Shift` first, then every `Update`, `UpdateRegion` and `Rows`, then either the `Insert`s (ascending
 /// index) or the `Remove`s — a prefix/suffix diff only ever grows or shrinks one contiguous
 /// region, so a single delta never mixes inserts and removes — and last the
 /// `Relabel`s, whose indices are therefore those of the final list.
@@ -2687,6 +2687,15 @@ pub enum A11yPatch {
         index: u32,
         id: String,
         node: A11yNode,
+    },
+    /// Issue #1071 — other rows in the table at `index`: `rows` stand where
+    /// the `removed` ones from row `from` on stood. The cells of the rows
+    /// behind them ([`A11yCell::row`]) move with the count.
+    Rows {
+        index: u32,
+        from: u32,
+        removed: u32,
+        rows: Vec<A11yRow>,
     },
     /// Insert a new node at `index`, shifting later nodes down.
     Insert { index: u32, node: A11yNode },
