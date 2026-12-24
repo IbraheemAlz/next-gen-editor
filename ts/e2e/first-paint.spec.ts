@@ -41,7 +41,7 @@ test.describe('first paint stays visible (#54)', () => {
                happily mistake for ink (verified live on the Vello boot
                path, 2026-07-04). A presented seed frame is an opaque
                white page with ~2000 glyph pixels. */
-            const painted = await page.evaluate(() => {
+            const ink = () => page.evaluate(() => {
                 const el = document.querySelector(
                     '.editor-page[data-page-index="0"] canvas',
                 ) as HTMLCanvasElement | null;
@@ -63,9 +63,15 @@ test.describe('first paint stays visible (#54)', () => {
                 }
                 return opaqueInk;
             });
-            expect(painted, `reload ${i + 1}/${RELOADS}: opaque ink pixel count`).toBeGreaterThan(
-                500,
-            );
+            /* The worker answers when it has painted; the browser shows that
+               frame when the worker rests, a moment later while it still
+               reads fonts. A page that stays blank is the fault. */
+            await expect
+                .poll(ink, {
+                    message: `reload ${i + 1}/${RELOADS}: opaque ink pixel count`,
+                    timeout: 5_000,
+                })
+                .toBeGreaterThan(500);
         }
     });
 });
