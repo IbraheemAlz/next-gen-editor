@@ -4,7 +4,7 @@
 //! show, and what the saved package holds. `fuzz-native`.
 
 use super::*;
-use bridge::{BridgePageMarks, BridgeWatermark, Color};
+use bridge::{BridgePageMarks, BridgeWatermark, Color, HeaderFooterArea};
 
 fn open(bytes: &[u8]) -> Engine {
     let mut e = Engine::new_headless(DocumentTree::from_text(""));
@@ -223,4 +223,118 @@ fn a_line_goes_in_at_the_caret() {
     let _ = e.apply_sync(Command::Undo);
     let _ = e.apply_sync(Command::Undo);
     assert_eq!(text(&e), "Before after");
+}
+
+fn header_text(e: &Engine) -> String {
+    let doc = e.undo.current();
+    let blocks = doc.headers.values().next().expect("a header");
+    match &blocks[0] {
+        engine::Block::Paragraph(p) => p.text.replace('\u{FFFC}', ""),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A watermark set while the header is being edited: the header keeps its
+/// text, stays the active story, and what is typed next goes into it.
+#[test]
+fn a_watermark_is_set_while_the_header_is_edited() {
+    let mut e = crate::tests::test_engine_with_doc(DocumentTree::from_text("Body"));
+    let enter = Command::EnterHeaderFooter {
+        page: 0,
+        area: HeaderFooterArea::Header,
+        slot: None,
+    };
+    let _ = e.apply_sync(enter);
+    let typed = |t: &str| Command::InsertText {
+        at: None,
+        text: t.into(),
+    };
+    let _ = e.apply_sync(typed("Head"));
+    assert_eq!(header_text(&e), "Head");
+    let marks = run(
+        &mut e,
+        Command::SetWatermark {
+            watermark: Some(watermark("DRAFT")),
+        },
+    )
+    .expect("marks");
+    assert_eq!(marks.watermark.expect("a watermark").text, "DRAFT");
+    assert!(e.story_active(), "still in the header");
+    let _ = e.apply_sync(typed("X"));
+    assert!(e.story_active());
+    let text = header_text(&e);
+    assert!(text.contains("Head") && text.contains('X'), "{text}");
+    let _ = e.apply_sync(Command::ExitHeaderFooter);
+    let doc = saved(&e);
+    assert_eq!(doc.watermark().map(|w| w.text.as_str()), Some("DRAFT"));
+    let engine::Block::Paragraph(body) = &doc.blocks[0] else {
+        panic!("a paragraph");
+    };
+    assert_eq!(body.text, "Body");
+}
+
+/// Review mode records an inserted line as an insertion; the page colour and
+/// the watermark are no tracked changes, as in Word.
+#[test]
+fn review_mode_records_the_line_only() {
+    let mut e = Engine::new_headless(DocumentTree::from_text("Text"));
+    let _ = e.apply_sync(Command::ToggleTrackChanges { enabled: true });
+    let _ = e.apply_sync(Command::SetPageColor { color: Some(RED) });
+    let _ = e.apply_sync(Command::SetWatermark {
+        watermark: Some(watermark("DRAFT")),
+    });
+    let revisions = |e: &Engine| {
+        let bytes = format_docx::save_docx(e.undo.current()).expect("save");
+        let doc = format_docx::read_docx(&bytes).expect("reopen").document;
+        let engine::Block::Paragraph(p) = &doc.blocks[0] else {
+            panic!("a paragraph");
+        };
+        (p.text.clone(), p.revisions.len())
+    };
+    assert_eq!(revisions(&e), ("Text".to_string(), 0));
+    let _ = e.apply_sync(Command::SetSelection {
+        range: BridgeLogicalRange {
+            start: bpos_top(0, 4),
+            end: bpos_top(0, 4),
+        },
+        caret: bpos_top(0, 4),
+    });
+    let _ = e.apply_sync(Command::InsertHorizontalLine);
+    assert_eq!(revisions(&e), ("Text\u{FFFC}".to_string(), 1));
+    let _ = e.apply_sync(Command::RejectAllRevisions);
+    assert_eq!(revisions(&e), ("Text".to_string(), 0));
+}
+
+/// A read-only document refuses all three.
+#[test]
+fn a_protected_document_refuses_page_marks() {
+    let mut doc = DocumentTree::from_text("Text");
+    doc.settings.protection = Some(engine::DocumentProtection {
+        edit: Some(engine::ProtectionEdit::ReadOnly),
+        enforcement: true,
+        ..Default::default()
+    });
+    let mut e = Engine::new_headless(doc);
+    let depth = e.undo_depth();
+    for cmd in [
+        Command::SetPageColor { color: Some(RED) },
+        Command::SetWatermark {
+            watermark: Some(watermark("DRAFT")),
+        },
+        Command::InsertHorizontalLine,
+    ] {
+        let evt = e.apply_sync(cmd);
+        assert!(
+            matches!(
+                evt,
+                Event::Error {
+                    kind: Some(bridge::ErrorKind::Protected),
+                    ..
+                }
+            ),
+            "{evt:?}"
+        );
+    }
+    assert_eq!(e.undo_depth(), depth);
+    assert!(e.page_marks_state().is_none());
 }

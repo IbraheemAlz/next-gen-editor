@@ -242,8 +242,9 @@ paths:
   the header text kept. The page colour is two facts in two parts,
   `<w:background w:color>` (`page_background.rs`) and the
   `displayBackgroundShape` toggle; a `<v:background>` fill (picture, gradient)
-  is kept in the file and not drawn. A picture watermark (`v:imagedata`) still
-  reads as an in-line picture of the header.
+  is kept in the file and not drawn (#935). A picture watermark (`v:imagedata`)
+  is kept too and not drawn: the scan gives an absolutely placed VML shape no
+  size (#934).
 - **Font sizes (issue #501).** Word holds a character at 1 pt .. 1638 pt
   (`<w:sz w:val>` 2..=3276 half-points): `engine::MIN_FONT_SIZE_PT` /
   `MAX_FONT_SIZE_PT` are the ONE pair. The reader's `<w:sz>` / `<w:szCs>`
