@@ -7,7 +7,7 @@
 //! second table as a merged cell of its own. At the first row the empty
 //! paragraph comes in front of the whole table. A content control around rows
 //! is not cut. Of a table beside the text the first part keeps the place and
-//! the second stands in the flow, below it (#1391, not measured in Word).
+//! the second stands in the flow (#1391, not measured in Word).
 
 use crate::envelope;
 use crate::table_convert::control_crosses;

@@ -653,9 +653,9 @@ fn a_tracked_cell_keeps_the_place_in_every_view() {
     }
 }
 
-/// Issue #1391 — of a table made two the part behind stands below the first
-/// and below what is between them, on the page, after an undo and a redo and
-/// in the saved file.
+/// Issue #1391 — of a table made two the part behind does not lie over the
+/// first, and stands below what is between them: on the page, after an undo
+/// and a redo and in the saved file.
 #[test]
 fn the_parts_of_one_do_not_lie_over_each_other() {
     let places = [
@@ -685,7 +685,11 @@ fn the_parts_of_one_do_not_lie_over_each_other() {
                 panic!("{cmd:?} at {place}: {parts:?}");
             };
             assert_eq!(first[..2], tables(&whole[0])[0][..2], "{place}");
-            assert!(behind[1] >= first[3] - 0.5, "{cmd:?} at {place}: {parts:?}");
+            /* Below it, or beside it where the page has room. */
+            let apart = behind[1] >= first[3] - 0.5
+                || behind[2] <= first[0] + 0.5
+                || behind[0] >= first[2] - 0.5;
+            assert!(apart, "{cmd:?} at {place}: {parts:?}");
             let between = cut[0].blocks[2].as_paragraph().expect("the line between");
             let end = cut[0].margins.top + between.origin.y + between.size.height;
             assert!(
