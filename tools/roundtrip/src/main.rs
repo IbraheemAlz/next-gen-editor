@@ -46,6 +46,7 @@ mod numbering_part;
 mod own_format;
 mod package_families;
 mod package_rows;
+mod page_decor;
 mod page_marks;
 mod page_setup;
 mod paragraph_format;
@@ -503,6 +504,11 @@ fn run_default() -> Result<()> {
     char_effects::run_character_spacing_roundtrip()?;
     /* Steps 210-213 — issue #860: page colour, watermarks, horizontal lines. */
     page_marks::run_page_marks_roundtrip()?;
+    /* Steps 230-233 — issue #865: page borders, line numbers, drop caps. */
+    page_decor::run_page_borders_roundtrip()?;
+    page_decor::run_line_numbers_roundtrip()?;
+    page_decor::run_suppressed_lines_roundtrip()?;
+    page_decor::run_drop_cap_roundtrip()?;
     /* Issue #864 — the table tools (step 185). */
     table_tools::run_table_tools_roundtrip()?;
     /* Step 165 — issue #856: shapes, groups and VML are written from their

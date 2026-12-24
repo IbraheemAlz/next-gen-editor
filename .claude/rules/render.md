@@ -287,6 +287,20 @@ Phase 3 invariants for the box model, the Canvas2D backend, and PDF export.
   only one, the next page), and the column balance leaves a section with one
   as the flow placed it. In cells, notes, text boxes and bands it ends its
   line and nothing else.
+- **A drop cap stands on its paragraph's leading side (issues #328 / #865).**
+  `DropCapCarry::cap_x` is its one place: `drop` at the paragraph's indent
+  from the column's leading edge (the right one for right-to-left text) with
+  the text's cutout beside it, `margin` outside that edge. An alignment moves
+  only the text. The letter STANDS on the baseline of line `w:lines`: Word
+  lowers it there with `w:position`, so that shift is part of the way, never on
+  top of it (`into_frame`). A page break before either paragraph is before both
+  (#992), and the paragraph's automatic gap is the frame's. Beside a text of
+  fewer lines the letter hangs from the first line's capitals and what follows
+  begins below it (`DropCapCarry::place`; Word sets the next lines beside it:
+  #983). A command makes the letter as large as reaches from the first line's
+  capitals to the last baseline (`Engine::drop_cap_size`): the column's real
+  lines, without the paragraph mark, which is in the taller Arabic face in a
+  right-to-left paragraph.
 
 ## Font substitution and line pitch (issue #329)
 

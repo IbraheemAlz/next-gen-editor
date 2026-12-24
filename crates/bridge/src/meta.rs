@@ -608,6 +608,12 @@ command_meta! {
     SetPageMargins { .. } => M::FORMAT.body_only() ; (),
     SetPageOrientation { .. } => M::FORMAT.body_only() ; (),
     SetSectionDirection { .. } => M::FORMAT.body_only() ; (),
+    // Issue #865 - Layout > Page Borders and Line Numbers.
+    SetPageBorders { .. } => M::FORMAT.body_only() ; (),
+    SetLineNumbering { .. } => M::FORMAT.body_only() ; (),
+    SuppressLineNumbers { .. } => M::FORMAT.body_only() ; (),
+    // The letter's size reads the loaded fonts: journalled with it.
+    SetDropCap { .. } => M::EDIT.body_only().no_reveal().journal_resolved() ; (drop_cap: T::Nested),
     SetPageSetup { .. } => M::FORMAT.body_only() ; (),
     ToggleList { .. } => M::FORMAT ; (),
     ChangeListLevel { .. } => M::FORMAT ; (),
@@ -978,7 +984,7 @@ mod tests {
     /// match has no wildcard, so `CommandKind::ALL` is the full variant
     /// list; update this when `Command` gains or loses a variant (and
     /// classify the new variant above).
-    const EXPECTED_VARIANT_COUNT: usize = 146;
+    const EXPECTED_VARIANT_COUNT: usize = 150;
 
     #[test]
     fn command_meta_is_exhaustive() {
@@ -1184,6 +1190,7 @@ mod tests {
                 K::SelectParagraphAt,
                 K::SelectCellAt,
                 K::EnterHeaderFooter,
+                K::SetDropCap,
                 K::SelectUnitsInPage,
                 K::DistributeTable,
                 K::AutoFitTable,

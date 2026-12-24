@@ -30,6 +30,7 @@ import type {
     Alignment,
     AttrsMixed,
     BridgeCellBorders,
+    BridgeDropCap,
     BridgeStoryRef,
     BridgeFieldRef,
     LinkInfo,
@@ -292,6 +293,14 @@ export interface EditorState {
      * how `cellProperties` feeds the cell border editor).
      */
     paragraphBorders: Accessor<BridgeCellBorders | undefined>;
+    /** Issue #865 — the caret's paragraph stays out of its section's line
+     *  numbering (its own setting, else its style's). */
+    lineNumbersSuppressed: Accessor<boolean>;
+    /** Issue #865 — the drop cap of the caret's paragraph (kind `'None'`: it
+     *  has none), or `undefined` where there can be none: in a list, a
+     *  table, a header or note, or a text that does not begin with a letter
+     *  that more text follows. */
+    dropCap: Accessor<BridgeDropCap | undefined>;
     /**
      * Phase 3 (#39) — the active header/footer story, or `undefined` in
      * body mode. While set, the engine re-roots every caret-relative
@@ -918,6 +927,8 @@ export function createEditorState(): EditorState {
     const [protection, setProtection] = createSignal<ProtectionMode | undefined>(undefined);
     const [paragraphBorders, setParagraphBorders] =
         createSignal<BridgeCellBorders | undefined>(undefined);
+    const [lineNumbersSuppressed, setLineNumbersSuppressed] = createSignal(false);
+    const [dropCap, setDropCap] = createSignal<BridgeDropCap | undefined>(undefined);
     const [editingStory, setEditingStory] =
         createSignal<BridgeStoryRef | undefined>(undefined);
     const [fieldCodeView, setFieldCodeView] = createSignal(false);
@@ -960,6 +971,8 @@ export function createEditorState(): EditorState {
                 setIsTrackingChanges(evt.is_tracking_changes);
                 setProtection(evt.protection);
                 setParagraphBorders(evt.paragraph_borders);
+                setLineNumbersSuppressed(evt.line_numbers_suppressed === true);
+                setDropCap(evt.drop_cap);
                 setEditingStory(evt.editing_story);
                 setFieldCodeView(evt.field_code_view);
                 setFieldAtCaret(evt.field_at_caret);
@@ -1062,6 +1075,8 @@ export function createEditorState(): EditorState {
         protectionRefusal: (...methods) =>
             methodRefusal({ mode: protection(), inStory: editingStory() !== undefined }, ...methods),
         paragraphBorders,
+        lineNumbersSuppressed,
+        dropCap,
         editingStory,
         fieldCodeView,
         fieldAtCaret,

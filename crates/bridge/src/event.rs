@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 use tsify_next::Tsify;
 
 use crate::command::{
-    BridgeCellBorders, BridgeTabStop, FontSlot, HeaderFooterArea, PageOrientation,
+    BridgeCellBorders, BridgeDropCap, BridgeTabStop, FontSlot, HeaderFooterArea, LineNumberRestart,
+    PageBorderPages, PageOrientation,
 };
 use crate::common::{
     Alignment, BlockPath, BridgeColumn, BridgePageMarks, Color, Direction, DocFormat, FontPriority,
@@ -605,6 +606,18 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[tsify(optional)]
         pictures_not_pasted: Vec<PictureNotPasted>,
+        /// Issue #865 — the caret's paragraph stays out of its section's
+        /// line numbering (its own `<w:suppressLineNumbers>`, else its
+        /// style's). Additive.
+        #[serde(default)]
+        line_numbers_suppressed: bool,
+        /// Issue #865 — the drop cap of the caret's paragraph
+        /// (`DropCapKind::None`: it has none); absent where there can be
+        /// none (a table, a header or note, a list item, a text that does
+        /// not begin with a letter followed by more). Additive.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        drop_cap: Option<BridgeDropCap>,
         /// Issue #845 — what `ReplaceMatch` / `ReplaceAllMatches` did;
         /// `None` (skipped on the wire) on every other reply.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1246,6 +1259,11 @@ error_kinds! {
     /// open. A legacy / unknown format (`.doc`) stays
     /// [`ErrorKind::InvalidDocument`].
     DocumentUnreadable,
+    /// Issue #865 — review mode is on and the engine cannot record this
+    /// change as a tracked one yet (a section's page borders or line
+    /// numbers, a drop cap). Nothing was changed: an edit the reviewer
+    /// cannot see is worse than none.
+    CannotTrackChange,
 }
 
 /// Issue #345 — an enforced editing restriction (`w:documentProtection`
@@ -1727,11 +1745,42 @@ pub struct BridgeSectionGeometry {
     /// Issue #74 — the DOCUMENT-wide `<w:evenAndOddHeaders/>` state
     /// (settings.xml; rides section geometry for checkbox convenience).
     pub even_odd_headers: bool,
+    /// Issue #865 — the page borders a `SetPageBorders` here starts from:
+    /// the section's, or the ones `page_border_pages` says the document has
+    /// (the caret may be past the only page that shows them). A side with a
+    /// line is present, its style `None` when it is none of the four the
+    /// command sets (an artwork border). Absent when no side has one.
+    /// Additive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub page_borders: Option<BridgeCellBorders>,
+    /// Issue #865 — which pages of the DOCUMENT have them (Word's "Apply
+    /// to").
+    #[serde(default)]
+    pub page_border_pages: PageBorderPages,
+    /// Issue #865 — the section's line numbers; absent when its lines are
+    /// not numbered. Additive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub line_numbering: Option<BridgeLineNumbering>,
     /// Issue #610 — the DOCUMENT-wide `<w:mirrorMargins/>` state:
     /// `margin_left_pt` / `margin_right_pt` are the inside / outside
     /// margins, and an even page has them the other way round. Additive.
     #[serde(default)]
     pub mirror_margins: bool,
+}
+
+/// Issue #865 — a section's line numbers (Word's dialog "Line Numbers").
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq)]
+pub struct BridgeLineNumbering {
+    pub restart: LineNumberRestart,
+    pub count_by: u32,
+    /// The first number a count shows.
+    pub start_at: u32,
+    /// Points between the numbers and the text; absent = automatic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[tsify(optional)]
+    pub distance_pt: Option<f32>,
 }
 
 /// Sprint 10 — wire shape for the active cell's shading + per-edge

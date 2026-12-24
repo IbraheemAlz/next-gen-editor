@@ -23,6 +23,8 @@
 //! | `SetParagraphSpacing` | `before_pt`, `after_pt` | `0 ..= 1584` |
 //! | `SetTabStops` | `stops[i].position_pt` | `-1584 ..= 1584` |
 //! | `SetTabStops` | `stops` (the list length) | at most 64 (issue #503 residue) |
+//! | `SetLineNumbering` | `numbering.{count_by, start_at, distance_pt}` | `1 ..= 100`, `1 ..= 32767`, `0 ..= 1584` (issue #865) |
+//! | `SetDropCap` | `drop_cap.{lines, distance_pt}` of a drop cap | `1 ..= 10`, `0 ..= 1584` (issue #865) |
 //! | `SetTableProperties` | `patch.indent_pt` | `-1584 ..= 1584` |
 //! | `SetTableProperties` | `patch.width`, `patch.columns.width`, `patch.rows.height` in points | `0 ..= 1584` |
 //! | `SetTableProperties` | the same widths in percent | `0 ..= 600` |
@@ -68,7 +70,7 @@ fn gutter(field: &str, value: f32) -> Option<Refused> {
     (!column_gutter_in_bound(value)).then(|| Refused {
         field: field.to_string(),
         value,
-        range: format!("0..={MAX_POINT_FIELD_PT}, Word's column spacing limits"),
+        range: format!("0..={MAX_POINT_FIELD_PT}, Word's spacing limits"),
     })
 }
 
@@ -142,6 +144,38 @@ fn multiple(field: &str, value: f32) -> Option<Refused> {
              Word's Multiple line-spacing limits"
         ),
     })
+}
+
+/// Issue #865 — Word's limits for the "Drop Cap" dialog; no drop cap has no
+/// size.
+fn drop_cap(cap: &bridge::BridgeDropCap) -> Option<Refused> {
+    if cap.kind == bridge::DropCapKind::None {
+        return None;
+    }
+    (!(1..=10).contains(&cap.lines))
+        .then(|| Refused {
+            field: "drop_cap.lines".to_owned(),
+            value: cap.lines as f32,
+            range: "1..=10, Word's drop cap limits".to_owned(),
+        })
+        .or_else(|| gutter("drop_cap.distance_pt", cap.distance_pt))
+}
+
+/// Issue #865 — Word's limits for the "Line Numbers" dialog.
+fn line_numbering(n: &bridge::LineNumberingPatch) -> Option<Refused> {
+    let count = |field: &str, value: Option<u32>, max: u32| {
+        value.filter(|v| !(1..=max).contains(v)).map(|v| Refused {
+            field: format!("numbering.{field}"),
+            value: v as f32,
+            range: format!("1..={max}, Word's line numbering limits"),
+        })
+    };
+    count("count_by", n.count_by, engine::LineNumbering::MAX_COUNT_BY)
+        .or_else(|| count("start_at", n.start_at, engine::LineNumbering::MAX_START_AT))
+        .or_else(|| {
+            n.distance_pt
+                .and_then(|d| gutter("numbering.distance_pt", d))
+        })
 }
 
 /// Issue #815 — a paragraph's space before / after.
@@ -256,6 +290,8 @@ fn first_refused(cmd: &Command) -> Option<Refused> {
         Command::ModifyStyle { properties, .. } => {
             properties.para_props.as_ref().and_then(para_patch)
         }
+        Command::SetLineNumbering { numbering, .. } => numbering.as_ref().and_then(line_numbering),
+        Command::SetDropCap { drop_cap: cap, .. } => drop_cap(cap),
         Command::SetTableProperties { patch, .. } => patch
             .indent_pt
             .and_then(|v| indent("patch.indent_pt", v))

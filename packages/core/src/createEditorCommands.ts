@@ -70,6 +70,10 @@ import type {
     ListNumbering,
     BridgeStyleProperties,
     BridgeColumn,
+    PageBordersPatch,
+    PageBorderPages,
+    LineNumberingPatch,
+    BridgeDropCap,
     FindQuery,
     MatchTarget,
     DocumentPlace,
@@ -768,6 +772,34 @@ export interface EditorCommands {
      *  paragraph changes direction (that is `setParagraphDirection`). */
     setSectionDirection(at: LogicalPos, direction: Direction): Promise<Event>;
     setSectionDirectionAtCaret(direction: Direction): Promise<Event>;
+    /** Issue #865 — Word's Layout > Page Borders: change the lines around
+     *  the page (`borders`; a field left out keeps what is there, and a
+     *  line choice on a page without a border draws the box) and give them
+     *  to `pages` (default: the whole document). All sides off = no border.
+     *  Refused (`CannotTrackChange`) while Track Changes is on. */
+    setPageBorders(
+        borders: PageBordersPatch,
+        pages?: PageBorderPages,
+        at?: LogicalPos,
+    ): Promise<Event>;
+    /** Issue #865 — Word's Layout > Line Numbers for the section at `at`
+     *  (default: the caret's): `undefined` stops numbering, a field left
+     *  out keeps the section's value. Refused (`CannotTrackChange`) while
+     *  Track Changes is on. */
+    setLineNumbering(
+        numbering: LineNumberingPatch | undefined,
+        at?: LogicalPos,
+    ): Promise<Event>;
+    /** Issue #865 — Word's "Suppress for Current Paragraph": keep the
+     *  selected paragraphs out of the line numbering, or count them again. */
+    suppressLineNumbers(suppress: boolean, range?: LogicalRange): Promise<Event>;
+    /** Issue #865 — Word's Drop Cap for the paragraph at `at` (default: the
+     *  caret's): its first letter, `lines` lines tall, dropped into the text
+     *  or in the margin; kind `'None'` puts the letter back. Load a font it
+     *  names first (`FontRegistry.ensureFont`). Refused where there can be
+     *  none (`EditorState.dropCap()` is `undefined`) and, as
+     *  `CannotTrackChange`, while Track Changes is on. */
+    setDropCap(dropCap: BridgeDropCap, at?: LogicalPos): Promise<Event>;
     /** Issues #874 / #610 — everything a visit to Word's Page Setup changes,
      *  as ONE change of the document and one undo step (the setters above
      *  take one each). All of it or nothing: an `ERROR` (`OutOfRange`: the
@@ -1349,6 +1381,31 @@ function build(
                 type: 'SET_SECTION_DIRECTION',
                 at: currentCaret(),
                 direction,
+            }),
+        setPageBorders: (borders, pages = 'WholeDocument', at) =>
+            dispatch({
+                type: 'SET_PAGE_BORDERS',
+                at: at ?? currentCaret(),
+                borders,
+                pages,
+            }),
+        setLineNumbering: (numbering, at) =>
+            dispatch({
+                type: 'SET_LINE_NUMBERING',
+                at: at ?? currentCaret(),
+                ...(numbering === undefined ? {} : { numbering }),
+            }),
+        suppressLineNumbers: (suppress, range) =>
+            dispatch({
+                type: 'SUPPRESS_LINE_NUMBERS',
+                range: currentRange(range),
+                suppress,
+            }),
+        setDropCap: (dropCap, at) =>
+            dispatch({
+                type: 'SET_DROP_CAP',
+                at: at ?? currentCaret(),
+                drop_cap: dropCap,
             }),
         setPageSetup: (at, setup) => dispatch(pageSetupCommand(at, setup)),
         setPageSetupAtCaret: (setup) => dispatch(pageSetupCommand(currentCaret(), setup)),

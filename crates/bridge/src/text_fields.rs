@@ -30,8 +30,8 @@
 use std::ops::ControlFlow;
 
 use crate::{
-    BridgeSpanStylePatch, BridgeStyleProperties, BridgeWatermark, Command, DocumentPlace,
-    FindQuery, ImageBlob, LinkAddress, TextAttrsPatch,
+    BridgeDropCap, BridgeSpanStylePatch, BridgeStyleProperties, BridgeWatermark, Command,
+    DocumentPlace, FindQuery, ImageBlob, LinkAddress, TextAttrsPatch,
 };
 
 /// How a text-bearing field is treated at the input boundary.
@@ -282,6 +282,24 @@ impl TextSlots for BridgeStyleProperties {
         }
         based_on.visit_text("properties.based_on", TextClass::Line, f)?;
         display_name.visit_text("properties.display_name", TextClass::Line, f)
+    }
+}
+
+/// `SetDropCap.drop_cap` (issue #865).
+impl TextSlots for BridgeDropCap {
+    fn visit_text(
+        &mut self,
+        _: &'static str,
+        _: TextClass,
+        f: &mut TextVisitor<'_>,
+    ) -> ControlFlow<()> {
+        let BridgeDropCap {
+            kind: _,
+            lines: _,
+            distance_pt: _,
+            font_family,
+        } = self;
+        font_family.visit_text("drop_cap.font_family", TextClass::Line, f)
     }
 }
 

@@ -84,14 +84,16 @@ impl Engine {
     /// paragraph's indent back, deleting nothing) is a formatting step of
     /// its own: it neither opens nor continues a delete burst, so each
     /// press undoes alone and the join that follows starts a burst of its
-    /// own. Decided from the document, so a replay groups the same way.
+    /// own; so is a key that puts a drop cap's letter back (issue #865).
+    /// Decided from the document, so a replay groups the same way.
     pub(crate) fn burst_for(&self, cmd: &Command) -> Option<BurstKind> {
         let kind = burst_kind(cmd, self.selection.as_ref())?;
-        if let BurstKind::Delete { forward: false, .. } = kind
+        if let BurstKind::Delete { forward, .. } = kind
             && let Some(sel) = self.selection.as_ref()
-            && sel.caret.offset == 0
             && self.with_selection_doc(|d| {
-                d.backspace_outdents_at(&bridge_to_engine_path(sel.caret.path.clone()))
+                let caret = to_engine_pos(sel.caret.clone());
+                d.drop_cap_joined_at(&caret, forward).is_some()
+                    || !forward && caret.offset == 0 && d.backspace_outdents_at(&caret.path)
             })
         {
             return None;

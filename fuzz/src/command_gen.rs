@@ -42,11 +42,11 @@
 use arbitrary::{Arbitrary, Unstructured};
 use bridge::{
     Alignment, BlockPath, BridgeBorderStroke, BridgeBorderStyle, BridgeCellBorders, BridgeColumn,
-    BridgePageMargins, BridgeParaPropertiesPatch, BridgeStyleProperties, BridgeTabKind,
-    BridgeTabStop, Command, Direction, FieldKind, HeaderFooterArea, ImageBlob, ImageFit,
-    ImageWrapMode, InsertSide, ListKind, LogicalPos, LogicalRange, MoveDirection, PageOrientation,
-    SectionBreakKind, SelectionModifier, TablePropertiesPatch, TextAttrsPatch, TextBoxHop,
-    UnderlineStyle,
+    BridgeDropCap, BridgePageMargins, BridgeParaPropertiesPatch, BridgeStyleProperties,
+    BridgeTabKind, BridgeTabStop, Command, Direction, FieldKind, HeaderFooterArea, ImageBlob,
+    ImageFit, ImageWrapMode, InsertSide, LineNumberingPatch, ListKind, LogicalPos, LogicalRange,
+    MoveDirection, PageBordersPatch, PageOrientation, SectionBreakKind, SelectionModifier,
+    TablePropertiesPatch, TextAttrsPatch, TextBoxHop, UnderlineStyle,
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -1403,6 +1403,9 @@ fn maybe_gap(u: &mut Unstructured) -> Option<f32> {
 /// quarter of the time, every measure at the 22 in bound's edges now and
 /// then; and, one draw in five, the section's direction.
 fn gen_columns_command(u: &mut Unstructured) -> Command {
+    if u.ratio(1, 4).unwrap_or(false) {
+        return gen_page_decor_command(u);
+    }
     let at = pos(u);
     if u.ratio(1, 5).unwrap_or(false) {
         return Command::SetSectionDirection {
@@ -1436,6 +1439,61 @@ fn gen_columns_command(u: &mut Unstructured) -> Command {
             })
             .collect(),
         separator: u.arbitrary().unwrap_or(None),
+    }
+}
+
+/// Issue #865 - page borders and line numbers: any sides, pages and restart,
+/// the widths, counts and distances around Word's limits.
+fn gen_page_decor_command(u: &mut Unstructured) -> Command {
+    let count = |u: &mut Unstructured, edges: [u32; 5]| {
+        u.ratio(2, 3)
+            .unwrap_or(false)
+            .then(|| u.choose(&edges).copied().unwrap_or(1))
+    };
+    match small(u, 3) {
+        0 => {
+            let line = border_stroke(u);
+            Command::SetPageBorders {
+                at: pos(u),
+                borders: PageBordersPatch {
+                    sides: u.arbitrary().unwrap_or_default(),
+                    style: line.as_ref().map(|s| s.style),
+                    size_eighth_pt: line.map(|s| s.size_eighth_pt),
+                    color: u.arbitrary().unwrap_or_default(),
+                },
+                pages: u.arbitrary().unwrap_or_default(),
+            }
+        }
+        1 => Command::SetLineNumbering {
+            at: pos(u),
+            numbering: u.ratio(3, 4).unwrap_or(true).then(|| LineNumberingPatch {
+                restart: u.arbitrary().unwrap_or_default(),
+                count_by: count(u, [0, 1, 5, 100, 101]),
+                start_at: count(u, [0, 1, 7, 32_767, 32_768]),
+                distance_pt: u
+                    .ratio(1, 2)
+                    .unwrap_or(false)
+                    .then(|| unsigned_points_or_hostile(u, 40)),
+            }),
+        },
+        2 => Command::SuppressLineNumbers {
+            range: range(u),
+            suppress: u.arbitrary().unwrap_or(true),
+        },
+        _ => Command::SetDropCap {
+            at: pos(u),
+            drop_cap: BridgeDropCap {
+                kind: u.arbitrary().unwrap_or_default(),
+                lines: u.choose(&[0, 1, 3, 10, 11]).copied().unwrap_or(3),
+                distance_pt: unsigned_points_or_hostile(u, 40),
+                font_family: u
+                    .ratio(1, 4)
+                    .unwrap_or(false)
+                    .then(|| "Liberation Serif".to_owned()),
+            },
+            /* The event log's: any size a stored row could hold. */
+            measured: u.arbitrary().unwrap_or_default(),
+        },
     }
 }
 
@@ -2156,6 +2214,10 @@ classify_variants! {
     SetPageMargins { .. } => true, // gen_measure_command (#503)
     SetPageOrientation { .. } => false,
     SetSectionDirection { .. } => true, // gen_columns_command (#705)
+    SetPageBorders { .. } => true,      // gen_page_decor_command (#865)
+    SetLineNumbering { .. } => true,    // gen_page_decor_command (#865)
+    SuppressLineNumbers { .. } => true, // gen_page_decor_command (#865)
+    SetDropCap { .. } => true,          // gen_page_decor_command (#865)
     SetPageSetup { .. } => true, // gen_measure_command (#874)
     ToggleList { .. } => true, // gen_targeted_command
     ChangeListLevel { .. } => false,
@@ -3015,7 +3077,7 @@ mod tests {
                 "duplicate variant name in ALL_VARIANT_NAMES: {name}"
             );
         }
-        const EXPECTED_VARIANT_COUNT: usize = 146;
+        const EXPECTED_VARIANT_COUNT: usize = 150;
         assert_eq!(
             ALL_VARIANT_NAMES.len(),
             EXPECTED_VARIANT_COUNT,

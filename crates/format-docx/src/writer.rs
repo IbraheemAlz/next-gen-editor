@@ -4478,10 +4478,15 @@ fn emit_trailing_sect_pr(doc: &DocumentTree, captured: bool, out: &mut String) {
         || trailing.section_type != engine::SectionType::default()
         || !trailing.footnote_props.is_empty()
         || !trailing.endnote_props.is_empty()
+        || trailing.page_borders.is_some()
+        || trailing.line_numbering.is_some()
         || !geometry_is_stock_a4(&trailing.geometry);
-    if needs_full || sect_pr_from_source(&trailing).is_some() {
+    /* Issue #865 — a section the file spelled out stays spelled out: taking
+    a page border off a stock A4 section used to write `<w:sectPr/>` and with
+    it drop the page's size. */
+    if needs_full || trailing.source_xml.is_some() {
         emit_sect_pr(&trailing, out);
-    } else if !captured || trailing.source_xml.is_some() {
+    } else if !captured {
         out.push_str("<w:sectPr/>");
     }
 }
@@ -11987,6 +11992,11 @@ mod theme_tests;
 #[cfg(test)]
 #[path = "writer_columns_tests.rs"]
 mod columns_tests;
+
+/// Issue #865 — `<w:sectPrChange>`: what a section was, not what it is.
+#[cfg(test)]
+#[path = "writer_section_change_tests.rs"]
+mod section_change_tests;
 
 /// Issue #610 — `<w:pgMar w:gutter>`, `<w:rtlGutter/>`, `<w:gutterAtTop/>`.
 #[cfg(test)]

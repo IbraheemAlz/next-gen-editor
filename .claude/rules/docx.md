@@ -819,6 +819,24 @@ the writer replays:
   no regeneration and is ALWAYS written from its bytes — never dropped. Text
   boxes are stories
   (`InlineKind::TextBox`, issue #83) and splice through `parts::textbox`.
+- **What a section was is not what it is (issue #865).** `<w:sectPrChange>`
+  holds a whole `<w:sectPr>`, the page setup the section HAD: both section
+  readers step over it and its bytes ride `source_xml` (it used to become the
+  section). No section change is recorded yet (#967). A section the file
+  spelled out stays spelled out: `emit_trailing_sect_pr` never writes the bare
+  `<w:sectPr/>` in its place.
+- **Page borders, line numbers and drop caps by command (issue #865).** A page
+  border is for PAGES (`PageBorderScope`: the document, its first page, all
+  but it); only the sections it changes are written, and what a command does
+  not name (width, colour, `w:space`, `w:offsetFrom`) stays the file's. A drop
+  cap is Word's two paragraphs, the letter in a `<w:framePr w:dropCap>` of its
+  own in front of its text: `engine::drop_cap`. `DropCapSite` alone answers
+  whether a paragraph has one, can have one, and where a position goes; the
+  letter is the first one a reader sees (hidden text in front of it goes along,
+  #857), its size and its `w:position` are modelled run formatting (#855).
+  `without_drop_cap` is the exact way back (one source run again,
+  `SourceMarkup::join_run_at`), also for a Backspace that would join the two.
+  Harness: `tools/roundtrip` steps 230 to 233.
 - **Markup compatibility (issue #351).** `mc:AlternateContent` reads ONE
   branch at every level — the first `mc:Choice` whose `Requires` prefixes
   the reader understands (`schema::mce`: by URI when declared on the AC /

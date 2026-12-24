@@ -1431,6 +1431,47 @@ fn page_setup_families() -> Vec<(&'static str, Command)> {
             },
         ),
         (
+            "section: page borders",
+            Command::SetPageBorders {
+                at: at(),
+                borders: bridge::PageBordersPatch::default(),
+                pages: bridge::PageBorderPages::FirstPage,
+            },
+        ),
+        (
+            "section: line numbers",
+            Command::SetLineNumbering {
+                at: at(),
+                numbering: Some(bridge::LineNumberingPatch {
+                    distance_pt: Some(12.5),
+                    ..Default::default()
+                }),
+            },
+        ),
+        (
+            "section: a paragraph without line numbers",
+            Command::SuppressLineNumbers {
+                range: BridgeLogicalRange {
+                    start: at(),
+                    end: at(),
+                },
+                suppress: true,
+            },
+        ),
+        (
+            "section: a drop cap",
+            Command::SetDropCap {
+                at: at(),
+                drop_cap: bridge::BridgeDropCap {
+                    kind: bridge::DropCapKind::InMargin,
+                    lines: 2,
+                    distance_pt: 7.2,
+                    font_family: Some("amiri".to_owned()),
+                },
+                measured: None,
+            },
+        ),
+        (
             "section: different first page",
             Command::SetTitlePage { enabled: true },
         ),

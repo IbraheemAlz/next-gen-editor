@@ -1,0 +1,228 @@
+/**
+ * LineNumbersDialog — Word's "Line Numbers" (issue #865), for the section of
+ * the caret: on or off, the first number, the distance from the text, which
+ * numbers show, and where the count restarts. A draft until OK, which sends
+ * ONE `Command::SetLineNumbering`.
+ */
+import { createEffect, createSignal, createUniqueId, For, on, type Component } from 'solid-js';
+import { createEditorCommands, createEditorState } from '@nge/core';
+import { Dialog } from './Dialog';
+import { refusalText } from './ErrorToast';
+import {
+    COUNT_BY,
+    LINE_NUMBER_RESTARTS,
+    lineNumbersDraft,
+    lineNumbersPatch,
+    MAX_FROM_TEXT_PT,
+    readCount,
+    START_AT,
+    type LineNumbersDraft,
+} from './lineNumbersModel';
+import { MEASURE_STEP, measureLabel, measureText, readMeasure } from './measure';
+import './OptionsForm.css';
+
+export interface LineNumbersDialogProps {
+    open: boolean;
+    onClose: () => void;
+}
+
+/** The dialog lists the restarts in its own order. */
+const RESTARTS = ['EachPage', 'EachSection', 'Continuous'].flatMap(
+    (id) => LINE_NUMBER_RESTARTS.find((r) => r.id === id) ?? [],
+);
+
+export const LineNumbersDialog: Component<LineNumbersDialogProps> = (props) => {
+    const cmd = createEditorCommands();
+    const state = createEditorState();
+    const id = createUniqueId();
+    const [draft, setDraft] = createSignal<LineNumbersDraft>(lineNumbersDraft(undefined));
+    const [message, setMessage] = createSignal('');
+    const [busy, setBusy] = createSignal(false);
+    /* An entry refused by the very key or press that also means OK keeps the
+       dialog open: the user has not seen yet that the value went back. */
+    let refused = false;
+    const newPress = () => (refused = false);
+
+    /* The section as the dialog opens; later selection events must not take
+       the user's draft away. */
+    createEffect(
+        on(
+            () => props.open,
+            (open) => {
+                if (!open) return;
+                setDraft(lineNumbersDraft(state.sectionGeometry()));
+                setMessage('');
+                newPress();
+            },
+        ),
+    );
+
+    const edit = (change: Partial<LineNumbersDraft>) => {
+        setDraft({ ...draft(), ...change });
+        setMessage('');
+    };
+    const refuse = (text: string) => {
+        refused = true;
+        setMessage(text);
+    };
+
+    const onCount = (
+        input: HTMLInputElement,
+        field: 'startAt' | 'countBy',
+        what: string,
+        limits: { min: number; max: number },
+    ) => {
+        const n = readCount(input.value, limits);
+        if (n === undefined) refuse(`Enter ${what} from ${limits.min} to ${limits.max}.`);
+        else if (n !== draft()[field]) edit({ [field]: n });
+        input.value = String(draft()[field]);
+    };
+
+    /* Empty is Word's "Auto", and so is 0. */
+    const distance = () => (draft().fromText === 0 ? '' : measureText(draft().fromText, 'in'));
+    const onDistance = (input: HTMLInputElement) => {
+        if (input.value === distance()) return;
+        const pt =
+            input.value.trim() === '' && !input.validity.badInput
+                ? 0
+                : readMeasure(input.value, 'in', 0, MAX_FROM_TEXT_PT);
+        if (pt === undefined) {
+            refuse(`Enter a distance up to ${measureLabel(MAX_FROM_TEXT_PT, 'in')}, or nothing for Auto.`);
+        } else {
+            edit({ fromText: pt });
+        }
+        input.value = distance();
+    };
+
+    const apply = async () => {
+        if (refused || busy()) return;
+        setBusy(true);
+        try {
+            const evt = await cmd.setLineNumbering(lineNumbersPatch(draft()));
+            if (evt.type === 'ERROR') setMessage(refusalText(evt));
+            else props.onClose();
+        } catch (e) {
+            setMessage(e instanceof Error ? e.message : String(e));
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    return (
+        <Dialog
+            open={props.open}
+            title="Line Numbers"
+            onClose={props.onClose}
+            size="sm"
+            footer={
+                <>
+                    <button class="nge-btn" type="button" onClick={props.onClose}>
+                        Cancel
+                    </button>
+                    <button
+                        class="nge-btn nge-btn--primary"
+                        type="submit"
+                        form={`${id}-form`}
+                        disabled={busy()}
+                        data-nge-command="SET_LINE_NUMBERING"
+                        onPointerDown={newPress}
+                        onKeyDown={newPress}
+                    >
+                        OK
+                    </button>
+                </>
+            }
+        >
+            <form
+                id={`${id}-form`}
+                class="nge-form"
+                noValidate
+                onKeyDown={newPress}
+                onSubmit={(e) => {
+                    e.preventDefault();
+                    void apply();
+                }}
+            >
+                <label class="nge-options__check">
+                    <input
+                        type="checkbox"
+                        checked={draft().on}
+                        onChange={(e) => edit({ on: e.currentTarget.checked })}
+                    />
+                    <span>Add line numbering</span>
+                </label>
+                <fieldset class="nge-options__grid" disabled={!draft().on}>
+                    <label class="nge-form__label" for={`${id}-start`}>
+                        Start at
+                    </label>
+                    <input
+                        id={`${id}-start`}
+                        class="nge-form__input"
+                        type="number"
+                        min={START_AT.min}
+                        max={START_AT.max}
+                        step={1}
+                        value={draft().startAt}
+                        onChange={(e) =>
+                            onCount(e.currentTarget, 'startAt', 'a first number', START_AT)
+                        }
+                    />
+                    <label class="nge-form__label" for={`${id}-distance`}>
+                        From text (in)
+                    </label>
+                    <input
+                        id={`${id}-distance`}
+                        class="nge-form__input"
+                        type="number"
+                        min={0}
+                        max={measureText(MAX_FROM_TEXT_PT, 'in')}
+                        step={MEASURE_STEP.in}
+                        placeholder="Auto"
+                        value={distance()}
+                        onChange={(e) => onDistance(e.currentTarget)}
+                    />
+                    <label class="nge-form__label" for={`${id}-by`}>
+                        Count by
+                    </label>
+                    <input
+                        id={`${id}-by`}
+                        class="nge-form__input"
+                        type="number"
+                        min={COUNT_BY.min}
+                        max={COUNT_BY.max}
+                        step={1}
+                        value={draft().countBy}
+                        onChange={(e) =>
+                            onCount(e.currentTarget, 'countBy', 'a step', COUNT_BY)
+                        }
+                    />
+                    <div
+                        class="nge-options__group"
+                        role="radiogroup"
+                        aria-labelledby={`${id}-restart`}
+                    >
+                        <div class="nge-form__sublabel" id={`${id}-restart`}>
+                            Numbering
+                        </div>
+                        <For each={RESTARTS}>
+                            {(r) => (
+                                <label class="nge-options__check">
+                                    <input
+                                        type="radio"
+                                        name={`${id}-restart`}
+                                        checked={draft().restart === r.id}
+                                        onChange={() => edit({ restart: r.id })}
+                                    />
+                                    <span>{r.option}</span>
+                                </label>
+                            )}
+                        </For>
+                    </div>
+                </fieldset>
+                <p class="nge-form__message" role="alert">
+                    <bdi>{message()}</bdi>
+                </p>
+            </form>
+        </Dialog>
+    );
+};
