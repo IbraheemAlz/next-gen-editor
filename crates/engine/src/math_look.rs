@@ -1,0 +1,128 @@
+//! Issue #1027 — the size and the colour a formula is written in.
+//!
+//! In a file a formula has no formatting of its own: each of its runs says a
+//! size and a colour, and each object does for its own marks (a fraction's
+//! bar). In the model the span over the formula's character says what holds
+//! for ALL of it, as it does for a word: a reader makes it of what the parts
+//! agree on ([`MathFormula::common_look`]), every formatting command sets it
+//! without knowing about formulas, and a save writes it into the parts. The
+//! parts' own say counts only while the span has none
+//! ([`MathFormula::in_look`]): a formula with a red letter in it.
+
+use crate::math::{MathFormat, MathFormula, MathKind};
+use crate::{InlineKind, Paragraph, SpanStyle, clamp_font_size_pt};
+use std::borrow::Cow;
+use std::sync::Arc;
+
+impl SpanStyle {
+    /// The formatting a formula in this text takes from it, and nothing else:
+    /// its letters are in the face made for formulas, whatever the text is in.
+    pub fn of_formula(&self) -> SpanStyle {
+        SpanStyle {
+            font_size: self.font_size,
+            font_size_cs: self.font_size_cs,
+            color: self.color,
+            color_theme: self.color_theme.clone(),
+            ..SpanStyle::default()
+        }
+    }
+
+    /// The size this formatting names, in the half-points of `<w:sz>`.
+    pub fn half_points(&self) -> Option<u16> {
+        self.font_size
+            .map(|pt| (clamp_font_size_pt(pt) * 2.0).round() as u16)
+    }
+
+    pub fn names_color(&self) -> bool {
+        self.color.is_some() || self.color_theme.is_some()
+    }
+}
+
+impl MathFormula {
+    /// The formats of the parts a reader sees: runs and objects.
+    fn looks(&self) -> impl Iterator<Item = &MathFormat> {
+        self.nodes()
+            .iter()
+            .filter(|node| match &node.kind {
+                MathKind::Line | MathKind::Arg(_) | MathKind::MatrixRow => false,
+                MathKind::Run(run) => !run.text.is_empty(),
+                _ => true,
+            })
+            .map(|node| &node.format)
+    }
+
+    /// The size and the colour ALL of the formula says; `None` each where the
+    /// parts differ or one says nothing.
+    pub fn common_look(&self) -> MathFormat {
+        let mut looks = self.looks();
+        let mut common = looks.next().copied().unwrap_or_default();
+        for look in looks {
+            if look.half_points != common.half_points {
+                common.half_points = None;
+            }
+            if look.color != common.color {
+                common.color = None;
+            }
+        }
+        MathFormat {
+            size_step: 0,
+            ..common
+        }
+    }
+
+    pub fn names_a_size(&self) -> bool {
+        self.looks().any(|look| look.half_points.is_some())
+    }
+
+    pub fn names_a_color(&self) -> bool {
+        self.looks().any(|look| look.color.is_some())
+    }
+
+    /// The formula under a span that says `over`: what the span says holds for
+    /// every part.
+    pub fn in_look(&self, over: &SpanStyle) -> Cow<'_, MathFormula> {
+        self.without_look(over.font_size.is_some(), over.names_color())
+    }
+
+    fn without_look(&self, size: bool, color: bool) -> Cow<'_, MathFormula> {
+        if !(size && self.names_a_size() || color && self.names_a_color()) {
+            return Cow::Borrowed(self);
+        }
+        let mut plain = self.clone();
+        for format in plain.formats_mut() {
+            if size {
+                format.half_points = None;
+            }
+            if color {
+                format.color = None;
+            }
+        }
+        Cow::Owned(plain)
+    }
+}
+
+impl Paragraph {
+    /// Clearing and repainting reach into the formulas of `[lo, hi)`: a size
+    /// or a colour that only a part of one says goes too.
+    pub(crate) fn plain_formulas(&mut self, lo: u32, hi: u32) {
+        for object in &mut self.inline_objects {
+            if let InlineKind::Math { formula } = &mut object.kind
+                && (lo..hi).contains(&object.at)
+                && let Cow::Owned(plain) = formula.without_look(true, true)
+            {
+                *formula = Arc::new(plain);
+            }
+        }
+    }
+
+    /// Are the formulas of `self` and `other` written alike?
+    pub(crate) fn same_formulas(&self, other: &Paragraph) -> bool {
+        fn formulas(p: &Paragraph) -> impl Iterator<Item = &Arc<MathFormula>> {
+            p.inline_objects.iter().filter_map(|o| match &o.kind {
+                InlineKind::Math { formula } => Some(formula),
+                _ => None,
+            })
+        }
+        formulas(self).eq(formulas(other))
+    }
+}

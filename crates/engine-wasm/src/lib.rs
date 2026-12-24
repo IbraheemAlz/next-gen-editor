@@ -3764,7 +3764,8 @@ fn build_inline_object_infos(
                 },
             },
             engine::InlineKind::Math { formula } => {
-                let set = formula::set_formula(formula, para, fonts, cfg, scale, max_width, sctx);
+                let set =
+                    formula::set_formula(formula, obj.at, para, fonts, cfg, scale, max_width, sctx);
                 layout::paragraph::InlineObjectInfo {
                     at: obj.at,
                     width_px: set.width,
@@ -38881,6 +38882,10 @@ mod object_selection_tests;
 
 #[cfg(test)]
 mod formula_edit_tests;
+
+/// Issue #1027 — a formula has the size and colour of its text.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod formula_look_tests;
 
 /// What review mode records of a command, and what a decision makes of it.
 #[cfg(test)]

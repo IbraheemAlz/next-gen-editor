@@ -41,11 +41,11 @@ use std::sync::Arc;
 
 #[path = "omml_index.rs"]
 mod index;
-#[path = "omml_vanish.rs"]
-mod vanish;
+#[path = "omml_look.rs"]
+mod look;
 #[path = "omml_write.rs"]
 mod write;
-pub(crate) use vanish::vanish_span;
+pub(crate) use look::look_span;
 pub use write::{OpenFormula, formula_from, new_formula, open_formula};
 
 /// The character style of "Type equation here." in a formula nobody wrote in.
@@ -107,12 +107,12 @@ pub(crate) fn formula_object(at: u32, xml: &[u8], ns: &NamespaceScope) -> Option
 
 /// Issue #858 — the bytes a formula is written with: its source element.
 /// One without (no reader makes one, but a restored snapshot may hold it)
-/// becomes a formula of its linear text rather than nothing. `vanish`: what
-/// the span over it says about hidden text ([`vanish`]).
-pub(crate) fn formula_xml<'a>(
+/// becomes a formula of its linear text rather than nothing. `over`: the
+/// span over it ([`look`]).
+pub fn formula_xml<'a>(
     source: Option<&'a [u8]>,
     formula: &MathFormula,
-    vanish: Option<bool>,
+    over: &SpanStyle,
 ) -> Cow<'a, [u8]> {
     let xml = source.map_or_else(
         || {
@@ -124,7 +124,7 @@ pub(crate) fn formula_xml<'a>(
         },
         Cow::Borrowed,
     );
-    vanish::with_vanish(xml, vanish)
+    look::with_look(xml, formula, over)
 }
 
 /// The comment anchors inside a formula's bytes. A formula is one object in
@@ -457,7 +457,7 @@ struct Walk {
     /// a line of its own already — is not a second one.
     broken: bool,
     /// What the runs say about hidden text.
-    said: vanish::Said,
+    said: look::Said,
     /// Leave the hidden ones out.
     only_shown: bool,
     /// Where the elements lie, when an edit asks.

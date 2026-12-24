@@ -513,6 +513,7 @@ mod math_build;
 pub mod math_edit;
 pub mod math_letters;
 mod math_linear;
+mod math_look;
 mod math_names;
 /// Issue #898 — a formula opened for changing, and the places in one.
 pub mod math_tree;
@@ -16278,6 +16279,7 @@ fn same_format(a: &Paragraph, b: &Paragraph) -> bool {
         && a.direct_overrides == b.direct_overrides
         && a.list_item == b.list_item
         && a.spans == b.spans
+        && a.same_formulas(b)
         && a.mark_style == b.mark_style
         && a.revisions == b.revisions
         && a.mark_revisions == b.mark_revisions

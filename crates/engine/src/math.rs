@@ -607,6 +607,10 @@ impl MathFormula {
     }
 
     /// Every node, in document order.
+    pub(crate) fn formats_mut(&mut self) -> impl Iterator<Item = &mut MathFormat> {
+        self.nodes.iter_mut().map(|node| &mut node.format)
+    }
+
     pub fn nodes(&self) -> &[MathNode] {
         &self.nodes
     }

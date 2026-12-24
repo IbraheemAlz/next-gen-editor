@@ -222,19 +222,11 @@ impl Engine {
     ) -> Result<Edited<T>, Box<Event>> {
         use bridge::ErrorKind as K;
         let path = bridge_to_engine_path(place.path.clone());
-        let bytes = self.with_selection_doc(|d| {
-            let formula = d.formula_at(&path, place.at)?;
-            match (&formula.source_xml, &formula.kind) {
-                (Some(xml), _) => Some(xml.clone()),
-                (None, engine::InlineKind::Math { formula }) => {
-                    Some(format_docx::new_formula(formula))
-                }
-                _ => None,
-            }
-        });
-        let bytes = bytes.ok_or_else(|| {
-            Self::equation_refused(command, K::NoSuchTarget, "there is no equation")
-        })?;
+        let bytes = self
+            .with_selection_doc(|d| bytes_of(d, &path, place.at))
+            .ok_or_else(|| {
+                Self::equation_refused(command, K::NoSuchTarget, "there is no equation")
+            })?;
         let open = format_docx::open_formula(&bytes).ok_or_else(|| {
             let why = "the equation holds something this editor cannot change";
             Self::equation_refused(command, K::EquationReadOnly, why)
@@ -890,11 +882,13 @@ impl Engine {
             _ => (start, linear.to_owned()),
         };
         let doc = self.with_selection_doc(Clone::clone);
+        let replaced = crate::replaced_text_style(&doc, &start, &end);
         let (base, at) = match self.replace_base("InsertEquation", &doc, &start, end) {
             Ok(base) => base,
             Err(e) => return *e,
         };
         let path = bridge_to_engine_path(at.path.clone());
+        let look = replaced.map(|r| r.outside);
         let display = base.formula_has_the_line(&path, at.offset, at.offset);
         let mut editor = MathEditor::new(display, MathJustify::default());
         let made = editor.insert_linear(&linear).and_then(|()| editor.close());
@@ -908,18 +902,58 @@ impl Engine {
         let object = format_docx::formula_from(0, format_docx::new_formula(&formula));
         let date = self.tracking_changes.then(|| self.current_review_date());
         let review = self.review_stamp(date.as_deref());
-        let Some((doc, behind)) = base.insert_formula_at(&to_engine_pos(at), object, review) else {
+        let pos = to_engine_pos(at.clone());
+        let Some((doc, behind)) = base.insert_formula_at(&pos, object, review) else {
             return Event::error_kind(
                 bridge::ErrorKind::NotInParagraph,
                 "InsertEquation: the caret is in no paragraph",
             );
         };
+        let doc = self.formula_as_typed(&base, &pos, look, doc, &behind);
         let place = EquationCaret {
             path: engine_to_bridge_path(behind.path),
             at: behind.offset - FORMULA_LEN,
             selection,
         };
         self.commit_selecting(doc, place.state())
+    }
+
+    /// `doc` with the size and colour typed text would have there (issue
+    /// #1027) over the formula just put in at `pos` of `base`, in front of
+    /// `behind`: those of the text it replaced (`look`), or of the text it
+    /// continues, and what is armed for typing over them.
+    fn formula_as_typed(
+        &self,
+        base: &DocumentTree,
+        pos: &engine::LogicalPos,
+        look: Option<SpanStyle>,
+        doc: DocumentTree,
+        behind: &engine::LogicalPos,
+    ) -> DocumentTree {
+        let Some(p) = base.paragraph_at_path(&pos.path) else {
+            return doc;
+        };
+        let hidden = base.hidden_text();
+        let continued = || hidden.typing_style(p, pos.offset, &base.char_styles);
+        let front = engine::LogicalPos {
+            offset: behind.offset - FORMULA_LEN,
+            ..behind.clone()
+        };
+        let doc = doc.set_span_style(front.clone(), behind.offset, look.unwrap_or_else(continued));
+        let start = BridgeLogicalPos {
+            path: engine_to_bridge_path(front.path.clone()),
+            offset: front.offset,
+        };
+        let armed = self.pending_format.clone();
+        let doc = char_style::with_typing_format(doc, &start, FORMULA_LEN as usize, armed);
+        let style = doc
+            .paragraph_at_path(&front.path)
+            .map(|p| p.style_at(front.offset).of_formula());
+        let doc = doc.set_span_style(front, behind.offset, style.unwrap_or_default());
+        match p.text.is_empty() {
+            true => doc.mark_follows_text(&behind.path),
+            false => doc,
+        }
     }
 
     /// `Command::SetEquationLayout`.
@@ -947,8 +981,7 @@ impl Engine {
             return self.selection_changed();
         }
         let path = bridge_to_engine_path(start.path.clone());
-        let bytes =
-            self.with_selection_doc(|d| d.formula_at(&path, start.offset)?.source_xml.clone());
+        let bytes = self.with_selection_doc(|d| bytes_of(d, &path, start.offset));
         let Some(open) = bytes.as_deref().and_then(format_docx::open_formula) else {
             return *Self::equation_refused(
                 "SetEquationLayout",
@@ -965,6 +998,23 @@ impl Engine {
         let object = format_docx::formula_from(place.at, open.write(&formula));
         self.store_equation(Some(object), place)
     }
+}
+
+/// The bytes a save would write for the formula at `at`: what the span over
+/// it says is in them, so what an edit adds has the size and colour of the
+/// rest (issue #1027).
+fn bytes_of(doc: &DocumentTree, path: &EngineBlockPath, at: u32) -> Option<Vec<u8>> {
+    let object = doc.formula_at(path, at)?;
+    let engine::InlineKind::Math { formula } = &object.kind else {
+        return None;
+    };
+    let over = doc.paragraph_at_path(path)?.style_at(at);
+    let made = object
+        .source_xml
+        .is_none()
+        .then(|| format_docx::new_formula(formula));
+    let source = object.source_xml.as_deref().or(made.as_deref());
+    Some(format_docx::formula_xml(source, formula, &over).into_owned())
 }
 
 /// The selected text, when it can become an equation: words of one paragraph,

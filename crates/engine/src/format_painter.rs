@@ -385,7 +385,7 @@ impl DocumentTree {
             let (lo, hi) = (para.snap_offset(target.lo), para.snap_offset(target.hi));
             if lo < hi {
                 let look = direct(&text);
-                let objects = para.object_extents();
+                let objects = para.unwritten_extents();
                 let edges: Vec<u32> = objects.iter().flat_map(|&(a, b)| [a, b]).collect();
                 *para = para.restyle_pieces(lo, hi, &edges, |at, style| {
                     if objects.iter().any(|&(a, b)| a <= at && at < b) {
@@ -394,6 +394,7 @@ impl DocumentTree {
                         repainted_run(&style, &look)
                     }
                 });
+                para.plain_formulas(lo, hi);
             }
             if mark {
                 let own = para.mark_style.as_deref().cloned().unwrap_or_default();

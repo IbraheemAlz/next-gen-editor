@@ -1,9 +1,9 @@
 //! Issue #858 — a paragraph's formulas, set for its layout.
 //!
-//! A formula stands in the text of its paragraph: it takes the size, colour
-//! and families of the paragraph's style. The setting itself is
-//! `layout::math`; the width of a display formula is its line's
-//! (`layout::line_fill`).
+//! A formula stands in the text of its paragraph: it takes the families of the
+//! paragraph's style, and its size and colour from the text around it, by the
+//! span over it (issue #1027). The setting itself is `layout::math`; the width
+//! of a display formula is its line's (`layout::line_fill`).
 
 use crate::{FontStack, RenderConfig, StyleContext, effective_layout_indents};
 use layout::math::{MathBase, MathBox, layout_formula};
@@ -26,10 +26,11 @@ pub(crate) fn want_face() {
     FACE_WANTED.set(true);
 }
 
-/// `formula`, which stands in `para`, laid out `max_width` wide.
+/// `formula`, which stands at byte `at` of `para`, laid out `max_width` wide.
 #[inline(never)]
 pub(crate) fn set_formula(
     formula: &engine::math::MathFormula,
+    at: u32,
     para: &engine::Paragraph,
     fonts: &FontStack,
     cfg: &RenderConfig,
@@ -41,13 +42,14 @@ pub(crate) fn set_formula(
         want_face();
     }
     let base = sctx.run_base(para.style_id.as_deref());
-    let style = sctx.text_style(&base, None);
+    let over = para.style_at(at).of_formula();
+    let style = sctx.text_style(&base, Some(&over));
     let (family, family_cs) = sctx.run_font_ids(&style, "");
     let (start, end, first, hanging) = effective_layout_indents(para, scale);
     /* The first line's, for an equation array that fills its line. */
     let width = max_width - start - end - (first - hanging).max(0.0);
     Arc::new(layout_formula(
-        formula,
+        &formula.in_look(&over),
         fonts,
         &MathBase {
             px_size: style.font_size.unwrap_or(cfg.px_size) * scale,
