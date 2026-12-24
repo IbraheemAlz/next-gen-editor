@@ -784,6 +784,13 @@ export interface EditorCommands {
      *  instance, or join the closest previous list of the same kind. A
      *  request that changes nothing takes no undo step. */
     setListNumbering(mode: ListNumbering, at?: LogicalPos): Promise<Event>;
+    /** Issues #1221 / #1223 — the bullet, the number format or the levels of
+     *  the lists the selection reaches: a list changes whole, on the level of
+     *  the item, and paragraphs in none become one. A format that is there
+     *  already takes no undo step. */
+    setListFormat(format: ListFormat, range?: LogicalRange): Promise<Event>;
+    /** Issue #1221 — the format the caret's item has; answers `NUMBERING`. */
+    getNumbering(): Promise<Event>;
 
     /* Paragraph formatting (Sprint 6 UI Edition). Units are points. */
     /** The indents of the selected paragraphs; a side left out stays what each
@@ -1443,6 +1450,13 @@ function build(engine: EngineHandle, documentDefaults?: DocumentDefaults): Edito
                 ...placed(at),
                 mode,
             }),
+        setListFormat: (format, range) =>
+            dispatch({
+                type: 'SET_LIST_FORMAT',
+                ...over(range),
+                format,
+            }),
+        getNumbering: () => dispatch({ type: 'GET_NUMBERING' }),
 
         setParagraphIndent: ({ startPt, endPt, firstLinePt }, range) =>
             dispatch({

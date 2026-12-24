@@ -31,7 +31,7 @@ use std::ops::ControlFlow;
 
 use crate::{
     BridgeDropCap, BridgeSpanStylePatch, BridgeStyleProperties, BridgeWatermark, Command,
-    DocumentPlace, FindQuery, ImageBlob, LinkAddress, TextAttrsPatch,
+    DocumentPlace, FindQuery, ImageBlob, LinkAddress, ListFormat, TextAttrsPatch,
 };
 
 /// How a text-bearing field is treated at the input boundary.
@@ -300,6 +300,33 @@ impl TextSlots for BridgeDropCap {
             font_family,
         } = self;
         font_family.visit_text("drop_cap.font_family", TextClass::Line, f)
+    }
+}
+
+/// `SetListFormat.format` (issue #1221): what stands in `<w:lvlText>` and
+/// `<w:numFmt>`.
+impl TextSlots for ListFormat {
+    fn visit_text(
+        &mut self,
+        _: &'static str,
+        _: TextClass,
+        f: &mut TextVisitor<'_>,
+    ) -> ControlFlow<()> {
+        match self {
+            ListFormat::Bullet { text } => text.visit_text("format.text", TextClass::Line, f),
+            ListFormat::Number {
+                format,
+                pattern,
+                before,
+                after,
+            } => {
+                format.visit_text("format.format", TextClass::Line, f)?;
+                pattern.visit_text("format.pattern", TextClass::Line, f)?;
+                before.visit_text("format.before", TextClass::Line, f)?;
+                after.visit_text("format.after", TextClass::Line, f)
+            }
+            ListFormat::Levels { scheme: _ } => ControlFlow::Continue(()),
+        }
     }
 }
 
@@ -669,7 +696,7 @@ mod tests {
                     defs.insert(name, fields_of(body));
                 }
             }
-            for name in ["DocumentPlace", "LinkAddress"] {
+            for name in ["DocumentPlace", "LinkAddress", "ListFormat"] {
                 if let Some(body) = body_after(src, &format!("pub enum {name}")) {
                     let variants = split_top(body).into_iter();
                     let fields = variants

@@ -82,6 +82,7 @@ mod hidden_view;
 mod incremental_layout;
 /// Issues #846 / #149 / #850 - links, and the places they point to.
 mod links;
+mod list_format;
 mod list_marker;
 /// Issue #964 — where a command that names no place acts.
 mod live_place;
@@ -12284,6 +12285,7 @@ impl Engine {
                 header,
             } => self.do_sort_paragraphs(keys, separator, header),
             Command::GetTextFields { other } => self.do_get_text_fields(other),
+            Command::GetNumbering => self.do_get_numbering(),
             Command::MergeCells {
                 table_path,
                 from_row,
@@ -12477,6 +12479,9 @@ impl Engine {
             // numbering synthesizer ships.
             Command::ToggleList { range, kind } => {
                 self.over_selection(range, |e, r| e.do_toggle_list(r, kind))
+            }
+            Command::SetListFormat { range, format } => {
+                self.over_selection(range, |e, r| e.do_set_list_format(r, format))
             }
             Command::ChangeListLevel { range, delta } => {
                 self.over_selection(range, |e, r| e.do_change_list_level(r, delta))
@@ -37497,6 +37502,10 @@ mod list_comment_noop_tests;
 /// Continue numbering, RTL list geometry.
 #[cfg(test)]
 mod list_edit_tests;
+/// Issues #1221 / #1223 — the bullet, the number format and the scheme of a
+/// list.
+#[cfg(test)]
+mod list_format_tests;
 /// Issue #565 — Backspace / Delete inside a header table cell.
 #[cfg(test)]
 mod story_delete_tests;

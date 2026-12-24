@@ -1971,6 +1971,24 @@ pub enum Command {
     /// its note, and from a note back behind its reference; the view follows.
     /// Answers `SelectionChanged`; anywhere else nothing moves.
     GoToNote,
+    /// Issues #1221 / #1223 — give the list of every selected item the format
+    /// `format`: a marker for the level of the outermost selected item, or
+    /// markers for all levels. The whole list changes, not the selected items
+    /// alone, and no other list does, one over the same definition included.
+    /// A paragraph in no list joins the neighbouring list that shows this
+    /// format already, else a new one ([`Command::ToggleList`]'s rule). One
+    /// undo step, none when all of it is so already. Refused with
+    /// `InvalidArgument`: an unknown number format, a marker that is empty or
+    /// longer than Word's 31 characters, a `%1` in the text around the number.
+    SetListFormat {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        range: Option<LogicalRange>,
+        format: ListFormat,
+    },
+    /// Issue #1221 — the format of the list the caret is in, for the menus
+    /// that offer them. A pure read; replies [`crate::Event::Numbering`].
+    GetNumbering,
 }
 
 /// Issue #1050 — where in a header or footer the page number stands.
@@ -2420,6 +2438,49 @@ pub enum ListNumbering {
     /// definition, or both bulleted / both decimal): the item and the rest
     /// of its list are rebound to that list's numId.
     Continue,
+}
+
+/// Issue #1221 — a list format: what [`Command::SetListFormat`] gives, and
+/// what [`crate::Event::Numbering`] says the caret's item has.
+#[derive(Serialize, Deserialize, Tsify, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ListFormat {
+    /// The same sign in front of every item.
+    Bullet { text: String },
+    /// `before`, the item's number, `after`: `(1)`.
+    Number {
+        /// A `w:numFmt` value (`decimal`, `arabicAlpha`), or `custom` for the
+        /// one `pattern` says.
+        format: String,
+        /// A `w:format` pattern, its first numbers: `١, ٢, ٣, ...`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[tsify(optional)]
+        pattern: Option<String>,
+        before: String,
+        after: String,
+    },
+    /// The markers of all nine levels.
+    Levels { scheme: ListScheme },
+}
+
+/// Issue #1223 — the markers of a list's levels, by its first three.
+#[derive(Serialize, Deserialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ListScheme {
+    /// `1.` `a.` `i.`: what the list button gives.
+    Letters,
+    /// `1)` `a)` `i)`
+    Brackets,
+    /// `1` `1.1` `1.1.1`
+    Outline,
+    /// `I.` `A.` `1.`
+    Roman,
+    /// `١.` `أ.` `١)`
+    Arabic,
+    /// `١` `١.١` `١.١.١`
+    ArabicOutline,
 }
 
 /// Sprint 4 (UI Edition) — page orientation enum for

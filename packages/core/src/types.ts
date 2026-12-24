@@ -64,6 +64,8 @@ export type {
     TocSwitches,
     ListKind,
     ListNumbering,
+    ListFormat,
+    ListScheme,
     LogicalPos,
     LogicalRange,
     BlockPath,

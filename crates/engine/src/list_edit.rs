@@ -290,11 +290,25 @@ impl DocumentTree {
     fn rebind_list_from(&self, path: &BlockPath, from: u32, to: u32) -> Option<Self> {
         let bindings = self.rendered_list_bindings();
         let at = bindings.iter().position(|(p, _)| p == path)?;
+        self.rebind(&bindings[at..], from, to)
+    }
+
+    /// Issue #1221 — every paragraph of the list `from` rebound to `to`, as
+    /// [`Self::rebind_list_from`] does.
+    pub(crate) fn with_list_rebound(&self, from: u32, to: u32) -> Option<Self> {
+        self.rebind(&self.rendered_list_bindings(), from, to)
+    }
+
+    fn rebind(
+        &self,
+        bindings: &[(BlockPath, Option<ListItem>)],
+        from: u32,
+        to: u32,
+    ) -> Option<Self> {
         let targets: Vec<BlockPath> = bindings
-            .into_iter()
-            .skip(at)
+            .iter()
             .filter(|(_, li)| li.is_some_and(|li| li.num_id == from))
-            .map(|(p, _)| p)
+            .map(|(p, _)| p.clone())
             .collect();
         let cascade = self.style_cascade();
         let mut blocks = self.blocks.clone();

@@ -210,8 +210,12 @@ impl<'a> Source<'a> {
             })
             .collect();
         if source.is_none() {
-            /* What Word's own list buttons write. */
-            let kind = val("w:multiLevelType", "hybridMultilevel");
+            /* What Word's own list buttons write, and for `1.1` its schemes. */
+            let kind = match live.levels.iter().any(quotes_another_level) {
+                true => "multilevel",
+                false => "hybridMultilevel",
+            };
+            let kind = val("w:multiLevelType", kind);
             children.insert(0, child_of("w:multiLevelType".into(), kind));
         }
         let tag = format!("<w:abstractNum w:abstractNumId=\"{}\"/>", live.id);
@@ -312,7 +316,11 @@ fn level_xml(live: &LvlDef, source: Option<(&str, &LvlDef)>) -> String {
         if rec == live {
             return Some(xml.to_owned());
         }
-        let source = parse_element(xml, by_name)?;
+        let mut source = parse_element(xml, by_name)?;
+        if (&rec.num_fmt, &rec.lvl_text) != (&live.num_fmt, &live.lvl_text) {
+            /* Word draws the picture in place of the marker chosen here. */
+            source.children.retain(|c| c.qname != b"w:lvlPicBulletId");
+        }
         let mut children = String::new();
         splice_children(
             &mut children,
@@ -341,6 +349,12 @@ fn level_xml(live: &LvlDef, source: Option<(&str, &LvlDef)>) -> String {
         let children: String = level_children(live).into_iter().map(|c| c.xml).collect();
         open_up(&format!("<w:lvl w:ilvl=\"{}\"/>", live.ilvl), &children)
     })
+}
+
+/// Does the level show the number of a level above it (`%1.%2`)?
+fn quotes_another_level(l: &LvlDef) -> bool {
+    let mut quoted = (1..=l.ilvl).map(|k| format!("%{k}"));
+    l.num_fmt != engine::numbering::NumFmt::Bullet && quoted.any(|k| l.lvl_text.contains(&k))
 }
 
 /// What the model says of a level, as `<w:lvl>`'s children. `<w:pPr>` and
@@ -544,6 +558,9 @@ fn number_attr(xml: &str, name: &[u8]) -> Option<u32> {
     attr_val(&e, name)?.trim().parse().ok()
 }
 
+#[cfg(test)]
+#[path = "writer_list_choice_tests.rs"]
+mod list_choice_tests;
 #[cfg(test)]
 #[path = "writer_list_format_tests.rs"]
 mod list_format_tests;
